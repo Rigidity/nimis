@@ -32,7 +32,7 @@ An agent can propose a new assistant, an instructions, preference or profile cha
 
 ## Browser profile and managed accounts
 
-In **Settings → Assistant**, choose the assistant's embedded browser profile and connect managed MCP accounts, on the Mac or from a paired phone. Switching to another browser profile asks you to confirm. Turning it off doesn't. Outside bypass, review agent proposals to switch profiles on the Mac. Connecting an account shows the server, the account and who can use it, and sends the token only after you confirm. Disconnecting takes effect at once. A private assistant has neither setting.
+In **Settings → Assistant**, choose the assistant's embedded browser profile and connect managed MCP accounts, on the Mac or from a paired phone. Switching to another browser profile asks you to confirm. Turning it off doesn't. Outside bypass, review agent proposals to switch profiles on the Mac. Connecting an account shows the server, the account and who can use it, and sends the token only after you confirm. Disconnecting takes effect at once.
 
 ## Automatic handoff
 

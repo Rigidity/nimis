@@ -1,5 +1,4 @@
 import { templatesFor, ROLE_CONTEXT, type PromptTemplate } from "@shared/templates";
-import { isOrdinary } from "@shared/privacy";
 import { NO_PROJECT, permissionModeLabel, providerOfModel } from "@shared/types";
 import { CalendarClock, GitBranch, HardDrive, Pause, Pencil, Play, Plus, Trash2, Zap } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -170,7 +169,7 @@ function ScheduleCard({
   const creator = s.creatorId && threads.find(t => t.id === s.creatorId);
   const lastThread = s.lastThreadId === null ? undefined : threads.find((t) => t.id === s.lastThreadId);
   const idle = s.when.kind === "idle";
-  const owner = s.route && threads.find(t => t.id === s.route?.primaryId && t.assistantId === s.route?.assistantId && isOrdinary(t));
+  const owner = s.route && threads.find(t => t.id === s.route?.primaryId && t.assistantId === s.route?.assistantId);
   const checksReadiness = idle || !!s.route;
   const done = (!!s.route || s.when.kind !== "cron") && s.nextRunAt === null && !s.paused;
 
@@ -306,12 +305,12 @@ function ScheduleEditor({
   const [draft, setDraft] = useState(initial);
   const [saving, setSaving] = useState(false);
   const set = <K extends keyof ScheduleDraft>(key: K, value: ScheduleDraft[K]) => setDraft((d) => ({ ...d, [key]: value }));
-  const assistants = threads.filter(t => t.assistant && t.assistantId && isOrdinary(t) && !t.assistantDisabled && t.settledAt === null);
+  const assistants = threads.filter(t => t.assistant && t.assistantId && !t.assistantDisabled && t.settledAt === null);
   const route = draft.route;
   const fixedOwner = !!(current?.creatorId && current.route);
   const owner = route && assistants.find(t => t.id === route.primaryId && t.assistantId === route.assistantId);
   // The threads it can write to: the project's open ones, and the one it writes to now, wherever that is.
-  const targets = threads.filter(t => isOrdinary(t) && t.projectId === draft.projectId && (!fixedOwner || t.id !== current?.creatorId) &&
+  const targets = threads.filter(t => t.projectId === draft.projectId && (!fixedOwner || t.id !== current?.creatorId) &&
     (route || draft.repeat === "idle" ? !t.assistant && t.settledAt === null : t.settledAt === null || t.id === initial.target));
   const next = draftNextRun(draft, Date.now(), current);
   const input = draftInput(draft);

@@ -1,4 +1,3 @@
-import { isOrdinary } from "@shared/privacy";
 import type { NimisApi } from "@shared/types";
 import type { ReplyMemory } from "@shared/memory";
 
@@ -23,15 +22,14 @@ export function watchReplyMemory(
     if (request === revision) show(result);
   }
   const off = api.onEvent(event => {
-    const local = event.type === "thread-updated" && !isOrdinary(event.thread);
-    if ((local && event.thread.id === threadId) || (event.type === "thread-deleted" && event.threadId === threadId)) {
+    if (event.type === "thread-deleted" && event.threadId === threadId) {
       revoked = true;
       clearTimeout(midnight);
       revision++;
       show(null);
       return;
     }
-    if (local || event.type === "assignments-changed" || event.type === "projects-changed" ||
+    if (event.type === "assignments-changed" || event.type === "projects-changed" ||
         event.type === "thread-deleted" || event.type === "resync") void refresh();
   });
   focus.addEventListener("focus", refresh);

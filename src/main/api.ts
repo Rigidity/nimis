@@ -67,14 +67,6 @@ export interface HostServices {
    * process, saves them and resolves with the trace's path (ending .json); the Electron app only.
    */
   recordTrace?: (seconds: number) => Promise<string>;
-  privateTrace?: (step: import("./privateTrace").TraceStep) => Promise<void>;
-  /**
-   * Whether the window may get private threads yet: only once main's trace guard has them, so a
-   * recording never captures one (see privateTrace.ts). Without it (the sandbox), it may.
-   */
-  showPrivate?: () => Promise<boolean>;
-  /** Check before starting the backend profiler. Main also excludes window startup and cleanup. */
-  traceBlocked?: () => boolean;
   /** What speaks replies for Read aloud: Kokoro, or a stand-in in the fake sandbox. */
   readAloud?: ReadAloudEngine;
   /** Remote access to this nimis from paired devices (see remote.ts). */
@@ -164,7 +156,6 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
   const perf = new LoopSampler();
   const codexModels = cachedCodexModels(host.codexModels);
   backend.discoveredCodexModels = codexModels.peek;
-  const showPrivate = async () => (await host.showPrivate?.()) ?? true;
   return {
     listProjects: () => backend.listProjects(),
     addProject: async (path?: string) => {
@@ -187,15 +178,11 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     toggleProjectCollapsed: (id: string) => backend.toggleProjectCollapsed(id),
     reorderProjects: (ids: string[]) => backend.reorderProjects(ids),
 
-    // This table serves this Mac's window, so it includes private threads. RemoteAccess filters what
-    // paired devices get from it (see remote.ts).
-    listThreads: async (projectId?: string) => backend.listThreads(projectId, await showPrivate()),
+    listThreads: (projectId?: string) => backend.listThreads(projectId),
     reorderThreads: (projectId: string, ids: string[]) => backend.reorderThreads(projectId, ids),
-    createThread: async (input: CreateThreadInput) => {
-      // Fails while a performance recording runs, before anything private exists.
-      if (input?.privacy === "private" && host.privateTrace) await host.privateTrace("private");
-      return backend.createThread({ ...input, fromUser: true });
-    },
+    createThread: (input: CreateThreadInput) => backend.createThread({ ...input, fromUser: true }),
+    listPrivateThreads: () => backend.listPrivateThreads(),
+    keepPrivateThread: (threadId: string) => backend.keepPrivateThread(threadId),
     manageAssistant: (id: string, action: Parameters<Backend["manageAssistant"]>[1]) => backend.manageAssistant(id, action),
     createAssistant: (input: CreateAssistantInput) => backend.createAssistant(input),
     inspectReplyMemory: (assistantId, threadId, seq) => backend.inspectReplyMemory(assistantId, threadId, seq),
@@ -238,8 +225,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     renameThread: (threadId: string, title: string) => backend.renameThread(threadId, title),
     regenerateTitle: (threadId: string) => backend.regenerateTitle(threadId),
     regenerateOpenTitles: () => backend.regenerateOpenTitles(),
-    titlingThreads: async () => backend.titlingThreads(await showPrivate()),
-    compactingThreads: async () => backend.compactingThreads(await showPrivate()),
+    titlingThreads: () => backend.titlingThreads(),
+    compactingThreads: () => backend.compactingThreads(),
     settleThread: (threadId: string) => backend.settleThread(threadId),
     unsettleThread: (threadId: string) => backend.unsettleThread(threadId),
     setAutoSettle: (threadId: string, on: boolean) => backend.setAutoSettle(threadId, on),
@@ -262,14 +249,14 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       if (id.startsWith("paired/")) backend.desktops.dismissRemote(id, stamp);
       else backend.desktops.dismiss(id, stamp, true);
     },
-    pendingApprovals: async () => backend.pendingApprovals(await showPrivate()),
+    pendingApprovals: () => backend.pendingApprovals(),
     resolveApproval: (id: string, allow: boolean, message?: string) => backend.resolveApproval(id, allow, message),
     answerQuestion: (id: string, answers: Record<string, string>) => backend.answerQuestion(id, answers),
-    liveTasks: async () => backend.liveTasks(await showPrivate()),
+    liveTasks: () => backend.liveTasks(),
     stopTask: (threadId: string, taskId: string) => backend.stopTask(threadId, taskId),
     backgroundTask: (threadId: string, toolUseId: string) => backend.backgroundTask(threadId, toolUseId),
     openThreadIn: async (threadId: string, target: OpenTarget) => {
-      const thread = backend.getLocalThread(threadId);
+      const thread = backend.getThread(threadId);
       if (!thread) throw new Error("That thread no longer exists.");
       // Until its worktree exists, a worktree thread's cwd is the project's own checkout, which isn't the thread's to open.
       if (thread.workspace === "worktree" && !thread.worktreePath) throw new Error("This thread's worktree hasn't been created.");
@@ -291,7 +278,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       if (!canPreviewText(file)) throw new Error("No text preview for this file.");
       return readTextPreview(file);
     },
-    previewLocalImage: (src: string, threadId: string) => previewLocalImage(src, { home: homedir(), ...backend.localFileRoots() }, () => backend.getLocalThread(threadId)?.cwd),
+    previewLocalImage: (src: string, threadId: string) => previewLocalImage(src, { home: homedir(), ...backend.localFileRoots() }, () => backend.getThread(threadId)?.cwd),
     previewLocalFile: (url: string) => previewLocalFile(url, { home: homedir(), ...backend.localFileRoots() }),
 
     reviewCommits: (id) => backend.reviewCommits(id),
@@ -302,7 +289,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     turnChanges: (threadId) => backend.turnChanges(threadId),
     getChanges: (threadId: string) => backend.getChanges(threadId),
     getFileDiff: (threadId: string, section: ChangeSection, path: string, untracked: boolean) => backend.getFileDiff(threadId, section, path, untracked),
-    changeTotals: async () => backend.changeTotals(await showPrivate()),
+    changeTotals: () => backend.changeTotals(),
     draftCommitPr: (threadId: string, write?: boolean) => backend.draftCommitPr(threadId, write !== false),
     commitAndPr: (threadId: string, request: CommitPrRequest) => backend.commitAndPr(threadId, request),
 
@@ -405,16 +392,13 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     recordPerfTrace: async (seconds: number) => {
       if (!host.recordTrace) throw new Error("Recording a trace is only possible in the Nimis app.");
       if (!Number.isFinite(seconds) || seconds < 1 || seconds > 60) throw new Error("A trace lasts 1 to 60 seconds.");
-      if (host.traceBlocked?.()) throw new Error("Performance recording unavailable.");
       // The trace doesn't name the backend's JavaScript functions, so profile this process alongside it.
-      if (host.privateTrace) await host.privateTrace("record");
       const stopProfile = await startCpuProfile();
       let profile: object = {};
       const path = await host.recordTrace(seconds).finally(async () => {
         profile = await stopProfile();
       });
       writeFileSync(`${path.replace(/\.json$/, "")}-backend.cpuprofile`, JSON.stringify(profile));
-      if (host.privateTrace) await host.privateTrace("finished");
       return path;
     },
   };

@@ -1,10 +1,10 @@
 // Nimis used to keep private conversations in a separate window: text-only Claude chats, and "private
-// assistants" with a manual memory, stored as hidden private rows. Private is now a property of
-// ordinary threads, so at startup each of those rows becomes an ordinary private thread in No project
-// with the same id, title and history. Nothing is copied or deleted: the row is updated in place, an
-// assistant's empty hidden home is removed only after the update is checked, and its memory setting
-// stays until the thread is deleted. A copy of the database is kept from before the first change.
-// A row that fails stays as it was and is tried again at the next start.
+// assistants" with a manual memory, stored as hidden private rows. At startup each of those rows becomes
+// a private thread in No project with the same id, title and history, which waits with any others for the
+// user to keep or delete it (see Backend.listPrivateThreads). Nothing is copied or deleted: the row is
+// updated in place, an assistant's empty hidden home is removed only after the update is checked, and its
+// memory setting stays until the thread is deleted. A copy of the database is kept from before the first
+// change. A row that fails stays as it was and is tried again at the next start.
 
 import { NIMIS_NOTE } from "@shared/watchNote";
 import type { Store } from "./db";
@@ -20,7 +20,7 @@ function quoted(text: string): string {
  */
 export function legacyPrivateSeed(recent: string, memory: string): string {
   // @prompt Former private window thread
-  return `${NIMIS_NOTE} This private thread comes from Nimis's former private window, where Claude answered without tools. This session starts fresh. The quoted messages are history only. Follow the user's latest message.
+  return `${NIMIS_NOTE} This thread comes from Nimis's former private window, where Claude answered without tools. This session starts fresh. The quoted messages are history only. Follow the user's latest message.
 ${memory.trim() ? `Standing instructions the user saved for this conversation (quoted):\n${quoted(memory)}\n` : ""}${recent ? `Recent conversation, oldest first:\n${recent}\nEnd of recent conversation.` : "No earlier messages."}`;
   // @endprompt
 }

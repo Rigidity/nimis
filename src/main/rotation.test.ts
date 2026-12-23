@@ -1324,7 +1324,7 @@ it("inspects only live sources for the exact confirmed reply across a handoff an
   expect(t.backend.inspectReplyMemory("other", t.id, seq)).toBeNull();
   expect(t.backend.inspectReplyMemory(owner.projectId, "other", seq)).toBeNull();
   expect(t.backend.inspectReplyMemory(owner.projectId, t.id, seq - 1)).toBeNull();
-  for (const patch of [{ id: "new" }, { privacy: "private" }, { privacy: "incognito" }, { privacy: "unknown" as typeof owner.privacy }] as const) {
+  for (const patch of [{ id: "new" }, { privacy: "private" }, { privacy: "unknown" as typeof owner.privacy }] as const) {
     vi.spyOn(t.store, "getAssistantThread").mockReturnValueOnce({ ...owner, ...patch });
     expect(inspect()).toBeNull();
   }

@@ -319,7 +319,6 @@ export function withNotifications(handlers: Handlers, notifier: Notifier, opener
       if (!threadId.startsWith("paired/")) return markThreadSeen(threadId);
     },
     listThreads: async (...args) => {
-      // The window's list can wait on main (see BackendService.showPrivate). A pending open follows it.
       const threads = await listThreads(...args);
       opener.threadsRequested();
       return threads;

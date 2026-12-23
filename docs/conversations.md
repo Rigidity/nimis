@@ -20,18 +20,23 @@ In **Schedules → New schedule**, choose **No project**, then a new thread per 
 
 For MCP, pass `project: "@no-project"` to `create_thread` or `list_threads`, and `projectId: "@no-project"` to schedule tools. Use `workspace: "local"`. Projectless destinations always run locally. The selector is reserved. Use the repository ID for any project named `@no-project`. Omitting the project on creation inherits the caller’s project, including a projectless caller. The assistant has its own separate home and must specify a destination. Omitting the filter on listing returns all threads. Tools list only the caller’s own projectless schedules.
 
-## Private threads
+## Private threads from earlier versions
 
-On a new thread choose **Private** next to the other options. A private thread is an ordinary thread in any project or No project, with the tools, model, effort and permissions you pick. It shows in this Mac's sidebar with a lock. Privacy is set when the thread starts and can't be changed.
+Nimis used to have private threads and Incognito conversations. Both are gone. To keep a thread off your other computers, [hide it from them](linked-devices.md#hide-threads-from-other-computers).
 
-Assistants and other threads can't list, read, message or watch it through Nimis, and its own session can't use Nimis's tools. Paired devices and linked Macs don't see it, and it stays out of notifications, search, usage history, assistant memory, schedules, links, forks, storage reports and automatic cleanup. Claude Code's auto-memory, which other sessions in the same folder read, stays off for it. A project that holds private threads can't be removed until they are deleted. Your provider still receives the conversation and may keep the session's transcript, user hooks still run, and tools act on local files as in any thread.
+If an earlier version left private threads, Nimis asks about them on the computer that has them, at launch and from the sidebar until you've answered for each one:
 
-Nimis used to keep private conversations in a separate window. At the first start after upgrading, each one becomes a private thread in No project with its title and history. A former private assistant's manual memory is sent as standing instructions with its next message. A copy of the database from before the move is kept as `nimis.db.before-private-fold`.
+- **Keep** makes it an ordinary thread with its title, history, queued messages, worktree and uncommitted work. Agents and search on that computer can see it, and so can your connected phone. It starts hidden from your other computers. Queued messages wait until you resume them.
+- **Delete** removes the thread, its history and its worktree. A worktree with uncommitted work or commits only it has stays on disk, as does one Git won't remove, and so does a branch with unmerged commits. If the worktree's folder is already gone, its branch stays too.
 
-Finish any performance recording before starting a private thread. While a recording runs, the sidebar leaves existing private threads out. While a private thread exists, and until Nimis restarts after the last one is deleted, performance recording stays off. Paired devices can view live performance statistics but cannot start recordings.
+Until you answer, private threads are withheld from the sidebar, search, agents, your phone and other computers, and they don't run. They aren't cleaned up automatically either. A project that has some can't be removed.
 
-## Incognito
+Conversations from the even older private window are included, in No project. A former private assistant's manual memory is sent as standing instructions with the next message.
 
-Press **Command-Shift-N** in the main desktop window, or select **Incognito…** on a new thread, to open a temporary conversation. It covers the main window until you select **Close and discard**, press Command-W or close the window. Threads opened from notifications wait behind it until it closes. Stop dictation or end a hands-free conversation before opening it. This requires the built desktop interface (the packaged app or local preview). The development server and paired clients do not offer this shortcut. The selected default model must be on the bundled list. Claude uses `ANTHROPIC_API_KEY` and Codex uses `OPENAI_API_KEY`. API charges may apply. Text and pasted images go to the provider, which may retain them. You can optionally include an ordinary assistant’s instructions on the first send. Assistant history and memory stay off.
+**Copies of the database.** Nimis copies its database before some updates, for example as `nimis.db.before-private-fold`. Such a copy can still hold private conversations, including ones you delete now. Nimis lists these files when it asks, and never deletes them. Delete them yourself if you don't want them.
 
-Only this device can access the session through Nimis. Closing ends it permanently and starts temporary file cleanup. Nimis retries interrupted cleanup at startup. Unrestricted tools in other sessions can still access local files. Finish performance recording before opening Incognito. Paired devices can view live performance statistics but cannot start recordings.
+Going back to a version that had private threads shows the unanswered ones there again. Kept ones stay ordinary, and a version from before **Hide from other computers** shows them on linked computers. Incognito never saved conversations, so one that's open when Nimis restarts for the update ends there and can't be brought back. Finish or copy it first. Nimis deletes any temporary files it left at the next start.
+
+## Performance recordings
+
+Open the performance monitor from the command palette and select **Trace 10 s** to record what Nimis is doing, in the desktop app or on a paired phone. One recording runs at a time. The files stay on the computer that made them, and a phone only gets the path. A trace covers everything Nimis does meanwhile, so check it before sharing.

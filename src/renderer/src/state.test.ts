@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { Project, Thread } from "@shared/types";
 import { showError } from "./errors";
 import { drafts } from "./drafts";
+import { localWindow } from "./localWindow";
 import { useAssistantTracking, useBackendState, useLiveTasks, useThreadQueue } from "./state";
 
 // Run one mount and inspect state again after promise jobs drain. The actual
@@ -25,6 +26,7 @@ vi.mock("react", async importOriginal => ({
   useRef: (current: unknown) => ({ current }),
 }));
 vi.mock("./errors", () => ({ showError: vi.fn() }));
+vi.mock("./localWindow", () => ({ localWindow: vi.fn(() => true) }));
 vi.mock("./drafts", () => ({ drafts: { prune: vi.fn(), discardThread: vi.fn() } }));
 
 afterEach(() => {
@@ -62,6 +64,7 @@ function mount() {
     reorderProjects: vi.fn(async () => {}),
     reorderThreads: vi.fn(async () => {}),
     listTemplates: vi.fn(async (): Promise<unknown[]> => []),
+    listPrivateThreads: vi.fn(async (): Promise<unknown> => ({ threads: [], unread: 0, copies: [] })),
   };
   vi.stubGlobal("window", { nimis: api });
   function render() {
@@ -120,6 +123,44 @@ it("replays approval requests once and removes even unseen resolved and deleted 
   read.resolve([{ id: "done" }, request, { id: "old", threadId: "gone" }, { id: "keep" }]);
   await drain();
   expect(render().approvals).toEqual([request, { id: "keep" }, { id: "new" }]);
+});
+
+it("keeps what was typed in a private thread that waits for an answer, and drops nothing when it can't tell", async () => {
+  const { api, render, emit } = mount();
+  api.listThreads.mockResolvedValue([{ id: "t" }]);
+  api.listPrivateThreads.mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ threads: [{ id: "withheld" }], unread: 0, copies: [] });
+  render();
+  await drain();
+  expect(drafts.prune).not.toHaveBeenCalled();
+  emit({ type: "resync" });
+  await drain();
+  expect(drafts.prune).toHaveBeenCalledExactlyOnceWith(new Set(["t", "withheld"]), new Set());
+});
+
+it("drops nothing by an outdated list while it asks about private threads", async () => {
+  const { api, render, emit } = mount();
+  const asked = delayed<unknown>();
+  const threads = delayed<unknown[]>();
+  api.listPrivateThreads.mockReturnValueOnce(asked.promise);
+  render();
+  await drain();
+  api.listThreads.mockReturnValueOnce(threads.promise);
+  emit({ type: "resync" });
+  asked.resolve({ threads: [], unread: 0, copies: [] });
+  await drain();
+  expect(drafts.prune).not.toHaveBeenCalled();
+  threads.resolve([{ id: "new" }]);
+  await drain();
+  expect(drafts.prune).toHaveBeenCalledExactlyOnceWith(new Set(["new"]), new Set());
+});
+
+it("doesn't ask about private threads on a paired device, which is refused", async () => {
+  vi.mocked(localWindow).mockReturnValueOnce(false);
+  const { api, render } = mount();
+  render();
+  await drain();
+  expect(api.listPrivateThreads).not.toHaveBeenCalled();
+  expect(drafts.prune).toHaveBeenCalledOnce();
 });
 
 it("prunes only against reconciled membership after both reads and a superseding project save", async () => {

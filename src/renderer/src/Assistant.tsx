@@ -14,7 +14,6 @@ import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import { showError } from "./errors";
 import { timeAgoPhrase } from "./time";
-import { isOrdinary } from "@shared/privacy";
 import { AssistantBrowserProfileRow } from "./AssistantBrowserProfileRow";
 import { AssistantAccounts } from "./AssistantAccounts";
 import { ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
@@ -103,8 +102,8 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
         setCreating(false);
       }
     };
-    // Its integrations, on the Mac or a paired phone. A private assistant's stay hidden.
-    const ownHome = isOrdinary(assistant) && homeId === assistant.assistantId ? homeId : undefined;
+    // Its integrations, on the Mac or a paired phone.
+    const ownHome = homeId === assistant.assistantId ? homeId : undefined;
     const erasure = "Erases the Nimis conversation, queue, watches, checklist, personal preferences and memory except holds. Disconnects managed MCP accounts. Reconnect to use them. Other threads and projects keep running.";
     const startNew = async () => {
       setCreating(true);

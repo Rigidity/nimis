@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { describeUsageStop, type PlanUsage, USAGE_REFRESH_NOTES, usageStopFor } from "@shared/types";
 import { resetFakeUsage } from "../sandbox/fakeRunner";
 import { FakeTitler } from "../sandbox/fakeTitler";
-import { holdNextTurn, makeBackend, makeProject, waitFor } from "../test/helpers";
+import { withhold, holdNextTurn, makeBackend, makeProject, waitFor } from "../test/helpers";
 import { Backend } from "./backend";
 import { nimisMcp } from "./mcp";
 
@@ -132,11 +132,14 @@ describe("stopping all work at a weekly usage threshold", () => {
   it("stops a private thread's session too", async () => {
     const t = await makeProject();
     await t.backend.updateSettings({ usageStopPercent: 40 });
-    const held = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local", privacy: "private", fromUser: true });
-    await waitFor(() => t.backend.pendingApprovals(true).length === 1, "the approval request");
+    const held = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local", fromUser: true });
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
+    const [{ id: approval }] = t.backend.pendingApprovals();
+    withhold(t.store, held.id);
+    expect(t.backend.approvalThread(approval)).toBe(held.id);
     await t.backend.createThread({ projectId: t.project.id, prompt: "burn", workspace: "local", permissionMode: "bypassPermissions" });
     await waitFor(() => t.statusOf(held.id) === "idle", "the private thread to stop");
-    expect(t.backend.pendingApprovals(true)).toEqual([]);
+    expect(t.backend.approvalThread(approval)).toBeUndefined();
     expect(t.backend.getEvents(held.id).at(-1)!.event).toMatchObject({ kind: "error", text: expect.stringMatching(STOPPED) });
     await t.backend.shutdown();
   });

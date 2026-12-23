@@ -1,27 +1,19 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { viaHttp } from "./httpBridge";
+import { localWindow } from "./localWindow";
 
-const { listening } = vi.hoisted(() => ({ listening: { conversation: null as string | null, dictation: false } }));
-vi.mock("./conversation", () => ({ conversationThread: () => listening.conversation }));
-vi.mock("./voice", () => ({ dictating: () => listening.dictation }));
-vi.mock("./httpBridge", () => ({ viaHttp: () => false }));
-const { incognitoOpener } = await import("./localWindow");
-
+vi.mock("./httpBridge", () => ({ viaHttp: vi.fn() }));
 afterEach(() => vi.unstubAllGlobals());
 
-it("opens Incognito only in the desktop app, and never over a page still listening to the microphone", async () => {
-  const openIncognito = vi.fn().mockResolvedValue(undefined);
-  vi.stubGlobal("window", { openIncognito });
-  vi.stubGlobal("location", { protocol: "http:" });
-  expect(incognitoOpener()).toBeUndefined();
-  vi.stubGlobal("location", { protocol: "file:" });
-  const open = incognitoOpener()!;
-  await open();
-  expect(openIncognito).toHaveBeenCalledOnce();
-  for (const state of [{ conversation: "thread", dictation: false }, { conversation: null, dictation: true }]) {
-    Object.assign(listening, state);
-    await expect(open()).rejects.toThrow("Stop dictation or end the hands-free conversation");
-  }
-  expect(openIncognito).toHaveBeenCalledOnce();
-  vi.stubGlobal("window", {});
-  expect(incognitoOpener()).toBeUndefined();
+it("is the desktop app or a sandbox's own page, never a paired device's", () => {
+  const page = (http: boolean, meta: string | null) => {
+    vi.mocked(viaHttp).mockReturnValue(http);
+    vi.stubGlobal("location", { origin: "http://mac:4780" });
+    vi.stubGlobal("document", { querySelector: () => meta === null ? null : { content: meta } });
+    return localWindow();
+  };
+  expect(page(false, null)).toBe(true);
+  expect(page(true, "http://mac:4780")).toBe(true);
+  expect(page(true, null)).toBe(false);
+  expect(page(true, "http://127.0.0.1:4943")).toBe(false);
 });

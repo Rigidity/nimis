@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { defaultAttentionRules } from "@shared/attention";
 import { CODING_PRESET_VERSION } from "@shared/assistantPreset";
 import { isOrdinary, localEvent } from "@shared/privacy";
-import { guardsTellCaseApart, makeBackend, makeProject, sh, tempDir, waitFor, legacyPrivateAssistant } from "../test/helpers";
+import { insertPrivate, guardsTellCaseApart, makeBackend, makeProject, sh, tempDir, waitFor, legacyPrivateAssistant } from "../test/helpers";
 import { MIGRATIONS, Store } from "./db";
 import { memoryContext } from "./memory";
 import { nimisMcp } from "./mcp";
@@ -25,7 +25,7 @@ describe("local-only conversations", () => {
     const seed = new Store(file);
     seed.insertProject({ id: "p", name: "visible project", path: "/p", setupScript: "", createdAt: 0 });
     seed.insertThread(row);
-    seed.insertThread({ ...row, id: "hidden", title: secret, privacy: "private" });
+    insertPrivate(seed, { ...row, id: "hidden", title: secret });
     legacyPrivateAssistant(seed, secret);
     seed["db"].close();
 
@@ -52,23 +52,24 @@ describe("local-only conversations", () => {
     db.close();
   });
 
-  it("keeps visible positions independent of interleaved private inserts and moves", () => {
+  it("keeps visible positions whole and gapless around a private thread's, wherever that is", () => {
     const store = new Store(join(tempDir(), "db"));
     store.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });
     const first = store.insertThread(row);
-    const hidden = store.insertThread({ ...row, id: "hidden", privacy: "private" });
-    // A private thread sits at a fraction, so ordinary positions stay whole and gapless.
-    expect(hidden.position).toBe(first.position - 0.5);
+    // Where an earlier Nimis put them: at fractions, some above every other thread.
+    for (const [id, position] of [["hidden", -0.5], ["top", -7.5]] as const) {
+      insertPrivate(store, { ...row, id });
+      store["db"].prepare("UPDATE threads SET position = ? WHERE id = ?").run(position, id);
+    }
+    const at = (id: string) => store.getThread(id)!.position;
     const second = store.insertThread({ ...row, id: "second" });
     expect(second.position).toBe(first.position - 1);
-    const at = (id: string) => store.getThread(id)!.position;
-    expect(at(second.id) < at(hidden.id) && at(hidden.id) < at(first.id)).toBe(true);
-    store.moveThreadToTop(hidden.id);
-    store.moveThreadToTop(hidden.id);
-    expect(at(hidden.id)).toBeLessThan(at(second.id));
     store.moveThreadToTop(first.id);
     expect(at(first.id)).toBe(second.position - 1);
-    expect(at(first.id) < at(hidden.id) && at(hidden.id) < at(second.id)).toBe(true);
+    expect([at("hidden"), at("top")]).toEqual([-0.5, -7.5]);
+    // Kept, it goes above them.
+    store.keepPrivate("hidden", 1);
+    expect(store.listThreads("p").map(t => t.id)).toEqual(["hidden", first.id, "second"]);
     store["db"].close();
   });
 
@@ -80,10 +81,9 @@ describe("local-only conversations", () => {
     old["db"].close();
     const store = new Store(file);
     expect(isOrdinary(store.getThread(row.id)!)).toBe(true);
-    expect(() => store.insertThread({ ...row, id: "invalid", assistant: true, privacy: "private" })).toThrow(/assistant home/);
     expect(store.getProject("p")).toBeDefined();
     const home = store.insertProject({ id: "home", name: secret, path: "/home", assistant: true, setupScript: "", createdAt: 0 });
-    const t = store.insertThread({ ...row, projectId: "home", assistant: true, id: "hidden", title: secret, privacy: "private", sessionId: "s" });
+    const t = insertPrivate(store, { ...row, projectId: "home", assistant: true, id: "hidden", title: secret, sessionId: "s" });
     const { seq } = store.appendEvent(t.id, { kind: "user", text: secret });
     for (const thread of [t, row]) {
       store.insertCodexRequest(thread.id, { turnId: "turn", input: 1, output: 1, cached: 0, reasoning: 0, cumulative: 2 }, 1);
@@ -118,16 +118,19 @@ describe("local-only conversations", () => {
     expect(() => next.deleteProject("home")).toThrow();
     expect(() => next.insertThread({ ...row, id: "child", parentId: t.id })).toThrow();
     expect(() => next.setWatch(row.id, t.id, ["finished"], 0)).toThrow();
-    expect(() => next.updateThread(t.id, { privacy: "ordinary" })).toThrow();
+    for (const id of [t.id, row.id]) expect(() => next.updateThread(id, { privacy: "ordinary" } as never)).toThrow(/keepPrivate/);
+    // Nor does keeping one that's still in a former private assistant's home.
+    expect(next.keepPrivate(t.id, 1)).toBeUndefined();
+    expect(next.isLocalOnly(t.id)).toBe(true);
     for (const privacy of ["unknown", null, "incognito"] as never[]) {
       expect(isOrdinary({ privacy })).toBe(false);
-      expect(() => next.insertThread({ ...row, id: "invalid", privacy })).toThrow(/privacy/);
+      expect(() => next.insertThread({ ...row, id: "invalid", privacy })).toThrow(/can't be created/);
       expect(next.getThread("invalid")).toBeUndefined();
     }
     next["db"].close();
   });
 
-  it.each(["fresh", "legacy", "identity"])("keeps mixed homes separate across upgrades and primary replacement (%s)", schema => {
+  it.each(["fresh", "legacy", "identity"])("keeps mixed homes separate across upgrades (%s)", schema => {
     const file = join(tempDir(), "db");
     const before = (name: string) => MIGRATIONS.findIndex(m => m.includes("ADD COLUMN " + name));
     expect(before("idle_check_at")).toBeGreaterThanOrEqual(0);
@@ -145,24 +148,19 @@ describe("local-only conversations", () => {
 
     const store = new Store(file);
     const home = store.insertProject({ id: "local", name: secret, path: "/local", assistant: true, setupScript: "", createdAt: 1 });
-    const local = store.insertThread({ ...row, projectId: home.id, cwd: home.path, id: "hidden", assistant: true, privacy: "private" });
-    store.setSetting("assistantUpdates", { assistantId: local.id, projects: { [local.id]: {}, main: {} } });
-    const replacement = store.replaceAssistant(local, "/moved", true, () => {})!;
-    expect(replacement).toMatchObject({ assistantId: home.id, privacy: "private" });
+    const local = insertPrivate(store, { ...row, projectId: home.id, cwd: home.path, id: "hidden", assistant: true });
     store["db"].close();
 
     const next = new Store(file);
     expect(next.getAssistantThread()).toMatchObject({ id: row.id, assistantId: "main" });
     expect(next.getAssistantThread("main")).toEqual(next.getAssistantThread());
     expect(next.listEvents(row.id)[0].event).toMatchObject({ text: "ordinary history" });
-    expect(next.getValue("assistantUpdates")).toEqual({ assistantId: "", projects: { main: {} } });
-    expect(next.getThread(replacement.id)?.assistantId).toBe(home.id);
-    for (const id of [home.id, local.id, replacement.id, "stale", ""]) {
+    expect(next.getThread(local.id)?.assistantId).toBe(home.id);
+    for (const id of [home.id, local.id, "stale", ""]) {
       expect(next.getAssistantHome(id)).toBeUndefined();
       expect(next.getAssistantThread(id)).toBeUndefined();
     }
     next.deleteThread(row.id);
-    expect(() => next.insertThread({ ...row, projectId: "main", assistant: true, privacy: "private" })).toThrow(/non-default/);
     expect(next.getAssistantThread()).toBeUndefined();
     expect(next.getAssistantHome()?.id).toBe("main");
     next["db"].close();
@@ -171,7 +169,7 @@ describe("local-only conversations", () => {
   it("keeps voice, role dispatch and memory on ordinary homes without rerouting hidden or stale destinations", async () => {
     const { backend, store, dir, project } = await makeProject({ backend: { assistantUpdatesPollMs: 0 } });
     const home = store.insertProject({ id: "hidden-home", name: secret, path: join(dir, "hidden"), assistant: true, setupScript: "", createdAt: 0 });
-    const hidden = store.insertThread({ ...row, projectId: home.id, id: "hidden", cwd: home.path, title: secret, assistant: true, privacy: "private" });
+    const hidden = insertPrivate(store, { ...row, projectId: home.id, id: "hidden", cwd: home.path, title: secret, assistant: true });
     store.appendEvent(hidden.id, { kind: "user", text: secret });
     const attentionRules = { [home.id]: defaultAttentionRules };
     await expect(backend.updateSettings({ attentionRules })).rejects.toThrow(/unavailable/);
@@ -196,7 +194,6 @@ describe("local-only conversations", () => {
     for (const privacy of ["private", "incognito", "unknown"]) {
       const input = { privacy, folder: join(dir, "unsupported") };
       await expect(backend.createAssistant(input)).rejects.toThrow(/unavailable/);
-      // Only the user's own window starts a private thread (see api.ts).
       await expect(backend.createThread({ ...input, projectId: project.id, workspace: "local", prompt: secret } as never)).rejects.toThrow(/unavailable/);
       expect(existsSync(input.folder)).toBe(false);
     }
@@ -250,7 +247,7 @@ describe("local-only conversations", () => {
     const alias = join(dir, "alias");
     symlinkSync(path, alias, "dir");
     store.insertProject({ id: "hidden", assistant: true, path, name: secret, setupScript: "", createdAt: 0 });
-    store.insertThread({ ...row, id: "hidden-thread", projectId: "hidden", cwd: path, assistant: true, privacy: "private" });
+    insertPrivate(store, { ...row, id: "hidden-thread", projectId: "hidden", cwd: path, assistant: true });
     const first = await backend.createAssistant({});
     const profile = { name: "Research", instructions: "Summarize" };
     for (const folder of [alias, join(alias, "nested"), ...(guardsTellCaseApart ? [] : [join(dir, "PRIVATE")])]) {
@@ -282,7 +279,7 @@ describe("local-only conversations", () => {
     const path = join(dir, "private");
     sh(dir, "init", "-q", path);
     store.insertProject({ id: "hidden", assistant: true, path, name: secret, setupScript: "", createdAt: 0 });
-    store.insertThread({ ...row, projectId: "hidden", cwd: path, assistant: true, privacy: "private" });
+    insertPrivate(store, { ...row, projectId: "hidden", cwd: path, assistant: true });
     const alias = join(dir, "default");
     symlinkSync(path, alias, "dir");
     store.insertProject({ id: "main", defaultAssistant: true, path: alias, name: "Main", setupScript: "", createdAt: 1 });
@@ -300,7 +297,7 @@ describe("local-only conversations", () => {
         saved = join(dir, "alias");
         symlinkSync(path, saved, "dir");
       } else if (privacy === "private" && spelling === "case") saved = path.slice(0, -7) + "PRIVATE";
-      store.insertThread({ ...row, id: privacy, privacy, projectId: project.id, workspace: "worktree", cwd: saved, worktreePath: saved });
+      (privacy === "private" ? insertPrivate : (s: Store, t: Parameters<Store["insertThread"]>[0]) => s.insertThread(t))(store, { ...row, id: privacy, projectId: project.id, workspace: "worktree", cwd: saved, worktreePath: saved });
       // While it exists, another spelling is another folder where case matters. Once it's gone, nobody can tell.
       if (privacy === "private" && !(spelling === "case" && guardsTellCaseApart)) {
         expect(await backend.listDiskWorktrees()).toEqual([]);
@@ -321,7 +318,7 @@ describe("local-only conversations", () => {
     const add = (name: string, branch: string) => sh(repo, "worktree", "add", "-q", "-b", "test/" + branch, join(folder, name));
     const hasOrphans = () => backend.getStorage({ all: true }).buckets.some(b => b.id === "orphans");
     add("work", "private");
-    store.insertThread({ ...row, privacy: "private", projectId: project.id, workspace: "worktree", cwd: path, worktreePath: path });
+    insertPrivate(store, { ...row, projectId: project.id, workspace: "worktree", cwd: path, worktreePath: path });
     expect(hasOrphans()).toBe(false);
     add("WORK", "ordinary");
     expect(hasOrphans()).toBe(true);
@@ -343,7 +340,7 @@ describe("local-only conversations", () => {
     sh(repo, "worktree", "add", "-q", "-b", "test/private", path);
     mkdirSync(dirname(alias), { recursive: true });
     symlinkSync(path, alias, "dir");
-    store.insertThread({ ...row, id: "hidden", privacy: "private", projectId: project.id, workspace: "worktree", cwd: path, worktreePath: path });
+    insertPrivate(store, { ...row, id: "hidden", projectId: project.id, workspace: "worktree", cwd: path, worktreePath: path });
     store.insertThread({ ...row, projectId: project.id, workspace: "worktree", cwd: alias, worktreePath: alias });
     await expect(backend.deleteThread(row.id, true)).rejects.toThrow(/in use/);
     expect(existsSync(join(path, "README.md"))).toBe(true);
@@ -368,7 +365,7 @@ describe("local-only conversations", () => {
     expect(store.getThread("first")).toBeUndefined();
     add("second", true);
     add("other", false);
-    store.insertThread({ ...row, id: "hidden", privacy: "private", projectId: project.id, cwd: join(worktreesDir, "hidden") });
+    insertPrivate(store, { ...row, id: "hidden", projectId: project.id, cwd: join(worktreesDir, "hidden") });
     const linux = process.platform === "linux";
     expect(await branches()).toEqual(linux ? ["test/second"] : ["test/other", "test/second"]);
     if (!linux) return;
@@ -383,7 +380,7 @@ describe("local-only conversations", () => {
     sh(repo, "worktree", "add", "-q", "-b", "test/inner", join(folder, "inner"));
     const hasOrphans = () => backend.getStorage({ all: true }).buckets.some(b => b.id === "orphans");
     expect(hasOrphans()).toBe(true);
-    store.insertThread({ ...row, privacy: "private", projectId: project.id, cwd: guardsTellCaseApart ? folder : folder.slice(0, -4) + "REPO" });
+    insertPrivate(store, { ...row, projectId: project.id, cwd: guardsTellCaseApart ? folder : folder.slice(0, -4) + "REPO" });
     expect(hasOrphans()).toBe(false);
   });
 
@@ -393,7 +390,7 @@ describe("local-only conversations", () => {
     sh(repo, "worktree", "add", "-q", "-b", "test/private", path);
     const alias = join(dir, "checkout");
     symlinkSync(path, alias, "dir");
-    store.insertThread({ ...row, privacy: "private", projectId: project.id, workspace: "worktree", cwd: alias, worktreePath: alias });
+    insertPrivate(store, { ...row, projectId: project.id, workspace: "worktree", cwd: alias, worktreePath: alias });
     store.insertThread({ ...row, projectId: project.id, id: "visible" });
     await expect(backend.removeProject(project.id)).rejects.toThrow();
     expect(store.getThread("visible")).toBeDefined();
@@ -405,26 +402,20 @@ describe("local-only conversations", () => {
     sh(repo, "worktree", "add", "-q", "-b", "test/outer", outer);
     store.insertThread({ ...row, projectId: project.id, id: "outer", workspace: "worktree", cwd: outer, worktreePath: outer });
     mkdirSync(join(outer, "inner"));
-    store.insertThread({ ...row, projectId: project.id, id: "inner", privacy: "private", cwd: join(outer, "inner") });
+    insertPrivate(store, { ...row, projectId: project.id, id: "inner", cwd: join(outer, "inner") });
     await expect(backend.deleteThread("outer", true)).rejects.toThrow(/in use/);
     expect(existsSync(outer)).toBe(true);
     store.insertProject({ id: "home", name: secret, path: join(dir, "home"), assistant: true, setupScript: "", createdAt: 0 });
-    store.insertThread({ ...row, id: "assistant", assistant: true, projectId: "home", privacy: "private" });
+    insertPrivate(store, { ...row, id: "assistant", assistant: true, projectId: "home" });
     expect(localEvent({ type: "project-collapse-changed", projectId: "home", collapsed: true }, store)).toBe(true);
   });
 
-  it.each([true, false])("gives the window the private queue and blocks private MCP callers (assistant %s)", async assistant => {
+  it.each([true, false])("blocks private MCP callers, and tools from a private thread's queue (assistant %s)", async assistant => {
     const { store, backend, project, dir } = await makeProject();
     const home = assistant ? store.insertProject({ id: "home", name: secret, path: join(dir, "home"), assistant, setupScript: "", createdAt: 0 }) : project;
-    const t = store.insertThread({ ...row, id: "hidden", projectId: home.id, assistant, privacy: "private" });
+    const t = insertPrivate(store, { ...row, id: "hidden", projectId: home.id, assistant });
     const ordinary = store.insertThread({ ...row, projectId: project.id });
     store.enqueue({ id: "draft", threadId: t.id, text: secret, fromUser: true, attachments: [], createdAt: 1 });
-    store.setViewed(t.id, secret, "snapshot");
-    store.setViewed(ordinary.id, "visible.ts", "snapshot");
-    // This Mac's window reads and edits a private thread like any other; tools and paired devices can't.
-    expect(backend.viewedPaths(t.id)).toEqual([secret]);
-    expect(backend.viewedPaths(ordinary.id)).toEqual(["visible.ts"]);
-    expect(backend.getQueue(t.id).items.map(m => m.text)).toEqual([secret]);
     for (const name of ["get_queue", "remove_queued"] as const) {
       const result = await nimisMcp(backend, ordinary.id).call(name, { threadId: t.id, messageId: "draft", revision: "x" });
       expect(result).toMatchObject({ isError: true, content: [{ text: name === "get_queue" ? THREAD_UNAVAILABLE : "Thread unavailable." }] });
@@ -432,8 +423,6 @@ describe("local-only conversations", () => {
       if (name === "get_queue") expect(await nimisMcp(backend, ordinary.id).call(name, { threadId: "missing" })).toEqual(result);
     }
     expect(store.getQueued("draft")?.text).toBe(secret);
-    backend.removeQueuedMessage("draft");
-    expect(store.getQueued("draft")).toBeUndefined();
     for (const caller of [ordinary, t]) {
       const tools = nimisMcp(backend, caller.id);
       const list = tools.server().tools.find(x => x.name === "list_projects")!;
@@ -445,10 +434,10 @@ describe("local-only conversations", () => {
     }
   });
 
-  it.each([true, false])("keeps both MCP dispatch paths and desktop reads and controls outside the private conversation (assistant %s)", async assistant => {
+  it.each([true, false])("keeps both MCP dispatch paths and paired desktops outside the private conversation (assistant %s)", async assistant => {
     const { store, backend, project } = await makeProject();
     const self = store.insertThread({ ...row, projectId: project.id, assistant });
-    const t = store.insertThread({ ...self, assistant: false, id: "hidden", title: secret, privacy: "private" });
+    const t = insertPrivate(store, { ...self, assistant: false, id: "hidden", title: secret });
     const event = store.appendEvent(t.id, { kind: "user", text: secret });
     expect(localEvent({ type: "thread-event", event }, store)).toBe(true);
     const tools = nimisMcp(backend, self.id);

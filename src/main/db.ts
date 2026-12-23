@@ -5,7 +5,9 @@ import { parseSenderNote } from "@shared/threadRefs";
 import { prIdentity } from "@shared/workDecision";
 import type { TurnSnapshot } from "./turnSnapshots";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, renameSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { replyText as eventReplyText } from "@shared/types";
 import { DatabaseSync } from "node:sqlite";
 import { DEFAULT_PROVIDER, isProviderId, type ProviderId } from "@shared/providers";
@@ -1486,8 +1488,9 @@ export const promptStart = (text: string) => text.trim().split("\n", 1)[0].slice
 export class Store {
   private db: DatabaseSync;
 
-  // Immutable for the lifetime of an id. Keep deleted ids until shutdown so late
-  // events (including deletion itself) never reveal them to connected devices.
+  // Nimis used to have private threads. Those left are withheld from everything but the lifecycle until
+  // the user keeps them (see keepPrivate) or deletes them. Keep deleted ids until shutdown so late
+  // events (including deletion itself) never reveal them.
   private readonly localIds = new Set<string>();
   private readonly privateHomes = new Set<string>();
 
@@ -1529,12 +1532,7 @@ export class Store {
     return event?.kind === "tool-results" ? event.results.find(r => r.toolId === toolId)?.text : undefined;
   }
 
-  /** Whether this process has seen a private thread, including one deleted since. */
-  hasLocalThreads(): boolean {
-    return this.localIds.size > 0;
-  }
-
-  /** Cleanup must protect hidden checkouts without listing their owners. */
+  /** Cleanup must protect withheld checkouts without listing their owners. */
   protectedFolders(except?: string): string[] {
     if (!this.localIds.size && !this.privateHomes.size) return [];
     // A private thread working in its project's own folder doesn't protect the project.
@@ -1657,56 +1655,12 @@ export class Store {
     this.reorder("projects", "private_home = 0 AND id != ?", [NO_PROJECT], ids);
   }
 
-  /**
-   * Puts these threads of one project in this order. Its ordinary threads not listed keep their place
-   * after them. Ordinary threads take whole, gapless positions that reveal nothing about private ones.
-   * Each private thread sits at a fraction just above an ordinary one: the next listed after it, or the
-   * one it sat above when it isn't listed (only this Mac's window lists private threads).
-   */
+  /** Puts these threads of one project in this order. Its threads not listed keep their place after them. */
   reorderThreads(projectId: string, ids: string[]): void {
-    const rows = this.db.prepare("SELECT id, privacy FROM threads WHERE project_id = ? ORDER BY position, created_at").all(projectId) as Row[];
-    const ordinary = rows.filter(r => r.privacy === "ordinary").map(r => String(r.id));
-    const known = new Set(ordinary);
-    const listed = [...new Set(ids.filter(id => known.has(id)))];
-    const chosen = new Set(listed);
-    const order = [...listed, ...ordinary.filter(id => !chosen.has(id))];
-    const position = new Map(order.map((id, i) => [id, i + 1]));
-    const hidden = new Set(rows.filter(r => r.privacy === "private").map(r => String(r.id)));
-    const groups = new Map<string | null, string[]>();
-    const placed = new Set<string>();
-    const add = (id: string, above: string | null) => {
-      if (placed.has(id)) return;
-      placed.add(id);
-      groups.set(above, [...(groups.get(above) ?? []), id]);
-    };
-    /** Each private id with the ordinary thread that follows it in `sequence`, starting from `last`. */
-    const followers = (sequence: string[], last: string | null) => {
-      const found: [string, string | null][] = [];
-      let next = last;
-      for (const id of [...sequence].reverse()) {
-        if (known.has(id)) next = id;
-        else if (hidden.has(id)) found.unshift([id, next]);
-      }
-      return found;
-    };
-    for (const [id, above] of followers(ids, order[listed.length] ?? null)) add(id, above);
-    for (const [id, above] of followers(rows.map(r => String(r.id)), null)) add(id, above);
-    const set = this.db.prepare("UPDATE threads SET position = ? WHERE id = ?");
-    this.db.exec("BEGIN");
-    try {
-      order.forEach((id, i) => set.run(i + 1, id));
-      for (const [above, group] of groups) {
-        const top = above === null ? order.length + 1 : position.get(above)!;
-        group.forEach((id, i) => set.run(top - 1 + (i + 1) / (group.length + 1), id));
-      }
-      this.db.exec("COMMIT");
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
-    }
+    this.reorder("threads", "project_id = ? AND privacy = 'ordinary'", [projectId], ids);
   }
 
-  private reorder(table: "projects" | "queued_messages", where: string, params: string[], ids: string[]): void {
+  private reorder(table: "projects" | "threads" | "queued_messages", where: string, params: string[], ids: string[]): void {
     const listed = new Set(ids);
     const existing = (this.db.prepare(`SELECT id FROM ${table} WHERE ${where} ORDER BY position, created_at`).all(...params) as Row[]).map(
       (r) => r.id as string,
@@ -1738,7 +1692,7 @@ export class Store {
 
   assertRemovable(id: string): void {
     if (this.isPrivateHome(id) || (this.localIds.size && this.db.prepare("SELECT 1 FROM threads WHERE project_id = ? AND privacy IS NOT 'ordinary'").get(id))) {
-      throw new Error("Delete this project's private threads before removing it.");
+      throw new Error("Answer what to do with this project's private threads before removing it.");
     }
   }
 
@@ -1767,9 +1721,9 @@ export class Store {
   }
 
   /**
-   * Shared discovery leaves private threads out, so assistants, paired devices and automations never
-   * enumerate them. Only this Mac's window and the thread lifecycle (recovery, cleanup, worktree
-   * names) pass `includePrivate`. Rows the former private window left stay out until they're folded.
+   * Leaves withheld private threads out, so nothing enumerates them. Only the thread lifecycle (recovery,
+   * worktree names) and the question what to do with them pass `includePrivate`. Rows the former private
+   * window left stay out until they're folded.
    */
   listThreads(projectId?: string, includePrivate = false): Thread[] {
     // Historical databases without the privacy migration have no local IDs.
@@ -1837,7 +1791,7 @@ export class Store {
   }
 
   /**
-   * Makes one of the window's threads an ordinary private thread in No project: same id, title and
+   * Makes one of the window's threads a withheld private thread in No project: same id, title and
    * history, running in `cwd`, with `seed` ahead of its next message. An assistant's empty hidden
    * home goes too. All or nothing, and checked before anything is removed.
    */
@@ -1869,6 +1823,62 @@ export class Store {
     if (removedHome !== null) this.privateHomes.delete(removedHome);
   }
 
+  /**
+   * The user's answer to keep a withheld private thread: it becomes an ordinary one, hidden from other
+   * computers. Its messages join search, and a settled one waits its full time again before cleanup, which
+   * never took private threads. All or nothing. Returns undefined if it isn't one.
+   */
+  keepPrivate(id: string, now: number): Thread | undefined {
+    if (!this.isLocalOnly(id)) return undefined;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const kept = this.db.prepare(`UPDATE threads SET privacy = 'ordinary', hide_from_computers = 1,
+        settled_at = CASE WHEN settled_at IS NULL THEN NULL ELSE ? END WHERE id = ? AND privacy = 'private' AND NOT (${LEGACY_PRIVATE})`).run(now, id);
+      if (kept.changes !== 1) {
+        this.db.exec("ROLLBACK");
+        return undefined;
+      }
+      // Numbered before every other message: search looks at the highest numbers first, as the most recent.
+      const { first } = this.db.prepare("SELECT coalesce(min(id), 1) AS first FROM message_text").get() as { first: number };
+      this.db.prepare(`INSERT INTO message_text (id, thread_id, seq, text)
+        SELECT ? - row_number() OVER (ORDER BY seq DESC), thread_id, seq, text
+        FROM (SELECT thread_id, seq, ${replyText("events.json")} AS text FROM events WHERE thread_id = ?)
+        WHERE trim(text, char(32, 9, 10, 13)) <> ''`).run(first, id);
+      this.moveThreadToTop(id);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    this.hiddenIds = undefined;
+    this.localIds.delete(id);
+    return this.getThread(id);
+  }
+
+  /**
+   * The copies of the database Nimis made before earlier upgrades (see backUp) that hold private threads.
+   * Nimis never deletes them, so the user is told. One it can't read counts.
+   */
+  privateCopies(): string[] {
+    if (this.file === ":memory:") return [];
+    return readdirSync(dirname(this.file)).filter(name => name.startsWith(`${basename(this.file)}.before-`)).sort().map(name => join(dirname(this.file), name)).filter(path => {
+      let copy: DatabaseSync | undefined;
+      try {
+        // Immutable, so reading it leaves no files beside it.
+        const url = pathToFileURL(path);
+        url.searchParams.set("immutable", "1");
+        copy = new DatabaseSync(url, { readOnly: true });
+        // From before Nimis had private threads.
+        if (!copy.prepare("PRAGMA table_info(threads)").all().some(c => c.name === "privacy")) return false;
+        return copy.prepare("SELECT 1 FROM threads WHERE privacy <> 'ordinary' LIMIT 1").get() !== undefined;
+      } catch {
+        return true;
+      } finally {
+        copy?.close();
+      }
+    });
+  }
+
   /** Publish the home, preset and primary together, including when restoring a deleted primary. */
   setupAssistant(thread: Parameters<Store["insertThread"]>[0], newHome?: { defaultAssistant: boolean }, instructions?: string, presetVersion?: number): Thread {
     this.db.exec("BEGIN");
@@ -1880,9 +1890,7 @@ export class Store {
       if (instructions !== undefined) this.setAssistantInstructions(thread.projectId, instructions, presetVersion);
       const result = this.insertThread(thread);
       this.db.exec("COMMIT");
-      if (isOrdinary(thread)) {
-        for (const scope of this.proposalScopes) if (scope.kind === "create") this.proposalScopes.delete(scope);
-      }
+      for (const scope of this.proposalScopes) if (scope.kind === "create") this.proposalScopes.delete(scope);
       return result;
     } catch (error) {
       this.db.exec("ROLLBACK");
@@ -1964,8 +1972,7 @@ export class Store {
   }
 
   /**
-   * Includes private threads, which the thread lifecycle and this Mac's window work with like any
-   * other. Shared entry points (tools, paired devices, Backend.getThread) refuse their ids first.
+   * Includes withheld private threads, for the thread lifecycle. Shared entry points (tools, paired devices, Backend.getThread) refuse their ids first.
    */
   getThread(id: string): Thread | undefined {
     const r = this.db.prepare("SELECT * FROM threads WHERE id = ?").get(id);
@@ -1983,22 +1990,12 @@ export class Store {
     parentId?: string | null;
     assistant?: boolean;
   }): Thread {
-    if (t.privacy !== undefined && t.privacy !== "ordinary" && t.privacy !== "private") throw new Error("Invalid persistent privacy mode.");
-    if (this.isLocalOnly(t.id) || (t.parentId && this.isLocalOnly(t.parentId)) ||
-        (t.forkedFrom && this.isLocalOnly(t.forkedFrom.threadId)) || (t.privacy === "private" && (t.parentId || t.forkedFrom))) {
-      throw new Error("Cannot delegate or fork private conversations.");
-    }
-    const local = t.privacy === "private";
-    // Only the former private window made private assistants (see privateFold.ts). Tests still seed them.
-    if (local && t.assistant && !this.db.prepare("SELECT 1 FROM projects WHERE id = ? AND assistant = 1 AND default_assistant = 0").get(t.projectId)) {
-      throw new Error("A private assistant needs a non-default assistant home.");
-    }
-    if (this.isPrivateHome(t.projectId) && !(local && t.assistant)) throw new Error("Project unavailable.");
+    if (!isOrdinary(t)) throw new Error("Private threads can't be created.");
+    if ([t.id, t.parentId, t.forkedFrom?.threadId].some(id => id && this.isLocalOnly(id))) throw new Error("Thread unavailable.");
+    if (this.isPrivateHome(t.projectId)) throw new Error("Project unavailable.");
     this.ensureDestination(t.projectId);
-    // Do not reveal hidden activity in visible positions. Legacy migration fixtures lack privacy.
-    // A private thread goes on top of the whole project at a fraction, so ordinary positions stay whole and gapless.
-    const scope = local ? "" : this.localIds.size ? " AND privacy = 'ordinary'" : "";
-    const above = local ? "0.5" : "1";
+    // Do not reveal withheld threads in visible positions. Legacy migration fixtures lack privacy.
+    const scope = this.localIds.size ? " AND privacy = 'ordinary'" : "";
     // Named only for a fork, or a thread another thread's agent started, so tests that play an older
     // schema forward can still add threads.
     const fork = t.forkedFrom ? { column: ", forked_from", value: ", ?", params: [JSON.stringify(t.forkedFrom)] } : { column: "", value: "", params: [] };
@@ -2010,20 +2007,15 @@ export class Store {
     this.db
       .prepare(
         `INSERT INTO threads (id, project_id, title, title_source, titled_at_turn, status, workspace, cwd, worktree_path, branch, session_id, model,
-           permission_mode, effort, cost_usd, error${fork.column}${parent.column}${provider.column}${assistant.column}${hide.column}${local ? ", privacy" : ""}, position, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${fork.value}${parent.value}${provider.value}${assistant.value}${hide.value}${local ? ", 'private'" : ""},
-           (SELECT COALESCE(MIN(position), 1) - ${above} FROM threads WHERE project_id = ?${scope}), ?, ?)`,
+           permission_mode, effort, cost_usd, error${fork.column}${parent.column}${provider.column}${assistant.column}${hide.column}, position, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${fork.value}${parent.value}${provider.value}${assistant.value}${hide.value},
+           (SELECT COALESCE(MIN(position), 1) - 1 FROM threads WHERE project_id = ?${scope}), ?, ?)`,
       )
       .run(
         t.id, t.projectId, t.title, t.titleSource, t.titledAtTurn, t.status, t.workspace, t.cwd, t.worktreePath, t.branch, t.sessionId, t.model,
         t.permissionMode, t.effort, t.costUsd, t.error, ...fork.params, ...parent.params, ...provider.params, t.projectId, t.createdAt, t.updatedAt,
       );
-    this.belowTop(t.id);
     this.hiddenIds = undefined;
-    if (local) {
-      this.localIds.add(t.id);
-      if (t.assistant) this.privateHomes.add(t.projectId);
-    }
     return this.getThread(t.id)!;
   }
 
@@ -2218,7 +2210,7 @@ export class Store {
           || "permissionMode" in patch || "sessionId" in patch || "provider" in patch || "model" in patch
           || (scope.kind === "profile" && "effort" in patch) || "settledAt" in patch)) this.proposalScopes.delete(scope);
     }
-    if ("privacy" in patch) throw new Error("Thread privacy is immutable.");
+    if ("privacy" in patch) throw new Error("Only keepPrivate changes a thread's privacy.");
     const sets: string[] = [];
     const values: (string | number | null)[] = [];
     const full = { ...patch, updatedAt: patch.updatedAt ?? Date.now() };
@@ -2261,27 +2253,9 @@ export class Store {
   /** Puts the thread above its project's other threads. */
   moveThreadToTop(id: string): void {
     this.db
-      .prepare(`UPDATE threads SET position = CASE WHEN privacy = 'ordinary'
-        THEN (SELECT COALESCE(MIN(position), 1) - 1 FROM threads t WHERE t.project_id = threads.project_id AND t.privacy = 'ordinary')
-        ELSE (SELECT COALESCE(MIN(position), 1) - 0.5 FROM threads t WHERE t.project_id = threads.project_id) END WHERE id = ?`)
+      .prepare(`UPDATE threads SET position =
+        (SELECT COALESCE(MIN(position), 1) - 1 FROM threads t WHERE t.project_id = threads.project_id AND t.privacy = 'ordinary') WHERE id = ?`)
       .run(id);
-    this.belowTop(id);
-  }
-
-  /**
-   * An ordinary thread that just went on top of its project is placed from ordinary threads alone, so
-   * private ones above it move in between, in their order, to leave it on top.
-   */
-  private belowTop(id: string): void {
-    if (!this.localIds.size) return;
-    const top = this.db.prepare("SELECT project_id, position FROM threads WHERE id = ? AND privacy = 'ordinary'").get(id);
-    if (!top) return;
-    const position = Number(top.position);
-    // Ordinary threads below it start at position + 1, so every private thread above that goes in between.
-    const rows = this.db.prepare(`SELECT id FROM threads WHERE project_id = ? AND privacy = 'private' AND position < ?
-      ORDER BY position, created_at`).all(String(top.project_id), position + 1);
-    const set = this.db.prepare("UPDATE threads SET position = ? WHERE id = ?");
-    rows.forEach((row, i) => set.run(position + (i + 1) / (rows.length + 1), String(row.id)));
   }
 
   snoozedRefs(): Set<string> {
@@ -2334,24 +2308,18 @@ export class Store {
   /** Deletes the thread. Threads it started forget it as their parent. */
   deleteThread(id: string): void {
     this.invalidateProposals(id);
-    if (!this.isLocalOnly(id)) {
-      this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
-      this.hiddenIds = undefined;
-      this.db.prepare("DELETE FROM settings WHERE key = ?").run("pairedLead:" + id);
-      return;
-    }
-    // Also called inside replaceAssistant. Remove the note and primary together.
-    this.db.exec("SAVEPOINT delete_private");
+    // The memory note, one a former private assistant left, goes with it. Also called inside replaceAssistant's transaction.
+    this.db.exec("SAVEPOINT delete_thread");
     try {
-      this.forgetUpdateDestination(id);
-      this.db.prepare("DELETE FROM settings WHERE key = ?").run(privateMemoryKey(id));
+      this.db.prepare("DELETE FROM settings WHERE key IN (?, ?)").run("pairedLead:" + id, privateMemoryKey(id));
       this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
     } catch (error) {
-      this.db.exec("ROLLBACK TO delete_private");
+      this.db.exec("ROLLBACK TO delete_thread");
       throw error;
     } finally {
-      this.db.exec("RELEASE delete_private");
+      this.db.exec("RELEASE delete_thread");
     }
+    this.hiddenIds = undefined;
   }
 
   // Turn commits

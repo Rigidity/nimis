@@ -8,7 +8,7 @@ import { BUILT_IN_PALETTES, CHART_DEFAULTS, contrast, derivePalette, type Hex, S
 
 const root = import.meta.dirname;
 const files = readdirSync(root, { recursive: true, encoding: "utf8" })
-  .filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f) && !f.startsWith("incognito") && !f.startsWith("Incognito"));
+  .filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f));
 const sources = files.map((file) => ({ file, text: readFileSync(join(root, file), "utf8") }));
 const css = readFileSync(join(root, "styles.css"), "utf8");
 const customRules = css.slice(css.indexOf("/* Custom themes only."));

@@ -1814,7 +1814,7 @@ export class Desktops {
   /** Notes a thread on a paired desktop that sent an agent request, once handled, under the boot the request stated. */
   private agentSender(p: Peer, boot: unknown, thread: unknown) {
     // This Mac's own threads can't send from another (see handleAgentRequest).
-    if (!uuid.safeParse(thread).success || this.backend.getLocalThread(thread as string)) return;
+    if (!uuid.safeParse(thread).success || this.backend.ownsThread(thread as string)) return;
     const sender = new Set([thread as string]);
     // Unlinked while the request was handled. A request from an earlier run, handled after the new run
     // started, also ends what the thread holds from the new run, which errs towards less control.
@@ -1827,7 +1827,7 @@ export class Desktops {
     this.save();
   }
   // Agents reach paired threads as local ones (see pairedAgents.ts). Lookups use the
-  // directory from the last pairing poll, which never lists private or Incognito threads.
+  // directory from the last pairing poll, which never lists withheld or hidden threads.
   private agentReady(p: Peer) {
     return this.enabled() && p.online && !!p.directory?.control && p.features.includes(AGENT_FEATURE);
   }
@@ -1843,7 +1843,7 @@ export class Desktops {
    * can't take an agent's request now, so nothing falls back to this Mac.
    */
   pairedTarget(id: string): PairedTarget | undefined {
-    if (this.backend.getLocalThread(id)) return undefined;
+    if (this.backend.ownsThread(id)) return undefined;
     for (const p of this.peers.values()) {
       const thread = p.directory?.threads.find(t => t.id === id);
       if (!thread || !isOrdinary(thread)) continue;
@@ -1856,7 +1856,7 @@ export class Desktops {
   }
   /** The paired desktop listing a thread this Mac doesn't have, by name, even while it can't be reached. */
   threadDevice(id: string): string | undefined {
-    if (this.backend.getLocalThread(id)) return undefined;
+    if (this.store.hasThread(id)) return undefined;
     const p = [...this.peers.values()].find(p => p.directory?.threads.some(t => t.id === id && isOrdinary(t)));
     return p && desktopName(p);
   }
@@ -2212,7 +2212,7 @@ export class Desktops {
     const next = new Set(exits);
     for (const id of next) {
       if (id === watcher) return true;
-      if (this.backend.getLocalThread(id)) {
+      if (this.backend.ownsThread(id)) {
         const paths = this.backend.watchPaths(id);
         if (paths.local.has(watcher)) return true;
         for (const exit of paths.exits) next.add(exit);
@@ -2427,7 +2427,7 @@ export class Desktops {
       }
       const thread = p.directory!.threads.find(t => t.id === w.thread);
       if (!thread || !isOrdinary(thread)) {
-        // Deleted, hidden, made private, or no longer shared.
+        // Deleted, hidden, or no longer shared.
         // @prompt Paired watch ended
         const text = "Watched thread " + w.thread + " on " + desktopName(p) + " is no longer reachable. Stopped watching it.";
         // @endprompt
@@ -2561,7 +2561,7 @@ export class Desktops {
           requireThat(thread && isOrdinary(thread) && !this.backend.desktopView.hidden(thread.id), `No thread has the id "${w.thread}" on that desktop.`);
           requireThat(!thread.assistant, "The assistant conversation is private.");
           // Never as one of this Mac's threads.
-          requireThat(!this.backend.getLocalThread(w.watcher), "Sender unavailable.");
+          requireThat(!this.backend.ownsThread(w.watcher), "Sender unavailable.");
           const old = previous.find(p => p.watcher === w.watcher && p.thread === w.thread);
           if (w.reopened && old?.events.length && w.events.length && old.key !== w.key && uuid.safeParse(w.watcher).success) {
             // Even a refused follow keeps the reopened subscription's new key.

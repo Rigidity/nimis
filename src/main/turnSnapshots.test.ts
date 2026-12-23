@@ -732,14 +732,9 @@ describe("a turn's changes", { timeout: 60_000 }, () => {
     expect(t.turns(id)[0]).toMatchObject({ files: 1, since: "commit", problem: null });
   });
 
-  it("aren't recorded in a folder that isn't a repository, for an assistant or for a private thread", async () => {
+  it("aren't recorded in a folder that isn't a repository or for an assistant", async () => {
     const t = await project();
-    const [{ id: projectId, path }] = t.backend.listProjects();
-    t.edits.push(() => writeFileSync(join(path, "secret.txt"), "s\n"));
-    const hidden = await t.backend.createThread({ projectId, prompt: "first", workspace: "worktree", privacy: "private", fromUser: true });
-    await waitFor(() => t.results(hidden.id).length === 1, "the private turn");
-    await t.backend.turnsRecorded();
-    expect([t.store.turnSnapshot(hidden.id, 0), ...t.store.turnSnapshots(hidden.id), ...refs(path)]).toEqual([undefined]);
+    const [{ path }] = t.backend.listProjects();
     renameSync(join(path, ".git"), join(path, "not-git"));
     const id = await t.start(() => writeFileSync(join(path, "a.txt"), "a\n"));
     expect(t.turns(id)).toEqual([]);

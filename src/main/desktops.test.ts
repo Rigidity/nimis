@@ -6,7 +6,7 @@ import { EventEmitter } from "node:events";
 import type Bonjour from "bonjour-service";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { githubRemotes, makeBackend, makeProject, makeRepo, rerunPermissionUpgrade, sh, waitFor } from "../test/helpers";
+import { withhold, githubRemotes, makeBackend, makeProject, makeRepo, rerunPermissionUpgrade, sh, waitFor } from "../test/helpers";
 import { Store } from "./db";
 import { approve, setup, unpaired } from "../test/pairedDesktops";
 import { handleAgentRequest } from "./pairedAgents";
@@ -168,7 +168,7 @@ for (const role of ["assistant", "ordinary"])
     expect(preview.events!.length).toBeLessThanOrEqual(20);
     expect(preview.events!.some((e) => e.event.kind === "user")).toBe(true);
     // Not a private thread on that Mac, even by its id.
-    const hidden = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "secretWord931", privacy: "private", fromUser: true });
+    const hidden = withhold(b.store, (await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "secretWord931", fromUser: true })).id);
     await expect(x.ui({ op: "human", trustId: x.state().trustId!, device: y.state().id, method: "getEvents", args: [hidden.id, null] }))
       .rejects.toThrow(/Thread unavailable/);
     expect(worker.permissionMode).toBe("auto");
@@ -1227,15 +1227,15 @@ for (const role of ["assistant", "ordinary"])
     const { lead, call, inbox } = await pairedLead(a, sessions, role === "assistant");
     const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "first turn", fromUser: true });
     await waitFor(() => b.statusOf(worker.id) === "idle", "worker idle");
-    const secret = [await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "secretWord931", privacy: "private", fromUser: true })];
+    const secret = [withhold(b.store, (await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "secretWord931", fromUser: true })).id)];
     await x.poll();
-    // The host never lists these, but the lead filters them too: an Incognito row is never reachable.
+    // The host never lists these, but the lead filters them too: a row with another privacy is never reachable.
     const directory = (x as unknown as { peers: Map<string, { directory: { threads: Thread[] } }> }).peers.values().next().value!.directory;
-    const incognito = { ...worker, id: randomUUID(), title: "secretWord931", privacy: "incognito" as const };
-    directory.threads.push(incognito);
-    secret.push(incognito);
+    const unlisted = { ...worker, id: randomUUID(), title: "secretWord931", privacy: "unknown" as "private" };
+    directory.threads.push(unlisted);
+    secret.push(unlisted);
 
-    // Listed with its desktop, private and Incognito threads never.
+    // Listed with its desktop, private threads never.
     const listed = JSON.parse((await call("list_threads", {})).text) as { id: string; device?: string; project: string }[];
     const row = listed.find((t) => t.id === worker.id)!;
     expect(row.device).toContain(y.state().id.slice(0, 8));
@@ -1455,7 +1455,7 @@ it("refuses private targets, spoofed senders and over-ceiling senders on the hos
   const { b } = await setup();
   const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work", fromUser: true });
   await waitFor(() => b.statusOf(worker.id) === "idle", "idle");
-  const hidden = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "secret", privacy: "private", fromUser: true });
+  const hidden = withhold(b.store, (await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "secret", fromUser: true })).id);
   const sender = { thread: randomUUID(), permissionMode: "auto" as const };
   await expect(handleAgentRequest(b.backend, { kind: "read", id: hidden.id, sender })).rejects.toThrow(/No thread has the id/);
   await expect(handleAgentRequest(b.backend, { kind: "send", id: hidden.id, sender, text: "hi" })).rejects.toThrow(/No thread has the id/);
@@ -3336,7 +3336,7 @@ it("waits for a fresh PR baseline after a paired watcher reopens", async () => {
 it("keeps the titles of an offline Mac's ordinary threads for chips, across a restart, until it's unlinked", async () => {
   const { a, b, x } = await setup();
   const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work", fromUser: true });
-  await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "secretWord931", privacy: "private", fromUser: true });
+  withhold(b.store, (await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "secretWord931", fromUser: true })).id);
   await waitFor(() => b.statusOf(worker.id) === "idle", "idle");
   await x.poll();
   const peer = () => x.state().peers![0];

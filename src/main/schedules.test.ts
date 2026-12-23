@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PROVIDERS } from "@shared/providers";
 import type { PlanUsage, ScheduleInput } from "@shared/types";
 import { resetFakeUsage } from "../sandbox/fakeRunner";
-import { makeBackend, makeProject, waitFor, legacyPrivateAssistant, rerunPermissionUpgrade } from "../test/helpers";
+import { withhold, makeBackend, makeProject, waitFor, legacyPrivateAssistant, rerunPermissionUpgrade } from "../test/helpers";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { Store } from "./db";
 import { readAssistantBrowser, saveAssistantBrowser } from "./assistantBrowser";
@@ -744,7 +744,7 @@ describe("schedules", () => {
     }
     expect(() => t.backend.createSchedule({ ...t.task, privacy: "private" } as ScheduleInput)).toThrow(/ordinary/);
     // A private thread made on the new thread page, not an assistant, can't be a schedule's thread.
-    const own = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local", privacy: "private", fromUser: true });
+    const own = withhold(t.store, (await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local", fromUser: true })).id);
     await waitFor(() => t.statusOf(own.id) === "idle", "private turn");
     expect(() => t.backend.createSchedule({ ...t.task, threadId: own.id })).toThrow(/ordinary thread|isn't in this project/);
     const shared = t.backend.createSchedule(t.task);

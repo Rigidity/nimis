@@ -283,7 +283,11 @@ export function workspaceLabel(workspace: Workspace): string {
 export type TitleSource = "prompt" | "auto" | "user";
 
 export interface Thread {
-  privacy?: "ordinary" | "private" | "incognito";
+  /**
+   * "private" only on threads from before Nimis dropped private ones, which are withheld until the user
+   * keeps or deletes them (see NimisApi.listPrivateThreads).
+   */
+  privacy?: "ordinary" | "private";
   /** Settings sent to the running Codex turn, including acknowledged live changes. Never persisted. */
   activeSettings?: Pick<Thread, "model" | "effort" | "permissionMode">;
   /** A live Claude mode request awaiting acknowledgement. Never persisted. */
@@ -1217,12 +1221,25 @@ export interface CreateThreadInput {
    * thread started by, or forked from, a hidden one starts hidden either way.
    */
   hideFromComputers?: boolean;
-  /**
-   * "private" keeps the thread on this Mac: assistants, other threads, paired devices, notifications,
-   * search and usage history don't see it. Only the user can start one, from this Mac's window,
-   * without a fork, links or a parent thread. It can't be changed later.
-   */
-  privacy?: "ordinary" | "private";
+}
+
+/** See NimisApi.listPrivateThreads. */
+export interface PrivateThreads {
+  threads: {
+    id: string;
+    title: string;
+    /** Its project's name; null without one. */
+    project: string | null;
+    updatedAt: number;
+    /** Its worktree, if it has one that still exists, and what deleting that would lose (null for nothing). */
+    worktree: { path: string; atRisk: string | null } | null;
+    /** What an earlier attempt to remove its worktree left on disk, and where; null for nothing. */
+    leftover: string | null;
+  }[];
+  /** How many of the former private window's conversations couldn't be read in yet. The next start tries again. */
+  unread: number;
+  /** Copies of the database from before earlier updates, which can hold private conversations. */
+  copies: string[];
 }
 
 /**
@@ -1948,8 +1965,7 @@ export type BackendEvent =
   /**
    * Not from the backend: the HTTP bridge (httpBridge.ts) gives this to its own listeners when its event
    * stream comes back after a drop (a phone waking up), since events sent meanwhile are lost. Anything
-   * kept current from events loads again. The desktop backend sends it to this Mac's windows when
-   * private threads it withheld during a performance recording can be shown.
+   * kept current from events loads again.
    */
   | { type: "resync" };
 
@@ -2108,6 +2124,14 @@ export interface NimisApi {
   /** Puts one project's threads in the sidebar in this order. */
   reorderThreads(projectId: string, ids: string[]): Promise<void>;
   createThread(input: CreateThreadInput): Promise<Thread>;
+  /**
+   * The private threads an earlier Nimis left, for this Mac's window to ask about. Until each is kept
+   * (keepPrivateThread) or deleted (deleteThread), nothing else shows it: not the sidebar, search,
+   * agents or paired devices.
+   */
+  listPrivateThreads(): Promise<PrivateThreads>;
+  /** Makes a private thread an ordinary one that's hidden from the user's other computers. */
+  keepPrivateThread(threadId: string): Promise<void>;
   manageAssistant(threadId: string, action: "enable" | "disable" | "reset" | "delete"): Promise<void>;
   /** Sets up the user's assistant (see Thread.assistant); there's only one. */
   createAssistant(input: CreateAssistantInput): Promise<Thread>;
@@ -2464,7 +2488,8 @@ export interface NimisApi {
   perfStats(): Promise<MainPerfStats>;
   /**
    * Records a Chromium trace of the whole app (every process) for `seconds`, saves it and shows it in
-   * Finder, resolving with its path. Open it in https://ui.perfetto.dev. Only the Electron app can.
+   * Finder, resolving with its path: a paired device gets only that. Open it in https://ui.perfetto.dev.
+   * Only the Electron app can, one at a time.
    */
   recordPerfTrace(seconds: number): Promise<string>;
 

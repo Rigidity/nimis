@@ -27,6 +27,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { createServer as createViteServer } from "vite";
 import { rendererConfig, rendererRoot } from "../../renderer.vite";
+import { localEvent } from "@shared/privacy";
 import type { BackendEvent, ReadAloudState, SpeechState } from "@shared/types";
 import { createHandlers } from "../main/api";
 import { Backend, DEFAULT_SETTINGS } from "../main/backend";
@@ -91,6 +92,8 @@ if (fixedPort !== null && !(await portFree(fixedPort))) {
 
 const clients = new Set<ServerResponse>();
 function emit(event: BackendEvent): void {
+  // As in the app: private threads waiting for an answer are withheld from the window too.
+  if (localEvent(event, store)) return;
   const data = eventData(event);
   for (const res of clients) res.write(data);
   remote.broadcast(event);
@@ -241,7 +244,7 @@ vite = await createViteServer({
     ...rendererConfig.plugins,
     {
       name: "nimis-local-origin",
-      // Only the sandbox's own page offers private threads. Paired devices get the same HTML from
+      // Only the sandbox's own page asks about private threads. Paired devices get the same HTML from
       // another origin, and the remote API refuses them anyway.
       transformIndexHtml: (html: string) => html.replace("<head>", `<head><meta name="nimis-local-origin" content="${url}">`),
     },

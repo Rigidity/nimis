@@ -6,7 +6,6 @@
 // The page is arbitrary web content, so it gets no preload and no Node, runs sandboxed with context
 // isolation, can't open windows or ask for permissions, and can't navigate outside http(s) and file.
 
-import { randomUUID } from "node:crypto";
 import { type BrowserWindow, type NativeImage, session, WebContentsView, type WebContents } from "electron";
 import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, placePage } from "@shared/types";
 import {
@@ -38,13 +37,6 @@ const CALL_TIMEOUT_MS = 20_000;
 const SETTLE_TIMEOUT_MS = 1000;
 /** What evaluate returns at most. */
 const EVALUATE_LIMIT = 20_000;
-
-interface TemporaryPage {
-  profile: Electron.Session;
-  view?: WebContentsView;
-  retiring?: boolean;
-  closing?: Promise<void>;
-}
 
 interface Page {
   partition: string;
@@ -81,78 +73,16 @@ export class ElectronBrowserHost implements BrowserHost {
     private listener: BrowserListener,
   ) {}
 
-  // Never put temporary views in pages: normal inspection, console and listener
-  // routes must not be able to discover them even with the correct ID.
-  private temporary = new Map<string, TemporaryPage>();
-  private teardownGeneration = 0;
-
-  async openTemporary(id: string): Promise<void> {
-    const existing = this.temporary.get(id);
-    if (existing?.closing) {
-      // The backend can exit while a window reopen waits for the old profile.
-      const generation = this.teardownGeneration;
-      await existing.closing;
-      if (generation !== this.teardownGeneration) throw new Error("Temporary browser unavailable.");
-    } else if (existing?.view && !existing.retiring && !existing.view.webContents.isDestroyed()) return;
-    if (!id || this.temporary.has(id)) throw new Error("Temporary browser unavailable.");
-    const profile = session.fromPartition(`nimis-temporary-${randomUUID()}`, { cache: false });
-    if (profile === session.defaultSession || profile.isPersistent()) throw new Error("Temporary browser unavailable.");
-    const entry: TemporaryPage = { profile };
-    this.temporary.set(id, entry);
-    try {
-      this.lockDown(profile);
-      entry.view = this.createView({ session: profile });
-      const wc = entry.view.webContents;
-      wc.setWindowOpenHandler(() => ({ action: "deny" }));
-      wc.on("will-navigate", (event) => event.preventDefault());
-      await withTimeout(wc.loadURL("about:blank"), CALL_TIMEOUT_MS, "Temporary browser");
-      if (this.temporary.get(id) !== entry || entry.retiring) throw new Error();
-    } catch {
-      if (this.temporary.get(id) === entry) await this.closeTemporary(id);
-      throw new Error("Temporary browser unavailable.");
-    }
-  }
-
-  async closeTemporary(id: string): Promise<void> {
-    const entry = this.temporary.get(id);
-    if (!entry) return;
-    // An unsuccessful close can leave a live view. Only cleanup can use it again.
-    entry.retiring = true;
-    return entry.closing ??= Promise.resolve().then(async () => {
-      const wc = entry.view?.webContents;
-      if (wc && !wc.isDestroyed()) {
-        let onDestroyed!: () => void;
-        const destroyed = new Promise<void>((done) => { onDestroyed = done; });
-        wc.once("destroyed", onDestroyed);
-        try {
-          wc.close();
-          await withTimeout(destroyed, CALL_TIMEOUT_MS, "Temporary browser");
-        } finally {
-          wc.off("destroyed", onDestroyed);
-        }
-      }
-      const { profile } = entry;
-      const cleared = await Promise.allSettled([profile.closeAllConnections(), profile.clearAuthCache(), profile.clearData()]);
-      if (cleared.some((result) => result.status === "rejected")) throw new Error();
-      this.temporary.delete(id);
-    }).catch(() => {
-      entry.closing = undefined;
-      throw new Error("Temporary browser cleanup failed.");
-    });
-  }
-
-  // The main process can outlive a crashed backend. Keep failed cleanup for retry.
-  closeTemporaryPages(): void {
-    this.teardownGeneration++;
-    for (const id of this.temporary.keys()) {
-      void this.closeTemporary(id).catch(() => console.warn("[nimis] Temporary browser cleanup failed."));
-    }
-  }
-
-  private createView(profile: { partition: string } | { session: Electron.Session }) {
-    return new WebContentsView({
+  open(threadId: string, partition: string): BrowserState {
+    assertBrowserPartition(partition, this.pages.get(threadId)?.partition);
+    const existing = this.state(threadId);
+    if (existing) return existing;
+    const win = this.window();
+    if (!win) throw new Error("The Nimis window isn't open.");
+    this.secure(partition);
+    const view = new WebContentsView({
       webPreferences: {
-        ...profile,
+        partition,
         contextIsolation: true,
         sandbox: true,
         nodeIntegration: false,
@@ -166,21 +96,10 @@ export class ElectronBrowserHost implements BrowserHost {
         zoomMode: "isolated",
       },
     });
-  }
-
-  open(threadId: string, partition: string): BrowserState {
-    assertBrowserPartition(partition, this.pages.get(threadId)?.partition);
-    const existing = this.state(threadId);
-    if (existing) return existing;
-    const win = this.window();
-    if (!win) throw new Error("The Nimis window isn't open.");
-    this.secure(partition);
-    const view = this.createView({ partition });
     view.setBackgroundColor("#ffffff");
     view.setVisible(false);
     view.setBounds({ x: 0, y: 0, ...DEFAULT_SIZE });
-    // Underneath any other view: Incognito covers the whole window, browser pages included.
-    win.contentView.addChildView(view, 0);
+    win.contentView.addChildView(view);
     const page: Page = { partition, view, console: [], error: null, viewport: "desktop", rect: null, zoom: 1 };
     this.pages.set(threadId, page);
     this.wire(threadId, page);
@@ -202,7 +121,6 @@ export class ElectronBrowserHost implements BrowserHost {
 
   /** Closes every page; the window they were in has closed. */
   closeAll(): void {
-    this.closeTemporaryPages();
     for (const id of [...this.pages.keys()]) this.close(id);
   }
 
@@ -506,10 +424,7 @@ export class ElectronBrowserHost implements BrowserHost {
   private secure(partition: string): void {
     if (this.securedPartitions.has(partition)) return;
     this.securedPartitions.add(partition);
-    this.lockDown(session.fromPartition(partition));
-  }
-
-  private lockDown(ses: Electron.Session): void {
+    const ses = session.fromPartition(partition);
     ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
     ses.setPermissionCheckHandler(() => false);
     ses.setDevicePermissionHandler(() => false);

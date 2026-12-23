@@ -2,17 +2,16 @@ import { app, type BrowserWindow, webContents } from "electron";
 import type { PerfProcess } from "@shared/perf";
 
 /** Every process of the app, named by the page it shows where it shows one. */
-export function processMetrics(mainWindow: BrowserWindow | null, hidden?: number): PerfProcess[] {
+export function processMetrics(mainWindow: BrowserWindow | null): PerfProcess[] {
   const pages = new Map<number, string>();
   for (const wc of webContents.getAllWebContents()) {
     if (wc.isDestroyed()) continue;
     const pid = wc.getOSProcessId();
-    if (pid === hidden) continue;
     const label = wc === mainWindow?.webContents ? "Nimis window" : pageLabel(wc.getURL());
     pages.set(pid, pages.has(pid) ? `${pages.get(pid)}, ${label}` : label);
   }
   const now = performance.now();
-  const metrics = app.getAppMetrics().filter(m => m.pid !== hidden);
+  const metrics = app.getAppMetrics();
   const result = metrics.map((m) => {
     // Electron's percentCPUUsage is spread across every core (the main process read 0.7% where Node
     // measured 9% on 14 cores), so work out percent of one core from the CPU seconds used instead.

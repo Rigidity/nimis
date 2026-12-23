@@ -24,9 +24,6 @@ export interface BrowserScreenshot {
 export type Awaitable<T> = T | Promise<T>;
 
 export interface BrowserHost {
-  /** Optional isolated page lifecycle. Hosts without in-memory profiles must omit both. */
-  openTemporary?(id: string): Awaitable<void>;
-  closeTemporary?(id: string): Awaitable<void>;
   /**
    * Opens a blank page for the thread if it has none, and returns its page either way. `partition` names the cookie and storage jar
    * it uses; threads of one project share theirs.

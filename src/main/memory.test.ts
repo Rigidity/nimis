@@ -1,7 +1,7 @@
 import { Dir, unlinkSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { makeBackend, makeRepo, tempDir, waitFor } from "../test/helpers";
+import { insertPrivate, makeBackend, makeRepo, tempDir, waitFor } from "../test/helpers";
 import { automaticNoteUpdates, inspectMemory, memoryContext, savedHolds } from "./memory";
 import { prepareAssistantFolder } from "./assistant";
 import { changePreference } from "./assistantPreferences";
@@ -107,7 +107,7 @@ it("links workers only within their project and keeps the scope in context", asy
   projectSpy.mockRestore();
   const lookupThread = store.getThread.bind(store);
   const threadSpy = vi.spyOn(store, "getThread");
-  for (const patch of [{ privacy: "private" }, { privacy: "incognito" }, { assistant: true }] as const) {
+  for (const patch of [{ privacy: "private" }, { privacy: "unknown" as "private" }, { assistant: true }] as const) {
     threadSpy.mockImplementation(id => id === worker.id ? { ...worker, ...patch } : lookupThread(id));
     checkDenied();
   }
@@ -233,12 +233,12 @@ it("checks the live owner and linked conversation on every recall", async () => 
   // Simulate a mode returned by a newer store outside the current Thread union.
   const unknownPrivacy = "unknown" as typeof a.privacy;
   for (const patch of [{ id: "stale" }, { projectId: "" }, { projectId: "missing" }, { assistant: false },
-    { privacy: "private" }, { privacy: "incognito" }, { privacy: unknownPrivacy }] as const) {
+    { privacy: "private" }, { privacy: unknownPrivacy }] as const) {
     expect(memoryContext(store, { ...a, ...patch }, request)).toBeUndefined();
   }
   const primary = vi.spyOn(store, "getAssistantThread");
   for (const patch of [{ id: "replaced" }, { projectId: "another" }, { assistantId: "another" }, { cwd: "different" },
-    { privacy: "private" }, { privacy: "incognito" }] as const) {
+    { privacy: "private" }, { privacy: unknownPrivacy }] as const) {
     primary.mockReturnValueOnce({ ...a, ...patch });
     expect(context()).toBeUndefined();
   }
@@ -253,7 +253,7 @@ it("checks the live owner and linked conversation on every recall", async () => 
   // Keep the owner valid while varying only the linked conversation lookup.
   const owner = vi.spyOn(store, "getAssistantThread").mockReturnValue(a);
   const get = vi.spyOn(store, "getThread");
-  for (const privacy of ["private", "incognito", unknownPrivacy] as const) {
+  for (const privacy of ["private", unknownPrivacy] as const) {
     const hidden = { ...a, privacy };
     get.mockReturnValueOnce(hidden);
     expect(context()).not.toMatch(/orchid|hidden.md|Holds/);
@@ -452,7 +452,7 @@ it("refuses automatic updates and memory writes for nonordinary or unavailable o
   const memory = backend.getAssistantMemory();
   const lookup = vi.spyOn(store, "getAssistantThread");
   const unknownPrivacy = "unknown" as typeof a.privacy;
-  for (const privacy of ["private", "incognito", unknownPrivacy] as const) {
+  for (const privacy of ["private", unknownPrivacy] as const) {
     const hidden = { ...a, privacy };
     lookup.mockReturnValue(hidden);
     expect(() => automaticNoteUpdates(store, a)).toThrow(/unavailable/);
@@ -493,7 +493,7 @@ it("keeps reply memory scoped across home switches, hidden links and a primary r
   const second = await backend.createAssistant({ profile: { name: "Second", instructions: "" } });
   const project = await backend.addProject(makeRepo(tempDir()));
   const linked = store.insertThread({ ...first, id: "linked", assistant: false, projectId: project.id, cwd: project.path });
-  const hidden = store.insertThread({ ...linked, id: "hidden", privacy: "private" });
+  const hidden = insertPrivate(store, { ...linked, id: "hidden" });
   const turn = async (owner: typeof first, text: string) => {
     const id = owner.projectId;
     const saved = backend.changeAssistantMemory(backend.getAssistantMemory(id).version, {
@@ -516,7 +516,7 @@ it("keeps reply memory scoped across home switches, hidden links and a primary r
   expect(a.inspect()?.entries.map(e => e.text)).toEqual(["indigo"]);
   expect(b.inspect()?.entries.map(e => e.text)).toEqual(["amber"]);
   const lookup = store.getThread.bind(store);
-  for (const privacy of ["private", "incognito"] as const) {
+  for (const privacy of ["private", "unknown" as "private"] as const) {
     const access = vi.spyOn(store, "getThread").mockImplementation(id => id === linked.id ? { ...linked, privacy } : lookup(id));
     expect(a.inspect()?.entries).toEqual([]);
     access.mockImplementation(id => id === first.id ? { ...first, privacy } : lookup(id));

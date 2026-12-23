@@ -14,7 +14,7 @@ Sometimes a turn has to be counted from an earlier point. The panel says so when
 
 If Nimis closes during a turn that isn't resumed, the turn's changes run up to when Nimis opened again.
 
-Files over 10 MB aren't recorded. The panel names those that changed. A turn isn't recorded if the folder has more than 200 MB, or 20,000 files, of uncommitted work (ignored files don't count), if Git takes too long to read it, or if it's gone by the end. The turn's entry in the list says why. Folders that aren't Git repositories, assistants, Private threads and turns from before this feature have nothing to show.
+Files over 10 MB aren't recorded. The panel names those that changed. A turn isn't recorded if the folder has more than 200 MB, or 20,000 files, of uncommitted work (ignored files don't count), if Git takes too long to read it, or if it's gone by the end. The turn's entry in the list says why. Folders that aren't Git repositories, assistants and turns from before this feature have nothing to show.
 
 ## Where it's kept
 

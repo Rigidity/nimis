@@ -63,7 +63,7 @@ Claude Code is on by default. To use Codex, sign in to the Codex CLI and turn it
 
 The [documentation index](docs/README.md) lists every page:
 
-- [Conversations](docs/conversations.md): switching providers, threads without a project and private threads
+- [Conversations](docs/conversations.md): switching providers and threads without a project
 - [The assistant](docs/assistant.md): memory, preferences, handoffs, briefings, GitHub updates and wake-up alarms
 - [Voice](docs/voice.md): hands-free conversations, read aloud and Even G2 glasses
 - [Pull requests, issues and watches](docs/github.md): links, Commit & PR, re-reviews, conflict resolution, attention modes and snoozing

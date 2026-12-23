@@ -82,18 +82,14 @@ vi.mock("./httpBridge", () => ({ viaHttp: vi.fn(() => false) }));
 it("shows calendar controls only for the selected ordinary home, on the Mac and a paired phone, and explains reset", async () => {
   const { AssistantCard } = await import("./Assistant");
   const { viaHttp } = await import("./httpBridge");
-  const render = (homeId?: string, privacy?: string) => renderToStaticMarkup(createElement(AssistantCard, {
+  const render = (homeId?: string) => renderToStaticMarkup(createElement(AssistantCard, {
     homeId, additional: false, home: "/synthetic", onOpenThread: vi.fn(),
-    assistant: { privacy, id: "primary", assistantId: "home", provider: "codex", model: "gpt-5", permissionMode: "auto" } as import("@shared/types").Thread,
+    assistant: { id: "primary", assistantId: "home", provider: "codex", model: "gpt-5", permissionMode: "auto" } as import("@shared/types").Thread,
     settings: { assistantProfiles: true, providers: ["codex"] } as import("@shared/types").Settings,
   }));
   expect(render("home")).toMatch(/Embedded browser.*Managed MCP accounts.*Reset or delete.*Disconnects managed MCP accounts/s);
-  for (const privacy of ["private", "incognito", "unknown"]) {
-    expect(render("home", privacy)).not.toMatch(/Embedded browser|Managed MCP accounts/);
-  }
   expect(render("other")).not.toMatch(/Embedded browser|Managed MCP accounts/);
   expect(render()).not.toMatch(/Embedded browser|Managed MCP accounts/);
   vi.mocked(viaHttp).mockReturnValue(true);
   expect(render("home")).toMatch(/Embedded browser.*Managed MCP accounts/s);
-  expect(render("home", "private")).not.toMatch(/Embedded browser|Managed MCP accounts/);
 });

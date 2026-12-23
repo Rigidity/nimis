@@ -11,7 +11,7 @@ import { NO_PROJECT, type Thread } from "@shared/types";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { sessionPrompt, type RunnerHooks } from "./runner";
-import { commit, githubRemotes, makeClone, tempDir, makeProject, waitFor, legacyPrivateAssistant } from "../test/helpers";
+import { withhold, insertPrivate, commit, githubRemotes, makeClone, tempDir, makeProject, waitFor, legacyPrivateAssistant } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
 import { slugify } from "./git";
 import { FakeRunner } from "../sandbox/fakeRunner";
@@ -687,7 +687,7 @@ for (const path of ["server", "direct"] as const) {
     const cached = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
     const propose = () => path === "direct" ? mcp.call("propose_assistant_settings", creation) : cached.run(creation);
     const read = store.getThread.bind(store);
-    for (const scope of ["inbound", { privacy: "private" }, { privacy: "incognito" }, { privacy: "unknown" }] as const) {
+    for (const scope of ["inbound", { privacy: "private" }, { privacy: "unknown" }] as const) {
       const result = propose();
       const [{ id }] = backend.pendingApprovals();
       const preview = backend.reviewAssistantSettings(id);
@@ -863,7 +863,7 @@ for (const path of ["server", "direct"] as const) {
     expect((await stale).isError).toBe(true);
     change(true);
     const live = store.getThread.bind(store);
-    for (const privacy of ["private", "incognito"] as const) {
+    for (const privacy of ["private", "unknown" as "private"] as const) {
       const restricted = vi.spyOn(store, "getThread").mockImplementation(id => id === caller ? { ...live(id)!, privacy } : live(id));
       try { expect((await request(false)).isError).toBe(true); }
       finally { restricted.mockRestore(); }
@@ -872,7 +872,7 @@ for (const path of ["server", "direct"] as const) {
       () => { change(false); change(true); },
       () => backend.startNewSession(primary),
       async () => { await backend.setPermissionMode(caller, "plan"); await backend.setPermissionMode(caller, "auto"); },
-      () => { store.deleteThread(primary); store.insertThread({ ...target, privacy: "private" }); },
+      () => { store.deleteThread(primary); insertPrivate(store, { ...target }); },
     ]) {
       const pending = request(false);
       const [{ id }] = backend.pendingApprovals();
@@ -963,7 +963,7 @@ for (const path of ["server", "direct"] as const) {
     const projectId = original.id === t.assistant
       ? t.store.insertProject({ id: "hidden-home", name: "Hidden", path: t.dir + "/hidden", assistant: true, setupScript: "", createdAt: 0 }).id
       : original.projectId;
-    t.store.insertThread({ ...original, privacy: "private", projectId });
+    insertPrivate(t.store, { ...original, projectId });
     // The store resolves private threads for their own lifecycle; shared lookups don't.
     expect(t.store.getThread(original.id)?.privacy).toBe("private");
     expect(t.backend.getThread(original.id)).toBeUndefined();
@@ -986,9 +986,9 @@ for (const path of ["server", "direct"] as const) {
     const original = t.store.getThread(self)!;
     const home = t.store.insertProject({ id: "hidden-home", name: "Hidden", path: t.dir + "/hidden",
       assistant: true, setupScript: "", createdAt: 0 });
-    // Privacy is immutable. Replace the fixture row under a cached session to exercise live resolution.
+    // Only an older version makes private threads. Replace the fixture row under a cached session to exercise live resolution.
     t.store.deleteThread(self);
-    t.store.insertThread({ ...original, privacy: "private", projectId: original.assistant ? home.id : original.projectId });
+    insertPrivate(t.store, { ...original, projectId: original.assistant ? home.id : original.projectId });
     expect(t.store.getThread(self)?.privacy).toBe("private");
     expect(t.backend.getThread(self)).toBeUndefined();
     if (original.assistant) {
@@ -1412,7 +1412,7 @@ for (const path of ["server", "direct"] as const) {
       expect(backend.listProjects().some(p => p.id === disposable.id)).toBe(true);
     }
     if (role === "ordinary") await invoke("manage_project", { ...remove, projectId: t.project.id }, /another project/);
-    const hiddenThread = await backend.createThread({ projectId: disposable.id, workspace: "local", prompt: "local", privacy: "private", fromUser: true });
+    const hiddenThread = withhold(t.store, (await backend.createThread({ projectId: disposable.id, workspace: "local", prompt: "local", fromUser: true })).id);
     await invoke("manage_project", remove, /^Project cannot be removed\.$/);
     expect(t.thread(hiddenThread.id)).toBeDefined();
     await backend.deleteThread(hiddenThread.id, false);
@@ -1485,7 +1485,7 @@ for (const path of ["server", "direct"] as const) {
     const beforeRoles = backend.listThreads().length;
     const readThread = t.store.getThread.bind(t.store);
     // Unknown privacy modes from future versions must still fail closed.
-    const restrictions = [{ privacy: "private" }, { privacy: "incognito" },
+    const restrictions = [{ privacy: "private" },
       { privacy: "unknown" as Thread["privacy"] }] as const;
     for (const scope of restrictions) {
       const duringSetup = invoke("create_thread", useRole, /became unavailable/);
@@ -2811,7 +2811,7 @@ for (const path of ["server", "direct"] as const) {
       () => backend.setEffort(assistant, "high"),
       () => backend.setPermissionMode(target, "plan"),
       async () => { await backend.setPermissionMode(t[role], "plan"); await backend.setPermissionMode(t[role], "auto"); },
-      () => { const row = store.getThread(target)!; store.deleteThread(target); store.insertThread({ ...row, privacy: "private", title: "Hidden" }); },
+      () => { const row = store.getThread(target)!; store.deleteThread(target); insertPrivate(store, { ...row, title: "Hidden" }); },
     ]) {
       const pending = propose();
       const [card] = backend.pendingApprovals();

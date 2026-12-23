@@ -1,9 +1,7 @@
-import { isOrdinary } from "@shared/privacy";
 import { autoReadAllowed, defaultAttentionRules, deliveries, rulesFor, type Delivery } from "@shared/attention";
 import { foldedMacs, machines, macSection, ordered, organize, remoteClient, searchMacs, useLayout } from "./sidebarLayout";
 import { desktopName, type DesktopState, type SidebarAction } from "@shared/desktop";
-import { incognitoOpener, localWindow } from "./localWindow";
-import { PrivacyDisclosure } from "./components/PrivacyDisclosure";
+import { PrivateThreads } from "./PrivateThreads";
 import { ComposerSend } from "./ComposerSend";
 import { ComposerOptions, type ComposerSettings } from "./PendingSettings";
 import { NO_PROJECT, generalTasks } from "@shared/types";
@@ -13,7 +11,7 @@ import { AssistantUpdatesCard, ProjectUpdatesCard } from "./AssistantUpdates";
 import { checkCommand } from "./slashCommands";
 import { CommandTextarea } from "./CommandTextarea";
 import { CodexModels, useModelDiscovery, modelPickerOpen, useCodexModels } from "./codexModels";
-import { AlarmClock, AlarmClockOff, ArrowDownWideNarrow, ArrowRightLeft, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, GitPullRequestArrow, Globe, HardDrive, LockKeyhole, Pin, ListChecks, MessageSquare, MessagesSquare, Palette, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowDownWideNarrow, ArrowRightLeft, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, GitPullRequestArrow, Globe, HardDrive, Pin, ListChecks, MessageSquare, MessagesSquare, Palette, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { createContext, type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -243,23 +241,12 @@ function wakeText(thread: Thread, long = false): string {
 
 /** A thread's title, shimmering while nimis generates a new one. */
 function ThreadTitle({ thread, titling, className }: { thread: Thread; titling: boolean; className?: string }) {
-  const priv = !isOrdinary(thread);
-  const textClass = cn("truncate", !priv && className);
-  const title = titling ? (
+  const textClass = cn("truncate", className);
+  return titling ? (
     <Shimmer as="span" className={textClass} duration={1.6}>
       {thread.title}
     </Shimmer>
   ) : <span className={textClass}>{thread.title}</span>;
-  if (!priv) return title;
-  // Marked wherever the title shows: assistants, other threads and paired devices can't see it.
-  return (
-    <span className={cn("flex min-w-0 items-center gap-1", className)}>
-      <LockKeyhole className="size-3 shrink-0 text-muted-foreground" role="img" aria-label="Private thread">
-        <title>Private: only on this Mac</title>
-      </LockKeyhole>
-      {title}
-    </span>
-  );
 }
 
 /** Edits a thread's title in place. Saving it empty hands naming back to nimis. */
@@ -641,8 +628,6 @@ function AutoSettleMenuItem({ actions, thread, fallback }: { actions: RowActions
 /** A sidebar row's toggle for hiding the thread from linked desktops. Only offered where the thread lives (its own computer, or a phone connected to it). */
 function HideMenuItem({ thread }: { thread: Thread }) {
   const fallback = useContext(HideDefault);
-  // A private thread never leaves this Mac.
-  if (!isOrdinary(thread)) return null;
   return (
     <ContextMenuCheckboxItem checked={threadHidden(thread, fallback)} onCheckedChange={(v) => void setHideFromComputers(thread.id, v === true)}>
       Hide from other computers
@@ -1263,13 +1248,6 @@ export function App() {
   const layout = useLayout();
   /** A settle waiting on the user's answer about the threads it started. */
   const [settleAsk, setSettleAsk] = useState<{ thread: Thread; children: Thread[] } | null>(null);
-  // Command-Shift-N, which the main process catches before the page sees it.
-  useEffect(() => {
-    const open = incognitoOpener();
-    return open && window.onIncognitoShortcut?.(() => {
-      open().catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err)));
-    });
-  }, []);
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** What the open thread's view lets the palette do; ThreadView fills it in. */
   const threadCommands = useRef<ThreadCommands | null>(null);
@@ -1571,6 +1549,7 @@ export function App() {
             <FolderPlus /> Add project
           </Button>
         </div>
+        <PrivateThreads />
         {!searching && threads.some(t => !t.assistant && !t.settledAt) && <RenameOpenThreadsButton />}
 
         <nav
@@ -2034,7 +2013,7 @@ const ThreadView = memo(function ThreadView({
   // The replies it can be forked after; the latest is what the header's Fork forks from.
   const { forkSeqs, latestForkPoint } = useMemo(() => {
     // Not the assistant: a fork would be a thread in its project, which holds only the assistant.
-    const seqs = capabilities(thread.provider).fork && !thread.assistant && thread.projectId !== NO_PROJECT && isOrdinary(thread) ? forkPoints(events, thread.provider).map((p) => p.seq) : [];
+    const seqs = capabilities(thread.provider).fork && !thread.assistant && thread.projectId !== NO_PROJECT ? forkPoints(events, thread.provider).map((p) => p.seq) : [];
     return { forkSeqs: new Set(seqs), latestForkPoint: seqs.at(-1) ?? null };
   }, [events, thread.provider, thread.assistant, thread.projectId]);
   const forkAt = useCallback((seq: number) => onFork(thread.projectId, thread.id, seq), [onFork, thread.projectId, thread.id]);
@@ -2285,7 +2264,7 @@ const ThreadView = memo(function ThreadView({
             {thread.assistant && <AssistantTracking thread={thread} />}
             {family && <ForkLinks family={family} onOpenThread={onOpenThread} />}
             {beads && beads !== "off" && <Beads key={thread.id} thread={thread} />}
-            {thread.projectId !== NO_PROJECT && isOrdinary(thread) && <LinkChips threadId={thread.id} links={thread.links} repo={repo} />}
+            {thread.projectId !== NO_PROJECT && <LinkChips threadId={thread.id} links={thread.links} repo={repo} />}
           </div>
         </div>
         {panels.tabs.length > 1 && <ThreadTabs tabs={panels.tabs} shown={panels.shown} onShow={setTab} />}
@@ -2333,7 +2312,7 @@ const ThreadView = memo(function ThreadView({
           <RoleReviewProviders.Provider value={settings?.providers}>
           <Profiler id="timeline" onRender={onProfilerRender}>
           <Timeline
-            assistantId={thread.assistant && isOrdinary(thread) ? thread.assistantId : undefined}
+            assistantId={thread.assistant ? thread.assistantId : undefined}
             autoReadAllowed={automaticReading}
             threadId={thread.id}
             agent={agentName(thread.provider)}
@@ -2615,12 +2594,9 @@ export function ThreadMenu({
             </DropdownMenuItem>
           ))}
         <OpenInMenuItems threadId={thread.id} apps={settings} menu="dropdown" folder={thread.cwd} />
-        {/* Storage reports only shared threads. */}
-        {isOrdinary(thread) && (
-          <DropdownMenuItem onSelect={away(onStorage)}>
-            <HardDrive /> Storage…
-          </DropdownMenuItem>
-        )}
+        <DropdownMenuItem onSelect={away(onStorage)}>
+          <HardDrive /> Storage…
+        </DropdownMenuItem>
         {!thread.assistant && (
           <>
             <DropdownMenuSeparator />
@@ -2760,19 +2736,6 @@ function NewThread({
   const provider = parent?.provider ?? providerOfModel(model);
   // Set from the submit on, while the files are read and the thread is made.
   const { sending: submitting, ...guard } = useComposerSend(draftKey);
-  // Only this Mac's window starts private threads, and a fork follows its parent (always ordinary).
-  const canPrivate = !fork && localWindow();
-  // Kept with the draft, so a prompt written as private comes back private.
-  const privacyKey = "privacy:" + draftKey;
-  const [privacy, setPrivacy] = useDraft(privacyKey);
-  const choosePrivacy = (value: "" | "private") => {
-    if (drafts.set(privacyKey, value) || !value) toast.dismiss(privacyKey);
-    else toast.warning("Private choice only kept in memory. After restarting, check it before sending.", {
-      id: privacyKey, duration: Infinity, closeButton: true,
-    });
-  };
-  const isPrivate = canPrivate && privacy === "private";
-  const openIncognito = fork ? undefined : incognitoOpener();
   useEffect(() => {
     // Not while it's being submitted: what it was submitted with is what it gets.
     // Explicit palette commands override even a role still loading. Ordinary navigation
@@ -2840,13 +2803,10 @@ function NewThread({
         model,
         effort,
         ...(fork && parent && { fork: { threadId: parent.id, seq: fork.seq } }),
-        ...(isPrivate && { privacy: "private" as const }),
       })));
       // Unless it was changed while the thread was being made (from this page opened again): that's a new draft.
-      if (drafts.get(draftKey) === prompt && drafts.get(selectionKey) === selection && drafts.get(privacyKey) === privacy) {
+      if (drafts.get(draftKey) === prompt && drafts.get(selectionKey) === selection) {
         setPrompt("");
-        setPrivacy("");
-        toast.dismiss(privacyKey);
         if (selection) saveRole("");
       }
       if (created) onCreated(created, pageOpen(draftKey));
@@ -2900,7 +2860,6 @@ function NewThread({
             : !retryTemplates && <p role="status">Waiting for worker roles to load.</p>}
         </div>}
         {retryTemplates && <p role="alert" className="text-sm">Could not load templates and roles. <Button variant="outline" size="sm" onClick={retryTemplates}>Retry</Button></p>}
-        {isPrivate && <div className="rounded-lg border bg-muted/40 p-3"><PrivacyDisclosure privacy="private" /></div>}
         <UsageStopBanner provider={provider} usage={usage} stopPercent={settings.usageStopPercent} />
         <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
           <ComposerDropZone zone={page} disabled={submitting} />
@@ -2912,22 +2871,6 @@ function NewThread({
           </PromptInputBody>
           <PromptInputFooter>
             <PromptInputTools className="min-w-0 flex-wrap gap-2">
-              {canPrivate && (
-                <ToggleGroup type="single" variant="outline" size="sm" value={isPrivate ? "private" : "ordinary"} disabled={submitting} aria-label="Privacy"
-                  onValueChange={(v) => v && choosePrivacy(v === "private" ? "private" : "")}>
-                  <ToggleGroupItem value="ordinary" className="h-7 gap-1.5 px-2.5 text-xs">Standard</ToggleGroupItem>
-                  <ToggleGroupItem value="private" className="h-7 gap-1.5 px-2.5 text-xs" title="Only on this Mac: assistants, other threads and paired devices can't see it">
-                    <LockKeyhole className="size-3.5" /> Private
-                  </ToggleGroupItem>
-                </ToggleGroup>
-              )}
-              {openIncognito && (
-                <Button type="button" variant="ghost" size="sm" className="h-7 gap-1.5 px-2.5 text-xs" disabled={submitting}
-                  title="A temporary conversation over this window, deleted when you close it (Shift-Command-N)"
-                  onClick={() => openIncognito().catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err)))}>
-                  Incognito…
-                </Button>
-              )}
               {/* A fork always gets a worktree of its own, so it can't change the original's files. */}
               {!fork && project.id !== NO_PROJECT && (
                 <ToggleGroup

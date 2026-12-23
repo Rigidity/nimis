@@ -46,7 +46,7 @@ it.each([true, false])("explains the reviewed new home and access (first %s)", f
     name: "Edited", draft: "Updated", busy: false, save: () => { throw new Error("Unexpected save"); },
     cancel: () => {}, setDraft: () => {}, setName: () => {},
   })));
-  for (const text of ["ordinary assistant", "/new/folder", "home-id", "primary-id", "Edited", "Updated",
+  for (const text of ["Create an assistant", "/new/folder", "home-id", "primary-id", "Edited", "Updated",
     first ? "first assistant" : "default assistant stays", "test-model", "high effort", "Plan (read-only + network",
     "registered project code", "eligible messages and replies", "linked MCP accounts on request", "Separate browser profile", "Provider tools", "Local memory saving is on by default", "Automatic recall from connected accounts stays off", "paired devices",
     "Blank", "Coding", "Restore proposal", "Cancel proposal", "Approve and create"]) expect(html).toContain(text);
@@ -99,7 +99,7 @@ it("distinguishes automatic saving from history, visibility, recall and filesyst
   const editor = (draft: string) => SettingsEditor({ preview, draft, save, cancel, setDraft: value => { edited = value; }, busy: false });
   for (const value of ["on", "off"]) {
     const html = renderToStaticMarkup(createElement(Dialog, {}, editor(value)));
-    for (const text of ["target-home", "exact-thread", "Work", "recall", "Private or Incognito", "filesystem access",
+    for (const text of ["target-home", "exact-thread", "Work", "recall", "filesystem access",
       value === "on" ? "spend usage" : "only on request"]) expect(html).toContain(text);
     if (value === "on") expect(html).toContain("write and commit notes without a separate request");
     else expect(html).toContain("Cancel to keep this setting");
@@ -213,7 +213,7 @@ it("discloses browser access and revocation for the edited profile", () => {
   const html = profileMarkup(browser, "alternate");
   for (const text of ["Main profile", "Second profile", "Unsaved work", "saved logins", "signed-in accounts",
     "scheduled work", "next message", "Workers do not inherit", "Approve browser access"]) expect(html).toContain(text);
-  expect(html).not.toContain("browser profile and privacy stay unchanged");
+  expect(html).not.toContain("browser profile stay unchanged");
   const off = profileMarkup(browser, "off");
   for (const selection of [off, html]) {
     expect(selection).toContain("pause when due");

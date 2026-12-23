@@ -400,7 +400,7 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
             </DialogDescription>
           </DialogHeader>
           {review && <div className="space-y-1 text-sm">
-            <p>Applies to future workers across threads and assistants. No account, privacy or schedule changes. Default keeps the launch choice.</p>
+            <p>Applies to future workers across threads and assistants. No account or schedule changes. Default keeps the launch choice.</p>
             <p className="break-all">Proposed scope · {projects.find(p => p.id === draft.projectId)?.path ?? "All projects"}</p>
             {disabledModel && <p role="alert">{draft.model} is disabled. Choose an enabled model or Default.</p>}
             {review.previous && <p>Current permission mode · {previousMode ? permissionModeLabel(previousMode) : "Default"}</p>}
