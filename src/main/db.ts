@@ -2803,7 +2803,8 @@ export class Store {
 
   /** Whether only GitHub updates led to the thread's latest input (see the "user" event): not once the user answered its question. */
   lastInputFromUpdates(threadId: string): boolean {
-    return !!this.db.prepare("SELECT json_extract(json, '$.fromUpdates') AS updates FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') IN ('user', 'user-answer') ORDER BY seq DESC LIMIT 1").get(threadId)?.updates;
+    return !!this.db.prepare(`SELECT json_extract(json, '$.fromUpdates') AS updates FROM events WHERE thread_id = ?
+      AND json_extract(json, '$.kind') IN ('user', 'user-answer')${this.notUndone(threadId)} ORDER BY seq DESC LIMIT 1`).get(threadId)?.updates;
   }
 
   /** How many messages the user has sent in a thread. */
@@ -3273,7 +3274,7 @@ export class Store {
     let wanted = pending?.length ? new Set(pending.map(m => m.uuid)) : undefined;
     const rows = this.db.prepare(`SELECT at, json FROM events WHERE thread_id = ?
       AND json_extract(json, '$.kind') IN ('user', 'resumed', 'turn-end')
-      AND json_extract(json, '$.agent') IS NULL ORDER BY seq DESC`).iterate(threadId);
+      AND json_extract(json, '$.agent') IS NULL${this.notUndone(threadId)} ORDER BY seq DESC`).iterate(threadId);
     let input = false;
     let lostAt = 0;
     for (const row of rows) {

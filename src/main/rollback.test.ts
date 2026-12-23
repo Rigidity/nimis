@@ -782,8 +782,23 @@ describe("around a rollback", { timeout: 90_000 }, () => {
     expect(third).toBe("/review @a.txt");
   });
 
-  it("still counts the usage of undone turns toward their PRs, by the model each ran on", async () => {
+  it("goes by the input that's left to tell who led to the thread's work", async () => {
     const t = await setup();
+    const id = await t.start();
+    const first = t.store.directInputAt(id);
+    expect(first).not.toBeNull();
+    t.backend.sendUserMessage(id, "second");
+    await t.idle(id, 2);
+    expect(t.store.directInputAt(id)).toBeGreaterThan(first!);
+    t.store.appendEvent(id, { kind: "user", text: "CI failed", fromUpdates: true });
+    expect(t.store.lastInputFromUpdates(id)).toBe(true);
+    await t.rollBack(id, t.points(id)[0].seq);
+    expect(t.store.directInputAt(id)).toBe(first);
+    expect(t.store.lastInputFromUpdates(id)).toBe(false);
+  });
+
+  it("still counts the usage of undone turns toward their PRs", async () => {
+    const t = await setup({ fake: { turnCost: false } });
     const id = await t.start(write("a.txt", "one\n"));
     t.store.saveLink({ ...githubLink("o/r", "github-pr", 1), id: "l", threadId: id, role: "implementing", source: "auto", title: "PR", state: "open", pr: null, createdAt: Date.now(), updatedAt: Date.now(), dismissed: false });
     await t.turn(id, write("a.txt", "two\n"));

@@ -48,11 +48,11 @@ describe("the rollback confirmation", () => {
     expect(button(view({ working: true }), "Rolling back…")).toContain('disabled=""');
     // One that failed can be tried again.
     const failed = view({ error: "Session not found." });
-    expect(failed).toMatch(/role="alert".*The last try failed\. Session not found/);
+    expect(failed).toMatch(/role="alert".*Last try: Session not found/);
     expect(button(failed, "Roll back")).not.toContain('disabled=""');
     // Beside what stops it now, but not twice.
-    expect(text(view({ error: "Session not found.", preview: { blocked: "A turn is running." } }))).toMatch(/The last try failed\. Session not found\. A turn is running\./);
-    expect(text(view({ error: "A turn is running.", preview: { blocked: "A turn is running." } }))).not.toContain("The last try failed");
+    expect(text(view({ error: "Session not found.", preview: { blocked: "A turn is running." } }))).toMatch(/Last try: Session not found\. A turn is running\./);
+    expect(text(view({ error: "A turn is running.", preview: { blocked: "A turn is running." } }))).not.toContain("Last try");
   });
 
   it("doesn't promise that undoing brings back what can't be", () => {

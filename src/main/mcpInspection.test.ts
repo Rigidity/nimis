@@ -109,6 +109,7 @@ it("marks what the user rolled the thread back past", async () => {
   expect(undone).toMatchObject({ text: "built it in blue", rolledBack: true });
   expect([after.rolledBack, before.rolledBack]).toEqual([undefined, undefined]);
   expect((await call("search_thread", { query: "blue" })).items).toMatchObject([{ rolledBack: true }]);
+  expect((await call("get_events", { afterSeq: kept.seq })).items.find((e: { seq: number }) => e.seq === undone.seq)).toMatchObject({ rolledBack: true });
 });
 
 it("pages by exclusive sequence and only matches visible text before clipping", async () => {

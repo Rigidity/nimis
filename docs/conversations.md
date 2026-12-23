@@ -14,7 +14,7 @@ A thread can't switch while a turn, approval, question or background task is ope
 
 ## Rolling back to an earlier turn
 
-**Roll back to here** under an earlier reply puts the thread's files and conversation back to how they were after it. The later turns stay in the timeline, marked by a line beside them, and the agent no longer knows about them. Your next message continues from that reply. It works with Claude Code and Codex, on this Mac and from a paired phone.
+**Roll back to here** under an earlier reply puts the thread's files and conversation back to how they were after it. The later turns stay in the timeline, marked by a line beside them, and the agent no longer knows about them. Your next message continues from that reply. Nimis puts a note about the rollback ahead of it, so if it's a Claude Code command such as `/review`, the command doesn't run: send something else first. It works with Claude Code and Codex, on this Mac and from a paired phone.
 
 The confirmation lists every file that would change. It marks those that also changed outside this thread's turns, which are probably your own edits, because they are undone too.
 

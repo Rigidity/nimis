@@ -57,7 +57,7 @@ export function RollBackView({ undo, local, preview, ports, queued, error, worki
 }) {
   const blocked = working ? null : preview?.blocked;
   // Why a try failed stays until the next one, though by then something else may stop it, or nothing.
-  const failed = error && error !== blocked ? `The last try failed. ${error}` : null;
+  const failed = error && error !== blocked ? `Last try: ${error}` : null;
   const ready = preview?.blocked === null ? preview : null;
   const action = undo ? "Undo rollback" : "Roll back";
   return (
