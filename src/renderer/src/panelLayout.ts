@@ -1,18 +1,22 @@
-// Where a thread's changes, browser and open sub-agent show: in a panel beside the chat, or full size
-// in a tab of their own, which the thread's header switches between (Chat, Changes, Browser, Sub-agent).
+// Where a thread's changes, browser, side chat and open sub-agent show: in a panel beside the chat, or
+// full size in a tab of their own, which the thread's header switches between (Chat, Changes, Browser,
+// Side chat, Sub-agent).
 
 import { useState } from "react";
 
-export type PanelId = "changes" | "browser" | "agent";
+export type PanelId = "changes" | "browser" | "sideChat" | "agent";
 /** Beside the chat, or in a tab of its own. */
 export type Placement = "side" | "tab";
 export type ThreadTab = "chat" | PanelId;
 
-const PLACEMENT_KEY: Record<PanelId, string> = { changes: "nimis.changesPlacement", browser: "nimis.browserPlacement", agent: "nimis.agentPlacement" };
+const PLACEMENT_KEY: Record<PanelId, string> = { changes: "nimis.changesPlacement", browser: "nimis.browserPlacement", sideChat: "nimis.sideChatPlacement", agent: "nimis.agentPlacement" };
 /** The order their tabs come in. */
-const TAB_ORDER: PanelId[] = ["changes", "browser", "agent"];
-/** Which one sits beside the chat when several could: the browser first, as it's the one that opens by itself. */
-const SIDE_ORDER: PanelId[] = ["browser", "agent", "changes"];
+const TAB_ORDER: PanelId[] = ["changes", "browser", "sideChat", "agent"];
+/**
+ * Which one sits beside the chat when several could. The browser opens by itself, so it goes over the
+ * others, but not over a side chat: a question may be half typed there.
+ */
+const SIDE_ORDER: PanelId[] = ["sideChat", "browser", "agent", "changes"];
 
 /** Where the panel opens, the user's choice from last time, kept across threads and restarts. */
 export function usePanelPlacement(panel: PanelId) {
@@ -22,6 +26,20 @@ export function usePanelPlacement(panel: PanelId) {
     setState(value);
   };
   return [placement, setPlacement] as const;
+}
+
+/** Threads whose changes or side chat are open, kept while the app runs so switching threads doesn't lose them. */
+const openPanels = { changes: new Set<string>(), sideChat: new Set<string>() };
+
+/** Whether the thread's panel is open. ThreadView is keyed by thread, so the id never changes under it. */
+export function usePanelOpen(panel: keyof typeof openPanels, threadId: string) {
+  const [open, setState] = useState(() => openPanels[panel].has(threadId));
+  const setOpen = (value: boolean) => {
+    if (value) openPanels[panel].add(threadId);
+    else openPanels[panel].delete(threadId);
+    setState(value);
+  };
+  return [open, setOpen] as const;
 }
 
 /** The tab each thread shows, kept while the app runs so switching threads doesn't lose it. */
@@ -41,10 +59,12 @@ export function useThreadTab(threadId: string) {
 export interface PanelState {
   changesOpen: boolean;
   browserOpen: boolean;
+  sideChatOpen: boolean;
   /** Whether a sub-agent's chat is open. */
   agentOpen: boolean;
   changes: Placement;
   browser: Placement;
+  sideChat: Placement;
   agent: Placement;
   /** The tab the user last picked. */
   tab: ThreadTab;
@@ -66,11 +86,12 @@ export function panelLayout(s: PanelState): { tabs: ThreadTab[]; shown: ThreadTa
 export interface PanelChange {
   changesOpen?: boolean;
   browserOpen?: boolean;
+  sideChatOpen?: boolean;
   agentOpen?: boolean;
   tab?: ThreadTab;
 }
 
-const OPEN_KEY = { changes: "changesOpen", browser: "browserOpen", agent: "agentOpen" } as const;
+const OPEN_KEY = { changes: "changesOpen", browser: "browserOpen", sideChat: "sideChatOpen", agent: "agentOpen" } as const;
 
 /**
  * Opens or closes a panel. Opening one goes to where it shows (its tab, or the chat beside it) and,

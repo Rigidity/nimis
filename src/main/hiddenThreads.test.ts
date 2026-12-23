@@ -711,6 +711,18 @@ it("shows hidden threads to a connected phone as usual, and lets it hide and sho
   const turns = await request("turnChanges", id);
   expect(turns).toContain(WORDS);
   await request("reviewList", id, `turn:${JSON.parse(turns)[0].seq}`);
+  // Ask about it in a side chat.
+  await request("askSideChat", id, "What's this about?");
+  await waitFor(() => backend.sideChats.get(id)[0]?.status === "done", "a side answer");
+  expect(await request("sideChat", id)).toContain("You asked: “What's this about?”");
+  remote.broadcast(t.events.findLast((e) => e.type === "side-chat-updated")!);
+  await waitFor(() => live.text().includes("side-chat-updated"), "side chat update");
+  // Stopping keeps it, and closing doesn't.
+  await request("askSideChat", id, "slow");
+  await request("stopSideChat", id);
+  expect(backend.sideChats.get(id).map((e) => e.status)).toEqual(["done", "stopped"]);
+  await request("closeSideChat", id);
+  expect(await request("sideChat", id)).not.toContain("You asked");
   // And move it to the other provider.
   await backend.updateSettings({ providers: ["claude", "codex"] });
   vi.spyOn(backend, "providerStatus").mockReturnValue((["claude", "codex"] as const).map((provider) => ({ provider, installed: true, path: null })));

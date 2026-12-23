@@ -333,6 +333,8 @@ export function useBackendState() {
           break; // Open assistant settings cards refresh their own home.
         case "assistant-tracking-changed":
           break; // Per-thread; handled by useAssistantTracking.
+        case "side-chat-updated":
+          break; // Per-thread; handled by the side chat's panel (SideChat.tsx).
         case "remote-access-updated":
           break; // Handled by the settings page's remote access section (RemoteAccess.tsx).
         default: {

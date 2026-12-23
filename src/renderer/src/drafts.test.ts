@@ -1,6 +1,6 @@
 import { NO_PROJECT } from "@shared/types";
 import { describe, expect, it } from "vitest";
-import { draftChoices, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DRAFT_PREFIX, DraftStore, forkDraftKey, newThreadDraftKey, replyDraftKey, threadDraftKey } from "./drafts";
+import { draftChoices, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DRAFT_PREFIX, DraftStore, forkDraftKey, newThreadDraftKey, replyDraftKey, sideDraftKey, threadDraftKey } from "./drafts";
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const items = new Map(Object.entries(initial));
@@ -171,6 +171,7 @@ describe("DraftStore", () => {
     const store = new DraftStore(() => storage);
     store.set(threadDraftKey("t1"), "a");
     store.set(forkDraftKey("t1", 2), "b");
+    store.set(sideDraftKey("t1"), "e");
     store.set(threadDraftKey("t10"), "c");
     store.set(forkDraftKey("t10", 2), "d");
     store.discardThread("t1");

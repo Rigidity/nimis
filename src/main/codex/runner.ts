@@ -871,15 +871,15 @@ async function codexHistory(conn: CodexConnection, threadId: string): Promise<Tr
 }
 
 /**
- * Throws unless Codex's reply to thread/fork is a new session with the history up to the turn asked for,
- * working in `cwd`. Older servers can silently ignore lastTurnId, so nothing is sent to a session, or
- * saved, before this.
+ * Throws unless Codex's reply to thread/fork is a new session with the history up to the turn asked for
+ * (all of it, without one), working in `cwd`. Older servers can silently ignore lastTurnId, so nothing
+ * is sent to a session, or saved, before this.
  */
-function checkFork(result: Json, fork: { sessionId: string; codexTurnId?: string }, cwd: string): void {
+export function checkFork(result: Json, fork: { sessionId: string; codexTurnId?: string }, cwd: string): void {
   const thread = isObj(result) && isObj(result.thread) ? result.thread : {};
   const last = Array.isArray(thread.turns) ? thread.turns.at(-1) : null;
-  if (thread.id === fork.sessionId || thread.forkedFromId !== fork.sessionId || result.cwd !== cwd ||
-      !isObj(last) || last.id !== fork.codexTurnId || last.status !== "completed") {
+  const cut = fork.codexTurnId === undefined || (isObj(last) && last.id === fork.codexTurnId && last.status === "completed");
+  if (thread.id === fork.sessionId || thread.forkedFromId !== fork.sessionId || result.cwd !== cwd || !cut) {
     throw new Error("Codex did not confirm the selected fork point and worktree. Update Codex and try again.");
   }
 }

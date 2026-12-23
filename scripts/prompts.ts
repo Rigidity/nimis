@@ -18,6 +18,7 @@ import { deliveryLines, observeRepo } from "../src/main/proactive";
 import { LEFTOVER_NOTE, lostTasksNote, relaunchedNote, RESUME_NUDGE } from "../src/main/resume";
 import { compactionSeed, continueConversation, handoffSeed, providerSeed, rollbackNote, toolHistory, upgradeSeed, workState } from "../src/main/rotation";
 import { sessionPrompt, type AgentTool } from "../src/main/runner";
+import { sidePrompt } from "../src/main/sideChat";
 import { SLOTS_RESUME_NOTE } from "../src/main/slots";
 import { renderTitlePrompt, threadSections, TITLE_PROMPT } from "../src/main/titler";
 import { COMMIT_PR_PROMPT, commitPrInput } from "../src/main/commitPr";
@@ -171,6 +172,7 @@ export function renderPrompts(): string {
     continueConversation(handoffSeed(75, "<recent>", "<earlier>"), [], "<message>", true), handoffSeed(75, ""), compactionSeed("<history>")));
   const moved = { cwd: "<folder>", branch: "<branch>" };
   sessions.push(entry("Rolled back", "main/rotation", rollbackNote(["<commit>"], ["<file>"])));
+  sessions.push(entry("Side chat question", "main/sideChat", sidePrompt({ cwd: "<folder>", status: "running" }, [{ question: "<earlier question>", answer: "<earlier answer>" }], "<question>"), sidePrompt({ cwd: "<folder>", status: "awaiting-approval" }, [], "<question>"), sidePrompt({ cwd: "<folder>", status: "idle" }, [], "<question>")));
   sessions.push(entry("Provider switch", "main/rotation", providerSeed("claude", "codex", workState(moved, null, ["<commit>"]), "<recent>", "<earlier>")));
   sessions.push(entry("Codex tool handoff", "main/rotation",
     toolHistory("<recent>", "<earlier>", false), toolHistory("<recent>", "<earlier>", true)));

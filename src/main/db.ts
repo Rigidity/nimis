@@ -3394,11 +3394,11 @@ export class Store {
 
   // Usage history
 
-  insertCodexRequest(threadId: string, request: Pick<CodexHistory["tokens"][number], "turnId" | "input" | "output" | "cached" | "reasoning"> & { cumulative: number }, at: number): boolean {
+  insertCodexRequest(threadId: string, request: Pick<CodexHistory["tokens"][number], "turnId" | "input" | "output" | "cached" | "reasoning"> & { cumulative: number; model?: string | null }, at: number): boolean {
     if (this.isLocalOnly(threadId)) return false;
-    return this.db.prepare(`INSERT INTO codex_requests (thread_id, turn_id, cumulative, at, input, output, cached, reasoning, model) VALUES (?1, ?, ?, ?, ?, ?, ?, ?, (SELECT model FROM threads WHERE id = ?1))
+    return this.db.prepare(`INSERT INTO codex_requests (thread_id, turn_id, cumulative, at, input, output, cached, reasoning, model) VALUES (?1, ?, ?, ?, ?, ?, ?, ?, coalesce(?, (SELECT model FROM threads WHERE id = ?1)))
       ON CONFLICT(thread_id, turn_id, cumulative) DO NOTHING`)
-      .run(threadId, request.turnId, request.cumulative, at, request.input, request.output, request.cached, request.reasoning).changes === 1;
+      .run(threadId, request.turnId, request.cumulative, at, request.input, request.output, request.cached, request.reasoning, request.model ?? null).changes === 1;
   }
 
   /** Keep the last observation per minute and window, even when several threads report it. */
@@ -3420,12 +3420,12 @@ export class Store {
     return { tokens, snapshots };
   }
 
-  /** Records a finished turn's usage (see the turn_usage migration), with the model its thread was on and when it started. */
-  insertTurnUsage(usage: Omit<TurnUsage, "projectName" | "threadExists"> & { startedAt?: number }): void {
+  /** Records a finished turn's usage (see the turn_usage migration), with its model (the one its thread is on, unless given) and when it started. */
+  insertTurnUsage(usage: Omit<TurnUsage, "projectName" | "threadExists"> & { startedAt?: number; model?: string | null }): void {
     if (this.isLocalOnly(usage.threadId)) return;
     this.db
-      .prepare("INSERT INTO turn_usage (thread_id, project_id, thread_title, provider, at, cost_usd, shares, started_at, model) VALUES (?1, ?, ?, ?, ?, ?, ?, ?, (SELECT model FROM threads WHERE id = ?1))")
-      .run(usage.threadId, usage.projectId, usage.threadTitle, usage.provider, usage.at, usage.costUsd, usage.shares === null ? null : JSON.stringify(usage.shares), usage.startedAt ?? usage.at);
+      .prepare("INSERT INTO turn_usage (thread_id, project_id, thread_title, provider, at, cost_usd, shares, started_at, model) VALUES (?1, ?, ?, ?, ?, ?, ?, ?, coalesce(?, (SELECT model FROM threads WHERE id = ?1)))")
+      .run(usage.threadId, usage.projectId, usage.threadTitle, usage.provider, usage.at, usage.costUsd, usage.shares === null ? null : JSON.stringify(usage.shares), usage.startedAt ?? usage.at, usage.model ?? null);
   }
 
   /**

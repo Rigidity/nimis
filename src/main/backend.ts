@@ -203,7 +203,8 @@ import { findCodex } from "./codex/rpc";
 import { answers as formAnswers, watcherForm, type Form, type Reply as FormReply } from "@shared/elicitation";
 import { checkAnswers, DISMISSED_BY_THREAD, QUESTION_TOOL, questionsIn, type QuestionAnswers } from "@shared/questions";
 import { type AgentEvent, type AgentRecord, type AgentRunner, type ApprovalDecision, deferredRunner, type PlanUsageReport, type RunnerFactory, type RunnerHooks, type SafetyCheck, type TranscriptReader, type UserOnly } from "./runner";
-import { createRunner as providerRunner, forkSessionAt, ProviderTitler, readTranscript } from "./providers";
+import { askSide, createRunner as providerRunner, forkSessionAt, ProviderTitler, readTranscript } from "./providers";
+import { type SideAsker, type SideChatHost, SideChats } from "./sideChat";
 import { type UsageReader, UsageRefresher } from "./usageRefresh";
 import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProviders, isProviderId, modelFits, modelLabel, modelOptions, type ModelChoice, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import { DesktopView, othersWorking } from "./desktopView";
@@ -564,6 +565,8 @@ export interface BackendOptions {
   readTranscript?: TranscriptReader;
   /** Copies part of a session for a rollback (see forkSessionAt); the sandbox and tests copy the fake agent's. */
   forkSession?: typeof forkSessionAt;
+  /** Answers side chats; the sandbox and tests use a fake. */
+  askSide?: SideAsker;
   /** The host's embedded browser. Without one, sessions get no browser tools and the browser calls fail. */
   browser?: BrowserHost;
   /** Finds a provider's agent where it isn't bundled (Codex's CLI); the sandbox's fake agent stands in for all of them. */
@@ -1364,6 +1367,7 @@ export class Backend {
   private changes: ChangeTracker;
   private turns: TurnSnapshots;
   readonly rollbacks: Rollbacks;
+  readonly sideChats: SideChats;
   private scheduler: Scheduler;
   /** Tells the assistant what's new in the user's GitHub repositories (see proactive.ts). */
   readonly assistantUpdater: AssistantUpdater;
@@ -1418,6 +1422,7 @@ export class Backend {
     this.changes = new ChangeTracker(store, emit, options.changesDelayMs);
     this.turns = new TurnSnapshots(store, (id) => (this.store.getThread(id)?.assistant ? null : this.changes.folder(id)), emit, () => this.now());
     this.rollbacks = new Rollbacks(store, this.turns, this.rollbackHost());
+    this.sideChats = new SideChats(this.sideChatHost());
     for (const provider of PROVIDER_IDS) {
       const usage = store.getValue<PlanUsage>(usageKey(provider));
       if (usage) this.usage[provider] = usage;
@@ -2399,6 +2404,7 @@ export class Backend {
     const why = describeUsageStop(stop);
     const titles = this.utilityModel().provider === stop.provider;
     if (this.briefCall?.provider === stop.provider) this.briefCall.abort.abort();
+    this.sideChats.stopProvider(stop.provider, why);
     for (const thread of this.store.listThreads(undefined, true)) {
       const id = thread.id;
       // A branch name already suggested still names a worktree being set up.
@@ -3557,6 +3563,7 @@ export class Backend {
       this.setupResumes.delete(t.id);
       this.endAutoResume(t.id);
       this.stopRunner(t.id);
+      void this.sideChats.close(t.id);
       this.cancelTitling(t.id);
       this.forgetQueue(t.id);
       this.closeBrowserQuietly(t.id);
@@ -4210,6 +4217,7 @@ export class Backend {
     }
     // Saved, even while the old session is still stopping.
     target.instructions = undefined;
+    void this.sideChats.close(threadId, "Starting a new session ended this side chat.");
     this.emit({ type: "assignments-changed" });
     this.clearRotationDue(threadId, false);
     this.emitThread(threadId);
@@ -4502,6 +4510,7 @@ export class Backend {
       },
       published: (id, stored, why, seq) => {
         this.publishEvent(stored);
+        void this.sideChats.close(id, "Rolling the thread back, or undoing that, ended this side chat.");
         const reply = seq === undefined ? undefined : this.store.getEvent(id, seq);
         if (reply?.event.kind === "reply") {
           this.store.setHeadline(id, { seq: reply.seq, text: replyHeadline(parseReply(replyText(reply.event, "\n\n"))), source: "rule" });
@@ -4514,6 +4523,45 @@ export class Backend {
         this.update(id, stopped ? { status: "error", error: stopped } : { status: "idle", error: null });
         this.repauseQueue(id, why);
         this.changes.schedule(id);
+      },
+    };
+  }
+
+  private sideChatHost(): SideChatHost {
+    return {
+      thread: (id) => {
+        const device = this.desktops.threadDevice(id);
+        if (device) throw new Error(`That thread is on ${device}, and side chats work only with threads on this desktop.`);
+        const thread = this.mustThread(id);
+        const { provider, sessionId } = thread;
+        if (this.quitting) throw new Error("Nimis is closing.");
+        this.checkCanSend(thread);
+        if (this.handoffs.has(id)) throw new Error("This thread is changing sessions. Try again in a moment.");
+        if (!sessionId) throw new Error(`${agentName(provider)} hasn't started on this thread yet, so there's nothing to ask about.`);
+        this.checkUsageStop(provider);
+        return { ...thread, sessionId };
+      },
+      ask: this.options.askSide ?? askSide,
+      track: (id, provider) => (child) => this.processes.track(child, id, provider),
+      emit: (event) => this.emit(event),
+      // The thread can change provider or model before an answer ends, so usage goes under the ones it was asked on.
+      usage: ({ id, provider, model }, event) => {
+        if (event.type === "plan-usage") this.recordPlanUsage(provider, event);
+        else if (this.store.insertCodexRequest(id, { ...event, model }, Date.now())) this.emit({ type: "codex-tokens-updated" });
+      },
+      spent: ({ id, provider, model }, cost, onPlan, startedAt) => {
+        // Shutdown already dropped the count for these; the store may be closed by now.
+        if (this.quitting) return;
+        const thread = this.store.getThread(id);
+        const usage = this.usage[provider];
+        let shares: Record<string, number> | null = null;
+        // One that was stopped spent an unknown amount, so what's being counted no longer adds up.
+        if (usage && (onPlan || cost === null)) {
+          const calibration = calibrate(this.calibrations[provider] ?? {}, usage, cost, this.usageInFlight(provider, id, "side"));
+          this.setCalibration(provider, calibration);
+          if (onPlan && cost !== null) shares = estimateShares(calibration, cost);
+        }
+        if (cost !== null && thread) this.store.insertTurnUsage({ threadId: id, projectId: thread.projectId, threadTitle: thread.title, provider, model, at: Date.now(), startedAt, costUsd: cost, shares });
       },
     };
   }
@@ -4640,7 +4688,7 @@ export class Backend {
         if (action === "disable") {
           this.integrations.invalidatePermissions(id);
           this.cancelHeadline(id);
-          await this.stopRunner(id);
+          await Promise.all([this.stopRunner(id), this.sideChats.close(id)]);
         }
         this.store.setSetting(this.store.assistantKey("assistantDisabled", thread.projectId), action === "disable");
         this.emit({ type: "thread-updated", thread: this.mustThread(id) });
@@ -6715,18 +6763,19 @@ export class Backend {
   }
 
   /**
-   * Whether anything else is using the provider's plan while `threadId`'s turn or title call
-   * (`finishing`) ends: a turn of a session of the provider's that reports usage, or a title call when
-   * the utility model is the provider's. That includes the same thread's other one: a thread is often
-   * named while its turn runs.
+   * Whether anything else is using the provider's plan while `threadId`'s turn, title call or side chat
+   * answer (`finishing`) ends: a turn of a session of the provider's that reports usage, another side
+   * chat, or a title call when the utility model is the provider's. That includes the same thread's
+   * others: a thread is often named, or asked about, while its turn runs.
    */
-  private usageInFlight(provider: ProviderId, threadId: string, finishing: "turn" | "title"): boolean {
+  private usageInFlight(provider: ProviderId, threadId: string, finishing: "turn" | "title" | "side"): boolean {
+    if (this.sideChats.busy(provider)) return true;
     // The utility model's calls: titles, and headlines (see writeModelHeadline).
     if (this.briefCall?.provider === provider) return true;
     const utilityCalls = [...this.titling.keys(), ...this.headlineCalls.keys()];
-    if (this.utilityModel().provider === provider && (this.commitPrCalls.size || utilityCalls.some((id) => id !== threadId || finishing === "turn"))) return true;
+    if (this.utilityModel().provider === provider && (this.commitPrCalls.size || utilityCalls.some((id) => id !== threadId || finishing !== "title"))) return true;
     return [...this.reportingSessions].some((id) => {
-      const thread = (id !== threadId || finishing === "title") && this.store.getThread(id);
+      const thread = (id !== threadId || finishing !== "turn") && this.store.getThread(id);
       return thread && thread.provider === provider && isBusy(thread.status);
     });
   }
@@ -7733,7 +7782,7 @@ export class Backend {
     this.queuesAwaitingReport.delete(threadId);
     this.suspendWatches(threadId);
     this.pauseQueue(threadId, QUEUE_PAUSED.settled);
-    await this.stopRunner(threadId);
+    await Promise.all([this.stopRunner(threadId), this.sideChats.stop(threadId, "The thread was settled.")]);
     this.closeBrowserQuietly(threadId);
   }
 
@@ -8241,7 +8290,8 @@ export class Backend {
     };
     await refuseIfAtRisk();
     // Wait for the session to exit (within reason), so nothing it ran is still writing to the worktree.
-    await Promise.race([this.stopRunner(thread.id), new Promise((r) => setTimeout(r, STOP_TIMEOUT_MS))]);
+    const stopped = Promise.all([this.stopRunner(thread.id), this.sideChats.close(thread.id, "Removing the thread's folder ended this side chat.")]);
+    await Promise.race([stopped, new Promise((r) => setTimeout(r, STOP_TIMEOUT_MS))]);
     if (!remove) return { branch: null, branchKept: false };
     // The session may have written something between the first check and exiting.
     await refuseIfAtRisk();
@@ -9413,6 +9463,7 @@ export class Backend {
       setup.kill.abort();
       setup.abort.abort();
     }
+    for (const provider of PROVIDER_IDS) if (this.usage[provider] && this.sideChats.busy(provider)) this.turnCutOff(provider);
     const sessionsStopped = this.stopSessions();
     // Cancelled title and headline calls never report their cost.
     const utility = this.utilityModel().provider;
@@ -9443,9 +9494,10 @@ export class Backend {
       console.warn(`[nimis] Couldn't list the sessions' processes: ${errorMessage(err)}`);
       return [];
     });
-    const stopped = Promise.all(
-      [...this.runners.keys()].map((id) => this.stopRunner(id).catch((err) => console.warn(`[nimis] Couldn't stop thread ${id}'s session: ${errorMessage(err)}`))),
-    );
+    const stopped = Promise.all([
+      this.sideChats.shutdown(),
+      ...[...this.runners.keys()].map((id) => this.stopRunner(id).catch((err) => console.warn(`[nimis] Couldn't stop thread ${id}'s session: ${errorMessage(err)}`))),
+    ]);
     await Promise.race([stopped, sleep(SESSION_STOP_GRACE_MS, undefined, { ref: false })]);
     await this.processes.stopAll(snapshot).catch((err) => console.warn(`[nimis] Couldn't stop the sessions' processes: ${errorMessage(err)}`));
   }

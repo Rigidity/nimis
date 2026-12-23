@@ -1313,6 +1313,7 @@ it("refuses every paired call that names a private thread, its queue or its imag
   const table = env.calls as unknown as Record<string, ReturnType<typeof vi.fn>>;
   const scoped = Object.entries(REMOTE_CALLS).filter(([, scope]) => typeof scope === "string") as [string, string][];
   expect(scoped.length).toBeGreaterThan(20);
+  expect(scoped.map(([name]) => name)).toEqual(expect.arrayContaining(["sideChat", "askSideChat", "stopSideChat", "closeSideChat"]));
   for (const [name, scope] of scoped) {
     table[name] ??= vi.fn();
     table[name].mockClear();

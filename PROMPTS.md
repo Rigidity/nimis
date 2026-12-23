@@ -344,6 +344,27 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > Not put back, so check before relying on them:\
 > \> \<file\>
 
+### Side chat question
+
+[`src/main/sideChat.ts`](src/main/sideChat.ts)
+
+> From Nimis: this is a side chat beside the user's thread, and you are a read-only copy of its session so far. The thread itself never sees this. Don't continue or repeat its work here. It's working right now. The messages just above may say its last step was interrupted. That's wrong, an effect of making this copy mid-step: the step is still running in the thread, and that's what to tell the user. You can look through \<folder\>, with commands that only read if you have a shell, but can't change anything, use the network or act in any other way. If something should be done, say what the user could send to the thread. Answer only the side question below, directly, without bringing up this note.
+>
+> Earlier in this side chat:
+>
+> User: \<earlier question\>\
+> You: \<earlier answer\>
+>
+> Side question: \<question\>
+
+> From Nimis: this is a side chat beside the user's thread, and you are a read-only copy of its session so far. The thread itself never sees this. Don't continue or repeat its work here. It's waiting for the user right now, to approve something or answer a question in the thread. The messages just above may say that step was interrupted. That's wrong, an effect of making this copy mid-step: it's still waiting there, and that's what to tell the user. You can look through \<folder\>, with commands that only read if you have a shell, but can't change anything, use the network or act in any other way. If something should be done, say what the user could send to the thread. Answer only the side question below, directly, without bringing up this note.
+>
+> Side question: \<question\>
+
+> From Nimis: this is a side chat beside the user's thread, and you are a read-only copy of its session so far. The thread itself never sees this. Don't continue or repeat its work here. It isn't working right now. You can look through \<folder\>, with commands that only read if you have a shell, but can't change anything, use the network or act in any other way. If something should be done, say what the user could send to the thread. Answer only the side question below, directly, without bringing up this note.
+>
+> Side question: \<question\>
+
 ### Provider switch
 
 [`src/main/rotation.ts`](src/main/rotation.ts)
@@ -1055,6 +1076,14 @@ permissionDecisionReason: unsupported ? "Unsupported field. Check the tool argum
   : "Only the main agent can request this action for the current turn.",
 ~~~~
 
+### Claude side chat restriction
+
+[`src/main/claude/side.ts`](src/main/claude/side.ts)
+
+~~~~ts
+permissionDecisionReason: "A side chat can only read files in the thread's folder.",
+~~~~
+
 ### Repository result header
 
 [`src/main/codeLookup.ts`](src/main/codeLookup.ts)
@@ -1086,6 +1115,14 @@ const input = codexInput({ text, images: [] });
 
 ~~~~ts
 if (stale(p.arguments)) return failed("This tool needs the current thread and turn.");
+~~~~
+
+### Codex side chat restriction
+
+[`src/main/codex/side.ts`](src/main/codex/side.ts)
+
+~~~~ts
+return { contentItems: [{ type: "inputText", text: "Not available in a side chat." }], success: false };
 ~~~~
 
 ### Paired watch unlinked
@@ -1276,6 +1313,22 @@ export function omittedAssignments(entries: StoredEvent[]): string {
 ~~~~ts
 if (route.provider !== owner.provider) throw new Error("Assistant provider changed. Ask an agent to rebind the follow-up, or create a new schedule.");
 if (owner.permissionMode !== input.permissionMode) throw new Error("Assistant permissions changed. Ask an agent to rebind the follow-up, or create a new schedule.");
+~~~~
+
+### Side chat question
+
+[`src/main/sideChat.ts`](src/main/sideChat.ts)
+
+~~~~ts
+const note = `${NIMIS_NOTE} this is a side chat beside the user's thread, and you are a read-only copy of its session so far. ` +
+  "The thread itself never sees this. Don't continue or repeat its work here. " +
+  (status === "awaiting-approval" ? "It's waiting for the user right now, to approve something or answer a question in the thread. The messages just above may say that step was interrupted. That's wrong, an effect of making this copy mid-step: it's still waiting there, and that's what to tell the user. "
+    : isBusy(status) ? "It's working right now. The messages just above may say its last step was interrupted. That's wrong, an effect of making this copy mid-step: the step is still running in the thread, and that's what to tell the user. "
+      : "It isn't working right now. ") +
+  `You can look through ${cwd}, with commands that only read if you have a shell, but can't change anything, use the network or act in any other way. ` +
+  "If something should be done, say what the user could send to the thread. Answer only the side question below, directly, without bringing up this note.";
+const before = said ? `Earlier in this side chat:\n\n${said}\n\n` : "";
+return `${note}\n\n${before}Side question: ${question}`;
 ~~~~
 
 ### New Beads thread draft
