@@ -20,7 +20,7 @@ import { type EffortLevel, formatPercent, isBusy, leastPermissive, PERMISSION_VA
 import { allModels, providerOfModel, PROVIDER_IDS, type ProviderId } from "@shared/providers";
 import { choiceStateLabel, PACE_SLACK, type TaskComplexity } from "@shared/workerModels";
 import { questionsIn } from "@shared/questions";
-import { joinReply, shortQuotes, splitReply } from "@shared/messageRefs";
+import { messageRefs, shortQuotes } from "@shared/messageRefs";
 import { withSenderNote } from "@shared/threadRefs";
 import { toolLabel, toolSummary } from "@shared/tools";
 import { queueTools } from "./mcpQueue";
@@ -182,7 +182,7 @@ export function receiveSchedule(backend: Backend, self: string, name: string, ar
   if (name !== "list_schedules") return result;
   const listed = result as { schedules: ReturnType<Backend["scheduleTools"]["listFor"]> };
   return { ...listed, schedules: listed.schedules.filter(s => !view.hidesSchedule(s))
-    .map(s => view.hidden(s.lastThreadId) ? { ...s, lastThreadId: null } : s) };
+    .map(s => ({ ...s, prompt: view.quotes(s.prompt), lastThreadId: view.hidden(s.lastThreadId) ? null : s.lastThreadId })) };
 }
 
 function scheduleCall(name: string, d: ToolDef<z.ZodRawShape>, caller: Caller, args: Record<string, unknown>) {
@@ -1223,8 +1223,7 @@ export function recentMessages(events: StoredEvent[], compact = false) {
   return messages.map(({ from, text, threadId, seq, at }, i) => {
     if (i === messages.length - 1 && from === "assistant" && !compact) return { from, at, ...replyPage(text, threadId, seq) };
     // What a message quotes mustn't take the room its own words need.
-    const { block, text: own } = splitReply(shortQuotes(text));
-    return { from, at, text: truncate(joinReply(block, truncate(own, RECENT_CHARS)), 2 * RECENT_CHARS) };
+    return { from, at, text: truncate(shortQuotes(text), messageRefs(text).length ? 2 * RECENT_CHARS : RECENT_CHARS) };
   });
 }
 

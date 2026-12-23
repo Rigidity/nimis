@@ -212,6 +212,14 @@ describe("message queue", () => {
     expect(t.userTexts()).toEqual(["slow one", "steer me", "later"]);
   });
 
+  it("steers with a reply that only says stop, whatever it quotes", async () => {
+    const t = await busyThread();
+    const reply = replyBlock({ threadId: t.id, seq: 1, title: "Work", author: "Claude", sent: "Tue, Dec 22, 2026, 3:14 PM EST", text: "Shall I go on?" });
+    t.backend.sendMessage(t.id, `${reply}\n\nstop`);
+    await t.backend.sendQueuedMessage(t.items()[0].id, "steer");
+    expect(t.userTexts()).toEqual(["slow one", `${reply}\n\nstop`]);
+  });
+
   it("sending now stops the running turn and sends the message straight after, then the queue carries on", async () => {
     const t = await busyThread();
     t.backend.sendMessage(t.id, "behind");

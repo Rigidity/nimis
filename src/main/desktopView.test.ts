@@ -89,6 +89,10 @@ it("takes messages quoted from a hidden thread out of what the user wrote, and k
   expect(seen({ kind: "user", fromUser: true, text: mine })).toEqual({ kind: "user", fromUser: true, text: shown });
   expect(seen({ kind: "user", text: withSenderNote(mine, open.id) })).toMatchObject({ text: withSenderNote(shown, open.id) });
   expect(view.queue({ paused: null, items: [{ id: "q", text: mine }] } as never)).toMatchObject({ items: [{ text: shown }] });
+  // Pasted into an answer to a question, which the agent gets as the call's result.
+  const answer = `As in ${referenceText({ ...quote(secret), text: 'About "it"' })}`;
+  expect(seen({ kind: "user-answer", uuid: "u", choices: [{ question: "Which?", answer }] })).toMatchObject({ choices: [{ question: "Which?", answer: `As in ${note}` }] });
+  expect(seen({ kind: "tool-results", results: [{ toolId: "ask", text: JSON.stringify({ answers: { "Which?": answer } }), isError: false }] })).toMatchObject({ results: [{ text: JSON.stringify({ answers: { "Which?": `As in ${note}` } }) }] });
 });
 
 it("keeps a hidden thread's text out of the title of a thread that quotes it", async () => {

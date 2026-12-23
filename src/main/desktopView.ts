@@ -122,7 +122,7 @@ export class DesktopView {
   }
 
   /** A message without what it quotes from hidden threads. */
-  private quotes(text: string): string {
+  quotes(text: string): string {
     return this.mentions(text) ? withoutHiddenRefs(text, (id) => this.hidden(id), HIDDEN_QUOTE) : text;
   }
 
@@ -174,6 +174,10 @@ export class DesktopView {
           ? event.text.replace(FORK, "Forked from a thread hidden from this computer.") : event.text;
         return text === event.text ? event : { ...event, text };
       }
+      case "user-answer": {
+        const choices = event.choices.map((c) => ({ ...c, answer: this.quotes(c.answer) }));
+        return choices.some((c, i) => c.answer !== event.choices[i].answer) ? { ...event, choices } : event;
+      }
       case "error":
         return this.mentions(event.text) ? { ...event, text: HIDDEN_NOTE } : event;
       default:
@@ -201,7 +205,7 @@ export class DesktopView {
       return { ...rest, text: HIDDEN_NOTE };
     }
     if (call?.name === NIMIS_TOOL + "list_projects") return { ...r, text: r.text.replace(ACTIVE, "$1null") };
-    const text = r.text.replace(WATCHER, (all, lead: string, id: string) => (this.hidden(id) ? `${lead}hidden` : all));
+    const text = this.quotes(r.text).replace(WATCHER, (all, lead: string, id: string) => (this.hidden(id) ? `${lead}hidden` : all));
     return text === r.text ? r : { ...r, text };
   }
 

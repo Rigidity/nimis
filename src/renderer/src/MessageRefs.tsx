@@ -102,10 +102,8 @@ export function quotesMissing(text: string, nav: Parameters<typeof findThread>[0
 export function useQuoteCheck(): { check: (text: string) => Promise<boolean>; dialog: ReactNode } {
   const nav = useContext(ThreadNavContext);
   const [asking, setAsking] = useState<((send: boolean) => void) | null>(null);
-  const pending = useRef(asking);
-  pending.current = asking;
-  // Leaving the page is not a yes.
-  useEffect(() => () => pending.current?.(false), []);
+  // Leaving the page is not a yes. Once answered, this does nothing.
+  useEffect(() => () => asking?.(false), [asking]);
   const answer = (send: boolean) => {
     asking?.(send);
     setAsking(null);

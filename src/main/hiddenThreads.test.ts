@@ -1,6 +1,7 @@
 // "Hide from other computers", checked from both sides. A linked desktop must find nothing of a hidden
 // thread: not in a list, by its id, through its agents, or in what Nimis writes about it in threads that
 // are visible. A phone connected to the computer that owns it sees and controls it as usual.
+import { referenceText } from "@shared/messageRefs";
 import { randomUUID } from "node:crypto";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { DesktopRequest } from "@shared/desktop";
@@ -69,7 +70,8 @@ it("gives a linked desktop nothing of a hidden thread, by any route", async () =
   await waitFor(() => b.backend.pendingApprovals().some(r => r.threadId === secret), "approval");
   await idle(visible);
   b.backend.createSchedule({ ...scheduleFor(b.project.id), name: "Heron schedule", threadId: secret });
-  const shown = b.backend.createSchedule({ ...scheduleFor(b.project.id), name: "Visible schedule", threadId: visible });
+  const quoted = referenceText({ threadId: secret, seq: 1, title: TITLE, author: "the user", sent: "Tue, Dec 22, 2026, 3:14 PM EST", text: WORDS });
+  const shown = b.backend.createSchedule({ ...scheduleFor(b.project.id), name: "Visible schedule", prompt: `Follow up on ${quoted}`, threadId: visible });
   // One it set up for a visible thread, and one of the user's that last ran in it.
   const planned = { ...b.store.getSchedule(shown.id)!, id: randomUUID(), name: "Heron plan" };
   b.store.saveSchedule(planned);
@@ -92,6 +94,7 @@ it("gives a linked desktop nothing of a hidden thread, by any route", async () =
   const schedules = await tool("list_schedules", { device, projectId: b.project.id });
   expect(schedules.error, schedules.text).toBe(false);
   expect(schedules.text).toContain(shown.id);
+  expect(schedules.text).toContain("Follow up on [Quoted a message from a thread hidden from this computer]");
   expect(wire.join("\n")).toContain("Visible work");
   const passive = [...wire, JSON.stringify(x.state()), listed.text, schedules.text].join("\n");
   for (const word of [secret, TITLE, WORDS, "Heron schedule", "Heron plan"]) expect(passive).not.toContain(word);

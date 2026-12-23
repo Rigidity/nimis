@@ -1,3 +1,4 @@
+import { referenceText } from "@shared/messageRefs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -402,6 +403,19 @@ describe("thread titles", () => {
     expect(t.thread(thread.id)!.branch).toBe("test/fix-flaky-test");
     await t.backend.deleteThread(thread.id, true);
     expect(s.aborted()).toBe(1);
+  });
+
+  it("doesn't name the branch after a message the first one quotes", async () => {
+    const s = scriptedTitler(() => "Too late", 10_000);
+    const t = await makeProject({ titler: s.titler, backend: { branchNameWaitMs: 100 } });
+    const quoted = referenceText({ threadId: "t", seq: 1, title: "Heron nest", author: "Claude", sent: "Tue, Dec 22, 2026, 3:14 PM EST", text: "grid seven" });
+    const branch = async (prompt: string) => {
+      const { id } = await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "worktree" });
+      await waitFor(() => t.thread(id)!.branch !== null, "the worktree");
+      return t.thread(id)!.branch;
+    };
+    expect(await branch(`${quoted} Summarize this plan`)).toMatch(/^test\/summarize-/);
+    expect(await branch(quoted)).toBe("test/thread");
   });
 
   it("names the branch and folder with a few whole words of a long first message when the title is late", async () => {

@@ -1855,7 +1855,7 @@ const Composer = memo(function Composer({
   const [draft, setDraft] = useDraft(threadDraftKey(threadId));
   /** The message being replied to, as the block the message will start with. */
   const [replyDraft, setReplyDraft] = useDraft(replyDraftKey(threadId));
-  const { reply } = useMemo(() => splitReply(replyDraft), [replyDraft]);
+  const { block, reply } = useMemo(() => splitReply(replyDraft), [replyDraft]);
   const quoteCheck = useQuoteCheck();
   const guard = useComposerSend(threadDraftKey(threadId));
   const open = useOpenRef();
@@ -1886,7 +1886,7 @@ const Composer = memo(function Composer({
     try {
       const body = [...quotes.map(quoteBlock), draft.trim()].filter(Boolean).join("\n\n");
       if (!body && !files.length) return;
-      const text = joinReply(reply ? replyDraft : "", body);
+      const text = joinReply(block, body);
       // Rejected, so the attachments stay too.
       if (!(await quoteCheck.check(text))) throw new Error("Not sent.");
       const signal = guard.signal();
