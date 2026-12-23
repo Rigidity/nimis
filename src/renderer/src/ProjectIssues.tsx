@@ -1,6 +1,7 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import { ChevronLeft, CircleCheck, CircleDot, ExternalLink, MessageSquare, RefreshCw } from "lucide-react";
 import type { Issue, IssueFilter, IssuePage, IssueSummary } from "@shared/issues";
+import { issueUrl } from "@shared/links";
 import type { Project, Thread } from "@shared/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -30,7 +31,8 @@ export function ProjectIssues({ project, start }: { project: Project; start: (is
   const [page, setPage] = useState<IssuePage>();
   const [selected, select] = useState<number>();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  /** What went wrong, and what to ask again. */
+  const [failed, setFailed] = useState<{ text: string; how: { refresh?: boolean; after?: string } }>();
   const { threads } = useContext(ThreadNavContext);
   // Only the latest question's answer is shown.
   const asked = useRef(0);
@@ -38,13 +40,13 @@ export function ProjectIssues({ project, start }: { project: Project; start: (is
   async function load(how: { refresh?: boolean; after?: string } = {}) {
     const ask = ++asked.current;
     setBusy(true);
-    setError("");
+    setFailed(undefined);
     try {
       const next = await window.nimis.projectIssues(project.id, filter, how);
       if (ask !== asked.current) return;
       setPage(was => how.after && was ? { ...next, issues: [...was.issues, ...next.issues.filter(i => !was.issues.some(w => w.number === i.number))] } : next);
     } catch (err) {
-      if (ask === asked.current) setError(errorText(err));
+      if (ask === asked.current) setFailed({ text: errorText(err), how });
     } finally {
       if (ask === asked.current) setBusy(false);
     }
@@ -62,6 +64,7 @@ export function ProjectIssues({ project, start }: { project: Project; start: (is
 
   if (selected !== undefined) return <IssueDetail key={selected} project={project} number={selected} back={() => select(undefined)} start={start} />;
   const rows = page?.issues.map(issue => ({ issue, on: issueThreads(threads, issue, project.githubRepo) })).filter(row => !unstarted || !row.on.length);
+  const failure = failed && <Failure text={failed.text} retry={() => load(failed.how)} />;
   const narrowed = !!filter.text.trim() || filter.mine || unstarted;
   return <>
     <div className="flex flex-wrap items-center gap-1">
@@ -72,14 +75,11 @@ export function ProjectIssues({ project, start }: { project: Project; start: (is
       <Button size="sm" aria-pressed={unstarted} variant={unstarted ? "secondary" : "ghost"} onClick={() => setUnstarted(on => !on)}>No thread yet</Button>
       <Button size="icon-sm" variant="ghost" className="ml-auto" aria-label="Refresh issues" disabled={busy} onClick={() => load({ refresh: true })}><RefreshCw className={busy ? "animate-spin" : undefined} /></Button>
     </div>
-    {error && <div role="alert" className="flex flex-wrap items-center gap-2 text-destructive">
-      <p className="min-w-0 wrap-anywhere">{error}</p>
-      <Button size="sm" variant="outline" className="text-foreground" onClick={() => load({ refresh: true })}>Try again</Button>
-    </div>}
+    {failed && !failed.how.after && failure}
     {page?.enabled === false ? <p>Issues are turned off in {page.repo} on GitHub.</p> :
       <TaskList search={{ value: text, onChange: setText, label: "Search issues", placeholder: "Search by text, #number or label:bug", maxLength: 120 }}
-        rows={error && !page ? [] : rows}
-        empty={error && !page ? "No issues loaded." : unstarted && page?.next ? "Every issue loaded so far has a thread." : narrowed ? "No matching issues." : `No ${filter.state} issues.`}
+        rows={failed && !page ? [] : rows}
+        empty={failed && !page ? "No issues loaded." : unstarted && page?.next ? "Every issue loaded so far has a thread." : narrowed ? "No matching issues." : `No ${filter.state} issues.`}
         footer={page && <>
           <span>{unstarted ? `${rows!.length} without a thread · ` : ""}{page.issues.length}{page.total > page.issues.length ? ` of ${page.total}` : ""} {page.total === 1 ? "issue" : "issues"} · Checked {timeAgoPhrase(page.checkedAt)}</span>
           {page.next && <Button size="xs" variant="outline" className="ml-auto" disabled={busy} onClick={() => load({ after: page.next! })}>Load more</Button>}
@@ -89,7 +89,16 @@ export function ProjectIssues({ project, start }: { project: Project; start: (is
           {!!on.length && <Threads threads={on} className="px-4 pb-4 pl-10.5" />}
         </div>}
       </TaskList>}
+    {/* By the button that asked for more, with the pages so far kept. */}
+    {failed?.how.after && failure}
   </>;
+}
+
+function Failure({ text, retry }: { text: string; retry: () => void }) {
+  return <div role="alert" className="flex flex-wrap items-center gap-2 text-destructive">
+    <p className="min-w-0 wrap-anywhere">{text}</p>
+    <Button size="sm" variant="outline" className="text-foreground" onClick={retry}>Try again</Button>
+  </div>;
 }
 
 function IssueDetail({ project, number, back, start }: { project: Project; number: number; back: () => void; start: (issue: Issue) => void }) {
@@ -108,13 +117,10 @@ function IssueDetail({ project, number, back, start }: { project: Project; numbe
     <div className="flex items-center justify-between gap-2">
       <Button size="sm" variant="ghost" onClick={back}><ChevronLeft />Back to list</Button>
       {issue && <Button size="sm" variant="ghost" asChild>
-        <a href={`https://github.com/${issue.ref.replace("#", "/issues/")}`} target="_blank" rel="noreferrer"><ExternalLink />Open on GitHub</a>
+        <a href={issueUrl(issue.ref)} target="_blank" rel="noreferrer"><ExternalLink />Open on GitHub</a>
       </Button>}
     </div>
-    {error ? <div role="alert" className="flex flex-wrap items-center gap-2 text-destructive">
-      <p className="min-w-0 wrap-anywhere">{error}</p>
-      <Button size="sm" variant="outline" className="text-foreground" onClick={() => retry(n => n + 1)}>Try again</Button>
-    </div> : !issue ? <p role="status">Loading…</p> : <Card className="gap-4 p-4">
+    {error ? <Failure text={error} retry={() => retry(n => n + 1)} /> : !issue ? <p role="status">Loading…</p> : <Card className="gap-4 p-4">
       <IssueLine issue={issue} />
       {/* As written, not rendered: what a thread would be sent, with nothing hidden and no images loaded. */}
       <p className="max-h-[50vh] overflow-auto whitespace-pre-wrap wrap-anywhere">{issue.body.trim() || <span className="text-muted-foreground">No description.</span>}</p>

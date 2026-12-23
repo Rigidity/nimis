@@ -3541,8 +3541,8 @@ export class Backend {
 
   private async issueRepo(projectId: string): Promise<string> {
     const { path } = this.beadProject(projectId);
-    // Looked up again if it had none, so a remote added since counts.
-    const repo = (await this.githubRepoOf(path)) ?? (await this.lookUpGitHubRepo(path));
+    // Looked up each time, so a changed remote counts.
+    const repo = await this.lookUpGitHubRepo(path);
     if (!repo) throw new Error("This project has no GitHub repository. Add a GitHub remote to it, then try again.");
     return repo;
   }

@@ -9,26 +9,32 @@ import { FormPage } from "./FormParts";
 import { ProjectBeads } from "./ProjectBeads";
 import { ProjectIssues } from "./ProjectIssues";
 
-type Source = "github" | "beads";
+export type TaskSource = "github" | "beads";
 
 /** The source last shown for each project, until the window closes. */
-const lastSource = new Map<string, Source>();
+const lastSource = new Map<string, TaskSource>();
 
 /** Whether a project has tasks to browse. */
 export const hasTasks = (project: Project) => hasBeads(project) || !!project.githubRepo;
 
-export function ProjectTasks({ project, settings, startBead, startIssue }: {
+/** The source to show: the one asked for or last chosen where there's a choice, else the one there is. */
+export function taskSource(project: Project, chosen?: TaskSource): TaskSource {
+  return project.githubRepo && !(hasBeads(project) && chosen !== "github") ? "github" : "beads";
+}
+
+export function ProjectTasks({ project, from, settings, startBead, startIssue }: {
   project: Project;
+  /** The source to open on; the one last chosen if left out. */
+  from?: TaskSource;
   settings: () => void;
   startBead: (id: string) => void;
   startIssue: (issue: Issue) => void;
 }) {
-  const [chosen, choose] = useState(lastSource.get(project.id));
-  const both = hasBeads(project) && !!project.githubRepo;
-  const source: Source = both ? chosen ?? "beads" : project.githubRepo ? "github" : "beads";
+  const [chosen, choose] = useState(from ?? lastSource.get(project.id));
+  const source = taskSource(project, chosen);
   return <FormPage title="Project tasks" subtitle={source === "github" ? `${project.name} · ${project.githubRepo}`
     : `${project.name} · ${project.beads === "write" ? "Read and write" : hasBeads(project) ? "Read only" : "Off"}`}>
-    {both && <div role="group" aria-label="Where tasks come from" className="flex gap-1 border-b pb-3">
+    {hasBeads(project) && project.githubRepo && <div role="group" aria-label="Where tasks come from" className="flex gap-1 border-b pb-3">
       {([["github", "GitHub issues"], ["beads", "Beads tasks"]] as const).map(([value, label]) =>
         <Button key={value} size="sm" aria-pressed={source === value} variant={source === value ? "secondary" : "ghost"}
           onClick={() => { lastSource.set(project.id, value); choose(value); }}>{label}</Button>)}

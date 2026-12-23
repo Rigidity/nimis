@@ -106,6 +106,10 @@ it("pages through a long list", async () => {
   expect([first.issues.map(i => i.number), first.total]).toEqual([[3, 2], 3]);
   const second = await issues.list("octo/demo", open, { after: first.next });
   expect([second.issues.map(i => i.number), second.next]).toEqual([[1], null]);
+  // One opened since moves the pages along, so a refresh forgets the later ones too.
+  github.put("octo/demo", { kind: "github-issue", number: 4, title: "Issue 4", state: "open", updatedAt: 4 });
+  await issues.list("octo/demo", open, { refresh: true });
+  expect((await issues.list("octo/demo", open, { after: first.next })).issues.map(i => i.number)).toEqual([2, 1]);
 });
 
 it("searches a renamed repository under its current name", async () => {
@@ -115,8 +119,8 @@ it("searches a renamed repository under its current name", async () => {
   github.issues = async (q, signal) => q.repo === "octo/old" ? { ...(await list({ ...q, text: "nothing" }, signal)), repo: "octo/demo" } : list(q, signal);
   const page = await issues.list("octo/old", open);
   expect(page.issues.map(i => i.ref)).toEqual(["octo/demo#3", "octo/demo#2", "octo/demo#1"]);
-  await issues.list("octo/old", { ...open, text: "2" }, { refresh: true });
-  expect(github.issueQueries.map(q => q.repo)).toEqual(["octo/old", "octo/demo", "octo/demo"]);
+  await issues.list("octo/old", open);
+  expect(github.issueQueries.map(q => q.repo)).toEqual(["octo/old", "octo/demo"]);
 });
 
 it("says what to do about gh, tries again when asked, and pauses the quiet checks meanwhile", async () => {
@@ -126,6 +130,12 @@ it("says what to do about gh, tries again when asked, and pauses the quiet check
   expect(asker.unavailable).toBe(true);
   github.failWith = new GitHubUnavailable("gh isn't installed, so Nimis can't check the state of linked issues and PRs.");
   await expect(issues.read("octo/demo", 1)).rejects.toThrow("Install the GitHub CLI");
+  for (const [said, shown] of [["Bad credentials", "gh auth login"], ["Command failed: gh api graphql -f query=x", "GitHub didn't answer."], ["error connecting to api.github.com", "error connecting to api.github.com"]]) {
+    github.failWith = new Error(said);
+    const err = await issues.read("octo/demo", 1).catch((e: Error) => e.message);
+    expect(err).toContain(shown);
+    expect(err).not.toContain("query=");
+  }
   github.failWith = null;
   expect((await issues.list("octo/demo", open)).issues).toHaveLength(3);
   expect(asker.unavailable).toBe(false);

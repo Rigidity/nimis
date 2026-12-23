@@ -82,7 +82,7 @@ import { agentName, capabilities, enabledModel, modelGroups, PROVIDER_IDS, type 
 import { showError } from "./errors";
 import { Beads } from "./Beads";
 import { BeadSetupPanel } from "./BeadSetup";
-import { hasTasks, ProjectTasks } from "./ProjectTasks";
+import { hasTasks, ProjectTasks, type TaskSource } from "./ProjectTasks";
 import { LinkChips, LinksContext, RowLinks } from "./Links";
 import { githubState, jiraSites, linksLine, reReviewRules } from "./linkView";
 import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
@@ -94,6 +94,7 @@ import { showIdleCompactNotice } from "./compaction";
 import { CompactNotice } from "./CompactNotice";
 import { isMac, shortcutFor, shortcutLabel } from "./shortcuts";
 import { issuePrompt } from "@shared/issues";
+import { issueUrl } from "@shared/links";
 import { joinMessage, trimMessage } from "@shared/plainNames";
 import { type DiffQuote, quoteBlock, quoteLabel } from "./diffQuotes";
 import { type MessageRef, replyBlock, splitReply } from "@shared/messageRefs";
@@ -203,7 +204,7 @@ type View =
    * thread after the reply at `seq`. `issue` is the GitHub issue to link, "owner/repo#12".
    */
   | { kind: "new-thread"; projectId: string; workspace?: Workspace; request: number; beadId?: string; issue?: string; templateId?: string; fork?: { threadId: string; seq: number } }
-  | { kind: "project-beads"; projectId: string }
+  | { kind: "project-beads"; projectId: string; from?: TaskSource }
   | { kind: "project-settings"; projectId: string }
   /** `section` is the part of the page to show. Without one, it's General, or on a phone the list of sections. */
   | { kind: "settings"; section?: SettingsSection }
@@ -1715,13 +1716,16 @@ export function App() {
             }}
           />
         )}
-        {view.kind === "project-beads" && currentProject && <ProjectTasks key={currentProject.id + currentProject.beads} project={currentProject}
+        {view.kind === "project-beads" && currentProject && <ProjectTasks key={currentProject.id + currentProject.beads} project={currentProject} from={view.from}
           startIssue={issue => {
             const projectId = currentProject.id;
             const key = newThreadDraftKey(projectId, issue.ref);
             const kept = drafts.get(key), fresh = issuePrompt(issue);
             if (!kept) drafts.set(key, fresh);
-            else if (kept !== fresh) toast.info("Opened the draft you saved for this issue.", { duration: 15_000, action: { label: "Start over", onClick: () => drafts.set(key, fresh) } });
+            else if (kept !== fresh) toast.info("Opened the draft you saved for this issue.", { duration: 15_000, action: { label: "Start over", onClick: () => {
+              drafts.set(key, fresh);
+              toast.info("Replaced your draft with the issue's text.", { duration: 15_000, action: { label: "Undo", onClick: () => drafts.set(key, kept) } });
+            } } });
             setView({ kind: "new-thread", projectId, issue: issue.ref, request: ++newThreadRequests.current });
           }}
           startBead={beadId => {
@@ -1731,7 +1735,7 @@ export function App() {
             setView({ kind: "new-thread", projectId, beadId, request: ++newThreadRequests.current });
           }}
           settings={() => setView({ kind: "project-settings", projectId: currentProject.id })} />}
-        {view.kind === "project-settings" && currentProject && settings && <ProjectSettings defaultHome={defaultAssistantHome(registered, settings)} settings={settings} syncSettings={syncSettings} syncProject={syncProject} key={view.projectId} project={currentProject} threads={threads} browse={() => setView({ kind: "project-beads", projectId: currentProject.id })} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} onOpenStorage={openStorageSettings} />}
+        {view.kind === "project-settings" && currentProject && settings && <ProjectSettings defaultHome={defaultAssistantHome(registered, settings)} settings={settings} syncSettings={syncSettings} syncProject={syncProject} key={view.projectId} project={currentProject} threads={threads} browse={() => setView({ kind: "project-beads", projectId: currentProject.id, from: "beads" })} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} onOpenStorage={openStorageSettings} />}
         {view.kind === "schedules" && settings && (
           <SchedulesView
             templates={templates}
@@ -2989,7 +2993,7 @@ function NewThread({
             : !retryTemplates && <p role="status">Waiting for worker roles to load.</p>}
         </div>}
         {retryTemplates && <p role="alert" className="text-sm">Could not load templates and roles. <Button variant="outline" size="sm" onClick={retryTemplates}>Retry</Button></p>}
-        {issue && <p className="text-center text-xs text-muted-foreground">Links the thread to <a className="underline" href={`https://github.com/${issue.replace("#", "/issues/")}`} target="_blank" rel="noreferrer">{issue}</a> as implementing.</p>}
+        {issue && <p className="text-center text-xs text-muted-foreground">Links the thread to <a className="underline" href={issueUrl(issue)} target="_blank" rel="noreferrer">{issue}</a> as implementing.</p>}
         <UsageStopBanner provider={provider} usage={usage} stopPercent={settings.usageStopPercent} />
         <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
           <ComposerDropZone zone={page} disabled={submitting} />

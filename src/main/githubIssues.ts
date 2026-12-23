@@ -124,31 +124,34 @@ function explain(err: unknown): Error {
   if (err instanceof GitHubUnavailable) {
     return new Error(/logged in/.test(err.message) ? "gh isn't logged in. Run `gh auth login` in a terminal, then try again." : "Install the GitHub CLI (gh) and run `gh auth login` to see issues here.");
   }
-  if (err instanceof Error && /rate limit/i.test(err.message)) return new Error("GitHub's rate limit is used up for now. Try again later.");
-  return err instanceof Error ? err : new Error(String(err));
+  const said = err instanceof Error ? err.message : String(err);
+  if (/bad credentials|HTTP 401/i.test(said)) return new Error("GitHub didn't accept gh's login. Run `gh auth login` in a terminal, then try again.");
+  // Node's message for a gh that timed out, with the whole command in it.
+  if (/^Command failed/.test(said)) return new Error("GitHub didn't answer. Check your connection, then try again.");
+  if (/rate limit/i.test(said)) return new Error("GitHub's rate limit is used up for now. Try again later.");
+  return new Error(said);
 }
 
 /** Answers the project tasks page, keeping what GitHub said for a minute so moving between filters costs nothing. */
 export class IssueBrowser {
   private kept = new Map<string, { at: number; answer: Promise<unknown> }>();
-  /** Repositories' current names by the lowercase one asked for: a search under the old name finds nothing. */
-  private renamed = new Map<string, string>();
 
   constructor(private github: GitHub, private asker: GitHubAsker, private now: () => number) {}
 
   async list(repo: string, filter: IssueFilter, { after = null, refresh = false }: { after?: string | null; refresh?: boolean } = {}): Promise<IssuePage> {
     const ask = (name: string) => {
       const q: IssuesQuery = { repo: name, state: filter.state, mine: filter.mine, text: filter.text, after };
-      return this.keep(JSON.stringify(q), refresh, async signal => {
+      const list = JSON.stringify({ ...q, after: null });
+      // Later pages were counted from the first one as it was.
+      if (refresh && !after) for (const key of this.kept.keys()) if (key.startsWith(list)) this.kept.delete(key);
+      return this.keep(list + (after ?? ""), refresh, async signal => {
         if (!this.github.issues) throw new Error("GitHub issues aren't available here.");
         return { ...(await this.github.issues(q, signal)), checkedAt: this.now() };
       });
     };
-    const known = this.renamed.get(repo.toLowerCase()) ?? repo;
-    const page = await ask(known);
-    if (page.repo.toLowerCase() === known.toLowerCase()) return page;
-    this.renamed.set(repo.toLowerCase(), page.repo);
-    return ask(page.repo);
+    const page = await ask(repo);
+    // GitHub answers for a renamed repository, but a search under its old name finds nothing.
+    return page.repo.toLowerCase() === repo.toLowerCase() ? page : ask(page.repo);
   }
 
   /** One issue with its text, always as it is now: it's about to be sent. */

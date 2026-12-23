@@ -318,6 +318,34 @@ esac`);
     expect(a.slice(6)).toEqual(["-f", "owner=cli", "-f", "name=cli", "-f", "h0=trunk"]);
   });
 
+  it("lists and reads issues, even when a number that isn't one makes gh exit with an error", async () => {
+    // What gh 2.x printed for these queries against cli/cli, shortened.
+    const node = { number: 14929, title: "Preserve literal Unicode escape text in JSON string values", state: "OPEN", updatedAt: "2026-12-20T10:00:00Z", author: { login: "someone" },
+      repository: { nameWithOwner: "cli/cli" }, labels: { nodes: [{ name: "bug" }] }, assignees: { nodes: [] }, comments: { totalCount: 1 } };
+    const list = fakeGh(JSON.stringify({
+      data: { rateLimit: { remaining: 4253, resetAt: "2026-12-23T23:00:00Z" }, repository: { nameWithOwner: "cli/cli", hasIssuesEnabled: true, issue: null }, search: { issueCount: 304, pageInfo: { hasNextPage: true, endCursor: "Y3Vyc29yOjI=" }, nodes: [node] } },
+      errors: [{ type: "NOT_FOUND", path: ["repository", "issue"], message: "Could not resolve to an Issue with the number of 9000." }],
+    }), 1, "gh: Could not resolve to an Issue with the number of 9000.");
+    const page = await list.gh.issues({ repo: "cli/cli", state: "open", mine: false, text: "9000", after: "@c" }, signal);
+    expect(page).toMatchObject({ repo: "cli/cli", total: 304, next: "Y3Vyc29yOjI=", issues: [{ ref: "cli/cli#14929", comments: 1 }], rateLimit: { remaining: 4253 } });
+    expect(list.args().filter(a => !a.startsWith("query="))).toEqual(["api", "--hostname", "github.com", "graphql", "-f", "-f", "owner=cli", "-f", "name=cli", "-f", "q=repo:cli/cli is:issue is:open sort:updated-desc 9000", "-f", "after=@c"]);
+    const one = fakeGh(JSON.stringify({ data: { repository: { nameWithOwner: "cli/cli", issue: { ...node, body: "Text" } } } }), 0);
+    expect((await one.gh.issue("cli/cli", 14929, signal)).issue).toMatchObject({ ref: "cli/cli#14929", body: "Text" });
+  });
+
+  // Reads a public repository: NIMIS_TEST_GH=1 npm test -- src/main/github.test.ts
+  it.runIf(process.env.NIMIS_TEST_GH)("asks the real GitHub for issues with queries it accepts", async () => {
+    const gh = new GhCli();
+    const page = await gh.issues({ repo: "cli/cli", state: "closed", mine: true, text: "", after: null }, signal);
+    expect(page).toMatchObject({ repo: "cli/cli", enabled: true });
+    const found = await gh.issues({ repo: "cli/cli", state: "open", mine: false, text: "label:bug", after: null }, signal);
+    expect(found.issues.length).toBeGreaterThan(0);
+    expect((await gh.issues({ repo: "cli/cli", state: "open", mine: false, text: "label:bug", after: found.next }, signal)).issues[0]?.number).not.toBe(found.issues[0].number);
+    const { number } = found.issues[0];
+    expect((await gh.issues({ repo: "cli/cli", state: "closed", mine: false, text: `#${number}`, after: null }, signal)).issues[0].number).toBe(number);
+    expect((await gh.issue("cli/cli", number, signal)).issue).toMatchObject({ number, labels: expect.arrayContaining(["bug"]) });
+  }, 60_000);
+
   it("says gh can't be used when it isn't installed or isn't logged in", async () => {
     const missing = new GhCli(join(tempDir(), "no-gh-here"));
     await expect(missing.query({ repo: "a/b", numbers: [1], heads: [] }, tempDir(), signal)).rejects.toBeInstanceOf(GitHubUnavailable);
