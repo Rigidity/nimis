@@ -102,6 +102,8 @@ const methods = {
   reviewCommits: true,
   reviewList: true,
   reviewFile: true,
+  prDiscussion: true,
+  prCheckLog: true,
   viewedPaths: true,
   setViewed: true,
   getChanges: true,

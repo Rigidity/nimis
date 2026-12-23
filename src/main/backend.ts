@@ -100,6 +100,8 @@ import { reviewKey, type ReviewRequest, type ReviewList, turnOf } from "@shared/
 import { READING_TOOLS, TurnSnapshots } from "./turnSnapshots";
 import type { PullReview } from "./github";
 import { checkWorkerModels, chooseWorkerModel, DEFAULT_WORKER_MODELS, outsideWorkerRules, providerUnavailable, type WorkerDecision, type WorkerRequest } from "@shared/workerModels";
+import { ownWords } from "@shared/prDiscussion";
+import { PrDiscussions } from "./prDiscussion";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
 import {
   git,
@@ -1269,6 +1271,7 @@ export class Backend {
   private inFlux = new Set<string>();
   /** Asks GitHub, backing off when it can't. */
   private githubAsker: GitHubAsker;
+  private discussions: PrDiscussions;
   /** The assistant's quick, read-only lookups into projects' code and history (search_code, read_code, git_log). */
   readonly codeLookup = new CodeLookup(() => this.now());
   /**
@@ -1364,6 +1367,7 @@ export class Backend {
     this.phoneDigest = new PhoneDigest(store, () => this.getSettings(), () => this.now(), options.fetch,
       (id, stamp) => this.desktops.dismissed(id, stamp), () => this.pendingApprovals());
     this.githubAsker = new GitHubAsker(github, () => this.now());
+    this.discussions = new PrDiscussions(github, (quota) => this.githubAsker.noteQuota(quota));
     this.processes = new SessionProcesses({
       load: () => store.getValue<SessionRecord[]>(SESSION_PROCESSES_KEY) ?? [],
       save: (records) => store.setSetting(SESSION_PROCESSES_KEY, records),
@@ -5180,8 +5184,9 @@ export class Backend {
 
   private sendRecorded(threadId: string, text: string, attachments: MessageAttachment[], uuid: string, steer: boolean, source?: string, overrideUsageStop = false): void {
     // A message mentions work as often as it asks for it, so it links nothing (see linksInPrompt); it
-    // can still teach nimis the Jira site. nimis's own notes quote CI output, which can name anything.
-    if (!isNimisNote(text) && this.getSettings().autoLink) this.learnJiraSite(findJiraSite(text));
+    // can still teach nimis the Jira site. nimis's own notes quote CI output, which can name anything,
+    // and so can PR feedback the user sends.
+    if (!isNimisNote(text) && this.getSettings().autoLink) this.learnJiraSite(findJiraSite(ownWords(text)));
     if (asksForWork(text)) this.noteScopeChange(threadId, false);
     // Waiting to be resumed after a restart: the resume sends it along with the rest.
     const held = this.resumes.get(threadId)?.held;
@@ -8799,6 +8804,16 @@ export class Backend {
       if (next) next();
       else this.activeReads--;
     }
+  }
+
+  async prDiscussion(id: string, source: string) {
+    const { repo, number } = this.linkedPull(id, source);
+    return this.discussions.read(repo, number);
+  }
+
+  async prCheckLog(id: string, source: string, check: string) {
+    const { repo, number } = this.linkedPull(id, source);
+    return this.discussions.log(repo, number, check);
   }
 
   viewedPaths(id: string) {

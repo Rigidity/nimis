@@ -5,9 +5,12 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import type { BranchPr, ChecksState, FailedCheck, GitHubState, PrStatus, ReviewState } from "@shared/types";
+import type { BranchPr, ChecksState, FailedCheck, GitHubState, PrStatus } from "@shared/types";
 import { findCommand } from "./commands";
+import { currentChecks, failedCheck, isRunning, type Node, nodesOf, parseJson, rateLimitOf, REVIEW_STATE, text } from "./githubAnswers";
 import { githubFields } from "./links";
+import { buildDiscussionQuery, cleanLog, type DiscussionAnswer, parseDiscussion } from "./prDiscussion";
+import type { CheckLog, PrCheck } from "@shared/prDiscussion";
 
 export interface GitHubItem {
   kind: "github-issue" | "github-pr";
@@ -48,6 +51,10 @@ export interface PullReview extends ReviewList {
 
 export interface GitHub {
   review?(repo:string,number:number):Promise<PullReview>;
+  /** A PR's comments, reviews and checks, for its page in the Changes panel (see PrDiscussions). */
+  discussion?(repo: string, number: number): Promise<DiscussionAnswer>;
+  /** What one of those checks printed, for a check with a `detail`. */
+  checkLog?(repo: string, check: PrCheck): Promise<CheckLog>;
   /** Rejects with GitHubUnavailable when gh can't be used at all (not installed, not logged in). */
   query(query: GitHubQuery, cwd: string, signal: AbortSignal): Promise<GitHubAnswer>;
   /** What's happening in whole repositories, for the assistant's updates (see proactive.ts). Rejects like query. */
@@ -248,7 +255,8 @@ export class GitHubAsker {
   /** Whether the last activity check failed, so the next failure isn't logged again. */
   private activityFailing = false;
 
-  private noteQuota(quota: { remaining: number; resetAt: number }): void {
+  /** Takes in what GitHub said is left of the rate limit, from a call made outside the asker too. */
+  noteQuota(quota: { remaining: number; resetAt: number }): void {
     const wasLow = this.lowOnQuota;
     this.quota = quota;
     if (this.lowOnQuota && !wasLow) {
@@ -267,6 +275,9 @@ const PRS_PER_HEAD = 5;
 
 /** How long one gh call may take. */
 const GH_TIMEOUT_MS = 30_000;
+
+/** The biggest check log read. */
+const MAX_LOG_BYTES = 64 * 1024 * 1024;
 
 /** How many checks and review threads per PR to look at. */
 const PER_PR = 100;
@@ -307,8 +318,6 @@ export function buildQuery(q: GitHubQuery): { query: string; variables: Record<s
   return { query: `query(${params.join(", ")}) { rateLimit { remaining resetAt } viewer { login } repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`, variables };
 }
 
-type Node = Record<string, unknown>;
-
 function itemFrom(node: Node | null | undefined): GitHubItem | null {
   if (!node || typeof node.number !== "number") return null;
   const { title, state } = githubFields(node);
@@ -318,70 +327,6 @@ function itemFrom(node: Node | null | undefined): GitHubItem | null {
 }
 
 const ROLLUP_STATE: Record<string, ChecksState> = { SUCCESS: "passing", FAILURE: "failing", ERROR: "failing", PENDING: "pending", EXPECTED: "pending" };
-const REVIEW_STATE: Record<string, ReviewState> = { APPROVED: "approved", CHANGES_REQUESTED: "changes-requested", REVIEW_REQUIRED: "review-required" };
-/** Check run conclusions GitHub counts as a failure in the rollup. */
-const FAILED_CONCLUSIONS = new Set(["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"]);
-/** How much of what a failed check said is kept. */
-const SUMMARY_MAX = 300;
-
-const text = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
-const nodesOf = (v: unknown): Node[] => {
-  const nodes = (v as { nodes?: unknown } | null | undefined)?.nodes;
-  return Array.isArray(nodes) ? nodes.filter((n): n is Node => !!n && typeof n === "object") : [];
-};
-
-/** A failed check run or commit status, or null for one that didn't fail. */
-function failedCheck(node: Node): FailedCheck | null {
-  let check: FailedCheck | null = null;
-  if (node.__typename === "CheckRun" && FAILED_CONCLUSIONS.has(String(node.conclusion))) {
-    const said = [text(node.title), text(node.summary)].filter(Boolean).join(": ");
-    check = { name: text(node.name) ?? "check", url: text(node.detailsUrl), summary: said || null };
-  } else if (node.__typename === "StatusContext" && (node.state === "FAILURE" || node.state === "ERROR")) {
-    check = { name: text(node.context) ?? "status", url: text(node.targetUrl), summary: text(node.description) };
-  }
-  if (check?.summary && check.summary.length > SUMMARY_MAX) check.summary = `${check.summary.slice(0, SUMMARY_MAX - 1).trimEnd()}…`;
-  return check;
-}
-
-/**
- * Whether a check run or commit status is still working. One waiting on something that may never come
- * (a deployment's approval, a required status nothing has reported) isn't, so failures around it are told.
- */
-function isRunning(node: Node): boolean {
-  // PENDING is a job held by a concurrency group, which will run; WAITING waits on someone's approval.
-  if (node.__typename === "CheckRun") return node.status === "QUEUED" || node.status === "IN_PROGRESS" || node.status === "REQUESTED" || node.status === "PENDING";
-  return node.__typename === "StatusContext" && node.state === "PENDING";
-}
-
-/**
- * What makes two entries the same check (a check run's name within its app, workflow and event, as
- * `gh pr checks` groups them), which run each is from, and which is newer. Null if GitHub didn't say
- * enough to tell, so that check is kept.
- */
-function checkVersion(node: Node): { key: string; run: number; order: number } | null {
-  if (node.__typename === "StatusContext") {
-    const order = Date.parse(String(node.createdAt));
-    return Number.isFinite(order) ? { key: JSON.stringify(["status", node.context]), run: order, order } : null;
-  }
-  const suite = node.checkSuite as { databaseId?: unknown; app?: { slug?: unknown } | null; workflowRun?: { event?: unknown; workflow?: { databaseId?: unknown } | null } | null } | null | undefined;
-  const app = suite?.app?.slug;
-  const workflow = suite?.workflowRun?.workflow?.databaseId;
-  // Without its workflow, an Actions job could be mistaken for another workflow's job of the same name.
-  if (typeof node.databaseId !== "number" || typeof suite?.databaseId !== "number" || !app || (app === "github-actions" && !workflow)) return null;
-  // Each workflow run has its own suite. Suites of runs created together can be numbered out of order,
-  // and re-running one keeps its number, so the check runs' own numbers say which is newer.
-  return { key: JSON.stringify([app, workflow, suite.workflowRun?.event, node.name]), run: suite.databaseId, order: node.databaseId };
-}
-
-/** The checks without those a newer run of the same check replaced, which GitHub still lists and counts. */
-function currentChecks(nodes: Node[]): Node[] {
-  const versions = nodes.map(checkVersion);
-  const newest = new Map<string, { run: number; order: number }>();
-  for (const v of versions) if (v && v.order > (newest.get(v.key)?.order ?? -1)) newest.set(v.key, v);
-  // By run, so jobs that share a name within the newest one all count.
-  return nodes.filter((_, i) => !versions[i] || versions[i].run === newest.get(versions[i].key)?.run);
-}
-
 const isPassed = (node: Node) =>
   node.__typename === "StatusContext" ? node.state === "SUCCESS" : ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(String(node.conclusion));
 
@@ -423,21 +368,6 @@ function prTarget(node: Node): Pick<PrStatus, "target"> {
   const base = text(node.baseRefName);
   const baseHead = text(node.baseRefOid);
   return branch && repo && base && baseHead ? { target: { branch, repo, base, baseHead } } : {};
-}
-
-/** gh's output as JSON. */
-function parseJson<T>(output: string): T {
-  try {
-    return JSON.parse(output) as T;
-  } catch {
-    throw new Error("gh didn't answer with JSON.");
-  }
-}
-
-/** What GitHub said is left of the rate limit, from an answer's `rateLimit { remaining resetAt }`. */
-function rateLimitOf(limit: { remaining?: unknown; resetAt?: unknown } | null | undefined): { remaining: number; resetAt: number } | undefined {
-  const resetAt = typeof limit?.resetAt === "string" ? Date.parse(limit.resetAt) : NaN;
-  return typeof limit?.remaining === "number" && Number.isFinite(resetAt) ? { remaining: limit.remaining, resetAt } : undefined;
 }
 
 /**
@@ -678,6 +608,25 @@ export class GhCli implements GitHub {
     };
   }
 
+  async discussion(repo: string, number: number): Promise<DiscussionAnswer> {
+    return parseDiscussion(await this.graphql(buildDiscussionQuery(repo, number), homedir(), new AbortController().signal));
+  }
+
+  async checkLog(repo: string, check: PrCheck): Promise<CheckLog> {
+    const log = check.detail === "log";
+    // An Actions job has its check run's number.
+    const path = log ? `actions/jobs/${check.id}/logs` : `check-runs/${check.id}`;
+    const { stdout, error } = await this.run(["api", "--hostname", "github.com", `repos/${repo}/${path}`], homedir(), new AbortController().signal, MAX_LOG_BYTES);
+    if (error) {
+      if (/HTTP (404|410)/.test(error.message)) throw new Error("GitHub doesn’t have this log any more, or hasn’t published it yet.");
+      if (/maxBuffer/.test(error.message)) throw new Error("This log is too big to show here. Open it on GitHub.");
+      throw error;
+    }
+    if (log) return { kind: "log", ...cleanLog(stdout) };
+    const output = parseJson<{ output?: Node | null }>(stdout).output;
+    return { kind: "output", text: [text(output?.title), text(output?.summary), text(output?.text)].filter(Boolean).join("\n\n"), cut: false };
+  }
+
   async query(q: GitHubQuery, cwd: string, signal: AbortSignal): Promise<GitHubAnswer> {
     return parseAnswer(q, await this.graphql(buildQuery(q), cwd, signal));
   }
@@ -719,7 +668,7 @@ export class GhCli implements GitHub {
     return stdout;
   }
 
-  private run(args: string[], cwd: string, signal: AbortSignal): Promise<{ stdout: string; stderr: string; error: Error | null }> {
+  private run(args: string[], cwd: string, signal: AbortSignal, maxBuffer = 8 * 1024 * 1024): Promise<{ stdout: string; stderr: string; error: Error | null }> {
     const gh = this.ghPath();
     return new Promise((resolve, reject) => {
       execFile(
@@ -731,7 +680,7 @@ export class GhCli implements GitHub {
           cwd: existsSync(cwd) ? cwd : homedir(),
           signal,
           timeout: GH_TIMEOUT_MS,
-          maxBuffer: 8 * 1024 * 1024,
+          maxBuffer,
           // Never stop to ask anything, and keep the output plain.
           env: { ...process.env, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1" },
         },

@@ -2310,6 +2310,10 @@ export interface NimisApi {
   reviewCommits(id: string): Promise<{ sha: string; title: string }[]>;
   reviewList(id: string, source: string): Promise<ReviewList>;
   reviewFile(id: string, request: ReviewRequest): Promise<ReviewFile & { viewed: string | null; viewedMode?: string }>;
+  /** A linked PR's (`ref`, "owner/repo#12") comments, reviews and checks, asked of GitHub now. */
+  prDiscussion(id: string, ref: string): Promise<import("./prDiscussion").PrDiscussion>;
+  /** The log or report of one of the checks prDiscussion last listed for that PR. */
+  prCheckLog(id: string, ref: string, check: string): Promise<import("./prDiscussion").CheckLog>;
   viewedPaths(id: string): Promise<string[]>;
   setViewed(id: string, key: string, text: string | null, mode?: string): Promise<void>;
 

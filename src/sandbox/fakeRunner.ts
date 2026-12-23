@@ -326,6 +326,20 @@ export class FakeRunner implements AgentRunner {
     if (!github || !pr) return `(The fake ${trigger} needs an open PR from ${this.branch}: send "openpr" first.)`;
     const { say, change } = CI_TRIGGERS[trigger];
     github.setStatus(github.repo, pr.number, change);
+    if (trigger === "changesreq") {
+      const n = pr.threads?.length ?? 0;
+      const comment = (id: string, author: string, body: string) => ({ id: `${id}${n}`, author, body, url: `https://github.com/${github.repo}/pull/${pr.number}#${id}${n}`, createdAt: Date.now() });
+      const where = { path: "shipping.ts", side: "next" as const, startLine: null, originalLine: 1, resolved: false, hunk: "@@ -1 +1 @@\n-export const fee = 8\n+export const fee = 5" };
+      pr.threads = [...(pr.threads ?? []),
+        { ...where, id: `t${n}`, line: 1, wholeFile: false, outdated: false, comments: [comment("a", "dana", "Why **5**? The rate card still says `8`."), comment("b", "you", "Good catch.")] },
+        { ...where, id: `t${n + 1}`, line: null, wholeFile: false, outdated: true, comments: [comment("c", "dana", "Name the currency.")] },
+      ];
+      pr.remarks = [...(pr.remarks ?? []), { ...comment("r", "dana", "Two things to fix before this ships."), review: "changes-requested" as const }];
+    }
+    if (trigger === "approvepr") {
+      pr.threads = pr.threads?.map((t) => ({ ...t, resolved: true }));
+      pr.remarks = [...(pr.remarks ?? []), { id: `ok${pr.remarks?.length ?? 0}`, author: "dana", body: "", url: "", createdAt: Date.now(), review: "approved" as const }];
+    }
     if (trigger === "conflictpr" && this.worktree) {
       github.setStatus(github.repo, pr.number, {
         head: await headCommit(this.worktree),

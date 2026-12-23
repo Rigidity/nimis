@@ -114,7 +114,7 @@ const copyLink = (url: string) =>
   );
 
 /** A link in the thread header: opens in the browser on click, with a menu for the rest. */
-function LinkChip({ link, repo }: { link: ThreadLink; repo: string | null }) {
+function LinkChip({ link, repo, onReview }: { link: ThreadLink; repo: string | null; onReview: (ref: string) => void }) {
   const ref = shortRef(link.ref, repo);
   const pr = prStatus(link);
   const body = (
@@ -174,6 +174,11 @@ function LinkChip({ link, repo }: { link: ThreadLink; repo: string | null }) {
           <DropdownMenuItem disabled={!link.url} onSelect={() => link.url && void copyLink(link.url)}>
             <Copy /> Copy link
           </DropdownMenuItem>
+          {link.kind === "github-pr" && (
+            <DropdownMenuItem onSelect={() => onReview(link.ref)}>
+              <MessageSquare /> Show comments and checks
+            </DropdownMenuItem>
+          )}
           <DropdownMenuSeparator />
           {link.role === "reviewing" ? (
             <DropdownMenuItem onSelect={() => void setRole("implementing")}>
@@ -282,12 +287,12 @@ function AddLink({ threadId }: { threadId: string }) {
   );
 }
 
-/** The thread header's links, and the "+" to add one. */
-export function LinkChips({ threadId, links, repo }: { threadId: string; links: ThreadLink[]; repo: string | null }) {
+/** The thread header's links, and the "+" to add one. `onReview` shows a PR in the Changes panel. */
+export function LinkChips({ threadId, links, repo, onReview }: { threadId: string; links: ThreadLink[]; repo: string | null; onReview: (ref: string) => void }) {
   return (
     <span className="flex flex-wrap items-center gap-1">
       {links.map((link) => (
-        <LinkChip key={link.id} link={link} repo={repo} />
+        <LinkChip key={link.id} link={link} repo={repo} onReview={onReview} />
       ))}
       <AddLink threadId={threadId} />
     </span>
@@ -709,6 +714,23 @@ export const RESPONSE_COMPONENTS = {
   img: ResponseImage,
   "nimis-image": LocalImage,
 };
+
+/** A link in text from GitHub: never to this Mac's files, which only the user's own agents may point at. */
+function OutsideLink(props: ComponentProps<"a"> & ExtraProps) {
+  return localLinkTarget(props.href) ? <span>{props.children}</span> : <RESPONSE_COMPONENTS.a {...props} />;
+}
+
+const OUTSIDE_COMPONENTS = { ...RESPONSE_COMPONENTS, a: OutsideLink, "nimis-image": UnavailableImage };
+const OUTSIDE_LINKS = { repo: null, links: [], jiraSites: [], loadRemoteImages: false };
+
+/** Markdown written by anyone on GitHub, or by CI: sanitized as replies are, with images loaded only when clicked. */
+export function OutsideMarkdown({ children }: { children: string }) {
+  return (
+    <LinksContext.Provider value={OUTSIDE_LINKS}>
+      <MessageResponse className="text-xs wrap-anywhere [&_code]:text-xs" components={OUTSIDE_COMPONENTS}>{children}</MessageResponse>
+    </LinksContext.Provider>
+  );
+}
 
 /** A user's message as plain text, with its issue, PR and ticket URLs as chips. One element, so the chips flow with the text. */
 export function TextWithLinks({ text }: { text: string }) {

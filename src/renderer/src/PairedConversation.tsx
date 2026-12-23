@@ -26,6 +26,7 @@ import { changeScope } from "./changeRefresh";
 import { providerLabel, providerOfModel } from "@shared/providers";
 import { ThreadNavContext } from "./ThreadRefs";
 import { LinksContext } from "./Links";
+import { PairedPrNotice } from "./PrDiscussion";
 import { Owner } from "./decisionOwner";
 import { errorText, showError } from "./errors";
 import { type DraftStore, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
@@ -100,7 +101,9 @@ type Call = (request: DesktopRequest) => Promise<DesktopResponse>;
 
 type ChangesProps = { id: string; call: Call; local: boolean };
 
-function Changes({ turns, picked, pick, ...props }: ChangesProps & {
+function Changes({ turns, picked, pick, links, machine, ...props }: ChangesProps & {
+  links: Thread["links"];
+  machine: string;
   /** Undefined from a Mac on an older version, which has none to show. */
   turns: TurnChanges[] | undefined;
   /** What's on show: "" for all changes, LAST_TURN, or a turn (see turnSource). */
@@ -110,6 +113,7 @@ function Changes({ turns, picked, pick, ...props }: ChangesProps & {
   const turn = pickedTurn(picked, turns);
   return (
     <section className="min-h-0 flex-1 overflow-auto p-4 text-sm">
+      <PairedPrNotice links={links} machine={machine} />
       {!!turns?.length && (
         <select aria-label="Changes to show" className="mr-2 max-w-full truncate rounded-md border bg-background p-1.5" value={turn ? picked : ""} onChange={(e) => pick(e.target.value)}>
           <option value="">All changes</option>
@@ -511,7 +515,7 @@ export function PairedConversation({
           </p>
         </section>
       ) : changes ? (
-        <Changes id={id} call={call} local={thread?.workspace === "local"} turns={current?.turns} picked={turn} pick={pickTurn} />
+        <Changes links={thread?.links ?? []} machine={machine} id={id} call={call} local={thread?.workspace === "local"} turns={current?.turns} picked={turn} pick={pickTurn} />
       ) : !current || current.more ? (
         <p className="m-auto text-sm">{loadError || "Loading history… " + events.length}</p>
       ) : (

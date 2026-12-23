@@ -1,5 +1,7 @@
+import type { CheckLog, PrCheck, PrRemark, PrThread } from "@shared/prDiscussion";
 import type { GitHubState, PrStatus } from "@shared/types";
 import type { BranchPr } from "@shared/types";
+import type { DiscussionAnswer } from "../main/prDiscussion";
 import type { ActivityAnswer, ActivityItem, ActivityQuery, BranchStatus, GitHub, GitHubAnswer, GitHubItem, GitHubQuery, NewPr } from "../main/github";
 
 /** An issue or PR in the fake GitHub; a PR may have a head branch, and checks and reviews. */
@@ -15,6 +17,9 @@ export interface FakeItem extends Omit<GitHubItem, "pr"> {
   assigned?: boolean;
   /** A PR's checks and reviews, reported while it's open; none (no checks, no reviews) if left out. */
   status?: PrStatus;
+  /** A PR's review threads, and its comments and reviews. */
+  threads?: PrThread[];
+  remarks?: PrRemark[];
 }
 
 /** A PR with no checks and no reviews. */
@@ -37,14 +42,46 @@ export interface FakeGitHubOptions {
  * "changesreq", "approvepr", "conflictpr", "resolvepr"), and tests change it directly.
  */
 export class FakeGitHub implements GitHub {
-  async review(): Promise<import("../main/github").PullReview> {
+  async review(repo: string, number: number): Promise<import("../main/github").PullReview> {
     return {
-      revision: "fixture",
+      revision: `${this.get(repo, number)?.status?.head ?? "c1"}.base`,
       files: [{ path: "shipping.ts", oldPath: null, status: "modified", added: 1, removed: 1 }],
       async read() {
         return { before: "export const fee = 8\n", after: "export const fee = 5\n" };
       },
     };
+  }
+
+  /** Every PR whose discussion was read ("owner/repo#12"), and every check whose log was, oldest first. */
+  readonly discussionReads: string[] = [];
+  readonly logReads: string[] = [];
+
+  async discussion(repo: string, number: number): Promise<DiscussionAnswer> {
+    this.discussionReads.push(`${repo}#${number}`);
+    await Promise.resolve();
+    if (this.failWith) throw this.failWith;
+    const item = this.get(repo, number);
+    if (item?.kind !== "github-pr") throw new Error(`Could not resolve to a PullRequest with the number of ${number}.`);
+    const status = item.status ?? NO_STATUS;
+    const check = (id: string, name: string, state: PrCheck["state"], more: Partial<PrCheck> = {}): PrCheck => ({ id, name, state, source: "CI", url: null, summary: null, ms: null, detail: null, ...more });
+    return structuredClone({
+      title: item.title, state: item.state, head: status.head ?? "c1", review: status.review,
+      threads: item.threads ?? [], remarks: item.remarks ?? [],
+      checks: [
+        ...status.failed.map((c, i) => check(String(i + 1), c.name, "failed", { url: c.url, summary: c.summary, ms: 74_000, detail: "log" })),
+        ...Array.from({ length: status.running }, (_, i) => check(`r${i}`, `job ${i + 1}`, "running")),
+        ...(status.checks ? [check("9", "typecheck", "passed", { ms: 21_000, detail: "log" })] : []),
+      ],
+      ...(this.rateLimit ? { rateLimit: this.rateLimit } : {}),
+    });
+  }
+
+  async checkLog(repo: string, check: PrCheck): Promise<CheckLog> {
+    this.logReads.push(`${repo} ${check.id}`);
+    await Promise.resolve();
+    if (this.failWith) throw this.failWith;
+    const failed = check.state === "failed";
+    return { kind: "log", cut: false, text: `Run npm run ${check.name}\n${failed ? "✗ charges the flat fee\n  expected 8, got 5\n##[error]Process completed with exit code 1.\nPost job cleanup." : "Done."}` };
   }
 
   readonly repo: string;
@@ -239,7 +276,7 @@ function activityItem(repo: string, item: FakeItem): ActivityItem {
 }
 
 /** An item as GitHub reports it: a PR's status only while it's open. */
-function plain({ head: _, status, author: _a, createdAt: _c, updatedAt: _u, reviewRequested: _r, assigned: _s, ...item }: FakeItem): GitHubItem {
+function plain({ head: _, threads: _t, remarks: _m, status, author: _a, createdAt: _c, updatedAt: _u, reviewRequested: _r, assigned: _s, ...item }: FakeItem): GitHubItem {
   if (item.kind !== "github-pr") return item;
   return { ...item, pr: item.state === "open" || item.state === "draft" ? structuredClone(status ?? NO_STATUS) : null };
 }

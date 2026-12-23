@@ -1,11 +1,14 @@
 import { useNearby } from "./useNearby";
-import { memo, useMemo, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, memo, useMemo, useCallback, useEffect, useRef, useState } from "react";
 import { codeToTokens, type ThemedToken } from "shiki";
 import type { CodeColors } from "./codeColors";
 import { codeLanguage as language } from "./codeLanguage";
 import { cn } from "@/lib/utils";
 import { contextRanges, type Model, type ModelInput, type Row, wordRanges } from "./reviewModel";
 import { diffQuotes, type DiffQuote } from "./diffQuotes";
+import type { PrThread } from "@shared/prDiscussion";
+import { Threads } from "./PrDiscussion";
+import { cutAtThreads, placeThreads } from "./prThreads";
 
 export interface Display {
   split: boolean;
@@ -178,12 +181,17 @@ export const ReviewDiff = memo(function ReviewDiff({
   previousPath,
   display,
   select,
+  threads,
+  placeable,
 }: {
   input: ModelInput;
   path: string;
   previousPath: string | null;
   display: Display;
   select: (quotes: DiffQuote[]) => void;
+  /** The PR's review threads on this file, and whether their lines are this diff's. */
+  threads: PrThread[];
+  placeable: boolean;
 }) {
   const [result, set] = useState<{ input: ModelInput; model: Model }>();
   const [error, fail] = useState(false);
@@ -203,7 +211,8 @@ export const ReviewDiff = memo(function ReviewDiff({
     worker.postMessage(input);
     return () => worker.terminate();
   }, [input]);
-  const oldPath = input.since && input.viewed !== null ? path : (previousPath ?? path);
+  const sinceViewed = input.since && input.viewed !== null;
+  const oldPath = sinceViewed ? path : (previousPath ?? path);
   const pick = useCallback(
     (side: Side, n: number, extend: boolean, contextLine?: number) => {
       if (!result) return;
@@ -222,11 +231,12 @@ export const ReviewDiff = memo(function ReviewDiff({
     },
     [result, path, oldPath, select],
   );
-  if (error) return <p>Couldn’t render diff.</p>;
+  if (error) return <><p>Couldn’t render diff.</p><Threads threads={threads} under="file" /></>;
   if (!result || result.input !== input) return <p className="p-2">Comparing…</p>;
   const { model } = result;
-  if (!model.hunks.length) return null;
-  const ranges = contextRanges(model, full, extra);
+  const ranges = model.hunks.length ? contextRanges(model, full, extra) : [];
+  const { rows, above } = placeThreads(threads, model, ranges, placeable, !sinceViewed);
+  if (!model.hunks.length) return <Threads threads={above} under="file" />;
   function more(index: number, count: number) {
     return (
       count > 0 && (
@@ -268,13 +278,14 @@ export const ReviewDiff = memo(function ReviewDiff({
       <div className="flex items-center gap-2 px-3 py-1 text-muted-foreground">
         {model.fallback
           ? "Large rewrite · showing all lines"
-          : input.since && input.viewed !== null
+          : sinceViewed
             ? "Since viewed"
             : ""}
         <button className="ml-auto shrink-0 hover:underline" onClick={() => toggle(!full)}>
           {full ? "Show hunks" : "View full file"}
         </button>
       </div>
+      <Threads threads={above} under="file" />
       {ranges.map(([start, end], i) => {
         const first = model.rows[start];
         return (
@@ -283,18 +294,24 @@ export const ReviewDiff = memo(function ReviewDiff({
             <div className="bg-info/10 px-3 py-1 font-mono text-info">
               @@ −{first?.old ?? "·"} +{first?.next ?? "·"} @@
             </div>
-            <div className="overflow-x-auto">
+            <div className="@container overflow-x-auto">
               <div className={cn("font-mono text-xs leading-5", !display.wrap && !display.split && "min-w-max")}>
-                {Array.from({ length: Math.ceil((end - start) / CHUNK) }, (_, j) => (
-                  <Chunk
-                    key={start + j * CHUNK}
-                    start={start + j * CHUNK}
-                    end={Math.min(end, start + (j + 1) * CHUNK)}
-                    path={path}
-                    model={model}
-                    display={display}
-                    pick={pick}
-                  />
+                {cutAtThreads([start, end], rows).map((piece) => (
+                  <Fragment key={piece.start}>
+                    {Array.from({ length: Math.ceil((piece.end - piece.start) / CHUNK) }, (_, j) => (
+                      <Chunk
+                        key={piece.start + j * CHUNK}
+                        start={piece.start + j * CHUNK}
+                        end={Math.min(piece.end, piece.start + (j + 1) * CHUNK)}
+                        path={path}
+                        model={model}
+                        display={display}
+                        pick={pick}
+                      />
+                    ))}
+                    {/* As wide as the panel, however far the code scrolls sideways. */}
+                    {piece.threads.length > 0 && <div className="sticky left-0 w-[100cqw]"><Threads threads={piece.threads} under="line" /></div>}
+                  </Fragment>
                 ))}
               </div>
             </div>

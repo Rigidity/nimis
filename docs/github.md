@@ -10,6 +10,24 @@ With **Settings → Integrations → Link issues and PRs automatically** on, nim
 
 The sidebar shows only implementing links. Reviewing links appear dimmed in the thread header, and still raise `pr-ci` and `pr-review` watch events and re-reviews on push when you set them up.
 
+## Read a PR's comments and checks
+
+Choose **Show comments and checks** in a PR's menu in the thread header, or pick the PR in **Changes**. Above its files you'll find its review decision, its checks, and **Conversation**: general comments and what reviewers wrote with their verdicts. Review comments sit in the diff:
+
+- A comment on a line is under that line, including an outdated one whose line still exists. Resolved ones are folded.
+- Comments on a whole file, on lines that are gone, or on lines the diff isn't showing are above that file's diff, with the code they were written on.
+- Comments on files the PR no longer changes are under **Comments on other files**.
+
+A file's header counts its unresolved comments, and **With comments** lists only the files with comments, resolved or not.
+
+Open a check to read its log. It opens at the last error, and a very long log shows only the part around it. GitHub publishes a job's log once the job finishes. Checks from other apps show the report they gave GitHub, if any.
+
+**Select** comments and failed checks, add instructions if you like, then **Send to thread**. A failed check goes with the part of its log that leads up to the last error. What other people and CI wrote is quoted and marked as untrusted, so the agent checks it rather than obeying it. If the thread is busy, the message waits in its queue.
+
+Nimis reads comments and checks when you open the PR, when you refresh, and when the PR's link shows a change, such as a new push, a finished check or another unresolved thread. A reply or a general comment alone doesn't change the link, so refresh to see it. Logs are read only when you open or send them. Images in comments load when you click them. Replying, resolving, reviewing and merging happen on GitHub.
+
+This works for threads on the Mac you're using, and from a paired phone. For a thread on a [linked Mac](linked-devices.md), **Changes** says it isn't available and links to the PR.
+
 ## Commit & PR
 
 The thread header's **Commit & PR** button commits what's uncommitted in the thread's checkout, pushes its branch and opens a PR, without spending a turn of the thread. The utility model writes the commit message, PR title and description from the thread's conversation, the diff and the repository's PR template, following **Settings → Integrations → Commit and PR writing**. You edit them before anything is committed or pushed. PRs open ready for review unless you tick **Open as a draft**, and are linked to the thread as implementing. When the branch already has an open PR, it only commits and pushes. Git hooks run as usual and their output is shown when a step fails. Pushes are never forced. It refuses a detached HEAD, the default branch, or a branch with nothing to commit or push.
