@@ -52,7 +52,7 @@ interface Target {
 }
 
 /** Why messages wait after a rollback stopped partway. */
-export const HALF_ROLLED_BACK = "Rolling back stopped partway. Undo it first, then resume to send these.";
+export const HALF_ROLLED_BACK = "Rolling back stopped partway. Undo it first, or resume to go on with the files as they are.";
 /** Why it can't do something else until then. */
 export const UNDO_FIRST = "The last rollback stopped partway. Undo that first.";
 const MIXED = "Some files may be missing or from another turn, and the conversation didn't change.";
@@ -109,7 +109,7 @@ export class Rollbacks {
       }
       const last = this.store.listEvents(id).findLast(({ event }) => event.kind === "rolled-back");
       // It may have finished, but for recording what it changed.
-      const { seq } = last && last.at >= held.at ? last : this.cutShort(id, null, CLOSED);
+      const { seq } = last && last.at >= held.at ? last : this.cutShort(id, CLOSED);
       void this.turns.after(id, () => this.turns.rolledBack(id, seq)).catch(() => {});
     }
   }
@@ -144,7 +144,7 @@ export class Rollbacks {
       if (why) throw new Refused(`${providerLabel(point.provider)} ran that turn, and only it can carry on from there. ${why}.`);
       returnsTo = { provider: point.provider, model: this.store.lastModelOn(threadId, point.provider) };
     }
-    return { thread, turn, point, returnsTo, snapshot: { repo: turn.repo, commit, head: turn.head, skipped } };
+    return { thread, turn, point, returnsTo, snapshot: { repo: turn.repo, commit, head: turn.head, skipped, written: undoing ? turn.rollback?.after : undefined } };
   }
 
   /** Throws if the thread or its folder is in use, or another thread worked in the folder since the snapshot. */
@@ -204,10 +204,11 @@ export class Rollbacks {
     const keepFolders = () => Promise.all(folders.map((path) => mkdir(path, { recursive: true })));
     const message = `Nimis snapshot: thread ${id}, before rolling back`;
     const index = plan.staged && (await commitTree(repo, plan.staged, [head], `${message} (staged)`));
-    const start = await commitTree(repo, plan.before, [head, index], message);
+    const after = await commitTree(repo, plan.after, [head], `${message} (what it was rolled back to)`);
+    const start = await commitTree(repo, plan.before, [head, index, after], message);
     let event: StoredEvent | null;
     try {
-      await this.turns.hold(id, { repo, head, start, skipped: plan.skipped, index });
+      await this.turns.hold(id, { repo, head, start, skipped: plan.skipped, index, after });
       // Another thread may have started here while the files were read.
       this.checkFree(target, realPath(cwd));
       await apply(cwd, env, plan);
@@ -225,12 +226,12 @@ export class Rollbacks {
     } catch (err) {
       await keepFolders().catch(() => {});
       // Git checks every file before it writes any.
-      if (err instanceof Refused || (await putBack(cwd, plan))) {
+      if (err instanceof Refused || (await putBack(cwd, env, plan))) {
         await this.turns.release(id);
         throw err instanceof Refused ? err : new Error(`Rolling back failed, and everything is as it was. ${err instanceof Error ? err.message : err}`);
       }
       const why = `${STUCK} ${err instanceof Error ? err.message : err}`;
-      await this.turns.rolledBack(id, this.cutShort(id, turn.prompt, why).seq);
+      await this.turns.rolledBack(id, this.cutShort(id, why).seq);
       throw new Error(`${why} You can undo it from the timeline.`);
     }
     this.host.published(id, event, point ? "The thread was rolled back. Resume to send these." : "The rollback was undone. Resume to send these.", point?.seq);
@@ -238,8 +239,8 @@ export class Rollbacks {
   }
 
   /** Records a rollback that changed some files and nothing else, so the user knows and can undo it. */
-  private cutShort(id: string, prompt: string | null, why: string): StoredEvent {
-    const event = this.store.rollBack(id, { to: this.store.lastEventSequence(id), prompt, cutShort: why }, null);
+  private cutShort(id: string, why: string): StoredEvent {
+    const event = this.store.rollBack(id, { to: this.store.lastEventSequence(id), prompt: null, cutShort: why }, null);
     // A message sent now would run on half-restored files, and end the chance to undo.
     this.host.published(id, event, HALF_ROLLED_BACK);
     return event;
@@ -264,6 +265,10 @@ export class Rollbacks {
       if (from && then) for (const path of await changedPaths(cwd, from, then)) paths.add(path);
       from = end;
     }
+    // What the rollback itself wrote can have been out of sight since, if it's ignored.
+    const { written } = target.snapshot;
+    const edited = written && new Set(await changedPaths(cwd, written, plan.before));
+    if (edited) for (const path of paths) if (!edited.has(path)) paths.delete(path);
     return plan.files.flatMap((f) => (paths.has(f.path) || (f.oldPath && paths.has(f.oldPath)) ? [f.path] : []));
   }
 }

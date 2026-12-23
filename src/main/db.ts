@@ -1410,7 +1410,6 @@ function toQueued(r: Row): StoredQueuedMessage {
   };
 }
 
-/** What a rollback changes of a thread, and undoing it puts back. */
 /**
  * The tools a thread's Codex session was started with, which it keeps: a fingerprint of them, the last
  * event a new session's history is still to be sent up to, and the thread's earlier sessions with the same ones.
@@ -1422,7 +1421,8 @@ interface CodexTools {
   alike?: string[];
 }
 
-const SESSION_COLUMNS = ["provider", "model", "session_id", "cost_usd", "assistant_continuity", "switched_from", "codex_tools", "session_instructions", "headline"];
+/** What a rollback, or a provider switch since, changes of a thread, and undoing it puts back. */
+const SESSION_COLUMNS = ["provider", "model", "effort", "session_id", "cost_usd", "assistant_continuity", "switched_from", "codex_tools", "session_instructions", "headline"];
 
 // A thread's provider changes only with its session (see switchProvider), so it isn't one of the columns an update can change.
 const THREAD_COLUMNS: Record<keyof Omit<Thread, "privacy" | "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "assistantId" | "activeSettings" | "permissionChange" | "listeningPorts" | "watchedThreadIds" | "assistantDisabled" | "headline">, string> = {
@@ -2287,19 +2287,24 @@ export class Store {
     return typeof row?.codex_tools === "string" ? JSON.parse(row.codex_tools) : null;
   }
 
+  /** Of the thread's last Codex session, though it may have moved on to another. */
+  private lastCodexTools(id: string): CodexTools | null {
+    const json = this.db.prepare("SELECT codex_tools FROM threads WHERE id = ?").get(id)?.codex_tools;
+    return typeof json === "string" ? JSON.parse(json) : null;
+  }
+
   /** What codex_tools is to be for `copy`, a copy of the thread's session `from`, which has the same tools. Null if those aren't known. */
   private copiedCodexTools(id: string, from: string, copy: string): string | null {
-    const json = this.db.prepare("SELECT codex_tools FROM threads WHERE id = ?").get(id)?.codex_tools;
-    if (typeof json !== "string") return null;
-    const { sessionId, fingerprint, alike = [] } = JSON.parse(json) as CodexTools;
+    const last = this.lastCodexTools(id);
+    if (!last) return null;
+    const { sessionId, fingerprint, alike = [] } = last;
     const sessions = [...alike, sessionId];
     return sessions.includes(from) ? JSON.stringify({ sessionId: copy, fingerprint, alike: sessions } satisfies CodexTools) : null;
   }
 
   /** Switch only once Codex started successfully. Keep the history boundary through failed sends. */
   startCodexSession(id: string, previous: string | null, sessionId: string, fingerprint: string, end?: number): void {
-    const json = this.db.prepare("SELECT codex_tools FROM threads WHERE id = ?").get(id)?.codex_tools;
-    const last = typeof json === "string" ? (JSON.parse(json) as CodexTools) : null;
+    const last = this.lastCodexTools(id);
     const alike = last?.fingerprint === fingerprint ? [...new Set([...(last.alike ?? []), last.sessionId])].filter((s) => s !== sessionId) : [];
     const result = this.db.prepare("UPDATE threads SET session_id = ?, codex_tools = ? WHERE id = ? AND session_id IS ? AND provider = 'codex'")
       .run(sessionId, JSON.stringify({ sessionId, fingerprint, end, ...(alike.length && { alike }) } satisfies CodexTools), id, previous);

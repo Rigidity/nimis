@@ -18,13 +18,13 @@ A thread can't switch while a turn, approval, question or background task is ope
 
 The confirmation lists every file that would change. It marks those that also changed outside this thread's turns, which are probably your own edits, because they are undone too.
 
-**Undo** beside the rollback puts the files, the conversation and what was staged back. If you've committed since, nothing is staged again. It's there until the thread's next turn or rollback, and also takes back a provider switch made since. After that you can still roll back to any recorded turn, including one that was undone.
+**Undo** beside the rollback puts back the files, the conversation and what was staged (unless you've committed since). You can use it until the thread's next turn or rollback, and it also takes back a provider switch made since. After that you can still roll back to any recorded turn, including one that was undone.
 
 **What stays as it is:**
 
 - **The branch and its commits.** Files changed by later commits show as uncommitted changes. Pushes, PRs and anything else outside the folder aren't undone.
 - **Ignored files, and other repositories inside the folder.** Nimis doesn't record them, so it can't tell you if they changed.
-- **Files that couldn't be given back exactly:** those over 10 MB, unreadable, altered by a Git filter (a notebook's output, say) or that Git was told to assume unchanged or skip, ignored but staged, submodules, and ignored files now in a recorded one's place. The confirmation names those that changed. Files that are brought back have ordinary permissions and lack anything a filter removed.
+- **Files that couldn't be given back exactly:** submodules, and files that are over 10 MB, unreadable, altered by a Git filter (a notebook's output, say), or marked assume-unchanged or skip-worktree. An ignored file that's now where a recorded one was stays too. The confirmation names those that changed. Files that are brought back have ordinary permissions and lack anything a filter removed.
 - **A `.gitignore` that still hides files.** If going back to the earlier one would stop ignoring something new, such as a `.env`, every changed `.gitignore` stays, and the confirmation names it.
 - **The queue.** Its messages are kept, and wait until you resume it.
 

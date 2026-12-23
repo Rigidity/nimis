@@ -75,9 +75,9 @@ export interface TurnSnapshot {
   problem: string | null;
   /**
    * Only for a rollback (see rollback.ts), kept as a turn whose start is what it undid: what was staged,
-   * as a commit, or null if nothing was, and what the start left out.
+   * as a commit, or null if nothing was, what the start left out, and what the files were set to, as a commit.
    */
-  rollback?: { index: string | null; skipped: SkippedFile[] };
+  rollback?: { index: string | null; skipped: SkippedFile[]; after: string };
 }
 
 const GIT_FAILED = "Git couldn't record the folder.";
@@ -398,8 +398,8 @@ export class TurnSnapshots {
    * Keeps what the checkout holds, as the start of the turn in progress, before a rollback changes its
    * files. If Nimis closes during that, Store.brokenRollbacks finds it.
    */
-  async hold(threadId: string, from: { repo: string; head: string | null; start: string; skipped: SkippedFile[]; index: string | null }): Promise<void> {
-    this.saveStart(threadId, { repo: from.repo, start: from.start, head: from.head, skipped: from.skipped, running: false, rollback: { index: from.index, skipped: from.skipped } });
+  async hold(threadId: string, from: { repo: string; head: string | null; start: string; skipped: SkippedFile[]; index: string | null; after: string }): Promise<void> {
+    this.saveStart(threadId, { repo: from.repo, start: from.start, head: from.head, skipped: from.skipped, running: false, rollback: { index: from.index, skipped: from.skipped, after: from.after } });
     await run(from.repo, ["update-ref", refOf({ threadId, seq: 0 }), from.start]);
   }
 
@@ -424,12 +424,17 @@ export class TurnSnapshots {
       turn.end = null;
       turn.problem = err instanceof NoSnapshot ? err.message : GIT_FAILED;
     }
-    // Its start is kept for Undo even if the end wasn't recorded. Until both are saved, what `hold` kept stays.
-    if (this.store.hasThread(threadId)) {
-      await run(turn.repo, ["update-ref", refOf(turn), turn.end ?? held.start]);
-      this.store.saveTurnSnapshot(turn);
+    // Its start is kept for Undo even if the end wasn't recorded.
+    try {
+      if (this.store.hasThread(threadId)) {
+        this.store.saveTurnSnapshot(turn);
+        await run(turn.repo, ["update-ref", refOf(turn), turn.end ?? held.start]);
+      }
+      await this.remove([held]);
+    } catch (err) {
+      // The files and the conversation are fine. What `hold` kept stays, with its ref, so the next start tries again.
+      console.warn(`[nimis] Couldn't record the rollback of thread ${threadId}: ${err instanceof Error ? err.message : err}`);
     }
-    await this.remove([held]);
     this.emit({ type: "turn-changes-updated", threadId });
   }
 

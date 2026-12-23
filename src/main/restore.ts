@@ -4,12 +4,12 @@
 // ignored files, large ones, submodules, and files whose content a Git filter drops.
 
 import { existsSync } from "node:fs";
-import { lstat, mkdir } from "node:fs/promises";
-import { join } from "node:path";
+import { access, constants, lstat, mkdir, rm } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import type { FileChange } from "@shared/types";
 import { defaultRemote, diffFiles, gitBounded, hasCommit, privateIndex, remoteDefaultRef } from "./git";
 import { foldPath } from "./insideFolder";
-import { compareSkipped, fillIndex, LIMITS, MAX_FILE_BYTES, run, type SkippedFile, writeTree } from "./turnSnapshots";
+import { compareSkipped, fillIndex, LIMITS, MAX_FILE_BYTES, run, type SkippedFile } from "./turnSnapshots";
 
 /** Writing the files can include a filter fetching them (Git LFS), and stopping it partway is worse than waiting. */
 const APPLY_MS = 10 * 60_000;
@@ -30,6 +30,8 @@ export interface Snapshot {
   head: string | null;
   /** What the snapshot left out. */
   skipped: SkippedFile[];
+  /** To undo a rollback, whose start this is: the commit of what the files were set to then. */
+  written?: string;
 }
 
 /** What putting a checkout back would do. */
@@ -132,15 +134,54 @@ async function ignoredThen(cwd: string, commit: string, paths: string[]): Promis
 async function ignoresToKeep(cwd: string, env: Record<string, string>, { commit, skipped }: Snapshot, differs: Difference[]): Promise<string[]> {
   const rules = differs.map((d) => d.path).filter(isIgnoreFile);
   if (!rules.length) return [];
-  const ignored = async (...args: string[]) => (await run(cwd, ["ls-files", "--others", "--ignored", "--exclude-standard", ...args, "-z"], env)).split("\0").filter(Boolean);
-  const entries = await ignored("--directory", "--no-empty-directory");
+  // Folders first, since there can be very many files in one. What's in one can be ignored though it isn't itself.
+  const entries = await ignoredNow(cwd, env, "--directory", "--no-empty-directory");
   const then = await ignoredThen(cwd, commit, entries);
   const shown = entries.filter((path) => !then.has(path));
   if (!shown.length) return [];
-  // Those the snapshot has weren't ignored then either, so it shows nothing it didn't.
+  // Those the snapshot has weren't ignored then either, so it shows nothing it didn't. Files of a nested repository never show.
   const held = new Set([...(await run(cwd, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit])).split("\0"), ...skipped.map((f) => f.path)]);
-  const isShown = (path: string) => shown.some((s) => path === s || (s.endsWith("/") && path.startsWith(s)));
-  return (await ignored()).some((path) => isShown(path) && !held.has(path)) ? rules : [];
+  const files = (await ignoredNow(cwd, env)).filter((path) => !path.endsWith("/") && !held.has(path) && shown.some((s) => path === s || (s.endsWith("/") && path.startsWith(s))));
+  return (await ignoredThen(cwd, commit, files)).size < files.length ? rules : [];
+}
+
+/** The untracked files that are ignored, with a nested repository as a folder. */
+const ignoredNow = async (cwd: string, env: Record<string, string>, ...args: string[]) =>
+  (await run(cwd, ["ls-files", "--others", "--ignored", "--exclude-standard", ...args, "-z"], env)).split("\0").filter(Boolean);
+
+/**
+ * Adds to the index those of `written`, how Nimis left the files, that are still just so but ignored. Git would
+ * keep them out of sight otherwise, and they couldn't be put back to what they were.
+ */
+async function showWritten(cwd: string, env: Record<string, string>, written: ReadonlyMap<string, Difference>): Promise<void> {
+  if (!written.size) return;
+  const hidden: string[] = [];
+  for (const path of await ignoredNow(cwd, env)) {
+    if (!written.has(path)) continue;
+    const info = await lstat(join(cwd, path)).catch(() => null);
+    if (info?.isSymbolicLink() || (info?.isFile() && info.size <= MAX_FILE_BYTES && (await access(join(cwd, path), constants.R_OK).then(() => true, () => false)))) hidden.push(path);
+  }
+  if (!hidden.length) return;
+  const update = (option: string, paths: string[]) => run(cwd, ["update-index", option, "-z", "--stdin"], env, paths.map((p) => `${p}\0`).join(""));
+  await update("--add", hidden);
+  const added = new Set((await run(cwd, ["ls-files", "--stage", "-z"], env)).split("\0"));
+  const edited = hidden.filter((path) => !added.has(`${written.get(path)!.newMode} ${written.get(path)!.newId} 0\t${path}`));
+  if (edited.length) await update("--force-remove", edited);
+}
+
+/** Everything in a tree, by path. */
+const entriesOf = async (cwd: string, tree: string) => new Map((await differences(cwd, await headTree(cwd, null), tree)).map((d) => [d.path, d]));
+
+/** Which of `paths` are in a repository of its own inside the checkout, though the checkout's has files there too. */
+function inNested(cwd: string, paths: string[]): string[] {
+  const known = new Map<string, boolean>();
+  const nested = (folder: string): boolean => {
+    if (folder === ".") return false;
+    let is = known.get(folder);
+    if (is === undefined) known.set(folder, (is = nested(dirname(folder)) || existsSync(join(cwd, folder, ".git"))));
+    return is;
+  };
+  return paths.filter((path) => nested(dirname(path)));
 }
 
 const FILE_MODES = new Set(["100644", "100755"]);
@@ -192,7 +233,7 @@ async function lossy(cwd: string, env: Record<string, string>, differs: Differen
 
 /**
  * What's on disk where a file would be written, though the snapshot of the files as they are doesn't
- * have it: null for nothing, "other" for something ignored, large or in a repository of its own, or
+ * have it: null for nothing, "other" for something ignored or large, or
  * "same" if that's already just what would be written.
  */
 async function inTheWay(cwd: string, { path, newId, newMode }: Difference, replaced: ReadonlyMap<string, string>, env: Record<string, string>): Promise<"same" | "other" | null> {
@@ -202,11 +243,7 @@ async function inTheWay(cwd: string, { path, newId, newMode }: Difference, repla
     const info = await lstat(join(cwd, at)).catch(() => null);
     if (!info) return null;
     if (info.isDirectory()) {
-      if (i < parts.length) {
-        // A repository of its own by now, whose files aren't in snapshots.
-        if (existsSync(join(cwd, at, ".git"))) return "other";
-        continue;
-      }
+      if (i < parts.length) continue;
       return (await run(cwd, ["--literal-pathspecs", "ls-files", "--others", "-z", "--", path], env)) === "" ? null : "other";
     }
     const going = replaced.get(at) ?? replaced.get(foldPath(at));
@@ -227,8 +264,9 @@ async function inTheWay(cwd: string, { path, newId, newMode }: Difference, repla
  */
 export async function planRestore(cwd: string, env: Record<string, string>, snapshot: Snapshot, head: string | null): Promise<RestorePlan> {
   const index = (await run(cwd, ["write-tree"], env)).trim();
-  const committed = await headTree(cwd, head);
-  const staged = index !== committed;
+  const staged = index !== (await headTree(cwd, head));
+  const written = snapshot.written ? await entriesOf(cwd, snapshot.written) : new Map<string, Difference>();
+  await showWritten(cwd, env, written);
   const { tree: before, skipped } = await fillIndex(cwd, env);
   const differs = await differences(cwd, before, snapshot.commit);
   /** Entries to leave as they are, and whether that's worth telling. */
@@ -238,19 +276,18 @@ export async function planRestore(cwd: string, env: Record<string, string>, snap
   const size = await sizes(cwd, differs.flatMap((d) => [...(FILE_MODES.has(d.oldMode) ? [d.oldId] : []), ...(FILE_MODES.has(d.newMode) ? [d.newId] : [])]));
   for (const d of differs) if (!keep.has(d.path) && [d.oldId, d.newId].some((id) => (size.get(id) ?? 0) > MAX_FILE_BYTES)) keep.set(d.path, true);
   for (const d of differs) if (d.oldMode === SUBMODULE || d.newMode === SUBMODULE) keep.set(d.path, true);
+  // Undoing a rollback, neither these nor files that are simply ignored again are worth telling: it left them alone too.
+  const tell = !snapshot.written;
+  for (const path of inNested(cwd, differs.map((d) => d.path))) keep.set(path, tell);
   // Files Git was told not to look at (assume-unchanged, skip-worktree) could have any content.
   const unseen = new Set((await run(cwd, ["ls-files", "-v", "-z"], env)).split("\0").flatMap((l) => (/^[a-zS]/.test(l) ? [l.slice(2)] : [])));
   for (const d of differs) if (unseen.has(d.path)) keep.set(d.path, true);
-  const rules = await ignoresToKeep(cwd, env, snapshot, differs);
-  for (const path of rules) keep.set(path, true);
+  for (const path of await ignoresToKeep(cwd, env, snapshot, differs)) keep.set(path, true);
   for (const path of await lossy(cwd, env, differs.filter((d) => d.status !== "A" && !keep.has(d.path)))) keep.set(path, true);
-  // A file that was ignored then may have been there already, so it isn't deleted.
+  // A file that was ignored then may have been there already, so it isn't deleted, unless it's the rollback that made it.
   const going = differs.filter((d) => d.status === "D" && !keep.has(d.path));
-  for (const path of await ignoredThen(cwd, snapshot.commit, going.map((d) => d.path))) keep.set(path, true);
-  // One that's ignored but staged is out of Undo's sight once it's unstaged, so it isn't changed.
-  const uncommitted = new Set((await differences(cwd, committed, before)).flatMap((d) => (d.status === "A" ? [d.path] : [])));
-  const edited = differs.flatMap((d) => (d.status !== "A" && d.status !== "D" && uncommitted.has(d.path) && !keep.has(d.path) ? [d.path] : []));
-  for (const path of await ignoredThen(cwd, rules.length ? before : snapshot.commit, edited)) keep.set(path, true);
+  const unsure = going.filter((d) => written.get(d.path)?.newId !== d.oldId);
+  for (const path of await ignoredThen(cwd, snapshot.commit, unsure.map((d) => d.path))) keep.set(path, tell);
   const deleted = going.map((d) => d.path).filter((path) => !keep.has(path));
   const replaced = new Map([...deleted.map((path) => [foldPath(path), path] as const), ...deleted.map((path) => [path, path] as const)]);
   for (const d of differs) {
@@ -260,7 +297,7 @@ export async function planRestore(cwd: string, env: Record<string, string>, snap
   }
 
   const kept = differs.filter((d) => keep.has(d.path));
-  const left = new Set([...keep].flatMap(([path, tell]) => (tell ? [path] : [])));
+  const left = new Set([...keep].flatMap(([path, named]) => (named ? [path] : [])));
   let after = (await run(cwd, ["rev-parse", `${snapshot.commit}^{tree}`])).trim();
   if (kept.length) {
     const entries = kept.sort((a, b) => Number(b.status === "A") - Number(a.status === "A"))
@@ -317,18 +354,19 @@ export async function setStaged(cwd: string, tree: string | null): Promise<void>
   }
 }
 
-/** After `apply` failed partway: puts back the files it wrote. Returns whether everything is as it was. */
-export async function putBack(cwd: string, { before, after, staged }: Pick<RestorePlan, "before" | "after" | "staged">): Promise<boolean> {
+/** After `apply` failed partway, with the same `env`: puts back the files it wrote. Returns whether everything is as it was. */
+export async function putBack(cwd: string, env: Record<string, string>, { before, after, staged }: Pick<RestorePlan, "before" | "after" | "staged">): Promise<boolean> {
   try {
-    return await privateIndex(cwd, async (env) => {
-      const { tree } = await fillIndex(cwd, env);
-      // Only what `apply` itself changed. Anything else is somebody's edit, or a file half written.
-      const wrote = new Set((await differences(cwd, before, after)).map((d) => `${d.path}\0${d.newMode}\0${d.newId}`));
-      if ((await differences(cwd, before, tree)).some((d) => !wrote.has(`${d.path}\0${d.newMode}\0${d.newId}`))) return false;
-      await apply(cwd, env, { before: tree, after: before });
-      await setStaged(cwd, staged);
-      return (await writeTree(cwd)).tree === before;
-    });
+    // Left behind if git was stopped.
+    await rm(`${env.GIT_INDEX_FILE}.lock`, { force: true });
+    await showWritten(cwd, env, await entriesOf(cwd, after));
+    const { tree } = await fillIndex(cwd, env);
+    // Only what `apply` itself changed. Anything else is somebody's edit, or a file half written.
+    const wrote = new Set((await differences(cwd, before, after)).map((d) => `${d.path}\0${d.newMode}\0${d.newId}`));
+    if ((await differences(cwd, before, tree)).some((d) => !wrote.has(`${d.path}\0${d.newMode}\0${d.newId}`))) return false;
+    await apply(cwd, env, { before: tree, after: before });
+    await setStaged(cwd, staged);
+    return (await fillIndex(cwd, env)).tree === before;
   } catch (err) {
     console.warn(`[nimis] Couldn't put ${cwd} back after a failed rollback: ${err instanceof Error ? err.message : err}`);
     return false;

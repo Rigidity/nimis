@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { rollbackPoints } from "@shared/rollback";
@@ -393,7 +393,8 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
 
   it("leaves a file alone that was too large then, and tells the agent, and keeps a model picked meanwhile", async () => {
     const t = await setup();
-    const id = await t.start(write("big.bin", "x".repeat(MAX_FILE_BYTES + 1)));
+    const large = "x".repeat(MAX_FILE_BYTES + 1);
+    const id = await t.start((cwd) => ["big.bin", "same.bin"].forEach((file) => write(file, large)(cwd)));
     await t.turn(id, write("big.bin", "small now"));
     const [point] = t.points(id);
     expect(await t.preview(id, point.seq)).toMatchObject({ files: [], left: ["big.bin"] });
@@ -403,6 +404,13 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     });
     await t.rollBack(id, point.seq);
     expect(read(t.cwd(id), "big.bin")).toBe("small now");
+    // One that's as it was isn't told of when undoing that, and one that changed or went is.
+    const left = async () => t.preview(id, t.rolledBack(id)[0].seq).then((p) => (p.blocked === null ? p.left : p.blocked));
+    expect(await left()).toEqual([]);
+    write("same.bin", large + "y")(t.cwd(id));
+    expect(await left()).toEqual(["same.bin"]);
+    rmSync(join(t.cwd(id), "same.bin"));
+    expect(await left()).toEqual(["same.bin"]);
     expect(t.thread(id)).toMatchObject({ model: "claude-opus-5-6", sessionId: "copy" });
     await t.turn(id, undefined, "go on");
     expect(t.sent.at(-1)).toMatch(/big\.bin[\s\S]*go on$/);
@@ -422,6 +430,11 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     await t.backend.updateSettings({ providers: ["codex"] });
     await refused(t, id, point.seq, /Claude.* ran that turn, and only it can carry on from there/);
     await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    // Fork isn't offered there, so it isn't suggested.
+    const merging = sh(t.cwd(id), "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD");
+    writeFileSync(merging, "");
+    await refused(t, id, point.seq, /Finish or cancel it first\.$/);
+    rmSync(merging);
     expect(await t.preview(id, point.seq)).toMatchObject({ returnsTo: "claude" });
     await t.rollBack(id, point.seq);
     expect(t.thread(id)).toMatchObject({ provider: "claude", model: MODELS.claude });
@@ -460,7 +473,7 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     write("mine.txt", "edited since\n")(t.cwd(id));
     const before = { ...t.thread(id)!, updatedAt: 0 };
     await t.rollBack(id, t.points(id)[0].seq);
-    await t.backend.switchProvider(id, { provider: "codex", model: MODELS.codex });
+    await t.backend.switchProvider(id, { provider: "codex", model: MODELS.codex, effort: before.effort === "low" ? "high" : "low" });
     expect(await t.preview(id, t.rolledBack(id)[0].seq)).toMatchObject({ blocked: null, returnsTo: "claude" });
     await t.undo(id);
     expect([read(t.cwd(id), "a.txt"), read(t.cwd(id), "mine.txt")]).toEqual(["two\n", "edited since\n"]);
@@ -740,10 +753,12 @@ describe("around a rollback", { timeout: 90_000 }, () => {
     const seen: unknown[] = [];
     vi.spyOn(turns, "hold").mockImplementation(async (...args) => {
       await hold(...args);
-      seen.push(read(t.cwd(id), "a.txt"), t.store.brokenRollbacks());
+      // With a ref, so git keeps it.
+      const kept = t.refs(id).map((ref) => sh(t.cwd(id), "rev-parse", ref));
+      seen.push(read(t.cwd(id), "a.txt"), t.store.brokenRollbacks(), kept.includes(t.store.turnSnapshot(id, 0)!.start!));
     });
     await t.rollBack(id, t.points(id)[0].seq);
-    expect(seen).toEqual(["two\n", [id]]);
+    expect(seen).toEqual(["two\n", [id], true]);
     expect([read(t.cwd(id), "a.txt"), t.store.brokenRollbacks()]).toEqual(["one\n", []]);
   });
 
@@ -764,6 +779,27 @@ describe("around a rollback", { timeout: 90_000 }, () => {
     expect(t.sent.slice(-2)).toEqual(["go on", "and then this"]);
     await expect(t.preview(id, t.rolledBack(id)[0].seq)).resolves.toMatchObject({ blocked: expect.stringMatching(/moved on/) });
     expect((await t.preview(id, t.points(id)[0].seq)).blocked).toBeNull();
+  });
+
+  it("is done, and can be undone, though git couldn't keep a record of what it changed", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    await t.turn(id, write("a.txt", "two\n"));
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const folder = join(sh(t.cwd(id), "rev-parse", "--path-format=absolute", "--git-common-dir"), "refs/nimis/checkpoints", id);
+    const release = vi.spyOn(t.store, "rollBack").mockImplementationOnce((...args) => {
+      release.mockRestore();
+      // Nothing can be written there from now on.
+      chmodSync(folder, 0o555);
+      return t.store.rollBack(...args);
+    });
+    await t.rollBack(id, t.points(id)[0].seq);
+    chmodSync(folder, 0o755);
+    expect(warned).toHaveBeenCalledWith(expect.stringMatching(/Couldn't record the rollback/));
+    warned.mockRestore();
+    expect(read(t.cwd(id), "a.txt")).toBe("one\n");
+    await t.undo(id);
+    expect(read(t.cwd(id), "a.txt")).toBe("two\n");
   });
 
   it("lets nothing run on half-restored files, nor another rollback start from them", async () => {
@@ -808,7 +844,12 @@ describe("around a rollback", { timeout: 90_000 }, () => {
     await t.turn(id, write("a.txt", "two\n"));
     write("mine.txt", "edited since\n")(t.cwd(id));
     const { sessionId } = t.thread(id)!;
+    t.forkSession.mockImplementationOnce(() => {
+      t.backend.sendMessage(id, "waiting");
+      return forkFakeSession();
+    });
     await t.rollBack(id, t.points(id)[0].seq);
+    expect(t.backend.getQueue(id).paused).toMatch(/was rolled back/);
     await t.backend.switchProvider(id, { provider: "codex", model: MODELS.codex });
     vi.spyOn(t.store, "undoRollback").mockImplementationOnce(() => {
       throw new Error("Killed.");
@@ -823,6 +864,7 @@ describe("around a rollback", { timeout: 90_000 }, () => {
     const [first, stopped] = u.rolledBack(id);
     expect(stopped.cutShort).toMatch(/Nimis closed while/);
     await refused(u, id, first.seq, /stopped partway. Undo that first/);
+    expect([u.queued(id), u.backend.getQueue(id).paused]).toEqual([["waiting"], expect.stringMatching(/Undo it first/)]);
     // The thread stays where it was, on the provider it was switched to.
     expect(await u.preview(id, stopped.seq)).toMatchObject({ blocked: null, returnsTo: null });
     await u.undo(id);
@@ -937,6 +979,9 @@ describe("around a rollback", { timeout: 90_000 }, () => {
     vi.spyOn(t.store, "workedAfter").mockReturnValue(true);
     vi.spyOn(t.backend["rollbacks"]["host"], "working").mockReturnValue(false);
     expect(() => free(target, t.cwd(id))).toThrow(/“Inner” has worked/);
+    // Nor one in a worktree of its own, wherever that is.
+    vi.spyOn(t.store, "listThreads").mockReturnValue([{ ...other, worktreePath: other.cwd }]);
+    expect(() => free(target, t.cwd(id))).not.toThrow();
     vi.spyOn(t.store, "listThreads").mockReturnValue([{ ...other, cwd: join(t.cwd(id), "..") }]);
     expect(() => free(target, t.cwd(id))).not.toThrow();
   });

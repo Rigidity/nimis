@@ -183,9 +183,8 @@ export function workState(thread: Pick<Thread, "cwd" | "branch">, changes: Threa
  * knows nothing of the turns that were undone. `commits` are the titles of those made in them.
  */
 export function rollbackNote(commits: string[], left: string[]): string {
-  const count = commits.length;
   const lines = [`${NIMIS_NOTE} The user rolled this thread back to here. Later turns were undone, and the folder's files were put back to how they were. What was done outside the folder, such as pushes, PRs and comments, still stands. Files may have been edited since.`];
-  if (count) lines.push(`${count === 1 ? "A commit" : `${count} commits`} made since stay${count === 1 ? "s" : ""} on the branch, so the files undo ${count === 1 ? "it" : "them"} as uncommitted changes. Committing everything reverts ${count === 1 ? "it" : "them"}:${some(commits)}`);
+  if (commits.length) lines.push(`Commits made since stay on the branch, so the files undo them as uncommitted changes. Committing everything reverts them:${some(commits)}`);
   if (left.length) lines.push(`Not put back, so check before relying on them:${some(left)}`);
   return lines.join("\n");
 }

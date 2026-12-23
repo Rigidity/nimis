@@ -40,7 +40,7 @@ describe("rollbackPoints", () => {
     expect(ids(rollbackPoints(events(...turn("a"), ...turn("b")), "claude"))).toEqual(["a"]);
     // A turn that failed since makes the last finished one somewhere to go back to.
     expect(ids(rollbackPoints(events(...turn("a"), { kind: "user", text: "b" }, { kind: "interrupted" }), "claude"))).toEqual(["a"]);
-    // Neither does a notice, but a switch means a new session, so the last turn's is one to go back to.
+    // A notice doesn't, but a switch means a new session, so the last turn's is one to go back to.
     expect(ids(rollbackPoints(events(...turn("a"), { kind: "error", text: "A notice." }), "claude"))).toEqual([]);
     expect(ids(rollbackPoints(events(...turn("a"), { kind: "provider-switched", from: { provider: "claude", model: null }, provider: "codex", model: null }), "codex"))).toEqual(["a"]);
     // At a now, so b, which was undone, is.

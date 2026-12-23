@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { commit, makeRepo, sh, tempDir } from "../test/helpers";
@@ -398,20 +398,22 @@ describe("refusing", { timeout: 60_000 }, () => {
     t.write("locked/new.txt", "new\n");
     t.write("README.md", "later\n");
     chmodSync(t.at("locked"), 0o555);
-    const plan = await t.plan(then, async (p, env) => {
+    await t.plan(then, async (p, env) => {
       await expect(apply(t.path, env, p)).rejects.toThrow("Git couldn't delete locked/new.txt.");
-      return p;
+      expect(await putBack(t.path, env, p)).toBe(true);
     });
-    expect(await putBack(t.path, plan)).toBe(true);
     chmodSync(t.at("locked"), 0o755);
     expect([t.read("locked/new.txt"), t.read("README.md")]).toEqual(["new\n", "later\n"]);
   });
 
-  /** Puts the checkout back to `then` as a rollback does, and returns to how it was, as Undo does. */
-  const thereAndBack = async (t: ReturnType<typeof checkout>, then: Snapshot) => {
+  /** Puts the checkout back to `then` as a rollback does, and returns to how it was, as Undo does, with `meanwhile` between. */
+  const thereAndBack = async (t: ReturnType<typeof checkout>, then: Snapshot, meanwhile = () => {}) => {
     const now = await t.snapshot();
-    const { left } = await t.restore(then);
-    return { left, back: (await t.restore(now)).left };
+    const { left, after } = await t.restore(then);
+    const written = await commitTree(now.repo, after, [], "after");
+    meanwhile();
+    const back = (await t.restore({ ...now, written })).left;
+    return { left, back };
   };
 
   it("can go back to rules that ignored less, if the files they show were recorded", async () => {
@@ -431,6 +433,15 @@ describe("refusing", { timeout: 60_000 }, () => {
     expect((await t.restore(now)).left).toEqual([".gitignore"]);
   });
 
+  it("doesn't tell of files that are ignored again once a rollback is undone", async () => {
+    const t = checkout();
+    t.write("out/a.js", "x\n");
+    const then = await t.snapshot();
+    t.write(".gitignore", "out/\n");
+    expect(await thereAndBack(t, then)).toEqual({ left: [], back: [] });
+    expect([t.read(".gitignore"), t.read("out/a.js")]).toEqual(["out/\n", "x\n"]);
+  });
+
   it("isn't held up by an empty folder that's ignored", async () => {
     const t = checkout();
     t.write(".gitignore", "tmp\n");
@@ -441,22 +452,63 @@ describe("refusing", { timeout: 60_000 }, () => {
     expect(t.read(".gitignore")).toBe("tmp\n");
   });
 
-  it("leaves an ignored file alone that was only staged, since unstaging hides it from Undo", async () => {
+  it("undoes what it did to files that are ignored by then", async () => {
     const t = checkout();
     t.write(".gitignore", "dist\n");
     t.write("dist/app.js", "one\n");
-    sh(t.path, "add", "-f", ".gitignore", "dist/app.js");
+    t.write("conf.json", "one\n");
+    t.write("gone/a.txt", "one\n");
+    symlinkSync("one", t.at("dist/link"));
+    sh(t.path, "add", "-f", ".gitignore", "dist");
     const then = await t.snapshot();
-    t.write("dist/app.js", "two\n");
-    expect(await thereAndBack(t, then)).toEqual({ left: ["dist/app.js"], back: [] });
-    expect(t.read("dist/app.js")).toBe("two\n");
-    // Once it's committed, it's a file like any other.
-    sh(t.path, "add", "-f", "dist/app.js");
-    sh(t.path, "commit", "-qm", "Add it");
-    const committed = await t.snapshot();
-    t.write("dist/app.js", "three\n");
-    expect(await thereAndBack(t, committed)).toEqual({ left: [], back: [] });
-    expect(t.read("dist/app.js")).toBe("three\n");
+    const later = () => {
+      t.write("dist/app.js", "two\n");
+      rmSync(t.at("dist/link"));
+      symlinkSync("two", t.at("dist/link"));
+      t.write("conf.json", "two\n");
+      rmSync(t.at("gone"), { recursive: true, force: true });
+      sh(t.path, "add", "-f", "dist", "conf.json");
+      // Which hides a secret too, so it stays.
+      t.write(".gitignore", "dist\nconf.json\ngone\nkeys\n");
+      t.write("keys", "secret\n");
+    };
+    const files = () => [t.read("dist/app.js"), readlinkSync(t.at("dist/link")), t.read("conf.json"), existsSync(t.at("gone/a.txt"))];
+    later();
+    const between: unknown[] = [];
+    expect(await thereAndBack(t, then, () => between.push(files()))).toEqual({ left: [".gitignore"], back: [] });
+    expect(between).toEqual([["one\n", "one", "one\n", true]]);
+    expect(files()).toEqual(["two\n", "two", "two\n", false]);
+    // What was written to them since is the user's.
+    later();
+    expect(await thereAndBack(t, then, () => t.write("conf.json", "mine\n"))).toMatchObject({ back: ["conf.json"] });
+    expect(files()).toEqual(["two\n", "two", "mine\n", false]);
+  });
+
+  it("restores a .gitignore though a folder has only ignored files, or a repository of its own was ignored", async () => {
+    const t = checkout();
+    t.write(".gitignore", "node_modules/\nvendor/\n");
+    makeRepo(t.at("vendor/lib"));
+    const then = await t.snapshot();
+    t.write("server/index.js", "x\n");
+    t.write("server/node_modules/a/index.js", "x\n");
+    t.write(".gitignore", "node_modules/\ndist/\n");
+    expect(await thereAndBack(t, then)).toEqual({ left: [], back: [] });
+    expect([t.read(".gitignore"), t.read("server/index.js")]).toEqual(["node_modules/\ndist/\n", "x\n"]);
+  });
+
+  it("leaves files alone in a folder that has a repository of its own, though they're in this one too", async () => {
+    const t = checkout();
+    t.write("lib/deep/a.txt", "one\n");
+    sh(t.path, "add", ".");
+    sh(t.path, "commit", "-qm", "Add lib");
+    makeRepo(t.at("lib"));
+    const then = await t.snapshot();
+    t.write("lib/deep/a.txt", "two\n");
+    t.write("lib/deep/new.txt", "new\n");
+    t.write("README.md", "later\n");
+    const plan = await t.restore(then);
+    expect([plan.left, names(plan)]).toEqual([["lib/deep/a.txt", "lib/deep/new.txt"], ["modified README.md"]]);
+    expect([t.read("lib/deep/a.txt"), t.read("lib/deep/new.txt")]).toEqual(["two\n", "new\n"]);
   });
 
   it("won't in the middle of a merge, or while git is busy", async () => {
@@ -513,8 +565,8 @@ describe("refusing", { timeout: 60_000 }, () => {
 });
 
 describe("after writing the files failed partway", { timeout: 60_000 }, () => {
-  /** Restores, but fails with only some of the files written. */
-  async function broken() {
+  /** Restores, but fails with only some of the files written, and puts them back. `also` happens meanwhile. */
+  async function broken(also: (t: ReturnType<typeof checkout>) => void = () => {}) {
     const t = checkout();
     commit(t.path, "a.txt", "then\n");
     commit(t.path, "b.txt", "then\n");
@@ -523,23 +575,27 @@ describe("after writing the files failed partway", { timeout: 60_000 }, () => {
     t.write("b.txt", "later\n");
     t.write("staged.txt", "staged\n");
     sh(t.path, "add", "staged.txt");
-    const plan = await t.plan(then, async (p) => p);
-    t.write("a.txt", "then\n");
-    await setStaged(t.path, null);
-    return { ...t, plan };
+    const whole = await t.plan(then, async (p, env) => {
+      t.write("a.txt", "then\n");
+      await setStaged(t.path, null);
+      // Git was stopped.
+      writeFileSync(`${env.GIT_INDEX_FILE}.lock`, "");
+      also(t);
+      return putBack(t.path, env, p);
+    });
+    return { ...t, whole };
   }
 
   it("puts back what was written and what was staged", async () => {
     const t = await broken();
-    expect(await putBack(t.path, t.plan)).toBe(true);
+    expect(t.whole).toBe(true);
     expect([t.read("a.txt"), t.read("b.txt"), t.read("staged.txt")]).toEqual(["later\n", "later\n", "staged\n"]);
     expect(sh(t.path, "diff", "--cached", "--name-only")).toBe("staged.txt");
   });
 
   it("touches nothing if a file is neither as it was nor as it would become", async () => {
-    const t = await broken();
-    t.write("b.txt", "half wri");
-    expect(await putBack(t.path, t.plan)).toBe(false);
+    const t = await broken((u) => u.write("b.txt", "half wri"));
+    expect(t.whole).toBe(false);
     expect([t.read("a.txt"), t.read("b.txt")]).toEqual(["then\n", "half wri"]);
   });
 });

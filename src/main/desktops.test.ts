@@ -737,7 +737,8 @@ it("shows a rollback to an older Nimis as a new session", async () => {
   const read = async () => (await call({ kind: "read", id, after: 0 })).events!;
   const peer = [...(x as unknown as { peers: Map<string, { features: string[] }> }).peers.values()][0];
   const features = peer.features;
-  peer.features = [...new Set([...features, "rollback-events/1", "agent-provider/1"])];
+  // This version says it knows them.
+  expect(features).toEqual(expect.arrayContaining(["rollback-events/1", "agent-provider/1"]));
   expect(await read()).toEqual(a.backend.getEvents(id));
   peer.features = features.filter((f) => f !== "rollback-events/1");
   expect((await read()).slice(-2).map((e) => e.event)).toEqual([{ kind: "new-session", provider: "claude", model: null }, { kind: "new-session", provider: "codex", model: "gpt-6-luna" }]);

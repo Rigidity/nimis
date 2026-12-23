@@ -4465,7 +4465,7 @@ export class Backend {
       duringSwitch: (id, change) => this.duringSwitch(id, change),
       forkSession: this.options.forkSession ?? forkSessionAt,
       compactionNote: (id, at) => {
-        const events = liveEvents(this.store.listEvents(id).filter((e) => e.seq <= at.resultSeq));
+        const events = this.store.listEvents(id).filter((e) => e.seq <= at.resultSeq);
         const last = events.findLast(({ event }) => event.kind === "user" || (event.kind === "compacted" && !event.agent));
         const history = last?.event.kind === "compacted" && this.assignmentHistory(id, 0, last.seq);
         return history ? "\n" + compactionSeed(history) : "";
