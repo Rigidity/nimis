@@ -894,7 +894,7 @@ it("keeps a queue a failure paused from continuing by itself when an agent inter
   backend.sendUserMessage(threadId, "try again");
   feedSdk(backend, threadId, { type: "result", subtype: "success", is_error: false });
   expect(t.statusOf(threadId)).toBe("idle");
-  expect(t.queue()).toMatchObject({ paused: "You stopped the turn.", items: [{}] });
+  expect(t.queue()).toMatchObject({ paused: "A turn failed.", items: [{}] });
   backend.shutdown();
 });
 
@@ -934,6 +934,11 @@ it("withdraws only its own message under a user's pause, with every other check 
   }
   expect(await remove(mine.messageId)).toBe("Removed");
   expect(t.queue()).toMatchObject({ paused, items: items.slice(1).map(({ id }) => ({ id })) });
+  // Settling closes the thread to agents, its own message included.
+  backend.sendUserMessage(threadId, "slow");
+  const last = await t.send("last");
+  await backend.settleThread(threadId);
+  expect(await remove(last.messageId)).toMatch(/it's settled/);
   backend.shutdown();
 });
 
@@ -970,6 +975,7 @@ it("restores a paused queue with a new revision but no agent authority", async (
   const args = { threadId, revision: snapshot.revision };
   expect((await tools.call("resume_queue", args)).isError).toBe(true);
   expect((await tools.call("edit_queued", { ...args, messageId: t.first.messageId, text: "replace" })).isError).toBe(true);
+  expect((await tools.call("remove_queued", { ...args, messageId: t.first.messageId })).content[0].text).toMatch(/Only your own untouched/);
   expect(backend.getQueue(threadId).paused).toBeTruthy();
   const send = vi.spyOn(FakeRunner.prototype, "send");
   try {

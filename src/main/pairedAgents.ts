@@ -263,7 +263,7 @@ export async function handleAgentRequest(b: Backend, input: unknown, trust?: str
       return { result: result ?? "Sent." };
     }
     case "interrupt":
-      if (!isBusy(thread.status)) return { result: b.interruptIdle(thread.id, a.sender.thread), stopped: false };
+      if (!isBusy(thread.status)) return { result: b.interruptIdle(thread.id), stopped: false };
       await b.interruptThread(thread.id, a.sender.thread);
       return { result: "Stopped its current turn.", stopped: true };
     case "inspect":

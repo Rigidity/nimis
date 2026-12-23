@@ -352,11 +352,12 @@ describe("message queue", () => {
       await waitFor(() => t.results(t.id).length === 2 && t.statusOf(t.id) === "error", "the second failure");
       expect(t.queued(t.id)).toEqual(["one", "two"]);
       expect(t.paused()).toMatch(/failed.*continues/);
+      expect(t.events.filter((e) => e.type === "queue-updated" && e.queue.items.length === 2 && !e.queue.paused)).toHaveLength(1);
       t.backend.sendMessage(t.id, "hello");
       await drained(t, t.id);
     });
 
-    it("stops lifting when a queued message's own turn fails", async () => {
+    it("pauses again when a queued message's own turn fails", async () => {
       const t = await busyThread("slow apierror");
       t.backend.sendMessage(t.id, "one apierror");
       t.backend.sendMessage(t.id, "two");
@@ -364,7 +365,7 @@ describe("message queue", () => {
       t.backend.sendMessage(t.id, "hello");
       await waitFor(() => t.results(t.id).length === 3 && t.statusOf(t.id) === "error", "the queued message to fail");
       expect(t.queued(t.id)).toEqual(["two"]);
-      expect(t.paused()).toMatch(/failed/);
+      expect(t.paused()).toMatch(/failed.*continues/);
     });
 
     it.each(["a Stop", "a Stop by an agent", "a Stop just after it"])("stays paused after %s", async (how) => {
@@ -372,8 +373,9 @@ describe("message queue", () => {
       if (how !== "a Stop just after it") t.backend.sendMessage(t.id, "slow");
       await t.backend.interruptThread(t.id, how === "a Stop by an agent" ? "agent" : undefined);
       await waitFor(() => t.statusOf(t.id) !== "running", "stopped");
-      expect(t.paused()).toBe("You stopped the turn.");
-      await staysPaused(t, t.id, /stopped/);
+      const why = how === "a Stop just after it" ? /^A turn failed\.$/ : /^You stopped the turn\.$/;
+      expect(t.paused()).toMatch(why);
+      await staysPaused(t, t.id, why);
       t.backend.resumeQueue(t.id);
       await drained(t, t.id);
     });
@@ -495,7 +497,7 @@ describe("message queue", () => {
       first.backend.shutdown();
       const second = await makeBackend(first.dir);
       await second.backend.resumeInterrupted();
-      await staysPaused(second, first.id, how === "a Stop" ? /You stopped/ : how === "settling" ? /settled/ : /usage limit/);
+      await staysPaused(second, first.id, how === "a Stop" ? /^A turn failed\.$/ : how === "settling" ? /settled/ : /usage limit/);
     });
 
     it.each(["resumed", "disabled", "crash loop"])("follows a later turn the restart cut off (%s)", async (how) => {
@@ -526,10 +528,12 @@ describe("message queue", () => {
       await drained(second, first.id);
     });
 
-    it.each(["saved", "crashed", "not saved"])("never lifts a pause from before pauses could lift (%s)", async (how) => {
-      const first = await failed(how === "crashed" ? "crash" : "apierror");
+    it.each(["saved", "crashed", "not saved", "kept by an older version", "crash kept by an older version"])("never lifts a pause from before pauses could lift (%s)", async (how) => {
+      const first = await failed(how.startsWith("crash") ? "crash" : "apierror");
+      const { [first.id]: current } = first.store.getValue<{ reasons: Record<string, string> }>("queuePauses")!.reasons;
+      expect(current).toMatch(/continues/);
       first.backend.shutdown();
-      const reason = how === "crashed" ? "The session ended with an error." : "The last turn failed.";
+      const reason = how.endsWith("older version") ? current : how === "crashed" ? "The session ended with an error." : "The last turn failed.";
       first.store.setSetting("queuePauses", { reasons: how === "not saved" ? {} : { [first.id]: reason }, stopping: [] });
       const why = how === "crashed" ? /ended with an error/ : /^A turn failed\.$/;
       const second = await makeBackend(first.dir);

@@ -199,6 +199,19 @@ describe("continuing a thread on another provider", { timeout: 60_000 }, () => {
     expect(t.backend.getQueue(id).paused).toBe(paused);
   });
 
+  it("waits for a resume too when the new session fails with nothing to give back", async () => {
+    const t = await setup();
+    const id = await t.start();
+    t.state.broken = "codex";
+    await t.backend.switchProvider(id, { provider: "codex", model: CODEX });
+    // As when its turn was on a thread's news, which is never sent again.
+    const goBack = t.store.goBack.bind(t.store);
+    vi.spyOn(t.store, "goBack").mockImplementationOnce((...args) => ({ ...goBack(...args)!, restored: [] }));
+    t.backend.sendUserMessage(id, "carry on");
+    await waitFor(() => t.thread(id)!.provider === "claude", "the return");
+    expect(t.backend.getQueue(id).paused).toBe("The thread moved to Claude Code. Resume to send these.");
+  });
+
   it("holds a message sent during the switch for the new session", async () => {
     const t = await setup();
     const id = await t.start();
