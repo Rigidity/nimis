@@ -33,8 +33,8 @@ export function ProjectTasks({ project, from, settings, startBead, startIssue }:
 }) {
   const [chosen, choose] = useState(from ?? lastSource.get(project.id));
   const source = taskSource(project, chosen);
-  return <FormPage title="Project tasks" subtitle={source === "github" ? `${project.name} · ${project.githubRepo}`
-    : `${project.name} · ${project.beads === "write" ? "Read and write" : hasBeads(project) ? "Read only" : "Off"}`}>
+  return <FormPage title="Project tasks" subtitle={!hasTasks(project) ? project.name : source === "github" ? `${project.name} · ${project.githubRepo}`
+    : `${project.name} · ${project.beads === "write" ? "Read and write" : "Read only"}`}>
     {hasBeads(project) && project.githubRepo && <div role="group" aria-label="Where tasks come from" className="flex gap-1 border-b pb-3">
       {([["github", "GitHub issues"], ["beads", "Beads tasks"]] as const).map(([value, label]) =>
         <Button key={value} size="sm" aria-pressed={source === value} variant={source === value ? "secondary" : "ghost"}
