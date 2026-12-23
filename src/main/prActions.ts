@@ -68,8 +68,8 @@ export function parseOwnReviews(output: string): OwnReviews {
       const event = REVIEW_EVENT[String(r.state)];
       if (r.viewerDidAuthor !== true || !event) return [];
       return [{
-        event, head: text((r.commit as Node | null)?.oid), body: text(r.body) ?? "", url: String(r.url),
-        comments: nodesOf(r.comments).map((c) => ({ path: String(c.path), line: typeof c.originalLine === "number" ? c.originalLine : null, body: text(c.body) ?? "" })),
+        event, head: text((r.commit as Node | null)?.oid), body: String(r.body ?? ""), url: String(r.url),
+        comments: nodesOf(r.comments).map((c) => ({ path: String(c.path), line: typeof c.originalLine === "number" ? c.originalLine : null, body: String(c.body ?? "") })),
         total: Number((r.comments as Node | null)?.totalCount),
       }];
     }),

@@ -56,6 +56,14 @@ describe("a review for GitHub", () => {
     expect(findPosted([{ ...posted, event: "dismissed" }], review())).toBeUndefined();
   });
 
+  it("knows one again from GitHub's answer, down to the indent", () => {
+    const nodes = (indent: string) => [{ state: "COMMENTED", body: `${indent}x`, url: "u", viewerDidAuthor: true, commit: { oid: "c1" }, comments: { totalCount: 1, nodes: [{ path: "a.ts", originalLine: 4, body: `${indent}y` }] } }];
+    const answer = (indent: string) => parseOwnReviews(JSON.stringify({ data: { repository: { pullRequest: { headRefOid: "c1", reviews: { nodes: nodes(indent) } } } } })).reviews;
+    const ours = (indent: string) => checkReview(review({ body: `${indent}x\n`, comments: [{ ...review().comments[0], body: `${indent}y ` }] }));
+    for (const [theirs, mine] of [["", ""], ["    ", "    "], ["\r\n", "\n"]]) expect(findPosted(answer(theirs), ours(mine))).toEqual({ url: "u", stands: true });
+    for (const [theirs, mine] of [["    ", ""], ["", "    "]]) expect(findPosted(answer(theirs), ours(mine))).toBeUndefined();
+  });
+
   it("reads only the user's own submitted reviews, and rejects half an answer", () => {
     const node = (more: object) => ({ state: "APPROVED", body: "ok", url: "u", viewerDidAuthor: true, commit: { oid: "c1" }, comments: { totalCount: 1, nodes: [{ path: "a.ts", originalLine: 4, body: "Why?" }] }, ...more });
     const pullRequest = { headRefOid: "c1", viewerDidAuthor: true, pending: { totalCount: 1 }, reviews: { nodes: [node({}), node({ viewerDidAuthor: false }), node({ state: "PENDING" }), node({ state: "DISMISSED" })] } };
