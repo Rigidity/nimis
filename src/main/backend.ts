@@ -5838,9 +5838,13 @@ export class Backend {
         const generated = this.queuedWatches.get(id);
         if (changed || !generated || (generated.omit && !generated.snoozed)) {
           let origin = item.origin;
-          if (text !== item.text && (origin?.plainNames || text.includes("$"))) {
+          if (draft && patch.plainNames && (origin?.plainNames || text.includes("$"))) {
+            // The editor can replace a name with the same spelling. Kept text may still have a leading space.
+            const offset = text.length - text.trimStart().length;
+            origin = { ...origin, plainNames: draft.plainNames?.map(pos => pos + offset) ?? [] };
+          } else if (text !== item.text && (origin?.plainNames || text.includes("$"))) {
             const names = origin?.plainNames ?? (item.fromUser ? [] : plainNames(item.text));
-            origin = { ...origin, plainNames: patch.plainNames ? draft?.plainNames ?? [] : editedNames({ text: item.text, plainNames: names }, text) };
+            origin = { ...origin, plainNames: editedNames({ text: item.text, plainNames: names }, text) };
           }
           this.store.updateQueuedMessage(id, text, attachments, changed, origin);
           // Apply only changed instructions.

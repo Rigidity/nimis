@@ -93,7 +93,7 @@ import { CommandPalette, type ThreadCommands } from "./CommandPalette";
 import { showIdleCompactNotice } from "./compaction";
 import { CompactNotice } from "./CompactNotice";
 import { isMac, shortcutFor, shortcutLabel } from "./shortcuts";
-import { joinMessage } from "@shared/plainNames";
+import { joinMessage, trimMessage } from "@shared/plainNames";
 import { type DiffQuote, quoteBlock, quoteLabel } from "./diffQuotes";
 import { type MessageRef, replyBlock, splitReply } from "@shared/messageRefs";
 import { ReplyQuote, useQuoteCheck } from "./MessageRefs";
@@ -118,7 +118,7 @@ import { CUSTOM_APP, openAppOptions, type OpenApps } from "@shared/openIn";
 import { OpenInMenuItems } from "./OpenIn";
 import { CommitPrDialog } from "./CommitPr";
 import { QueuePanel } from "./QueuePanel";
-import { draftChoices, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DraftStore, drafts, forkDraftKey, newThreadDraftKey, replyDraftKey, threadDraftKey, useDraft } from "./drafts";
+import { draftChoices, readDraft, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DraftStore, drafts, forkDraftKey, newThreadDraftKey, replyDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { linkedThreads, SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
 import { ancestorIds, descendants, projectLabels, recentActivity, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachedFile } from "./Attachments";
@@ -1862,7 +1862,7 @@ const Composer = memo(function Composer({
   /** Where files can be dropped to attach them (see ComposerDropZone). */
   dropZone: RefObject<HTMLElement | null>;
 }) {
-  const [draft, setDraft] = useDraft(threadDraftKey(threadId));
+  const [draft, setDraft, snapshot] = useDraft(threadDraftKey(threadId));
   /** The message being replied to, as the block the message will start with. */
   const [replyDraft, setReplyDraft] = useDraft(replyDraftKey(threadId));
   const { block, reply } = useMemo(() => splitReply(replyDraft), [replyDraft]);
@@ -1895,7 +1895,7 @@ const Composer = memo(function Composer({
   const send = async (files: PromptInputMessage["files"]) => {
     try {
       const key = threadDraftKey(threadId);
-      const body = joinMessage([...quotes.map(quoteBlock), drafts.trimmed(key)]);
+      const body = joinMessage([...quotes.map(quoteBlock), trimMessage(readDraft(snapshot))]);
       if (!body.text && !files.length) return;
       const { text, plainNames } = joinMessage([block, body]);
       // Rejected, so the attachments stay too.
@@ -1912,7 +1912,7 @@ const Composer = memo(function Composer({
         throw err;
       }
       // Kept (read-only) until it's sent, so closing the window while big files copy doesn't lose the text.
-      if (drafts.get(threadDraftKey(threadId)) === draft) setDraft("");
+      if (drafts.snapshot(key) === snapshot) setDraft("");
       if (drafts.get(replyDraftKey(threadId)) === replyDraft) setReplyDraft("");
       removeQuotes(quotes);
     } finally {

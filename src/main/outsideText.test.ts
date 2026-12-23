@@ -447,6 +447,21 @@ it("keeps the names the user supplies in a role and in the assignment", async ()
   }
 });
 
+it("keeps the editor's choice when a queued name is retyped with the same spelling", async () => {
+  const t = await fixture();
+  await t.backend.updateSettings({ providers: ["claude", "codex"] });
+  const id = await t.start("hello", codex);
+  t.backend.sendUserMessage(id, "slow");
+  t.backend.sendUserMessage(id, "$docs", [], false, [0]);
+  const [item] = t.backend.getQueue(id).items;
+  t.backend.updateQueuedMessage(item.id, { editor: "w", text: "$docs", plainNames: [0] });
+  expect(t.store.getQueued(item.id)?.origin?.plainNames).toEqual([0]);
+  t.backend.updateQueuedMessage(item.id, { editor: "w", text: "$docs", plainNames: [] });
+  expect(t.store.getQueued(item.id)?.directEdit).toBeFalsy();
+  await t.backend.sendQueuedMessage(item.id, "steer");
+  expect(t.names(id)).toEqual(["$docs"]);
+});
+
 it("keeps the corresponding name when saving several queue edits together", async () => {
   const t = await fixture();
   await t.backend.updateSettings({ providers: ["claude", "codex"] });

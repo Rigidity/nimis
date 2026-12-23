@@ -78,8 +78,16 @@ export function draftChoices(
 
 type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length">;
 
+/** A snapshot includes both the displayed text and its formatting. */
+export function readDraft(snapshot: string): MessageText {
+  if (snapshot.startsWith("\0")) {
+    try { return JSON.parse(snapshot.slice(1)); } catch { return { text: "" }; }
+  }
+  return { text: snapshot };
+}
+
 export class DraftStore {
-  private readonly memory = new Map<string, MessageText>();
+  private readonly memory = new Map<string, string>();
   private readonly listeners = new Map<string, Set<() => void>>();
 
   constructor(private readonly storage: () => DraftStorage | undefined) {}
@@ -89,15 +97,16 @@ export class DraftStore {
   }
 
   message(key: string): MessageText {
+    return readDraft(this.snapshot(key));
+  }
+
+  snapshot(key: string): string {
     const kept = this.memory.get(key);
     if (kept !== undefined) return kept;
     try {
-      const text = this.storage()?.getItem(DRAFT_PREFIX + key) ?? "";
-      // Store marks with the draft in one write. Ordinary drafts stay plain strings.
-      if (text.startsWith("\0")) return JSON.parse(text.slice(1));
-      return { text };
+      return this.storage()?.getItem(DRAFT_PREFIX + key) ?? "";
     } catch {
-      return { text: "" };
+      return "";
     }
   }
 
@@ -129,19 +138,20 @@ export class DraftStore {
   }
 
   /** Saves the draft; an empty one is removed rather than kept. */
-  set(key: string, text: string, picked?: number, cursor?: number): boolean {
-    const names = editedNames(this.message(key), text, cursor);
+  set(key: string, text: string, picked?: number, cursor?: number, snapshot = this.snapshot(key)): boolean {
+    const names = editedNames(readDraft(snapshot), text, cursor);
     return this.save(key, { text, plainNames: names.filter(pos => pos !== picked) });
   }
 
   save(key: string, message: MessageText): boolean {
     // Kept in memory even when empty, so a draft storage couldn't drop doesn't come back from it.
-    this.memory.set(key, message);
     const { text, plainNames } = message;
+    const snapshot = plainNames?.length || text.startsWith("\0") ? "\0" + JSON.stringify(message) : text;
+    this.memory.set(key, snapshot);
     let persisted = false;
     try {
       const storage = this.storage();
-      if (text) storage?.setItem(DRAFT_PREFIX + key, plainNames?.length || text.startsWith("\0") ? "\0" + JSON.stringify(message) : text);
+      if (text) storage?.setItem(DRAFT_PREFIX + key, snapshot);
       else storage?.removeItem(DRAFT_PREFIX + key);
       persisted = !!storage;
     } catch {
@@ -197,9 +207,9 @@ export const drafts = new DraftStore(() => globalThis.localStorage);
  * the store, so a write that outlives the component it came from (a failed send restoring the text
  * after the user switched threads and back, a toast's Undo) shows in whichever composer has the key.
  */
-export function useDraft(key: string, store = drafts): [string, (text: string, picked?: number, cursor?: number) => void] {
+export function useDraft(key: string, store = drafts): [string, (text: string, picked?: number, cursor?: number) => void, string] {
   const subscribe = useCallback((listener: () => void) => store.subscribe(key, listener), [key, store]);
-  const text = useSyncExternalStore(subscribe, () => store.get(key));
-  const set = useCallback((next: string, picked?: number, cursor?: number) => store.set(key, next, picked, cursor), [key, store]);
-  return [text, set];
+  const snapshot = useSyncExternalStore(subscribe, () => store.snapshot(key));
+  const set = useCallback((next: string, picked?: number, cursor?: number) => store.set(key, next, picked, cursor, snapshot), [key, store, snapshot]);
+  return [readDraft(snapshot).text, set, snapshot];
 }

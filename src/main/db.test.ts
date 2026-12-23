@@ -868,6 +868,15 @@ describe("Store", () => {
         branch: null, sessionId: null, provider, assistant, model: null, permissionMode: "auto", effort: "medium", costUsd: 0, error: null, createdAt: 1, updatedAt: 1,
       });
     }
+    it("inserts a queued message and its name positions in one write", () => {
+      const { store } = makeStore();
+      addThread(store, "t", "Worker", "codex");
+      store["db"].exec(`CREATE TRIGGER check_positions BEFORE INSERT ON queued_messages WHEN NEW.origin IS NULL
+        BEGIN SELECT RAISE(ABORT, 'Missing positions'); END;`);
+      store.enqueue({ id: "q", threadId: "t", text: "$docs", fromUser: true, attachments: [], createdAt: 1, origin: { plainNames: [0] } });
+      expect(store.getQueued("q")?.origin?.plainNames).toEqual([0]);
+    });
+
     it("cleans only untouched legacy corrections once, preserving user text and queue order", () => {
       const { file, store } = makeStore(MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.includes("cleanSteering"))));
       addThread(store, "t", "Worker");

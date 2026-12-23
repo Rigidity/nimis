@@ -42,6 +42,13 @@ export function editedNames(before: MessageText, text: string, cursor?: number):
   const { text: old, plainNames: names } = before;
   if (!names?.length || !text.includes("$")) return [];
   if (text === old) return names;
+  // Textareas present CRLF as one character. Keep the same occurrences in the normalized text.
+  if (cursor !== undefined && old.includes("\r") && !text.includes("\r")) {
+    const normalized = old.replace(/\r\n?/g, "\n");
+    const original = plainNames(old);
+    const marked = new Set(names);
+    return editedNames({ text: normalized, plainNames: plainNames(normalized).filter((_, i) => marked.has(original[i])) }, text, cursor);
+  }
   const delta = text.length - old.length;
   let start = 0;
   while (start < old.length && old[start] === text[start]) start++;

@@ -3136,14 +3136,14 @@ export class Store {
 
   /** Adds a message at the end of its thread's queue. */
   enqueue(m: Omit<StoredQueuedMessage, "position">): void {
+    // Include the origin in the same write. Older migration fixtures have no origin column.
+    const extra = m.origin ? [JSON.stringify(m.origin)] : [];
     this.db
       .prepare(
-        `INSERT INTO queued_messages (id, thread_id, text, attachments, position, created_at, from_user)
-         VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM queued_messages WHERE thread_id = ?), ?, ?)`,
+        `INSERT INTO queued_messages (id, thread_id, text, attachments, position, created_at, from_user${extra.length ? ", origin" : ""})
+         VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM queued_messages WHERE thread_id = ?), ?, ?${extra.length ? ", ?" : ""})`,
       )
-      .run(m.id, m.threadId, m.text, JSON.stringify(m.attachments), m.threadId, m.createdAt, m.fromUser ? 1 : 0);
-    // Separately, so stores at earlier migrations (in upgrade tests) can still queue messages.
-    if (m.origin) this.setQueuedOrigin(m.id, m.origin);
+      .run(m.id, m.threadId, m.text, JSON.stringify(m.attachments), m.threadId, m.createdAt, m.fromUser ? 1 : 0, ...extra);
   }
 
   /** Null once a thread or the user rewrites it: it's no longer what the schedule or Nimis sent. */
