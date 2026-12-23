@@ -95,9 +95,9 @@ it("marks what the user rolled the thread back past", async () => {
   store.rollBack(id, { to: kept.seq, prompt: null }, { provider: "claude", model: null, sessionId: "copy", from: "s", note: "" });
   store.appendEvent(id, { kind: "user", text: "build it in green" });
   const [after, undone, before] = (await call("get_events")).items;
-  expect(undone).toMatchObject({ text: "built it in blue", undone: true });
-  expect([after.undone, before.undone]).toEqual([undefined, undefined]);
-  expect((await call("search_thread", { query: "blue" })).items).toMatchObject([{ undone: true }]);
+  expect(undone).toMatchObject({ text: "built it in blue", rolledBack: true });
+  expect([after.rolledBack, before.rolledBack]).toEqual([undefined, undefined]);
+  expect((await call("search_thread", { query: "blue" })).items).toMatchObject([{ rolledBack: true }]);
 });
 
 it("pages by exclusive sequence and only matches visible text before clipping", async () => {

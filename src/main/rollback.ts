@@ -33,8 +33,8 @@ export interface RollbackHost {
   forkSession(provider: ProviderId, cwd: string, at: ForkPoint): Promise<string>;
   /** What the thread's next message must carry if the session was compacted at the end of the turn, or "". */
   compactionNote(id: string, at: FinishedTurn): string;
-  /** Tells everyone about the thread's new event and state, and holds what's in its queue until the user resumes it, saying why. */
-  published(id: string, event: StoredEvent, why: string, headline?: number): void;
+  /** Tells everyone about the thread's new event and state, and holds what's in its queue until the user resumes it, saying why. `reply` is the one it's back at. */
+  published(id: string, event: StoredEvent, why: string, reply?: number): void;
 }
 
 /** Where the thread is to go back to. */
@@ -61,7 +61,7 @@ export class Rollbacks {
   async preview(threadId: string, seq: number): Promise<RollbackPreview> {
     try {
       const target = this.target(threadId, seq);
-      return await this.turns.after(threadId, () => this.prepare(target, false, async ({ plan, commits, state }) => ({
+      return await this.turns.after(threadId, () => this.prepare(target, async ({ plan, commits, state }) => ({
         blocked: null, state, files: plan.files, left: plan.left, between: await this.between(target, plan), commits, staged: plan.staged !== null, returnsTo: target.returnsTo?.provider ?? null,
       })));
     } catch (err) {
@@ -77,14 +77,14 @@ export class Rollbacks {
     };
     // Everything that can be checked is, before the session is stopped.
     const first = this.target(threadId, seq);
-    await this.turns.after(threadId, () => this.prepare(first, false, check));
+    await this.turns.after(threadId, () => this.prepare(first, check));
     // A message may have been sent meanwhile.
     const target = this.target(threadId, seq);
     await this.host.duringSwitch(threadId, async () => {
       // The conversation first: if it can't go back, the files don't either.
       const session = target.point && (await this.copySession(target.thread, target.point));
       // That took a while, so everything is worked out and checked again.
-      await this.turns.after(threadId, () => this.prepare(target, true, async (ready) => {
+      await this.turns.after(threadId, () => this.prepare(target, async (ready) => {
         await check(ready);
         await this.carryOut(target, session, ready);
       }));
@@ -132,7 +132,9 @@ export class Rollbacks {
     if (!turn || !commit || !skipped) throw new Refused("The files weren't recorded then, or are no longer kept.");
     const blocked = this.host.blocked(thread, false);
     if (blocked) throw new Refused(blocked);
-    let returnsTo: Target["returnsTo"] = undoing?.from ?? null;
+    // One that stopped partway left the session alone. The thread may have switched provider since any other.
+    const was = undoing && !undoing.cutShort ? this.store.rolledBackFrom(threadId) : null;
+    let returnsTo: Target["returnsTo"] = was && was.provider !== thread.provider ? was : null;
     if (point && point.provider !== thread.provider) {
       const why = this.host.unavailable(point.provider);
       if (why) throw new Refused(`${providerLabel(point.provider)} ran that turn, and only it can carry on from there. ${why}.`);
@@ -142,8 +144,9 @@ export class Rollbacks {
   }
 
   /** Throws if the thread or its folder is in use, or another thread worked in the folder since the snapshot. */
-  private checkFree({ thread, turn }: Target, folder: string, switching: boolean): void {
-    const blocked = this.host.blocked(this.host.thread(thread.id), switching);
+  private checkFree({ thread, turn }: Target, folder: string): void {
+    // `target` made sure that it wasn't switching already.
+    const blocked = this.host.blocked(this.host.thread(thread.id), true);
     if (blocked) throw new Refused(blocked);
     for (const other of this.store.listThreads(undefined, true)) {
       if (other.id === thread.id) continue;
@@ -157,13 +160,13 @@ export class Rollbacks {
   }
 
   /** Works out what going back takes, with nothing changed yet, and hands that to `use`. */
-  private async prepare<T>(target: Target, switching: boolean, use: (ready: Ready) => Promise<T>): Promise<T> {
+  private async prepare<T>(target: Target, use: (ready: Ready) => Promise<T>): Promise<T> {
     const { thread, snapshot } = target;
     try {
       const at = await this.turns.checkout(thread.id);
       if (!at) throw new Refused("The thread's folder is gone, or is no longer a Git repository.");
       if (at.repo !== snapshot.repo) throw new Refused("The folder was in another repository then.");
-      this.checkFree(target, realPath(at.cwd), switching);
+      this.checkFree(target, realPath(at.cwd));
       await checkSettled(at.cwd);
       const commits = await commitsSince(at.cwd, at.head, snapshot);
       return await privateIndex(at.cwd, async (env) => {
@@ -174,7 +177,7 @@ export class Rollbacks {
     } catch (err) {
       // A fork starts from the turn's commit in a worktree of its own, so nothing here is in its way.
       const forkable = () => forkPoints(this.store.listEvents(thread.id), thread.provider).some((p) => p.seq === target.point?.seq);
-      if (err instanceof Refused && err.message !== CHANGED_MEANWHILE && !switching && forkable()) throw new Refused(`${err.message} You can use Fork from here instead.`);
+      if (err instanceof Refused && err.message !== CHANGED_MEANWHILE && forkable()) throw new Refused(`${err.message} You can use Fork from here instead.`);
       throw err;
     }
   }
@@ -202,7 +205,7 @@ export class Rollbacks {
     try {
       await this.turns.hold(id, { repo, head, start, skipped: plan.skipped, index });
       // Another thread may have started here while the files were read.
-      this.checkFree(target, realPath(cwd), true);
+      this.checkFree(target, realPath(cwd));
       await apply(cwd, env, plan);
       await keepFolders();
       // What was staged is of the files as they were. Undo brings it back, unless there are commits since.

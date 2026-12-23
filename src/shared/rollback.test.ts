@@ -40,6 +40,9 @@ describe("rollbackPoints", () => {
     expect(ids(rollbackPoints(events(...turn("a"), ...turn("b")), "claude"))).toEqual(["a"]);
     // A turn that failed since makes the last finished one somewhere to go back to.
     expect(ids(rollbackPoints(events(...turn("a"), { kind: "user", text: "b" }, { kind: "interrupted" }), "claude"))).toEqual(["a"]);
+    // Neither does a notice, but a switch means a new session, so the last turn's is one to go back to.
+    expect(ids(rollbackPoints(events(...turn("a"), { kind: "error", text: "A notice." }), "claude"))).toEqual([]);
+    expect(ids(rollbackPoints(events(...turn("a"), { kind: "provider-switched", from: { provider: "claude", model: null }, provider: "codex", model: null }), "codex"))).toEqual(["a"]);
     // At a now, so b, which was undone, is.
     expect(ids(rollbackPoints(events(...turn("a"), ...turn("b"), back(3)), "claude"))).toEqual(["b"]);
     expect(ids(rollbackPoints(events(...turn("a"), ...turn("b"), back(3), back(6, { undo: true })), "claude"))).toEqual(["a"]);
@@ -72,6 +75,8 @@ it("a rollback can be undone until something else happens", () => {
   const rolled = events(...turn("a"), ...turn("b"), back(3));
   expect(undoableRollback(rolled)).toBe(7);
   expect(undoableRollback(events(...rolled.map((e) => e.event), { kind: "setup", text: "ok" } as unknown as ThreadEvent))).toBe(7);
+  expect(undoableRollback(events(...rolled.map((e) => e.event), { kind: "error", text: "A notice." }))).toBe(7);
+  expect(undoableRollback(events(...rolled.map((e) => e.event), { kind: "provider-switched", from: { provider: "claude", model: null }, provider: "codex", model: null }))).toBe(7);
   expect(undoableRollback(events(...rolled.map((e) => e.event), { kind: "user", text: "c" }))).toBeNull();
   expect(undoableRollback(events(...rolled.map((e) => e.event), back(6, { undo: true })))).toBeNull();
   expect(undoableRollback(events(...turn("a")))).toBeNull();

@@ -353,6 +353,13 @@ it("links to what a turn changed under the event that ended it", () => {
   expect(renderPairedTimeline(done, "routine")).not.toContain("Show what changed during this turn");
 });
 
+it("marks the turns that were rolled back", () => {
+  const user = (text: string): ThreadEvent => ({ kind: "user", text });
+  const html = renderPairedTimeline([user("kept"), user("undone"), { kind: "rolled-back", to: 1, prompt: "kept" }, user("after")], "routine");
+  expect(html.match(/data-undone/g)).toHaveLength(1);
+  expect(html).toMatch(/kept[\s\S]*data-undone[^>]*>[\s\S]*undone[\s\S]*Rolled back to after[\s\S]*after/);
+});
+
 /** The text of each group summary row: what a collapsed or expanded group says about itself. */
 function groupRows(html: string): string[] {
   return [...html.matchAll(/<button type="button" aria-expanded="(?:true|false)" class="flex min-h-8[^"]*">(.*?)<\/button>/g)]

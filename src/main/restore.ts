@@ -8,6 +8,7 @@ import { lstat, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { FileChange } from "@shared/types";
 import { defaultRemote, diffFiles, gitBounded, privateIndex, remoteDefaultRef } from "./git";
+import { foldPath } from "./insideFolder";
 import { compareSkipped, fillIndex, hasCommit, LIMITS, MAX_FILE_BYTES, run, type SkippedFile, writeTree } from "./turnSnapshots";
 
 /** Writing the files can include a filter fetching them (Git LFS), and stopping it partway is worse than waiting. */
@@ -180,9 +181,6 @@ async function lossy(cwd: string, env: Record<string, string>, differs: Differen
   return filtered.flatMap((f) => (same.has(f.path) ? [] : [f.path]));
 }
 
-/** The name as a disk that ignores case and accent forms has it. */
-const folded = (path: string) => path.normalize("NFC").toLowerCase();
-
 /**
  * What's on disk where a file would be written, though the snapshot of the files as they are doesn't
  * have it: null for nothing, "other" for something ignored, large or in a repository of its own, or
@@ -202,7 +200,7 @@ async function inTheWay(cwd: string, { path, newId, newMode }: Difference, repla
       }
       return (await run(cwd, ["--literal-pathspecs", "ls-files", "--others", "-z", "--", path], env)) === "" ? null : "other";
     }
-    const going = replaced.get(at) ?? replaced.get(folded(at));
+    const going = replaced.get(at) ?? replaced.get(foldPath(at));
     // The disk may not tell the case of names apart, so that can be the same file under its later name.
     if (going === at || (going && (await lstat(join(cwd, going)).then((g) => g.ino === info.ino && g.dev === info.dev, () => false)))) return null;
     if (at === path && info.isFile() && info.size <= MAX_FILE_BYTES && newMode !== "120000") {
@@ -239,7 +237,7 @@ export async function planRestore(cwd: string, env: Record<string, string>, snap
   const going = differs.filter((d) => d.status === "D" && !keep.has(d.path));
   for (const path of await ignoredThen(cwd, snapshot.commit, going.map((d) => d.path))) keep.set(path, true);
   const deleted = going.map((d) => d.path).filter((path) => !keep.has(path));
-  const replaced = new Map([...deleted.map((path) => [folded(path), path] as const), ...deleted.map((path) => [path, path] as const)]);
+  const replaced = new Map([...deleted.map((path) => [foldPath(path), path] as const), ...deleted.map((path) => [path, path] as const)]);
   for (const d of differs) {
     if (d.status !== "A" || keep.has(d.path)) continue;
     const found = await inTheWay(cwd, d, replaced, env);
@@ -282,9 +280,9 @@ export async function apply(cwd: string, env: Record<string, string>, { before, 
   }
   // Git only warns of a file it couldn't delete.
   const changes = await differences(cwd, before, after);
-  const names = new Set(changes.flatMap((d) => (d.status === "D" ? [] : [folded(d.path)])));
+  const names = new Set(changes.flatMap((d) => (d.status === "D" ? [] : [foldPath(d.path)])));
   for (const { path, status } of changes) {
-    if (status !== "D" || names.has(folded(path))) continue;
+    if (status !== "D" || names.has(foldPath(path))) continue;
     const info = await lstat(join(cwd, path)).catch(() => null);
     if (info && !info.isDirectory()) throw new Error(`Git couldn't delete ${path}.`);
   }
@@ -307,13 +305,15 @@ export async function setStaged(cwd: string, tree: string | null): Promise<void>
 /** After `apply` failed partway: puts back the files it wrote. Returns whether everything is as it was. */
 export async function putBack(cwd: string, { before, after, staged }: Pick<RestorePlan, "before" | "after" | "staged">): Promise<boolean> {
   try {
-    const { tree } = await writeTree(cwd);
-    // Only what `apply` itself changed. Anything else is somebody's edit, or a file half written.
-    const wrote = new Set((await differences(cwd, before, after)).map((d) => `${d.path}\0${d.newMode}\0${d.newId}`));
-    if ((await differences(cwd, before, tree)).some((d) => !wrote.has(`${d.path}\0${d.newMode}\0${d.newId}`))) return false;
-    await privateIndex(cwd, async (env) => apply(cwd, env, { before: (await fillIndex(cwd, env)).tree, after: before }));
-    await setStaged(cwd, staged);
-    return (await writeTree(cwd)).tree === before;
+    return await privateIndex(cwd, async (env) => {
+      const { tree } = await fillIndex(cwd, env);
+      // Only what `apply` itself changed. Anything else is somebody's edit, or a file half written.
+      const wrote = new Set((await differences(cwd, before, after)).map((d) => `${d.path}\0${d.newMode}\0${d.newId}`));
+      if ((await differences(cwd, before, tree)).some((d) => !wrote.has(`${d.path}\0${d.newMode}\0${d.newId}`))) return false;
+      await apply(cwd, env, { before: tree, after: before });
+      await setStaged(cwd, staged);
+      return (await writeTree(cwd)).tree === before;
+    });
   } catch (err) {
     console.warn(`[nimis] Couldn't put ${cwd} back after a failed rollback: ${err instanceof Error ? err.message : err}`);
     return false;

@@ -674,7 +674,7 @@ export const Timeline = memo(function Timeline({
 });
 
 /**
- * Under a turn's last reply: Read aloud, Fork from here (each shown on hover), and the forks already
+ * Under a turn's last reply: Read aloud, Fork from here, Roll back to here (each shown on hover), and the forks already
  * started from it, which open them. `seq` is set when a fork can start from it, `backTo` when the thread
  * can be rolled back to it, `reply` when it can be read aloud.
  */

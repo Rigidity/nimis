@@ -18,12 +18,12 @@ A thread can't switch while a turn, approval, question or background task is ope
 
 The confirmation lists every file that would change. It marks those that also changed outside this thread's turns, which are probably your own edits, because they are undone too.
 
-**Undo** beside the rollback puts the files, the conversation and what was staged back. If you've committed since, nothing is staged again. It's there until the thread's next turn. After that you can still roll back to any recorded turn, including one that was undone.
+**Undo** beside the rollback puts the files, the conversation and what was staged back. If you've committed since, nothing is staged again. It's there until the thread's next turn or rollback, and also takes back a provider switch made since. After that you can still roll back to any recorded turn, including one that was undone.
 
 **What stays as it is:**
 
 - **The branch and its commits.** Files changed by later commits show as uncommitted changes. Pushes, PRs and anything else outside the folder aren't undone.
-- **Ignored files.** Nimis doesn't record them, so it can't tell you if they changed.
+- **Ignored files, and other repositories inside the folder.** Nimis doesn't record them, so it can't tell you if they changed.
 - **Files that couldn't be given back exactly:** those over 10 MB, unreadable, altered by a Git filter (a notebook's output, say) or that Git was told to assume unchanged or skip, submodules, and ignored files now in a recorded one's place. The confirmation names those that changed. Files that are brought back have ordinary permissions and lack anything a filter removed.
 - **A `.gitignore` that still hides files.** If going back to the earlier one would stop ignoring something that's there now, such as a `.env`, every changed `.gitignore` stays, and the confirmation names it.
 - **The queue.** Its messages are kept, and wait until you resume it.
@@ -36,12 +36,12 @@ Staged changes are unstaged. A turn from before a provider switch takes the thre
 - Another thread is working in the same folder, or has worked there since that turn. Nimis can't tell if a thread that has since been deleted did.
 - Commit & PR is running in the folder.
 - The branch was switched, rebased or reset since, has merged other work, or its commits are already on the remote's default branch. A merge or rebase that's unfinished has to be finished first.
-- So much was committed since that undoing the rollback wouldn't be possible (see the limits in [What each turn changed](turn-changes.md)).
+- So much was committed since that undoing the rollback wouldn't be possible.
 - The provider can't restore the conversation. Nimis checks that before it touches any file.
 
 **Fork from here** still works for most of these, since a fork gets its own worktree. Only turns that finished with a reply and whose files were recorded can be gone back to (see [What each turn changed](turn-changes.md)). You can't go back to before the first turn.
 
-If something fails partway, Nimis puts the files back. If it can't, or it closed partway, the timeline says so, the conversation stays where it was, and **Undo** restores the files. Until then the thread can't be rolled back again, and every message waits in the queue, including those from Nimis and other agents. Resume the queue to carry on without undoing. If it was an Undo that stopped, you can undo the original rollback again afterwards.
+If something fails partway, Nimis puts the files back. If it can't, or it closed partway, the timeline says so, the conversation stays where it was, and **Undo** restores the files. Until then the thread can't be rolled back again or switch provider, and every message waits in the queue, including those from Nimis and other agents. Resume the queue to carry on without undoing. If it was an Undo that stopped, you can undo the original rollback again afterwards.
 
 Agents can't roll threads back. A linked Mac's thread can only be rolled back on that Mac.
 

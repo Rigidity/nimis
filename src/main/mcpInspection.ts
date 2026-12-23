@@ -67,7 +67,7 @@ function messages(backend: Backend, shared: Shared, id: string, before = Number.
     const match = query ? text.toLowerCase().indexOf(query.toLowerCase()) : 0;
     if (match < 0) continue;
     const start = text.length <= 600 ? 0 : Math.max(0, match - 120);
-    items.push({ seq, at: agentTime(eventSentAt({ at, event })), from, text: text.slice(start, start + 600), truncated: start > 0 || text.length > 600, ...(isUndone(undone, seq) && { undone: true }),
+    items.push({ seq, at: agentTime(eventSentAt({ at, event })), from, text: text.slice(start, start + 600), truncated: start > 0 || text.length > 600, ...(isUndone(undone, seq) && { rolledBack: true }),
       ...(from === "assistant" && text.length > 600 && { read_message: replyCursor(id, seq, 0) }) });
   }
   return { items, nextBeforeSeq: null };

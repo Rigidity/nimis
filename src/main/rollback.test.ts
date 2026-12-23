@@ -296,10 +296,13 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     const tools = () => t.store["db"].prepare("SELECT codex_tools FROM threads WHERE id = ?").get(id)!.codex_tools as string;
     t.store["db"].prepare("UPDATE threads SET codex_tools = ? WHERE id = ?").run(JSON.stringify({ sessionId, names: ["link"] }), id);
     const before = tools();
+    t.store.setSessionInstructions(id, "told");
     await t.rollBack(id, t.points(id)[0].seq);
+    expect(t.store.sessionInstructions(id)).toBeNull();
     expect(JSON.parse(tools())).toEqual({ sessionId: t.thread(id)!.sessionId, names: ["link"] });
     await t.undo(id);
     expect(tools()).toBe(before);
+    expect(t.store.sessionInstructions(id)).toBe("told");
   });
 
   it("isn't reported to other threads as having done what was undone", async () => {
@@ -329,9 +332,12 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     t.store.appendEvent(id, { kind: "user", text: "never mind" });
     t.store.appendEvent(id, { kind: "interrupted" });
     expect(t.store.stoppedSinceMessage(id)).toBe(true);
+    t.backend["lastTurnStopped"].add(id);
     await t.rollBack(id, t.points(id)[0].seq);
-    expect(t.store.stoppedSinceMessage(id)).toBe(false);
+    expect([t.store.stoppedSinceMessage(id), t.backend["lastTurnStopped"].has(id)]).toEqual([false, false]);
     expect(t.thread(id)!.headline).toMatchObject({ seq: first.seq });
+    await t.undo(id);
+    expect(t.backend["lastTurnStopped"].has(id)).toBe(true);
   });
 
   it("keeps the folder of a project inside the repository, though its files all go", async () => {
@@ -397,6 +403,8 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     expect(t.thread(id)).toMatchObject({ provider: "claude", model: MODELS.claude });
     expect(t.forkSession).toHaveBeenCalledWith("claude", expect.anything(), expect.objectContaining({ sessionId: claude.sessionId }));
     expect(t.rolledBack(id)[0]).toMatchObject({ from: { provider: "codex", model: MODELS.codex }, provider: "claude", model: MODELS.claude });
+    // So it has that model if it's switched again.
+    expect(t.store.lastModelOn(id, "codex")).toBe(MODELS.codex);
     expect(await t.preview(id, t.rolledBack(id)[0].seq)).toMatchObject({ blocked: null, returnsTo: "codex" });
 
     await t.undo(id);
@@ -421,6 +429,34 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     expect(t.thread(id)?.provider).toBe("codex");
   });
 
+  it("can still be undone after switching provider, which that takes back too", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    await t.turn(id, write("a.txt", "two\n"));
+    write("mine.txt", "edited since\n")(t.cwd(id));
+    const before = { ...t.thread(id)!, updatedAt: 0 };
+    await t.rollBack(id, t.points(id)[0].seq);
+    await t.backend.switchProvider(id, { provider: "codex", model: MODELS.codex });
+    expect(await t.preview(id, t.rolledBack(id)[0].seq)).toMatchObject({ blocked: null, returnsTo: "claude" });
+    await t.undo(id);
+    expect([read(t.cwd(id), "a.txt"), read(t.cwd(id), "mine.txt")]).toEqual(["two\n", "edited since\n"]);
+    expect({ ...t.thread(id)!, updatedAt: 0 }).toEqual(before);
+    expect(t.rolledBack(id)[1]).toMatchObject({ undo: true, from: { provider: "codex" }, provider: "claude" });
+    await t.turn(id, undefined, "carry on");
+    expect(t.sent.at(-1)).toBe("carry on");
+    expect(t.sessions.at(-1)).toBe(before.sessionId);
+  });
+
+  it("can still be undone after a notice from Nimis", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    await t.turn(id, write("a.txt", "two\n"));
+    await t.rollBack(id, t.points(id)[0].seq);
+    t.store.appendEvent(id, { kind: "error", text: "Paused conflict resolution for acme/app#1." });
+    await t.undo(id);
+    expect(read(t.cwd(id), "a.txt")).toBe("two\n");
+  });
+
   it("leaves what was undone out of a later handoff", async () => {
     const t = await setup();
     const id = await t.start(undefined, { prompt: "Build the red one" });
@@ -431,6 +467,9 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     await t.turn(id, undefined, "go on");
     expect(t.sent.at(-1)).toMatch(/Build the red one[\s\S]*Make it green instead/);
     expect(t.sent.at(-1)).not.toContain("blue");
+    // Also once the thread is too long for the handoff to have all of it.
+    expect(t.store.assignmentMessages(id, 0, Number.MAX_SAFE_INTEGER).flatMap(({ event }) => (event.kind === "user" ? [event.text] : []))).not.toContain("Make it blue instead");
+    expect([...t.store.userMessagesBetween(id, 0, Number.MAX_SAFE_INTEGER)].flatMap(({ event }) => (event.kind === "user" ? [event.text] : []))).not.toContain("Make it blue instead");
   });
 });
 
@@ -500,6 +539,36 @@ describe("a rollback is refused", { timeout: 90_000 }, () => {
     await t.turn(elsewhere, write("w.txt", "two\n"));
     await t.rollBack(elsewhere, t.points(elsewhere)[0].seq);
     expect(read(t.cwd(elsewhere), "w.txt")).toBeNull();
+  });
+
+  it("if another thread was cut off after working there, or is itself being rolled back", async () => {
+    const t = await setup();
+    const other = await t.start();
+    const id = await t.start(write("a.txt", "one\n"));
+    await t.turn(id, write("a.txt", "two\n"));
+    const [point] = t.points(id);
+    t.backend["handoffs"].set(other, null);
+    await refused(t, id, point.seq, /is working in this folder/);
+    t.backend["handoffs"].delete(other);
+    const { at } = t.store.turnSnapshot(id, point.resultSeq)!;
+    t.store.appendEvent(other, { kind: "user", text: "go" });
+    expect(t.store.workedAfter(other, at)).toBe(false);
+    t.store.appendEvent(other, { kind: "reply", blocks: [{ type: "tool", id: "x", name: "Write", input: {} }] });
+    await refused(t, id, point.seq, /has worked in this folder since then/);
+  });
+
+  it("if Commit & PR started while the conversation was copied, which can't start later either", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    await t.turn(id, write("a.txt", "two\n"));
+    const commitPr = () => t.backend.commitAndPr(id, { commitMessage: "x", title: "x", body: "", draft: false });
+    t.forkSession.mockImplementationOnce(async () => {
+      await expect(commitPr()).rejects.toThrow(/being rolled back/);
+      t.backend["committing"].add(realPath(t.cwd(id)));
+      return "copy";
+    });
+    await expect(t.rollBack(id, t.points(id)[0].seq)).rejects.toThrow(/Commit & PR is running/);
+    expect([read(t.cwd(id), "a.txt"), t.rolledBack(id)]).toEqual(["two\n", []]);
   });
 
   it("if another thread has background work running there", async () => {
@@ -649,6 +718,10 @@ describe("around a rollback", { timeout: 90_000 }, () => {
     await expect(t.rollBack(id, point.seq)).rejects.toThrow(/stopped partway/);
     expect(t.thread(id)).toMatchObject({ status: "error", error: expect.stringContaining("The disk is full.") });
     await refused(t, id, point.seq, /stopped partway. Undo that first/);
+    // Neither a new session nor a notice makes the files whole.
+    expect(t.backend.previewProviderSwitch(id, "codex").blocked).toMatch(/stopped partway. Undo that first/);
+    await expect(t.backend.switchProvider(id, { provider: "codex" })).rejects.toThrow(/Undo that first/);
+    t.store.appendEvent(id, { kind: "error", text: "acme/app#1 still conflicts after three attempts." });
     // Nothing was queued then, so there was no queue to pause.
     expect(t.backend.getQueue(id).paused).toBeNull();
     t.backend["deliverMessage"](id, "From Nimis: checks failed.", { unsnooze: false, note: true });
@@ -799,8 +872,8 @@ describe("around a rollback", { timeout: 90_000 }, () => {
     vi.spyOn(t.store, "listThreads").mockReturnValue([other]);
     vi.spyOn(t.store, "workedAfter").mockReturnValue(true);
     vi.spyOn(t.backend["rollbacks"]["host"], "working").mockReturnValue(false);
-    expect(() => free(target, t.cwd(id), false)).toThrow(/“Inner” has worked/);
+    expect(() => free(target, t.cwd(id))).toThrow(/“Inner” has worked/);
     vi.spyOn(t.store, "listThreads").mockReturnValue([{ ...other, cwd: join(t.cwd(id), "..") }]);
-    expect(() => free(target, t.cwd(id), false)).not.toThrow();
+    expect(() => free(target, t.cwd(id))).not.toThrow();
   });
 });

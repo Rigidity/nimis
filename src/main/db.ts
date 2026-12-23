@@ -2205,6 +2205,12 @@ export class Store {
     }
   }
 
+  /** What the thread ran on before its last rollback that can be undone, if any. */
+  rolledBackFrom(id: string): { provider: ProviderId; model: string | null } | null {
+    const row = this.db.prepare("SELECT rolled_back_from ->> '$.provider' AS provider, rolled_back_from ->> '$.model' AS model FROM threads WHERE id = ?").get(id);
+    return row?.provider ? (row as { provider: ProviderId; model: string | null }) : null;
+  }
+
   /** Gives the thread back the session it had before the rollback at `seq`. Null if that isn't its last one. */
   undoRollback(id: string, seq: number): StoredEvent | null {
     const undone = this.getEvent(id, seq)?.event;
@@ -2847,8 +2853,8 @@ export class Store {
   }
 
   /**
-   * The last `limit` events that can hold a message to read, less those a rollback undid: the user's messages, nimis's errors, and
-   * the agent's own messages with text (not a subagent's), oldest first.
+   * The last `limit` events that can hold a message to read: the user's messages, nimis's errors, and
+   * the agent's own messages with text (not a subagent's), oldest first. Those a rollback undid are left out.
    */
   listMessageEvents(threadId: string, limit: number, before = Number.MAX_SAFE_INTEGER): StoredEvent[] {
     return this.db

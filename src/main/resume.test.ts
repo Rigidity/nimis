@@ -27,6 +27,9 @@ describe("unansweredMessages", () => {
     const events = stored(user("a"), result("a"), user("b"), { kind: "interrupted" }, { kind: "rolled-back", to: 2, prompt: "a" }, user("c"));
     expect(uuids(events)).toEqual(["c"]);
     expect(uuids(events.slice(0, 4))).toEqual(["b"]);
+    // Steered into the first turn, but answered by the second, which was undone.
+    const steered = stored(user("a"), user("m"), result("a"), result("m"), { kind: "rolled-back", to: 3, prompt: "a" }, user("c"));
+    expect(uuids(steered)).toEqual(["c"]);
   });
 
   it("lists the messages no result answered, oldest first, with when each was sent", () => {

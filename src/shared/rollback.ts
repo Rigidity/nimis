@@ -33,8 +33,11 @@ export function liveEvents<T extends StoredEvent>(events: readonly T[]): readonl
   return ranges.length ? events.filter((e) => !isUndone(ranges, e.seq)) : events;
 }
 
-/** Events that mean the conversation went on: a message, or a turn that ran or was cut off. */
-const PROGRESS = new Set<ThreadEvent["kind"]>(["user", "user-answer", "reply", "tool-results", "turn-end", "error", "interrupted", "resumed", "provider-switched", "new-session", "handoff"]);
+/**
+ * Events that mean the conversation went on: a message, or a turn that ran or was cut off. Not an error,
+ * which can be Nimis's own notice between turns: one that ended a turn follows what started it.
+ */
+const PROGRESS = new Set<ThreadEvent["kind"]>(["user", "user-answer", "reply", "tool-results", "turn-end", "interrupted", "resumed", "new-session", "handoff"]);
 
 /**
  * The turns a thread can go back to, oldest first: any that finished with a reply (see finishedTurns),
@@ -42,13 +45,14 @@ const PROGRESS = new Set<ThreadEvent["kind"]>(["user", "user-answer", "reply", "
  */
 export function rollbackPoints(events: readonly StoredEvent[], provider: ProviderId): FinishedTurn[] {
   const live = liveEvents(events);
-  const last = live.findLast(({ event }) => PROGRESS.has(event.kind));
+  // After a provider switch the conversation is at the start of a new session.
+  const last = live.findLast(({ event }) => PROGRESS.has(event.kind) || event.kind === "provider-switched");
   return finishedTurns(events, provider).filter((p) => p.resultSeq !== last?.seq);
 }
 
 /**
  * The seq of the thread's last rollback, if it can still be undone: nothing has happened in the
- * conversation since. One that stopped partway and was undone doesn't count, so if it was the Undo of
+ * conversation since, though the thread may have switched provider, which undoing it undoes too. One that stopped partway and was undone doesn't count, so if it was the Undo of
  * another that stopped, that one can be undone after all.
  */
 export function undoableRollback(events: readonly StoredEvent[]): number | null {

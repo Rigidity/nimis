@@ -23,7 +23,7 @@ describe("the rollback confirmation", () => {
   it("says what would change, and only what applies", () => {
     const html = view();
     expect(text(html)).toMatch(/1 file changes.*Change back a\.txt/);
-    expect(text(html)).toContain("Ignored files are never changed, and changes in them aren’t listed.");
+    expect(text(html)).toContain("Ignored files and other repositories in the folder are never changed, and changes in them aren’t listed.");
     expect(text(html)).not.toMatch(/commit|[Ss]taged|goes back to|queued|Stops|Edited outside|can’t be put back/);
     expect(button(html, "Roll back")).not.toContain('disabled=""');
   });

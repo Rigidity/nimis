@@ -73,7 +73,7 @@ export function RollBackView({ undo, local, preview, ports, queued, error, worki
         <DialogDescription>
           {undo
             ? "Puts the files and the conversation back to how they were just before the rollback."
-            : `Puts the files in ${local ? "the project folder" : "this thread's worktree"} and the conversation back to how they were after this reply. Later turns stay in the timeline, marked by a line beside them. You can undo this until the thread's next turn.`}
+            : `Puts the files in ${local ? "the project folder" : "this thread's worktree"} and the conversation back to how they were after this reply. Later turns stay in the timeline, marked by a line beside them. You can undo this until the thread's next turn or rollback.`}
         </DialogDescription>
         {!preview && <p className="text-sm text-muted-foreground">Checking the files…</p>}
         {ready && (
@@ -98,7 +98,7 @@ export function RollBackView({ undo, local, preview, ports, queued, error, worki
                 <Names names={ready.left} mono />
               </SettingWarning>
             )}
-            <p className="text-xs text-muted-foreground">Ignored files are never changed, and changes in them aren’t listed.</p>
+            <p className="text-xs text-muted-foreground">Ignored files and other repositories in the folder are never changed, and changes in them aren’t listed.</p>
           </div>
         )}
         {problem && <div role="alert" className="text-sm"><SettingWarning>{problem}</SettingWarning></div>}

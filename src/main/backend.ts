@@ -4425,6 +4425,7 @@ export class Backend {
     if (thread.assistant) return "Switch an assistant's provider in Settings → Assistant.";
     const blocked = this.sessionBlocked(thread, switching);
     if (blocked) return blocked;
+    if (this.rollbacks.stuck(thread.id)) return "The last rollback stopped partway. Undo that first.";
     const unavailable = this.providerUnavailable(to);
     return unavailable && `${unavailable}.`;
   }
@@ -4468,13 +4469,16 @@ export class Backend {
         const history = last?.event.kind === "compacted" && this.assignmentHistory(id, 0, last.seq);
         return history ? "\n" + compactionSeed(history) : "";
       },
-      published: (id, stored, why, headline) => {
+      published: (id, stored, why, seq) => {
         this.publishEvent(stored);
-        const reply = headline === undefined ? undefined : this.store.getEvent(id, headline);
+        const reply = seq === undefined ? undefined : this.store.getEvent(id, seq);
         if (reply?.event.kind === "reply") {
           this.store.setHeadline(id, { seq: reply.seq, text: replyHeadline(parseReply(replyText(reply.event, "\n\n"))), source: "rule" });
         }
         const stopped = stored.event.kind === "rolled-back" && stored.event.cutShort;
+        // The turn it's back at may have ended differently.
+        if (this.store.stoppedSinceMessage(id)) this.lastTurnStopped.add(id);
+        else this.lastTurnStopped.delete(id);
         this.update(id, stopped ? { status: "error", error: stopped } : { status: "idle", error: null });
         this.repauseQueue(id, why);
         this.changes.schedule(id);
@@ -8954,6 +8958,7 @@ export class Backend {
   async commitAndPr(threadId: string, request: CommitPrRequest): Promise<CommitPrResult> {
     const { cwd } = this.commitPrCwd(threadId);
     const key = realPath(cwd);
+    if (this.handoffs.has(threadId)) throw new Error("This thread is switching or being rolled back. Try again in a moment.");
     if (this.committing.has(key)) throw new Error("Commit & PR is already running in this thread's folder.");
     this.committing.add(key);
     try {

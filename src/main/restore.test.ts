@@ -419,6 +419,9 @@ describe("refusing", { timeout: 60_000 }, () => {
     commit(t.path, "README.md", "ours\n");
     expect(() => sh(t.path, "merge", "other")).toThrow();
     await expect(checkSettled(t.path)).rejects.toThrow(/merge, rebase/);
+    // As a stash that conflicted leaves it.
+    rmSync(t.at(".git/MERGE_HEAD"));
+    await expect(checkSettled(t.path)).rejects.toThrow(/merge, rebase/);
   });
 
   it.each(["rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD"])("won't while there's a %s", async (name) => {
@@ -470,6 +473,7 @@ describe("after writing the files failed partway", { timeout: 60_000 }, () => {
     sh(t.path, "add", "staged.txt");
     const plan = await t.plan(then, async (p) => p);
     t.write("a.txt", "then\n");
+    await setStaged(t.path, null);
     return { ...t, plan };
   }
 
