@@ -1,6 +1,6 @@
 import { NO_PROJECT } from "@shared/types";
 import { describe, expect, it } from "vitest";
-import { draftChoices, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DRAFT_PREFIX, DraftStore, forkDraftKey, newThreadDraftKey, threadDraftKey } from "./drafts";
+import { draftChoices, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DRAFT_PREFIX, DraftStore, forkDraftKey, newThreadDraftKey, replyDraftKey, threadDraftKey } from "./drafts";
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const items = new Map(Object.entries(initial));
@@ -153,13 +153,15 @@ describe("DraftStore", () => {
     const store = new DraftStore(() => storage);
     store.set(threadDraftKey("live"), "a");
     store.set(threadDraftKey("gone"), "b");
+    store.set(replyDraftKey("gone"), "q");
+    store.set(replyDraftKey("live"), "q");
     store.set(forkDraftKey("gone", 4), "c");
     store.set(forkDraftKey("live", 4), "d");
     store.set(newThreadDraftKey("p-live"), "e");
     store.set(newThreadDraftKey("p-gone"), "f");
     store.set("role:" + newThreadDraftKey("p-gone"), "r:1");
     store.prune(new Set(["live"]), new Set(["p-live"]));
-    expect([...storage.items.keys()].sort()).toEqual([DRAFT_PREFIX + "fork:live:4", DRAFT_PREFIX + "new:p-live", DRAFT_PREFIX + "thread:live", "unrelated"]);
+    expect([...storage.items.keys()].sort()).toEqual([DRAFT_PREFIX + "fork:live:4", DRAFT_PREFIX + "new:p-live", DRAFT_PREFIX + "reply:thread:live", DRAFT_PREFIX + "thread:live", "unrelated"]);
     expect(store.get(threadDraftKey("gone"))).toBe("");
     expect(store.get(threadDraftKey("live"))).toBe("a");
   });

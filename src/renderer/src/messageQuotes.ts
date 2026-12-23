@@ -1,0 +1,56 @@
+// What Reply and Copy reference quote: a message in the timeline, or the part of it that's selected.
+
+import { ownWords, type MessageRef, refTime, USER_AUTHOR } from "@shared/messageRefs";
+import { agentName } from "@shared/providers";
+import { replyText, type StoredEvent } from "@shared/types";
+import { describeInput } from "./turnTrigger";
+
+/** The agent that wrote the reply at `seq`: `current` unless the thread has moved between providers since. */
+function agentAt(events: readonly StoredEvent[], seq: number, current: string): string {
+  let agent = current;
+  for (const { seq: at, event } of events) {
+    if (event.kind !== "provider-switched") continue;
+    if (at > seq) return agentName(event.from.provider);
+    agent = agentName(event.provider);
+  }
+  return agent;
+}
+
+/** A reference to the message stored at `seq`, quoting `selected` or else all it says; null if there's no such message. */
+export function quoteMessage(
+  { threadId, title, agent, events }: { threadId: string; title: string; agent: string; events: readonly StoredEvent[] },
+  seq: number,
+  selected: string | null,
+): MessageRef | null {
+  const stored = events.find((e) => e.seq === seq);
+  if (!stored) return null;
+  const { event } = stored;
+  const ref = { threadId, title, seq };
+  if (event.kind === "reply") {
+    return { ...ref, author: agentAt(events, seq, agent), sent: refTime(stored.at), text: selected ?? replyText(event, "\n\n") };
+  }
+  if (event.kind !== "user") return null;
+  const card = describeInput(event);
+  const own = event.fromUser || event.directEdit;
+  const text = ownWords(card?.kind === "message" ? card.body : event.text) || `Attached: ${event.attachments?.map((a) => a.name).join(", ")}`;
+  return { ...ref, author: own ? USER_AUTHOR : card ? "another thread" : "an unknown sender", sent: refTime(event.sentAt ?? stored.at), text: selected ?? text };
+}
+
+/** The text selected within `el`, or null for none. A selection running past it counts only as far as it's inside. */
+export function selectedWithin(el: Element | null | undefined): string | null {
+  const selection = window.getSelection();
+  if (!el || !selection?.rangeCount || selection.isCollapsed) return null;
+  const range = selection.getRangeAt(0);
+  if (!range.intersectsNode(el)) return null;
+  if (el.contains(range.commonAncestorContainer)) return selection.toString().trim() || null;
+  const inside = range.cloneRange();
+  if (!el.contains(range.startContainer)) inside.setStart(el, 0);
+  if (!el.contains(range.endContainer)) inside.setEnd(el, el.childNodes.length);
+  // Only a selection's own text has the line breaks between paragraphs, so it's narrowed for a moment.
+  selection.removeAllRanges();
+  selection.addRange(inside);
+  const text = selection.toString().trim();
+  selection.removeAllRanges();
+  selection.addRange(range);
+  return text || null;
+}

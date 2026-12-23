@@ -1,0 +1,105 @@
+// References to a message: the text "Copy reference" puts on the clipboard and the block a reply starts
+// with. Both are ordinary message text, so they last through drafts, the queue, edits and new sessions,
+// read well anywhere, and tell the agent which message is meant. The renderer shows them as chips and quotes.
+
+import { withoutMentions } from "./mentions";
+
+export interface MessageRef {
+  threadId: string;
+  /** The event the message is stored in. */
+  seq: number;
+  /** The thread's title when it was quoted. */
+  title: string;
+  /** Who wrote it: USER_AUTHOR, an agent's name… */
+  author: string;
+  /** When it was sent (see refTime). */
+  sent: string;
+  /** What it says, or the part quoted. */
+  text: string;
+}
+
+export const USER_AUTHOR = "the user";
+
+/** The most of a message a copied reference and a reply quote. The agent can read the rest. */
+export const REF_CHARS = 500;
+export const REPLY_CHARS = 2000;
+
+const SOURCE = String.raw`([^“”[\]\n]+) in “([^“”\n]*)”, ([^“”\n]+?)`;
+const PLACE = String.raw`\(Nimis thread ([\w-]+), seq (\d+)\)\]`;
+const REFERENCE = new RegExp(String.raw`\[Message from ${SOURCE}: “([^“”\n]*)” ${PLACE}`, "g");
+const REPLY = new RegExp(String.raw`^\[Replying to ${SOURCE} ${PLACE}((?:\n>[^\n]*)+)(?:\n\n|$)`);
+
+/** When a message was sent, with the year: a reference can be read long after it was copied. */
+export function refTime(ms: number): string {
+  return new Date(ms).toLocaleString("en-US", { weekday: "short", year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+}
+
+/** The start of `text`, never half of a character. */
+function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1).replace(/[\ud800-\udbff]$/, "").trimEnd()}…` : text;
+}
+
+/** On one line, without the quotation marks that end a title or an excerpt. */
+const oneLine = (text: string) => withoutMentions(text.replace(/[“”]/g, '"').replace(/\s+/g, " ").trim());
+
+const source = (ref: MessageRef) => `${ref.author} in “${oneLine(ref.title)}”, ${ref.sent}`;
+const place = (ref: MessageRef) => `(Nimis thread ${ref.threadId}, seq ${ref.seq})]`;
+
+/** A message as a line of text to paste anywhere. */
+export function referenceText(ref: MessageRef): string {
+  return `[Message from ${source(ref)}: “${clip(oneLine(ref.text), REF_CHARS)}” ${place(ref)}`;
+}
+
+/** What a reply to a message starts with: whose it is and where, then the quote. */
+export function replyBlock(ref: MessageRef): string {
+  const quoted = withoutMentions(clip(ref.text.replace(/\r\n?/g, "\n").trim(), REPLY_CHARS));
+  return `[Replying to ${source(ref)} ${place(ref)}\n${quoted.split("\n").map((line) => `> ${line}`.trimEnd()).join("\n")}`;
+}
+
+/** A message's text as the reply block it starts with, if it does, and the rest. */
+export function splitReply(text: string): { block: string; reply: MessageRef | null; text: string } {
+  const m = REPLY.exec(text);
+  if (!m) return { block: "", reply: null, text };
+  const [all, author, title, sent, threadId, seq, quote] = m;
+  const quoted = quote.slice(1).split("\n").map((line) => line.replace(/^> ?/, "")).join("\n");
+  return { block: all.trimEnd(), reply: { author, title, sent, threadId, seq: Number(seq), text: quoted }, text: text.slice(all.length) };
+}
+
+/** Splits text into plain text and the references copied into it. */
+export function textWithRefs(text: string): (string | MessageRef)[] {
+  const parts: (string | MessageRef)[] = [];
+  let at = 0;
+  for (const m of text.matchAll(REFERENCE)) {
+    if (m.index > at) parts.push(text.slice(at, m.index));
+    const [all, author, title, sent, quoted, threadId, seq] = m;
+    parts.push({ author, title, sent, text: quoted, threadId, seq: Number(seq) });
+    at = m.index + all.length;
+  }
+  if (at < text.length) parts.push(text.slice(at));
+  return parts;
+}
+
+/** Every message a message quotes: the one it replies to, then the ones it references. */
+export function messageRefs(text: string): MessageRef[] {
+  const { reply, text: rest } = splitReply(text);
+  return [...(reply ? [reply] : []), ...textWithRefs(rest).filter((part) => typeof part !== "string")];
+}
+
+/** A message's own words: without the reply block it starts with, and with references as just what they quote. */
+export function ownWords(text: string): string {
+  return textWithRefs(splitReply(text).text).map((part) => (typeof part === "string" ? part : `“${part.text}”`)).join("");
+}
+
+/** A message without anything it quotes, for reading what it asks for. */
+export function withoutQuotes(text: string): string {
+  return textWithRefs(splitReply(text).text).filter((part) => typeof part === "string").join("");
+}
+
+/** `text` with `note` in place of each message quoted from a thread `hidden` picks out. */
+export function withoutHiddenRefs(text: string, hidden: (threadId: string) => boolean, note: string): string {
+  const { block, reply, text: rest } = splitReply(text);
+  const parts = textWithRefs(rest);
+  if (!(reply && hidden(reply.threadId)) && !parts.some((p) => typeof p !== "string" && hidden(p.threadId))) return text;
+  const body = parts.map((p) => (typeof p === "string" ? p : hidden(p.threadId) ? note : referenceText(p))).join("");
+  return [reply && hidden(reply.threadId) ? note : block, body].filter(Boolean).join("\n\n");
+}

@@ -4,11 +4,13 @@
 // through here. Phones connected to this computer come in through remote.ts, with
 // credentials of their own, and see hidden threads as usual.
 //
-// Text an agent or the user wrote is left alone, except as the input of a call to one of Nimis's own tools.
+// Text an agent or the user wrote is left alone, except as the input of a call to one of Nimis's own tools,
+// and the references to messages in it, which Nimis wrote (see messageRefs.ts).
 
 import type { ApprovalRequest, Schedule, ScheduledInput, StoredEvent, Thread, ThreadEvent, ThreadQueue, ToolResult, TurnChanges } from "@shared/types";
 import type { PrAssignment } from "@shared/workDecision";
 import type { WatchDisplay } from "@shared/watchUpdate";
+import { withoutHiddenRefs } from "@shared/messageRefs";
 import { FOLLOW_UP_FOR, FORKED_FROM, parseSenderNote, WATCHER_ANSWER, WATCHER_DENIAL } from "@shared/threadRefs";
 import { BRIEFING_CONTEXT_START } from "./briefing";
 import { promptStart, type Store } from "./db";
@@ -20,6 +22,7 @@ type EventContent = Pick<StoredEvent, "threadId" | "seq" | "event">;
 const ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 /** Stands for a hidden thread wherever something must be said. */
 export const HIDDEN_NOTE = "About a thread hidden from this computer.";
+const HIDDEN_QUOTE = "[Quoted a message from a thread hidden from this computer]";
 const HIDDEN_UPDATE = `From Nimis: ${HIDDEN_NOTE}`;
 const HIDDEN_BRIEFING = "From Nimis: its record of this project for the briefing includes a thread hidden from this computer, so it isn't shown here.";
 const NIMIS_TOOL = "mcp__nimis__";
@@ -87,7 +90,7 @@ export class DesktopView {
   queue(q: ThreadQueue): ThreadQueue {
     // Only these fields: a stored item also has where it came from, which can be a hidden thread's schedule.
     return { ...q, items: q.items.map(({ id, threadId, text, attachments, position, createdAt, editor, sending }) =>
-      ({ id, threadId, text: this.messageText(text), attachments, position, createdAt, editor, sending })) };
+      ({ id, threadId, text: this.messageText(this.quotes(text)), attachments, position, createdAt, editor, sending })) };
   }
 
   events(all: StoredEvent[]): StoredEvent[] {
@@ -118,6 +121,11 @@ export class DesktopView {
     });
   }
 
+  /** A message without what it quotes from hidden threads. */
+  private quotes(text: string): string {
+    return this.mentions(text) ? withoutHiddenRefs(text, (id) => this.hidden(id), HIDDEN_QUOTE) : text;
+  }
+
   /** A message Nimis put together: a report on watched threads, or another thread's message and its sender. */
   messageText(text: string): string {
     if (isNimisNote(text)) text = text.replace(WAITING_CALL, "$1.");
@@ -142,7 +150,8 @@ export class DesktopView {
     switch (event.kind) {
       case "user": {
         const lead = this.hidden(event.delegatedBy);
-        const text = event.fromUser ? event.text : event.fromNimis && this.mentions(event.text) && !isNimisNote(event.text) ? HIDDEN_UPDATE : this.messageText(event.text);
+        const written = this.quotes(event.text);
+        const text = event.fromUser ? written : event.fromNimis && this.mentions(written) && !isNimisNote(written) ? HIDDEN_UPDATE : this.messageText(written);
         const rows = event.watchUpdates?.filter((row: WatchDisplay) => !this.mentions(row)).map((row) => "request" in row && row.request
           ? { ...row, body: row.body.replace(WAITING_CALL, "$1."), request: row.request.replace(REQUEST, "$1.") } : row);
         const scheduled = this.scheduled(event.scheduled);

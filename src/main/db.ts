@@ -1,6 +1,7 @@
 import { isOrdinary } from "@shared/privacy";
 import { NO_PROJECT, turnSource } from "@shared/types";
 import { cleanProjectDefaults } from "@shared/projectDefaults";
+import { ownWords } from "@shared/messageRefs";
 import { parseSenderNote } from "@shared/threadRefs";
 import { prIdentity } from "@shared/workDecision";
 import type { TurnSnapshot } from "./turnSnapshots";
@@ -1482,8 +1483,8 @@ const LEGACY_PRIVATE = `privacy = 'private' AND ((assistant = 0 AND project_id =
 /** The events, with null for JSON that SQLite's JSON functions refuse (see neutralizeEvents). */
 const READABLE_EVENTS = "(SELECT thread_id, seq, CASE WHEN json_valid(json) THEN json END AS json FROM events)";
 
-/** What a turn is listed by: the start of the message that began it. */
-export const promptStart = (text: string) => text.trim().split("\n", 1)[0].slice(0, 80) || "Attachment";
+/** What a turn is listed by: the start of the message that began it, past any message it quotes. */
+export const promptStart = (text: string) => ownWords(text.trim()).trim().split("\n", 1)[0].slice(0, 80) || "Attachment";
 
 export class Store {
   private db: DatabaseSync;

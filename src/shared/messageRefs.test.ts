@@ -1,0 +1,72 @@
+import { describe, expect, it } from "vitest";
+import { type MessageRef, messageRefs, ownWords, REF_CHARS, refTime, referenceText, REPLY_CHARS, replyBlock, splitReply, textWithRefs, withoutHiddenRefs, withoutQuotes } from "./messageRefs";
+
+const id = "264c974b-3619-4b0b-b242-380f50b15725";
+const ref: MessageRef = { threadId: id, seq: 42, title: "Fix login", author: "Claude", sent: refTime(Date.UTC(2026, 11, 22, 20, 14)), text: "The cookie expires early." };
+
+describe("references", () => {
+  it("reads as a sentence with everything the agent needs, and parses back", () => {
+    const text = referenceText(ref);
+    expect(text).toBe(`[Message from Claude in “Fix login”, ${ref.sent}: “The cookie expires early.” (Nimis thread ${id}, seq 42)]`);
+    expect(ref.sent).toMatch(/2026/);
+    expect(textWithRefs(`See ${text} and ${text}.`)).toEqual(["See ", ref, " and ", ref, "."]);
+    expect(textWithRefs("Nothing [Message from nobody] here")).toEqual(["Nothing [Message from nobody] here"]);
+  });
+
+  it("survives quotes, brackets and line breaks in the title and the message", () => {
+    const awkward = { ...ref, title: "“Odd” [title] (Nimis thread x, seq 1)]", text: "One “two”\n\n[three] (Nimis thread y, seq 2)]" };
+    expect(textWithRefs(referenceText(awkward))).toEqual([{ ...awkward, title: '"Odd" [title] (Nimis thread x, seq 1)]', text: 'One "two" [three] (Nimis thread y, seq 2)]' }]);
+  });
+
+  it("bounds the excerpt without splitting a character", () => {
+    const [part] = textWithRefs(referenceText({ ...ref, text: `${"x".repeat(REF_CHARS - 2)}😀 and more` }));
+    expect(part).toMatchObject({ text: `${"x".repeat(REF_CHARS - 2)}…` });
+  });
+});
+
+describe("replies", () => {
+  it("starts the message with the quote, line breaks kept, and splits from it again", () => {
+    const quoted = { ...ref, text: "First.\n\n> nested\n  indented" };
+    const block = replyBlock(quoted);
+    expect(block).toBe(`[Replying to Claude in “Fix login”, ${ref.sent} (Nimis thread ${id}, seq 42)]\n> First.\n>\n> > nested\n>   indented`);
+    expect(splitReply(`${block}\n\n> mine\n\nDo it`)).toEqual({ block, reply: quoted, text: "> mine\n\nDo it" });
+    expect(splitReply(block)).toEqual({ block, reply: quoted, text: "" });
+  });
+
+  it("is only what a message starts with", () => {
+    for (const text of ["Hello", `Hi\n${replyBlock(ref)}`, `${replyBlock(ref)}\nrun on`, "[Replying to me]\n> x"]) expect(splitReply(text)).toEqual({ block: "", reply: null, text });
+  });
+
+  it("bounds a long message", () => {
+    const { reply } = splitReply(replyBlock({ ...ref, text: "word ".repeat(2000) }));
+    expect(reply!.text.length).toBeLessThanOrEqual(REPLY_CHARS);
+    expect(reply!.text.endsWith("…")).toBe(true);
+  });
+});
+
+it("sends quoted text and titles as plain text, leaving the user's own mentions alone", () => {
+  const quoted = { ...ref, title: "@plan", text: "@notes.md then (@src/a.ts)\n@b me@example.com" };
+  for (const text of [referenceText(quoted), replyBlock(quoted)]) {
+    expect(text).not.toMatch(/(?<![!-~])@[^\s@]/);
+    expect(text).toContain("me@example.com");
+  }
+  const message = `${replyBlock(quoted)}\n\nCompare @README.md with ${referenceText(quoted)}`;
+  expect(message.match(/(?<![!-~])@[^\s@]+/g)).toEqual(["@README.md"]);
+});
+
+it("tells a message's own words from what it quotes", () => {
+  const message = `${replyBlock(ref)}\n\nSee ${referenceText(ref)} too`;
+  expect(messageRefs(message)).toEqual([ref, ref]);
+  expect(messageRefs("Plain")).toEqual([]);
+  expect(ownWords(message)).toBe("See “The cookie expires early.” too");
+  expect(withoutQuotes(message)).toBe("See  too");
+});
+
+it("takes out only the messages quoted from hidden threads", () => {
+  const open = { ...ref, threadId: "open" };
+  const hidden = (thread: string) => thread === id;
+  expect(withoutHiddenRefs(`${replyBlock(ref)}\n\nSee ${referenceText(open)}`, hidden, "[x]")).toBe(`[x]\n\nSee ${referenceText(open)}`);
+  expect(withoutHiddenRefs(`${replyBlock(open)}\n\nSee ${referenceText(ref)}`, hidden, "[x]")).toBe(`${replyBlock(open)}\n\nSee [x]`);
+  const visible = `${replyBlock(open)}\n\nSee ${id}`;
+  expect(withoutHiddenRefs(visible, hidden, "[x]")).toBe(visible);
+});

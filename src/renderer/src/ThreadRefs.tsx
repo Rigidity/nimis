@@ -22,13 +22,16 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { ThreadStatusIcon, threadIndicator } from "./ThreadStatusIcon";
 
+/** Opens a thread, at a message if `seq` is given and the thread is on this computer. */
+type OpenThread = (threadId: string, seq?: number) => void;
+
 /**
  * Threads on another Mac that chips can name (this one, when viewing a linked Mac's thread): where
  * they are and how to open one. `trustId` names a linked Mac. For one that is offline, only the
  * titles it last listed are `known`, and nothing opens.
  */
 export type ElsewhereThreads = { where: string; trustId?: string } & (
-  { threads: readonly Thread[]; tasks?: Readonly<Record<string, TaskCounts>>; open: (threadId: string) => void } | { known: readonly { id: string; title: string }[] }
+  { threads: readonly Thread[]; tasks?: Readonly<Record<string, TaskCounts>>; open: OpenThread } | { known: readonly { id: string; title: string }[] }
 );
 
 /**
@@ -36,7 +39,7 @@ export type ElsewhereThreads = { where: string; trustId?: string } & (
  * Macs' threads, since agents there send messages and answers here too.
  */
 export const ThreadNavContext = createContext<{
-  threads: readonly Thread[]; tasks: Readonly<Record<string, TaskCounts>>; projects: readonly Project[]; open: (threadId: string) => void;
+  threads: readonly Thread[]; tasks: Readonly<Record<string, TaskCounts>>; projects: readonly Project[]; open: OpenThread;
   elsewhere?: readonly ElsewhereThreads[];
 }>({ threads: [], tasks: {}, projects: [], open: () => {} });
 
@@ -60,7 +63,7 @@ export function linkedThreads(peers: readonly DesktopState[], limited: Readonly<
 
 /** A thread by id, here first, else on a linked Mac (`where`), and how to open it. */
 export function findThread(nav: Pick<React.ContextType<typeof ThreadNavContext>, "threads" | "tasks" | "open" | "elsewhere">, threadId: string):
-  { thread: Thread; open: (threadId: string) => void; where?: string; tasks?: TaskCounts; tasksUnknown?: boolean } | { known: { id: string; title: string }; where: string } | undefined {
+  { thread: Thread; open: OpenThread; where?: string; tasks?: TaskCounts; tasksUnknown?: boolean } | { known: { id: string; title: string }; where: string } | undefined {
   const local = nav.threads.find((t) => t.id === threadId);
   if (local) return { thread: local, open: nav.open, tasks: nav.tasks[threadId] };
   for (const e of nav.elsewhere ?? []) {

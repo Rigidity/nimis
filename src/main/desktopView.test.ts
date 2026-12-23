@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, onTestFinished } from "vitest";
 import type { ApprovalRequest, ScheduledInput, Thread, ThreadEvent } from "@shared/types";
+import { referenceText, replyBlock } from "@shared/messageRefs";
 import { WATCHER_ANSWER, withSenderNote } from "@shared/threadRefs";
 import { frameWatchNote } from "@shared/watchNote";
 import { makeProject, waitFor } from "../test/helpers";
@@ -77,6 +78,17 @@ it("takes a hidden thread out of messages Nimis put together, and keeps the rest
   const typed: ThreadEvent = { kind: "user", fromUser: true, text: `Look at ${secret.id}` };
   expect(view.event({ threadId: open.id, seq: 1, event: typed }).event).toBe(typed);
   expect(view.queue({ paused: null, items: [{ id: "q", text: withSenderNote("queued", secret.id) }] } as never)).toMatchObject({ items: [{ text: "queued" }] });
+});
+
+it("takes messages quoted from a hidden thread out of what the user wrote, and keeps the rest", async () => {
+  const { view, seen, secret, open } = await fixture();
+  const quote = (from: Thread) => ({ threadId: from.id, seq: 3, title: from.title, author: "Claude", sent: "Tue, Dec 22, 2026, 3:14 PM EST", text: `About ${from.title}` });
+  const mine = `${replyBlock(quote(secret))}\n\nCompare ${referenceText(quote(secret))} with ${referenceText(quote(open))}`;
+  const note = "[Quoted a message from a thread hidden from this computer]";
+  const shown = `${note}\n\nCompare ${note} with ${referenceText(quote(open))}`;
+  expect(seen({ kind: "user", fromUser: true, text: mine })).toEqual({ kind: "user", fromUser: true, text: shown });
+  expect(seen({ kind: "user", text: withSenderNote(mine, open.id) })).toMatchObject({ text: withSenderNote(shown, open.id) });
+  expect(view.queue({ paused: null, items: [{ id: "q", text: mine }] } as never)).toMatchObject({ items: [{ text: shown }] });
 });
 
 it("lists a turn by its message as a linked desktop sees it, even when the start is cut within a hidden thread's id", async () => {
