@@ -10,6 +10,7 @@ Commands, layout and tooling for working on Nimis itself.
 | `npm run test:all` | Run the macOS and Linux packaging tests and, if they pass, the Vitest suite. Exits non-zero if either fails. Cases for another platform are skipped. Extra arguments go to Vitest, e.g. `-- --maxWorkers=4`. |
 | `npm test` | Run the Vitest suite. |
 | `node --test test/mac*.test.mjs` | Exercise macOS signing, replacement and rollback in temporary directories with mocked launches. |
+| `NIMIS_TEST_PACKAGE=1 npm test -- src/test/packagedMac.test.ts` | Package the last commit as a Mac app in a temporary folder, start it with its own profile and quit it. It opens a window, so it's skipped unless asked for. CI's macOS job always runs it. |
 | `node --test test/linux*.test.mjs` | Exercise the Linux package's checksum, replacement and recovery in temporary directories. CI also installs, updates and rolls back a real AppImage. |
 | `npm run package:linux` | Build the AppImage and its checksum in `dist/linux/app` without installing it. |
 | `npm run package:mac` | Build and sign `dist/mac/Nimis.app` without installing it. |
