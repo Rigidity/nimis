@@ -51,8 +51,9 @@ interface Target {
 
 /** Why messages wait after that. */
 export const HALF_ROLLED_BACK = "Rolling back stopped partway. Undo it first, then resume to send these.";
-const CLOSED = "Nimis closed while this thread was being rolled back. Some files may be from the earlier turn, and the conversation didn't change.";
-const STUCK = "Rolling back stopped partway. Some files may be from the earlier turn, and the conversation didn't change.";
+const MIXED = "Some files may be missing or from another turn, and the conversation didn't change.";
+const CLOSED = `Nimis closed while this thread was being rolled back. ${MIXED}`;
+const STUCK = `Rolling back stopped partway. ${MIXED}`;
 
 export class Rollbacks {
   constructor(private store: Store, private turns: TurnSnapshots, private host: RollbackHost) {}
