@@ -4,7 +4,6 @@
 import { z } from "zod";
 import { githubLink, itemAtUrl, parseGitHubRef } from "@shared/links";
 import { MAX_REVIEW_ACTION, MAX_REVIEW_ENTRIES, MAX_REVIEW_TEXT, type ReviewEntry, reviewPrLink } from "@shared/reviewQueue";
-import type { BackendEvent } from "@shared/types";
 import { agentTime } from "./agentTime";
 import type { Backend } from "./backend";
 import type { Store } from "./db";
@@ -16,10 +15,10 @@ const ids = z.array(z.number().int()).max(MAX_REVIEW_ENTRIES);
 
 const editShape = {
   entryId: z.number().int().optional().describe("The entry to rewrite. Fields you leave out stay as they are. Omit to add an entry, which needs action, changed and tested."),
-  threadId: z.string().optional().describe("The thread whose work it is. Defaults to yours for a new entry."),
+  threadId: z.string().optional().describe("The thread whose work it is, by id. Leave it out for your own work."),
   pr: z.string().trim().nullish().describe("Its pull request: a URL or owner/repo#12. null removes it."),
-  action: z.string().trim().min(1).max(MAX_REVIEW_ACTION).optional().describe("What the user needs to do, in one line: review, decide or try something out."),
-  changed: text.optional().describe("What changed, in a sentence or two."),
+  action: z.string().trim().min(1).max(MAX_REVIEW_ACTION).optional().describe(`What the user needs to do, as a line that makes sense by itself, like "Decide whether the new slug rules fit". Up to ${MAX_REVIEW_ACTION} characters.`),
+  changed: text.optional().describe("What the whole piece of work adds or changes, for a user who has seen none of it yet, in a sentence or two. Not what your latest step did."),
   tested: text.optional().describe("What was tested, and what wasn't."),
   unsure: text.nullish().describe("What you're unsure about or want looked at closely, and where. null removes it."),
   remove: ids.optional().describe("Ids of entries to remove."),
@@ -29,7 +28,7 @@ type ReviewEdit = z.infer<z.ZodObject<typeof editShape>>;
 
 export class ReviewQueue {
   constructor(private readonly store: Store, private readonly backend: Backend,
-    private readonly emit: (event: BackendEvent) => void, private readonly now: () => number) {}
+    private readonly changed: () => void, private readonly now: () => number) {}
 
   list(): ReviewEntry[] {
     return this.store.listReviewQueue();
@@ -67,10 +66,6 @@ export class ReviewQueue {
     const id = this.store.editReviewQueue({ write, remove, order });
     this.changed();
     return id;
-  }
-
-  private changed(): void {
-    this.emit({ type: "review-queue-changed" });
   }
 }
 

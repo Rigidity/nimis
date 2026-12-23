@@ -1388,7 +1388,7 @@ export class Backend {
     this.images = options.imagesDir ? new ImageFiles(options.imagesDir) : null;
     this.themes = new Themes(store, () => emit({ type: "themes-changed" }),
       options.imagesDir ? new ThemeImages(join(dirname(options.imagesDir), THEME_IMAGES_DIR)) : null);
-    this.reviewQueue = new ReviewQueue(store, this, this.emit, () => this.now());
+    this.reviewQueue = new ReviewQueue(store, this, () => emit({ type: "review-queue-changed" }), () => this.now());
     this.sizes = new SizeCache(() => this.now());
     this.changes = new ChangeTracker(store, emit, options.changesDelayMs);
     this.turns = new TurnSnapshots(store, (id) => (this.store.getThread(id)?.assistant ? null : this.changes.folder(id)), emit, () => this.now());

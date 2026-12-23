@@ -7,12 +7,13 @@ import { openChanges, useOpenChanges } from "./openChanges";
 import { ReviewList, ReviewQueue } from "./ReviewQueue";
 
 vi.mock("react", async (importOriginal) => ({ ...await importOriginal<typeof import("react")>(), useEffect: (effect: () => () => void) => void cleanup.push(effect()), useRef: (current: unknown) => ({ current }),
-  useState: (initial: unknown) => (states.push(initial), [initial, () => {}]) }));
+  useState: (initial: unknown) => (states.push(initial), [held.state ?? initial, (value: unknown) => held.sets.push(value)]) }));
+const held = vi.hoisted(() => ({ state: undefined as unknown, sets: [] as unknown[] }));
 const states = vi.hoisted(() => [] as unknown[]);
 const read = vi.hoisted(() => ({ entries: [] as ReviewEntry[] }));
 vi.mock("./state", () => ({ useReviewQueue: () => read.entries }));
 const cleanup = vi.hoisted(() => [] as (() => void)[]);
-afterEach(() => { for (const off of cleanup.splice(0)) off(); read.entries = []; vi.unstubAllGlobals(); });
+afterEach(() => { for (const off of cleanup.splice(0)) off(); read.entries = []; held.state = undefined; held.sets.length = 0; vi.unstubAllGlobals(); });
 
 const link = (extra: Partial<ThreadLink> = {}) => ({ kind: "github-pr", ref: "acme/app#12", state: "open", updatedAt: 1,
   pr: { checks: "failing", review: "approved", conflicts: false, unresolved: 0 }, ...extra }) as ThreadLink;
@@ -32,6 +33,11 @@ it("shows entries in the agents' order, whatever their PRs say, with the first o
   expect(html).toContain('href="https://github.com/acme/app/pull/12"');
   expect(html).toContain('aria-label="Checks failed"');
   expect(html).toContain('aria-label="Dismiss “Action 2”"');
+});
+
+it("keeps an entry open or closed when others move around it", () => {
+  held.state = true;
+  expect(render([entry(2), entry(1)], [thread("a")]).match(/<details[^>]*>/g)!.map((d) => d.includes(" open"))).toEqual([true, true]);
 });
 
 it("offers only what an entry's thread has", () => {
@@ -89,11 +95,12 @@ it("opens the entry's thread, and dismisses it", () => {
   expect(dismissReviewEntry).toHaveBeenCalledExactlyOnceWith(4);
 });
 
-it("opens the thread and then its changes from the top bar", () => {
+it("closes and opens the thread and then its changes from the top bar", () => {
   read.entries = [entry(1)];
   const onOpen = vi.fn(), show = vi.fn();
   expect(press(ReviewQueue({ threads: [thread("a")], projects: [], onOpen }), "Changes")).toBe(true);
   expect(onOpen).toHaveBeenCalledExactlyOnceWith("a");
+  expect(held.sets).toEqual([false]);
   useOpenChanges("a", show);
   expect(show).toHaveBeenCalledOnce();
 });
