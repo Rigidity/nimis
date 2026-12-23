@@ -18,15 +18,15 @@
   --card-foreground: oklch(0.141 0.005 285.823);
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.141 0.005 285.823);
-  --primary: oklch(0.596 0.145 163.225);
+  --primary: oklch(0.497 0.111 160.927);
   --primary-foreground: oklch(0.985 0 0);
   --secondary: oklch(0.967 0.001 286.375);
   --secondary-foreground: oklch(0.21 0.006 285.885);
   --muted: oklch(0.967 0.001 286.375);
-  --muted-foreground: oklch(0.552 0.016 285.938);
+  --muted-foreground: oklch(0.525 0.016 290.449);
   --accent: oklch(0.967 0.001 286.375);
   --accent-foreground: oklch(0.21 0.006 285.885);
-  --destructive: oklch(0.577 0.245 27.325);
+  --destructive: oklch(0.504 0.206 28.593);
   --border: oklch(0.92 0.004 286.32);
   --input: oklch(0.92 0.004 286.32);
   --ring: oklch(0.596 0.145 163.225);
@@ -39,19 +39,20 @@
   --sidebar-border: oklch(0.92 0.004 286.32);
   --sidebar-ring: oklch(0.596 0.145 163.225);
   /* App status colors */
-  --success: oklch(0.596 0.145 163.225);
-  --warning: oklch(0.666 0.179 58.318);
-  --info: oklch(0.546 0.245 262.881);
+  --success: oklch(0.512 0.114 161.22);
+  --warning: oklch(0.503 0.127 53.2);
+  --info: oklch(0.496 0.246 262.887);
   /* A merged PR or completed issue, as GitHub shows them */
   --merged: oklch(0.541 0.247 293.009);
-  /* The accent and status colors as fills (buttons, bars, dots, tints), apart from the same colors as text. */
+  /* The accent and status colors as fills (buttons, bars, dots, tints), apart from the same colors as text.
+     Light's text is darker than its fills, to read on every surface and on a badge of its own color. */
   --primary-fill: var(--primary);
-  --success-fill: var(--success);
-  --warning-fill: var(--warning);
-  --info-fill: var(--info);
+  --success-fill: oklch(0.596 0.145 163.225);
+  --warning-fill: oklch(0.666 0.179 58.318);
+  --info-fill: oklch(0.546 0.245 262.881);
   --merged-fill: var(--merged);
-  --destructive-fill: var(--destructive);
-  --destructive-button: var(--destructive);
+  --destructive-fill: oklch(0.577 0.245 27.325);
+  --destructive-button: var(--destructive-fill);
   --destructive-foreground: oklch(1 0 0);
   /* A field's outline, apart from its fill */
   --input-border: var(--input);
@@ -105,6 +106,10 @@
   --warning: oklch(0.795 0.15 70);
   --info: oklch(0.707 0.165 254.624);
   --merged: oklch(0.702 0.183 293.541);
+  --success-fill: var(--success);
+  --warning-fill: var(--warning);
+  --info-fill: var(--info);
+  --destructive-fill: var(--destructive);
   --destructive-button: color-mix(in oklab, var(--destructive) 60%, transparent);
   --warning-strong: var(--warning);
   --destructive-strong: var(--destructive);
@@ -255,6 +260,27 @@
   [role="dialog"],
   [role="alertdialog"] {
     -webkit-app-region: no-drag;
+  }
+}
+
+/* The built-in Light only, whose muted text and status colors are just readable, so fading them isn't. Icons,
+   separators and logos stay faded. The :where()s are as for custom themes, below. */
+@layer utilities {
+  :where(:root:not(.dark, [data-theme])) :is(.text-muted-foreground\/60, .text-muted-foreground\/70, .text-muted-foreground\/80):not(:where(svg)) {
+    color: var(--muted-foreground);
+  }
+  /* Streamdown's line numbers. */
+  :where(:root:not(.dark, [data-theme])) .before\:text-muted-foreground\/50::before {
+    color: var(--muted-foreground);
+  }
+  :where(:root:not(.dark, [data-theme])) .text-sidebar-foreground\/55 {
+    color: color-mix(in oklab, var(--sidebar-foreground) 60%, transparent);
+  }
+  :where(:root:not(.dark, [data-theme])) :is(.opacity-60, .opacity-75, .opacity-80):not(:where(img)) {
+    opacity: 1;
+  }
+  :where(:root:not(.dark, [data-theme])) .hover\:opacity-80:hover {
+    opacity: 1;
   }
 }
 

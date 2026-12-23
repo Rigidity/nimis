@@ -153,7 +153,7 @@ function hardest(surfaces: Hex[], mode: PaletteMode): Hex {
 
 const STATUSES = ["success", "warning", "error", "info", "merged"] as const;
 type Status = (typeof STATUSES)[number];
-/** Nimis's own status colors (styles.css), for a palette that doesn't set them. */
+/** Nimis's own status colors as fills (styles.css), for a palette that doesn't set them. */
 export const STATUS_DEFAULTS: Record<PaletteMode, Record<Status, Hex>> = {
   light: { success: "#009966", warning: "#e17100", error: "#e7000b", info: "#155dfc", merged: "#7c3aed" },
   dark: { success: "#00bc7d", warning: "#f9a93d", error: "#ff6467", info: "#51a2ff", merged: "#a684ff" },
@@ -290,7 +290,10 @@ export function derivePalette(palette: Palette, mode: PaletteMode, image = false
   return { mode, vars, code, codeSurface, corrections };
 }
 
-/** The built-in appearances as palettes, for previews and for a theme that only changes something else. */
+/**
+ * The built-in appearances as palettes, for previews and for a theme that only changes something else. Light's
+ * accent and muted text are as they were before styles.css darkened them, since saved themes start from these.
+ */
 export const BUILT_IN_PALETTES: Record<PaletteMode, Palette> = {
   light: { background: "#ffffff", sidebar: "#fafafa", panel: "#ffffff", text: "#09090b", mutedText: "#71717b", accent: "#009966" },
   dark: { background: "#0d0d0f", sidebar: "#111114", panel: "#151517", text: "#ececee", mutedText: "#8e8e98", accent: "#00bc7d" },
