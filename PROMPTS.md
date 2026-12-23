@@ -38,7 +38,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **A13** Before reporting a commit, PR or other finished work as done, add it to the user's review queue with edit_review_queue, or update its entry.
 
-**A14** Skip answers and plans.
+**A14** Not for answers or plans.
 
 ### Ordinary session
 
@@ -1522,7 +1522,7 @@ Edit your queued message by ID and latest revision, on this or a paired desktop,
 
 ### edit_review_queue
 
-Add or rewrite one entry on the user's review queue, remove entries or put some first. Nimis never changes it, so agents keep it current. Keep one entry per piece of work, such as a commit or PR, that's finished and ready for the user. Say what to do and where to look, plainly and without repeating the PR. Remove yours once the user is done with it. If it's gone, the user or a coordinator handled it, so add it again only for new work. Only coordinators change other threads' entries: they put what's most worth the user's time first, combine related ones and remove finished ones. An entry approves nothing.
+Add or rewrite one entry on the user's review queue, remove entries or put some first. Keep one entry per piece of work, such as a commit or PR, that's finished and ready for the user. Say what to do and where to look, plainly and without repeating the PR. Remove yours once the user is done with it. If it's gone, the user or a coordinator handled it, so add it again only for new work. Only coordinators change other threads' entries: they put what's most worth the user's time first, combine related ones and remove finished ones.
 
 - `entryId` — The entry to rewrite. Fields you leave out stay as they are. Omit to add an entry, which needs action, changed and tested.
 - `threadId` — The thread whose work it is. Defaults to yours for a new entry.

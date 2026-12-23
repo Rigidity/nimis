@@ -12,13 +12,13 @@ export function openChanges(threadId: string): void {
   for (const take of views) take();
 }
 
-/** Calls `show` when this thread's changes are asked for. */
-export function useOpenChanges(threadId: string, show: () => void): void {
+/** Calls `show` when this thread's changes are asked for. With null, the view isn't ready to, and a request waits. */
+export function useOpenChanges(threadId: string | null, show: () => void): void {
   const latest = useRef(show);
   latest.current = show;
   useEffect(() => {
     const take = () => {
-      if (wanted !== threadId) return;
+      if (threadId === null || wanted !== threadId) return;
       wanted = null;
       latest.current();
     };

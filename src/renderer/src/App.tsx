@@ -2063,7 +2063,6 @@ const ThreadView = memo(function ThreadView({
     pickChanges("");
     showChanges(true);
   };
-  useOpenChanges(thread.id, showAllChanges);
   const showBrowser = (open: boolean) => apply(showPanel(panelState, "browser", open));
   const openLocalNow = useRef((_url: string) => {});
   openLocalNow.current = (url) => {
@@ -2093,6 +2092,8 @@ const ThreadView = memo(function ThreadView({
   useEffect(() => {
     if (browser.open) apply({ changesOpen: showPanel(panelState, "browser", true).changesOpen });
   }, [browser.open]);
+  // After the effect above, which would close them again for a page that was already open.
+  useOpenChanges(browser.known ? thread.id : null, showAllChanges);
   // A tab whose panel closed by itself (the page closed, even while the thread was off screen) is
   // forgotten, so it doesn't come back on screen when the panel reopens. Not before the browser's
   // state has loaded, when it only looks closed.

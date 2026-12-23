@@ -20,7 +20,7 @@ const thread = (id: string, extra: Partial<Thread> = {}) => ({ id, title: `Title
 const entry = (id: number, extra: Partial<ReviewEntry> = {}): ReviewEntry => ({ id, threadId: "a", pr: null, action: `Action ${id}`, changed: "The parser",
   tested: "Unit tests", unsure: null, authorId: "a", updatedAt: 0, ...extra });
 const render = (entries: ReviewEntry[], threads: Thread[]) => renderToStaticMarkup(createElement(ReviewList, { entries, threads,
-  projects: [{ id: "p", name: "web" } as Project], onOpen() {}, onOpenChanges() {} }));
+  projects: [{ id: "p", name: "web" } as Project], onOpen() {} }));
 const text = (html: string) => html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
 
 it("shows entries in the agents' order, whatever their PRs say, with the first one open", () => {
@@ -36,7 +36,7 @@ it("shows entries in the agents' order, whatever their PRs say, with the first o
 
 it("offers only what an entry's thread has", () => {
   expect(text(render([entry(1)], [thread("a")]))).toContain("Open thread Changes");
-  for (const extra of [{ assistant: true }, { projectId: NO_PROJECT }]) {
+  for (const extra of [{ assistant: true }, { projectId: NO_PROJECT }, { workspace: "worktree", worktreePath: null }] as const) {
     expect(text(render([entry(1)], [thread("a", extra)]))).toMatch(/Open thread(?! Changes)/);
   }
   // A deleted thread leaves the note and the PR.
@@ -62,6 +62,8 @@ it("opens a thread's changes once, on screen now or when it's next opened", () =
   for (const off of cleanup.splice(0)) off();
   const next = vi.fn();
   openChanges("a");
+  // Nor does one that isn't ready.
+  useOpenChanges(null, a);
   useOpenChanges("a", next);
   expect(a).toHaveBeenCalledTimes(2);
   expect(next).toHaveBeenCalledOnce();
@@ -76,15 +78,13 @@ function press(node: ReactNode, name: string): boolean {
   return press(typeof type === "function" && ["Entry", "ReviewList", "QueuePopover"].includes(type.name) ? (type as (p: unknown) => ReactNode)(props) : props.children, name);
 }
 
-it("opens the entry's thread or its changes, and dismisses it", () => {
+it("opens the entry's thread, and dismisses it", () => {
   const dismissReviewEntry = vi.fn(async () => {});
   vi.stubGlobal("window", { nimis: { dismissReviewEntry } });
-  const onOpen = vi.fn(), onOpenChanges = vi.fn();
-  const list = ReviewList({ entries: [entry(4, { authorId: "lead" })], threads: [thread("lead"), thread("a")], projects: [], onOpen, onOpenChanges });
+  const onOpen = vi.fn();
+  const list = ReviewList({ entries: [entry(4, { authorId: "lead" })], threads: [thread("lead"), thread("a")], projects: [], onOpen });
   expect(press(list, "Open thread")).toBe(true);
   expect(onOpen).toHaveBeenCalledExactlyOnceWith("a");
-  expect(press(list, "Changes")).toBe(true);
-  expect(onOpenChanges).toHaveBeenCalledExactlyOnceWith("a");
   expect(press(list, "Dismiss “Action 4”")).toBe(true);
   expect(dismissReviewEntry).toHaveBeenCalledExactlyOnceWith(4);
 });

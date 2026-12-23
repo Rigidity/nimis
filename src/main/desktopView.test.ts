@@ -148,6 +148,35 @@ it("takes a hidden thread out of tool calls, answers, errors and references", as
   expect(notes).not.toContain(TITLE);
 });
 
+it("takes review queue calls out while a thread is hidden, since entries needn't name theirs", async () => {
+  const { backend, store, view, seen, secret, open } = await fixture();
+  const mcp = nimisMcp(backend, open.id);
+  const text = async (name: "list_review_queue" | "edit_review_queue", input: Record<string, unknown>) => (await mcp.call(name, input) as { content: { text: string }[] }).content[0].text;
+  const { entryId } = JSON.parse(await text("edit_review_queue", { threadId: secret.id, action: `Review ${TITLE}`, changed: "It", tested: "All" }));
+  const edit = { entryId, action: `Try ${TITLE}` };
+  const shown = async () => {
+    const answers = [await text("edit_review_queue", edit), await text("list_review_queue", {})];
+    return JSON.stringify([
+      view.approvals([{ id: "r", threadId: open.id, toolName: "mcp__nimis__edit_review_queue", input: edit }] as never),
+      ...[edit, {}].map((input, i) => [
+        seen({ kind: "reply", blocks: [{ type: "tool", id: `q${i}`, name: `mcp__nimis__${i ? "list" : "edit"}_review_queue`, input }] }),
+        seen({ kind: "tool-results", results: [{ toolId: `q${i}`, text: answers[i], isError: false }] }),
+      ]),
+    ]);
+  };
+  const hidden = await shown();
+  expect(hidden).not.toContain(TITLE);
+  expect(hidden.split(HIDDEN_NOTE)).toHaveLength(6);
+  backend.setHideFromComputers(secret.id, false);
+  const plain = { kind: "tool-results", results: [{ toolId: "q1", text: '{"items":[]}', isError: false }] } as const;
+  expect(seen(plain as never)).toEqual(plain);
+  // The entry outlives the thread, and no longer has its id.
+  backend.setHideFromComputers(secret.id, true);
+  await backend.deleteThread(secret.id, false);
+  expect(store.listReviewQueue()).toMatchObject([{ id: entryId, threadId: null }]);
+  expect(await shown()).not.toContain(TITLE);
+});
+
 it("takes thread counts out while a thread is hidden", async () => {
   const { backend, view, seen, secret, open, store } = await fixture();
   const list = await nimisMcp(backend, open.id).call("list_projects", {}) as { content: { text: string }[] };

@@ -23,6 +23,8 @@ export const HIDDEN_NOTE = "About a thread hidden from this computer.";
 const HIDDEN_UPDATE = `From Nimis: ${HIDDEN_NOTE}`;
 const HIDDEN_BRIEFING = "From Nimis: its record of this project for the briefing includes a thread hidden from this computer, so it isn't shown here.";
 const NIMIS_TOOL = "mcp__nimis__";
+/** The review queue's entries describe threads without always naming them: by number, or once they're deleted. */
+const REVIEW_QUEUE = [NIMIS_TOOL + "list_review_queue", NIMIS_TOOL + "edit_review_queue"];
 const literal = (s: string) => s.replace(/[(]/g, "\\$&");
 const FOLLOW_UP = new RegExp(`(\\n\\n${FOLLOW_UP_FOR})thread ([0-9a-f-]{36})(?=\\.)`, "g");
 const WATCHER = new RegExp(`(${literal(WATCHER_ANSWER)}|${literal(WATCHER_DENIAL)})([0-9a-f-]{36})`, "g");
@@ -175,7 +177,7 @@ export class DesktopView {
   /** Whether a Nimis tool's input is about a hidden thread: one it names, or one it starts, by what the call answered or else asks for. */
   private hidesCall(name: string, input: unknown, answer: () => string | undefined = () => undefined): boolean {
     if (!name.startsWith(NIMIS_TOOL)) return false;
-    if (this.mentions(input)) return true;
+    if (this.mentions(input) || this.hidesQueue(name)) return true;
     const { hideFromComputers, device, change } = (input ?? {}) as { hideFromComputers?: unknown; device?: unknown; change?: { action?: unknown } };
     if (name !== NIMIS_TOOL + "create_thread" && change?.action !== "fork") return false;
     const byDefault = device === undefined && this.store.getValue<boolean>("hideFromComputers") === true;
@@ -184,10 +186,14 @@ export class DesktopView {
     return hideFromComputers === true || (byDefault && text === undefined);
   }
 
+  private hidesQueue(name: string): boolean {
+    return REVIEW_QUEUE.includes(name) && this.store.hasHiddenThreads();
+  }
+
   /** A Nimis tool's answer, when it names a hidden thread or the call asked about one (whose answer may not repeat its id). */
   private toolResult(threadId: string, seq: number, r: ToolResult): ToolResult {
     const call = this.store.toolCallInput(threadId, r.toolId, seq);
-    if (call?.name.startsWith(NIMIS_TOOL) && (this.mentions(r.text) || this.mentions(call.input))) {
+    if (call?.name.startsWith(NIMIS_TOOL) && (this.mentions(r.text) || this.mentions(call.input) || this.hidesQueue(call.name))) {
       const { images: _images, ...rest } = r;
       return { ...rest, text: HIDDEN_NOTE };
     }

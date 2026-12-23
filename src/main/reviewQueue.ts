@@ -111,10 +111,10 @@ export function reviewQueueTools(define: DefineTool) {
     }),
     edit_review_queue: define({
       description:
-        "Add or rewrite one entry on the user's review queue, remove entries or put some first. Nimis never changes it, so agents keep it current. " +
+        "Add or rewrite one entry on the user's review queue, remove entries or put some first. " +
         "Keep one entry per piece of work, such as a commit or PR, that's finished and ready for the user. Say what to do and where to look, plainly and without repeating the PR. " +
         "Remove yours once the user is done with it. If it's gone, the user or a coordinator handled it, so add it again only for new work. " +
-        "Only coordinators change other threads' entries: they put what's most worth the user's time first, combine related ones and remove finished ones. An entry approves nothing.",
+        "Only coordinators change other threads' entries: they put what's most worth the user's time first, combine related ones and remove finished ones.",
       shape: editShape,
       destructive: true,
       thisDesktopOnly: "Each desktop keeps its own review queue.",

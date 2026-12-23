@@ -42,15 +42,14 @@ function QueuePopover({ entries, threads, projects, onOpen }: QueueProps) {
       </PopoverTrigger>
       <PopoverContent align="end" collisionPadding={8} aria-label="Ready for review"
         className="max-h-(--radix-popover-content-available-height) w-96 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain p-1.5">
-        <ReviewList entries={entries} threads={threads} projects={projects} onOpen={openThread}
-          onOpenChanges={(threadId) => { openThread(threadId); openChanges(threadId); }} />
+        <ReviewList entries={entries} threads={threads} projects={projects} onOpen={openThread} />
       </PopoverContent>
     </Popover>
   );
 }
 
 /** The popover's contents. */
-export function ReviewList({ entries, threads, projects, onOpen, onOpenChanges }: QueueProps & { onOpenChanges: (threadId: string) => void }) {
+export function ReviewList({ entries, threads, projects, onOpen }: QueueProps) {
   const find = (id: string | null) => threads.find((t) => t.id === id);
   return (
     <>
@@ -61,7 +60,7 @@ export function ReviewList({ entries, threads, projects, onOpen, onOpenChanges }
           return (
             <Entry key={entry.id} entry={entry} first={i === 0} thread={thread} author={find(entry.authorId)}
               project={projects.find((p) => p.id === thread?.projectId)?.name} link={entry.pr === null ? undefined : reviewPrLink(entry.pr, threads)}
-              onOpen={onOpen} onOpenChanges={onOpenChanges} />
+              onOpen={onOpen} />
           );
         })}
       </ol>
@@ -70,7 +69,7 @@ export function ReviewList({ entries, threads, projects, onOpen, onOpenChanges }
   );
 }
 
-function Entry({ entry, first, thread, author, project, link, onOpen, onOpenChanges }: {
+function Entry({ entry, first, thread, author, project, link, onOpen }: {
   entry: ReviewEntry;
   first: boolean;
   thread: Thread | undefined;
@@ -78,11 +77,12 @@ function Entry({ entry, first, thread, author, project, link, onOpen, onOpenChan
   project: string | undefined;
   link: ThreadLink | undefined;
   onOpen: (threadId: string) => void;
-  onOpenChanges: (threadId: string) => void;
 }) {
   const status = link && prStatus(link);
   // The first one shows its details, since it's the one to start with. Reordering doesn't close what's being read.
   const [expanded] = useState(first);
+  // An assistant and a thread outside a project have none, and a removed worktree took its own along.
+  const hasChanges = thread && !thread.assistant && thread.projectId !== NO_PROJECT && (thread.workspace !== "worktree" || !!thread.worktreePath);
   return (
     <li className="flex items-start rounded-md hover:bg-accent/40">
       <details open={expanded} className="group min-w-0 flex-1 px-2 py-1.5">
@@ -101,8 +101,8 @@ function Entry({ entry, first, thread, author, project, link, onOpen, onOpenChan
         <p className="mt-1.5 ml-4 text-[11px] text-muted-foreground">Written by {!author ? "a deleted thread" : author === thread ? "this thread" : author.title}</p>
         <div className="mt-1.5 ml-4 flex flex-wrap gap-1.5">
           {thread && <Button size="xs" variant="outline" onClick={() => onOpen(thread.id)}>Open thread</Button>}
-          {thread && !thread.assistant && thread.projectId !== NO_PROJECT && (
-            <Button size="xs" variant="outline" onClick={() => onOpenChanges(thread.id)}><FileDiff /> Changes</Button>
+          {hasChanges && (
+            <Button size="xs" variant="outline" onClick={() => { onOpen(thread.id); openChanges(thread.id); }}><FileDiff /> Changes</Button>
           )}
           {entry.pr !== null && (
             <Button size="xs" variant="outline" className="max-w-full" asChild>
