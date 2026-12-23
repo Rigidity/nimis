@@ -9,7 +9,10 @@ export interface TurnReply {
   seq: number;
   /** Its text (all its text blocks), as markdown. */
   text: string;
-  /** Whether the turn finished on its own: not stopped, failed or cut off. Only those are read by themselves. */
+  /**
+   * Whether auto-read may read it: its turn finished on its own (not stopped, failed or cut off), and
+   * quiet hours don't hold it.
+   */
   ok: boolean;
 }
 
@@ -45,7 +48,7 @@ export function turnReplies(events: readonly StoredEvent[]): TurnReply[] {
         break;
       case "turn-end":
         if (event.agent) break;
-        if (reply) replies.push({ ...reply, ok: event.ok && !stopped });
+        if (reply) replies.push({ ...reply, ok: event.ok && !stopped && !event.quiet });
         reply = null;
         stopped = false;
         break;

@@ -81,7 +81,6 @@ describe("thread titles", () => {
   it("accepts a complete suggestion above target and regenerates an incomplete one immediately", async () => {
     const s = scriptedTitler((ctx) => ctx.allowKeep ? "KEEP" : "Fix login redirect loop today please");
     const t = await makeProject({ titler: s.titler });
-    await t.backend.updateSettings({ titleMaxWords: 5 });
     const input = { projectId: t.project.id, workspace: "local", prompt: "Fix login", suggestedTitle: "Fix the redirect loop after login" } as const;
     const accepted = await t.backend.createThread(input);
     expect(accepted).toMatchObject({ titleSource: "auto", title: input.suggestedTitle });
@@ -92,7 +91,7 @@ describe("thread titles", () => {
 
     const provisional = await t.backend.createThread({ ...input, suggestedTitle: "Fix redirect loop after" });
     expect(provisional).toMatchObject({ titleSource: "prompt", title: input.prompt });
-    expect(s.requests[1]).toMatchObject({ allowKeep: false, maxWords: 5 });
+    expect(s.requests[1]).toMatchObject({ allowKeep: false });
     await settled(t, provisional.id);
     expect(t.thread(provisional.id)).toMatchObject({ title: "Fix login redirect loop today please", titleSource: "auto" });
     expect(s.requests).toHaveLength(3);
@@ -102,7 +101,7 @@ describe("thread titles", () => {
     ["KEEP", "Fix login redirect loop"],
     ["Fix login redirect loop", "Fix login redirect loop"],
     ["Repair OAuth redirect loop", "Repair OAuth redirect loop"],
-  ])("preserves %s when the target changes during generation", async (reply, expected) => {
+  ])("applies %s once generation finishes", async (reply, expected) => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const t = await makeProject({ titler: {
@@ -114,7 +113,6 @@ describe("thread titles", () => {
     } });
     const thread = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "Fix", suggestedTitle: "Fix login redirect loop" });
     await waitFor(() => t.backend.titlingThreads().includes(thread.id), "first refresh");
-    await t.backend.updateSettings({ titleMaxWords: 2 });
     expect(t.thread(thread.id)!.title).toBe("Fix login redirect loop");
     release();
     await settled(t, thread.id);
@@ -124,7 +122,6 @@ describe("thread titles", () => {
   it("cancels automatic work when disabled and still allows explicit regeneration", async () => {
     const s = scriptedTitler(() => "Generated long title");
     const t = await makeProject({ titler: s.titler });
-    await t.backend.updateSettings({ titleMaxWords: 2 });
     const thread = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "First line here\nMore" });
     await t.backend.updateSettings({ autoTitle: false });
     await settled(t, thread.id);
@@ -147,7 +144,6 @@ describe("thread titles", () => {
     const t = await makeProject({ titler: s.titler });
     const thread = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "Fix", title });
     await settled(t, thread.id);
-    await t.backend.updateSettings({ titleMaxWords: 2 });
     await expect(t.backend.regenerateTitle(thread.id)).rejects.toThrow(/manual name/);
     expect(t.thread(thread.id)).toMatchObject({ title, titleSource: "user" });
   });
@@ -320,14 +316,12 @@ describe("thread titles", () => {
     expect(t.thread(thread.id)!.worktreePath!.split("/").pop()).toBe("fix-flaky-test");
   });
 
-  it("names the branch with the title model's shorter branch name, and gives it the length setting", async () => {
+  it("names the branch with the title model's shorter branch name", async () => {
     const s = scriptedTitler(() => "NOW: Adding a dark mode toggle.\nNAME: Add dark mode toggle to settings\nBRANCH: dark-mode", 300);
     const t = await makeProject({ titler: s.titler });
-    await t.backend.updateSettings({ titleMaxWords: 6 });
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "can we get a dark mode switch in settings?", workspace: "worktree" });
     await waitFor(() => t.thread(thread.id)!.branch !== null, "the worktree");
     expect(t.thread(thread.id)).toMatchObject({ branch: "test/dark-mode", title: "Add dark mode toggle to settings" });
-    expect(s.requests[0].maxWords).toBe(6);
     await settled(t, thread.id);
   });
 
@@ -361,15 +355,6 @@ describe("thread titles", () => {
     await waitFor(() => t.thread(thread.id)!.branch !== null, "the worktree");
     expect(t.thread(thread.id)!.branch).toBe("test/my-own-name");
     await settled(t, thread.id);
-  });
-
-  it("rejects a title length outside the allowed range", async () => {
-    const t = await makeProject({ titler: scriptedTitler(() => "x").titler });
-    for (const bad of [1, 11, 4.5, "4" as unknown as number]) {
-      await expect(t.backend.updateSettings({ titleMaxWords: bad })).rejects.toThrow(/name length/);
-    }
-    expect((await t.backend.updateSettings({ titleMaxWords: 2 })).titleMaxWords).toBe(2);
-    expect((await t.backend.updateSettings({ titleMaxWords: 10 })).titleMaxWords).toBe(10);
   });
 
   it("waits for a name the user asked for during the wait, not the one it replaced", async () => {
@@ -537,7 +522,6 @@ describe("thread titles", () => {
     });
     const t = await makeProject({ titler: s.titler });
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello there again", workspace: "local" });
-    await t.backend.updateSettings({ titleMaxWords: 2 });
     // Once at creation, once after the first turn (the title is still a placeholder).
     await waitFor(() => s.requests.length === 2, "the attempt after the first turn");
     await settled(t, thread.id);

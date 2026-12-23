@@ -132,7 +132,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
    * nothing to flash, and on macOS (as before notifications) no bounce either.
    */
   function requestAttention(): void {
-    if (!windowState.open || !inBackground() || !backend?.getSettings().alertBounce) return;
+    if (!windowState.open || !inBackground() || !backend?.getSettings().alertNotify) return;
     main.bounce();
   }
 
@@ -158,6 +158,8 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
     // The backend can raise alerts while it starts, before it's assigned (DEFAULT_SETTINGS has notifications off).
     settings: () => backend?.getSettings() ?? DEFAULT_SETTINGS,
     thread: (threadId) => backend?.getThread(threadId),
+    headlineReady: async (threadId) => (await backend?.headlineReady(threadId)) ?? null,
+    quietTurn: (threadId) => !!backend?.quietTurn(threadId),
     projectName: (projectId) => backend?.destinationName(projectId),
     pendingApprovals: () => backend?.pendingApprovals() ?? [],
     resolveApproval: (id, allow) => backend?.resolveApproval(id, allow),

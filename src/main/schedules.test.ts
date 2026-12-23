@@ -340,7 +340,7 @@ describe("schedules", () => {
 
   it("retains a paused assistant watch until deletion releases the settled thread", async () => {
     const t = await owned();
-    await t.backend.updateSettings({ cleanUpSettledAfterHours: 1 });
+    await t.backend.updateSettings({ cleanUpAfterHours: 1 });
     const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "auto" });
     await waitFor(() => t.statusOf(worker.id) === "idle", "worker finished");
     const s = t.backend.createSchedule({ ...t.task, threadId: worker.id, route: { ...t.route, targetMode: worker.permissionMode } });
@@ -1195,6 +1195,7 @@ describe("the schedule timer", () => {
       now: () => clock,
       workerRoles: () => [],
       recovering: () => false,
+      blocked: () => {},
       followUpInput: () => { throw new Error("Unexpected delegated follow-up"); },
       checkParticipants: () => { throw new Error("Unexpected delegated follow-up"); },
       assistantRevision: () => { throw new Error("Unexpected assistant schedule"); },
@@ -1243,6 +1244,7 @@ describe("briefing runs", () => {
       now: () => clock,
       workerRoles: () => [],
       recovering: () => false,
+      blocked: () => {},
       followUpInput: () => { throw new Error("Unexpected delegated follow-up"); },
       checkParticipants: () => { throw new Error("Unexpected delegated follow-up"); },
       assistantRevision: () => { throw new Error("Unexpected assistant schedule"); },
@@ -1276,7 +1278,7 @@ describe("briefing runs", () => {
 describe("cleanup of settled threads", () => {
   it("leaves a settled thread that a schedule still writes to", async () => {
     const t = await scheduling();
-    await t.backend.updateSettings({ cleanUpSettledAfterHours: 1 });
+    await t.backend.updateSettings({ cleanUpAfterHours: 1 });
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
     await t.backend.settleThread(thread.id);

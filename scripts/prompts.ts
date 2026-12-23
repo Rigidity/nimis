@@ -19,7 +19,7 @@ import { LEFTOVER_NOTE, lostTasksNote, relaunchedNote, RESUME_NUDGE } from "../s
 import { compactionSeed, continueConversation, handoffSeed, providerSeed, toolHistory, upgradeSeed, workState } from "../src/main/rotation";
 import { sessionPrompt, type AgentTool } from "../src/main/runner";
 import { SLOTS_RESUME_NOTE } from "../src/main/slots";
-import { renderTitlePrompt, threadSections, titleSystemPrompt } from "../src/main/titler";
+import { renderTitlePrompt, threadSections, TITLE_PROMPT } from "../src/main/titler";
 import { COMMIT_PR_PROMPT, commitPrInput } from "../src/main/commitPr";
 import { watchLine, type WatchNews } from "../src/main/watches";
 import { BRIEFINGS } from "../src/renderer/src/scheduleDraft";
@@ -216,11 +216,11 @@ export function renderPrompts(): string {
       github: { unavailable: checkedAt === undefined, checkedAt: checkedAt ?? null } }))));
 
   const utilities = section("Utilities");
-  const title = { project: "<project>", currentTitle: "<title>", branch: "<branch>", firstMessage: "<message>", maxWords: 5,
+  const title = { project: "<project>", currentTitle: "<title>", branch: "<branch>", firstMessage: "<message>",
     conversation: [{ role: "assistant" as const, text: "<reply>" }], omitted: 1, filesEdited: ["<edit>"], filesRead: ["<read>"],
     commands: ["<command>"], tasks: ["<task>"], lookups: ["<lookup>"], todos: [{ content: "<todo>", status: "<status>" }],
     otherTools: ["<tool>"], implementing: ["<issue>"] };
-  utilities.push(entry("Title and branch", "main/titler", titleSystemPrompt(2), titleSystemPrompt(5),
+  utilities.push(entry("Title and branch", "main/titler", TITLE_PROMPT,
     renderTitlePrompt({ ...title, allowKeep: true }), renderTitlePrompt({ ...title, allowKeep: false })));
   utilities.push(entry("Commit & PR", "main/commitPr", COMMIT_PR_PROMPT,
     commitPrInput(threadSections({ ...title, allowKeep: false }).join("\n\n"), "<changes>", "<template>", "<instructions>")));

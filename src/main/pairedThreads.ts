@@ -68,8 +68,9 @@ export class PairedThreads {
   }
 
   private sidebarSettings() {
-    const { autoSettleMerged, cleanUpSettled, cleanUpSettledAfterHours } = this.b.getSettings();
-    return { autoSettleMerged, cleanUpSettled, cleanUpSettledAfterHours };
+    const { autoSettleMerged, cleanUpAfterHours } = this.b.getSettings();
+    // Linked Macs, including older ones, read cleanup as a switch and a delay.
+    return { autoSettleMerged, cleanUpSettled: cleanUpAfterHours !== null, cleanUpSettledAfterHours: cleanUpAfterHours ?? 72 };
   }
 
   private rowRevision(thread: import("@shared/types").Thread, settings: ReturnType<PairedThreads["sidebarSettings"]>,

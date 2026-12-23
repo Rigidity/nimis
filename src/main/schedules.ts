@@ -63,6 +63,8 @@ export interface ScheduleHost {
   /** False waits for transient work, an exception pauses for user review. */
   idleReady(thread: Thread): boolean;
   recovering(id: string): boolean;
+  /** A due follow-up couldn't run because of these threads. */
+  blocked(ids: string[]): void;
   followUpInput(request: RequestedFollowUp): ScheduleInput;
   inbound?(id: string): boolean;
   scheduleCreator?(trust: string, thread: string, action?: "write" | "run"): Promise<CreatorStatus | undefined>;
@@ -642,7 +644,10 @@ export class Scheduler {
       if (s.creatorId && this.host.recovering(s.creatorId)) return defer();
       binding = s.route && this.assistantRoute(s, s);
       const target = binding ? binding.target : this.idleTarget(s);
-      if (!this.ready(binding?.owner, target, s)) return defer();
+      if (!this.ready(binding?.owner, target, s)) {
+        this.host.blocked([binding?.owner.id, target?.id].filter(id => id !== undefined));
+        return defer();
+      }
       if (binding && binding.route.delivery !== "thread") {
         recipient = binding.owner;
         const context = target ? `thread ${target.id}` : `project ${s.projectId}`;
@@ -656,6 +661,7 @@ export class Scheduler {
       this.store.saveSchedule(claim);
     } catch (err) {
       this.store.saveSchedule({ ...s, paused: true, nextRunAt: null, updatedAt: claim.updatedAt, lastError: errorMessage(err) });
+      this.host.blocked([s.route?.primaryId, s.threadId, s.creatorId].filter(id => id != null));
       return;
     }
     // Sending may throw after appending the message. Keep the claim terminal even then.

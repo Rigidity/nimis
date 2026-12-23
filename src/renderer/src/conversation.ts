@@ -3,7 +3,8 @@
 // thread, if any, this page is in a conversation with.
 
 import { Downsampler } from "@shared/voiceActivity";
-import type { AudioInput, AudioOutput } from "@shared/voiceConversation";
+import type { BackendEvent } from "@shared/types";
+import type { AudioInput, AudioOutput, VoiceConversation } from "@shared/voiceConversation";
 import { openMicrophone, wavUrl } from "./audio";
 
 /**
@@ -167,4 +168,10 @@ export class BrowserSpeaker implements AudioOutput {
     if (this.url) URL.revokeObjectURL(this.url);
     this.url = null;
   }
+}
+
+/** Tells a conversation what its thread writes. */
+export function followThread(c: Pick<VoiceConversation, "onPartial" | "onEvent">, threadId: string, e: BackendEvent): void {
+  if (e.type === "thread-partial" && e.threadId === threadId) c.onPartial(e.text, e.quiet);
+  else if (e.type === "thread-event" && e.event.threadId === threadId) c.onEvent(e.event.event, e.event.seq);
 }

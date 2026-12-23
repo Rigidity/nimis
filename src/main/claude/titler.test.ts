@@ -18,13 +18,12 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
 // The test setup file already loaded the backend (and the real SDK) through the test helpers.
 vi.resetModules();
 const { ClaudeTitler } = await import("./titler");
-const { titleSystemPrompt } = await import("../titler");
+const { TITLE_PROMPT } = await import("../titler");
 
 describe("ClaudeTitler", () => {
-  it("asks for names of the context's length", async () => {
+  it("asks for a title and a branch", async () => {
     const context: TitleContext = {
       project: "p",
-      maxWords: 6,
       branch: null,
       currentTitle: "",
       allowKeep: false,
@@ -43,11 +42,11 @@ describe("ClaudeTitler", () => {
     const reply = await new ClaudeTitler().generate(context, new AbortController().signal, { model: "claude-haiku-5-5" });
     expect(reply.text).toBe("NAME: Named\nBRANCH: named");
     expect(sdk.options).toHaveLength(1);
-    expect(sdk.options[0].systemPrompt).toBe(titleSystemPrompt(6));
+    expect(sdk.options[0].systemPrompt).toBe(TITLE_PROMPT);
     expect(sdk.options[0].verbatimPrompts).toBe(true);
     expect(sdk.options[0].settings).toEqual({ disableAllHooks: true });
     expect(sdk.options[0].model).toBe("claude-haiku-5-5");
-    expect(titleSystemPrompt(6)).toContain("2 to 6 words");
+    expect(TITLE_PROMPT).toContain("2 to 5 words");
   });
 });
 

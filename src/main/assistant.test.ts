@@ -6,7 +6,6 @@ import { PROVIDERS } from "@shared/providers";
 import { autoSettles } from "@shared/types";
 import { speakableText } from "@shared/speakable";
 import { replyHeadline } from "@shared/headline";
-import { defaultAttentionRules, rulesFor } from "@shared/attention";
 import { replyText } from "@shared/types";
 import { ASSISTANT_BRIEFING, ASSISTANT_INSTRUCTIONS, FIRST_BRIEFING, GLASSES_PUSH_TITLE, glassesReply, refreshBriefing } from "./assistant";
 import { sessionPrompt, QUESTION_INSTRUCTIONS } from "./runner";
@@ -788,24 +787,16 @@ Personal preferences belong in Settings → Assistant. Never record grants here.
       t.backend.shutdown();
     }, 30_000);
 
-    it("are sent during quiet hours, and only when the assistant's rules send decisions at once", async () => {
+    it("are sent during quiet hours and in Focus", async () => {
       const t = await setUp(undefined, () => new Date(2026, 0, 1, 23).getTime());
       const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
       await t.backend.updateSettings({ ntfyTopic: "nimis-test", glassesPhoneReplies: true, phoneQuietHours: { enabled: true, start: "22:00", end: "08:00" } });
       await t.backend.askAssistant("hello", { from: "glasses" });
       await waitFor(() => t.sent.length === 1, "the reply on the phone despite quiet hours");
 
-      // Held for a catch-up, it would come after the glasses showed it; silenced, it never would.
-      const phoneUpdate = vi.spyOn(t.backend as unknown as { phoneUpdate: () => Promise<string> }, "phoneUpdate");
-      for (const decision of ["digest", "silent"] as const) {
-        const rules = { ...defaultAttentionRules, focus: { routine: "digest" as const, decision } };
-        await t.backend.updateSettings({ attentionMode: "focus", attentionRules: { [assistant.assistantId!]: rules } });
-        expect(rulesFor(t.backend.getSettings(), t.thread(assistant.id)!).focus.decision).toBe(decision);
-        await t.backend.askAssistant("hello", { from: "glasses" });
-        await settle();
-        expect(t.sent).toHaveLength(1);
-      }
-      expect(phoneUpdate).not.toHaveBeenCalled();
+      await t.backend.updateSettings({ attentionMode: "focus", routineUpdates: { [assistant.assistantId!]: "silent" } });
+      await t.backend.askAssistant("hello", { from: "glasses" });
+      await waitFor(() => t.sent.length === 2, "the reply on the phone in Focus");
       t.backend.shutdown();
     }, 30_000);
 

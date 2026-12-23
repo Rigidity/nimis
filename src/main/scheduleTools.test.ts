@@ -181,7 +181,7 @@ it("fails closed after the owner settles", async () => {
   await expect(t.call("settle_thread", {})).rejects.toThrow(/Pending work/);
   await t.backend.settleThread(t.owner);
   await expect(t.call("delete_schedule", revision(s))).rejects.toThrow(/active owner/);
-  await t.backend.updateSettings({ cleanUpSettled: true, cleanUpSettledAfterHours: 1 });
+  await t.backend.updateSettings({ cleanUpAfterHours: 1 });
   await t.due(s.nextRunAt);
   await t.due(s.nextRunAt + 7200000);
   await t.backend.sweepSettled();

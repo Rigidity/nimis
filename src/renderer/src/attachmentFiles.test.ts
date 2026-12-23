@@ -118,11 +118,10 @@ describe("prepareUploads", () => {
 });
 
 describe("pendingUploads", () => {
-  const withSettings = (resizeImages: boolean) => ({ ...fakeApi().api, getSettings: vi.fn(async () => ({ resizeImages }) as Awaited<ReturnType<import("@shared/types").NimisApi["getSettings"]>>) });
   const hugePng = () => file("huge.png", MAX_IMAGE_BYTES + 1, "image/png");
 
-  it("resizes an image too big to send as one while the setting is on", async () => {
-    const api = withSettings(true);
+  it("resizes an image too big to send as one", async () => {
+    const { api } = fakeApi();
     const bitmap = vi.fn(async () => Promise.reject(new Error("undecodable")));
     vi.stubGlobal("createImageBitmap", bitmap);
     await pendingUploads([hugePng()], { api });
@@ -130,20 +129,13 @@ describe("pendingUploads", () => {
     vi.unstubAllGlobals();
   });
 
-  it("leaves it at full resolution while the setting is off", async () => {
-    const api = withSettings(false);
+  it("leaves smaller images and other files alone", async () => {
+    const { api } = fakeApi();
     const bitmap = vi.fn();
     vi.stubGlobal("createImageBitmap", bitmap);
-    const [upload] = await pendingUploads([hugePng()], { api });
-    expect(bitmap).not.toHaveBeenCalled();
-    expect(upload).toMatchObject({ kind: "upload", name: "huge.png" });
-    vi.unstubAllGlobals();
-  });
-
-  it("doesn't read settings when no image needs resizing", async () => {
-    const api = withSettings(true);
     await pendingUploads([file("small.png", MAX_IMAGE_BYTES, "image/png"), file("big.log", MAX_IMAGE_BYTES + 1, "text/plain")], { api });
-    expect(api.getSettings).not.toHaveBeenCalled();
+    expect(bitmap).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 });
 

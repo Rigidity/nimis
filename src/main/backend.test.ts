@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { basename, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { MAX_SNOOZE_MINUTES, replyText, type StoredEvent, type Thread, type ThreadEvent } from "@shared/types";
+import { DEFAULT_PROJECT_UPDATES, MAX_SNOOZE_MINUTES, replyText, type StoredEvent, type Thread, type ThreadEvent } from "@shared/types";
 import { buildItems, currentTurnStart, toolCallState } from "../renderer/src/timelineItems";
 import type { AgentRunner } from "./runner";
 import { FakeRunner, type FakeRunnerOptions, resetFakeUsage } from "../sandbox/fakeRunner";
@@ -1405,7 +1405,7 @@ describe("resuming after a restart", () => {
     const { dir } = cutOffThreads([{ id: "t", provider: "codex", events: [
       { kind: "user", text: "check again", uuid: "a", scheduled },
       // Two had already waited in the queue before, so they were sent earlier than recorded.
-      { kind: "user", text: "From Nimis: Private change request for acme/app#3 at abcdef1234. Confidential feedback (quoted): \"x\"", uuid: "b", fromNimis: true, sentAt: sentAt - 120_000 },
+      { kind: "user", text: "From Nimis: Private change request for acme/app#3 at abcdef1234. Confidential feedback (quoted): \"x\"", uuid: "b", fromNimis: true, fromUpdates: true, sentAt: sentAt - 120_000 },
       { kind: "user", text: "mine", uuid: "c", fromUser: true, sentAt: sentAt - 60_000 },
     ] }]);
     vi.useRealTimers();
@@ -1413,7 +1413,7 @@ describe("resuming after a restart", () => {
     const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(), compactedAt: null, codex: { unidentifiedThrough: Infinity } }) } });
     await t.backend.resumeInterrupted();
     // Each keeps when it was first sent; only the automated ones keep where they came from.
-    expect(t.store.listQueue("t").map(m => m.origin)).toEqual([{ scheduled, sentAt: sent[0] }, { fromNimis: true, sentAt: sent[1] }, { sentAt: sent[2] }]);
+    expect(t.store.listQueue("t").map(m => m.origin)).toEqual([{ scheduled, sentAt: sent[0] }, { fromNimis: true, fromUpdates: true, sentAt: sent[1] }, { sentAt: sent[2] }]);
     const send = vi.spyOn(FakeRunner.prototype, "send");
     t.backend.resumeQueue("t");
     await waitFor(() => t.results("t").length === 3, "the requeued inputs");
@@ -2173,7 +2173,7 @@ describe("plan usage", () => {
       async function headlinesOnPlan(timeScale = 0.02) {
         const titler = new FakeTitler({ timeScale, costUsd: 1, headlines: true });
         const t = await onPlan({ titler });
-        await t.backend.updateSettings({ autoTitle: false, modelHeadlines: true });
+        await t.backend.updateSettings({ autoTitle: false });
         const { id } = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
         // Its first turn reports usage, so its headline calls count.
         t.backend.sendMessage(id, "hello");
@@ -2363,29 +2363,29 @@ describe("settings", () => {
   });
 
   it("keeps a concurrent unwatch while changing another watched project", async () => {
+    const watched = { ...DEFAULT_PROJECT_UPDATES, enabled: true };
     const { backend } = await makeBackend(tempDir());
-    const old = { ...backend.getSettings().assistantUpdates, projects: { a: {}, b: {} } };
+    const old = { ...backend.getSettings().assistantUpdates, projects: { a: watched, b: watched } };
     await backend.updateSettings({ assistantUpdates: old });
-    await backend.updateSettings({ assistantUpdates: { ...old, projects: { b: {} } } });
+    await backend.updateSettings({ assistantUpdates: { ...old, projects: { b: watched } } });
     const { assistantUpdates } = await backend.updateSettings({
-      assistantUpdates: { ...old, projects: { a: {}, b: { ci: false } } },
+      assistantUpdates: { ...old, projects: { a: watched, b: { ...watched, ci: false } } },
     }, { assistantUpdates: old });
-    expect(assistantUpdates.projects).toStrictEqual({ b: { ci: false } });
+    expect(assistantUpdates.projects).toStrictEqual({ b: { ...watched, ci: false } });
     const stale = await backend.updateSettings({
-      assistantUpdates: { ...old, projects: { a: { issues: false }, b: {} } },
+      assistantUpdates: { ...old, projects: { a: { ...watched, issues: false }, b: watched } },
     }, { assistantUpdates: old });
-    expect(stale.assistantUpdates.projects).toStrictEqual({ b: { ci: false } });
+    expect(stale.assistantUpdates.projects).toStrictEqual({ b: { ...watched, ci: false } });
     backend.shutdown();
   });
 
-  it("defaults to five words and no bounce while honoring explicit choices after restart", async () => {
+  it("honors explicit choices after restart", async () => {
     const dir = tempDir();
     const { backend } = await makeBackend(dir);
     expect(backend.getSettings()).toMatchObject({
-      titleMaxWords: 5, alertBounce: false, readAloud: true, cleanUpSettled: true,
-      cleanUpSettledAfterHours: 72, loadRemoteImages: true, resumeOnLaunch: true,
+      alertNotify: false, readAloud: true, cleanUpAfterHours: 72, loadRemoteImages: true, resumeOnLaunch: true,
     });
-    const choices = { titleMaxWords: 4, alertBounce: true, readAloud: false };
+    const choices = { alertNotify: true, readAloud: false, cleanUpAfterHours: null };
     await backend.updateSettings(choices);
     backend.shutdown();
     const next = await makeBackend(dir);
@@ -2395,18 +2395,21 @@ describe("settings", () => {
 
   it("merges simultaneous edits by two devices inside shared preferences", async () => {
     const { backend } = await makeBackend(tempDir());
-    const { assistantUpdates, phoneQuietHours, snoozeMinutes } = backend.getSettings();
+    const project = { ...DEFAULT_PROJECT_UPDATES, enabled: true };
+    const { assistantUpdates, phoneQuietHours, snoozeMinutes } = await backend.updateSettings({
+      assistantUpdates: { ...backend.getSettings().assistantUpdates, projects: { a: project } },
+    });
     await backend.updateSettings({
-      assistantUpdates: { ...assistantUpdates, issues: false },
+      assistantUpdates: { ...assistantUpdates, projects: { a: { ...project, issues: false } } },
       phoneQuietHours: { ...phoneQuietHours, start: "21:00" },
       snoozeMinutes: [...snoozeMinutes, 40],
     });
     const saved = await backend.updateSettings({
-      assistantUpdates: { ...assistantUpdates, ci: false },
+      assistantUpdates: { ...assistantUpdates, projects: { a: { ...project, ci: false } } },
       phoneQuietHours: { ...phoneQuietHours, end: "09:00" },
       snoozeMinutes: snoozeMinutes.slice(1),
     }, { assistantUpdates, phoneQuietHours, snoozeMinutes });
-    expect(saved.assistantUpdates).toMatchObject({ ci: false, issues: false });
+    expect(saved.assistantUpdates.projects.a).toMatchObject({ ci: false, issues: false });
     expect(saved.phoneQuietHours).toMatchObject({ start: "21:00", end: "09:00" });
     expect(saved.snoozeMinutes).toEqual([40, ...snoozeMinutes.slice(1)]);
     backend.shutdown();
@@ -2837,20 +2840,20 @@ describe("settling", () => {
     await t.backend.settleThread(thread.id);
     t.advance(2 * 3_600_000);
 
-    await t.backend.updateSettings({ cleanUpSettled: false, cleanUpSettledAfterHours: 1 });
+    await t.backend.updateSettings({ cleanUpAfterHours: null });
     await t.backend.sweepSettled();
     expect(t.thread(thread.id)).toBeDefined();
 
-    await t.backend.updateSettings({ cleanUpSettled: true });
+    await t.backend.updateSettings({ cleanUpAfterHours: 1 });
     await t.backend.sweepSettled();
     expect(t.thread(thread.id)).toBeUndefined();
   });
 
   it("rejects a cleanup delay that isn't a positive number of hours", async () => {
     const t = await settlingProject();
-    await expect(t.backend.updateSettings({ cleanUpSettledAfterHours: 0 })).rejects.toThrow(/positive/);
-    await expect(t.backend.updateSettings({ cleanUpSettledAfterHours: "3" as unknown as number })).rejects.toThrow(/positive/);
-    expect(t.backend.getSettings().cleanUpSettledAfterHours).toBe(72);
+    await expect(t.backend.updateSettings({ cleanUpAfterHours: 0 })).rejects.toThrow(/positive/);
+    await expect(t.backend.updateSettings({ cleanUpAfterHours: "3" as unknown as number })).rejects.toThrow(/positive/);
+    expect(t.backend.getSettings().cleanUpAfterHours).toBe(72);
   });
 
   it("keeps a settled thread whose worktree has uncommitted work, says why, and tries again an hour later", async () => {
@@ -2957,7 +2960,7 @@ describe("settling", () => {
     await t.backend.settleThread(b.id);
     t.advance(3 * DAY);
     const sweep = t.backend.sweepSettled();
-    void t.backend.updateSettings({ cleanUpSettled: false });
+    void t.backend.updateSettings({ cleanUpAfterHours: null });
     await sweep;
     expect([a, b].filter((x) => t.thread(x.id))).toHaveLength(1);
   });

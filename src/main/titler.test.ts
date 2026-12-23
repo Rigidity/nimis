@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { StoredEvent, Thread, ThreadEvent } from "@shared/types";
 import { referenceText, replyBlock } from "@shared/messageRefs";
 import { withSenderNote } from "@shared/threadRefs";
-import { asksForWork, buildTitleContext, fitTitle, promptTitle, parseBranchReply, parseTitleReply, renderTitlePrompt, titleDue, titleSystemPrompt } from "./titler";
+import { asksForWork, buildTitleContext, fitTitle, promptTitle, parseBranchReply, parseTitleReply, renderTitlePrompt, titleDue, TITLE_PROMPT } from "./titler";
 import { fromSdk } from "../test/sdkEvents";
 
 const thread = {
@@ -27,8 +27,8 @@ it("names a thread by what was asked, not by the message it quotes", () => {
   const quoted = { threadId: "t", seq: 1, title: "Old work", author: "Claude", sent: "Tue, Dec 22, 2026, 3:14 PM EST", text: "the login bug" };
   expect(promptTitle(`Fix ${referenceText(quoted)}`)).toBe("Fix");
   expect(promptTitle(referenceText(quoted))).toBe("Quoted message");
-  expect(buildTitleContext(thread, "p", stored([user(`Fix ${referenceText(quoted)}`)]), false, 4).firstMessage).toBe("Fix [quoted message]");
-  const ctx = buildTitleContext(thread, "p", stored([user("Start"), user(`${replyBlock({ ...quoted, text: "Refactor the whole backend" })}\n\nJust the tests`)]), false, 4);
+  expect(buildTitleContext(thread, "p", stored([user(`Fix ${referenceText(quoted)}`)]), false).firstMessage).toBe("Fix [quoted message]");
+  const ctx = buildTitleContext(thread, "p", stored([user("Start"), user(`${replyBlock({ ...quoted, text: "Refactor the whole backend" })}\n\nJust the tests`)]), false);
   expect(ctx.conversation).toEqual([{ role: "user", text: "Just the tests" }]);
   expect(asksForWork(`${replyBlock({ ...quoted, text: "Refactor the whole backend and add tests" })}\n\nOk`)).toBe(asksForWork("Ok"));
 });
@@ -53,7 +53,6 @@ describe("buildTitleContext", () => {
         assistant([tool("Write", { file_path: "/elsewhere/notes.md" }), tool("Edit", { file_path: "/repo/wt/src/main/titler.ts" })]),
       ]),
       true,
-      4,
     );
 
     expect(ctx).toMatchObject({
@@ -84,7 +83,7 @@ describe("buildTitleContext", () => {
   it("keeps the most recent conversation within its budget, and says how much it left out", () => {
     const events: ThreadEvent[] = [user("first")];
     for (let i = 0; i < 40; i++) events.push(user(`message ${i} ${"y".repeat(400)}`));
-    const ctx = buildTitleContext(thread, "p", stored(events), false, 4);
+    const ctx = buildTitleContext(thread, "p", stored(events), false);
     expect(ctx.firstMessage).toBe("first");
     expect(ctx.conversation.at(-1)!.text).toMatch(/^message 39 /);
     expect(ctx.omitted).toBeGreaterThan(0);
@@ -94,13 +93,13 @@ describe("buildTitleContext", () => {
   });
 
   it("leaves nimis's own notes out of the conversation", () => {
-    const ctx = buildTitleContext(thread, "p", stored([user("Coordinate the release"), user("From nimis: news from threads you're watching."), user("Now the changelog")]), false, 4);
+    const ctx = buildTitleContext(thread, "p", stored([user("Coordinate the release"), user("From nimis: news from threads you're watching."), user("Now the changelog")]), false);
     expect(ctx.firstMessage).toBe("Coordinate the release");
     expect(ctx.conversation).toEqual([{ role: "user", text: "Now the changelog" }]);
   });
 
   it("truncates a long first message", () => {
-    const ctx = buildTitleContext(thread, "p", stored([user("z".repeat(10_000))]), false, 4);
+    const ctx = buildTitleContext(thread, "p", stored([user("z".repeat(10_000))]), false);
     expect(ctx.firstMessage.length).toBe(3000);
     expect(ctx.firstMessage.endsWith("…")).toBe(true);
   });
@@ -108,7 +107,7 @@ describe("buildTitleContext", () => {
 
 describe("renderTitlePrompt", () => {
   it("offers KEEP only when it's allowed, and leaves out empty sections", () => {
-    const base = buildTitleContext(thread, "nimis", stored([user("hello")]), false, 4);
+    const base = buildTitleContext(thread, "nimis", stored([user("hello")]), false);
     const fresh = renderTitlePrompt(base);
     expect(fresh).toContain("<project>\nnimis (branch me/current-abc123)\n</project>");
     expect(fresh).toContain("<first_message>\nhello\n</first_message>");
@@ -122,7 +121,7 @@ describe("renderTitlePrompt", () => {
     const link = (ref: string, role: "implementing" | "reviewing", title: string | null) =>
       ({ id: ref, threadId: thread.id, kind: "github-pr", ref, url: null, role, source: "auto", title, state: "open", pr: null, createdAt: 0, updatedAt: 0 }) as Thread["links"][number];
     const linked = { ...thread, links: [link("o/r#6", "implementing", "Fix the login loop"), link("o/r#5", "reviewing", "Other"), link("o/r#7", "implementing", null)] };
-    const ctx = buildTitleContext(linked, "nimis", stored([user("hello")]), true, 4);
+    const ctx = buildTitleContext(linked, "nimis", stored([user("hello")]), true);
     expect(ctx.implementing).toEqual(["o/r#6: Fix the login loop", "o/r#7"]);
     expect(renderTitlePrompt(ctx)).toContain("<implementing>\n- o/r#6: Fix the login loop\n- o/r#7\n</implementing>");
   });
@@ -239,19 +238,17 @@ describe("parseBranchReply", () => {
   });
 });
 
-describe("titleSystemPrompt", () => {
-  it("targets the configured number of words, and for a branch name", () => {
-    expect(titleSystemPrompt(3)).toContain("Aim for 2 to 3 words");
-    expect(titleSystemPrompt(2)).toContain("1 or 2 words");
-    expect(titleSystemPrompt(4)).toContain("BRANCH: <the branch name>");
+describe("the title prompt", () => {
+  it("asks for about five words, and for a branch name", () => {
+    expect(TITLE_PROMPT).toContain("Aim for 2 to 5 words");
+    expect(TITLE_PROMPT).toContain("BRANCH: <the branch name>");
   });
 
   it("keeps issue, PR and ticket numbers out of names unless nothing else describes the work", () => {
-    const prompt = titleSystemPrompt(4);
-    expect(prompt).toContain(`Don't put issue, PR or ticket numbers in the name ("#154", "PR 1607", "CLD-1234", "owner/repo#12")`);
-    expect(prompt).toContain('Only when nothing at all says what the work is about (a bare "look at #42" and no more) may the name use the number');
+    expect(TITLE_PROMPT).toContain(`Don't put issue, PR or ticket numbers in the name ("#154", "PR 1607", "CLD-1234", "owner/repo#12")`);
+    expect(TITLE_PROMPT).toContain('Only when nothing at all says what the work is about (a bare "look at #42" and no more) may the name use the number');
     // Pins the instruction text only: whether the model follows it was checked with real calls.
-    const keep = buildTitleContext(thread, "nimis", stored([user("hello")]), true, 4);
+    const keep = buildTitleContext(thread, "nimis", stored([user("hello")]), true);
     expect(renderTitlePrompt(keep)).toContain("has an issue, PR or ticket number in it that what the thread shows makes unnecessary, replace it");
   });
 });

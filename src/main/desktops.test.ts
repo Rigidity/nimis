@@ -1105,7 +1105,14 @@ it("scopes sidebar mutations to the owning Mac, grant and displayed row", async 
   const row = () => x.state().directory!.sidebar!;
   const request = (command: import("@shared/desktop").SidebarAction) =>
     ({ kind: "sidebar", id, revision: row().revisions![id], operation: randomUUID(), command } as const);
-  expect(row().settings.autoSettleMerged).toBe(b.backend.getSettings().autoSettleMerged);
+  expect(row().settings).toEqual({ autoSettleMerged: b.backend.getSettings().autoSettleMerged, cleanUpSettled: true, cleanUpSettledAfterHours: 72 });
+  // Older versions of the viewer still read cleanup as a switch and a delay.
+  await b.backend.updateSettings({ cleanUpAfterHours: 24 });
+  await x.poll();
+  expect(row().settings).toMatchObject({ cleanUpSettled: true, cleanUpSettledAfterHours: 24 });
+  await b.backend.updateSettings({ cleanUpAfterHours: null });
+  await x.poll();
+  expect(row().settings).toMatchObject({ cleanUpSettled: false, cleanUpSettledAfterHours: 72 });
   expect(x.state("agent").directory).toBeUndefined();
   const rename = request({ action: "rename", title: "From viewer" });
   await call(rename);

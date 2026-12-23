@@ -327,7 +327,7 @@ describe("answering for a private thread", () => {
     const { backend, store } = t;
     const { id } = await finished(t, { prompt: "hello" });
     store.updateThread(id, { settledAt: 1 });
-    await backend.updateSettings({ cleanUpSettled: true, cleanUpSettledAfterHours: 72 });
+    await backend.updateSettings({ cleanUpAfterHours: 72 });
     await backend.sweepSettled();
     expect(store.hasThread(id)).toBe(true);
     backend.keepPrivateThread(id);

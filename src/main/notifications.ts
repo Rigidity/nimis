@@ -1,6 +1,6 @@
 import { hiddenPreview, includesApproval, recapPreview, replacedResult, rulesFor } from "@shared/attention";
 import { isOrdinary } from "@shared/privacy";
-import { type AlertMembers, type ApprovalRequest, type AttentionReason, type BackendEvent, needsAttention, type Settings, type Thread } from "@shared/types";
+import { type AlertMembers, type ApprovalRequest, type AttentionReason, type BackendEvent, isBusy, needsAttention, type Settings, type Thread } from "@shared/types";
 import { questionsIn } from "@shared/questions";
 import { toolLabel, toolSubject } from "@shared/tools";
 import type { Handlers } from "./api";
@@ -34,6 +34,10 @@ export interface NotifierHost {
   /** Whether nimis is out of the user's sight: no window, or a window without the focus. */
   inBackground(): boolean;
   settings(): Settings;
+  /** The headline of the thread's latest reply, once it's written, or soon anyway. */
+  headlineReady(threadId: string): Promise<Thread["headline"]>;
+  /** Whether quiet hours hold what the thread's current or last turn comes to. */
+  quietTurn(threadId: string): boolean;
   thread(threadId: string): Thread | undefined;
   projectName(projectId: string): string | undefined;
   pendingApprovals(): ApprovalRequest[];
@@ -122,6 +126,11 @@ export class Notifier {
   /** The approval being answered from its notification right now. */
   private answering: string | null = null;
 
+  /** The assistant's finished turns waiting for their headline, by thread. */
+  private waiting = new Map<string, symbol>();
+  /** Threads in a turn that quiet hours hold, or whose end isn't known yet. */
+  private quiet = new Set<string>();
+
   constructor(private host: NotifierHost) {}
 
   /** Follows the backend's events; call it with every one. */
@@ -151,7 +160,8 @@ export class Notifier {
         break;
       }
       case "thread-attention":
-        this.notify(event.threadId, event.reason, event.recap, event.members);
+        if (event.reason === "finished" && !event.recap) void this.finished(event.threadId);
+        else this.notify(event.threadId, event.reason, event.recap, event.members);
         break;
       case "approval-resolved":
         for (const [id, item] of this.shown) {
@@ -164,12 +174,27 @@ export class Notifier {
         // cancelled: a thread that's stopped or deleted declines its approvals one after another.
         if (event.id === this.answering) this.notify(event.threadId, "approval");
         break;
-      case "thread-updated":
-        if (event.thread.assistantDisabled || !needsAttention(event.thread)) this.clear(event.thread.id);
+      case "thread-updated": {
+        const { thread } = event;
+        // Nothing to take away, or about to be shown.
+        if (!this.shown.size && !this.waiting.size) {
+          this.quiet.clear();
+          break;
+        }
+        // A turn quiet hours hold alerts nobody yet, so what the user was last told still stands.
+        if (this.host.quietTurn(thread.id) && !thread.assistantDisabled && thread.settledAt === null && thread.snoozedUntil === null) {
+          if (isBusy(thread.status)) this.quiet.add(thread.id);
+          else if (thread.attentionAt !== null) this.quiet.delete(thread.id);
+          else if (!this.quiet.has(thread.id)) this.clear(thread.id);
+          break;
+        }
+        this.quiet.delete(thread.id);
+        if (thread.assistantDisabled || !needsAttention(thread)) this.clear(thread.id);
         else for (const [id, item] of this.shown) {
-          if (replacedResult(item.members, event.thread)) this.clear(id);
+          if (replacedResult(item.members, thread)) this.clear(id);
         }
         break;
+      }
       case "thread-deleted":
         this.clear(event.threadId);
         break;
@@ -183,7 +208,23 @@ export class Notifier {
 
   /** Takes every notification away, as nimis quits: their buttons would do nothing once it's gone. */
   clearAll(): void {
+    this.waiting.clear();
     for (const threadId of [...this.shown.keys()]) this.clear(threadId);
+  }
+
+  /** A turn finished. The assistant's shows its reply's written headline, so it gives that a moment. */
+  private async finished(threadId: string): Promise<void> {
+    const settings = this.host.settings();
+    const thread = this.host.thread(threadId);
+    if (!settings.alertNotify || !settings.alertPreview || !this.host.inBackground() || !thread?.assistant) return this.notify(threadId, "finished");
+    const wait = Symbol();
+    this.waiting.set(threadId, wait);
+    const headline = await this.host.headlineReady(threadId);
+    // Seen, answered or replaced by other news of the thread since.
+    if (this.waiting.get(threadId) !== wait) return;
+    this.waiting.delete(threadId);
+    // As it was, since a turn quiet hours hold may have followed.
+    this.notify(threadId, "finished", undefined, undefined, { ...thread, headline });
   }
 
   private answer(approvalId: string, allow: boolean): void {
@@ -200,9 +241,8 @@ export class Notifier {
     for (const member of members) this.host.dismissed?.(member.threadId, member.stamp, true);
   }
 
-  private notify(threadId: string, reason: AttentionReason, recap?: string, members?: AlertMembers): void {
+  private notify(threadId: string, reason: AttentionReason, recap?: string, members?: AlertMembers, thread = this.host.thread(threadId)): void {
     if (!this.host.settings().alertNotify || !this.host.inBackground()) return;
-    const thread = this.host.thread(threadId);
     // Snoozed and settled threads don't call the user over.
     if (!thread || !isOrdinary(thread) || thread.assistantDisabled || !needsAttention(thread)) return;
     const settings = this.host.settings();
@@ -242,6 +282,7 @@ export class Notifier {
   }
 
   private clear(threadId: string): void {
+    this.waiting.delete(threadId);
     for (const [id, item] of this.shown) {
       if (id !== threadId && !item.members?.some(m => m.threadId === threadId)) continue;
       this.shown.delete(id);

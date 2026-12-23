@@ -1,11 +1,11 @@
 import { tmpdir } from "node:os";
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import { renderTitlePrompt, type TitleContext, type TitleReply, type Titler, titleSystemPrompt } from "../titler";
+import { renderTitlePrompt, type TitleContext, type TitleReply, type Titler, TITLE_PROMPT } from "../titler";
 
 /** Names threads with a one-shot call through Claude Code, using the user's own login. */
 export class ClaudeTitler implements Titler {
   async generate(context: TitleContext, signal: AbortSignal, utility: { model: string }): Promise<TitleReply> {
-    return this.complete(titleSystemPrompt(context.maxWords), renderTitlePrompt(context), signal, utility);
+    return this.complete(TITLE_PROMPT, renderTitlePrompt(context), signal, utility);
   }
 
   async complete(system: string, prompt: string, signal: AbortSignal, utility: { model: string }): Promise<TitleReply> {

@@ -6,8 +6,8 @@ import { parseReply } from "./speakable";
  * notification, a sidebar row's tooltip, the "needs you" list, and later a glasses display. The full
  * reply is a tap away, in its thread.
  *
- * Every reply gets one by rule (replyHeadline), at once and for free. With Settings.modelHeadlines on,
- * the utility model rewrites the assistant's (see headlinePrompt), replacing the rule's when it's ready.
+ * Every reply gets one by rule (replyHeadline), at once and for free. The utility model
+ * rewrites the assistant's (see HEADLINE_PROMPT), replacing the rule's when it's ready.
  */
 
 /** The longest headline, in characters: a notification's first line, or a glance. */

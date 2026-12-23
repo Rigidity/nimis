@@ -40,16 +40,15 @@ The first GitHub refresh establishes a baseline. Later refreshes report a settle
 
 ### Attention modes
 
-Choose **Normal** or **Focus** in **Settings → Notifications** on the Mac hosting the work. Focus holds routine results until you switch modes. Decisions alert immediately by default. Under **Settings → Assistant**, select a home and choose delivery for each mode and kind of update.
+Choose **Normal** or **Focus** in **Settings → Notifications** on the Mac hosting the work. Focus holds routine results until you switch modes. Requests for your input and urgent phone messages always alert, except during quiet hours when [only a GitHub update led to them](assistant.md#updates-from-github). Under **Settings → Assistant → Routine updates**, choose what each assistant's finished work does.
 
+- **Alert** uses enabled alerts. In Focus, outstanding updates become one catch-up when you switch back. Only these replies can auto-read on a device with automatic reading enabled, and not during Focus.
+- **Highlight only** marks unread results in the sidebar.
 - **Silent** leaves results in the conversation.
-- **Inbox** also highlights unread results in the sidebar.
-- **Digest** groups outstanding updates into one catch-up when you leave the mode. Silent or Inbox in the next mode suppresses that alert.
-- **Immediate** uses enabled alerts. Only immediate replies can auto-read on a device with automatic reading enabled.
 
 Requests still need an answer. A mode change never approves one or authorizes a wake alarm. Turn off **Show alert previews** to hide notification details and lock screen playback metadata. The in-app player still shows the text being read. This does not mute speech. Catch-ups are never read automatically.
 
-Held desktop references and phone recaps survive restart. Phone messages sent as routine updates follow the routine rule. Other phone messages and high priority updates follow the decision rule. A digest waits for both the mode and phone quiet hours to end. Changing phone topics discards the old backlog. Linked Macs check again on sync and use their own alert settings. Focus on the receiving Mac can delay an alert further.
+Held desktop references and phone recaps survive restart. Phone messages sent as routine updates follow the routine rule. Other phone messages and high priority updates count as decisions. A catch-up waits for both the mode and phone quiet hours to end. Changing phone topics discards the old backlog. Linked Macs check again on sync and use their own alert settings. Focus on the receiving Mac can delay an alert further.
 
 ### Snoozing a thread
 
