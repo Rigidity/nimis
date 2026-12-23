@@ -750,7 +750,7 @@ it("doesn't roll back a linked desktop's thread, and says where it is", async ()
   const { device } = a.backend.desktops.pairedTarget(id)!;
   const reason = `That thread is on ${device}, and rolling back works only with threads on this desktop.`;
   await expect(a.backend.rollbacks.preview(id, 1)).rejects.toThrow(reason);
-  await expect(a.backend.rollbacks.run(id, 1)).rejects.toThrow(reason);
+  await expect(a.backend.rollbacks.run(id, 1, "")).rejects.toThrow(reason);
 });
 
 it("pages history and streams in the other direction, steering, queuing and refusing stale delivery", async () => {
