@@ -25,7 +25,9 @@ describe("a review for GitHub", () => {
   });
 
   it("refuses one that isn't complete, or isn't a review", () => {
-    expect(checkReview(review({ body: " a\r\nb " })).body).toBe("a\nb");
+    // The indent stays: it can make a code block.
+    const [c] = review().comments;
+    expect(checkReview(review({ body: "    a\r\nb \n", comments: [{ ...c, body: "    x\n" }] }))).toMatchObject({ body: "    a\nb", comments: [{ body: "    x" }] });
     expect(reviewProblem(review())).toBeNull();
     expect(reviewProblem(review({ event: "approve", body: "", comments: [] }))).toBeNull();
     expect(reviewProblem(review({ body: " ", comments: [] }))).toContain("Write a summary");

@@ -77,7 +77,10 @@ export function parseOwnReviews(output: string): OwnReviews {
   };
 }
 
-const plain = (body: string) => body.replace(/\r\n?/g, "\n").trim();
+/** What's sent: an indent at the start can make it a code block. */
+const sent = (body: string) => body.replace(/\r\n?/g, "\n").trimEnd();
+/** For comparing with what GitHub kept of it. */
+const plain = (body: string) => sent(body).trim();
 
 /**
  * The review among the user's that is this one, and whether it still `stands`: a verdict that was dismissed,
@@ -224,7 +227,7 @@ export function checkReview(review: PrReview): PrReview {
   const { event, head, body, comments } = review;
   if (!REVIEW_EVENTS.includes(event) || typeof head !== "string" || !/^\w+$/.test(head) || typeof body !== "string" || !Array.isArray(comments)
     || !comments.every((c: LineComment) => typeof c?.path === "string" && c.path && typeof c.body === "string" && isLine(c.start) && isLine(c.end))) throw new Error("That isn’t a review.");
-  return { event, head, body: plain(body), comments: comments.map((c) => ({ ...c, body: plain(c.body) })) };
+  return { event, head, body: sent(body), comments: comments.map((c) => ({ ...c, body: sent(c.body) })) };
 }
 
 /** What a review says. An approval and line comments are of their commit; a summary says the same on any. */
