@@ -12,13 +12,13 @@ The sidebar shows only implementing links. Reviewing links appear dimmed in the 
 
 ## Start a thread from an issue
 
-Open **Project tasks** beside the project's name to browse the issues in its GitHub repository, the one `gh` uses. Search by text or GitHub's own qualifiers such as `label:bug`, or give a `#number` to find that issue whatever the filters. You can also narrow the list to closed issues, ones assigned to you, or ones with no thread yet. An issue shows the threads on this computer linked to it, settled ones included. A project that also uses [Beads](beads.md) has a switch between the two.
+Open **Project tasks** beside the project's name to browse the issues in its GitHub repository, the one `gh` uses. Search by text or GitHub's own qualifiers such as `label:bug`, or give a `#number` to find that issue, open or closed and whoever it's assigned to. You can also narrow the list to closed issues, ones assigned to you, or ones with no thread yet. An issue shows the threads on this computer linked to it, settled ones included. A project that also uses [Beads](beads.md) has a switch between the two.
 
 Open an issue and choose **New thread** for a draft with its title and text. Edit it, add your own instructions, or use a template instead, then send it. Nothing starts until you do. The thread is linked to the issue as implementing. Nimis doesn't comment on, assign or close the issue.
 
 Other people can write in an issue, so its text is quoted in the message and sent as plain text: @-mentions, commands and skill names in it do nothing, and the agent is told it isn't your instruction or permission. Comments aren't included, nor text past 20,000 characters, and the draft says so. A draft you've saved for an issue opens again as you left it, with **Start over** to replace it with the issue's current text.
 
-Nimis asks GitHub only when you open, search, filter, page through or refresh the list, or open an issue. Each uses one point of your `gh` account's hourly GraphQL limit, or two in a repository that was renamed since its remote was set. Lists are kept for a minute, or ten while little of the limit is left.
+Nimis asks GitHub only when you open, search, filter, page through or refresh the list, or open an issue. Each uses one point of your `gh` account's hourly GraphQL limit, and listing a repository that was renamed since its remote was set uses two. Lists are kept for a minute, or ten while little of the limit is left.
 
 The button shows for projects with a GitHub remote. For a remote you add while Nimis is open, it appears once a thread starts in the project or Nimis restarts.
 

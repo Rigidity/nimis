@@ -67,7 +67,7 @@ With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTi
 | `burn` | Adds 30 points to the weekly limit instead of 1, to reach the weekly usage at which nimis stops Claude Code's threads (see Settings). The weekly limit starts at 15% and starts over once a turn would take it past 100%, so a third `burn` wraps it round: set the threshold below where two land (75%), or follow them with ordinary turns. |
 | anything else | Echoes the message back, with `[image]` for each attached image and the paths of attached files. |
 
-With `--fake`, octo/demo also has a few made-up issues, three to a page, under **Project tasks** beside the demo project’s name. Add `--fake-github` to `npm run sandbox` to browse them with real Claude Code sessions. Those agents can’t reach the made-up issues with `gh`.
+With `--fake`, octo/demo also has a few made-up issues, three to a page, under **Project tasks** beside the demo project’s name. Run `npm run sandbox -- --fake-github` to browse them with real Claude Code sessions. Those agents can’t reach the made-up issues with `gh`.
 
 Side chats use a stand-in too (`src/sandbox/fakeSideChat.ts`), which quotes the question. `slow` in the question takes about 8 seconds and `fail` ends in an error.
 

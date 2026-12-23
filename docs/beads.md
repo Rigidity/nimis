@@ -19,7 +19,7 @@ Access defaults to **Off**. Choose an access level and save changes separately. 
 
 All worktrees use the registered project folder. Register the main checkout with its own `.beads/metadata.json`. Use a standalone embedded database. Shared servers, custom data directories, redirects, local routes and `.beads/.env` are unsupported. Nimis uses the [v1.4.0 CLI contract](https://github.com/steveyegge/beads/blob/v1.4.0/docs/CLI_REFERENCE.md), never installs Beads, and uses `--readonly` for queries. Trust the CLI and repository configuration, including its database and hooks. These controls apply to Nimis tools. Separate shell access still follows the provider’s permissions.
 
-Open **Project tasks** beside the project name (and **Beads tasks** there, if the project also has [GitHub issues](github.md#start-a-thread-from-an-issue)) to filter recent, ready or blocked tasks and link unlinked threads. With write access, create tasks, change titles and priorities, or confirm closure. Refresh to see external changes.
+Open **Project tasks** beside the project name. If the project also has [GitHub issues](github.md#start-a-thread-from-an-issue), choose **Beads tasks** there. You can filter recent, ready or blocked tasks and link unlinked threads. With write access, create tasks, change titles and priorities, or confirm closure. Refresh to see external changes.
 
 ### Optional manual sync
 

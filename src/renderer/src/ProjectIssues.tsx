@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import { ChevronLeft, CircleCheck, CircleDot, ExternalLink, MessageSquare, RefreshCw } from "lucide-react";
-import type { Issue, IssueFilter, IssuePage, IssueSummary } from "@shared/issues";
+import { ALL_OPEN, type Issue, type IssuePage, type IssueSummary } from "@shared/issues";
 import { issueUrl } from "@shared/links";
 import type { Project, Thread } from "@shared/types";
 import { Badge } from "@/components/ui/badge";
@@ -25,7 +25,7 @@ export function issueThreads(threads: readonly Thread[], issue: Pick<IssueSummar
 }
 
 export function ProjectIssues({ project, start }: { project: Project; start: (issue: Issue) => void }) {
-  const [filter, setFilter] = useState<IssueFilter>({ state: "open", mine: false, text: "" });
+  const [filter, setFilter] = useState(ALL_OPEN);
   const [text, setText] = useState("");
   const [unstarted, setUnstarted] = useState(false);
   const [page, setPage] = useState<IssuePage>();

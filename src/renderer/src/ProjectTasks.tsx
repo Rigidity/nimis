@@ -2,9 +2,10 @@
 // and details; both open an editable new-thread draft, and neither starts anything by itself.
 
 import { useState } from "react";
-import type { Issue } from "@shared/issues";
+import { ALL_OPEN, type Issue } from "@shared/issues";
 import { hasBeads, type Project } from "@shared/types";
 import { Button } from "@/components/ui/button";
+import { showError } from "./errors";
 import { FormPage } from "./FormParts";
 import { ProjectBeads } from "./ProjectBeads";
 import { ProjectIssues } from "./ProjectIssues";
@@ -39,7 +40,11 @@ export function ProjectTasks({ project, from, settings, startBead, startIssue }:
         <Button key={value} size="sm" aria-pressed={source === value} variant={source === value ? "secondary" : "ghost"}
           onClick={() => { lastSource.set(project.id, value); choose(value); }}>{label}</Button>)}
     </div>}
-    {source === "github" ? <ProjectIssues key={project.githubRepo} project={project} start={startIssue} />
+    {!hasTasks(project) ? <div className="space-y-3">
+      <p>This project has no GitHub repository. Add a GitHub remote to it, or enable Beads in project settings.</p>
+      {/* Looks the remote up again; the page follows the project. */}
+      <Button size="sm" variant="outline" onClick={() => window.nimis.projectIssues(project.id, ALL_OPEN).catch(showError)}>Check again</Button>
+    </div> : source === "github" ? <ProjectIssues key={project.githubRepo} project={project} start={startIssue} />
       : <ProjectBeads project={project} settings={settings} start={startBead} />}
   </FormPage>;
 }

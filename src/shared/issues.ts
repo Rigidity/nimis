@@ -11,6 +11,9 @@ export interface IssueFilter {
   text: string;
 }
 
+/** The list a project opens with. */
+export const ALL_OPEN: IssueFilter = { state: "open", mine: false, text: "" };
+
 export interface IssueSummary {
   /** "owner/repo#12", as thread links store it, with the repository's current name. */
   ref: string;

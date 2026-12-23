@@ -112,6 +112,17 @@ it("pages through a long list", async () => {
   expect((await issues.list("octo/demo", open, { after: first.next })).issues.map(i => i.number)).toEqual([2, 1]);
 });
 
+it("keeps each filter's list apart, and always reads an issue as it is now", async () => {
+  const { github, issues } = browser();
+  github.put("octo/demo", { kind: "github-issue", number: 8, title: "Mine", state: "open", assigned: true });
+  github.put("octo/demo", { kind: "github-issue", number: 9, title: "Done", state: "closed", body: "Before" });
+  const numbers = async (filter: Partial<IssueFilter>) => (await issues.list("octo/demo", { ...open, ...filter })).issues.map(i => i.number);
+  expect([await numbers({}), await numbers({ mine: true }), await numbers({ state: "closed" }), await numbers({ state: "closed", mine: true })]).toEqual([[8, 3, 2, 1], [8], [9], []]);
+  expect((await issues.read("octo/demo", 9)).body).toBe("Before");
+  github.get("octo/demo", 9)!.body = "After";
+  expect((await issues.read("octo/demo", 9)).body).toBe("After");
+});
+
 it("searches a renamed repository under its current name", async () => {
   const { github, issues } = browser();
   const list = github.issues.bind(github);
@@ -121,6 +132,9 @@ it("searches a renamed repository under its current name", async () => {
   expect(page.issues.map(i => i.ref)).toEqual(["octo/demo#3", "octo/demo#2", "octo/demo#1"]);
   await issues.list("octo/old", open);
   expect(github.issueQueries.map(q => q.repo)).toEqual(["octo/old", "octo/demo"]);
+  github.issuesPerPage = 2;
+  const first = await issues.list("octo/old", open, { refresh: true });
+  expect((await issues.list("octo/old", open, { after: first.next })).issues.map(i => i.number)).toEqual([1]);
 });
 
 it("says what to do about gh, tries again when asked, and pauses the quiet checks meanwhile", async () => {

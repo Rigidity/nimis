@@ -1723,8 +1723,11 @@ export function App() {
             const kept = drafts.get(key), fresh = issuePrompt(issue);
             if (!kept) drafts.set(key, fresh);
             else if (kept !== fresh) toast.info("Opened the draft you saved for this issue.", { duration: 15_000, action: { label: "Start over", onClick: () => {
+              // As it is now: it may have been changed since, or sent.
+              const replaced = drafts.get(key);
+              if (!replaced) return;
               drafts.set(key, fresh);
-              toast.info("Replaced your draft with the issue's text.", { duration: 15_000, action: { label: "Undo", onClick: () => drafts.set(key, kept) } });
+              toast.info("Replaced your draft with the issue's text.", { duration: 15_000, action: { label: "Undo", onClick: () => drafts.set(key, replaced) } });
             } } });
             setView({ kind: "new-thread", projectId, issue: issue.ref, request: ++newThreadRequests.current });
           }}
