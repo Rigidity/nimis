@@ -200,6 +200,19 @@ describe("PrActions", () => {
     }
   });
 
+  it("tells texts apart by their indent, which can make a code block", async () => {
+    const [flat, indented] = ["x", "    x"].map((body) => review({ body, comments: [] }));
+    const t = setup();
+    await t.prs.submitReview("o/r", 1, flat, []);
+    expect(await t.prs.submitReview("o/r", 1, indented, [indented])).toMatchObject({ was: "posted" });
+    expect(await t.prs.submitReview("o/r", 1, indented, [indented])).toMatchObject({ was: "already" });
+    const line = setup();
+    const [before, after] = ["x", "    x"].map((body) => review({ comments: [{ ...review().comments[0], body }] }));
+    await line.prs.submitReview("o/r", 1, before, []);
+    expect(await line.prs.submitReview("o/r", 1, after, [before])).toMatchObject({ was: "older" });
+    expect([t.github.writes.length, line.github.writes.length]).toEqual([2, 1]);
+  });
+
   it("doesn't take two comments alike for two that differ", async () => {
     const t = setup();
     const [same, other] = ["Same", "Other"].map((body) => ({ path: "a.ts", start: line(4), end: line(4), body }));
