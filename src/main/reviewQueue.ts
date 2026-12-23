@@ -15,7 +15,7 @@ const ids = z.array(z.number().int()).max(MAX_REVIEW_ENTRIES);
 
 const editShape = {
   entryId: z.number().int().optional().describe("The entry to rewrite. Fields you leave out stay as they are. Omit to add an entry, which needs action, changed and tested."),
-  threadId: z.string().optional().describe("The thread whose work it is, by id. Leave it out for your own work."),
+  threadId: z.string().optional().describe("Only for another thread's work: the id of the thread that did it. Leave it out for work you did, even if another thread assigned it."),
   pr: z.string().trim().nullish().describe("Its pull request: a URL or owner/repo#12. null removes it."),
   action: z.string().trim().min(1).max(MAX_REVIEW_ACTION).optional().describe(`What the user needs to do, as a line that makes sense by itself, like "Decide whether the new slug rules fit". Up to ${MAX_REVIEW_ACTION} characters.`),
   changed: text.optional().describe("What the whole piece of work adds or changes, for a user who has seen none of it yet, in a sentence or two. Not what your latest step did."),

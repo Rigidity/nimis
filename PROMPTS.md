@@ -1525,7 +1525,7 @@ Edit your queued message by ID and latest revision, on this or a paired desktop,
 Add or rewrite one entry on the user's review queue, remove entries or put some first. Keep one entry per piece of work, such as a commit or PR, that's finished and ready for the user. Say what to do and where to look, plainly and without repeating the PR. Remove yours once the user is done with it. If it's gone, the user or a coordinator handled it, so add it again only for new work. Only coordinators change other threads' entries: they put what's most worth the user's time first, combine related ones and remove finished ones.
 
 - `entryId` — The entry to rewrite. Fields you leave out stay as they are. Omit to add an entry, which needs action, changed and tested.
-- `threadId` — The thread whose work it is, by id. Leave it out for your own work.
+- `threadId` — Only for another thread's work: the id of the thread that did it. Leave it out for work you did, even if another thread assigned it.
 - `pr` — Its pull request: a URL or owner/repo#12. null removes it.
 - `action` — What the user needs to do, as a line that makes sense by itself, like "Decide whether the new slug rules fit". Up to 160 characters.
 - `changed` — What the whole piece of work adds or changes, for a user who has seen none of it yet, in a sentence or two. Not what your latest step did.
