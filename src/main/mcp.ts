@@ -98,7 +98,7 @@ export function def<S extends z.ZodRawShape>(d: ToolDef<S>): ToolDef<S> {
 export type DefineTool = typeof def;
 
 /** How much of each message get_thread shows. */
-/** Every checklist result carries this: the items are the caller's own notes. */
+/** list_checklist's result carries this: the items are the caller's own notes. */
 // @prompt Checklist response
 const CHECKLIST_NOTE = "Your own checklist notes.";
 // @endprompt
