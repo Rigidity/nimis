@@ -456,6 +456,14 @@ for (const path of ["server", "direct"] as const)
       expect(await record("resume_queue", { revision: await revision(), userRequested: true })).toMatchObject({ paused: false });
       await waitFor(() => backend.getQueue(worker).items.length < 2, "resumed");
       log.push(["queue", backend.getQueue(worker).items.map((m) => m.text)]);
+      // Under the user's own Stop it can only withdraw what it sent.
+      const third = (await record("send_message", { text: "third" })).messageId;
+      await backend.interruptThread(worker);
+      feedSdk(backend, worker, { type: "result", subtype: "error_during_execution", is_error: true });
+      await waitFor(() => backend.getThread(worker)!.status === "idle", "stopped by the user");
+      expect(await record("edit_queued", { messageId: third, revision: await revision(), text: "again" })).toMatch(/did not create this pause/);
+      expect(await record("remove_queued", { messageId: third, revision: await revision() })).toMatchObject({ messageId: third });
+      log.push(["withdrawn", backend.getQueue(worker).items.map((m) => m.text), backend.getQueue(worker).paused]);
 
       // Another thread's background task: only at the user's request, and only a matching one.
       const stopTask = vi.spyOn((backend as unknown as { runners: Map<string, { stopTask(id: string): Promise<void> }> }).runners.get(worker)!, "stopTask").mockResolvedValue();

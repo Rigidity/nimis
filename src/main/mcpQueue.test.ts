@@ -750,7 +750,7 @@ it("leaves approval gates and stop pauses intact", async () => {
   // A new turn can run while paused. Even a fresh revision must leave the pause alone.
   backend.sendMessage(threadId, "slow");
   const fresh = await t.send("another");
-  expect((await t.tools.call("remove_queued", { threadId, ...fresh })).isError).toBe(true);
+  expect((await t.tools.call("edit_queued", { threadId, ...fresh, text: "replace" })).isError).toBe(true);
   expect(t.queue().paused).toBeTruthy();
   expect(t.queue().items).toHaveLength(2);
 });
@@ -863,20 +863,60 @@ it("a later manual Stop revokes resume and another interrupt cannot reclaim it",
     await waitFor(() => statusOf(threadId) === "idle", "stopped");
     const args = { threadId, revision: (await inspect()).revision };
     expect((await tools.call("resume_queue", args)).isError).toBe(true);
-    expect((await tools.call("remove_queued", { ...args, messageId: first.messageId })).isError).toBe(true);
+    expect((await tools.call("edit_queued", { ...args, messageId: first.messageId, text: "overwrite" })).isError).toBe(true);
     expect((await inspect()).paused).toBe(true);
   }
 });
 
-it.each(["other-stop"] as const)("denies even the message owner under %s restrictions", async scenario => {
-  const { threadId, tools, first, last, revision, inspect, statusOf } = await interruptedQueue(scenario);
+it("lets the message owner only withdraw under another thread's stop", async () => {
+  const { threadId, tools, first, last, revision, inspect, statusOf, call } = await interruptedQueue("other-stop");
   const args = { threadId, revision, messageId: first.messageId };
   expect((await tools.call("edit_queued", { ...args, text: "overwrite" })).isError).toBe(true);
-  expect((await tools.call("remove_queued", args)).isError).toBe(true);
   expect((await tools.call("move_queued", { ...args, neighborId: last.messageId })).isError).toBe(true);
   expect((await tools.call("resume_queue", { threadId, revision })).isError).toBe(true);
   expect(await inspect()).toMatchObject({ paused: true, revision, items: [{ id: first.messageId }, { id: last.messageId }] });
+  await call("remove_queued", { revision, messageId: first.messageId });
+  expect(await inspect()).toMatchObject({ paused: true, items: [{ id: last.messageId }] });
   expect(statusOf(threadId)).toBe("idle");
+});
+
+it("withdraws only its own message under a user's pause, with every other check in place", async () => {
+  const t = await fixture();
+  const { backend, threadId, self } = t;
+  const mine = await t.send("mine");
+  const edited = await t.send("edited by the user");
+  backend.updateQueuedMessage(edited.messageId, { text: "the user's now", editor: "window" });
+  backend.sendUserMessage(threadId, "the user's");
+  const other = await backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local" });
+  backend.sendAgentMessage(threadId, "another thread's", other.id);
+  const stop = backend.interruptThread(threadId);
+  const remove = async (messageId: string, revision?: string) => {
+    const result = await t.tools.call("remove_queued", { threadId, messageId, revision: revision ?? (await t.call("get_queue", {})).revision });
+    return result.isError ? result.content[0].text : "Removed";
+  };
+  // The Stop hasn't landed yet.
+  expect(await remove(mine.messageId)).toMatch(/Wait for the stop/);
+  await stop;
+  feedSdk(backend, threadId, { type: "result", subtype: "error_during_execution", is_error: true });
+  await waitFor(() => t.statusOf(threadId) === "idle", "stopped");
+  const { items, paused } = t.queue();
+  expect(items).toHaveLength(4);
+  for (const m of items.slice(1)) expect(await remove(m.id)).toMatch(/Only your own untouched/);
+  expect(await remove(mine.messageId, mine.revision)).toMatch(/Queue changed/);
+  backend.updateQueuedMessage(items[2].id, { editing: true, editor: "window" });
+  expect(await remove(mine.messageId)).toMatch(/Queue in use/);
+  backend.updateQueuedMessage(items[2].id, { editing: false, editor: "window" });
+  await backend.setPermissionMode(threadId, "bypassPermissions");
+  expect(await remove(mine.messageId)).toMatch(/higher permissions/);
+  await backend.setPermissionMode(threadId, backend.getThread(self)!.permissionMode);
+  const { revision } = await t.call("get_queue", {});
+  for (const [name, args] of [["edit_queued", { messageId: mine.messageId, text: "new" }], ["resume_queue", {}]] as const) {
+    const refused = await t.tools.call(name, { threadId, revision, ...args });
+    expect(refused.content[0].text).toMatch(/did not create this pause.*withdraw your own messages with remove_queued/);
+  }
+  expect(await remove(mine.messageId)).toBe("Removed");
+  expect(t.queue()).toMatchObject({ paused, items: items.slice(1).map(({ id }) => ({ id })) });
+  backend.shutdown();
 });
 
 it("honors a manual Stop that arrives just after the interrupt finished", async () => {

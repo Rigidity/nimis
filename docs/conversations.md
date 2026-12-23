@@ -71,6 +71,17 @@ Usage includes what each answer cost, except one you stop in Claude Code, which 
 
 They work on a paired phone too. A linked Mac's thread has side chats only on that Mac. Agents can't use them.
 
+## When a queue pauses
+
+Messages sent while a thread works wait in its queue and go one at a time, each after the turn before it. When something goes wrong the queue pauses and says why. New messages to the idle thread still go straight away.
+
+- **A failed turn or a crashed session** pauses it until a later turn in the thread succeeds. The queue then continues in order. If the next turn fails too, it stays paused.
+- **Any other pause** lasts until you choose **Resume**: a Stop, the weekly usage limit, settling the thread, a session that ended partway through a turn, an interrupted turn that wasn't resumed after a restart, or a message that couldn't be sent. That includes one that comes after a failure.
+
+Both survive a restart. Queues paused before Nimis was updated to do this wait for **Resume**, since their messages may be out of date. Edit or remove a waiting message at any time.
+
+This works the same for a thread on a linked desktop, whose own Nimis version decides.
+
 ## Tasks without a project
 
 On desktop or phone, use **No project → +** in the sidebar, or **New thread without a project** on the welcome screen. No repositories need to be registered. Each thread has its own folder under the app data directory (`general/<thread id>`) and its own browser partition. Reopening or resuming uses that same folder. Deleting the thread removes an empty folder and leaves saved files in place. Normal provider permissions still apply. The working directory alone does not restrict filesystem access.

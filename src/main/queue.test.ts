@@ -302,6 +302,202 @@ describe("message queue", () => {
     expect(t.runnersCreated()).toBe(1);
   });
 
+  describe("after a failure", () => {
+    /** An idle thread whose turn failed or session crashed with "one" and "two" queued. */
+    async function failed(how = "apierror") {
+      const t = await busyThread(`slow ${how}`);
+      t.backend.sendMessage(t.id, "one");
+      t.backend.sendMessage(t.id, "two");
+      await waitFor(() => t.statusOf(t.id) === "error", "the failure");
+      return t;
+    }
+    type Side = Pick<Awaited<ReturnType<typeof makeBackend>>, "backend" | "statusOf" | "queued">;
+    const texts = ({ backend }: Side, id: string) => backend.getEvents(id).flatMap(({ event }) => event.kind === "user" ? [event.text] : []);
+    const drained = async (t: Side, id: string) => {
+      await waitFor(() => !t.queued(id).length && t.statusOf(id) === "idle", "the queue to be sent");
+      expect(t.backend.getQueue(id).paused).toBeNull();
+      expect(texts(t, id).slice(-2)).toEqual(["one", "two"]);
+    };
+    /** Stops the provider at a limit its usage is past, then turns that off so it can work again. */
+    const reachUsageLimit = async (t: Side & { id: string }) => {
+      t.backend["usage"].claude = { windows: [{ id: "seven_day", utilization: 0.9, resetsAt: null, status: "allowed" }], at: Date.now() };
+      await t.backend.updateSettings({ usageStopPercent: 50 });
+      expect(t.backend.getQueue(t.id).paused).toMatch(/usage limit/);
+      await t.backend.updateSettings({ usageStopPercent: null });
+    };
+    /** Sends a message whose turn succeeds, and checks the queue still waits for `why`. */
+    const staysPaused = async (t: Side, id: string, why: RegExp) => {
+      t.backend.sendMessage(id, "hello");
+      await waitFor(() => t.statusOf(id) === "idle", "the successful turn");
+      await new Promise((r) => setTimeout(r, 100));
+      expect(t.queued(id)).toEqual(["one", "two"]);
+      expect(texts(t, id).at(-1)).toBe("hello");
+      expect(t.backend.getQueue(id).paused).toMatch(why);
+      expect(t.backend.getQueue(id).paused).not.toMatch(/continues/);
+    };
+
+    it.each(["apierror", "crash"])("sends the queue in order once a later turn succeeds (%s)", async (how) => {
+      const t = await failed(how);
+      expect(t.paused()).toBe(`${how === "crash" ? "The session ended with an error." : "A turn failed."} The queue continues once a turn succeeds.`);
+      t.backend.sendMessage(t.id, "hello");
+      expect(t.queued(t.id)).toEqual(["one", "two"]);
+      await drained(t, t.id);
+      expect(t.userTexts()).toEqual([`slow ${how}`, "hello", "one", "two"]);
+    });
+
+    it("stays paused through another failure, and continues after a success", async () => {
+      const t = await failed();
+      t.backend.sendMessage(t.id, "apierror again");
+      await waitFor(() => t.results(t.id).length === 2 && t.statusOf(t.id) === "error", "the second failure");
+      expect(t.queued(t.id)).toEqual(["one", "two"]);
+      expect(t.paused()).toMatch(/failed.*continues/);
+      t.backend.sendMessage(t.id, "hello");
+      await drained(t, t.id);
+    });
+
+    it("stops lifting when a queued message's own turn fails", async () => {
+      const t = await busyThread("slow apierror");
+      t.backend.sendMessage(t.id, "one apierror");
+      t.backend.sendMessage(t.id, "two");
+      await waitFor(() => t.statusOf(t.id) === "error", "the failure");
+      t.backend.sendMessage(t.id, "hello");
+      await waitFor(() => t.results(t.id).length === 3 && t.statusOf(t.id) === "error", "the queued message to fail");
+      expect(t.queued(t.id)).toEqual(["two"]);
+      expect(t.paused()).toMatch(/failed/);
+    });
+
+    it.each(["a Stop", "a Stop by an agent", "a Stop just after it"])("stays paused after %s", async (how) => {
+      const t = await failed();
+      if (how !== "a Stop just after it") t.backend.sendMessage(t.id, "slow");
+      await t.backend.interruptThread(t.id, how === "a Stop by an agent" ? "agent" : undefined);
+      await waitFor(() => t.statusOf(t.id) !== "running", "stopped");
+      expect(t.paused()).toBe("You stopped the turn.");
+      await staysPaused(t, t.id, /stopped/);
+      t.backend.resumeQueue(t.id);
+      await drained(t, t.id);
+    });
+
+    it("stays paused after settling", async () => {
+      const t = await failed();
+      await t.backend.settleThread(t.id);
+      await staysPaused(t, t.id, /settled/);
+    });
+
+    it("stays paused after the usage limit", async () => {
+      const t = await failed();
+      await reachUsageLimit(t);
+      await staysPaused(t, t.id, /usage limit/);
+    });
+
+    it("stays paused when a turn is stopped to send a message now, until one succeeds", async () => {
+      const t = await failed();
+      t.backend.sendMessage(t.id, "slow");
+      await waitFor(() => t.statusOf(t.id) === "running", "running");
+      await t.backend.sendQueuedMessage(t.items()[1].id, "now");
+      await waitFor(() => t.userTexts().includes("two"), "the message sent now");
+      expect(t.queued(t.id)).toEqual(["one"]);
+      expect(t.paused()).toMatch(/continues/);
+      await waitFor(() => !t.queued(t.id).length && t.statusOf(t.id) === "idle", "the rest");
+      expect(t.userTexts().slice(-2)).toEqual(["two", "one"]);
+    });
+
+    it("waits for an open editor, then continues in order", async () => {
+      const t = await failed();
+      const [one] = t.items();
+      t.backend.updateQueuedMessage(one.id, { editing: true, editor: "w" });
+      t.backend.sendMessage(t.id, "hello");
+      await waitFor(() => t.statusOf(t.id) === "idle", "the successful turn");
+      expect(t.paused()).toBeNull();
+      expect(t.queued(t.id)).toEqual(["one", "two"]);
+      t.backend.updateQueuedMessage(one.id, { editing: false, editor: "w" });
+      await drained(t, t.id);
+    });
+
+    it("keeps a message that waits for the thread to wake", async () => {
+      const t = await busyThread("slow apierror");
+      t.store.enqueue({ id: "one", threadId: t.id, text: "one", attachments: [], createdAt: 1, origin: { waitForWake: true } });
+      t.backend.sendMessage(t.id, "two");
+      await waitFor(() => t.statusOf(t.id) === "error", "the failure");
+      t.backend.snoozeThread(t.id, 60);
+      t.backend.sendMessage(t.id, "hello", "agent");
+      await waitFor(() => t.statusOf(t.id) === "idle", "the successful turn");
+      expect(t.paused()).toBeNull();
+      expect(t.queued(t.id)).toEqual(["one", "two"]);
+      t.backend.unsnoozeThread(t.id);
+      await drained(t, t.id);
+    });
+
+    it.each(["apierror", "crash"])("continues after a restart too (%s)", async (how) => {
+      const first = await failed(how);
+      first.backend.shutdown();
+      const second = await makeBackend(first.dir);
+      await second.backend.resumeInterrupted();
+      expect(second.queued(first.id)).toEqual(["one", "two"]);
+      expect(second.backend.getQueue(first.id).paused).toMatch(/continues/);
+      second.backend.sendMessage(first.id, "hello");
+      await drained(second, first.id);
+    });
+
+    it.each(["a Stop", "settling", "the usage limit"])("stays paused across a restart after %s", async (how) => {
+      const first = await failed();
+      if (how === "a Stop") await first.backend.interruptThread(first.id);
+      else if (how === "settling") await first.backend.settleThread(first.id);
+      else await reachUsageLimit(first);
+      first.backend.shutdown();
+      const second = await makeBackend(first.dir);
+      await second.backend.resumeInterrupted();
+      await staysPaused(second, first.id, how === "a Stop" ? /You stopped/ : how === "settling" ? /settled/ : /usage limit/);
+    });
+
+    it.each(["resumed", "disabled", "crash loop"])("follows a later turn the restart cut off (%s)", async (how) => {
+      const first = await failed();
+      first.backend.sendMessage(first.id, "use a tool");
+      await waitFor(() => first.backend.pendingApprovals().length === 1, "approval");
+      first.backend.shutdown();
+      if (how === "disabled") first.store.setSetting("resumeOnLaunch", false);
+      if (how === "crash loop") first.store.setSetting("autoResumed", [first.id]);
+      const second = await makeBackend(first.dir);
+      await second.backend.resumeInterrupted();
+      if (how !== "resumed") return staysPaused(second, first.id, how === "disabled" ? /off/ : /again/);
+      await waitFor(() => second.backend.pendingApprovals().length === 1, "the resumed approval");
+      expect(second.queued(first.id)).toEqual(["one", "two"]);
+      second.backend.resolveApproval(second.backend.pendingApprovals()[0].id, true);
+      await drained(second, first.id);
+    });
+
+    it("continues after a restart that finds the thread failed with an unpaused queue", async () => {
+      const first = await busyThread("apierror");
+      await waitFor(() => first.statusOf(first.id) === "error", "the failure");
+      first.backend.shutdown();
+      for (const text of ["one", "two"]) first.store.enqueue({ id: text, threadId: first.id, text, attachments: [], createdAt: 1 });
+      const second = await makeBackend(first.dir);
+      await second.backend.resumeInterrupted();
+      expect(second.backend.getQueue(first.id).paused).toMatch(/failed.*continues/);
+      second.backend.sendMessage(first.id, "hello");
+      await drained(second, first.id);
+    });
+
+    it.each(["saved", "crashed", "not saved"])("never lifts a pause from before pauses could lift (%s)", async (how) => {
+      const first = await failed(how === "crashed" ? "crash" : "apierror");
+      first.backend.shutdown();
+      const reason = how === "crashed" ? "The session ended with an error." : "The last turn failed.";
+      first.store.setSetting("queuePauses", { reasons: how === "not saved" ? {} : { [first.id]: reason }, stopping: [] });
+      const why = how === "crashed" ? /ended with an error/ : /^A turn failed\.$/;
+      const second = await makeBackend(first.dir);
+      await second.backend.resumeInterrupted();
+      await staysPaused(second, first.id, why);
+      // Nor when a turn fails again, or after another restart.
+      second.backend.sendMessage(first.id, "apierror");
+      await waitFor(() => second.statusOf(first.id) === "error", "another failure");
+      second.backend.shutdown();
+      const third = await makeBackend(first.dir);
+      await third.backend.resumeInterrupted();
+      await staysPaused(third, first.id, why);
+      third.backend.resumeQueue(first.id);
+      await drained(third, first.id);
+    });
+  });
+
   it("an empty queue isn't paused, so later messages still go by themselves", async () => {
     const t = await busyThread();
     await t.backend.interruptThread(t.id);
