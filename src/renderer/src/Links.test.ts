@@ -134,6 +134,14 @@ describe("Markdown images", () => {
     expect(inThread("![Texture](/tmp/a.svg)")).toContain("Loading image");
   });
 
+  it("waits for an address that's still being written", () => {
+    for (const part of ["![Texture](/tmp/a.p", "![Texture](https://example.org/a.p"]) {
+      const html = inThread(part);
+      expect(html, part).toContain("Loading image");
+      expect(html, part).not.toMatch(/unavailable|<img|src=/);
+    }
+  });
+
   it("shows an image once it's read, or the reason it can't show", () => {
     const settled = (image: ComponentProps<typeof SettledImage>["image"]) => renderToStaticMarkup(createElement(SettledImage, { image, alt: "Texture" }));
     expect(settled({ url: "data:image/png;base64,aa" })).toContain('src="data:image/png;base64,aa"');

@@ -293,13 +293,13 @@ describe("local chat image access", () => {
 
   it("shows the user's own images in the temporary folders, through the system's link to them or not", async () => {
     const { temp, places } = await temporary();
-    await mkdir(join(temp, "shots"));
+    await mkdir(join(temp, "shots"), { mode: 0o755 });
     for (const file of ["a b.png", "shots/a.png"]) {
       await writeFile(join(temp, file), png);
       for (const path of [join(temp, file), join(await realpath(temp), file)]) {
         await expect(previewLocalImage(pathToFileURL(path).href, places), path).resolves.toBe(shown);
       }
-      await expect(previewLocalImage(pathToFileURL(join(temp, file)).href, { ...places, temp: [] })).rejects.toThrow();
+      await expect(previewLocalImage(pathToFileURL(join(temp, file)).href, { ...places, temp: [] })).rejects.toThrow(problems.folder);
     }
     // A thread working in one.
     await expect(previewLocalImage("a.png", { ...places, own: join(temp, "shots") })).resolves.toBe(shown);
@@ -350,7 +350,7 @@ describe("local chat image access", () => {
     const { temp, places } = await temporary();
     const shots = join(await realpath(temp), "shots");
     const file = join(shots, "a.png");
-    await mkdir(shots);
+    await mkdir(shots, { mode: 0o755 });
     await writeFile(file, png);
     for (const allowed of [places, { ...places, roots: () => [shots] }, { ...places, own: shots }]) {
       onLstat((path, info) => void (path === shots && info.uid++));
@@ -365,15 +365,18 @@ describe("local chat image access", () => {
     }
     // Nor one that's further up, or that anyone may change.
     const mine = join(shots, "mine");
-    await mkdir(mine);
+    await mkdir(mine, { mode: 0o755 });
     await writeFile(join(mine, "a.png"), png);
     onLstat((path, info) => void (path === shots && info.uid++));
     await refused(join(mine, "a.png"), places, "owner");
     onLstat(null);
     await chmod(shots, 0o777);
     await refused(join(mine, "a.png"), places, "owner");
-    await chmod(shots, 0o1777);
-    await expect(previewLocalImage(join(mine, "a.png"), places)).resolves.toBe(shown);
+    // Linux often gives each user a group of their own that can write.
+    for (const mode of [0o1777, 0o775]) {
+      await chmod(shots, mode);
+      await expect(previewLocalImage(join(mine, "a.png"), places)).resolves.toBe(shown);
+    }
     // Root's folder between /tmp and TMPDIR, as some Linux systems have.
     onLstat((path, info) => void (path === shots && (info.uid = 0)));
     await expect(previewLocalImage(join(mine, "a.png"), { ...places, temp: [temp, mine] })).resolves.toBe(shown);
@@ -396,7 +399,7 @@ describe("local chat image access", () => {
     const shots = join(await realpath(temp), "shots");
     const hidden = join(home, ".secret");
     for (const folder of [shots, hidden]) {
-      await mkdir(folder);
+      await mkdir(folder, { mode: 0o755 });
       await writeFile(join(folder, "a.png"), png);
     }
     onLstat((path) => (path === shots ? (onLstat(null), rename(shots, shots + ".old").then(() => symlink(hidden, shots))) : undefined));

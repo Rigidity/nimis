@@ -107,7 +107,7 @@ A reply shows an image from this computer when the agent writes it as Markdown w
 - the thread's or assistant's own working folder, even where that folder is hidden or in `~/Library`
 - your home folder, except `~/Library`
 - your projects, and the folders of worktrees and other threads
-- the system's temporary folders: `/tmp` and the one in `TMPDIR` (on a Mac, under `/var/folders`). Any user of the computer can write there, so there, even in a project, only files that your own account owns show, in folders other users can't change.
+- the system's temporary folders: `/tmp` and the one in `TMPDIR` (on a Mac, under `/var/folders`). Other users of the computer can write to `/tmp`, so in either folder, even in a project there, only files your own account owns show, and not in another user's folder or one that anyone can change.
 
 Hidden files and folders inside those never show, and neither do executable files or symbolic and hard links. The links macOS itself has at `/tmp` and `/var` are fine.
 

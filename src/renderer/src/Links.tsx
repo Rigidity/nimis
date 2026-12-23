@@ -662,10 +662,14 @@ function NearbyImage(props: LocalImageProps) {
   );
 }
 
+function LoadingImage() {
+  return <span className="block h-16 w-24 max-w-full animate-pulse rounded-md bg-muted" aria-label="Loading image" />;
+}
+
 function LocalPreview({ path, threadId, alt }: LocalImageProps) {
   const [image, setImage] = useState<LoadedImage>();
   useEffect(() => watchLocalImage(threadId, path, setImage), [path, threadId]);
-  if (!image) return <span className="block h-16 w-24 max-w-full animate-pulse rounded-md bg-muted" aria-label="Loading image" />;
+  if (!image) return <LoadingImage />;
   return <SettledImage image={image} alt={alt} />;
 }
 
@@ -675,7 +679,8 @@ export function SettledImage({ image, alt }: { image: LoadedImage; alt?: string 
 
 function ResponseImage({ src, alt }: ComponentProps<"img">) {
   const { loadRemoteImages = true } = useContext(LinksContext);
-  if (typeof src !== "string" || !/^https:\/\//i.test(src)) return <UnavailableImage alt={alt} />;
+  // One still being written has no address yet.
+  if (typeof src !== "string" || !/^https:\/\//i.test(src)) return <LoadingImage />;
   return <ChatImage key={src} src={src} alt={alt} ask={!loadRemoteImages} />;
 }
 

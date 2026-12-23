@@ -138,8 +138,8 @@ export const pastSystemLink = (path: string, platform: NodeJS.Platform = process
 
 /**
  * `own` is the working folder of the thread asking, which its files may be in even where that's hidden.
- * `temp` lists the system's temporary folders. Every user can write there, so only the user's own files count,
- * in folders no other user can change, even in a project there.
+ * `temp` lists the system's temporary folders. Other users can write to /tmp, so there only the user's own files
+ * count, and not in another user's folder or one that anyone can change, even in a project.
  */
 type Places = { home: string; worktrees: string; roots: () => string[]; own?: string; temp?: string[] };
 

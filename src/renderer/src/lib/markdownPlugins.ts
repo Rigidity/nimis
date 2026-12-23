@@ -53,7 +53,8 @@ function localImages() {
     if (node.type === "element" && node.tagName === "img") {
       const src = String(node.properties.src ?? "");
       const path = localLinkTarget(src)?.url ?? src;
-      if (!/^https:/i.test(src)) {
+      // Streamdown's stand-in while the address is still being written.
+      if (!/^https:/i.test(src) && src !== "streamdown:incomplete-image") {
         node.tagName = "nimis-image";
         // Without a path when it's no address Nimis can show, for the renderer to say so.
         node.properties = { path: localImageSource(path) ? path : undefined, alt: node.properties.alt };
