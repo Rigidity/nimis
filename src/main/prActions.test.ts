@@ -270,6 +270,9 @@ describe("PrActions", () => {
     const lost = setup();
     lost.github.failWrite = { error: new Error("timed out"), after: true };
     expect(await lost.prs.merge("o/r", 1, now)).toBe("merged");
+    const auto = setup(status({ checks: "pending", running: 1 }));
+    auto.github.failWrite = { error: new Error("timed out"), after: true };
+    expect(await auto.prs.merge("o/r", 1, { ...now, auto: true })).toBe("auto-merge");
     const refused = setup();
     refused.github.failWrite = { error: new Error("Merge commits are not allowed"), after: false };
     await expect(refused.prs.merge("o/r", 1, now)).rejects.toThrow("Merge commits are not allowed");

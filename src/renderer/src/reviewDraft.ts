@@ -26,6 +26,8 @@ export interface ReviewDraft {
   approves: string | null;
   /** What was sent without hearing that GitHub took it. It may have, so it's looked up before anything is posted. */
   tried: PrReview[];
+  /** Set once an earlier try turns out to be on GitHub, but not as the draft is now: its page there, or "". */
+  found: string | null;
 }
 
 interface ReviewState {
@@ -34,9 +36,8 @@ interface ReviewState {
   error: string;
 }
 
-const EMPTY: ReviewDraft = { event: "comment", body: "", head: null, comments: [], approves: null, tried: [] };
+export const EMPTY: ReviewDraft = { event: "comment", body: "", head: null, comments: [], approves: null, tried: [], found: null };
 export const isEmpty = (d: ReviewDraft) => d.event === "comment" && !d.body && !d.comments.length && !d.tried.length;
-const EDITED = "GitHub already has this review from an earlier try, without what you’ve changed since, or with its verdict dismissed. Submitting now adds another review, so discard what’s already there first.";
 
 function read(raw: string): ReviewDraft {
   try {
@@ -86,13 +87,6 @@ export class ReviewDrafts {
     this.edit(threadId, ref, { head, comments: [...this.get(threadId, ref).draft.comments, comment] });
   }
 
-  /** Empties the draft, forgetting what was sent too, and returns it to put back. */
-  discard(threadId: string, ref: string): ReviewDraft {
-    const { draft } = this.get(threadId, ref);
-    this.edit(threadId, ref, EMPTY);
-    return draft;
-  }
-
   /**
    * Posts the draft, which is cleared once GitHub has it and kept, with the reason, if that fails. `viewed`
    * is the commit on show. Null if it wasn't posted.
@@ -100,14 +94,14 @@ export class ReviewDrafts {
   async post(threadId: string, ref: string, viewed: string | null, send: NimisApi["submitPrReview"]): Promise<PostedReview | null> {
     const { draft, busy } = this.get(threadId, ref);
     const head = draft.event === "approve" ? draft.approves : (draft.head ?? viewed);
-    if (busy || !head) return null;
+    if (busy || !head || notReady(draft, viewed)) return null;
     const review: PrReview = { event: draft.event, head, body: draft.body, comments: draft.comments.map(({ path, start, end, body }) => ({ path, start, end, body })) };
     // Saved before it's sent, so quitting meanwhile doesn't lose track of it either.
     const same = (r: PrReview) => JSON.stringify(r) === JSON.stringify(review);
     this.set(threadId, ref, { busy: true, error: "", draft: { ...draft, tried: [...draft.tried.filter((r) => !same(r)), review] } });
     try {
       const posted = await send(threadId, ref, review, draft.tried);
-      if (posted.was === "older") this.set(threadId, ref, { busy: false, error: EDITED, draft: { ...draft, tried: [] } });
+      if (posted.was === "older") this.set(threadId, ref, { busy: false, draft: { ...draft, tried: [], found: posted.url ?? "" } });
       else this.set(threadId, ref, { busy: false, draft: EMPTY });
       return posted.was === "older" ? null : posted;
     } catch (e) {
@@ -121,15 +115,12 @@ export const reviewDrafts = new ReviewDrafts();
 
 export const PUSHED = "New commits were pushed to this PR. Refresh to see them first.";
 
-/** Whether the user chose to approve the commit on show, not one since replaced. */
-export const approvesShown = ({ event, approves }: ReviewDraft, viewed: string | null) => event === "approve" && approves !== null && approves === viewed;
-
 /** Why the draft can't be posted yet, or null if it can. `viewed` is the commit on show, null after a push until it's refreshed. */
 export function notReady(draft: ReviewDraft, viewed: string | null): string | null {
-  const { event, head } = draft;
+  const { event, head, approves } = draft;
   // Comments already written can still go on the commit they're for.
   if (viewed === null && (event === "approve" || head === null)) return PUSHED;
-  if (event === "approve" && !approvesShown(draft, viewed)) return "New commits were pushed since you chose Approve. Look at them, then choose it again.";
+  if (event === "approve" && approves !== viewed) return "New commits were pushed since you chose Approve. Look at them, then choose it again.";
   if (event === "approve" && head !== null && head !== viewed) return `Your line comments are on an older commit (${shortCommit(head)}). Post them as a comment first, then approve.`;
   return reviewProblem(draft);
 }

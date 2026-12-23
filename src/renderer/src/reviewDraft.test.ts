@@ -8,10 +8,10 @@ import { ReviewComments } from "./ChangesPanel";
 import { CommentOnGitHub, MergePrompt, PrActionButtons, ReviewComposer } from "./PrReview";
 import type { ShownPr } from "./prThreads";
 import type { PrMergeStatus } from "@shared/prActions";
-import { type DraftComment, lineComment, notReady, type ReviewDraft, reviewDrafts, ReviewDrafts } from "./reviewDraft";
+import { type DraftComment, EMPTY, lineComment, notReady, type ReviewDraft, reviewDrafts, ReviewDrafts } from "./reviewDraft";
 
 const comment = (more: Partial<DraftComment> = {}): DraftComment => ({ path: "a.ts", start: { side: "next", line: 3 }, end: { side: "next", line: 3 }, body: "Why?", label: "a.ts:3-3", code: " x", ...more });
-const draft = (more: Partial<ReviewDraft> = {}): ReviewDraft => ({ event: "comment", body: "", head: null, comments: [], approves: null, tried: [], ...more });
+const draft = (more: Partial<ReviewDraft> = {}): ReviewDraft => ({ event: "comment", body: "", head: null, comments: [], approves: null, tried: [], found: null, ...more });
 
 function storage() {
   const items = new Map<string, string>();
@@ -39,7 +39,7 @@ describe("ReviewDrafts", () => {
     expect(send.mock.calls).toEqual([["t", "o/r#1", sent, [sent]]]);
     expect(drafts.get("t", "o/r#1")).toEqual({ busy: false, error: "", draft: draft() });
     drafts.edit("t", "o/r#1", { event: "approve", approves: "c1" });
-    await drafts.post("t", "o/r#1", "c2", send);
+    await drafts.post("t", "o/r#1", "c1", send);
     expect(send.mock.calls.at(-1)).toEqual(["t", "o/r#1", { event: "approve", head: "c1", body: "", comments: [] }, []]);
   });
 
@@ -59,17 +59,24 @@ describe("ReviewDrafts", () => {
     expect(fail.mock.calls.map(([, , , tried]) => heads(tried))).toEqual([["c1 One"], ["c1 One", "c2 One"], ["c1 One", "c2 One", "c2 Two"]]);
     // GitHub turns out to have "One": the edited text stays, for the user to decide about.
     expect(await after.post("t", "o/r#1", "c2", async () => ({ url: "u", was: "older" }))).toBeNull();
-    expect(after.get("t", "o/r#1")).toMatchObject({ error: expect.stringContaining("already has this review"), draft: { body: "Two", tried: [] } });
+    expect(after.get("t", "o/r#1")).toMatchObject({ error: "", draft: { body: "Two", tried: [], found: "u" } });
+    // That's known after a restart and an edit, too.
+    const later = new ReviewDrafts(new DraftStore(() => disk));
+    later.edit("t", "o/r#1", { body: "Three" });
+    expect(later.get("t", "o/r#1").draft).toMatchObject({ body: "Three", found: "u" });
   });
 
-  it("discards the whole review, with what was sent of it, until that's undone", async () => {
+  it("never sends a review that isn't ready", async () => {
     const drafts = new ReviewDrafts(new DraftStore(() => undefined));
+    const send = vi.fn(async () => ({ url: "u", was: "posted" as const }));
+    // Comments numbered in c1 don't go on c2 with an approval of it, nor does an approval of c1.
     drafts.add("t", "o/r#1", "c1", comment());
-    await drafts.post("t", "o/r#1", "c1", () => Promise.reject(new Error("offline")));
-    const was = drafts.discard("t", "o/r#1");
-    expect(drafts.get("t", "o/r#1")).toEqual({ busy: false, error: "", draft: draft() });
-    drafts.edit("t", "o/r#1", was);
-    expect(drafts.get("t", "o/r#1").draft).toMatchObject({ head: "c1", comments: [comment()], tried: [{ head: "c1" }] });
+    drafts.edit("t", "o/r#1", { event: "approve", approves: "c2" });
+    expect(await drafts.post("t", "o/r#1", "c2", send)).toBeNull();
+    drafts.edit("t", "o/r#1", { ...EMPTY, event: "approve", approves: "c1" });
+    expect(await drafts.post("t", "o/r#1", "c2", send)).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+    expect(await drafts.post("t", "o/r#1", "c1", send)).toMatchObject({ was: "posted" });
   });
 
   it("survives a restart, apart for each PR, and goes with its thread", () => {
@@ -147,7 +154,10 @@ describe("what the panel shows", () => {
 
   it("says the review is for GitHub, and what holds it back", () => {
     expect(text(composer(pr()))).toMatch(/Your review on GitHub.*Posted to o\/r#1 from your GitHub account, for everyone who can see the PR\..*Write a summary.*Post comments on GitHub$/);
+    expect(composer(pr())).toMatch(/<button[^>]*disabled=""[^>]*>Post comments on GitHub/);
     expect(text(composer(pr({}, true)))).toContain("You opened this PR, so you can only comment.");
+    expect(composer(pr({}, true)).match(/<input[^>]*disabled=""/g)).toHaveLength(2);
+    expect(composer(pr()).match(/<input[^>]*disabled=""/g)).toBeNull();
     expect(text(composer(pr({ viewed: null })))).toContain("New commits were pushed to this PR.");
     reviewDrafts.add("ui", "o/r#1", "c0", comment());
     expect(text(composer(pr()))).toContain("They’ll go on c0, the commit you wrote them on");
@@ -162,8 +172,15 @@ describe("what the panel shows", () => {
     await reviewDrafts.post("ui", "o/r#1", "c1", () => Promise.reject(new Error("Line could not be resolved")));
     expect(text(composer(pr()))).toContain("My words");
     expect(text(composer(pr()))).toContain("Your review is still here to try again. Line could not be resolved");
+    expect(text(composer(pr()))).not.toContain("An earlier try may have reached GitHub");
     // Seen without opening it, too.
     expect(text(buttons(pr()))).toContain("Review on GitHub · not finished");
+    // As after a restart, which forgets the error.
+    reviewDrafts.edit("ui", "o/r#1", { body: "My words, again" });
+    expect(text(composer(pr()))).toContain("An earlier try may have reached GitHub. Submitting checks for it first");
+    await reviewDrafts.post("ui", "o/r#1", "c1", async () => ({ url: "https://github.com/x", was: "older" }));
+    expect(composer(pr())).toMatch(/GitHub already has <a [^>]*href="https:\/\/github.com\/x"/);
+    expect(text(buttons(pr()))).toContain("not finished");
     await reviewDrafts.post("ui", "o/r#1", "c1", async () => ({ url: null, was: "posted" }));
     expect(text(buttons(pr()))).not.toContain("not finished");
   });
@@ -235,7 +252,9 @@ describe("what the panel shows", () => {
   });
 
   it("says why a selection can't go to GitHub", () => {
-    const html = (p: ShownPr) => text(renderToStaticMarkup(createElement(CommentOnGitHub, { pr: p, selection: [{ path: "x", start: 1, removed: false, lines: ["a"] }], onAdded: none })));
+    const markup = (p: ShownPr) => renderToStaticMarkup(createElement(CommentOnGitHub, { pr: p, selection: [{ path: "x", start: 1, removed: false, lines: ["a"] }], onAdded: none }));
+    const html = (p: ShownPr) => text(markup(p));
+    expect(markup(pr())).toMatch(/<button[^>]*disabled=""/);
     expect(html(pr())).toContain("Can’t comment on GitHub here: Select lines of one of the PR’s files.");
     expect(html(pr({ viewed: null }))).toContain("Refresh to see them first");
   });

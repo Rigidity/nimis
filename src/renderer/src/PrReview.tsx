@@ -12,7 +12,7 @@ import { count } from "./activity";
 import type { DiffQuote } from "./diffQuotes";
 import { errorText } from "./errors";
 import type { ShownPr } from "./prThreads";
-import { approvesShown, isEmpty, lineComment, notReady, PUSHED, reviewDrafts } from "./reviewDraft";
+import { EMPTY, isEmpty, lineComment, notReady, PUSHED, reviewDrafts } from "./reviewDraft";
 
 function useReviewDraft(threadId: string, ref: string) {
   const get = () => reviewDrafts.get(threadId, ref);
@@ -68,8 +68,12 @@ export function ReviewComposer({ pr, onPosted, onClose }: { pr: ShownPr; onPoste
     onPosted();
   }
   function discard() {
-    const was = reviewDrafts.discard(threadId, ref);
-    toast(`Discarded your review of ${ref}`, { action: { label: "Undo", onClick: () => reviewDrafts.edit(threadId, ref, was) } });
+    reviewDrafts.edit(threadId, ref, EMPTY);
+    const undo = () => {
+      if (isEmpty(reviewDrafts.get(threadId, ref).draft)) reviewDrafts.edit(threadId, ref, draft);
+      else toast.error(`You’ve started another review of ${ref}, so the discarded one wasn’t put back.`);
+    };
+    toast(`Discarded your review of ${ref}`, { description: draft.tried.length ? "An earlier try may have reached GitHub. Look there to be sure." : undefined, action: { label: "Undo", onClick: undo } });
   }
   return (
     <section ref={section} aria-label="Your review on GitHub" className="max-h-[50%] shrink-0 space-y-2 overflow-y-auto border-b border-l-2 border-l-info p-2">
@@ -118,11 +122,16 @@ export function ReviewComposer({ pr, onPosted, onClose }: { pr: ShownPr; onPoste
         <legend className="sr-only">Verdict</legend>
         {EVENTS.map(({ event, label }) => (
           <label key={event} className="flex items-center gap-1 has-disabled:text-muted-foreground">
-            <input type="radio" name={`verdict ${threadId} ${ref}`} checked={event === "approve" ? approvesShown(draft, viewed) : draft.event === event} disabled={(own && event !== "comment") || (event === "approve" && viewed === null)} onChange={() => reviewDrafts.edit(threadId, ref, { event, approves: event === "approve" ? viewed : null })} /> {label}
+            <input type="radio" name={`verdict ${threadId} ${ref}`} checked={draft.event === event && (event !== "approve" || draft.approves === viewed)} disabled={(own && event !== "comment") || (event === "approve" && viewed === null)} onChange={() => reviewDrafts.edit(threadId, ref, { event, approves: event === "approve" ? viewed : null })} /> {label}
           </label>
         ))}
         {own && <span className="text-muted-foreground">You opened this PR, so you can only comment.</span>}
       </fieldset>
+      {draft.found !== null ? (
+        <p role="alert" className="text-warning">
+          GitHub already has {draft.found ? <a className="underline" href={draft.found} target="_blank" rel="noreferrer">this review from an earlier try</a> : "this review from an earlier try"}, without what you’ve changed since, or with its verdict dismissed. Submitting now adds another review, so discard what’s already there first.
+        </p>
+      ) : !error && !busy && draft.tried.length > 0 && <p className="text-warning">An earlier try may have reached GitHub. Submitting checks for it first, so it isn’t posted twice.</p>}
       {error && <p role="alert" className="wrap-anywhere text-destructive">Your review is still here to try again. {error}</p>}
       <div className="flex flex-wrap items-center gap-2">
         <span className="min-w-0 flex-1 text-muted-foreground">{problem ?? (draft.comments.length > 0 ? count(draft.comments.length, "line comment") : "")}</span>
@@ -150,7 +159,7 @@ export function PrActionButtons({ pr, reviewing, onReview, onChanged }: { pr: Sh
   return (
     <div className="flex flex-wrap items-center gap-2 px-3 pb-3">
       <Button size="xs" variant="outline" aria-expanded={reviewing} onClick={onReview}>
-        <GitPullRequest /> Review on GitHub{draft.comments.length > 0 && ` (${draft.comments.length})`}{!busy && (error || draft.tried.length > 0) && " · not finished"}
+        <GitPullRequest /> Review on GitHub{draft.comments.length > 0 && ` (${draft.comments.length})`}{!busy && !isEmpty(draft) && (error || draft.tried.length > 0 || draft.found !== null) && " · not finished"}
       </Button>
       {open && (
         <Button size="xs" variant="outline" disabled={pr.viewed === null} title={pr.viewed === null ? PUSHED : undefined} onClick={() => setMerging(pr.viewed)}>
