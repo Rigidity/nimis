@@ -35,6 +35,13 @@ export function RollBackDialog({ thread, seq, undo, onClose }: { thread: Thread;
     };
   }, [thread.id, thread.status, seq, attempts]);
 
+  // What stops it can end without the status changing, like background work or the last moments of a turn.
+  useEffect(() => {
+    if (!preview?.blocked || working) return;
+    const again = setTimeout(() => setAttempts((n) => n + 1), 2000);
+    return () => clearTimeout(again);
+  }, [preview, working]);
+
   const submit = async () => {
     if (!preview || preview.blocked !== null) return;
     setWorking(true);
