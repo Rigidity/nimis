@@ -73,10 +73,10 @@ They work on a paired phone too. A linked Mac's thread has side chats only on th
 
 ## When a queue pauses
 
-Messages sent while a thread works wait in its queue and go one at a time. A paused queue says why, and new messages to the idle thread still go straight away.
+Messages sent while a thread works wait in its queue and go one at a time. A paused queue says why, and new messages to the idle thread still go straight away, unless a rollback stopped partway.
 
 - **A failed turn or a crashed session** pauses it until a later turn succeeds. It then continues in order.
-- **Any other pause**, including one that comes after a failure, lasts until it's resumed, by you or by an agent allowed to. Examples are a Stop, the weekly usage limit, settling the thread, switching provider or a message that couldn't be sent.
+- **Any other pause**, including one that comes after a failure, lasts until it's resumed, by you or by an agent allowed to. Examples are a Stop, the weekly usage limit, settling the thread, switching provider, [rolling back](#rolling-back-to-an-earlier-turn) or a message that couldn't be sent.
 
 Removing the last queued message also ends a pause. Pauses survive a restart. Failure pauses saved by versions whose queues didn't continue by themselves wait for **Resume**, since their messages may be out of date. Linked desktops work the same, following the owning Mac's version.
 
