@@ -1683,9 +1683,9 @@ it("ends the queue control a paired lead holds when its Mac restarts, as a local
   await x.poll();
   ({ revision, items } = await queue());
   expect(await call("edit_queued", { threadId: worker.id, revision, messageId: items[0].id, text: "first, edited" }))
-    .toEqual({ error: true, text: "You did not create this pause or control was revoked. You can still withdraw your own messages with remove_queued. Pass userRequested if the user asked you to change the queue, or leave it for the user." });
+    .toEqual({ error: true, text: "You did not create this pause or control was revoked. You can still use remove_queued on messages you own. Pass userRequested if the user asked you to change the queue, or leave it for the user." });
   expect(await call("resume_queue", { threadId: worker.id, revision }))
-    .toEqual({ error: true, text: "You did not create this pause or control was revoked. You can still withdraw your own messages with remove_queued. Pass userRequested if the user asked you to change the queue, or leave it for the user." });
+    .toEqual({ error: true, text: "You did not create this pause or control was revoked. You can still use remove_queued on messages you own. Pass userRequested if the user asked you to change the queue, or leave it for the user." });
   expect(b.store.listQueue(worker.id).map((m) => m.text)).toEqual([expect.stringContaining("first"), expect.stringContaining("second, edited")]);
   // The messages are still delivered as the lead's, and the user can still let it act.
   const authors = (b.backend as unknown as { queueAuthors: Map<string, { sender: string }> }).queueAuthors;

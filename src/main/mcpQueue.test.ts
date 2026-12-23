@@ -930,7 +930,7 @@ it("withdraws only its own message under a user's pause, with every other check 
   const { revision } = await t.call("get_queue", {});
   for (const [name, args] of [["edit_queued", { messageId: mine.messageId, text: "new" }], ["resume_queue", {}]] as const) {
     const refused = await t.tools.call(name, { threadId, revision, ...args });
-    expect(refused.content[0].text).toMatch(/did not create this pause.*withdraw your own messages with remove_queued/);
+    expect(refused.content[0].text).toMatch(/did not create this pause.*use remove_queued on messages you own/);
   }
   expect(await remove(mine.messageId)).toBe("Removed");
   expect(t.queue()).toMatchObject({ paused, items: items.slice(1).map(({ id }) => ({ id })) });

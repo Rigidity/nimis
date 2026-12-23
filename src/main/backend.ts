@@ -5692,7 +5692,7 @@ export class Backend {
       throw new Error("Queue changed. Refresh with get_queue before retrying.");
     }
     if (queue.paused !== null && this.queuePausedBy.get(threadId) !== self && !userRequested && !anyPause) {
-      throw new Error("You did not create this pause or control was revoked. You can still withdraw your own messages with remove_queued. Pass userRequested if the user asked you to change the queue, or leave it for the user.");
+      throw new Error("You did not create this pause or control was revoked. You can still use remove_queued on messages you own. Pass userRequested if the user asked you to change the queue, or leave it for the user.");
     }
     if (queue.items.some((m) => m.editor !== null || m.sending)) throw new Error("Queue in use.");
     return { target, queue };
