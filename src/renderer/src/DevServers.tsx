@@ -34,7 +34,7 @@ export function DevServerChips({ ports, onOpen }: { ports: number[] | undefined;
     ) : (
       <span key={port} className="flex items-center gap-1.5 font-mono" title={`A command in this thread is listening on port ${port} on the computer running Nimis. Open it there.`}>
         <Globe />
-        localhost:{port} <span className="font-sans">(on the computer running Nimis)</span>
+        localhost:{port} <span className="font-sans">(on the computer)</span>
       </span>
     ),
   );

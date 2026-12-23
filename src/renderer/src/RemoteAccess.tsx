@@ -120,7 +120,7 @@ export function RemoteAccessCard() {
       <SettingRow
         id="remote-enabled"
         title="Remote access"
-        description="Follow threads, reply and answer approvals from devices you pair. Pair only your own: a paired device can run commands on this computer through threads."
+        description="Follow threads, reply and answer approvals from devices you pair. Pair only your own: a paired device can run commands on the computer running Nimis through threads."
         compact
       >
         <Checkbox id="remote-enabled" checked={state.enabled} disabled={busy} onCheckedChange={(v) => update({ enabled: v === true })} />
@@ -131,12 +131,12 @@ export function RemoteAccessCard() {
         description={
           state.bind === "localhost" ? (
             <>
-              Only this computer can connect. To reach it from your phone, share it on your tailnet with HTTPS by running{" "}
+              Only the computer running Nimis can connect. To reach it from your phone, share it on your tailnet with HTTPS by running{" "}
               <code>tailscale serve --bg {state.port}</code>, then open the address it prints.
             </>
           ) : (
             <>
-              This computer's Tailscale address, so devices on your tailnet can connect. Tailscale encrypts the connection, but Nimis serves it as plain HTTP; for
+              The Tailscale address of that computer, so devices on your tailnet can connect. Tailscale encrypts the connection, but Nimis serves it as plain HTTP; for
               HTTPS, choose This computer only and use <code>tailscale serve</code>.
             </>
           )

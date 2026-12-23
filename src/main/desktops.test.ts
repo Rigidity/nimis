@@ -1395,7 +1395,7 @@ for (const role of ["assistant", "ordinary"])
     await x.poll();
     expect(await call("watch_thread", { threadId: assistant.id, events: ["finished"] })).toMatchObject({ error: true, text: expect.stringMatching(/can't watch the assistant/) });
 
-    // An older peer fails cleanly instead of falling back to this computer.
+    // An older peer fails cleanly instead of falling back to this Mac.
     // (Group hellos are encrypted, so drop the feature as an older hello would leave it out.)
     for (const peer of (x as unknown as { peers: Map<string, { features: string[] }> }).peers.values())
       peer.features = peer.features.filter((f) => f !== "agents/1");

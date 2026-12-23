@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { generalTasks, type Project, type Thread } from "@shared/types";
-import type { DesktopState } from "@shared/desktop";
+import { desktopName, type DesktopState } from "@shared/desktop";
 import { defaultAssistantHome } from "./assistantHome";
 import { ASSISTANT_ORDER, linkedNeeds, machines, ordered, organize, searchMacs, withAssistantOrder } from "./sidebarLayout";
 
@@ -39,6 +39,10 @@ it("orders assistants apart from projects and threads, without changing the defa
   for (const ids of [["a", "b", "c"], ["c", "b", "a"], ["c"]]) {
     expect(defaultAssistantHome(ordered(source, ids), { assistantProfiles: true })).toBe("b");
   }
+});
+it("names an unnamed linked computer without assuming a Mac", () => {
+  expect(desktopName({ device: "0123456789" })).toBe("Computer 01234567");
+  expect(machines([{ online: false, trustId: "t", device: "0123456789" } as DesktopState]).map(m => m.name)).toEqual(["This computer", "Computer"]);
 });
 it("restores reconnecting Macs in saved order and disambiguates only duplicate names", () => {
   const peer = (id: string) => ({ device: id, trustId: id, online: true, name: "Studio", directory: { projects, threads } } as DesktopState);

@@ -113,3 +113,7 @@ Closing a notification never answers it. Cinnamon also closes all of Nimis's not
 ## Music during read aloud
 
 Read aloud pauses whatever is playing through MPRIS (Spotify, Rhythmbox, VLC, a video in Firefox or Chrome) and afterwards resumes only what it paused. It uses `busctl`, which comes with systemd. Players without MPRIS keep playing, and one that stops instead of pausing (a live stream, say) stays stopped.
+
+## Not on Linux yet
+
+Some text still uses macOS names. **Show in Finder** opens your file manager, and the error for a blocked microphone points to macOS's System Settings.
