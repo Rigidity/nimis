@@ -24,6 +24,7 @@ import {
   type LucideIcon,
   Monitor,
   MonitorOff,
+  PanelLeft,
   Pencil,
   RotateCcw,
   Settings as SettingsIcon,
@@ -171,6 +172,8 @@ export interface PaletteInput {
   /** Settings' Assistant section, to set one up. */
   openAssistantSettings: () => void;
   openUsageHistory: () => void;
+  /** The sidebar, or null on a phone, where it can't be hidden. */
+  sidebar: { hidden: boolean; toggle: () => void } | null;
 }
 
 const OPEN_ICONS: Record<OpenTarget, LucideIcon> = { editor: SquareCode, terminal: SquareTerminal, finder: FolderOpen };
@@ -316,6 +319,10 @@ function goToItems(input: PaletteInput): PaletteItem[] {
   }
   items.push({ id: "settings", label: "Settings", keywords: ["preferences", "options"], icon: SettingsIcon, shortcut: "settings", focuses: true, run: input.openSettings });
   items.push({ id: "usage-history", label: "Usage history", keywords: ["cost", "spend", "limit", "plan"], icon: ChartColumn, focuses: true, run: input.openUsageHistory });
+  if (input.sidebar) {
+    const { hidden, toggle } = input.sidebar;
+    items.push({ id: "sidebar", label: hidden ? "Show sidebar" : "Hide sidebar", keywords: ["collapse", "expand", "toggle", "panel"], icon: PanelLeft, shortcut: "sidebar", run: toggle });
+  }
   items.push({
     id: "perf-monitor",
     label: perfMonitorEnabled() ? "Hide performance monitor" : "Show performance monitor",

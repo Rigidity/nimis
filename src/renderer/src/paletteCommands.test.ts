@@ -47,6 +47,7 @@ function input(patch: Partial<PaletteInput> = {}): PaletteInput {
     openSettings: vi.fn(),
     openAssistantSettings: vi.fn(),
     openUsageHistory: vi.fn(),
+    sidebar: { hidden: false, toggle: vi.fn() },
     ...patch,
   };
 }
@@ -63,6 +64,15 @@ describe("places to go", () => {
     item(i, "usage-history")!.run?.();
     expect(i.openUsageHistory).toHaveBeenCalled();
     expect(i.openSettings).not.toHaveBeenCalled();
+  });
+
+  it("include hiding or showing the sidebar, but not on a phone", () => {
+    const i = input();
+    expect(item(i, "sidebar")).toMatchObject({ label: "Hide sidebar", shortcut: "sidebar" });
+    item(i, "sidebar")!.run?.();
+    expect(i.sidebar!.toggle).toHaveBeenCalledOnce();
+    expect(item(input({ sidebar: { hidden: true, toggle: vi.fn() } }), "sidebar")?.label).toBe("Show sidebar");
+    expect(item(input({ sidebar: null }), "sidebar")).toBeUndefined();
   });
 
   it("include the performance monitor, off at first", () => {
@@ -269,6 +279,7 @@ describe("shortcutCommand", () => {
     const i = input({ currentThread: thread("a"), page: "mode", search: "zzz" });
     expect(shortcutCommand(i, "settings")?.id).toBe("settings");
     expect(shortcutCommand(i, "new-thread")?.id).toBe("new:p1");
+    expect(shortcutCommand(i, "sidebar")?.id).toBe("sidebar");
     expect(shortcutCommand(input({ defaultProjectId: null }), "new-thread")).toBeUndefined();
   });
 });

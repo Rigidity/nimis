@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { generalTasks, type Project, type Thread } from "@shared/types";
 import type { DesktopState } from "@shared/desktop";
 import { defaultAssistantHome } from "./assistantHome";
-import { ASSISTANT_ORDER, machines, ordered, organize, searchMacs, withAssistantOrder } from "./sidebarLayout";
+import { ASSISTANT_ORDER, linkedNeeds, machines, ordered, organize, searchMacs, withAssistantOrder } from "./sidebarLayout";
 
 const projects = [{ id: "repo", name: "demo" } as Project, generalTasks];
 const threads = ["one", "two"].map(id => ({ id, projectId: "repo", settledAt: null, snoozedUntil: null, createdAt: 10 } as Thread));
@@ -134,4 +134,16 @@ it("lists only a linked Mac's own projects, rows and decisions in its section", 
   const host = { ...linked, directory };
   expect(macSection({ remote: host, host }, undefined, local)).toEqual({ projects: [generalTasks], threads: [threads[0]], approvals: [{ id: "dir" }] });
   expect(foldedMacs({ "mac/t": true, "mac/u": false, "local/fold/x": true, "mac/local": true })).toEqual(["t", "local"]);
+});
+it("counts what waits on the user on linked Macs, from full directories and basic lists", () => {
+  const row = (id: string, patch: Partial<Thread>) => ({ ...threads[0], id, status: "idle", attentionAt: null, ...patch }) as Thread;
+  const full = { trustId: "full", device: "d1", online: true, name: "Full", directory: { projects, approvals: [{ id: "a1" }], tasks: {},
+    threads: [row("new", { attentionAt: 5 }), row("quiet", {}), row("asking", { status: "awaiting-approval", attentionAt: 5 })] } };
+  const basic = { trustId: "basic", device: "d2", online: true, name: "Basic" };
+  const macs = machines([full, basic] as unknown as DesktopState[]);
+  const limited = { basic: { view: { approvals: [{ id: "a2" }, { id: "a3" }] } } } as unknown as Parameters<typeof linkedNeeds>[1];
+  expect(linkedNeeds(macs, limited, () => false)).toBe(4);
+  // The thread in front of the user doesn't wait on them.
+  expect(linkedNeeds(macs, limited, (trustId, t) => trustId === "full" && t.id === "new")).toBe(3);
+  expect(linkedNeeds(machines([]), {}, () => false)).toBe(0);
 });

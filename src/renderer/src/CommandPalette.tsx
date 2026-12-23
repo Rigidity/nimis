@@ -45,6 +45,7 @@ export function CommandPalette(props: {
   /** Settings' Assistant section, to set one up. */
   openAssistantSettings: () => void;
   openUsageHistory: () => void;
+  sidebar: PaletteInput["sidebar"];
 }) {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState<Page | null>(null);
@@ -87,6 +88,7 @@ export function CommandPalette(props: {
     openSettings: props.openSettings,
     openAssistantSettings: props.openAssistantSettings,
     openUsageHistory: props.openUsageHistory,
+    sidebar: props.sidebar,
   };
   const groups = props.open ? paletteGroups(input) : [];
   const ids = groups.flatMap((g) => g.items.map((i) => i.id));

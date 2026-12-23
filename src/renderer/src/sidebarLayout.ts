@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { DesktopState } from "@shared/desktop";
-import type { ApprovalRequest, Project, Thread, SearchResult } from "@shared/types";
+import type { ApprovalRequest, Project, TaskCounts, Thread, SearchResult } from "@shared/types";
+import { waitingOnUser } from "./activity";
 import { liveResults } from "./searchView";
 import { projectLabels, sidebarGroups } from "./threadTree";
 
@@ -73,6 +74,22 @@ export function macSection(mac: { remote?: DesktopState; host?: DesktopState }, 
   const directory = mac.host?.directory;
   if (directory) return { projects: directory.projects, threads: directory.threads, approvals: directory.approvals };
   return { projects: null, threads: [], approvals: limited?.view?.approvals ?? [] };
+}
+
+/** What a section has waiting on the user: approvals to decide, and threads with something new. */
+export function sectionNeeds(section: { threads: Thread[]; approvals: ApprovalRequest[] }, tasks: Readonly<Record<string, TaskCounts>> | undefined, isSeen: (t: Thread) => boolean) {
+  return {
+    decisions: section.approvals.length,
+    unread: section.threads.filter(t => t.status !== "awaiting-approval" && waitingOnUser(t, isSeen, tasks?.[t.id])).length,
+  };
+}
+
+/** How much waits on the user across the linked Macs' sections. */
+export function linkedNeeds(macs: ReturnType<typeof machines>, limited: Record<string, Parameters<typeof macSection>[1]>, isSeen: (trustId: string, t: Thread) => boolean): number {
+  return macs.filter(m => m.remote).reduce((n, m) => {
+    const { decisions, unread } = sectionNeeds(macSection(m, limited[m.id], { projects: [], threads: [], approvals: [] }), m.host?.directory?.tasks, t => isSeen(m.id, t));
+    return n + decisions + unread;
+  }, 0);
 }
 
 /** A phone or browser using Remote access never receives directories, only the basic thread lists. */
