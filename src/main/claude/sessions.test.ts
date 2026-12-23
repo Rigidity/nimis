@@ -224,6 +224,17 @@ describe("reading a session", () => {
     expect(JSON.stringify(messages[1]).length).toBeLessThan(1000);
   });
 
+  it("leaves out a result whose call is missing or was cut", async () => {
+    const { messages, cut } = await read((s) => {
+      s.call("t1", "Read", {});
+      s.result("t1", "early");
+      s.result("t9", "stray");
+      for (let i = 0; i < HISTORY_LIMITS.messages - 2; i++) s.user(`n${i}`);
+    });
+    expect(cut).toBe(true);
+    expect(said(messages)[0]).toBe("user: n0");
+  });
+
   it("keeps the newest messages within the size limit", async () => {
     const text = "y".repeat(HISTORY_LIMITS.text);
     const count = Math.ceil(HISTORY_LIMITS.chars / text.length) + 5;

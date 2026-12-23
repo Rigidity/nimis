@@ -171,7 +171,15 @@ function newest(rows: Row[]): Pick<SessionHistory, "messages" | "cut"> {
     if (chars > HISTORY_LIMITS.chars) break;
     start--;
   }
-  return { messages: all.slice(start), cut: start > 0 };
+  // A result whose call was left out can't be shown, or checked for what other computers mustn't see.
+  const calls = new Set<string>();
+  const messages = all.slice(start).flatMap(({ at, message }): SessionHistory["messages"] => {
+    if (message.kind === "reply") for (const b of message.blocks) if (b.type === "tool") calls.add(b.id);
+    if (message.kind !== "tool-results") return [{ at, message }];
+    const results = message.results.filter((r) => calls.has(r.toolId));
+    return results.length ? [{ at, message: { ...message, results } }] : [];
+  });
+  return { messages, cut: start > 0 };
 }
 
 /** What the timeline shows of a transcript row: nothing for what Claude Code itself put in the conversation. */

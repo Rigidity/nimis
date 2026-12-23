@@ -109,6 +109,12 @@ it("never offers a copy that a refused rollback of an imported thread left, or t
   await expect(t.backend.rollbacks.run(thread.id, points[0]!.seq, preview.state)).rejects.toThrow("nothing was changed");
   expect(readdirSync(claude.folder(t.repo))).toHaveLength(3);
   expect(await t.offered()).toEqual([]);
+
+  const fork = await t.backend.createThread({ projectId: t.project.id, prompt: "Another way", workspace: "local", fork: { threadId: thread.id, seq: points[1]!.seq } });
+  await waitFor(() => t.statusOf(fork.id) === "idle", "the fork's turn");
+  const { sessionId } = t.thread(fork.id)!;
+  expect(sessionId).not.toBe(thread.sessionId);
+  expect(t.store.takenSessions()).toContain(sessionId);
 });
 
 it("shows a session whose folder is gone without importing it, until Git forgets the worktree", async () => {
