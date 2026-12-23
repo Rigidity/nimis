@@ -86,7 +86,7 @@ function Entry({ entry, first, thread, author, project, link, onOpen }: {
   return (
     <li className="flex items-start rounded-md hover:bg-accent/40">
       <details open={expanded} className="group min-w-0 flex-1 px-2 py-1.5">
-        <summary className="flex cursor-pointer list-none items-start gap-1 rounded-sm outline-hidden focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+        <summary className="flex cursor-pointer list-none items-start gap-1 rounded-sm [&::-webkit-details-marker]:hidden">
           <ChevronRight className="mt-0.5 size-3 shrink-0 text-muted-foreground group-open:rotate-90" />
           <span className="min-w-0 flex-1">
             <span className="block text-xs font-medium wrap-anywhere">{entry.action}</span>

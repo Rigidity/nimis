@@ -92,6 +92,8 @@ describe("the review queue", () => {
     t.store.updateThread(t.worker, { permissionMode: "plan" });
     await expect(edit(whole)).rejects.toThrow(/plan mode/);
     expect((await t.call(t.worker, "list_review_queue")).items).toHaveLength(MAX_REVIEW_ENTRIES);
+    await t.backend.settleThread(t.worker);
+    await expect(t.call(t.worker, "list_review_queue")).rejects.toThrow(/unavailable for this action/);
   });
 
   it("changes only when an agent or the user changes it", async () => {

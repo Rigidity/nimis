@@ -38,6 +38,10 @@ it("shows entries in the agents' order, whatever their PRs say, with the first o
 it("keeps an entry open or closed when others move around it", () => {
   held.state = true;
   expect(render([entry(2), entry(1)], [thread("a")]).match(/<details[^>]*>/g)!.map((d) => d.includes(" open"))).toEqual([true, true]);
+  // What's held follows the entry, not its place.
+  const list = ReviewList({ entries: [entry(2), entry(1)], threads: [], projects: [], onOpen() {} });
+  const keys = (node: ReactNode): (string | null)[] => Array.isArray(node) ? node.flatMap(keys) : !isValidElement(node) ? [] : typeof node.type === "function" ? [node.key] : keys((node.props as { children?: ReactNode }).children);
+  expect(keys(list)).toEqual(["2", "1"]);
 });
 
 it("offers only what an entry's thread has", () => {
