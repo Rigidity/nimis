@@ -37,9 +37,9 @@ With a PR open in **Changes**, select lines in its diff and choose where the com
 
 **Review on GitHub** opens the review: its line comments, a summary, and whether it comments, approves or requests changes. Everything is posted together from your `gh` login when you submit, or nothing is. You can't approve or request changes on your own PR.
 
-GitHub takes comments only on changed lines and the three around them. Nimis says so when you select others.
+GitHub takes comments only on changed lines and the three around them. Nimis says so when you select others. When GitHub doesn't show a file's diff, such as a very large one, Nimis can't tell, and GitHub may refuse the whole review.
 
-The review is saved on the device you write it on until it's posted, and stays if posting fails. If the connection drops before GitHub answers, submit it again: Nimis first checks whether GitHub has it from the earlier try, so it isn't posted twice. A review that wasn't finished is marked on the **Review on GitHub** button. **Discard review** drops it.
+The review is saved on the device you write it on until it's posted, and stays if posting fails. If the connection drops before GitHub answers, submit it again: Nimis first checks whether GitHub has it from the earlier try, and doesn't post it again if so. A review that wasn't finished is marked on the **Review on GitHub** button. **Discard review** drops it.
 
 If someone pushes while you're writing, your line comments still go on the commit you wrote them on. If a rebase or force push removed that commit from the PR, GitHub may refuse them: copy what you wrote, discard the review and add the comments again on the new lines. An approval has to be for the PR's latest commit, so refresh, look at the changes and choose **Approve** again. If you have an unfinished review of the PR on GitHub itself, submit or discard it there first.
 

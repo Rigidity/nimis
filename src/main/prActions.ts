@@ -1,6 +1,7 @@
 // Posting the user's review of a linked PR to GitHub, and merging it. Every action reads the PR first
 // and acts only on the commit the user was looking at. One whose answer got lost is looked up before
-// anything is sent again, so trying again can't post or merge twice.
+// anything is sent again, so trying again doesn't post or merge twice, unless GitHub takes the first
+// only after that look.
 
 import { type LineComment, MERGE_METHODS, type MergeMethod, type MergeOutcome, type MergeRequest, type PostedReview, type PrMergeStatus, type PrReview, REVIEW_EVENTS, type ReviewEvent, reviewProblem } from "@shared/prActions";
 import { type GitHubState, shortCommit } from "@shared/types";
@@ -261,7 +262,7 @@ export class PrActions {
     return answer;
   }
 
-  /** `tried` are the times this review was sent before without an answer, which GitHub may have. */
+  /** `tried` are earlier sends of this review that GitHub didn't confirm, refused ones too. It may have some. */
   submitReview(repo: string, number: number, given: PrReview, tried: PrReview[]): Promise<PostedReview> {
     return this.alone(repo, number, async () => {
       const review = checkReview(given);

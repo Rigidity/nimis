@@ -2324,7 +2324,8 @@ export interface NimisApi {
   prCheckLog(id: string, ref: string, check: string): Promise<import("./prDiscussion").CheckLog>;
   /**
    * Posts the user's review of a linked PR to GitHub, all of it or nothing. `tried` are earlier sends of
-   * it whose outcome isn't known: if GitHub has one of those, nothing is posted.
+   * it that GitHub didn't confirm, refused ones too: if it has one of those, nothing is posted, except
+   * that approving an older commit doesn't stop this approval.
    */
   submitPrReview(id: string, ref: string, review: import("./prActions").PrReview, tried: import("./prActions").PrReview[]): Promise<import("./prActions").PostedReview>;
   /** Whether a linked PR can merge, and how, asked of GitHub now. */

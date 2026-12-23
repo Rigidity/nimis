@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { type PrReview, reviewProblem } from "@shared/prActions";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
@@ -433,9 +434,11 @@ it("shows a PR merged from a settled thread, too", async () => {
 
 it("gives agents no tool to review or merge a PR", () => {
   expect(NIMIS_TOOL_NAMES.filter((name) => /merge|(^|_)review/.test(name))).toEqual([]);
+  // Nor another tool that does it.
+  expect(readFileSync(new URL("./mcp.ts", import.meta.url), "utf8")).not.toMatch(/submitPrReview|mergePr|stopPrAutoMerge|prActions/);
 });
 
-it("looks up earlier tries sent by the app before posting again", async () => {
+it("looks up earlier tries sent by the app before posting again, and merges as it asks", async () => {
   const t = await makeProject();
   const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
   t.github.put("octo/demo", { kind: "github-pr", number: 12, title: "Fees", state: "open", author: "dana" });
@@ -444,4 +447,6 @@ it("looks up earlier tries sent by the app before posting again", async () => {
   expect(await api.submitPrReview(id, "octo/demo#12", review(), [])).toMatchObject({ was: "posted" });
   expect(await api.submitPrReview(id, "octo/demo#12", review(), [review()])).toMatchObject({ was: "already" });
   expect(t.github.writes).toHaveLength(1);
+  expect(await api.mergePr(id, "octo/demo#12", { head: "c1", base: "main", method: "merge", auto: false })).toBe("merged");
+  expect(t.github.writes[1].did).toEqual({ head: "c1", method: "merge", auto: false });
 });

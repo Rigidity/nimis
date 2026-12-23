@@ -259,7 +259,7 @@ describe("what the panel shows", () => {
 
   it("merges into the branch and from the commit it showed", () => {
     const onMerge = vi.fn();
-    const status: PrMergeStatus = { head: "c1", base: "main", methods: ["squash"], queue: false, blocked: null, autoBlocked: null, auto: null, warnings: [] };
+    const status: PrMergeStatus = { head: "c1", base: "feature", methods: ["squash"], queue: false, blocked: null, autoBlocked: null, auto: null, warnings: [] };
     // Rendered by hand, to press its buttons without a page.
     const press = (label: string) => {
       let tree: unknown;
@@ -275,7 +275,7 @@ describe("what the panel shows", () => {
     };
     press("Merge into");
     press("Turn on auto-merge");
-    expect(onMerge.mock.calls).toEqual([[{ head: "c1", base: "main", method: "squash", auto: false }], [{ head: "c1", base: "main", method: "squash", auto: true }]]);
+    expect(onMerge.mock.calls).toEqual([[{ head: "c1", base: "feature", method: "squash", auto: false }], [{ head: "c1", base: "feature", method: "squash", auto: true }]]);
   });
 
   it("offers merging only for an open PR, and not while newer commits are unseen", () => {
