@@ -7,7 +7,7 @@ import { ASSISTANT_INSTRUCTIONS, CODING_PRESET_VERSION } from "@shared/assistant
 import { DesktopAttention, checkRules, eligible } from "./attentionDelivery";
 import { allowsAlert, completedAssistant, defaultAttentionRules, hiddenPreview, rulesFor } from "@shared/attention";
 import { AssistantIntegrations } from "./assistantIntegrations";
-import { withoutMentions } from "@shared/mentions";
+import { asPlainText, withoutMentions } from "@shared/mentions";
 import { isOrdinary } from "@shared/privacy";
 import { removeIncognitoLeftovers } from "./incognitoLeftovers";
 import { foldLegacyPrivateThreads } from "./privateFold";
@@ -43,6 +43,7 @@ import {
   checkCommand,
   isCompactCommand,
   isSlashCommand,
+  startsWithCompact,
   parsePermissionMode,
   upgradePermissionMode,
   PERMISSION_MODES,
@@ -426,7 +427,7 @@ function legacyPrReport(text: string, direct: boolean, attachments?: readonly un
 }
 
 function checkSteering(text: string): void {
-  if (isCompactCommand(text)) throw new Error("Cannot steer a compact command.");
+  if (startsWithCompact(text)) throw new Error("Cannot steer a compact command.");
   if (holdsPrWork(text) && !/^(stop|pause|hold|don[’\x27]t push)$/i.test(ownRequest(text))) throw new Error("Interrupt first for urgent stops.");
 }
 
@@ -3229,7 +3230,7 @@ export class Backend {
     if (current && current.projectId !== input.projectId) throw new Error("Worker role unavailable.");
     // Only the user's editor can explicitly clear a saved permission limit.
     // A role goes ahead of what the user types, but a thread wrote this one.
-    const draft = this.roleDraft({ ...input, text: withoutMentions(input.text), permissionMode: input.permissionMode ?? current?.permissionMode ?? null });
+    const draft = this.roleDraft({ ...input, text: asPlainText(input.text.trim()), permissionMode: input.permissionMode ?? current?.permissionMode ?? null });
     if (this.mustThread(self).permissionMode === "bypassPermissions") {
       this.saveRole(draft, current);
       return "Saved a shared worker role in bypass mode.";
@@ -5527,7 +5528,7 @@ export class Backend {
       const { sentAt, waitForWake, targetPr } = this.store.getQueued(messageId)?.origin ?? {};
       const body = change.text.trim();
       const text = targetPr ? "Target PR: " + targetPr + "\n" + body : body;
-      if (!body || isCompactCommand(body)) throw new Error("Supply nonempty message text without a compact command.");
+      if (!body || startsWithCompact(body)) throw new Error("Supply nonempty message text without a compact command.");
       this.checkUsageStop(target.provider, self);
       const correction = this.queuedAuthor(messageId)?.correction;
       // A sender on a paired desktop is never in this Mac's projects.
@@ -5540,8 +5541,8 @@ export class Backend {
       if (this.ownsQueuedMessage(self, item)) this.store.updateQueuedMessage(messageId, withSenderNote(correction ? checkedCorrection(text) : text, self), []);
       else if (!this.queueAuthors.has(messageId)) {
         // The user's own message stays theirs, attachments included, edited as they asked. The thread wrote
-        // the new text, so an @ in it isn't the user's mention.
-        this.store.updateQueuedMessage(messageId, withoutMentions(text), item.attachments);
+        // the new text, so an @ in it isn't the user's mention, nor a / their command.
+        this.store.updateQueuedMessage(messageId, asPlainText(text), item.attachments);
       } else {
         // Another thread's message or watch news becomes the editing thread's, so it isn't delivered under another name.
         this.forgetWatchNote(messageId);
@@ -5594,7 +5595,10 @@ export class Backend {
     } else {
       const saving = patch.text !== undefined || patch.attachments !== undefined;
       if (saving) {
-        const text = patch.text?.trim() ?? item.text;
+        // Unchanged text stays as it was, with the space that keeps a thread's rewrite plain text (see asPlainText).
+        // Text the user changed is theirs, and so is a command it starts with.
+        const edited = patch.text?.trim();
+        const text = edited === undefined || edited === item.text.trim() ? item.text : edited;
         if (isCompactCommand(text) && this.mustThread(item.threadId).provider === "codex") {
           checkCompactArguments(text, "codex", (patch.attachments ?? item.attachments).length > 0);
         }
@@ -5928,7 +5932,8 @@ export class Backend {
     // Interrupted work owns its original transcript until all inputs and approvals finish. A message
     // recovery sends again never reached the session, so it isn't interrupted work.
     const interrupted = recovered !== undefined && !this.store.userMessage(threadId, uuid);
-    const preserveSession = () => interrupted || isCompactCommand(text) || pendingFork();
+    const compact = isCompactCommand(text);
+    const preserveSession = () => interrupted || compact || pendingFork();
     // Refreshing closes the old session, including ambient dev servers.
     // Check here because approval cleanup can release the queue after turn-end.
     if (runner && this.deferredCatalogs.has(runner) && !this.inTurn(threadId)
@@ -6042,7 +6047,7 @@ export class Backend {
     const superseded = steer || inputs.some(holdsPrWork);
     // Keep the handoff pending through startup errors, /compact and a
     // restart between receiving the new session id and sending its input.
-    if (!this.continuityMessage.has(threadId) && !isCompactCommand(text)) {
+    if (!this.continuityMessage.has(threadId) && !compact) {
       const continuity = this.store.continuity(threadId);
       if (continuity?.pending) {
         const ahead = continueConversation(continuity.summary, this.assistantWatches(threadId), "", currentThread.assistant);
@@ -6058,7 +6063,7 @@ export class Backend {
       text = `${text}\n\n${GOAL_WORKER_NOTE}`;
       this.goalNotes.set(threadId, uuid);
     }
-    const workNotice = isCompactCommand(text) ? null : this.store.workNotice(threadId);
+    const workNotice = compact ? null : this.store.workNotice(threadId);
     if (this.inTurn(threadId)) {
       // Provider-initiated turns can have no corresponding pending input.
       this.deliveryLimits.set(threadId, { superseded: true, canReport: false });
@@ -6078,7 +6083,8 @@ export class Backend {
     // Only what the user typed themselves. A schedule's prompt can be a thread's, and so can part of a
     // queued message the user edited.
     if (stored?.fromUser) input.fromUser = true;
-    if (!isCompactCommand(text)) {
+    if (compact) input.compact = true;
+    else {
       const withdrawal = workNotice?.trimEnd() === text ? "" : workNotice ?? "";
       // Only live dispatch identifies the sender and delivery type. Never
       // infer it from a sender suffix, queued text or a recovered transcript.
@@ -6099,8 +6105,8 @@ export class Backend {
       if (origin) input.origin = NIMIS_NOTE + " " + origin;
       // @endprompt
       // When it was sent, so the agent can tell when something was asked. A resent message keeps its
-      // first time. Slash commands stay plain text, and a recovery nudge has no message of its own.
-      if (stored && !isSlashCommand(text)) input.sent = `${NIMIS_NOTE} ${sentNote(stored.sentAt, Date.now())}${messageRefs(stored.text).length ? ` ${QUOTES_NOTE}` : ""}`;
+      // first time. The user's slash commands stay plain text, and a recovery nudge has no message of its own.
+      if (stored && !(stored.fromUser && isSlashCommand(text))) input.sent = `${NIMIS_NOTE} ${sentNote(stored.sentAt, Date.now())}${messageRefs(stored.text).length ? ` ${QUOTES_NOTE}` : ""}`;
       input.preferences = (withdrawal + personal) || undefined;
     }
     runner.send(input, uuid, steer ? "next" : undefined);

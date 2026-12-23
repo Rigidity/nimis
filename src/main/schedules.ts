@@ -4,7 +4,7 @@ import type { RequestedFollowUp } from "./scheduleTools";
 import { isOrdinary } from "@shared/privacy";
 import { checkCommand, NO_PROJECT, needsAttention } from "@shared/types";
 import { FOLLOW_UP_FOR, withSenderNote } from "@shared/threadRefs";
-import { upgradePermissionMode, parsePermissionMode, isCompactCommand, permissionWithin, type PermissionMode } from "@shared/types";
+import { upgradePermissionMode, parsePermissionMode, startsWithCompact, permissionWithin, type PermissionMode } from "@shared/types";
 import { randomUUID } from "node:crypto";
 import { nextRun, nextRunOrError, pendingScheduleCheck, sameScheduleTask } from "@shared/schedule";
 import { EFFORT_LEVELS, type BackendEvent, type CreateThreadInput, type Schedule, type ScheduleInput, type ScheduledInput, type Thread } from "@shared/types";
@@ -194,7 +194,7 @@ export class Scheduler {
     const owner = this.owner(ownerId, input.projectId);
     if (input.threadId === null && "inbound" in owner && owner.inbound)
       throw new Error("Paired workers cannot delegate again. Ask the lead to create any additional threads.");
-    if (isCompactCommand(input.prompt)) throw new Error("Cannot schedule compaction.");
+    if (startsWithCompact(input.prompt)) throw new Error("Cannot schedule compaction.");
     const target = input.threadId === null ? undefined : this.host.getThread(input.threadId);
     if (input.threadId !== null && (!target || target.assistant || target.projectId !== input.projectId || target.settledAt !== null)) {
       throw new Error("Choose an active non-assistant thread in this project.");
@@ -508,10 +508,8 @@ export class Scheduler {
     if (when.kind === "once" && !(typeof when.at === "number" && Number.isFinite(when.at))) throw new Error("Pick a time to run it.");
     const binding = input.route === undefined ? undefined : this.assistantRoute(input, previous, delegation, rebind);
     const route = binding?.route;
-    if (when.kind === "idle" || route) {
-      if (!route) this.idleTarget(input);
-      if (isCompactCommand(prompt)) throw new Error("Cannot schedule compaction.");
-    }
+    if (when.kind === "idle" && !route) this.idleTarget(input);
+    if (startsWithCompact(prompt)) throw new Error("Cannot schedule compaction.");
     const name = input.name.trim() || ownWords(prompt).trim().split("\n")[0].slice(0, 60);
     const { projectId, threadId, workspace, permissionMode, effort } = input;
     const checked: Omit<ScheduleInput, "route"> & Pick<Schedule, "route"> & { briefing: boolean } = {
@@ -813,6 +811,8 @@ export class Scheduler {
   }
 
   private async start(s: Schedule, action?: "run"): Promise<Thread> {
+    // One saved by an older version.
+    if (startsWithCompact(s.prompt)) throw new Error("Cannot schedule compaction.");
     const delegation = this.store.scheduleDelegation(s.id);
     const recheck = () => {
       if (this.must(s.id).updatedAt !== s.updatedAt) throw new Error("Schedule changed during dispatch.");

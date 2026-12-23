@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { BROWSER_TOOL_PREFIX, type EffortLevel, type ForkOrigin, isCompactCommand, type PermissionMode, type PrStatus, type Thread } from "@shared/types";
+import { BROWSER_TOOL_PREFIX, type EffortLevel, type ForkOrigin, type PermissionMode, type PrStatus, type Thread } from "@shared/types";
 import { PATCH_TOOL } from "@shared/tools";
 import { CodexEvents } from "../main/codex/events";
 import { liveClaudeEvents } from "../main/claude/events";
@@ -127,7 +127,7 @@ export class FakeRunner implements AgentRunner {
   effort: EffortLevel;
   /** The model the fake was told to use; like effort, it doesn't change what the fake does. */
   model: string | null;
-  private queue: { text: string; uuid: string; priority?: "next" }[] = [];
+  private queue: { text: string; uuid: string; priority?: "next"; compact?: true }[] = [];
   private busy = false;
   private cancelTurn: (() => void) | null = null;
   private started = false;
@@ -184,7 +184,7 @@ export class FakeRunner implements AgentRunner {
     // Attached images read as "[image]", so the echo shows they arrived.
     const text = [...input.images.map(() => "[image]"), input.text].filter(Boolean).join("\n");
     this.lastContext = input.preferences;
-    this.queue.push({ text, uuid, priority });
+    this.queue.push({ text, uuid, priority, compact: input.compact });
     void this.drain();
   }
 
@@ -534,7 +534,7 @@ export class FakeRunner implements AgentRunner {
     void this.drain();
   }
 
-  private async turn(batch: { text: string; uuid: string }[]): Promise<void> {
+  private async turn(batch: { text: string; uuid: string; compact?: true }[]): Promise<void> {
     const text = batch.map((m) => m.text).join("\n");
     // Grows as steering messages are folded in.
     const uuids = batch.map((m) => m.uuid);
@@ -638,7 +638,7 @@ export class FakeRunner implements AgentRunner {
       const prTrigger = (Object.keys(PR_TRIGGERS) as (keyof typeof PR_TRIGGERS)[]).find((w) => lower.includes(w));
       const outsideTrigger = (Object.keys(OUTSIDE_TRIGGERS) as (keyof typeof OUTSIDE_TRIGGERS)[]).find((w) => lower.includes(w));
       if (lower.includes("bigcontext")) this.contextTokens = Math.max(this.contextTokens, 140_000);
-      if (isCompactCommand(lower)) {
+      if (batch[0]?.compact) {
         // Claude Code runs it as a command: no reply, only the compaction.
         await this.compact("manual", wait);
       } else if (ciTrigger) {

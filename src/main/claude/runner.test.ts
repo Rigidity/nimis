@@ -182,7 +182,7 @@ describe("ClaudeRunner", () => {
     const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
     const runner = new ClaudeRunner(thread, { onEvent: () => {}, requestApproval: vi.fn(), onExit: () => {}, nimis });
     expect(await runner.composerCommands()).toEqual([{ name: "inspect", description: "Inspect a change", argumentHint: "<number>" }]);
-    runner.send({ text: "/inspect 42", images: [] }, "user");
+    runner.send({ text: "/inspect 42", images: [], fromUser: true }, "user");
     expect((await session.prompt![Symbol.asyncIterator]().next()).value).toMatchObject({ message: { content: "/inspect 42" } });
     await runner.stop();
   });

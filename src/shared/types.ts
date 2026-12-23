@@ -1,6 +1,7 @@
 // Types shared by the main process, the preload bridge and the renderer.
 
 import type { OpenTarget } from "./openIn";
+import { parseSenderNote } from "./threadRefs";
 import { type ModelChoice, type ProviderId, providerLabel } from "./providers";
 import type { ScheduleWhen } from "./schedule";
 import type { ThemeChoice, ThemeState } from "./theme";
@@ -2549,9 +2550,16 @@ export type SetupEnv = Record<(typeof SETUP_ENV)[number], string>;
 /** The message that has Claude Code compact the conversation, as typing it in the terminal would. */
 export const COMPACT_COMMAND = "/compact";
 
-/** Whether a message is Claude Code's /compact command, with or without instructions for the summary after it. */
+/** Whether text starts with /compact, whoever wrote it. */
+export const startsWithCompact = (text: string) => /^\/compact(\s|$)/.test(text.trim());
+
+/**
+ * Whether a message is Claude Code's /compact command, with or without instructions for the summary after it.
+ * One another thread wrote never is: only the user and Nimis's own compact action can compact. Takes the
+ * message as it's stored, before anything (attached files, say) is added after its sender note.
+ */
 export function isCompactCommand(text: string | null | undefined): boolean {
-  return !!text && /^\/compact(\s|$)/.test(text.trim());
+  return !!text && startsWithCompact(text) && !parseSenderNote(text.trim());
 }
 
 /** Whether a message reads as a slash command ("/review", "/plugin:cmd args"), not a path like "/Users/me/app.ts". */
