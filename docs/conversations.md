@@ -51,7 +51,7 @@ Going back to a version that had private threads shows the unanswered ones there
 
 ## Hiding the sidebar
 
-Select the sidebar button at the top left of the window, or press ⌘B (Ctrl+B on Linux), to hide the sidebar and give its space to the conversation. The same button and shortcut bring it back at the width it had. Each window's device remembers this for itself. While the sidebar is hidden, **needs you** in the top bar still counts this computer's threads, and a dot on the button means something is waiting on a linked device. On a phone the sidebar already has a screen of its own, so there's no button.
+Select the sidebar button at the top left (by the window controls on a Mac, beside the sidebar elsewhere), or press ⌘B (Ctrl+B on Linux), to hide the sidebar and give its space to the conversation. The same button and shortcut bring it back at the width it had. Each window's device remembers this for itself. While the sidebar is hidden, **needs you** in the top bar still counts this computer's threads, and a dot on the button means something is waiting on a linked device. On a phone the sidebar already has a screen of its own, so there's no button.
 
 ## Performance recordings
 

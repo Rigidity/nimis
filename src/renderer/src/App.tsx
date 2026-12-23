@@ -1486,7 +1486,7 @@ export function App() {
       <Profiler id="sidebar" onRender={onProfilerRender}>
       <aside
         id={SIDEBAR_ID}
-        // Hidden, it's moved out of view at its own size, not `display: none`, so it keeps its scroll position.
+        // Hidden, it's moved out of view at its own size, so the list keeps its scroll position in every browser.
         className={cn("relative flex shrink-0 flex-col border-r bg-sidebar sidebar-panel text-sidebar-foreground select-none", sidebarHidden.hidden && "invisible", narrow && "w-full border-r-0", narrow && showMain && "hidden")}
         style={narrow ? undefined : { width: sidebar.width, marginLeft: sidebarHidden.hidden ? -sidebar.width : undefined }}
       >
@@ -1767,14 +1767,14 @@ export function App() {
       */}
       {!narrow && (
         <div
-          className="drag fixed inset-x-0 top-[env(safe-area-inset-top)] z-10 flex h-8 items-center justify-end gap-2 bg-background page-strip pr-[calc(0.75rem+env(safe-area-inset-right))]"
+          className="drag fixed inset-x-0 top-[env(safe-area-inset-top)] z-10 flex h-8 items-center justify-end gap-2 bg-background page-strip pr-[calc(0.5rem+env(safe-area-inset-right))]"
           // Elsewhere there are no window controls to clear, so the sidebar runs to the top and the strip starts beside it.
           style={isMac ? undefined : { left: sidebarHidden.hidden ? 0 : sidebar.width }}
         >
           {isMac && !sidebarHidden.hidden && <span className="pointer-events-none absolute inset-y-0 left-[env(safe-area-inset-left)] -z-10 border-r bg-sidebar sidebar-strip" style={{ width: sidebar.width }} />}
           <SidebarToggle sidebar={sidebarHidden} linkedNeeds={linkedNeeds(macs, pair.limited, (trustId, id) => focused && view.kind === "peer" && view.trustId === trustId && !view.create && view.id === id)} />
           {/* Scrolls sideways when there's no room, rather than pushing the toggle over the sidebar. */}
-          <div className="flex h-full min-w-0 items-center gap-2 overflow-x-auto pl-1 whitespace-nowrap [scrollbar-width:none] *:shrink-0">{topStrip}</div>
+          <div className="flex h-full min-w-0 items-center gap-2 overflow-x-auto px-1 whitespace-nowrap [scrollbar-width:none] *:shrink-0">{topStrip}</div>
         </div>
       )}
 

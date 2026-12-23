@@ -49,7 +49,7 @@ export function useSidebarHidden(narrow: boolean) {
     toggle: () => {
       if (narrow) return;
       // Focus inside the sidebar would be lost with it.
-      if (!hidden && document.getElementById(SIDEBAR_ID)?.contains(document.activeElement)) button.current?.focus();
+      if (!hidden && document.activeElement?.closest(`#${SIDEBAR_ID}`)) button.current?.focus();
       setSaved(!hidden);
       saveSidebarHidden(localStorage, !hidden);
     },
@@ -62,7 +62,7 @@ export function useSidebarHidden(narrow: boolean) {
  * linked desktops (`linkedNeeds`) are only in the sidebar, so while it's hidden the button marks them.
  */
 export function SidebarToggle({ sidebar, linkedNeeds, mac = isMac }: {
-  sidebar: Pick<ReturnType<typeof useSidebarHidden>, "hidden" | "toggle" | "button">;
+  sidebar: ReturnType<typeof useSidebarHidden>;
   linkedNeeds: number;
   mac?: boolean;
 }) {
@@ -78,8 +78,8 @@ export function SidebarToggle({ sidebar, linkedNeeds, mac = isMac }: {
           aria-label={needs ? `Sidebar, ${needs}` : "Sidebar"}
           aria-expanded={!hidden}
           aria-controls={SIDEBAR_ID}
-          // On a Mac it sits right of the window's controls.
-          className={cn("relative mr-auto text-muted-foreground pointer-coarse:size-8", mac ? "ml-20" : "ml-2")}
+          // On a Mac it sits right of the window's controls. Elsewhere it clears a phone's camera cutout.
+          className={cn("relative mr-auto text-muted-foreground pointer-coarse:size-8", mac ? "ml-20" : "ml-[calc(0.5rem+env(safe-area-inset-left))]")}
           onClick={toggle}
         >
           <PanelLeft className="size-4" />

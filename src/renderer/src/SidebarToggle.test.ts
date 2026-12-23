@@ -38,7 +38,7 @@ describe("useSidebarHidden", () => {
     storage = memoryStorage();
     inSidebar = false;
     vi.stubGlobal("localStorage", storage);
-    vi.stubGlobal("document", { activeElement: {}, getElementById: (id: string) => (id === "sidebar" ? { contains: () => inSidebar } : null) });
+    vi.stubGlobal("document", { activeElement: { closest: (selector: string) => (selector === "#sidebar" && inSidebar ? {} : null) } });
   });
   afterEach(() => vi.unstubAllGlobals());
 

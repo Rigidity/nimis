@@ -129,7 +129,7 @@ describe("the UI's colors", () => {
     const surfaces = ["background", "card", "popover", "muted", "accent", "secondary", "input", "sidebar", "sidebar-accent", "primary", "destructive-button"];
     expect([...new Set(used("bg").filter(({ match }) => !surfaces.includes(match[1])).map((f) => f.where))].sort()).toEqual([
       // Dots, bars and dividers with no text on them, and the page's color on the text's: a tooltip and the stop button.
-      "ActivitySummary.tsx: bg-info", "CodexHistoryView.tsx: bg-info", "ComposerSend.tsx: bg-foreground",
+      "ActivitySummary.tsx: bg-info", "CodexHistoryView.tsx: bg-info", "ComposerSend.tsx: bg-foreground", "SidebarToggle.tsx: bg-info",
       ...Array.from({ length: 9 }, (_, i) => `Storage.tsx: bg-chart-${i + 1}`),
       "Timeline.tsx: bg-border", "UsageMeter.tsx: bg-destructive", "UsageMeter.tsx: bg-foreground", "UsageMeter.tsx: bg-warning",
       "components/ui/command.tsx: bg-border", "components/ui/context-menu.tsx: bg-border", "components/ui/dropdown-menu.tsx: bg-border",
