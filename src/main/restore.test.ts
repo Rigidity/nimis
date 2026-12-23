@@ -624,8 +624,9 @@ describe("after writing the files failed partway", { timeout: 60_000 }, () => {
     t.write(".gitignore", "conf.json\nkeys\n");
     t.write("keys", "secret\n");
     await t.plan(then, async (p, env) => {
-      await apply(t.path, env, p);
-      expect(t.read("conf.json")).toBe("then\n");
+      expect(names(p)).toEqual(["added conf.json"]);
+      // Git was stopped once it had written that, before its index.
+      t.write("conf.json", "then\n");
       expect(await putBack(t.path, env, p)).toBe(true);
     });
     expect(existsSync(t.at("conf.json"))).toBe(false);

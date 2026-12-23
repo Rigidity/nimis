@@ -508,6 +508,8 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     const id = await t.start(write("a.txt", "one\n"));
     await t.turn(id, (cwd) => void commit(cwd, "b.txt", "b\n", "Add b"));
     await t.rollBack(id, t.points(id)[0].seq);
+    // A turn that fails may not have got it across.
+    await t.turn(id, undefined, "fail");
     await t.backend.switchProvider(id, { provider: "codex", model: MODELS.codex });
     await t.turn(id, undefined, "go on");
     expect(t.sent.at(-1)).toMatch(/rolled this thread back to here[\s\S]*Add b[\s\S]*moved from Claude[\s\S]*go on$/);
