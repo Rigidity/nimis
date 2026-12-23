@@ -24,7 +24,7 @@ export interface ReviewDraft {
   comments: DraftComment[];
   /** The commit on show when the user chose to approve, so it's never another one they approve. */
   approves: string | null;
-  /** What was sent without hearing that GitHub took it. It may have, so it's looked up before anything is posted. */
+  /** Every send GitHub didn't confirm, refused ones too. Some may have arrived, so they're looked up before anything is posted. */
   tried: PrReview[];
   /** Set once an earlier try turns out to be on GitHub, but not as the draft is now: its page there. */
   found: string | null;

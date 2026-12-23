@@ -373,6 +373,8 @@ esac`);
     expect(ok.sent()).toEqual({ query: expect.stringMatching(/^mutation\(\$input: MergePullRequestInput!\) \{ mergePullRequest\(/), variables: { input: { pullRequestId: "PR_1", expectedHeadOid: "c1", mergeMethod: "SQUASH" } } });
     await ok.gh.merge("PR_1", { head: "c1", method: null, auto: true });
     expect(ok.sent()).toEqual({ query: expect.stringMatching(/^mutation\(\$input: EnablePullRequestAutoMergeInput!\) \{ enablePullRequestAutoMerge\(/), variables: { input: { pullRequestId: "PR_1", expectedHeadOid: "c1" } } });
+    await ok.gh.merge("PR_1", { head: "c1", method: "rebase", auto: true });
+    expect(ok.sent()).toMatchObject({ variables: { input: { mergeMethod: "REBASE" } } });
     await ok.gh.stopAutoMerge("PR_1");
     expect(ok.sent()).toEqual({ query: expect.stringContaining("disablePullRequestAutoMerge("), variables: { input: { pullRequestId: "PR_1" } } });
     // GraphQL refuses with a 200, and gh can exit with 0 or 1.

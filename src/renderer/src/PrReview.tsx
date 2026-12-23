@@ -83,7 +83,7 @@ export function ReviewComposer({ pr, onPosted, onClose }: { pr: ShownPr; onPoste
         </div>
         <Button size="xs" variant="ghost" onClick={onClose}>Hide</Button>
       </div>
-      {draft.head !== null && draft.head !== viewed && draft.event !== "approve" && <p className="text-warning">New commits were pushed since you wrote these comments. They’ll go on {shortCommit(draft.head)}, the commit you wrote them on, and GitHub may show them as outdated.</p>}
+      {draft.head !== null && draft.head !== viewed && draft.event !== "approve" && <p className="text-warning">New commits were pushed since you wrote these comments. They’ll go on {shortCommit(draft.head)}, the commit you wrote them on, and GitHub may show them as outdated. If that commit is gone from the PR, such as after a rebase, GitHub may refuse them.</p>}
       {draft.comments.map((c, i) => (
         <div key={i} className="space-y-1">
           <div className="flex items-start gap-2">

@@ -86,10 +86,15 @@ const plain = (body: string) => body.replace(/\r\n?/g, "\n").trim();
  */
 export function findPosted(reviews: OwnReview[], review: PrReview): { url: string; stands: boolean } | undefined {
   const comment = (path: string, line: number | null, body: string) => JSON.stringify([path, line, plain(body)]);
-  const ours = new Set(review.comments.map((c) => comment(c.path, c.end.line, c.body)));
+  const ours = review.comments.map((c) => comment(c.path, c.end.line, c.body));
+  // Each of ours counts once, so two alike aren't taken for two that differ.
+  const holds = (theirs: OwnReview["comments"], left = [...ours]) => theirs.every((c) => {
+    const at = left.indexOf(comment(c.path, c.line, c.body));
+    return at >= 0 && left.splice(at, 1).length > 0;
+  });
   const at = reviews.findLastIndex((r) =>
     (r.event === review.event || (r.event === "dismissed" && review.event !== "comment")) && r.head === review.head && plain(r.body) === plain(review.body) &&
-    r.total === review.comments.length && r.comments.every((c) => ours.has(comment(c.path, c.line, c.body))));
+    r.total === ours.length && holds(r.comments));
   if (at < 0) return undefined;
   const stands = review.event === "comment" || (reviews[at].event === review.event && reviews.slice(at + 1).every((r) => r.event === "comment" || r.event === review.event));
   return stands || review.comments.length ? { url: reviews[at].url, stands } : undefined;

@@ -4,6 +4,7 @@ import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { makeProject, waitFor } from "../test/helpers";
 import { createHandlers } from "./api";
 import { FakeSpeech } from "../sandbox/fakeSpeech";
+import { NIMIS_TOOL_NAMES } from "./mcp";
 import { checkReview, findPosted, type OwnReview, parseMergeStatus, parseOwnReviews, PrActions, refusal, reviewPayload } from "./prActions";
 
 const line = (n: number, side: "old" | "next" = "next") => ({ side, line: n });
@@ -146,7 +147,8 @@ describe("PrActions", () => {
     github.put("o/r", { kind: "github-pr", number: 1, title: "Fees", state: "open", author: "dana", ...item });
     return { github, prs: new PrActions(github, () => {}, 0), post: vi.spyOn(github, "postReview"), merge: vi.spyOn(github, "merge") };
   };
-  const now = { head: "c1", base: "main", method: "squash" as const, auto: false };
+  // Not the repository's default method, which is squash.
+  const now = { head: "c1", base: "main", method: "merge" as const, auto: false };
   const status = (more: object) => ({ status: { head: "c1", checks: null, failed: [], running: 0, review: null, unresolved: 0, conflicts: false, ...more } });
 
   it("finds a review whose answer got lost instead of posting it again", async () => {
@@ -194,6 +196,15 @@ describe("PrActions", () => {
       expect(await t.prs.submitReview("o/r", 1, moved, [first, moved])).toMatchObject({ was: "older" });
       expect(t.github.writes).toHaveLength(1);
     }
+  });
+
+  it("doesn't take two comments alike for two that differ", async () => {
+    const t = setup();
+    const [same, other] = ["Same", "Other"].map((body) => ({ path: "a.ts", start: line(4), end: line(4), body }));
+    const [first, second] = [review({ comments: [same, same] }), review({ comments: [same, other] })];
+    await t.prs.submitReview("o/r", 1, first, []);
+    expect(await t.prs.submitReview("o/r", 1, second, [second])).toMatchObject({ was: "posted" });
+    expect(await t.prs.submitReview("o/r", 1, first, [first])).toMatchObject({ was: "already" });
   });
 
   it("approves a newer commit though an older one's approval arrived after all", async () => {
@@ -267,7 +278,7 @@ describe("PrActions", () => {
     const t = setup();
     expect(await t.prs.merge("o/r", 1, now)).toBe("merged");
     expect(await t.prs.merge("o/r", 1, now)).toBe("merged");
-    expect(t.merge.mock.calls).toEqual([["o/r#1", { head: "c1", method: "squash", auto: false }]]);
+    expect(t.merge.mock.calls).toEqual([["o/r#1", { head: "c1", method: "merge", auto: false }]]);
     // Also when asked twice at once.
     const both = setup();
     expect(await Promise.all([both.prs.merge("o/r", 1, now), both.prs.merge("O/R", 1, now)])).toEqual(["merged", "merged"]);
@@ -309,7 +320,7 @@ describe("PrActions", () => {
       dark.github.failWith = new Error("offline");
       throw new Error("timed out");
     });
-    await expect(dark.prs.merge("o/r", 1, now)).rejects.toThrow("couldn’t check whether it went through");
+    await expect(dark.prs.merge("o/r", 1, now)).rejects.toThrow("couldn’t check whether it went through. Trying again checks first.");
   });
 
   it("turns auto-merge on while checks run, and off again", async () => {
@@ -319,7 +330,7 @@ describe("PrActions", () => {
     expect((await t.prs.mergeStatus("o/r", 1)).auto).toBe("auto-merge");
     await t.prs.stopAutoMerge("o/r", 1);
     await t.prs.stopAutoMerge("o/r", 1);
-    expect(t.github.writes.map((w) => w.did)).toEqual([{ head: "c1", method: "squash", auto: true }, "stop"]);
+    expect(t.github.writes.map((w) => w.did)).toEqual([{ head: "c1", method: "merge", auto: true }, "stop"]);
     // Turned on from one device and off from another at once: the last one counts.
     await Promise.all([t.prs.merge("o/r", 1, { ...now, auto: true }), t.prs.stopAutoMerge("o/r", 1)]);
     expect((await t.prs.mergeStatus("o/r", 1)).auto).toBeNull();
@@ -377,6 +388,8 @@ it("acts only on PRs the thread links, and shows what came of it", async () => {
   await expect(t.backend.submitPrReview("elsewhere", ref, review(), [])).rejects.toThrow();
   expect(t.github.writes).toEqual([]);
   await t.backend.addLink(id, "https://github.com/octo/demo/pull/12", "reviewing");
+  // So it's the review that updates the link, not the first look at a new one.
+  await waitFor(() => !!t.backend.getThread(id)?.links[0].pr, "the link's first look");
   await t.backend.submitPrReview(id, ref, review({ event: "approve" }), []);
   await waitFor(() => t.backend.getThread(id)?.links[0].pr?.review === "approved", "the link to show the approval");
   expect((await t.backend.prDiscussion(id, ref)).threads[0]).toMatchObject({ path: "a.ts", line: 4, startLine: 3 });
@@ -393,6 +406,10 @@ it("shows a PR merged from a settled thread, too", async () => {
   await t.backend.settleThread(id);
   await t.backend.mergePr(id, "octo/demo#12", { head: "c1", base: "main", method: "squash", auto: false });
   expect(t.backend.getThread(id)).toMatchObject({ settledAt: expect.any(Number), links: [{ state: "merged" }] });
+});
+
+it("gives agents no tool to review or merge a PR", () => {
+  expect(NIMIS_TOOL_NAMES.filter((name) => /merge|(^|_)review/.test(name))).toEqual([]);
 });
 
 it("looks up earlier tries sent by the app before posting again", async () => {
