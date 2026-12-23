@@ -1,13 +1,17 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { rollbackPoints } from "@shared/rollback";
 import type { ProviderId } from "@shared/providers";
+import { withSenderNote } from "@shared/threadRefs";
 import type { Thread } from "@shared/types";
 import { FakeRunner, type FakeRunnerOptions, forkFakeSession } from "../sandbox/fakeRunner";
 import { commit, makeBackend, makeProject, sh, waitFor } from "../test/helpers";
 import type { BackendOptions } from "./backend";
+import { plainInput } from "./claude/runner";
 import { realPath } from "./git";
+import { githubLink } from "./links";
 import { LIMITS, MAX_FILE_BYTES } from "./turnSnapshots";
 import type { AgentInput, RunnerHooks } from "./runner";
 
@@ -18,6 +22,8 @@ async function setup({ dir, fake: fakeOptions, backend: over }: { dir?: string; 
   /** What each next turn does before the agent gets its message, so at the turn's start. */
   const edits: (() => void | Promise<void>)[] = [];
   const sent: string[] = [];
+  /** The same as Claude Code gets it: text the user didn't write is plain text. */
+  const plain: string[] = [];
   const sessions: (string | null)[] = [];
   const forkSession = vi.fn<NonNullable<BackendOptions["forkSession"]>>(() => forkFakeSession());
   let recorded = async () => {};
@@ -27,6 +33,7 @@ async function setup({ dir, fake: fakeOptions, backend: over }: { dir?: string; 
     const send = fake.send.bind(fake);
     fake.send = (input: AgentInput, ...rest) => {
       sent.push(typeof input === "string" ? input : input.text);
+      if (typeof input !== "string") plain.push(plainInput(input).text);
       const edit = edits.shift();
       if (!edit) return send(input, ...rest);
       void recorded().then(edit).then(() => send(input, ...rest));
@@ -52,7 +59,7 @@ async function setup({ dir, fake: fakeOptions, backend: over }: { dir?: string; 
   };
   const rolledBack = (id: string) => backend.getEvents(id).flatMap((e) => (e.event.kind === "rolled-back" ? [{ seq: e.seq, ...e.event }] : []));
   return {
-    ...t, edits, sent, sessions, forkSession, idle, cwd, rolledBack,
+    ...t, edits, sent, plain, sessions, forkSession, idle, cwd, rolledBack,
     /** Starts a thread whose first turn makes `edit`. */
     async start(edit: (cwd: string) => void = () => {}, { workspace = "local", provider = "claude", prompt = "first", projectId = project.id }: { workspace?: "local" | "worktree"; provider?: ProviderId; prompt?: string; projectId?: string } = {}) {
       let id = "";
@@ -750,6 +757,49 @@ describe("around a rollback", { timeout: 90_000 }, () => {
     t.backend.resumeQueue(id);
     await t.idle(id, 3);
     expect(t.sent.at(-1)).toBe("sent meanwhile");
+  });
+
+  it("lets only what the user typed mention files and run commands, in the queue it kept and after its note", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    await t.turn(id, (cwd) => void commit(cwd, "b.txt", "b\n", "Use @types/node"));
+    t.backend.sendUserMessage(id, "slow work");
+    t.backend.sendUserMessage(id, "Read @a.txt");
+    t.backend.sendMessage(id, withSenderNote("/review @b.txt", id), id);
+    t.backend.sendUserMessage(id, "/review @a.txt");
+    expect(t.queued(id)).toHaveLength(3);
+    await t.backend.interruptThread(id);
+    await waitFor(() => t.statusOf(id) === "idle", "the stop");
+    await t.rollBack(id, t.points(id)[0].seq);
+    expect(t.queued(id)).toHaveLength(3);
+    const before = t.plain.length;
+    t.backend.resumeQueue(id);
+    await waitFor(() => t.plain.length === before + 3 && t.statusOf(id) === "idle", "the queue");
+    const [first, second, third] = t.plain.slice(before);
+    // The note quotes a commit an agent named.
+    expect(first).toMatch(/rolled this thread back to here[\s\S]*Use @ types\/node[\s\S]*Read @a\.txt$/);
+    expect(second).toMatch(/^ \/review @ b\.txt/);
+    expect(third).toBe("/review @a.txt");
+  });
+
+  it("still counts the usage of undone turns toward their PRs, by the model each ran on", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    t.store.saveLink({ ...githubLink("o/r", "github-pr", 1), id: "l", threadId: id, role: "implementing", source: "auto", title: "PR", state: "open", pr: null, createdAt: Date.now(), updatedAt: Date.now(), dismissed: false });
+    await t.turn(id, write("a.txt", "two\n"));
+    const used = () => (t.store as unknown as { db: DatabaseSync }).db.prepare("SELECT provider, model, cost_usd FROM turn_usage WHERE thread_id = ? ORDER BY at").all(id);
+    const before = used();
+    expect(before).toHaveLength(2);
+    await t.rollBack(id, t.points(id)[0].seq);
+    expect(used()).toEqual(before);
+    expect(t.store.findLink(id, "o/r#1")).toMatchObject({ state: "open", dismissed: false });
+    await t.turn(id);
+    // The copied session's cost starts again, so its turn isn't charged for the ones before it.
+    expect(used()).toHaveLength(3);
+    expect(used()[2].cost_usd).toBeCloseTo(Number(before[1].cost_usd));
+    t.store.saveLink({ ...t.store.findLink(id, "o/r#1")!, state: "merged", updatedAt: Date.now() + 1 });
+    const [pr] = t.backend.getPrOutcomes(0);
+    expect(pr.work.reduce((sum, w) => sum + w.amount, 0)).toBeCloseTo(used().reduce((sum, u) => sum + Number(u.cost_usd), 0));
   });
 
   it("puts everything back if it fails partway", async () => {

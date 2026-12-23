@@ -137,6 +137,19 @@ it("lists a turn by its message as a linked desktop sees it, even when the start
   expect(view.turns(open.id, all)).toEqual(all);
 });
 
+it("says where a thread was rolled back to as its turns are listed", async () => {
+  const { store, view, secret, open } = await fixture();
+  const uuid = randomUUID();
+  store.appendEvent(open.id, { kind: "user", fromNimis: true, uuid, text: `From Nimis: the work that you were waiting for is over in thread ${secret.id}.` });
+  const { seq } = store.appendEvent(open.id, { kind: "turn-end", ok: true, answers: [uuid] } as ThreadEvent);
+  const back = store.appendEvent(open.id, { kind: "rolled-back", to: seq, prompt: store.turnPrompt(open.id, seq) });
+  expect(view.event(back).event).toMatchObject({ prompt: `From Nimis: ${HIDDEN_NOTE}`, to: seq });
+  const undone = store.appendEvent(open.id, { kind: "rolled-back", to: back.seq - 1, prompt: null, undo: true });
+  expect(view.event(undone)).toEqual(undone);
+  store.updateThread(secret.id, { hideFromComputers: false });
+  expect(view.event(back)).toEqual(back);
+});
+
 it("takes a hidden thread out of tool calls, answers, errors and references", async () => {
   const { backend, store, view, seen, secret, open } = await fixture();
   const call = (id: string, name: string, input: Record<string, unknown>) => seen({ kind: "reply", blocks: [{ type: "tool", id, name, input }] });
