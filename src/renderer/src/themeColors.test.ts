@@ -51,10 +51,13 @@ describe("the UI's colors", () => {
     const theirs = readdirSync(streamdown).filter((f) => f.endsWith(".js")).flatMap((f) => readFileSync(join(streamdown, f), "utf8").match(/[\w:-]*\btext-[a-z-]+\/\d+/g) ?? []);
     expect(theirs).toContain("before:text-muted-foreground/50");
     expect(theirs.filter((name) => !covered(name))).toEqual([]);
-    const seeThrough = found(/(?<![\w-])(?:[^\s"'`:]+:)*opacity-(\d+)\b/g).filter(({ match }) => !["0", "100"].includes(match[1]) && !/disabled/.test(match[0]) && !covered(match[0]));
+    // A row being dragged may be half see-through: `cn(…, dragging === id && "opacity-50")`, only while the drag's condition holds.
+    const whileDragged = ({ input, index }: RegExpMatchArray) =>
+      /,\s*(?:drag\?\.dragging|dragging(?:\?\.\w+)? === (?!null|undefined)[\w."]+)(?: && [\w.]+ === [\w."]+)* && "$/.test(input!.slice(0, index)) && input!.startsWith('opacity-50"', index);
+    const seeThrough = found(/(?<![\w-])(?:[^\s"'`:]+:)*opacity-(\d+)\b/g).filter(({ match }) => !["0", "100"].includes(match[1]) && !/disabled/.test(match[0]) && !covered(match[0]) && !whileDragged(match));
     expect(seeThrough.map((f) => f.where).sort()).toEqual([
-      // Rows being dragged, and icons that only repeat what's beside them.
-      "App.tsx: opacity-50", "App.tsx: opacity-50", "App.tsx: opacity-50", "QueuePanel.tsx: opacity-50", "components/ui/command.tsx: opacity-50", "components/ui/select.tsx: opacity-50",
+      // Icons that only repeat what's beside them.
+      "App.tsx: opacity-50", "components/ui/command.tsx: opacity-50", "components/ui/select.tsx: opacity-50",
     ]);
     const rings = found(/(?<![\w-])[^\s"'`]*focus-visible[^\s"'`]*:(?:ring|outline)-[a-z]+\/\d+/g).filter(({ match }) => !covered(match[0]));
     expect(rings.map((f) => f.where)).toEqual([]);
@@ -226,7 +229,7 @@ describe("the built-in Light", () => {
       "ActivitySummary.tsx: text-muted-foreground/50", "ActivitySummary.tsx: text-muted-foreground/50", "ThreadStatusIcon.tsx: text-muted-foreground/45",
     ]);
     const seeThrough = found(/(?<![\w-])(?:[^\s"'`:]+:)*opacity-(\d+)\b/g).filter(({ match }) => !["0", "50", "100"].includes(match[1]) && !/disabled/.test(match[0]) && !solid.has(match[0]));
-    // The X that closes a dialog or sheet. (At 50 are rows being dragged and icons, as listed above.)
+    // The X that closes a dialog or sheet. (Those at 50 are checked for custom themes, above.)
     expect(seeThrough.map((f) => f.where).sort()).toEqual(["components/ui/dialog.tsx: opacity-70", "components/ui/sheet.tsx: opacity-70"]);
     reads("a dimmed row", mix(colors["sidebar-foreground"], colors["sidebar-accent"], 0.6), colors["sidebar-accent"]);
   });
