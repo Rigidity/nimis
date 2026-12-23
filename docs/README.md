@@ -9,9 +9,9 @@ Start with the [README](../README.md) for what Nimis is and how to get going. Th
 | [Appearance](appearance.md) | Light, Dark and custom themes, background images, a different theme on a phone, and how text stays readable |
 | [Voice](voice.md) | Hands-free conversations, read aloud and Even G2 glasses |
 | [Pull requests, issues and watches](github.md) | Linked issues and PRs, Commit & PR from the thread header, what merged PRs took, re-reviews, automatic conflict resolution, PR watches, attention modes and snoozing |
-| [Linked Macs](linked-devices.md) | Linking Macs, trust and removal, continuing threads across Macs |
+| [Linked computers](linked-devices.md) | Linking computers, trust and removal, continuing threads across computers |
 | [Beads tasks](beads.md) | Setting up Beads, access levels and manual sync |
 | [Installing on macOS](install-macos.md) | Signing identity, installing, upgrading and rollback |
-| [Nimis on Linux](linux.md) | Prerequisites, installing the AppImage, updates and rollback, running from a checkout and linking with Macs |
+| [Nimis on Linux](linux.md) | Prerequisites, installing the AppImage, updates and rollback, running from a checkout and linking with other computers |
 | [Nimis MCP tools for agents](agent-tools.md) | Thread permissions, schedules, build slots, thread inspection, snoozing and the embedded browser tools |
 | [Development](development.md) | Commands, the browser sandbox, prompts and local usage measurement |

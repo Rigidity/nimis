@@ -42,6 +42,6 @@ describe("DevServerChips", () => {
     vi.stubGlobal("location", { hostname: "nimis.example.ts.net" });
     const html = render([5173]);
     expect(html).not.toContain("<button");
-    expect(html).toContain("(on the Mac)");
+    expect(html).toContain("(on the computer running Nimis)");
   });
 });

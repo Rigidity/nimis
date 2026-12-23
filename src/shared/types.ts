@@ -1008,7 +1008,7 @@ export const MAX_REMOTE_DOWNLOAD_BYTES = 32 * 1024 * 1024;
 
 /** Throws, saying why, if a file of `size` bytes is too big to open from afar (see MAX_REMOTE_DOWNLOAD_BYTES). */
 export function checkRemoteDownload(name: string, size: number): void {
-  if (size > MAX_REMOTE_DOWNLOAD_BYTES) throw new Error(`${name} is too big to open from here: files over ${MAX_REMOTE_DOWNLOAD_BYTES / 1024 ** 2} MB open only on the Mac.`);
+  if (size > MAX_REMOTE_DOWNLOAD_BYTES) throw new Error(`${name} is too big to open from here: files over ${MAX_REMOTE_DOWNLOAD_BYTES / 1024 ** 2} MB open only on the computer running Nimis.`);
 }
 
 /** How many bytes base64 data decodes to. */
@@ -2615,7 +2615,7 @@ export function checkCompactArguments(trimmed: string, provider: ProviderId, fil
 export function checkCommand(text: string, provider: ProviderId, session: boolean, files: boolean) {
   const trimmed = text.trim();
   if (/^\/(model|clear)(?:\s|$)/.test(trimmed)) {
-    throw new Error("Select the command in the / menu on the owning Mac. New sessions are available only for an idle assistant.");
+    throw new Error("Select the command in the / menu on the owning computer. New sessions are available only for an idle assistant.");
   }
   if (!isCompactCommand(trimmed)) return;
   if (!session) throw new Error("Start the conversation before compacting it.");

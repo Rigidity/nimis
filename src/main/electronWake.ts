@@ -48,7 +48,7 @@ export const createWakeAlarm = (speak: (phrase: string) => Promise<Uint8Array>) 
         const messages = requests.map((r) => r.thread + "\n" + r.message).join("\n\n");
         const status = audioFailed
           ? `Sound failed. ${linux ? "Check the sound output, and that paplay is installed. " : ""}Retrying in a few seconds.`
-          : test ? "No phone notification. Press Escape to stop." : "Repeats until stopped. Check your Mac’s sound output if silent.";
+          : test ? "No phone notification. Press Escape to stop." : "Repeats until stopped. Check your computer’s sound output if silent.";
         const script = `document.getElementById("messages").textContent = ${JSON.stringify(messages)};
           document.getElementById("status").textContent = ${JSON.stringify(status)};`;
         if (script === previous) return;

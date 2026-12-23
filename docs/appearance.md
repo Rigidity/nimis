@@ -12,7 +12,7 @@ Ask the assistant or any thread for a theme, such as “make Nimis look like a f
 
 A phone shows the same theme as the computer it's connected to, and picking one on either changes both. To give a phone its own, open **Settings → Appearance** on the phone and turn on **Use a different theme on this device** first. The phone remembers its last theme, so it opens in it even before the computer answers.
 
-Linked Macs each have their own themes.
+Linked computers each have their own themes.
 
 ## Readability
 

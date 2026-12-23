@@ -281,7 +281,7 @@ export function PhoneNotificationsCard({ topic, token, hours, invalidHours, onTo
         id="quiet-hours"
         title="Phone quiet hours"
         description="Save routine updates for one recap. Decisions still come through, except those only a GitHub update led to. Approved wake alarms always do."
-        details="Uses your Mac’s local time. A Focus catch-up waits for both quiet hours and Focus to end. Changing or clearing the topic discards pending updates."
+        details="Uses your computer’s local time. A Focus catch-up waits for both quiet hours and Focus to end. Changing or clearing the topic discards pending updates."
       >
         <Checkbox id="quiet-hours" checked={hours.enabled} onCheckedChange={v => onHours({ ...hours, enabled: v === true })} />
       </SettingRow>
@@ -289,7 +289,7 @@ export function PhoneNotificationsCard({ topic, token, hours, invalidHours, onTo
         <div className="grid grid-cols-2 gap-3 border-t px-4.5 py-3">
           {(["start", "end"] as const).map(key => (
             <label key={key} className="min-w-0 space-y-1 text-sm">
-              {key === "start" ? "Start" : "End"} (Mac time)
+              {key === "start" ? "Start" : "End"} (computer time)
               <Input type="time" aria-invalid={invalidHours} value={hours[key]} onChange={e => onHours({ ...hours, [key]: e.target.value })} />
             </label>
           ))}
@@ -315,7 +315,7 @@ const copy = (text: string) =>
 function phoneAddress(state: RemoteAccessState, path: string): { address: string; known: boolean } {
   // A phone can't reach the Mac's loopback address: then it's tailscale serve's, which nimis doesn't know.
   const known = state.bind === "tailnet" && !!state.url;
-  return { address: `${known ? state.url : "https://<your Mac's tailscale serve address>"}${path}`, known };
+  return { address: `${known ? state.url : "https://<your computer's tailscale serve address>"}${path}`, known };
 }
 
 /**
@@ -404,7 +404,7 @@ function RemoteTokenCard({ kind, title, intro, details, warning, tokenLabel, set
           </div>
           <div>
             {setup(state)}
-            <p className="mt-1.5 text-xs text-muted-foreground">Use the address your phone reaches Nimis at: your Mac's tailscale serve address, or the Tailnet address remote access shows.</p>
+            <p className="mt-1.5 text-xs text-muted-foreground">Use the address your phone reaches Nimis at: your computer's tailscale serve address, or the Tailnet address remote access shows.</p>
           </div>
         </div>
       )}

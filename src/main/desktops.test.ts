@@ -32,7 +32,7 @@ it("distinguishes LAN pairing failures in each direction and retries discovered 
   // Each selected address points back to the sender, whose certificate must be rejected.
   const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(AbortSignal.abort(new DOMException("", "TimeoutError")));
   try {
-    await expect(pair()).rejects.toThrow(/^LAN pairing failed to the inviting Mac\. Last attempt timed out\.$/);
+    await expect(pair()).rejects.toThrow(/^LAN pairing failed to the inviting computer\. Last attempt timed out\.$/);
   } finally {
     timeout.mockRestore();
   }
@@ -48,14 +48,14 @@ it("distinguishes LAN pairing failures in each direction and retries discovered 
   expect(y.state().lan.discovered).toEqual([]);
   browser.emit("up", { ...service, txt: { id: randomUUID() } });
   const certificate = "Could not verify the certificate. Check the selected LAN addresses and use a fresh invitation.";
-  await expect(pair()).rejects.toThrow(new Error("LAN pairing failed to the inviting Mac. " + certificate));
+  await expect(pair()).rejects.toThrow(new Error("LAN pairing failed to the inviting computer. " + certificate));
   expect(old.stop).toHaveBeenCalled();
   expect(browser).not.toBe(old);
   old.emit("up", service);
   expect(y.state().lan.discovered).toEqual([]);
   y.lan["found"].set(x.state().id, first);
-  await expect(y.ui({ op: "pair", invite: invite! })).rejects.toThrow(/back to this Mac.*No LAN address/);
-  await expect(pair()).rejects.toThrow(new Error("LAN pairing failed back to this Mac. " + certificate));
+  await expect(y.ui({ op: "pair", invite: invite! })).rejects.toThrow(/back to this computer.*No LAN address/);
+  await expect(pair()).rejects.toThrow(new Error("LAN pairing failed back to this computer. " + certificate));
   expect(x.state().device).toBeUndefined();
   expect(y.state().device).toBeUndefined();
   x.lan["found"].set(y.state().id, second);
@@ -73,13 +73,13 @@ it("keeps raw LAN errors out of pairing messages", async () => {
     for (const [code, reason] of [
       ["EPERM", "Permission denied. Check Local Network access for Nimis."],
       ["ECONNREFUSED", "Connection refused. Check that Nimis is listening on port 4781."],
-      ["CERT_NOT_YET_VALID", "Check the certificate dates and both Macs’ clocks."],
-      ["UNKNOWN", "No valid response. Check the LAN address selected on each Mac."],
-      ["INVALID_JSON", "Invalid reply from the LAN address. Check that both Macs are running compatible versions."],
+      ["CERT_NOT_YET_VALID", "Check the certificate dates and both computers’ clocks."],
+      ["UNKNOWN", "No valid response. Check the LAN address selected on each computer."],
+      ["INVALID_JSON", "Invalid reply from the LAN address. Check that both computers are running compatible versions."],
     ]) {
       const error = code === "INVALID_JSON" ? new SyntaxError("private detail") : new Error("private detail");
       post.mockRejectedValueOnce(Object.assign(error, { code }));
-      await expect(y.ui({ op: "pair", invite: invite! })).rejects.toThrow(new Error("LAN pairing failed to the inviting Mac. " + reason));
+      await expect(y.ui({ op: "pair", invite: invite! })).rejects.toThrow(new Error("LAN pairing failed to the inviting computer. " + reason));
     }
   } finally {
     post.mockRestore();
@@ -91,7 +91,7 @@ it("distinguishes LAN-only invitations from invitations with a working fallback"
   const first = x.state().lan.addresses[0];
   const lan = await x.ui({ op: "invite", local: "", remote: "", address: first });
   await y.ui({ op: "lan", enabled: false, discovery: false });
-  await expect(y.ui({ op: "pair", invite: lan.invite! })).rejects.toThrow(/LAN is disabled on this Mac/);
+  await expect(y.ui({ op: "pair", invite: lan.invite! })).rejects.toThrow(/LAN is disabled on this computer/);
   await y.ui({ op: "lan", enabled: true, discovery: false });
   const mixed = await x.ui({
     op: "invite",
@@ -1395,7 +1395,7 @@ for (const role of ["assistant", "ordinary"])
     await x.poll();
     expect(await call("watch_thread", { threadId: assistant.id, events: ["finished"] })).toMatchObject({ error: true, text: expect.stringMatching(/can't watch the assistant/) });
 
-    // An older peer fails cleanly instead of falling back to this Mac.
+    // An older peer fails cleanly instead of falling back to this computer.
     // (Group hellos are encrypted, so drop the feature as an older hello would leave it out.)
     for (const peer of (x as unknown as { peers: Map<string, { features: string[] }> }).peers.values())
       peer.features = peer.features.filter((f) => f !== "agents/1");
@@ -1480,7 +1480,7 @@ it("refuses paired agents on view-only legacy pairs on both sides", async () => 
   const peer = [...(x as unknown as { peers: Map<string, unknown> }).peers.values()][0];
   const send = (x as unknown as { send(p: unknown, channel: string, body: unknown): Promise<unknown> }).send.bind(x);
   await expect(send(peer, "human", { op: "agent", device: y.state().id, request: { kind: "send", id: worker.id, text: "hi",
-    sender: { thread: lead.id, permissionMode: "auto" } } })).rejects.toThrow(/View only on the owning Mac/);
+    sender: { thread: lead.id, permissionMode: "auto" } } })).rejects.toThrow(/View only on the owning computer/);
   expect(b.backend.getEvents(worker.id).some((e) => e.event.kind === "user" && e.event.text.includes("hi"))).toBe(false);
 });
 
@@ -3001,7 +3001,7 @@ it("keeps waiting for a slow clone on a paired desktop, clones once after a lost
   peer.features = features;
   const host = [...(y as unknown as { peers: Map<string, { host: { control: boolean } }> }).peers.values()][0].host;
   host.control = false;
-  expect(await add()).toEqual({ error: true, text: "View only on the owning Mac." });
+  expect(await add()).toEqual({ error: true, text: "View only on the owning computer." });
   host.control = true;
   expect(b.backend.listProjects()).toHaveLength(1);
 

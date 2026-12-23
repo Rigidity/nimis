@@ -163,9 +163,9 @@ export function PendingApproval({ request, who }: { request: ApprovalRequest; wh
   else if (request.agentId && generic) who = "Sub-agent";
   const questions = questionsIn(request.toolName, request.input);
   const owner = useContext(Owner);
-  if (request.assistantProposal) return owner ? <p>Review assistant settings on the Mac that owns this thread or a phone paired with it.</p>
+  if (request.assistantProposal) return owner ? <p>Review assistant settings on the computer that owns this thread or a phone paired with it.</p>
     : <AssistantSettingsReview key={request.id} id={request.id} />;
-  if (request.roleProposal) return owner ? <p>Review this role on the Mac that owns this thread or a phone paired with it.</p>
+  if (request.roleProposal) return owner ? <p>Review this role on the computer that owns this thread or a phone paired with it.</p>
     : <RoleReview key={request.id} id={request.id} proposal={request.roleProposal} />;
   const form = questions ? <QuestionForm request={request} questions={questions} who={who} /> : <Approval request={request} who={who} />;
   return owner ? <fieldset className="min-w-0" disabled={owner.disabled}>{form}</fieldset> : form;
@@ -917,7 +917,7 @@ const ItemList = memo(function ItemList({
         const card = describeInput(item);
         const restored = item.restored && <div className="pb-0.5 text-muted-foreground">Returned to the queue</div>;
         const attachments = item.attachments && (ctx.remote
-          ? <span className="text-xs text-muted-foreground">Attachments on paired Mac · {item.attachments.length}</span>
+          ? <span className="text-xs text-muted-foreground">Attachments on the paired computer · {item.attachments.length}</span>
           : <AttachmentList threadId={ctx.threadId} attachments={item.attachments} large className="ml-auto justify-end" />);
         if (card?.kind === "notice") return (
           <NoticeCard key={item.key} seq={item.key} at={item.at} sentAt={item.sentAt} text={item.text} heading={card.heading} warning={card.warning}>
