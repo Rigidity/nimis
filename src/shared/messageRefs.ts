@@ -47,8 +47,14 @@ function clip(text: string, max: number): string {
   return `${text.slice(0, end).replace(/[\ud800-\udbff]$/, "").trimEnd()}…`;
 }
 
+/**
+ * Quoted text, to send as plain text to any provider: Codex takes a $ before a name for one of the user's
+ * own skills wherever it is, and an @ that starts a link's text for a plugin, so those get a space too.
+ */
+const plain = (text: string) => withoutMentions(text).replace(/\$(?=[\w:-])|(?<=\[)@(?=\w)/g, "$& ");
+
 /** On one line, without the quotation marks that end a title or an excerpt. */
-const oneLine = (text: string) => withoutMentions(text.replace(/[“”]/g, '"').replace(/\s+/g, " ").trim());
+const oneLine = (text: string) => plain(text.replace(/[“”]/g, '"').replace(/\s+/g, " ").trim());
 
 const source = (ref: MessageRef) => `${ref.author} in “${oneLine(ref.title)}”, ${ref.sent}`;
 const place = (ref: MessageRef) => `(Nimis thread ${ref.threadId}, seq ${ref.seq})]`;
@@ -60,7 +66,7 @@ export function referenceText(ref: MessageRef): string {
 
 /** What a reply to a message starts with: whose it is and where, then the quote. */
 export function replyBlock(ref: MessageRef): string {
-  const quoted = withoutMentions(clip(ref.text.replace(/\r\n?/g, "\n").trim(), REPLY_CHARS));
+  const quoted = plain(clip(ref.text.replace(/\r\n?/g, "\n").trim(), REPLY_CHARS));
   return `[Replying to ${source(ref)} ${place(ref)}\n${quoted.split("\n").map((line) => `> ${line}`.trimEnd()).join("\n")}`;
 }
 

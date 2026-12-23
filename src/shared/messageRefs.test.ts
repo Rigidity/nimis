@@ -60,6 +60,17 @@ it("sends quoted text and titles as plain text, leaving the user's own mentions 
   expect(message.match(/(?<![!-~])@[^\s@]+/g)).toEqual(["@README.md"]);
 });
 
+it("sends skill and plugin names in quotes as plain text, leaving the user's own alone", () => {
+  const quoted = { ...ref, title: "$plan", text: "Use $deploy, `$deploy` or a=$deploy\n[$x](/s/SKILL.md) [@x](plugin://x) for $5 or ${x}" };
+  expect(replyBlock(quoted)).toContain("> Use $ deploy, `$ deploy` or a=$ deploy\n> [$ x](/s/SKILL.md) [@ x](plugin://x) for $ 5 or ${x}");
+  for (const text of [referenceText(quoted), replyBlock(quoted), shortQuotes(replyBlock(quoted))]) {
+    expect(text).toContain("in “$ plan”");
+    expect(text).not.toMatch(/\$[\w:-]|\[@\w/);
+  }
+  const message = `${replyBlock(quoted)}\n\nRun $deploy on ${referenceText(quoted)}`;
+  expect(message.match(/\$[\w:-]+/g)).toEqual(["$deploy"]);
+});
+
 it("tells a message's own words from what it quotes", () => {
   const message = `${replyBlock(ref)}\n\nSee ${referenceText(ref)} too`;
   expect(messageRefs(message)).toEqual([ref, ref]);
