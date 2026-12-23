@@ -425,8 +425,10 @@ export function PairedConversation({
         return;
       }
     }
-    const message = drafts.trimmed(key);
-    if (message.plainNames && !current?.acceptsPlainNames && (kind === "queue" || kind === "send" || kind === "steer")) {
+    const message = kind === "queue" || kind === "send" || kind === "steer"
+      ? drafts.forDesktop(key, thread?.provider, current?.acceptsPlainNames)
+      : { text: draft };
+    if (!message) {
       toast.error("Update Nimis on " + machine + " to send this suggested answer.");
       return;
     }
@@ -598,7 +600,7 @@ export function PairedConversation({
                 className="max-h-40"
                 value={draft}
                 disabled={sending}
-                onChange={(e) => write(e.target.value)}
+                onChange={(e) => write(e.target.value, undefined, e.target.selectionStart)}
               />
               <div className="flex flex-wrap justify-end gap-2">
                 {busy && (

@@ -233,3 +233,29 @@ it("keeps identical names separate when the draft changes and honors a picker ch
   store.set(key, "Why $docs ", 4);
   expect(store.trimmed(key)).toStrictEqual({ text: "Why $docs" });
 });
+
+it("keeps the name on the surviving line when either occurrence is deleted", () => {
+  const store = new DraftStore(() => undefined);
+  const key = threadDraftKey("t");
+  for (const answer of ["$docs — Yes", "$docs"]) {
+    store.set(key, "$docs");
+    const both = store.withAnswer(key, answer);
+    store.save(key, both);
+    store.set(key, answer, undefined, 0);
+    expect(store.trimmed(key)).toEqual({ text: answer, plainNames: [0] });
+    store.save(key, both);
+    store.set(key, "$docs", undefined, 5);
+    expect(store.trimmed(key)).toStrictEqual({ text: "$docs" });
+  }
+});
+
+it("uses the linked desktop's supported message format", () => {
+  const store = new DraftStore(() => undefined);
+  const key = threadDraftKey("t");
+  store.set(key, "$mine");
+  expect(store.forDesktop(key, "codex")).toStrictEqual({ text: "$mine" });
+  store.save(key, store.withAnswer(key, "$docs"));
+  expect(store.forDesktop(key, "codex")).toBeUndefined();
+  expect(store.forDesktop(key, "claude")).toStrictEqual({ text: "$mine\n$docs" });
+  expect(store.forDesktop(key, "codex", true)).toEqual({ text: "$mine\n$docs", plainNames: [6] });
+});

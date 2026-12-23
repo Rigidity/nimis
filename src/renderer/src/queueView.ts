@@ -1,4 +1,6 @@
-import type { ThreadQueue } from "@shared/types";
+import { splitReply } from "@shared/messageRefs";
+import { plainNames } from "@shared/plainNames";
+import type { QueuedMessage, ThreadQueue } from "@shared/types";
 
 /** What the queue's header says it will do next. `busy`: waiting on setup or a turn. */
 export function queueHint(queue: ThreadQueue, busy: boolean, canSend = true): { text: string; tone: "muted" | "warning" } {
@@ -32,4 +34,12 @@ export function editHold(edit: OpenEdit | null, queue: ThreadQueue | null | unde
   if (!open) return { claimed, closed: true, takenOver: false };
   const closed = claimed && open.editor !== editor;
   return { claimed, closed, takenOver: closed && open.editor !== null };
+}
+
+/** The queue editor separates the reply block from the editable text. */
+export function queueDraft(item: QueuedMessage) {
+  const { block, text } = splitReply(item.text);
+  const offset = item.text.length - text.length;
+  const names = item.origin?.plainNames ?? (item.fromUser ? [] : plainNames(item.text));
+  return { quote: block, text, plainNames: names.filter(pos => pos >= offset).map(pos => pos - offset) };
 }

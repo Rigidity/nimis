@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { QueuedMessage, ThreadQueue } from "@shared/types";
-import { editHold, queueHint } from "./queueView";
+import { replyBlock } from "@shared/messageRefs";
+import { editedNames, joinMessage } from "@shared/plainNames";
+import { editHold, queueDraft, queueHint } from "./queueView";
 
 const item = (patch: Partial<QueuedMessage> = {}): QueuedMessage => ({ id: "m", threadId: "t", text: "hi", attachments: [], position: 1, createdAt: 0, editor: null, sending: false, ...patch });
 const queue = (items: QueuedMessage[], paused: string | null = null): ThreadQueue => ({ threadId: "t", items, paused });
@@ -63,4 +65,15 @@ describe("editHold", () => {
     expect(editHold(null, opened, "me")).toEqual({ claimed: false, closed: false, takenOver: false });
     expect(editHold(edit(), undefined, "me").closed).toBe(false);
   });
+});
+
+it("edits repeated names beside a queued reply and keeps the remaining occurrence", () => {
+  const quote = replyBlock({ threadId: "t", seq: 1, text: "hello", title: "t", sent: "now", author: "Claude" });
+  const text = quote + "\n\n$docs\n$docs";
+  const draft = queueDraft(item({ text, fromUser: true, origin: { plainNames: [text.lastIndexOf("$")] } }));
+  expect(draft).toEqual({ quote, text: "$docs\n$docs", plainNames: [6] });
+  expect(editedNames(draft, "$docs", 5)).toEqual([]);
+  const remaining = { text: "$docs", plainNames: editedNames(draft, "$docs", 0) };
+  expect(joinMessage([quote, remaining]).plainNames).toEqual([quote.length + 2]);
+  expect(queueDraft(item({ text })).plainNames).toEqual([0, 6]);
 });

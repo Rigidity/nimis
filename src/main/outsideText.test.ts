@@ -430,3 +430,19 @@ it("keeps the names the user supplies in a role and in the assignment", async ()
     expect(t.names(made)).toEqual(name.startsWith("Mine") ? ["$docs", "$extra", "$mine"] : ["$extra", "$mine"]);
   }
 });
+
+it("keeps the corresponding name when saving several queue edits together", async () => {
+  const t = await fixture();
+  await t.backend.updateSettings({ providers: ["claude", "codex"] });
+  const id = await t.start("hello", codex);
+  t.backend.sendUserMessage(id, "slow");
+  const mixed = joinMessage([{ text: "Use $docs" }, "Why $docs? — Yes"], "\n");
+  for (const text of ["Please\n" + mixed.text + " thanks", "Please\nUse $docs", "Why $docs? — Yes"]) {
+    t.backend.sendUserMessage(id, mixed.text, [], false, mixed.plainNames);
+    const item = t.backend.getQueue(id).items.at(-1)!;
+    t.backend.updateQueuedMessage(item.id, { editor: "w", text });
+    expect(t.store.listQueue(id).at(-1)?.origin?.plainNames).toEqual(text.includes("Why") ? [text.lastIndexOf("$")] : []);
+    t.backend.updateQueuedMessage(item.id, { editor: "w", text: "  $docs $docs ", plainNames: [8] });
+    expect(t.store.listQueue(id).at(-1)).toMatchObject({ text: "$docs $docs", origin: { plainNames: [6] } });
+  }
+});

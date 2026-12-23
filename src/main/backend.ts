@@ -5839,7 +5839,8 @@ export class Backend {
           let origin = item.origin;
           if (text !== item.text && (origin?.plainNames || text.includes("$"))) {
             const names = origin?.plainNames ?? (item.fromUser ? [] : plainNames(item.text));
-            origin = { ...origin, plainNames: editedNames({ text: item.text, plainNames: names }, text) };
+            const offset = patch.text ? patch.text.length - patch.text.trimStart().length : 0;
+            origin = { ...origin, plainNames: patch.plainNames?.map(pos => pos - offset) ?? editedNames({ text: item.text, plainNames: names }, text) };
           }
           this.store.updateQueuedMessage(id, text, attachments, changed, origin);
           // Apply only changed instructions.

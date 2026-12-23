@@ -11,10 +11,11 @@ import { cn } from "@/lib/utils";
 import { cancelStaged, inlineBytesOf, pendingUploads, totalProgress, type UploadProgress } from "./attachmentFiles";
 import { UploadProgressLine, useOpenRef } from "./ComposerAttachments";
 import { AttachmentList } from "./Attachments";
-import { editHold, type OpenEdit, queueHint } from "./queueView";
+import { editHold, type OpenEdit, queueDraft, queueHint } from "./queueView";
 import { type DropPlace, moveId } from "./reorder";
 import { useThreadQueue } from "./state";
-import { joinReply, splitReply } from "@shared/messageRefs";
+import { splitReply } from "@shared/messageRefs";
+import { editedNames, joinMessage } from "@shared/plainNames";
 import { ReplyQuote, TextWithRefs } from "./MessageRefs";
 
 /**
@@ -27,7 +28,7 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
   /** Names this panel's editor to the backend, so only it can let go of a message it holds. */
   const [editor] = useState(() => crypto.randomUUID());
   /** The message open in this panel's editor, with its draft. The message it replies to (`quote`) is kept apart from its text. */
-  const [editing, setEditing] = useState<(OpenEdit & { quote: string; text: string; attachments: AttachmentInput[] }) | null>(null);
+  const [editing, setEditing] = useState<(OpenEdit & { quote: string; text: string; plainNames: number[]; attachments: AttachmentInput[] }) | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
   const [drop, setDrop] = useState<{ id: string; place: DropPlace } | null>(null);
   const items = queue?.items ?? [];
@@ -76,8 +77,7 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
   const startEditing = (m: QueuedMessage) => {
     // One editor at a time: opening another lets the first go as it was.
     if (editing && editing.id !== m.id) run(release(editing.id));
-    const { block, text } = splitReply(m.text);
-    setEditing({ id: m.id, quote: block, text, attachments: m.attachments, claimed: false, openedWith: queue });
+    setEditing({ id: m.id, ...queueDraft(m), attachments: m.attachments, claimed: false, openedWith: queue });
     window.nimis.updateQueuedMessage(m.id, { editor, editing: true }).catch((err: unknown) => {
       setEditing((e) => (e?.id === m.id ? null : e));
       onError(err);
@@ -92,8 +92,8 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
   const saveEditing = () => {
     if (!editing || (!editing.text.trim() && !editing.attachments.length)) return;
     const { id } = editing;
-    const text = joinReply(editing.quote, editing.text);
-    window.nimis.updateQueuedMessage(id, { editor, text, attachments: editing.attachments }).then(
+    const message = joinMessage([editing.quote, editing]);
+    window.nimis.updateQueuedMessage(id, { editor, text: message.text, plainNames: message.plainNames ?? [], attachments: editing.attachments }).then(
       () => setEditing((e) => (e?.id === id ? null : e)),
       onError,
     );
@@ -189,7 +189,7 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
                 onRemoveQuote={() => setEditing((e) => e && { ...e, quote: "" })}
                 text={editing.text}
                 attachments={editing.attachments}
-                onChange={(text) => setEditing((e) => e && { ...e, text })}
+                onChange={(text, cursor) => setEditing((e) => e && { ...e, text, plainNames: editedNames(e, text, cursor) })}
                 onAttachmentsChange={(update) => setEditing((e) => (e?.id === editing.id ? { ...e, attachments: update(e.attachments) } : e))}
                 onSave={saveEditing}
                 onCancel={cancelEditing}
@@ -324,7 +324,7 @@ function QueueEditor({
   onRemoveQuote: () => void;
   text: string;
   attachments: AttachmentInput[];
-  onChange: (text: string) => void;
+  onChange: (text: string, cursor: number) => void;
   onAttachmentsChange: (update: (attachments: AttachmentInput[]) => AttachmentInput[]) => void;
   onSave: () => void;
   onCancel: () => void;
@@ -445,7 +445,7 @@ function QueueEditor({
         autoFocus
         className="max-h-24 min-h-14 bg-background text-sm md:max-h-60"
         value={text}
-        onChange={(e) => onChange(e.target.value)}
+        onChange={(e) => onChange(e.target.value, e.target.selectionStart)}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
         onFocus={(e) => e.currentTarget.setSelectionRange(e.currentTarget.value.length, e.currentTarget.value.length)}

@@ -1,4 +1,5 @@
 import { editedNames, joinMessage, type MessageText } from "@shared/plainNames";
+import type { ProviderId } from "@shared/providers";
 import { applyPresets, type PromptTemplate, type ComposerChoices } from "@shared/templates";
 import { EFFORT_LEVELS, NO_PROJECT, upgradePermissionMode, PERMISSION_MODES } from "@shared/types";
 import { useCallback, useSyncExternalStore } from "react";
@@ -112,6 +113,13 @@ export class DraftStore {
     return message.plainNames?.length ? { text, plainNames: message.plainNames.map(pos => pos - offset) } : { text };
   }
 
+  /** Older desktops take only text. A marked Codex draft needs a newer owner. */
+  forDesktop(key: string, provider: ProviderId | undefined, acceptsPlainNames?: boolean): MessageText | undefined {
+    const message = this.trimmed(key);
+    if (acceptsPlainNames || !message.plainNames) return message;
+    if (provider === "claude") return { text: message.text };
+  }
+
   /** Calls `listener` whenever the draft under `key` is saved; returns the unsubscribe. */
   subscribe(key: string, listener: () => void): () => void {
     const set = this.listeners.get(key) ?? new Set();
@@ -124,8 +132,8 @@ export class DraftStore {
   }
 
   /** Saves the draft; an empty one is removed rather than kept. */
-  set(key: string, text: string, picked?: number): boolean {
-    const names = editedNames(this.message(key), text);
+  set(key: string, text: string, picked?: number, cursor?: number): boolean {
+    const names = editedNames(this.message(key), text, cursor);
     return this.save(key, { text, plainNames: names.filter(pos => pos !== picked) });
   }
 
@@ -192,9 +200,9 @@ export const drafts = new DraftStore(() => globalThis.localStorage);
  * the store, so a write that outlives the component it came from (a failed send restoring the text
  * after the user switched threads and back, a toast's Undo) shows in whichever composer has the key.
  */
-export function useDraft(key: string, store = drafts): [string, (text: string, picked?: number) => void] {
+export function useDraft(key: string, store = drafts): [string, (text: string, picked?: number, cursor?: number) => void] {
   const subscribe = useCallback((listener: () => void) => store.subscribe(key, listener), [key, store]);
   const text = useSyncExternalStore(subscribe, () => store.get(key));
-  const set = useCallback((next: string, picked?: number) => store.set(key, next, picked), [key, store]);
+  const set = useCallback((next: string, picked?: number, cursor?: number) => store.set(key, next, picked, cursor), [key, store]);
   return [text, set];
 }

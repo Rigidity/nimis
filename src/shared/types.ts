@@ -903,6 +903,8 @@ export interface ApprovalRequest {
  * the running turn or sends it now.
  */
 export interface QueuedMessage {
+  fromUser?: boolean;
+  origin?: { plainNames?: number[] };
   id: string;
   threadId: string;
   /** Can be empty when it has attachments. */
@@ -970,6 +972,7 @@ export type MessageAttachment =
 export type AttachmentInput = MessageAttachment | AttachmentUpload;
 
 export interface QueuedMessagePatch {
+  plainNames?: number[];
   editor: string;
   text?: string;
   editing?: boolean;

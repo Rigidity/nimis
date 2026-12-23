@@ -24,35 +24,60 @@ export function joinMessage(parts: (string | MessageText)[], separator = "\n\n")
   return names.length ? { text, plainNames: names } : { text };
 }
 
-/** Keep the marks on unchanged text when editing a draft, role or queued message. */
-export function editedNames(before: MessageText, text: string): number[] {
-  const names = before.plainNames;
+/** A textarea gives us the end of the changed range, even when the same name occurs twice. */
+export function editedNames(before: MessageText, text: string, cursor?: number): number[] {
+  const { text: old, plainNames: names } = before;
   if (!names?.length || !text.includes("$")) return [];
-  if (text === before.text) return names;
-  // Keep identical names on either side of the edit distinct. Match names inside a larger
-  // replacement by spelling, including when a line was moved or punctuation changed.
-  const old = before.text;
-  let start = 0, end = 0;
+  if (text === old) return names;
+  const delta = text.length - old.length;
+  let start = 0;
   while (start < old.length && old[start] === text[start]) start++;
-  while (end < old.length - start && end < text.length - start && old.at(-1 - end) === text.at(-1 - end)) end++;
-  const tokens = (value: string) => Array.from(value.matchAll(/\$[\w:-]+/g), m => ({ pos: m.index, name: m[0].replace(/:+$/, "") }));
-  const next = tokens(text);
-  const byPosition = new Map(next.map(m => [m.pos, m.name]));
-  const marked = new Set(names);
-  const unchanged = new Map<number, boolean>();
-  const moved = new Map<string, number>();
-  for (const { pos, name } of tokens(old)) {
-    const at = pos + name.length <= start ? pos : pos >= old.length - end ? pos + text.length - old.length : -1;
-    if (byPosition.get(at) === name) unchanged.set(at, marked.has(pos));
-    else if (marked.has(pos)) moved.set(name, (moved.get(name) ?? 0) + 1);
+  if (cursor !== undefined && cursor >= delta && text.slice(cursor) === old.slice(cursor - delta)) {
+    const left = Math.min(start, cursor, cursor - delta);
+    return names.flatMap(pos => pos < left ? [pos] : pos >= cursor - delta ? [pos + delta] : []);
   }
-  const kept: number[] = [];
-  for (const { pos, name } of next) {
-    const left = moved.get(name) ?? 0;
-    if (unchanged.get(pos) ?? left > 0) {
-      kept.push(pos);
-      if (!unchanged.has(pos)) moved.set(name, left - 1);
+
+  // A single save can include several edits. Match intact lines first, then identical names
+  // in order within the remaining text. Count the user's occurrences too.
+  function tokens(value: string) {
+    let offset = 0;
+    return value.split("\n").flatMap(line => {
+      const found = Array.from(line.matchAll(/\$[\w:-]+/g), m =>
+        ({ pos: offset + m.index, distance: value.length - offset - m.index, name: m[0].replace(/:+$/, ""), line }));
+      offset += line.length + 1;
+      return found;
+    });
+  }
+  const previous = tokens(old), next = tokens(text);
+  const marked = new Set(names);
+  const matched = new Set<number>();
+  const result = new Map<number, boolean>();
+  function match(key: (token: typeof previous[number]) => string | number | undefined) {
+    const positions = new Map<string | number, number[]>();
+    for (const token of previous) {
+      const k = key(token);
+      if (k === undefined || matched.has(token.pos)) continue;
+      if (!positions.has(k)) positions.set(k, []);
+      positions.get(k)!.push(token.pos);
+    }
+    for (const list of positions.values()) list.reverse();
+    for (const token of next) {
+      if (result.has(token.pos)) continue;
+      const k = key(token);
+      const pos = k === undefined ? undefined : positions.get(k)?.pop();
+      if (pos === undefined) continue;
+      matched.add(pos);
+      result.set(token.pos, marked.has(pos));
     }
   }
-  return kept;
+  match(t => t.line);
+  let end = 0;
+  while (end < old.length && old.at(-1 - end) === text.at(-1 - end)) end++;
+  const prefix = () => match(t => t.pos + t.name.length <= start ? t.pos : undefined);
+  const suffix = () => match(t => t.distance <= end ? t.distance : undefined);
+  if (end > start) suffix();
+  prefix();
+  if (end <= start) suffix();
+  match(t => t.name);
+  return next.filter(t => result.get(t.pos)).map(t => t.pos);
 }
