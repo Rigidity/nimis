@@ -6,7 +6,7 @@ import { forkPoints } from "@shared/forks";
 import { importedMessage, type Thread } from "@shared/types";
 import { claudeHome, type SessionRows } from "../test/claudeSessions";
 import { FakeTitler } from "../sandbox/fakeTitler";
-import { type BackendTestOptions, makeBackend, makeProject, sh, waitFor, withhold } from "../test/helpers";
+import { type BackendTestOptions, makeBackend, makeProject, makeRepo, sh, waitFor, withhold } from "../test/helpers";
 import { nimisMcp } from "./mcp";
 import { recentMessages } from "./rotation";
 import { MAX_SESSION_BYTES } from "./sessionImport";
@@ -147,7 +147,8 @@ it("won't import a transcript that's too big or can't be copied, or one whose fo
   await expect(t.imports.import(t.project.id, damaged.id)).rejects.toThrow("Its file may be damaged.");
   rmSync(damaged.path);
   const { id } = claude.write(t.outside, chat);
-  t.backend["removingOrphans"].add(join(realpathSync(t.dir), "outside"));
+  // The worktree is inside the one being removed.
+  t.backend["removingOrphans"].add(realpathSync(t.dir));
   await expect(t.imports.import(t.project.id, id)).rejects.toThrow("being removed");
   t.backend["removingOrphans"].clear();
   vi.spyOn(t.store, "ownSession").mockImplementationOnce((copy) => {
@@ -249,9 +250,20 @@ it("lets other threads' agents see the committed changes in the worktree it was 
   sh(t.outside, "add", "ferns.txt");
   sh(t.outside, "commit", "-qm", "Ferns");
   const thread = await t.imports.import(t.project.id, claude.write(t.outside, chat).id);
-  const caller = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
-  const { items } = JSON.parse((await nimisMcp(t.backend, caller.id).call("get_changes", { threadId: thread.id })).content[0]!.text);
-  expect(items).toMatchObject([{ section: "committed", path: "ferns.txt" }]);
+  const callers = [await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" }), await t.backend.createAssistant({})];
+  const call = async (caller: Thread, name: "get_changes" | "get_diff", args = {}) => (await nimisMcp(t.backend, caller.id).call(name, { threadId: thread.id, ...args })).content[0]!.text;
+  const change = { section: "committed", path: "ferns.txt" };
+  for (const caller of callers) {
+    expect(JSON.parse(await call(caller, "get_changes")).items).toMatchObject([change]);
+    expect(JSON.parse(await call(caller, "get_diff", change)).patch).toContain("+green");
+  }
+  // But not in whatever takes the folder's place: another repository, or a worktree of one.
+  rmSync(t.outside, { recursive: true });
+  const other = makeRepo(t.outside);
+  for (const caller of callers) expect(await call(caller, "get_changes")).toContain("Thread checkout changed.");
+  renameSync(other, join(t.dir, "other"));
+  sh(join(t.dir, "other"), "worktree", "add", "-q", "-b", "theirs", t.outside);
+  for (const caller of callers) expect(await call(caller, "get_changes")).toContain("Repository identity changed.");
 });
 
 it("takes the model from the session only if Nimis offers it, and the rest from the project's defaults", async () => {

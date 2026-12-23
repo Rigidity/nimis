@@ -8575,13 +8575,11 @@ export class Backend {
     return null;
   }
 
-  /** Whether the worktree at `path` is on its way out, with its thread or on its own. */
+  /** Whether the worktree at `path`, or one it's inside, is on its way out, with its thread or on its own. */
   private removingFolder(path: string): boolean {
     const key = diskPathKey(path);
-    return this.removingOrphans.has(key) || [...this.deleting.keys()].some((id) => {
-      const worktree = this.store.getThread(id)?.worktreePath;
-      return !!worktree && diskPathKey(worktree) === key;
-    });
+    const deleting = [...this.deleting.keys()].flatMap((id) => this.store.getThread(id)?.worktreePath ?? []).map(diskPathKey);
+    return [...this.removingOrphans, ...deleting].some((gone) => key === gone || key.startsWith(gone + sep));
   }
 
   private protectedPaths(except?: string): UsedPath[] {
