@@ -519,6 +519,22 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     expect(t.sent.at(-1)).toMatch(/^From Nimis: Provider switch/);
   });
 
+  it("tells the next session too, if the one on another provider was stopped first", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    await t.turn(id, (cwd) => void commit(cwd, "b.txt", "b\n", "Add b"));
+    await t.rollBack(id, t.points(id)[0].seq);
+    await t.backend.switchProvider(id, { provider: "codex", model: MODELS.codex });
+    t.backend.sendMessage(id, "slow report");
+    await waitFor(() => t.statusOf(id) === "running", "the turn");
+    await t.backend.interruptThread(id);
+    await waitFor(() => t.statusOf(id) === "idle", "the stop");
+    await t.backend.switchProvider(id, { provider: "claude", model: MODELS.claude });
+    await t.turn(id, undefined, "go on");
+    expect(t.sent.at(-1)!.match(/rolled this thread back to here/g)).toHaveLength(1);
+    expect(t.sent.at(-1)).toMatch(/rolled this thread back to here[\s\S]*Add b[\s\S]*moved from Codex[\s\S]*go on$/);
+  });
+
   it("can still be undone after a notice from Nimis", async () => {
     const t = await setup();
     const id = await t.start(write("a.txt", "one\n"));

@@ -11,6 +11,7 @@ import { count } from "./activity";
 import { ChangeCounts } from "./ChangeCounts";
 import { errorText } from "./errors";
 import { SettingWarning } from "./FormParts";
+import { watchPreview } from "./rollbackPreview";
 import { useThreadQueue } from "./state";
 import { Timestamp } from "./Timestamp";
 import type { Item } from "./timelineItems";
@@ -18,29 +19,17 @@ import type { Item } from "./timelineItems";
 /** Asks before NimisApi.rollBack, showing what it would do. `undo`: `seq` is a rollback to undo. */
 export function RollBackDialog({ thread, seq, undo, onClose }: { thread: Thread; seq: number; undo: boolean; onClose: () => void }) {
   const [preview, setPreview] = useState<RollbackPreview | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ text: string; answered: boolean } | null>(null);
   const [working, setWorking] = useState(false);
   const [attempts, setAttempts] = useState(0);
 
-  // Again when the thread starts or stops working, since that decides whether it can be done, and after a
+  // Afresh when the thread starts or stops working, since that decides whether it can be done, and after a
   // try that failed, perhaps since files changed. Not on every update: reading the folder takes git a moment.
-  useEffect(() => {
-    let live = true;
-    window.nimis.previewRollback(thread.id, seq).then(
-      (p) => live && setPreview(p),
-      (err) => live && setPreview({ blocked: errorText(err) }),
-    );
-    return () => {
-      live = false;
-    };
-  }, [thread.id, thread.status, seq, attempts]);
-
-  // What stops it can end without the status changing, like background work or the last moments of a turn.
-  useEffect(() => {
-    if (!preview?.blocked || working) return;
-    const again = setTimeout(() => setAttempts((n) => n + 1), 2000);
-    return () => clearTimeout(again);
-  }, [preview, working]);
+  useEffect(() => watchPreview(() => window.nimis.previewRollback(thread.id, seq), (next) => {
+    setPreview(next);
+    // Why a try failed stays beside the first answer after it. By the next, it may no longer be what stops it.
+    setError((last) => (last && !last.answered ? { ...last, answered: true } : null));
+  }), [thread.id, thread.status, seq, attempts]);
 
   const submit = async () => {
     if (!preview || preview.blocked !== null) return;
@@ -50,7 +39,7 @@ export function RollBackDialog({ thread, seq, undo, onClose }: { thread: Thread;
       await window.nimis.rollBack(thread.id, seq, preview.state);
       onClose();
     } catch (err) {
-      setError(errorText(err));
+      setError({ text: errorText(err), answered: false });
       setPreview(null);
       setAttempts((n) => n + 1);
       setWorking(false);
@@ -59,7 +48,7 @@ export function RollBackDialog({ thread, seq, undo, onClose }: { thread: Thread;
 
   return (
     <RollBackView undo={undo} local={thread.workspace === "local"} preview={preview} ports={thread.listeningPorts ?? []} queued={useThreadQueue(thread.id)?.items.length ?? 0}
-      error={error} working={working} onSubmit={() => void submit()} onClose={onClose} />
+      error={error?.text ?? null} working={working} onSubmit={() => void submit()} onClose={onClose} />
   );
 }
 

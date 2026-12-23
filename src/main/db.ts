@@ -2056,7 +2056,8 @@ export class Store {
     }
   }
 
-  continuity(id: string): { seq: number; summary: string; pending?: boolean; kind?: "compaction" } | null {
+  /** `note` is the part of a switch's seed that a rollback left, for the next switch if this session never gets it across. */
+  continuity(id: string): { seq: number; summary: string; pending?: boolean; note?: string; kind?: "compaction" } | null {
     const json = this.db.prepare("SELECT assistant_continuity FROM threads WHERE id = ?").get(id)?.assistant_continuity;
     return typeof json === "string" ? JSON.parse(json) : null;
   }
@@ -2105,7 +2106,7 @@ export class Store {
    * What it had is kept until the new session gets to work, for goBack. The running cost starts again,
    * since it's the session's.
    */
-  switchProvider(id: string, to: { provider: ProviderId; model: string; effort: EffortLevel }, seed: string): StoredEvent {
+  switchProvider(id: string, to: { provider: ProviderId; model: string; effort: EffortLevel }, seed: string, note?: string): StoredEvent {
     this.db.exec("BEGIN");
     try {
       const { provider, model } = this.getThread(id)!;
@@ -2113,7 +2114,7 @@ export class Store {
       this.db.prepare(`UPDATE threads SET switched_from = json_object('seq', ?1, 'provider', provider, 'model', model, 'effort', effort,
           'sessionId', session_id, 'costUsd', cost_usd, 'continuity', assistant_continuity),
         provider = ?2, model = ?3, effort = ?4, session_id = NULL, cost_usd = 0, assistant_continuity = ?5, updated_at = ?6 WHERE id = ?7`)
-        .run(event.seq, to.provider, to.model, to.effort, JSON.stringify({ seq: event.seq, summary: seed, pending: true }), Date.now(), id);
+        .run(event.seq, to.provider, to.model, to.effort, JSON.stringify({ seq: event.seq, summary: note ? `${note}\n\n${seed}` : seed, pending: true, note }), Date.now(), id);
       this.db.exec("COMMIT");
       this.invalidateProposals(id);
       return event;

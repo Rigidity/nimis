@@ -4527,8 +4527,8 @@ export class Backend {
         const seed = providerSeed(old.provider, target.provider, workState(old, changes, commits.map(c => c.title)), recent, earlier);
         // What a rollback left for the session to be told, if no turn has got it across yet.
         const pending = this.store.continuity(threadId);
-        const note = pending?.pending && this.store.getEvent(threadId, pending.seq)?.event.kind === "rolled-back" ? `${pending.summary}\n\n` : "";
-        const event = this.store.switchProvider(threadId, target, note + seed);
+        const rolledBack = pending?.pending && this.store.getEvent(threadId, pending.seq)?.event.kind === "rolled-back";
+        const event = this.store.switchProvider(threadId, target, seed, rolledBack ? pending.summary : pending?.pending ? pending.note : undefined);
         this.publishEvent(event);
       }
       // The old provider's limit no longer explains it, and the user decides when these go to the new one.
