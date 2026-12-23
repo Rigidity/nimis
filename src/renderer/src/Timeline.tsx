@@ -5,7 +5,7 @@ import { memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffe
 import { createPortal } from "react-dom";
 import { modelLabel, providerLabel } from "@shared/providers";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, SESSION_OUTLIVED_QUIT, type Settings, type StoredEvent, type TurnChanges } from "@shared/types";
-import { isUndone, rollbacksIn, undoneRanges } from "@shared/rollback";
+import { isUndone, undoneIn } from "@shared/rollback";
 import { TurnLink } from "./turnChanges";
 import { RolledBackRow } from "./RollBack";
 import { AssistantSettingsReview } from "./AssistantSettingsReview";
@@ -488,7 +488,7 @@ export const Timeline = memo(function Timeline({
   // Each reply a fork can start from shows Fork under its last block.
   const forkAnchors = useMemo(() => anchorsFor(timeline.items, forkSeqs), [timeline, forkSeqs]);
   const rollbackAnchors = useMemo(() => anchorsFor(timeline.items, rollbackSeqs), [timeline, rollbackSeqs]);
-  const undone = useMemo(() => undoneRanges(rollbacksIn(events)), [events]);
+  const undone = useMemo(() => undoneIn(events), [events]);
   // Each reply that ends a turn can be read aloud, from under its last block.
   const replies = useMemo(() => (readAloud ? turnReplies(events) : []), [events, readAloud]);
   const readAnchors = useMemo(() => {
@@ -785,7 +785,7 @@ type Ctx = {
   /** As forkAnchors, for the replies the thread can be rolled back to. */
   rollbackAnchors: Map<string, number>;
   /** The stretches of events that rollbacks undid. */
-  undone: ReturnType<typeof undoneRanges>;
+  undone: ReturnType<typeof undoneIn>;
   undoSeq: number | null;
   onRollBack?: (seq: number) => void;
   /** The link to what the turn changed that the row with this key ended. */

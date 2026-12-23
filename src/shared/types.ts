@@ -836,8 +836,8 @@ export type RollbackPreview = { blocked: string } | {
   commits: string[];
   /** Whether anything is staged, which the rollback unstages. */
   staged: boolean;
-  /** Where the thread would continue, if that turn ran on another provider. */
-  returnsTo: { provider: ProviderId; model: string | null } | null;
+  /** The provider the thread would go back to, if it's on another now. */
+  returnsTo: ProviderId | null;
 };
 
 /** The model a thread would get on another provider, keeping its effort and permission mode, and why it can't switch now, or null. */

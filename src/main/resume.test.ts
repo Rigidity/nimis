@@ -23,6 +23,12 @@ it("recovers only covered restrictions through nested resume notes", () => {
 });
 
 describe("unansweredMessages", () => {
+  it("leaves out those of turns that were rolled back", () => {
+    const events = stored(user("a"), result("a"), user("b"), { kind: "interrupted" }, { kind: "rolled-back", to: 2, prompt: "a" }, user("c"));
+    expect(uuids(events)).toEqual(["c"]);
+    expect(uuids(events.slice(0, 4))).toEqual(["b"]);
+  });
+
   it("lists the messages no result answered, oldest first, with when each was sent", () => {
     expect(unansweredMessages(stored(user("a"), result("a"), user("b"), user("c")))).toEqual([
       { uuid: "b", text: "b", userMessages: 1, sentAt: 3 },

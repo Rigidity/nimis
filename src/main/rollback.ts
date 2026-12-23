@@ -5,14 +5,14 @@
 // before any file is touched. The timeline keeps everything, and a "rolled-back" event marks what no
 // longer counts (@shared/rollback). What the folder held just before is kept too, for Undo.
 
-import { rollbackPoints, undoableRollback, type RollbackPoint } from "@shared/rollback";
+import { rollbackPoints, type RollbackPoint, stuckRollback, undoableRollback } from "@shared/rollback";
 import { type ForkPoint, forkPoints } from "@shared/forks";
 import { providerLabel, type ProviderId } from "@shared/providers";
 import type { RollbackPreview, StoredEvent, Thread } from "@shared/types";
 import type { Store } from "./db";
 import { privateIndex, realPath } from "./git";
 import { withinFolder } from "./insideFolder";
-import { apply, CHANGED_MEANWHILE, changedPaths, checkSettled, commitsSince, planRestore, putBack, Refused, type RestorePlan, setStaged, type Snapshot } from "./restore";
+import { apply, CHANGED_MEANWHILE, changedPaths, checkRecordable, checkSettled, commitsSince, planRestore, putBack, Refused, type RestorePlan, setStaged, type Snapshot } from "./restore";
 import { rollbackNote } from "./rotation";
 import { commitTree, NoSnapshot, type TurnSnapshot, type TurnSnapshots } from "./turnSnapshots";
 
@@ -49,6 +49,8 @@ interface Target {
   returnsTo: { provider: ProviderId; model: string | null } | null;
 }
 
+/** Why messages wait after that. */
+export const HALF_ROLLED_BACK = "Rolling back stopped partway. Undo it first, then resume to send these.";
 const CLOSED = "Nimis closed while this thread was being rolled back. Some files may be from the earlier turn, and the conversation didn't change.";
 const STUCK = "Rolling back stopped partway. Some files may be from the earlier turn, and the conversation didn't change.";
 
@@ -59,7 +61,7 @@ export class Rollbacks {
     try {
       const target = this.target(threadId, seq);
       return await this.turns.after(threadId, () => this.prepare(target, false, async ({ plan, commits, state }) => ({
-        blocked: null, state, files: plan.files, left: plan.left, between: await this.between(target, plan), commits, staged: plan.staged !== null, returnsTo: target.returnsTo,
+        blocked: null, state, files: plan.files, left: plan.left, between: await this.between(target, plan), commits, staged: plan.staged !== null, returnsTo: target.returnsTo?.provider ?? null,
       })));
     } catch (err) {
       if (err instanceof Refused || err instanceof NoSnapshot) return { blocked: err.message };
@@ -100,10 +102,19 @@ export class Rollbacks {
     }
   }
 
+  /** Whether the thread's last rollback stopped partway, so nothing should run on its files until the user has seen to it. */
+  stuck(threadId: string): boolean {
+    return this.store.wasRolledBack(threadId) && stuckRollback(this.store.listEvents(threadId)) !== null;
+  }
+
   private target(threadId: string, seq: number): Target {
     const thread = this.host.thread(threadId);
     const events = this.store.listEvents(threadId);
-    const undoing = events.find((e) => e.seq === seq)?.event.kind === "rolled-back";
+    const stuck = stuckRollback(events);
+    // Going back from there would make the half-restored files what Undo brings back.
+    if (stuck !== null && stuck !== seq) throw new Refused("The last rollback stopped partway. Undo that first.");
+    const event = events.find((e) => e.seq === seq)?.event;
+    const undoing = event?.kind === "rolled-back" ? event : null;
     if (undoing && undoableRollback(events) !== seq) throw new Refused("The thread has moved on since that rollback, so it can't be undone.");
     const point = undoing ? null : rollbackPoints(events, thread.provider).find((p) => p.seq === seq);
     if (point === undefined) throw new Refused("A thread can only go back to an earlier turn that finished with a reply.");
@@ -113,7 +124,7 @@ export class Rollbacks {
     if (!turn || !commit || !skipped) throw new Refused("The files weren't recorded then, or are no longer kept.");
     const blocked = this.host.blocked(thread, false);
     if (blocked) throw new Refused(blocked);
-    let returnsTo: Target["returnsTo"] = null;
+    let returnsTo: Target["returnsTo"] = undoing?.from ?? null;
     if (point && point.provider !== thread.provider) {
       const why = this.host.unavailable(point.provider);
       if (why) throw new Refused(`${providerLabel(point.provider)} ran that turn, and only it can carry on from there. ${why}.`);
@@ -149,6 +160,7 @@ export class Rollbacks {
       const commits = await commitsSince(at.cwd, at.head, snapshot);
       return await privateIndex(at.cwd, async (env) => {
         const plan = await planRestore(at.cwd, env, snapshot, at.head);
+        if (target.point) await checkRecordable(at.cwd, at.head, plan.after);
         return use({ ...at, env, plan, commits, state: [at.head, plan.before, plan.staged].join() });
       }, at.index);
     } catch (err) {
@@ -167,7 +179,8 @@ export class Rollbacks {
     }
   }
 
-  private async carryOut({ thread, turn, snapshot, point, returnsTo }: Target, session: string | null, { cwd, repo, head, env, plan, commits }: Ready): Promise<void> {
+  private async carryOut(target: Target, session: string | null, { cwd, repo, head, env, plan, commits }: Ready): Promise<void> {
+    const { thread, turn, snapshot, point, returnsTo } = target;
     const { id } = thread;
     const message = `Nimis snapshot: thread ${id}, before rolling back`;
     const index = plan.staged && (await commitTree(repo, plan.staged, [head], `${message} (staged)`));
@@ -175,6 +188,8 @@ export class Rollbacks {
     let event: StoredEvent | null;
     try {
       await this.turns.hold(id, { repo, head, start, skipped: plan.skipped, index });
+      // Another thread may have started here while the files were read.
+      this.checkFree(target, realPath(cwd), true);
       await apply(cwd, env, plan);
       // What was staged is of the files as they were. Undo brings it back, unless there are commits since.
       await setStaged(cwd, head === snapshot.head ? (turn.rollback?.index ?? null) : null);
@@ -206,7 +221,7 @@ export class Rollbacks {
     const event = this.store.rollBack(id, { to: this.store.lastEventSequence(id), prompt, cutShort: why }, null);
     this.host.published(id, event);
     // One sent now would run on half-restored files, and end the chance to undo.
-    this.host.holdQueue(id, "Rolling back stopped partway. Undo it first, then resume to send these.");
+    this.host.holdQueue(id, HALF_ROLLED_BACK);
     return event;
   }
 

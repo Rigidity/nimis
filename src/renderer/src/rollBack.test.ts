@@ -23,7 +23,7 @@ describe("the rollback confirmation", () => {
   it("says what would change, and only what applies", () => {
     const html = view();
     expect(text(html)).toMatch(/1 file changes.*Change back a\.txt/);
-    expect(text(html)).toContain("Ignored files, files over 10 MB, submodules and files that Git filters alter are never changed");
+    expect(text(html)).toContain("Ignored files are never changed, and changes in them aren’t listed.");
     expect(text(html)).not.toMatch(/commit|[Ss]taged|goes back to|queued|Stops|Edited outside|can’t be put back/);
     expect(button(html, "Roll back")).not.toContain('disabled=""');
   });
@@ -31,10 +31,10 @@ describe("the rollback confirmation", () => {
   it("warns of the user's own edits, files it can't put back, commits, staging, the provider, the queue and servers", () => {
     const said = text(view({
       local: true, ports: [3000], queued: 2,
-      preview: { ...plain, files: [file("a.txt", "modified"), file("b.txt", "deleted")], between: ["a.txt"], left: ["big.bin"], commits: ["Add b", "2", "3", "4", "5", "6", "7"], staged: true, returnsTo: { provider: "codex", model: null } },
+      preview: { ...plain, files: [file("a.txt", "modified"), file("b.txt", "deleted")], between: ["a.txt"], left: ["big.bin"], commits: ["Add b", "2", "3", "4", "5", "6", "7"], staged: true, returnsTo: "codex" },
     }));
     for (const part of ["the project folder", "2 files change", "a.txt Edited outside a turn", "Delete b.txt", "1 file also changed outside this thread’s turns, probably by you. That edit is undone too.",
-      "1 file can’t be put back and stays as it is", "big.bin", "7 commits made since stay on the branch", "Add b 2 3 4 5 and 2 more", "Staged changes are unstaged", "goes back to Codex", "2 queued messages wait", "port 3000"]) {
+      "1 file can’t be put back and stays as it is", "big.bin", "7 commits made since stay on the branch", "Add b 2 3 4 5 and 2 more", "Staged changes are unstaged", "goes back to Codex, which ran that turn.", "2 queued messages wait", "port 3000"]) {
       expect(said).toContain(part);
     }
   });
@@ -53,7 +53,8 @@ describe("the rollback confirmation", () => {
   });
 
   it("doesn't promise that undoing brings back what can't be", () => {
-    const said = text(view({ undo: true, preview: { ...plain, files: [], left: ["big.bin"] } }));
+    const said = text(view({ undo: true, preview: { ...plain, files: [], left: ["big.bin"], returnsTo: "codex" } }));
+    expect(said).toContain("The thread goes back to Codex.");
     expect(said).toContain("Undo the rollback");
     expect(said).toContain("1 file can’t be put back");
     expect(said).toContain("Only the conversation goes back");

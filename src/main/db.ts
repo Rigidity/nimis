@@ -1410,10 +1410,10 @@ function toQueued(r: Row): StoredQueuedMessage {
   };
 }
 
-// A thread's provider changes only with its session (see switchProvider), so it isn't one of the columns an update can change.
 /** What a rollback changes of a thread, and undoing it puts back. */
 const SESSION_COLUMNS = ["provider", "model", "session_id", "cost_usd", "assistant_continuity", "switched_from", "codex_tools", "session_instructions", "headline"];
 
+// A thread's provider changes only with its session (see switchProvider), so it isn't one of the columns an update can change.
 const THREAD_COLUMNS: Record<keyof Omit<Thread, "privacy" | "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "assistantId" | "activeSettings" | "permissionChange" | "listeningPorts" | "watchedThreadIds" | "assistantDisabled" | "headline">, string> = {
   title: "title",
   beadId: "bead_id",
@@ -2181,15 +2181,16 @@ export class Store {
   }
 
   /**
-   * Moves the thread's conversation back, to the session `to` names (or leaves it, without one, if only
-   * the files changed). `note` goes ahead of its next message. What it had is kept for undoRollback. The
-   * running cost starts again, since it's the session's.
+   * Moves the thread's conversation back, to the session `to` names. `note` goes ahead of its next
+   * message. What it had is kept for undoRollback. The running cost starts again, since it's the
+   * session's. Without `to`, only the files changed, so what an earlier rollback kept stays.
    */
   rollBack(id: string, rolled: Omit<Extract<ThreadEvent, { kind: "rolled-back" }>, "kind" | "undo">, to: { provider: ProviderId; model: string | null; sessionId: string; from: string; note: string } | null): StoredEvent {
     this.db.exec("BEGIN");
     try {
       const event = this.appendEvent(id, { kind: "rolled-back", ...rolled });
-      this.db.prepare(`UPDATE threads SET rolled_back_from = json_object('seq', ?, ${SESSION_COLUMNS.map((c) => `'${c}', ${c}`).join(", ")}) WHERE id = ?`).run(event.seq, id);
+      if (!to) this.db.prepare("UPDATE threads SET rolled_back_from = COALESCE(rolled_back_from, '{}') WHERE id = ?").run(id);
+      else this.db.prepare(`UPDATE threads SET rolled_back_from = json_object('seq', ?, ${SESSION_COLUMNS.map((c) => `'${c}', ${c}`).join(", ")}) WHERE id = ?`).run(event.seq, id);
       // A Codex session keeps the tools it was started with, so the copy has those of the one it's from. What
       // it was last told of Nimis's instructions isn't known, so it's told them again.
       if (to) this.db.prepare(`UPDATE threads SET provider = ?1, model = ?2, session_id = ?3, cost_usd = 0, assistant_continuity = ?4, switched_from = NULL, session_instructions = NULL, headline = NULL,
@@ -2206,6 +2207,9 @@ export class Store {
 
   /** Gives the thread back the session it had before the rollback at `seq`. Null if that isn't its last one. */
   undoRollback(id: string, seq: number): StoredEvent | null {
+    const undone = this.getEvent(id, seq)?.event;
+    // Its session never changed.
+    if (undone?.kind === "rolled-back" && undone.cutShort) return this.appendEvent(id, { kind: "rolled-back", to: seq - 1, prompt: null, undo: true });
     this.db.exec("BEGIN");
     try {
       const was = this.getThread(id);
@@ -2228,10 +2232,14 @@ export class Store {
    * to `end`. Rollbacks after that don't count, so a fork keeps what its source had when it was made.
    */
   private notUndone(id: string, end = Number.MAX_SAFE_INTEGER): string {
-    // Most threads never were rolled back, and finding out from their events means reading them all.
-    if (!this.db.prepare("SELECT 1 FROM threads WHERE id = ? AND rolled_back_from IS NOT NULL").get(id)) return "";
+    if (!this.wasRolledBack(id)) return "";
     const rows = this.db.prepare("SELECT seq, json_extract(json, '$.to') AS target FROM events WHERE thread_id = ? AND seq <= ? AND json_extract(json, '$.kind') = 'rolled-back'").all(id, end) as Row[];
     return undoneRanges(rows.map((r) => ({ seq: Number(r.seq), to: Number(r.target) }))).map((r) => ` AND NOT (seq > ${r.after} AND seq < ${r.before})`).join("");
+  }
+
+  /** Whether the thread ever was. Few are, and finding out from the events means reading them all. */
+  wasRolledBack(id: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM threads WHERE id = ? AND rolled_back_from IS NOT NULL").get(id);
   }
 
   /** Whether the thread's agent did anything after `at`. */

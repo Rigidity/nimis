@@ -27,10 +27,7 @@ export function RollBackDialog({ thread, seq, undo, onClose }: { thread: Thread;
   useEffect(() => {
     let live = true;
     window.nimis.previewRollback(thread.id, seq).then(
-      (p) => {
-        if (!live) return;
-        setPreview(p);
-      },
+      (p) => live && setPreview(p),
       (err) => live && setError(errorText(err)),
     );
     return () => {
@@ -76,7 +73,7 @@ export function RollBackView({ undo, local, preview, ports, queued, error, worki
         <DialogDescription>
           {undo
             ? "Puts the files and the conversation back to how they were just before the rollback."
-            : `Puts the files in ${local ? "the project folder" : "this thread's worktree"} and the conversation back to how they were after this reply. Later turns stay in the timeline, marked as undone. You can undo this until the thread's next turn.`}
+            : `Puts the files in ${local ? "the project folder" : "this thread's worktree"} and the conversation back to how they were after this reply. Later turns stay in the timeline, dimmed. You can undo this until the thread's next turn.`}
         </DialogDescription>
         {!preview && <p className="text-sm text-muted-foreground">Checking the files…</p>}
         {ready && (
@@ -90,7 +87,7 @@ export function RollBackView({ undo, local, preview, ports, queued, error, worki
                 </li>
               )}
               {ready.staged && <li>Staged changes are unstaged.</li>}
-              {ready.returnsTo && <li>The thread goes back to {providerLabel(ready.returnsTo.provider)}, which ran that turn.</li>}
+              {ready.returnsTo && <li>The thread goes back to {providerLabel(ready.returnsTo)}{!undo && ", which ran that turn"}.</li>}
               {queued > 0 && <li>{count(queued, "queued message")} {queued === 1 ? "waits" : "wait"} until you resume the queue.</li>}
               {ports.length > 0 && <li>Stops what this session is running on {ports.length === 1 ? "port" : "ports"} {ports.join(", ")}.</li>}
               <li>Pushes, PRs and anything else outside the folder aren’t undone.</li>
@@ -101,7 +98,7 @@ export function RollBackView({ undo, local, preview, ports, queued, error, worki
                 <Names names={ready.left} mono />
               </SettingWarning>
             )}
-            <p className="text-xs text-muted-foreground">Ignored files, files over 10 MB, submodules and files that Git filters alter are never changed. Changes in ignored files aren’t listed.</p>
+            <p className="text-xs text-muted-foreground">Ignored files are never changed, and changes in them aren’t listed.</p>
           </div>
         )}
         {problem && <div role="alert" className="text-sm"><SettingWarning>{problem}</SettingWarning></div>}

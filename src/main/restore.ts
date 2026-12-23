@@ -8,7 +8,7 @@ import { lstat, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { FileChange } from "@shared/types";
 import { defaultRemote, diffFiles, gitBounded, privateIndex, remoteDefaultRef } from "./git";
-import { fillIndex, hasCommit, MAX_FILE_BYTES, run, type SkippedFile, writeTree } from "./turnSnapshots";
+import { compareSkipped, fillIndex, hasCommit, LIMITS, MAX_FILE_BYTES, run, type SkippedFile, writeTree } from "./turnSnapshots";
 
 /** Writing the files can include a filter fetching them (Git LFS), and stopping it partway is worse than waiting. */
 const APPLY_MS = 10 * 60_000;
@@ -93,12 +93,12 @@ export async function commitsSince(cwd: string, head: string | null, snapshot: S
   }
   const since = [head, ...(then ? [`^${then}`] : [])];
   const count = async (...args: string[]) => Number(await run(cwd, ["rev-list", "--count", ...args]));
+  const titles = (await run(cwd, ["log", "--format=%s", ...since])).split("\n").slice(0, -1);
   const remote = await defaultRemote(cwd);
   const main = remote && (await remoteDefaultRef(cwd, remote));
-  const total = await count(...since);
   if ((await count("--merges", ...since)) > 0) throw new Refused("Other work was merged in since then, and this would undo it too.");
-  if (main && (await count(...since, `^${main}`)) < total) throw new Refused(`Some of the commits made since then are on ${main}, so this would undo work that's already there.`);
-  return (await run(cwd, ["log", "--format=%s", ...since])).trimEnd().split("\n").map((title) => title || "(no title)");
+  if (main && (await count(...since, `^${main}`)) < titles.length) throw new Refused(`Some of the commits made since then are on ${main}, so this would undo work that's already there.`);
+  return titles.map((title) => title || "(no title)");
 }
 
 /** Which of `paths` (a folder's ends in "/") the ignore rules in the snapshot cover. */
@@ -134,8 +134,29 @@ async function ignoresToKeep(cwd: string, env: Record<string, string>, commit: s
 }
 
 const FILE_MODES = new Set(["100644", "100755"]);
+
+/** The size of each of these blobs, by id. */
+async function sizes(cwd: string, ids: string[]): Promise<Map<string, number>> {
+  const out = ids.length ? await run(cwd, ["cat-file", "--batch-check=%(objectsize)"], undefined, ids.map((id) => `${id}\n`).join("")) : "";
+  const lines = out.split("\n");
+  return new Map(ids.map((id, i) => [id, Number(lines[i])]));
+}
+
+/**
+ * Throws if the files, once they're `tree`, would be too much to snapshot, so that it couldn't be undone.
+ * Files committed since `tree` count too then, since they'd be uncommitted changes.
+ */
+export async function checkRecordable(cwd: string, head: string | null, tree: string): Promise<void> {
+  const committed = head ?? (await run(cwd, ["hash-object", "-t", "tree", "/dev/null"])).trim();
+  const changed = (await differences(cwd, committed, tree)).filter((d) => d.status !== "D");
+  const ids = changed.flatMap((d) => (FILE_MODES.has(d.newMode) ? [d.newId] : []));
+  const size = await sizes(cwd, ids);
+  const bytes = ids.map((id) => size.get(id)!).reduce((sum, n) => sum + (n <= MAX_FILE_BYTES ? n : 0), 0);
+  if (changed.length > LIMITS.files || bytes > LIMITS.totalBytes) throw new Refused("Too much has been committed since then. Going back would leave more uncommitted changes than Nimis can record, so it couldn't be undone.");
+}
+
 /** For `--stdin-paths`, which reads a path a line, quoted if need be. */
-const lines = (paths: string[]) => paths.map((p) => `${/^"|[\n\\]/.test(p) ? JSON.stringify(p) : p}\n`).join("");
+const lines = (paths: string[]) => paths.map((p) => `${/^"|[\r\n\\]/.test(p) ? JSON.stringify(p) : p}\n`).join("");
 
 /**
  * The files among `differs` that `before`, the snapshot of the files as they are, can't give back just so:
@@ -198,13 +219,10 @@ export async function planRestore(cwd: string, env: Record<string, string>, snap
   const differs = await differences(cwd, before, snapshot.commit);
   /** Entries to leave as they are, and whether that's worth telling. */
   const keep = new Map<string, boolean>();
-  const now = new Map(skipped.map((f) => [f.path, f]));
-  const then = new Map(snapshot.skipped.map((f) => [f.path, f]));
-  for (const path of new Set([...now.keys(), ...then.keys()])) {
-    const was = then.get(path);
-    const is = now.get(path) ?? (was && (await lstat(join(cwd, path)).then(({ size, mtimeMs }) => ({ size, mtimeMs }), () => undefined)));
-    keep.set(path, !was || !is || was.size !== is.size || was.mtimeMs !== is.mtimeMs);
-  }
+  for (const { path, changed } of await compareSkipped(cwd, snapshot.skipped, skipped)) keep.set(path, changed);
+  // A committed file is in the snapshots whatever its size. Going back would make it an uncommitted change, too large for Undo.
+  const size = await sizes(cwd, differs.flatMap((d) => [...(FILE_MODES.has(d.oldMode) ? [d.oldId] : []), ...(FILE_MODES.has(d.newMode) ? [d.newId] : [])]));
+  for (const d of differs) if (!keep.has(d.path) && [d.oldId, d.newId].some((id) => (size.get(id) ?? 0) > MAX_FILE_BYTES)) keep.set(d.path, true);
   for (const d of differs) if (d.oldMode === SUBMODULE || d.newMode === SUBMODULE) keep.set(d.path, true);
   // Files Git was told not to look at (assume-unchanged, skip-worktree) could have any content.
   const unseen = new Set((await run(cwd, ["ls-files", "-v", "-z"], env)).split("\0").flatMap((l) => (/^[a-zS]/.test(l) ? [l.slice(2)] : [])));

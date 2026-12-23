@@ -154,6 +154,18 @@ export async function fillIndex(cwd: string, env: Record<string, string>, read?:
   return { tree: (await run(cwd, ["write-tree"], env)).trim(), skipped };
 }
 
+/** The files either of two snapshots of the checkout left out, as the later one has them, and whether they changed between. */
+export async function compareSkipped(cwd: string, before: SkippedFile[], after: SkippedFile[]): Promise<(SkippedFile & { changed: boolean; gone: boolean })[]> {
+  const was = new Map(before.map((f) => [f.path, f]));
+  const is = new Map(after.map((f) => [f.path, f]));
+  return Promise.all([...new Set([...was.keys(), ...is.keys()])].map(async (path) => {
+    const a = was.get(path);
+    // One missing from the later one was deleted, or only committed or ignored since.
+    const b = is.get(path) ?? (await lstat(join(cwd, path)).then(({ size, mtimeMs }) => ({ path, size, mtimeMs }), () => undefined));
+    return { ...(b ?? a)!, changed: a?.size !== b?.size || a?.mtimeMs !== b?.mtimeMs, gone: !is.has(path) };
+  }));
+}
+
 export async function commitTree(repo: string, tree: string, parents: (string | null)[], message: string): Promise<string> {
   const args = parents.flatMap((p) => (p ? ["-p", p] : []));
   return (await run(repo, ["commit-tree", tree, ...args, "-m", message], IDENTITY)).trim();
@@ -423,14 +435,7 @@ export class TurnSnapshots {
 
   /** Fills in what changed between a turn's start and its end, which `now` is. */
   private async compare(turn: TurnSnapshot, skippedBefore: SkippedFile[], now: { cwd: string; skipped: SkippedFile[] }): Promise<void> {
-    const before = new Map(skippedBefore.map((f) => [f.path, f]));
-    const after = new Map(now.skipped.map((f) => [f.path, f]));
-    for (const path of new Set([...before.keys(), ...after.keys()])) {
-      const a = before.get(path);
-      // One missing from the end was deleted, or only committed or ignored since.
-      const b = after.get(path) ?? (await lstat(join(now.cwd, path)).then(({ size, mtimeMs }) => ({ path, size, mtimeMs }), () => undefined));
-      turn.skipped.push({ ...(b ?? a)!, changed: a?.size !== b?.size || a?.mtimeMs !== b?.mtimeMs, gone: !after.has(path) });
-    }
+    turn.skipped.push(...(await compareSkipped(now.cwd, skippedBefore, now.skipped)));
     // A file that became ignored is missing from the end, though nobody deleted it.
     const files = await turnFiles(turn);
     for (const { status, path } of files) {

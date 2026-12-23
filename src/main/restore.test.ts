@@ -1,10 +1,10 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { commit, makeRepo, sh, tempDir } from "../test/helpers";
 import { privateIndex } from "./git";
-import { apply, checkSettled, commitsSince, planRestore, putBack, Refused, type RestorePlan, setStaged, type Snapshot } from "./restore";
-import { commitTree, MAX_FILE_BYTES, writeTree } from "./turnSnapshots";
+import { apply, checkRecordable, checkSettled, commitsSince, planRestore, putBack, Refused, type RestorePlan, setStaged, type Snapshot } from "./restore";
+import { commitTree, LIMITS, MAX_FILE_BYTES, writeTree } from "./turnSnapshots";
 
 /** A checkout, with what a rollback does to it. */
 function checkout(path = makeRepo(join(tempDir(), "repo"))) {
@@ -70,6 +70,56 @@ describe("putting a checkout back", { timeout: 60_000 }, () => {
     expect(existsSync(t.at("new"))).toBe(false);
     expect(statSync(t.at("kept.txt")).mtimeMs).toBe(untouched);
     expect((await writeTree(t.path)).tree).toBe(sh(t.path, "rev-parse", `${then.commit}^{tree}`));
+  });
+
+  it("leaves committed files alone that are too large to snapshot once they're uncommitted", async () => {
+    const t = checkout();
+    const large = (letter: string) => letter.repeat(MAX_FILE_BYTES + 1);
+    commit(t.path, "changed.bin", large("a"));
+    commit(t.path, "gone.bin", large("b"));
+    commit(t.path, "small.txt", "then\n");
+    const then = await t.snapshot();
+    commit(t.path, "changed.bin", large("c"));
+    sh(t.path, "rm", "-q", "gone.bin");
+    commit(t.path, "new.bin", large("d"));
+    commit(t.path, "small.txt", "later\n");
+    const now = await t.snapshot();
+    const plan = await t.restore(then);
+    expect([names(plan), plan.left]).toEqual([["modified small.txt"], ["changed.bin", "gone.bin", "new.bin"]]);
+    expect([t.read("changed.bin")[0], existsSync(t.at("gone.bin")), t.read("small.txt")]).toEqual(["c", false, "then\n"]);
+    // So going forward again brings everything back.
+    expect(await t.restore(now)).toMatchObject({ left: [] });
+    expect(t.status()).toBe("");
+  });
+
+  it("won't leave more uncommitted changes than can be snapshot", async () => {
+    const t = checkout();
+    for (const name of ["a", "b", "c"]) commit(t.path, `${name}.txt`, "then\n");
+    const then = await t.snapshot();
+    const tree = `${then.commit}^{tree}`;
+    sh(t.path, "rm", "-q", "a.txt", "b.txt", "c.txt");
+    sh(t.path, "commit", "-qm", "Remove them");
+    const { files, totalBytes } = LIMITS;
+    onTestFinished(() => void Object.assign(LIMITS, { files, totalBytes }));
+    await checkRecordable(t.path, t.head(), tree);
+    // Without a commit, everything is a change.
+    await checkRecordable(t.path, null, tree);
+    LIMITS.files = 2;
+    await expect(checkRecordable(t.path, t.head(), tree)).rejects.toThrow(/so it couldn't be undone/);
+    await checkRecordable(t.path, then.head, tree);
+    Object.assign(LIMITS, { files, totalBytes: 14 });
+    await expect(checkRecordable(t.path, t.head(), tree)).rejects.toThrow(Refused);
+    LIMITS.totalBytes = 15;
+    await checkRecordable(t.path, t.head(), tree);
+  });
+
+  it("copes with names that end in a carriage return, as a folder's icon has on macOS", async () => {
+    const t = checkout();
+    t.write("Icon\r", "then");
+    const then = await t.snapshot();
+    t.write("Icon\r", "later");
+    expect(await t.restore(then)).toMatchObject({ left: [] });
+    expect(t.read("Icon\r")).toBe("then");
   });
 
   it("only looks, for a plan", async () => {
@@ -359,6 +409,12 @@ describe("refusing", { timeout: 60_000 }, () => {
     await expect(checkSettled(t.path)).rejects.toThrow(/merge, rebase/);
   });
 
+  it.each(["rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD"])("won't while there's a %s", async (name) => {
+    const t = checkout();
+    t.write(`.git/${name}`, "");
+    await expect(checkSettled(t.path)).rejects.toThrow(/merge, rebase or similar/);
+  });
+
   it("won't undo work the branch took in from elsewhere, or once it was rewritten", async () => {
     const t = checkout();
     commit(t.path, "a.txt", "1\n");
@@ -375,6 +431,10 @@ describe("refusing", { timeout: 60_000 }, () => {
     sh(t.path, "reset", "-q", "--hard", "HEAD~1");
     commit(t.path, "c.txt", "1\n");
     expect(await commitsSince(t.path, t.head(), then)).toHaveLength(1);
+    const untitled = await t.snapshot();
+    sh(t.path, "commit", "-q", "--allow-empty", "--allow-empty-message", "-m", "");
+    expect(await commitsSince(t.path, t.head(), untitled)).toEqual(["(no title)"]);
+    sh(t.path, "reset", "-q", "--hard", "HEAD~1");
     const origin = join(tempDir(), "origin.git");
     sh(t.path, "init", "-q", "--bare", "-b", "main", origin);
     sh(t.path, "remote", "add", "origin", origin);

@@ -98,7 +98,7 @@ import { MAX_TIMER_MS, sameRepository, scheduleDirectory, Scheduler } from "./sc
 import { type UpdateItem, updateRef, AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesActive, updatesQuiet } from "./proactive";
 import { reviewKey, type ReviewRequest, type ReviewList, turnOf } from "@shared/types";
 import { READING_TOOLS, TurnSnapshots } from "./turnSnapshots";
-import { Rollbacks, type RollbackHost } from "./rollback";
+import { HALF_ROLLED_BACK, type RollbackHost, Rollbacks } from "./rollback";
 import { liveEvents } from "@shared/rollback";
 import type { PullReview } from "./github";
 import { checkWorkerModels, chooseWorkerModel, DEFAULT_WORKER_MODELS, outsideWorkerRules, providerUnavailable, type WorkerDecision, type WorkerRequest } from "@shared/workerModels";
@@ -4456,7 +4456,8 @@ export class Backend {
         if (device) throw new Error(`That thread is on ${device}, and rolling back works only with threads on this desktop.`);
         return this.mustThread(id);
       },
-      blocked: (thread, switching) => this.sessionBlocked(thread, switching),
+      blocked: (thread, switching) => this.sessionBlocked(thread, switching) ??
+        (this.committing.has(realPath(thread.cwd)) ? "Commit & PR is running in this folder. Wait for it to finish." : null),
       unavailable: (provider) => this.providerUnavailable(provider),
       working: (id) => isBusy(this.mustThread(id).status) || this.inTurn(id) || this.hasActiveTasks(id) || this.handoffs.has(id),
       duringSwitch: (id, change) => this.duringSwitch(id, change),
@@ -4467,16 +4468,15 @@ export class Backend {
         const history = last?.event.kind === "compacted" && this.assignmentHistory(id, this.store.lastAssistantReset(id, 0), last.seq);
         return history ? "\n" + compactionSeed(history) : "";
       },
-      holdQueue: (id, why) => {
-        this.repauseQueue(id, why);
-      },
+      holdQueue: (id, why) => this.repauseQueue(id, why),
       published: (id, stored, headline) => {
         this.publishEvent(stored);
-        const reply = headline === undefined ? undefined : this.store.listEvents(id).find((e) => e.seq === headline)?.event;
-        if (headline !== undefined && reply?.kind === "reply") {
-          this.store.setHeadline(id, { seq: headline, text: replyHeadline(parseReply(replyText(reply, "\n\n"))), source: "rule" });
+        const reply = headline === undefined ? undefined : this.store.getEvent(id, headline);
+        if (reply?.event.kind === "reply") {
+          this.store.setHeadline(id, { seq: reply.seq, text: replyHeadline(parseReply(replyText(reply.event, "\n\n"))), source: "rule" });
         }
-        this.update(id, { status: "idle", error: null });
+        const stopped = stored.event.kind === "rolled-back" && stored.event.cutShort;
+        this.update(id, stopped ? { status: "error", error: stopped } : { status: "idle", error: null });
         this.changes.schedule(id);
       },
     };
@@ -5173,11 +5173,13 @@ export class Backend {
       this.wake(thread, false, true);
       this.scheduleWake();
     }
-    if (how.steer) return this.sendNow(threadId, trimmed, attachments, { ...how, delegatedBy });
+    // Whatever it is waits for the user, who may not have seen yet that the files are from two turns.
+    const stuck = this.rollbacks.stuck(threadId);
+    if (how.steer && !stuck) return this.sendNow(threadId, trimmed, attachments, { ...how, delegatedBy });
     const hasQueued = this.store.listQueue(threadId).length > 0;
     const waiting = hasQueued && !this.queuePaused.has(threadId);
     // During the assistant's switch to a new session, messages wait for the new one (see startNewSession).
-    if (how.enqueue || queueForSetup || waiting || (how.watch && this.awaitingPrReport(threadId)) || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))
+    if (how.enqueue || stuck || queueForSetup || waiting || (how.watch && this.awaitingPrReport(threadId)) || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))
       || (how.watch && this.holdingForHandoff(threadId))) {
       // News held for a handoff (see holdingForHandoff) waited on purpose, so anything else goes ahead of
       // it so that a withdrawal reaches the session before a turn on that news.
@@ -5187,6 +5189,7 @@ export class Backend {
       this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now(), ...(how.fromUser && { fromUser: true }), ...(Object.keys(origin).length && { origin }) });
       if (how.enqueue && !this.queuePaused.has(threadId) && (this.lastTurnStopped.has(threadId) || this.store.stoppedSinceMessage(threadId)))
         this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
+      if (stuck) this.pauseQueue(threadId, HALF_ROLLED_BACK);
       if (ahead) this.putNewsLast(threadId);
       if (how.watch) this.recordWatchNote(id, trimmed, how.watch);
       else if (fromThread && !attachments.length) this.queueAuthors.set(id, { sender: fromThread, correction: !!how.correction, agentMessage: !!delegatedBy });

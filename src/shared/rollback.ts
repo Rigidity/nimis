@@ -24,12 +24,12 @@ export function undoneRanges(rollbacks: readonly { seq: number; to: number }[]):
 /** Whether a rollback undid the event `seq`, given undoneRanges. */
 export const isUndone = (ranges: readonly { after: number; before: number }[], seq: number) => ranges.some((r) => seq > r.after && seq < r.before);
 
-/** Those of a thread's events (oldest first). */
-export const rollbacksIn = (events: readonly StoredEvent[]) => events.flatMap(({ seq, event }) => (event.kind === "rolled-back" ? [{ seq, to: event.to }] : []));
+/** undoneRanges for a thread's events. */
+export const undoneIn = (events: readonly StoredEvent[]) => undoneRanges(events.flatMap(({ seq, event }) => (event.kind === "rolled-back" ? [{ seq, to: event.to }] : [])));
 
 /** The events that are still part of the thread's conversation. */
 export function liveEvents<T extends StoredEvent>(events: readonly T[]): readonly T[] {
-  const ranges = undoneRanges(rollbacksIn(events));
+  const ranges = undoneIn(events);
   return ranges.length ? events.filter((e) => !isUndone(ranges, e.seq)) : events;
 }
 
@@ -49,8 +49,26 @@ export function rollbackPoints(events: readonly StoredEvent[], provider: Provide
   return finishedTurns(events, provider).filter((p) => p.resultSeq !== last?.seq);
 }
 
-/** The seq of the thread's last rollback, if it can still be undone: nothing has happened in the conversation since. */
+/**
+ * The seq of the thread's last rollback, if it can still be undone: nothing has happened in the
+ * conversation since. One that stopped partway and was undone doesn't count, so if it was the Undo of
+ * another that stopped, that one can be undone after all.
+ */
 export function undoableRollback(events: readonly StoredEvent[]): number | null {
-  const last = events.findLast(({ event }) => event.kind === "rolled-back" || PROGRESS.has(event.kind));
-  return last?.event.kind === "rolled-back" && !last.event.undo ? last.seq : null;
+  for (let before = Infinity; ; ) {
+    const last = events.findLast(({ seq, event }) => seq < before && (event.kind === "rolled-back" || PROGRESS.has(event.kind)));
+    if (last?.event.kind !== "rolled-back") return null;
+    if (!last.event.undo) return last.seq;
+    const { to } = last.event;
+    const undid = events.find(({ seq }) => seq === to + 1)?.event;
+    if (undid?.kind !== "rolled-back" || !undid.cutShort) return null;
+    before = to + 1;
+  }
+}
+
+/** The seq of the thread's last rollback, if that stopped partway and wasn't undone: its files may be from two turns. */
+export function stuckRollback(events: readonly StoredEvent[]): number | null {
+  const last = undoableRollback(events);
+  const event = last !== null && events.find(({ seq }) => seq === last)?.event;
+  return event && event.kind === "rolled-back" && event.cutShort ? last : null;
 }

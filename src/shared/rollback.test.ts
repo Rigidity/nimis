@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { forkPoints } from "./forks";
-import { liveEvents, rollbackPoints, undoableRollback, undoneRanges } from "./rollback";
+import { liveEvents, rollbackPoints, stuckRollback, undoableRollback, undoneRanges } from "./rollback";
 import type { StoredEvent, ThreadEvent } from "./types";
 
 const events = (...list: ThreadEvent[]): StoredEvent[] => list.map((event, i) => ({ seq: i + 1, threadId: "t", at: i, event }));
@@ -75,4 +75,21 @@ it("a rollback can be undone until something else happens", () => {
   expect(undoableRollback(events(...rolled.map((e) => e.event), { kind: "user", text: "c" }))).toBeNull();
   expect(undoableRollback(events(...rolled.map((e) => e.event), back(6, { undo: true })))).toBeNull();
   expect(undoableRollback(events(...turn("a")))).toBeNull();
+});
+
+it("one that stopped partway comes first, and then what it interrupted can be undone", () => {
+  const rolled = [...turn("a"), ...turn("b"), back(3)];
+  const stopped = [...rolled, back(7, { cutShort: "Failed." })];
+  expect([undoableRollback(events(...stopped)), stuckRollback(events(...stopped))]).toEqual([8, 8]);
+  const undone = [...stopped, back(7, { undo: true })];
+  expect([undoableRollback(events(...undone)), stuckRollback(events(...undone))]).toEqual([7, null]);
+  // The Undo of that can stop too.
+  const again = [...stopped, back(8, { cutShort: "Failed." })];
+  expect(stuckRollback(events(...again))).toBe(9);
+  expect(stuckRollback(events(...again, back(8, { undo: true })))).toBe(8);
+  expect(undoableRollback(events(...again, back(8, { undo: true }), back(7, { undo: true })))).toBe(7);
+  // One that failed without an earlier rollback, or once the thread had moved on from that, leaves nothing to undo.
+  expect(undoableRollback(events(...turn("a"), back(3, { cutShort: "Failed." }), back(3, { undo: true })))).toBeNull();
+  expect(undoableRollback(events(...rolled, ...turn("c"), back(10, { cutShort: "Failed." }), back(10, { undo: true })))).toBeNull();
+  expect(stuckRollback(events(...stopped, { kind: "user", text: "go on" }))).toBeNull();
 });
