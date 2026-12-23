@@ -102,6 +102,8 @@ import type { PullReview } from "./github";
 import { checkWorkerModels, chooseWorkerModel, DEFAULT_WORKER_MODELS, outsideWorkerRules, providerUnavailable, type WorkerDecision, type WorkerRequest } from "@shared/workerModels";
 import { ownWords } from "@shared/prDiscussion";
 import { PrDiscussions } from "./prDiscussion";
+import { PrActions } from "./prActions";
+import type { MergeRequest, PrReview } from "@shared/prActions";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
 import {
   git,
@@ -1272,6 +1274,7 @@ export class Backend {
   /** Asks GitHub, backing off when it can't. */
   private githubAsker: GitHubAsker;
   private discussions: PrDiscussions;
+  private prActions: PrActions;
   /** The assistant's quick, read-only lookups into projects' code and history (search_code, read_code, git_log). */
   readonly codeLookup = new CodeLookup(() => this.now());
   /**
@@ -1368,6 +1371,7 @@ export class Backend {
       (id, stamp) => this.desktops.dismissed(id, stamp), () => this.pendingApprovals());
     this.githubAsker = new GitHubAsker(github, () => this.now());
     this.discussions = new PrDiscussions(github, (quota) => this.githubAsker.noteQuota(quota));
+    this.prActions = new PrActions(github, (quota) => this.githubAsker.noteQuota(quota));
     this.processes = new SessionProcesses({
       load: () => store.getValue<SessionRecord[]>(SESSION_PROCESSES_KEY) ?? [],
       save: (records) => store.setSetting(SESSION_PROCESSES_KEY, records),
@@ -8814,6 +8818,31 @@ export class Backend {
   async prCheckLog(id: string, source: string, check: string) {
     const { repo, number } = this.linkedPull(id, source);
     return this.discussions.log(repo, number, check);
+  }
+
+  async submitPrReview(id: string, source: string, review: PrReview) {
+    const { repo, number } = this.linkedPull(id, source);
+    const posted = await this.prActions.submitReview(repo, number, review);
+    void this.refreshLinks(id);
+    return posted;
+  }
+
+  async prMergeStatus(id: string, source: string) {
+    const { repo, number } = this.linkedPull(id, source);
+    return this.prActions.mergeStatus(repo, number);
+  }
+
+  async mergePr(id: string, source: string, request: MergeRequest) {
+    const { repo, number } = this.linkedPull(id, source);
+    const outcome = await this.prActions.merge(repo, number, request);
+    // Shows it merged, and settles the thread if that was its last open PR.
+    void this.refreshLinks(id);
+    return outcome;
+  }
+
+  async stopPrAutoMerge(id: string, source: string) {
+    const { repo, number } = this.linkedPull(id, source);
+    await this.prActions.stopAutoMerge(repo, number);
   }
 
   viewedPaths(id: string) {

@@ -184,6 +184,11 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   reviewFile: "id",
   prDiscussion: "id",
   prCheckLog: "id",
+  // The user reviewing and merging from their own device, as commitAndPr.
+  submitPrReview: "id",
+  prMergeStatus: "id",
+  mergePr: "id",
+  stopPrAutoMerge: "id",
   viewedPaths: "id",
   setViewed: "id",
   getChanges: "id",

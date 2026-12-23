@@ -1,6 +1,8 @@
 import type { CheckLog, PrCheck, PrRemark, PrThread } from "@shared/prDiscussion";
+import type { MergeMethod, PrReview } from "@shared/prActions";
 import type { GitHubState, PrStatus } from "@shared/types";
 import type { BranchPr } from "@shared/types";
+import { type MergeAnswer, type OwnReview, type OwnReviews, parseMergeStatus } from "../main/prActions";
 import type { DiscussionAnswer } from "../main/prDiscussion";
 import type { ActivityAnswer, ActivityItem, ActivityQuery, BranchStatus, GitHub, GitHubAnswer, GitHubItem, GitHubQuery, NewPr } from "../main/github";
 
@@ -20,6 +22,11 @@ export interface FakeItem extends Omit<GitHubItem, "pr"> {
   /** A PR's review threads, and its comments and reviews. */
   threads?: PrThread[];
   remarks?: PrRemark[];
+  /** What the gh user has submitted on a PR, and whether they've started a review there without submitting it. */
+  reviews?: OwnReview[];
+  pendingReview?: boolean;
+  /** Whether a PR is set to merge by itself. */
+  auto?: boolean;
 }
 
 /** A PR with no checks and no reviews. */
@@ -45,7 +52,7 @@ export class FakeGitHub implements GitHub {
   async review(repo: string, number: number): Promise<import("../main/github").PullReview> {
     return {
       revision: `${this.get(repo, number)?.status?.head ?? "c1"}.base`,
-      files: [{ path: "shipping.ts", oldPath: null, status: "modified", added: 1, removed: 1 }],
+      files: [{ path: "shipping.ts", oldPath: null, status: "modified", added: 1, removed: 1, hunks: [{ old: [1, 1], next: [1, 1] }] }],
       async read() {
         return { before: "export const fee = 8\n", after: "export const fee = 5\n" };
       },
@@ -72,6 +79,8 @@ export class FakeGitHub implements GitHub {
         ...Array.from({ length: status.running }, (_, i) => check(`r${i}`, `job ${i + 1}`, "running")),
         ...(status.checks ? [check("9", "typecheck", "passed", { ms: 21_000, detail: "log" })] : []),
       ],
+      ...(this.isOwn(item) && { own: true }),
+      ...(item.auto && { auto: "auto-merge" as const }),
       ...(this.rateLimit ? { rateLimit: this.rateLimit } : {}),
     });
   }
@@ -82,6 +91,93 @@ export class FakeGitHub implements GitHub {
     if (this.failWith) throw this.failWith;
     const failed = check.state === "failed";
     return { kind: "log", cut: false, text: `Run npm run ${check.name}\n${failed ? "✗ charges the flat fee\n  expected 8, got 5\n##[error]Process completed with exit code 1.\nPost job cleanup." : "Done."}` };
+  }
+
+  private isOwn = (item: FakeItem) => (item.author ?? FAKE_VIEWER) === FAKE_VIEWER;
+
+  /** Everything that changed a PR through postReview, merge and stopAutoMerge, oldest first. */
+  readonly writes: { pr: string; did: PrReview | { head: string; method: MergeMethod | null; auto: boolean } | "stop" }[] = [];
+  /** Set to make the next write fail with it: before GitHub acts on it, or after, as when the answer gets lost. */
+  failWrite: { error: Error; after: boolean } | null = null;
+
+  private write(repo: string, number: number, did: FakeGitHub["writes"][number]["did"], act: (item: FakeItem) => void): void {
+    const item = this.get(repo, number);
+    if (item?.kind !== "github-pr") throw new Error(`Could not resolve to a PullRequest with the number of ${number}.`);
+    const fail = this.failWrite;
+    this.failWrite = null;
+    if (fail && !fail.after) throw fail.error;
+    act(item);
+    this.writes.push({ pr: `${repo}#${number}`, did });
+    if (fail) throw fail.error;
+  }
+
+  async ownReviews(repo: string, number: number): Promise<OwnReviews> {
+    await Promise.resolve();
+    if (this.failWith) throw this.failWith;
+    const item = this.get(repo, number);
+    if (item?.kind !== "github-pr") throw new Error(`Could not resolve to a PullRequest with the number of ${number}.`);
+    return structuredClone({ head: item.status?.head ?? "c1", own: this.isOwn(item), pending: item.pendingReview === true, reviews: item.reviews ?? [] });
+  }
+
+  async postReview(repo: string, number: number, review: PrReview): Promise<{ url: string | null }> {
+    await Promise.resolve();
+    const n = this.writes.length + 1;
+    const url = `https://github.com/${repo}/pull/${number}#pullrequestreview-${n}`;
+    this.write(repo, number, structuredClone(review), (item) => {
+      const by = (id: string, body: string) => ({ id, author: FAKE_VIEWER, body, url, createdAt: this.now() });
+      const verdict = ({ comment: "commented", approve: "approved", "request-changes": "changes-requested" } as const)[review.event];
+      item.reviews = [...(item.reviews ?? []), { event: review.event, head: review.head, body: review.body, url, comments: review.comments.map((c) => ({ path: c.path, line: c.end.line, body: c.body })), total: review.comments.length }];
+      if (review.body || review.event !== "comment") item.remarks = [...(item.remarks ?? []), { ...by(`mine${n}`, review.body), review: verdict }];
+      item.threads = [...(item.threads ?? []), ...review.comments.map((c, i) => ({
+        id: `mine${n}-${i}`, path: c.path, side: c.end.side, line: c.end.line, startLine: c.start.side === c.end.side && c.start.line !== c.end.line ? c.start.line : null, originalLine: c.end.line,
+        wholeFile: false, outdated: false, resolved: false, hunk: "", comments: [by(`mine${n}-${i}-1`, c.body)],
+      }))];
+      item.status = { ...(item.status ?? NO_STATUS), unresolved: (item.status?.unresolved ?? 0) + review.comments.length, ...(verdict !== "commented" && { review: verdict }) };
+    });
+    return { url };
+  }
+
+  /** As GitHub would answer, with every check but "lint" required. */
+  async mergeStatus(repo: string, number: number): Promise<MergeAnswer> {
+    await Promise.resolve();
+    if (this.failWith) throw this.failWith;
+    const item = this.get(repo, number);
+    if (item?.kind !== "github-pr") throw new Error(`Could not resolve to a PullRequest with the number of ${number}.`);
+    const status = item.status ?? NO_STATUS;
+    const run = (name: string, conclusion: string | null) => ({ __typename: "CheckRun", name, status: conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion, isRequired: name !== "lint" });
+    const checks = [
+      ...status.failed.map((c) => run(c.name, "FAILURE")),
+      ...Array.from({ length: status.running }, (_, i) => run(`job ${i + 1}`, null)),
+      ...(status.checks ? [run("typecheck", "SUCCESS")] : []),
+    ];
+    const held = checks.some((c) => c.isRequired && c.conclusion !== "SUCCESS") || (status.review && status.review !== "approved");
+    return parseMergeStatus(JSON.stringify({ data: { repository: {
+      nameWithOwner: repo, defaultBranchRef: { name: "main" }, viewerPermission: "ADMIN", viewerDefaultMergeMethod: "SQUASH", autoMergeAllowed: true, mergeCommitAllowed: true, squashMergeAllowed: true, rebaseMergeAllowed: false,
+      pullRequest: {
+        id: `${repo}#${number}`, __typename: "PullRequest", title: item.title, state: item.state === "draft" ? "OPEN" : item.state.toUpperCase(), isDraft: item.state === "draft",
+        headRefOid: status.head ?? "c1", baseRefName: status.target?.base ?? "main", viewerCanEnableAutoMerge: true, autoMergeRequest: item.auto ? { mergeMethod: "SQUASH" } : null,
+        mergeStateStatus: status.conflicts ? "DIRTY" : held ? "BLOCKED" : checks.some((c) => c.conclusion !== "SUCCESS") ? "UNSTABLE" : "CLEAN",
+        reviewDecision: status.review && { approved: "APPROVED", "changes-requested": "CHANGES_REQUESTED", "review-required": "REVIEW_REQUIRED" }[status.review],
+        reviewThreads: { nodes: Array.from({ length: status.unresolved }, () => ({ isResolved: false })) },
+        commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: checks } } } }] },
+      },
+    } } }));
+  }
+
+  async merge(id: string, request: { head: string; method: MergeMethod | null; auto: boolean }): Promise<void> {
+    await Promise.resolve();
+    const [repo, number] = id.split("#");
+    this.write(repo, Number(number), request, (item) => {
+      if (request.head !== (item.status?.head ?? "c1")) throw new Error("Head branch was modified. Review and try the merge again.");
+      if (request.auto) item.auto = true;
+      else Object.assign(item, { state: "merged", auto: false });
+    });
+  }
+
+  async stopAutoMerge(id: string): Promise<void> {
+    await Promise.resolve();
+    const [repo, number] = id.split("#");
+    this.write(repo, Number(number), "stop", (item) => { item.auto = false; });
   }
 
   readonly repo: string;
@@ -112,7 +208,7 @@ export class FakeGitHub implements GitHub {
     this.repo = options.repo ?? "octo/demo";
     if (options.seed) {
       this.put("octo/demo", { kind: "github-pr", number: 12, title: "Fix the parser", state: "open" });
-      this.put("octo/demo", { kind: "github-pr", number: 21, title: "Speed up the importer", state: "open" });
+      this.put("octo/demo", { kind: "github-pr", number: 21, title: "Speed up the importer", state: "open", author: "dana" });
       this.setBranch("octo/demo", { branch: "main", oid: "c1", checks: "passing", failed: [], running: 0 });
     }
   }
@@ -276,7 +372,7 @@ function activityItem(repo: string, item: FakeItem): ActivityItem {
 }
 
 /** An item as GitHub reports it: a PR's status only while it's open. */
-function plain({ head: _, threads: _t, remarks: _m, status, author: _a, createdAt: _c, updatedAt: _u, reviewRequested: _r, assigned: _s, ...item }: FakeItem): GitHubItem {
+function plain({ head: _, threads: _t, remarks: _m, reviews: _v, pendingReview: _p, auto: _o, status, author: _a, createdAt: _c, updatedAt: _u, reviewRequested: _r, assigned: _s, ...item }: FakeItem): GitHubItem {
   if (item.kind !== "github-pr") return item;
   return { ...item, pr: item.state === "open" || item.state === "draft" ? structuredClone(status ?? NO_STATUS) : null };
 }

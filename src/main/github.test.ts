@@ -2,7 +2,7 @@ import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { tempDir } from "../test/helpers";
-import { buildQuery, GhCli, type GitHub, type GitHubAnswer, GitHubAsker, type GitHubQuery, GitHubUnavailable, parseAnswer } from "./github";
+import { buildQuery, GhCli, type GitHub, type GitHubAnswer, GitHubAsker, type GitHubQuery, GitHubUnavailable, parseAnswer, patchHunks } from "./github";
 import type { PrCheck } from "@shared/prDiscussion";
 
 /** What gh printed for a query like buildQuery's against cli/cli (numbers 1 and 99999999, branch "trunk"), shortened. */
@@ -272,7 +272,7 @@ describe("GhCli", () => {
     writeFileSync(join(dir, "gh"), `#!/bin/sh
 case "$*" in
  *repos/a/b/pulls/7) echo '{"head":{"sha":"tip"},"base":{"sha":"main"},"changed_files":4}' ;;
- *repos/a/b/compare/main...tip?per_page=1) echo '{"merge_base_commit":{"sha":"fork"},"files":[{"filename":"new","previous_filename":"old","status":"renamed"},{"filename":"gone","status":"removed"},{"filename":"large","status":"added"}]}' ;;
+ *repos/a/b/compare/main...tip?per_page=1) echo '{"merge_base_commit":{"sha":"fork"},"files":[{"filename":"new","previous_filename":"old","status":"renamed","patch":"@@ -3,7 +3,8 @@ fn"},{"filename":"gone","status":"removed"},{"filename":"large","status":"added"}]}' ;;
  *expression=fork:old|*expression=fork:gone) echo '{"data":{"repository":{"tree":{"entries":[{"name":"old","mode":33188},{"name":"gone","mode":33188}]},"object":{"text":"original"}}}}' ;;
  *expression=tip:new) echo '{"data":{"repository":{"tree":{"entries":[{"name":"new","mode":33261}]},"object":{"text":"updated"}}}}' ;;
  *expression=tip:large) echo '{"data":{"repository":{"object":{"text":"partial","isTruncated":true}}}}' ;;
@@ -280,6 +280,7 @@ case "$*" in
 esac`);
     const review = await gh.review("a/b", 7);
     expect(review.warning).toContain("first 3");
+    expect(review.files.map((f) => f.hunks)).toEqual([[{ old: [3, 9], next: [3, 10] }], undefined, undefined]);
     // The Changes panel compares the first part with the commit a PR's comments are on (pushedSince).
     expect(review.revision).toBe("tip.fork");
     expect(await review.read(review.files[0])).toEqual({ before: "original", after: "updated", oldMode: "100644", mode: "100755" });
@@ -339,6 +340,53 @@ esac`);
     print(65);
     await expect(big.gh.checkLog("a/b", check)).rejects.toThrow("too big to show here");
     await expect(fakeGh("", 1, "error connecting to api.github.com").gh.checkLog("a/b", check)).rejects.toThrow("error connecting");
+  });
+
+  /** A stand-in gh that also saves what it reads. */
+  function fakeWriter(stdout: string, code = 0, stderr = "") {
+    const fake = fakeGh(stdout, code, stderr);
+    const script = readFileSync(join(fake.dir, "gh"), "utf8");
+    writeFileSync(join(fake.dir, "gh"), script.replace("#!/bin/sh\n", `#!/bin/sh\ncat > '${join(fake.dir, "in")}'\n`));
+    return { ...fake, sent: () => JSON.parse(readFileSync(join(fake.dir, "in"), "utf8")) };
+  }
+
+  it("posts a review in one call, with its text on stdin only, and reports GitHub's reason", async () => {
+    const review = { event: "comment" as const, head: "c1", body: "", comments: [{ path: "a.ts", start: { side: "next" as const, line: 2 }, end: { side: "next" as const, line: 2 }, body: "@secret `x`" }] };
+    const ok = fakeWriter('{"html_url":"https://github.com/a/b/pull/7#pullrequestreview-1"}');
+    expect(await ok.gh.postReview("a/b", 7, review)).toEqual({ url: "https://github.com/a/b/pull/7#pullrequestreview-1" });
+    expect(ok.args()).toEqual(["api", "--hostname", "github.com", "--method", "POST", "repos/a/b/pulls/7/reviews", "--input", "-"]);
+    expect(ok.sent()).toEqual({ commit_id: "c1", event: "COMMENT", comments: [{ path: "a.ts", line: 2, side: "RIGHT", body: "@secret `x`" }] });
+    const bad = fakeWriter('{"message":"Unprocessable Entity","errors":["Line could not be resolved"]}', 1, "gh: Unprocessable Entity (HTTP 422)");
+    await expect(bad.gh.postReview("a/b", 7, review)).rejects.toThrow("Line could not be resolved");
+    await expect(fakeGh("", 1, "error connecting to api.github.com").gh.postReview("a/b", 7, review)).rejects.toThrow("error connecting");
+    await expect(fakeGh("", 4, "please run: gh auth login").gh.postReview("a/b", 7, { ...review, body: "x".repeat(1_000_000) })).rejects.toBeInstanceOf(GitHubUnavailable);
+  });
+
+  it("merges pinned to the head commit, now or once GitHub's requirements are met", async () => {
+    const ok = fakeWriter('{"data":{}}');
+    await ok.gh.merge("PR_1", { head: "c1", method: "squash", auto: false });
+    expect(ok.args()).toEqual(["api", "--hostname", "github.com", "graphql", "--input", "-"]);
+    expect(ok.sent()).toEqual({ query: expect.stringMatching(/^mutation\(\$input: MergePullRequestInput!\) \{ mergePullRequest\(/), variables: { input: { pullRequestId: "PR_1", expectedHeadOid: "c1", mergeMethod: "SQUASH" } } });
+    await ok.gh.merge("PR_1", { head: "c1", method: null, auto: true });
+    expect(ok.sent()).toEqual({ query: expect.stringMatching(/^mutation\(\$input: EnablePullRequestAutoMergeInput!\) \{ enablePullRequestAutoMerge\(/), variables: { input: { pullRequestId: "PR_1", expectedHeadOid: "c1" } } });
+    await ok.gh.stopAutoMerge("PR_1");
+    expect(ok.sent()).toEqual({ query: expect.stringContaining("disablePullRequestAutoMerge("), variables: { input: { pullRequestId: "PR_1" } } });
+    // GraphQL refuses with a 200, and gh can exit with 0 or 1.
+    for (const code of [0, 1]) await expect(fakeWriter('{"data":{"mergePullRequest":null},"errors":[{"message":"Head branch was modified. Review and try the merge again."}]}', code).gh.merge("PR_1", { head: "c1", method: "merge", auto: false })).rejects.toThrow("Head branch was modified");
+  });
+
+  it("asks what it needs to know before posting or merging", async () => {
+    const pullRequest = { id: "PR_1", __typename: "PullRequest", title: "Fees", state: "OPEN", isDraft: false, headRefOid: "c1", baseRefName: "main", mergeStateStatus: "CLEAN" };
+    const { gh, args } = fakeGh(JSON.stringify({ data: { repository: { viewerPermission: "WRITE", squashMergeAllowed: true, pullRequest } } }), 0);
+    expect(await gh.mergeStatus("a/b", 7)).toMatchObject({ id: "PR_1", head: "c1", methods: ["squash"], blocked: null });
+    // Without isRequired, a check that has to pass would look optional.
+    expect(args().join("\n").match(/isRequired\(pullRequestNumber: 7\)/g)).toHaveLength(2);
+    expect(await gh.ownReviews("a/b", 7)).toMatchObject({ head: "c1", own: false, pending: false, reviews: [] });
+    expect(args().join("\n")).toMatch(/pending: reviews\(first: 1, states: PENDING\).*reviews\(last: 100\) \{ nodes \{ state body url viewerDidAuthor commit \{ oid \} comments\(first: 100\) \{ totalCount nodes \{ path originalLine body/);
+  });
+
+  it("knows which lines a patch shows", () => {
+    expect(patchHunks("@@ -1 +1,2 @@\n-a\n+b\n+@@ -5 +5 @@\n@@ -0,0 +9,3 @@ x")).toEqual([{ old: [1, 1], next: [1, 2] }, { old: [0, -1], next: [9, 11] }]);
   });
 
   it("runs gh api graphql with each value as a plain string, and reads its answer even when it exits with an error", async () => {

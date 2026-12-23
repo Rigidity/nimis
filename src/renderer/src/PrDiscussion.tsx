@@ -259,7 +259,7 @@ function Fold({ title, detail, start, children }: { title: string; detail: strin
 const VERDICT: Record<NonNullable<PrRemark["review"]>, string> = { approved: "approved", "changes-requested": "requested changes", commented: "reviewed", dismissed: "left a review, since dismissed" };
 
 /** The PR above its files: its state, checks, conversation, and review comments that have no file here. */
-export function PrOverview({ link, result, stray }: { link: ThreadLink; result: ReturnType<typeof usePrDiscussion>; stray: PrThread[] }) {
+export function PrOverview({ link, result, stray, actions }: { link: ThreadLink; result: ReturnType<typeof usePrDiscussion>; stray: PrThread[]; actions?: ReactNode }) {
   const { key, busy } = usePrDraft();
   const pr = result?.discussion;
   if (!pr) {
@@ -286,6 +286,7 @@ export function PrOverview({ link, result, stray }: { link: ThreadLink; result: 
         )}
         <OnGitHub url={link.url} label="Open PR on GitHub" />
       </div>
+      {actions}
       {result.error && <p role="alert" className="px-3 pb-2 wrap-anywhere text-destructive">Couldn’t refresh comments and checks: {result.error}</p>}
       {pr.warning && <p className="px-3 pb-2 wrap-anywhere text-warning">{pr.warning}</p>}
       {pr.checks.length > 0 && (
@@ -374,7 +375,7 @@ export function PairedPrNotice({ links, machine }: { links: ThreadLink[]; machin
   return (
     <p className="mb-3 flex flex-wrap items-center gap-x-2 rounded-md border p-2 text-muted-foreground">
       <FileText className="size-3.5 shrink-0" />
-      PR comments and check logs aren’t available here for a thread on {machine}. Open this thread there, or the PR on GitHub:
+      PR comments and check logs, reviewing and merging aren’t available here for a thread on {machine}. Open this thread there, or the PR on GitHub:
       {prs.map((l) => (
         <a key={l.id} href={l.url ?? undefined} target="_blank" rel="noreferrer" className="text-foreground underline underline-offset-2">
           {l.ref}

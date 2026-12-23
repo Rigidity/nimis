@@ -156,7 +156,7 @@ describe("showing a PR", () => {
 it("says a linked desktop's thread can't show a PR's comments, only when it has a PR", () => {
   const link = { id: "1", kind: "github-pr", ref: "o/r#1", url: "https://github.com/o/r/pull/1" } as ThreadLink;
   const render = (links: ThreadLink[]) => renderToStaticMarkup(createElement(PairedPrNotice, { links, machine: "Studio" }));
-  expect(render([link])).toContain("for a thread on Studio");
+  expect(render([link])).toContain("reviewing and merging aren’t available here for a thread on Studio");
   expect(render([link])).toContain('href="https://github.com/o/r/pull/1"');
   expect(render([{ ...link, kind: "github-issue" }])).toBe("");
 });

@@ -19,6 +19,12 @@ export const nodesOf = (v: unknown): Node[] => {
 
 export const REVIEW_STATE: Record<string, ReviewState> = { APPROVED: "approved", CHANGES_REQUESTED: "changes-requested", REVIEW_REQUIRED: "review-required" };
 
+/** What to ask of a check run and of a commit status, for currentChecks, failedCheck and isRunning to go by. */
+export const CHECK_FIELDS = {
+  run: "databaseId name status conclusion title summary detailsUrl checkSuite { databaseId app { slug } workflowRun { event workflow { databaseId } } }",
+  status: "context state description targetUrl createdAt",
+};
+
 /** gh's output as JSON. */
 export function parseJson<T>(output: string): T {
   try {

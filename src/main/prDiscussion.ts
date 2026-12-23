@@ -22,7 +22,7 @@ export function buildDiscussionQuery(repo: string, number: number): { query: str
   const [owner, name] = repo.split("/");
   if (!Number.isSafeInteger(number)) throw new Error(`Not a PR number: ${number}`);
   const query = `query($owner: String!, $name: String!) { rateLimit { remaining resetAt } repository(owner: $owner, name: $name) { pullRequest(number: ${number}) {
-    __typename title state isDraft headRefOid reviewDecision
+    __typename title state isDraft headRefOid reviewDecision viewerDidAuthor isInMergeQueue autoMergeRequest { enabledAt }
     reviewThreads(last: ${PER_PR}) { totalCount nodes { id path line startLine originalLine diffSide startDiffSide subjectType isOutdated isResolved
       written: comments(first: 1) { nodes { diffHunk } }
       comments(last: ${PER_THREAD}) { totalCount nodes { ${COMMENT_FIELDS} createdAt state } } } }
@@ -134,6 +134,8 @@ export function parseDiscussion(output: string): DiscussionAnswer {
     threads: threads.flatMap((t) => threadFrom(t) ?? []),
     remarks,
     checks: currentChecks(nodesOf(contexts)).map(checkFrom).sort((a, b) => CHECK_STATES.indexOf(a.state) - CHECK_STATES.indexOf(b.state)),
+    ...(pr.viewerDidAuthor === true && { own: true }),
+    ...(pr.isInMergeQueue === true ? { auto: "queued" as const } : pr.autoMergeRequest ? { auto: "auto-merge" as const } : {}),
     ...(warning && { warning }),
     ...(rateLimit && { rateLimit }),
   };

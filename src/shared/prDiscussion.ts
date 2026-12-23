@@ -70,6 +70,10 @@ export interface PrDiscussion {
   /** Oldest first. */
   remarks: PrRemark[];
   checks: PrCheck[];
+  /** The user opened it, so GitHub won't let them approve it. */
+  own?: boolean;
+  /** Whether it's set to merge by itself, or in the merge queue. */
+  auto?: "auto-merge" | "queued";
   /** What couldn't be read, or was left out. */
   warning?: string;
 }
