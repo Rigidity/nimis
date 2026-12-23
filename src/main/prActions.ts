@@ -2,9 +2,10 @@
 // and acts only on the commit the user was looking at. One whose answer got lost is looked up before
 // anything is sent again, so trying again can't post or merge twice.
 
-import { type LineComment, MERGE_METHODS, type MergeMethod, type MergeOutcome, type MergeRequest, type PostedReview, type PrMergeStatus, type PrReview, type ReviewEvent, shortCommit } from "@shared/prActions";
+import { type LineComment, MERGE_METHODS, type MergeMethod, type MergeOutcome, type MergeRequest, type PostedReview, type PrMergeStatus, type PrReview, REVIEW_EVENTS, type ReviewEvent, reviewProblem } from "@shared/prActions";
+import { type GitHubState, shortCommit } from "@shared/types";
 import type { GitHub } from "./github";
-import { CHECK_FIELDS, currentChecks, failedCheck, isRunning, type Node, nodesOf, parseJson, rateLimitOf, text } from "./githubAnswers";
+import { autoOf, CHECK_FIELDS, checkContexts, currentChecks, failedCheck, isRunning, type Node, nodesOf, parseJson, pullQuery, rateLimitOf, text } from "./githubAnswers";
 import { githubFields } from "./links";
 
 type RateLimit = { remaining: number; resetAt: number };
@@ -34,20 +35,10 @@ export interface OwnReviews {
 export interface MergeAnswer extends PrMergeStatus {
   /** GitHub's node id for the PR. */
   id: string;
+  state: GitHubState;
   /** GitHub is still working out whether it can merge. */
   unknown: boolean;
   rateLimit?: RateLimit;
-}
-
-type GraphQuery = { query: string; variables: Record<string, string> };
-
-function pullQuery(repo: string, number: number, repositoryFields: string, fields: string): GraphQuery {
-  const [owner, name] = repo.split("/");
-  if (!Number.isSafeInteger(number)) throw new Error(`Not a PR number: ${number}`);
-  return {
-    query: `query($owner: String!, $name: String!) { rateLimit { remaining resetAt } repository(owner: $owner, name: $name) { ${repositoryFields} pullRequest(number: ${number}) { ${fields} } } }`,
-    variables: { owner, name },
-  };
 }
 
 function pullFrom(output: string): { pr: Node; repository: Node; rateLimit?: RateLimit } {
@@ -62,7 +53,7 @@ function pullFrom(output: string): { pr: Node; repository: Node; rateLimit?: Rat
 
 const REVIEW_EVENT: Record<string, ReviewEvent> = { APPROVED: "approve", CHANGES_REQUESTED: "request-changes", COMMENTED: "comment" };
 
-export const buildOwnReviewsQuery = (repo: string, number: number) => pullQuery(repo, number, "",
+export const buildOwnReviewsQuery = (repo: string, number: number) => pullQuery(repo, number,
   "headRefOid viewerDidAuthor pending: reviews(first: 1, states: PENDING) { totalCount } " +
   "reviews(last: 100) { nodes { state body url viewerDidAuthor commit { oid } comments(first: 100) { totalCount nodes { path originalLine body } } } }");
 
@@ -87,7 +78,7 @@ export function parseOwnReviews(output: string): OwnReviews {
 
 const plain = (body: string) => body.replace(/\r\n?/g, "\n").trim();
 
-/** The review among the user's that is this one, from an earlier try. */
+/** The review among the user's that is this one. */
 export function findPosted(reviews: OwnReview[], review: PrReview): OwnReview | undefined {
   const comment = (path: string, line: number | null, body: string) => JSON.stringify([path, line, plain(body)]);
   const ours = new Set(review.comments.map((c) => comment(c.path, c.end.line, c.body)));
@@ -100,15 +91,16 @@ export function findPosted(reviews: OwnReview[], review: PrReview): OwnReview | 
 
 const METHOD_ALLOWED: Record<MergeMethod, string> = { merge: "mergeCommitAllowed", squash: "squashMergeAllowed", rebase: "rebaseMergeAllowed" };
 
-export function buildMergeQuery(repo: string, number: number): GraphQuery {
+export function buildMergeQuery(repo: string, number: number) {
   const required = `isRequired(pullRequestNumber: ${number})`;
   return pullQuery(repo, number,
-    `nameWithOwner defaultBranchRef { name } viewerPermission viewerDefaultMergeMethod autoMergeAllowed ${Object.values(METHOD_ALLOWED).join(" ")}`,
-    "id __typename title state isDraft headRefOid baseRefName mergeStateStatus reviewDecision isMergeQueueEnabled isInMergeQueue viewerCanEnableAutoMerge autoMergeRequest { mergeMethod } " +
+    "id __typename title state isDraft headRefOid baseRefName mergeStateStatus reviewDecision isMergeQueueEnabled isInMergeQueue viewerCanEnableAutoMerge autoMergeRequest { enabledAt } stack { number } " +
     "reviewThreads(first: 100) { nodes { isResolved } } " +
-    `commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { ${CHECK_FIELDS.run} ${required} } ... on StatusContext { ${CHECK_FIELDS.status} ${required} } } } } } } }`);
+    `commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { ${CHECK_FIELDS.run} ${required} } ... on StatusContext { ${CHECK_FIELDS.status} ${required} } } } } } } }`,
+    `nameWithOwner isArchived defaultBranchRef { name } viewerPermission viewerDefaultMergeMethod autoMergeAllowed ${Object.values(METHOD_ALLOWED).join(" ")}`);
 }
 
+const lines = (...said: (string | false)[]) => said.filter((l): l is string => !!l);
 const names = (checks: Node[]) => checks.map((c) => text(c.name) ?? text(c.context) ?? "check").join(", ");
 const passed = (c: Node) => (c.__typename === "StatusContext" ? c.state === "SUCCESS" : ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(String(c.conclusion)));
 
@@ -118,68 +110,66 @@ export function parseMergeStatus(output: string): MergeAnswer {
   const id = text(pr.id);
   const base = text(pr.baseRefName);
   if (!id || !base || title === undefined || state === undefined) throw new Error("GitHub didn’t return this PR.");
-  const contexts = ((nodesOf(pr.commits)[0]?.commit as Node | null | undefined)?.statusCheckRollup as Node | null | undefined)?.contexts;
+  const contexts = checkContexts(pr);
   const checks = currentChecks(nodesOf(contexts));
   const required = checks.filter((c) => c.isRequired === true);
   const failed = required.filter((c) => failedCheck(c));
   const waiting = required.filter((c) => !failedCheck(c) && !passed(c));
   const others = checks.filter((c) => c.isRequired !== true);
+  const othersFailed = others.filter((c) => failedCheck(c));
+  const othersRunning = others.filter(isRunning);
   const unresolved = nodesOf(pr.reviewThreads).filter((t) => t.isResolved === false).length;
-  const conversations = unresolved === 1 ? "1 review conversation isn’t resolved." : `${unresolved} review conversations aren’t resolved.`;
-  const changes = pr.reviewDecision === "CHANGES_REQUESTED";
-
   const queue = pr.isMergeQueueEnabled === true;
   const status = String(pr.mergeStateStatus);
   const unknown = (state === "open" || state === "draft") && status === "UNKNOWN";
-  // Nothing the user can do in GitHub's merge box either.
+  // What reviewers left undone, which the rules may or may not be about.
+  const review = [
+    pr.reviewDecision === "CHANGES_REQUESTED" && "A reviewer requested changes.",
+    unresolved > 0 && (unresolved === 1 ? "1 review conversation isn’t resolved." : `${unresolved} review conversations aren’t resolved.`),
+  ];
+  const main = text((repository.defaultBranchRef as Node | null)?.name);
+  // Waiting won't change these, so auto-merge can't help either.
   const never = state === "merged" ? "This PR is already merged."
     : state === "closed" ? "This PR is closed."
     : state === "draft" ? "This is a draft. Mark it ready for review on GitHub first."
+    : repository.isArchived === true ? "This repository is archived."
     : !["WRITE", "MAINTAIN", "ADMIN"].includes(String(repository.viewerPermission)) ? "You don’t have write access to this repository."
+    // GitHub merges a stack's PRs together, through another call.
+    : pr.stack ? "This PR is part of a stack. Merge it on GitHub or with gh stack merge."
+    : unknown ? "GitHub is still working out whether this can merge. Try again in a moment."
     : null;
-  const rules = [
+  // An admin's merge would go around these, so they're held to here rather than left to GitHub.
+  const held = lines(
+    status === "DIRTY" && `It conflicts with ${base}.`,
+    status === "BEHIND" && `Its branch is behind ${base}, which has to be merged into it first.`,
     failed.length > 0 && `Required checks failed: ${names(failed)}.`,
     waiting.length > 0 && `Required checks haven’t passed yet: ${names(waiting)}.`,
-    ...(status === "BLOCKED" ? [
-      changes && "A reviewer requested changes.",
-      pr.reviewDecision === "REVIEW_REQUIRED" && "It needs an approving review.",
-      unresolved > 0 && conversations,
-    ] : []),
-  ].filter(Boolean).join(" ");
-  // An admin's merge would go around these rules, so they're held to here rather than left to GitHub.
-  const held = unknown ? "GitHub is still working out whether this can merge. Try again in a moment."
-    : status === "DIRTY" ? `It conflicts with ${base}.`
-    : status === "BEHIND" ? `Its branch is behind ${base}, which has to be merged into it first.`
-    : rules ? rules
-    : ["CLEAN", "HAS_HOOKS", "UNSTABLE"].includes(status) ? null
-    : `The rules for ${base} block it, and GitHub didn’t say which. Open the PR on GitHub to see.`;
-  const auto = pr.isInMergeQueue === true ? "queued" : pr.autoMergeRequest ? "auto-merge" : null;
-  const othersFailed = others.filter((c) => failedCheck(c));
-  const othersRunning = others.filter(isRunning);
-  const main = text((repository.defaultBranchRef as Node | null)?.name);
+    status === "BLOCKED" && pr.reviewDecision === "REVIEW_REQUIRED" && "It needs an approving review.",
+    ...(status === "BLOCKED" ? review : []),
+  );
+  if (queue) held.push(`${base} merges through a queue.`);
+  else if (!held.length && !["CLEAN", "HAS_HOOKS", "UNSTABLE"].includes(status)) held.push(`The rules for ${base} block it, and GitHub didn’t say which. Open the PR on GitHub to see.`);
   const methods = MERGE_METHODS.filter((m) => repository[METHOD_ALLOWED[m]] === true);
   const preferred = String(repository.viewerDefaultMergeMethod).toLowerCase() as MergeMethod;
   return {
-    id, title, state, base, queue, auto, unknown, methods,
+    id, title, state, base, queue, unknown, methods,
+    auto: autoOf(pr),
     head: text(pr.headRefOid)!,
     method: methods.includes(preferred) ? preferred : (methods[0] ?? "merge"),
-    blocked: never ?? (queue ? `${base} merges through a queue.` : held),
+    blocked: never ?? (held.join(" ") || null),
     autoBlocked: never
-      ?? (auto ? (auto === "queued" ? "It’s already in the merge queue." : "Auto-merge is already on.")
-      : unknown ? held
-      : queue ? null
+      ?? (queue ? null
       : repository.autoMergeAllowed !== true ? `Auto-merge is turned off in ${text(repository.nameWithOwner) ?? "the repository"}’s settings.`
-      : held === null ? "Nothing is holding it back, so merge it now."
+      : !held.length ? "Nothing is holding it back, so merge it now."
       : pr.viewerCanEnableAutoMerge !== true ? "GitHub doesn’t let you turn on auto-merge for this PR."
       : null),
-    warnings: never ? [] : [
-      main && base !== main ? `It merges into ${base}, not ${main}.` : "",
-      othersFailed.length ? `Failed, but not required: ${names(othersFailed)}.` : "",
-      othersRunning.length ? `Still running, but not required: ${names(othersRunning)}.` : "",
-      (contexts as { pageInfo?: Node } | undefined)?.pageInfo?.hasNextPage === true ? "It has more than 100 checks. Only the first 100 are looked at here." : "",
-      changes && !rules.includes("requested changes") ? "A reviewer requested changes." : "",
-      unresolved && !rules.includes(conversations) ? conversations : "",
-    ].filter(Boolean),
+    warnings: never ? [] : lines(
+      main !== null && base !== main && `It merges into ${base}, not ${main}.`,
+      othersFailed.length > 0 && `Failed, but not required: ${names(othersFailed)}.`,
+      othersRunning.length > 0 && `Still running, but not required: ${names(othersRunning)}.`,
+      (contexts as { pageInfo?: Node } | undefined)?.pageInfo?.hasNextPage === true && "It has more than 100 checks. Only the first 100 are looked at here.",
+      ...(status === "BLOCKED" ? [] : review),
+    ),
     ...(rateLimit && { rateLimit }),
   };
 }
@@ -218,18 +208,17 @@ const isLine = (l: unknown): boolean => {
   const { side, line } = (l ?? {}) as { side?: unknown; line?: unknown };
   return (side === "old" || side === "next") && Number.isSafeInteger(line) && (line as number) > 0;
 };
-const isCommit = (head: unknown): head is string => typeof head === "string" && /^\w+$/.test(head);
 
 /** A review as sent by the app or a paired device, checked and tidied. */
 export function checkReview(review: PrReview): PrReview {
   const { event, head, body, comments } = review;
-  if (!["comment", "approve", "request-changes"].includes(event) || !isCommit(head) || typeof body !== "string" || !Array.isArray(comments)
+  if (!REVIEW_EVENTS.includes(event) || typeof head !== "string" || !/^\w+$/.test(head) || typeof body !== "string" || !Array.isArray(comments)
     || !comments.every((c: LineComment) => typeof c?.path === "string" && c.path && typeof c.body === "string" && isLine(c.start) && isLine(c.end))) throw new Error("That isn’t a review.");
-  if (comments.some((c) => !c.body.trim())) throw new Error("Write something in every comment, or discard it.");
-  if (event === "request-changes" && !body.trim()) throw new Error("Say what should change in the summary.");
-  if (event === "comment" && !body.trim() && !comments.length) throw new Error("Write a summary or comment on a line first.");
-  return { event, head, body: plain(body), comments: comments.map(({ path, start, end, body }) => ({ path, start: { side: start.side, line: start.line }, end: { side: end.side, line: end.line }, body: plain(body) })) };
+  return { event, head, body: plain(body), comments: comments.map((c) => ({ ...c, body: plain(c.body) })) };
 }
+
+/** What a review says, wherever it's posted. */
+const saying = ({ event, body, comments }: PrReview) => JSON.stringify([event, body, comments.map((c) => [c.path, c.start.side, c.start.line, c.end.side, c.end.line, c.body])]);
 
 /** How often a PR GitHub is still working out is asked about again, and after how long. */
 const UNKNOWN_TRIES = 3;
@@ -261,24 +250,30 @@ export class PrActions {
     return answer;
   }
 
-  submitReview(repo: string, number: number, given: PrReview): Promise<PostedReview> {
+  /** `tried` are the times this review was sent before without an answer, which GitHub may have. */
+  submitReview(repo: string, number: number, given: PrReview, tried: PrReview[]): Promise<PostedReview> {
     return this.alone(repo, number, async () => {
       const review = checkReview(given);
+      const earlier = tried.map(checkReview);
       const before = await this.ownReviews(repo, number);
-      const posted = findPosted(before.reviews, review);
-      if (posted) return { url: posted.url, already: true };
+      for (const e of earlier) {
+        const posted = findPosted(before.reviews, e);
+        if (posted) return { url: posted.url, was: saying(e) === saying(review) ? "already" : "older" };
+      }
+      const problem = reviewProblem(review);
+      if (problem) throw new Error(problem);
       if (before.pending) throw new Error("You have a review of this PR on GitHub that isn’t submitted yet. Submit or discard it there first.");
       if (before.own && review.event !== "comment") throw new Error("GitHub doesn’t let you approve or request changes on your own PR.");
       // Comments stay on the commit they were written on, but an approval counts for what's there now.
       if (review.event === "approve" && before.head !== review.head) throw moved(review.head, before.head);
       try {
-        return { url: (await this.github.postReview!(repo, number, review)).url, already: false };
+        return { url: (await this.github.postReview!(repo, number, review)).url, was: "posted" };
       } catch (err) {
         const after = await this.ownReviews(repo, number).catch(() => null);
         if (!after) throw new Error(`${reasonOf(err)} Nimis couldn’t check whether GitHub got the review. Submitting it again checks first, so it won’t be posted twice.`);
-        const made = findPosted(after.reviews, review);
+        const made = findPosted(after.reviews.filter((r) => !before.reviews.some((b) => b.url === r.url)), review);
         if (!made) throw err;
-        return { url: made.url, already: false };
+        return { url: made.url, was: "posted" };
       }
     });
   }
@@ -295,19 +290,19 @@ export class PrActions {
   }
 
   async mergeStatus(repo: string, number: number): Promise<PrMergeStatus> {
-    const { id: _, unknown: _u, rateLimit: _r, ...status } = await this.status(repo, number);
+    const { id: _, state: _s, unknown: _u, rateLimit: _r, ...status } = await this.status(repo, number);
     return status;
   }
 
-  merge(repo: string, number: number, { head, method, auto }: MergeRequest): Promise<MergeOutcome> {
+  merge(repo: string, number: number, { head, base, method, auto }: MergeRequest): Promise<MergeOutcome> {
     return this.alone(repo, number, async () => {
-      if (!isCommit(head) || !MERGE_METHODS.includes(method) || typeof auto !== "boolean") throw new Error("That isn’t a merge.");
       /** What's asked for, if the PR is there already. */
       const done = (pr: MergeAnswer): MergeOutcome | null => (pr.head !== head ? null : pr.state === "merged" ? "merged" : auto ? pr.auto : null);
       const pr = await this.status(repo, number);
       const already = done(pr);
       if (already) return already;
       if (pr.head !== head) throw moved(head, pr.head);
+      if (pr.base !== base) throw new Error(`This PR now merges into ${pr.base}, not ${base}. Check that’s what you want, then try again.`);
       const blocked = auto ? pr.autoBlocked : pr.blocked;
       if (blocked) throw new Error(blocked);
       if (!pr.queue && !pr.methods.includes(method)) throw new Error("The repository doesn’t allow that way of merging.");

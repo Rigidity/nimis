@@ -24,6 +24,9 @@ export function threadsByFile(files: Pick<FileChange, "path" | "oldPath">[], thr
 /** Whether the PR's files (their `revision`, "head.base") are of another commit than its comments' lines. */
 export const pushedSince = (revision: string, head: string) => revision.split(".")[0] !== head;
 
+/** The commit the PR's files and comments are both of, so what the user is looking at; null if they differ. */
+export const viewedCommit = (revision: string, head: string) => (pushedSince(revision, head) ? null : head);
+
 /**
  * Which row of the diff each thread goes under, and those that go above the diff instead: on the whole
  * file, on lines that are gone, or on lines the diff doesn't show. `ranges` are the rows it shows (see

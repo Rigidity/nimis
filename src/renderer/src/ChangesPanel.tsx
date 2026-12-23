@@ -24,7 +24,7 @@ import { ReviewDiff, type Display } from "./ReviewDiff";
 import type { PrThread } from "@shared/prDiscussion";
 import { PrDraftKey, PrOverview, SendFeedback, ThreadCount, Threads, usePrDiscussion } from "./PrDiscussion";
 import { CommentOnGitHub, PrActionButtons, ReviewComposer, type ShownPr } from "./PrReview";
-import { pushedSince, threadsByFile } from "./prThreads";
+import { pushedSince, threadsByFile, viewedCommit } from "./prThreads";
 import { generated } from "./reviewModel";
 import { useMemo, useSyncExternalStore } from "react";
 import { ChevronsDownUp, ChevronsUpDown, Columns2, WrapText, Space, ArrowUp, ArrowDown } from "lucide-react";
@@ -121,8 +121,8 @@ export function ChangesPanel({
   const pushed = !!discussion && !!remote && pushedSince(remote.revision, discussion.head);
   const { byFile, stray } = useMemo(() => threadsByFile(remote?.files ?? [], threads), [remote?.files, threads]);
   const shownPr = useMemo<ShownPr | undefined>(
-    () => link && discussion && remote && { threadId: id, ref: link.ref, viewed: pushed ? null : discussion.head, files: remote.files, discussion },
-    [id, link, discussion, remote, pushed],
+    () => link && discussion && remote && { threadId: id, ref: link.ref, viewed: viewedCommit(remote.revision, discussion.head), files: remote.files, discussion },
+    [id, link, discussion, remote],
   );
   const [reviewing, review] = useState(false);
   const [commented, showCommented] = useState(false);
@@ -707,7 +707,7 @@ function ReviewComments({
       )}
       {edit && pending.length > 0 && (
         <div className="max-h-[40%] overflow-y-auto border-b p-2">
-          <p className="mb-2 text-muted-foreground">Only for this thread’s agent. These aren’t posted to GitHub.</p>
+          <p className="mb-2 text-muted-foreground">Only for this thread’s agent.{pr && " These aren’t posted to GitHub."}</p>
           {error && (
             <p role="alert" className="text-destructive">
               {error}

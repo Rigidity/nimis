@@ -1,9 +1,8 @@
 // Reviewing and merging a linked PR from the Changes panel, as the user's own gh login. Only the user
 // does these, from the app: no agent tool reaches them.
 
-import type { GitHubState } from "./types";
-
-export type ReviewEvent = "comment" | "approve" | "request-changes";
+export const REVIEW_EVENTS = ["comment", "approve", "request-changes"] as const;
+export type ReviewEvent = (typeof REVIEW_EVENTS)[number];
 
 /** A line of the PR's diff, numbered in the file before the PR ("old") or after it. */
 export interface DiffLine {
@@ -28,10 +27,21 @@ export interface PrReview {
   comments: LineComment[];
 }
 
+/** What a review still needs before GitHub takes it, or null. */
+export function reviewProblem({ event, body, comments }: Pick<PrReview, "event" | "body" | "comments">): string | null {
+  if (comments.some((c) => !c.body.trim())) return "Write something in every comment, or discard it.";
+  if (event === "request-changes" && !body.trim()) return "Say what should change in the summary.";
+  if (event === "comment" && !body.trim() && !comments.length) return "Write a summary, or select lines in the diff to comment on.";
+  return null;
+}
+
+/**
+ * Where a review ended up: posted now, or "already" there from an earlier try whose answer was lost.
+ * That one is "older" if the review has been edited since, so what's new in it wasn't posted.
+ */
 export interface PostedReview {
   url: string | null;
-  /** GitHub already had it, from an earlier try whose answer was lost, so nothing was posted now. */
-  already: boolean;
+  was: "posted" | "already" | "older";
 }
 
 export const MERGE_METHODS = ["merge", "squash", "rebase"] as const;
@@ -40,7 +50,6 @@ export type MergeMethod = (typeof MERGE_METHODS)[number];
 /** Whether a PR can merge right now, as GitHub says. */
 export interface PrMergeStatus {
   title: string;
-  state: GitHubState;
   head: string;
   base: string;
   /** The methods the repository allows, and the one to offer first. */
@@ -61,6 +70,8 @@ export interface PrMergeStatus {
 export interface MergeRequest {
   /** The PR's head commit the user was looking at; nothing else is merged. */
   head: string;
+  /** The branch they were told it merges into. */
+  base: string;
   method: MergeMethod;
   /** Once GitHub's requirements are met, rather than now. */
   auto: boolean;
@@ -68,5 +79,3 @@ export interface MergeRequest {
 
 /** Where a merge left the PR. */
 export type MergeOutcome = "merged" | "auto-merge" | "queued";
-
-export const shortCommit = (oid: string) => oid.slice(0, 7);

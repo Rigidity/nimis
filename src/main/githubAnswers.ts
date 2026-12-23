@@ -25,6 +25,22 @@ export const CHECK_FIELDS = {
   status: "context state description targetUrl createdAt",
 };
 
+/** A query about one PR, with the repository's name only ever in variables. */
+export function pullQuery(repo: string, number: number, fields: string, repositoryFields = ""): { query: string; variables: Record<string, string> } {
+  const [owner, name] = repo.split("/");
+  if (!Number.isSafeInteger(number)) throw new Error(`Not a PR number: ${number}`);
+  return {
+    query: `query($owner: String!, $name: String!) { rateLimit { remaining resetAt } repository(owner: $owner, name: $name) { ${repositoryFields} pullRequest(number: ${number}) { ${fields} } } }`,
+    variables: { owner, name },
+  };
+}
+
+/** The checks on a PR's latest commit, from `commits(last: 1) { … contexts }`. */
+export const checkContexts = (pr: Node) => ((nodesOf(pr.commits)[0]?.commit as Node | null | undefined)?.statusCheckRollup as Node | null | undefined)?.contexts;
+
+/** Whether a PR is set to merge by itself, from `isInMergeQueue` and `autoMergeRequest`. */
+export const autoOf = (pr: Node) => (pr.isInMergeQueue === true ? ("queued" as const) : pr.autoMergeRequest ? ("auto-merge" as const) : null);
+
 /** gh's output as JSON. */
 export function parseJson<T>(output: string): T {
   try {

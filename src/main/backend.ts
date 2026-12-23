@@ -8820,9 +8820,9 @@ export class Backend {
     return this.discussions.log(repo, number, check);
   }
 
-  async submitPrReview(id: string, source: string, review: PrReview) {
+  async submitPrReview(id: string, source: string, review: PrReview, tried: PrReview[] = []) {
     const { repo, number } = this.linkedPull(id, source);
-    const posted = await this.prActions.submitReview(repo, number, review);
+    const posted = await this.prActions.submitReview(repo, number, review, tried);
     void this.refreshLinks(id);
     return posted;
   }

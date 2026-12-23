@@ -4,15 +4,15 @@
 import { GitMerge, GitPullRequest, Loader2 } from "lucide-react";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
-import { type MergeMethod, type MergeOutcome, type PrMergeStatus, type ReviewEvent, shortCommit } from "@shared/prActions";
+import type { MergeMethod, MergeOutcome, MergeRequest, PrMergeStatus, ReviewEvent } from "@shared/prActions";
 import type { PrDiscussion } from "@shared/prDiscussion";
-import type { FileChange } from "@shared/types";
+import { type FileChange, shortCommit } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
 import { count } from "./activity";
 import type { DiffQuote } from "./diffQuotes";
 import { errorText } from "./errors";
-import { lineComment, notReady, reviewDrafts } from "./reviewDraft";
+import { approvesShown, lineComment, notReady, reviewDrafts } from "./reviewDraft";
 
 /** The PR on show, and the commit its files and comments are both of; null after a push, until it's refreshed. */
 export interface ShownPr {
@@ -33,7 +33,7 @@ const openUrl = (url: string | null) => (url ? { action: { label: "Open", onClic
 /** Adds the selected lines to the review, or says why GitHub wouldn't take a comment there. */
 export function CommentOnGitHub({ pr, selection, onAdded }: { pr: ShownPr; selection: DiffQuote[]; onAdded: () => void }) {
   const { draft, busy } = useReviewDraft(pr.threadId, pr.ref);
-  const comment = pr.viewed === null ? "New commits were pushed to this PR. Refresh first." : lineComment(selection, pr.files, pr.viewed, draft);
+  const comment = lineComment(selection, pr.files, pr.viewed, draft);
   const problem = typeof comment === "string" ? comment : null;
   return (
     <>
@@ -65,14 +65,12 @@ export function ReviewComposer({ pr, onPosted, onClose }: { pr: ShownPr; onPoste
   const { threadId, ref, discussion } = pr;
   const { draft, busy, error } = useReviewDraft(threadId, ref);
   const own = discussion.own === true;
-  const viewed = pr.viewed;
-  const older = draft.head !== null && draft.head !== (viewed ?? discussion.head);
-  // Comments already written can still go on the commit they're for.
-  const problem = viewed === null && (draft.head === null || draft.event === "approve") ? "New commits were pushed to this PR. Refresh to see them first." : notReady(draft, viewed ?? discussion.head, own);
+  const { viewed } = pr;
+  const problem = notReady(draft, viewed);
   async function submit() {
-    const posted = await reviewDrafts.post(threadId, ref, viewed ?? discussion.head, (review) => window.nimis.submitPrReview(threadId, ref, review));
+    const posted = await reviewDrafts.post(threadId, ref, viewed, (review, tried) => window.nimis.submitPrReview(threadId, ref, review, tried));
     if (!posted) return;
-    toast.success(posted.already ? "GitHub already had this review, so it wasn’t posted again" : `Posted your review on ${ref}`, openUrl(posted.url));
+    toast.success(posted.was === "already" ? "GitHub already had this review, so it wasn’t posted again" : `Posted your review on ${ref}`, openUrl(posted.url));
     onClose();
     onPosted();
   }
@@ -85,7 +83,7 @@ export function ReviewComposer({ pr, onPosted, onClose }: { pr: ShownPr; onPoste
         </div>
         <Button size="xs" variant="ghost" onClick={onClose}>Hide</Button>
       </div>
-      {older && <p className="text-warning">New commits were pushed since you wrote these comments. They’ll go on {shortCommit(draft.head!)}, the commit you wrote them on, and GitHub may show them as outdated.</p>}
+      {draft.head !== null && draft.head !== viewed && draft.event !== "approve" && <p className="text-warning">New commits were pushed since you wrote these comments. They’ll go on {shortCommit(draft.head)}, the commit you wrote them on, and GitHub may show them as outdated.</p>}
       {draft.comments.map((c, i) => (
         <div key={i} className="space-y-1">
           <div className="flex items-start gap-2">
@@ -97,6 +95,7 @@ export function ReviewComposer({ pr, onPosted, onClose }: { pr: ShownPr; onPoste
               Discard
             </Button>
           </div>
+          {c.unchecked && <p className="text-muted-foreground">GitHub doesn’t show this file’s diff, so it may refuse a comment here, and the review with it.</p>}
           <textarea
             aria-label={`Comment on ${c.label} for GitHub`}
             className="w-full rounded border bg-background p-2"
@@ -122,7 +121,7 @@ export function ReviewComposer({ pr, onPosted, onClose }: { pr: ShownPr; onPoste
         <legend className="sr-only">Verdict</legend>
         {EVENTS.map(({ event, label }) => (
           <label key={event} className="flex items-center gap-1 has-disabled:text-muted-foreground">
-            <input type="radio" name={`verdict ${threadId} ${ref}`} checked={draft.event === event} disabled={own && event !== "comment"} onChange={() => reviewDrafts.edit(threadId, ref, { event })} /> {label}
+            <input type="radio" name={`verdict ${threadId} ${ref}`} checked={event === "approve" ? approvesShown(draft, viewed) : draft.event === event} disabled={(own && event !== "comment") || (event === "approve" && viewed === null)} onChange={() => reviewDrafts.edit(threadId, ref, { event, approves: event === "approve" ? viewed : null })} /> {label}
           </label>
         ))}
         {own && <span className="text-muted-foreground">You opened this PR, so you can only comment.</span>}
@@ -146,7 +145,8 @@ const OUTCOME: Record<MergeOutcome, string> = { merged: "Merged", "auto-merge": 
 /** The PR's buttons for GitHub, in its summary above the files. */
 export function PrActionButtons({ pr, reviewing, onReview, onChanged }: { pr: ShownPr; reviewing: boolean; onReview: () => void; onChanged: () => void }) {
   const { draft } = useReviewDraft(pr.threadId, pr.ref);
-  const [merging, setMerging] = useState(false);
+  /** The commit on show when the dialog was opened, which is the only one it merges. */
+  const [merging, setMerging] = useState<string | null>(null);
   const { state, auto } = pr.discussion;
   const open = state === "open" || state === "draft";
   return (
@@ -155,83 +155,108 @@ export function PrActionButtons({ pr, reviewing, onReview, onChanged }: { pr: Sh
         <GitPullRequest /> Review on GitHub{draft.comments.length > 0 && ` (${draft.comments.length})`}
       </Button>
       {open && (
-        <Button size="xs" variant="outline" disabled={pr.viewed === null} title={pr.viewed === null ? "New commits were pushed. Refresh to see them first." : undefined} onClick={() => setMerging(true)}>
+        <Button size="xs" variant="outline" disabled={pr.viewed === null} title={pr.viewed === null ? "New commits were pushed. Refresh to see them first." : undefined} onClick={() => setMerging(pr.viewed)}>
           <GitMerge /> Merge…
         </Button>
       )}
       {open && auto && <span className="text-info">{AUTO_LABEL[auto]}</span>}
-      {merging && pr.viewed !== null && <MergeDialog threadId={pr.threadId} prRef={pr.ref} viewed={pr.viewed} onChanged={onChanged} onClose={() => setMerging(false)} />}
+      {merging !== null && <MergeDialog threadId={pr.threadId} prRef={pr.ref} viewed={merging} moved={pr.viewed !== merging} onChanged={onChanged} onClose={() => setMerging(null)} />}
     </div>
   );
 }
 
-/** Asks before merging, with what GitHub says about it right now. */
-function MergeDialog({ threadId, prRef, viewed, onChanged, onClose }: { threadId: string; prRef: string; viewed: string; onChanged: () => void; onClose: () => void }) {
+/** Asks before merging, with what GitHub says about it right now. `viewed` is the commit it was opened for, `moved` whether the panel shows another by now. */
+function MergeDialog({ threadId, prRef, viewed, moved, onChanged, onClose }: { threadId: string; prRef: string; viewed: string; moved: boolean; onChanged: () => void; onClose: () => void }) {
   const [status, setStatus] = useState<PrMergeStatus>();
   const [error, setError] = useState("");
-  const [picked, pick] = useState<MergeMethod>();
   const [busy, setBusy] = useState(false);
   const load = useCallback(() => window.nimis.prMergeStatus(threadId, prRef).then(setStatus), [threadId, prRef]);
-  useEffect(() => {
-    load().catch((e) => setError(errorText(e)));
-  }, [load]);
-  const method = picked ?? status?.method ?? "merge";
-  const pushed = !!status && status.head !== viewed;
-  async function run(act: () => Promise<string>) {
+  const run = useCallback(async (act: () => Promise<unknown>) => {
     setBusy(true);
     setError("");
+    await act().catch((e) => setError(errorText(e)));
+    setBusy(false);
+  }, []);
+  useEffect(() => void run(load), [run, load]);
+  const change = (act: () => Promise<string>) => run(async () => {
     try {
       toast.success(await act());
-      onChanged();
-      onClose();
     } catch (e) {
-      setError(errorText(e));
       // What held it back may have changed since the dialog opened.
       await load().catch(() => {});
-      setBusy(false);
+      throw e;
     }
-  }
-  const merge = (auto: boolean) => run(async () => `${OUTCOME[await window.nimis.mergePr(threadId, prRef, { head: viewed, method, auto })]} ${prRef}`);
-  const canMerge = status && !pushed && status.blocked === null;
-  const canAuto = status && !pushed && status.autoBlocked === null;
+    onChanged();
+    onClose();
+  });
   return (
     <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
       <DialogContent>
         <DialogTitle>Merge {prRef}?</DialogTitle>
         <DialogDescription className="wrap-anywhere">
-          {status ? <>{status.title} · commit <span className="font-mono">{shortCommit(viewed)}</span> into <span className="font-mono">{status.base}</span></> : "Asking GitHub whether it can merge…"}
+          {status ? <>{status.title} · commit <span className="font-mono">{shortCommit(viewed)}</span> into <span className="font-mono">{status.base}</span></> : busy ? "Asking GitHub whether it can merge…" : "Nothing was merged."}
         </DialogDescription>
-        {status && (
-          <div className="space-y-3 text-sm">
-            {pushed ? (
-              <p className="text-warning">New commits were pushed: the PR is now at {shortCommit(status.head)}. Close this and refresh to see them before merging.</p>
-            ) : (
-              <>
-                {status.blocked && <p className="wrap-anywhere"><strong className="font-medium">It can’t merge now.</strong> {status.blocked}</p>}
-                {status.warnings.map((w) => <p key={w} className="wrap-anywhere text-warning">{w}</p>)}
-                {!status.queue && (canMerge || canAuto) && status.methods.length > 1 && (
-                  <label className="flex items-center gap-2">
-                    How
-                    <select className="min-w-0 flex-1 rounded bg-muted p-1.5" disabled={busy} value={method} onChange={(e) => pick(e.target.value as MergeMethod)}>
-                      {status.methods.map((m) => <option key={m} value={m}>{METHOD[m]}</option>)}
-                    </select>
-                  </label>
-                )}
-                {status.auto ? <p>{status.auto === "queued" ? "It’s in the merge queue." : "Auto-merge is on: GitHub merges it once its requirements are met."}</p>
-                  : canAuto ? <p className="text-muted-foreground">{status.queue ? "GitHub adds it to the merge queue once its requirements are met." : "With auto-merge, GitHub merges it once its requirements are met."} That can include commits pushed after {shortCommit(viewed)}.</p>
-                  : status.blocked && status.autoBlocked && status.autoBlocked !== status.blocked && <p className="wrap-anywhere text-muted-foreground">{status.autoBlocked}</p>}
-              </>
-            )}
-          </div>
-        )}
-        {error && <p role="alert" className="text-sm wrap-anywhere text-destructive">{error}</p>}
-        <DialogFooter>
-          <Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
-          {status?.auto === "auto-merge" && <Button variant="outline" disabled={busy} onClick={() => void run(async () => { await window.nimis.stopPrAutoMerge(threadId, prRef); return `Auto-merge is off for ${prRef}`; })}>Turn off auto-merge</Button>}
-          {canAuto && <Button disabled={busy} onClick={() => void merge(true)}>{status.queue ? "Merge through the queue" : "Turn on auto-merge"}</Button>}
-          {canMerge && <Button disabled={busy} onClick={() => void merge(false)}>{busy && <Loader2 className="animate-spin" />} Merge into {status.base}</Button>}
-        </DialogFooter>
+        <MergePrompt
+          {...{ status, viewed, moved, busy, error, onClose }}
+          onMerge={(request) => void change(async () => `${OUTCOME[await window.nimis.mergePr(threadId, prRef, request)]} ${prRef}`)}
+          onStop={() => void change(async () => { await window.nimis.stopPrAutoMerge(threadId, prRef); return `Auto-merge is off for ${prRef}`; })}
+          onAgain={() => void run(load)}
+          onRefresh={() => { onChanged(); onClose(); }}
+        />
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** What the merge dialog says and offers, given where the PR stands. */
+export function MergePrompt({ status, viewed, moved, busy, error, onMerge, onStop, onAgain, onRefresh, onClose }: {
+  status: PrMergeStatus | undefined;
+  viewed: string;
+  moved: boolean;
+  busy: boolean;
+  error: string;
+  onMerge: (request: MergeRequest) => void;
+  onStop: () => void;
+  onAgain: () => void;
+  onRefresh: () => void;
+  onClose: () => void;
+}) {
+  const [picked, pick] = useState<MergeMethod>();
+  const method = picked ?? status?.method ?? "merge";
+  const pushed = moved || (!!status && status.head !== viewed);
+  const canMerge = !!status && !pushed && status.blocked === null;
+  const canAuto = !!status && !pushed && !status.auto && status.autoBlocked === null;
+  const merge = (auto: boolean) => status && onMerge({ head: viewed, base: status.base, method, auto });
+  return (
+    <>
+      {pushed ? (
+        <p className="text-sm text-warning">New commits were pushed to this PR, so {shortCommit(viewed)} is no longer its latest. Refresh to see them before merging.</p>
+      ) : status && (
+        <div className="space-y-3 text-sm">
+          {status.blocked && <p className="wrap-anywhere"><strong className="font-medium">It can’t merge right now.</strong> {status.blocked}</p>}
+          {status.warnings.map((w) => <p key={w} className="wrap-anywhere text-warning">{w}</p>)}
+          {!status.queue && (canMerge || canAuto) && status.methods.length > 1 && (
+            <label className="flex items-center gap-2">
+              How
+              <select className="min-w-0 flex-1 rounded bg-muted p-1.5" disabled={busy} value={method} onChange={(e) => pick(e.target.value as MergeMethod)}>
+                {status.methods.map((m) => <option key={m} value={m}>{METHOD[m]}</option>)}
+              </select>
+            </label>
+          )}
+          {status.auto ? <p>{status.auto === "queued" ? "It’s in the merge queue." : "Auto-merge is on: GitHub merges it once its requirements are met."}</p>
+            : canAuto ? <p className="text-muted-foreground">{status.queue ? "GitHub adds it to the merge queue once its requirements are met." : "With auto-merge, GitHub merges it once its requirements are met."} That can include commits pushed after {shortCommit(viewed)}.</p>
+            : status.blocked && status.autoBlocked !== status.blocked && <p className="wrap-anywhere text-muted-foreground">{status.autoBlocked}</p>}
+        </div>
+      )}
+      {error && !pushed && <p role="alert" className="text-sm wrap-anywhere text-destructive">{error}</p>}
+      <DialogFooter>
+        <Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
+        {pushed ? <Button disabled={busy} onClick={onRefresh}>Refresh the PR</Button>
+          : !canMerge && !canAuto && <Button variant="outline" disabled={busy} onClick={onAgain}>{busy && <Loader2 className="animate-spin" />} Check again</Button>}
+        {!pushed && status?.auto === "auto-merge" && <Button variant="outline" disabled={busy} onClick={onStop}>Turn off auto-merge</Button>}
+        {canAuto && <Button disabled={busy} onClick={() => merge(true)}>{status.queue ? "Merge through the queue" : "Turn on auto-merge"}</Button>}
+        {canMerge && <Button disabled={busy} onClick={() => merge(false)}>{busy && <Loader2 className="animate-spin" />} Merge into {status.base}</Button>}
+      </DialogFooter>
+    </>
   );
 }

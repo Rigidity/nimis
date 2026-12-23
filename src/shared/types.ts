@@ -2322,8 +2322,11 @@ export interface NimisApi {
   prDiscussion(id: string, ref: string): Promise<import("./prDiscussion").PrDiscussion>;
   /** The log or report of one of the checks prDiscussion last listed for that PR. */
   prCheckLog(id: string, ref: string, check: string): Promise<import("./prDiscussion").CheckLog>;
-  /** Posts the user's review of a linked PR to GitHub, all of it or nothing. One GitHub already has isn't posted again. */
-  submitPrReview(id: string, ref: string, review: import("./prActions").PrReview): Promise<import("./prActions").PostedReview>;
+  /**
+   * Posts the user's review of a linked PR to GitHub, all of it or nothing. `tried` are earlier sends of
+   * it whose outcome isn't known: if GitHub has one of those, nothing is posted.
+   */
+  submitPrReview(id: string, ref: string, review: import("./prActions").PrReview, tried?: import("./prActions").PrReview[]): Promise<import("./prActions").PostedReview>;
   /** Whether a linked PR can merge, and how, asked of GitHub now. */
   prMergeStatus(id: string, ref: string): Promise<import("./prActions").PrMergeStatus>;
   /** Merges a linked PR, or sets it to merge by itself, if its head is still the commit given. Rejects with what's holding it back. */

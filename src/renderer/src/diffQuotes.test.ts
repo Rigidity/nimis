@@ -26,6 +26,11 @@ describe("quoting rendered diff rows", () => {
     const row = { line: 4, removed: false, text: "context" };
     expect(diffQuotes([row, row], "file")).toEqual(diffQuotes([row], "file"));
   });
+  it("marks lines removed since they were viewed, which aren't the base's", () => {
+    const rows = [{ line: 4, removed: true, text: "old" }, { line: 4, removed: false, text: "new" }];
+    expect(diffQuotes(rows, "file", "file", true).map((q) => q.sinceViewed)).toEqual([true, undefined]);
+    expect(diffQuotes(rows, "file", "file").map((q) => q.sinceViewed)).toEqual([undefined, undefined]);
+  });
   it("preserves blank lines and fences", () => {
     expect(
       diffQuotes(

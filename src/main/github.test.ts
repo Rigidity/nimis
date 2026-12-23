@@ -380,7 +380,10 @@ esac`);
     const { gh, args } = fakeGh(JSON.stringify({ data: { repository: { viewerPermission: "WRITE", squashMergeAllowed: true, pullRequest } } }), 0);
     expect(await gh.mergeStatus("a/b", 7)).toMatchObject({ id: "PR_1", head: "c1", methods: ["squash"], blocked: null });
     // Without isRequired, a check that has to pass would look optional.
-    expect(args().join("\n").match(/isRequired\(pullRequestNumber: 7\)/g)).toHaveLength(2);
+    const query = args().join("\n");
+    expect(query.match(/isRequired\(pullRequestNumber: 7\)/g)).toHaveLength(2);
+    for (const field of ["isArchived", "viewerPermission", "viewerDefaultMergeMethod", "autoMergeAllowed", "mergeCommitAllowed", "squashMergeAllowed", "rebaseMergeAllowed", "defaultBranchRef { name }", "state isDraft headRefOid baseRefName mergeStateStatus reviewDecision",
+      "isMergeQueueEnabled isInMergeQueue viewerCanEnableAutoMerge autoMergeRequest {", "stack {", "reviewThreads(first: 100) { nodes { isResolved } }", "pageInfo { hasNextPage }"]) expect(query, field).toContain(field);
     expect(await gh.ownReviews("a/b", 7)).toMatchObject({ head: "c1", own: false, pending: false, reviews: [] });
     expect(args().join("\n")).toMatch(/pending: reviews\(first: 1, states: PENDING\).*reviews\(last: 100\) \{ nodes \{ state body url viewerDidAuthor commit \{ oid \} comments\(first: 100\) \{ totalCount nodes \{ path originalLine body/);
   });

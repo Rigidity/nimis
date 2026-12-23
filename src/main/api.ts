@@ -286,7 +286,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     reviewFile: (id, request) => backend.reviewFile(id, request),
     prDiscussion: (id, ref) => backend.prDiscussion(id, ref),
     prCheckLog: (id, ref, check) => backend.prCheckLog(id, ref, check),
-    submitPrReview: (id, ref, review) => backend.submitPrReview(id, ref, review),
+    submitPrReview: (id, ref, review, tried) => backend.submitPrReview(id, ref, review, tried),
     prMergeStatus: (id, ref) => backend.prMergeStatus(id, ref),
     mergePr: (id, ref, request) => backend.mergePr(id, ref, request),
     stopPrAutoMerge: (id, ref) => backend.stopPrAutoMerge(id, ref),

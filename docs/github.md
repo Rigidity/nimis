@@ -26,7 +26,7 @@ Open a check to read its log. It opens at the last error, and a very long log sh
 
 Nimis reads comments and checks when you open the PR, when you refresh, and when the PR's link shows a change, such as a new push, a finished check or another unresolved thread. A reply or a general comment alone doesn't change the link, so refresh to see it. Logs are read only when you open or send them. Images in comments load when you click them. Replying to comments and resolving them happen on GitHub.
 
-This, reviewing and merging work for threads on the Mac you're using, and from a paired phone. For a thread on a [linked Mac](linked-devices.md), **Changes** says they aren't available and links to the PR.
+You can read, review and merge PRs for threads on the Mac you're using, and from a paired phone. For a thread on a [linked Mac](linked-devices.md), **Changes** says they aren't available and links to the PR.
 
 ## Review a PR on GitHub
 
@@ -39,19 +39,19 @@ With a PR open in **Changes**, select lines in its diff and choose where the com
 
 GitHub takes comments only on changed lines and the three around them. Nimis says so when you select others.
 
-The review is saved on the device you write it on until it's posted, and stays if posting fails. Before posting, Nimis checks whether GitHub already has the same review from you on that commit, so trying again after a lost connection doesn't post it twice.
+The review is saved on the device you write it on until it's posted, and stays if posting fails. If the connection drops before GitHub answers, submit it again: Nimis first checks whether GitHub has it from the earlier try, so it isn't posted twice.
 
-If someone pushes while you're writing, your line comments are still posted on the commit you wrote them on. An approval has to be for the PR's latest commit, so refresh and look at the changes first. If you have an unfinished review of the PR on GitHub itself, submit or discard it there first.
+If someone pushes while you're writing, your line comments are still posted on the commit you wrote them on. An approval has to be for the PR's latest commit, so refresh, look at the changes and choose **Approve** again. If you have an unfinished review of the PR on GitHub itself, submit or discard it there first.
 
 ## Merge a PR
 
 **Merge…** asks GitHub where the PR stands and shows it before anything happens: the commit and base branch, what's holding it back, and failed checks or open conversations that don't.
 
-- **Merge into …** merges it now, by the method you pick from those the repository allows. Only the commit you were looking at is merged. If the PR has moved on, Nimis asks you to refresh.
+- **Merge into …** merges it now, by the method you pick from those the repository allows. Only the commit you were looking at is merged, into the branch shown. If the PR has moved on, Nimis asks you to refresh.
 - **Turn on auto-merge** has GitHub merge it once its requirements are met. That can include commits pushed later. You can turn it off in the same place.
-- For a base branch with a merge queue, **Merge through the queue** does that instead.
+- **Merge through the queue** is there instead for a base branch with a merge queue. The PR joins the queue once its requirements are met. To take it out of the queue, use GitHub.
 
-Nimis holds you to the base branch's rules, such as required checks and reviews, even if you're an admin who could go around them. To do that, use GitHub. When GitHub refuses, you see its reason.
+Nimis holds you to the base branch's rules, such as required checks and reviews, even if you're an admin who could go around them. To do that, use GitHub. When GitHub refuses, you see its reason. PRs in a `gh stack` stack merge together, so merge those on GitHub or with `gh stack merge`.
 
 Merging doesn't delete the branch unless the repository is set to. A thread implementing the PR settles as it does for any merge. Agents have no Nimis tool for reviewing or merging.
 

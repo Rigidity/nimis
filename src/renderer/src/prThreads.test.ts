@@ -5,7 +5,7 @@ import type { PrCheck, PrDiscussion, PrThread } from "@shared/prDiscussion";
 import type { PrStatus, ThreadLink } from "@shared/types";
 import { OutsideMarkdown } from "./Links";
 import { PairedPrNotice, PrOverview, ThreadCount, Threads } from "./PrDiscussion";
-import { checkKey, checksLabel, chipVersion, cutAtThreads, feedbackLabel, feedbackMessage, placeThreads, pushedSince, selectedFeedback, threadsByFile } from "./prThreads";
+import { checkKey, checksLabel, chipVersion, cutAtThreads, feedbackLabel, feedbackMessage, placeThreads, pushedSince, selectedFeedback, threadsByFile, viewedCommit } from "./prThreads";
 import { contextRanges, reviewModel } from "./reviewModel";
 
 const thread = (id: string, line: number | null, more: Partial<PrThread> = {}): PrThread => ({ id, path: "a.ts", side: "next", line, startLine: null, originalLine: line, wholeFile: false, outdated: false, resolved: false, hunk: "", comments: [], ...more });
@@ -151,6 +151,11 @@ describe("showing a PR", () => {
     expect(show({ ref: link.ref, retry: 0, error: "offline" })).toBe("Couldn’t load the PR’s comments and checks: offline");
     expect(show(undefined)).toBe("Loading comments and checks…");
   });
+});
+
+it("knows which commit is on show, and none while the files and comments are of different ones", () => {
+  expect(viewedCommit("c1.base", "c1")).toBe("c1");
+  expect(viewedCommit("c1.base", "c2")).toBeNull();
 });
 
 it("says a linked desktop's thread can't show a PR's comments, only when it has a PR", () => {
