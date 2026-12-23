@@ -1,7 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { type MessageRef, referenceText, replyBlock } from "@shared/messageRefs";
+import { type MessageRef, referenceText, replyBlock, shortQuotes } from "@shared/messageRefs";
 import { withSenderNote } from "@shared/threadRefs";
 import { legacyPrivateAssistant, withhold, commit, makeProject, sh, waitFor } from "../test/helpers";
 import { claudeRecord } from "./claude/events";
@@ -334,11 +335,24 @@ it("reads messages that quote others, still withholding ones that look like they
   }
   say(`zebra ${referenceText(ref({ author: "another thread", text: path }))}`);
   say(`zebra ${t.id}`);
-  const shown = async (name: "get_events" | "search_thread", args = {}) => (await t.call(name, { limit: 20, ...args })).items.map((m: { text: string }) => m.text).filter((text: string) => /zebra|More/.test(text));
+  const shown = async (name: "get_events" | "search_thread", args = {}) => (await t.call(name, { limit: 20, ...args })).items.map((m: { text: string }) => m.text).filter((text: string) => /zebra|yak|More/.test(text));
   for (const list of [await shown("get_events"), await shown("search_thread", { query: "zebra" })]) {
     expect(list).toHaveLength(2);
     expect(list[0]).toContain("zebra two");
   }
+  // A quote that was cut short is withheld with its source, whose marker may be past the cut, or without one.
+  const more = "More. ".repeat(400);
+  const quoteOf = (text: string) => {
+    const quoted = ref({ seq: say(text).seq, text });
+    for (const quote of [`${replyBlock(quoted)}\n\n`, referenceText(quoted), shortQuotes(replyBlock(quoted)) + "\n\n"]) say(`${quote} yak`);
+    return say(`${referenceText({ ...quoted, threadId: randomUUID() })} yak gone`);
+  };
+  const yaks = async () => (await shown("search_thread", { query: "yak" })).length;
+  quoteOf(`Log in with hunter2. ${more} That password is for staging.`);
+  quoteOf(`Use pg://me:pässhunter2@db/app. ${more}`);
+  expect(await yaks()).toBe(0);
+  quoteOf(`Pick one. ${more}`);
+  expect(await yaks()).toBe(3);
   // The user's words come through a preview however long the quote is.
   say(`${replyBlock(ref({ text: "More. ".repeat(300) }))}\n\nzebra last`);
   const [last] = (await t.call("get_thread")).recentMessages.slice(-1);

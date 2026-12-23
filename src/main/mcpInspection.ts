@@ -2,7 +2,7 @@ import { agentTime, eventSentAt } from "./agentTime";
 import { hasCredentialMarker, hasOpaqueValue } from "@shared/credentialMarkers";
 import { replyCursor, replyPage } from "./replyPage";
 import { z } from "zod";
-import { joinDollars, messageRefs, ownWords } from "@shared/messageRefs";
+import { joinDollars, type MessageRef, messageRefs, ownWords } from "@shared/messageRefs";
 import { agentName, PROVIDER_IDS } from "@shared/providers";
 import { parseSenderNote } from "@shared/threadRefs";
 import { replyText, type ThreadEvent } from "@shared/types";
@@ -26,13 +26,15 @@ function slice<T>(items: T[], limit: number, offset: number) {
 // Keep explicit secret markers and long individual components protected.
 // Quotes Nimis put in a user message are checked apart from the user's words and as their author's, so that
 // the ID naming the source doesn't count as an opaque value, and as they were before they were quoted.
-function hidden(sent: string, from: string): boolean {
+// `cutFromHidden` tells whether one that was cut short comes from a message that is withheld itself.
+function hidden(sent: string, from: string, cutFromHidden: (quote: MessageRef) => boolean): boolean {
   const text = joinDollars(sent);
   if (hasCredentialMarker(text)) return true;
   const quotes = from === "assistant" ? [] : messageRefs(text);
   if (quotes.length) {
-    return hasOpaqueValue(ownWords(text)) || quotes.some(({ threadId, author, title, sent: when, text: quoted }) =>
-      !UUID.test(threadId) || hasOpaqueValue(`${author} ${title} ${when}`) || hidden(quoted, AGENTS.has(author) ? "assistant" : "user"));
+    return hasOpaqueValue(ownWords(text)) || quotes.some((quote) =>
+      !UUID.test(quote.threadId) || hasOpaqueValue(`${quote.author} ${quote.title} ${quote.sent}`) ||
+      hidden(quote.text, AGENTS.has(quote.author) ? "assistant" : "user", cutFromHidden) || (quote.text.endsWith("…") && cutFromHidden(quote)));
   }
   const checked = from === "assistant"
     ? text.replace(/\]\((?:\.{0,2}\/)?(?:[\w.-]+\/)+[\w.-]+\.\w+/g, path => path.replaceAll("/", " "))
@@ -61,6 +63,14 @@ function visibleText(payload: string, shared?: Shared) {
   return null;
 }
 
+/** What marks a message as sensitive can be past where its quote was cut, so without the message the quote is withheld. */
+const cutFromHidden = (backend: Backend) => ({ threadId, seq }: MessageRef) => {
+  const [row] = backend.inspectionWindow(threadId, seq + 1);
+  const source = row?.seq === seq && row.payload && visibleText(row.payload);
+  // What the source itself quotes isn't in a quote of it.
+  return !source || hidden(source.text, source.from, () => false);
+};
+
 interface MessageQuery { threadId: string; limit?: number; beforeSeq?: number; afterSeq?: number; query?: string }
 
 /** Newest first, or oldest first after `afterSeq`. */
@@ -77,7 +87,7 @@ function messages(backend: Backend, { threadId: id, limit = 10, beforeSeq, after
     lastSeq = seq;
     scanned++;
     const message = payload && visibleText(payload, shared);
-    if (!message || !message.text.trim() || hidden(message.text, message.from)) continue;
+    if (!message || !message.text.trim() || hidden(message.text, message.from, cutFromHidden(backend))) continue;
     const { from, text, event } = message;
     const match = query ? text.toLowerCase().indexOf(query.toLowerCase()) : 0;
     if (match < 0) continue;
