@@ -942,6 +942,20 @@ it("withdraws only its own message under a user's pause, with every other check 
   backend.shutdown();
 });
 
+it("ends a user's pause when it withdraws the last queued message, as removing it by hand does", async () => {
+  const t = await fixture();
+  const { backend, threadId } = t;
+  const only = await t.send("only");
+  await backend.interruptThread(threadId);
+  feedSdk(backend, threadId, { type: "result", subtype: "error_during_execution", is_error: true });
+  await waitFor(() => t.statusOf(threadId) === "idle", "stopped");
+  expect(t.queue()).toMatchObject({ paused: expect.any(String), items: [{ id: only.messageId }] });
+  const { revision } = await t.call("get_queue", {});
+  expect((await t.tools.call("remove_queued", { threadId, messageId: only.messageId, revision })).isError).toBeFalsy();
+  expect(t.queue()).toMatchObject({ paused: null, items: [] });
+  backend.shutdown();
+});
+
 it("honors a manual Stop that arrives just after the interrupt finished", async () => {
   const { backend, threadId, tools, inspect, revision } = await interruptedQueue();
   await backend.interruptThread(threadId);
