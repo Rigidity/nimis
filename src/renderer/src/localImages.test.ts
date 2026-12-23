@@ -38,3 +38,11 @@ it("bounds simultaneous reads, skips abandoned requests and advances after error
   expect(notify).toHaveBeenCalledWith({ problem: "gone" });
   copies.forEach((stop) => stop());
 });
+
+it("says plainly when the computer can't be reached, not what the browser called it", async () => {
+  vi.stubGlobal("window", { nimis: { previewLocalImage: async () => Promise.reject(new TypeError("Failed to fetch")) } });
+  const notify = vi.fn();
+  const stop = watchLocalImage("thread", "offline.png", notify);
+  await vi.waitFor(() => expect(notify).toHaveBeenCalledWith({ problem: "Couldn't reach the computer running Nimis." }));
+  stop();
+});

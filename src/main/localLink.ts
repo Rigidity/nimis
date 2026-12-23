@@ -1,6 +1,6 @@
 import { constants, type Stats } from "node:fs";
 import { access, lstat, open, realpath } from "node:fs/promises";
-import { join, relative, sep } from "node:path";
+import { dirname, relative, resolve, sep } from "node:path";
 import { sniffImageType } from "./attachments";
 import { checkThemeImageSize } from "./themeImages";
 import { foldPath } from "./insideFolder";
@@ -66,12 +66,12 @@ const MAX_PREVIEW_IMAGE = 8 * 1024 * 1024;
 
 /** What a reply says in place of an image it can't show. None names the path or what the file holds. */
 const IMAGE_PROBLEMS = {
-  missing: "The file is missing or can't be read. Temporary files are deleted after a while.",
-  type: "It isn't a PNG, JPEG, GIF or WebP image.",
+  missing: "The file is missing or can't be read. If it was temporary, it may have been deleted.",
+  type: "Its name and contents must be PNG, JPEG, GIF or WebP.",
   size: `It's larger than ${MAX_PREVIEW_IMAGE / 1024 ** 2} MB.`,
-  folder: "Nimis doesn't show images from there, only from your home folder, projects and temporary folders, and never hidden ones.",
-  file: "Nimis doesn't show linked, executable or special files.",
-  owner: "The file belongs to another user of this computer.",
+  folder: "Nimis only shows images from this thread's folder, projects, temporary folders and your home folder except Library, never hidden ones.",
+  file: "Nimis only shows ordinary files, not folders, links or executables.",
+  owner: "The file or its folder belongs to another user of this computer.",
 };
 
 /** Why a file can't be previewed. The message is for text previews; images say more, by `why`. */
@@ -132,17 +132,14 @@ export function followedLink(path: string, real: string, platform: NodeJS.Platfo
   return platform === "linux" ? real !== path : foldPath(real) !== foldPath(path);
 }
 
-/**
- * Whether the temporary folder `path` really is where it says, or behind the link macOS itself has there
- * (/tmp and /var lead into /private). Behind any other link it isn't used.
- */
-export function systemTempFolder(path: string, real: string, platform: NodeJS.Platform = process.platform): boolean {
-  return real !== sep && (real === path || (platform === "darwin" && real === "/private" + path));
-}
+/** `path` past the links macOS itself has at /tmp and /var, into /private. Any other link in it is still refused. */
+export const pastSystemLink = (path: string, platform: NodeJS.Platform = process.platform) =>
+  platform === "darwin" ? path.replace(/^\/(?=(?:tmp|var)(?:\/|$))/, "/private/") : path;
 
 /**
  * `own` is the working folder of the thread asking, which its files may be in even where that's hidden.
- * `temp` lists the system's temporary folders. Every user can write there, so only the user's own files count.
+ * `temp` lists the system's temporary folders. Every user can write there, so only the user's own files in the
+ * user's own folders count, even in a project there.
  */
 type Places = { home: string; worktrees: string; roots: () => string[]; own?: string; temp?: string[] };
 
@@ -177,7 +174,7 @@ export async function previewLocalImage(src: unknown, places: Places): Promise<s
     if (!source) throw new Refused("folder");
     const root = source.base === "thread" ? places.own : source.base === "home" ? places.home : "";
     if (root === undefined) throw new Refused("missing");
-    const { real, check } = await checkedPreview(root + source.path, places, canPreviewLocalImage);
+    const { real, check } = await checkedPreview(pastSystemLink(root + source.path), places, canPreviewLocalImage);
     const bytes = await readPreview(real, ({ size }) => {
       if (size > MAX_PREVIEW_IMAGE) throw new Refused("size");
       return size;
@@ -193,48 +190,44 @@ export async function previewLocalImage(src: unknown, places: Places): Promise<s
 
 /** Shared by text and image previews on the Mac and paired devices. Only regular,
  * non-executable files with an allowed name, without symbolic or hard links. */
-async function checkedPreview(given: string, places: Places, allowed: (name: string) => boolean) {
-  if (!allowed(given)) throw new Refused("type");
-  const resolve = (root: string) => realpath(root).catch(() => null);
-  const temps: string[] = [];
-  let path = given;
-  for (const temp of places.temp ?? []) {
-    const folder = await resolve(temp);
-    if (!folder || !systemTempFolder(temp, folder)) continue;
-    temps.push(folder);
-    // Past the system's own link to it. Any other link in the path is still refused below.
-    const inside = below(temp, given);
-    if (inside) path = join(folder, ...inside);
-  }
-  const real = await resolve(path);
+async function checkedPreview(path: string, places: Places, allowed: (name: string) => boolean) {
+  if (!allowed(path)) throw new Refused("type");
+  const real = await realpath(path).catch(() => null);
   if (!real) throw new Refused("missing", MISSING);
   // Every check below runs on the real path.
   if (followedLink(path, real)) throw new Refused("file");
   if (!allowed(real)) throw new Refused("type");
-  const home = (await resolve(places.home)) ?? places.home;
-  const worktrees = await resolve(places.worktrees);
+  const follow = (root: string) => realpath(root).catch(() => null);
+  const home = (await follow(places.home)) ?? places.home;
+  const worktrees = await follow(places.worktrees);
   const inHome = below(home, real);
-  const own = places.own === undefined ? null : await resolve(places.own);
+  const own = places.own === undefined ? null : await follow(places.own);
   // Not a folder around the home, which would open all of it.
   const inOwn = own !== null && own !== home && !below(own, home) ? below(own, real) : null;
   const visible = (parts: string[] | null) => parts !== null && parts.every((part) => !part.startsWith("."));
-  const inTemp = temps.some((temp) => visible(below(temp, real)));
+  // One that's behind another link, or is the whole disk, holds nothing here.
+  const temps = (places.temp ?? []).map((temp) => pastSystemLink(resolve(temp))).filter((temp) => temp !== sep && below(temp, real));
   if (!visible(inOwn) && inHome?.[0].toLowerCase() === "library") throw new Refused("folder");
-  // Whether it's only allowed as a temporary file.
-  let temporary = false;
   // A project in a hidden folder of the home (~/.config, say) holds credentials; nimis's own
   // worktrees folder, hidden by default, doesn't.
-  if (!visible(inOwn) && !visible(inHome) && !(worktrees && visible(below(worktrees, real)))) {
-    const roots = inHome ? [] : await Promise.all([...new Set(places.roots())].map(resolve));
-    temporary = !roots.some((root) => root && visible(below(root, real)));
-    if (temporary && !inTemp) throw new Refused("folder");
+  if (!visible(inOwn) && !visible(inHome) && !(worktrees && visible(below(worktrees, real))) && !temps.some((temp) => visible(below(temp, real)))) {
+    if (inHome) throw new Refused("folder");
+    const roots = await Promise.all([...new Set(places.roots())].map(follow));
+    if (!roots.some((root) => root && visible(below(root, real)))) throw new Refused("folder");
+  }
+  const user = process.getuid?.();
+  // Another user could swap a folder of theirs for a link to one of this user's while the file is opened.
+  for (const temp of temps) {
+    for (let folder = dirname(real); folder !== temp; folder = dirname(folder)) {
+      if ((await lstat(folder)).uid !== user) throw new Refused("owner");
+    }
   }
   const expected = await lstat(real);
   // Bind the open descriptor to the checked path even if a parent was swapped during open.
   if (await realpath(real) !== real) throw new Refused("file");
   function check(info: Stats) {
     if (info.dev !== expected.dev || info.ino !== expected.ino) throw new Refused("file");
-    if (temporary && info.uid !== process.getuid?.()) throw new Refused("owner");
+    if (temps.length && info.uid !== user) throw new Refused("owner");
     if (info.isDirectory()) throw new Refused("file", "This is a folder, not a file.");
     if (!info.isFile() || info.mode & 0o111 || info.nlink !== 1) throw new Refused("file");
   }

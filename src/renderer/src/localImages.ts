@@ -33,7 +33,11 @@ export function watchLocalImage(threadId: string, path: string, listener: Listen
       async start() {
         active++;
         try {
-          entry.image = await window.nimis.previewLocalImage(path, threadId).then((url) => ({ url }), (err) => ({ problem: errorText(err) }));
+          entry.image = await window.nimis.previewLocalImage(path, threadId).then(
+            (url) => ({ url }),
+            // The backend's reasons arrive as plain errors. The browser's own, from a phone that lost its connection, say little.
+            (err: Error) => ({ problem: err.name === "Error" ? errorText(err) : "Couldn't reach the computer running Nimis." }),
+          );
           for (const notify of entry.listeners) notify(entry.image);
         } finally {
           if (!entry.listeners.size) previews.delete(key);

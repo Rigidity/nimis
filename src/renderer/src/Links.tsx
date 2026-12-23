@@ -665,12 +665,16 @@ function LocalPreview({ path, threadId, alt }: LocalImageProps) {
   const [image, setImage] = useState<LoadedImage>();
   useEffect(() => watchLocalImage(threadId, path, setImage), [path, threadId]);
   if (!image) return <span className="block h-16 w-24 max-w-full animate-pulse rounded-md bg-muted" aria-label="Loading image" />;
+  return <SettledImage image={image} alt={alt} />;
+}
+
+export function SettledImage({ image, alt }: { image: LoadedImage; alt?: string }) {
   return image.url ? <ChatImage src={image.url} alt={alt} /> : <UnavailableImage alt={alt} problem={image.problem} />;
 }
 
 function ResponseImage({ src, alt }: ComponentProps<"img">) {
   const { loadRemoteImages = true } = useContext(LinksContext);
-  if (typeof src !== "string" || !/^https:\/\//i.test(src)) return <UnavailableImage alt={alt} problem="Only images at https addresses or full file paths show." />;
+  if (typeof src !== "string" || !/^https:\/\//i.test(src)) return <UnavailableImage alt={alt} problem="Only https addresses and plain file paths show, without .., # or ?." />;
   return <ChatImage key={src} src={src} alt={alt} ask={!loadRemoteImages} />;
 }
 

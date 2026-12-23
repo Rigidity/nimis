@@ -102,12 +102,12 @@ Select the sidebar button at the top left (by the window controls on a Mac, besi
 
 ## Images in replies
 
-A reply shows an image from this computer when the agent writes it as Markdown with its path, such as `![Before and after](/tmp/compare.png)`. A relative path starts in the thread's own folder. A path with spaces needs `%20` for each. PNG, JPEG, GIF and WebP work, up to 8 MB, checked by what the file holds. Images show from:
+A reply shows an image from this computer when the agent writes it as Markdown with its path, such as `![Before and after](/tmp/compare.png)`. A relative path starts in the thread's own folder. A path with spaces needs `%20` for each, or `<` and `>` around it. PNG, JPEG, GIF and WebP files work, up to 8 MB. Both the name's extension and what the file holds are checked. Images show from:
 
 - the thread's or assistant's own working folder, even where that folder is hidden or in `~/Library`
 - your home folder, except `~/Library`
 - your projects, and the folders of worktrees and other threads
-- the system's temporary folders: `/tmp` and the one in `TMPDIR` (on a Mac, under `/var/folders`). Any user of the computer can write there, so only files your own account owns show.
+- the system's temporary folders: `/tmp` and the one in `TMPDIR` (on a Mac, under `/var/folders`). Any user of the computer can write there, so there, even in a project, only files that your own account owns, in folders it owns, show.
 
 Hidden files and folders inside those never show, and neither do executable files or symbolic and hard links. The links macOS itself has at `/tmp` and `/var` are fine.
 

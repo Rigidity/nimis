@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
-import { createElement } from "react";
+import { type ComponentProps, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { describe, expect, it, vi } from "vitest";
-import { LinksContext, RESPONSE_COMPONENTS } from "./Links";
+import { LinksContext, RESPONSE_COMPONENTS, SettledImage } from "./Links";
 
 /** The text of each chip a reply's markdown renders as, with the spaces between its parts collapsed. */
 function chips(markdown: string): string[] {
@@ -124,9 +124,17 @@ describe("Markdown images", () => {
     expect(paired).toContain("Image unavailable · Texture");
     expect(paired).toContain("Open the thread there to see it.");
     expect(paired).not.toMatch(/<img|\/tmp/);
-    expect(inThread("![Texture](http://example.org/a.png)")).toContain("Only images at https addresses or full file paths show.");
+    expect(inThread("![Texture](http://example.org/a.png)")).toContain("Only https addresses and plain file paths show");
     // A file that isn't an image Nimis shows is still asked for, so the answer says so.
     expect(inThread("![Texture](/tmp/a.svg)")).toContain("Loading image");
+  });
+
+  it("shows an image once it's read, or the reason it can't show", () => {
+    const settled = (image: ComponentProps<typeof SettledImage>["image"]) => renderToStaticMarkup(createElement(SettledImage, { image, alt: "Texture" }));
+    expect(settled({ url: "data:image/png;base64,aa" })).toContain('src="data:image/png;base64,aa"');
+    const html = settled({ problem: "It's larger than 8 MB." });
+    expect(html).toContain("Image unavailable · Texture");
+    expect(html).toContain("It&#x27;s larger than 8 MB.");
   });
 
   it("holds back remote sources when automatic loading is off, including linked and HTML images", () => {
