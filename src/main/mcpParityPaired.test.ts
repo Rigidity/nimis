@@ -201,8 +201,7 @@ for (const path of ["server", "direct"] as const)
       expect(await record("unwatch_thread", {})).toMatchObject({ error: false, text: "No longer watching it." });
       const form = hooks.elicit!(parseForm({ serverName: "demo", environmentId: "desktop-only", mode: "form", message: "Pick a count",
         requestedSchema: { type: "object", properties: { count: { type: "integer", minimum: 1 } }, required: ["count"] } })!, signal);
-      const approvals = (backend as unknown as { approvals: Map<string, { form?: unknown; request: { threadId: string } }> }).approvals;
-      await waitFor(() => [...approvals.values()].some((p) => p.form && p.request.threadId === worker), "form raised");
+      await waitFor(() => !!backend.pendingFormIds()[worker], "form raised");
       expect(await waiting()).toBeUndefined();
       expect(await record("watch_thread", { events: ["needs-input"] })).toMatchObject({ error: false });
       const [{ approvalId: formId }] = await waiting();

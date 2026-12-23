@@ -24,7 +24,7 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { editedNames, joinMessage, plainNames, trimMessage } from "@shared/plainNames";
 import { messageRefs } from "@shared/messageRefs";
-import { FORKED_FROM, parseSenderNote, WATCHER_ANSWER, WATCHER_DENIAL, withSenderNote } from "@shared/threadRefs";
+import { FORKED_FROM, parseSenderNote, withSenderNote } from "@shared/threadRefs";
 import { GITHUB_URL_TARGET } from "@shared/links";
 import {
   type ApprovalRequest,
@@ -184,7 +184,7 @@ import { briefingContext, withoutBriefingContext } from "./briefing";
 import { ASSISTANT_UNWATCHED, WATCH_CIRCLE, newsEvent, watchReport, type WatchEvent, type WatchNews } from "./watches";
 import { beadSetup, initializeBeads } from "./beadSetup";
 import { Beads, beadEdit, taskDigest, type BeadChange } from "./beads";
-import { COMPLETE_WORKER_TOOL, isScheduleMutation, nimisMcp, RELAUNCH_TOOL } from "./mcp";
+import { COMPLETE_WORKER_TOOL, nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import { rolePrompt, templatesFor, type PromptTemplate, type TemplateInput } from "@shared/templates";
 import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, type ProviderUsage, SESSION_OUTLIVED_QUIT, type TaskEvent, type TaskType, MIN_VIEWPORT_WIDTH } from "@shared/types";
@@ -198,12 +198,12 @@ import type { OutcomeReport } from "./prOutcomes";
 import type { PrOutcome } from "@shared/prOutcomes";
 import { THEME_IMAGES_DIR, ThemeImages } from "./themeImages";
 import { agentInput, BASE64, saveAttachments, withAttachments } from "./attachments";
+import { type ApprovalHost, Approvals, type AssistantProposal } from "./approvals";
 import { ChangeTracker } from "./changes";
 import type { AttentionReason, BranchPr, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, PresetUpdate, PrivateThreads, PrStatus, ProviderStatus, ProviderSwitch, ProviderSwitchPreview, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, TurnChanges, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
-import { answers as formAnswers, watcherForm, type Form, type Reply as FormReply } from "@shared/elicitation";
-import { checkAnswers, DISMISSED_BY_THREAD, QUESTION_TOOL, questionsIn, type QuestionAnswers } from "@shared/questions";
-import { type AgentEvent, type AgentRecord, type AgentRunner, type ApprovalDecision, deferredRunner, type PlanUsageReport, type RunnerFactory, type RunnerHooks, type SafetyCheck, type TranscriptReader, type UserOnly } from "./runner";
+import { watcherForm } from "@shared/elicitation";
+import { type AgentEvent, type AgentRecord, type AgentRunner, deferredRunner, type PlanUsageReport, type RunnerFactory, type RunnerHooks, type TranscriptReader } from "./runner";
 import { askSide, createRunner as providerRunner, forkSessionAt, ProviderTitler, readTranscript } from "./providers";
 import { type SideAsker, type SideChatHost, SideChats } from "./sideChat";
 import { type UsageReader, UsageRefresher } from "./usageRefresh";
@@ -728,28 +728,6 @@ function anyActive(tasks: Map<string, Task> | null | undefined): boolean {
 }
 
 
-interface AssistantProposal {
-  release: () => void;
-  review: () => AssistantSettingsPreview;
-  apply: (text: string, creationName?: string) => void | Promise<void> | { cleanup: Promise<void> };
-  applying?: boolean;
-  profile?: boolean;
-  /** A browser profile switch, which paired devices can cancel but not review or apply. */
-  browserProfile?: boolean;
-  reviewed: boolean;
-}
-
-interface PendingApproval {
-  form?: Form;
-  assistantProposal?: AssistantProposal;
-  request: ApprovalRequest;
-  resolve: (result: ApprovalDecision) => void;
-  /** Which of Claude Code's safety checks asked, if one did. */
-  safetyCheck: SafetyCheck | null;
-  /** Only the user should allow it, or only on their request (see RunnerHooks.requestApproval). */
-  userOnly: UserOnly;
-}
-
 /** Where setUpWorktree starts. */
 type SetupStart =
   /**
@@ -1071,7 +1049,7 @@ export class Backend {
 
   private runners = new Map<string, AgentRunner>();
   private deferredCatalogs = new WeakSet<AgentRunner>();
-  private approvals = new Map<string, PendingApproval>();
+  private approvals: Approvals;
   private setups = new Map<string, Setup>();
   /** Text of the content block each thread is currently streaming, and how much of it the UI was sent. */
   private partials = new Map<string, { text: string; sent: string; quiet: boolean }>();
@@ -1400,6 +1378,7 @@ export class Backend {
     private options: BackendOptions = {},
   ) {
     this.emit = event => emit(event.type === "thread-updated" ? { ...event, thread: this.withActiveSettings(event.thread) } : event);
+    this.approvals = new Approvals(store, this.approvalHost());
     this.desktopView = new DesktopView(store);
     this.desktops = new Desktops(this, store, options.desktopUpdates, options.desktopLoopback, this.emit);
     this.integrations = new AssistantIntegrations(store, this, id =>
@@ -2861,7 +2840,7 @@ export class Backend {
     signal.throwIfAborted();
     const bypass = this.mustThread(self).permissionMode === "bypassPermissions";
     // @prompt Another assistant settings proposal pending
-    if (!bypass && [...this.approvals.values()].some(a => a.assistantProposal)) throw new Error("Another assistant settings proposal is waiting for the user. Tell them they can approve or cancel it in Nimis on the computer running it or from a paired phone, then stop. Don't retry until they've decided.");
+    if (!bypass && this.approvals.proposing()) throw new Error("Another assistant settings proposal is waiting for the user. Tell them they can approve or cancel it in Nimis on the computer running it or from a paired phone, then stop. Don't retry until they've decided.");
     // @endprompt
     let proposal: AssistantProposal;
     if (change.action === "create" && primaryId === null) proposal = this.creationProposal(self, change);
@@ -2916,9 +2895,9 @@ export class Backend {
    * whether it's a browser profile switch, which stays on the Mac. Undefined once it's gone.
    */
   remoteProposal(id: string): { threadId: string; browserProfile: boolean } | undefined {
-    const pending = this.approvals.get(id);
-    if (!pending?.assistantProposal && !pending?.request.roleProposal) return undefined;
-    return { threadId: pending.request.threadId, browserProfile: !!pending.assistantProposal?.browserProfile };
+    const request = this.approvals.get(id);
+    if (!request?.assistantProposal && !request?.roleProposal) return undefined;
+    return { threadId: request.threadId, browserProfile: !!this.approvals.proposal(id)?.browserProfile };
   }
 
   private checkFollowUpWorkspace(owner: Thread, target?: Thread | null) {
@@ -3230,7 +3209,7 @@ export class Backend {
   }
 
   reviewAssistantSettings(id: string) {
-    const proposal = this.approvals.get(id)?.assistantProposal;
+    const proposal = this.approvals.proposal(id);
     if (!proposal) throw new Error("This proposal is no longer pending.");
     const preview = proposal.review();
     proposal.reviewed = true;
@@ -3238,22 +3217,22 @@ export class Backend {
   }
 
   cancelAssistantSettings(id: string) {
-    const proposal = this.approvals.get(id)?.assistantProposal;
+    const proposal = this.approvals.proposal(id);
     if (!proposal) throw new Error("This proposal is no longer pending.");
     if (proposal.profile && proposal.applying) throw new Error("The approved change is already being applied.");
-    this.settleApproval(id, false, undefined, true);
+    this.approvals.settle(id, false, undefined, true);
   }
 
   approveAssistantSettings(id: string, text: string, creationName?: string) {
-    const proposal = this.approvals.get(id)?.assistantProposal;
+    const proposal = this.approvals.proposal(id);
     if (!proposal?.reviewed || proposal.applying) throw new Error("No reviewed proposal pending.");
     const saving = proposal.apply(text, creationName);
     if (saving && !("cleanup" in saving)) {
       proposal.applying = true;
-      return saving.then(() => this.settleApproval(id, true, undefined, true)).finally(() => { proposal.applying = false; });
+      return saving.then(() => this.approvals.settle(id, true, undefined, true)).finally(() => { proposal.applying = false; });
     }
     // Cleanup can still warn the local user, but the setting is already committed.
-    this.settleApproval(id, true, undefined, true);
+    this.approvals.settle(id, true, undefined, true);
     return saving?.cleanup;
   }
 
@@ -3298,13 +3277,13 @@ export class Backend {
   }
 
   approveWorkerRole(id: string, draft: TemplateInput): void {
-    const request = this.approvals.get(id)?.request;
+    const request = this.approvals.get(id);
     if (!request?.roleProposal) throw new Error("This proposal is no longer pending.");
     const { replace, draft: original } = request.roleProposal;
     const current = this.checkRoleProposal(request.threadId, draft, replace?.id, original);
     if (current?.updatedAt !== replace?.updatedAt) throw new Error("Role changed. Cancel and request a fresh proposal.");
     this.saveRole(draft, current, original.text);
-    this.settleApproval(id, true, undefined, true);
+    this.approvals.settle(id, true, undefined, true);
   }
 
   private saveRole({ plainNames: marks, ...draft }: TemplateInput, current?: PromptTemplate, proposed = draft.text) {
@@ -6235,7 +6214,7 @@ export class Backend {
             const reply = await desktop(signal);
             return current() && reply ? reply : { action: "cancel" };
           }
-          const reply = await this.askServerForm(threadId, shared, signal, desktop);
+          const reply = await this.approvals.askServerForm(threadId, shared, signal, desktop);
           return current() ? reply : { action: "cancel" };
         },
         codexChildren: sessionId => this.store.codexChildren(threadId, sessionId),
@@ -6663,9 +6642,7 @@ export class Backend {
   /** A turn ended: what it answered, what it cost, and where the thread stands now. Runs before the turn-end is stored. */
   private onTurnEnd(threadId: string, end: Extract<AgentRecord, { kind: "turn-end" }>, deferInterrupt: boolean): void {
     // A later turn must not revive a pending configuration change.
-    for (const [id, { request }] of this.approvals) {
-      if (request.threadId === threadId && (request.roleProposal || request.assistantProposal)) this.settleApproval(id, false, "Turn ended.", false);
-    }
+    this.approvals.endProposals(threadId);
     if (end.answers !== undefined) this.stampsUuids.add(threadId);
     this.clearOwnTurnWait(threadId);
     // A report turn stopped before its first output arrived (see stoppedWaits) ends here.
@@ -8737,352 +8714,99 @@ export class Backend {
     return { pruned: missing.filter(({ entry }) => !left.has(diskPathKey(entry.path))).length };
   }
 
-  // Approvals
+  // Approvals (see approvals.ts)
 
-  // Share only a generic notice. Keep the schema and answers off the event stream,
-  // and let the first valid watcher or desktop answer close both routes.
-  private async askServerForm(threadId: string, form: Form, signal: AbortSignal,
-    desktop: (signal: AbortSignal) => Promise<FormReply | undefined> | undefined): Promise<FormReply> {
-    const id = randomUUID();
-    const controller = new AbortController();
-    const request = { id, threadId, toolUseId: id, toolName: QUESTION_TOOL, requestedAt: Date.now(),
-      input: { questions: [{ question: "Codex MCP form pending. Read get_thread for fields.", options: [] }] } };
-    const watcher = new Promise<FormReply>(resolve => {
-      this.approvals.set(id, { request, form, safetyCheck: null, userOnly: false, resolve: decision =>
-        resolve(decision.allow ? { action: "accept", values: decision.input.answers as QuestionAnswers } : { action: "decline" }) });
-    });
-    const cancel = () => this.settleApproval(id, false, undefined, false);
-    signal.addEventListener("abort", cancel, { once: true });
-    try {
-      this.tellWatchers(threadId, { kind: "question", approvalId: id, question: request.input.questions[0].question });
-      const local = desktop(controller.signal);
-      // A disconnected port is not a user cancellation. The runner still bounds
-      // the watcher by the turn and the form timeout.
-      const reply = local && await Promise.race([watcher, local]);
-      return reply ?? await watcher;
-    } finally {
-      signal.removeEventListener("abort", cancel);
-      cancel();
-      controller.abort();
-    }
+  private approvalHost(): ApprovalHost {
+    return {
+      thread: (id) => this.mustThread(id),
+      bypassAsks: () => this.getSettings().bypassAsks,
+      inTurn: (id) => this.inTurn(id),
+      hasSession: (id) => !this.quitting && this.runners.has(id),
+      update: (id, patch) => this.update(id, patch),
+      appendEvent: (id, event) => void this.appendEvent(id, event),
+      emit: (event) => this.emit(event),
+      attention: () => this.attention,
+      stillWorking: (id) => {
+        if (this.assignments.get(id)?.end) this.assignments.delete(id);
+      },
+      userAnswered: (id) => {
+        this.turnOrigin(id).fromUpdates = undefined;
+      },
+      drainQueue: (id) => this.drainQueue(id),
+      pauseFailed: (id) => this.pauseQueue(id, QUEUE_PAUSED.failed),
+      tellWatchers: (id, news) => this.tellWatchers(id, news),
+      forgetNews: (id, approvalId) => {
+        for (const watcherId of this.watchNews.keys()) {
+          this.filterWatchNews(watcherId, id, (item) => item.source !== approvalId);
+        }
+      },
+      watchForInput: (watcherId, id, watch) => {
+        if (!watch) this.watchThread(watcherId, id, ["needs-input"]);
+        else {
+          // Add needs-input to the existing watch, keeping its events, verbose PR and any delegated follow-up.
+          this.store.setWatch(watcherId, id, [...watch.events, "needs-input"], this.now(), watch.verbosePr);
+          this.refreshAssistantWatches(watcherId);
+        }
+      },
+      checkWatchPaths: (owner, id) => this.checkWatchPaths(owner, id),
+    };
   }
 
-  pendingForms(self: string, threadId: string) {
-    return this.callerAnswerBlocked(self, this.watchesForInput(self, threadId)) ? [] : this.pairedForms(self, threadId).map(f => ({ ...f, canAllow: true }));
+  pendingForms(...args: Parameters<Approvals["pendingForms"]>) {
+    return this.approvals.pendingForms(...args);
   }
 
-  /** The forms no rule keeps `sender` from: for get_thread from a paired desktop, which drops those its caller can't answer (see pendingForms). */
-  pairedForms(sender: string, threadId: string) {
-    return [...this.approvals.values()].flatMap(p => p.form && p.request.threadId === threadId && !this.answerTargetBlocked(sender, p)
-      ? [{ approvalId: p.request.id, form: p.form }] : []);
+  pairedForms(...args: Parameters<Approvals["pairedForms"]>) {
+    return this.approvals.pairedForms(...args);
   }
 
-  /** Pending Codex MCP form requests by thread: for paired watchers' needs-input news (see Desktops.pairedWatchNews). */
-  pendingFormIds(): Record<string, string[]> {
-    const forms: Record<string, string[]> = {};
-    for (const { form, request } of this.approvals.values()) {
-      if (form && !this.isLocalOnly(request.threadId)) (forms[request.threadId] ??= []).push(request.id);
-    }
-    return forms;
+  pendingFormIds() {
+    return this.approvals.pendingFormIds();
   }
 
   pendingApprovals(): ApprovalRequest[] {
-    return [...this.approvals.values()].filter(a => !a.form).map((a) => a.request).filter((r) => !this.isLocalOnly(r.threadId));
+    return this.approvals.list();
   }
 
   /** The thread an approval waits in, withheld ones included (for RemoteAccess's check). */
   approvalThread(id: string): string | undefined {
-    return this.approvals.get(id)?.request.threadId;
+    return this.approvals.get(id)?.threadId;
   }
 
-  private requestApproval(
-    threadId: string,
-    toolName: string,
-    input: Record<string, unknown>,
-    toolUseId: string,
-    reason: string | undefined,
-    signal: AbortSignal,
-    agentId?: string,
-    safetyCheck: SafetyCheck | null = null,
-    userOnly: UserOnly = false,
-    roleProposal?: ApprovalRequest["roleProposal"],
-    assistantProposal?: AssistantProposal,
-  ): Promise<ApprovalDecision> {
-    // A late approval can open and close while Git is running. Even an
-    // allowed call means the worker still has work after its answer.
-    if (this.assignments.get(threadId)?.end) this.assignments.delete(threadId);
-    if (safetyCheck && !userOnly && this.mustThread(threadId).permissionMode === "bypassPermissions") {
-      const policy = this.getSettings().bypassAsks;
-      if (policy === "approve" || policy === "reject") {
-        const allowed = policy === "approve";
-        this.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed });
-        if (allowed) return Promise.resolve({ allow: true, input });
-        // @prompt Automatic denial
-        const message = safetyCheck === "sandbox"
-          ? "Denied by Nimis: its settings reject sandbox requests in bypass permissions mode. Don't retry it; tell the user what you needed it for."
-          : "Denied by Nimis: its settings reject the calls Claude Code's safety checks ask about in bypass permissions mode. Don't retry it; tell the user what you needed it for.";
-        // @endprompt
-        return Promise.resolve({ allow: false, bypassDenied: true, message });
-      }
-    }
-    const request: ApprovalRequest = { ...(assistantProposal && { assistantProposal: true }), ...(roleProposal && { roleProposal }), id: randomUUID(), threadId, toolUseId, toolName, input, reason, ...(agentId ? { agentId } : {}), requestedAt: Date.now() };
-    return new Promise((resolve) => {
-      // Only the first of several approvals at once starts the thread needing the user.
-      const alreadyWaiting = this.hasPendingApproval(threadId);
-      this.approvals.set(request.id, { request, resolve, safetyCheck, userOnly, assistantProposal });
-      signal.addEventListener("abort", () => this.settleApproval(request.id, false, "Cancelled.", false), { once: true });
-      this.update(threadId, { status: "awaiting-approval", ...(!alreadyWaiting && { activityAt: Date.now() }) });
-      this.emit({ type: "approval-requested", request });
-      if (!alreadyWaiting && this.store.getThread(threadId)?.snoozedUntil === null) this.attention.route(threadId, "approval");
-      // The one before it may be waiting for quiet hours to end, which this one may not.
-      if (alreadyWaiting) this.attention.releaseQuiet();
-      // Each one, since a watcher can answer each (see answerForThread).
-      const question = questionsIn(toolName, input)?.[0];
-      this.tellWatchers(threadId, question ? { kind: "question", approvalId: request.id, question: question.question } : { kind: "approval", approvalId: request.id, toolName, input });
-    });
+  private requestApproval(...args: Parameters<Approvals["request"]>) {
+    return this.approvals.request(...args);
   }
 
-  resolveApproval(id: string, allow: boolean, message?: string): void {
-    const pending = this.approvals.get(id);
-    if (pending?.form) throw new Error("Answer in the server form.");
-    if (pending?.assistantProposal) throw new Error("Review or cancel assistant settings from its proposal.");
-    if (allow && pending?.request.roleProposal) throw new Error("Review the role before applying it.");
-    // Allowing a question without its answers would run it with none; it's answered with answerQuestion.
-    if (allow && pending && questionsIn(pending.request.toolName, pending.request.input)) throw new Error("Answer this question rather than allowing it.");
-    this.settleApproval(id, allow, typeof message === "string" ? message : undefined, true);
+  resolveApproval(...args: Parameters<Approvals["resolve"]>): void {
+    this.approvals.resolve(...args);
   }
 
-  /**
-   * Answers a pending approval or question of `threadId`'s for the agent of `fromThread`, which must
-   * watch it for "needs-input" (see watchThread): allows or denies the call, or answers its questions
-   * (`answers`) or dismisses them. Its own permission mode already decided whether it could make the
-   * call that asks this, which names `threadId` so that decision can see whose it is. It can deny, but
-   * not allow, what only the user should (see userOnlyReason).
-   *
-   * `paired`: `fromThread` is on a paired desktop, which checks its own side (see
-   * callerAnswerBlocked) and keeps its watch there. Its refusal, if any, comes after this
-   * Mac's own checks, so the same error shows as for a local caller.
-   */
-  answerForThread(fromThread: string, threadId: string, approvalId: string, decision: { allow: boolean; message?: string; answers?: QuestionAnswers },
-    userRequested = false, paired?: { callerBlocked?: string; permissionMode: PermissionMode; lengthError?: string }, circle = false): ApprovalRequest {
-    const pending = this.approvals.get(approvalId);
-    if (!pending || pending.request.threadId !== threadId) throw new Error("That thread has no approval or question with that id waiting. It may have been answered or cancelled already; get_thread shows what's waiting.");
-    const { request } = pending;
-    // On the user's request, set up the needs-input watch answering requires once every other check passes.
-    // An existing watch keeps its own events and options.
-    let watch: ThreadWatch | undefined, watching = false, callerBlocked: string | null;
-    if (paired) callerBlocked = paired.callerBlocked ?? null;
-    else {
-      watch = this.store.watching(fromThread).find((w) => w.threadId === threadId);
-      watching = userRequested && !watch?.events.includes("needs-input");
-      callerBlocked = this.callerAnswerBlocked(fromThread, watching || this.watchesForInput(fromThread, threadId));
-    }
-    const blocked = this.answerTargetBlocked(fromThread, pending) ?? callerBlocked;
-    if (blocked) throw new Error(blocked);
-    const questions = questionsIn(request.toolName, request.input);
-    if (decision.allow && questions && decision.answers === undefined) throw new Error("Answer this question with answer_question rather than allowing it.");
-    const userOnly = decision.allow && this.userOnlyBlocked(paired?.permissionMode ?? this.mustThread(fromThread).permissionMode, pending, userRequested);
-    if (userOnly) throw new Error(userOnly);
-    if (paired?.lengthError) throw new Error(paired.lengthError);
-    // A provider otherwise renders a watcher's response exactly like the user's.
-    if (pending.form && decision.allow && !formAnswers(pending.form, decision.answers)) {
-      throw new Error("Invalid or sensitive MCP form response. Check the fields in get_thread.");
-    }
-    const answered = decision.answers !== undefined && !pending.form ? checkAnswers(request.input, decision.answers) : undefined;
-    if (circle) throw new Error(WATCH_CIRCLE);
-    if (watching && !watch) this.watchThread(fromThread, threadId, ["needs-input"]);
-    else if (watching) {
-      // Add needs-input to the existing watch, keeping its events, verbose PR and any delegated follow-up.
-      this.store.setWatch(fromThread, threadId, [...watch!.events, "needs-input"], this.now(), watch!.verbosePr);
-      this.refreshAssistantWatches(fromThread);
-    }
-    const updatedInput = pending.form ? { answers: decision.answers } : answered && { ...request.input, answers: Object.fromEntries(
-      // @prompt Answers and denials from a watcher
-      Object.entries(answered).map(([key, value]) => [key, `${WATCHER_ANSWER}${fromThread}: ${value}`]),
-    ) };
-    const message = decision.allow ? undefined : questions ? DISMISSED_BY_THREAD : `${WATCHER_DENIAL}${fromThread})${decision.message?.trim() ? `: ${decision.message.trim()}` : "."}`;
-      // @endprompt
-    this.settleApproval(approvalId, decision.allow, message, fromThread, updatedInput);
-    return request;
+  answerForThread(...args: Parameters<Approvals["answerForThread"]>) {
+    return this.approvals.answerForThread(...args);
   }
 
-  /** Only a new local edge needs to follow paths through other desktops. */
-  private checkWatchPaths(owner: string, id: string) {
-    const target = this.getThread(id);
-    if (!target || target.assistant || id === owner || this.getThread(owner)?.assistant || this.store.watching(owner).some(w => w.threadId === id)) return;
-    const { exits } = this.watchPaths(id);
-    if (exits.length) return this.desktops.watchCircle(owner, exits);
+  answerLocal(...args: Parameters<Approvals["answerLocal"]>) {
+    return this.approvals.answerLocal(...args);
   }
 
-  async answerLocal(from: string, id: string, approvalId: string, decision: Parameters<Backend["answerForThread"]>[3],
-    userRequested?: boolean, signal?: AbortSignal) {
-    const pending = this.approvals.get(approvalId);
-    const check = userRequested && pending?.request.threadId === id && !this.answerTargetBlocked(from, pending)
-      && !this.callerAnswerBlocked(from, true) && this.checkWatchPaths(from, id);
-    const circle = check ? await check : false;
-    signal?.throwIfAborted();
-    return this.answerForThread(from, id, approvalId, decision, userRequested, undefined, circle);
+  allowBlocked(...args: Parameters<Approvals["allowBlocked"]>) {
+    return this.approvals.allowBlocked(...args);
   }
 
-  /**
-   * Why `fromThread` can't allow this pending approval, or answer its questions, through
-   * answerForThread, or null if it can. The same checks answerForThread enforces, for get_thread.
-   */
-  allowBlocked(fromThread: string, approvalId: string): string | null {
-    const pending = this.approvals.get(approvalId);
-    if (!pending) return "It's no longer waiting.";
-    return this.answerTargetBlocked(fromThread, pending) ?? this.callerAnswerBlocked(fromThread, this.watchesForInput(fromThread, pending.request.threadId))
-      ?? this.userOnlyBlocked(this.mustThread(fromThread).permissionMode, pending);
+  answerReasons(...args: Parameters<Approvals["answerReasons"]>) {
+    return this.approvals.answerReasons(...args);
   }
 
-  /**
-   * For get_thread from a paired desktop, which adds its caller's side in between (see
-   * allowBlocked): why its `sender` can't answer this request, as what blocks any watcher and
-   * what only the user may allow.
-   */
-  answerReasons(approvalId: string, sender: string, permissionMode: PermissionMode): { blocked?: string; userOnly?: string } {
-    const pending = this.approvals.get(approvalId);
-    if (!pending) return { blocked: "It's no longer waiting." };
-    const blocked = this.answerTargetBlocked(sender, pending);
-    const userOnly = this.userOnlyBlocked(permissionMode, pending);
-    return { ...(blocked && { blocked }), ...(userOnly && { userOnly }) };
+  callerAnswerBlocked(...args: Parameters<Approvals["callerAnswerBlocked"]>) {
+    return this.approvals.callerAnswerBlocked(...args);
   }
 
-  /** Why no thread, `fromThread` included, can answer this request, or null. */
-  private answerTargetBlocked(fromThread: string, { request }: PendingApproval): string | null {
-    if (request.assistantProposal) return "Only the user can decide this proposal, in Nimis on the computer running it or from a paired phone.";
-    if (request.threadId === fromThread) return "A thread can't answer its own approvals or questions.";
-    if (this.mustThread(request.threadId).assistant) return "Only the user can answer the assistant's approvals and questions.";
-    return null;
-  }
-
-  /** Whether `fromThread`'s active watches include `threadId` for needs-input. */
-  private watchesForInput(fromThread: string, threadId: string) {
-    return !!this.store.watching(fromThread, true).find((w) => w.threadId === threadId)?.events.includes("needs-input");
-  }
-
-  /**
-   * Why `fromThread` itself can't answer, or null: the caller's side, for a target here or on a
-   * paired desktop. `watching`: it watches the target for needs-input, or the user asked.
-   */
-  callerAnswerBlocked(fromThread: string, watching: boolean): string | null {
-    if (this.mustThread(fromThread).settledAt !== null) return "Your thread is settled, which pauses its watches; it can answer approvals and questions again once reopened.";
-    if (!watching) {
-      return 'Only a thread watching that thread for "needs-input" can answer its approvals and questions. If the user asked you to answer it, pass userRequested, which adds needs-input to your watch; otherwise watch it for needs-input first (watch_thread).';
-    }
-    return null;
-  }
-
-  /** Why a watching thread can't allow this one, or null if it can. `userRequested` lifts only the user's own ask rules and hooks. */
-  private userOnlyBlocked(callerMode: PermissionMode, pending: PendingApproval, userRequested = false): string | null {
-    const { request, userOnly, safetyCheck } = pending;
-    const reserved = isScheduleMutation(request.toolName) || request.toolName === RELAUNCH_TOOL;
-    if (!reserved && ((safetyCheck && !userOnly) || userOnly === "classifier")
-      && this.mustThread(request.threadId).permissionMode === "bypassPermissions") {
-      return callerMode === "bypassPermissions"
-        ? null : "This check requires a watcher with bypass permissions.";
-    }
-    const why = this.userOnlyReason(pending);
-    if (!why) return null;
-    // Only the user's own ask rules and hooks, never a schedule change or relaunch one of them also caught.
-    const own = !reserved && userOnly === "rule" && !safetyCheck;
-    if (own && userRequested) return null;
-    // @prompt User-only approval refusal
-    return `Only the user can allow this: ${why}. ${own ? "If the user asked you to allow it, pass userRequested; otherwise deny" : "Deny"} it, or leave it for the user, who can allow it in Nimis or from a paired phone.`;
-    // @endprompt
-  }
-
-  /** Remaining restrictions after checking the watcher’s bypass authority. */
-  private userOnlyReason({ request, safetyCheck, userOnly }: PendingApproval): string | null {
-    // @prompt User-only approval reasons
-    if (safetyCheck === "sandbox") return "it goes beyond the thread's sandbox";
-    if (userOnly === "classifier") return "a linked account classifier asked outside bypass mode";
-    if (safetyCheck === "wide-removal") return "it removes the filesystem root, the home folder or another top-level path";
-    if (safetyCheck) return "it's one of Claude Code's safety checks, which the user decides";
-    if (isScheduleMutation(request.toolName)) return "changing a schedule can commit future usage or remove planned work";
-    if (request.toolName === RELAUNCH_TOOL) return "relaunching Nimis stops every thread and runs other code";
-    if (userOnly === "rule") return "the user's own ask rules or hooks ask them about it";
-    if (userOnly) return "it goes beyond the thread's sandbox, the user's or their organization's settings ask them about it, or it needs them in person";
-    // @endprompt
-    return null;
-  }
-
-  /** Answers a pending AskUserQuestion call: Claude Code runs it with the answers added to its input. */
-  answerQuestion(id: string, answers: QuestionAnswers): void {
-    const pending = this.approvals.get(id);
-    if (pending?.form) throw new Error("Answer in the server form.");
-    if (!pending) throw new Error("This question was already answered or cancelled.");
-    const questions = questionsIn(pending.request.toolName, pending.request.input);
-    if (!questions) throw new Error("This approval isn't a question.");
-    const checked = checkAnswers(pending.request.input, answers);
-    // Only this entry point is a direct user answer. Watchers go straight to settleApproval.
-    if (!pending.request.agentId && this.inTurn(pending.request.threadId)) {
-      this.appendEvent(pending.request.threadId, {
-        kind: "user-answer", uuid: id, choices: questions.map(({ question }) => ({ question, answer: checked[question] })),
-      });
-      // What follows is theirs, even in a turn that reports work updates led to.
-      this.turnOrigin(pending.request.threadId).fromUpdates = undefined;
-    }
-    this.settleApproval(id, true, undefined, true, { ...pending.request.input, answers: checked });
-  }
-
-  /**
-   * `by` is true when the user answered, a thread's id when that thread's agent did (see
-   * answerForThread), and false when nimis declines on its own (session ended or cancelled), which
-   * isn't a denial.
-   */
-  private settleApproval(id: string, allow: boolean, message: string | undefined, by: boolean | string, updatedInput?: Record<string, unknown>): void {
-    const pending = this.approvals.get(id);
-    if (!pending) return;
-    this.approvals.delete(id);
-    pending.assistantProposal?.release();
-    const { threadId, input, toolUseId } = pending.request;
-    // A blocked watcher may still be waiting to hear about this request.
-    for (const watcherId of this.watchNews.keys()) {
-      this.filterWatchNews(watcherId, threadId, (item) => item.source !== id);
-    }
-    if (pending.form) {
-      pending.resolve(allow ? { allow: true, input: updatedInput! } : { allow: false, message: "Dismissed." });
-      return;
-    }
-    if (typeof by === "string") this.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed: allow, byThread: by });
-    else if (!allow && by) this.appendEvent(threadId, { kind: "denied", toolUseId });
-    // Only text entered by the user can be sent as a user message to Codex.
-    const userReason = by === true && !allow ? message?.trim() : undefined;
-    pending.resolve(allow ? { allow: true, input: updatedInput ?? input } : {
-      allow: false,
-      // @prompt User denial
-      message: message || "The user denied this tool call.",
-      // @endprompt
-      ...(userReason && { userReason }),
-    });
-    this.emit({ type: "approval-resolved", id, threadId });
-    // Keep a deferred decision attached to a still pending request in this thread.
-    if (this.hasPendingApproval(threadId)) this.attention.nextDecision(threadId, id);
-    // A background sub-agent can ask after the turn that started it has ended; then nothing is running.
-    if (!this.hasPendingApproval(threadId) && this.store.getThread(threadId)?.status === "awaiting-approval") {
-      const thread = this.store.getThread(threadId);
-      const status = this.inTurn(threadId) ? "running" : thread?.error ? "error" : "idle";
-      this.update(threadId, { status });
-      if (status === "idle") {
-        // Cancelled approvals can also be part of session teardown. Let that finish
-        // before checking whether the same session can take another turn.
-        if (by) this.drainQueue(threadId);
-        else queueMicrotask(() => {
-          if (!this.quitting && this.runners.has(threadId)) this.drainQueue(threadId);
-        });
-      } else if (status === "error") this.pauseQueue(threadId, QUEUE_PAUSED.failed);
-    }
+  answerQuestion(...args: Parameters<Approvals["answerQuestion"]>): void {
+    this.approvals.answerQuestion(...args);
   }
 
   private hasPendingApproval(threadId: string): boolean {
-    return [...this.approvals.values()].some((a) => !a.form && a.request.threadId === threadId);
-  }
-
-  private clearApprovals(threadId: string): void {
-    for (const [id, a] of this.approvals) {
-      if (a.request.threadId === threadId) this.settleApproval(id, false, "Session ended.", false);
-    }
+    return this.approvals.waiting(threadId);
   }
 
   // Browser
@@ -10654,7 +10378,7 @@ export class Backend {
           if (this.inTurn(worker) || isBusy(t.status) || row.seq !== this.store.listMessageEvents(worker, 1)[0]?.seq) continue;
           if ((event === "failed") !== (t.status === "error")) continue;
         } else if (event === "needs-input") {
-          if (this.approvals.get(source)?.request.threadId !== worker) continue;
+          if (this.approvals.get(source)?.threadId !== worker) continue;
         } else if (ref) {
           const link = t.links.find(l => l.ref === ref);
           if (!link || (event === "pr" && link.role !== "implementing")) continue;
@@ -11359,6 +11083,14 @@ export class Backend {
     return { watching: this.store.watching(threadId, activeOnly), watchedBy: this.store.watchersOf(threadId, activeOnly) };
   }
 
+  /** Only a new local edge needs to follow paths through other desktops. */
+  private checkWatchPaths(owner: string, id: string) {
+    const target = this.getThread(id);
+    if (!target || target.assistant || id === owner || this.getThread(owner)?.assistant || this.store.watching(owner).some(w => w.threadId === id)) return;
+    const { exits } = this.watchPaths(id);
+    if (exits.length) return this.desktops.watchCircle(owner, exits);
+  }
+
   /** Follow local watches up to each edge leaving this Mac. Only those exits travel over the wire. */
   watchPaths(from: string) {
     const exits = new Set<string>();
@@ -11409,7 +11141,7 @@ export class Backend {
   }
 
   private directTurn(threadId: string, news?: WatchNews): boolean {
-    const agent = news && "approvalId" in news ? this.approvals.get(news.approvalId)?.request.agentId : undefined;
+    const agent = news && "approvalId" in news ? this.approvals.get(news.approvalId)?.agentId : undefined;
     return agent ? this.directAgent(threadId, agent) : this.turnOrigin(threadId).directAt !== null;
   }
 
@@ -11483,7 +11215,7 @@ export class Backend {
       if (assistantOnly && news.kind === "finished") this.turnOrigin(threadId).announced = true;
       // A turn on an update can end with a result of the user's own, which the watcher hears of as theirs too.
       const fromUpdates = !(source === "turn" && this.owedAlerts.has(threadId))
-        && this.fromUpdates(threadId, "approvalId" in news ? this.approvals.get(news.approvalId)?.request.agentId : undefined);
+        && this.fromUpdates(threadId, "approvalId" in news ? this.approvals.get(news.approvalId)?.agentId : undefined);
       const item = { event, source, key, line: report?.line ?? "", update: report?.update, urgent, seq, status: "head" in news ? news : undefined,
         ...(fromUpdates && { fromUpdates }) };
       if (durable || thread.snoozedUntil !== null || snoozed.has(watcherId)
@@ -11665,7 +11397,7 @@ export class Backend {
       if (this.store.getThread(threadId)?.status === "running") this.update(threadId, { status: "idle" });
     }
     // First, while the turn's messages are still pending: a turn cut off waiting for an approval is still busy.
-    this.clearApprovals(threadId);
+    this.approvals.clear(threadId);
     // The session ended while updating the assistant's notes for a new one (handOver's own stop has no note uuid).
     if (this.handoffs.get(threadId)?.noteUuid) this.callOffHandoff(threadId, "the assistant's session ended before it had updated its notes.");
     // A message being sent now stays queued; whatever ended the session says what the queue does next.
