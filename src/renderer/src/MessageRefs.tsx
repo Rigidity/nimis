@@ -39,7 +39,7 @@ function MessageChip({ quoted }: { quoted: MessageRef }) {
     <>
       <MessageSquareQuote className="size-3.25 shrink-0 text-muted-foreground" />
       <span className="max-w-48 truncate">{title}</span>
-      <span className="max-w-56 min-w-0 truncate font-normal text-muted-foreground">{quoted.text}</span>
+      <span className="max-w-56 min-w-0 shrink-3 truncate font-normal text-muted-foreground">{quoted.text}</span>
       {problem && <span className="shrink-0 font-normal text-muted-foreground italic">unavailable</span>}
     </>
   );
