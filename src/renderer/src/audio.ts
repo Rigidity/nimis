@@ -3,6 +3,7 @@
 
 import { toBase64, wavBytes } from "@shared/pcm";
 import { errorText } from "./errors";
+import { viaHttp } from "./httpBridge";
 
 const NO_MICROPHONE_API = "The microphone can't be used on this page: browsers only allow it over HTTPS. Open Nimis through its https:// address (tailscale serve) to use your voice.";
 
@@ -24,7 +25,11 @@ export async function openMicrophone(audio: MediaTrackConstraints = {}): Promise
 function microphoneError(err: unknown): string {
   const name = err instanceof DOMException ? err.name : "";
   if (name === "NotAllowedError" || name === "SecurityError") {
-    return "Nimis isn't allowed to use the microphone. Allow it in System Settings → Privacy & Security → Microphone, then try again.";
+    // The microphone is this device's, whichever computer runs Nimis.
+    if (navigator.platform.startsWith("Mac")) return "Nimis isn't allowed to use the microphone. Allow it in System Settings → Privacy & Security → Microphone, then try again.";
+    if (viaHttp()) return "Nimis isn't allowed to use the microphone. Allow it for this site in your browser's settings, then try again.";
+    // Linux Mint has no microphone permission for apps like this one.
+    return "Nimis can't use the microphone. Check that the right one is selected under Input in your Sound settings, then try again.";
   }
   if (name === "NotFoundError") return "No microphone was found.";
   return `The microphone couldn't be started: ${errorText(err)}`;

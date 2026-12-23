@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { ContextMenuItem, ContextMenuSeparator } from "@/components/ui/context-menu";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { type OpenApps, openLabel, type OpenTarget } from "@shared/openIn";
+import { hostPlatform } from "./hostPlatform";
 import { openThreadIn } from "./threadActions";
 
 const ICONS: Record<OpenTarget, ReactNode> = { editor: <SquareCode />, terminal: <SquareTerminal />, finder: <FolderOpen /> };
@@ -19,7 +20,7 @@ export function OpenInMenuItems({ threadId, apps, menu = "context", folder }: { 
       <Separator />
       {(["editor", "terminal", "finder"] as const).map((target) => (
         <Item key={target} title={folder} onSelect={() => openThreadIn(threadId, target, apps)}>
-          {ICONS[target]} {openLabel(target, apps)}
+          {ICONS[target]} {openLabel(target, apps, hostPlatform())}
         </Item>
       ))}
     </>

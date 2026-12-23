@@ -81,17 +81,19 @@ describe("openAppOptions", () => {
 
 describe("openLabel", () => {
   it("names the chosen app, or the kind of app for a custom command", () => {
-    expect(openLabel("editor", { editor: "zed", terminal: "custom" })).toBe("Open in Zed");
-    expect(openLabel("terminal", { editor: "zed", terminal: "custom" })).toBe("Open in your terminal");
-    expect(openLabel("terminal", { editor: "zed", terminal: "gnome-terminal" })).toBe("Open in GNOME Terminal");
-    expect(openLabel("editor", null)).toBe("Open in your editor");
-    expect(openLabel("finder", null)).toBe("Show in Finder");
+    expect(openLabel("editor", { editor: "zed", terminal: "custom" }, "darwin")).toBe("Open in Zed");
+    expect(openLabel("terminal", { editor: "zed", terminal: "custom" }, "darwin")).toBe("Open in your terminal");
+    expect(openLabel("terminal", { editor: "zed", terminal: "gnome-terminal" }, "linux")).toBe("Open in GNOME Terminal");
+    expect(openLabel("editor", null, null)).toBe("Open in your editor");
+    expect(openLabel("finder", null, "darwin")).toBe("Show in Finder");
+    for (const platform of ["linux", null]) expect(openLabel("finder", null, platform)).toBe("Show in your file manager");
   });
 
   it("says where the folder opened, for a device away from the Mac", () => {
-    expect(openedNote("editor", { editor: "zed", terminal: "custom" })).toBe("Opened in Zed on the computer running Nimis.");
-    expect(openedNote("terminal", null)).toBe("Opened in your terminal on the computer running Nimis.");
-    expect(openedNote("finder", null)).toBe("Shown in Finder on the computer running Nimis.");
+    expect(openedNote("editor", { editor: "zed", terminal: "custom" }, "darwin")).toBe("Opened in Zed on the computer running Nimis.");
+    expect(openedNote("terminal", null, null)).toBe("Opened in your terminal on the computer running Nimis.");
+    expect(openedNote("finder", null, "darwin")).toBe("Shown in Finder on the computer running Nimis.");
+    expect(openedNote("finder", null, "linux")).toBe("Shown in your file manager on the computer running Nimis.");
   });
 });
 
@@ -157,6 +159,10 @@ describe("openThreadIn", () => {
       [cwd, 'wezterm start --cwd "$NIMIS_FOLDER"'],
     ]);
     expect(t.host.openPath).toHaveBeenCalledWith(cwd);
+  });
+
+  it("says which system runs Nimis, for labels on every device", async () => {
+    expect(await (await setup()).handlers.hostPlatform()).toBe(process.platform);
   });
 
   it.runIf(process.platform === "darwin")("offers and opens the same terminals as ever on macOS, and refuses Linux's", async () => {

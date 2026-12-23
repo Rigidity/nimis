@@ -59,6 +59,7 @@ function mount() {
     liveTasks: vi.fn(async (): Promise<unknown> => ({})),
     getQueue: vi.fn(async (): Promise<unknown> => null),
     getAssistantTracking: vi.fn(async (): Promise<unknown> => ({ checklist: [], paired: [] })),
+    hostPlatform: async () => "darwin",
     getSettings: async () => ({}),
     updateProject: async () => {},
     reorderProjects: vi.fn(async () => {}),

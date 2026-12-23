@@ -3,6 +3,9 @@ import type { PromptTemplate } from "@shared/templates";
 import { permissionModes, type Project, type Settings, type Thread } from "@shared/types";
 import { type PaletteInput, pageTitle, paletteGroups, shortcutCommand, type ThreadCommands } from "./paletteCommands";
 
+const host = vi.hoisted(() => ({ platform: "darwin" }));
+vi.mock("./hostPlatform", () => ({ hostPlatform: () => host.platform }));
+
 function thread(id: string, patch: Partial<Thread> = {}): Thread {
   return {
     id,
@@ -191,6 +194,9 @@ describe("the thread on screen's commands", () => {
     const settings = { editor: "cursor", terminal: "ghostty", providers: ["claude"] } as unknown as PaletteInput["settings"];
     const i = input({ currentThread: thread("a"), settings });
     expect(["open-editor", "open-terminal", "open-finder"].map((id) => item(i, id)?.label)).toEqual(["Open in Cursor", "Open in Ghostty", "Show in Finder"]);
+    host.platform = "linux";
+    expect(item(input({ currentThread: thread("a"), settings }), "open-finder")?.label).toBe("Show in your file manager");
+    host.platform = "darwin";
   });
 });
 
