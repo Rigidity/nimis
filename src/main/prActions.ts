@@ -16,7 +16,7 @@ export interface OwnReview {
   event: ReviewEvent | "dismissed";
   head: string | null;
   body: string;
-  url: string | null;
+  url: string;
   /** The first of its line comments, and how many there are. */
   comments: { path: string; line: number | null; body: string }[];
   total: number;
@@ -68,7 +68,7 @@ export function parseOwnReviews(output: string): OwnReviews {
       const event = REVIEW_EVENT[String(r.state)];
       if (r.viewerDidAuthor !== true || !event) return [];
       return [{
-        event, head: text((r.commit as Node | null)?.oid), body: text(r.body) ?? "", url: text(r.url),
+        event, head: text((r.commit as Node | null)?.oid), body: text(r.body) ?? "", url: String(r.url),
         comments: nodesOf(r.comments).map((c) => ({ path: String(c.path), line: typeof c.originalLine === "number" ? c.originalLine : null, body: text(c.body) ?? "" })),
         total: Number((r.comments as Node | null)?.totalCount),
       }];
@@ -84,7 +84,7 @@ const plain = (body: string) => body.replace(/\r\n?/g, "\n").trim();
  * or that they've since changed, doesn't. One of those is found only for its line comments, which posting it
  * again would repeat.
  */
-export function findPosted(reviews: OwnReview[], review: PrReview): { url: string | null; stands: boolean } | undefined {
+export function findPosted(reviews: OwnReview[], review: PrReview): { url: string; stands: boolean } | undefined {
   const comment = (path: string, line: number | null, body: string) => JSON.stringify([path, line, plain(body)]);
   const ours = new Set(review.comments.map((c) => comment(c.path, c.end.line, c.body)));
   const at = reviews.findLastIndex((r) =>
@@ -126,12 +126,9 @@ export function parseMergeStatus(output: string): MergeAnswer {
   const unresolved = nodesOf(pr.reviewThreads).filter((t) => t.isResolved === false).length;
   const queue = pr.isMergeQueueEnabled === true;
   const status = String(pr.mergeStateStatus);
-  const unknown = (state === "open" || state === "draft") && status === "UNKNOWN";
-  // What reviewers left undone, which the rules may or may not be about.
-  const review = [
-    pr.reviewDecision === "CHANGES_REQUESTED" && "A reviewer requested changes.",
-    unresolved > 0 && (unresolved === 1 ? "1 review conversation isn’t resolved." : `${unresolved} review conversations aren’t resolved.`),
-  ];
+  const unknown = state === "open" && status === "UNKNOWN";
+  const changes = pr.reviewDecision === "CHANGES_REQUESTED" && "A reviewer requested changes.";
+  const conversations = unresolved > 0 && (unresolved === 1 ? "1 review conversation isn’t resolved." : `${unresolved} review conversations aren’t resolved.`);
   const main = text((repository.defaultBranchRef as Node | null)?.name);
   // Waiting won't change these, so auto-merge can't help either.
   const never = state === "merged" ? "This PR is already merged."
@@ -150,10 +147,13 @@ export function parseMergeStatus(output: string): MergeAnswer {
     failed.length > 0 && `Required checks failed: ${names(failed)}.`,
     waiting.length > 0 && `Required checks haven’t passed yet: ${names(waiting)}.`,
     pr.reviewDecision === "REVIEW_REQUIRED" && "It needs an approving review.",
-    ...(status === "BLOCKED" ? review : []),
+    status === "BLOCKED" && changes,
   );
+  const unexplained = !held.length && !["CLEAN", "HAS_HOOKS", "UNSTABLE"].includes(status);
+  // The rules may or may not be about these.
+  if (status === "BLOCKED" && conversations) held.push(conversations);
   if (queue) held.push(`${base} merges through a queue.`);
-  else if (!held.length && !["CLEAN", "HAS_HOOKS", "UNSTABLE"].includes(status)) held.push(`The rules for ${base} block it, and GitHub didn’t say which. Open the PR on GitHub to see.`);
+  else if (unexplained) held.push(`The rules for ${base} block it, and GitHub didn’t say which. Open the PR on GitHub to see.`);
   const preferred = String(repository.viewerDefaultMergeMethod).toLowerCase();
   return {
     id, state, base, queue, unknown,
@@ -172,7 +172,8 @@ export function parseMergeStatus(output: string): MergeAnswer {
       othersFailed.length > 0 && `Failed, but not required: ${names(othersFailed)}.`,
       othersRunning.length > 0 && `Still running, but not required: ${names(othersRunning)}.`,
       (contexts as { pageInfo?: Node } | undefined)?.pageInfo?.hasNextPage === true && "It has more than 100 checks. Only the first 100 are looked at here.",
-      ...(status === "BLOCKED" ? [] : review),
+      status !== "BLOCKED" && changes,
+      status !== "BLOCKED" && conversations,
     ),
     ...(rateLimit && { rateLimit }),
   };
@@ -258,7 +259,8 @@ export class PrActions {
   submitReview(repo: string, number: number, given: PrReview, tried: PrReview[]): Promise<PostedReview> {
     return this.alone(repo, number, async () => {
       const review = checkReview(given);
-      const earlier = tried.map(checkReview);
+      // The latest first: if several arrived, that one says whether this review is there.
+      const earlier = tried.map(checkReview).reverse();
       const before = await this.ownReviews(repo, number);
       for (const e of earlier) {
         const posted = findPosted(before.reviews, e);

@@ -32,6 +32,7 @@ describe("ReviewDrafts", () => {
     // Nothing can change it, or post it again, while it's on its way.
     const send = vi.fn(async () => {
       drafts.edit("t", "o/r#1", { body: "changed" });
+      expect(drafts.get("t", "o/r#1")).toMatchObject({ busy: true, draft: { body: "Close" } });
       expect(await drafts.post("t", "o/r#1", "c2", send)).toBeNull();
       return posted;
     });
@@ -64,6 +65,10 @@ describe("ReviewDrafts", () => {
     const later = new ReviewDrafts(new DraftStore(() => disk));
     later.edit("t", "o/r#1", { body: "Three" });
     expect(later.get("t", "o/r#1").draft).toMatchObject({ body: "Three", found: "u" });
+    // But not about another review, written once this one's cleared.
+    later.edit("t", "o/r#1", { body: "" });
+    later.edit("t", "o/r#1", { body: "Other" });
+    expect(later.get("t", "o/r#1").draft).toEqual(draft({ body: "Other" }));
   });
 
   it("never sends a review that isn't ready", async () => {
@@ -172,16 +177,16 @@ describe("what the panel shows", () => {
     await reviewDrafts.post("ui", "o/r#1", "c1", () => Promise.reject(new Error("Line could not be resolved")));
     expect(text(composer(pr()))).toContain("My words");
     expect(text(composer(pr()))).toContain("Your review is still here to try again. Line could not be resolved");
-    expect(text(composer(pr()))).not.toContain("An earlier try may have reached GitHub");
+    expect(text(composer(pr()))).not.toContain("whether an earlier try reached GitHub");
     // Seen without opening it, too.
     expect(text(buttons(pr()))).toContain("Review on GitHub · not finished");
     // As after a restart, which forgets the error.
     reviewDrafts.edit("ui", "o/r#1", { body: "My words, again" });
-    expect(text(composer(pr()))).toContain("An earlier try may have reached GitHub. Submitting checks for it first");
+    expect(text(composer(pr()))).toContain("Submitting first checks whether an earlier try reached GitHub");
     await reviewDrafts.post("ui", "o/r#1", "c1", async () => ({ url: "https://github.com/x", was: "older" }));
     expect(composer(pr())).toMatch(/GitHub already has <a [^>]*href="https:\/\/github.com\/x"/);
     expect(text(buttons(pr()))).toContain("not finished");
-    await reviewDrafts.post("ui", "o/r#1", "c1", async () => ({ url: null, was: "posted" }));
+    await reviewDrafts.post("ui", "o/r#1", "c1", async () => ({ url: "u", was: "posted" }));
     expect(text(buttons(pr()))).not.toContain("not finished");
   });
 

@@ -19,7 +19,7 @@ function useReviewDraft(threadId: string, ref: string) {
   return useSyncExternalStore(reviewDrafts.subscribe, get, get);
 }
 
-const openUrl = (url: string | null) => (url ? { action: { label: "Open", onClick: () => window.open(url, "_blank", "noreferrer") } } : undefined);
+const openUrl = (url: string) => ({ action: { label: "Open", onClick: () => window.open(url, "_blank", "noreferrer") } });
 
 /** Adds the selected lines to the review, or says why GitHub wouldn't take a comment there. */
 export function CommentOnGitHub({ pr, selection, onAdded }: { pr: ShownPr; selection: DiffQuote[]; onAdded: () => void }) {
@@ -73,7 +73,7 @@ export function ReviewComposer({ pr, onPosted, onClose }: { pr: ShownPr; onPoste
       if (isEmpty(reviewDrafts.get(threadId, ref).draft)) reviewDrafts.edit(threadId, ref, draft);
       else toast.error(`You’ve started another review of ${ref}, so the discarded one wasn’t put back.`);
     };
-    toast(`Discarded your review of ${ref}`, { description: draft.tried.length ? "An earlier try may have reached GitHub. Look there to be sure." : undefined, action: { label: "Undo", onClick: undo } });
+    toast(`Discarded your review of ${ref}`, { description: draft.tried.length ? "If an earlier try reached GitHub, it’s still there." : undefined, action: { label: "Undo", onClick: undo } });
   }
   return (
     <section ref={section} aria-label="Your review on GitHub" className="max-h-[50%] shrink-0 space-y-2 overflow-y-auto border-b border-l-2 border-l-info p-2">
@@ -129,9 +129,9 @@ export function ReviewComposer({ pr, onPosted, onClose }: { pr: ShownPr; onPoste
       </fieldset>
       {draft.found !== null ? (
         <p role="alert" className="text-warning">
-          GitHub already has {draft.found ? <a className="underline" href={draft.found} target="_blank" rel="noreferrer">this review from an earlier try</a> : "this review from an earlier try"}, without what you’ve changed since, or with its verdict dismissed. Submitting now adds another review, so discard what’s already there first.
+          GitHub already has <a className="underline" href={draft.found} target="_blank" rel="noreferrer">this review from an earlier try</a>, without what you’ve changed since, or with its verdict dismissed. Submitting now adds another review, so discard what’s already there first.
         </p>
-      ) : !error && !busy && draft.tried.length > 0 && <p className="text-warning">An earlier try may have reached GitHub. Submitting checks for it first, so it isn’t posted twice.</p>}
+      ) : !error && !busy && draft.tried.length > 0 && <p className="text-muted-foreground">Submitting first checks whether an earlier try reached GitHub, so it isn’t posted twice.</p>}
       {error && <p role="alert" className="wrap-anywhere text-destructive">Your review is still here to try again. {error}</p>}
       <div className="flex flex-wrap items-center gap-2">
         <span className="min-w-0 flex-1 text-muted-foreground">{problem ?? (draft.comments.length > 0 ? count(draft.comments.length, "line comment") : "")}</span>
@@ -151,7 +151,7 @@ const OUTCOME: Record<MergeOutcome, string> = { merged: "Merged", "auto-merge": 
 
 /** The PR's buttons for GitHub, in its summary above the files. */
 export function PrActionButtons({ pr, reviewing, onReview, onChanged }: { pr: ShownPr; reviewing: boolean; onReview: () => void; onChanged: () => void }) {
-  const { draft, busy, error } = useReviewDraft(pr.threadId, pr.ref);
+  const { draft, busy } = useReviewDraft(pr.threadId, pr.ref);
   /** The commit on show when the dialog was opened, which is the only one it merges. */
   const [merging, setMerging] = useState<string | null>(null);
   const { state, auto } = pr.discussion;
@@ -159,7 +159,7 @@ export function PrActionButtons({ pr, reviewing, onReview, onChanged }: { pr: Sh
   return (
     <div className="flex flex-wrap items-center gap-2 px-3 pb-3">
       <Button size="xs" variant="outline" aria-expanded={reviewing} onClick={onReview}>
-        <GitPullRequest /> Review on GitHub{draft.comments.length > 0 && ` (${draft.comments.length})`}{!busy && !isEmpty(draft) && (error || draft.tried.length > 0 || draft.found !== null) && " · not finished"}
+        <GitPullRequest /> Review on GitHub{draft.comments.length > 0 && ` (${draft.comments.length})`}{!busy && !isEmpty(draft) && (draft.tried.length > 0 || draft.found !== null) && " · not finished"}
       </Button>
       {open && (
         <Button size="xs" variant="outline" disabled={pr.viewed === null} title={pr.viewed === null ? PUSHED : undefined} onClick={() => setMerging(pr.viewed)}>
@@ -179,6 +179,7 @@ function MergeDialog({ pr: { threadId, ref, discussion }, viewed, onChanged, onC
   const [busy, setBusy] = useState(false);
   /** Something is being changed, so it stays open to say how that went. */
   const [sending, setSending] = useState(false);
+  const content = useRef<HTMLDivElement>(null);
   const load = useCallback(() => window.nimis.prMergeStatus(threadId, ref).then(setStatus), [threadId, ref]);
   const run = useCallback(async (act: () => Promise<unknown>) => {
     setBusy(true);
@@ -192,6 +193,8 @@ function MergeDialog({ pr: { threadId, ref, discussion }, viewed, onChanged, onC
     try {
       toast.success(await act());
     } catch (e) {
+      // The panel, and this with it, may have been closed meanwhile.
+      if (!content.current) toast.error(`${ref}: ${errorText(e)}`);
       setSending(false);
       // What held it back may have changed since the dialog opened.
       await load().catch(() => {});
@@ -202,7 +205,7 @@ function MergeDialog({ pr: { threadId, ref, discussion }, viewed, onChanged, onC
   });
   return (
     <Dialog open onOpenChange={(open) => !open && !sending && onClose()}>
-      <DialogContent>
+      <DialogContent ref={content}>
         <DialogTitle>Merge {ref}?</DialogTitle>
         <DialogDescription className="wrap-anywhere">
           {discussion.title} · commit <span className="font-mono">{shortCommit(viewed)}</span>{status && <> into <span className="font-mono">{status.base}</span></>}

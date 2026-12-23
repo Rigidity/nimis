@@ -27,7 +27,7 @@ export function buildDiscussionQuery(repo: string, number: number) {
     comments(last: ${PER_PR}) { totalCount nodes { ${COMMENT_FIELDS} createdAt } }
     reviews(last: ${PER_PR}) { totalCount nodes { ${COMMENT_FIELDS} submittedAt state } }
     commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: ${PER_PR}) { totalCount nodes { __typename
-      ... on CheckRun { databaseId name status conclusion title summary detailsUrl startedAt completedAt checkSuite { databaseId app { slug name } workflowRun { event workflow { databaseId name } } } }
+      ... on CheckRun { ${CHECK_FIELDS.run} startedAt completedAt checkSuite { app { name } workflowRun { workflow { name } } } }
       ... on StatusContext { ${CHECK_FIELDS.status} } } } } } } }`);
 }
 

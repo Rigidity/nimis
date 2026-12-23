@@ -60,7 +60,7 @@ export interface GitHub {
   /** What the gh user has already said in reviews of a PR (see PrActions). */
   ownReviews?(repo: string, number: number): Promise<OwnReviews>;
   /** Posts a review as the gh user: the verdict and every line comment, or nothing. Rejects with GitHub's reason. */
-  postReview?(repo: string, number: number, review: PrReview): Promise<{ url: string | null }>;
+  postReview?(repo: string, number: number, review: PrReview): Promise<{ url: string }>;
   /** Where a PR stands for merging, and what's holding it back. */
   mergeStatus?(repo: string, number: number): Promise<MergeAnswer>;
   /** Merges a PR (by node id) if `head` is still its head commit, or sets it to merge by itself. A queue picks the method. Rejects with GitHub's reason. */
@@ -647,9 +647,11 @@ export class GhCli implements GitHub {
     return parseOwnReviews(await this.graphql(buildOwnReviewsQuery(repo, number), homedir(), new AbortController().signal));
   }
 
-  async postReview(repo: string, number: number, review: PrReview): Promise<{ url: string | null }> {
+  async postReview(repo: string, number: number, review: PrReview): Promise<{ url: string }> {
     const posted = await this.send(["--method", "POST", `repos/${repo}/pulls/${number}/reviews`], reviewPayload(review));
-    return { url: text(posted.html_url) };
+    const url = text(posted.html_url);
+    if (!url) throw new Error("GitHub didn’t say where the review is.");
+    return { url };
   }
 
   async mergeStatus(repo: string, number: number): Promise<MergeAnswer> {

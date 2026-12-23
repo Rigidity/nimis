@@ -26,7 +26,7 @@ export interface ReviewDraft {
   approves: string | null;
   /** What was sent without hearing that GitHub took it. It may have, so it's looked up before anything is posted. */
   tried: PrReview[];
-  /** Set once an earlier try turns out to be on GitHub, but not as the draft is now: its page there, or "". */
+  /** Set once an earlier try turns out to be on GitHub, but not as the draft is now: its page there. */
   found: string | null;
 }
 
@@ -80,7 +80,8 @@ export class ReviewDrafts {
     const { draft, busy } = this.get(threadId, ref);
     if (busy) return;
     const next = { ...draft, ...change };
-    this.set(threadId, ref, { draft: next.comments.length ? next : { ...next, head: null }, error: "" });
+    // Once it's emptied, what's written next is another review.
+    this.set(threadId, ref, { draft: { ...next, head: next.comments.length ? next.head : null, found: isEmpty(next) ? null : next.found }, error: "" });
   }
 
   add(threadId: string, ref: string, head: string, comment: DraftComment) {
@@ -101,7 +102,7 @@ export class ReviewDrafts {
     this.set(threadId, ref, { busy: true, error: "", draft: { ...draft, tried: [...draft.tried.filter((r) => !same(r)), review] } });
     try {
       const posted = await send(threadId, ref, review, draft.tried);
-      if (posted.was === "older") this.set(threadId, ref, { busy: false, draft: { ...draft, tried: [], found: posted.url ?? "" } });
+      if (posted.was === "older") this.set(threadId, ref, { busy: false, draft: { ...draft, tried: [], found: posted.url } });
       else this.set(threadId, ref, { busy: false, draft: EMPTY });
       return posted.was === "older" ? null : posted;
     } catch (e) {

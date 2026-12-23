@@ -40,7 +40,7 @@ export function reviewProblem({ event, body, comments }: Pick<PrReview, "event" 
  * That one is "older" if the review has been edited since or its verdict no longer stands, so not all of it is there.
  */
 export interface PostedReview {
-  url: string | null;
+  url: string;
   was: "posted" | "already" | "older";
 }
 

@@ -125,7 +125,7 @@ export class FakeGitHub implements GitHub {
     return structuredClone({ head: item.status?.head ?? "c1", own: this.isOwn(item), pending: item.pendingReview === true, reviews: item.reviews ?? [] });
   }
 
-  async postReview(repo: string, number: number, review: PrReview): Promise<{ url: string | null }> {
+  async postReview(repo: string, number: number, review: PrReview): Promise<{ url: string }> {
     await Promise.resolve();
     const n = this.writes.length + 1;
     const url = `https://github.com/${repo}/pull/${number}#pullrequestreview-${n}`;
@@ -180,7 +180,7 @@ export class FakeGitHub implements GitHub {
       if (request.head !== (item.status?.head ?? "c1")) throw new Error("Head branch was modified. Review and try the merge again.");
       // Not one the rules hold back: like GitHub, it lets an admin's merge go around them.
       const now = this.standing(repo, item);
-      if (item.state !== "open") throw new Error("Pull Request is not mergeable");
+      if (item.state !== "open" || item.status?.conflicts) throw new Error("Pull Request is not mergeable");
       if (request.method && !now.methods.includes(request.method)) throw new Error(`${request.method} merges are not allowed on this repository.`);
       if (request.auto && request.method && !now.blocked) throw new Error("Pull request is in clean status");
       if (request.auto) item.auto = true;

@@ -39,7 +39,7 @@ describe("a review for GitHub", () => {
     const posted: OwnReview = { event: "comment", head: "c1", body: "Looks close\r\n", url: "u", comments: [{ path: "a.ts", line: 4, body: "Why?" }], total: 1 };
     expect(findPosted([posted], review())).toEqual({ url: "u", stands: true });
     for (const other of [{ head: "c2" }, { event: "approve" as const }, { body: "x" }, { total: 2 }, { comments: [{ path: "a.ts", line: 5, body: "Why?" }] }, { comments: [{ path: "b.ts", line: 4, body: "Why?" }] }, { comments: [{ path: "a.ts", line: 4, body: "Why not?" }] }]) expect(findPosted([{ ...posted, ...other }], review())).toBeUndefined();
-    const verdict = (event: OwnReview["event"]): OwnReview => ({ event, head: "c1", body: "", url: null, comments: [], total: 0 });
+    const verdict = (event: OwnReview["event"]): OwnReview => ({ event, head: "c1", body: "", url: "u", comments: [], total: 0 });
     const approval = review({ event: "approve", body: "", comments: [] });
     expect(findPosted([verdict("approve"), { ...posted }], approval)).toMatchObject({ stands: true });
     // Approved, then asked for changes: approving again is a new verdict.
@@ -82,6 +82,7 @@ describe("whether a PR can merge", () => {
   it("holds an admin to the base branch's rules, and says which", () => {
     const blocked = status({ mergeStateStatus: "BLOCKED", reviewDecision: "REVIEW_REQUIRED", reviewThreads: { nodes: [{ isResolved: false }] } }, {}, [run("test", "FAILURE"), run("build", null), run("lint", "FAILURE", false)]);
     expect(blocked.blocked).toBe("Required checks failed: test. Required checks haven’t passed yet: build. It needs an approving review. 1 review conversation isn’t resolved.");
+    expect(status({ mergeStateStatus: "BLOCKED", reviewThreads: { nodes: [{ isResolved: false }] } }).blocked).toMatch(/^1 review conversation isn’t resolved\. .*GitHub didn’t say which/);
     expect(blocked.warnings).toEqual(["Failed, but not required: lint."]);
     expect(blocked.autoBlocked).toBeNull();
     expect(status({ mergeStateStatus: "BLOCKED", reviewDecision: "CHANGES_REQUESTED" })).toMatchObject({ blocked: "A reviewer requested changes.", warnings: [] });
@@ -165,6 +166,16 @@ describe("PrActions", () => {
     expect(await t.prs.submitReview("o/r", 1, { ...second, body: "Second, fixed" }, [review({ body: "never arrived" }), second])).toMatchObject({ was: "older" });
     expect(await t.prs.submitReview("o/r", 1, { ...second, body: "Second, fixed" }, [second, review({ body: "never arrived" })])).toMatchObject({ was: "older" });
     expect(await t.prs.submitReview("o/r", 1, { ...second, body: "" }, [second])).toMatchObject({ was: "older" });
+    expect(t.github.writes).toHaveLength(2);
+  });
+
+  it("goes by the latest try when several arrived", async () => {
+    const t = setup();
+    const [first, second] = [review({ body: "One" }), review({ body: "Two" })];
+    await t.prs.submitReview("o/r", 1, second, []);
+    // GitHub shows this one only now.
+    await t.prs.submitReview("o/r", 1, first, []);
+    expect(await t.prs.submitReview("o/r", 1, second, [first, second])).toMatchObject({ was: "already" });
     expect(t.github.writes).toHaveLength(2);
   });
 
@@ -292,6 +303,9 @@ describe("PrActions", () => {
     await t.prs.stopAutoMerge("o/r", 1);
     await t.prs.stopAutoMerge("o/r", 1);
     expect(t.github.writes.map((w) => w.did)).toEqual([{ head: "c1", method: "squash", auto: true }, "stop"]);
+    // Turned on from one device and off from another at once: the last one counts.
+    await Promise.all([t.prs.merge("o/r", 1, { ...now, auto: true }), t.prs.stopAutoMerge("o/r", 1)]);
+    expect((await t.prs.mergeStatus("o/r", 1)).auto).toBeNull();
     t.github.setState("o/r", 1, "merged");
     await expect(t.prs.stopAutoMerge("o/r", 1)).rejects.toThrow("already merged");
   });
