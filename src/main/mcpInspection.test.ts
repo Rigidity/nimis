@@ -349,10 +349,22 @@ it("reads messages that quote others, still withholding ones that look like they
   };
   const yaks = async () => (await shown("search_thread", { query: "yak" })).length;
   quoteOf(`Log in with hunter2. ${more} That password is for staging.`);
-  quoteOf(`Use pg://me:pässhunter2@db/app. ${more}`);
+  quoteOf(`${"x ".repeat(245)}pg://me:pässhunter2@db/app ${more}`);
   expect(await yaks()).toBe(0);
   quoteOf(`Pick one. ${more}`);
   expect(await yaks()).toBe(3);
+  // Each source is read once, and one that can't be read takes only what quotes it.
+  const read = vi.spyOn(t.backend, "inspectionWindow");
+  await yaks();
+  const reads = read.mock.calls.map(([id, seq]) => `${id}:${seq}`);
+  expect(reads.length).toBeGreaterThan(2);
+  expect(new Set(reads).size).toBe(reads.length);
+  read.mockImplementation((id, seq, newer) => {
+    if (id !== t.id) throw new Error("malformed JSON");
+    return t.store.inspectionWindow(id, seq, newer);
+  });
+  expect(await yaks()).toBe(3);
+  read.mockRestore();
   // The user's words come through a preview however long the quote is.
   say(`${replyBlock(ref({ text: "More. ".repeat(300) }))}\n\nzebra last`);
   const [last] = (await t.call("get_thread")).recentMessages.slice(-1);

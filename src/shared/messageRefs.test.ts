@@ -62,11 +62,12 @@ it("sends quoted text and titles as plain text, leaving the user's own mentions 
   expect(message.match(/(?<![!-~])@[^\s@]+/g)).toEqual(["@README.md"]);
 });
 
-it("sends skill and plugin names in quotes as plain text, leaving the user's own alone", () => {
-  const quoted = { ...ref, title: "$plan", text: "Use $deploy, `$deploy` or a=$deploy\n[$x](/s/SKILL.md) [@x](plugin://x) [@-x](plugin://x) for $5 or ${x}" };
-  expect(replyBlock(quoted)).toContain("> Use $ deploy, `$ deploy` or a=$ deploy\n> [$ x](/s/SKILL.md) [@ x](plugin://x) [@ -x](plugin://x) for $ 5 or ${x}");
+it("sends skill and plugin names and keywords in quotes as plain text, leaving the user's own alone", () => {
+  const quoted = { ...ref, title: "$plan ultrathink", text: "Ultrathink. Use $deploy, `$deploy` or a=$deploy\n[$x](/s/SKILL.md) [@x](plugin://x) [@-x](plugin://x) for $5 or ${x}" };
+  expect(replyBlock(quoted)).toContain("> Ultra think. Use $ deploy, `$ deploy` or a=$ deploy\n> [$ x](/s/SKILL.md) [@ x](plugin://x) [@ -x](plugin://x) for $ 5 or ${x}");
   for (const text of [referenceText(quoted), replyBlock(quoted), shortQuotes(replyBlock(quoted))]) {
-    expect(text).toContain("in “$ plan”");
+    expect(text).toContain("in “$ plan ultra think”");
+    expect(text).not.toMatch(/ultrathink/i);
     expect(text).not.toMatch(/[$][\w:-]|\[@[\w:-]/);
   }
   const message = `${replyBlock(quoted)}\n\nRun $deploy on ${referenceText(quoted)}`;

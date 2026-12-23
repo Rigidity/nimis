@@ -63,13 +63,28 @@ function visibleText(payload: string, shared?: Shared) {
   return null;
 }
 
-/** What marks a message as sensitive can be past where its quote was cut, so without the message the quote is withheld. */
-const cutFromHidden = (backend: Backend) => ({ threadId, seq }: MessageRef) => {
-  const [row] = backend.inspectionWindow(threadId, seq + 1);
-  const source = row?.seq === seq && row.payload && visibleText(row.payload);
-  // What the source itself quotes isn't in a quote of it.
-  return !source || hidden(source.text, source.from, () => false);
-};
+/**
+ * What marks a message as sensitive can be past where its quote was cut, so without the message the quote
+ * is withheld. For one read of a thread: each source is read once, however often it's quoted.
+ */
+function cutFromHidden(backend: Backend) {
+  const known = new Map<string, boolean>();
+  const check = ({ threadId, seq }: MessageRef) => {
+    try {
+      const [row] = backend.inspectionWindow(threadId, seq + 1);
+      const source = row?.seq === seq && row.payload && visibleText(row.payload);
+      // Without following the quotes in it to their own sources.
+      return !source || hidden(source.text, source.from, () => false);
+    } catch {
+      return true; // Unreadable. That's for its own thread to report.
+    }
+  };
+  return (quote: MessageRef) => {
+    const key = `${quote.threadId}:${quote.seq}`;
+    if (!known.has(key)) known.set(key, check(quote));
+    return known.get(key)!;
+  };
+}
 
 interface MessageQuery { threadId: string; limit?: number; beforeSeq?: number; afterSeq?: number; query?: string }
 
@@ -80,6 +95,7 @@ function messages(backend: Backend, { threadId: id, limit = 10, beforeSeq, after
   const rows = backend.inspectionWindow(id, afterSeq ?? beforeSeq ?? Number.MAX_SAFE_INTEGER, newer);
   const next = newer ? "nextAfterSeq" : "nextBeforeSeq";
   const items = [];
+  const fromHidden = cutFromHidden(backend);
   let scanned = 0;
   let lastSeq = null;
   for (const { seq, at, payload } of rows) {
@@ -87,7 +103,7 @@ function messages(backend: Backend, { threadId: id, limit = 10, beforeSeq, after
     lastSeq = seq;
     scanned++;
     const message = payload && visibleText(payload, shared);
-    if (!message || !message.text.trim() || hidden(message.text, message.from, cutFromHidden(backend))) continue;
+    if (!message || !message.text.trim() || hidden(message.text, message.from, fromHidden)) continue;
     const { from, text, event } = message;
     const match = query ? text.toLowerCase().indexOf(query.toLowerCase()) : 0;
     if (match < 0) continue;

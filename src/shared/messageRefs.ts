@@ -53,9 +53,11 @@ function clip(quoted: string, max: number): string {
 
 /**
  * Quoted text, to send as plain text to any provider: Codex takes a $ before a name for one of the user's
- * own skills wherever it is, and an @ that starts a link's text for a plugin, so those get a space too.
+ * own skills wherever it is, and an @ that starts a link's text for a plugin, so those get a space too. Claude Code takes the word
+ * "ultrathink" anywhere for the user's own request.
  */
-const plain = (text: string) => withoutMentions(text).replace(/(?:\$|(?<=\[)@)(?=[\w:-])/g, "$& ");
+const plain = (text: string) =>
+  withoutMentions(text).replace(/(?:\$|(?<=\[)@)(?=[\w:-])/g, "$& ").replace(/ultra(?=think)/gi, "$& ");
 
 /** On one line, without the quotation marks that end a title or an excerpt. */
 const oneLine = (text: string) => text.replace(/[“”]/g, '"').replace(/\s+/g, " ").trim();
