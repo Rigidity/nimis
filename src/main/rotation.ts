@@ -24,7 +24,7 @@ export const CLAUDE_COMPACT_WINDOW = 200_000;
  */
 export const MAX_HANDOFF_PERCENT = 75;
 
-/** How long a due handoff may hold the assistant's queued input while it waits (see Backend.holdingForHandoff). */
+/** How long a due handoff may hold the assistant's queued input while it waits (see Backend.holdingForHandoff). queueHint names it. */
 export const HANDOFF_HOLD_MS = 10 * 60_000;
 
 /** The wait after a handoff attempt before another: a stale one is retried, not hammered. */
