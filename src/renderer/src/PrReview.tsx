@@ -127,7 +127,7 @@ export function ReviewComposer({ pr, onPosted, onClose }: { pr: ShownPr; onPoste
         ))}
         {own && <span className="text-muted-foreground">You opened this PR, so you can only comment.</span>}
       </fieldset>
-      {error && <p role="alert" className="wrap-anywhere text-destructive">Not posted: {error} Your review is still here.</p>}
+      {error && <p role="alert" className="wrap-anywhere text-destructive">Your review is still here to try again. {error}</p>}
       <div className="flex flex-wrap items-center gap-2">
         <span className="min-w-0 flex-1 text-muted-foreground">{problem ?? (draft.comments.length > 0 ? count(draft.comments.length, "line comment") : "")}</span>
         <Button size="sm" disabled={busy || problem !== null} onClick={() => void submit()}>
