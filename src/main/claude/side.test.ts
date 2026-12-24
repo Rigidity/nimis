@@ -3,20 +3,25 @@ import type { ChildProcess } from "node:child_process";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { isAlive, tempDir } from "../../test/helpers";
+import { isAlive, readAfterExit, tempDir } from "../../test/helpers";
 import type { AgentEvent } from "../runner";
 import type { SideRequest } from "../sideChat";
 
 type Options = Record<string, unknown> & { abortController: AbortController; spawnClaudeCodeProcess(options: SpawnOptions): ChildProcess };
 /** A stand-in SDK that starts a process which only ends when it's stopped, and gives what `messages` says. */
-const sdk = vi.hoisted(() => ({ calls: [] as { prompt: string; options: Record<string, unknown> }[], messages: [] as unknown[], hang: false, command: process.execPath }));
+const sdk = vi.hoisted(() => ({ calls: [] as { prompt: string; options: Record<string, unknown> }[], messages: [] as unknown[], hang: false, command: process.execPath, crash: undefined as string | undefined }));
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   query: ({ prompt, options }: { prompt: string; options: Options }) => {
     sdk.calls.push({ prompt, options });
     const { signal } = options.abortController;
-    options.spawnClaudeCodeProcess({ command: sdk.command, args: ["-e", "setTimeout(() => {}, 60000)"], cwd: options.cwd as string, env: { ...process.env }, signal }).on("error", () => {});
+    const child = options.spawnClaudeCodeProcess({ command: sdk.command, args: ["-e", sdk.crash ?? "setTimeout(() => {}, 60000)"], cwd: options.cwd as string, env: { ...process.env }, signal }).on("error", () => {});
+    if (sdk.crash) readAfterExit(child);
     return (async function* () {
       yield* sdk.messages;
+      if (sdk.crash) {
+        const code = await new Promise((exited) => child.once("exit", exited));
+        throw new Error(`Claude Code process exited with code ${code}`);
+      }
       if (sdk.hang && !signal.aborted) await new Promise((stop) => signal.addEventListener("abort", stop));
       signal.throwIfAborted();
     })();
@@ -94,8 +99,8 @@ describe("sideOptions", () => {
 });
 
 describe("askClaudeSide", () => {
-  const start = (over: { hang?: boolean; messages?: unknown[]; command?: string } = {}) => {
-    Object.assign(sdk, { hang: false, messages: [], command: process.execPath, ...over });
+  const start = (over: { hang?: boolean; messages?: unknown[]; command?: string; crash?: string } = {}) => {
+    Object.assign(sdk, { hang: false, messages: [], command: process.execPath, crash: undefined, ...over });
     const cwd = tempDir();
     const abort = new AbortController();
     const pids: number[] = [];
@@ -127,6 +132,11 @@ describe("askClaudeSide", () => {
     expect(isAlive(pids[0]!)).toBe(false);
   });
 
+  it("says why Claude Code exited, even if it exits before that was read", async () => {
+    const { done } = start({ crash: "process.stderr.write('bad flag'); process.exitCode = 2" });
+    await expect(done).rejects.toThrow("Claude Code process exited with code 2. stderr: bad flag");
+  });
+
   it("doesn't wait for a process that couldn't start", async () => {
     const { abort, done } = start({ hang: true, command: "/not/there" });
     // Not in the same tick, when Node would signal this process's own group instead.
@@ -136,7 +146,7 @@ describe("askClaudeSide", () => {
   });
 
   it("is who answers for Claude's threads, and not for Codex's", async () => {
-    Object.assign(sdk, { hang: false, messages: [], command: process.execPath });
+    Object.assign(sdk, { hang: false, messages: [], command: process.execPath, crash: undefined });
     const request: SideRequest = { provider: "claude", cwd: tempDir(), sessionId: "original", model: null, effort: "low", prompt: "hi" };
     const { length } = sdk.calls;
     const hooks = { signal: new AbortController().signal, onEvent: () => {}, track: undefined };

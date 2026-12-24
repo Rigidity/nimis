@@ -16,10 +16,10 @@ import {
 import { spawn } from "node:child_process";
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { asPlainText, withoutMentions } from "@shared/mentions";
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import type { ImageMediaType } from "../attachments";
+import { outputRead } from "../processOutput";
 import type { Transcript } from "../resume";
 import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type InterruptOptions, type RunnerHooks, sessionServers, sessionPrompt, TURN_BOUND_TOOLS, needsCurrentTurn, type SafetyCheck, type ToolServer, type UserOnly } from "../runner";
 import { settingsProposal } from "../assistantPreferences";
@@ -430,9 +430,6 @@ export class ClaudeRunner implements AgentRunner {
 /** How much of Claude Code's stderr is kept for an exit error. */
 const STDERR_TAIL = 2000;
 
-/** How long an exit error waits for the rest of stderr. Something Claude Code started can hold it open for good. */
-const STDERR_GRACE_MS = 200;
-
 /** The end of what a process wrote to stderr so far, and a promise for when there's no more to come. */
 export interface StderrTail {
   tail: string;
@@ -461,9 +458,7 @@ export function spawnClaudeCode(options: SpawnOptions, stderr: StderrTail, track
  */
 export async function withStderr(error: Error, stderr: StderrTail): Promise<Error> {
   if (!/Claude Code process (exited|terminated)/.test(error.message) || error.message.includes("stderr:")) return error;
-  // After a stall the grace can be over before anything was read, so what's there is read after it too.
-  const grace = delay(STDERR_GRACE_MS).then(() => new Promise<void>((resolve) => setImmediate(resolve)));
-  await Promise.race([stderr.closed, grace]);
+  await outputRead(stderr.closed);
   const text = stderr.tail.trim();
   return text ? new Error(`${error.message}. stderr: ${text}`) : error;
 }

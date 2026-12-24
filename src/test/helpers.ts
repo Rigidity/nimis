@@ -1,7 +1,7 @@
 // Helpers for tests that need real git repositories and a backend with the fake agent.
 // Everything is created under the OS temp folder and never touches the user's own data.
 
-import { execFileSync } from "node:child_process";
+import { type ChildProcess, execFileSync } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -178,6 +178,22 @@ export function isAlive(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+/** Has nothing a process writes read until just after its exit is heard of, as can happen on a busy computer. */
+export function readAfterExit(child: Pick<ChildProcess, "stdout" | "stderr" | "once">): void {
+  const streams = [child.stdout!, child.stderr!];
+  for (const stream of streams) {
+    stream.pause();
+    // Node itself reads what's left as soon as the process exits.
+    stream.resume = () => stream;
+  }
+  child.once("exit", () => setImmediate(() => {
+    for (const stream of streams) {
+      delete (stream as Partial<typeof stream>).resume;
+      stream.resume();
+    }
+  }));
 }
 
 /** What each waitFor in progress does to check again. */

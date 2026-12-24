@@ -2,6 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readAfterExit } from "../../test/helpers";
 import { linkedFixture } from "../../test/linkedFixture";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -299,6 +300,36 @@ describe("ClaudeRunner", () => {
     }
   });
 
+  it("reports no error when it's stopped while waiting for the rest of Claude Code's stderr", async () => {
+    const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
+    const exits: (Error | null)[] = [];
+    let child!: ChildProcess;
+    let stopped!: Promise<void>;
+    session.run = async (options) => {
+      const spawnClaude = options.spawnClaudeCodeProcess as (o: unknown) => ChildProcess;
+      // What it leaves running keeps its stderr open, so the wait lasts as long as it may.
+      child = spawnClaude({ command: "/bin/sh", args: ["-c", "echo 'bad flag' >&2; sleep 30 & exit 1"], env: process.env, cwd: process.cwd(), signal: new AbortController().signal });
+      await new Promise<void>((resolve) => child.once("exit", () => {
+        // Runs once the error below has reached the runner, and before any timer.
+        setImmediate(() => {
+          expect(exits).toEqual([]);
+          stopped = runner.stop();
+        });
+        resolve();
+      }));
+      throw new Error("Claude Code process exited with code 1");
+    };
+    const runner = new ClaudeRunner(thread, { onEvent: () => {}, requestApproval: vi.fn(), onExit: (e) => exits.push(e), nimis });
+    try {
+      await vi.waitFor(() => expect(exits).toHaveLength(1));
+      await stopped;
+      expect(exits).toEqual([null]);
+    } finally {
+      session.run = undefined;
+      process.kill(-child.pid!, "SIGKILL");
+    }
+  });
+
   it("starts Claude Code itself, so its process is recorded", async () => {
     const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
     const tracked: number[] = [];
@@ -548,8 +579,7 @@ describe("spawnClaudeCode", () => {
     const pid = (child as unknown as { pid: number }).pid;
     expect(tracked).toEqual([pid]);
     expect(Number(execFileSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" }).trim())).toBe(pid);
-    // Nothing it wrote has been read yet when it exits.
-    (child as unknown as ChildProcess).stderr!.pause();
+    readAfterExit(child as unknown as ChildProcess);
     const error = new Promise<Error>((resolve) => child.once("exit", () => {
       expect(stderr.tail).toBe("");
       resolve(withStderr(new Error("Claude Code process exited with code 2"), stderr));
