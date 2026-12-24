@@ -1227,7 +1227,7 @@ it("holds what Nimis adds to a thread that only updates started: a PR conflict, 
   // Read, then its PR conflicts with the base branch.
   t.backend.markThreadSeen(worker.id);
   t.store.saveLink({ ...link, role: "implementing", pr: { head: "a", conflicts: true } } as never);
-  t.backend["callOverForConflict"](worker.id);
+  t.backend["conflicts"].callOverForConflict(worker.id);
   expect(t.thread(worker.id)!.attentionAt).not.toBeNull();
   expect(alerts(t)).toEqual([]);
   // It clears before morning, as does one on a result that's still unread, which stays due.
@@ -1236,12 +1236,12 @@ it("holds what Nimis adds to a thread that only updates started: a PR conflict, 
   await idle(t, unread.id);
   const conflict = (conflicts: boolean) => t.store.saveLink({ ...link, id: "unread", threadId: unread.id, role: "implementing", pr: { head: "a", conflicts } } as never);
   conflict(true);
-  t.backend["callOverForConflict"](unread.id);
+  t.backend["conflicts"].callOverForConflict(unread.id);
   conflict(false);
   // The PR it reviews gets another push.
   const reviewed = { ...link, role: "reviewing", pr: { head: "b", conflicts: false }, reviewHead: "a" } as never;
   t.store.saveLink(reviewed);
-  t.backend["reviewPushes"](worker.id, [reviewed]);
+  t.backend["linkStatus"]["reviewPushes"](worker.id, [reviewed]);
   await idle(t, worker.id, 2);
   t.backend["sendNimisNote"](worker.id, "From Nimis: checks failed.");
   await idle(t, worker.id, 3);
@@ -1261,7 +1261,7 @@ it("keeps a worker's waiting phone message through a re-review", async () => {
   await t.backend.updateSettings({ phoneQuietHours: hours });
   const reviewed = { id: "pr", threadId: worker.id, kind: "github-pr", ref: "octo/app#1", url: "https://github.com/octo/app/pull/1", source: "user", dismissed: false, createdAt: 1, updatedAt: 1, state: "open", title: "A PR", role: "reviewing", pr: { head: "b", conflicts: false }, reviewHead: "a" } as never;
   t.store.saveLink(reviewed);
-  t.backend["reviewPushes"](worker.id, [reviewed]);
+  t.backend["linkStatus"]["reviewPushes"](worker.id, [reviewed]);
   await idle(t, worker.id, 2);
   await t.backend.updateSettings({ attentionMode: "normal" });
   endQuietHours(t);

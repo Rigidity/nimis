@@ -3084,7 +3084,7 @@ it("starts threads by default only in the same-named project there that is for t
   await x.poll();
   const device = y.state().id;
   const create = (args: Record<string, unknown> = {}) => call("create_thread", { watch: [], prompt: "Work", workspace: "local", device, ...args });
-  const repos = (backend: typeof a.backend) => (backend as unknown as { githubRepos: Map<string, { repo: string; sequence: number }> }).githubRepos;
+  const repos = (backend: typeof a.backend) => backend["threadLinks"]["githubRepos"];
   repos(a.backend).set(a.project.path, { repo: "acme/app", sequence: 1e9 });
   repos(b.backend).set(b.project.path, { repo: "acme/other", sequence: 1e9 });
   await x.poll();
@@ -3402,7 +3402,7 @@ it("refuses paired create_thread here for a stopping caller, overlong text or an
   expect(await create({ project: "missing" })).toEqual({ error: true, text: 'No project is "missing" on that desktop.' });
   expect(delegated).not.toHaveBeenCalled();
   // Trimmed as locally, so a long prompt with a trailing newline still fits.
-  (b.backend as unknown as { githubRepos: Map<string, { repo: string; sequence: number }> }).githubRepos.set(b.project.path, { repo: "acme/app", sequence: 1e9 });
+  b.backend["threadLinks"]["githubRepos"].set(b.project.path, { repo: "acme/app", sequence: 1e9 });
   expect(JSON.parse((await create({ prompt: "x".repeat(32_000) + "\n" })).text)).toMatchObject({ device });
   expect(delegated).toHaveBeenCalledWith(lead.id);
   // Later work for its repository is routed there, as after starting one here.
@@ -3670,7 +3670,7 @@ it("waits for a fresh PR baseline after a paired watcher reopens", async () => {
   await waitFor(() => a.statusOf(lead.id) === "idle", "lead idle");
   await a.backend.settleThread(lead.id);
   b.github.setStatus("acme/app", 1, { checks: "failing", running: 0, failed: [{ name: "test", url: null, summary: null }] });
-  const refresh = vi.spyOn(b.backend, "refreshLinks").mockResolvedValue(undefined);
+  const refresh = vi.spyOn(b.backend["linkStatus"], "refreshLinks").mockResolvedValue(undefined);
   a.backend.sendUserMessage(lead.id, "Resume");
   await x.poll();
   const follow = () => call("watch_thread", { threadId: id, events, followPr: "acme/app#1", userRequested: true });

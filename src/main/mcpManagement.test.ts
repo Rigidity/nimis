@@ -31,7 +31,7 @@ it.each(["assistant", "worker"])("requires explicit direction and manages ordina
   backend.desktops["data"].inherited = [target.id];
   const before = backend.listThreads().length;
   const controller = new AbortController();
-  const lookup = vi.spyOn(backend as any, "lookUpGitHubRepo").mockImplementationOnce(async () => {
+  const lookup = vi.spyOn(backend["threadLinks"], "lookUpGitHubRepo").mockImplementationOnce(async () => {
     controller.abort();
     return null;
   });

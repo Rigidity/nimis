@@ -965,7 +965,7 @@ describe("delegated PR follow-up", () => {
     });
     await t.refresh();
     expect(t.thread(t.worker)!.links[0].pr?.head).toBe("new");
-    expect(t.backend["inFlux"].has(t.worker)).toBe(false);
+    expect(t.backend["linkStatus"]["inFlux"].has(t.worker)).toBe(false);
     expect(t.backend.prFollowUp(t.worker)?.remaining).toBe(3);
     expect(t.userTexts(t.worker)).toHaveLength(1);
     t.backend.shutdown();

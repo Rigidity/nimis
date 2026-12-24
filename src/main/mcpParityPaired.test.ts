@@ -953,7 +953,7 @@ it.each(["regular", "worker"])("refreshes the paired creator after repository lo
   expect(response.error, response.text).toBe(false);
   const { id } = JSON.parse(response.text);
   const before = b.backend.listThreads().map(t => t.id);
-  const lookup = vi.spyOn(b.backend as unknown as { lookUpGitHubRepo(path: string): Promise<string | null> }, "lookUpGitHubRepo")
+  const lookup = vi.spyOn(b.backend["threadLinks"], "lookUpGitHubRepo")
     .mockImplementationOnce(async () => {
       a.store.updateThread(lead, { permissionMode: "plan" });
       return null;
@@ -1058,7 +1058,7 @@ it("keeps regular editor controls offline and refuses Run now interrupted during
   expect(response.error, response.text).toBe(false);
   const { id, updatedAt } = JSON.parse(response.text);
   const interrupted = (a.backend as unknown as { interrupted: Set<string> }).interrupted;
-  vi.spyOn(b.backend as unknown as { lookUpGitHubRepo(path: string): Promise<string | null> }, "lookUpGitHubRepo")
+  vi.spyOn(b.backend["threadLinks"], "lookUpGitHubRepo")
     .mockImplementationOnce(async () => {
       interrupted.add(lead);
       return null;

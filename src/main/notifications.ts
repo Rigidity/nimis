@@ -301,7 +301,7 @@ function attentionBody(reason: Exclude<AttentionReason, "approval">, thread: Thr
     case "snooze-ended":
       return "Back from snooze.";
     case "pr-conflict": {
-      // The thread is called over for a PR it implements (see prNotes); one it only reviews may conflict too.
+      // The thread is called over for a PR it implements (see PrConflicts.callOverForConflict); one it only reviews may conflict too.
       const pr = (thread.links ?? []).find((l) => l.kind === "github-pr" && l.role === "implementing" && l.pr?.conflicts);
       return pr ? `${pr.ref} conflicts with its base branch.` : "Its PR conflicts with its base branch.";
     }

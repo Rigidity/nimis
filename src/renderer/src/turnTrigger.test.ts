@@ -60,7 +60,7 @@ describe("what started a turn", () => {
       [handoffInNote([]), "New session", ["Normal mode"]],
       [reviewPushMessage(["- acme/app#4: 1111111aaaa -> 2222222bbbb"]), "Read-only re-review", ["https://github.com/acme/app/pull/4 · 1111111 → 2222222"]],
       [prActivityMessage("acme/app", 4, { failed: [], newThreads: 0, changesRequested: false, conflicts: true }), "PR activity", ["https://github.com/acme/app/pull/4", "Merge conflict"], true],
-      // As Backend.resolveConflict writes it.
+      // As PrConflicts.checkConflict writes it.
       [`${NIMIS_NOTE} PR acme/app#431 now conflicts with its base branch. Attempt 2/3. Head abc, base def.\nVerify the live PR.`,
         "Merge conflict", ["https://github.com/acme/app/pull/431 now conflicts with its base branch · attempt 2 of 3"], true],
       // As Backend's delegated PR follow-up writes it.
