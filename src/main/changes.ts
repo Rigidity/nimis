@@ -59,7 +59,7 @@ export class ChangeTracker {
     return { cwd: await checkoutRoot(folder), repo: this.store.getProject(this.store.getThread(threadId)!.projectId)!.path, worktree: false };
   }
 
-  /** The folder the thread works in (its worktree, or its project's folder, which may not be a repository), or null if it's gone. */
+  /** The folder the thread works in (its worktree, or for a local thread its cwd, which may not be a repository), or null if it's gone. */
   folder(threadId: string): string | null {
     const thread = this.store.getThread(threadId);
     if (!thread || !this.store.getProject(thread.projectId)) return null;

@@ -1,5 +1,5 @@
 import type { ProviderId } from "@shared/providers";
-import type { StoredEvent, Thread } from "@shared/types";
+import { importedMessage, type StoredEvent, type Thread } from "@shared/types";
 import { wordSlug } from "./git";
 import { isNimisNote } from "@shared/watchNote";
 import { ownWords } from "@shared/messageRefs";
@@ -200,7 +200,8 @@ export function buildTitleContext(
     lastAssistant = null;
   };
 
-  for (const { event } of events) {
+  for (const { event: stored } of events) {
+    const event = importedMessage(stored);
     if (event.kind === "user") {
       endTurn();
       // nimis's own notes (PR activity, news of watched threads) say nothing of what the thread is about.

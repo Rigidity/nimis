@@ -382,6 +382,8 @@ export class VoiceConversation {
       case "provider-switched":
       case "rolled-back":
       case "handoff":
+      case "imported":
+      case "import-end":
       case "user-answer":
         return;
       default: {

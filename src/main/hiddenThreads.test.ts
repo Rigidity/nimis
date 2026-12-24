@@ -194,6 +194,7 @@ it("keeps a hidden thread out of what Nimis writes in visible threads", async ()
   const long = append({ kind: "user", text: frameWatchNote([line, `Garden report. ${"row ".repeat(2000)}report ends`]), fromNimis: true } as StoredEvent["event"]);
   append({ kind: "reply", blocks: [{ type: "tool", id: "read", name: "mcp__nimis__get_thread", input: { threadId: secret } }, { type: "tool", id: "list", name: "mcp__nimis__list_threads", input: {} }] });
   append({ kind: "tool-results", results: [{ toolId: "read", text: `{"title":"${TITLE}"}`, isError: false }, { toolId: "list", text: `[{"id":"${secret}","title":"${TITLE}"}]`, isError: false }] });
+  append({ kind: "imported", message: { kind: "user", text: `Typed in a terminal. ${referenceText({ threadId: secret, seq: 1, title: TITLE, author: "the user", sent: "today", text: "hello" })}` } });
   append({ kind: "reply", blocks: [{ type: "text", text: "All done here." }] });
   wire.length = 0;
 
@@ -209,6 +210,7 @@ it("keeps a hidden thread out of what Nimis writes in visible threads", async ()
     expect(wire.join("\n")).toContain("please continue");
     expect((await tool("get_thread", { threadId: child })).error).toBe(false);
     expect((await tool("get_events", { threadId: child })).text).toContain("All done here.");
+    expect(JSON.parse((await tool("get_events", { threadId: child })).text).items[1]).toMatchObject({ from: "imported", text: expect.stringContaining("Typed in a terminal.") });
     expect((await tool("search_thread", { threadId: child, query: TITLE })).text).not.toContain(TITLE);
     // Following a long message to its end shows no more than its excerpt.
     let page = JSON.parse((await tool("get_events", { threadId: child, beforeSeq: long.seq + 1, limit: 1 })).text).items[0], text = "";

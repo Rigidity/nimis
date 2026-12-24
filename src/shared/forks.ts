@@ -105,6 +105,8 @@ export function finishedTurns(events: readonly StoredEvent[], current: ProviderI
         reply = null;
         break;
       case "user-answer":
+      case "imported":
+      case "import-end":
         break;
       default: {
         const unhandled: never = event;

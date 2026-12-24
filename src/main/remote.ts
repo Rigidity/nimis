@@ -124,6 +124,8 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   listThreads: "id",
   reorderThreads: "reorder",
   createThread: true,
+  listSessions: "id",
+  importSession: "id",
   // Asked only on this Mac, in its own window.
   listPrivateThreads: false,
   keepPrivateThread: false,
