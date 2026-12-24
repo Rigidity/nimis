@@ -263,8 +263,8 @@
   }
 }
 
-/* The built-ins only, whose muted text is just readable, so small text that fades it isn't. Icons and separators
-   stay faded. The :where()s are as for custom themes, below. */
+/* The built-ins only, whose muted text is just readable, so small text that fades it isn't. Separators, and
+   icons with the class themselves, stay faded. The :where()s are as for custom themes, below. */
 @layer utilities {
   :where(:root:not([data-theme])) {
     /* The last is Streamdown's line numbers. */

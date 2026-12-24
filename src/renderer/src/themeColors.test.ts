@@ -211,7 +211,7 @@ describe("the built-in Light", () => {
     }
   });
 
-  it("fades no text past reading", () => {
+  it("fades no text past reading, and neither does Dark", () => {
     const rules = css.slice(css.indexOf("/* The built-ins only"), css.indexOf("/* Custom themes only."));
     // Each rule whole, so none can be weakened or reach another theme unnoticed.
     expect(rules.replace(/\/\*.*?\*\//gs, "").replace(/\s+/g, " ").trim()).toBe([
@@ -224,7 +224,7 @@ describe("the built-in Light", () => {
     ].join(" "));
     const named = (text: string) => new Set([...text.matchAll(/\.((?:[\w-]|\\.)+)/g)].map(([, name]) => name.replaceAll("\\", "")));
     const solid = named(rules);
-    for (const [mode, covered] of [["light", solid], ["dark", named(rules.slice(0, rules.indexOf("/* Light only")))]] as const) {
+    for (const [mode, covered] of [["light", solid], ["dark", named(rules.slice(0, rules.indexOf(":where(:root:not(.dark")))]] as const) {
       const colors = builtIn(mode);
       const failing = found(/(?<![\w-])(?:[^\s"'`:]+:)*text-([a-z-]+)\/(\d+)/g).filter(({ match: [name, token, percent] }) =>
         !covered.has(name) && BUILT_IN_SURFACES.some((s) => contrast(mix(colors[token], colors[s], Number(percent) / 100), colors[s]) < TEXT_CONTRAST));
