@@ -20,7 +20,7 @@ Nimis keeps notes and overrides with the assistant home project in its local dat
 
 ## Instructions
 
-**Settings → Assistant → Instructions** shows the full text an assistant gets. Start from **Blank** or the **Coding** preset, which improves with Nimis updates. Add your own lines after the preset and each new session gets the latest preset with your lines kept. If you edit the preset itself, your copy stays exactly as you saved it. After an update, Settings shows what the new preset would change so you can use it or keep yours. Copies saved by earlier versions of Nimis work the same way.
+**Settings → Assistant → Instructions** shows the full text an assistant gets. Start from **Blank** or the **Coding** preset, which improves with Nimis updates. Add your own lines after the preset and each new session gets the latest preset with your lines kept. If you edit the preset itself, your copy stays exactly as you saved it. After an update, Settings shows what the new preset would change so you can use it or keep yours. Copies saved by earlier versions of Nimis work the same way. If a new session is called off before it saves your changes, for example because you stopped it or Nimis restarted, the thread says so and Settings shows the changes again on the device you made them on, unless you saved others since.
 
 ## Preferences
 
