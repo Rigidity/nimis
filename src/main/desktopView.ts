@@ -75,8 +75,8 @@ export class DesktopView {
       // Whether it was ever hidden is this computer's business.
       hideFromComputers: null,
       parentId: this.hidden(t.parentId) ? null : t.parentId,
-      // Its folders include earlier ancestors', which can be hidden, and only a session here needs them.
-      forkedFrom: !t.forkedFrom || this.hidden(t.forkedFrom.threadId) ? null : { ...t.forkedFrom, cwds: [] },
+      // Its folders include earlier ancestors', which can be hidden, and only a session here needs them and its files.
+      forkedFrom: !t.forkedFrom || this.hidden(t.forkedFrom.threadId) ? null : { ...t.forkedFrom, cwds: [], files: undefined },
       error: this.mentions(t.error) ? HIDDEN_NOTE : t.error,
       ...(t.watchedThreadIds && { watchedThreadIds: t.watchedThreadIds.filter((id) => !this.hidden(id)) }),
     };

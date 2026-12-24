@@ -2,6 +2,7 @@
 // has a runner (src/main/claude/runner.ts for Claude Code) that drives its sessions and turns what
 // they report into AgentEvents; the backend never sees a provider's own messages.
 
+import { dirname } from "node:path";
 import type { z } from "zod";
 import type { EffortLevel, ForkOrigin, PermissionMode, Thread, ThreadEvent, UsageWindow } from "@shared/types";
 import { shortCommit } from "@shared/types";
@@ -288,5 +289,7 @@ export function forkPrompt(thread: Pick<Thread, "cwd" | "branch">, origin: ForkO
     `Before this fork, work happened in ${folders}, which belong${others.length === 1 ? "s" : ""} to other threads.`,
     `Read, run and edit files in your worktree ${thread.cwd}${thread.branch ? ` on branch ${thread.branch}` : ""}, which started from commit ${shortCommit(origin.commit)}.`,
     `It includes only what was committed at ${shortCommit(origin.commit)}. Check local files and status.`,
+    // Every file's folder is in the same one (see ImageFiles.shareFiles).
+    ...(origin.files?.length ? [`If a file attached before this fork is gone, find it under the same folder and file name in ${dirname(dirname(origin.files[0]!))}.`] : []),
   ].join(" ");
 }

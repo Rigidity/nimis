@@ -140,7 +140,7 @@ export function renderPrompts(): string {
   shared.push(entry("Linked MCP", "main/managedAccounts", linked.instructions));
   shared.push(entry("Browser", "main/browserTools", browser.instructions));
   shared.push(entry("Fork", "main/runner", sessionPrompt({ ...worker, forkedFrom: {
-    cwds: ["<parent folder>"], threadId: "thread", seq: 1, sessionId: "session", messageUuid: "message", commit: "abcdef0",
+    cwds: ["<parent folder>"], threadId: "thread", seq: 1, sessionId: "session", messageUuid: "message", commit: "abcdef0", files: ["<attached files>/folder/file"],
   } })));
   shared.push(entry("Codex instruction replacement", "main/codex/runner", restatement("<current instructions>")));
   shared.push(entry("Dismissed questions", "shared/questions", DISMISSED_MESSAGE, DISMISSED_BY_THREAD));

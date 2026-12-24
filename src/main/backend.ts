@@ -3675,9 +3675,11 @@ export class Backend {
     // Retain the origin even after a parent has been deleted.
     this.desktops.inherit(id, fork?.origin.threadId ?? fromThread);
     let attachments: MessageAttachment[];
+    let files: string[] | undefined;
     let cwd: string;
     try {
       attachments = saveAttachments(this.images, id, input.attachments);
+      files = fork ? this.images?.shareFiles(fork.origin.threadId, id, fork.files) : undefined;
       cwd = general ? this.generalFolder(id, true) : project.path;
     } catch (err) {
       this.images?.removeThread(id);
@@ -3706,7 +3708,7 @@ export class Backend {
       effort: input.effort ?? defaults.defaultEffort,
       costUsd: 0,
       error: null,
-      forkedFrom: fork?.origin ?? null,
+      forkedFrom: fork && { ...fork.origin, ...(files?.length && { files }) },
       createdAt: now,
       updatedAt: now,
       parentId: fromThread ?? null,
@@ -4827,14 +4829,15 @@ export class Backend {
    * Checks that a thread can be forked from the reply at `seq` (the end of a turn that finished, see
    * forkPoints), and picks what the fork's branch starts from: the commit the thread was on as that
    * turn ended, or, if none was recorded or it's gone, the commit it's on now. Returns where the fork
-   * comes from, and what setup says about it.
+   * comes from, the files attached up to there, and what setup says about it.
    */
-  private async prepareFork(threadId: string, seq: number): Promise<{ project: Project; origin: ForkOrigin; note: string }> {
+  private async prepareFork(threadId: string, seq: number): Promise<{ project: Project; origin: ForkOrigin; files: string[]; note: string }> {
     const parent = this.mustThread(threadId);
     const project = this.store.getProject(parent.projectId);
     if (!project) throw new Error("Unknown project.");
     if (!capabilities(parent.provider).fork) throw new Error(`${providerLabel(parent.provider)} threads can't be forked.`);
-    const point = forkPoints(this.store.listEvents(threadId), parent.provider).find((p) => p.seq === seq);
+    const events = this.store.listEvents(threadId);
+    const point = forkPoints(events, parent.provider).find((p) => p.seq === seq);
     if (!point) throw new Error(`A thread can only be forked from ${agentName(parent.provider)}'s last reply in a turn that finished.`);
     // Claude Code deletes old sessions' transcripts (after cleanupPeriodDays), and a fork can't carry
     // on from one that's gone; say so before making anything.
@@ -4862,7 +4865,9 @@ export class Backend {
       note = `${from} ${why}, so its branch starts from ${shortCommit(commit)}, the commit that thread is on now.`;
     }
     note += " Uncommitted changes aren't carried over.";
-    return { project, origin: { threadId, seq, sessionId: point.sessionId, messageUuid: point.uuid, ...(point.codexTurnId && { codexTurnId: point.codexTurnId }), commit, cwds: [...new Set([...(parent.forkedFrom?.cwds ?? []), parent.cwd])] }, note };
+    const attached = events.flatMap(({ seq: at, event }) => (event.kind === "user" && at <= seq ? event.attachments ?? [] : []));
+    const files = [...(parent.forkedFrom?.files ?? []), ...attached.flatMap((a) => (a.kind === "file" ? [a.path] : []))];
+    return { project, files, origin: { threadId, seq, sessionId: point.sessionId, messageUuid: point.uuid, ...(point.codexTurnId && { codexTurnId: point.codexTurnId }), commit, cwds: [...new Set([...(parent.forkedFrom?.cwds ?? []), parent.cwd])] }, note };
   }
 
   /**
