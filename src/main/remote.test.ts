@@ -1466,6 +1466,23 @@ it("finds an approval's thread itself, not from a list", async () => {
   expect((await call(env, "answerQuestion", ["a-hidden", {}], cookie)).ok).toBe(false);
   expect(env.calls.resolveApproval).not.toHaveBeenCalled();
   expect(env.calls.answerQuestion).not.toHaveBeenCalled();
+  const later = ((env.calls as unknown as Record<string, unknown>).answerQuestionLater = vi.fn());
+  expect((await call(env, "answerQuestionLater", ["a-hidden"], cookie)).ok).toBe(false);
+  expect(later).not.toHaveBeenCalled();
+  expect((await call(env, "answerQuestionLater", ["a-shown"], cookie)).ok).toBe(true);
+});
+
+it("says which device a dashboard answer came from, whatever the page says", async () => {
+  const env = await setup();
+  await env.enable();
+  await paired(env, "Tablet");
+  const cookie = await paired(env, "My phone");
+  const calls = env.calls as unknown as Record<string, unknown>;
+  for (const name of ["answerDashboardItem", "keepDashboardItems", "askBackDashboardItem"]) {
+    const fn = (calls[name] = vi.fn(() => null));
+    expect((await call(env, name, [{ id: "a", client: "page", device: "The Mac" }], cookie)).ok, name).toBe(true);
+    expect(fn, name).toHaveBeenCalledWith({ id: "a", client: "page", device: "The Mac" }, "My phone");
+  }
 });
 
 it("doesn't tell a paired device that a project holds private threads", async () => {

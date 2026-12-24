@@ -5,7 +5,7 @@ import { showError } from "./errors";
 import { drafts } from "./drafts";
 import { loadHostPlatform } from "./hostPlatform";
 import { localWindow } from "./localWindow";
-import { useAssistantTracking, useBackendState, useLiveTasks, useThreadEvents, useThreadQueue } from "./state";
+import { useAssistantTracking, useBackendState, useDashboard, useLiveTasks, useThreadEvents, useThreadQueue } from "./state";
 
 // Mount once and inspect state again after promise jobs drain. The actual
 // subscription, event handlers, snapshot reads and pruning run unchanged.
@@ -72,6 +72,7 @@ function mount() {
     compactingThreads: vi.fn(async (): Promise<unknown> => []),
     liveTasks: vi.fn(async (): Promise<unknown> => ({})),
     getQueue: vi.fn(async (): Promise<unknown> => null),
+    getDashboard: vi.fn(async (): Promise<unknown> => ({ items: [] })),
     getAssistantTracking: vi.fn(async (): Promise<unknown> => ({ checklist: [], paired: [] })),
     getEvents: vi.fn(async (): Promise<unknown> => ({ version: "a", events: [] })),
     toolOutput: vi.fn(async (): Promise<unknown> => "output"),
@@ -85,7 +86,7 @@ function mount() {
   vi.stubGlobal("window", { nimis: api });
   function render() {
     hooks.index = hooks.effect = 0;
-    const state = { ...useBackendState(), queue: useThreadQueue("t"), live: useLiveTasks("t"), assistant: useAssistantTracking("t"), timeline: useThreadEvents("t", showError, page.collapseToolCalls) };
+    const state = { ...useBackendState(), queue: useThreadQueue("t"), live: useLiveTasks("t"), assistant: useAssistantTracking("t"), dashboard: useDashboard(), timeline: useThreadEvents("t", showError, page.collapseToolCalls) };
     hooks.mounted = true;
     return state;
   }
@@ -379,6 +380,23 @@ it("reads an assistant's tracking again on its own changes and reconnects, keepi
   emit({ type: "resync" });
   await drain();
   expect(render().assistant).toEqual(list("resynced"));
+});
+
+it("reads the dashboard again as it changes, keeping the newest good read", async () => {
+  const { api, render, emit } = mount();
+  const stale = delayed<unknown>();
+  api.getDashboard.mockReturnValueOnce(stale.promise).mockResolvedValueOnce({ items: ["new"] });
+  expect(render().dashboard).toBeNull();
+  emit({ type: "dashboard-changed" });
+  await drain();
+  stale.resolve({ items: ["old"] });
+  await drain();
+  expect(render().dashboard).toEqual({ items: ["new"] });
+  api.getDashboard.mockRejectedValueOnce(new Error("offline"));
+  emit({ type: "resync" });
+  await drain();
+  expect(showError).toHaveBeenCalledOnce();
+  expect(render().dashboard).toEqual({ items: ["new"] });
 });
 
 it("ignores obsolete project rollback and preserves thread deletion during reorder recovery", async () => {
