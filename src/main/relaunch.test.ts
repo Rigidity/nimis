@@ -304,6 +304,19 @@ describe("running commands", () => {
     }
     expect(lines).toEqual(["[][]"]);
   });
+
+  it("runs without what a thread's session set for itself, but with the user's own settings", () => {
+    const session = ["CLAUDECODE", "CLAUDE_EFFORT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_SANDBOX_NETWORK_DISABLED"];
+    const own = ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_USE_BEDROCK", "CODEX_HOME"];
+    for (const key of [...session, ...own]) vi.stubEnv(key, "x");
+    try {
+      const env = cleanEnv();
+      expect(session.filter((key) => key in env)).toEqual([]);
+      expect(own.filter((key) => env[key] !== "x")).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 describe("the database check", () => {
@@ -405,13 +418,13 @@ describe("launching", () => {
 
   it("starts the build even when a thread's session started the launcher, and is stopped as the old app quits", async () => {
     const { dir, record } = fakeSlot();
-    const old = spawn("sleep", ["30"]);
+    const old = spawn("sleep", ["90"]);
     // What `npm run relaunch` does in a thread: it starts the launcher, then waits for the app to quit.
     const ready = join(tempDir(), "ready");
     const command = `import(${JSON.stringify(join(import.meta.dirname, "relaunch.ts"))}).then(async m => {
       await m.launchWhenExited(${JSON.stringify(tempDir())}, ${JSON.stringify(dir)}, ${old.pid});
       require("node:fs").writeFileSync(${JSON.stringify(ready)}, "");
-      setTimeout(() => {}, 30_000);
+      setTimeout(() => {}, 90_000);
     })`;
     const session = spawn("/bin/sh", ["-c", '"$0" --eval "$1"; true', join(repoRoot, "node_modules/.bin/tsx"), command], { cwd: repoRoot, detached: true, stdio: ["ignore", "ignore", "inherit"] });
     const processes = new SessionProcesses({ load: () => [], save: () => {} });
@@ -423,9 +436,14 @@ describe("launching", () => {
       expect(existsSync(record)).toBe(false);
     } finally {
       old.kill();
+      try {
+        process.kill(-session.pid!, "SIGKILL");
+      } catch {
+        // Stopped above, as it should be.
+      }
     }
     await waitFor(() => existsSync(record), "the new app to start");
-  });
+  }, 60_000);
 
   it("starts at once without an app to wait for", async () => {
     const { dir, record } = fakeSlot();

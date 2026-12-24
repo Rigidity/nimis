@@ -99,14 +99,21 @@ export interface BuildOptions {
 }
 
 /**
+ * What Claude Code and Codex set for one session's commands. Not the user's own settings for them, such
+ * as CLAUDE_CONFIG_DIR and CODEX_HOME.
+ */
+const SESSION_ENV = /^(CLAUDECODE$|CLAUDE_(EFFORT|PID|AGENT_SDK_VERSION)$|CLAUDE_CODE_((SESSION|CHILD|MESSAGING)_|(ENTRYPOINT|EXECPATH|STARTER_READS_FOLDER_SETTINGS)$)|CODEX_(THREAD_ID|CI)$|CODEX_SANDBOX)/;
+
+/**
  * The environment for anything nimis starts to build or launch itself: without what Electron and
  * npm set for this process, which would make a child run as plain Node, load a dev server's URL,
- * or pick up the npm script this process was started by.
+ * or pick up the npm script this process was started by. Nor what a session set for `npm run relaunch`,
+ * which every thread of the new nimis would take as its own.
  */
 export function cleanEnv(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
-    if (key.startsWith("ELECTRON_") || key.startsWith("npm_") || key.startsWith("NIMIS_LAUNCH_")) delete env[key];
+    if (key.startsWith("ELECTRON_") || key.startsWith("npm_") || key.startsWith("NIMIS_LAUNCH_") || SESSION_ENV.test(key)) delete env[key];
   }
   return env;
 }
