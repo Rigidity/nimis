@@ -5377,6 +5377,7 @@ describe("link status and auto-settle", () => {
       expect(t.alerts()).toBe(1);
       expect(t.attempts("acme/app#77")).toBe(0);
       expect(t.link(t.id, "acme/app#77")?.conflictResolution?.paused).toBe(true);
+      expect(t.backend.getEvents(t.id).filter(({ event }) => event.kind === "error" && event.text.startsWith("Paused conflict resolution for acme/app#77."))).toHaveLength(1);
       await t.backend.shutdown();
     });
 
@@ -5565,6 +5566,22 @@ describe("link status and auto-settle", () => {
       t.github.hold = null;
       release();
       await next;
+      expect(t.attempts(t.ref)).toBe(1);
+      await t.backend.shutdown();
+    });
+
+    it.each(["stopping", "deleting"] as const)("holds once the user is %s its coordinator", async how => {
+      // Deleting one holds the workers it started. Stopping it also holds the PRs it follows on others' workers.
+      const t = await setUp(how === "deleting", { watch: false });
+      const coordinator = t.parent ?? await t.start("coordinate", "local");
+      if (how === "stopping") {
+        t.backend.watchThread(coordinator, t.id, ["finished"]);
+        await t.backend.interruptThread(coordinator);
+      } else await t.backend.deleteThread(coordinator, false);
+      t.conflict(t.ref);
+      await t.refresh();
+      expect(t.link(t.id, t.ref)?.conflictResolution).toMatchObject({ paused: true, attempts: 0 });
+      await t.backend.setConflictResolution(t.id, t.link(t.id, t.ref)!.id, true);
       expect(t.attempts(t.ref)).toBe(1);
       await t.backend.shutdown();
     });
@@ -5764,7 +5781,7 @@ describe("link status and auto-settle", () => {
     again.backend.shutdown();
   });
 
-  // The others in busyWith don't hold a re-review by themselves (Stop, say), or stop the check before it gets that far.
+  // Each of these holds a re-review by itself.
   const HOLD_REVIEWS = ["yet to answer a message", "running background work", "waiting for approval", "with a paused queue", "waiting to be resumed", "switching sessions"] as const;
   it(`starts no re-review while the thread is ${HOLD_REVIEWS.join(", ")}`, async () => {
     const t = await reviewProject();
