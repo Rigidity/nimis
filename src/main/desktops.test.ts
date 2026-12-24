@@ -3405,7 +3405,7 @@ it("waits for a fresh PR baseline after a paired watcher reopens", async () => {
   expect(await follow()).toMatchObject({ error: false });
   await b.backend.refreshLinks(id);
   expect(b.backend.prFollowUp(id)?.remaining).toBe(3);
-  await b.backend["routePrUpdate"](id, [], new Set());
+  await b.backend["routePrUpdate"](id, [], new Set(), true);
   expect(b.backend["prRoutes"].get(id)?.blockedSince).toBeDefined();
   b.github.setStatus("acme/app", 1, { head: "b" });
   await b.backend.refreshLinks(id);
