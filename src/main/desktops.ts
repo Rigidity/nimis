@@ -422,8 +422,7 @@ export class Desktops {
     clearTimeout(p.timer);
     if (this.data.announced) delete this.data.announced[this.trustId(p)];
     this.peers.delete(p.device);
-    // Control ends with the link, as it would with a restart.
-    this.endAgentControl(p.device);
+    this.endAgentControl(p.device, true);
     this.callers.delete(p.device);
     delete this.data.schedules?.[p.device];
     this.setDirectory(p, undefined);
@@ -1831,7 +1830,7 @@ export class Desktops {
   }
   /**
    * A paired desktop states its boot in each hello and agent request. A boot not seen before is a new
-   * run: the queue control its threads held here ends, as a local restart ends a local thread's. Returns
+   * run: its threads' control of messages they queued here ends, as a local restart ends a local thread's. Returns
    * whether the stated boot is the current one. Older desktops state none and keep their control until
    * they restart on a version that does, or this Mac restarts. One that goes back to stating none loses it.
    */
@@ -1849,12 +1848,13 @@ export class Desktops {
     this.endAgentControl(device);
     return true;
   }
-  private endAgentControl(device: string) {
+  private endAgentControl(device: string, unlinked = false) {
     const caller = this.callers.get(device);
-    if (!caller?.senders.size) return;
-    const senders = caller.senders;
-    caller.senders = new Set();
-    this.backend.revokeAgentControl(senders);
+    // Pauses outlast a restart here, which forgets who sent what.
+    if (!caller?.senders.size && !unlinked) return;
+    const senders = caller?.senders ?? new Set<string>();
+    if (caller) caller.senders = new Set();
+    this.backend.revokeAgentControl(senders, unlinked);
   }
   /** Notes a thread on a paired desktop that sent an agent request, once handled, under the boot the request stated. */
   private agentSender(p: Peer, boot: unknown, thread: unknown) {
@@ -1863,7 +1863,8 @@ export class Desktops {
     const sender = new Set([thread as string]);
     // Unlinked while the request was handled. A request from an earlier run, handled after the new run
     // started, also ends what the thread holds from the new run, which errs towards less control.
-    if (this.peers.get(p.device) !== p || !this.callerBoot(p.device, boot)) return this.backend.revokeAgentControl(sender);
+    if (this.peers.get(p.device) !== p) return this.backend.revokeAgentControl(sender, true);
+    if (!this.callerBoot(p.device, boot)) return this.backend.revokeAgentControl(sender);
     this.callers.get(p.device)!.senders.add(thread as string);
   }
   private learnAddress(p: Peer, value?: string) {
