@@ -46,8 +46,12 @@ const CLOSED = 2;
  * for good, so this checks every few seconds until nimis answers, then reconnects, or goes to pairing
  * if this device isn't paired any more. Coming back to another run of nimis (relaunched, perhaps into
  * another build), it reloads the page, to run that build's code.
+ *
+ * `leave` is for when the user goes to another page: a browser may keep this one in memory with its
+ * stream open, and allows only six connections to an address, so a few of those would leave none.
+ * `back` is for when it's shown again. It catches up like any other lost connection.
  */
-export function connectEvents(host: EventsHost): void {
+export function connectEvents(host: EventsHost): { leave(): void; back(): void } {
   // Whether the stream failed since it was last open, so events (or, before it ever opened, the
   // page's first loads) may have been missed.
   let missed = false;
@@ -55,8 +59,28 @@ export function connectEvents(host: EventsHost): void {
   let instance: string | null = null;
   // A new stream starts each thread's text whole, so what an earlier one left here is replaced.
   const texts = new Map<string, string>();
+  let current: EventStream;
+  /** How often the page was left, so a check from before that doesn't open a second stream. */
+  let left = 0;
+  const lost = () => {
+    if (!missed) host.deliver({ type: "events-disconnected" });
+    missed = true;
+  };
+  const check = async () => {
+    const before = left;
+    const reached = await host.reach();
+    if (before !== left) return;
+    if (reached === "paired") connect();
+    else if (reached === "unpaired") host.pair();
+    else checkLater();
+  };
+  const checkLater = () => {
+    const before = left;
+    host.later(() => before === left && void check(), RECONNECT_MS);
+  };
   const connect = () => {
     const source = host.open();
+    current = source;
     source.onmessage = (e) => host.deliver(unpackPartial(texts, JSON.parse(e.data) as SentEvent));
     // Another run answers after a relaunch or restart, maybe of another build, which this page's code may not match.
     source.addEventListener("hello", (e) => {
@@ -68,20 +92,24 @@ export function connectEvents(host: EventsHost): void {
       missed = false;
     };
     source.onerror = () => {
-      if (!missed) host.deliver({ type: "events-disconnected" });
-      missed = true;
+      lost();
       if (source.readyState !== CLOSED) return;
       source.close();
-      const check = async () => {
-        const reached = await host.reach();
-        if (reached === "paired") connect();
-        else if (reached === "unpaired") host.pair();
-        else host.later(() => void check(), RECONNECT_MS);
-      };
-      host.later(() => void check(), RECONNECT_MS);
+      checkLater();
     };
   };
   connect();
+  return {
+    // Without a word to the page: changing it as it's left can make Chrome discard it rather than keep it.
+    leave() {
+      left++;
+      current.close();
+    },
+    back() {
+      lost();
+      void check();
+    },
+  };
 }
 
 let installed = false;
@@ -110,7 +138,8 @@ const UNCONFIRMED: Partial<Record<string, string>> = {
 /** An open page finds its device isn't paired any more: it drops the background image it kept, and asks to pair again. */
 function pairAgain(): void {
   forgetThemeImages();
-  window.location.assign("/pair");
+  // In this page's place, or Back would return here only to be sent there again.
+  window.location.replace("/pair");
 }
 
 export function installHttpBridge(): void {
@@ -132,7 +161,7 @@ export function installHttpBridge(): void {
   }
 
   const listeners = new Set<(event: BackendEvent) => void>();
-  connectEvents({
+  const events = connectEvents({
     open: () => new EventSource("/api/events"),
     deliver: (event) => {
       if (event.type === "events-connected" || event.type === "resync") connected = true;
@@ -150,6 +179,11 @@ export function installHttpBridge(): void {
     pair: pairAgain,
     reload: () => window.location.reload(),
     later: (fn, ms) => setTimeout(fn, ms),
+  });
+  // Not when the tab is only hidden: pagehide is for going to another page, or closing this one.
+  window.addEventListener("pagehide", events.leave);
+  window.addEventListener("pageshow", (e) => {
+    if (e.persisted) events.back();
   });
 
   const api: NimisApi = {
