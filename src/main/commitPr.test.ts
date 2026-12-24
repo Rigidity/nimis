@@ -73,6 +73,23 @@ describe("Commit & PR", () => {
     await expect(t.backend.draftCommitPr(t.id)).rejects.toThrow(/Nothing to commit or push/);
   });
 
+  it("says whether the files have changed since, and doesn't take committing them for a change", async () => {
+    const t = await setup();
+    writeFileSync(join(t.cwd, "a.txt"), "a\n");
+    const changes = async () => (await t.backend.draftCommitPr(t.id, false)).changes;
+    const first = await changes();
+    expect(first).toBeTruthy();
+    expect(await changes()).toBe(first);
+    expect(sh(t.cwd, "status", "--porcelain")).toBe("?? a.txt");
+    // The same file, listed the same way by git status.
+    writeFileSync(join(t.cwd, "a.txt"), "b\n");
+    const second = await changes();
+    expect(second).not.toBe(first);
+    sh(t.cwd, "add", ".");
+    sh(t.cwd, "commit", "-qm", "Add a");
+    expect(await changes()).toBe(second);
+  });
+
   it("opens a draft when asked", async () => {
     const t = await setup();
     writeFileSync(join(t.cwd, "a.txt"), "a\n");

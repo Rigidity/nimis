@@ -155,7 +155,7 @@ import {
   scopedConflictPause,
   createdPr,
 } from "./links";
-import { type BranchState, branchState, changeSummary, commitAll, COMMIT_PR_PROMPT, commitPrInput, CommitPrError, parseCommitPrReply, prTemplate, pushBranch } from "./commitPr";
+import { type BranchState, branchState, changesId, changeSummary, commitAll, COMMIT_PR_PROMPT, commitPrInput, CommitPrError, parseCommitPrReply, prTemplate, pushBranch } from "./commitPr";
 import { isNimisNote, NIMIS_NOTE, watchNoteLines } from "@shared/watchNote";
 import { parsePrReport } from "@shared/notices";
 import { PhoneDigest, checkHours, quietNow, type QuietHold } from "./quietHours";
@@ -8750,7 +8750,7 @@ export class Backend {
     if (!state.uncommitted && !(pr ? state.unpushed : state.ahead)) {
       throw new CommitPrError(pr ? `Nothing to commit or push: ${state.branch} is up to date with its PR.` : `Nothing to commit or open a PR with: ${state.branch} has no changes since ${state.base}.`);
     }
-    const draft = { branch: state.branch, base: state.base, uncommitted: state.uncommitted, files: state.files, unpushed: state.unpushed, pr };
+    const draft = { branch: state.branch, base: state.base, uncommitted: state.uncommitted, files: state.files, unpushed: state.unpushed, pr, changes: await changesId(cwd) };
     const fallback = { commitMessage: thread.title, title: thread.title, body: "" };
     const utility = this.utilityModel();
     // A push to an open PR has nothing to write.

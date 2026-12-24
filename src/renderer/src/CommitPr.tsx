@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { CommitPrDraft, Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { changedSince, type CommitPrEdit, type CommitPrText, forgetCommitPr, keepCommitPr, keptCommitPr } from "./commitPrEdits";
 import { errorText } from "./errors";
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -20,40 +21,96 @@ export function commitPrAction(draft: Pick<CommitPrDraft, "uncommitted" | "pr">)
 /**
  * Commit & PR (NimisApi.draftCommitPr, then commitAndPr): shows the commit message and PR the utility
  * model wrote for the thread's branch, to edit before anything is committed or pushed. A failed step
- * shows git's, the hook's or gh's output.
+ * shows git's, the hook's or gh's output. Text the user edited is kept until it's used (see commitPrEdits.ts).
  */
 export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: () => void }) {
   const [draft, setDraft] = useState<CommitPrDraft | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [message, setMessage] = useState("");
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
-  const [asDraft, setAsDraft] = useState(false);
+  const [text, setText] = useState<CommitPrEdit>({ commitMessage: "", title: "", body: "", asDraft: false, changes: null });
   const [running, setRunning] = useState(false);
+  /** What the utility model wrote, or null when the text is what the user left last time. */
+  const [written, setWritten] = useState<CommitPrText | null>(null);
+  const [stale, setStale] = useState(false);
+  const [writing, setWriting] = useState(false);
+  /** The user's text that was just written over, until they change the new one. */
+  const [replaced, setReplaced] = useState<CommitPrEdit | null>(null);
+  const live = useRef(true);
+  const [reopened] = useState(() => !!keptCommitPr(thread.id));
+
+  const showWritten = (d: CommitPrDraft) => {
+    const { commitMessage, title, body, changes } = d;
+    setDraft(d);
+    setText((old) => ({ commitMessage, title, body, changes, asDraft: old.asDraft }));
+    setWritten({ commitMessage, title, body });
+    setStale(false);
+  };
+  const showKept = (kept: CommitPrEdit, now: CommitPrDraft) => {
+    setText(kept);
+    setWritten(null);
+    setStale(changedSince(kept, now));
+  };
 
   useEffect(() => {
-    let live = true;
-    window.nimis.draftCommitPr(thread.id).then(
+    live.current = true;
+    let current = true;
+    const kept = keptCommitPr(thread.id);
+    // Text the user edited is shown again as they left it, without the utility model.
+    window.nimis.draftCommitPr(thread.id, !kept).then(
       (d) => {
-        if (!live) return;
+        if (!current) return;
+        if (!kept) return showWritten(d);
         setDraft(d);
-        setMessage(d.commitMessage);
-        setTitle(d.title);
-        setBody(d.body);
+        showKept(kept, d);
       },
-      (err) => live && setError(errorText(err)),
+      (err) => current && setError(errorText(err)),
     );
     return () => {
-      live = false;
+      current = false;
+      live.current = false;
     };
   }, [thread.id]);
+
+  const edit = (change: Partial<CommitPrEdit>) => {
+    if (!draft) return;
+    const next = { ...text, changes: draft.changes, ...change };
+    setText(next);
+    setReplaced(null);
+    keepCommitPr(thread.id, next, written);
+  };
+
+  const writeAgain = async () => {
+    const kept = keptCommitPr(thread.id);
+    setWriting(true);
+    setError(null);
+    try {
+      const d = await window.nimis.draftCommitPr(thread.id);
+      if (!live.current) return;
+      showWritten(d);
+      setReplaced(kept);
+      // A stand-in isn't worth losing the user's text for: closing the dialog keeps that.
+      if (!d.note) forgetCommitPr(thread.id);
+    } catch (err) {
+      if (live.current) setError(errorText(err));
+    } finally {
+      if (live.current) setWriting(false);
+    }
+  };
+
+  const undo = () => {
+    if (!draft || !replaced) return;
+    keepCommitPr(thread.id, replaced, null);
+    showKept(replaced, draft);
+    setDraft({ ...draft, note: null });
+    setReplaced(null);
+  };
 
   const submit = async () => {
     if (!draft) return;
     setRunning(true);
     setError(null);
     try {
-      const result = await window.nimis.commitAndPr(thread.id, { commitMessage: message, title, body, draft: asDraft });
+      const result = await window.nimis.commitAndPr(thread.id, { commitMessage: text.commitMessage, title: text.title, body: text.body, draft: text.asDraft });
+      forgetCommitPr(thread.id);
       const { pr } = result;
       toast.success(pr.created ? `Opened PR #${pr.number}` : `Pushed ${draft.branch} to PR #${pr.number}`, {
         action: { label: "Open", onClick: () => window.open(pr.url, "_blank", "noreferrer") },
@@ -63,7 +120,7 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
       // Says what got through first (a commit before a failed push, say); trying again picks up from there.
       setError(errorText(err));
       window.nimis.draftCommitPr(thread.id, false).then(
-        (now) => setDraft((old) => old && { ...old, uncommitted: now.uncommitted, files: now.files, unpushed: now.unpushed, pr: now.pr }),
+        (now) => setDraft((old) => old && { ...old, uncommitted: now.uncommitted, files: now.files, unpushed: now.unpushed, pr: now.pr, changes: now.changes }),
         () => {},
       );
     } finally {
@@ -71,9 +128,11 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
     }
   };
 
+  const busy = running || writing;
   const needsMessage = !!draft?.uncommitted;
   const opensPr = !!draft && !draft.pr;
-  const ready = !!draft && !running && (!needsMessage || !!message.trim()) && (!opensPr || !!title.trim());
+  const hasText = needsMessage || opensPr;
+  const ready = !!draft && !busy && (!needsMessage || !!text.commitMessage.trim()) && (!opensPr || !!text.title.trim());
 
   return (
     <Dialog open onOpenChange={(open) => !open && !running && onClose()}>
@@ -99,10 +158,11 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
           ) : error ? (
             "Nothing was committed or pushed."
           ) : (
-            "Writing the commit message and PR with the utility model…"
+            reopened ? "Checking the branch…" : "Writing the commit message and PR with the utility model…"
           )}
         </DialogDescription>
         {draft?.note && <p className="text-xs text-muted-foreground">{draft.note}</p>}
+        {stale && hasText && <p className="text-xs text-muted-foreground">The files have changed since you wrote this.</p>}
         {draft && (
           <div className="flex min-h-0 flex-col gap-3">
             {needsMessage && (
@@ -119,21 +179,21 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
             {needsMessage && (
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="commit-message">Commit message</Label>
-                <Textarea id="commit-message" className="max-h-40 font-mono text-xs" rows={4} value={message} onChange={(e) => setMessage(e.target.value)} disabled={running} />
+                <Textarea id="commit-message" className="max-h-40 font-mono text-xs" rows={4} value={text.commitMessage} onChange={(e) => edit({ commitMessage: e.target.value })} disabled={busy} />
               </div>
             )}
             {opensPr && (
               <>
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="pr-title">PR title</Label>
-                  <Input id="pr-title" value={title} onChange={(e) => setTitle(e.target.value)} disabled={running} />
+                  <Input id="pr-title" value={text.title} onChange={(e) => edit({ title: e.target.value })} disabled={busy} />
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="pr-body">PR description</Label>
-                  <Textarea id="pr-body" className="max-h-72 text-xs" rows={10} value={body} onChange={(e) => setBody(e.target.value)} disabled={running} />
+                  <Textarea id="pr-body" className="max-h-72 text-xs" rows={10} value={text.body} onChange={(e) => edit({ body: e.target.value })} disabled={busy} />
                 </div>
                 <div className="flex items-center gap-2">
-                  <Checkbox id="pr-draft" checked={asDraft} onCheckedChange={(v) => setAsDraft(v === true)} disabled={running} />
+                  <Checkbox id="pr-draft" checked={text.asDraft} onCheckedChange={(v) => edit({ asDraft: v === true })} disabled={busy} />
                   <Label htmlFor="pr-draft" className="font-normal">
                     Open as a draft
                   </Label>
@@ -148,6 +208,15 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
           </pre>
         )}
         <DialogFooter>
+          {draft && hasText && (replaced ? (
+            <Button variant="ghost" className="sm:mr-auto" onClick={undo} disabled={busy}>
+              Undo
+            </Button>
+          ) : !written && (
+            <Button variant="ghost" className="sm:mr-auto" onClick={() => void writeAgain()} disabled={busy}>
+              {writing ? "Writing…" : "Write again"}
+            </Button>
+          ))}
           <Button variant="outline" onClick={onClose} disabled={running}>
             {draft ? "Cancel" : "Close"}
           </Button>

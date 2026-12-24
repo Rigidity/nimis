@@ -7,14 +7,24 @@ import { Input } from "@/components/ui/input";
 import { OptionSelect } from "./OptionSelect";
 import { TaskList } from "./TaskList";
 import { ThreadChip, ThreadNavContext } from "./ThreadRefs";
+import { drafts, newBeadDraftKey, openDraftKey } from "./drafts";
 import { errorText } from "./errors";
+import { useKeptForm } from "./keptForm";
 
 import { BeadSummary } from "./Beads";
+
+const NEW_BEAD = { title: "", priority: 2 };
 
 export function ProjectBeads({ project, settings, start }: { start: (id: string) => void; project: Project; settings: () => void }) {
   const [view, setView] = useState<BeadList>("recent");
   const [tasks, setTasks] = useState<Bead[]>();
-  const [selected, select] = useState<string>();
+  const newKey = newBeadDraftKey(project.id);
+  // A new task left half typed is still open when the user comes back to the page.
+  const [selected, show] = useState<string | undefined>(() => project.beads === "write" && drafts.get(openDraftKey(newKey)) && drafts.get(newKey) ? "new" : undefined);
+  const select = (id: string | undefined) => {
+    drafts.save(openDraftKey(newKey), { text: id === "new" ? "new" : "" });
+    show(id);
+  };
   const [detail, setDetail] = useState<Bead>();
   const [refresh, reload] = useState(0);
   const [error, setError] = useState("");
@@ -74,8 +84,11 @@ export function ProjectBeads({ project, settings, start }: { start: (id: string)
 }
 
 function Task({ project, task, saved, start }: { start: (id: string) => void; project: Project; task?: Bead; saved: (id: string) => void }) {
-  const [title, setTitle] = useState(task?.title ?? "");
-  const [priority, setPriority] = useState(String(task?.priority ?? 2));
+  const [edited, setEdited] = useState({ title: task?.title ?? "", priority: task?.priority ?? 2 });
+  const [kept, keep, forget] = useKeptForm(newBeadDraftKey(project.id), NEW_BEAD);
+  const fields = task ? edited : kept;
+  const change = (update: Partial<typeof fields>) => (task ? setEdited((f) => ({ ...f, ...update })) : keep(update));
+  const { title, priority } = fields;
   const [closing, setClosing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -88,7 +101,7 @@ function Task({ project, task, saved, start }: { start: (id: string) => void; pr
     active.current = true;
     return () => { active.current = false; };
   }, []);
-  const dirty = !task || title !== task.title || Number(priority) !== (task.priority ?? 2);
+  const dirty = !task || title !== task.title || priority !== (task.priority ?? 2);
   async function run(operation: () => Promise<void>) {
     setBusy(true);
     setError("");
@@ -98,9 +111,9 @@ function Task({ project, task, saved, start }: { start: (id: string) => void; pr
   }
   const save = (edit: BeadEdit) => run(async () => {
     const result = await window.nimis.editBead(project.id, edit);
+    if (edit.action === "create") forget();
     if (active.current) saved(result.id);
   });
-  const fields = { title, priority: Number(priority) };
   return <Card className="gap-4 p-4">
     {task ? <>
       <BeadSummary task={task} />
@@ -115,8 +128,8 @@ function Task({ project, task, saved, start }: { start: (id: string) => void; pr
           <Button size="sm" disabled={busy} onClick={() => save({ action: "close", id: task.id, revision: task.revision!, digest: task.digest! })}>Confirm close</Button>
         </div>
       </div> : <>
-        <label className="space-y-1">Title<Input disabled={busy} maxLength={300} value={title} onChange={e => setTitle(e.target.value)} /></label>
-        <OptionSelect label="Priority" value={priority} onChange={setPriority} disabled={busy}
+        <label className="space-y-1">Title<Input disabled={busy} maxLength={300} value={title} onChange={e => change({ title: e.target.value })} /></label>
+        <OptionSelect label="Priority" value={String(priority)} onChange={p => change({ priority: Number(p) })} disabled={busy}
           options={["Critical", "High", "Normal", "Low", "Backlog"].map((label,i) => ({ value: String(i), label: "P" + i + " · " + label }))} />
         <div className="flex flex-wrap justify-between gap-2">
           <Button size="sm" disabled={!dirty || busy || !title.trim()} onClick={() => save(task
