@@ -5725,8 +5725,8 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
-  async function reviewProject() {
-    const t = await ghProject({ watchBatchMs: 20 });
+  async function reviewProject(backend: BackendOptions = {}, fake?: FakeRunnerOptions) {
+    const t = await ghProject({ watchBatchMs: 20, ...backend }, fake);
     const id = await t.start("hello", "local", "auto");
     const refs = ["acme/app#5", "acme/app#6", "acme/app#7"];
     for (const [i, ref] of refs.entries()) {
@@ -6003,6 +6003,78 @@ describe("link status and auto-settle", () => {
     await backend.refreshLinks(t.id);
     expect(t.notes(backend)).toHaveLength(1);
     backend.shutdown();
+  });
+
+  describe("holds a re-review after a Stop that leaves no stopped turn, until the thread's next message", () => {
+    /** Pushes to a followed PR while the thread is stopped, in both runs of Nimis, then sends the thread a message. */
+    const check = async (t: Awaited<ReturnType<typeof reviewProject>>) => {
+      expect([t.statusOf(t.id), t.backend.getEvents(t.id).some(({ event }) => event.kind === "interrupted")]).toEqual(["idle", false]);
+      t.push(5, "b");
+      await t.refresh();
+      expect(t.notes()).toEqual([]);
+      await t.backend.shutdown();
+      const { backend, results } = await makeBackend(t.dir, { github: t.github });
+      await backend.resumeInterrupted();
+      t.push(5, "c");
+      await backend.refreshLinks(t.id);
+      expect([t.statusOf(t.id), t.notes(backend)]).toEqual(["idle", []]);
+      const turns = results(t.id).length;
+      backend.sendMessage(t.id, "carry on");
+      await waitFor(() => results(t.id).length === turns + 2 && t.statusOf(t.id) === "idle", "the message's turn and the re-review");
+      expect(t.notes(backend)).toEqual([expect.stringContaining("#5: a -> c")]);
+      await backend.shutdown();
+    };
+    const waitingForReport = async (ownTurnWaitMs: number) => {
+      let finish!: () => void;
+      const finished = new Promise<void>(resolve => (finish = resolve));
+      const t = await reviewProject({ ownTurnWaitMs }, { backgroundRuns: () => finished, reportsBackground: () => false });
+      await t.backend.setPermissionMode(t.id, "bypassPermissions");
+      t.push(5, "a");
+      await t.enable(5);
+      await t.send(t.id, "background");
+      finish();
+      await waitFor(() => t.statusOf(t.id) === "running", "the wait for the report");
+      return t;
+    };
+
+    it("while it waited for its report on background work", async () => {
+      const t = await waitingForReport(60_000);
+      await t.backend.interruptThread(t.id);
+      await check(t);
+    });
+
+    it("even if that report comes later and finishes", async () => {
+      const t = await waitingForReport(200);
+      await t.backend.interruptThread(t.id);
+      await new Promise(resolve => setTimeout(resolve, 250)); // Nimis stops one that begins before the wait would have ended.
+      const turns = t.results(t.id).length;
+      feedSdk(t.backend, t.id, { type: "assistant", uuid: "report", session_id: "s", parent_tool_use_id: null, message: { role: "assistant", content: [{ type: "text", text: "It finished." }] } });
+      feedSdk(t.backend, t.id, { type: "result", uuid: "end", session_id: "s", subtype: "success", is_error: false, result: "", total_cost_usd: 0 });
+      expect(t.results(t.id)).toHaveLength(turns + 1);
+      await check(t);
+    });
+
+    it("while a background sub-agent waited for approval", async () => {
+      const t = await reviewProject();
+      t.push(5, "a");
+      await t.enable(5);
+      t.backend.sendMessage(t.id, "agents");
+      await waitFor(() => t.results(t.id).length === 2 && t.statusOf(t.id) === "awaiting-approval", "the sub-agent's approval");
+      await t.backend.interruptThread(t.id);
+      await waitFor(() => t.statusOf(t.id) === "idle", "the stop");
+      await check(t);
+    });
+
+    it("just as its turn finished", async () => {
+      const t = await reviewProject();
+      t.push(5, "a");
+      await t.enable(5);
+      t.backend.sendMessage(t.id, "hello");
+      vi.spyOn(t.runners.at(-1)!, "interrupt").mockResolvedValue(); // Too late to stop it.
+      await t.backend.interruptThread(t.id);
+      await waitFor(() => t.results(t.id).length === 2 && t.statusOf(t.id) === "idle", "the turn's end");
+      await check(t);
+    });
   });
 
   it("holds a re-review for a thread whose turn was cut off by a quit and not resumed, until its next message", async () => {
