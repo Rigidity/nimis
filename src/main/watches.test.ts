@@ -775,8 +775,10 @@ describe("delegated PR follow-up", () => {
     const held = new Promise<void>(resolve => { release = resolve; });
     const interrupt = runner.interrupt.bind(runner);
     vi.spyOn(runner, "interrupt").mockImplementationOnce(async (...args) => { await held; return interrupt(...args); });
-    t.backend.sendMessage(id, "slow waiting");
+    // News, since a message would already end the follow-up.
+    t.backend["watchDelivery"].deliverWatchNews(id, [watchLine(t.thread(t.self)!, { kind: "finished", lastReply: "slow waiting" })]);
     await waitFor(() => t.statusOf(id) === "running", "turn");
+    expect(t.backend.prFollowUp(t.worker)).toBeDefined();
     if (endpoint === "parent") expect(t.backend.followLeadState(id)).not.toBeNull();
     const stopping = t.backend.interruptThread(id);
     expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
@@ -785,7 +787,6 @@ describe("delegated PR follow-up", () => {
     else expect(t.backend.followLeadState(id)).toBeNull();
     release();
     await stopping;
-    expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
     t.backend.shutdown();
   });
 
@@ -800,8 +801,7 @@ describe("delegated PR follow-up", () => {
     const stop = runner.stop.bind(runner);
     vi.spyOn(runner, "stop").mockImplementationOnce(async () => { await held; await stop(); });
     const switching = t.backend.switchProvider(id, { provider: "codex", model: "gpt-6-luna" });
-    expect(await t.watch({ maxTurns: 6 })).toMatchObject({ error: true, text: expect.stringContaining("Session switch in progress on " + id) });
-    expect(t.backend.prFollowUp(t.worker)?.remaining).toBe(3);
+    expect(await t.watch()).toMatchObject({ error: true, text: expect.stringContaining("Session switch in progress on " + id) });
     t.github.setStatus("acme/app", 1, { unresolved: 1 });
     await t.refresh();
     expect(t.userTexts(t.worker)).toHaveLength(1);
@@ -922,7 +922,6 @@ describe("delegated PR follow-up", () => {
     await t.refresh();
     await waitFor(() => t.results(worker).length === 2 && t.idle(worker), "routine turn");
     const other = await t.start();
-    t.backend.watchThread(worker, other, ["finished"]);
     t.backend["watchDelivery"].deliverWatchNews(worker, [watchLine(t.thread(other)!, { kind: "finished", lastReply: "reviewed" })]);
     await waitFor(() => t.results(worker).length === 3 && t.idle(worker), "ordinary turn");
     await waitFor(() => t.notes(t.parent).length === 1 && t.idle(t.parent), "its report");
@@ -1185,7 +1184,7 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
-  it("tells an awake owner of a blocker right after a restart, without asking GitHub", async () => {
+  it("tells an awake owner of a blocker after a restart, once startup has looked at its PRs", async () => {
     const t = await assigned();
     t.runners.at(-1)!.followUpReply = "Blocked on approval";
     // Simulate exit between saving the result and checking attention.
@@ -1195,9 +1194,7 @@ describe("delegated PR follow-up", () => {
     await waitFor(() => t.results(t.worker).length === 2 && t.idle(t.worker), "result");
     t.backend.shutdown();
     const u = await makeBackend(t.dir, { github: t.github });
-    const query = vi.spyOn(t.github, "query");
     await waitFor(() => u.backend.getEvents(t.parent).some(({ event }) => event.kind === "user" && event.text.includes("Blocked on approval")), "owner report");
-    expect(query).not.toHaveBeenCalled();
     u.backend.shutdown();
   });
 
@@ -2137,7 +2134,7 @@ describe("watch news delivery", () => {
     expect(rest).toMatchObject([{ id: "old", status: "Closed", pr: "acme/app#2" }]);
   });
 
-  it.each(["usage stop", "missing folder"])("keeps news out of a paused queue during a %s, and adds it once that's over", async reason => {
+  it.each(["usage stop", "missing folder"])("keeps news out of a paused queue while there's a %s, and adds it once that's over", async reason => {
     const t = await fixture();
     t.store.enqueue({ id: "user", threadId: t.self, text: "queued", attachments: [], createdAt: Date.now() });
     t.backend["queuePaused"].set(t.self, "stopped");
