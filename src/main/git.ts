@@ -128,23 +128,33 @@ export async function remoteDefaultRef(repo: string, remote: string): Promise<st
 }
 
 /** Fetches from `remote` until `signal` aborts, which stops the ssh git started too: on a dead connection that would wait on without it. */
-function fetchRemote(repo: string, remote: string, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    signal.throwIfAborted();
-    const child = spawn(command("git"), ["fetch", "--quiet", remote], { cwd: repo, stdio: "ignore", detached: true });
-    const stop = () => stopGroup(child);
-    signal.addEventListener("abort", stop, { once: true });
-    child.on("error", (err) => {
-      signal.removeEventListener("abort", stop);
-      forgetCommand("git", err);
-      reject(err);
+async function fetchRemote(repo: string, remote: string, signal: AbortSignal): Promise<void> {
+  // Git's errors go to a file: they're all there when it exits, and an ssh connection kept open for later can't hold it up as it would a pipe.
+  const dir = await mkdtemp(join(tmpdir(), "nimis-fetch-"));
+  const errors = await open(join(dir, "stderr"), "w+").finally(() => rm(dir, { recursive: true, force: true }));
+  try {
+    const code = await new Promise<number | null>((resolve, reject) => {
+      signal.throwIfAborted();
+      const child = spawn(command("git"), ["fetch", "--quiet", remote], { cwd: repo, stdio: ["ignore", "ignore", errors.fd], detached: true });
+      const stop = () => stopGroup(child);
+      signal.addEventListener("abort", stop, { once: true });
+      child.on("error", (err) => {
+        signal.removeEventListener("abort", stop);
+        forgetCommand("git", err);
+        reject(err);
+      });
+      child.on("exit", (code) => {
+        signal.removeEventListener("abort", stop);
+        resolve(code);
+      });
     });
-    child.on("exit", (code) => {
-      signal.removeEventListener("abort", stop);
-      if (code === 0) resolve();
-      else reject(signal.aborted ? signal.reason : new Error(`git fetch exited with ${code}`));
-    });
-  });
+    if (code === 0) return;
+    if (signal.aborted) throw signal.reason;
+    const { buffer, bytesRead } = await errors.read(Buffer.alloc(64 * 1024), 0, 64 * 1024, 0);
+    throw Object.assign(new Error(`git fetch exited with ${code}`), { stderr: buffer.toString("utf8", 0, bytesRead) });
+  } finally {
+    await errors.close();
+  }
 }
 
 /** How long a new thread waits for its fetch. Long enough for a big one; git itself can wait forever on a connection that died. */
@@ -162,7 +172,8 @@ export async function resolveBaseRef(repo: string, signal?: AbortSignal, stalled
   const limit = AbortSignal.timeout(timeoutMs);
   let gaveUp = false;
   try {
-    await fetchRemote(repo, remote, signal ? AbortSignal.any([signal, limit]) : limit);
+    const either = signal ? AbortSignal.any([signal, limit]) : limit;
+    await readingWorktrees(() => fetchRemote(repo, remote, either), FETCH_REPEATS);
   } catch (err) {
     if (signal?.aborted) throw err;
     gaveUp = limit.aborted;
@@ -487,23 +498,38 @@ export async function hasCommit(repo: string, commit: string): Promise<boolean> 
 }
 
 /**
- * Git's error at a worktree's record in the repository that was only half there, or that was gone (or
- * the folder of them all, with the last one) by the time git had read part of it. Not just any error with such a path:
- * nimis's own worktrees are in a folder called "worktrees" too.
+ * The path in git's error at a worktree's record that was only half there, or that was gone (or the
+ * folder of them all, with the last one) by the time git had read part of it. Only the path is looked
+ * for, from its first slash: git translates the words around it.
  */
-const HALF_A_RECORD = /failed to read '?(.*\/)?worktrees\/[^/]+\/(commondir|locked)'?:|Invalid path '(.*\/)?worktrees(\/[^/]+)?':/;
+const RECORD_PATH = /(?:\/.*)?(?<![\w.-])worktrees\/[^/\n]+\/(?:commondir|locked)(?![\w./-])/;
+/**
+ * The others, which git doesn't translate except for "fatal". The second is a fetch's, at the `HEAD` of all
+ * zeros that git before 2.44 writes first.
+ */
+const RECORD_ERROR = /Invalid path '(.*\/)?worktrees(\/[^/]+)?':|bad object worktrees\/[^/\n]+\/HEAD$/m;
+
+function isHalfARecord(stderr: string): boolean {
+  if (RECORD_ERROR.test(stderr)) return true;
+  const path = RECORD_PATH.exec(stderr)?.[0];
+  // Nimis's own worktrees are in a folder called "worktrees" too, but those are folders, and records are files.
+  return path !== undefined && !existsSync(`${path}/.`);
+}
+
+/** How often a fetch is repeated, at most, for a worktree's record: each contacts the remote. */
+export const FETCH_REPEATS = 2;
 
 /**
  * Runs a git command that reads every worktree's record, again if one was only half there. Git writes
  * and deletes them without a lock, so it can die at one that another git is adding or removing right
- * then, for another thread or in a session.
+ * then, for another thread or in a session. Only for what's safe to repeat, which rejects with git's `stderr`.
  */
-async function readingWorktrees<T>(run: (again: boolean) => Promise<T>): Promise<T> {
+export async function readingWorktrees<T>(run: (again: boolean) => Promise<T>, repeats = 20): Promise<T> {
   for (let tries = 0; ; tries++) {
     try {
       return await run(tries > 0);
     } catch (err) {
-      if (tries === 20 || !HALF_A_RECORD.test(String((err as { stderr?: unknown }).stderr))) throw err;
+      if (tries === repeats || !isHalfARecord(String((err as { stderr?: unknown }).stderr))) throw err;
       await delay(50);
     }
   }

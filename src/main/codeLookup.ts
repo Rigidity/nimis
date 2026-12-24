@@ -11,7 +11,7 @@
 
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { type BoundedOutput, defaultRemote, git, gitBounded, remoteDefaultRef } from "./git";
+import { type BoundedOutput, defaultRemote, FETCH_REPEATS, git, gitBounded, readingWorktrees, remoteDefaultRef } from "./git";
 
 /** A remote default branch fetched longer ago than this is fetched again before a lookup (at most once per this long, even if that fails). */
 export const STALE_AFTER_MS = 15 * 60_000;
@@ -217,14 +217,14 @@ export class CodeLookup {
   /** Fetches `remote` in the background; the promise rejects with why it failed. */
   private startFetch(top: string, remote: string): { done: Promise<void>; waitUntil: number } {
     this.attempted.set(top, this.now());
-    // Remote-tracking refs only: no tags, no submodules.
-    const running = gitBounded(top, [...GIT_ARGS, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", remote], { timeoutMs: this.limits.fetchMs, maxChars: 64 * 1024, env: GIT_ENV }).then(
-      (out) => {
-        if (out.timedOut) throw new Error("it timed out");
-        if (out.code !== 0) throw new Error(lastLine(out.stderr) || `git fetch exited with ${out.code}`);
-        this.fetched.set(top, this.now());
-      },
-    );
+    const run = async () => {
+      // Remote-tracking refs only: no tags, no submodules.
+      const out = await gitBounded(top, [...GIT_ARGS, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", remote], { timeoutMs: this.limits.fetchMs, maxChars: 64 * 1024, env: GIT_ENV });
+      if (out.timedOut) throw new Error("it timed out");
+      if (out.code !== 0) throw Object.assign(new Error(lastLine(out.stderr) || `git fetch exited with ${out.code}`), { stderr: out.stderr });
+      this.fetched.set(top, this.now());
+    };
+    const running = readingWorktrees(run, FETCH_REPEATS);
     const fetch = { done: running, waitUntil: Date.now() + this.limits.fetchWaitMs };
     this.fetches.set(top, fetch);
     void running.catch(() => {}).finally(() => this.fetches.delete(top));

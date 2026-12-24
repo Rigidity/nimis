@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { commit, isAlive, makeClone, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
@@ -12,6 +12,7 @@ import {
   listWorktrees,
   pruneWorktrees,
   removeWorktree,
+  readingWorktrees,
   resolveBaseRef,
   runSetupScript,
   slugify,
@@ -368,6 +369,59 @@ describe("a worktree's record that another git is still writing", () => {
     setTimeout(complete, 100);
     expect(await deleted).toEqual({ branchKept: false });
     expect(await listBranches(repo)).not.toContain("test/merged");
+  });
+
+  it.each([
+    ["commondir", ""],
+    // Git before 2.44 writes this first, and the real one with another process.
+    ["HEAD", `${"0".repeat(40)}\n`],
+  ])("doesn't leave a new thread on an old commit by failing its fetch (%s)", async (file, half) => {
+    const dir = tempDir();
+    const { origin, clone, advanceOrigin } = makeClone(dir);
+    sh(clone, "worktree", "add", "-q", "-b", "test/other", join(dir, "other"));
+    const record = join(clone, ".git/worktrees/other", file);
+    const whole = join(dir, "whole");
+    copyFileSync(record, whole);
+    writeFileSync(record, half);
+    advanceOrigin();
+    const old = sh(clone, "rev-parse", "origin/main");
+    // The remote notes each fetch, and once `complete` is there completes the record at the second.
+    const tries = join(dir, "tries");
+    const complete = join(dir, "complete");
+    sh(clone, "config", "remote.origin.uploadpack", `echo >> '${tries}'; [ $(wc -l < '${tries}') = 2 ] && [ -e '${complete}' ] && cp '${whole}' '${record}'; git-upload-pack`);
+    // One that stays that way isn't fetched for over and over.
+    expect(await resolveBaseRef(clone)).toBe("origin/main");
+    expect(sh(clone, "rev-parse", "origin/main")).toBe(old);
+    expect(readFileSync(tries, "utf8")).toBe("\n\n\n");
+
+    advanceOrigin();
+    writeFileSync(complete, "");
+    rmSync(tries);
+    expect(await resolveBaseRef(clone)).toBe("origin/main");
+    expect(sh(clone, "rev-parse", "origin/main")).toBe(sh(origin, "rev-parse", "main"));
+    expect(readFileSync(tries, "utf8")).toBe("\n\n");
+  });
+
+  it.each([
+    "fatal: failed to read .git/worktrees/other/commondir: Undefined error: 0",
+    "Schwerwiegend: Fehler beim Lesen von '/repo/.git/worktrees/other/locked': Datei oder Verzeichnis nicht gefunden",
+    "fatal: lettura di .git/worktrees/other/commondir non riuscita: Success",
+    "fatal: '.git/worktrees/other/locked'을(를) 읽는데 실패했습니다: 성공",
+    "onulmaz: .git/worktrees/other/commondir okunamadı: Success",
+    "фатална грешка: файлът „/repo/.git/worktrees/other/commondir“ не може да се прочете: Success",
+    "致命错误：无法读取 worktrees/other/commondir：成功",
+    "致命错误：bad object worktrees/other/HEAD",
+  ])("is recognized in git's other languages: %s", async (stderr) => {
+    const run = vi.fn().mockRejectedValueOnce(Object.assign(new Error("Command failed"), { stderr })).mockResolvedValue("done");
+    expect(await readingWorktrees(run)).toBe("done");
+  });
+
+  it("isn't confused with a hook that names the new worktree's HEAD as it fails", async () => {
+    const dir = tempDir();
+    const repo = makeRepo(join(dir, "repo"));
+    writeFileSync(join(repo, ".git/hooks/post-checkout"), '#!/bin/sh\necho "refused: $(git rev-parse --git-path HEAD)" >&2\nexit 1\n', { mode: 0o755 });
+    // Another try would only say the folder is already there.
+    await expect(addWorktree(repo, join(dir, "wt"), "test/hook", "main")).rejects.toThrow(/refused: .*worktrees\/wt\/HEAD/);
   });
 
   it("isn't confused with a worktree in a folder with such a name", async () => {
