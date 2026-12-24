@@ -60,7 +60,7 @@ describe("forking a thread", { timeout: 60_000 }, () => {
       .toMatchObject([{ text: "slow ship docs" }]);
     expect(t.backend["directTurn"](id)).toBe(true);
     await waitFor(() => t.statusOf(id) === "idle", "fork done");
-    expect(t.backend["watchNews"].has(assistant.id)).toBe(false);
+    expect(t.backend["watchDelivery"]["watchNews"].has(assistant.id)).toBe(false);
     expect(t.backend.getEvents(assistant.id).some(e => e.event.kind === "user")).toBe(false);
     t.backend.shutdown();
   });

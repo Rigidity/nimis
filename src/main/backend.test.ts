@@ -5241,11 +5241,11 @@ describe("link status and auto-settle", () => {
     it("keeps held news that the follow-up was cancelled", async () => {
       const t = await setUp(true);
       const item = (key: string) => ({ event: "pr" as const, source: t.ref, key, line: key, urgent: true });
-      t.backend["hold"](t.parent!, t.id, item("stalled"));
-      t.backend["hold"](t.parent!, t.id, item("conflicts"));
-      expect(t.backend["heldNews"].map(row => row.key)).toEqual(["stalled"]);
-      t.backend["hold"](t.parent!, t.id, item("merged"));
-      expect(t.backend["heldNews"].map(row => row.key)).toEqual(["merged"]);
+      t.backend["watchDelivery"]["hold"](t.parent!, t.id, item("stalled"));
+      t.backend["watchDelivery"]["hold"](t.parent!, t.id, item("conflicts"));
+      expect(t.backend["watchDelivery"]["heldNews"].map(row => row.key)).toEqual(["stalled"]);
+      t.backend["watchDelivery"]["hold"](t.parent!, t.id, item("merged"));
+      expect(t.backend["watchDelivery"]["heldNews"].map(row => row.key)).toEqual(["merged"]);
       await t.backend.shutdown();
     });
 

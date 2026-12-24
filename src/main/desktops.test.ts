@@ -2885,7 +2885,7 @@ it("checks PR watches from other Macs on the owning Mac as local ones, and keeps
   exchange([watch]);
   b.github.setStatus("acme/app", 1, { conflicts: true, running: 0 });
   await b.backend.refreshLinks(worker.id);
-  for (let i = 0; i < 205; i++) b.backend["tellWatchers"](worker.id, { kind: "pr", ref: "acme/app#1", change: "stalled", conflictLimit: undefined, n: i } as never);
+  for (let i = 0; i < 205; i++) b.backend["watchDelivery"].tellWatchers(worker.id, { kind: "pr", ref: "acme/app#1", change: "stalled", conflictLimit: undefined, n: i } as never);
   expect(owner.data.prNews[device]).toHaveLength(200);
   const { items } = exchange([watch]);
   expect(items.length).toBeGreaterThan(0);
@@ -2896,7 +2896,7 @@ it("checks PR watches from other Macs on the owning Mac as local ones, and keeps
   expect(owner.data.prWatches[device]).toEqual([watch]);
 
   // News waits while the watched thread is snoozed, and is rechecked before it's sent.
-  b.backend["tellWatchers"](worker.id, { kind: "pr", ref: "acme/app#1", change: "conflicts" });
+  b.backend["watchDelivery"].tellWatchers(worker.id, { kind: "pr", ref: "acme/app#1", change: "conflicts" });
   b.store.updateThread(worker.id, { snoozedUntil: Date.now() + 60_000 });
   expect(exchange([watch]).items).toEqual([]);
   b.store.updateThread(worker.id, { snoozedUntil: null });
@@ -2906,19 +2906,19 @@ it("checks PR watches from other Macs on the owning Mac as local ones, and keeps
   expect(owner.data.prNews[device] ?? []).toEqual([]);
   // A settled thread has no PR news, as for a local watcher.
   b.store.updateThread(worker.id, { settledAt: Date.now() });
-  b.backend["tellWatchers"](worker.id, { kind: "pr", ref: "acme/app#1", change: "merged" });
+  b.backend["watchDelivery"].tellWatchers(worker.id, { kind: "pr", ref: "acme/app#1", change: "merged" });
   expect(owner.data.prNews[device] ?? []).toEqual([]);
   b.store.updateThread(worker.id, { settledAt: null });
   // The same news is kept once, and a watch started again with a new key doesn't get the old one's.
   b.github.setStatus("acme/app", 1, { conflicts: true });
   await b.backend.refreshLinks(worker.id);
-  for (let i = 0; i < 2; i++) b.backend["tellWatchers"](worker.id, { kind: "pr", ref: "acme/app#1", change: "conflicts" });
+  for (let i = 0; i < 2; i++) b.backend["watchDelivery"].tellWatchers(worker.id, { kind: "pr", ref: "acme/app#1", change: "conflicts" });
   expect(owner.data.prNews[device]).toHaveLength(1);
   const renewed = { ...watch, key: randomUUID() };
   expect(exchange([renewed]).items).toEqual([]);
   expect(owner.data.prNews[device] ?? []).toEqual([]);
   // A refused change leaves the watch and its news as they were.
-  b.backend["tellWatchers"](worker.id, { kind: "pr", ref: "acme/app#1", change: "conflicts" });
+  b.backend["watchDelivery"].tellWatchers(worker.id, { kind: "pr", ref: "acme/app#1", change: "conflicts" });
   b.store.updateThread(worker.id, { snoozedUntil: Date.now() + 60_000 });
   expect(exchange([{ ...renewed, verbosePr: "acme/app#9" }], { check: { watcher, thread: worker.id } }))
     .toEqual({ items: [], error: "Choose a linked PR by owner/repo#number." });
@@ -2935,7 +2935,7 @@ it("checks PR watches from other Macs on the owning Mac as local ones, and keeps
   const [link] = b.backend.getThread(worker.id)!.links;
   const held = async (news: object, meanwhile: () => unknown, undo: () => unknown) => {
     b.store.updateThread(worker.id, { snoozedUntil: Date.now() + 60_000 });
-    b.backend["tellWatchers"](worker.id, news as never);
+    b.backend["watchDelivery"].tellWatchers(worker.id, news as never);
     expect(owner.data.prNews[device]).toHaveLength(1);
     await meanwhile();
     b.store.updateThread(worker.id, { snoozedUntil: null });
@@ -2958,7 +2958,7 @@ it("checks PR watches from other Macs on the owning Mac as local ones, and keeps
   exchange([all], { ack: owner.data.prNews[device].map((item: { seq: number }) => item.seq) });
   expect(owner.data.prNews[device] ?? []).toEqual([]);
   // A stall only while no follow-up handles it; the conflict limit only while it still applies.
-  const routes = b.backend["prRoutes"] as Map<string, unknown>;
+  const routes = b.backend["followUps"]["prRoutes"] as Map<string, unknown>;
   expect(await held({ kind: "pr", ref: "acme/app#1", change: "stalled" }, () => routes.set(worker.id, { linkId: link.id }), () => routes.delete(worker.id))).toEqual([]);
   expect(await held({ kind: "pr", ref: "acme/app#1", change: "stalled", conflictLimit: true }, () => {}, () => {})).toEqual([]);
   expect(owner.data.prNews[device] ?? []).toEqual([]);
@@ -2981,7 +2981,7 @@ it("checks PR watches from other Macs on the owning Mac as local ones, and keeps
   b.github.put("acme/app", { kind: "github-pr", number: 2, title: "Other", state: "open", status: { head: "a", checks: "passing", running: 0, conflicts: false, unresolved: 0, review: null, failed: [] } });
   await b.backend.addLink(worker.id, "acme/app#2", "implementing");
   await refresh();
-  b.backend["tellWatchers"](worker.id, { kind: "pr-ci", ref: "acme/app#2", head: "a" });
+  b.backend["watchDelivery"].tellWatchers(worker.id, { kind: "pr-ci", ref: "acme/app#2", head: "a" });
   expect(owner.data.prNews[device]).toHaveLength(1);
   expect(exchange([{ ...all, verbosePr: "acme/app#1" }]).items).toEqual([]);
   expect(owner.data.prNews[device] ?? []).toEqual([]);
@@ -3598,8 +3598,8 @@ it("waits for a fresh PR baseline after a paired watcher reopens", async () => {
   expect(await follow()).toMatchObject({ error: false });
   await b.backend.refreshLinks(id);
   expect(b.backend.prFollowUp(id)?.remaining).toBe(3);
-  await b.backend["routePrUpdate"](id, [], new Set(), true);
-  expect(b.backend["prRoutes"].get(id)?.blockedSince).toBeDefined();
+  await b.backend["followUps"].routePrUpdate(id, [], new Set(), true);
+  expect(b.backend["followUps"]["prRoutes"].get(id)?.blockedSince).toBeDefined();
   b.github.setStatus("acme/app", 1, { head: "b" });
   await b.backend.refreshLinks(id);
   await waitFor(() => b.backend.prFollowUp(id)?.remaining === 2, "new failure");

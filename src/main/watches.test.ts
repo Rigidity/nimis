@@ -406,7 +406,7 @@ describe("direct turns on watched threads", () => {
     expect(t.events.slice(before).flatMap(e => e.type === "thread-attention" && e.threadId === worker ? [e.reason] : []))
       .toEqual(["approval", "finished", "finished", "failed"]);
     expect([...t.notes(assistant), ...t.queued(assistant)]).toEqual([]);
-    t.backend["tellWatchers"](worker, { kind: "pr", ref: "acme/app#1", change: "merged" });
+    t.backend["watchDelivery"].tellWatchers(worker, { kind: "pr", ref: "acme/app#1", change: "merged" });
     await waitFor(() => t.notes(assistant).length === 1, "independent PR event");
     expect(t.notes(assistant)[0]).toContain("acme/app#1");
   });
@@ -807,7 +807,7 @@ describe("delegated PR follow-up", () => {
       t.backend.sendMessage(t.worker, "still working");
       t.backend.sendMessage(t.parent, "follow the PR");
       const pending = t.watch();
-      await waitFor(() => t.backend["pendingFollows"].has(t.worker), "waiting for idle");
+      await waitFor(() => t.backend["watching"]["pendingFollows"].has(t.worker), "waiting for idle");
       if (action === "unwatch") expect(t.backend.unwatchThread(t.parent, t.worker)).toBe(true);
       else expect((await t.watch({ followPr: undefined })).error).toBe(false);
       releaseWorker();
@@ -1022,11 +1022,11 @@ describe("delegated PR follow-up", () => {
     await waitFor(() => scenario === "failure" ? t.statusOf(t.worker) === "error" : t.results(t.worker).length === 2 && t.idle(t.worker), "result");
     t.backend.snoozeThread(t.parent, 60);
     expect(t.notes(t.parent)).toEqual([]);
-    expect(t.backend["heldNews"]).toHaveLength(0);
+    expect(t.backend["watchDelivery"]["heldNews"]).toHaveLength(0);
     t.backend.shutdown();
     const u = await makeBackend(t.dir, { github: t.github });
     expect(u.backend.prFollowUp(t.worker)).toBeUndefined();
-    expect(u.backend["heldNews"]).toHaveLength(1);
+    expect(u.backend["watchDelivery"]["heldNews"]).toHaveLength(1);
     u.backend.shutdown();
     const v = await makeBackend(t.dir, { github: t.github });
     v.backend.unsnoozeThread(t.parent);
@@ -1126,7 +1126,7 @@ describe("delegated PR follow-up", () => {
       t.backend["trackTask"](t.worker, { kind: "task", change: "started", taskId: "test", background: true });
       await waitFor(() => t.results(t.worker).length === 2 && t.idle(t.worker), "foreground finished");
     }
-    t.backend["deliverWatchNews"](t.worker, [watchLine(t.thread(reviewer)!, { kind: "finished", lastReply: "reviewed" })]);
+    t.backend["watchDelivery"].deliverWatchNews(t.worker, [watchLine(t.thread(reviewer)!, { kind: "finished", lastReply: "reviewed" })]);
     expect(t.queued(t.worker)).toHaveLength(1);
     if (background) t.backend["trackTask"](t.worker, { kind: "task", change: "ended", taskId: "test", status: "stopped" });
     await waitFor(() => t.results(t.worker).length === 3 && t.idle(t.worker), "review update processed");
@@ -1260,7 +1260,7 @@ describe("delegated PR follow-up", () => {
     await t.refresh();
     expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
     expect(t.notes(t.parent)).toHaveLength(0);
-    expect(t.backend["heldNews"]).toHaveLength(1);
+    expect(t.backend["watchDelivery"]["heldNews"]).toHaveLength(1);
     t.backend.shutdown();
     const u = await makeBackend(t.dir, { github: t.github });
     await u.backend.refreshLinks(t.worker);
@@ -1322,7 +1322,7 @@ describe("delegated PR follow-up", () => {
     const request = t.backend["requestApproval"](t.parent, "Read", {}, "approval", undefined, controller.signal);
     t.github.setStatus("acme/app", 1, { checks: "failing", running: 0 });
     await t.refresh();
-    expect(t.backend["prRoutes"].get(t.worker)?.blockedSince).toBeDefined();
+    expect(t.backend["followUps"]["prRoutes"].get(t.worker)?.blockedSince).toBeDefined();
     const unavailable = outage.startsWith("gh") ? vi.spyOn(t.backend["githubAsker"], "unavailable", "get").mockReturnValue(true) : undefined;
     if (!unavailable) t.github.failWith = new Error(outage);
     for (let i = 0; i < 4; i++) {
@@ -1548,9 +1548,9 @@ describe("suspended watches", () => {
     t.store.enqueue({ id: "user", threadId: t.self, text: saved, attachments: [], createdAt: Date.now() });
     t.backend["queuePaused"].set(t.self, "stopped");
     t.backend.watchThread(t.self, other, ["finished"]);
-    t.backend["tellWatchers"](other, { kind: "finished", lastReply: "done" });
+    t.backend["watchDelivery"].tellWatchers(other, { kind: "finished", lastReply: "done" });
     t.backend.watchThread(t.self, t.worker, ["finished", "pr"]);
-    t.backend["tellWatchers"](t.worker, { kind: "finished", lastReply: "worker result" });
+    t.backend["watchDelivery"].tellWatchers(t.worker, { kind: "finished", lastReply: "worker result" });
     t.github.setStatus("acme/app", 1, { conflicts: true });
     await t.backend.refreshLinks(t.worker);
     await waitFor(() => t.queued(t.self).length === 2, "mixed report");
@@ -1656,10 +1656,9 @@ describe("watch news delivery", () => {
     const b = await t.start("two");
     for (const id of [a, b]) t.backend.watchThread(t.self, id, ALL);
     const backend = t.backend as unknown as {
-      tellWatchers(threadId: string, news: WatchNews): void;
       checkUsageStop(): void;
     };
-    const tell = backend.tellWatchers.bind(backend);
+    const tell = (threadId: string, news: WatchNews) => t.backend["watchDelivery"].tellWatchers(threadId, news);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     onTestFinished(() => {
       t.backend.shutdown();
@@ -1934,7 +1933,7 @@ describe("watch news delivery", () => {
 
   it("preserves saved edits even when the result still looks generated", async () => {
     const t = await fixture();
-    const deliver = (line: string) => t.backend["deliverWatchNews"](t.self, [line]);
+    const deliver = (line: string) => t.backend["watchDelivery"].deliverWatchNews(t.self, [line]);
     const saved = watchNote(["Goal g: active, 3 decision"]);
     t.store.enqueue({ id: "unknown", threadId: t.self, text: saved, attachments: [], createdAt: Date.now() });
     t.backend["queuePaused"].set(t.self, "stopped");
@@ -1957,7 +1956,7 @@ describe("watch news delivery", () => {
     ];
     t.store.enqueue({ id: "first", threadId: t.self, text: "Earlier message", attachments: [], createdAt: Date.now() });
     t.backend["queuePaused"].set(t.self, "stopped");
-    t.backend["deliverWatchNews"](t.self, older);
+    t.backend["watchDelivery"].deliverWatchNews(t.self, older);
     t.tell(t.a, { kind: "failed", error: "oops" });
     t.tell(t.b, { kind: "pr", ref: "acme/app#3", change: "conflicts" });
     await Promise.resolve();
@@ -2216,8 +2215,8 @@ describe("thread watches", () => {
     const line = watchLine({ id, title, links: [link] }, { kind: "failed", error }, "demo");
     t.backend.sendMessage(t.self, "slow work");
     await waitFor(() => t.statusOf(t.self) === "running", "the watcher's slow turn");
-    t.backend["deliverWatchNews"](t.self, [line]);
-    t.backend["deliverWatchNews"](t.self, [line]);
+    t.backend["watchDelivery"].deliverWatchNews(t.self, [line]);
+    t.backend["watchDelivery"].deliverWatchNews(t.self, [line]);
     await waitFor(() => t.idle(t.self), "the note's turn");
     const notes = t.notes(t.self);
     expect(notes).toHaveLength(1);
@@ -2237,8 +2236,8 @@ describe("thread watches", () => {
     await waitFor(() => t.statusOf(t.self) === "running", "the watcher's slow turn");
     const first = watchLine({ id: "a", title: "Build" }, { kind: "finished", lastReply: `Test "login" (Chrome) ${outcome}` });
     const second = watchLine({ id: "b", title: "Test" }, { kind: "failed", error: "lint" });
-    t.backend["deliverWatchNews"](t.self, [first]);
-    t.backend["deliverWatchNews"](t.self, [second]);
+    t.backend["watchDelivery"].deliverWatchNews(t.self, [first]);
+    t.backend["watchDelivery"].deliverWatchNews(t.self, [second]);
     await waitFor(() => t.idle(t.self), "the note's turn");
     expect(t.notes(t.self)).toEqual([watchNote([first, second])]);
     expect(parseThreadNews(t.notes(t.self)[0])?.map(row => row.status)).toEqual(["Finished", "Failed"]);

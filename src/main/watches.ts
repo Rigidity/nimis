@@ -1,7 +1,7 @@
 // Thread watches: a thread watching another hears from nimis when that one finishes, fails or is
 // stopped, needs an answer, or its PR changes, whichever it chose to watch for.
 // An agent decides this for each thread it starts through nimis's tools, and can
-// watch any other (see Backend.watchThread).
+// watch any other (see Watching.watchThread).
 //
 // What happens to several watched threads at once goes to the watcher as one message, and news that
 // arrives while the watcher works is added to the note already waiting in its queue, so a busy
