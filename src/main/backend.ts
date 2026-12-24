@@ -9534,10 +9534,11 @@ export class Backend {
     // Withheld threads aren't among these.
     for (const { id, status, settledAt } of this.store.pollThreads()) {
       if (settledAt !== null) continue;
+      const coordinators = this.store.watchersOf(id, true).filter((w) => w.events.includes("finished") && !this.isLocalOnly(w.threadId)).map((w) => w.threadId);
       open[id] = {
-        idle: status === "idle",
-        stopped: status === "idle" && (this.store.stoppedSinceMessage(id) || this.lastTurnStopped.has(id) || this.store.lastTurnCutOff(id)),
-        heardBy: this.directTurn(id) ? [] : this.store.watchersOf(id, true).filter((w) => w.events.includes("finished") && this.hearsNow(w.threadId)).map((w) => w.threadId),
+        stopped: status === "idle" ? this.store.stoppedSinceMessage(id) || this.lastTurnStopped.has(id) || this.store.lastTurnCutOff(id) : null,
+        coordinators,
+        heardBy: this.directTurn(id) ? [] : coordinators.filter((watcher) => this.hearsNow(watcher)),
       };
     }
     return { since, open, merged: this.store.prs.mergedSince(since) };
@@ -9546,7 +9547,7 @@ export class Backend {
   /** Whether news reaches a watcher now, rather than waiting for the user to resume its queue. */
   private hearsNow(watcherId: string): boolean {
     const watcher = this.eligibleWatcher(watcherId);
-    return !!watcher && !this.isLocalOnly(watcherId) && !this.queuePaused.has(watcherId) && !this.stopped(watcher.provider);
+    return !!watcher && !this.queuePaused.has(watcherId) && !this.stopped(watcher.provider);
   }
 
   /** See NimisApi.latestReply. */

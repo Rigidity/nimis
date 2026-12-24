@@ -26,20 +26,31 @@ export function Report({ thread, context, settle }: { thread: Thread; context: R
     () => ({ repo: repoOf(thread.projectId), links: thread.links, jiraSites: jiraSites(jiraSite, thread.links), threadId: thread.id, loadRemoteImages }),
     [repoOf, thread.projectId, thread.links, thread.id, jiraSite, loadRemoteImages],
   );
+  // A thread that failed part way may have said something first.
+  const error = reply?.error ? reply.text : thread.status === "error" || !reply ? thread.error : null;
   return (
     <div className="flex flex-col gap-3 border-t px-3.5 py-3">
       {failed ? <LoadFailure text={failed} retry={retry} />
         : reply === undefined ? <p role="status" className="text-sm text-muted-foreground">Loading…</p>
-        : reply?.error || (!reply && thread.error) ? <p className="text-sm text-destructive wrap-anywhere">{reply?.text ?? thread.error}</p>
-        : reply === null ? <p className="text-sm text-muted-foreground">It ended without a report. Open the thread to see what it did.</p>
-        : (
-          <LinksContext.Provider value={links}>
-            <div className="min-w-0 text-sm select-text">
-              <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{reply.text}</MessageResponse>
-            </div>
-            <Timestamp at={reply.at} className="text-xs text-muted-foreground" />
-          </LinksContext.Provider>
-        )}
+        : <>
+          {error && <p className="text-sm text-destructive wrap-anywhere">{error}</p>}
+          {!reply && !error && <p className="text-sm text-muted-foreground">It ended without a report. Open the thread to see what it did.</p>}
+          {reply && !reply.error && (
+            <LinksContext.Provider value={links}>
+              <div className="min-w-0 text-sm select-text">
+                <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{reply.text}</MessageResponse>
+              </div>
+              {reply.optional?.map(({ title, options }, i) => (
+                <div key={i} className="flex flex-col gap-1 rounded-md border p-3 text-sm wrap-anywhere">
+                  <span className="text-muted-foreground">Optional · Reply in the thread</span>
+                  <span>{title}</span>
+                  {!!options?.length && <ul className="list-disc pl-5">{options.map((option, j) => <li key={j}>{option}</li>)}</ul>}
+                </div>
+              ))}
+              <Timestamp at={reply.at} className="text-xs text-muted-foreground" />
+            </LinksContext.Provider>
+          )}
+        </>}
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" variant="outline" onClick={() => onOpen(thread.id)}>Open thread</Button>
         {settle && !thread.assistant && <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => void settleThread(thread.id)}>Settle thread</Button>}

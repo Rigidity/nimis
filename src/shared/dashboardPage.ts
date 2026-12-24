@@ -9,11 +9,11 @@ export interface DashboardLive {
 }
 
 export interface OpenThread {
-  /** Whether it was idle when this was read: until it is, there's no telling how its last turn ended. */
-  idle: boolean;
-  /** Its last turn was stopped, or cut off as Nimis quit, rather than finished. */
-  stopped: boolean;
-  /** The threads told when it finishes, the oldest watch first. None when it last answered the user, who then reads it themselves. */
+  /** Whether its last turn was stopped, or cut off as Nimis quit, rather than finished. Null when it wasn't idle as this was read: how it ends isn't known yet. */
+  stopped: boolean | null;
+  /** The threads that watch for it to finish, the oldest watch first. */
+  coordinators: string[];
+  /** Those of them that hear about it now. None when it last answered the user, who then reads it themselves. */
   heardBy: string[];
 }
 
@@ -23,4 +23,6 @@ export interface LatestReply {
   /** Markdown, unless it's an error. */
   text: string;
   error?: true;
+  /** Questions Codex asked along with it, without waiting for an answer. */
+  optional?: { title: string; options?: string[] | null }[];
 }

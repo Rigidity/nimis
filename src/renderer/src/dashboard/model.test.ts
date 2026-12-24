@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { DashboardLive } from "@shared/dashboardPage";
 import type { ApprovalRequest, PrStatus, Project, TaskCounts, Thread, ThreadLink } from "@shared/types";
-import { arrange, byProject, dashboard, type DashboardInput, needsYou, permissionText, prBlocker, projectSummary } from "./model";
+import { arrange, byProject, dashboard, type DashboardInput, needsYou, openQuestion, permissionText, prBlocker, projectSummary } from "./model";
 
 const project = (id: string, extra: Partial<Project> = {}) => ({ id, name: id, path: `/tmp/${id}`, githubRepo: `acme/${id}`, ...extra }) as Project;
 const pr = (extra: Partial<PrStatus> = {}) => ({ checks: "passing", review: null, unresolved: 0, conflicts: false, ...extra }) as PrStatus;
@@ -13,9 +13,9 @@ const ask = (id: string, threadId: string, requestedAt: number) =>
 const permit = (id: string, threadId: string, requestedAt: number, toolName = "Bash") => ({ id, threadId, requestedAt, toolName, input: { command: "ls" } }) as unknown as ApprovalRequest;
 const agent: TaskCounts = { subagents: 1, otherTasks: 0 };
 
-/** What the backend says of `threads`: who hears of each, and which were stopped. */
+/** What the backend says of `threads`: who coordinates and hears of each, and which were stopped. */
 const known = (threads: readonly Thread[] = [], heardBy: Record<string, string[]> = {}, stopped: string[] = [], since = 100): DashboardLive =>
-  ({ since, merged: {}, open: Object.fromEntries(threads.map((t) => [t.id, { idle: t.status === "idle", stopped: stopped.includes(t.id), heardBy: heardBy[t.id] ?? [] }])) });
+  ({ since, merged: {}, open: Object.fromEntries(threads.map((t) => [t.id, { stopped: t.status === "idle" ? stopped.includes(t.id) : null, coordinators: heardBy[t.id] ?? [], heardBy: heardBy[t.id] ?? [] }])) });
 const show = (input: Partial<Omit<DashboardInput, "waiting">> & { approvals?: ApprovalRequest[] }) =>
   dashboard({
     projects: [project("web"), project("api")], threads: [], tasks: {}, live: known(input.threads), ...input,
@@ -46,6 +46,12 @@ describe("waiting for you", () => {
     expect([all.waiting, all.ready, all.progress]).toEqual([[], [], []]);
   });
 
+  it("opens the longest waiting question, until the user picks one or closes it", () => {
+    const questions = [{ id: "a" }, { id: "b" }];
+    expect([null, "b", "", "gone"].map((picked) => openQuestion(picked, questions))).toEqual(["a", "b", "", "a"]);
+    expect(openQuestion(null, [])).toBeUndefined();
+  });
+
   it("doesn't count finished work", () => {
     expect(needsYou({ threads: [thread("a", { attentionAt: 1 })], approvals: [] })).toEqual([]);
   });
@@ -62,6 +68,7 @@ describe("ready PRs", () => {
     expect(why({ conflicts: null })).toBe("checking for conflicts");
     expect(why({ checks: "failing" })).toBe("checks failed");
     expect(why({ checks: "pending" })).toBe("checks running");
+    expect(why({ running: 1 })).toBe("checks running");
     expect(why({ review: "changes-requested" })).toBe("changes requested");
     expect(why({ unresolved: 2 })).toContain("2");
     expect(prBlocker(link("acme/web#1", { pr: null }))).toBe("checking GitHub");
@@ -93,6 +100,14 @@ describe("ready PRs", () => {
     expect(ready.map((r) => [r.id, r.thread.id])).toEqual([["pr:acme/web#1", "worker"]]);
     // Two workers on one PR must both have stopped.
     expect(show({ threads: [{ ...lead, status: "running" }, passing] }).ready).toEqual([]);
+    // It only coordinates, whether or not it hears of this turn.
+    const live = known([lead, passing], { worker: ["lead"] });
+    live.open.worker.heardBy = [];
+    expect(show({ threads: [{ ...lead, status: "running" }, passing], live }).ready.map((r) => r.thread.id)).toEqual(["worker"]);
+    // Two that watch each other both work on it.
+    const mutual = known([lead, passing], { worker: ["lead"], lead: ["worker"] });
+    expect(show({ threads: [{ ...lead, status: "running" }, passing], live: mutual }).ready).toEqual([]);
+    expect(show({ threads: [lead, passing], live: mutual }).ready).toHaveLength(1);
   });
 
   it("counts a snoozed thread that's still working on it, without listing one of its own", () => {
@@ -153,6 +168,12 @@ describe("ready PRs", () => {
     expect(ready[0]).toMatchObject({ holdsUp: 1 });
     expect(ready[2]).toMatchObject({ basedOn: { ref: "acme/web#2" } });
   });
+
+  it("stacks only PRs in the same repository", () => {
+    const on = (repo: string, branch: string, base: string) => pr({ target: { branch, base, repo, baseHead: null } } as unknown as Partial<PrStatus>);
+    const { ready } = show({ threads: [thread("a", { links: [link("acme/web#1", { pr: on("acme/web", "one", "main") })] }), thread("b", { links: [link("acme/api#2", { pr: on("acme/api", "two", "one") })] })] });
+    expect(ready.map((r) => r.kind === "pr" && [r.holdsUp, r.basedOn])).toEqual([[0, undefined], [0, undefined]]);
+  });
 });
 
 describe("finished work", () => {
@@ -211,7 +232,8 @@ describe("finished work", () => {
     expect(show({ threads: pull, live: null }).ready).toEqual([]);
     // It finished since the last answer, which says how it was then.
     const before = known([thread("a", { status: "running" })]);
-    expect(show({ threads: [thread("a", { attentionAt: 5 })], live: before }).ready).toEqual([]);
+    const unknown = [show({ threads: [thread("a", { attentionAt: 5 })], live: before }), show({ threads: [thread("a", { attentionAt: 5 })], live: null }), show({ threads: [thread("a", { assistant: true, attentionAt: 5 } as unknown as Partial<Thread>)], live: before })];
+    for (const { ready, progress } of unknown) expect([ready, progress.map((p) => [p.text, p.unread])]).toEqual([[], [["Finished", true]]]);
     expect(show({ threads: pull, live: before }).progress[0].text).toBe("Stopped · #1 its thread is being checked");
   });
 });

@@ -63,12 +63,12 @@ export function DashboardPage({ projects, threads, waiting, tasks, settings, loa
       <div className="mx-auto flex w-full max-w-190 flex-col gap-7 px-6 pt-13 pb-10 max-md:px-4 max-md:pt-4">
         <header>
           <h1 tabIndex={-1} className="text-xl font-semibold tracking-tight">Dashboard</h1>
-          <p role="status" className="mt-1 text-muted-foreground">{!ready ? "Loading…" : (live || !nothing) && summary(model, linked)}</p>
+          <p role="status" className="mt-1 text-muted-foreground">{!ready ? "Loading…" : !(failed && nothing) && summary(model, linked)}</p>
         </header>
         {ready && (
           <>
-            {live ? nothing && <Nothing working={model.progress.filter((p) => p.working).length} linked={linked} />
-              : <LoadFailure text={`Finished work couldn't be loaded. ${failed}`} retry={retry} />}
+            {failed ? <LoadFailure text={`Couldn't check for finished work. Threads that just finished are in In progress. ${failed}`} retry={retry} />
+              : nothing && <Nothing working={model.progress.filter((p) => p.working).length} linked={linked} />}
             <Waiting items={model.waiting} nameOf={nameOf} onOpen={onOpen} />
             {/* "Decided for now" goes here. */}
             <Ready items={model.ready} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />

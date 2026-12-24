@@ -2,6 +2,7 @@
 // their PRs as GitHub last reported them. Nothing here is written by an agent, so nothing goes stale.
 // Kept free of React so it can be tested; DashboardPage.tsx draws it.
 
+import { prReady } from "@shared/dashboard";
 import type { DashboardLive } from "@shared/dashboardPage";
 import { isOrdinary } from "@shared/privacy";
 import { type Question, questionsIn } from "@shared/questions";
@@ -80,6 +81,7 @@ export interface DashboardInput {
  * counts against it. While it works out conflicts again, as after each merge, its last answer stands (see withKnownConflicts).
  */
 export function prBlocker(link: Pick<ThreadLink, "kind" | "state" | "pr">): string | null {
+  if (prReady(link)) return null;
   const { pr } = link;
   if (githubState(link) === "draft") return "draft";
   if (!pr) return "checking GitHub";
@@ -87,9 +89,8 @@ export function prBlocker(link: Pick<ThreadLink, "kind" | "state" | "pr">): stri
   if (pr.checks === "failing") return CHECKS_LABEL.failing.toLowerCase();
   if (pr.review === "changes-requested") return REVIEW_LABEL["changes-requested"].toLowerCase();
   if (pr.unresolved) return unresolvedLabel(pr.unresolved);
-  if (pr.checks === "pending") return CHECKS_LABEL.pending.toLowerCase();
-  if (pr.conflicts !== false) return "checking for conflicts";
-  return null;
+  if (pr.checks === "pending" || pr.running) return CHECKS_LABEL.pending.toLowerCase();
+  return "checking for conflicts";
 }
 
 const isOpenPr = (link: ThreadLink) => link.kind === "github-pr" && link.role === "implementing" && !isDone(link);
@@ -110,7 +111,8 @@ interface OpenPr {
 function openPrs(threads: readonly Thread[], tasks: DashboardInput["tasks"], live: DashboardLive | null): OpenPr[] {
   /** What a thread still has to do for its PR. */
   const unfinished = ({ thread: t }: { thread: Thread }, shown: Thread) => {
-    const state = t.status === "awaiting-approval" || isWorking(t, tasks[t.id]) ? "busy" : t.status === "error" ? "failed" : live?.open[t.id]?.stopped ? "was stopped" : live?.open[t.id]?.idle ? null : "is being checked";
+    const stopped = live?.open[t.id]?.stopped ?? null;
+    const state = t.status === "awaiting-approval" || isWorking(t, tasks[t.id]) ? "busy" : t.status === "error" ? "failed" : stopped === null ? "is being checked" : stopped ? "was stopped" : null;
     if (!state) return null;
     if (state !== "busy") return `${t === shown ? "its thread" : t.title} ${state}`;
     return t === shown ? "ready once the thread stops" : `waiting for ${t.title}${t.snoozedUntil === null ? "" : ", which is snoozed"}`;
@@ -124,7 +126,7 @@ function openPrs(threads: readonly Thread[], tasks: DashboardInput["tasks"], liv
     }
   }
   return [...byPr].flatMap(([key, linked]) => {
-    const leads = new Set(linked.flatMap(({ thread }) => [thread.parentId, ...(live?.open[thread.id]?.heardBy ?? [])]));
+    const leads = new Set(linked.flatMap(({ thread }) => [thread.parentId, ...(live?.open[thread.id]?.coordinators ?? [])]));
     let workers = linked.filter(({ thread, link }) => !leads.has(thread.id) || (thread.branch && thread.branch === link.pr?.target?.branch));
     if (!workers.length) workers = linked;
     if (workers.some(({ thread }) => !thread.assistant)) workers = workers.filter(({ thread }) => !thread.assistant);
@@ -203,17 +205,19 @@ export function dashboard({ projects, threads, waiting, tasks, live, reading }: 
     const lead = leadOf(thread.id);
     const unread = finished && thread.attentionAt !== null;
     // Any open PR stands for the thread, including one another thread is doing the work on. An assistant only follows PRs.
-    if (finished && !lead && (thread.assistant || !thread.links.some(isOpenPr)) && (unread || reading === `report:${thread.id}`)) {
-      const ended = live?.open[thread.id];
-      if (ended?.idle) ready.push({ kind: "report", id: `report:${thread.id}`, thread, since: recentActivity(thread), unread, stopped: ended.stopped });
+    const toRead = finished && !lead && (thread.assistant || !thread.links.some(isOpenPr)) && (unread || reading === `report:${thread.id}`);
+    const cutOff = live?.open[thread.id]?.stopped ?? null;
+    // Until it's known how it ended, it's in progress, so a failed refresh hides nothing.
+    if (toRead && cutOff !== null) {
+      ready.push({ kind: "report", id: `report:${thread.id}`, thread, since: recentActivity(thread), unread, stopped: cutOff });
       continue;
     }
-    // An assistant is always there, so it's only listed while it's doing something, or failed.
-    if (thread.assistant && !working && thread.status !== "error") continue;
+    // An assistant is always there, so it's only listed while it's doing something, failed or has something to read.
+    if (thread.assistant && !working && thread.status !== "error" && !toRead) continue;
     const blocked = own.filter((pr) => pr.blocker);
     if (own.length && !blocked.length) continue;
     const refs = blocked.map(({ link, blocker }) => `${shortRef(link.ref, repos.get(thread.projectId) ?? null)} ${blocker}`).join(", ");
-    const [text, tone] = progressText(thread, working, refs, lead, !!live?.open[thread.id]?.stopped);
+    const [text, tone] = progressText(thread, working, refs, lead, !!cutOff);
     progress.push({ id: `progress:${thread.id}`, thread, text, tone, working, unread });
   }
   const place = new Map(projects.map((p, i) => [p.id, i]));
@@ -302,6 +306,11 @@ export function projectSummary(items: readonly { thread: Thread }[], nameOf: Nam
   const parts = shown.map(([id, n]) => `${nameOf(id)} ${n}`);
   if (rest.length) parts.push(`${rest.reduce((n, [, c]) => n + c, 0)} more in ${count(rest.length, "project")}`);
   return parts.join(" · ");
+}
+
+/** The question whose card is open: the user's `picked` one while it's there ("" is none), else the longest waiting, so answering one opens the next. */
+export function openQuestion(picked: string | null, questions: readonly { id: string }[]): string | undefined {
+  return picked === "" || questions.some((q) => q.id === picked) ? picked! : questions[0]?.id;
 }
 
 /** What a permission request is for, after the thread's title: "wants to run a command". */

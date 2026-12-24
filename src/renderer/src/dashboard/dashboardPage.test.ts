@@ -61,7 +61,7 @@ const idle = (id: string, extra: Partial<Thread> = {}) => ({ ...thread(id), stat
 const link = (n: number, checks: string, extra: object = {}) => ({ kind: "github-pr", ref: `acme/web#${n}`, url: `https://github.com/acme/web/pull/${n}`, title: `Change ${n}`, role: "implementing", state: "open", createdAt: 1, updatedAt: 1,
   pr: { checks, review: null, unresolved: 0, conflicts: false }, ...extra }) as unknown as Thread["links"][number];
 const live = (threads: Thread[] = [], stopped: string[] = []): DashboardLive =>
-  ({ since: 1, merged: {}, open: Object.fromEntries(threads.map((t) => [t.id, { idle: t.status === "idle", stopped: stopped.includes(t.id), heardBy: [] }])) });
+  ({ since: 1, merged: {}, open: Object.fromEntries(threads.map((t) => [t.id, { stopped: t.status === "idle" ? stopped.includes(t.id) : null, coordinators: [], heardBy: [] }])) });
 const page = (threads: Thread[], loaded = true) => html(createElement(DashboardPage, {
   projects: [{ id: "web", name: "web", githubRepo: "acme/web" } as never], threads, waiting: needsYou({ threads, approvals: [] }), tasks: {}, settings: null, loadRemoteImages: false, loaded, linked: null, onOpen: vi.fn(),
 }));
@@ -81,9 +81,15 @@ it("says when nothing needs the user, and when part of it couldn't be loaded", (
   expect(page([])).toContain("Nothing needs you");
   Object.assign(state, { live: null, failed: "offline" });
   const failed = page([idle("f", { status: "error", attentionAt: 1, error: "Out of memory" })]);
-  expect(failed).toMatch(/couldn&#x27;t be loaded. offline/);
+  expect(failed).toMatch(/Couldn&#x27;t check for finished work\..*offline/);
   expect(failed).toContain("Out of memory");
   expect(page([])).not.toMatch(/caught up|Nothing needs you/);
+  // A refresh that fails later, as a thread finishes.
+  Object.assign(state, { live: live([idle("a", { status: "running" })]), failed: "offline" });
+  const stale = page([idle("a", { attentionAt: 1 })]);
+  expect(stale).toContain("offline");
+  expect(stale).toContain("In progress");
+  expect(stale).not.toMatch(/caught up|Nothing needs you/);
 });
 
 it("draws each part, with a way to review a PR and read a report", () => {
@@ -98,10 +104,13 @@ it("draws each part, with a way to review a PR and read a report", () => {
 
 it("shows a report's text, or the error that ended the thread", () => {
   const context = { jiraSite: "", loadRemoteImages: false, repoOf: () => null, onOpen: vi.fn() };
-  const report = (error: string | null = null) => html(createElement(Report, { thread: idle("a", { error }), context, settle: true }));
+  const report = (error: string | null = null, status: Thread["status"] = "idle") => html(createElement(Report, { thread: idle("a", { error, status }), context, settle: true }));
   state.report = { reply: { at: 1, text: "All **done**." } };
   expect(report()).toMatch(/done/);
   expect(report()).toContain("Settle thread");
+  expect(report("Out of memory", "error")).toMatch(/Out of memory.*done/s);
+  state.report = { reply: { at: 1, text: "Done.", optional: [{ title: "Tidy the tests too?", options: ["Yes", "Later"] }] } };
+  expect(report()).toMatch(/Tidy the tests too\?.*Yes.*Later/s);
   state.report = { reply: { at: 1, text: "Nimis quit during this turn.", error: true } };
   expect(report()).toContain("Nimis quit during this turn.");
   state.report = { reply: null };

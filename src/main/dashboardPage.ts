@@ -34,10 +34,12 @@ export function lastLook(store: Pick<Store, "getValue" | "setSetting">, looking:
 
 /** See NimisApi.latestReply. */
 export function latestReply(store: Pick<Store, "listMessageEvents" | "lastTurnCutOff">, threadId: string): LatestReply | null {
-  // Newest first after sorting. Notices can follow the reply.
-  const events = store.listMessageEvents(threadId, 20).sort((a, b) => b.seq - a.seq);
-  const last = events[0];
+  const events = store.listMessageEvents(threadId, 20);
+  const last = events.at(-1);
   if (last?.event.kind === "error" && store.lastTurnCutOff(threadId)) return { at: last.at, text: last.event.text, error: true };
-  const said = events.find((e) => e.event.kind !== "error");
-  return said?.event.kind === "reply" ? { at: said.at, text: replyText(said.event, "\n\n") } : null;
+  // Notices can follow the reply.
+  const said = events.findLast((e) => e.event.kind !== "error");
+  if (said?.event.kind !== "reply") return null;
+  const optional = said.event.blocks.flatMap((b) => (b.type === "text" ? b.optionalQuestions ?? [] : []));
+  return { at: said.at, text: replyText(said.event, "\n\n"), ...(optional.length && { optional }) };
 }

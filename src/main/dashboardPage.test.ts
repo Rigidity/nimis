@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { makeProject, waitFor, withhold } from "../test/helpers";
+import { resetFakeUsage } from "../sandbox/fakeRunner";
 import { FIRST_VISIT_MS, nextLook, SAME_VISIT_MS } from "./dashboardPage";
 
 describe("nextLook", () => {
@@ -54,8 +55,9 @@ describe("the dashboard's reads", () => {
     t.backend.sendMessage(worker, "carry on", lead);
     await waitFor(() => t.backend.latestReply(worker)?.text.includes("carry on") === true && t.statusOf(worker) === "idle", "the delegated turn");
     expect(heardBy()).toEqual([lead]);
+    expect(t.backend.dashboardLive(false).open[worker].coordinators).toEqual([lead]);
     withhold(t.store, lead);
-    expect(heardBy()).toEqual([]);
+    expect(t.backend.dashboardLive(false).open[worker]).toMatchObject({ coordinators: [], heardBy: [] });
   });
 
   it("counts only a coordinator that can hear of it, and tells stopped work from finished", async () => {
@@ -66,13 +68,17 @@ describe("the dashboard's reads", () => {
     t.backend.watchThread(first, worker, ["finished"]);
     t.backend.watchThread(second, worker, ["finished"]);
     const of = (id: string) => t.backend.dashboardLive(false).open[id];
-    expect(of(worker)).toEqual({ idle: true, stopped: false, heardBy: [first, second] });
+    expect(of(worker)).toEqual({ stopped: false, coordinators: [first, second], heardBy: [first, second] });
     t.backend["queuePaused"].set(first, "Paused.");
-    expect(of(worker).heardBy).toEqual([second]);
+    expect(of(worker)).toMatchObject({ coordinators: [first, second], heardBy: [second] });
     t.backend.sendMessage(worker, "slow", second);
     await waitFor(() => t.statusOf(worker) === "running", "the slow turn");
+    expect(of(worker).stopped).toBeNull();
     await t.backend.interruptThread(worker);
     await waitFor(() => t.statusOf(worker) === "idle", "the stop");
+    expect(of(worker).stopped).toBe(true);
+    // As after a restart, which forgets what only the running app knew.
+    t.backend["lastTurnStopped"].delete(worker);
     expect(of(worker).stopped).toBe(true);
     // As a quit in the middle of a turn leaves it.
     t.store.appendEvent(second, { kind: "user", text: "more" });
@@ -83,6 +89,31 @@ describe("the dashboard's reads", () => {
     t.store.appendEvent(first, { kind: "error", text: "Paused conflict resolution." });
     expect(of(first).stopped).toBe(false);
     expect(t.backend.latestReply(first)?.text).toBe("You said: hello");
+  });
+
+  it("doesn't count on a coordinator that the usage limit has stopped", async () => {
+    resetFakeUsage();
+    const t = await makeProject();
+    const create = async () => (await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" })).id;
+    const [lead, worker] = [await create(), await create()];
+    await waitFor(() => [lead, worker].every((id) => t.statusOf(id) === "idle"), "the turns");
+    t.backend.watchThread(lead, worker, ["finished"]);
+    const heardBy = () => t.backend.dashboardLive(false).open[worker].heardBy;
+    expect(heardBy()).toEqual([lead]);
+    await t.backend.updateSettings({ usageStopPercent: 10 });
+    expect(heardBy()).toEqual([]);
+    await t.backend.updateSettings({ usageStopPercent: null });
+    expect(heardBy()).toEqual([lead]);
+  });
+
+  it("passes on what Codex asked along with its reply", async () => {
+    const t = await makeProject();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(id) === "idle", "the turn");
+    expect(t.backend.latestReply(id)).not.toHaveProperty("optional");
+    const optional = [{ title: "Tidy the tests too?", options: ["Yes", "Later"] }];
+    t.store.appendEvent(id, { kind: "reply", blocks: [{ type: "text", text: "Done.", optionalQuestions: optional }] });
+    expect(t.backend.latestReply(id)).toMatchObject({ text: "Done.", optional });
   });
 
   it("doesn't take the reply before a failed turn for its report", async () => {

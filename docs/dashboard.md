@@ -17,6 +17,8 @@ The number on the button and the sidebar row counts only **Waiting for you**. Fi
 
 A thread that was stopped, or cut off as Nimis quit, is in Ready to look at as "stopped before it finished".
 
+If the page can't check how threads ended, it says so, and threads that just finished stay in In progress until it can.
+
 A part with nothing in it isn't shown. One with more than five items groups them by project. **Waiting for you** keeps the five longest waits above its groups.
 
 **A pull request is ready** when it's open and not a draft, its checks passed or it has none, GitHub says it merges cleanly, nobody is waiting on changes or unresolved comments, and every thread working on it has stopped. Until GitHub has answered all of that once, it stays in In progress. While GitHub works out conflicts again, as it does after each merge, its last answer counts. If its thread failed or was stopped, the pull request stays there too. Pull requests that others are based on come first, then the oldest. One that's linked to several threads is listed once, for the thread doing the work.

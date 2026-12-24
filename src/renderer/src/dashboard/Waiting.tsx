@@ -6,7 +6,7 @@ import { askedBy } from "../askedBy";
 import { QuestionForm } from "../Question";
 import { timeAgoPhrase } from "../time";
 import { useKept } from "./keep";
-import { arrange, GROUP_ABOVE, type NameOf, permissionText, type WaitingItem } from "./model";
+import { arrange, GROUP_ABOVE, type NameOf, openQuestion, permissionText, type WaitingItem } from "./model";
 import { Card, Groups, Row, Section } from "./parts";
 
 /**
@@ -21,9 +21,7 @@ export function Waiting({ items, nameOf, onOpen }: {
 }) {
   const [picked, setPicked] = useKept<string | null>("waiting:open", null);
   if (!items.length) return null;
-  const questions = items.filter((i) => i.kind === "question");
-  // The user's pick while it's still there ("" is none), else the question that has waited longest: answering one opens the next.
-  const open = picked === "" || questions.some((q) => q.id === picked) ? picked : questions[0]?.id;
+  const open = openQuestion(picked, items.filter((i) => i.kind === "question"));
   const { listed, groups } = arrange(items, nameOf, GROUP_ABOVE);
   const show = (item: WaitingItem) =>
     item.kind === "question"
