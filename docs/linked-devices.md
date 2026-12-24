@@ -60,7 +60,7 @@ Click a linked computer's thread to open it. You can read its whole history, sen
 
 **Nothing you do there runs here instead.** If the computer is offline, you can't send, approve or stop anything on it, and Nimis doesn't save it for later. The exceptions are **Cancel work** under **Desktop work** and dismissed notifications, which are passed on when it's back.
 
-**If the connection drops while you send,** Nimis says it can't tell whether the message arrived. Look at the thread and its queue first, then choose **I've checked** to write again.
+**If the connection drops while you send,** Nimis says it can't tell whether the message arrived. Look at the thread and its queue first, then choose **I've checked** to send again.
 
 Some things can be done only on the thread's own computer:
 
@@ -111,17 +111,17 @@ An agent can use a linked computer's threads much like local ones. `list_threads
 | --- | --- |
 | Read a thread, its queue, tasks or changes | As here, but not an assistant's. `get_events` can't page forward with `afterSeq` |
 | Message, stop, rename, snooze or settle a thread, or stop one of its tasks | As here. `send_message` can't take `pr` |
-| Change a queue | As here, but a correction can't be edited, only withdrawn and sent again. Control of queued messages ends when either computer restarts |
+| Change a queue | As here, but a message meant to steer the current turn that ended up queued can't be edited, only withdrawn and sent again. Control of queued messages ends when either computer restarts |
 | Answer approvals and questions | As here |
 | `manage_thread` | Can't fork. Changing a worker's model follows that computer's [worker rules](agent-tools.md#choosing-workers-models), which `get_usage` here doesn't show |
 | `watch_thread` | News can take a few seconds. `finished` also reports a stop. A turn started by other watch news isn't reported, so two computers can't keep waking each other |
 | Follow up on a PR (`followPr`) | Both computers have to be online, and the worker idle |
 | `create_thread` with `device` | Uses that computer's projects, roles, worker rules and usage. Without `project`, it needs a project there with the same name, and the same GitHub repository if both have one |
 | `complete_worker` | For workers started with `create_thread`. If Nimis restarts on the worker's computer first, settle it yourself or ask an agent to |
-| `add_project` with `device` | When you ask. It clones with that computer's Git or `gh` sign-in |
+| `add_project` with `device` | When you ask. It adds a folder that's already there, or clones with that computer's Git or `gh` sign-in |
 | [Schedules](#schedules) | With `device`, or the thread's ID |
 
-Tools that aren't in this table or in the next section, such as `link`, `change_settings` and `wake_user`, work only on this computer.
+Apart from `list_threads`, tools that aren't in this table or in the next section, such as `link`, `change_settings` and `wake_user`, work only on this computer.
 
 - **Nothing falls back to this computer.** If the other one is offline or on a version without the feature, the call fails and says so. The exception is [an assignment](#handing-over-work), which waits for that computer.
 - **If the connection drops during a change** that may have arrived, Nimis doesn't try again. It tells the agent the outcome is unknown and what to check first.
@@ -136,15 +136,15 @@ An agent can start work on another computer in two ways:
 
 Before you leave assignments running:
 
-- **An assignment for a computer that's offline waits.** It starts, and can spend usage, when that computer is back. Choose **Cancel work** if you no longer want it.
-- **The same work can be started twice.** Nimis catches only an assignment made on this computer with the same prompt for the same repository. It doesn't compare differently worded ones, or those made on other computers.
+- **An assignment for a computer that's offline waits.** It normally starts, and can spend usage, when that computer is back. It doesn't if you've since sent a message to the agent that made it, or stopped, snoozed or settled that agent's thread. Choose **Cancel work** if you no longer want it.
+- **The same work can be started twice.** Nimis catches only an assignment that's still open, made on this computer with the same prompt for the same repository. It doesn't compare differently worded ones, or those made on other computers.
 - **If Nimis can't tell whether an assignment arrived,** it asks the agent to check there and doesn't start it elsewhere.
 
 ### Schedules
 
 A schedule lives on the computer that runs it, and uses that computer's clock, time zone, projects and roles. An assistant follow-up has to be on the same computer as the thread it follows.
 
-Before each run of a schedule that an agent on another computer made, Nimis checks with that agent's computer that it may still run. While that computer is offline the run waits, and several missed runs become one. Unlinking the computers ends those runs for good, even if you link them again.
+Before each run of a schedule that an agent on another computer made, Nimis checks with that agent's computer that it may still run. While that computer is offline the run waits, and several missed runs become one. Unlinking the computers ends those runs for good, even if you link them again. A follow-up you asked for that waits until a thread is idle counts as yours, so it runs without that check.
 
 ## Hide threads from other computers
 
