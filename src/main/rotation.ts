@@ -4,7 +4,7 @@
 // checklist, and recent messages quoted as history.
 
 import { agentTime, eventSentAt } from "./agentTime";
-import { isCompactCommand, replyText, shortCommit, type StoredEvent, type Thread, type ThreadChanges } from "@shared/types";
+import { importedMessage, isCompactCommand, replyText, shortCommit, type StoredEvent, type Thread, type ThreadChanges } from "@shared/types";
 import { providerLabel, type ProviderId } from "@shared/providers";
 import { HANDOFF_NOTES } from "@shared/notices";
 import { NIMIS_NOTE } from "@shared/watchNote";
@@ -51,6 +51,11 @@ const EDITED = "edited queue entry";
 // @prompt Assignment context
 function speaker({ event }: StoredEvent): string | null {
   if (event.kind === "user-answer") return "user answers to assistant questions";
+  if (event.kind === "imported") {
+    // From a transcript on disk, so it never counts as an instruction or as the user's own words here.
+    if (event.message.kind === "user") return isCompactCommand(event.message.text) ? null : "imported session history, its user (unverified)";
+    return event.message.kind === "reply" ? "imported session history, its agent" : null;
+  }
   if (event.kind === "reply" && !event.agent) return "you";
   if (event.kind !== "user" || event.welcome || event.requeued || isCompactCommand(event.text)) return null;
   if (event.fromUser) return "user";
@@ -75,9 +80,10 @@ export function recentMessages(events: Iterable<StoredEvent>, wholeAfter = Infin
     if (lines.length >= SEED_MESSAGES) break;
     const who = speaker(entry);
     if (!who) continue;
-    const text = entry.event.kind === "user-answer" ? answerHistory(entry.event) : entry.event.kind === "reply" ? replyText(entry.event) : entry.event.kind === "user" ? entry.event.text : "";
-    if (!text.trim()) continue;
     const { event } = entry;
+    const said = importedMessage(event);
+    const text = said.kind === "user-answer" ? answerHistory(said) : said.kind === "reply" ? replyText(said) : said.kind === "user" ? said.text : "";
+    if (!text.trim()) continue;
     const whole = entry.seq > wholeAfter && (event.kind === "user-answer" ||
       (event.kind === "user" && (event.delegatedBy || event.fromUser || event.directEdit)));
     const line = quote(label(entry, who), !whole && text.length > SEED_MESSAGE_CHARS ? truncate(shortQuotes(text), SEED_MESSAGE_CHARS) : text);

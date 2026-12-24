@@ -107,6 +107,8 @@ import { Autosave, useEdits } from "./settingsDraft";
 import { AutosaveStatus } from "./AutosaveStatus";
 import { FormPage, IconButton, PermissionSelect, SettingRow } from "./FormParts";
 import { SchedulesView } from "./Schedules";
+import { folderName } from "./DiskCleanup";
+import { ImportSessionButton } from "./ImportSession";
 import { SwitchProviderDialog } from "./SwitchProvider";
 import { ProjectStorageCard, ThreadStorageDialog } from "./Storage";
 import { QuestionDrafts } from "./Question";
@@ -670,6 +672,7 @@ export function App() {
             automaticReading={autoReadAllowed(attentionSettings, currentThread)}
             beads={projects.find(p => p.id === currentThread.projectId)?.beads}
             repo={projects.find((p) => p.id === currentThread.projectId)?.githubRepo ?? null}
+            projectPath={projects.find((p) => p.id === currentThread.projectId)?.path}
             titling={titling.has(view.threadId)}
             compacting={compacting.has(view.threadId)}
             approvals={threadApprovals}
@@ -877,6 +880,7 @@ const ThreadView = memo(function ThreadView({
   acknowledgeReply,
   automaticReading,
   repo,
+  projectPath,
   beads,
   titling,
   compacting,
@@ -899,6 +903,8 @@ const ThreadView = memo(function ThreadView({
   beads: Project["beads"];
   /** The project's GitHub repository, which links' refs are shown relative to. */
   repo: string | null;
+  /** The project's folder, to tell a thread that runs in another without a worktree of its own (see main/sessionImport.ts). */
+  projectPath: string | undefined;
   titling: boolean;
   /** Whether the thread's session is compacting its conversation right now. */
   compacting: boolean;
@@ -1197,7 +1203,7 @@ const ThreadView = memo(function ThreadView({
             ) : (
               <span className="flex items-center gap-1.5" title={thread.cwd}>
                 <HardDrive />
-                {thread.projectId === NO_PROJECT ? "No project" : "Project folder"}
+                {thread.projectId === NO_PROJECT ? "No project" : !projectPath || thread.cwd === projectPath ? "Project folder" : folderName(thread.cwd)}
               </span>
             )}
             {changeTotals && changeTotals.files > 0 && (
@@ -1942,6 +1948,9 @@ function NewThread({
             <><Kbd>↩</Kbd> to start, <Kbd>⇧</Kbd> <Kbd>↩</Kbd> for a new line</>
           )}
         </p>
+        {!fork && project.id !== NO_PROJECT && settings.providers.includes("claude") && (
+          <ImportSessionButton project={project} disabled={submitting} upsertThread={upsertThread} onImported={(t) => onCreated(t, true)} />
+        )}
       </div>
     </div>
   );

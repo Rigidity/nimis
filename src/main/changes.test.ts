@@ -38,6 +38,15 @@ describe("changesBase", () => {
     expect(committed.map((f) => f.path)).toEqual(["mine.txt"]);
   });
 
+  it("finds the remote's default branch when the clone doesn't record it, whatever the remote is called", async () => {
+    const t = await worktree();
+    const commit = sh(t.path, "rev-parse", "HEAD");
+    sh(t.clone, "remote", "set-head", "origin", "--delete");
+    expect(await changesBase(t.clone, t.path)).toEqual({ ref: "origin/main", commit });
+    sh(t.clone, "remote", "rename", "origin", "upstream");
+    expect(await changesBase(t.clone, t.path)).toEqual({ ref: "upstream/main", commit });
+  });
+
   it("uses the main checkout's branch when there's no remote", async () => {
     const t = await makeProject();
     const path = join(t.dir, "wt");
@@ -92,6 +101,30 @@ describe("listChanges", () => {
     const changes = await listChanges(t.path, middle);
     expect(changes.committed).toEqual([{ path: "moved.txt", oldPath: "long.txt", status: "renamed", added: 0, removed: 0 }]);
     expect((await listChanges(t.path, base)).committed).toEqual([{ path: "moved.txt", oldPath: null, status: "added", added: 8, removed: 0 }]);
+  });
+
+  it("keeps each file's counts with it among renames, binary files and odd names", async () => {
+    const t = await worktree();
+    const lines = "1\n2\n3\n4\n5\n6\n7\n8\n";
+    for (const [name, text] of [["b.txt", lines], [":c d.txt", "x\n"], ["tab\tname", "x\n"], ["gone.txt", "x\ny\n"], ["z.bin", "\0"]]) writeFileSync(join(t.path, name), text);
+    sh(t.path, "add", "-A");
+    sh(t.path, "commit", "-qm", "Files");
+    const base = sh(t.path, "rev-parse", "HEAD");
+    renameSync(join(t.path, "b.txt"), join(t.path, "a.txt"));
+    writeFileSync(join(t.path, "a.txt"), `${lines}9\n`);
+    writeFileSync(join(t.path, ":c d.txt"), "x\ny\nz\n");
+    writeFileSync(join(t.path, "tab\tname"), "y\n");
+    rmSync(join(t.path, "gone.txt"));
+    writeFileSync(join(t.path, "z.bin"), "\0\0");
+    sh(t.path, "add", "-A");
+    sh(t.path, "commit", "-qm", "Change them");
+    expect((await listChanges(t.path, base)).committed).toEqual([
+      { path: ":c d.txt", oldPath: null, status: "modified", added: 2, removed: 0 },
+      { path: "a.txt", oldPath: "b.txt", status: "renamed", added: 1, removed: 0 },
+      { path: "gone.txt", oldPath: null, status: "deleted", added: 0, removed: 2 },
+      { path: "tab\tname", oldPath: null, status: "modified", added: 1, removed: 1 },
+      { path: "z.bin", oldPath: null, status: "modified", added: null, removed: null },
+    ]);
   });
 
   it("lists only uncommitted changes without a base, and caps untracked files", async () => {

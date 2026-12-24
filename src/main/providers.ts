@@ -1,11 +1,11 @@
 // Picks each provider's implementation of what the backend needs: a thread's session, reading a
 // session's transcript, and one-shot calls such as naming threads.
 
-import { forkSession } from "@anthropic-ai/claude-agent-sdk";
 import type { Thread } from "@shared/types";
 import type { ForkPoint } from "@shared/forks";
 import type { ProviderId } from "@shared/providers";
 import { ClaudeRunner, readClaudeTranscript } from "./claude/runner";
+import { copyClaudeSession } from "./claude/sessions";
 import { askClaudeSide } from "./claude/side";
 import { ClaudeTitler } from "./claude/titler";
 import { readClaudeUsage } from "./claude/usageReader";
@@ -45,7 +45,7 @@ export async function readTranscript(thread: Pick<Thread, "provider" | "sessionI
 export async function forkSessionAt(provider: ProviderId, cwd: string, at: Pick<ForkPoint, "sessionId" | "uuid" | "codexTurnId">): Promise<string> {
   switch (provider) {
     case "claude":
-      return (await forkSession(at.sessionId, { dir: cwd, upToMessageId: at.uuid })).sessionId;
+      return copyClaudeSession(at.sessionId, cwd, at.uuid);
     case "codex":
       return forkCodexSession(cwd, at);
   }

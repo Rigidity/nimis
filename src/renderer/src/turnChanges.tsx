@@ -78,12 +78,12 @@ export function TurnOptions({ turns, picked }: { turns: TurnChanges[] | undefine
 
 /** What a turn's changes take in, since Nimis compares the folder before and after. */
 export function turnScope(turn: Pick<TurnChanges, "since" | "reopened">, local: boolean): string {
-  if (turn.since === "rollback") return `What rolling back changed in the ${local ? "project folder" : "worktree"}.`;
+  if (turn.since === "rollback") return `What rolling back changed in the ${local ? "folder" : "worktree"}.`;
   const [from, more] = turn.since === "last-turn" ? ["since an earlier turn", " This can include changes from earlier turns, and any made between them."]
     : turn.since === "resumed" ? ["since this turn first started, including while Nimis was closed", ""]
     : turn.since === "commit" ? ["since the last commit before this turn", " This includes uncommitted work from before it."]
     : ["while this turn ran", ""];
-  return `Everything that changed in the ${local ? "project folder" : "worktree"} ${from}${turn.reopened ? ", up to when Nimis opened again" : ""}.${more} Nimis can’t tell the agent’s edits from yours or another thread’s.`;
+  return `Everything that changed in the ${local ? "folder" : "worktree"} ${from}${turn.reopened ? ", up to when Nimis opened again" : ""}.${more} Nimis can’t tell the agent’s edits from yours or another thread’s.`;
 }
 
 /** Opens what a turn changed; nothing for a turn that changed no files. */

@@ -2,7 +2,7 @@
 
 import { ownWords, type MessageRef, refTime, USER_AUTHOR } from "@shared/messageRefs";
 import { agentName } from "@shared/providers";
-import { replyText, type StoredEvent } from "@shared/types";
+import { importedMessage, replyText, type StoredEvent } from "@shared/types";
 import { describeInput } from "./turnTrigger";
 
 /** The agent that wrote the reply at `seq`: `current` unless the thread has moved between providers since. */
@@ -22,12 +22,13 @@ export function quoteMessage(
 ): MessageRef | null {
   const stored = events.find((e) => e.seq === seq);
   if (!stored) return null;
-  const { event } = stored;
+  const event = importedMessage(stored.event);
   const ref = { threadId, title, seq };
   if (event.kind === "reply") {
     return { ...ref, author: agentAt(events, seq, agent), sent: refTime(stored.at), text: ownWords(selected ?? replyText(event, "\n\n")) };
   }
   if (event.kind !== "user") return null;
+  if (event !== stored.event) return { ...ref, author: "the imported session", sent: refTime(stored.at), text: ownWords(selected ?? event.text) };
   const card = describeInput(event);
   const own = event.fromUser || event.directEdit;
   const text = ownWords(selected ?? (card?.kind === "message" ? card.body : event.text)) || `Attached: ${event.attachments?.map((a) => a.name).join(", ")}`;
