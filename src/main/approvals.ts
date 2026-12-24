@@ -399,7 +399,7 @@ export class Approvals {
       // @endprompt
       ...(userReason && { userReason }),
     });
-    this.host.emit({ type: "approval-resolved", id, threadId });
+    this.host.emit({ type: "approval-resolved", id, threadId, answered: by !== false });
     // Keep a deferred decision attached to a still pending request in this thread.
     if (this.waiting(threadId)) this.host.attention().nextDecision(threadId, id);
     // A background sub-agent can ask after the turn that started it has ended; then nothing is running.

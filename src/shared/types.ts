@@ -2023,7 +2023,8 @@ export type BackendEvent =
   | { type: "assistant-settings-changed"; threadId: string }
   /** An assistant's checklist or its watches on linked Macs changed (see getAssistantTracking). */
   | { type: "assistant-tracking-changed"; threadId: string }
-  | { type: "approval-resolved"; id: string; threadId: string }
+  /** `answered`: by the user or a watching thread's agent, rather than cancelled. */
+  | { type: "approval-resolved"; id: string; threadId: string; answered?: boolean }
   /** The thread's session's tasks that are running now (not persisted). */
   | ({ type: "tasks-changed"; threadId: string } & LiveTasks)
   | { type: "projects-changed" }

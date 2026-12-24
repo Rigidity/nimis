@@ -7612,6 +7612,7 @@ export class Backend {
       settings: () => this.getSettings(),
       schedules: () => this.listSchedules(),
       now: () => this.now(),
+      quitting: () => this.quitting,
       deleting: (id) => this.deleting.has(id),
       freeing: (id) => this.freeing.has(id),
       hasRunner: (id) => this.runners.has(id),

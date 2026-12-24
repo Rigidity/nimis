@@ -10,7 +10,8 @@ import { FakeSpeech } from "../sandbox/fakeSpeech";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { holdNextTurn, makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
 import { watchNoteLines } from "@shared/watchNote";
-import type { Thread, ThreadEvent } from "@shared/types";
+import { rollbackPoints } from "@shared/rollback";
+import { isBusy, type Thread, type ThreadEvent } from "@shared/types";
 import { nimisMcp, type NimisToolName } from "./mcp";
 import { addToWatchNote, WATCH_EVENTS, type WatchNews, watchLine, watchReport, watchNote } from "./watches";
 import { describeInput } from "../renderer/src/turnTrigger";
@@ -72,6 +73,96 @@ describe("direct turns on watched threads", () => {
     await t.backend.sendQueuedMessage(t.backend.getQueue(worker).items[0].id, "steer");
     await waitFor(() => t.notes(t.self).join("").includes("private steer"), "steered reply");
     expect(t.notes(assistant)).toEqual([]);
+  });
+
+  describe("a report held while the assistant is snoozed", () => {
+    /** An assistant snoozed while its assignment ran, with the report on it held. */
+    async function heldReport(assignment: string, mode?: Thread["permissionMode"]) {
+      const t = await watchedWorker(undefined, mode);
+      t.backend.unwatchThread(t.self, t.worker);
+      t.send(assignment, false);
+      await waitFor(() => t.statusOf(t.worker) === "running", "the assignment");
+      t.backend.snoozeThread(t.assistant, 60);
+      const held = () => t.backend["watchDelivery"]["heldNews"].filter(row => row.watcher === t.assistant);
+      await waitFor(() => held().length === 1 && !isBusy(t.statusOf(t.worker)!), "the held report");
+      const wake = async () => {
+        t.backend.unsnoozeThread(t.assistant);
+        await waitFor(() => t.notes(t.assistant).length > 0, "the note on waking");
+        await sleep(100);
+        expect(held()).toEqual([]);
+        return t.notes(t.assistant);
+      };
+      return { ...t, held, wake };
+    }
+
+    it.each([["slow work", "finished"], ["slow apierror", "failed"]])("reaches it though the user wrote to the worker meanwhile (%s)", async (assignment, outcome) => {
+      const t = await heldReport(assignment);
+      const [{ line }] = t.held();
+      expect(line).toContain(outcome);
+      const turns = t.results(t.worker).length;
+      t.send("private note", true);
+      await waitFor(() => t.results(t.worker).length > turns && t.idle(t.worker), "the user's turn");
+      expect(await t.wake()).toEqual([watchNote([line])]);
+      t.backend.shutdown();
+    });
+
+    it("reaches it while the worker is still on the user's message", async () => {
+      const t = await heldReport("slow work");
+      const [{ line }] = t.held();
+      const release = holdNextTurn(t.runners[t.runnerThreads.findLastIndex(({ id }) => id === t.worker)]);
+      t.send("private note", true);
+      await waitFor(() => t.statusOf(t.worker) === "running", "the user's turn");
+      expect(await t.wake()).toEqual([watchNote([line])]);
+      release();
+      await waitFor(() => t.idle(t.worker), "the user's turn to end");
+      await sleep(100);
+      expect(t.notes(t.assistant)).toHaveLength(1);
+      t.backend.shutdown();
+    });
+
+    it("gives way to the report on a later assignment", async () => {
+      const t = await heldReport("slow work");
+      const turns = t.results(t.worker).length;
+      t.send("private note", true);
+      await waitFor(() => t.results(t.worker).length > turns && t.idle(t.worker), "the user's turn");
+      t.send("second assignment", false);
+      await waitFor(() => t.held()[0]?.line.includes("second assignment"), "the later report");
+      const notes = await t.wake();
+      expect(notes).toHaveLength(1);
+      expect(notes[0]).toContain("second assignment");
+      expect(notes[0]).not.toContain("slow work");
+      t.backend.shutdown();
+    });
+
+    it("isn't sent once the work it's about was rolled back", async () => {
+      const t = await heldReport("slow work");
+      const { rollbacks } = t.backend;
+      const seq = rollbackPoints(t.backend.getEvents(t.worker), "claude")[0].seq;
+      const preview = await rollbacks.preview(t.worker, seq);
+      await rollbacks.run(t.worker, seq, preview.blocked === null ? preview.state : "");
+      const turns = t.results(t.worker).length;
+      t.send("private note", true);
+      await waitFor(() => t.results(t.worker).length > turns && t.idle(t.worker), "the user's turn");
+      t.backend.unsnoozeThread(t.assistant);
+      await waitFor(() => !t.held().length, "the wake");
+      await sleep(100);
+      expect(t.notes(t.assistant)).toEqual([]);
+      t.backend.shutdown();
+    });
+
+    it("isn't sent while a later assignment is running", async () => {
+      const t = await heldReport("slow work");
+      const release = holdNextTurn(t.runners[t.runnerThreads.findLastIndex(({ id }) => id === t.worker)]);
+      t.send("second assignment", false);
+      await waitFor(() => t.statusOf(t.worker) === "running", "the later assignment");
+      t.backend.unsnoozeThread(t.assistant);
+      await sleep(200);
+      expect(t.notes(t.assistant)).toEqual([]);
+      release();
+      await waitFor(() => t.notes(t.assistant).length === 1, "the later report");
+      expect(t.notes(t.assistant)[0]).toContain("second assignment");
+      t.backend.shutdown();
+    });
   });
 
   it("recovers an interrupted direct report even after an intervening assignment", async () => {

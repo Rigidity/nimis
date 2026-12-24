@@ -3423,6 +3423,13 @@ export class Store {
     return undefined;
   }
 
+  /** What the thread was sent after `seq`, less what a rollback undid, or null if one undid `seq` itself. */
+  inputsSince(threadId: string, seq: number): Extract<ThreadEvent, { kind: "user" }>[] | null {
+    if (this.undone(threadId).some((r) => seq > r.after && seq < r.before)) return null;
+    return this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND seq > ? AND json_extract(json, '$.kind') = 'user'${this.notUndone(threadId)}
+      ORDER BY seq`).all(threadId, seq).map((row) => JSON.parse(String(row.json)));
+  }
+
   /** Most recent human input in the pending batch or last answered group.
    * Queued inputs enter the log only at dispatch. Follow recovery notes back
    * to their original inputs for watch routing only, never for grants. */

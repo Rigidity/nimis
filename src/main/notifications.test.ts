@@ -236,6 +236,34 @@ describe("notifications", () => {
     expect(t.open()).toEqual([]);
   });
 
+  it("an answer to the only approval notifies nothing more with previews off", async () => {
+    const t = await withNotifier();
+    await t.backend.updateSettings({ alertPreview: false });
+    const created = await thread(t, "slow", "bypassPermissions");
+    await waitFor(() => t.runners.length === 1 && t.statusOf(created.id) === "running", "the turn to start");
+    const { hooks } = t.runners[0] as unknown as { hooks: RunnerHooks };
+    void hooks.requestApproval("Bash", { command: "ls" }, "toolu_ls", undefined, new AbortController().signal);
+    expect(t.shown).toHaveLength(1);
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+    expect(t.shown).toHaveLength(1);
+    expect(t.open()).toEqual([]);
+  });
+
+  it("several approvals at once: a watching thread's answer to one notifies the next", async () => {
+    const t = await withNotifier();
+    const lead = await thread(t, "hello", "bypassPermissions");
+    await waitFor(() => t.statusOf(lead.id) === "idle", "the lead's turn");
+    const worker = await thread(t, "slow", "bypassPermissions");
+    t.backend.watchThread(lead.id, worker.id, ["needs-input"]);
+    await waitFor(() => t.runners.length === 2 && t.statusOf(worker.id) === "running", "the turn to start");
+    const { hooks } = t.runners[1] as unknown as { hooks: RunnerHooks };
+    const before = t.shown.length;
+    for (const command of ["ls", "git push"]) void hooks.requestApproval("Bash", { command }, `toolu_${command}`, undefined, new AbortController().signal);
+    expect(t.shown.slice(before).map((n) => [n.spec.body, n.open])).toEqual([["ls", true]]);
+    await t.backend.answerForThread(lead.id, worker.id, t.backend.pendingApprovals()[0].id, { allow: true });
+    expect(t.shown.slice(before).map((n) => [n.spec.body, n.open])).toEqual([["ls", false], ["git push", true]]);
+  });
+
   it("snoozing or settling a thread takes its notification away", async () => {
     const t = await withNotifier();
     const a = await thread(t, "hello", "bypassPermissions");
@@ -344,7 +372,7 @@ function stubNotifier(thread: Partial<Thread> = {}, alertPreview = true) {
       answered.push([id, allow]);
       state.pending = state.pending.filter((a) => a.id !== id);
       if (state.pending.length === 0) state.thread = { ...state.thread, status: "running" };
-      notifier.handle({ type: "approval-resolved", id, threadId: "t" });
+      notifier.handle({ type: "approval-resolved", id, threadId: "t", answered: true });
     },
     openThread: (id) => opened.push(id),
   });

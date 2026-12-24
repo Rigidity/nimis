@@ -123,9 +123,6 @@ export function describeApproval(request: ApprovalRequest): { subtitle: string; 
 export class Notifier {
   /** Each thread's notification, and the approval it asks about, if it's an approval's. */
   private shown = new Map<string, { notification: ShownNotification; hidden: boolean; approvalId: string | null; members?: AlertMembers }>();
-  /** The approval being answered from its notification right now. */
-  private answering: string | null = null;
-
   /** The assistant's finished turns waiting for their headline, by thread. */
   private waiting = new Map<string, symbol>();
   /** Threads in a turn that quiet hours hold, or whose end isn't known yet. */
@@ -169,10 +166,10 @@ export class Notifier {
         }
         if (this.shown.get(event.threadId)?.approvalId !== event.id) break;
         this.clear(event.threadId);
-        // Several approvals at once start the thread needing the user only once, so once the user answers
-        // one from its notification, the next one waiting gets a notification of its own. Not when it was
+        // Several approvals at once start the thread needing the user only once, so once the user or a
+        // watching thread answers one, the next one waiting gets a notification of its own. Not when it was
         // cancelled: a thread that's stopped or deleted declines its approvals one after another.
-        if (event.id === this.answering) this.notify(event.threadId, "approval");
+        if (event.answered && this.host.pendingApprovals().some(a => a.threadId === event.threadId)) this.notify(event.threadId, "approval");
         break;
       case "thread-updated": {
         const { thread } = event;
@@ -227,15 +224,6 @@ export class Notifier {
     this.notify(threadId, "finished", undefined, undefined, { ...thread, headline });
   }
 
-  private answer(approvalId: string, allow: boolean): void {
-    this.answering = approvalId;
-    try {
-      this.host.resolveApproval(approvalId, allow);
-    } finally {
-      this.answering = null;
-    }
-  }
-
   private dismiss(id: string, stamp?: string, members?: AlertMembers) {
     if (!members) return this.host.dismissed?.(id, stamp);
     for (const member of members) this.host.dismissed?.(member.threadId, member.stamp, true);
@@ -264,10 +252,10 @@ export class Notifier {
       approvalId = approval.id;
       const described = describeApproval(approval);
       ({ subtitle, body } = described);
-      const deny = { label: "Deny", run: () => this.answer(approval.id, false) };
+      const deny = { label: "Deny", run: () => this.host.resolveApproval(approval.id, false) };
       // A question is answered in nimis, where its options are.
       if (approval.assistantProposal || questionsIn(approval.toolName, approval.input)) actions = [open];
-      else actions = described.whole ? [{ label: "Allow", run: () => this.answer(approval.id, true) }, deny] : [deny, open];
+      else actions = described.whole ? [{ label: "Allow", run: () => this.host.resolveApproval(approval.id, true) }, deny] : [deny, open];
     } else {
       body = attentionBody(reason, thread);
       actions = [open];

@@ -3966,6 +3966,129 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
+  it.each([false, true])("settles a thread for a PR merged during a turn that a restart cut off, once it's resumed and done (snoozed %s)", async (snoozed) => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    await t.backend.refreshLinks();
+    holdNextTurn(t.runners.at(-1)!);
+    t.backend.sendMessage(id, "work");
+    await waitFor(() => t.statusOf(id) === "running", "the turn");
+    if (snoozed) t.backend.snoozeThread(id, 60);
+    t.github.setState("acme/app", t.pr(id).number, "merged");
+    await t.backend.refreshLinks();
+    expect(t.link(id, t.pr(id).ref)?.state).toBe("merged");
+    await t.backend.shutdown();
+
+    const next = await makeBackend(t.dir, { github: t.github });
+    const settled = () => next.thread(id)!.settledAt !== null;
+    // Still to be resumed: it isn't done yet.
+    await next.backend.refreshLinks();
+    expect(settled()).toBe(false);
+    await next.backend.resumeInterrupted();
+    if (snoozed) {
+      await waitFor(() => next.statusOf(id) === "idle", "the resumed turn");
+      expect(settled()).toBe(false);
+      next.backend.unsnoozeThread(id);
+    }
+    await waitFor(settled, "the thread to settle");
+    expect(next.eventKinds(id).filter((kind) => kind === "auto-settled")).toHaveLength(1);
+    next.backend.shutdown();
+  });
+
+  it("doesn't settle a thread as Nimis quits, with a sub-agent's approval still open", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    await t.backend.refreshLinks();
+    t.backend["trackTask"](id, { kind: "task", change: "started", taskId: "job", background: true });
+    const { hooks } = t.runners.at(-1) as unknown as { hooks: RunnerHooks };
+    void hooks.requestApproval("Bash", { command: "ls" }, "toolu_ls", undefined, new AbortController().signal);
+    expect(t.statusOf(id)).toBe("awaiting-approval");
+    t.github.setState("acme/app", t.pr(id).number, "merged");
+    await t.backend.refreshLinks();
+    await t.backend.shutdown();
+    const next = await makeBackend(t.dir, { github: t.github });
+    expect(next.thread(id)!.settledAt).toBeNull();
+    expect(next.eventKinds(id)).not.toContain("auto-settled");
+    next.backend.shutdown();
+  });
+
+  it("settles a thread whose PR was merged after a notice about its conflicts", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    await t.backend.refreshLinks();
+    const { ref, number } = t.pr(id);
+    t.github.setStatus("acme/app", number, { conflicts: true });
+    await t.backend.refreshLinks();
+    expect(t.backend.getEvents(id).at(-1)!.event).toMatchObject({ kind: "error", text: expect.stringContaining(`Paused conflict resolution for ${ref}`) });
+    t.github.setState("acme/app", number, "merged");
+    await t.backend.refreshLinks();
+    expect(t.thread(id)!.settledAt).not.toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("doesn't settle a stopped thread after a restart once its queued message is removed", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    await t.backend.refreshLinks();
+    t.backend.sendMessage(id, "slow");
+    await waitFor(() => t.statusOf(id) === "running", "the turn");
+    t.backend.sendMessage(id, "next");
+    await t.backend.interruptThread(id);
+    await waitFor(() => t.statusOf(id) === "idle", "the stop");
+    // Seen merged after the stop: the queued message is all that keeps it from being checked.
+    t.github.setState("acme/app", t.pr(id).number, "merged");
+    await t.backend.refreshLinks();
+    await t.backend.shutdown();
+    const next = await makeBackend(t.dir, { github: t.github });
+    next.backend.removeQueuedMessage(next.backend.getQueue(id).items[0].id);
+    await next.backend.refreshLinks();
+    expect(next.thread(id)!.settledAt).toBeNull();
+    next.backend.shutdown();
+  });
+
+  it.each([true, false])("asks GitHub again after a restart before settling a thread for a closed PR (reopened %s)", async (reopened) => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    // With automatic linking off, only the PR's own number is asked about.
+    await t.backend.updateSettings({ autoLink: false });
+    await t.backend.refreshLinks();
+    holdNextTurn(t.runners.at(-1)!);
+    t.backend.sendMessage(id, "work");
+    await waitFor(() => t.statusOf(id) === "running", "the turn");
+    const { ref, number } = t.pr(id);
+    t.github.setState("acme/app", number, "closed");
+    await t.backend.refreshLinks();
+    expect(t.link(id, ref)?.state).toBe("closed");
+    await t.backend.shutdown();
+    if (reopened) t.github.setState("acme/app", number, "open");
+    const next = await makeBackend(t.dir, { github: t.github });
+    await next.backend.resumeInterrupted();
+    await waitFor(() => next.statusOf(id) === "idle", "the resumed turn");
+    await next.backend.refreshLinks();
+    expect(next.thread(id)!.settledAt === null).toBe(reopened);
+    next.backend.shutdown();
+  });
+
+  it("doesn't settle a thread after a restart for a merge it was no longer waiting on", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    await t.backend.refreshLinks();
+    const release = holdNextTurn(t.runners.at(-1)!);
+    t.backend.sendMessage(id, "work");
+    await waitFor(() => t.statusOf(id) === "running", "the turn");
+    t.github.setState("acme/app", t.pr(id).number, "merged");
+    await t.backend.refreshLinks();
+    // Stopped by the user: it needs a look.
+    await t.backend.interruptThread(id);
+    release();
+    await waitFor(() => t.statusOf(id) === "idle", "the stop");
+    await t.backend.shutdown();
+    const next = await makeBackend(t.dir, { github: t.github });
+    await next.backend.refreshLinks();
+    expect(next.thread(id)!.settledAt).toBeNull();
+    next.backend.shutdown();
+  });
+
   it("settles a thread taken back from settled for a merge seen after that, as when a reply merges it", async () => {
     const t = await ghProject();
     const id = await t.start("openpr");
