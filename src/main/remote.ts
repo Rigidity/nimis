@@ -805,7 +805,7 @@ export class RemoteAccess {
         const result = await fn(action) as import("@shared/desktop").DesktopResponse;
         if (result.state) {
           const clean = (s: import("@shared/desktop").DesktopState) => {
-            const { localName, lastUsed, checkRemovals, sharing, directory, known, peers, pending, joining, inviteId, inviteExpires, ...safe } = s;
+            const { localName, lastUsed, checkRemovals, sharing, directory, directoryKey, known, peers, pending, joining, inviteId, inviteExpires, ...safe } = s;
             return safe;
           };
           return { state: { ...clean(result.state), peers: result.state.peers?.map(clean) } };
