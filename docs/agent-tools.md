@@ -52,7 +52,7 @@ You can answer any request in Nimis, and nearly all of them from a paired phone.
 | Any of those checks in another mode | No |
 | A schedule change or a relaunch of Nimis | No |
 | A limit your organization set, or a call that needs you in person | No |
-| A change to another thread's build slot, or to when GitHub updates arrive | No |
+| Moving a build slot request to the front, releasing another thread's slot, or holding GitHub updates | No |
 | A proposed worker role | No |
 | A proposed assistant change, or anything the assistant itself asks | No, and it can't deny it either |
 
@@ -77,7 +77,7 @@ The other requests in the table ignore this setting.
 | Find threads and projects | `current_thread`, `list_threads`, `get_thread`, `list_projects` | |
 | [Read a thread](#reading-other-threads) | `get_events`, `search_thread`, `read_message`, `get_queue`, `list_tasks`, `get_changes`, `get_diff` | Only an assistant's messages, not its queue, tasks or changes |
 | Read a project's code | `search_code`, `read_code`, `git_log` | The remote default branch, as last fetched |
-| [Start and message threads](#starting-and-steering-threads) | `create_thread`, `send_message`, `watch_thread`, `unwatch_thread` | Up to the thread's own permission mode |
+| [Start and message threads](#starting-and-steering-threads) | `create_thread`, `send_message`, `watch_thread`, `unwatch_thread` | New threads get at most the agent's own permission mode |
 | Stop work | `interrupt_thread`, `stop_task` | Another thread's background task: when you ask |
 | Change a queue | `edit_queued`, `remove_queued`, `move_queued`, `resume_queue` | Its own messages and pauses. Others: when you ask |
 | Answer requests | `answer_approval`, `answer_question` | See [who can approve what](#who-can-approve-what) |
@@ -88,7 +88,7 @@ The other requests in the table ignore this setting.
 | Link issues and PRs | `link`, `unlink`, `set_link_role`, `record_pr_outcome` | This computer only |
 | Work on a linked computer | `desktop_work`, `manage_desktop_work` | See [linked computers](linked-devices.md#agents-and-paired-threads) |
 | [Schedule work](#schedules) | `list_schedules`, `preview_schedule`, `create_schedule`, `update_schedule`, `set_schedule_paused`, `run_schedule_now`, `delete_schedule` | Its own schedules. Others: when you ask |
-| [Take turns at builds](#build-slots) | `request_slot`, `release_slot`, `list_slots`, `prioritize_slot` | Outside Bypass, changing another thread's slot asks you, unless you asked for it |
+| [Take turns at builds](#build-slots) | `request_slot`, `release_slot`, `list_slots`, `prioritize_slot` | Outside Bypass, moving a request to the front or releasing another thread's slot asks you, unless you asked for it |
 | Track tasks | `list_checklist`, `edit_checklist` | Its own [checklist](assistant.md#checklists-and-thread-instructions) only |
 | [Beads tasks](beads.md) | `list_beads`, `show_bead`, `link_bead`, `change_bead` | Offered only where the project's Beads access allows |
 | Reach you | `notify_user`, [`wake_user`](assistant.md#wake-up-alarms) | Needs phone notifications or wake-up alarms set up |
