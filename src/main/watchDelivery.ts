@@ -566,9 +566,12 @@ export class WatchDelivery {
     if (!batch.threads.size) this.takeWatchBatch(watcherId);
   }
 
-  /** The first routine item sets the deadline. Urgent news brings the whole batch forward. */
-  tellWatchers(threadId: string, news: WatchNews, except?: string, assistantOnly = false, durable = false): void {
-    if ((this.host.launching() && !durable) || this.host.quitting()) return;
+  /**
+   * The first routine item sets the deadline. Urgent news brings the whole batch forward. `except` hear nothing: they know.
+   * Returns who is told now, without those it's held for.
+   */
+  tellWatchers(threadId: string, news: WatchNews, except?: ReadonlySet<string | undefined>, assistantOnly = false, durable = false): string[] {
+    if ((this.host.launching() && !durable) || this.host.quitting()) return [];
     // Watchers on paired desktops fetch PR news (see Desktops.remotePrNews).
     const unrepaired = news.kind === "pr" && news.unrepaired;
     // They heard of the conflict itself, unless they follow the pull request.
@@ -584,7 +587,7 @@ export class WatchDelivery {
     // PR changes are independent of whoever sent the last message.
     const snoozed = new Set<string>();
     const watchers = this.store.watchersOf(threadId, true).filter(({ threadId: id, events }) => {
-      if (id === except || !events.includes(event)) return false;
+      if (except?.has(id) || !events.includes(event)) return false;
       const watcher = this.host.eligibleWatcher(id);
       if (!watcher) return false;
       if (watcher.snoozedUntil !== null) snoozed.add(id);
@@ -593,10 +596,11 @@ export class WatchDelivery {
       if (news.kind === "finished" && this.host.reportOrigin(threadId)?.announced) return false;
       return !this.host.directTurn(threadId, news);
     });
-    if (!watchers.length) return;
+    if (!watchers.length) return [];
     const thread = this.store.getThread(threadId);
-    if (!thread || thread.assistant) return;
-    if (thread.settledAt !== null && !("settled" in news && news.settled)) return;
+    if (!thread || thread.assistant) return [];
+    if (thread.settledAt !== null && !("settled" in news && news.settled)) return [];
+    const told: string[] = [];
     const urgent = event === "needs-input" || event === "failed" || (news.kind === "pr" && news.change !== "merged" && news.change !== "closed");
     const source = "head" in news ? `${event}:${news.ref.toLowerCase()}` : news.kind === "pr" ? news.ref : "approvalId" in news ? news.approvalId : "turn";
     const key = news.kind === "pr" ? (news.conflictLimit ? "conflict-limit" : news.change) : "approvalId" in news ? news.kind : watchDigest(JSON.stringify(news));
@@ -626,6 +630,7 @@ export class WatchDelivery {
         this.hold(watcherId, threadId, item);
         continue;
       }
+      told.push(watcherId);
       let batch = this.watchNews.get(watcherId);
       if (!batch) {
         batch = { threads: new Map() };
@@ -655,6 +660,7 @@ export class WatchDelivery {
         batch.timer = setTimeout(() => this.sendWatchNews(watcherId), this.host.batchMs());
       }
     }
+    return told;
   }
 
   private takeWatchBatch(watcherId: string) {

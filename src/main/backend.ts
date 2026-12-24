@@ -364,6 +364,12 @@ const PARTIAL_INTERVAL_MS = 50;
  */
 const OWN_TURN_WAIT_MS = 30_000;
 
+/**
+ * How long a finished thread's watchers wait for a command it left in the background. A build ends, and
+ * is best told of with its result; a server doesn't, so after this they hear that the thread finished.
+ */
+const BACKGROUND_COMMAND_WAIT_MS = 5 * 60_000;
+
 const QUIT_MID_TURN = "Nimis quit during this turn.";
 const QUIT_WITH_TASKS = "Nimis quit while this thread's background tasks were running, which ended them.";
 
@@ -482,6 +488,8 @@ export interface BackendOptions {
   resumeGapMs?: number;
   /** Overrides OWN_TURN_WAIT_MS; tests use a short wait. */
   ownTurnWaitMs?: number;
+  /** Overrides BACKGROUND_COMMAND_WAIT_MS; tests use a short wait. */
+  backgroundCommandWaitMs?: number;
   /** How long a new thread's fetch may take. */
   baseFetchMs?: number;
   /** How long to wait before each new try at sending a briefing to the phone. */
@@ -623,6 +631,19 @@ interface Task {
   active: boolean;
   backgrounded: boolean;
   parent: string | null;
+}
+
+/** What's known of a thread's turn for its reports. Each turn has its own. */
+interface ReportOrigin {
+  directAt: number | null;
+  fromUpdates?: boolean;
+  /** Its assistant was told. */
+  announced?: true;
+  after?: number;
+  /** The watchers told how it ended while work it left in the background ran on. */
+  told?: string[];
+  /** That went to every watcher, though a command still ran (see waitForCommand). */
+  commandReported?: true;
 }
 
 /** Whether a task runs in the background: itself, or started (however deep) by one that does. */
@@ -985,7 +1006,9 @@ export class Backend {
   /** Whether only GitHub updates led to the watchers (see Task.active) that ended since the last turn, whose end can start one. */
   private endedWatchers = new Map<string, boolean>();
   /** `fromUpdates` is set for a turn the session starts by itself, which no message says it of. */
-  private reportOrigins = new Map<string, { directAt: number | null; fromUpdates?: boolean; announced?: true; after?: number }>();
+  private reportOrigins = new Map<string, ReportOrigin>();
+  /** Finished threads whose watchers wait for a command it left running (see waitForCommand), with the turn they wait to hear of. */
+  private commandWaits = new Map<string, { origin: ReportOrigin; timer: ReturnType<typeof setTimeout> }>();
   /**
    * Threads with a result that isn't only about updates and hasn't alerted yet: its turn just ended,
    * background work still runs, or it came during another turn. The next alert about a result covers it.
@@ -5967,7 +5990,8 @@ export class Backend {
     if ((item.fromUser || item.directEdit) && this.attentionChecks.has(threadId) && !this.hasDelegatedTasks(threadId)) {
       const thread = this.mustThread(threadId);
       if (thread.status === "idle" || thread.status === "error") {
-        this.watchDelivery.tellWatchers(threadId, this.watchDelivery.turnNews(thread, this.cutShort.has(threadId)), this.stoppedBy.get(threadId), true);
+        const news = this.watchDelivery.turnNews(thread, this.cutShort.has(threadId));
+        this.watchDelivery.tellWatchers(threadId, news, this.whoKnow(threadId, news, this.stoppedBy.get(threadId)), true);
       }
     }
     // Keep the queue id as the message uuid for recovery and askAssistant.
@@ -8195,6 +8219,8 @@ export class Backend {
     if (count !== this.uncheckedSinceSettled.size) this.saveWatchBaselines();
     this.lastTurnStopped.delete(threadId);
     this.reportOrigins.delete(threadId);
+    clearTimeout(this.commandWaits.get(threadId)?.timer);
+    this.commandWaits.delete(threadId);
     this.workerReviews.forget(threadId);
     this.closeBrowserQuietly(threadId);
     this.images?.removeThread(threadId);
@@ -9039,6 +9065,8 @@ export class Backend {
     }
     for (const timer of this.ownTurnWaits.values()) clearTimeout(timer);
     this.ownTurnWaits.clear();
+    for (const { timer } of this.commandWaits.values()) clearTimeout(timer);
+    this.commandWaits.clear();
     // News still being gathered is told at the next start, like a snoozed thread's.
     this.watchDelivery.holdAll();
     this.quitting = true;
@@ -10496,6 +10524,55 @@ export class Backend {
   }
 
   /**
+   * The watchers that needn't hear `news` of the thread's turn: the one that stopped it, and those told
+   * before its background work ended. How that work ended (it was stopped by settling the thread, say)
+   * is no news of the turn, unless the thread failed.
+   */
+  private whoKnow(threadId: string, news: WatchNews, stoppedBy: string | undefined): ReadonlySet<string | undefined> {
+    const told = this.reportOrigins.get(threadId)?.told;
+    return new Set([stoppedBy, ...(news.kind === "failed" ? [] : told ?? [])]);
+  }
+
+  /** Tells watchers how a turn ended while its background work runs on. Those it's held for hear the latest once awake. */
+  private tellBeforeWorkEnds(threadId: string, news: WatchNews, stoppedBy: string | undefined, assistantOnly = false): void {
+    const told = this.watchDelivery.tellWatchers(threadId, news, this.whoKnow(threadId, news, stoppedBy), assistantOnly);
+    const origin = this.turnOrigin(threadId);
+    origin.told = [...(origin.told ?? []), ...told];
+  }
+
+  /**
+   * A finished thread's watchers wait to hear of it until its background work ends too. A command can
+   * run for good, as a server does, so they're told once BACKGROUND_COMMAND_WAIT_MS is up, and not again
+   * for the same turn. Sub-agents always end, so those are still waited for. The thread itself goes on
+   * counting as working: settling it, say, would stop the command.
+   */
+  private waitForCommand(threadId: string, cutShort: boolean, stoppedBy: string | undefined): void {
+    const origin = this.turnOrigin(threadId);
+    const waiting = this.commandWaits.get(threadId);
+    if (origin.commandReported || waiting?.origin === origin) return;
+    clearTimeout(waiting?.timer);
+    const timer = setTimeout(() => {
+      this.commandWaits.delete(threadId);
+      const thread = this.store.getThread(threadId);
+      if (!thread || thread.status !== "idle" || this.quitting || this.deleting.has(threadId)
+        || this.inTurn(threadId) || this.reportOrigins.get(threadId) !== origin) return;
+      const active = [...(this.tasks.get(threadId)?.values() ?? [])].filter((task) => task.active);
+      if (!active.length) return;
+      // One on automatic PR follow-up has a deadline of its own (see PrFollowUps).
+      if (active.some((task) => task.type !== "command") || this.followUps.get(threadId)?.automatic) {
+        this.waitForCommand(threadId, cutShort, stoppedBy);
+        return;
+      }
+      const news = this.watchDelivery.turnNews(thread, cutShort);
+      if (news.kind !== "finished" && news.kind !== "stopped") return;
+      origin.commandReported = true;
+      this.tellBeforeWorkEnds(threadId, { ...news, commandRunning: true }, stoppedBy);
+    }, this.options.backgroundCommandWaitMs ?? BACKGROUND_COMMAND_WAIT_MS);
+    timer.unref?.();
+    this.commandWaits.set(threadId, { origin, timer });
+  }
+
+  /**
    * A thread just stopped working. Once whatever stopped it has finished (a result moves the queue on
    * straight after, which starts the next turn), it needs the user if it's still stopped: unless it was
    * settled or snoozed, is being deleted, or nimis is quitting.
@@ -10523,8 +10600,10 @@ export class Backend {
         // Only user tasks remain. They will produce their own, private reports.
         // Preserve a separate delegated reply before it is superseded.
         if (!this.hasDelegatedTasks(threadId)) {
-          this.watchDelivery.tellWatchers(threadId, this.watchDelivery.turnNews(thread, cutShort), stoppedBy, true);
+          const news = this.watchDelivery.turnNews(thread, cutShort);
+          this.tellBeforeWorkEnds(threadId, news, stoppedBy, true);
         }
+        this.waitForCommand(threadId, cutShort, stoppedBy);
         // If the remaining tasks stop without reporting, the next attention
         // check still quotes this reply. Keep its origin until then.
         return;
@@ -10540,7 +10619,7 @@ export class Backend {
       const route = this.followUps.get(threadId);
       const escalate = route?.automatic && !routinePrReply(news);
       // Save a blocker before retiring the route, even if we quit before delivery.
-      this.watchDelivery.tellWatchers(threadId, news, stoppedBy, false, escalate);
+      this.watchDelivery.tellWatchers(threadId, news, this.whoKnow(threadId, news, stoppedBy), false, escalate);
       if (route?.automatic) {
         this.followUps.reported(threadId, route, !!escalate);
         if (escalate) this.watchDelivery.releaseNews();
