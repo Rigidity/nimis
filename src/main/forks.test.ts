@@ -1,6 +1,6 @@
-import { realpathSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { forkPoints } from "@shared/forks";
 import { commit, makeBackend, makeProject, makeRepo, sh, waitFor } from "../test/helpers";
@@ -233,6 +233,57 @@ describe("forking a thread", { timeout: 60_000 }, () => {
     const grandchild = await t.backend.createThread({ projectId: t.project.id, prompt: "and again", workspace: "worktree", fork: { threadId: fork.id, seq: point.seq } });
     expect(grandchild.forkedFrom!.cwds).toEqual([t.thread(parent.id)!.cwd, t.thread(fork.id)!.cwd]);
     await waitFor(() => t.statusOf(grandchild.id) === "idle", "the second fork's first turn");
+  });
+
+  it("gives a fork the files attached before it, which outlast the threads they came from", async () => {
+    const { t, parent } = await twoTurns();
+    const attach = async (threadId: string, name: string) => {
+      const turns = t.results(threadId).length;
+      t.backend.sendUserMessage(threadId, "read this", [{ kind: "upload", name, mediaType: "text/plain", data: Buffer.from(name).toString("base64") }]);
+      await waitFor(() => t.results(threadId).length > turns && t.statusOf(threadId) === "idle", `the turn with ${name}`);
+      const [file] = t.backend.getEvents(threadId).flatMap(({ event }) => (event.kind === "user" ? event.attachments ?? [] : [])).slice(-1);
+      return file.kind === "file" ? file.path : "";
+    };
+    const fork = async (threadId: string, seq: number) => {
+      const made = await t.backend.createThread({ projectId: t.project.id, prompt: "go on", fork: { threadId, seq } });
+      await waitFor(() => t.statusOf(made.id) === "idle", "the fork's first turn");
+      return t.thread(made.id)!;
+    };
+    /** The folder and name a file keeps in every thread that has it. */
+    const own = (path: string) => join(basename(dirname(path)), basename(path));
+
+    const first = await attach(parent.id, "first.csv");
+    const point = (await recordedPoints(t, parent.id)).at(-1)!;
+    // Attached after the reply it's forked from, so it isn't part of the fork's conversation.
+    await attach(parent.id, "later.csv");
+    const child = await fork(parent.id, point.seq);
+    expect(child.forkedFrom!.files!.map(own)).toEqual([own(first)]);
+
+    const second = await attach(child.id, "second.csv");
+    const grandchild = await fork(child.id, (await recordedPoints(t, child.id)).at(-1)!.seq);
+    await t.backend.deleteThread(parent.id, true);
+    await t.backend.deleteThread(child.id, true);
+    expect([first, second].some((path) => existsSync(path))).toBe(false);
+    const files = t.thread(grandchild.id)!.forkedFrom!.files!;
+    expect(files.map(own)).toEqual([own(first), own(second)]);
+    expect(files.map((path) => readFileSync(path, "utf8"))).toEqual(["first.csv", "second.csv"]);
+    expect(t.backend.attachmentPath(grandchild.id, files[0])).toBe(realpathSync(files[0]));
+    // A linked desktop has no use for where they are.
+    expect(t.backend.desktopView.thread(t.thread(grandchild.id)!).forkedFrom!.files).toBeUndefined();
+    // They go with the last thread that has them.
+    await t.backend.deleteThread(grandchild.id, true);
+    expect(files.some((path) => existsSync(path))).toBe(false);
+  });
+
+  it("forks without a file that's gone", async () => {
+    const { t, parent } = await twoTurns();
+    t.backend.sendUserMessage(parent.id, "read this", [{ kind: "upload", name: "gone.csv", mediaType: "text/csv", data: "eA==" }]);
+    await waitFor(() => t.results(parent.id).length === 3 && t.statusOf(parent.id) === "idle", "the third turn");
+    const point = (await recordedPoints(t, parent.id)).at(-1)!;
+    rmSync(join(t.dir, "images", parent.id), { recursive: true });
+    const fork = await t.backend.createThread({ projectId: t.project.id, prompt: "go on", fork: { threadId: parent.id, seq: point.seq } });
+    expect(fork.forkedFrom).not.toHaveProperty("files");
+    await waitFor(() => t.statusOf(fork.id) === "idle", "the fork's first turn");
   });
 
   it("keeps a fork's origin across a restart, and sets up again from its commit a fork cut off while being created", async () => {

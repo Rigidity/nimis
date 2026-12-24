@@ -441,6 +441,12 @@ describe("ClaudeRunner", () => {
     expect((session.options?.systemPrompt as { append?: string }).append).toContain("happened in the folders /work/parent, /work/fork, which belong to other threads");
     await grandchild.stop();
 
+    // The files attached before it are its own too, by the same last folder and name.
+    const files = ["/images/fork/files/0a1b/data.csv", "/images/fork/files/2c3d/log.txt"];
+    const given = new ClaudeRunner({ ...fork, forkedFrom: { ...forkedFrom, files } }, hooks);
+    expect((session.options?.systemPrompt as { append?: string }).append).toContain("find it under the same folder and file name in /images/fork/files.");
+    await given.stop();
+
     // Ordinary threads use native blocking questions.
     const plain = new ClaudeRunner(thread, hooks);
     expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: QUESTION_INSTRUCTIONS });

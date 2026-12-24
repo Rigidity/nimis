@@ -60,7 +60,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 > Use native questions for blocking input.
 >
-> Before this fork, work happened in the folder \<parent folder\>, which belongs to other threads. Read, run and edit files in your worktree \<worktree\> on branch \<branch\>, which started from commit abcdef0. It includes only what was committed at abcdef0. Check local files and status.
+> Before this fork, work happened in the folder \<parent folder\>, which belongs to other threads. Read, run and edit files in your worktree \<worktree\> on branch \<branch\>, which started from commit abcdef0. It includes only what was committed at abcdef0. Check local files and status. If a file attached before this fork is gone, find it under the same folder and file name in \<attached files\>.
 
 ### Codex instruction replacement
 
