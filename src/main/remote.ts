@@ -93,7 +93,7 @@ export type CallTable = Record<string, (...args: unknown[]) => unknown>;
  * the home and the primary thread). Reply memory inspection and placement of the native browser view
  * stay on the originating Mac.
  */
-export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" | "image" | "reorder" | "proposal" } = {
+export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" | "image" | "reorder" | "proposal" | "device" } = {
   listProjects: true,
   addProject: true,
   projectBeads: "id",
@@ -116,6 +116,20 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   inspectReplyMemory: false,
   getAssistantInstructions: "id",
   getAssistantTracking: "id",
+  // The dashboard is this computer's own. Its ids are items', and private threads can't have any.
+  getDashboard: true,
+  getDashboardItem: true,
+  markDashboardSeen: true,
+  answerDashboardItem: "device",
+  keepDashboardItems: "device",
+  askBackDashboardItem: "device",
+  resendDashboardAnswer: true,
+  holdOnDashboard: true,
+  dismissDashboardItem: true,
+  reopenDashboardItem: true,
+  startDashboardItem: true,
+  answerQuestionLater: true,
+  setQuestionMode: "id",
   getAssistantPresetUpdate: "id",
   keepAssistantInstructions: "id",
   getAssistantMemory: true,
@@ -845,7 +859,9 @@ export class RemoteAccess {
             throw new Error("Project cannot be removed.");
           }
         }
-        if (name === "resolveApproval" || name === "answerQuestion") {
+        // Which device answered is for the user to read, so it comes from its cookie, never from the page.
+        if (scope === "device") return fn({ ...(first as object), device: device.name });
+        if (name === "resolveApproval" || name === "answerQuestion" || name === "answerQuestionLater") {
           if (typeof first !== "string" || hidden(this.options.approvalThread(first))) throw new Error("Unavailable.");
         }
         return fn(...args);

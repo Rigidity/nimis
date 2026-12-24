@@ -13,6 +13,8 @@ import { removeIncognitoLeftovers } from "./incognitoLeftovers";
 import { foldLegacyPrivateThreads } from "./privateFold";
 import { NO_PROJECT, generalTasks, importedMessage } from "@shared/types";
 import { newThreadDefaults, type NewThreadDefaults } from "@shared/projectDefaults";
+import { DEFAULT_QUESTION_MODES, QUESTION_MODES } from "@shared/dashboard";
+import { Dashboard } from "./dashboard";
 import type { AssistantTracking, ChecklistChange, ChecklistItem } from "@shared/checklist";
 import { STALE_DECISION, prIdentity, workDecision, type DecisionResponse, type PrAssignment } from "@shared/workDecision";
 import { notificationOrigin } from "../shared/notificationOrigin";
@@ -555,6 +557,7 @@ export const DEFAULT_SETTINGS: Settings = {
   assistantUpdatesQuietUntil: null,
   autoLink: true,
   autoSettleMerged: DEFAULT_SETTLE_MERGED,
+  questionModes: DEFAULT_QUESTION_MODES,
   hideFromComputers: false,
   notifyPrActivity: false,
   resolveConflicts: true,
@@ -1196,6 +1199,7 @@ export class Backend {
     changed: () => this.emit({ type: "disk-warning-changed" }),
   });
   readonly imports: SessionImports;
+  readonly dashboard: Dashboard;
   private scheduler: Scheduler;
   /** Tells the assistant what's new in the user's GitHub repositories (see proactive.ts). */
   readonly assistantUpdater: AssistantUpdater;
@@ -1217,6 +1221,9 @@ export class Backend {
     this.emit = event => emit(event.type === "thread-updated" ? { ...event, thread: this.withActiveSettings(event.thread) } : event);
     this.approvals = new Approvals(store, this.approvalHost());
     this.settling = new Settling(store, this.settlingHost());
+    this.dashboard = new Dashboard(store, {
+      thread: (id) => this.mustThread(id), now: () => this.now(), update: (id, patch) => this.update(id, patch), emit: (event) => this.emit(event),
+    });
     this.snoozing = new Snoozing(store, this.snoozingHost());
     this.workerReviews = new WorkerReviews(store, this.workerReviewHost());
     this.watchDelivery = new WatchDelivery(store, this.watchDeliveryHost());
@@ -2426,6 +2433,7 @@ export class Backend {
       if (model !== undefined && !providers.includes(providerOfModel(model))) throw new Error(`${modelLabel(model)} is a ${providerLabel(providerOfModel(model))} model, which is turned off.`);
     }
     if (patch.attentionMode !== undefined && patch.attentionMode !== "normal" && patch.attentionMode !== "focus") throw new Error("Unknown attention mode.");
+    if (patch.questionModes !== undefined && !(QUESTION_MODES.includes(patch.questionModes?.agents) && QUESTION_MODES.includes(patch.questionModes?.own))) throw new Error("Choose how agents ask questions.");
     if (patch.alertPreview !== undefined && typeof patch.alertPreview !== "boolean") throw new Error("Choose whether to show previews.");
     if (patch.glassesPhoneReplies !== undefined && typeof patch.glassesPhoneReplies !== "boolean") throw new Error("Choose whether to send glasses replies to the phone.");
     if (patch.routineUpdates !== undefined) {

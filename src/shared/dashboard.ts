@@ -1,0 +1,280 @@
+// The dashboard: what agents ask or tell the user without stopping their thread, and what the user
+// answers. Nimis derives everything else on the page (stopped threads, ready PRs, progress) from live
+// state. An item is never permission for anything, and one without an answer never counts as a yes.
+
+import type { Settings, Thread, ThreadLink } from "./types";
+
+/** What an agent does with a question: stop until it's answered, put it on the dashboard and carry on, or also make cheap choices itself for now. */
+export const QUESTION_MODES = ["ask", "dashboard", "decide"] as const;
+export type QuestionMode = (typeof QUESTION_MODES)[number];
+
+/** Settings.questionModes: for the assistant and threads agents start, and for threads the user starts. */
+export interface QuestionModes {
+  agents: QuestionMode;
+  own: QuestionMode;
+}
+export const DEFAULT_QUESTION_MODES: QuestionModes = { agents: "decide", own: "ask" };
+
+/** How a thread asks: its own choice, else the setting's for who started it. In Plan mode it always stops and asks. */
+export function questionMode(thread: Pick<Thread, "questionMode" | "startedByAgent" | "permissionMode">, settings: Pick<Settings, "questionModes">): QuestionMode {
+  if (thread.permissionMode === "plan") return "ask";
+  return thread.questionMode ?? settings.questionModes[thread.startedByAgent ? "agents" : "own"];
+}
+
+/** Longest texts, in characters. */
+export const DASHBOARD_LIMITS = {
+  question: 160, context: 600, label: 60, consequence: 160, why: 200, held: 160, cost: 200,
+  title: 120, outcome: 4000, note: 500, prompt: 4000, answer: 4000,
+} as const;
+
+export interface DashboardOption {
+  /** Unique among the item's options, ignoring case. Answers name it. */
+  label: string;
+  /** What picking it means for the user. */
+  consequence: string;
+}
+
+/** What a choice made for now costs to change, and when that gets worse. */
+export interface DecidedForNow {
+  /** What changing it takes now. */
+  costNow: string;
+  /** What it takes once `until` has happened, or null when it stays as cheap. */
+  costLater: string | null;
+  /** What makes it expensive. Nimis sees only a merge (of the item's PR); for the others the agent updates the item. */
+  until: "merge" | "release" | "step" | "never";
+  /** The step, with `until: "step"`. */
+  step: string | null;
+  /** What relies on the choice, each with a name to show. */
+  reliedOnBy: { label: string; threadId?: string; pr?: string }[];
+  /** The agent says the user told it to decide, where the thread's mode wouldn't let it. */
+  instructed: boolean;
+}
+
+export interface QuestionBody {
+  kind: "question";
+  question: string;
+  /** Why it came up, readable without the conversation. */
+  context: string;
+  options: DashboardOption[];
+  /** The label of the option the agent recommends. With `decided`, the one it chose. */
+  recommended: string;
+  why: string;
+  /** What waits for the answer. Null when decided for now. */
+  held: string | null;
+  /** What carries on meanwhile. */
+  carryingOn: string | null;
+  /** Set when the agent chose for now, null while it waits for the user. */
+  decided: DecidedForNow | null;
+}
+
+/** An agent's note on a PR it thinks is ready, or (`notReady`) says isn't, whatever its live state. */
+export interface ReadyBody {
+  kind: "ready";
+  /** What the user should do. */
+  action: string;
+  changed: string | null;
+  tested: string | null;
+  lookClosely: string | null;
+  notReady: string | null;
+}
+
+/** Something an agent finished or found out, in Markdown, to be read here instead of in its thread. */
+export interface OutcomeBody {
+  kind: "outcome";
+  title: string;
+  text: string;
+}
+
+/** More work an agent suggests. Not started until the user says so. */
+export interface SuggestionBody {
+  kind: "suggestion";
+  title: string;
+  why: string;
+  /** What a thread started from it is told. */
+  prompt: string;
+}
+
+export type DashboardBody = QuestionBody | ReadyBody | OutcomeBody | SuggestionBody;
+export type DashboardKind = DashboardBody["kind"];
+
+/**
+ * - open: on the user.
+ * - asked-back: the user asked something back, and it's on the agent.
+ * - changing: the user changed a choice made for now, and the thread is redoing it.
+ * - closed: see DashboardItem.closed.
+ */
+export type DashboardState = "open" | "asked-back" | "changing" | "closed";
+
+export type DashboardCloseReason =
+  /** The user answered it, or kept the choice, on a card. */
+  | "answered" | "kept"
+  /** The agent finished redoing a choice the user changed. */
+  | "changed"
+  /** The agent says the user answered in chat. `note` quotes them. */
+  | "chat"
+  /** The agent took it back. `note` says why. */
+  | "withdrawn"
+  /** The user read an outcome or put away a suggestion or note, or started the suggestion. */
+  | "dismissed" | "started"
+  /** Never answered, long after its PR merged or its thread settled. The choice stands as the agent's own, not as approved. */
+  | "unreviewed"
+  /** The user settled its thread. */
+  | "settled";
+
+/**
+ * Where an answer is. `saved`: waits for the thread to be able to take it (its work was stopped, say).
+ * `queued`: in the thread's queue. `sent`: the thread has it. `quiet`: kept without a turn of its own,
+ * so the thread hears with its next message. `unsent`: needs the user, and `problem` says why.
+ */
+export type AnswerDelivery = "saved" | "queued" | "sent" | "quiet" | "unsent";
+
+export interface DashboardAnswer {
+  id: string;
+  itemId: string;
+  /** The item's revision it was for. */
+  revision: number;
+  /** `ask-back`: a question back, not an answer. `chat`: from the conversation, as the agent quoted it. */
+  kind: "answer" | "keep" | "change" | "ask-back" | "chat";
+  /** The option's label, or null for an answer in the user's own words. */
+  choice: string | null;
+  /** The user's own words, or "". */
+  note: string;
+  /** The paired device it came from, or null for this computer. */
+  device: string | null;
+  /** The page it came from (see DashboardSender), so that page can say "you". */
+  client: string | null;
+  /** The answer it replaced. */
+  replaces: string | null;
+  at: number;
+  delivery: AnswerDelivery;
+  /** Why it isn't sent, for the user. */
+  problem: string | null;
+  /** The message that carried it. Several answers can share one. */
+  messageId: string | null;
+}
+
+/** How hard a choice made for now is to change: still cheap, about to get harder (its PR is ready to merge), or harder already. */
+export type ChoiceStage = "cheap" | "soon" | "hard";
+
+export interface DashboardItem<B extends DashboardBody = DashboardBody> {
+  id: string;
+  body: B;
+  state: DashboardState;
+  /** Goes up each time the agent rewords it. An answer names the one it was written for. */
+  revision: number;
+  /** The thread that asked, or null once it's deleted. The names stay. */
+  threadId: string | null;
+  threadTitle: string;
+  projectId: string | null;
+  projectName: string;
+  /** The thread coordinating it, if another one is. */
+  leadId: string | null;
+  /** The PR it's about, as owner/repo#12. */
+  pr: string | null;
+  /** The tool call it came from in the thread, for showing it there: ask_user, or the native question it replaced. */
+  toolUseId: string | null;
+  /** For a choice made for now. */
+  stage: ChoiceStage | null;
+  /** Why it may be out of date, or null. */
+  outdated: string | null;
+  /** Being changed, but the thread finished without confirming it. */
+  unconfirmed: boolean;
+  /** The latest answer or question back. */
+  answer: DashboardAnswer | null;
+  held: { at: number; note: string | null } | null;
+  closed: { at: number; reason: DashboardCloseReason; note: string | null } | null;
+  createdAt: number;
+  /** When its wording last changed. */
+  updatedAt: number;
+}
+
+export type QuestionItem = DashboardItem<QuestionBody>;
+export const isQuestion = (item: DashboardItem): item is QuestionItem => item.body.kind === "question";
+
+/**
+ * What the user put aside, saved here so every device agrees: `item:<id>`, `pr:<owner/repo#12>`
+ * (lowercase) or `thread:<id>`. Items carry theirs too (DashboardItem.held).
+ */
+export interface DashboardHold {
+  target: string;
+  note: string | null;
+  at: number;
+}
+
+export interface DashboardSnapshot {
+  /** Everything not closed, held items included, oldest first. */
+  items: DashboardItem[];
+  /** Closed ones, newest first, up to MAX_CLOSED_SHOWN. */
+  closed: DashboardItem[];
+  holds: DashboardHold[];
+  /** When the user last looked, for what's been done since. Null before the first time. */
+  seenAt: number | null;
+}
+
+export const MAX_CLOSED_SHOWN = 100;
+
+/** Who sends an answer. `client` is a random id the page keeps. `device` is set by remote access, never by a page. */
+export interface DashboardSender {
+  client?: string;
+  device?: string;
+}
+
+export interface DashboardAnswerInput extends DashboardSender {
+  id: string;
+  revision: number;
+  /** An option's label, or null with `note` for the user's own words. */
+  choice: string | null;
+  note?: string;
+  /** The answer this changes (DashboardItem.answer.id). Without it, only an open item takes an answer. */
+  replaces?: string;
+}
+
+export interface DashboardAskBackInput extends DashboardSender {
+  id: string;
+  revision: number;
+  text: string;
+}
+
+export interface DashboardKeepInput extends DashboardSender {
+  items: { id: string; revision: number; note?: string }[];
+}
+
+/**
+ * `done`: saved, and `item` shows where it stands. Otherwise nothing changed: `answered` (someone
+ * answered or changed it first), `reworded` (the agent changed it since that revision) or `closed`
+ * (withdrawn, say). A failure to save throws instead.
+ */
+export interface DashboardResult {
+  status: "done" | "answered" | "reworded" | "closed";
+  item: DashboardItem;
+}
+
+export const holdTarget = {
+  item: (id: string) => `item:${id}`,
+  pr: (ref: string) => `pr:${ref.toLowerCase()}`,
+  thread: (id: string) => `thread:${id}`,
+};
+
+/** Whether a linked PR looks ready for the user: open, checks passed or none, and nothing asked for. Says nothing about its thread. */
+export function prReady(link: Pick<ThreadLink, "kind" | "state" | "pr">): boolean {
+  const { pr } = link;
+  return link.kind === "github-pr" && link.state === "open" && !!pr && !pr.running
+    && (pr.checks === null || pr.checks === "passing") && pr.conflicts !== true && pr.review !== "changes-requested" && pr.unresolved === 0;
+}
+
+/** Where a choice made for now stands, given its PR as last seen. Only a merge is Nimis's to tell. */
+export function choiceStage(decided: Pick<DecidedForNow, "until">, pr: Pick<ThreadLink, "kind" | "state" | "pr"> | null): ChoiceStage {
+  if (decided.until !== "merge" || !pr) return "cheap";
+  if (pr.state === "merged") return "hard";
+  return prReady(pr) ? "soon" : "cheap";
+}
+
+/** The item an ask_user result is about, from its text, which is JSON with `itemId`. For showing the card at the call. */
+export function resultItemId(text: string): string | null {
+  try {
+    const id = (JSON.parse(text) as { itemId?: unknown } | null)?.itemId;
+    return typeof id === "string" ? id : null;
+  } catch {
+    return null;
+  }
+}
