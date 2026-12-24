@@ -1550,6 +1550,17 @@ for (const path of ["server", "direct"] as const) {
     await invoke("record_pr_outcome", { pr: "acme/app#7", reviewRounds: 2, fixes: ["acme/app#3"] });
     expect(t.store["db"].prepare("SELECT review_rounds, fixes FROM prs WHERE pr = 'acme/app#7'").get()).toEqual({ review_rounds: 2, fixes: '["acme/app#3"]' });
     await backend.removeLink(threadId, t.store.findLink(threadId, "acme/app#7")!.id);
+    // Either role asks for itself. The user's own threads stop and ask unless they're told or set otherwise.
+    const asked = {
+      question: "Should old bookings stay listed?", context: "The list is getting long.", recommended: "Keep them", why: "People look them up.", held: "The list's design",
+      options: [{ label: "Keep them", consequence: "The list stays long." }, { label: "Hide them", consequence: "They're a click away." }],
+    };
+    if (role === "ordinary") await invoke("ask_user", asked, /wants this thread to stop and ask/);
+    const { itemId } = JSON.parse(await invoke("ask_user", { ...asked, userRequested: true }));
+    await invoke("ask_user", { ...asked, userRequested: true, recommended: "Neither" }, /recommended must be/);
+    expect(JSON.parse(await invoke("list_dashboard")).items).toEqual([expect.objectContaining({ itemId, yours: true, state: "open" })]);
+    await invoke("close_item", { itemId, as: "answered-in-chat", note: "Never said" }, /copy the user's own words exactly/);
+    await invoke("close_item", { itemId, as: "withdrawn", note: "Not needed" });
 
     const send = async (text: string) => JSON.parse(await invoke("send_message", { threadId, text }));
     const first = await send("first");

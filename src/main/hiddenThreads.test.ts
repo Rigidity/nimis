@@ -271,6 +271,33 @@ it("keeps what a hidden thread's PRs took out of usage and reports in visible th
   await check();
 });
 
+it("keeps the dashboard's calls and answers in visible threads out of linked desktops while a thread is hidden", async () => {
+  const { b, x, ask, start, idle } = await linked();
+  const visible = await start("hello", "Visible work");
+  await idle(visible);
+  const question = "Should the heron list stay?";
+  const append = (event: StoredEvent["event"]) => b.store.appendEvent(visible, event);
+  const dashboardAnswers = [{ answerId: "a", itemId: "i", kind: "answer" as const, question, answer: "Yes, the heron one" }];
+  append({ kind: "reply", blocks: [{ type: "tool", id: "asked", name: "mcp__nimis__ask_user", input: { question } }, { type: "tool", id: "listed", name: "mcp__nimis__list_dashboard", input: {} }] });
+  append({ kind: "tool-results", results: [{ toolId: "asked", text: "Recorded heron", isError: false }, { toolId: "listed", text: "A heron list", isError: false }] });
+  append({ kind: "user", text: `From Nimis: the user replied from the dashboard.\n\nQuestion: ${question}`, dashboardAnswers });
+  b.store.enqueue({ id: "queued", threadId: visible, text: `From Nimis: the user replied from the dashboard.\n\n${question} again`, attachments: [], createdAt: 1, fromUser: false, origin: { dashboard: dashboardAnswers } });
+  const shown = async () => {
+    await x.poll();
+    return JSON.stringify(await ask({ kind: "read", id: visible, after: 0 }));
+  };
+  const before = await shown();
+  for (const part of ["Recorded heron", "A heron list", `Question: ${question}`, `${question} again`]) expect(before).toContain(part);
+  // Linked desktops have no dashboard, so they're never given the answers' parts.
+  expect(before).not.toContain("dashboardAnswers");
+  const secret = await start("hello", TITLE, undefined, { hideFromComputers: true });
+  await idle(secret);
+  expect(await shown()).not.toContain("heron");
+  expect(await shown()).toContain("The text isn't shown on linked computers while a thread is hidden.");
+  await b.backend.deleteThread(secret, false);
+  expect(await shown()).not.toContain("heron");
+});
+
 it("takes a thread off a linked desktop when hidden, ends its watches and brings it back when shown", async () => {
   const { a, b, x, y, tool, ask, start, idle, lead } = await linked();
   const id = await start("hello", TITLE);

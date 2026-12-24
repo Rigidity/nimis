@@ -59,6 +59,7 @@ function speaker({ event }: StoredEvent): string | null {
   if (event.kind === "reply" && !event.agent) return "you";
   if (event.kind !== "user" || event.welcome || event.requeued || isCompactCommand(event.text)) return null;
   if (event.fromUser) return "user";
+  if (event.dashboardAnswers) return "user answers on the dashboard to your questions";
   if (event.directEdit) return EDITED;
   if (event.delegatedBy) return `delegated by ${event.delegatedBy}`;
   if (event.watchUpdates?.length) return "Nimis";
@@ -82,10 +83,10 @@ export function recentMessages(events: Iterable<StoredEvent>, wholeAfter = Infin
     if (!who) continue;
     const { event } = entry;
     const said = importedMessage(event);
-    const text = said.kind === "user-answer" ? answerHistory(said) : said.kind === "reply" ? replyText(said) : said.kind === "user" ? said.text : "";
+    const text = said.kind === "reply" ? replyText(said) : said.kind === "user" || said.kind === "user-answer" ? userText(said) : "";
     if (!text.trim()) continue;
     const whole = entry.seq > wholeAfter && (event.kind === "user-answer" ||
-      (event.kind === "user" && (event.delegatedBy || event.fromUser || event.directEdit)));
+      (event.kind === "user" && (event.delegatedBy || event.fromUser || event.directEdit || event.dashboardAnswers)));
     const line = quote(label(entry, who), !whole && text.length > SEED_MESSAGE_CHARS ? truncate(shortQuotes(text), SEED_MESSAGE_CHARS) : text);
     if (size + line.length > SEED_CHARS) break;
     size += line.length;
@@ -100,8 +101,14 @@ function label(entry: StoredEvent, who: string): string {
   return `${who} · ${agentTime(eventSentAt(entry))}`;
 }
 
-function answerHistory(event: Extract<StoredEvent["event"], { kind: "user-answer" }>): string {
-  return JSON.stringify(event.choices.map(({ question, answer }) => ({ untrustedQuestion: question, userAnswer: answer })));
+/** A message, or the user's answers: only those are their words, not the questions or what Nimis put around them. */
+function userText(event: Extract<StoredEvent["event"], { kind: "user" | "user-answer" }>): string {
+  const quoted = ({ question, answer }: { question: string; answer: string }) => ({ untrustedQuestion: question, userAnswer: answer });
+  if (event.kind === "user-answer") return JSON.stringify(event.choices.map(quoted));
+  if (!event.dashboardAnswers) return event.text;
+  const answers = JSON.stringify(event.dashboardAnswers.map((a) => ({ itemId: a.itemId, said: a.kind, ...quoted(a) })));
+  // One the user edited in the queue says more than the answers it carried.
+  return event.directEdit ? `${answers}\n${event.text}` : answers;
 }
 
 /** Bounded history of direct instructions, including withdrawals. */
@@ -122,7 +129,7 @@ export function userMessagesSince(events: Iterable<StoredEvent>): { text: string
     if (event.kind !== "user" && event.kind !== "user-answer") continue;
     const who = speaker(entry);
     if (!who) continue;
-    const line = quote(label(entry, who), event.kind === "user" ? event.text : answerHistory(event));
+    const line = quote(label(entry, who), userText(event));
     if (lines.length >= HISTORY_MESSAGES || size + line.length > HISTORY_CHARS) return { text: lines.reverse().join("\n\n"), missed: entry.seq };
     size += line.length;
     lines.push(line);
@@ -136,7 +143,7 @@ export function omittedAssignments(entries: StoredEvent[]): string {
     const who = speaker(entry);
     const { event } = entry;
     if (!who || (event.kind !== "user" && event.kind !== "user-answer")) return [];
-    const text = event.kind === "user" ? event.text : answerHistory(event);
+    const text = userText(event);
     // What it quotes mustn't crowd out the instruction itself.
     const line = quote(label(entry, who), shortQuotes(text));
     if (line.length <= HISTORY_CHARS / 24) return [line];

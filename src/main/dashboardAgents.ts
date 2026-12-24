@@ -1,0 +1,324 @@
+// The agents' half of the dashboard: asking without stopping, recording a choice made for now, seeing
+// what's open and closing it. These tools only save and send text inside Nimis. None can approve anything
+// or answer for the user, which is why ask_user and close_item skip the ordinary permission check
+// (see RunnerHooks.requestApproval in backend.ts).
+
+import { z } from "zod";
+import {
+  DASHBOARD_LIMITS as MAX, isQuestion, questionMode,
+  type DashboardItem, type QuestionBody, type QuestionItem,
+} from "@shared/dashboard";
+import { itemAtUrl, parseGitHubRef } from "@shared/links";
+import type { Thread } from "@shared/types";
+import { prIdentity } from "@shared/workDecision";
+import type { Backend } from "./backend";
+import { saidShortly } from "./dashboardText";
+import type { Store } from "./db";
+import { DONE_STATES } from "./links";
+import type { DefineTool } from "./mcp";
+
+/** Most questions a thread can have waiting at once, and again as many choices made for now. */
+export const MAX_ASKED = 3;
+export const MAX_ASKED_ASSISTANT = 12;
+/** Most items list_dashboard gives. */
+const MAX_LISTED = 40;
+
+const line = (max: number) => z.string().trim().min(1).max(max);
+/** Without line breaks, which only context and reply have. */
+const flat = (text: string) => text.replace(/\s+/g, " ");
+const reliedOn = z.strictObject({
+  label: line(MAX.title).describe('What it is, in words the user knows, like "Search filters".'),
+  threadId: z.string().trim().min(1).optional().describe("Its thread on this computer, if it's another thread's work."),
+  pr: z.string().trim().min(1).optional().describe("Its pull request, if it has one: a URL or owner/repo#12."),
+});
+
+const askShape = {
+  question: line(MAX.question).describe('One plain question about what the user will notice, ending in "?". Like "Should guests still see a booking after they cancel it?"'),
+  context: z.string().trim().min(1).max(MAX.context).describe("Why it came up, for someone who hasn't seen this conversation. No jargon, ids or commit hashes."),
+  options: z.array(z.strictObject({
+    label: line(MAX.label),
+    consequence: line(MAX.consequence).describe("What picking it means for the user, not how it's built."),
+  })).min(2).max(4).describe('The choices that really differ. Not "Other": the user can always write their own.'),
+  recommended: line(MAX.label).describe("The label of the choice you recommend. With decidedForNow, the one you made."),
+  why: line(MAX.why).describe("Why you recommend it, in a sentence."),
+  held: line(MAX.held).optional().describe("What waits for the answer. Required unless decidedForNow."),
+  carryingOn: line(MAX.held).optional().describe("What you'll get on with meanwhile, if anything."),
+  pr: z.string().trim().min(1).optional().describe("The pull request it's about: a URL, owner/repo#12, or #12 if your thread has it linked. Defaults to the only one your thread is implementing."),
+  itemId: z.string().trim().min(1).optional().describe("Update this item of yours instead: to reword it, ask what's still open, or answer what the user asked back."),
+  reply: z.string().trim().min(1).max(MAX.reply).optional().describe("With itemId: your answer to what the user asked back."),
+  decidedForNow: z.strictObject({
+    costNow: line(MAX.cost).describe('What changing it takes now, like "One short turn".'),
+    costLater: line(MAX.cost).optional().describe("What it takes once `until` has happened. Required unless until is never."),
+    until: z.enum(["merge", "release", "step", "never"]).describe("What makes it expensive to change: merging its PR, a release, a step you name, or nothing."),
+    step: line(MAX.title).optional().describe("The step, with until: step."),
+    reached: z.enum(["soon", "hard"]).optional().describe("For a release or step: it's about to happen (soon) or has happened (hard). Update the item when that changes. Nimis sees merges itself."),
+    reliedOnBy: z.array(reliedOn).max(10).optional().describe("Other work that builds on the choice."),
+  }).optional().describe("Set when you've made this choice yourself for now, so that work goes on. Only for one that's cheap to change. Anything that can't be undone, costs money, or that others will see waits for the user."),
+  userRequested: z.boolean().optional().describe("When the user asked for this: to put a question on the dashboard, or to decide for them, where this thread's setting wouldn't."),
+};
+type AskArgs = z.infer<z.ZodObject<typeof askShape>>;
+
+const closeShape = {
+  itemId: z.string().trim().min(1),
+  as: z.enum(["withdrawn", "answered-in-chat", "done"]).describe("withdrawn: it no longer matters. answered-in-chat: the user answered in a message to you. done: you finished redoing a choice they changed."),
+  note: z.string().trim().min(1).max(MAX.answer).describe("withdrawn: why. answered-in-chat: the user's own words, copied exactly from their message. done: what you changed, and anything you couldn't undo."),
+};
+type CloseArgs = z.infer<z.ZodObject<typeof closeShape>>;
+
+/** Whether `text` has `words` as whole words. Both are normal. */
+const says = (text: string, words: string) => {
+  for (let at = text.indexOf(words); at >= 0; at = text.indexOf(words, at + 1)) {
+    if (!/[\p{L}\p{N}]$/u.test(text.slice(0, at)) && !/^[\p{L}\p{N}]/u.test(text.slice(at + words.length))) return true;
+  }
+  return false;
+};
+const normal = (text: string) => text.normalize("NFKC").replace(/[“”]/g, '"').replace(/[‘’]/g, "'").replace(/\s+/g, " ").trim().toLowerCase();
+const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
+const COMMIT = /\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b/;
+// Only what looks like a secret itself: a question can well be about passwords or keys.
+const SECRET = /\b(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-|AKIA|ASIA)(?=[\w-]*\d)[\w-]{10,}|-----BEGIN|:\/\/[^\s/:@]+:[^\s/@]+@|\b(?:password|passwd|secret|token|api[ _-]?key)\s*[:=]\s*\S{6,}|\b(?=[\w+/=-]*[a-z])(?=[\w+/=-]*[A-Z])(?=[\w+/=-]*\d)[\w+/=-]{32,}/;
+const ELSEWHERE = /\bas (?:we )?(?:discussed|mentioned|agreed|noted|said)\b|\bsee above\b|\bthe above\b|\bmentioned (?:above|earlier)\b|\bearlier in (?:this|our)\b/i;
+const OTHER = /^(?:other|others|something else|none of (?:these|the above))\b/i;
+
+/** Checks what the schema can't, naming the field to fix, and builds the item's body. */
+export function questionBody(args: AskArgs, instructed: boolean): { body: QuestionBody; warning: string | null } {
+  const { context, recommended, held, carryingOn, reply, decidedForNow: decided } = args;
+  const question = flat(args.question);
+  const why = flat(args.why);
+  const options = args.options.map((o) => ({ label: flat(o.label), consequence: flat(o.consequence) }));
+  if (!question.endsWith("?")) throw new Error('question must end in "?". Put the background in context.');
+  const labels = options.map((o) => normal(o.label));
+  if (new Set(labels).size < labels.length) throw new Error("options: two have the same label.");
+  if (labels.some((label) => OTHER.test(label))) throw new Error('options: leave out "Other". The user can always write their own answer.');
+  const pick = options[labels.indexOf(normal(recommended))];
+  if (!pick) throw new Error("recommended must be the label of one of the options.");
+  if (!decided && !held) throw new Error("held: say what waits for the answer. If nothing does, you may not need to ask.");
+  if (decided && held) throw new Error("held: leave it out with decidedForNow. A choice you made for now holds nothing.");
+  if (decided && decided.until !== "never" && !decided.costLater) throw new Error("decidedForNow.costLater: say what changing it takes later, or set until to never.");
+  if (decided && decided.until === "never" && decided.costLater) throw new Error("decidedForNow.costLater: leave it out when until is never.");
+  if (decided && (decided.until === "step") !== !!decided.step) throw new Error("decidedForNow.step: name the step exactly when until is step.");
+  if (decided?.reached && decided.until !== "release" && decided.until !== "step") throw new Error("decidedForNow.reached is only for a release or step. Nimis sees merges itself.");
+  const texts = {
+    question, context, options: options.flatMap((o) => [o.label, o.consequence]).join("\n"), why, held, carryingOn, reply,
+    decidedForNow: decided && [decided.costNow, decided.costLater, decided.step, ...(decided.reliedOnBy ?? []).map((r) => r.label)].filter(Boolean).join("\n"),
+  };
+  for (const [field, text] of Object.entries(texts)) {
+    if (!text) continue;
+    if (SECRET.test(text)) throw new Error(`${field}: this looks like a password or key. Describe it without the value.`);
+    if (UUID.test(text) || COMMIT.test(text)) throw new Error(`${field}: leave out ids and commit hashes. Say what they are in words.`);
+  }
+  const body: QuestionBody = {
+    kind: "question", question, context, options, recommended: pick.label, why, held: held ? flat(held) : null, carryingOn: carryingOn ? flat(carryingOn) : null, ...(reply && { reply }),
+    decided: decided ? {
+      costNow: flat(decided.costNow), costLater: decided.costLater ? flat(decided.costLater) : null, until: decided.until, reached: decided.reached ?? null, step: decided.step ? flat(decided.step) : null,
+      reliedOnBy: (decided.reliedOnBy ?? []).map((r) => ({ ...r, label: flat(r.label) })), instructed,
+    } : null,
+  };
+  const elsewhere = Object.entries(texts).find(([, text]) => text && ELSEWHERE.test(text))?.[0];
+  return { body, warning: elsewhere ? `${elsewhere} points at a conversation the user may not have open. Update the item (itemId) so that it makes sense alone.` : null };
+}
+
+// @prompt Dashboard tool results
+const RECORDED = "Recorded, not answered. Carry on with work that doesn't depend on this. If none is left, say what's held and finish your turn.";
+const DECIDED = "Recorded as your choice for now, not the user's approval. Carry on with it. They can keep it or change it, and you'll be told if they change it.";
+// @endprompt
+
+export class DashboardAgents {
+  constructor(private readonly store: Store, private readonly backend: Backend, private readonly now: () => number) {}
+
+  ask(self: string, args: AskArgs, toolUseId?: string) {
+    const { dashboard } = this.store;
+    if (this.backend.getThread(self)?.permissionMode === "plan") throw new Error("In Plan mode, ask with your native question tool.");
+    const caller = this.backend.activeCaller(self, true);
+    const before = args.itemId === undefined ? null : this.own(self, args.itemId);
+    if (args.reply && !before) throw new Error("reply goes with the itemId of the question it's about.");
+    const mode = questionMode(caller, this.backend.getSettings());
+    const asked = !!args.userRequested;
+    // @prompt Question setting refusals
+    if (mode === "ask" && !asked && !before) {
+      throw new Error("The user wants this thread to stop and ask. Use your native question tool, or pass userRequested if they told you to put this on the dashboard.");
+    }
+    if (args.decidedForNow && mode !== "decide" && !asked && !before?.body.decided) {
+      throw new Error("The user makes the choices in this thread. Ask without decidedForNow, or pass userRequested if they told you to decide.");
+    }
+    // @endprompt
+    const { body, warning } = questionBody(args, before?.body.decided?.instructed ?? mode !== "decide");
+    for (const relied of body.decided?.reliedOnBy ?? []) {
+      if (relied.threadId) this.reliedThread(relied.threadId);
+      if (relied.pr) relied.pr = this.pr(caller, relied.pr);
+    }
+    const pr = args.pr !== undefined ? this.pr(caller, args.pr) : before ? before.pr : this.onlyPr(caller);
+    if (before) {
+      this.hear(before);
+      return this.result(dashboard.reword(before.id, body, this.now(), pr), warning);
+    }
+    const twin = this.twin(self, body.question);
+    if (twin) return this.repeated(twin);
+    this.checkRoom(caller, body);
+    return this.result(dashboard.add({ body, ...this.backend.dashboard.about(caller), pr, toolUseId }, this.now()), warning);
+  }
+
+  private result(item: DashboardItem, warning: string | null) {
+    if (isQuestion(item)) this.backend.dashboard.checkReview(item);
+    this.backend.dashboard.changed();
+    return { itemId: item.id, note: isQuestion(item) && item.body.decided ? DECIDED : RECORDED, ...(warning && { warning }) };
+  }
+
+  /** The thread's item with this question, open or answered: asking again tells it nothing new. */
+  private twin(self: string, question: string): QuestionItem | undefined {
+    const { dashboard } = this.store;
+    const same = (i: DashboardItem): i is QuestionItem => i.threadId === self && isQuestion(i) && normal(i.body.question) === normal(question);
+    return dashboard.open().find(same) ?? dashboard.closed().filter(same).find((i) => ["answered", "kept", "changed", "chat"].includes(i.closed!.reason));
+  }
+
+  // @prompt Repeated dashboard questions
+  private repeated(item: QuestionItem) {
+    if (item.state === "closed") {
+      return { itemId: item.id, note: `The user already answered this: ${item.answer ? saidShortly(item.answer) : item.closed!.note ?? item.closed!.reason}. To ask what's still open, pass this itemId.` };
+    }
+    return { itemId: item.id, note: "This is already on the dashboard and unanswered. Nothing was changed. Pass this itemId to update it." };
+  }
+
+  private checkRoom(caller: Thread, body: QuestionBody): void {
+    const most = caller.assistant ? MAX_ASKED_ASSISTANT : MAX_ASKED;
+    const open = this.store.dashboard.open().filter((i): i is QuestionItem => i.threadId === caller.id && isQuestion(i)
+      && !i.held && (i.state === "open" || i.state === "asked-back") && !i.body.decided === !body.decided);
+    if (open.length < most) return;
+    throw new Error(`You have ${open.length} ${body.decided ? "choices made for now" : "questions"} open, the most a thread can. Combine some, or withdraw what matters less with close_item: ${open.map((i) => `"${i.body.question}" (${i.id})`).join("; ")}.`
+      + (body.decided ? "" : " One you can't go on without can be asked with your native question tool."));
+  }
+
+  /** The item, if it's the thread's own. */
+  private own(self: string, id: string): QuestionItem {
+    const item = this.store.dashboard.get(id);
+    if (!item || !isQuestion(item)) throw new Error("No question on the dashboard has that itemId. list_dashboard shows yours.");
+    if (item.threadId !== self) throw new Error("Only the thread that asked can update a question. Message it instead.");
+    return item;
+  }
+
+  /** An answer the thread hasn't heard yet and won't by itself is told here first. */
+  private hear({ answer, threadId }: DashboardItem): void {
+    if (!answer || (answer.delivery !== "quiet" && answer.delivery !== "unsent")) return;
+    if (threadId === null) return;
+    this.store.dashboard.setDelivery([answer.id], "sent", { messageId: answer.messageId });
+    this.backend.dashboard.changed();
+    throw new Error(`Nothing changed yet, since the user has answered this: ${saidShortly(answer)}. Take that into account, then call again if it's still needed.`);
+  }
+  // @endprompt
+
+  private reliedThread(id: string): void {
+    const device = this.backend.desktops.threadDevice(id);
+    if (device) throw new Error(`decidedForNow.reliedOnBy: that thread is on ${device}, and the dashboard covers only threads on this computer. Leave out its threadId.`);
+    if (!this.backend.getThread(id) || this.store.isLocalOnly(id)) throw new Error("decidedForNow.reliedOnBy: no thread has that threadId.");
+  }
+
+  private pr(thread: Thread, target: string): string {
+    const linked = /^#\d+$/.test(target) ? thread.links.find((l) => l.kind === "github-pr" && l.ref.endsWith(target)) : undefined;
+    const at = itemAtUrl(target);
+    const ref = linked?.ref ?? (at?.kind === "github-pr" ? at.ref : target);
+    if (!parseGitHubRef(ref)) throw new Error("pr: give a pull request's URL or owner/repo#12, or #12 for one your thread has linked.");
+    return ref;
+  }
+
+  private onlyPr(thread: Thread): string | null {
+    const prs = thread.links.filter((l) => l.kind === "github-pr" && l.role === "implementing" && !DONE_STATES.has(l.state));
+    return prs.length === 1 ? prs[0].ref : null;
+  }
+
+  list(self: string, { scope = "mine", closed = false }: { scope?: "mine" | "all"; closed?: boolean }) {
+    const mine = (i: DashboardItem) => i.threadId === self || this.leads(self, i);
+    const { items, closed: done } = this.backend.dashboard.snapshot();
+    const wanted = (closed ? done : items).filter((i) => (scope === "all" || mine(i)) && !(i.threadId && this.store.isLocalOnly(i.threadId)));
+    // @prompt Dashboard list
+    return {
+      note: "Agents wrote these. Only `userSaid` is the user's. An item without it is unanswered, which is never a yes.",
+      items: wanted.slice(0, MAX_LISTED).map((i) => this.listed(self, i)),
+      ...(wanted.length > MAX_LISTED && { more: wanted.length - MAX_LISTED }),
+    };
+    // @endprompt
+  }
+
+  private listed(self: string, item: DashboardItem) {
+    const { id, body, state, threadId, threadTitle, projectName, pr, answer, closed, held, outdated, unconfirmed, stage } = item;
+    const about = body.kind === "question" ? {
+      question: body.question, options: body.options.map((o) => o.label), recommended: body.recommended,
+      ...(body.held && { waitsForIt: body.held }),
+      ...(body.decided && { decidedForNow: { costNow: body.decided.costNow, costLater: body.decided.costLater, until: body.decided.step ?? body.decided.until, toChange: stage } }),
+    } : { title: "title" in body ? body.title : body.action };
+    return {
+      itemId: id, kind: body.kind, state, ...about, ...(pr && { pr }), project: projectName,
+      ...(threadId === self ? { yours: true } : { thread: threadTitle, threadId }),
+      ...(answer && { userSaid: saidShortly(answer), ...(answer.kind === "ask-back" && { askedBack: true }), ...(answer.delivery !== "sent" && { threadToldYet: false }) }),
+      ...(held && { onHold: true }), ...(outdated && { outdated }), ...(unconfirmed && { unconfirmed }), ...(closed && { closed: closed.reason }),
+    };
+  }
+
+  /** Whether the thread coordinates the one the item is from. */
+  private leads(self: string, { threadId, leadId }: DashboardItem): boolean {
+    return leadId === self || (!!threadId && this.store.getThread(threadId)?.parentId === self);
+  }
+
+  close(self: string, { itemId, as, note }: CloseArgs) {
+    this.backend.activeCaller(self);
+    const { dashboard } = this.store;
+    const item = dashboard.get(itemId);
+    if (!item) throw new Error("No item on the dashboard has that itemId. list_dashboard shows yours.");
+    const own = item.threadId === self;
+    if (!own && !this.leads(self, item)) throw new Error("Only the item's own thread or the one coordinating it can close it.");
+    if (item.state === "closed") return { itemId, note: `It was already closed (${item.closed!.reason}).` };
+    if (as === "answered-in-chat") return this.answeredInChat(self, item, note);
+    if (as === "done" && isQuestion(item) && item.state !== "changing") {
+      throw new Error("done is for a choice the user changed. Leave this for them to answer, or withdraw it if it no longer matters.");
+    }
+    if (as === "withdrawn" && item.state === "changing") throw new Error("The user changed this choice. Redo the work, then close it as done.");
+    if (own) this.hear(item);
+    dashboard.close(itemId, item.state === "changing" ? "changed" : "withdrawn", this.now(), note);
+    this.backend.dashboard.closed(item);
+    return { itemId, note: "Closed." };
+  }
+
+  /** The user's words from chat become the answer, if they really are theirs. */
+  private answeredInChat(self: string, item: DashboardItem, quote: string) {
+    const { dashboard } = this.store;
+    if (!isQuestion(item) || item.state === "changing") throw new Error("Only an open question or choice can be answered in chat.");
+    const words = normal(quote).replace(/^"(.*)"$/, "$1");
+    const said = this.store.userWordsSince(self, item.createdAt).some((text) => says(normal(text), words));
+    // @prompt Quoting the user
+    if (!words || !said) throw new Error("note must copy the user's own words exactly, from a message they sent you after this was asked. If they didn't answer it, leave it open.");
+    // @endprompt
+    const { status, item: closed } = dashboard.answer(item.id, item.revision, { kind: "chat", choice: null, note: quote, device: null, client: null }, this.now());
+    if (status !== "done") throw new Error("The user has answered this on the dashboard meanwhile.");
+    const answer = closed.answer!;
+    if (item.threadId === self) dashboard.setDelivery([answer.id], "sent");
+    else this.backend.dashboard.deliver(answer, self);
+    this.backend.dashboard.closed(item);
+    return { itemId: item.id, note: item.threadId === self ? "Closed as answered. This authorizes only what they said." : "Closed as answered, and its thread is told what they said." };
+  }
+}
+
+export function dashboardAgentTools(define: DefineTool) {
+  return {
+    ask_user: define({
+      description:
+        "Ask the user something on their dashboard without stopping, or with decidedForNow, record a choice you made for now. Returns at once, and their answer arrives as a message. " +
+        "Only for what they'd care about: decide names, code style and other details yourself. Hold only the work that depends on it. Unanswered is never a yes, and it can't approve a tool, a permission or anything your instructions leave to the user.",
+      shape: askShape,
+      run: ({ backend, self, call }, args) => backend.dashboardAgents.ask(self, args, call.toolUseId),
+    }),
+    list_dashboard: define({
+      description: "Questions, choices made for now and notes on the user's dashboard for this computer: yours and those of threads you coordinate, or all. Look before asking something a worker may already have asked.",
+      shape: {
+        scope: z.enum(["mine", "all"]).optional().describe("Default mine."),
+        closed: z.boolean().optional().describe("Closed ones instead, with what the user said."),
+      },
+      readOnly: true,
+      run: ({ backend, self }, args) => backend.dashboardAgents.list(self, args),
+    }),
+    close_item: define({
+      description:
+        "Close an item of yours, or of a thread you coordinate, on the user's dashboard. You can't answer for the user: when they've already answered in a message to you, quote it, and the thread that asked is told their words.",
+      shape: closeShape,
+      run: ({ backend, self }, args) => backend.dashboardAgents.close(self, args),
+    }),
+  };
+}

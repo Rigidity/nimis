@@ -85,12 +85,17 @@ describe("answers", () => {
     const { add, items } = await dashboard();
     const { id } = add(decided);
     const { id: replaces } = items.answer(id, 1, says("Hide it"), 200).item.answer!;
+    items.setDelivery([replaces], "sent");
     expect(items.answer(id, 1, says("Keep it", "", { replaces }), 210).item).toMatchObject({ state: "changing", answer: { kind: "change" } });
+    const early = add(decided).id;
+    const { id: unheard } = items.answer(early, 1, says("Hide it"), 200).item.answer!;
+    expect(items.answer(early, 1, says("Keep it", "", { replaces: unheard }), 210).item).toMatchObject({ state: "closed", answer: { kind: "keep" } });
     items.setDelivery([items.get(id)!.answer!.id], "sent");
     items.reword(id, decided, 220);
     expect(items.answer(id, 2, says("Keep it"), 230).item).toMatchObject({ closed: { reason: "kept" } });
     const chat = add(decided).id;
     const { id: said } = items.answer(chat, 1, says(null, "hide them", { kind: "chat" }), 200).item.answer!;
+    items.setDelivery([said], "sent");
     expect(items.answer(chat, 1, says("Keep it", "", { replaces: said }), 210).item).toMatchObject({ state: "changing", answer: { kind: "change" } });
   });
 
@@ -134,9 +139,13 @@ describe("answers", () => {
     const { add, items } = await dashboard();
     for (const [answer, state] of [[says("Hide it"), "changing"], [says(null, "Why?", { kind: "ask-back" }), "asked-back"]] as const) {
       const { id } = add(decided);
-      items.setDelivery([items.answer(id, 1, answer, 200).item.answer!.id], "sent");
+      const { id: answerId } = items.answer(id, 1, answer, 200).item.answer!;
       items.close(id, "settled", 210);
       expect(items.reopen(id).state).toBe(state);
+      items.setDelivery([answerId], "sent");
+      items.close(id, "settled", 215);
+      // The thread was told what they asked, and stopped without answering. A change is still its to make.
+      expect(items.reopen(id).state).toBe(state === "changing" ? state : "open");
       items.reword(id, decided, 220);
       items.close(id, "settled", 230);
       expect(items.reopen(id).state).toBe("open");
@@ -280,16 +289,6 @@ describe("the dashboard", () => {
     expect(changes()).toBe(1);
     await backend.deleteThread(thread.id, false);
     expect(changes()).toBe(1);
-  });
-
-  it("answers nothing until answers can be delivered", async () => {
-    const { backend, add, items } = await dashboard();
-    const { id } = add();
-    const engine = backend.dashboard;
-    const calls = [() => engine.answer({ id, revision: 1, choice: "Keep it" }), () => engine.keep({ items: [{ id, revision: 1 }] }),
-      () => engine.askBack({ id, revision: 1, text: "Why?" }), () => engine.resend("a"), () => engine.start(id), () => engine.answerLater("a")];
-    for (const call of calls) expect(call).toThrow("isn't available yet");
-    expect(items.get(id)).toMatchObject({ state: "open", answer: null });
   });
 });
 

@@ -43,6 +43,8 @@ export interface ThreadLinksHost {
   refreshLinks(threadId: string): Promise<void>;
   /** The thread took on new work, which it may be about now. */
   scopeChanged(id: string): void;
+  /** A link was saved as GitHub, the user or an agent has it now. */
+  sawLink(link: ThreadLink): void;
   /** A PR the thread implements was seen being merged or closed. */
   prDone(id: string): void;
   appendEvent(id: string, event: ThreadEvent): void;
@@ -214,6 +216,7 @@ export class ThreadLinks {
         }
         if (record.role !== "implementing" && this.followUps.get(threadId)?.linkId === record.id) this.followUps.removePrRoute(threadId);
         changed = true;
+        this.host.sawLink(publicLink(record));
         this.host.linkChanged(`${threadId} ${record.ref.toLowerCase()}`);
       }
       if (change === "added") this.host.appendEvent(threadId, { kind: "linked", link: publicLink(record) });

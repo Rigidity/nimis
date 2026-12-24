@@ -1,0 +1,276 @@
+// What agents can do on the dashboard: ask, decide for now, look and close, and what they can't.
+import { expect, it, describe } from "vitest";
+import { holdTarget, type QuestionItem } from "@shared/dashboard";
+import type { PermissionMode, Settings, ThreadEvent } from "@shared/types";
+import { makeProject, waitFor } from "../test/helpers";
+import { MAX_ASKED, MAX_ASKED_ASSISTANT, questionBody } from "./dashboardAgents";
+import { nimisMcp, type NimisToolName } from "./mcp";
+import type { RunnerHooks } from "./runner";
+
+const ask = {
+  question: "Should guests still see a booking after they cancel it?", context: "The cancellation email links to the booking page.",
+  options: [{ label: "Keep it", consequence: "Their list gets longer." }, { label: "Hide it", consequence: "The email link stops working." }],
+  recommended: "Keep it", why: "The link keeps working.", held: "Cancellation emails",
+};
+const { held: _, ...unheld } = ask;
+const now = { costNow: "One short turn", costLater: "Moving files", until: "merge" as const };
+const choice = { ...unheld, decidedForNow: now };
+
+async function setup(settings: Partial<Settings> = { questionModes: { agents: "decide", own: "dashboard" } }) {
+  const t = await makeProject();
+  await t.backend.updateSettings(settings);
+  const start = async (prompt = "hello", lead?: string, permissionMode: PermissionMode = "bypassPermissions") => {
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local", permissionMode }, lead);
+    await waitFor(() => t.statusOf(id) === "idle" && (!lead || t.statusOf(lead) === "idle"), `${prompt} to finish`);
+    return id;
+  };
+  const call = async (thread: string, name: NimisToolName, input: object) => {
+    const { content: [{ text }], isError } = await nimisMcp(t.backend, thread).call(name, input as Record<string, unknown>, { toolUseId: "toolu_1" });
+    return isError ? { error: text } : JSON.parse(text);
+  };
+  const item = (id: string) => t.store.dashboard.get(id) as QuestionItem;
+  return { ...t, start, call, item, answer: (id: string, pick: string | null, note?: string) => t.backend.dashboard.answer({ id, revision: item(id).revision, choice: pick, note }) };
+}
+
+describe("ask_user", () => {
+  it("records a question and lets the agent carry on", async () => {
+    const t = await setup();
+    const id = await t.start();
+    const asked = await t.call(id, "ask_user", { ...ask, question: "Should guests still see\n a booking?", carryingOn: "Receipts" });
+    expect(asked).toEqual({ itemId: expect.any(String), note: "Recorded, not answered. Carry on with work that doesn't depend on this. If none is left, say what's held and finish your turn." });
+    expect(t.item(asked.itemId)).toMatchObject({
+      state: "open", threadId: id, projectName: t.project.name, toolUseId: "toolu_1", revision: 1, pr: null, stage: null,
+      body: { question: "Should guests still see a booking?", held: "Cancellation emails", carryingOn: "Receipts", decided: null },
+    });
+    expect(t.backend.pendingApprovals()).toEqual([]);
+  });
+
+  it("records a choice made for now, and whether the user told it to make it", async () => {
+    const t = await setup();
+    const lead = await t.start("lead");
+    const worker = await t.start("worker", lead);
+    const made = await t.call(worker, "ask_user", { ...choice, pr: "https://github.com/acme/harbor/pull/7" });
+    expect(made.note).toMatch(/^Recorded as your choice for now, not the user's approval\./);
+    expect(t.item(made.itemId)).toMatchObject({ leadId: lead, pr: "acme/harbor#7", stage: "cheap", body: { held: null, decided: { ...now, instructed: false, reliedOnBy: [] } } });
+    expect((await t.call(lead, "ask_user", choice)).error).toMatch(/The user makes the choices in this thread/);
+    const told = await t.call(lead, "ask_user", { ...choice, userRequested: true });
+    expect(t.item(told.itemId).body.decided!.instructed).toBe(true);
+  });
+
+  it("follows the thread's setting, and Plan mode over it", async () => {
+    const t = await setup({ questionModes: { agents: "ask", own: "ask" } });
+    const id = await t.start();
+    expect((await t.call(id, "ask_user", ask)).error).toMatch(/wants this thread to stop and ask/);
+    const { itemId } = await t.call(id, "ask_user", { ...ask, userRequested: true });
+    // What's already there can still be put right.
+    expect(await t.call(id, "ask_user", { ...ask, itemId, why: "It's simpler." })).toMatchObject({ itemId });
+    t.backend.dashboard.setMode(id, "decide");
+    expect(await t.call(id, "ask_user", choice)).toMatchObject({ itemId });
+    expect(await t.call(id, "ask_user", { ...choice, question: "Which first?" })).toMatchObject({ note: expect.stringContaining("your choice for now") });
+    t.store.updateThread(id, { permissionMode: "plan" });
+    expect((await t.call(id, "ask_user", { ...ask, question: "Third?", userRequested: true })).error).toMatch(/In Plan mode/);
+  });
+
+  it("is about the one PR the thread implements unless it says otherwise", async () => {
+    const t = await setup();
+    const id = await t.start();
+    await t.backend.addLink(id, "https://github.com/acme/harbor/pull/12", "implementing");
+    await t.backend.addLink(id, "https://github.com/acme/harbor/pull/13", "reviewing");
+    const pr = async (question: string, more = {}) => {
+      const result = await t.call(id, "ask_user", { ...ask, question, ...more });
+      return result.error ?? t.item(result.itemId).pr;
+    };
+    expect(await pr("One?")).toBe("acme/harbor#12");
+    expect(await pr("Two?", { pr: "#13" })).toBe("acme/harbor#13");
+    expect(await pr("Three?", { pr: "#99" })).toMatch(/^pr: give a pull request/);
+    await t.backend.addLink(id, "https://github.com/acme/harbor/pull/14", "implementing");
+    expect(await pr("Four?")).toBeNull();
+  });
+
+  it("doesn't ask twice, and gives the answer it already has", async () => {
+    const t = await setup();
+    const id = await t.start();
+    const { itemId } = await t.call(id, "ask_user", ask);
+    expect(await t.call(id, "ask_user", { ...ask, question: "should guests still see a  booking after they cancel it?" })).toEqual({ itemId, note: expect.stringContaining("already on the dashboard and unanswered") });
+    t.answer(itemId, "Hide it", "for guests");
+    await waitFor(() => t.statusOf(id) === "idle", "the answer's turn");
+    expect(await t.call(id, "ask_user", ask)).toEqual({ itemId, note: "The user already answered this: Hide it — for guests. To ask what's still open, pass this itemId." });
+    expect(await t.call(id, "ask_user", { ...ask, itemId, question: "And hosts?" })).toMatchObject({ itemId });
+    expect(t.item(itemId)).toMatchObject({ state: "open", revision: 2, body: { question: "And hosts?" } });
+    // Another thread's own question is another question.
+    const other = await t.start("other");
+    expect((await t.call(other, "ask_user", ask)).itemId).not.toBe(itemId);
+    expect((await t.call(other, "ask_user", { ...ask, itemId })).error).toMatch(/Only the thread that asked/);
+  });
+
+  it("limits what's open per kind, more for an assistant, without counting what's on hold", async () => {
+    const t = await setup();
+    const id = await t.start();
+    const fill = (thread: string, n: number, body: object, at = 0) =>
+      Promise.all(Array.from({ length: n }, (_, i) => t.call(thread, "ask_user", { ...body, question: `Number ${at + i}?`, userRequested: true })));
+    const [{ itemId }] = await fill(id, MAX_ASKED, ask);
+    const refused = await t.call(id, "ask_user", ask);
+    expect(refused.error).toMatch(/You have 3 questions open, the most a thread can\.[^]*"Number 0\?" \([^]*native question tool/);
+    expect((await fill(id, MAX_ASKED, choice, 10)).every((r) => r.itemId)).toBe(true);
+    expect((await t.call(id, "ask_user", { ...choice, userRequested: true })).error).toMatch(/You have 3 choices made for now open/);
+    t.backend.dashboard.hold(holdTarget.item(itemId), true);
+    expect(await t.call(id, "ask_user", ask)).toHaveProperty("itemId");
+    t.store["db"].prepare("UPDATE threads SET assistant = 1 WHERE id = ?").run(id);
+    const more = await fill(id, MAX_ASKED_ASSISTANT - MAX_ASKED, ask, 20);
+    expect(more.every((r) => r.itemId)).toBe(true);
+    expect((await fill(id, 1, ask, 50))[0].error).toMatch(/You have 12 questions/);
+  });
+
+  it("tells it what the user said first, when it hasn't heard yet", async () => {
+    const t = await setup({ questionModes: { agents: "decide", own: "decide" } });
+    const id = await t.start();
+    const { itemId } = await t.call(id, "ask_user", choice);
+    t.backend.dashboard.keep({ items: [{ id: itemId, revision: 1 }] });
+    expect((await t.call(id, "ask_user", { ...choice, itemId, why: "New reason." })).error).toMatch(/Nothing changed yet, since the user has answered this: Keep it/);
+    expect(t.item(itemId)).toMatchObject({ state: "closed", answer: { delivery: "sent" } });
+    expect(await t.call(id, "ask_user", { ...choice, itemId, why: "New reason." })).toMatchObject({ itemId });
+  });
+
+  it("names the field to fix", () => {
+    const error = (args: object) => {
+      try {
+        questionBody(args as never, false);
+      } catch (e) {
+        return (e as Error).message;
+      }
+      return null;
+    };
+    const two = (a: string, b: string) => ({ options: [{ label: a, consequence: "x" }, { label: b, consequence: "y" }], recommended: a });
+    expect([
+      { ...ask, question: "Tell me about bookings" }, { ...ask, ...two("Keep it", "keep  it") }, { ...ask, ...two("Keep it", "Other") }, { ...ask, recommended: "Neither" },
+      unheld, { ...choice, held: "Emails" }, { ...choice, decidedForNow: { costNow: "x", until: "merge" } }, { ...choice, decidedForNow: { ...now, until: "never" } },
+      { ...choice, decidedForNow: { ...now, until: "step" } }, { ...choice, decidedForNow: { ...now, step: "Launch" } }, { ...choice, decidedForNow: { ...now, reached: "soon" } },
+      { ...ask, context: "The token: hunter2hunter2 is used" }, { ...ask, why: "See ghp_abcdefghij0123456789" }, { ...ask, held: "Work in 2d44e6bd-c813-4693-9a3a-ef9ce7726864" }, { ...ask, context: "Since 0f94ff39" },
+    ].map((args) => error(args)?.split(/[: ]/)[0])).toEqual([
+      "question", "options", "options", "recommended", "held", "held", "decidedForNow.costLater", "decidedForNow.costLater",
+      "decidedForNow.step", "decidedForNow.step", "decidedForNow.reached", "context", "why", "held", "context",
+    ]);
+    for (const fine of ["Should people reset their password by email?", "Do we keep 1234567 rows?", "Is the api key page public?"]) expect(error({ ...ask, question: fine })).toBeNull();
+    expect(questionBody({ ...ask, context: "As we discussed, it's slow." } as never, false).warning).toMatch(/^context points at a conversation/);
+    expect(questionBody(ask as never, false).warning).toBeNull();
+  });
+
+  it("checks what the choice is relied on by", async () => {
+    const t = await setup();
+    const lead = await t.start("lead");
+    const id = await t.start("worker", lead);
+    const relied = (reliedOnBy: object[]) => t.call(id, "ask_user", { ...choice, decidedForNow: { ...now, reliedOnBy } });
+    expect((await relied([{ label: "Search", threadId: "nope" }])).error).toMatch(/no thread has that threadId/);
+    expect((await relied([{ label: "Search", pr: "nope" }])).error).toMatch(/^pr: give/);
+    const { itemId } = await relied([{ label: "Search", threadId: lead, pr: "https://github.com/acme/harbor/pull/4" }]);
+    expect(t.item(itemId).body.decided!.reliedOnBy).toEqual([{ label: "Search", threadId: lead, pr: "acme/harbor#4" }]);
+  });
+
+  it("knows how late a release or step makes a change", async () => {
+    const t = await setup();
+    const lead = await t.start("lead");
+    const id = await t.start("worker", lead);
+    const decidedForNow = { ...now, until: "step", step: "The launch" };
+    const { itemId } = await t.call(id, "ask_user", { ...choice, decidedForNow });
+    expect(t.item(itemId).stage).toBe("cheap");
+    for (const reached of ["soon", "hard"] as const) {
+      await t.call(id, "ask_user", { ...choice, itemId, decidedForNow: { ...decidedForNow, reached } });
+      expect(t.item(itemId).stage).toBe(reached);
+    }
+  });
+});
+
+describe("close_item", () => {
+  it("takes the user's own words as an answer, and nobody else's", async () => {
+    const t = await setup();
+    const id = await t.start("hello Keep it");
+    const { itemId } = await t.call(id, "ask_user", ask);
+    const quote = (note: string, thread = id) => t.call(thread, "close_item", { itemId, as: "answered-in-chat", note });
+    // Said before it was asked, by a note, by another agent, or by nobody.
+    t.store.appendEvent(id, { kind: "user", text: "From Nimis: Hide them all", fromNimis: true } as ThreadEvent);
+    t.backend.sendMessage(id, "Hide from an agent");
+    await waitFor(() => t.statusOf(id) === "idle", "the turn");
+    for (const words of ["Keep it", "Hide them all", "Hide from an agent", "sure"]) expect((await quote(words)).error, words).toMatch(/copy the user's own words exactly/);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    t.backend.sendUserMessage(id, "I’d say “hide it”,\nbut not for hosts");
+    await waitFor(() => t.statusOf(id) === "idle", "the turn");
+    expect((await quote("hosts hide")).error).toMatch(/exactly/);
+    expect((await quote("id")).error).toMatch(/exactly/);
+    expect(await quote(`I'd say "hide it", but not for hosts`)).toEqual({ itemId, note: "Closed as answered. This authorizes only what they said." });
+    expect(t.item(itemId)).toMatchObject({ state: "closed", closed: { reason: "chat" }, answer: { kind: "chat", choice: null, delivery: "sent" } });
+    // The user can say that wasn't one, and the thread is told to stop acting on it.
+    t.backend.dashboard.reopen(itemId);
+    expect(t.item(itemId).state).toBe("open");
+    await waitFor(() => t.backend.getEvents(id).some((e) => e.event.kind === "user" && e.event.text.includes("the user says they haven't answered this")), "the note");
+  });
+
+  it("lets a lead pass on what the user told it, and nobody else touch it", async () => {
+    const t = await setup();
+    const lead = await t.start("lead");
+    const worker = await t.start("worker", lead);
+    const { itemId } = await t.call(worker, "ask_user", ask);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    t.backend.sendUserMessage(lead, "tell it to hide them");
+    await waitFor(() => t.statusOf(lead) === "idle", "the turn");
+    const stranger = await t.start("other");
+    expect((await t.call(stranger, "close_item", { itemId, as: "withdrawn", note: "x" })).error).toMatch(/Only the item's own thread or the one coordinating it/);
+    expect(await t.call(lead, "close_item", { itemId, as: "answered-in-chat", note: "hide them" })).toMatchObject({ note: expect.stringContaining("its thread is told") });
+    await waitFor(() => t.item(itemId).answer!.delivery === "sent", "its thread to hear");
+    const heard = t.backend.getEvents(worker).flatMap(({ event }) => (event.kind === "user" && event.dashboardAnswers ? [event.text] : []));
+    expect(heard).toEqual([expect.stringMatching(/The user answered your question in another thread, which quotes them\.[^]*> hide them/)]);
+  });
+
+  it("withdraws, and finishes only what the user changed", async () => {
+    const t = await setup({ questionModes: { agents: "decide", own: "decide" } });
+    const id = await t.start();
+    const [{ itemId: question }, { itemId: made }] = [await t.call(id, "ask_user", ask), await t.call(id, "ask_user", { ...choice, question: "Which first?" })];
+    const close = (itemId: string, as: string) => t.call(id, "close_item", { itemId, as, note: "Because." });
+    expect((await close(made, "done")).error).toMatch(/done is for a choice the user changed/);
+    expect(await close(question, "withdrawn")).toEqual({ itemId: question, note: "Closed." });
+    expect(await close(question, "withdrawn")).toEqual({ itemId: question, note: "It was already closed (withdrawn)." });
+    t.store.dashboard.answer(made, 1, { kind: "answer", choice: "Hide it", note: "", device: null, client: null }, 1);
+    expect((await close(made, "withdrawn")).error).toMatch(/Redo the work/);
+    t.store.dashboard.setDelivery([t.item(made).answer!.id], "sent");
+    expect(await close(made, "done")).toMatchObject({ note: "Closed." });
+    expect(t.item(made).closed).toMatchObject({ reason: "changed", note: "Because." });
+    expect((await close("nope", "done")).error).toMatch(/No item/);
+  });
+});
+
+it("lists its own and its workers' items, or all, saying what the user really said", async () => {
+  const t = await setup();
+  const lead = await t.start("lead");
+  const worker = await t.start("worker", lead);
+  const other = await t.start("other");
+  const [{ itemId }, { itemId: elsewhere }] = [await t.call(worker, "ask_user", choice), await t.call(other, "ask_user", ask)];
+  const ids = async (thread: string, input = {}) => (await t.call(thread, "list_dashboard", input)).items.map((i: { itemId: string }) => i.itemId);
+  expect([await ids(lead), await ids(worker), (await ids(other, { scope: "all" })).sort()]).toEqual([[itemId], [itemId], [itemId, elsewhere].sort()]);
+  const { note, items: [listed] } = await t.call(lead, "list_dashboard", {});
+  expect(note).toMatch(/An item without it is unanswered, which is never a yes/);
+  expect(listed).toMatchObject({ kind: "question", state: "open", recommended: "Keep it", decidedForNow: { until: "merge", toChange: "cheap" }, threadId: worker });
+  expect(listed).not.toHaveProperty("userSaid");
+  t.answer(elsewhere, "Hide it", "for guests");
+  expect(await ids(other)).toEqual([]);
+  expect((await t.call(other, "list_dashboard", { closed: true })).items).toEqual([expect.objectContaining({ itemId: elsewhere, yours: true, userSaid: "Hide it — for guests", closed: "answered" })]);
+});
+
+it("asks without a permission prompt only from the thread's own agent, outside Plan", async () => {
+  const t = await setup();
+  const id = await t.start("hello", undefined, "auto");
+  const { hooks } = t.runners[0] as unknown as { hooks: RunnerHooks };
+  const input = { itemId: "x" };
+  const request = (name: string, more: { agent?: string; safety?: "check"; userOnly?: boolean | "rule" } = {}) =>
+    hooks.requestApproval(name, input, "call", undefined, new AbortController().signal, more.agent, more.safety ?? null, more.userOnly ?? false);
+  const prompted = async (call: Promise<unknown>) => {
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "a prompt");
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
+    expect(await call).toMatchObject({ allow: false });
+  };
+  for (const tool of ["mcp__nimis__ask_user", "mcp__nimis__close_item"]) {
+    expect(await request(tool)).toEqual({ allow: true, input });
+    for (const more of [{ agent: "helper" }, { safety: "check" as const }, { userOnly: true }, { userOnly: "rule" as const }]) await prompted(request(tool, more));
+  }
+  for (const tool of ["mcp__other__ask_user", "mcp__nimis__ask_user2", "mcp__nimis__send_message"]) await prompted(request(tool));
+  t.store.updateThread(id, { permissionMode: "plan" });
+  for (const tool of ["mcp__nimis__ask_user", "mcp__nimis__close_item"]) await prompted(request(tool));
+});

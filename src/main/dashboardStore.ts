@@ -229,11 +229,16 @@ export class DashboardStore {
     return this.must(id);
   }
 
+  /** Puts a question back on the user, whose question back the agent didn't answer. */
+  returnToUser(id: string): void {
+    this.setState(id, "open");
+  }
+
   /** Brings an item back as it was worded: on the user, or on the agent if what the user last said is still to be dealt with. */
   reopen(id: string): DashboardItem {
     const { answer, revision } = this.must(id);
-    const last = answer?.revision === revision ? answer.kind : null;
-    this.setState(id, last === "change" ? "changing" : last === "ask-back" ? "asked-back" : "open");
+    const last = answer?.revision === revision ? answer : null;
+    this.setState(id, last?.kind === "change" ? "changing" : last?.kind === "ask-back" && last.delivery !== "sent" ? "asked-back" : "open");
     return this.must(id);
   }
 
@@ -253,9 +258,9 @@ export class DashboardStore {
       if (item.revision !== revision) return { status: "reworded", item };
       if (input.choice !== null && !isChoice(input.choice, options.map((o) => o.label), !!multiSelect)) throw new Error("That isn't one of the question's choices.");
       if (input.choice === null && !input.note.trim()) throw new Error("Pick a choice or write an answer.");
-      // Once it was changed, here or in chat, going back to the agent's choice is a change too.
+      // Once the thread heard of a change, here or in chat, going back to its choice is one too.
       const kept = input.choice === recommended
-        && !this.answers(id).some((a) => a.revision === revision && (a.kind === "change" || (a.kind === "chat" && a.choice !== recommended)));
+        && !this.answers(id).some((a) => a.revision === revision && a.delivery === "sent" && (a.kind === "change" || (a.kind === "chat" && a.choice !== recommended)));
       const kind = input.kind !== "answer" || !decided ? input.kind : kept ? "keep" : "change";
       this.db.prepare(`INSERT INTO dashboard_answers (id, item_id, revision, kind, choice, note, device, client, replaces, at, delivery) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'saved')`)
         .run(randomUUID(), id, revision, kind, input.choice, input.note, input.device, input.client, input.replaces ?? null, now);
@@ -304,6 +309,32 @@ export class DashboardStore {
   moveThread(from: string, to: string): void {
     this.db.prepare("UPDATE dashboard_items SET thread_id = ? WHERE thread_id = ?").run(to, from);
     this.db.prepare("UPDATE dashboard_items SET lead_id = ? WHERE lead_id = ?").run(to, from);
+  }
+
+  /** Hands an item to the thread that takes over its question. */
+  assign(id: string, threadId: string): void {
+    this.db.prepare("UPDATE dashboard_items SET thread_id = ? WHERE id = ?").run(threadId, id);
+  }
+
+  /** Gives the thread's choices that a merge makes expensive the PR it opened since. Whether there were any. */
+  attachPr(threadId: string, ref: string): boolean {
+    return this.db.prepare(`UPDATE dashboard_items SET pr = ? WHERE thread_id = ? AND pr IS NULL AND state <> 'closed'
+      AND json_extract(body, '$.decided.until') = 'merge'`).run(ref, threadId).changes > 0;
+  }
+
+  /** The item's PR state as last seen. */
+  prState(id: string): string | null {
+    return text(this.db.prepare("SELECT json_extract(pr_seen, '$.state') AS state FROM dashboard_items WHERE id = ?").get(id)?.state);
+  }
+
+  /** When an unanswered choice stops waiting for the user, or null while it does. One already set stands. */
+  setFold(id: string, at: number | null): void {
+    this.db.prepare("UPDATE dashboard_items SET fold_at = CASE WHEN ? IS NULL THEN NULL ELSE coalesce(fold_at, ?) END WHERE id = ?").run(at, at, id);
+  }
+
+  /** Closes the choices whose time is up as not reviewed. */
+  fold(now: number): void {
+    for (const { id } of this.db.prepare("SELECT id FROM dashboard_items WHERE state = 'open' AND fold_at <= ?").all(now)) this.close(String(id), "unreviewed", now);
   }
 
   setOutdated(id: string, why: string | null): void {

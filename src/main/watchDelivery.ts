@@ -93,6 +93,8 @@ export interface WatchDeliveryHost {
   /** The thread, unless it's settled, settling once its turn ends, being deleted or disabled. One about to settle for its merged PRs still hears news. */
   eligibleWatcher(id: string): Thread | undefined;
   inTurn(id: string): boolean;
+  /** The thread's questions on the dashboard that wait for the user. */
+  asks(id: string): { id: string; question: string }[];
   /** Whether the thread's last turn was stopped or cut off. */
   turnStopped(id: string): boolean;
   /** Whether the thread's turn, or the sub-agent `news` is about, works on what the user asked it for directly. */
@@ -550,8 +552,11 @@ export class WatchDelivery {
   /** How the turn of a thread that just stopped working ended, for its watchers. */
   turnNews(thread: Thread, cutShort: boolean, automatic = this.host.followUp(thread.id)?.automatic): WatchNews {
     const settled = thread.settledAt !== null;
+    // Otherwise it would look done.
+    const asks = this.host.asks(thread.id);
+    const waits = asks.length ? { asks } : {};
     if (thread.status === "error") return { kind: "failed", error: thread.error, settled };
-    if (cutShort || this.host.turnStopped(thread.id)) return { kind: "stopped", settled };
+    if (cutShort || this.host.turnStopped(thread.id)) return { kind: "stopped", settled, ...waits };
     // Its last message, if that's a reply: a turn that ended without one (on a tool call, say) has nothing to quote.
     const last = this.store.listMessageEvents(thread.id, 1)[0];
     // A report need not produce any text. Never quote the previous turn.
@@ -560,9 +565,9 @@ export class WatchDelivery {
     // A marker in commentary or before a tool call cannot suppress a handoff.
     if (automatic && lastReply?.trim() === ROUTINE_PR_REPLY
         && !this.store.finalReply(thread.id, this.store.lastSuccessfulEnd(thread.id), last)) {
-      return { kind: "finished", lastReply: null, settled };
+      return { kind: "finished", lastReply: null, settled, ...waits };
     }
-    return { kind: "finished", lastReply, settled };
+    return { kind: "finished", lastReply, settled, ...waits };
   }
 
   private awaitingConflict(worker: string, watcher: string, ref: string): boolean {

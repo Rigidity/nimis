@@ -35,12 +35,15 @@ export function isWatchEvent(value: unknown): value is WatchEvent {
   return (WATCH_EVENTS as readonly unknown[]).includes(value);
 }
 
+/** A question the thread has waiting on the user's dashboard: its item's id, and what it asks. */
+interface DashboardQuestion { id: string; question: string }
+
 /** Something a watched thread did that its watchers hear about. */
 export type WatchNews =
   /** `commandRunning`: a command it left in the background, a server say, hasn't ended. */
-  | { kind: "finished"; lastReply: string | null; settled?: boolean; commandRunning?: true }
+  | { kind: "finished"; lastReply: string | null; settled?: boolean; commandRunning?: true; asks?: DashboardQuestion[] }
   | { kind: "failed"; error: string | null; settled?: boolean }
-  | { kind: "stopped"; settled?: boolean; commandRunning?: true }
+  | { kind: "stopped"; settled?: boolean; commandRunning?: true; asks?: DashboardQuestion[] }
   | { kind: "approval"; approvalId: string; toolName: string; input: Record<string, unknown> }
   | { kind: "question"; approvalId: string; question: string }
   | { kind: "pr-ci" | "pr-review"; ref: string; head: string }
@@ -108,11 +111,13 @@ export function watchReport(thread: WatchThread, news: WatchNews, project?: stri
   const labels = (display: boolean) => own.slice(-3).map(link => prLabel(link, display)).join(", ") +
     (own.length > 3 ? `, plus ${own.length - 3} more` : "");
   const pr = own.length ? labels(true) : undefined;
-  const suffix = ("commandRunning" in news && news.commandRunning ? " A background command is still running." : "") + ("settled" in news && news.settled ? " Settled." : "") + (pr ? ` Linked PRs: ${labels(false)}.` : "");
+  const asks = "asks" in news && news.asks?.length
+    ? ` It waits for the user's answer on the dashboard: ${news.asks.map((a) => `${quote(a.question, 160)} (item ${a.id})`).join("; ")}.` : "";
+  const suffix = asks + ("commandRunning" in news && news.commandRunning ? " A background command is still running." : "") + ("settled" in news && news.settled ? " Settled." : "") + (pr ? ` Linked PRs: ${labels(false)}.` : "");
   switch (news.kind) {
     case "finished": {
       const detail = news.lastReply ? `: ${quote(news.lastReply)}${news.lastReply.length > QUOTE_CHARS ? " Read the full report with get_thread." : ""}` : ".";
-      return report(" finished" + detail + suffix, { status: "Finished", routine: true, pr });
+      return report(" finished" + detail + suffix, { status: asks ? "Waits for your answer" : "Finished", routine: true, pr });
     }
     case "failed":
       return report(" failed" + (news.error ? ": " + quote(news.error) : ".") + suffix,

@@ -1,0 +1,603 @@
+// Getting the user's answers from the dashboard to threads, whatever state they're in.
+import { rmSync } from "node:fs";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { QuestionBody, QuestionItem } from "@shared/dashboard";
+import type { PrStatus, StoredEvent, Thread, ThreadEvent } from "@shared/types";
+import { FakeGitHub } from "../sandbox/fakeGitHub";
+import { crash, holdNextTurn, makeBackend, makeProject, waitFor, type BackendTestOptions } from "../test/helpers";
+import type { NewItem } from "./dashboardStore";
+import { nimisMcp } from "./mcp";
+import type { RunnerHooks } from "./runner";
+import { recentMessages, userMessagesSince } from "./rotation";
+
+const waiting: QuestionBody = {
+  kind: "question", question: "Should guests still see a booking after they cancel it?", context: "The cancellation email links to the booking page.",
+  options: [{ label: "Keep it", consequence: "Their list gets longer." }, { label: "Hide it", consequence: "The email link stops working." }],
+  recommended: "Keep it", why: "The link keeps working.", held: "Cancellation emails", carryingOn: null, decided: null,
+};
+const decided: QuestionBody = { ...waiting, held: null, decided: { costNow: "One short turn", costLater: "Moving files", until: "merge", reached: null, step: null, reliedOnBy: [], instructed: false } };
+const passing: PrStatus = { head: "abc", checks: "passing", failed: [], running: 0, review: null, unresolved: 0, conflicts: false };
+type UserEvent = Extract<ThreadEvent, { kind: "user" }>;
+const DAY = 86_400_000;
+
+async function setup(options: BackendTestOptions = {}) {
+  let clock = Date.now();
+  const t = await makeProject({ ...options, backend: { now: () => clock, sweepIntervalMs: 0, ...options.backend } });
+  const start = async (prompt = "hello", more: object = {}, lead?: string) => {
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local", ...more }, lead);
+    await waitFor(() => t.statusOf(thread.id) === "idle", `${prompt} to finish`);
+    return thread;
+  };
+  return { ...on(t), start, advance: (ms: number) => (clock += ms), project: t.project, dir: t.dir };
+}
+
+/** What the tests look at, for a backend that's started again too. */
+function on<T extends Awaited<ReturnType<typeof makeBackend>>>(t: T) {
+  const { backend, store } = t;
+  const add = (thread: Thread, body = waiting, more: Partial<NewItem> = {}) =>
+    store.dashboard.add({ body, ...backend.dashboard.about(store.getThread(thread.id)!), ...more }, Date.now()) as QuestionItem;
+  const item = (id: string) => store.dashboard.get(id) as QuestionItem;
+  /** The messages with answers in the thread's timeline. */
+  const told = (id: string) => backend.getEvents(id).flatMap(({ event }) => (event.kind === "user" && event.dashboardAnswers ? [event] : []) as UserEvent[]);
+  const answer = (id: string, choice: string | null = "Hide it", note?: string, replaces?: string) =>
+    backend.dashboard.answer({ id, revision: item(id).revision, choice, note, replaces });
+  const settled = (id: string) => waitFor(() => t.statusOf(id) === "idle" && !store.listQueue(id).length, "the thread to finish");
+  return { ...t, add, item, told, answer, settled, mcp: (id: string) => nimisMcp(backend, id), hooks: (i = 0) => (t.runners[i] as unknown as { hooks: RunnerHooks }).hooks };
+}
+
+/** A thread held in a turn until `release`. */
+async function busy(t: Awaited<ReturnType<typeof setup>>, steers: boolean) {
+  const thread = await t.start();
+  const runner = t.runners.at(-1)!;
+  Object.defineProperty(runner, "canSteer", { value: steers, configurable: true });
+  const release = holdNextTurn(runner);
+  t.backend.sendMessage(thread.id, "carry on");
+  expect(t.statusOf(thread.id)).toBe("running");
+  return { thread, release, runner };
+}
+
+afterEach(() => vi.restoreAllMocks());
+
+describe("an answer", () => {
+  it("starts a turn in an idle thread, with the question and only the user's words as theirs", async () => {
+    const t = await setup();
+    const thread = await t.start();
+    const { id } = t.add(thread);
+    const result = t.answer(id, "Hide it", "but keep the receipt\nfor a year");
+    expect(result).toMatchObject({ status: "done", item: { state: "closed", closed: { reason: "answered" }, answer: { delivery: "sent" } } });
+    await t.settled(thread.id);
+    const [message] = t.told(thread.id);
+    expect(message.text).toBe(`From Nimis: the user replied from the dashboard.
+
+The user answered your question.
+Question: Should guests still see a booking after they cancel it? (item ${id})
+Answer: Hide it (The email link stops working.)
+> but keep the receipt
+> for a year
+You held: Cancellation emails
+
+Only the lines after "> " and the choices they picked are the user's. Where their words and the choice differ, their words win. Carry on with what waited for this. If part of a question is still open, ask it again with ask_user and its itemId. An answer authorizes nothing beyond what it says.`);
+    expect(message).toMatchObject({ dashboardAnswers: [{ answerId: result.item.answer!.id, itemId: id, kind: "answer", question: waiting.question, answer: "Hide it — but keep the receipt\nfor a year" }] });
+    expect(message.fromUser).toBeUndefined();
+    expect(t.results(thread.id)).toHaveLength(2);
+    expect(t.item(id).answer!.messageId).toBe(message.uuid);
+  });
+
+  it.each([true, false])("reaches a running turn if the agent can take it, else is next in the queue (steers %s)", async (steers) => {
+    const t = await setup();
+    const { thread, release } = await busy(t, steers);
+    t.backend.sendMessage(thread.id, "and then this");
+    const { id } = t.add(thread);
+    t.answer(id);
+    if (steers) expect([t.item(id).answer!.delivery, t.queued(thread.id)]).toEqual(["sent", ["and then this"]]);
+    else {
+      expect(t.item(id).answer!.delivery).toBe("queued");
+      expect(t.queued(thread.id)).toEqual([expect.stringContaining("Answer: Hide it"), "and then this"]);
+    }
+    release();
+    await t.settled(thread.id);
+    expect(t.told(thread.id)).toHaveLength(1);
+    expect(t.item(id).answer!.delivery).toBe("sent");
+  });
+
+  it("waits while the thread is stopped on a permission request, and never answers it", async () => {
+    const t = await setup();
+    const { id: threadId } = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local", permissionMode: "auto" });
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the request");
+    const { id } = t.add(t.thread(threadId)!);
+    t.answer(id);
+    expect([t.item(id).answer!.delivery, t.statusOf(threadId), t.backend.pendingApprovals().length]).toEqual(["queued", "awaiting-approval", 1]);
+    expect(() => t.backend.dashboard.answerLater(t.backend.pendingApprovals()[0].id)).toThrow("Only a question");
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
+    await t.settled(threadId);
+    expect(t.told(threadId)).toHaveLength(1);
+  });
+
+  it("wakes a snoozed thread and reopens a settled one", async () => {
+    const t = await setup();
+    const [snoozed, settled] = [await t.start("one"), await t.start("two")];
+    const [first, second] = [t.add(snoozed), t.add(settled, decided)];
+    t.backend.snoozeThread(snoozed.id, 60);
+    await t.backend.settleThread(settled.id);
+    t.answer(first.id);
+    t.answer(second.id);
+    expect([t.thread(snoozed.id)!.snoozedUntil, t.thread(settled.id)!.settledAt]).toEqual([null, null]);
+    await Promise.all([t.settled(snoozed.id), t.settled(settled.id)]);
+    expect([t.told(snoozed.id).length, t.told(settled.id).length]).toEqual([1, 1]);
+  });
+
+  it("starts a turn in an idle thread whose queue is paused, leaving the rest paused", async () => {
+    const t = await setup();
+    const { thread, release } = await busy(t, false);
+    t.backend.sendMessage(thread.id, "later");
+    await t.backend.interruptThread(thread.id);
+    release();
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the stop");
+    const { id } = t.add(thread);
+    t.answer(id);
+    expect(t.item(id).answer!.delivery).toBe("sent");
+    expect([t.queued(thread.id), t.backend.getQueue(thread.id).paused]).toEqual([["later"], expect.any(String)]);
+  });
+
+  it("is saved while the usage limit has stopped the thread, until the user resumes it", async () => {
+    const t = await setup();
+    const thread = await t.start();
+    const { id } = t.add(thread);
+    const stop = vi.spyOn(t.backend as unknown as { stopped: () => unknown }, "stopped").mockReturnValue({ provider: "claude", percent: 90, window: { id: "seven_day", utilization: 0.95, resetsAt: null, status: "allowed" }, liftsAt: null });
+    expect(t.answer(id).item.answer).toMatchObject({ delivery: "saved", problem: null });
+    expect(t.backend.getQueue(thread.id).paused).toMatch(/weekly usage limit/);
+    stop.mockRestore();
+    expect(t.results(thread.id)).toHaveLength(1);
+    expect(t.backend.dashboard.snapshot().closed[0].answer!.delivery).toBe("saved");
+    t.backend.resumeQueue(thread.id);
+    await t.settled(thread.id);
+    expect([t.item(id).answer!.delivery, t.told(thread.id).length]).toEqual(["sent", 1]);
+  });
+
+  it("goes to the coordinating thread, with everything it needs, when the thread is gone", async () => {
+    const t = await setup();
+    const lead = await t.start("lead");
+    const worker = await t.start("worker", {}, lead.id);
+    await t.settled(lead.id);
+    const { id } = t.add(worker);
+    await t.backend.deleteThread(worker.id, false);
+    t.answer(id);
+    await t.settled(lead.id);
+    expect(t.told(lead.id)[0].text).toContain(`Asked by the thread "${worker.title}", which can't take the answer: The thread was deleted. It's yours to act on or pass on.
+Context: The cancellation email links to the booking page.
+Choices: Keep it (Their list gets longer.); Hide it (The email link stops working.)`);
+  });
+
+  it("starts a thread when none can take it, once, which has the question from then on", async () => {
+    const t = await setup();
+    const gone = await t.start();
+    const { id } = t.add(gone);
+    await t.backend.deleteThread(gone.id, false);
+    expect(t.answer(id).item.answer).toMatchObject({ delivery: "unsent", problem: "The thread was deleted." });
+    expect(t.backend.dashboard.resend(t.item(id).answer!.id).answer!.delivery).toBe("unsent");
+    const starting = t.backend.dashboard.start(id);
+    await expect(t.backend.dashboard.start(id)).rejects.toThrow("already starting");
+    const thread = await starting;
+    const first = t.backend.getEvents(thread.id).find((e) => e.event.kind === "user")!.event as UserEvent;
+    expect(first.text).toContain("Answer: Hide it");
+    expect(first.fromUser).toBeUndefined();
+    expect(t.item(id)).toMatchObject({ threadId: thread.id, answer: { delivery: "sent" } });
+    await expect(t.backend.dashboard.start(id)).rejects.toThrow("has the answer");
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the new thread");
+    t.answer(id, "Keep it", "", t.item(id).answer!.id);
+    await t.settled(thread.id);
+    expect(t.told(thread.id)[0].text).toContain("They said before: Hide it. Check what you already did on that.");
+  });
+
+  it("isn't sent to a thread without its folder", async () => {
+    const t = await setup();
+    const thread = await t.start("hello", { workspace: "worktree" });
+    const { id } = t.add(thread);
+    await t.backend.settleThread(thread.id);
+    rmSync(t.thread(thread.id)!.cwd, { recursive: true });
+    t.store.dashboard.reopen(id);
+    expect(t.answer(id).item.answer).toMatchObject({ delivery: "unsent", problem: expect.stringContaining("no longer exists") });
+  });
+
+  it("joins others that wait for the same thread, and can be taken off and sent again", async () => {
+    const t = await setup();
+    const { thread, release } = await busy(t, false);
+    const items = [t.add(thread), t.add(thread, { ...waiting, question: "Should receipts show tax?" }), t.add(thread, decided)];
+    items.forEach((i) => t.answer(i.id));
+    const [queued, ...rest] = t.backend.getQueue(thread.id).items;
+    expect(rest).toEqual([]);
+    expect(queued.text).toMatch(/3 replies follow\.\n\n1\. The user answered[^]+2\. The user answered[^]+receipts show tax[^]+3\. The user changed/);
+    expect(items.map((i) => t.item(i.id).answer!.messageId)).toEqual([queued.id, queued.id, queued.id]);
+    t.backend.removeQueuedMessage(queued.id);
+    expect(items.map((i) => t.item(i.id).answer)).toEqual(items.map(() => expect.objectContaining({ delivery: "unsent", problem: "It was taken off the thread's queue." })));
+    expect(t.backend.dashboard.resend(t.item(items[1].id).answer!.id).answer!.delivery).toBe("queued");
+    release();
+    await t.settled(thread.id);
+    expect(t.told(thread.id).map((m) => m.dashboardAnswers!.map((a) => a.itemId))).toEqual([[items[1].id]]);
+  });
+
+  it("replaces one that wasn't sent yet, and leaves a message the user is editing alone", async () => {
+    const t = await setup();
+    const { thread, release } = await busy(t, false);
+    const { id } = t.add(thread);
+    const first = t.answer(id).item.answer!;
+    t.answer(id, "Keep it", "", first.id);
+    expect(t.queued(thread.id)).toEqual([expect.stringMatching(/Answer: Keep it/)]);
+    expect(t.queued(thread.id)[0]).not.toContain("They said before");
+    expect(t.store.dashboard.getAnswer(first.id)).toMatchObject({ delivery: "unsent", problem: "You replaced it before it was sent." });
+    const [message] = t.backend.getQueue(thread.id).items;
+    t.backend.updateQueuedMessage(message.id, { editing: true, editor: "me" });
+    const other = t.add(thread, { ...waiting, question: "Should receipts show tax?" });
+    t.answer(other.id);
+    expect(t.queued(thread.id)).toHaveLength(2);
+    t.backend.updateQueuedMessage(message.id, { text: "Keep it, but shorter", editor: "me" });
+    release();
+    await t.settled(thread.id);
+    expect(t.told(thread.id)).toHaveLength(2);
+    expect([id, other.id].map((i) => t.item(i).answer!.delivery)).toEqual(["sent", "sent"]);
+  });
+
+  it("isn't lost or sent twice by a restart, wherever it had got to", async () => {
+    const t = await setup();
+    const { thread } = await busy(t, false);
+    const [queued, saved, sent] = [t.add(thread), t.add(thread, { ...waiting, question: "Saved?" }), t.add(thread, { ...waiting, question: "Sent?" })];
+    t.answer(queued.id);
+    const { answer: lost } = t.store.dashboard.answer(saved.id, 1, { kind: "answer", choice: "Hide it", note: "", device: null, client: null }, 1).item;
+    // Quit after its message was queued under an id, but before the queue had it.
+    t.store.dashboard.setDelivery([lost!.id], "queued", { messageId: "never" });
+    const { answer: heard } = t.store.dashboard.answer(sent.id, 1, { kind: "answer", choice: "Hide it", note: "", device: null, client: null }, 1).item;
+    t.store.dashboard.setDelivery([heard!.id], "queued", { messageId: "there" });
+    t.store.appendEvent(thread.id, { kind: "user", text: "From Nimis: the user replied from the dashboard.", uuid: "there", dashboardAnswers: [] });
+    await crash(t);
+    const again = on(await makeBackend(t.dir));
+    await again.backend.resumeInterrupted();
+    await waitFor(() => [queued, saved, sent].every((i) => again.item(i.id).answer!.delivery === "sent"), "every answer");
+    await again.settled(thread.id);
+    const ids = again.told(thread.id).flatMap((m) => m.dashboardAnswers!.map((a) => a.itemId));
+    expect(ids.sort()).toEqual([queued.id, saved.id].sort());
+  });
+
+  it("goes back in the queue, still tracked, with a message that's restored after a restart", async () => {
+    const t = await setup();
+    const thread = await t.start();
+    const { id } = t.add(thread);
+    const { id: answerId } = t.answer(id).item.answer!;
+    await t.settled(thread.id);
+    const { seq, event } = t.backend.getEvents(thread.id).find((e) => e.event.kind === "user" && e.event.dashboardAnswers) as StoredEvent & { event: UserEvent };
+    t.store.holdInterrupted(thread.id, "Restored.", [], [{ seq, direct: false, report: false, text: event.text, origin: { dashboard: event.dashboardAnswers } }]);
+    t.backend["requeuedAnswers"](thread.id);
+    const [message] = t.backend.getQueue(thread.id).items;
+    expect(t.store.dashboard.getAnswer(answerId)).toMatchObject({ delivery: "queued", messageId: message.id });
+    t.backend.removeQueuedMessage(message.id);
+    expect(t.item(id).answer!.delivery).toBe("unsent");
+  });
+
+  it("moves on when its thread is deleted before sending it", async () => {
+    const t = await setup();
+    const lead = await t.start("lead");
+    const { thread, release } = await busy(t, false);
+    const { id } = t.add(thread, waiting, { leadId: lead.id });
+    t.answer(id);
+    expect(t.queued(thread.id)).toHaveLength(1);
+    release();
+    const deleted = t.backend.deleteThread(thread.id, false);
+    await deleted;
+    await t.settled(lead.id);
+    expect(t.item(id).answer!.delivery).toBe("sent");
+    expect(t.told(lead.id).length + t.results(thread.id).length).toBeGreaterThan(0);
+  });
+
+  it.each([true, false])("doesn't end the thread's work on its PR (idle %s)", async (idle) => {
+    const t = await setup();
+    const { thread, release } = await busy(t, !idle);
+    if (idle) {
+      release();
+      await t.settled(thread.id);
+    }
+    const input = vi.spyOn(t.backend as never, "prInput");
+    const limits = t.backend["deliveryLimits"].get(thread.id);
+    t.answer(t.add(thread).id, null, "stop");
+    expect(t.told(thread.id)).toHaveLength(1);
+    expect(input).not.toHaveBeenCalled();
+    expect(t.backend["deliveryLimits"].get(thread.id)).toMatchObject({ superseded: false });
+    if (!idle) expect(t.backend["deliveryLimits"].get(thread.id)).toBe(limits);
+    release();
+    await t.settled(thread.id);
+  });
+
+  it("says whose words are whose to a new session", async () => {
+    const t = await setup();
+    const thread = await t.start();
+    t.answer(t.add(thread).id, "Hide it", "for guests only");
+    await t.settled(thread.id);
+    const events = [...t.store.recentEvents(thread.id, 1e6)];
+    const line = `{"itemId":"${t.store.dashboard.closed()[0].id}","said":"answer","untrustedQuestion":"${waiting.question}","userAnswer":"Hide it — for guests only"}`;
+    expect(recentMessages(events).text).toContain(`[user answers on the dashboard to your questions`);
+    expect(recentMessages(events).text).toContain(line);
+    expect(userMessagesSince(t.store.userMessagesBetween(thread.id, 0, 1e6)).text).toContain(line);
+    expect(t.store.assignmentMessages(thread.id, 0, 1e6).some((e) => e.event.kind === "user" && e.event.dashboardAnswers)).toBe(true);
+  });
+});
+
+describe("a choice made for now", () => {
+  it("costs no turn to keep, and is told with the next message", async () => {
+    const t = await setup();
+    const thread = await t.start();
+    const [a, b] = [t.add(thread, decided), t.add(thread, { ...decided, question: "Which notes come first?" })];
+    const send = vi.spyOn(t.runners[0], "send");
+    expect(t.backend.dashboard.keep({ items: [a, b] }).map((r) => [r.status, r.item.closed!.reason, r.item.answer!.delivery])).toEqual([["done", "kept", "quiet"], ["done", "kept", "quiet"]]);
+    expect(send).not.toHaveBeenCalled();
+    t.backend.sendUserMessage(thread.id, "hello again");
+    expect(send.mock.calls[0][0].preferences).toContain(`the user kept choices you made for now. Nothing to do: "${waiting.question}" → Keep it; "Which notes come first?" → Keep it`);
+    await t.settled(thread.id);
+    expect([a, b].map((i) => t.item(i.id).answer!.delivery)).toEqual(["sent", "sent"]);
+    t.backend.sendUserMessage(thread.id, "and again");
+    expect(send.mock.calls[1][0].preferences ?? "").not.toContain("kept");
+    expect(() => t.backend.dashboard.keep({ items: [t.add(thread)] })).toThrow("Only a choice made for now");
+  });
+
+  it("is told right away that it's kept when a PR waited for it, or there's more to say", async () => {
+    const t = await setup();
+    const thread = await t.start();
+    const [ready, noted] = [t.add(thread, decided, { pr: "acme/harbor#1" }), t.add(thread, decided)];
+    t.backend.dashboard.sawPr({ kind: "github-pr", ref: "acme/harbor#1", state: "open", pr: passing });
+    expect(t.backend.dashboard.keep({ items: [ready] })[0].item.answer!.delivery).toBe("sent");
+    await t.settled(thread.id);
+    expect(t.backend.dashboard.keep({ items: [{ ...noted, note: "good call" }] })[0].item.answer!.delivery).toBe("sent");
+    expect(t.told(thread.id).map((m) => m.text)).toEqual([expect.stringContaining("The user kept a choice you made for now."), expect.stringContaining("> good call")]);
+  });
+
+  it("is redone when the user changes it, naming what relied on it", async () => {
+    const t = await setup();
+    const [thread, relies] = [await t.start("one"), await t.start("two")];
+    const link = (ref: string, branch: string, base: string) => t.store.saveLink({
+      id: ref, threadId: relies.id, kind: "github-pr", ref, url: null, title: null, state: "open", pr: { ...passing, target: { branch, repo: "acme/harbor", base, baseHead: "b" } },
+      role: "implementing", source: "agent", dismissed: false, createdAt: 1, updatedAt: 1 } as never);
+    link("acme/harbor#1", "photos", "main");
+    link("acme/harbor#2", "filters", "photos");
+    const reliedOnBy = [{ label: "Search filters", threadId: relies.id }, { label: "The export", pr: "acme/harbor#9" }];
+    const { id } = t.add(thread, { ...decided, decided: { ...decided.decided!, reliedOnBy } }, { pr: "acme/harbor#1" });
+    expect(t.answer(id).item).toMatchObject({ state: "changing", answer: { kind: "change" } });
+    await Promise.all([t.settled(thread.id), t.settled(relies.id)]);
+    expect(t.told(thread.id)[0].text).toContain(`The user changed a choice you made for now.
+Question: ${waiting.question} (item ${id})
+You chose: Keep it. They want: Hide it. The email link stops working.
+Redo only the part that depends on this. Check these, which relied on it: Search filters, thread ${relies.id}; The export, acme/harbor#9; acme/harbor#2, stacked on its PR.
+acme/harbor#1 is still open, so make the change on its branch.`);
+    const note = t.backend.getEvents(relies.id).find((e) => e.event.kind === "user" && e.event.fromNimis)!.event as UserEvent;
+    expect(note.text).toContain("a choice that your work was said to rely on (Search filters)");
+  });
+
+  it("says when its PR has merged", async () => {
+    const t = await setup();
+    const thread = await t.start();
+    const { id } = t.add(thread, decided, { pr: "acme/harbor#1" });
+    t.backend.dashboard.sawPr({ kind: "github-pr", ref: "acme/harbor#1", state: "merged", pr: null });
+    t.answer(id, null, "Ask each guest");
+    expect(t.told(thread.id)[0].text).toContain("They want: what they wrote below.\n> Ask each guest");
+    expect(t.told(thread.id)[0].text).toContain("acme/harbor#1 has merged, so make the change on a new branch and PR.");
+  });
+
+  it("stays on the list if the thread stops without confirming the change", async () => {
+    const t = await setup();
+    const thread = await t.start();
+    vi.spyOn(t.runners[0]["hooks"].nimis, "call").mockResolvedValue({ content: [{ type: "text", text: "Refused" }], isError: true });
+    const [left, done] = [t.add(thread, decided), t.add(thread, { ...decided, question: "Done?" })];
+    t.answer(left.id);
+    await t.settled(thread.id);
+    expect(t.item(left.id)).toMatchObject({ state: "changing", unconfirmed: true });
+    vi.restoreAllMocks();
+    t.answer(done.id);
+    await t.settled(thread.id);
+    // The fake agent closes it as done.
+    expect(t.item(done.id)).toMatchObject({ state: "closed", closed: { reason: "changed", note: "Changed it. Nothing was left to undo." } });
+  });
+
+  it("is told nothing if the user goes back to it before the thread heard of the change", async () => {
+    const t = await setup();
+    const { thread, release } = await busy(t, false);
+    const [back, other] = [t.add(thread, decided), t.add(thread)];
+    const { id: replaces } = t.answer(back.id).item.answer!;
+    t.answer(other.id);
+    expect(t.answer(back.id, "Keep it", "", replaces).item).toMatchObject({ closed: { reason: "kept" }, answer: { delivery: "quiet" } });
+    expect(t.queued(thread.id)).toEqual([expect.not.stringContaining("changed a choice")]);
+    release();
+    await t.settled(thread.id);
+    expect(t.told(thread.id).flatMap((m) => m.dashboardAnswers!.map((a) => a.itemId))).toEqual([other.id]);
+  });
+
+  it("is folded away unreviewed a week after its PR merged or its thread settled, and forgotten in a month", async () => {
+    const t = await setup();
+    const thread = await t.start();
+    const [merged, settled, open] = [t.add(thread, decided, { pr: "acme/harbor#1" }), t.add(thread, decided), t.add(thread, decided, { pr: "acme/harbor#2" })];
+    t.backend.dashboard.sawPr({ kind: "github-pr", ref: "acme/harbor#1", state: "merged", pr: null });
+    await t.backend.settleThread(thread.id);
+    t.advance(7 * DAY - 1);
+    expect(t.backend.dashboard.snapshot().items).toHaveLength(3);
+    t.advance(1);
+    const { items, closed } = t.backend.dashboard.snapshot();
+    expect([items.map((i) => i.id), closed.map((i) => i.closed!.reason)]).toEqual([[open.id], ["unreviewed", "unreviewed"]]);
+    t.advance(30 * DAY + 1);
+    t.backend.dashboard.snapshot();
+    expect([merged, settled].map((i) => t.item(i.id))).toEqual([undefined, undefined]);
+  });
+
+  it("waits again if its thread is taken back", async () => {
+    const t = await setup();
+    const thread = await t.start();
+    const { id } = t.add(thread, decided);
+    await t.backend.settleThread(thread.id);
+    t.backend.unsettleThread(thread.id);
+    t.advance(8 * DAY);
+    expect(t.backend.dashboard.snapshot().items.map((i) => i.id)).toEqual([id]);
+  });
+});
+
+describe("asking back", () => {
+  it("puts it on the agent, which answers in the same item", async () => {
+    const t = await setup();
+    const thread = await t.start();
+    const { id } = t.add(thread);
+    expect(() => t.backend.dashboard.askBack({ id, revision: 1, text: " " })).toThrow("Write what");
+    expect(t.backend.dashboard.askBack({ id, revision: 1, text: "How long are they kept?" }, "My phone").item).toMatchObject({ state: "asked-back", answer: { device: "My phone" } });
+    await t.settled(thread.id);
+    expect(t.told(thread.id)[0].text).toContain("The user asks something back before answering.");
+    expect(t.item(id)).toMatchObject({ state: "open", revision: 2, body: { reply: "For as long as the guest has an account." } });
+  });
+
+  it("comes back to the user if the thread finishes without answering", async () => {
+    const t = await setup();
+    const thread = await t.start();
+    const { id } = t.add(thread);
+    vi.spyOn(t.runners[0]["hooks"].nimis, "call").mockResolvedValue({ content: [{ type: "text", text: "Refused" }], isError: true });
+    t.backend.dashboard.askBack({ id, revision: 1, text: "How long?" });
+    await t.settled(thread.id);
+    expect(t.item(id)).toMatchObject({ state: "open", revision: 1, answer: { kind: "ask-back" } });
+  });
+});
+
+describe("answer later", () => {
+  it("moves a native question to the dashboard, and its thread carries on", async () => {
+    const t = await setup();
+    const { id: threadId } = await t.backend.createThread({ projectId: t.project.id, prompt: "question", workspace: "local" });
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the question");
+    const [request] = t.backend.pendingApprovals();
+    const items = t.backend.dashboard.answerLater(request.id) as QuestionItem[];
+    expect(items).toHaveLength(2);
+    expect(items[1]).toMatchObject({ toolUseId: request.toolUseId, threadId, body: { multiSelect: true, recommended: null, decided: null } });
+    expect(() => t.backend.dashboard.answerLater(request.id)).toThrow("already answered");
+    await waitFor(() => t.statusOf(threadId) === "idle", "the thread to carry on");
+    const { results } = t.backend.getEvents(threadId).find((e) => e.event.kind === "tool-results")!.event as Extract<ThreadEvent, { kind: "tool-results" }>;
+    expect(results[0].text).toContain(`The user will answer this later, from the dashboard. Recorded, not answered (items ${items[0].id}, ${items[1].id}).`);
+    expect(t.eventKinds(threadId)).not.toContain("denied");
+    const labels = items[1].body.options.slice(0, 2).map((o) => o.label);
+    t.answer(items[1].id, labels.join(", "));
+    await t.settled(threadId);
+    expect(t.told(threadId)[0].dashboardAnswers![0].answer).toBe(labels.join(", "));
+  });
+});
+
+describe("a thread with a question open", () => {
+  const github = () => {
+    const hub = new FakeGitHub();
+    hub.put("acme/harbor", { kind: "github-pr", number: 1, title: "Photos", state: "open" } as never);
+    return hub;
+  };
+  const linkPr = (t: Awaited<ReturnType<typeof setup>>, id: string) => t.backend.addLink(id, "acme/harbor#1", "implementing");
+
+  it("doesn't settle for a merged PR until it's answered", async () => {
+    const hub = github();
+    const t = await setup({ github: hub });
+    const thread = await t.start();
+    await linkPr(t, thread.id);
+    await t.backend.refreshLinks();
+    const { id } = t.add(thread, waiting, { pr: "acme/harbor#1" });
+    hub.put("acme/harbor", { kind: "github-pr", number: 1, title: "Photos", state: "merged" } as never);
+    await t.backend.refreshLinks();
+    expect([t.thread(thread.id)!.links[0].state, t.thread(thread.id)!.settledAt]).toEqual(["merged", null]);
+    expect(t.item(id).outdated).toBe("Its PR was merged.");
+    t.answer(id);
+    expect(t.thread(thread.id)!.settledAt).toBeNull();
+    await waitFor(() => t.thread(thread.id)!.settledAt !== null, "the thread to settle");
+    expect(t.told(thread.id)).toHaveLength(1);
+  });
+
+  it("settles for its merged PR once the question is withdrawn", async () => {
+    const hub = github();
+    const t = await setup({ github: hub });
+    const thread = await t.start();
+    await linkPr(t, thread.id);
+    await t.backend.refreshLinks();
+    const { id } = t.add(thread);
+    hub.put("acme/harbor", { kind: "github-pr", number: 1, title: "Photos", state: "merged" } as never);
+    await t.backend.refreshLinks();
+    t.backend.dashboardAgents.close(thread.id, { itemId: id, as: "withdrawn", note: "Merged without it" });
+    expect(t.thread(thread.id)!.settledAt).not.toBeNull();
+  });
+
+  it("can't settle itself or be settled or finished by its lead, unless the user asks", async () => {
+    const t = await setup();
+    const lead = await t.start("lead");
+    const worker = await t.start("worker", {}, lead.id);
+    await t.settled(lead.id);
+    const { id } = t.add(worker);
+    const held = /Pending work\. A question waits for the user on the dashboard\./;
+    await expect(t.backend.settleWhenTurnEnds(worker.id)).rejects.toThrow(held);
+    await expect(t.backend.settleThread(worker.id, lead.id)).rejects.toThrow(held);
+    expect(t.backend["workerReviewHost"]().pendingWork(t.thread(worker.id)!)).toBe(true);
+    const { cleared } = await t.backend.settleAtUserRequest(worker.id, lead.id);
+    expect(cleared).toEqual([`Its question "${waiting.question}" was taken off the dashboard. The user can bring it back.`]);
+    expect(t.item(id)).toMatchObject({ state: "closed", closed: { reason: "settled" } });
+    expect(t.backend.dashboard.reopen(id).state).toBe("open");
+  });
+
+  it("isn't settled at the end of the turn it asked in", async () => {
+    const t = await setup();
+    const { thread, release } = await busy(t, true);
+    await t.backend.settleWhenTurnEnds(thread.id);
+    t.add(thread);
+    release();
+    await waitFor(() => t.results(thread.id).length === 2, "the turn");
+    expect(t.thread(thread.id)!.settledAt).toBeNull();
+  });
+
+  it("can be settled when only choices made for now are open", async () => {
+    const t = await setup();
+    const thread = await t.start();
+    const { id } = t.add(thread, decided);
+    await t.backend.settleWhenTurnEnds(thread.id);
+    expect(t.thread(thread.id)!.settledAt).not.toBeNull();
+    expect(t.item(id).state).toBe("open");
+  });
+
+  it("tells its lead that it waits, rather than that it's done", async () => {
+    const t = await setup();
+    const lead = await t.start("lead");
+    const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local" }, lead.id, ["finished"]);
+    const { id } = t.add(worker);
+    await waitFor(() => t.backend.getEvents(lead.id).some((e) => e.event.kind === "user" && e.event.watchUpdates), "the news");
+    const news = t.backend.getEvents(lead.id).find((e) => e.event.kind === "user" && e.event.watchUpdates)!.event as UserEvent;
+    expect(news.text).toContain(`It waits for the user's answer on the dashboard: "${waiting.question}" (item ${id}).`);
+    expect(news.watchUpdates![0]).toMatchObject({ status: "Waits for your answer" });
+  });
+
+  it("reminds the agent of it with the user's next message, and only theirs", async () => {
+    const t = await setup();
+    const thread = await t.start();
+    const { id } = t.add(thread);
+    const send = vi.spyOn(t.runners[0], "send");
+    t.backend.sendUserMessage(thread.id, "yes, hide them");
+    await t.settled(thread.id);
+    t.backend.sendMessage(thread.id, "from a schedule");
+    expect(send.mock.calls[0][0].preferences).toContain(`still unanswered on the user's dashboard: "${waiting.question}" (${id}).`);
+    expect(send.mock.calls[1][0].preferences ?? "").not.toContain(id);
+    await t.settled(thread.id);
+    for (let i = 0; i < 6; i++) t.add(thread, { ...waiting, question: `Number ${i}?` });
+    t.backend.sendUserMessage(thread.id, "and now?");
+    expect(send.mock.calls[2][0].preferences).toMatch(/; and 2 more in list_dashboard\. If this/);
+  });
+});
+
+it("asks GitHub about PRs of open items whose threads are settled or gone", async () => {
+  const hub = new FakeGitHub();
+  hub.put("acme/harbor", { kind: "github-pr", number: 1, title: "Photos", state: "merged" } as never);
+  const t = await setup({ github: hub });
+  const thread = await t.start();
+  const { id } = t.add(thread, decided, { pr: "acme/harbor#1" });
+  await t.backend.deleteThread(thread.id, false);
+  await t.backend.refreshLinks();
+  expect(t.item(id).stage).toBe("hard");
+  hub.queries.length = 0;
+  await t.backend.refreshLinks();
+  expect(hub.queries).toEqual([]);
+});
+
+it("gives a choice the PR its thread opens later", async () => {
+  const t = await setup();
+  const thread = await t.start();
+  const [merge, release] = [t.add(thread, decided), t.add(thread, { ...decided, decided: { ...decided.decided!, until: "release" } })];
+  const seen = t.events.length;
+  await t.backend.addLink(thread.id, "https://github.com/acme/harbor/pull/1", "implementing");
+  expect([t.item(merge.id).pr, t.item(release.id).pr]).toEqual(["acme/harbor#1", null]);
+  expect(t.events.slice(seen)).toContainEqual({ type: "dashboard-changed" });
+});

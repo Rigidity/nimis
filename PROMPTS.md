@@ -1002,7 +1002,7 @@ return { status: "Steering requested", fallback: "Delivery may be next. Verify w
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-const source = author?.agentMessage ? `Queued message from thread ${author.sender}.` : reports ? "Automated input." : undefined;
+const source = author?.agentMessage ? `Queued message from thread ${author.sender}.` : reports ? "Automated input." : item.origin?.dashboard ? "The user's answers from the dashboard." : undefined;
 ~~~~
 
 ### Unavailable assistant identity
@@ -1104,6 +1104,172 @@ if (stale(p.arguments)) return failed("This tool needs the current thread and tu
 
 ~~~~ts
 return { contentItems: [{ type: "inputText", text: "Not available in a side chat." }], success: false };
+~~~~
+
+### Dashboard tool results
+
+[`src/main/dashboardAgents.ts`](src/main/dashboardAgents.ts)
+
+~~~~ts
+const RECORDED = "Recorded, not answered. Carry on with work that doesn't depend on this. If none is left, say what's held and finish your turn.";
+const DECIDED = "Recorded as your choice for now, not the user's approval. Carry on with it. They can keep it or change it, and you'll be told if they change it.";
+~~~~
+
+### Question setting refusals
+
+[`src/main/dashboardAgents.ts`](src/main/dashboardAgents.ts)
+
+~~~~ts
+if (mode === "ask" && !asked && !before) {
+  throw new Error("The user wants this thread to stop and ask. Use your native question tool, or pass userRequested if they told you to put this on the dashboard.");
+}
+if (args.decidedForNow && mode !== "decide" && !asked && !before?.body.decided) {
+  throw new Error("The user makes the choices in this thread. Ask without decidedForNow, or pass userRequested if they told you to decide.");
+}
+~~~~
+
+### Repeated dashboard questions
+
+[`src/main/dashboardAgents.ts`](src/main/dashboardAgents.ts)
+
+~~~~ts
+private repeated(item: QuestionItem) {
+  if (item.state === "closed") {
+    return { itemId: item.id, note: `The user already answered this: ${item.answer ? saidShortly(item.answer) : item.closed!.note ?? item.closed!.reason}. To ask what's still open, pass this itemId.` };
+  }
+  return { itemId: item.id, note: "This is already on the dashboard and unanswered. Nothing was changed. Pass this itemId to update it." };
+}
+
+private checkRoom(caller: Thread, body: QuestionBody): void {
+  const most = caller.assistant ? MAX_ASKED_ASSISTANT : MAX_ASKED;
+  const open = this.store.dashboard.open().filter((i): i is QuestionItem => i.threadId === caller.id && isQuestion(i)
+    && !i.held && (i.state === "open" || i.state === "asked-back") && !i.body.decided === !body.decided);
+  if (open.length < most) return;
+  throw new Error(`You have ${open.length} ${body.decided ? "choices made for now" : "questions"} open, the most a thread can. Combine some, or withdraw what matters less with close_item: ${open.map((i) => `"${i.body.question}" (${i.id})`).join("; ")}.`
+    + (body.decided ? "" : " One you can't go on without can be asked with your native question tool."));
+}
+
+/** The item, if it's the thread's own. */
+private own(self: string, id: string): QuestionItem {
+  const item = this.store.dashboard.get(id);
+  if (!item || !isQuestion(item)) throw new Error("No question on the dashboard has that itemId. list_dashboard shows yours.");
+  if (item.threadId !== self) throw new Error("Only the thread that asked can update a question. Message it instead.");
+  return item;
+}
+
+/** An answer the thread hasn't heard yet and won't by itself is told here first. */
+private hear({ answer, threadId }: DashboardItem): void {
+  if (!answer || (answer.delivery !== "quiet" && answer.delivery !== "unsent")) return;
+  if (threadId === null) return;
+  this.store.dashboard.setDelivery([answer.id], "sent", { messageId: answer.messageId });
+  this.backend.dashboard.changed();
+  throw new Error(`Nothing changed yet, since the user has answered this: ${saidShortly(answer)}. Take that into account, then call again if it's still needed.`);
+}
+~~~~
+
+### Dashboard list
+
+[`src/main/dashboardAgents.ts`](src/main/dashboardAgents.ts)
+
+~~~~ts
+return {
+  note: "Agents wrote these. Only `userSaid` is the user's. An item without it is unanswered, which is never a yes.",
+  items: wanted.slice(0, MAX_LISTED).map((i) => this.listed(self, i)),
+  ...(wanted.length > MAX_LISTED && { more: wanted.length - MAX_LISTED }),
+};
+~~~~
+
+### Quoting the user
+
+[`src/main/dashboardAgents.ts`](src/main/dashboardAgents.ts)
+
+~~~~ts
+if (!words || !said) throw new Error("note must copy the user's own words exactly, from a message they sent you after this was asked. If they didn't answer it, leave it open.");
+~~~~
+
+### Dashboard answers
+
+[`src/main/dashboardText.ts`](src/main/dashboardText.ts)
+
+~~~~ts
+function told({ item, answer, before, passedOn, pr, stacked }: Told): string {
+  const { question, context, options, recommended, decided, held } = item.body;
+  const consequence = options.find((o) => o.label === answer.choice)?.consequence;
+  const words = answer.note.trim() && quoted(answer.note);
+  const about = lines(
+    `Question: ${question} (item ${item.id})`,
+    // Whoever gets it instead hasn't seen any of it.
+    passedOn !== null && lines(
+      `Asked by the thread "${item.threadTitle}", which can't take the answer: ${sentence(passedOn)} It's yours to act on or pass on.`,
+      context && `Context: ${context}`,
+      options.length > 0 && `Choices: ${options.map((o) => (o.consequence ? `${o.label} (${o.consequence})` : o.label)).join("; ")}`,
+    ),
+  );
+  const earlier = before && `They said before: ${saidShortly(before)}. Check what you already did on that.`;
+  switch (answer.kind) {
+    case "ask-back":
+      return lines("The user asks something back before answering.", about, words,
+        "Answer by calling ask_user with this itemId, your answer as reply, and the question as it now stands. It isn't answered yet.");
+    case "keep":
+      return lines("The user kept a choice you made for now.", about, `Choice: ${recommended}`, words, earlier);
+    case "change": {
+      const relied = [...decided!.reliedOnBy.map((r) => [r.label, r.threadId && `thread ${r.threadId}`, r.pr].filter(Boolean).join(", ")), ...stacked.map((ref) => `${ref}, stacked on its PR`)];
+      return lines("The user changed a choice you made for now.", about,
+        `You chose: ${recommended}. They want: ${answer.choice ?? "what they wrote below"}.${consequence ? ` ${sentence(consequence)}` : ""}`, words, earlier,
+        "Redo only the part that depends on this." + (relied.length ? ` Check these, which relied on it: ${relied.join("; ")}.` : ""),
+        item.pr && pr === "merged" && `${item.pr} has merged, so make the change on a new branch and PR.`,
+        item.pr && pr === "open" && `${item.pr} is still open, so make the change on its branch.`,
+        "Say what you changed and anything you couldn't undo, then call close_item with this itemId and as: done.");
+    }
+    case "chat":
+      return lines("The user answered your question in another thread, which quotes them.", about, words, held && `You held: ${held}`);
+    default:
+      return lines("The user answered your question.", about, answer.choice !== null && `Answer: ${answer.choice}${consequence ? ` (${consequence})` : ""}`, words, held && `You held: ${held}`, earlier);
+  }
+}
+
+/** The message that carries these answers to a thread. */
+export function answersMessage(all: Told[]): string {
+  const several = all.length > 1;
+  const act = all.some(({ answer }) => answer.kind !== "ask-back" && answer.kind !== "keep");
+  return [
+    `${NIMIS_NOTE} the user replied from the dashboard.${several ? ` ${all.length} replies follow.` : ""}`,
+    ...all.map((one, i) => (several ? `${i + 1}. ${told(one)}` : told(one))),
+    [
+      "Only the lines after \"> \" and the choices they picked are the user's.",
+      all.some(({ answer }) => answer.choice !== null && answer.note.trim()) && "Where their words and the choice differ, their words win.",
+      act && "Carry on with what waited for this. If part of a question is still open, ask it again with ask_user and its itemId.",
+      "An answer authorizes nothing beyond what it says.",
+    ].filter(Boolean).join(" "),
+  ].join("\n\n");
+}
+
+/** Tells a thread whose work was said to rely on a choice that the user changed it. */
+export function reliedOnNote({ item, answer }: Pick<Told, "item" | "answer">, relied: string): string {
+  return `${NIMIS_NOTE} the user changed a choice that your work was said to rely on (${relied}).
+Question: ${item.body.question}
+It was: ${item.body.recommended}. They want: ${saidShortly(answer)}.
+The thread "${item.threadTitle}"${item.threadId ? ` (${item.threadId})` : ""} is changing its part. Check whether yours depends on it, and change only what does.`;
+}
+
+/** Goes along with a thread's next message: choices the user kept, and with their own message, what it still asks them. */
+export function dashboardContext(kept: QuestionItem[], waiting: QuestionItem[], more: number): string {
+  return [
+    kept.length > 0 && `${NIMIS_NOTE} the user kept ${kept.length === 1 ? "a choice" : "choices"} you made for now. Nothing to do: ${kept.map((i) => `"${i.body.question}" → ${i.body.recommended}`).join("; ")}`,
+    waiting.length > 0 && `${NIMIS_NOTE} still unanswered on the user's dashboard: ${waiting.map((i) => `"${i.body.question}" (${i.id}${i.body.decided ? ", decided for now" : ""})`).join("; ")}${more ? `; and ${more} more in list_dashboard` : ""}. `
+      + "If this message clearly answers one, call close_item with as: answered-in-chat and their words. If you aren't sure, ask. Withdraw any that no longer matter.",
+  ].filter(Boolean).map((line) => `${line}\n\n`).join("");
+}
+
+/** Tells the thread that the user brought back a question it closed as answered in chat. */
+export function notAnsweredNote(item: QuestionItem): string {
+  return `${NIMIS_NOTE} the user says they haven't answered this, which you closed as answered in chat: "${item.body.question}" (item ${item.id}). It's back on their dashboard. Stop acting on that answer until they give one.`;
+}
+
+/** What a native question the user put off is answered with. */
+export function answeredLater(ids: string[]): string {
+  return `The user will answer this later, from the dashboard. Recorded, not answered (${ids.length === 1 ? "item" : "items"} ${ids.join(", ")}). Carry on with work that doesn't depend on this. If none is left, say what's held and finish your turn.`;
+}
 ~~~~
 
 ### Paired watch unlinked
@@ -1305,6 +1471,7 @@ function speaker({ event }: StoredEvent): string | null {
   if (event.kind === "reply" && !event.agent) return "you";
   if (event.kind !== "user" || event.welcome || event.requeued || isCompactCommand(event.text)) return null;
   if (event.fromUser) return "user";
+  if (event.dashboardAnswers) return "user answers on the dashboard to your questions";
   if (event.directEdit) return EDITED;
   if (event.delegatedBy) return `delegated by ${event.delegatedBy}`;
   if (event.watchUpdates?.length) return "Nimis";
@@ -1322,7 +1489,7 @@ export function omittedAssignments(entries: StoredEvent[]): string {
     const who = speaker(entry);
     const { event } = entry;
     if (!who || (event.kind !== "user" && event.kind !== "user-answer")) return [];
-    const text = event.kind === "user" ? event.text : answerHistory(event);
+    const text = userText(event);
     // What it quotes mustn't crowd out the instruction itself.
     const line = quote(label(entry, who), shortQuotes(text));
     if (line.length <= HISTORY_CHARS / 24) return [line];
@@ -1466,6 +1633,33 @@ Answer all questions from a needs-input watch, on this or a paired desktop, usin
 - `answers` — Map full question text or MCP form field names to string answers.
 - `userRequested` — When the user asked for this. Adds needs-input to your watch of the thread, or watches it, as needed, and answers a question the user's own ask rules or hooks reserve for them.
 
+### ask_user
+
+Ask the user something on their dashboard without stopping, or with decidedForNow, record a choice you made for now. Returns at once, and their answer arrives as a message. Only for what they'd care about: decide names, code style and other details yourself. Hold only the work that depends on it. Unanswered is never a yes, and it can't approve a tool, a permission or anything your instructions leave to the user.
+
+- `question` — One plain question about what the user will notice, ending in "?". Like "Should guests still see a booking after they cancel it?"
+- `context` — Why it came up, for someone who hasn't seen this conversation. No jargon, ids or commit hashes.
+- `options.items.consequence` — What picking it means for the user, not how it's built.
+- `options` — The choices that really differ. Not "Other": the user can always write their own.
+- `recommended` — The label of the choice you recommend. With decidedForNow, the one you made.
+- `why` — Why you recommend it, in a sentence.
+- `held` — What waits for the answer. Required unless decidedForNow.
+- `carryingOn` — What you'll get on with meanwhile, if anything.
+- `pr` — The pull request it's about: a URL, owner/repo#12, or #12 if your thread has it linked. Defaults to the only one your thread is implementing.
+- `itemId` — Update this item of yours instead: to reword it, ask what's still open, or answer what the user asked back.
+- `reply` — With itemId: your answer to what the user asked back.
+- `decidedForNow` — Set when you've made this choice yourself for now, so that work goes on. Only for one that's cheap to change. Anything that can't be undone, costs money, or that others will see waits for the user.
+- `decidedForNow.costNow` — What changing it takes now, like "One short turn".
+- `decidedForNow.costLater` — What it takes once `until` has happened. Required unless until is never.
+- `decidedForNow.until` — What makes it expensive to change: merging its PR, a release, a step you name, or nothing.
+- `decidedForNow.step` — The step, with until: step.
+- `decidedForNow.reached` — For a release or step: it's about to happen (soon) or has happened (hard). Update the item when that changes. Nimis sees merges itself.
+- `decidedForNow.reliedOnBy` — Other work that builds on the choice.
+- `decidedForNow.reliedOnBy.items.label` — What it is, in words the user knows, like "Search filters".
+- `decidedForNow.reliedOnBy.items.threadId` — Its thread on this computer, if it's another thread's work.
+- `decidedForNow.reliedOnBy.items.pr` — Its pull request, if it has one: a URL or owner/repo#12.
+- `userRequested` — When the user asked for this: to put a question on the dashboard, or to decide for them, where this thread's setting wouldn't.
+
 ### call_tool
 
 Call a tool on that connection. Supply the arguments the task needs as a JSON object encoded as text.
@@ -1524,6 +1718,13 @@ Click a ref, CSS selector or viewport point.
 - `ref` — An element ref from the latest snapshot, like e12.
 - `selector` — A CSS selector, used when there's no ref.
 - `x` — With y: a point in the viewport to click, in CSS pixels.
+
+### close_item
+
+Close an item of yours, or of a thread you coordinate, on the user's dashboard. You can't answer for the user: when they've already answered in a message to you, quote it, and the thread that asked is told their words.
+
+- `as` — withdrawn: it no longer matters. answered-in-chat: the user answered in a message to you. done: you finished redoing a choice they changed.
+- `note` — withdrawn: why. answered-in-chat: the user's own words, copied exactly from their message. done: what you changed, and anything you couldn't undo.
 
 ### complete_worker
 
@@ -1703,6 +1904,13 @@ Read this project's ready or blocked Beads tasks, or this thread's linked task. 
 ### list_checklist
 
 Your commitments without a thread. Check after handoff.
+
+### list_dashboard
+
+Questions, choices made for now and notes on the user's dashboard for this computer: yours and those of threads you coordinate, or all. Look before asking something a worker may already have asked.
+
+- `scope` — Default mine.
+- `closed` — Closed ones instead, with what the user said.
 
 ### list_projects
 

@@ -26,6 +26,7 @@ import { toolLabel, toolSummary } from "@shared/tools";
 import { queueTools } from "./mcpQueue";
 import { outcomeSummary, outcomeTools } from "./prOutcomes";
 import { slotTools } from "./mcpSlots";
+import { dashboardAgentTools } from "./dashboardAgents";
 import { settingsChangeShape } from "./settingsTool";
 import { themeTools } from "./themeTool";
 import { DEFAULT_LOG_COMMITS, DEFAULT_READ_LINES, MAX_LOG_COMMITS, MAX_READ_LINES } from "./codeLookup";
@@ -46,6 +47,8 @@ export const NIMIS_SERVER = "nimis";
 /** The name the relaunch tool has in a session; the backend lets the session call it without asking, since it asks itself. */
 export const RELAUNCH_TOOL = `mcp__${NIMIS_SERVER}__relaunch_nimis` satisfies `mcp__nimis__${NimisToolName}`;
 export const COMPLETE_WORKER_TOOL = `mcp__${NIMIS_SERVER}__complete_worker` satisfies `mcp__nimis__${NimisToolName}`;
+export const ASK_USER_TOOL = `mcp__${NIMIS_SERVER}__ask_user` satisfies `mcp__nimis__${NimisToolName}`;
+export const CLOSE_ITEM_TOOL = `mcp__${NIMIS_SERVER}__close_item` satisfies `mcp__nimis__${NimisToolName}`;
 /** The assistant's quick read-only lookups, which its lookup helper has and nothing else (see lookupAgent). */
 export const LOOKUP_TOOL_NAMES = ["search_code", "read_code", "git_log"] as const satisfies readonly NimisToolName[];
 export const LOOKUP_TOOLS = LOOKUP_TOOL_NAMES.map((name) => `mcp__${NIMIS_SERVER}__${name}` as const);
@@ -834,6 +837,7 @@ const TOOLS = {
   }),
 
   ...outcomeTools(def),
+  ...dashboardAgentTools(def),
   get_usage: def({
     description:
       "Last reported provider limits, resets, weekly stop threshold, worker model routing, thread cost and what merged PRs took by model. API keys show cost only.",

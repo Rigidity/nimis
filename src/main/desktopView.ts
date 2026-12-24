@@ -28,6 +28,9 @@ const HIDDEN_BRIEFING = "From Nimis: its record of this project for the briefing
 const NIMIS_TOOL = "mcp__nimis__";
 /** Names a PR, which a hidden thread can be the one working on. */
 const PR_OUTCOME = NIMIS_TOOL + "record_pr_outcome";
+/** The dashboard is this computer's own, and its calls name items by id, so one about a hidden thread couldn't be told from the rest. */
+const DASHBOARD_TOOLS = new Set(["ask_user", "list_dashboard", "close_item"].map((name) => NIMIS_TOOL + name));
+const HIDDEN_ANSWERS = "From Nimis: the user replied from the dashboard. The text isn't shown on linked computers while a thread is hidden.";
 /** How another tool's answer quotes such a call while it waits for approval (see approvalSummary). */
 const WAITING_OUTCOME = "Nimis · record_pr_outcome";
 const literal = (s: string) => s.replace(/[(]/g, "\\$&");
@@ -108,8 +111,8 @@ export class DesktopView {
   queue(q: ThreadQueue): ThreadQueue {
     // Only these fields: a stored item also has where it came from, which can be a hidden thread's schedule.
     // Linked desktops don't show holdingForHandoff, and it would change the revision their actions check.
-    return { threadId: q.threadId, paused: q.paused, items: q.items.map(({ id, threadId, text, attachments, position, createdAt, editor, sending }) =>
-      ({ id, threadId, text: this.messageText(this.quotes(text)), attachments, position, createdAt, editor, sending })) };
+    return { threadId: q.threadId, paused: q.paused, items: q.items.map(({ id, threadId, text, attachments, position, createdAt, editor, sending, origin }) =>
+      ({ id, threadId, text: this.hidesAnswers(origin?.dashboard) ? HIDDEN_ANSWERS : this.messageText(this.quotes(text)), attachments, position, createdAt, editor, sending })) };
   }
 
   events(all: StoredEvent[]): StoredEvent[] {
@@ -167,9 +170,20 @@ export class DesktopView {
     return lines?.length ? frameWatchNote(lines) : HIDDEN_UPDATE;
   }
 
+  /** Whether a message's answers from the dashboard, which can name any thread by its title, stay here. */
+  private hidesAnswers(answers: unknown): boolean {
+    return !!answers && this.store.hasHiddenThreads();
+  }
+
   private content({ threadId, seq, event }: EventContent): ThreadEvent {
     switch (event.kind) {
       case "user": {
+        if (event.dashboardAnswers) {
+          const { dashboardAnswers, ...rest } = event;
+          if (!this.hidesAnswers(dashboardAnswers)) return this.content({ threadId, seq, event: rest });
+          const { plainNames: _, ...shown } = rest;
+          return { ...shown, text: HIDDEN_ANSWERS };
+        }
         const lead = this.hidden(event.delegatedBy);
         const written = this.quotes(event.text);
         const text = event.fromUser ? written : event.fromNimis && this.mentions(written) && !isNimisNote(written) ? HIDDEN_UPDATE : this.messageText(written);
@@ -226,7 +240,7 @@ export class DesktopView {
   }
 
   private hidesOutcome(name: string, answer = ""): boolean {
-    return (name === PR_OUTCOME || answer.includes(WAITING_OUTCOME)) && this.store.hasHiddenThreads();
+    return (name === PR_OUTCOME || DASHBOARD_TOOLS.has(name) || answer.includes(WAITING_OUTCOME)) && this.store.hasHiddenThreads();
   }
 
   /** A Nimis tool's answer, when it names a hidden thread or the call asked about one (whose answer may not repeat its id). */

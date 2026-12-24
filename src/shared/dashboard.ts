@@ -161,6 +161,15 @@ export interface DashboardAnswer {
   messageId: string | null;
 }
 
+/** One of the user's answers as the message that carries it to a thread records it. The question is an agent's words, `answer` the user's. */
+export interface DashboardReply {
+  answerId: string;
+  itemId: string;
+  kind: DashboardAnswer["kind"];
+  question: string;
+  answer: string;
+}
+
 /** How hard a choice made for now is to change: still cheap, about to get harder (its PR is ready to merge), or harder already. */
 export type ChoiceStage = "cheap" | "soon" | "hard";
 

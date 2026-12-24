@@ -47,7 +47,7 @@ import { undoneRanges } from "@shared/rollback";
 import { byName, type PromptTemplate, type TemplateKind } from "@shared/templates";
 import { CODING_PRESET_VERSION } from "@shared/assistantPreset";
 import { followCodingPreset, fromCodingPreset, textHash } from "./codingPreset";
-import type { QuestionMode } from "@shared/dashboard";
+import type { DashboardReply, QuestionMode } from "@shared/dashboard";
 import { DASHBOARD_TABLES, DashboardStore } from "./dashboardStore";
 import { MAX_CHECKLIST, type ChecklistChange, type ChecklistItem } from "@shared/checklist";
 import { threadMatched } from "@shared/types";
@@ -1307,6 +1307,8 @@ export interface QueuedOrigin {
   scheduled?: ScheduledInput;
   fromNimis?: true;
   fromUpdates?: true;
+  /** The user's answers from the dashboard it carries. */
+  dashboard?: DashboardReply[];
   /**
    * When it was sent, if not when it was queued: first sent, for one put back after a restart (see
    * holdInterrupted), or its latest report, for a watch note. Kept through edits.
@@ -2382,7 +2384,7 @@ export class Store {
         const { seq, event } = storedEvent(id, row);
         return event.kind === "user" ? [{ ...event, seq, report: !!event.watchUpdates?.length,
           origin: { ...(event.plainNames && { plainNames: event.plainNames }), ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: true as const }),
-            ...(event.fromUpdates && { fromUpdates: true as const }) } }] : [];
+            ...(event.fromUpdates && { fromUpdates: true as const }), ...(event.dashboardAnswers && { dashboard: event.dashboardAnswers }) } }] : [];
       });
       const restored = this.requeue(id, sent);
       this.db.prepare(`UPDATE threads SET provider = switched_from ->> '$.provider', model = COALESCE(?1, switched_from ->> '$.model'),
@@ -2993,6 +2995,7 @@ export class Store {
       "json_extract(json,'$.delegatedBy') IS NOT NULL",
       "json_extract(json,'$.directEdit') = 1",
       "json_extract(json,'$.kind') = 'user-answer'",
+      "json_extract(json,'$.dashboardAnswers') IS NOT NULL",
     ]) {
       for (const order of ["ASC", "DESC"]) {
         const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? AND seq < ?
@@ -3008,10 +3011,19 @@ export class Store {
   *userMessagesBetween(threadId: string, after: number, before: number, includeDelegated = false): IterableIterator<StoredEvent> {
     const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? AND seq < ?
       AND ((json_extract(json,'$.kind') = 'user' AND (json_extract(json,'$.fromUser') = 1 OR json_extract(json,'$.directEdit') = 1
-        OR (? AND json_extract(json,'$.delegatedBy') IS NOT NULL)))
+        OR json_extract(json,'$.dashboardAnswers') IS NOT NULL OR (? AND json_extract(json,'$.delegatedBy') IS NOT NULL)))
         OR json_extract(json,'$.kind') = 'user-answer')${this.notUndone(threadId, before)}
       ORDER BY seq DESC`).iterate(threadId, after, before, Number(includeDelegated));
     for (const row of rows) yield storedEvent(threadId, row as Row);
+  }
+
+  /** What the user wrote to the thread or answered its questions with since `at`, without what their messages quote. */
+  userWordsSince(threadId: string, at: number): string[] {
+    return this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND at >= ? AND (json_extract(json,'$.kind') = 'user-answer'
+      OR (json_extract(json,'$.kind') = 'user' AND json_extract(json,'$.fromUser') = 1))${this.notUndone(threadId)}`).all(threadId, at).flatMap((row) => {
+      const event = JSON.parse(String(row.json)) as ThreadEvent;
+      return event.kind === "user" ? [ownWords(event.text)] : event.kind === "user-answer" ? event.choices.map((c) => c.answer) : [];
+    });
   }
 
   /** Only locally recorded launches belong to this session. Provider history can include a fork's ancestors. */
@@ -3257,7 +3269,7 @@ export class Store {
   holdInterrupted(threadId: string, text: string, closes: string[], messages: { seq: number; direct: boolean; report: boolean; text: string; attachments?: MessageAttachment[]; origin?: QueuedOrigin }[]): StoredEvent {
     this.db.exec("BEGIN");
     try {
-      const restored = this.requeue(threadId, messages.map(m => ({ ...m, directEdit: m.direct, origin: m.direct ? { plainNames: m.origin?.plainNames } : m.origin })));
+      const restored = this.requeue(threadId, messages.map(m => ({ ...m, directEdit: m.direct, origin: m.direct ? { plainNames: m.origin?.plainNames, dashboard: m.origin?.dashboard } : m.origin })));
       const restoredSeqs = restored.map(m => m.seq);
       const event = this.appendEvent(threadId, { kind: "error", text, closes, restoredSeqs });
       this.db.exec("COMMIT");
@@ -3481,12 +3493,12 @@ export class Store {
   }
 
   /** A message in the thread's log by its uuid: the user's own when `fromUser`. */
-  userMessage(threadId: string, uuid: string): { seq: number; sentAt: number; text: string; plainNames?: number[]; fromUser: boolean; welcome: boolean; directEdit?: boolean } | undefined {
+  userMessage(threadId: string, uuid: string): { seq: number; sentAt: number; text: string; plainNames?: number[]; fromUser: boolean; welcome: boolean; directEdit?: boolean; dashboardAnswers?: DashboardReply[] } | undefined {
     const row = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'
       AND json_extract(json, '$.uuid') = ?`).get(threadId, uuid) as Row | undefined;
     if (!row) return undefined;
     const event = JSON.parse(row.json as string) as Extract<ThreadEvent, { kind: "user" }>;
-    return { seq: row.seq as number, sentAt: eventSentAt({ at: row.at as number, event }), text: event.text, ...(event.plainNames && { plainNames: event.plainNames }), fromUser: event.fromUser === true, directEdit: event.directEdit, welcome: event.welcome === true };
+    return { seq: row.seq as number, sentAt: eventSentAt({ at: row.at as number, event }), text: event.text, ...(event.plainNames && { plainNames: event.plainNames }), fromUser: event.fromUser === true, directEdit: event.directEdit, welcome: event.welcome === true, ...(event.dashboardAnswers && { dashboardAnswers: event.dashboardAnswers }) };
   }
 
   /** Soonest next run first; paused and finished ones (no next run) last, newest first. */

@@ -198,6 +198,7 @@ describe("nimis MCP server", () => {
       "unlink",
       "set_link_role",
       "record_pr_outcome",
+      "ask_user", "list_dashboard", "close_item",
       "get_usage",
       "relaunch_nimis",
     ]);
