@@ -255,13 +255,6 @@
   }
 }
 
-/* A context menu opens where it was pressed, which on a phone may leave too little room for its width on either side. */
-@layer base {
-  [data-slot="context-menu-content"] {
-    max-width: var(--radix-context-menu-content-available-width);
-  }
-}
-
 /* Window dragging (Electron). `drag` areas move the window; controls inside them opt out. */
 @utility drag {
   -webkit-app-region: drag;
