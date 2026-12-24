@@ -2,7 +2,7 @@
 
 # nimis
 
-Nimis is a Mac app for running several coding agents at once. Each task gets a thread: one agent conversation, running Claude Code or Codex, with its own Git worktree if you like. Threads run side by side. It's for developers who hand real work to agents and want to keep track of all of it in one place.
+Nimis is a Mac and Linux app for running several coding agents at once. Each task gets a thread: one agent conversation, running Claude Code or Codex, with its own Git worktree if you like. Threads run side by side. It's for developers who hand real work to agents and want to keep track of all of it in one place.
 
 | See completed and stopped turns | Answer questions in a thread |
 | --- | --- |
@@ -13,11 +13,11 @@ Nimis is a Mac app for running several coding agents at once. Each task gets a t
 - **Several tasks in one repository.** Running two agents in the same checkout means they trip over each other. Nimis gives each thread its own worktree and branch, so they don't.
 - **One place to see what's happening.** Instead of a terminal tab per agent, every thread is in one sidebar. You can see which ones are working, which are waiting on you and which are finished.
 - **Pull requests that don't need babysitting.** Threads link to the issues and pull requests they work on. Nimis notices CI failures, reviews and merge conflicts and tells the thread or you.
-- **Work away from your desk.** Pair your phone over [Tailscale](https://tailscale.com) to read threads, reply and approve requests while the agents keep running on your Mac.
+- **Work away from your desk.** Pair your phone over [Tailscale](https://tailscale.com) to read threads, reply and approve requests while the agents keep running on your computer.
 
 ## Features
 
-In **Settings → Appearance → Timeline**, use the **Tool calls** dropdown to choose how calls appear on this Mac, on its paired phone and in paired threads. **Don’t collapse** shows each call expanded. **Collapse routine calls** (the default) groups even a single ordinary call, leaving failures, denials, stopped or interrupted calls, automatic decisions, calls answered by another thread and subagents visible. **Collapse everything** groups those too and shows a failure count. Pending approvals and questions always stay visible until answered. Expand a group to see its calls, then select a call for details.
+In **Settings → Appearance → Timeline**, use the **Tool calls** dropdown to choose how calls appear on this computer, on its paired phone and in paired threads. **Don’t collapse** shows each call expanded. **Collapse routine calls** (the default) groups even a single ordinary call, leaving failures, denials, stopped or interrupted calls, automatic decisions, calls answered by another thread and subagents visible. **Collapse everything** groups those too and shows a failure count. Pending approvals and questions always stay visible until answered. Expand a group to see its calls, then select a call for details.
 
 **Intermediate text** controls provider reasoning and progress messages separately. **Always show** is the default. **Hide after the turn** keeps live updates visible until the turn ends. **Always hide** keeps a one-line status while work is in progress. Expand the adjacent tool group or select **Show messages** to read hidden text in order. Final replies, questions and pending decisions stay visible.
 
@@ -26,12 +26,12 @@ In **Settings → Appearance → Timeline**, use the **Tool calls** dropdown to 
 - **GitHub and Jira links.** Start threads from a project's GitHub issues. Threads track their pull requests and tickets, can watch CI and reviews, and can resolve base conflicts automatically.
 - **An assistant** that hands work to other threads, follows it until the PR is merged, remembers notes and preferences, and can send morning and evening briefings.
 - **Schedules** for one-off and recurring prompts.
-- **Phone access and voice.** Use Nimis from a paired phone, get notifications through [ntfy](https://ntfy.sh), and talk to the assistant hands-free. Speech-to-text and text-to-speech run on the Mac (whisper.cpp and Kokoro) once you turn them on in **Settings → Voice**.
-- **Linked Macs.** Link the Macs you own to see and continue each other's threads.
+- **Phone access and voice.** Use Nimis from a paired phone, get notifications through [ntfy](https://ntfy.sh), and talk to the assistant hands-free. Speech-to-text and text-to-speech run on the computer (whisper.cpp and Kokoro) once you turn them on in **Settings → Voice**.
+- **Linked computers.** Link the computers you own to see and continue each other's threads.
 
 ## Get started
 
-You need a Mac with Git, Node.js 24 and npm, and [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or [Codex](https://github.com/openai/codex) signed in with your plan or an API key. From a clone of this repository, run:
+You need a Mac or a Linux computer with Git, Node.js 24 and npm, and [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or [Codex](https://github.com/openai/codex) signed in with your plan or an API key. From a clone of this repository, run:
 
 ```sh
 npm install
@@ -56,7 +56,7 @@ Claude Code is on by default. To use Codex, sign in to the Codex CLI and turn it
 ### Next steps
 
 - **Set up the assistant** in **Settings → Assistant**. It can split a large request across several threads and report back when they're done.
-- **Pair your phone** in **Settings → Remote access**. Turn it on and make it reachable over Tailscale, either with **Tailnet** or with **This Mac only** behind `tailscale serve` (which gives the HTTPS address that voice needs). Open that address on your phone, choose **Pair a device** on the Mac and enter the code on the phone. A paired device can run commands on your Mac through threads, so pair only your own. For notifications, set an ntfy topic in **Settings → Notifications**.
+- **Pair your phone** in **Settings → Remote access**. Turn it on and make it reachable over Tailscale, either with **Tailnet** or with **This computer only** behind `tailscale serve` (which gives the HTTPS address that voice needs). Open that address on your phone, choose **Pair a device** on the computer and enter the code on the phone. A paired device can run commands on your computer through threads, so pair only your own. For notifications, set an ntfy topic in **Settings → Notifications**.
 - **Start a thread without a project** from **No project → +** in the sidebar, for tasks that don't need a repository.
 
 ## Learn more
@@ -67,7 +67,7 @@ The [documentation index](docs/README.md) lists every page:
 - [The assistant](docs/assistant.md): memory, preferences, handoffs, briefings, GitHub updates and wake-up alarms
 - [Voice](docs/voice.md): hands-free conversations, read aloud and Even G2 glasses
 - [Pull requests, issues and watches](docs/github.md): links, starting threads from issues, Commit & PR, re-reviews, conflict resolution, attention modes and snoozing
-- [Linked Macs](docs/linked-devices.md)
+- [Linked computers](docs/linked-devices.md)
 - [Beads tasks](docs/beads.md)
 - [Installing on macOS](docs/install-macos.md): signing, installing, updating and rollback
 - [Nimis on Linux](docs/linux.md): installing, updating, Electron's sandbox and running from a checkout

@@ -45,7 +45,7 @@ export const hiddenPreview = "Open Nimis for an update.";
 // Format at the destination, after the phone bridge has removed paired members.
 export function recapPreview(text: string, members?: AlertMembers) {
   return text !== hiddenPreview && members?.some(m => m.threadId.startsWith("paired/"))
-    ? "Includes updates from linked Macs.\n" + text : text;
+    ? "Includes updates from linked computers.\n" + text : text;
 }
 
 // A wake may prefix the result timestamp with its own generation.

@@ -2,7 +2,7 @@
 
 Use [Beads](https://github.com/steveyegge/beads) task tracking from Nimis.
 
-In a trusted project's main checkout, open **Project settings → Beads tasks**. Install [Beads](https://github.com/steveyegge/beads) on the Mac if needed (`brew install beads`). In-app setup targets bd 1.4.0. Choose **Set up Beads**, review the checkout and confirm local setup. Existing databases need no setup.
+In a trusted project's main checkout, open **Project settings → Beads tasks**. Install [Beads](https://github.com/steveyegge/beads) on the computer if needed (`brew install beads`). In-app setup targets bd 1.4.0. Choose **Set up Beads**, review the checkout and confirm local setup. Existing databases need no setup.
 
 Local setup runs `bd init --stealth --role=maintainer --non-interactive --skip-hooks --skip-agents` with a project prefix. It creates a local database, sets the local Beads role to maintainer and adds Git excludes including `.beads/`, `.dolt/`, `*.db`, `*.gate.lock*` and `.claude/settings.local.json`. It leaves staged files and commits alone. Inspect partial setup failures manually.
 

@@ -101,6 +101,7 @@ const methods = {
   stopTask: true,
   backgroundTask: true,
   openThreadIn: true,
+  hostPlatform: true,
   listTerminals: true,
   openAttachment: true,
   readAttachment: true,

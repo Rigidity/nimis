@@ -29,7 +29,7 @@ it("dismisses exact members only on explicit dismissal, never on timeout", () =>
       showCatchUp({ type: "thread-attention", threadId: "a", reason: "finished", recap: "Ready", members }, true, true);
       const options = vi.mocked(toast).mock.calls.at(-1)![1]!;
       expect(options.closeButton).toBe(true);
-      expect(options.description).toBe("Includes updates from linked Macs.\nReady");
+      expect(options.description).toBe("Includes updates from linked computers.\nReady");
       return options;
     };
     show().onAutoClose?.({} as never);

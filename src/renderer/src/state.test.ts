@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { Project, Thread } from "@shared/types";
 import { showError } from "./errors";
 import { drafts } from "./drafts";
+import { loadHostPlatform } from "./hostPlatform";
 import { localWindow } from "./localWindow";
 import { useAssistantTracking, useBackendState, useLiveTasks, useThreadQueue } from "./state";
 
@@ -26,6 +27,7 @@ vi.mock("react", async importOriginal => ({
   useRef: (current: unknown) => ({ current }),
 }));
 vi.mock("./errors", () => ({ showError: vi.fn() }));
+vi.mock("./hostPlatform", () => ({ loadHostPlatform: vi.fn(async () => {}) }));
 vi.mock("./localWindow", () => ({ localWindow: vi.fn(() => true) }));
 vi.mock("./drafts", () => ({ drafts: { prune: vi.fn(), discardThread: vi.fn() } }));
 
@@ -77,6 +79,14 @@ function mount() {
 }
 
 const drain = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+
+it("asks which system runs Nimis on startup, and again after a resync in case that failed", () => {
+  const { render, emit } = mount();
+  render();
+  expect(loadHostPlatform).toHaveBeenCalledOnce();
+  emit({ type: "resync" });
+  expect(loadHostPlatform).toHaveBeenCalledTimes(2);
+});
 
 it("distinguishes loading, failed and retried role reads before declaring a draft stale", async () => {
   const { api, render } = mount();

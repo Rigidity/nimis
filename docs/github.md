@@ -56,7 +56,7 @@ The conflict prompt asks the worker to verify the PR and revisions, preserve bot
 
 **Review rounds and fixes come from agents**, through [`record_pr_outcome`](agent-tools.md#worker-models-and-routing). A fix counts once its own PR merges, and a bug nobody reported doesn't show.
 
-Nimis sees a PR merge or close through a thread that links it and isn't settled. Dates are when it saw the merge. Linked Macs aren't supported: work done on one shows in that Mac's own history.
+Nimis sees a PR merge or close through a thread that links it and isn't settled. Dates are when it saw the merge. Linked computers aren't supported: work done on one shows in that computer's own history.
 
 ## Watch PR changes
 
@@ -66,7 +66,7 @@ The first GitHub refresh establishes a baseline. Later refreshes report a settle
 
 ### Attention modes
 
-Choose **Normal** or **Focus** in **Settings → Notifications** on the Mac hosting the work. Focus holds routine results until you switch modes. Requests for your input and urgent phone messages always alert, except during quiet hours when [only a GitHub update led to them](assistant.md#updates-from-github). Under **Settings → Assistant → Routine updates**, choose what each assistant's finished work does.
+Choose **Normal** or **Focus** in **Settings → Notifications** on the computer hosting the work. Focus holds routine results until you switch modes. Requests for your input and urgent phone messages always alert, except during quiet hours when [only a GitHub update led to them](assistant.md#updates-from-github). Under **Settings → Assistant → Routine updates**, choose what each assistant's finished work does.
 
 - **Alert** uses enabled alerts. In Focus, outstanding updates become one catch-up when you switch back. Only these replies can auto-read on a device with automatic reading enabled, and not during Focus.
 - **Highlight only** marks unread results in the sidebar.
@@ -74,7 +74,7 @@ Choose **Normal** or **Focus** in **Settings → Notifications** on the Mac host
 
 Requests still need an answer. A mode change never approves one or authorizes a wake alarm. Turn off **Show alert previews** to hide notification details and lock screen playback metadata. The in-app player still shows the text being read. This does not mute speech. Catch-ups are never read automatically.
 
-Held desktop references and phone recaps survive restart. Phone messages sent as routine updates follow the routine rule. Other phone messages and high priority updates count as decisions. A catch-up waits for both the mode and phone quiet hours to end. Changing phone topics discards the old backlog. Linked Macs check again on sync and use their own alert settings. Focus on the receiving Mac can delay an alert further.
+Held desktop references and phone recaps survive restart. Phone messages sent as routine updates follow the routine rule. Other phone messages and high priority updates count as decisions. A catch-up waits for both the mode and phone quiet hours to end. Changing phone topics discards the old backlog. Linked computers check again on sync and use their own alert settings. Focus on the receiving computer can delay an alert further.
 
 ### Snoozing a thread
 

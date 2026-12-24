@@ -154,7 +154,7 @@ it("cancels from a paired phone, which frees the assistant for the next proposal
   const other = await t.start();
   // While one waits, another is refused with what to do rather than a bare "unavailable".
   const blocked = await t.ask("propose_assistant_settings", { primaryId: t.assistant, change: { action: "add", text: "Second" } }, other);
-  expect(JSON.stringify(blocked)).toContain("approve or cancel it in Nimis on the Mac or from a paired phone");
+  expect(JSON.stringify(blocked)).toContain("approve or cancel it in Nimis on the computer running it or from a paired phone");
   expect((await t.request("cancelAssistantSettings", first.id)).status).toBe(200);
   const declined = await first.result;
   expect(declined.isError).toBe(true);
@@ -171,7 +171,7 @@ it("keeps browser profile switches for the Mac but lets the phone cancel them", 
   const t = await fixture();
   const { result, id } = t.propose("propose_assistant_settings", { primaryId: t.assistant, change: { action: "profile", field: "browserProfile", value: "off" } });
   for (const [name, args] of [["reviewAssistantSettings", []], ["approveAssistantSettings", ["off"]]] as const) {
-    expect(await t.request(name, id, ...args)).toEqual({ status: 500, body: { error: expect.stringMatching(/on the Mac/) } });
+    expect(await t.request(name, id, ...args)).toEqual({ status: 500, body: { error: expect.stringMatching(/on the computer running Nimis/) } });
   }
   // Not reviewed: the phone's attempt never reached the backend.
   expect(() => t.backend.approveAssistantSettings(id, "off")).toThrow(/No reviewed proposal/);
@@ -249,11 +249,11 @@ it("sends the waiting notice whatever the routine updates choice, without detail
   // A worker role is announced too.
   await settle(t.propose("propose_worker_role", { role: { projectId: null, name: "Docs", text: "Proposed" } }));
   await waitFor(() => t.fetch.mock.calls.length === 1, "role notice");
-  expect(notices()[0]).toContain("Worker role proposal waiting. Review it in Nimis on your Mac or paired phone.");
+  expect(notices()[0]).toContain("Worker role proposal waiting. Review it in Nimis on your computer or paired phone.");
   // A browser profile switch points at the Mac only.
   await settle(t.propose("propose_assistant_settings", { primaryId: t.assistant, change: { action: "profile", field: "browserProfile", value: "off" } }));
   await waitFor(() => t.fetch.mock.calls.length === 2, "browser notice");
-  expect(notices()[1]).toContain("Assistant settings proposal waiting. Review it in Nimis on your Mac.");
+  expect(notices()[1]).toContain("Assistant settings proposal waiting. Review it in Nimis on your computer.");
   // Hidden previews keep the thread's title and the proposal out of the notification.
   await t.backend.updateSettings({ alertPreview: false });
   await settle(t.propose("propose_assistant_settings", { primaryId: t.assistant, change: { action: "add", text: "Draft" } }));

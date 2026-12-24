@@ -246,13 +246,13 @@ const TOOLS = {
   ...beads,
   ...schedules,
   propose_assistant_settings: def({
-    description: "Propose one assistant change. For create use primaryId null, a name and blank or coding preset, with optional extra instructions. Creates a fresh home in Plan mode using the configured model. For an existing assistant replace instructions, add, edit or delete a preference (zero-based index), or use profile for one name, model ID, effort, permissionMode or browserProfile. Switching browser profiles can expose saved logins to this assistant. Propose provider switches and Codex permission increases from another thread while the assistant is idle. Switching providers requests a new session that may spend usage. Bypass applies immediately. Otherwise the user reviews on Mac or paired phone (Mac only for browser switches). One proposal waits until decided or turn end. Never include secrets. Use automaticSaving for local memory saving only. Use followUp for a new assistant-owned schedule. For requested schedules including assistant follow-ups use create_schedule directly. No grants or visibility changes.",
+    description: "Propose one assistant change. For create use primaryId null, a name and blank or coding preset, with optional extra instructions. Creates a fresh home in Plan mode using the configured model. For an existing assistant replace instructions, add, edit or delete a preference (zero-based index), or use profile for one name, model ID, effort, permissionMode or browserProfile. Switching browser profiles can expose saved logins to this assistant. Propose provider switches and Codex permission increases from another thread while the assistant is idle. Switching providers requests a new session that may spend usage. Bypass applies immediately. Otherwise the user reviews on this computer or a paired phone (browser switches only here). One proposal waits until decided or turn end. Never include secrets. Use automaticSaving for local memory saving only. Use followUp for a new assistant-owned schedule. For requested schedules including assistant follow-ups use create_schedule directly. No grants or visibility changes.",
     shape: settingsProposal.shape,
     run: ({ backend, self, call }, { primaryId, change }) =>
       backend.proposeAssistantSettings(self, primaryId, change, call.signal),
   }),
   propose_worker_role: def({
-    description: "Propose a shared role for future workers. Bypass saves immediately. Otherwise the user reviews on Mac or paired phone until decided or turn end. Omitting permissionMode keeps the saved limit. Other omitted presets reset to defaults. No account or schedule changes.",
+    description: "Propose a shared role for future workers. Bypass saves immediately. Otherwise the user reviews on this computer or a paired phone until decided or turn end. Omitting permissionMode keeps the saved limit. Other omitted presets reset to defaults. No account or schedule changes.",
     shape: {
       role: z.strictObject({
         replaceRoleId: z.string().min(1).optional().describe("Replace a role from current_thread in the same scope. Omit to create."),
@@ -317,7 +317,7 @@ const TOOLS = {
       "Register or return a git repository when requested, here or on a paired desktop. Returns the existing project if it's already registered. Waits for a clone. Use the returned ID as create_thread's project, with the same device.",
     shape: {
       path: z.string().optional().describe("A repository's folder that's already there: an absolute path, or one starting with ~/. With device, a folder on that desktop. Not for where to clone."),
-      repo: z.string().optional().describe("Instead of path: a GitHub repository, as owner/repo or its https://github.com URL. That Mac clones it to <its clones folder>/<repo>, with its own GitHub access."),
+      repo: z.string().optional().describe("Instead of path: a GitHub repository, as owner/repo or its https://github.com URL. That computer clones it to <its clones folder>/<repo>, with its own GitHub access."),
       cloneTo: z.string().optional().describe("Only with repo: where to clone it instead, if that folder is taken or the user wants another. A new folder's name in the clones folder, or the clone's full path. Never overwrites. A repo that's already registered stays where it is."),
       device: z.string().optional().describe("Add it on a paired desktop instead: its name or ID, as list_threads shows it."),
       userRequested: userAsked("Required with repo or device."),
@@ -456,7 +456,7 @@ const TOOLS = {
 
   send_message: def({
     description:
-      "Send as yourself, to a thread on this or a paired desktop. Reopens settled threads. Busy threads queue by default (returns messageId and revision). Idle threads run new messages even with a paused queue, leaving it paused unless a failed turn paused it and this one succeeds. Check get_thread and get_queue. Retry confirmed failures, resume paused deliveries or report who needs to act.",
+      "Send as yourself, to a thread on this or a paired desktop. Reopens settled threads. Busy threads queue by default (returns messageId and revision). Idle threads run new messages even with a paused queue (except after a rollback stopped partway), leaving it paused unless a failed turn paused it and this one succeeds. Check get_thread and get_queue. Retry confirmed failures, resume paused deliveries or report who needs to act.",
     shape: {
       threadId: threadIdArg,
       text: z.string().describe("The message."),
@@ -564,7 +564,7 @@ const TOOLS = {
 
   wake_user: def({
     description:
-      "Ring this Mac now until acknowledged, with optional ntfy backup. Requires an explicit wake request and verified condition. Check current_thread.wakeAlarms and warn about sleep, mute and approvals. For batches only the coordinator rings once after watching and checking all results via get_thread. Workers need separate explicit wake requests. Failed or stopped workers can ring; running or queued ones can't. Report failures. Retry only with the same ID.",
+      "Ring this computer now until acknowledged, with optional ntfy backup. Requires an explicit wake request and verified condition. Check current_thread.wakeAlarms and warn about sleep, mute and approvals. For batches only the coordinator rings once after watching and checking all results via get_thread. Workers need separate explicit wake requests. Failed or stopped workers can ring; running or queued ones can't. Report failures. Retry only with the same ID.",
     shape: {
       requestId: z.string().trim().min(1).max(160).describe("Unique per wake request. Reuse across retries and threads."),
       message: z.string().trim().min(1).max(400).describe("What the user asked to wake for and what happened. No secrets."),
@@ -875,7 +875,7 @@ const TOOLS = {
       "Settings can block, ask (default) or approve automatically, including builds. Failed builds leave the app unchanged. " +
       'branch "main" goes back to the usual build.',
     shape: {
-      worktree: z.string().optional().describe("Committed Nimis checkout on this Mac (absolute path or ~/)."),
+      worktree: z.string().optional().describe("Committed Nimis checkout on this computer (absolute path or ~/)."),
       branch: z.string().optional().describe('A branch of Nimis on its remote to build and run, like "main".'),
     },
     destructive: true,

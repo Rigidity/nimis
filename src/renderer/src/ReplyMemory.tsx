@@ -39,7 +39,7 @@ function Inspection({ assistantId, threadId, seq }: Props) {
   const [memory, setMemory] = useState<ReplyMemory | null>();
   useEffect(() => watchReplyMemory(window, window.nimis, assistantId, threadId, seq, setMemory), [assistantId, threadId, seq]);
   if (memory === undefined) return <p role="status">Checking sources…</p>;
-  if (!memory) return <p className="text-sm">Details unavailable. Only recent, confirmed turns on this Mac can be inspected. Restarting Nimis clears these details.</p>;
+  if (!memory) return <p className="text-sm">Details unavailable. Only recent, confirmed turns on this computer can be inspected. Restarting Nimis clears these details.</p>;
   return <div className="space-y-3 text-sm">
     <p>First input · {new Date(memory.suppliedAt).toLocaleString()}</p>
     {memory.partial && <p className="text-warning">Some files were skipped or more than four files matched. Only the top available excerpts were supplied.</p>}

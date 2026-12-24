@@ -2860,7 +2860,7 @@ export class Backend {
     signal.throwIfAborted();
     const bypass = this.mustThread(self).permissionMode === "bypassPermissions";
     // @prompt Another assistant settings proposal pending
-    if (!bypass && [...this.approvals.values()].some(a => a.assistantProposal)) throw new Error("Another assistant settings proposal is waiting for the user. Tell them they can approve or cancel it in Nimis on the Mac or from a paired phone, then stop. Don't retry until they've decided.");
+    if (!bypass && [...this.approvals.values()].some(a => a.assistantProposal)) throw new Error("Another assistant settings proposal is waiting for the user. Tell them they can approve or cancel it in Nimis on the computer running it or from a paired phone, then stop. Don't retry until they've decided.");
     // @endprompt
     let proposal: AssistantProposal;
     if (change.action === "create" && primaryId === null) proposal = this.creationProposal(self, change);
@@ -2904,7 +2904,7 @@ export class Backend {
   private announceProposal(threadId: string, what: string, phone = true): void {
     if (!this.getSettings().ntfyTopic) return;
     const title = this.store.getThread(threadId)?.title || "Nimis";
-    const where = phone ? "on your Mac or paired phone" : "on your Mac";
+    const where = phone ? "on your computer or paired phone" : "on your computer";
     void this.phoneUpdate(threadId, { title, message: `${what} waiting. Review it in Nimis ${where}.` }, false,
       { hold: "request" })
       .catch((err: unknown) => console.warn(`[nimis] Couldn't tell the phone about a proposal: ${errorMessage(err)}`));
@@ -3910,7 +3910,7 @@ export class Backend {
     if (!thread || this.quitting) throw new Error("This thread or Nimis is closing.");
     const { wakeAlarms, ntfyTopic, ntfyToken } = this.getSettings();
     if (!wakeAlarms) throw new Error("Wake-up alarms are off. The user can enable them in Settings → Notifications.");
-    if (!this.options.wake) throw new Error("Wake-up alarms require the Mac desktop app.");
+    if (!this.options.wake) throw new Error("Wake-up alarms require the desktop app.");
     const ended: string[] = [];
     for (const id of workers) {
       const worker = this.getThread(id);
@@ -3931,11 +3931,11 @@ export class Backend {
     const alarm = await this.options.wake({ requestId, message, thread: thread.title, spokenReason }, () => {
       if (!ntfyTopic || backup) return;
       backup = sendNtfy(ntfyTopic, ntfyToken, {
-        title: "Nimis wake-up alarm", message: "Time to wake up. Open Nimis on your Mac for details.", priority: "high",
+        title: "Nimis wake-up alarm", message: "Time to wake up. Open Nimis on your computer for details.", priority: "high",
       }, this.options.fetch).then(() => "accepted by ntfy", () => "ntfy failed");
     });
     const phone = (await backup) ?? (ntfyTopic || alarm === "duplicate" ? "skipped" : "not configured");
-    if (alarm === "alarm unavailable") throw new Error(`Mac alarm unavailable. Phone backup: ${phone}.`);
+    if (alarm === "alarm unavailable") throw new Error(`Alarm unavailable. Phone backup: ${phone}.`);
     return { alarm, phone, ...(ended.length && { note: `${ended.join(" ")} Tell the user.` }) };
   }
 
@@ -5495,7 +5495,7 @@ export class Backend {
     return {
       threadId,
       items: this.store.listQueue(threadId).map((m) => ({ ...m, editor: this.queueEditing.get(m.id) ?? null, sending: m.id === forcing })),
-      paused: this.queuePaused.get(threadId) ?? null,
+      paused: this.rollbacks.pauseReason(threadId, this.queuePaused.get(threadId) ?? null),
       holdingForHandoff: this.holdingForHandoff(threadId),
     };
   }
@@ -8965,7 +8965,7 @@ export class Backend {
 
   /** Why no thread, `fromThread` included, can answer this request, or null. */
   private answerTargetBlocked(fromThread: string, { request }: PendingApproval): string | null {
-    if (request.assistantProposal) return "Only the user can decide this proposal, in Nimis on the Mac or from a paired phone.";
+    if (request.assistantProposal) return "Only the user can decide this proposal, in Nimis on the computer running it or from a paired phone.";
     if (request.threadId === fromThread) return "A thread can't answer its own approvals or questions.";
     if (this.mustThread(request.threadId).assistant) return "Only the user can answer the assistant's approvals and questions.";
     return null;

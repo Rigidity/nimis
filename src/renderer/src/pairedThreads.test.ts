@@ -84,14 +84,14 @@ it("lists a basic-sharing Mac's open threads and those awaiting an answer, and a
   expect(page(false)).toContain("Investigate sync");
   expect(page(false)).toContain("Studio · b · app · awaiting-approval");
   expect(page(false)).toContain("Latest 20 messages");
-  expect(page(false)).toContain("Update both Macs for full history.");
+  expect(page(false)).toContain("Update both computers for full history.");
   expect(page(false, base, true)).toContain("Open the desktop app for full history.");
   expect(page(false)).toContain("echo hello");
   expect(page(false)).not.toMatch(/<fieldset disabled/);
   expect(page(true)).toMatch(/<fieldset disabled/);
   expect(page(true)).toContain("Reconnecting…");
   expect(page(false, { ...base, peerSharing: "view" })).toMatch(/<fieldset disabled/);
-  expect(page(false, { ...base, peerSharing: "view" })).toContain("View only. Answer requests on the owning Mac.");
+  expect(page(false, { ...base, peerSharing: "view" })).toContain("View only. Answer requests on the owning computer.");
   expect(page(false)).not.toContain("View only.");
   // An assistant home's name never labels the page.
   const home = renderToStaticMarkup(createElement(LimitedThread, {
@@ -283,7 +283,7 @@ it("joins only unique GitHub identities and makes remote-only projects, attentio
     ] },
   } as DesktopState;
   const picker = renderToStaticMarkup(createElement(RunOn, { peers: [state], trustId: state.trustId, local: [local], localId: "local", here() {}, there() {} }));
-  for (const text of ["This Mac", "laptop", "peer/remote", "disabled"]) expect(picker).toContain(text);
+  for (const text of ["This computer", "laptop", "peer/remote", "disabled"]) expect(picker).toContain(text);
   state.online = true;
   state.directory!.control = false;
   const removed = renderToStaticMarkup(createElement(RunOn, { peers: [state], trustId: state.trustId, local: [local], remoteId: "removed", here() {}, there() {} }));
@@ -316,7 +316,7 @@ it("explains offline retry without offering an ineffective refresh action", () =
 });
 
 it("uses two compact timeline selects with help for the current choices", async () => {
-  const { TimelineSettings } = await import("./App");
+  const { TimelineSettings } = await import("./Settings");
   const render = (collapseToolCalls: Settings["collapseToolCalls"], intermediateText: Settings["intermediateText"]) =>
     renderToStaticMarkup(createElement(TimelineSettings, { draft: { collapseToolCalls, intermediateText }, set: () => {} }));
   const defaults = render("routine", "show");
@@ -626,7 +626,7 @@ it("shows a linked Mac's status, basic rows or loading in its sidebar section, a
   expect(section({ limited: { view: { ...view, threads: [] }, stale: false, at: 1 } })).toContain("No open threads");
   expect(section({ limited: { stale: true, at: 1 } })).toContain("Threads unavailable");
   expect(section({ limited: { stale: true, at: 1 } })).not.toContain("Loading threads…");
-  expect(section({ state: { ...base, online: false } })).toBe('<p class="px-2 pb-1 text-xs text-muted-foreground wrap-anywhere">Offline · Threads return once both Macs can connect over LAN or Remote access.</p>');
+  expect(section({ state: { ...base, online: false } })).toBe('<p class="px-2 pb-1 text-xs text-muted-foreground wrap-anywhere">Offline · Threads return once both computers can connect over LAN or Remote access.</p>');
   const directory = { projects: [], threads: [], approvals: [] } as never;
   expect(section({ state: { ...base, directory } })).toBe("");
   // An assistant home's name never labels a row.
@@ -694,7 +694,7 @@ it("shows desktop work in Settings on a Remote access client too", () => {
     pair: { state, error: "", refresh() {} }, threads: [], openThread() {}, openPeer() {},
   }));
   const phone = settings({ ...base, peers: [base], jobs: [job] });
-  expect(phone).toContain("Manage linked devices on a Mac.");
+  expect(phone).toContain("Manage linked devices in the desktop app.");
   expect(phone).toContain("Desktop work");
   expect(phone).toContain("Cancel work");
   const desk = settings({ ...base, localName: "Desk", peers: [base], jobs: [job] });
