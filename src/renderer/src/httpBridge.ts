@@ -1,6 +1,7 @@
 import { bindApiCalls } from "@shared/apiCalls";
 import { type SentEvent, unpackPartial } from "@shared/partialDelta";
 import type { BackendEvent, NimisApi } from "@shared/types";
+import { UNREACHABLE } from "./errors";
 import { forgetThemeImages } from "./themeImage";
 
 /**
@@ -118,8 +119,9 @@ export function installHttpBridge(): void {
     try {
       res = await post(name, args);
       body = await res.json();
-    } catch (err) {
-      throw UNCONFIRMED[name] ? new Error(UNCONFIRMED[name]) : err;
+    } catch {
+      // Every answer from Nimis is JSON. Without one, the connection failed or a proxy in between answered.
+      throw new Error(UNCONFIRMED[name] ?? UNREACHABLE);
     }
     // Remote access, from a device that was revoked (or never paired): pair it again.
     if (res.status === 401 && body?.unpaired) pairAgain();
