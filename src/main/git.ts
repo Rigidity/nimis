@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { ChangeSection, ChangeTotals, FileChange, FileChangeStatus } from "@shared/types";
 import { command, forgetCommand, gitForReading } from "./commands";
+import { foldPath } from "./insideFolder";
 
 const execFileAsync = promisify(execFile);
 
@@ -600,7 +601,7 @@ export function diskPathKey(path: string): string {
 
 /**
  * Removes a worktree (refusing if it has uncommitted changes) and then its branch, unless the
- * branch has commits that aren't merged anywhere. Resolves with whether the branch was kept.
+ * branch has commits that aren't merged anywhere or is checked out elsewhere. Resolves with whether the branch was kept.
  */
 export async function removeWorktree(repo: string, path: string, branch: string | null, startedAt?: BranchStart): Promise<{ branchKept: boolean }> {
   // `git worktree remove` checks for untracked files the way `git status` lists them, so with
@@ -690,53 +691,63 @@ export interface BranchStart {
   justMade?: boolean;
 }
 
+/**
+ * Where a branch's commits count as merged: the branch the main checkout is on and the remote's default
+ * branch, null without one. Not a detached HEAD, which holds commits only until the next checkout.
+ */
+async function mergeTargets(repo: string): Promise<{ main: string | null; remote: string | null }> {
+  const main = await git(repo, "symbolic-ref", "-q", "HEAD").catch(() => null);
+  const remote = await defaultRemote(repo);
+  return { main, remote: remote && (await remoteDefaultRef(repo, remote)) };
+}
+
 /** A previous prune can leave only a last-known name. Check for unmerged work without deleting anything. */
 export async function hasUnmergedBranch(repo: string, branch: string): Promise<boolean> {
-  const remote = await defaultRemote(repo);
-  const ref = remote && await remoteDefaultRef(repo, remote);
+  const { main, remote } = await mergeTargets(repo);
   try {
-    return !!(await git(repo, "rev-list", "-1", `refs/heads/${branch}`, "--not", "HEAD", ...(ref ? [ref] : [])));
+    return !!(await git(repo, "rev-list", "-1", `refs/heads/${branch}`, "--not", ...[main, remote].filter((ref) => ref !== null)));
   } catch {
     return false; // The branch may already be gone.
   }
 }
 
-/** Deletes a worktree's branch unless it has commits that aren't merged anywhere (see BranchStart for `startedAt`). */
+/**
+ * Whether a worktree has the branch checked out, in any case: on a case-insensitive filesystem "Foo" and
+ * "foo" are one branch, but git only compares the names as written. True if git can't tell.
+ */
+async function checkedOutSomewhere(repo: string, branch: string): Promise<boolean> {
+  const worktrees = await listWorktrees(repo).catch(() => null);
+  return !worktrees || worktrees.some((w) => w.branch !== null && foldPath(w.branch) === foldPath(branch));
+}
+
+/**
+ * Deletes a worktree's branch unless it has commits that aren't merged anywhere (see BranchStart for
+ * `startedAt`), or a worktree has it checked out.
+ */
 export async function deleteBranch(repo: string, branch: string | null, startedAt?: BranchStart): Promise<{ branchKept: boolean }> {
   if (!branch) return { branchKept: false };
-  // Git won't delete a branch that a worktree has checked out.
+  if (await checkedOutSomewhere(repo, branch)) return { branchKept: true };
   const remove = (flag: "-d" | "-D") => readingWorktrees(() => git(repo, "branch", flag, branch));
-  try {
-    // A switched branch may track its own pushed tip. Git -d alone would then
-    // delete it even if it hasn't been merged into the main checkout.
-    await git(repo, "merge-base", "--is-ancestor", `refs/heads/${branch}`, "HEAD");
-    await remove("-d");
-    return { branchKept: false };
-  } catch {
-    // Worktree branches have no upstream, so -d compares with the main checkout's HEAD, which is
-    // often a stale local default branch. The branch is just as safe to delete if every commit
-    // on it is already on the remote's default branch.
-    const remote = await defaultRemote(repo);
-    const ref = remote ? await remoteDefaultRef(repo, remote) : null;
-    if (ref) {
-      try {
-        await git(repo, "merge-base", "--is-ancestor", `refs/heads/${branch}`, ref);
-        await remove("-D");
-        return { branchKept: false };
-      } catch {
-        // Has commits of its own: keep it.
-      }
-    }
-    if (startedAt && (await unused(repo, branch, startedAt))) {
-      await remove("-D");
-      return { branchKept: false };
-    }
+  const { main, remote } = await mergeTargets(repo);
+  // A switched branch may track its own pushed tip. Git's -d alone would then delete it even if it hasn't
+  // been merged. Worktree branches have no upstream, so -d compares with the main checkout, whose branch is
+  // often behind the remote's: a branch that's all on that one is just as safe to delete.
+  for (const [ref, flag] of [[main, "-d"], [remote, "-D"]] as const) {
+    if (!ref) continue;
     try {
-      await git(repo, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`);
-      return { branchKept: true };
+      await git(repo, "merge-base", "--is-ancestor", `refs/heads/${branch}`, ref);
+      await remove(flag);
+      return { branchKept: false };
     } catch {
-      return { branchKept: false }; // Already gone.
+      // Has commits that aren't there, or git won't delete it.
     }
+  }
+  if (startedAt && (await unused(repo, branch, startedAt)) && (await remove("-D").then(() => true, () => false))) return { branchKept: false };
+  try {
+    await git(repo, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`);
+    return { branchKept: true };
+  } catch {
+    return { branchKept: false }; // Already gone.
   }
 }
 
@@ -746,7 +757,8 @@ async function unused(repo: string, branch: string, { commit, justMade }: Branch
     if ((await git(repo, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`)) !== commit) return false;
     if (justMade) return true;
     const holders = await git(repo, "for-each-ref", "--contains", commit, "--format=%(refname)", "refs/heads", "refs/remotes");
-    return holders.split("\n").some((ref) => ref && ref !== `refs/heads/${branch}`);
+    // On a case-insensitive filesystem git can list the branch itself in another case.
+    return holders.split("\n").some((ref) => ref && foldPath(ref) !== foldPath(`refs/heads/${branch}`));
   } catch {
     return false;
   }

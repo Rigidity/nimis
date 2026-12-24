@@ -5,7 +5,9 @@ import { commit, isAlive, makeClone, makeRepo, sh, stubbornChildScript, tempDir,
 import {
   addWorktree,
   deleteBranch,
+  forgetMissingWorktree,
   git,
+  hasUnmergedBranch,
   isRegisteredWorktree,
   isValidBranchPrefix,
   listBranches,
@@ -99,6 +101,54 @@ describe("removeWorktree", () => {
     commit(path, "work.txt", "work\n");
     expect(await removeWorktree(clone, path, "test/own-work")).toEqual({ branchKept: true });
     expect(sh(clone, "branch", "--list", "test/own-work")).toContain("test/own-work");
+  });
+
+  it("keeps a branch whose commits only the main checkout's detached HEAD has besides", async () => {
+    const { clone, path } = await worktreeFromOrigin(tempDir(), "test/tried-out");
+    commit(path, "work.txt", "work\n");
+    const work = sh(path, "rev-parse", "HEAD");
+    // The branch can't be checked out twice, so trying it out in the main checkout takes a detached HEAD.
+    sh(clone, "checkout", "-q", "--detach", "test/tried-out");
+    expect(await hasUnmergedBranch(clone, "test/tried-out")).toBe(true);
+    expect(await removeWorktree(clone, path, "test/tried-out")).toEqual({ branchKept: true });
+    // Nor once the main checkout has gone on from there.
+    commit(clone, "more.txt", "more\n");
+    expect(await hasUnmergedBranch(clone, "test/tried-out")).toBe(true);
+    expect(await deleteBranch(clone, "test/tried-out")).toEqual({ branchKept: true });
+    expect(sh(clone, "rev-parse", "test/tried-out")).toBe(work);
+  });
+
+  it("still deletes a merged branch while the main checkout is on a detached HEAD", async () => {
+    const { clone, path } = await worktreeFromOrigin(tempDir(), "test/merged");
+    sh(clone, "checkout", "-q", "--detach");
+    expect(await hasUnmergedBranch(clone, "test/merged")).toBe(false);
+    expect(await removeWorktree(clone, path, "test/merged")).toEqual({ branchKept: false });
+    expect(sh(clone, "branch", "--list", "test/merged")).toBe("");
+  });
+
+  it("keeps the branch when the main checkout's HEAD is detached and there's no remote to compare with", async () => {
+    const repo = makeRepo(join(tempDir(), "repo"));
+    sh(repo, "branch", "test/local");
+    sh(repo, "checkout", "-q", "--detach");
+    expect(await hasUnmergedBranch(repo, "test/local")).toBe(true);
+    expect(await deleteBranch(repo, "test/local")).toEqual({ branchKept: true });
+    expect(sh(repo, "branch", "--list", "test/local")).toContain("test/local");
+  });
+
+  // Checked out by a name in another case, the branch is the same one only where the filesystem says so.
+  // The record is written by hand, so this covers the comparison on a case-sensitive one too.
+  it.each(["removed", "missing"])("keeps a merged branch another worktree has checked out in another case, its own worktree %s", async (how) => {
+    const dir = tempDir();
+    const { clone, base, path } = await worktreeFromOrigin(dir, "feature/work");
+    const other = join(dir, "wt", "other");
+    await addWorktree(clone, other, "test/other", base);
+    sh(other, "symbolic-ref", "HEAD", "refs/heads/Feature/Work");
+    if (how === "missing") rmSync(path, { recursive: true });
+    expect(await (how === "missing" ? forgetMissingWorktree(clone, "feature/work") : removeWorktree(clone, path, "feature/work"))).toEqual({ branchKept: true });
+    expect(sh(clone, "rev-parse", "refs/heads/feature/work")).toBe(sh(clone, "rev-parse", base));
+    // Once that worktree is gone too, it's deleted as usual.
+    sh(other, "symbolic-ref", "HEAD", "refs/heads/test/other");
+    expect(await deleteBranch(clone, "feature/work")).toEqual({ branchKept: false });
   });
 
   it("never deletes untracked files, even when the user's config hides them from git status", async () => {
@@ -246,6 +296,28 @@ describe("deleteBranch with where a fork's branch started", () => {
     // A setup cut short made it moments ago: nothing but nimis has used it.
     expect(await deleteBranch(repo, "fork", { commit: start, justMade: true })).toEqual({ branchKept: false });
     expect(has("fork")).toBe(false);
+  });
+
+  it("doesn't count the branch itself, listed in another case, as another one holding the commit", async () => {
+    const { repo, start } = forked();
+    sh(repo, "branch", "-D", "parent");
+    // Made in this order both exist on a case-sensitive filesystem, and are one ref on any other.
+    sh(repo, "update-ref", "refs/heads/Feature/fork", start);
+    sh(repo, "update-ref", "refs/heads/feature/fork", start);
+    sh(repo, "branch", "-D", "fork");
+    expect(await deleteBranch(repo, "feature/fork", { commit: start })).toEqual({ branchKept: true });
+    expect(sh(repo, "rev-parse", "refs/heads/feature/fork")).toBe(start);
+  });
+
+  it("keeps the branch when git won't delete it", async () => {
+    const { repo, start, has } = forked();
+    const other = join(repo, "..", "other");
+    sh(repo, "worktree", "add", "-q", other, "fork");
+    // Git still counts the branch as in use while it's being bisected on a detached HEAD.
+    sh(other, "bisect", "start");
+    sh(other, "checkout", "-q", "--detach");
+    expect(await deleteBranch(repo, "fork", { commit: start })).toEqual({ branchKept: true });
+    expect(has("fork")).toBe(true);
   });
 
   it("keeps a branch that has moved on from its start, even one made just now", async () => {

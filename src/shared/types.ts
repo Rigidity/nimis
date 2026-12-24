@@ -820,7 +820,7 @@ export type ThreadEvent =
   | { kind: "auto-settled"; links: ThreadLink[] }
   /**
    * Settings' disk cleanup removed the thread's worktree, keeping the thread. `branch` is the worktree's
-   * branch, which was kept if `branchKept` (it had unmerged commits) and deleted otherwise.
+   * branch, which was kept if `branchKept` (it had unmerged commits, or was checked out elsewhere) and deleted otherwise.
    */
   | { kind: "worktree-removed"; path: string; branch: string | null; branchKept: boolean }
   /**
@@ -2388,7 +2388,7 @@ export interface NimisApi {
   snoozeThread(threadId: string, minutes: number): Promise<void>;
   /** Brings a snoozed thread back now, to the top of its project. Sending it a message does too. */
   unsnoozeThread(threadId: string): Promise<void>;
-  /** Resolves with the branch it kept, if removing the worktree left a branch with unmerged commits. */
+  /** Resolves with the branch it kept, if removing the worktree left a branch with unmerged commits, or one checked out elsewhere. */
   deleteThread(threadId: string, removeWorktree: boolean): Promise<{ keptBranch: string | null }>;
   composerCommands(threadId: string): Promise<ProviderCommand[]>;
   /** The thread's events, leaving out those the page already has. An older nimis answers with all of them, as a plain list. */
@@ -2503,7 +2503,7 @@ export interface NimisApi {
   measureWorktree(path: string, refresh?: boolean): Promise<WorktreeSize>;
   /**
    * Removes a worktree no thread has, or a settled thread's (which keeps the thread, settled, with its
-   * history). Refuses if that would lose work; a branch with commits that aren't merged is kept, and
+   * history). Refuses if that would lose work; a branch with commits that aren't merged, or checked out elsewhere, is kept, and
    * named in the result.
    */
   removeDiskWorktree(path: string): Promise<{ keptBranch: string | null }>;
