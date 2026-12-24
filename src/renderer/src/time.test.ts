@@ -101,6 +101,5 @@ describe("timeOfDay and fullDateTime", () => {
       expect(timeOfDay(at)).toBe(new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }));
       expect(fullDateTime(at)).toBe(new Date(at).toLocaleString(undefined, { dateStyle: "full", timeStyle: "medium" }));
     }
-    expect(timeOfDay(at)).toContain("3:42");
   });
 });

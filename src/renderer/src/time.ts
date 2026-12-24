@@ -74,8 +74,8 @@ export function useNow(active: boolean, intervalMs = 1000): number {
 
 /**
  * Formats with a formatter kept between calls: making one takes far longer than using it, and an open
- * chat formats every row's time as each event comes in. A new one is made when the computer changes
- * time zone, since a formatter keeps the zone it was made in.
+ * chat formats every row's time as each event comes in. A formatter keeps the zone it was made in, so
+ * a new one is made when the computer's offset from UTC changes.
  */
 function dateFormat(options: Intl.DateTimeFormatOptions): (ms: number) => string {
   let offset: number | undefined;
