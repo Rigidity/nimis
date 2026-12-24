@@ -12,6 +12,7 @@ import { errorText } from "./errors";
 import { SettingWarning } from "./FormParts";
 import { touchScreen } from "./narrow";
 import { rankBy } from "./paletteSearch";
+import { useReturnFocus } from "./returnFocus";
 import { timeAgo } from "./time";
 
 /** The most rows drawn at once. Older sessions are found by searching. */
@@ -81,10 +82,11 @@ export function ImportSessionView({ projectName, sessions, error, search, onSear
   search: string; onSearch: (search: string) => void; focusSearch: boolean; importing: string | null;
   onPick: (session: ImportableSession) => void; onClose: () => void;
 }) {
+  const returnFocus = useReturnFocus();
   const found = rankBy(sessions ?? [], search, (s) => ({ text: s.title, keywords: [s.branch ?? "", s.worktree ? s.folder : ""] }));
   return (
     <Dialog open onOpenChange={(open) => !open && !importing && onClose()}>
-      <DialogContent className="grid-cols-[minmax(0,1fr)] sm:max-w-xl">
+      <DialogContent className="grid-cols-[minmax(0,1fr)] sm:max-w-xl" {...returnFocus}>
         <DialogTitle>Import a Claude Code session</DialogTitle>
         <DialogDescription>
           Sessions started outside Nimis in {projectName} or one of its worktrees. The thread works in the same folder on a copy of the session, and the original stays as it is. Nothing runs until you send a message.
@@ -104,11 +106,14 @@ export function ImportSessionView({ projectName, sessions, error, search, onSear
                   <CommandItem key={s.id} value={s.id} disabled={!!s.blocked || !!importing} onSelect={() => onPick(s)} title={s.folder}>
                     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span className="truncate">{s.title}</span>
-                      <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground [&_svg]:size-3!">
-                        {s.worktree ? <GitBranch /> : <HardDrive />}
-                        <span className="truncate">{s.worktree ? s.branch ?? folderName(s.folder) : "Project folder"}</span>
-                        <span className="shrink-0">· {timeAgo(s.updatedAt)}</span>
-                        {s.blocked && <span className="shrink-0">· {s.blocked}</span>}
+                      {/* Why it can't be imported gets a line of its own on a phone, to leave room for the folder. */}
+                      <span className="flex min-w-0 gap-x-1.5 text-xs text-muted-foreground max-sm:flex-col">
+                        <span className="flex min-w-0 items-center gap-1.5 [&_svg]:size-3!">
+                          {s.worktree ? <GitBranch /> : <HardDrive />}
+                          <span className="truncate">{s.worktree ? s.branch ?? folderName(s.folder) : "Project folder"}</span>
+                          <span className="shrink-0">· {timeAgo(s.updatedAt)}</span>
+                        </span>
+                        {s.blocked && <span className="sm:shrink-0"><span className="max-sm:hidden">· </span>{s.blocked}</span>}
                       </span>
                     </div>
                     {importing === s.id ? <span role="status" className="shrink-0 text-xs text-muted-foreground">Importing…</span>

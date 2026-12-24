@@ -371,7 +371,7 @@ export function NewThread({
                 providers={parent ? [parent.provider] : settings.providers}
               />
             </PromptInputTools>
-            <div className="ml-auto flex items-center gap-1">
+            <div className="ml-auto flex min-w-0 items-center gap-1">
               <VoiceInput enabled={settings.voiceModel !== "off"} disabled={submitting} context={{ projectId: project.id }} onText={insertIntoDraft(promptRef, prompt, setPrompt)} />
               <TemplateMenu templates={offered} onPick={applyTemplate} onManage={onManageTemplates} returnFocus={focusPrompt} disabled={submitting || !templatesLoaded} />
               <AttachButton disabled={submitting} />

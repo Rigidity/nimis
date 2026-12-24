@@ -813,12 +813,13 @@ export function SettingsView({
     <div ref={scroller} onBlur={event => {
       preferences.flush();
       if (event.relatedTarget?.id !== "ntfy-topic" && event.relatedTarget?.id !== "ntfy-token") destinations.flush();
-    }} className="overflow-y-auto pointer-coarse:overscroll-none">
-      <div className="mx-auto flex w-full max-w-236 xl:max-w-242 items-start gap-10 px-6 pt-13 pb-10 max-xl:gap-4 max-md:flex-col max-md:items-stretch max-md:px-4 max-md:pt-4">
+    }} className="@container/settings overflow-y-auto pointer-coarse:overscroll-none">
+      {/* Beside the sidebar in a small window, the sections go in rows above the open one, which needs the width. */}
+      <div className="mx-auto flex w-full max-w-236 xl:max-w-242 items-start gap-10 px-6 pt-13 pb-10 max-xl:gap-4 @max-[680px]/settings:flex-col @max-[680px]/settings:items-stretch max-md:px-4 max-md:pt-4">
         {!narrow && (
-          <nav aria-label="Settings sections" className="sticky top-13 w-54 shrink-0">
+          <nav aria-label="Settings sections" className="sticky top-13 w-54 shrink-0 @max-[680px]/settings:static @max-[680px]/settings:w-full">
             <h1 className="mb-4 px-2.5 text-xl font-semibold tracking-tight">Settings</h1>
-            <ul className="flex flex-col gap-0.5">
+            <ul className="flex flex-col gap-0.5 @max-[680px]/settings:flex-row @max-[680px]/settings:flex-wrap">
               {SETTINGS_SECTIONS.map(({ id, label, icon: Icon }) => (
                 <li key={id}>
                   <button

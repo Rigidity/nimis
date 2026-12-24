@@ -265,8 +265,9 @@ export function VoiceInput({
   const progress = phase === "idle" ? null : speechProgressText(speech);
   const shortcut = voiceShortcutLabel();
   return (
-    <div className="flex items-center gap-1.5">
-      {progress && <span className="text-xs whitespace-nowrap text-muted-foreground">{progress}</span>}
+    <div className="flex min-w-0 items-center gap-1.5">
+      {/* Cut short before it would push Send out of the message box on a phone. */}
+      {progress && <span className="truncate text-xs text-muted-foreground" title={progress}>{progress}</span>}
       {phase === "recording" && <Elapsed since={startedAt} />}
       <Tooltip>
         <TooltipTrigger asChild>

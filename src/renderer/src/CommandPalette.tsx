@@ -10,6 +10,7 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { waitingOnUser } from "./activity";
 import { type Page, pageTitle, type PaletteInput, type PaletteItem, paletteGroups, shortcutCommand, type ThreadCommands } from "./paletteCommands";
+import { useReturnFocus } from "./returnFocus";
 import { shortcutFor, shortcutLabel } from "./shortcuts";
 import { ThreadStatusIcon, threadIndicator } from "./ThreadStatusIcon";
 
@@ -53,6 +54,7 @@ export function CommandPalette(props: {
   const [selected, setSelected] = useState("");
   /** The command picked put the focus somewhere itself (see PaletteItem.focuses). */
   const movedFocus = useRef(false);
+  const returnFocus = useReturnFocus();
 
   // Each time it opens, it starts from the main list with nothing typed.
   useEffect(() => {
@@ -143,8 +145,10 @@ export function CommandPalette(props: {
             setSearch("");
           }
         }}
+        onOpenAutoFocus={returnFocus.onOpenAutoFocus}
         onCloseAutoFocus={(e) => {
           if (movedFocus.current) e.preventDefault();
+          else returnFocus.onCloseAutoFocus(e);
           movedFocus.current = false;
         }}
       >

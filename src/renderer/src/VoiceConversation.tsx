@@ -154,7 +154,7 @@ export function VoiceConversationControl({
 
   const progress = status === "starting" ? speechProgressText(speech) : null;
   return (
-    <div className="flex items-center gap-1.5">
+    <div className="flex min-w-0 items-center gap-1.5">
       {active && readAloud && (
         <PromptInputButton aria-label="Mute hands-free replies" aria-pressed={silent}
           title={silent ? "Unmute hands-free replies" : "Mute hands-free replies"} onClick={() => setSilent(!silent)}>
@@ -171,7 +171,7 @@ export function VoiceConversationControl({
             <Button
               variant="ghost"
               size="sm"
-              className={cn("h-7 gap-1.5 rounded-full px-2.5 text-xs font-normal disabled:opacity-100", STATUS[status].className)}
+              className={cn("h-7 min-w-0 shrink gap-1.5 rounded-full px-2.5 text-xs font-normal disabled:opacity-100", STATUS[status].className)}
               aria-live="polite"
               disabled={status !== "speaking"}
               onClick={() => conversation.current?.interrupt()}
@@ -183,11 +183,11 @@ export function VoiceConversationControl({
                 <span
                   ref={meterEl}
                   aria-hidden
-                  className="size-2 rounded-full bg-current transition-transform duration-75"
+                  className="size-2 shrink-0 rounded-full bg-current transition-transform duration-75"
                   style={{ transform: "scale(calc(0.6 + var(--level, 0) * 1.2))" }}
                 />
               )}
-              {progress ?? STATUS[status].label}
+              <span className="truncate" title={progress ?? undefined}>{progress ?? STATUS[status].label}</span>
               {status === "speaking" && <X className="size-3" />}
             </Button>
           </TooltipTrigger>

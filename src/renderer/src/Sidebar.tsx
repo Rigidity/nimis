@@ -126,7 +126,11 @@ export function TitleInput({ thread, onDone, className, save }: { save?: (value:
         }
       }}
       onKeyDown={(e) => {
-        if (e.key === "Enter") e.currentTarget.blur();
+        if (e.key === "Enter") {
+          // Finishing puts the focus on the sidebar row, which this same press would then open.
+          e.preventDefault();
+          e.currentTarget.blur();
+        }
         if (e.key === "Escape") {
           cancelled.current = true;
           e.currentTarget.blur();
@@ -207,6 +211,19 @@ function SidebarThreadRow(props: {
   const localTotals = useChangeTotals(thread.id);
   const totals = props.actions.linked ? props.linkedTotals : localTotals;
   const indent = nestedIndent(props.depth);
+  // The keyboard keeps its place after the row's menu closes, and after renaming.
+  const row = useRef<HTMLButtonElement>(null);
+  const wasRenaming = useRef(props.renaming);
+  useEffect(() => {
+    const finished = wasRenaming.current && !props.renaming;
+    wasRenaming.current = props.renaming;
+    if (!finished) return;
+    // Later, because a click or Tab that ends the renaming hasn't moved the focus to its target yet.
+    const timer = setTimeout(() => {
+      if (document.activeElement === document.body) row.current?.focus({ preventScroll: true });
+    });
+    return () => clearTimeout(timer);
+  }, [props.renaming]);
   if (props.renaming) {
     return (
       <div className="flex h-7.5 items-center gap-2.5 pr-1 pl-6.5" style={indent}>
@@ -230,6 +247,7 @@ function SidebarThreadRow(props: {
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <button
+            ref={row}
             className={cn(
               "relative flex w-full flex-col gap-px rounded-md py-1 pr-2 pl-6.5 text-left hover:bg-sidebar-accent hover:text-sidebar-foreground group-hover/row:bg-sidebar-accent",
               recentRow && "@container pl-2",
@@ -282,8 +300,14 @@ function SidebarThreadRow(props: {
             {props.preview && <span className="line-clamp-2 w-full pl-5.5 text-[11px] leading-snug text-sidebar-foreground/70">{props.preview}</span>}
           </button>
         </ContextMenuTrigger>
-        {/* Don't hand focus back to the row: Rename replaces it with a field that needs the focus. */}
-        <ContextMenuContent className="w-60" onCloseAutoFocus={(e) => e.preventDefault()}>
+        {/* The row takes the focus back unless something else has it: Rename replaces the row with a field that needs it. */}
+        <ContextMenuContent
+          className="w-60"
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            if (document.activeElement === document.body) row.current?.focus({ preventScroll: true });
+          }}
+        >
           {readOnly ? <ContextMenuItem onSelect={() => props.actions.open(thread.id)}>Open thread</ContextMenuItem> : props.menu}
         </ContextMenuContent>
       </ContextMenu>
