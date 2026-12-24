@@ -2720,6 +2720,22 @@ describe("settling", () => {
     expect(t.events).toContainEqual({ type: "thread-deleted", threadId: thread.id });
   });
 
+  it("reads only the threads that are due, since it runs every minute", async () => {
+    const t = await settlingProject();
+    const local = () => t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    const [open, recent, due] = [await local(), await local(), await local()];
+    await waitFor(() => [open, recent, due].every((th) => t.statusOf(th.id) === "idle"), "the first turns");
+    await t.backend.settleThread(due.id);
+    t.advance(2 * DAY);
+    await t.backend.settleThread(recent.id);
+    t.advance(DAY);
+    const read = vi.spyOn(t.store, "getThread");
+    await t.backend.sweepSettled();
+    expect(new Set(read.mock.calls.map(([id]) => id))).toEqual(new Set([due.id]));
+    expect(t.thread(due.id)).toBeUndefined();
+    expect(t.thread(recent.id)).toBeDefined();
+  });
+
   it("goes by the current delay setting, and does nothing while cleanup is off", async () => {
     const t = await settlingProject();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });

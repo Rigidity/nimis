@@ -8004,13 +8004,15 @@ export class Backend {
   }
 
   private async sweepNow(): Promise<void> {
+    const { cleanUpAfterHours } = this.getSettings();
+    if (cleanUpAfterHours === null) return;
     // Private threads are never cleaned up on their own: their folders are protected (see protectedPaths).
-    for (const candidate of this.store.listThreads()) {
+    for (const id of this.store.settledBy(this.now() - cleanUpAfterHours * 3_600_000)) {
       // Read both again for each thread: an earlier cleanup in this sweep took a while, and the user
       // may have taken the thread back or changed the settings since.
       const settings = this.getSettings();
       if (this.quitting || settings.cleanUpAfterHours === null) return;
-      const thread = this.store.getThread(candidate.id);
+      const thread = this.store.getThread(id);
       if (!thread || this.deleting.has(thread.id)) continue;
       // An earlier cleanup removed its worktree only partly. Retrying would delete the thread and,
       // with it, the only note of the files left behind; leave that to the user.
