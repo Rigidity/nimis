@@ -1,74 +1,187 @@
 # Linked computers
 
-Link several computers you own so each can see and continue the others' threads.
+Link the computers you own, Macs and Linux PCs alike, to see each one's threads in the others' sidebars and carry on with them from there. A thread stays on the computer it was started on: its files, sign-ins and usage are that computer's.
 
-**Only link computers you own.** All linked computers have full mutual access, including assistant conversations, tools, files shown in diffs, approvals, paid work, setup scripts, app updates and membership changes. Threads you [hide from other computers](#hide-threads-from-other-computers) stay on their own computer. There is no primary computer. **Existing valid pairs automatically gain full mutual access when both update**, even if thread access was previously off or view only. Revoke an unwanted pairing before updating. While one computer is older, the previous pairing and restrictions still apply. Unpaired installations stay separate.
+- **Only link computers you own.** Each one gets full access to all the others: read threads and assistant conversations, answer approvals, run paid work and setup scripts, update Nimis, and add or remove computers.
+- **There's no main computer.** Any of them can add or remove others.
+- **[Hidden threads](#hide-threads-from-other-computers) aren't shown** on the others.
 
-1. Open **Settings → Remote access → Linked devices**. On a trusted network enable encrypted LAN on each computer and select a private IPv4 address. Allow Local Network access if macOS asks. Enable Bonjour to find changed addresses. It advertises a device ID and port 4781. Discovery alone grants no access.
-2. For Tailscale alone or as fallback, enable Remote access behind Tailscale Serve on both computers and enter their HTTPS origins on the inviter. Leave both blank for LAN only. Each pair needs a mutually reachable route.
-3. On **any** member choose **Create one-time code**. Transfer the code privately and paste it on the new computer within ten minutes. Choose **Request full mutual access**. Compare the fingerprints on both screens and confirm the new computer on the inviter. Cancel an unexpected request. A cancelled or expired request needs a fresh code.
-4. Check names, IDs and transport under **Linked devices**. Computers reconnect independently after sleep and restart. To repair a stale route use **Reconnect** or enter a private IP and port. Offline threads disappear until their computer reconnects, and its sidebar section says why. Device management stays here, and **Desktop work** at the bottom lists assignments to other computers with their lead, worker and **Cancel work**.
+This page covers:
 
-## Trust and removal
+- [Linking two computers](#linking-two-computers)
+- [Removing a computer](#removing-a-computer)
+- [Using threads on another computer](#using-threads-on-another-computer)
+- [The sidebar](#the-sidebar)
+- [Updating a linked computer](#updating-a-linked-computer)
+- [Agents and paired threads](#agents-and-paired-threads)
+- [Hide threads from other computers](#hide-threads-from-other-computers)
+- [How links are secured](#how-links-are-secured)
 
-If a legacy pair is disconnected or its upgrade handshake is interrupted, one computer may still show an offline pairing after the other removes it. Access remains blocked. Remove the stale pairing on that computer before linking again.
+To use Nimis from a phone, pair it under **Settings → Remote access** instead.
 
-**Remove** cuts off the selected identity locally and propagates a signed removal to other members, including offline peers when they reconnect. Removing a computer does not stop running work, erase copies, rotate credentials it has seen or immediately reach a disconnected network. Isolate a lost device and review work and secrets separately. Rejoining requires fresh keys and human approval. If all routes are lost, restore connectivity to a member with the removal record.
+## Linking two computers
 
-Each computer keeps its own Ed25519 signing and X25519 exchange keys in its local profile. Keep that profile private and do not clone it to another machine. The one-time invitation pins the inviter. Existing installations authenticate the upgrade with their old pair secret. Members exchange a signed log of introductions and removals over direct TLS connections. LAN pins the certificate. Each pair derives a separate key with HKDF and authenticates encrypted requests and responses with AES-GCM. No repository or execution service is replicated. Group metadata includes names, addresses, certificates and public keys.
+Use the same recent version of Nimis on both. Everything here is in **Settings → Remote access**, mostly under **Linked devices**, in the desktop app.
 
-Concurrent additions by different members merge. Removal survives older snapshots. If a removed member independently introduced another computer that the remover had not seen, that introduction and its descendants lose access too. Re-enroll those computers explicitly. A removed carrier can still pass along removals signed by known active members. An isolated computer cannot prove that it made a change before its own removal. It keeps a reminder of the devices it removed. Check the remaining members and repeat any missing removal there. A removal made by an excluded introduction cannot newly take effect, and previously accepted removals stay in force. If two sides cut off each other, remove any stale links and use a fresh code. When every peer has been removed, entering a fresh code replaces the empty group and stops serving its removal records. Members can keep working together during a partition and may make conflicting decisions until they learn about removals. There is no global lock or instantaneous revocation. Membership assumes trusted members and intact local databases. Restoring a backup can restore stale knowledge until the next successful sync.
+1. **Give them a way to connect.** Use either or both:
+   - **Your own network:** turn on **Allow encrypted LAN connections on port 4781** on both. If a computer has several addresses, choose the one the other can reach under **This computer's LAN address**.
+   - **Tailscale:** turn on **Remote access** on both, behind [Tailscale Serve](https://tailscale.com/kb/1312/serve). Then enter both addresses, such as `https://name.tailnet.ts.net`, on the computer that makes the code. Leave both empty to use only your own network.
+2. **Make a code.** On a computer that's already linked, or either one if none is, choose **Create one-time code**. It works for ten minutes, or until Nimis restarts there.
+3. **Use it on the new computer.** Move the code over privately, paste it and choose **Request full mutual access**. The paste field shows only on a computer with no links yet.
+4. **Confirm on the first computer.** Check that both show the same fingerprint, then choose **Confirm and grant full access**. Choose **Cancel link** if you didn't expect the request.
 
-## Continue threads from any computer
+**If they can't connect:**
 
-The sidebar has a section for each linked computer, by name, with a short device ID for duplicate names. A line under its name explains when its threads are limited or missing: offline, not sharing, connecting, or sharing only the basic level. A computer that shares only the basic level, or runs an older version, lists its open threads and those awaiting an answer; opening one shows its latest 20 messages, without any imported history, and lets you answer its pending requests. Update both computers or enable thread sharing there for everything below. In a conversation, a thread on another computer that sent a message or answer shows as a chip with its title and that computer's name. While that computer is offline, the chip shows the title it last listed, marked offline, and doesn't open. Removing the computer, or its thread sharing ending, forgets those titles, including after this computer restarts. Matching repositories have separate headings on each computer. Use **Run on** or the + by a remote project. Check the machine, project, workspace and host defaults before starting. A project’s + targets that computer. Other entry points can use related work or the last checkout used for the repository. Existing threads stay with their owner. New remote threads use the host’s provider, model, effort and permission mode. Sessions, credentials, worktrees and execution stay there.
+- **On a Mac**, allow Nimis under **System Settings → Privacy & Security → Local Network**.
+- **On Linux**, a firewall needs to let the connection in. See [the `ufw` commands](linux.md#linking-with-your-other-computers).
+- **If its address on your network changed**, enter the new one with its port in the computer's row, such as `192.168.1.20:4781`, and choose **Save and reconnect**. **Advertise and discover desktops with Bonjour** finds changed addresses for you. It announces the computer's name and addresses, a device ID and the port on your network, which gives nobody access.
 
-Open a paired row to read its timeline. History loads in pages, then the open conversation checks for new events and partial text several times a second while active. **Changes** reads the owner’s checkout on demand. Refresh to check again. It can also show [one turn’s changes](turn-changes.md) once the owner is on a version that records them. File previews, attachment transfers, individual task controls, [switching a thread's provider](conversations.md#continuing-a-thread-on-the-other-provider), [rolling back](conversations.md#rolling-back-to-an-earlier-turn) and [side chats](conversations.md#side-chats) remain on the owner, as does [importing a session](conversations.md#importing-a-claude-code-session). The timeline shows a switch, rollback or import made there (as a new session on a computer with an older Nimis), and an agent here can switch a thread's provider with `manage_thread` when you ask. **Queue** waits behind current work, **Steer** targets a supported live turn, and **Stop** pauses queued work. Codex can start another turn on the same computer if it declines steering. Paired drafts stay in memory until you quit, the pairing ends, or the other computer’s sharing is turned off or changes between basic and full. The other computer restarting doesn’t clear them. Human actions never fall back to this computer or queue for later network delivery. After an uncertain result check the host, including its queue, before sending again.
+Computers reconnect by themselves after sleep or a restart.
 
-Sidebar and notification updates follow the pairing poll and can lag several seconds. Paired alerts use this computer’s sound and desktop notification preferences. Open them to review requests on the correct thread. Reading clears the owner's unread state. Dismissing a notification clears that alert on connected computers after sync without answering a pending approval. System notification dismissal depends on the OS delivering the close event. Sidebar organization and drafts stay local. Paired phones list each computer's threads at the basic level, with the latest messages and pending requests, and can manage an assistant's browser profile and managed MCP accounts. Linking and full conversation access require a desktop.
+## Removing a computer
 
-**Versions and updates** shows each running commit. Choose a trusted remote branch or full commit already available from the repository. Build scripts run as you. Review each build before approving relaunch. For a rolling update, start on one remote computer. After it restarts on the approved commit, build that same commit on the next computer or finish here. Each step verifies the preceding restart. Leave offline computers for a later rollout. Versions never align automatically. A build failure leaves the running app alone. The launcher retains its startup fallback where supported. After a bad update, rebuild the previous revision and check compatibility before approving. A database warning needs local review. If the app cannot start or the management protocol is unavailable, recover on that computer using the instructions for [macOS](install-macos.md) or [Linux](linux.md#install-as-an-app).
+**Remove** cuts the computer off here at once. The others follow when they next connect to a computer that knows.
+
+It doesn't stop work already running there, delete anything it copied, or change passwords and keys it has seen. If a computer is lost or stolen, change those yourself. Assignments you gave it with `manage_desktop_work` close here, but their threads keep running there.
+
+- **Check the other computers afterwards.** If one still lists it, remove it there too.
+- **Computers it had added can lose access too**, if the computer you removed it from hadn't heard of them. Link those again.
+- **To link it again**, use a new code. If both sides removed each other, remove any links left over first.
+- **Restoring an old backup** of Nimis's data can bring a removed computer back until the next sync.
+
+## Using threads on another computer
+
+Click a linked computer's thread to open it. You can read its whole history, send messages, answer its requests and see its changes.
+
+- **Start one** with the **+** beside a project in that computer's section, or choose the computer under **Run on**. Check **Run on** first: the new-thread page can open on the computer you last used for that repository. The thread uses the project's defaults on that computer, or else that computer's own.
+- **Send:** **Queue** waits for the current work to finish, **Steer** adds to it, and **Stop** ends the turn and pauses the queue. If Codex can't take a message mid-turn, it can start another turn with it there.
+- **Changes** shows the files as they are on that computer. Choose **Refresh changes** to check again. It can also show [one turn's changes](turn-changes.md).
+- **Unsent text** is kept until you close the Nimis window, quit Nimis on this computer or the link is removed. The other computer restarting doesn't clear it.
+
+**Nothing you do there runs here instead.** If the computer is offline, you can't send, approve or stop anything on it, and Nimis doesn't save it for later. The exceptions are **Cancel work** under **Desktop work** and dismissed notifications, which are passed on when it's back.
+
+**If the connection drops while you send,** Nimis says it can't tell whether the message arrived. Look at the thread and its queue first, then choose **I've checked** to send again.
+
+Some things can be done only on the thread's own computer:
+
+- changing its model, effort or permission mode from its page
+- previewing files, attaching files and seeing [images in replies](conversations.md#images-in-replies) that are files there
+- answering a form from one of Codex's MCP servers
+- forking it, and editing, moving or removing its queued messages
+- stopping one background task
+- [side chats](conversations.md#side-chats), [rolling back](conversations.md#rolling-back-to-an-earlier-turn), [importing a session](conversations.md#importing-a-claude-code-session) and [switching providers](conversations.md#continuing-a-thread-on-the-other-provider)
+
+You can ask an agent here to do some of these: stop a task, change the queue, answer a form that doesn't ask for a secret, or change the thread's model, permission mode or provider.
+
+### Notifications
+
+Alerts from linked computers use this computer's sound and notification settings, and can be a few seconds late. The other computer's attention rules can hold them back too, and either computer can hide previews. Dismissing an alert clears it on the others without answering the request. Closing the system's own notification does the same on a Mac, but not on Linux.
+
+### On a phone
+
+A phone paired with one computer also lists the others' open threads. It shows only their latest messages and requests, which you can answer. Linking computers and full conversations need the desktop app.
+
+## The sidebar
+
+Each linked computer has its own section with its assistants, projects and threads. A line under its name says why threads are missing, such as when it's offline. They return when it reconnects.
+
+- **Arrange:** drag computers, projects and threads, or pin a project to keep it above **More projects**. Each device keeps its own layout, and dragging never moves work. You can arrange only this computer's assistants.
+- **Right-click a thread** to rename, snooze or settle it. What's offered depends on the thread's state. **Regenerate name** can spend that computer's usage. Settling can stop work and lets that computer clean up the worktree later.
+- **Search** covers this computer's messages, but only the titles of threads on linked computers that are online.
+- **Only on the thread's own computer:** opening its folder, editor or terminal, changing project settings and tasks, and renaming threads in bulk.
+
+## Updating a linked computer
+
+Each computer's row has **Versions and updates**, with the version it runs. Computers never update each other by themselves.
+
+1. Enter a branch or a full commit from the repository that Nimis was installed from, and build it. Build scripts run as you on that computer, so only build code you trust.
+2. When it's ready, choose **Approve relaunch**. Every session on that computer stops, as with any relaunch. **Automatic relaunches** covers only agents and the command line, so this works even when it's set to **Never**.
+
+If the build fails, the running version isn't touched. If the new version doesn't start, that computer goes back to the old one. To go back after an update you made here, choose **Rebuild previous version**, then **Approve relaunch**. A warning about the database has to be reviewed on that computer.
+
+**To update several,** turn on **Rolling update · remote computers first** and start with a remote one. Once it runs the new version, build the same commit on the next, or finish with this one. Offline computers can wait. **End rolling update** stops at any point.
+
+If Nimis won't start on a computer, fix it there, following the steps for [macOS](install-macos.md) or [Linux](linux.md#install-as-an-app).
 
 ## Agents and paired threads
 
-Linked computers act as one device for agent permissions. Agents reach ordinary threads on another online computer the same way as local ones. That covers the tools below. `list_threads` includes them with the computer's name. `get_thread`, `send_message` (including `steer` and `idleOnly`), `interrupt_thread`, `answer_approval`, `answer_question`, `manage_thread`, `settle_thread`, `unsettle_thread`, `snooze_thread`, `unsnooze_thread`, `rename_thread`, `resume_queue`, `edit_queued`, `remove_queued`, `move_queued`, `stop_task` and the read-only `get_events`, `search_thread`, `read_message`, `get_queue`, `list_tasks`, `get_changes` and `get_diff` accept their IDs. `read_message` follows cursors from any of them on the owning computer. `get_events` can’t page forward with `afterSeq` there, and an assistant’s messages can be read only by threads on its own computer. `watch_thread` reports when they finish or are stopped, fail or need input, checked on each pairing poll, and passes on the PR news (`pr`, `pr-ci`, `pr-review`, with `verbosePr`) that the owning computer's GitHub checks find, as for a local watcher. The owning computer keeps that news, up to 200 items per computer, until the watcher's computer fetches it on a poll, and rechecks it against the PR's current state before sending it. A computer that stops sharing control (a legacy pair set to anything but control) ends every watch of its threads, telling each watcher once it can take the note, and keeps no news for them: watch again once control is shared again. That news follows local rules: it waits while the watcher is snoozed and queues behind a paused queue. The end of a turn that other watch news started on the other computer is not reported, so watches between computers cannot start turns on each other without end. A thread is not told about a stop it made itself, but is told when anything that thread does afterwards ends. The sender's computer checks the calling thread, including the needs-input watch answering requires. The owning computer checks the target exactly as for a local sender, including the permission ceiling and approvals only the user may allow, and marks the message or answer as coming from the sending thread's ID. A pending Codex MCP form on the other computer shows in `get_thread` and can be answered. As locally, each new approval, question or Codex MCP form is needs-input news, even while the thread is already waiting, and requests already pending when the watch starts or when the watcher answers are not. Threads [hidden from other computers](#hide-threads-from-other-computers) are never listed or reachable, and neither are [private threads from earlier versions](conversations.md#private-threads-from-earlier-versions) that wait for an answer. Messages, queued edits, denial reasons, answers and titles sent to another computer are limited to 32,000 characters each. A correction queued from another computer counts as cross-project: withdraw and resend it rather than editing it. When the sending computer restarts or is unlinked, its threads no longer control the messages they queued or the pauses they made on other computers, as a restart ends that control locally. The messages are still delivered as theirs. A computer on an older version keeps that control until it restarts on a version with this change or the owning computer restarts. One that goes back to an older version loses it. Snooze times are checked against the owning computer's clock and reported in this computer's time zone. A computer that is offline, on an older version, or a legacy pair sharing view only, refuses with a clear error and nothing falls back to this computer. Threads started on this computer for another computer's lead can also reach that computer's threads. `create_thread` with `device` (the computer's name or ID, as `list_threads` shows it) starts a thread on another computer as on this one: that computer checks the project (one of its own, by default the one named as the caller's, or `@no-project`), roles, worker model rules, usage stop and the caller's permission ceiling, and the thread is watched from its first turn. The default project there must be for the same GitHub repository as the caller's when both have one: another repository, or several projects of that name, is refused with the candidates, including any for that repository under another name, so pass `project` to choose. A `project` given by name, or by its ID there, is used as given. `manage_thread` without `userRequested` (a model or effort for an idle worker the caller started) follows the owning computer's worker model rules, which `get_usage` on this computer doesn't show, and a computer on an older version refuses it. The owning computer remembers the lead by desktop and thread ID, separately from local parentage.
+An agent can use a linked computer's threads much like local ones. `list_threads` includes them, with the computer's name. The other computer applies the same [limits and approvals](agent-tools.md#who-can-approve-what) as for its own threads, and shows which thread a message came from.
 
-On updated desktops, `watch_thread` with `followPr` delegates paid follow-up on an open implementing PR. The worker’s computer keeps the remaining turn budget and checks the lead’s live watch before acting on fresh GitHub results. Both desktops must be reachable. Replacing the watch without follow-up, unwatching or sending new instructions cancels it. A busy paired worker can require another attempt once idle.
+| Task | How it works on a linked computer |
+| --- | --- |
+| Read a thread, its queue, tasks or changes | As here, but not an assistant's. `get_events` can't page forward with `afterSeq` |
+| Message, stop, rename, snooze or settle a thread, or stop one of its tasks | As here. `send_message` can't take `pr` |
+| Change a queue | As here, but a message meant to steer the current turn that ended up queued can't be edited, only withdrawn and sent again. Control of queued messages ends when either computer restarts |
+| Answer approvals and questions | As here |
+| `manage_thread` | Can't fork. Changing a worker's model follows that computer's [worker rules](agent-tools.md#choosing-workers-models), which `get_usage` here doesn't show |
+| `watch_thread` | News can take a few seconds. `finished` also reports a stop. A turn started by other watch news isn't reported, so two computers can't keep waking each other |
+| Follow up on a PR (`followPr`) | Both computers have to be online, and the worker idle |
+| `create_thread` with `device` | Uses that computer's projects, roles, worker rules and usage. Without `project`, it needs a project there with the same name, and the same GitHub repository if both have one |
+| `complete_worker` | For workers started with `create_thread`. If Nimis restarts on the worker's computer first, settle it yourself or ask an agent to |
+| `add_project` with `device` | When you ask. It adds a folder that's already there, or clones with that computer's Git or `gh` sign-in |
+| [Schedules](#schedules) | With `device`, or the thread's ID |
 
-For a finished single-turn worktree assignment, use the full `get_thread` and its `completionToken` with `complete_worker`. The lead’s computer checks the final report and the worker’s computer checks the assignment and worktree before settlement. A disconnect during those checks can leave the worker active. Workers created on earlier versions have no paired lead record. Taking over their PR follow-up requires `userRequested`. Completion eligibility ends on a worker desktop restart.
+Apart from `list_threads`, tools that aren't in this table or in the next section, such as `link`, `change_settings` and `wake_user`, work only on this computer.
 
-Use `desktop_work` to check ownership, routing and your assignments. Use `manage_desktop_work` to assign, steer or stop within the existing authority limits. Inbound workers cannot delegate onward. A request ID stays bound to the original destination. Duplicate active assignments from this computer are checked across known checkouts. Different leads in a partition can still start overlapping work. An operation that certainly never reached the other computer is sent again on a later check. If an operation is blocked, because its delivery is uncertain or your instructions, permissions or the project changed, Nimis tells the lead once for each reason. Inspect the owning computer after an uncertain delivery. No automatic reroute or repeat launch occurs.
+- **Nothing falls back to this computer.** If the other one is offline or on a version without the feature, the call fails and says so. The exception is [an assignment](#handing-over-work), which waits for that computer.
+- **If the connection drops during a change** that may have arrived, Nimis doesn't try again. It tells the agent the outcome is unknown and what to check first.
+- **Text is limited** to 32,000 characters per message, prompt or answer.
 
-When you ask for it, an agent can also add a project with `add_project`, on its own computer or a linked one: a folder that's already there, or a GitHub repository to clone. The computer that clones uses its own Git or `gh` sign-in and its own **Settings → General → Clones folder** (`~/Projects` unless you change it), in a folder named after the repository. If something else is already there, it says so and changes nothing. You or the agent can then name another folder, or give a full path (`cloneTo`). It never overwrites existing files, and returns the project it already has for that repository instead of cloning again. Cloning runs no hooks, submodules or setup scripts.
+### Handing over work
+
+An agent can start work on another computer in two ways:
+
+- **`create_thread` with `device`** starts an ordinary thread there. The agent watches it, and every tool in the table works on it.
+- **`manage_desktop_work`** starts a tracked assignment in a new worktree, listed here under **Linked devices → Desktop work** with **View worker** and **Cancel work**. The agent checks on it with `desktop_work`. The worker can't start threads or hand the work on.
+
+Before you leave assignments running:
+
+- **An assignment for a computer that's offline waits.** It normally starts, and can spend usage, when that computer is back. It doesn't if you've since sent a message to the agent that made it, or stopped, snoozed or settled that agent's thread. Choose **Cancel work** if you no longer want it.
+- **The same work can be started twice.** Nimis catches only an assignment that's still open, made on this computer with the same prompt for the same repository. It doesn't compare differently worded ones, or those made on other computers.
+- **If Nimis can't tell whether an assignment arrived,** it asks the agent to check there and doesn't start it elsewhere.
+
+### Schedules
+
+A schedule lives on the computer that runs it, and uses that computer's clock, time zone, projects and roles. An assistant follow-up has to be on the same computer as the thread it follows.
+
+Before each run of a schedule that an agent on another computer made, Nimis checks with that agent's computer that it may still run. While that computer is offline the run waits, and several missed runs become one. Unlinking the computers ends those runs for good, even if you link them again. A follow-up you asked for that waits until a thread is idle counts as yours, so it runs without that check.
 
 ## Hide threads from other computers
 
-Right-click a thread and check **Hide from other computers**, or use the command palette. **Settings → Remote access → Hide threads from other computers** sets the default for every thread without its own choice, including existing ones. It starts off. You can also ask an agent to hide or show a thread, change the default or start a thread hidden.
+Right-click a thread and check **Hide from other computers**, or use the command palette. To hide every thread that has no choice of its own, existing ones included, turn on **Settings → Remote access → Hide threads from other computers**. It's off by default. You can also ask an agent to hide or show a thread, or to start one hidden.
 
-- **Linked desktops** don't list, open, search or change a hidden thread, and their agents can't reach it. That includes a phone or agent looking at your threads through another desktop. The owning computer enforces this for every request. Only that computer, its agents and your phone connected to it can hide or show its threads.
-- **Your phone**, connected to the computer that has the thread, sees it as usual, with its notifications, and can hide or show it. Nimis goes by how a device was paired: anything paired as a phone counts as one, including a browser on another computer.
-- **On the owning computer** nothing changes. Its agents, assistant and search use the thread as before.
+| Where | What changes |
+| --- | --- |
+| Linked computers | The thread isn't listed, and requests from them to open, search or change it are refused |
+| A phone, or a browser paired as one, connected to the thread's own computer | Nothing. It can also hide and show the thread |
+| The thread's own computer | Nothing. Its agents, assistant and search still use the thread |
 
-A thread that a hidden thread starts or schedules, or a fork of one, starts hidden. You can show it separately. Showing the first thread later doesn't show one that was hidden with it. A thread keeps the choice you make for it when you change the default. A thread someone starts from another desktop is visible there even when the default is on. One you started there yourself, or that a schedule set up there started, before this setting existed follows the default, since Nimis kept no complete record of where it came from. Assistants can't be hidden. Agents on other computers can't read their conversations, but you can still open them there, where an assistant's own words may describe hidden threads.
+- **Threads it starts are hidden too**, as are its forks and the threads it schedules. Show each one separately.
+- **Threads started from another computer stay visible there**, even when the default is on.
+- **Assistants can't be hidden.** You can open them from linked computers, and what they say may mention hidden threads.
+- **Going back to an old version of Nimis** that doesn't have this setting shows hidden threads on linked computers again.
 
-Hiding takes effect at the next sync, within seconds. An offline desktop can keep showing the last title it saw until it reconnects. Watches from other desktops end with a note that the thread is no longer reachable. Assignments from there end as unavailable, even if you show the thread again, though the thread keeps working. Any scheduled runs that were set up there are skipped while the thread is hidden, so a one-time run that comes due then doesn't happen. A follow-up you asked for there that waits for the thread to be idle is this computer's own, so it still runs. A hidden thread's agent can still work with threads on other desktops: messaging, watching, starting or scheduling one shows the hidden thread's ID there.
+Hiding takes effect within seconds. A computer that's offline can show the thread's last title until it reconnects. The thread keeps working, but this happens to what other computers set up for it:
 
-On linked desktops, Nimis leaves a hidden thread out of what it wrote itself in visible threads: parent and fork links, watch updates, sender notes, the schedule a message came from, a briefing's record of the project, the message each [turn's changes](turn-changes.md) are listed by, and the calls and results of its own tools. While any thread is hidden, or once you've deleted one that was, it also leaves out the name of a deleted schedule that sent a message, how many threads are working or active, in a relaunch's approval and in `list_projects`, how many more a briefing doesn't list, and what [merged PRs took](github.md#what-merged-prs-took) in `get_usage`, along with calls to `record_pr_outcome`. Watch updates shown there never quote a call to one of Nimis's own tools that waits for approval. The approval itself shows the call unless it's about a hidden thread. It doesn't edit what else you or an agent wrote, so a reply, title, branch, commit or PR can still mention the thread. **Versions and updates** shows the branch and commit of a Nimis build, even one a hidden thread made. A Nimis version from before this setting ignores it, so going back to one shows hidden threads on linked desktops again.
+- Watches end with a note that the thread can't be reached.
+- Assignments end as unavailable. Once the agent has been told, showing the thread again doesn't bring them back.
+- Runs scheduled from there are skipped while it's hidden, including one-time ones. A follow-up you asked for that waits until the thread is idle still runs.
 
-## Sidebar on linked computers
+### What others can still see
 
-Each online computer has its own assistant, Grouped projects or Recent list, and Snoozed and Settled folds. Drag computers in either view. In Grouped, drag project headings and active top-level rows to arrange them. Pin a project, including **No project**, to keep it above **More projects** when inactive. Drag this computer's assistants to arrange those too; a linked computer's can't be arranged from here, and the order isn't shared. Your browser remembers the layout. The order never changes which assistant is the default. Dragging never transfers work. An offline computer keeps its section with a status line, and its threads return on reconnect. Search checks local messages and linked thread titles and lists project destinations by computer.
+Nimis leaves a hidden thread out of what it writes itself in visible threads, such as links between threads, watch updates, sender notes, briefings and its own tools' calls and results. While you have hidden threads, it also leaves out counts and names that would give them away, such as how many threads are working and what [merged PRs took](github.md#what-merged-prs-took).
 
-On compatible computers with control access, right-click a linked thread to rename it, regenerate its name, snooze or wake it, settle or restore it, or change automatic settlement. Naming can use the owner's model budget. Settling can stop work and make the thread eligible for cleanup on its computer. Snooze durations come from this viewer's preferences. Layout changes remain available with view access. Older hosts without sidebar controls still support navigation and their existing conversation actions.
+It can't do that for everything:
 
-Opening Finder or the file manager, editors or terminals, changing project settings, managing project tasks and bulk renaming remain local. These actions affect the desktop, project configuration or multiple threads outside the selected row. Decisions stay in the existing conversation approval flow.
+- What you or an agent wrote isn't changed. A reply, title, branch, commit or PR can still mention the thread.
+- An approval about something else shows its call in full.
+- **Versions and updates** shows the branch and commit of a Nimis build, even one a hidden thread made.
+- When a hidden thread's agent messages, watches, starts or schedules a thread on another computer, its ID shows there.
 
-## Where paired and local differ
+## How links are secured
 
-New features work with threads on this computer first. Support for linked computers is added when a feature needs it, and each feature's docs say whether it has it. A tool without it refuses a linked computer's thread and names the computer. `link`, `unlink`, `set_link_role` and `change_settings` work this way.
-
-[Images in replies](conversations.md#images-in-replies) that are files on the other computer don't show here. The reply says to open the thread there.
-
-Schedules live on the desktop that runs them. Creation follows the target thread or assistant. For a new thread, specify `device` from `list_threads`. Use that same device for `preview_schedule`, `list_schedules`, edits, pause, Run now and deletion. The destination resolves its own projects, roles, clock and time zone. A project ID from here travels by name. An assistant and its watched thread must live on the same desktop. Older versions refuse paired scheduling. Delegated creation requires control sharing in both directions.
-
-Before delegated work starts, the destination needs live confirmation of the creator's current authority. When the creator's desktop is offline, the due time stays pending. Missed runs coalesce into one on reconnect. Unlinking disables future delegated runs, even after pairing again. A user-owned idle follow-up has no creator dependency, just as locally. The creator's desktop remembers schedule dependencies for settlement and cleanup, refreshed on changes and pairing polls. A new thread on the destination has no local parent, as with paired `create_thread`.
+- **Keys:** each computer has its own, in its Nimis data folder (`~/Library/Application Support/nimis` on a Mac, `~/.config/nimis` on Linux). Keep that folder private, and don't copy it to another computer.
+- **Connections** go straight from one computer to the other. Each pair has its own key and encrypts what it sends with AES-GCM, inside TLS. On your own network, each computer also checks the other's certificate.
+- **Joining:** the code names the computer that made it. Your confirmation there is what lets the new computer in.
+- **Membership** is a signed list of who added and removed whom, which every computer keeps. It holds names, addresses, certificates and public keys, not repositories or threads.
+- **While computers can't reach each other,** each goes by the list it has. When they reconnect, the lists are combined: additions from both sides count, and so do removals, even if two computers removed each other. Until a removal reaches a computer, that computer still accepts the removed one.
