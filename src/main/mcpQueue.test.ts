@@ -844,14 +844,23 @@ it.each(["assistant", "cross-project"] as const)("lets %s callers recover their 
   expect(backend.getEvents(threadId).filter(({ event }) => event.kind === "user" && event.text === withSenderNote("updated", caller.id))).toHaveLength(1);
 });
 
-it("does not resume mixed queues or let another caller take over the pause", async () => {
-  const { backend, project, threadId, tools, revision, first } = await interruptedQueue("mixed");
+it("resumes its own pause over the user's messages, but no other caller's", async () => {
+  const { backend, project, caller, threadId, tools, call, inspect, revision, first, last, statusOf } = await interruptedQueue("mixed");
   const other = await backend.createThread({ projectId: project.id, prompt: "slow", workspace: "local" });
   const args = { threadId, revision };
-  expect((await tools.call("resume_queue", args)).isError).toBe(true);
-  expect((await nimisMcp(backend, other.id).call("remove_queued", { ...args, messageId: first.messageId })).isError).toBe(true);
-  expect((await tools.call("remove_queued", { ...args, messageId: first.messageId })).isError).toBeFalsy();
-  expect(backend.getQueue(threadId).paused).toBeTruthy();
+  const others = nimisMcp(backend, other.id);
+  expect((await others.call("remove_queued", { ...args, messageId: first.messageId })).isError).toBe(true);
+  expect((await others.call("resume_queue", args)).content[0].text).toMatch(/did not create this pause/);
+  // The user's message stays the user's.
+  const users = backend.getQueue(threadId).items[1];
+  for (const [name, change] of [["edit_queued", { text: "changed" }], ["move_queued", { neighborId: first.messageId }], ["remove_queued", {}]] as const)
+    expect((await tools.call(name, { ...args, messageId: users.id, ...change })).content[0].text).toMatch(/Only your own untouched/);
+  await call("resume_queue", { revision });
+  await waitFor(() => statusOf(threadId) === "idle" && !backend.getQueue(threadId).items.length, "all delivered");
+  expect((await inspect()).paused).toBe(false);
+  const sent = backend.getEvents(threadId).flatMap(({ event }) => event.kind === "user" ? [event] : []).slice(1);
+  expect(sent.map(({ uuid, text, fromUser }) => [uuid, text, !!fromUser])).toEqual([
+    [first.messageId, withSenderNote("one", caller.id), false], [users.id, "private", true], [last.messageId, withSenderNote("two", caller.id), false]]);
 });
 
 it("a later manual Stop revokes resume and another interrupt cannot reclaim it", async () => {
@@ -918,16 +927,17 @@ it.each(["failed", "snoozed", "settled"])("resumes a %s thread's queue only when
     if (state === "settled") await backend.settleThread(threadId);
     else backend.snoozeThread(threadId, 60);
   }
-  expect(await resume()).toMatch({ failed: /did not create this pause/, snoozed: /unsnoozed/, settled: /it's settled/ }[state]!);
+  expect(await resume()).toMatch({ failed: /did not create this pause/, snoozed: /isn't snoozed/, settled: /it's settled/ }[state]!);
   expect(t.queue()).toMatchObject({ paused: expect.any(String), items: [{}] });
   expect(await resume(true)).toMatchObject({ paused: false });
   expect(t.queue()).toMatchObject({ paused: null, items: [] });
   expect(backend.getThread(threadId)).toMatchObject({ status: "running", snoozedUntil: null, settledAt: null });
-  // A busy thread's queue stays paused, whoever asked.
-  await t.send("later");
+  // So does a working thread's: what's queued waits for its turn to end.
+  const later = await t.send("later");
   backend["pauseQueue"](threadId, "Paused for the test.");
-  expect(await resume(true)).toMatch(/paused queue/);
-  expect(t.queue().paused).toBe("Paused for the test.");
+  expect(await resume()).toMatch(/did not create this pause/);
+  expect(await resume(true)).toMatchObject({ paused: false });
+  expect(t.queue()).toMatchObject({ paused: null, items: [{ id: later.messageId }] });
   backend.shutdown();
 });
 
@@ -1007,7 +1017,91 @@ it("lets a same-project worker resume both owned messages in order", async () =>
   expect(sent.slice(1)).toEqual([first.messageId, last.messageId]);
 });
 
-it("restores a paused queue with a new revision but no agent authority", async () => {
+it("resumes its own pause while the thread works, for its turn to end first", async () => {
+  const t = await fixture();
+  const { backend, threadId } = t;
+  const end = (ok: boolean) => feedSdk(backend, threadId, { type: "result", subtype: ok ? "success" : "error_during_execution", is_error: !ok });
+  const first = await t.send("first");
+  await t.tools.call("interrupt_thread", { threadId });
+  end(false);
+  await waitFor(() => t.statusOf(threadId) === "idle", "stopped");
+  const sent = vi.spyOn(t.runners.get(threadId)!, "send");
+  await t.tools.call("send_message", { threadId, text: "new work" });
+  const second = await t.send("second");
+  expect([t.statusOf(threadId), sent.mock.calls.length]).toEqual(["running", 1]);
+  expect(await t.call("resume_queue", { revision: second.revision })).toMatchObject({ paused: false });
+  // Only the pause is lifted: nothing goes into the turn, and no other starts.
+  expect([t.statusOf(threadId), sent.mock.calls.length]).toEqual(["running", 1]);
+  expect(t.queue()).toMatchObject({ paused: null, items: [{ id: first.messageId }, { id: second.messageId }] });
+  for (const { messageId } of [first, second]) {
+    end(true);
+    expect(sent.mock.calls.at(-1)![1]).toBe(messageId);
+  }
+  expect(sent).toHaveBeenCalledTimes(3);
+  backend.shutdown();
+});
+
+it("gives an agent no say over a Stop by the user that was still landing", async () => {
+  const t = await fixture();
+  const { backend, threadId } = t;
+  await backend.interruptThread(threadId);
+  await t.send("queued since");
+  await t.tools.call("interrupt_thread", { threadId });
+  feedSdk(backend, threadId, { type: "result", subtype: "error_during_execution", is_error: true });
+  await waitFor(() => t.statusOf(threadId) === "idle", "stopped");
+  const { revision } = await t.call("get_queue", {});
+  expect((await t.tools.call("resume_queue", { threadId, revision })).content[0].text).toMatch(/did not create this pause/);
+  expect(t.queue().paused).toBe("You stopped the turn.");
+  backend.shutdown();
+});
+
+it.each([
+  "the user's Stop", "a late Stop by the user", "a pause for another reason", "a failed turn", "resuming turned off", "an older version", "settling",
+] as const)("leaves its pause to the user across a restart after %s", async why => {
+  const t = await interruptedQueue();
+  const { threadId, caller, backend } = t;
+  const saved = () => t.store.getValue<{ reasons: object; stopping: string[]; failuresLift: true; agents?: object }>("queuePauses")!;
+  expect(saved().agents).toEqual({ [threadId]: caller.id });
+  const work = async () => {
+    backend.sendMessage(threadId, "slow");
+    await waitFor(() => t.statusOf(threadId) === "running", "working");
+  };
+  switch (why) {
+    case "the user's Stop":
+      await work();
+      await backend.interruptThread(threadId);
+      await waitFor(() => t.statusOf(threadId) === "idle", "stopped");
+      break;
+    case "a late Stop by the user": await backend.interruptThread(threadId); break;
+    case "a pause for another reason": backend["pauseQueue"](threadId, "The limit."); break;
+    case "a failed turn":
+      backend.sendMessage(threadId, "fail");
+      await waitFor(() => t.statusOf(threadId) === "error", "failed");
+      break;
+    case "resuming turned off":
+      await backend.updateSettings({ resumeOnLaunch: false });
+      await work();
+      break;
+    case "settling": await backend.settleThread(threadId); break;
+  }
+  await backend.interruptThread(caller.id);
+  await waitFor(() => t.statusOf(caller.id) === "idle", "caller idle");
+  await backend.shutdown();
+  if (why === "an older version") {
+    const { agents: _, ...older } = saved();
+    t.store.setSetting("queuePauses", older);
+  }
+  const next = await makeBackend(t.dir);
+  next.backend.sendMessage(caller.id, "slow");
+  const tools = nimisMcp(next.backend, caller.id);
+  const { revision, paused } = JSON.parse((await tools.call("get_queue", { threadId })).content[0].text);
+  expect(paused).toBe(true);
+  expect((await tools.call("resume_queue", { threadId, revision })).content[0].text).toMatch(why === "settling" ? /it's settled/ : /did not create this pause/);
+  expect(next.backend.getQueue(threadId).paused).toBeTruthy();
+  await next.backend.shutdown();
+});
+
+it("still resumes its own pause after a restart, but no longer changes the messages", async () => {
   const t = await interruptedQueue();
   const { threadId, caller } = t;
   await t.backend.interruptThread(caller.id);
@@ -1020,13 +1114,12 @@ it("restores a paused queue with a new revision but no agent authority", async (
   expect(snapshot).toMatchObject({ paused: true, revision: expect.any(String) });
   expect(snapshot.revision).not.toBe(t.revision);
   const args = { threadId, revision: snapshot.revision };
-  expect((await tools.call("resume_queue", args)).isError).toBe(true);
-  expect((await tools.call("edit_queued", { ...args, messageId: t.first.messageId, text: "replace" })).isError).toBe(true);
-  expect((await tools.call("remove_queued", { ...args, messageId: t.first.messageId })).content[0].text).toMatch(/Only your own untouched/);
+  for (const [name, change] of [["edit_queued", { text: "replace" }], ["remove_queued", {}]] as const)
+    expect((await tools.call(name, { ...args, messageId: t.first.messageId, ...change })).content[0].text).toMatch(/Only your own untouched/);
   expect(backend.getQueue(threadId).paused).toBeTruthy();
   const send = vi.spyOn(FakeRunner.prototype, "send");
   try {
-    backend.resumeQueue(threadId);
+    expect((await tools.call("resume_queue", args)).isError).toBeFalsy();
     const id = t.first.messageId;
     const input = () => send.mock.calls.find(([, uuid]) => uuid === id)?.[0];
     await waitFor(() => !!input(), "restored dispatch");

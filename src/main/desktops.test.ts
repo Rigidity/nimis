@@ -1950,7 +1950,7 @@ it("lets a paired lead withdraw its message from a queue it didn't pause, and th
   expect(b.backend.getQueue(worker.id).paused).toBeNull();
 });
 
-it("ends the queue control a paired lead holds when its Mac restarts, as a local restart does", async () => {
+it("ends a paired lead's control of its queued messages when its Mac restarts, but not of its pause, as a local restart does", async () => {
   const { a, b, x, sessions, hold } = await setup();
   const { lead, call } = await pairedLead(a, sessions);
   hold.b = true;
@@ -1968,19 +1968,44 @@ it("ends the queue control a paired lead holds when its Mac restarts, as a local
   let { revision, items, paused } = await queue();
   expect(paused).not.toBeNull();
   expect(await call("edit_queued", { threadId: worker.id, revision, messageId: items[1].id, text: "second, edited" })).toMatchObject({ error: false });
-  // After the lead's Mac restarts, its earlier messages and pause are no longer its own.
+  // After the lead's Mac restarts, its earlier messages are no longer its own to change.
   (x as unknown as { boot: string }).boot = randomUUID();
   await x.poll();
   ({ revision, items } = await queue());
   expect(await call("edit_queued", { threadId: worker.id, revision, messageId: items[0].id, text: "first, edited" }))
-    .toEqual({ error: true, text: "You did not create this pause or control was revoked. You can still use remove_queued on messages you own. Pass userRequested if the user asked you to change the queue, or leave it for the user." });
-  expect(await call("resume_queue", { threadId: worker.id, revision }))
-    .toEqual({ error: true, text: "You did not create this pause or control was revoked. You can still use remove_queued on messages you own. Pass userRequested if the user asked you to change the queue, or leave it for the user." });
+    .toEqual({ error: true, text: "Only your own untouched queued messages can be changed, unless the user asked you to: then pass userRequested." });
   expect(b.store.listQueue(worker.id).map((m) => m.text)).toEqual([expect.stringContaining("first"), expect.stringContaining("second, edited")]);
   // The messages are still delivered as the lead's, and the user can still let it act.
   const authors = (b.backend as unknown as { queueAuthors: Map<string, { sender: string }> }).queueAuthors;
   expect(items.map((m: { id: string }) => authors.get(m.id)?.sender)).toEqual([lead.id, lead.id]);
   expect((await call("edit_queued", { threadId: worker.id, revision, messageId: items[0].id, text: "first, edited", userRequested: true })).error).toBe(false);
+  // Its pause still is, while the worker works too.
+  b.backend.sendUserMessage(worker.id, "meanwhile");
+  expect(b.statusOf(worker.id)).toBe("running");
+  ({ revision } = await queue());
+  expect(await call("resume_queue", { threadId: worker.id, revision })).toMatchObject({ error: false });
+  expect(b.backend.getQueue(worker.id)).toMatchObject({ paused: null, items: [{ id: items[0].id }, { id: items[1].id }] });
+});
+
+it.each([false, true])("leaves a paired lead's pause to the user once its Mac is unlinked (owner restarted since: %s)", async restarted => {
+  const { a, b, x, y, sessions, hold } = await setup();
+  const { lead, call } = await pairedLead(a, sessions);
+  hold.b = true;
+  const start = () => b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work" });
+  const [worker, own, local] = [await start(), await start(), await start()];
+  await waitFor(() => [worker, own, local].every(({ id }) => b.statusOf(id) === "running"), "running");
+  await x.poll();
+  expect((await call("send_message", { threadId: worker.id, text: "first" })).error).toBe(false);
+  expect((await call("interrupt_thread", { threadId: worker.id })).error).toBe(false);
+  b.backend.sendAgentMessage(own.id, "from a thread here", local.id);
+  void b.backend.interruptThread(own.id, local.id);
+  const agents = () => b.store.getValue<{ agents: Record<string, string> }>("queuePauses")!.agents;
+  expect(agents()).toEqual({ [worker.id]: lead.id, [own.id]: local.id });
+  // A restart forgets which Mac sent what, but not who paused the queue.
+  if (restarted) (y as unknown as { callers: Map<string, unknown> }).callers.clear();
+  await y.ui({ op: "revoke", trustId: y.state().trustId! });
+  expect(agents()).toEqual({ [own.id]: local.id });
+  expect(b.backend.getQueue(worker.id).paused).toBeTruthy();
 });
 
 it("revokes only a paired sender's own messages once it restarted, keeping its later ones", async () => {
@@ -2086,7 +2111,7 @@ it("tracks a caller's boot from its hellos, and ends a downgraded Mac's control"
   const revoke = vi.spyOn(b.backend, "revokeAgentControl");
   expect(internals.callerBoot(x.state().id, undefined)).toBe(true);
   expect(callers.get(x.state().id)?.boot).toBeUndefined();
-  expect(revoke).toHaveBeenCalledExactlyOnceWith(new Set([sender]));
+  expect(revoke).toHaveBeenCalledExactlyOnceWith(new Set([sender]), false);
 });
 
 it("ends a paired sender's queue control when its request finishes after an unlink", async () => {
