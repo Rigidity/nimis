@@ -12,8 +12,9 @@ const HOUR = 60 * MINUTE;
 
 /** A backend whose schedules run only when the test says (or at start), on a clock the test moves. */
 async function scheduling() {
-  // A whole minute, so cron times line up with it.
-  let clock = Math.floor(Date.now() / MINUTE) * MINUTE;
+  // A whole minute, so cron times line up with it. Always the same one: started at :59, a test that
+  // advances a minute would reach the next hourly run too.
+  let clock = new Date().setMinutes(15, 0, 0);
   const t = await makeProject({ backend: { sweepIntervalMs: 0, snoozeTimer: false, scheduleTimer: false, now: () => clock } });
   const input = (patch: Partial<ScheduleInput> = {}): ScheduleInput => ({
     projectId: t.project.id,
