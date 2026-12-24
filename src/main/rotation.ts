@@ -171,6 +171,12 @@ export function providerSeed(from: ProviderId, to: ProviderId, state: string, re
     "Tool results, attachments and approvals are omitted. Its last turn may have been cut off, so check for half-done work.", recent, earlier) + "\n" + state;
 }
 
+/** What a thread's new Claude session hears ahead of the next message once Claude Code has deleted the one it had (see Backend.withSession). */
+export function lostSessionSeed(state: string, recent: string, earlier = ""): string {
+  return freshSessionSeed("New session: Claude Code no longer has this thread's previous one. The folder and branch are the same. " +
+    "Tool results, attachments and approvals are omitted. Files may have changed since, and its last turn may have been cut off, so check for half-done work.", recent, earlier) + "\n" + state;
+}
+
 const STATE_ITEMS = 20;
 
 function some(items: string[]): string {

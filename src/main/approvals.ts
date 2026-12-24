@@ -179,7 +179,15 @@ export class Approvals {
       // Only the first of several approvals at once starts the thread needing the user.
       const alreadyWaiting = this.waiting(threadId);
       this.pending.set(request.id, { request, resolve, safetyCheck, userOnly, assistantProposal });
-      signal.addEventListener("abort", () => this.settle(request.id, false, "Cancelled.", false), { once: true });
+      signal.addEventListener("abort", () => {
+        try {
+          this.settle(request.id, false, "Cancelled.", false);
+        } catch (err) {
+          // Thrown from here, a failed save would end the whole backend.
+          console.error(`[nimis] Couldn't record a cancelled approval: ${err instanceof Error ? err.message : String(err)}`);
+          resolve({ allow: false, message: "Cancelled." });
+        }
+      }, { once: true });
       this.host.update(threadId, { status: "awaiting-approval", ...(!alreadyWaiting && { activityAt: Date.now() }) });
       this.host.emit({ type: "approval-requested", request });
       if (!alreadyWaiting && this.store.getThread(threadId)?.snoozedUntil === null) this.host.attention().route(threadId, "approval");

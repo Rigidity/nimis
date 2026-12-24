@@ -382,6 +382,21 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > Commits since the base, newest first:\
 > \> \<commit\>
 
+### Lost session
+
+[`src/main/rotation.ts`](src/main/rotation.ts)
+
+> From Nimis: New session: Claude Code no longer has this thread's previous one. The folder and branch are the same. Tool results, attachments and approvals are omitted. Files may have changed since, and its last turn may have been cut off, so check for half-done work. The same conversation continues with fresh context. Check list_checklist and live threads as needed.\
+> These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting. Quoted lines start with "\> ". Sources: \[user\] direct, \[you\] previous session, \[delegated by …\] assigned, \[message\] unattributed. Labels end with when it was sent.\
+> Earlier assignments, instructions and restrictions:\
+> \<earlier\>\
+> Recent conversation, oldest first:\
+> \<recent\>\
+> End of recent conversation.\
+> State at the switch:\
+> Folder: \<folder\>\
+> Branch: \<branch\>
+
 ### Codex tool handoff
 
 [`src/main/rotation.ts`](src/main/rotation.ts)

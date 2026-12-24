@@ -174,7 +174,7 @@ import { parsePrReport } from "@shared/notices";
 import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
 import { PhoneDigest, checkHours, quietNow, type QuietHold } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
-import { omittedAssignments, CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, providerSeed, workState, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, toolHistory, upgradeSeed, userMessagesSince } from "./rotation";
+import { omittedAssignments, CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, providerSeed, workState, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, lostSessionSeed, recentMessages, toolHistory, upgradeSeed, userMessagesSince } from "./rotation";
 import { automaticNoteUpdates, changeMemory, clearAssistantMemory, getMemory, inspectMemory, memoryContext, type MemoryReceipt, savedHolds } from "./memory";
 import { changePreference, preferenceContext, profileValue, readPreferences, type SettingsChange } from "./assistantPreferences";
 import type { SettingsToolChange } from "./settingsTool";
@@ -213,6 +213,7 @@ import type { AttentionReason, BranchPr, ChangeSection, ChangeTotals, CommitPrDr
 import { findCodex } from "./codex/rpc";
 import { watcherForm } from "@shared/elicitation";
 import { type AgentEvent, type AgentRecord, type AgentRunner, deferredRunner, type PlanUsageReport, type RunnerFactory, type RunnerHooks, type TranscriptReader } from "./runner";
+import { claudeHomeDir, claudeSessionGone } from "./claude/sessions";
 import { askSide, createRunner as providerRunner, forkSessionAt, ProviderTitler, readTranscript } from "./providers";
 import { type SideAsker, type SideChatHost, SideChats } from "./sideChat";
 import { type UsageReader, UsageRefresher } from "./usageRefresh";
@@ -270,8 +271,9 @@ type RecordedTask = Omit<LostTask, "command"> & { toolUseId?: string };
 /**
  * A thread's entry under BACKGROUND_TASKS_KEY. `turnEnded`: it was waiting to be resumed only for
  * tasks an earlier quit ended, with no turn cut off, so a crash before the resume isn't mistaken for one.
+ * `stopped`: it was stopped since it was last sent anything, so it isn't resumed.
  */
-type RecordedTasks = { tasks: RecordedTask[]; turnEnded?: true };
+type RecordedTasks = { tasks: RecordedTask[]; turnEnded?: true; stopped?: true };
 /**
  * Where the branch and folder each worktree being created will have are kept, by thread id, from when
  * the name is picked until the thread records them (or setup gives up). A restart finds what a cut-off
@@ -582,6 +584,10 @@ export interface BackendOptions {
   partialIntervalMs?: number;
   /** Reads a session's transcript; the sandbox and tests read the fake agent's. */
   readTranscript?: TranscriptReader;
+  /** Whether Claude Code has deleted a session (see claudeSessionGone). */
+  sessionGone?: (sessionId: string) => boolean;
+  /** How long to wait before trying again to save that a session ended. */
+  exitRetryMs?: number;
   /** Copies part of a session for a rollback (see forkSessionAt); the sandbox and tests copy the fake agent's. */
   forkSession?: typeof forkSessionAt;
   /** Answers side chats; the sandbox and tests use a fake. */
@@ -1586,11 +1592,12 @@ export class Backend {
         // deal with that, and works until then like a thread whose turn was cut off. Not when it has
         // been resumed for that several times in a row with nothing else happening (a dev server it
         // starts again each time, say), or every restart would cost a turn.
+        const stopped = lost[t.id]?.stopped || store.stoppedSinceMessage(t.id);
         const inARow = resumeOnLaunch ? lostTaskResumesInARow(store.listEvents(t.id)) : 0;
         if (t.settledAt !== null) {
           // Settled as nimis quit, before its session had stopped: it's done.
           if (waitedOnTasks) this.update(t.id, { status: "idle", updatedAt: t.updatedAt });
-        } else if (resumeOnLaunch && !resumedBefore.has(t.id) && inARow < MAX_LOST_TASK_RESUMES) {
+        } else if (resumeOnLaunch && !resumedBefore.has(t.id) && inARow < MAX_LOST_TASK_RESUMES && !stopped) {
           this.resumes.set(t.id, { held: [], lost: { tasks, turnEnded: true } });
           if (t.status !== "running") this.update(t.id, { status: "running", updatedAt: t.updatedAt });
         } else {
@@ -1598,6 +1605,9 @@ export class Backend {
             ? ""
             : resumedBefore.has(t.id)
               ? " It had already been resumed once after Nimis quit, so it wasn't resumed again. Send a message to carry on."
+              // Stop leaves a background command running, but means the thread waits for its user.
+              : stopped
+                ? " It had been stopped, so it wasn't resumed. Send a message to carry on."
               : ` It had been resumed for that ${inARow} times in a row with nothing else happening in between, so it wasn't resumed again. Send a message to carry on.`;
           this.cutOff(t.id, QUIT_WITH_TASKS + why);
         }
@@ -1836,6 +1846,9 @@ export class Backend {
    * last quit of threads still waiting to be resumed. Housekeeping tasks aren't kept, nor ones a turn
    * waits for: resuming the turn picks those up.
    */
+  /** Threads stopped since they were last sent anything. Not every Stop leaves a mark in the timeline, and background commands outlive it. */
+  private stoppedWithTasks = new Set<string>();
+
   private recordBackgroundTasks(): void {
     // Quitting ends every task, but the record is what the next start resumes threads from.
     if (this.quitting) return;
@@ -1845,7 +1858,7 @@ export class Backend {
       const startedInBackground = (t: Task) => t.parent !== null && tasks.has(t.parent) && inBackground(tasks, tasks.get(t.parent)!);
       const live = [...tasks].filter(([, t]) => t.active && inBackground(tasks, t) && !startedInBackground(t));
       // Stored as JSON, which leaves out the fields a task doesn't have.
-      if (live.length) record[threadId] = { tasks: live.map(([id, t]) => ({ id, type: t.type, description: t.description, toolUseId: t.toolUseId, directAt: t.directAt ?? undefined })) };
+      if (live.length) record[threadId] = { tasks: live.map(([id, t]) => ({ id, type: t.type, description: t.description, toolUseId: t.toolUseId, directAt: t.directAt ?? undefined })), ...(this.stoppedWithTasks.has(threadId) && { stopped: true as const }) };
     }
     for (const [threadId, { lost }] of this.resumes) {
       if (lost) record[threadId] = { tasks: lost.tasks, ...(lost.turnEnded ? { turnEnded: true as const } : {}) };
@@ -4646,11 +4659,7 @@ export class Backend {
       else {
         const { recent, earlier } = this.handoffHistory(threadId, this.store.lastEventSequence(threadId));
         const seed = providerSeed(old.provider, target.provider, workState(old, changes, commits.map(c => c.title)), recent, earlier);
-        // What a rollback left for the session to be told, if no turn has got it across yet.
-        const pending = this.store.continuity(threadId);
-        const rolledBack = pending?.pending && this.store.getEvent(threadId, pending.seq)?.event.kind === "rolled-back";
-        const event = this.store.switchProvider(threadId, target, seed, rolledBack ? pending.summary : pending?.pending ? pending.note : undefined);
-        this.publishEvent(event);
+        this.publishEvent(this.store.switchProvider(threadId, target, seed, this.undeliveredNote(threadId)));
       }
       // The old provider's limit or failure no longer explains it, and the user decides when these go to the new one.
       const paused = this.queuePaused.get(threadId);
@@ -6190,7 +6199,8 @@ export class Backend {
     if (mixed) this.reportOrigins.set(threadId, { directAt: mixed });
     else this.reportOrigins.delete(threadId);
     this.endedWatchers.delete(threadId);
-    const currentThread = this.mustThread(threadId);
+    if (this.stoppedWithTasks.delete(threadId) && this.hasActiveTasks(threadId)) this.recordBackgroundTasks();
+    let currentThread = this.mustThread(threadId);
     if (currentThread.projectId === NO_PROJECT) {
       try {
         this.checkCanSend(currentThread);
@@ -6227,6 +6237,7 @@ export class Backend {
       runner = undefined;
     }
     if (!runner) {
+      currentThread = this.withSession(currentThread, uuid);
       const thread = currentThread.assistant
         ? { ...currentThread, assistantInstructions: this.store.assistantInstructions(currentThread.projectId) ?? undefined }
         : currentThread;
@@ -6287,30 +6298,38 @@ export class Backend {
           // A session stopped earlier can finish exiting after a new one has started; leave that one be.
           if ((this.runners.has(threadId) || this.handoffs.has(threadId) || this.switches.get(threadId) !== switches) && this.runners.get(threadId) !== created) return;
           const onPlan = this.reportingSessions.has(threadId);
-          if (this.interrupted.has(threadId)) this.store.keepSwitch(threadId); // It ended because the user stopped it.
-          this.endSession(threadId);
-          const current = this.store.getThread(threadId);
-          if (!current || this.quitting) return;
-          if (onPlan && isBusy(current.status)) this.turnCutOff(current.provider);
-          this.endAutoResume(threadId);
-          if (error) {
-            this.endTurnWithError(threadId, error.message);
-            this.update(threadId, { status: "error", error: error.message });
-            this.pauseQueue(threadId, QUEUE_PAUSED.crashed);
-            void this.checkSwitch(threadId);
-            return;
-          }
-          // Ended mid-turn without a result (stopped for a delete that then failed, for example):
-          // mark where the turn ended, so its unfinished tool calls aren't shown as live later.
-          if (isBusy(current.status)) {
-            this.endTurnWithError(threadId, "The session ended before this turn finished.");
-            this.pauseQueue(threadId, QUEUE_PAUSED.ended);
-            this.lastTurnStopped.add(threadId);
-          }
-          // An idle session ending (a settle, say) isn't activity in the thread.
-          if (current.status !== "error" && current.status !== "idle") {
-            this.update(threadId, { status: "idle" });
-          }
+          let ended = false;
+          // Tried again from the start if saving fails partway, but the timeline says it once.
+          const endTurn = (text: string) => {
+            if (!ended) this.endTurnWithError(threadId, text);
+            ended = true;
+          };
+          this.finishExit(threadId, created, () => {
+            if (this.interrupted.has(threadId)) this.store.keepSwitch(threadId); // It ended because the user stopped it.
+            this.endSession(threadId);
+            const current = this.store.getThread(threadId);
+            if (!current || this.quitting) return;
+            if (onPlan && isBusy(current.status)) this.turnCutOff(current.provider);
+            this.endAutoResume(threadId);
+            if (error) {
+              endTurn(error.message);
+              this.update(threadId, { status: "error", error: error.message });
+              this.pauseQueue(threadId, QUEUE_PAUSED.crashed);
+              void this.checkSwitch(threadId);
+              return;
+            }
+            // Ended mid-turn without a result (stopped for a delete that then failed, for example):
+            // mark where the turn ended, so its unfinished tool calls aren't shown as live later.
+            if (isBusy(current.status)) {
+              endTurn("The session ended before this turn finished.");
+              this.pauseQueue(threadId, QUEUE_PAUSED.ended);
+              this.lastTurnStopped.add(threadId);
+            }
+            // An idle session ending (a settle, say) isn't activity in the thread.
+            if (current.status !== "error" && current.status !== "idle") {
+              this.update(threadId, { status: "idle" });
+            }
+          });
         },
       };
       // An earlier nimis's session for the thread may still be running until the startup sweep has stopped it.
@@ -6401,6 +6420,60 @@ export class Backend {
       input.preferences = (withdrawal + personal) || undefined;
     }
     runner.send(input, uuid, steer ? "next" : undefined);
+  }
+
+  /** Threads whose session ended without that being saved (a full disk, say), so they still show as working: how to finish. */
+  private unfinishedExits = new Map<string, () => void>();
+
+  /**
+   * Records that a thread's session ended, trying again until it's saved: nothing else would ever end
+   * the turn. Stop tries at once.
+   */
+  private finishExit(threadId: string, runner: AgentRunner, record: () => void): void {
+    this.unfinishedExits.delete(threadId);
+    // Quitting, the thread is left as it is for the next start. A session started since has moved it on.
+    if (this.quitting || (this.runners.has(threadId) && this.runners.get(threadId) !== runner)) return;
+    try {
+      record();
+    } catch (err) {
+      console.error(`[nimis] Couldn't record that thread ${threadId}'s session ended: ${errorMessage(err)}`);
+      const retry = () => {
+        clearTimeout(timer);
+        if (this.unfinishedExits.get(threadId) === retry) this.finishExit(threadId, runner, record);
+      };
+      const timer = setTimeout(retry, this.options.exitRetryMs ?? 5000);
+      timer.unref();
+      this.unfinishedExits.set(threadId, retry);
+    }
+  }
+
+  /**
+   * The thread, moved to a new session if Claude Code has deleted the one it had, which it does with
+   * sessions unused for a while: resuming would fail, now and every time after. The new session gets the
+   * conversation ahead of its next message, as after a provider switch. `uuid` is the message starting it.
+   */
+  private withSession(thread: Thread, uuid: string): Thread {
+    if (thread.provider !== "claude") return thread;
+    const homes = this.store.getValue<string[]>("claudeHomes") ?? [];
+    if (!homes.includes(claudeHomeDir())) this.store.setSetting("claudeHomes", [...homes, claudeHomeDir()]);
+    const gone = this.options.sessionGone ?? ((session: string) => claudeSessionGone(session, homes));
+    if (!thread.sessionId || !gone(thread.sessionId)) return thread;
+    const { id } = thread;
+    // Nimis's note resuming a thread is no message, but the ones it sends again follow it.
+    const resumed = this.store.listEvents(id).findLast(({ event }) => event.kind === "resumed" && event.uuid === uuid)?.event;
+    const message = this.store.userMessage(id, (resumed?.kind === "resumed" && resumed.resends?.[0]) || uuid);
+    const { recent, earlier } = this.handoffHistory(id, message ? message.seq - 1 : this.store.lastEventSequence(id));
+    const seed = lostSessionSeed(workState(thread, null, []), recent, earlier);
+    this.publishEvent(this.store.replaceSession(id, seed, this.undeliveredNote(id)));
+    this.emitThread(id);
+    return this.mustThread(id);
+  }
+
+  /** What a rollback left for the session to be told, if no turn has got it across yet. */
+  private undeliveredNote(threadId: string): string | undefined {
+    const pending = this.store.continuity(threadId);
+    if (!pending?.pending) return;
+    return this.store.getEvent(threadId, pending.seq)?.event.kind === "rolled-back" ? pending.summary : pending.note;
   }
 
   /** Whether a thread this one descends from by forking was deleted, so handoffHistory can't quote it. */
@@ -6975,7 +7048,14 @@ export class Backend {
     const before = this.tasks.get(threadId);
     if (tasks?.size) this.tasks.set(threadId, tasks);
     else this.tasks.delete(threadId);
-    this.recordBackgroundTasks();
+    try {
+      this.recordBackgroundTasks();
+    } catch (err) {
+      // Whoever tries again (see finishExit) still has to tell of the change.
+      if (before) this.tasks.set(threadId, before);
+      else this.tasks.delete(threadId);
+      throw err;
+    }
     if (!this.store.getThread(threadId)) return;
     // A task moved to the background changes the counts but not the ids.
     const now = liveTasks(tasks);
@@ -7154,6 +7234,7 @@ export class Backend {
 
   /** `fromThread` is the thread whose agent stops it, if one does. */
   async interruptThread(threadId: string, fromThread?: string): Promise<void> {
+    this.unfinishedExits.get(threadId)?.();
     this.holdConflicts(threadId, !fromThread);
     this.cancelPrRoutes(threadId);
     this.noteStoppedBy(threadId, fromThread);
@@ -7172,6 +7253,8 @@ export class Backend {
       if (!fromThread && this.queuePausedBy.delete(threadId)) this.emitQueue(threadId);
       return;
     }
+    this.stoppedWithTasks.add(threadId);
+    if (this.hasActiveTasks(threadId)) this.recordBackgroundTasks();
     // Stop means stop: nothing queued goes by itself afterwards, including a message being sent now.
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
     this.pauseQueue(threadId, QUEUE_PAUSED.stopped, fromThread);
