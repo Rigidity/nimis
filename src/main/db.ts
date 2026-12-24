@@ -1606,7 +1606,8 @@ function nestsOver(value: unknown, levels: number): boolean {
 }
 
 /** `event`, with a note in place of any tool input nested too deeply to store. */
-function withoutDeepInput(event: ThreadEvent): ThreadEvent {
+function withoutDeepInput<T extends ThreadEvent>(event: T): T {
+  if (event.kind === "imported") return { ...event, message: withoutDeepInput(event.message) };
   if (event.kind !== "reply" || !event.blocks.some((b) => b.type === "tool" && nestsOver(b.input, MAX_INPUT_DEPTH))) return event;
   return { ...event, blocks: event.blocks.map((b) =>
     b.type === "tool" && nestsOver(b.input, MAX_INPUT_DEPTH) ? { ...b, input: { note: "Nimis left this input out: it's nested too deeply to store." } } : b) };
@@ -3603,5 +3604,17 @@ export class Store {
       .prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
       .run(key, JSON.stringify(value));
     if (key === "hideFromComputers") this.hiddenIds = undefined;
+  }
+
+  /** Saves several values, or none of them if one can't be saved. */
+  setSettings(values: Record<string, unknown>): void {
+    this.db.exec("BEGIN");
+    try {
+      for (const [key, value] of Object.entries(values)) this.setSetting(key, value);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 }

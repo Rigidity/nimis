@@ -1099,10 +1099,15 @@ it("adds an imported thread with all its history, or nothing", () => {
   store.insertProject({ id: "p", name: "p", path: dir, setupScript: "", createdAt: 0 });
   const thread = (id: string) => ({ id, projectId: "p", title: "T", titleSource: "auto", titledAtTurn: 1, status: "idle", workspace: "local", cwd: dir, worktreePath: null, branch: null,
     sessionId: `copy-${id}`, provider: "claude", model: null, permissionMode: "auto", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0 }) as Parameters<Store["importThread"]>[0];
-  const history = [{ at: 1, event: { kind: "imported" as const, message: { kind: "user" as const, text: "fern" } } }];
+  const history: Parameters<Store["importThread"]>[2] = [{ at: 1, event: { kind: "imported", message: { kind: "user", text: "fern" } } }];
+  let deep: unknown = "z";
+  for (let i = 0; i < 1100; i++) deep = [deep];
+  history.push({ at: 2, event: { kind: "imported", message: { kind: "reply", blocks: [{ type: "tool", id: "one", name: "mcp__x__store", input: { deep } }] } } });
   store.importThread(thread("a"), "original", history);
+  // SQLite can't read a row nested this deeply.
+  expect(store.countUserMessages("a")).toBe(0);
   expect(() => store.importThread(thread("b"), "original", history)).toThrow();
   expect(store.listThreads().map((t) => t.id)).toEqual(["a"]);
-  expect([store.listEvents("a").length, store.listEvents("b").length, store.search("fern").length]).toEqual([1, 0, 1]);
+  expect([store.listEvents("a").length, store.listEvents("b").length, store.search("fern").length]).toEqual([2, 0, 1]);
   expect(store.takenSessions()).toEqual(new Set(["copy-a", "original"]));
 });

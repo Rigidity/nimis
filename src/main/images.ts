@@ -26,7 +26,7 @@ interface Upload {
 
 /**
  * Saves `data` as `name` in `dir`, unless it's there already, and returns its path. Written beside it
- * first, so a full disk or a crash can't leave a cut-short file that passes for the whole one. A file
+ * first, so a full disk or Nimis closing can't leave a cut-short file that passes for the whole one. A file
  * of another size is such a leftover from an earlier Nimis, or was changed since, and is replaced.
  */
 function writeWhole(dir: string, name: string, data: Buffer): string {

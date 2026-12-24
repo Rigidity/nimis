@@ -967,24 +967,29 @@ describe("the updater's checks and timers", () => {
     expect(t.github.activityQueries).toHaveLength(1);
   });
 
-  it.each(["assistantUpdatesOutbox", "assistantUpdatesMemory"])("still tells news it couldn't save (%s) once it can", async (key) => {
-    const t = setUp();
-    await t.updater.check();
-    t.issue(2);
-    const save = t.store.setSetting.bind(t.store);
-    const refuse = vi.spyOn(t.store, "setSetting").mockImplementation((k, value) => {
-      if (k === key) throw new Error("database or disk is full");
-      save(k, value);
+  it.each([["assistantUpdatesOutbox", false], ["assistantUpdatesOutbox", true], ["assistantUpdatesMemory", false], ["assistantUpdatesMemory", true]] as const)(
+    "tells news it couldn't save (%s) once, after it can (restart: %s)", async (key, restart) => {
+      const t = setUp();
+      await t.updater.check();
+      t.issue(2);
+      const save = t.store.setSetting.bind(t.store);
+      const refuse = vi.spyOn(t.store, "setSetting").mockImplementation((k, value) => {
+        if (k === key) throw new Error("database or disk is full");
+        save(k, value);
+      });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      await t.updater.check();
+      expect(refuse.mock.calls.some(([k]) => k === key)).toBe(true);
+      refuse.mockRestore();
+      warn.mockRestore();
+      if (restart) t.updater.stop();
+      const next = restart ? setUp({ dir: t.dir, github: t.github }) : t;
+      // Such as when a turn of the assistant's ends before the next check.
+      next.updater.flush();
+      await next.updater.check();
+      await next.updater.check();
+      expect([...t.delivered, ...(restart ? next.delivered : [])]).toEqual([[expect.stringContaining("new issue #2")]]);
     });
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    await t.updater.check();
-    expect(refuse.mock.calls.some(([k]) => k === key)).toBe(true);
-    refuse.mockRestore();
-    await t.updater.check();
-    await t.updater.check();
-    warn.mockRestore();
-    expect(t.delivered).toEqual([[expect.stringContaining("new issue #2")]]);
-  });
 
   it("leaves GitHub alone while gh is unusable or the rate limit is low", async () => {
     const t = setUp();
