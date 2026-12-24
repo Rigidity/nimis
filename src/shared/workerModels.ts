@@ -47,7 +47,7 @@ const USUAL_MODEL = { simple: "utilityModel", complex: "defaultModel" } as const
 export const MAX_WORKER_CHOICES = 4;
 
 /**
- * How far weekly use may run ahead of the share of the week gone before a provider is over pace, so
+ * How far weekly use may run ahead of the share of its period gone before a provider is over pace, so
  * the first turns of a week don't read as over it.
  */
 export const PACE_SLACK = 0.05;
@@ -308,7 +308,7 @@ const WEEK = 7 * 24 * 3_600_000;
 /**
  * Where `choice` stands: blocked when its provider is unavailable (stopped at the usage stop among
  * them) or a limit for its model is used up; over when any limit for it is at the usage stop, or a
- * weekly one is more than PACE_SLACK ahead of the share of the week gone; else room. Usage that isn't reported is unknown,
+ * weekly one is more than PACE_SLACK ahead of the share of its period gone; else room. Usage that isn't reported is unknown,
  * and so is a stale report that shows room, but a stale one still counts against a provider, since
  * usage only grows until a reset.
  */

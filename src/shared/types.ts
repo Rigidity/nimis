@@ -1442,8 +1442,8 @@ export interface UsageWindow {
    */
   startedAt?: number;
   /**
-   * Utilization readings from as far back as the window is long, oldest first, from which the pace is
-   * told (see `pastUse` in the renderer's usagePace.ts). They run across resets, each marked by a
+   * Utilization readings from as far back as the window is long, oldest first, from which a weekly
+   * window's pace is told (see `pastUse` in the renderer's usagePace.ts). They run across resets, each marked by a
    * reading of 0, and rise in between. Kept by nimis, not reported.
    */
   readings?: UsageReading[];

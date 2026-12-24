@@ -16,9 +16,9 @@ const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
 /**
- * How much of the limit was used over the past `lookback`, and the time that covers: up to a little
- * more when the nearest reading is older, or less when readings and the period don't go back that
- * far. Counts across resets, which are where readings fall.
+ * How much of the limit was used over the past `lookback`, and the time that covers: longer when
+ * the nearest reading is older, or less when readings and the period don't go back that far. Counts
+ * across resets, which are where readings fall to 0.
  */
 export function pastUse(w: UsageWindow, now: number, lookback: number): { used: number; spanMs: number } {
   const points = (w.readings ?? []).filter((r) => r.at <= now);
@@ -33,11 +33,7 @@ export function pastUse(w: UsageWindow, now: number, lookback: number): { used: 
   // Level between two readings, usage is known at the target itself.
   const at = points[from].utilization === points[from + 1]?.utilization ? Math.max(points[from].at, target) : points[from].at;
   let used = 0;
-  for (let i = from + 1; i < points.length; i++) {
-    const before = points[i - 1].utilization;
-    const { utilization } = points[i];
-    used += utilization < before ? utilization : utilization - before;
-  }
+  for (let i = from + 1; i < points.length; i++) used += Math.max(0, points[i].utilization - points[i - 1].utilization);
   return { used, spanMs: now - at };
 }
 
@@ -95,7 +91,7 @@ export function windowPace(w: UsageWindow, now: number): Pace | null {
 
 /** A span to about the precision a forecast has: ten minutes under 3 hours, hours under 3 days, then days. */
 function roughly(ms: number): string {
-  if (ms < 3 * HOUR) return formatDuration(Math.max(1, Math.round(ms / 600_000)) * 600_000).replace(" 0m", "");
+  if (ms < 3 * HOUR) return formatDuration(Math.round(ms / 600_000) * 600_000).replace(" 0m", "");
   if (ms < 3 * DAY) return `${Math.round(ms / HOUR)}h`;
   return `${Math.round(ms / DAY)} days`;
 }
@@ -111,7 +107,7 @@ export function describePace(pace: Pace): string {
     return `${head}.`;
   }
   const like = `if the rest goes like the past ${roughly(pace.measuredMs)}`;
-  if (pace.untilLimitMs !== null) return `${head} — ${like}, you'll hit the limit in about ${roughly(pace.untilLimitMs)}.`;
+  if (pace.untilLimitMs !== null) return `${head} — ${like}, you'll hit the limit in ${pace.untilLimitMs < 600_000 ? "under 10m" : `about ${roughly(pace.untilLimitMs)}`}.`;
   // To the nearest 5%, but never less than is already used.
   return `${head} — ${like}, you'll use about ${formatPercent(Math.max(pace.used, Math.round(pace.projected * 20) / 20))} by reset.`;
 }

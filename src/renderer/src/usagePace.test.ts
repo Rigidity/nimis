@@ -163,6 +163,16 @@ describe("a weekly window's forecast", () => {
     expect(describePace(pace)).toBe("4% over pace — if the rest goes like the past 24h, you'll hit the limit in about 5h.");
   });
 
+  it("doesn't take a report a point under the last reading for a reset", () => {
+    const pace = windowPace(week(0.39, day, [[24, 0.3], [0.05, 0.4]]), now)!;
+    expect(pace.projected).toBeCloseTo(0.49);
+  });
+
+  it("doesn't put the limit after the reset when it's minutes away", () => {
+    const pace = windowPace(fiveHour(0.99, 0.98), now)!;
+    expect(describePace(pace)).toMatch(/you'll hit the limit in under 10m\.$/);
+  });
+
   it("never forecasts less than is used once rounded", () => {
     const pace = windowPace(week(0.42, 2 * hour, [[24, 0.42], [0, 0.42]]), now)!;
     expect(describePace(pace)).toMatch(/you'll use about 42% by reset\.$/);

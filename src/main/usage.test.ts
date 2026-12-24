@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { PlanUsage } from "@shared/types";
+import { type PlanUsage, usageStopFor } from "@shared/types";
 import { claudeRecord, rateLimitWindows } from "./claude/events";
 import { applyPlanUsage, calibrate, claudeReadAgainst, estimateShares, turnCost as neutralTurnCost, withoutReadings } from "./usage";
 
@@ -86,7 +86,13 @@ describe("applyRateLimitInfo", () => {
       let usage = report(null, 0.2, start);
       const reports = [0.21, 0.2, 0.21, 0.2, 0.22, 0.21];
       reports.forEach((u, i) => (usage = report(usage, u, start + (i + 1) * minute)));
-      expect(readingsOf(usage)).toEqual([{ at: start, utilization: 0.2 }, { at: start + minute, utilization: 0.21 }, { at: start + 5 * minute, utilization: 0.22 }]);
+      expect(readingsOf(usage)).toEqual([
+        { at: start, utilization: 0.2 },
+        { at: start + minute, utilization: 0.21 },
+        { at: start + 4 * minute, utilization: 0.21 },
+        { at: start + 5 * minute, utilization: 0.22 },
+        { at: start + 6 * minute, utilization: 0.22 },
+      ]);
       // What's shown, and the usage stop, still go by the report itself.
       expect(usage.windows[0]).toMatchObject({ utilization: 0.21 });
       expect(usage.windows[0]).not.toHaveProperty("startedAt");
@@ -103,7 +109,7 @@ describe("applyRateLimitInfo", () => {
       expect(next.windows[0]).not.toHaveProperty("startedAt");
       expect(readingsOf(next)!.slice(-3)).toEqual([{ at: at + 3 * hour, utilization: 0.03 }, { at: resetsAt * 1000, utilization: 0 }, { at: resetsAt * 1000 + hour, utilization: 0.01 }]);
       // Usage already creeping up when the reset is first seen.
-      expect(readingsOf(report(report(null, 0.7, start), 0.03, at))).toEqual([{ at: start, utilization: 0.7 }, { at, utilization: 0 }, { at, utilization: 0.03 }]);
+      expect(readingsOf(report(report(null, 0.7, start), 0.02, at))).toEqual([{ at: start, utilization: 0.7 }, { at, utilization: 0 }, { at, utilization: 0.02 }]);
     });
 
     it("marks a scheduled reset even when more is used by the next report than before it", () => {
@@ -119,9 +125,50 @@ describe("applyRateLimitInfo", () => {
     });
 
     it("starts again when the limit itself changes, as with a plan upgrade", () => {
-      const usage = report(report(null, 0.6, start), 0.15, start + 20 * minute);
-      expect(readingsOf(usage)).toEqual([{ at: start + 20 * minute, utilization: 0.15 }]);
-      expect(usage.windows[0]).not.toHaveProperty("startedAt");
+      for (const after of [0.15, 0.03]) {
+        const usage = report(report(null, 0.6, start), after, start + 20 * minute);
+        expect(readingsOf(usage)).toEqual([{ at: start + 20 * minute, utilization: after }]);
+        expect(usage.windows[0]).not.toHaveProperty("startedAt");
+      }
+    });
+
+    it("starts again for another account, whose week began before the last reading", () => {
+      const at = start + 20 * minute;
+      for (const after of [0.2, 0.7]) {
+        const usage = report(report(report(null, 0.6, start), 0, start + minute), after, at, resetsAt + 24 * 3600);
+        expect(readingsOf(usage)).toEqual([{ at, utilization: after }]);
+        expect(usage.windows[0]).not.toHaveProperty("startedAt");
+      }
+    });
+
+    it("forgets an old copy from before an early reset that a read brought back after it", () => {
+      const at = start + hour;
+      let usage = report(report(report(null, 0.6, start), 0.01, at), 0.6, at + 20 * minute);
+      usage = report(usage, 0.02, at + 25 * minute);
+      expect(usage.windows[0].startedAt).toBe(at);
+      expect(readingsOf(usage)).toEqual([{ at: start, utilization: 0.6 }, { at, utilization: 0 }, { at, utilization: 0.01 }, { at: at + 25 * minute, utilization: 0.02 }]);
+      // Well after the first, another early reset is one.
+      usage = report(report(usage, 0.5, at + 30 * hour), 0, at + 31 * hour);
+      expect(usage.windows[0].startedAt).toBe(at + 31 * hour);
+    });
+
+    it("isn't taken for reset by a report that still has the old reset time or none", () => {
+      const after = resetsAt * 1000 + hour;
+      expect(readingsOf(report(report(null, 0.2, start), 0.2, after))).toEqual([{ at: start, utilization: 0.2 }, { at: after, utilization: 0.2 }]);
+      const windows = [{ id: "seven_day", utilization: 0, resetsAt: null, status: "allowed" }];
+      const idle = applyPlanUsage(report(null, 0.2, start), { windows, complete: true }, after)!;
+      expect(readingsOf(idle)).toEqual([{ at: start, utilization: 0.2 }, { at: resetsAt * 1000, utilization: 0 }, { at: after, utilization: 0 }]);
+      // Before the reset, a missing reset time says nothing.
+      const missing = applyPlanUsage(report(null, 0.2, start), { windows: [{ ...windows[0], utilization: 0.21 }], complete: true }, start + hour)!;
+      expect(readingsOf(missing)).toEqual([{ at: start, utilization: 0.2 }, { at: start + hour, utilization: 0.21 }]);
+    });
+
+    it("leaves the usage stop to the reports themselves", () => {
+      let usage = report(null, 0.8, start);
+      for (const [i, u] of [0.79, 0.8, 0.79, 0].entries()) {
+        usage = report(usage, u, start + (i + 1) * minute);
+        expect(usageStopFor("claude", usage, 80, start + (i + 1) * minute) !== null).toBe(u >= 0.8);
+      }
     });
 
     it("notes an early reset of a Codex limit the same way", () => {
