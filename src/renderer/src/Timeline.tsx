@@ -1200,7 +1200,7 @@ function SubagentCard({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
         <div className={cn("flex min-h-7 items-center gap-2 pr-3 pb-1.5 pl-9.5 text-xs text-muted-foreground", status === "running" && "@max-lg:flex-wrap @max-lg:gap-y-0")}>
           <span className={cn("min-w-0 flex-1 truncate", status === "running" ? "font-mono @max-lg:basis-full" : "", status === "failed" && "text-destructive")}>{activity}</span>
           <Timestamp at={agent.startedAt} className="sr-only group-hover/agent:not-sr-only group-focus-within/agent:not-sr-only" />
-          <SubagentStats agent={agent} status={status} className={cn("shrink-0", status === "running" && "@max-lg:min-w-0 @max-lg:flex-1 @max-lg:truncate")} />
+          <SubagentStats agent={agent} status={status} className={cn("shrink-0", status === "running" && "@max-lg:min-w-0 @max-lg:flex-1")} />
           {!ctx.remote && <SubagentControls threadId={ctx.threadId} agent={agent} status={status} onError={ctx.onError} />}
         </div>
       </div>

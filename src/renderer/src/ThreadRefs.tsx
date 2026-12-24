@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { useReturnFocus } from "./returnFocus";
 import { ThreadStatusIcon, threadIndicator } from "./ThreadStatusIcon";
 
 /** Opens a thread, at a message if `seq` is given and the thread is on this computer. */
@@ -174,10 +175,11 @@ export function SettleChildrenDialog({
   if (request) last.current = request;
   const shown = request ?? last.current;
   const n = shown?.children.length ?? 0;
+  const returnFocus = useReturnFocus(() => document.querySelector<HTMLElement>(`[data-thread-row="${shown?.thread.id}"]`));
   const busy = shown?.children.filter((t) => isBusy(t.status) || isWorking(t, tasks?.[t.id])).length ?? 0;
   return (
     <AlertDialog open={request !== null} onOpenChange={(open) => !open && onCancel()}>
-      <AlertDialogContent>
+      <AlertDialogContent {...returnFocus}>
         <AlertDialogHeader>
           <AlertDialogTitle>Settle the threads it started too?</AlertDialogTitle>
           <AlertDialogDescription>

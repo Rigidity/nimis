@@ -21,6 +21,9 @@ export function ProjectBeads({ project, settings, start }: { start: (id: string)
   const [filter, setFilter] = useState("");
   const enabled = hasBeads(project);
   const write = project.beads === "write";
+  // The keyboard keeps its place: on Back while a task is open, then on that task in the list, or New task.
+  const back = useRef<HTMLButtonElement>(null);
+  const opened = useRef<string>(undefined);
   useEffect(() => {
     let active = true;
     setError("");
@@ -32,15 +35,24 @@ export function ProjectBeads({ project, settings, start }: { start: (id: string)
     else window.nimis.projectBeads(project.id, view).then(rows => { if (active) setTasks(rows); }, fail);
     return () => { active = false; };
   }, [project.id, enabled, selected, view, refresh]);
+  useEffect(() => {
+    const from = opened.current;
+    // Going back loads the list again, so its rows come later.
+    if (!selected && (!from || (from !== "new" && !tasks))) return;
+    opened.current = selected;
+    if (document.activeElement !== document.body) return;
+    if (selected) back.current?.focus();
+    else document.getElementById(`bead-${from}`)?.focus();
+  }, [selected, detail, tasks]);
   const rows = tasks?.filter(t => [t.title, t.id, t.assignee].join(" ").toLowerCase().includes(filter.trim().toLowerCase()));
   return <>
     <div className="flex flex-wrap items-center gap-1">
-      {selected ? <Button size="sm" variant="ghost" onClick={() => select(undefined)}><ChevronLeft />Back to list</Button> :
+      {selected ? <Button ref={back} size="sm" variant="ghost" onClick={() => select(undefined)}><ChevronLeft />Back to list</Button> :
         enabled && (["recent", "ready", "blocked"] as const).map(tab =>
           <Button key={tab} size="sm" className="capitalize" aria-pressed={view === tab}
             variant={view === tab ? "secondary" : "ghost"} onClick={() => setView(tab)}>{tab}</Button>)}
       <div className="ml-auto flex gap-1">
-        {!selected && write && <Button size="sm" onClick={() => select("new")}><Plus />New task</Button>}
+        {!selected && write && <Button id="bead-new" size="sm" onClick={() => select("new")}><Plus />New task</Button>}
         {enabled && selected !== "new" && <Button size="icon-sm" variant="ghost" aria-label="Refresh tasks" onClick={() => reload(n => n + 1)}><RefreshCw /></Button>}
         <Button size="icon-sm" variant="ghost" aria-label="Task settings" onClick={settings}><SlidersHorizontal /></Button>
       </div>
@@ -54,7 +66,7 @@ export function ProjectBeads({ project, settings, start }: { start: (id: string)
       <TaskList search={{ value: filter, onChange: setFilter, label: "Filter tasks", placeholder: "Filter by title, ID or assignee" }}
         rows={rows} empty={filter ? "No matching tasks." : "No " + view + " tasks."}
         footer={rows && <>{filter ? rows.length + " matching" : rows.length + (rows.length === 1 ? " task" : " tasks")} · Up to 50 per list</>}>
-        {task => <button key={task.id} className="p-4 text-left hover:bg-muted" onClick={() => select(task.id)}><BeadSummary task={task} /></button>}
+        {task => <button key={task.id} id={`bead-${task.id}`} className="p-4 text-left hover:bg-muted" onClick={() => select(task.id)}><BeadSummary task={task} /></button>}
       </TaskList>}
   </>;
 }

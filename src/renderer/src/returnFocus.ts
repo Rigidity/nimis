@@ -4,9 +4,10 @@ import { useRef } from "react";
  * For the content of a dialog that's opened without a Radix trigger, which would otherwise leave the focus
  * nowhere when it closes: gives it back to what had it, such as the button that opened the dialog. If that
  * can't take it any more, as when confirming disables or removes the button, it goes to the nearest part of
- * the page around the button that can, such as a card with `tabIndex={-1}`. Focus something else took stays there.
+ * the page around the button that can, such as a card with `tabIndex={-1}`, and then to `fallback`'s element,
+ * for a dialog opened from a menu that's gone by then. Focus something else took stays there.
  */
-export function useReturnFocus() {
+export function useReturnFocus(fallback?: () => HTMLElement | null) {
   const from = useRef<HTMLElement[]>([]);
   return {
     onOpenAutoFocus: () => {
@@ -18,7 +19,8 @@ export function useReturnFocus() {
     onCloseAutoFocus: (event: Event) => {
       event.preventDefault();
       if (document.activeElement !== document.body) return;
-      for (const e of from.current) {
+      for (const e of [...from.current, fallback?.()]) {
+        if (!e) continue;
         e.focus({ preventScroll: true });
         if (document.activeElement === e) return;
       }
