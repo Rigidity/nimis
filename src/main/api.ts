@@ -167,6 +167,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     projectBeads: (projectId, view) => backend.projectBeads(projectId, view),
     projectBead: (projectId, id) => backend.projectBead(projectId, id),
     editBead: (projectId, edit) => backend.editBead(projectId, edit),
+    projectIssues: (projectId, filter, page) => backend.projectIssues(projectId, filter, page),
+    projectIssue: (projectId, number) => backend.projectIssue(projectId, number),
     beadSetup: (projectId) => backend.beadSetup(projectId),
     initializeBeads: (projectId, confirmation) => backend.initializeBeads(projectId, confirmation),
     beadSyncStatus: (projectId) => backend.beadSyncStatus(projectId),

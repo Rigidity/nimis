@@ -62,7 +62,7 @@ export const plain = (text: string) =>
   withoutMentions(text).replace(namePrefix, "$& ").replace(/(?<=\[)@(?=[\w:-])/g, "$& ").replace(/ultra(?=think)/gi, "$& ");
 
 /** On one line, without the quotation marks that end a title or an excerpt. */
-const oneLine = (text: string) => text.replace(/[“”]/g, '"').replace(/\s+/g, " ").trim();
+export const oneLine = (text: string) => text.replace(/[“”]/g, '"').replace(/\s+/g, " ").trim();
 
 const source = (ref: MessageRef) => `${ref.author} in “${plain(oneLine(ref.title))}”, ${ref.sent}`;
 const place = (ref: MessageRef) => `(Nimis thread ${ref.threadId}, seq ${ref.seq})]`;
@@ -72,10 +72,13 @@ export function referenceText(ref: MessageRef): string {
   return `[Message from ${source(ref)}: “${plain(clip(oneLine(ref.text), REF_CHARS))}” ${place(ref)}`;
 }
 
+/** Text as a Markdown quote. */
+export const quoteLines = (text: string) => text.split("\n").map((line) => `> ${line}`.trimEnd()).join("\n");
+
 /** What a reply to a message starts with: whose it is and where, then the quote. */
 export function replyBlock(ref: MessageRef): string {
   const quoted = plain(clip(ref.text.replace(/\r\n?/g, "\n").trim(), REPLY_CHARS));
-  return `[Replying to ${source(ref)} ${place(ref)}\n${quoted.split("\n").map((line) => `> ${line}`.trimEnd()).join("\n")}`;
+  return `[Replying to ${source(ref)} ${place(ref)}\n${quoteLines(quoted)}`;
 }
 
 /** A message's text as the reply block it starts with, if it does, and the rest. */

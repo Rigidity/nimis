@@ -23,6 +23,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { editedNames, joinMessage, plainNames, trimMessage } from "@shared/plainNames";
+import type { IssueFilter } from "@shared/issues";
 import { messageRefs } from "@shared/messageRefs";
 import { FORKED_FROM, parseSenderNote, WATCHER_ANSWER, WATCHER_DENIAL, withSenderNote } from "@shared/threadRefs";
 import { GITHUB_URL_TARGET } from "@shared/links";
@@ -38,6 +39,7 @@ import {
   type CodexHistory,
   type CreateAssistantInput,
   type CreateThreadInput,
+  type ExplicitLink,
   type EffortLevel,
   EFFORT_LEVELS,
   checkCompactArguments,
@@ -105,6 +107,7 @@ import { HALF_ROLLED_BACK, type RollbackHost, Rollbacks, UNDO_FIRST } from "./ro
 import { liveEvents } from "@shared/rollback";
 import type { PullReview } from "./github";
 import { checkWorkerModels, chooseWorkerModel, DEFAULT_WORKER_MODELS, outsideWorkerRules, providerUnavailable, type WorkerDecision, type WorkerRequest } from "@shared/workerModels";
+import { IssueBrowser } from "./githubIssues";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
 import {
   git,
@@ -887,12 +890,6 @@ function forkStart(thread: Thread, justMade: boolean): BranchStart | undefined {
   return thread.forkedFrom ? { commit: thread.forkedFrom.commit, justMade } : undefined;
 }
 
-/** A link a thread's creator names for it (see createThread): a target as addLink takes it, and a role. */
-export interface ExplicitLink {
-  target: string;
-  role?: LinkRole;
-}
-
 /** What a target typed by hand links (see parseLinkTarget); throws, saying why, if it's none. */
 function mustLinkTarget(target: string, ctx: LinkContext): FoundLink {
   const found = parseLinkTarget(target, ctx);
@@ -1313,6 +1310,7 @@ export class Backend {
   private inFlux = new Set<string>();
   /** Asks GitHub, backing off when it can't. */
   private githubAsker: GitHubAsker;
+  private issues: IssueBrowser;
   /** The assistant's quick, read-only lookups into projects' code and history (search_code, read_code, git_log). */
   readonly codeLookup = new CodeLookup(() => this.now());
   /**
@@ -1411,6 +1409,7 @@ export class Backend {
     this.phoneDigest = new PhoneDigest(store, () => this.getSettings(), () => this.now(), options.fetch,
       (id, stamp) => this.desktops.dismissed(id, stamp), () => this.pendingApprovals());
     this.githubAsker = new GitHubAsker(github, () => this.now());
+    this.issues = new IssueBrowser(github, this.githubAsker, () => this.now());
     this.processes = new SessionProcesses({
       load: () => store.getValue<SessionRecord[]>(SESSION_PROCESSES_KEY) ?? [],
       save: (records) => store.setSetting(SESSION_PROCESSES_KEY, records),
@@ -3543,6 +3542,22 @@ export class Backend {
     return this.projectTasks(projectId, edit).edit(edit);
   }
 
+  async projectIssues(projectId: string, filter: IssueFilter, page?: { after?: string | null; refresh?: boolean }) {
+    return this.issues.list(await this.issueRepo(projectId), filter, page);
+  }
+
+  async projectIssue(projectId: string, number: number) {
+    return this.issues.read(await this.issueRepo(projectId), number);
+  }
+
+  private async issueRepo(projectId: string): Promise<string> {
+    const { path } = this.beadProject(projectId);
+    // Looked up each time, so a changed remote counts.
+    const repo = await this.lookUpGitHubRepo(path);
+    if (!repo) throw new Error("This project has no GitHub repository. Add a GitHub remote to it, then try again.");
+    return repo;
+  }
+
   private checkBeadWrite(project: Project) {
     if (project.beads !== "write") throw new Error("Beads writes are disabled in this project.");
   }
@@ -3740,7 +3755,7 @@ export class Backend {
    * for the kinds of news in `watch` (none if it's empty). With `input.fork`, the thread is a fork of
    * another (see prepareFork), in that thread's project.
    */
-  async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string,
+  async createThread(input: CreateThreadInput & { suggestedTitle?: string; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string,
     // pairedLead: the thread on a paired desktop that asked for this one, which can't be its parent here (see Desktops.createPaired).
     request?: { recheck?: () => void; overrideUsageStop?: boolean; pairedLead?: string; pairedDevice?: string; scheduled?: ScheduledInput; refreshSchedule?: () => Promise<() => void>; creator?: string }): Promise<Thread> {
     const overrideUsageStop = request?.overrideUsageStop === true;
@@ -3862,7 +3877,7 @@ export class Backend {
     }
     if (holdsPrWork(assignment)) this.store.holdConflictLinks(id);
     // Links the creator gave take the place of what detection would find in the prompt.
-    if (explicitLinks) this.saveLinks(id, explicitLinks, "agent");
+    if (explicitLinks) this.saveLinks(id, explicitLinks, input.fromUser && !fromThread ? "user" : "agent");
     // Example links in role instructions and other threads' links in a briefing aren't assignment targets.
     else this.detectLinks(id, () => linksInPrompt(withoutBriefingContext(assignment)));
     if (input.fromUser && !fromThread) this.prInput(id, prompt, { direct: true });

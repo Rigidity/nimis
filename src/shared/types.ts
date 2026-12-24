@@ -1,6 +1,7 @@
 // Types shared by the main process, the preload bridge and the renderer.
 
 import type { OpenTarget } from "./openIn";
+import type { Issue, IssueFilter, IssuePage } from "./issues";
 import { parseSenderNote } from "./threadRefs";
 import { type ModelChoice, type ProviderId, providerLabel } from "./providers";
 import type { ScheduleWhen } from "./schedule";
@@ -240,6 +241,9 @@ export const generalTasks: Project = {
   id: NO_PROJECT, name: "No project", path: "", setupScript: "", position: 0,
   collapsed: false, createdAt: 0, githubRepo: null, assistant: false,
 };
+
+/** Whether a project's Beads tasks can be read. */
+export const hasBeads = (project: Pick<Project, "beads">) => project.beads === "read" || project.beads === "write";
 
 export interface Project {
   beads?: "off" | "read" | "write";
@@ -1248,6 +1252,12 @@ export interface AssistantUpdates {
   projects: Record<string, ProjectUpdates>;
 }
 
+/** A link a thread's creator names for it: a target as addLink takes it, and a role. */
+export interface ExplicitLink {
+  target: string;
+  role?: LinkRole;
+}
+
 export interface CreateThreadInput {
   /** Resolve the selected instructions again at launch and reject stale revisions. */
   workerRole?: Pick<PromptTemplate, "id" | "updatedAt">;
@@ -1278,6 +1288,7 @@ export interface CreateThreadInput {
    * thread started by, or forked from, a hidden one starts hidden either way.
    */
   hideFromComputers?: boolean;
+  links?: ExplicitLink[];
 }
 
 /** See NimisApi.listPrivateThreads. */
@@ -2172,6 +2183,9 @@ export interface NimisApi {
   projectBeads(projectId: string, view: BeadList): Promise<Bead[]>;
   projectBead(projectId: string, id: string): Promise<Bead>;
   editBead(projectId: string, edit: BeadEdit): Promise<Bead>;
+  /** A page of the issues in the project's GitHub repository. `refresh` asks again even if it was just asked. */
+  projectIssues(projectId: string, filter: IssueFilter, page?: { after?: string | null; refresh?: boolean }): Promise<IssuePage>;
+  projectIssue(projectId: string, number: number): Promise<Issue>;
   listBeads(threadId: string, view: BeadView): Promise<Bead[]>;
   linkBead(threadId: string, id: string | null, ifUnlinkedIn?: string): Promise<void>;
   updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads" | "defaults">>): Promise<Project>;

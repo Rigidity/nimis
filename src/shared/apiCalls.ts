@@ -12,6 +12,8 @@ const methods = {
   projectBeads: true,
   projectBead: true,
   editBead: true,
+  projectIssues: true,
+  projectIssue: true,
   beadSetup: true,
   initializeBeads: true,
   beadSyncStatus: true,
