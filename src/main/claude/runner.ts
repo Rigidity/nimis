@@ -20,7 +20,7 @@ import { asPlainText, withoutMentions } from "@shared/mentions";
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import type { ImageMediaType } from "../attachments";
 import type { Transcript } from "../resume";
-import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type RunnerHooks, sessionServers, sessionPrompt, TURN_BOUND_TOOLS, needsCurrentTurn, type SafetyCheck, type ToolServer, type UserOnly } from "../runner";
+import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type InterruptOptions, type RunnerHooks, sessionServers, sessionPrompt, TURN_BOUND_TOOLS, needsCurrentTurn, type SafetyCheck, type ToolServer, type UserOnly } from "../runner";
 import { settingsProposal } from "../assistantPreferences";
 import { unsupportedActionField } from "../mcp";
 import { settingsChangeRequest } from "../settingsTool";
@@ -257,6 +257,8 @@ export class ClaudeRunner implements AgentRunner {
   private exited: Promise<void>;
   /** The end of what Claude Code wrote to stderr, for the error if it exits with one. */
   private stderr = { tail: "" };
+  /** The messages sent, by uuid: whether Claude Code has taken it, and how it was interrupted before that. */
+  private sent = new Map<string, { taken: boolean; steered: boolean; interrupted?: InterruptOptions }>();
 
   constructor(thread: Thread, hooks: RunnerHooks) {
     // A fork's first session continues its parent's, cut off after the reply it was forked from, as a
@@ -337,8 +339,11 @@ export class ClaudeRunner implements AgentRunner {
 
     this.exited = (async () => {
       try {
-        const claudeEvents = liveClaudeEvents();
-        for await (const message of q) for (const event of claudeEvents(message)) hooks.onEvent(event);
+        const claudeEvents = liveClaudeEvents((uuid) => this.sent.has(uuid));
+        for await (const message of q) {
+          for (const event of claudeEvents(message)) hooks.onEvent(event);
+          this.noteTaken(message);
+        }
         hooks.onExit(null);
       } catch (err) {
         hooks.onExit(this.stopped ? null : withStderr(err instanceof Error ? err : new Error(String(err)), this.stderr.tail));
@@ -355,6 +360,7 @@ export class ClaudeRunner implements AgentRunner {
   }
 
   send(input: AgentInput, uuid: string, priority?: "next"): void {
+    this.sent.set(uuid, { taken: false, steered: priority === "next" });
     this.queue.push({
       type: "user",
       message: { role: "user", content: claudeContent(plainInput(input)) },
@@ -364,8 +370,28 @@ export class ClaudeRunner implements AgentRunner {
     });
   }
 
-  async interrupt(): Promise<void> {
-    await this.q.interrupt();
+  async interrupt(options: InterruptOptions = {}): Promise<void> {
+    // An interrupt can overtake a message still on its way (while Claude Code starts, for one), which
+    // would then run as if nothing had stopped it. It's interrupted again once it arrives.
+    for (const message of this.sent.values()) {
+      if (!message.taken && !(options.keepUnread && message.steered)) message.interrupted = options;
+    }
+    await this.interruptSession(options);
+  }
+
+  private async interruptSession({ keepUnread }: InterruptOptions): Promise<void> {
+    // The SDK takes this option and Claude Code advertises it (interrupt_cancel_queued_v1), but
+    // Query's type leaves it out. Without it, a message in Claude Code's queue runs after the interrupt.
+    const q = this.q as { interrupt(options?: { cancelQueued: boolean }): Promise<unknown> };
+    await q.interrupt({ cancelQueued: !keepUnread });
+  }
+
+  private noteTaken(message: unknown): void {
+    const { type, command_uuid: uuid } = message as { type?: unknown; command_uuid?: unknown };
+    const sent = type === "command_lifecycle" && typeof uuid === "string" ? this.sent.get(uuid) : undefined;
+    if (!sent || sent.taken) return;
+    sent.taken = true;
+    if (sent.interrupted) void this.interruptSession(sent.interrupted).catch(() => {});
   }
 
   async setPermissionMode(mode: PermissionMode) {

@@ -5994,15 +5994,26 @@ export class Backend {
       this.giveUpOwnTurn(threadId);
       return;
     }
-    this.interrupted.add(threadId);
+    const inTurn = this.inTurn(threadId);
+    if (inTurn) this.interrupted.add(threadId);
     this.emitQueue(threadId);
     try {
-      await runner.interrupt();
+      await runner.interrupt({ keepUnread: true });
     } catch (err) {
       if (this.forcing.get(threadId) === id) this.forcing.delete(threadId);
-      this.interrupted.delete(threadId);
+      if (inTurn) this.interrupted.delete(threadId);
       this.emitQueue(threadId);
       throw err;
+    }
+    // Busy with no turn: only a background sub-agent's approval was open. The interrupt ended it, and
+    // no result is coming to send the message, unless a turn has begun or taken it meanwhile.
+    if (inTurn || this.quitting || this.forcing.get(threadId) !== id || this.inTurn(threadId)) return;
+    this.forcing.delete(threadId);
+    const still = this.store.getQueued(id);
+    if (still && !this.queueEditing.has(id)) this.dispatchQueued(still);
+    else {
+      this.emitQueue(threadId);
+      this.drainQueue(threadId);
     }
   }
 

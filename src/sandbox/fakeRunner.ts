@@ -11,7 +11,7 @@ import { isNimisNote } from "@shared/watchNote";
 import { BRIEFING_CONTEXT_START } from "../main/briefing";
 import { RESUME_NUDGE, type Transcript } from "../main/resume";
 import { HANDOFF_INCOMING } from "../main/rotation";
-import type { AgentInput, AgentRunner, RunnerHooks, SafetyCheck } from "../main/runner";
+import type { AgentInput, AgentRunner, InterruptOptions, RunnerHooks, SafetyCheck } from "../main/runner";
 import type { NimisToolName } from "../main/mcp";
 import type { FakeGitHub, FakeItem } from "./fakeGitHub";
 
@@ -187,10 +187,13 @@ export class FakeRunner implements AgentRunner {
     const text = [...input.images.map(() => "[image]"), input.text].filter(Boolean).join("\n");
     this.lastContext = input.preferences;
     this.queue.push({ text, uuid, priority, compact: input.compact });
+    this.emit({ type: "command_lifecycle", command_uuid: uuid, state: "queued" });
     void this.drain();
   }
 
-  async interrupt(): Promise<void> {
+  async interrupt({ keepUnread }: InterruptOptions = {}): Promise<void> {
+    // Like Claude Code asked to cancel its queue, which it reports before the stopped turn's result.
+    if (!keepUnread) for (const { uuid } of this.queue.splice(0)) this.emit({ type: "command_lifecycle", command_uuid: uuid, state: "cancelled" });
     this.cancelTurn?.();
     // Without perTaskStopAffordance, Claude Code's interrupt stops background agents too.
     for (const task of this.tasks.values()) task.abort.abort();

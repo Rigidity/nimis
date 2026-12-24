@@ -18,6 +18,9 @@ const session = vi.hoisted(() => ({
   prompt: undefined as AsyncIterable<unknown> | undefined,
   /** Replaces the session's output: what it does before it ends (or throws). */
   run: undefined as ((options: Record<string, unknown>) => Promise<void>) | undefined,
+  /** Replaces the session's output with these messages, as they come. */
+  output: undefined as AsyncIterable<unknown> | undefined,
+  interrupt: vi.fn(async (_options?: { cancelQueued: boolean }) => {}),
   setPermissionMode: vi.fn(async (): Promise<{ mode: string } | undefined> => ({ mode: "auto" })),
   applyFlagSettings: vi.fn(async () => {}),
   stopTask: vi.fn(async () => {}),
@@ -33,13 +36,15 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
     const closed = new Promise<void>((resolve) => (close = resolve));
     return {
       async *[Symbol.asyncIterator]() {
-        if (session.run) await session.run(options);
+        if (session.output) yield* session.output;
+        else if (session.run) await session.run(options);
         else await closed;
       },
       supportedCommands: async () => [
         { name: "permissions", builtin: true },
         { name: "inspect", description: "Inspect a change", argumentHint: "<number>" },
       ],
+      interrupt: session.interrupt,
       setPermissionMode: session.setPermissionMode,
       applyFlagSettings: session.applyFlagSettings,
       stopTask: session.stopTask,
@@ -86,6 +91,57 @@ const thread: Thread = {
   assistant: false,
   headline: null,
 };
+
+describe("interrupting Claude Code", () => {
+  const input = { text: "hi", images: [] };
+  const start = () => {
+    session.interrupt.mockClear();
+    const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
+    let controller!: ReadableStreamDefaultController<unknown>;
+    const output = new ReadableStream<unknown>({ start: (c) => void (controller = c) });
+    session.output = output as unknown as AsyncIterable<unknown>;
+    const runner = new ClaudeRunner(thread, { onEvent: () => {}, onExit: () => {}, requestApproval: vi.fn(), nimis });
+    session.output = undefined;
+    const report = async (command_uuid: string, state: string) => {
+      controller.enqueue({ type: "command_lifecycle", command_uuid, state });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    return { runner, report, calls: () => session.interrupt.mock.calls.map(([options]) => options), end: async () => { controller.close(); await runner.stop(); } };
+  };
+
+  it("empties its queue on Stop, but not to send another message first", async () => {
+    const { runner, report, calls, end } = start();
+    runner.send(input, "m1");
+    await report("m1", "queued");
+    await runner.interrupt();
+    await runner.interrupt({ keepUnread: true });
+    expect(calls()).toEqual([{ cancelQueued: true }, { cancelQueued: false }]);
+    await end();
+  });
+
+  it("interrupts again once a message it overtook arrives, and only then", async () => {
+    const { runner, report, calls, end } = start();
+    runner.send(input, "m1");
+    await runner.interrupt();
+    runner.send(input, "m2");
+    await report("m1", "queued");
+    await report("m1", "started");
+    await report("m2", "queued");
+    expect(calls()).toEqual([{ cancelQueued: true }, { cancelQueued: true }]);
+    await end();
+  });
+
+  it("leaves a steered message on its way alone when another is to go first", async () => {
+    const { runner, report, calls, end } = start();
+    runner.send(input, "m1");
+    await report("m1", "queued");
+    runner.send(input, "m2", "next");
+    await runner.interrupt({ keepUnread: true });
+    await report("m2", "queued");
+    expect(calls()).toEqual([{ cancelQueued: false }]);
+    await end();
+  });
+});
 
 describe("ClaudeRunner", () => {
   it.each(["auto", "bypassPermissions"] as const)("blocks sub-agents from turn-bound changes before approval in %s", async permissionMode => {

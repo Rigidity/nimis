@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { claudeEvents, claudeRecord, rateLimitWindows } from "./events";
+import { claudeEvents, claudeRecord, liveClaudeEvents, rateLimitWindows } from "./events";
 
 // claudeRecord is how the live session's messages are stored, and how the migration rewrote messages
 // stored before nimis had its own events, so these pin both.
@@ -195,6 +195,37 @@ describe("claudeEvents", () => {
     expect(claudeEvents({ type: "rate_limit_event", rate_limit_info: { status: "allowed" } })).toEqual([]);
     expect(claudeEvents({ type: "system", subtype: "status", status: "compacting" })).toEqual([{ type: "compacting", active: true }]);
     expect(claudeEvents({ type: "system", subtype: "status", status: null })).toEqual([{ type: "compacting", active: false }]);
+  });
+});
+
+describe("messages an interrupt drops from Claude Code's queue", () => {
+  const lifecycle = (command_uuid: string, state: string) => ({ type: "command_lifecycle", command_uuid, state });
+  const init = { type: "system", subtype: "init", model: "m", cwd: "", tools: [], mcp_servers: [] };
+  const aborted = (...uuids: string[]) => ({ type: "result", subtype: "error_during_execution", is_error: true, num_turns: 1, total_cost_usd: 0, user_message_uuids: uuids });
+  /** The answers of each turn-end the messages give. */
+  const ends = (messages: object[], ours?: (uuid: string) => boolean) => {
+    const events = liveClaudeEvents(ours);
+    return messages.flatMap((m) => events(m)).flatMap((e) => (e.type === "record" && e.event.kind === "turn-end" ? [e.event.answers] : []));
+  };
+
+  it("are answered by the stopped turn's result, which doesn't name them", () => {
+    const turn = [lifecycle("m1", "queued"), lifecycle("m1", "started"), init, lifecycle("m2", "queued")];
+    expect(ends([...turn, lifecycle("m2", "cancelled"), aborted("m1"), lifecycle("m1", "cancelled")])).toEqual([["m1", "m2"]]);
+    // Before its first output, the turn is known only by the message it began with.
+    expect(ends([lifecycle("m1", "queued"), lifecycle("m1", "started"), lifecycle("m2", "queued"), lifecycle("m2", "cancelled"), aborted("m1")])).toEqual([["m1", "m2"]]);
+    // A turn the session began by itself has no message to be known by.
+    expect(ends([init, lifecycle("m2", "queued"), lifecycle("m2", "cancelled"), aborted()])).toEqual([["m2"]]);
+  });
+
+  it("end the turn themselves when none had begun, since no result comes", () => {
+    expect(ends([lifecycle("m1", "queued"), lifecycle("m1", "cancelled")])).toEqual([["m1"]]);
+    expect(ends([lifecycle("m1", "queued"), lifecycle("m2", "queued"), lifecycle("m1", "cancelled"), lifecycle("m2", "cancelled")])).toEqual([["m1", "m2"]]);
+    // The next turn starts afresh.
+    expect(ends([lifecycle("m1", "queued"), lifecycle("m1", "cancelled"), lifecycle("m2", "queued"), init, aborted("m2")])).toEqual([["m1"], ["m2"]]);
+  });
+
+  it("are only the ones Nimis sent", () => {
+    expect(ends([lifecycle("notice", "queued"), lifecycle("notice", "cancelled")], (uuid) => uuid === "m1")).toEqual([]);
   });
 });
 

@@ -1528,6 +1528,53 @@ describe("CodexRunner", () => {
     }
   });
 
+  it("sends again the steers an interrupt for another message left unread, ahead of that message", async () => {
+    // Whether Codex had answered m2's steer when the turn ended, and whether it had shown m2 to the model.
+    for (const { answered, read } of [{ answered: true, read: false }, { answered: true, read: true }, { answered: false, read: false }]) {
+      const label = JSON.stringify({ answered, read });
+      const { server, runner, records } = setup();
+      let turns = 0;
+      server.handle("turn/start", () => ({ turn: { id: `turn-${++turns}` } }));
+      server.handle("turn/steer", () => (answered ? { turnId: "turn-1" } : new Promise(() => {})));
+      const completed = (id: string, status: string) => server.notify("turn/completed", { threadId: "codex-thread", turn: { id, status } });
+      runner.send({ text: "go", images: [] }, "m1");
+      await tick();
+      server.notify("item/started", { threadId: "codex-thread", item: { type: "userMessage", id: "u1", clientId: "m1", content: [] } });
+      runner.send({ text: "also", images: [] }, "m2", "next");
+      await tick();
+      if (read) server.notify("item/started", { threadId: "codex-thread", item: { type: "userMessage", id: "u2", clientId: "m2", content: [] } });
+      await runner.interrupt({ keepUnread: true });
+      completed("turn-1", "interrupted");
+      await tick();
+      // An unanswered steer holds the turn's end; asked again, it ends without the answer.
+      if (!answered) await runner.interrupt({ keepUnread: true });
+      runner.send({ text: "first", images: [] }, "m3");
+      await tick();
+      expect(records().filter((r) => r.kind === "turn-end"), label).toEqual([expect.objectContaining({ answers: read ? ["m1", "m2"] : ["m1"] })]);
+      completed("turn-2", "completed");
+      await tick();
+      await tick();
+      expect(server.requests.filter((r) => r.method === "turn/start").map((r) => r.params.clientUserMessageId), label).toEqual(read ? ["m1", "m3"] : ["m1", "m2", "m3"]);
+      await runner.stop();
+    }
+  });
+
+  it("closes unread steers when Stop follows an interrupt for another message", async () => {
+    const { server, runner, records } = setup();
+    runner.send({ text: "go", images: [] }, "m1");
+    await tick();
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "turn-a" } });
+    runner.send({ text: "also", images: [] }, "m2", "next");
+    await tick();
+    await runner.interrupt({ keepUnread: true });
+    await runner.interrupt();
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn-a", status: "interrupted" } });
+    await tick();
+    expect(records().at(-1)).toMatchObject({ kind: "turn-end", answers: ["m2"] });
+    expect(server.count("turn/start")).toBe(1);
+    await runner.stop();
+  });
+
   it("queues a message sent to go next while the turn's end waits on a steer", async () => {
     const { server, runner } = setup();
     let answer!: () => void;
@@ -1866,6 +1913,40 @@ describe("readCodexTranscript", () => {
 });
 
 describe("a Codex thread in the backend", () => {
+  it("Send now doesn't lose a message steered in just before", async () => {
+    const server = new FakeCodexServer();
+    let turns = 0;
+    server.handle("turn/start", () => ({ turn: { id: `turn-${++turns}` } }));
+    server.handle("turn/interrupt", (p) => {
+      setTimeout(() => server.notify("turn/completed", { threadId: "codex-thread", turn: { id: p.turnId, status: "interrupted" } }), 0);
+      return {};
+    });
+    const t = await makeProject({ runner: (th, hooks) => new CodexRunner(th, hooks, () => server, async () => []), backend: { findAgent: () => "/opt/codex" } });
+    await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "go", workspace: "local", provider: "codex" });
+    const started = () => server.requests.filter((r) => r.method === "turn/start").map((r) => JSON.stringify(r.params.input));
+    /** The model reads the message its turn began with. */
+    const read = async (turn: number) => {
+      await waitFor(() => started().length === turn, `turn ${turn}`);
+      server.notify("turn/started", { threadId: "codex-thread", turn: { id: `turn-${turn}` } });
+      server.notify("item/started", { threadId: "codex-thread", item: { type: "userMessage", id: `u${turn}`, clientId: server.last("turn/start")!.clientUserMessageId, content: [] } });
+      await tick();
+    };
+    await read(1);
+    await t.steer(id, "steered");
+    t.backend.sendMessage(id, "urgent");
+    await t.backend.sendQueuedMessage(t.backend.getQueue(id).items[0].id, "now");
+    for (const turn of [2, 3]) {
+      await read(turn);
+      server.notify("turn/completed", { threadId: "codex-thread", turn: { id: `turn-${turn}`, status: "completed" } });
+    }
+    await waitFor(() => t.statusOf(id) === "idle", "both to be answered");
+    expect(started()[1]).toContain("steered");
+    expect(started()[2]).toContain("urgent");
+    expect(started()).toHaveLength(3);
+    t.backend.shutdown();
+  });
+
   it("declines a bypass sandbox request immediately and explains Reject to the requesting turn", async () => {
     const server = new FakeCodexServer();
     server.handle("turn/start", () => ({ turn: { id: "turn-a" } }));

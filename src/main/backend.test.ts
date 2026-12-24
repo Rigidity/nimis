@@ -483,6 +483,36 @@ describe("turns", () => {
     expect(afterStart.filter((s) => s === "idle")).toHaveLength(1);
   });
 
+  it("Stop drops a steered follow-up the agent hasn't read, rather than letting it run", async () => {
+    const t = await localThread("slow one");
+    await waitFor(() => t.statusOf(t.created.id) === "running", "the turn to start");
+    await t.steer(t.created.id, "slow follow-up");
+    t.backend.sendMessage(t.created.id, "later");
+    await t.backend.interruptThread(t.created.id);
+    await waitFor(() => t.results(t.created.id).length === 1, "the stopped turn");
+    expect(t.statusOf(t.created.id)).toBe("idle");
+    expect(t.results(t.created.id)[0]).toMatchObject({ ok: false });
+    expect(t.results(t.created.id)[0].answers).toHaveLength(2);
+    // Had the follow-up run, its success would have resumed the queue as well.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(t.results(t.created.id)).toHaveLength(1);
+    expect(t.eventKinds(t.created.id)).not.toContain("reply");
+    expect(t.queued(t.created.id)).toEqual(["later"]);
+    expect(t.backend.getQueue(t.created.id).paused).toMatch(/stopped/);
+  });
+
+  it("Send now still runs a steered follow-up the agent hadn't read", async () => {
+    const t = await localThread("slow one");
+    await waitFor(() => t.statusOf(t.created.id) === "running", "the turn to start");
+    await t.steer(t.created.id, "follow-up");
+    t.backend.sendMessage(t.created.id, "urgent");
+    await t.backend.sendQueuedMessage(t.backend.getQueue(t.created.id).items[0].id, "now");
+    await waitFor(() => t.statusOf(t.created.id) === "idle", "both messages to be answered");
+    const replies = t.backend.getEvents(t.created.id).flatMap((e) => (e.event.kind === "reply" ? [JSON.stringify(e.event.blocks)] : []));
+    for (const text of ["follow-up", "urgent"]) expect(replies.filter((r) => r.includes(text)), text).toHaveLength(1);
+    expect(new Set(t.results(t.created.id).flatMap((r) => r.answers ?? [])).size).toBe(3);
+  });
+
   it("a failed turn with a steered follow-up left over stays running, and the follow-up can be stopped", async () => {
     const t = await localThread("slow apierror");
     await waitFor(() => t.statusOf(t.created.id) === "running", "the turn to start");
