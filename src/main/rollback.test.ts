@@ -873,6 +873,9 @@ describe("around a rollback", { timeout: 90_000 }, () => {
     // It would run on half-restored files.
     expect(t.queued(id)).toEqual(["sent meanwhile"]);
     expect(t.backend.getQueue(id).paused).toMatch(/Undo it first/);
+    // Windows were told while what Undo needs was still being recorded.
+    const shown = t.events.findLast((e) => e.type === "queue-updated" && e.queue.threadId === id);
+    expect(shown).toMatchObject({ queue: { paused: expect.stringMatching(/Undo it first/) } });
     await t.undo(id);
     expect([read(t.cwd(id), "a.txt"), read(t.cwd(id), "b.txt")]).toEqual(["two\n", "two\n"]);
     t.backend.resumeQueue(id);
