@@ -21,6 +21,9 @@ const TEMPLATE_CHARS = 6_000;
 /** The most output of a failed commit, push or PR shown to the user. */
 const OUTPUT_CHARS = 8_000;
 
+/** A `git status --porcelain` line for a file with conflicts, from a merge, cherry-pick, revert or stash. */
+const UNMERGED = /^(?:DD|AU|UD|UA|DU|AA|UU) /;
+
 /** Where GitHub looks for a repository's PR template, in its order. */
 const PR_TEMPLATES = [
   ".github/pull_request_template.md",
@@ -58,7 +61,8 @@ export interface BranchState {
 
 /**
  * Where `cwd` stands, or a CommitPrError saying why its branch can't be committed and pushed from here:
- * a detached HEAD, no remote, the remote's default branch, or an upstream branch of another name.
+ * a detached HEAD, no remote, the remote's default branch, an upstream branch of another name, or
+ * unresolved conflicts.
  */
 export async function branchState(cwd: string): Promise<BranchState> {
   const branch = await git(cwd, "symbolic-ref", "--short", "-q", "HEAD").catch(() => "");
@@ -81,6 +85,13 @@ export async function branchState(cwd: string): Promise<BranchState> {
   const listed = await gitBounded(cwd, ["status", "--porcelain", "--untracked-files=all"], { timeoutMs: 30_000, maxChars: 16 * 1024 * 1024 });
   if (listed.code !== 0) throw new CommitPrError("Couldn't read the checkout's status.", clipOutput(listed.stderr));
   const status = listed.stdout.split("\n").filter(Boolean);
+  // Staging a conflicted file marks it as resolved, so committing everything would publish its conflict markers.
+  const conflicted = status.filter((line) => UNMERGED.test(line)).map((line) => line.slice(3));
+  if (conflicted.length) {
+    const more = conflicted.length - 1;
+    const files = `${conflicted[0]}${more ? ` and ${more} more ${more === 1 ? "file" : "files"}` : ""}`;
+    throw new CommitPrError(`Unresolved conflicts in ${files}. Resolve them and stage the result with git add, or ask the agent to, then try again.`);
+  }
   const count = async (range: string) => Number(await git(cwd, "rev-list", "--count", range));
   const pushed = await git(cwd, "rev-parse", "--verify", "--quiet", `refs/remotes/${remote}/${branch}`).then(() => `${remote}/${branch}`, () => "");
   const ahead = await count(`${baseRef}..HEAD`);
