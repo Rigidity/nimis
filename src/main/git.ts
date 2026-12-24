@@ -507,7 +507,7 @@ const RECORD_PATH = /(?:\/.*)?(?<![\w.-])worktrees\/[^/\n]+\/(?:commondir|locked
  * The others, which git doesn't translate except for "fatal". The second is a fetch's, at the `HEAD` of all
  * zeros that git before 2.44 writes first.
  */
-const RECORD_ERROR = /Invalid path '(.*\/)?worktrees(\/[^/]+)?':|: bad object worktrees\/[^/\n]+\/HEAD$/m;
+const RECORD_ERROR = /Invalid path '(.*\/)?worktrees(\/[^/]+)?':|bad object worktrees\/[^/\n]+\/HEAD$/m;
 
 function isHalfARecord(stderr: string): boolean {
   if (RECORD_ERROR.test(stderr)) return true;

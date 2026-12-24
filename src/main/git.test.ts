@@ -405,12 +405,12 @@ describe("a worktree's record that another git is still writing", () => {
   it.each([
     "fatal: failed to read .git/worktrees/other/commondir: Undefined error: 0",
     "Schwerwiegend: Fehler beim Lesen von '/repo/.git/worktrees/other/locked': Datei oder Verzeichnis nicht gefunden",
-    "fatale: lettura di .git/worktrees/other/commondir non riuscita: Success",
-    "치명적: '.git/worktrees/other/locked'을(를) 읽는데 실패했습니다: 성공",
-    "ölümcül: .git/worktrees/other/commondir okunamadı: Success",
-    "фатално: файлът „/repo/.git/worktrees/other/locked“ не може да бъде прочетен: Success",
-    "致命错误:读取 worktrees/other/commondir 失败:成功",
-    "Schwerwiegend: bad object worktrees/other/HEAD",
+    "fatal: lettura di .git/worktrees/other/commondir non riuscita: Success",
+    "fatal: '.git/worktrees/other/locked'을(를) 읽는데 실패했습니다: 성공",
+    "onulmaz: .git/worktrees/other/commondir okunamadı: Success",
+    "фатална грешка: файлът „/repo/.git/worktrees/other/commondir“ не може да се прочете: Success",
+    "致命错误：无法读取 worktrees/other/commondir：成功",
+    "致命错误：bad object worktrees/other/HEAD",
   ])("is recognized in git's other languages: %s", async (stderr) => {
     const run = vi.fn().mockRejectedValueOnce(Object.assign(new Error("Command failed"), { stderr })).mockResolvedValue("done");
     expect(await readingWorktrees(run)).toBe("done");
