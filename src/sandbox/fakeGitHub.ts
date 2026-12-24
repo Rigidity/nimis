@@ -1,5 +1,8 @@
 import type { GitHubState, PrStatus } from "@shared/types";
+import type { IssueSummary } from "@shared/issues";
 import type { BranchPr } from "@shared/types";
+import { demoIssues } from "./demoIssues";
+import type { IssuesQuery } from "../main/githubIssues";
 import type { ActivityAnswer, ActivityItem, ActivityQuery, BranchStatus, GitHub, GitHubAnswer, GitHubItem, GitHubQuery, NewPr } from "../main/github";
 
 /** An issue or PR in the fake GitHub; a PR may have a head branch, and checks and reviews. */
@@ -13,6 +16,10 @@ export interface FakeItem extends Omit<GitHubItem, "pr"> {
   /** Whether the gh user is asked to review this PR, or assigned this issue. */
   reviewRequested?: boolean;
   assigned?: boolean;
+  /** An issue's text, labels and number of comments. */
+  body?: string;
+  labels?: string[];
+  comments?: number;
   /** A PR's checks and reviews, reported while it's open; none (no checks, no reviews) if left out. */
   status?: PrStatus;
 }
@@ -26,7 +33,7 @@ export const FAKE_VIEWER = "you";
 export interface FakeGitHubOptions {
   /** The repository the fake agent opens its PRs in. Default "octo/demo". */
   repo?: string;
-  /** Start with octo/demo#12 and #21 (open PRs), as the fake agent's "link" and "mcp" triggers name them. Default false. */
+  /** Start with octo/demo#12 and #21 (open PRs), as the fake agent's "link" and "mcp" triggers name them, and a few issues. Default false. */
   seed?: boolean;
 }
 
@@ -76,6 +83,9 @@ export class FakeGitHub implements GitHub {
     if (options.seed) {
       this.put("octo/demo", { kind: "github-pr", number: 12, title: "Fix the parser", state: "open" });
       this.put("octo/demo", { kind: "github-pr", number: 21, title: "Speed up the importer", state: "open" });
+      for (const issue of demoIssues(this.now())) this.put("octo/demo", issue);
+      // So the sandbox's short list has a second page.
+      this.issuesPerPage = 3;
       this.setBranch("octo/demo", { branch: "main", oid: "c1", checks: "passing", failed: [], running: 0 });
     }
   }
@@ -125,6 +135,44 @@ export class FakeGitHub implements GitHub {
     }
     if (this.hold) await this.hold;
     return answer;
+  }
+
+  /** Every page of issues it was asked for, oldest first. */
+  readonly issueQueries: IssuesQuery[] = [];
+  /** Repositories (lowercase) with issues turned off. */
+  readonly issuesOff = new Set<string>();
+  issuesPerPage = 50;
+
+  /** Finds text in titles and bodies, and the label: qualifier. */
+  async issues(q: IssuesQuery, signal: AbortSignal) {
+    this.issueQueries.push(structuredClone(q));
+    const items = await this.issuesIn(q.repo, signal);
+    const words = q.text.toLowerCase().split(/\s+/).filter(Boolean);
+    const found = items
+      .filter((i) => words[0] === `#${i.number}` || (i.state === q.state && (!q.mine || i.assigned) &&
+        words.every((w) => w.startsWith("label:") ? i.labels?.some((l) => l.toLowerCase() === w.slice(6)) : `${i.title} ${i.body}`.toLowerCase().includes(w))))
+      .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+    const start = Number(q.after ?? 0), end = start + this.issuesPerPage;
+    const enabled = !this.issuesOff.has(q.repo.toLowerCase());
+    if (this.hold) await this.hold;
+    return {
+      repo: q.repo, enabled, issues: enabled ? found.slice(start, end).map((i) => issueOf(q.repo, i)) : [], total: enabled ? found.length : 0,
+      next: enabled && end < found.length ? String(end) : null, ...(this.rateLimit && { rateLimit: { ...this.rateLimit } }),
+    };
+  }
+
+  async issue(repo: string, number: number, signal: AbortSignal) {
+    const item = (await this.issuesIn(repo, signal)).find((i) => i.number === number);
+    if (!item) throw new Error(`Could not resolve to an Issue with the number of ${number}.`);
+    return { issue: { ...issueOf(repo, item), body: item.body ?? "" }, ...(this.rateLimit && { rateLimit: { ...this.rateLimit } }) };
+  }
+
+  private async issuesIn(repo: string, signal: AbortSignal): Promise<FakeItem[]> {
+    await Promise.resolve();
+    signal.throwIfAborted();
+    if (this.failWith) throw this.failWith;
+    if (this.unreadable.has(repo.toLowerCase())) throw new Error(`Could not resolve to a Repository with the name '${repo}'.`);
+    return [...(this.repos.get(repo.toLowerCase())?.values() ?? [])].filter((i) => i.kind === "github-issue");
   }
 
   /** Every PR opened through createPr (the header's Commit & PR), oldest first. */
@@ -238,8 +286,15 @@ function activityItem(repo: string, item: FakeItem): ActivityItem {
   return out;
 }
 
+function issueOf(repo: string, i: FakeItem): IssueSummary {
+  return {
+    ref: `${repo}#${i.number}`, number: i.number, title: i.title, state: i.state === "closed" ? "closed" : "open", author: i.author ?? FAKE_VIEWER,
+    labels: i.labels ?? [], assignees: i.assigned ? [FAKE_VIEWER] : [], comments: i.comments ?? 0, updatedAt: i.updatedAt ?? 0,
+  };
+}
+
 /** An item as GitHub reports it: a PR's status only while it's open. */
-function plain({ head: _, status, author: _a, createdAt: _c, updatedAt: _u, reviewRequested: _r, assigned: _s, ...item }: FakeItem): GitHubItem {
+function plain({ head: _, status, author: _a, createdAt: _c, updatedAt: _u, reviewRequested: _r, assigned: _s, body: _b, labels: _l, comments: _n, ...item }: FakeItem): GitHubItem {
   if (item.kind !== "github-pr") return item;
   return { ...item, pr: item.state === "open" || item.state === "draft" ? structuredClone(status ?? NO_STATUS) : null };
 }

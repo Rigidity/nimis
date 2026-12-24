@@ -32,6 +32,7 @@ import { cn } from "@/lib/utils";
 import { agentName, modelGroups, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import { showError } from "./errors";
 import { composerClass } from "./Composer";
+import { issueUrl } from "@shared/links";
 import { useQuoteCheck } from "./MessageRefs";
 import { draftChoices, readRoleDraft, roleDraft, roleKey, selectRoleDraft, drafts, useDraft } from "./drafts";
 import { showSendFailure } from "./attachmentFiles";
@@ -113,6 +114,7 @@ export function NewThread({
   project,
   workspace: requested,
   request,
+  issue,
   fork,
   template,
   templates,
@@ -128,8 +130,10 @@ export function NewThread({
   /** Where the thread was asked to run; asking again (a new `request`) applies it again, keeping the prompt. Without one, the page keeps its own. */
   workspace: Workspace | undefined;
   request: number;
-  /** Where the prompt's draft is saved (see drafts.ts): one per project, Beads task or fork. */
+  /** Where the prompt's draft is saved (see drafts.ts): one per project, Beads task, GitHub issue or fork. */
   draftKey: string;
+  /** The GitHub issue to link the thread to as implementing, "owner/repo#12". */
+  issue?: string;
   /** Makes the thread a fork of `thread` (undefined once it's deleted) after the reply at `seq`. */
   fork?: { thread: Thread | undefined; seq: number };
   /** A template to fill the composer with, applied again with each new `request`. */
@@ -204,6 +208,10 @@ export function NewThread({
   const page = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const focusPrompt = () => promptRef.current?.focus({ preventScroll: true });
+  // An issue's draft shows from its top, to be read, but what's typed goes after it.
+  useEffect(() => {
+    if (issue) promptRef.current?.setSelectionRange(prompt.length, prompt.length);
+  }, []);
   const { fill, dialog: fillDialog } = useTemplateFill(focusPrompt);
 
   // Fills in the prompt (replacing what's there) and whatever settings the template sets, once its
@@ -262,6 +270,7 @@ export function NewThread({
         model,
         effort,
         ...(fork && parent && { fork: { threadId: parent.id, seq: fork.seq } }),
+        ...(issue && { links: [{ target: issue, role: "implementing" as const }] }),
       })));
       // Unless it was changed while the thread was being made (from this page opened again): that's a new draft.
       if (drafts.get(draftKey) === prompt && drafts.get(selectionKey) === selection) {
@@ -319,6 +328,7 @@ export function NewThread({
             : !retryTemplates && <p role="status">Waiting for worker roles to load.</p>}
         </div>}
         {retryTemplates && <p role="alert" className="text-sm">Could not load templates and roles. <Button variant="outline" size="sm" onClick={retryTemplates}>Retry</Button></p>}
+        {issue && <p className="text-center text-xs text-muted-foreground">Links the thread to <a className="underline" href={issueUrl(issue)} target="_blank" rel="noreferrer">{issue}</a> as implementing.</p>}
         <UsageStopBanner provider={provider} usage={usage} stopPercent={settings.usageStopPercent} />
         <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
           <ComposerDropZone zone={page} disabled={submitting} />

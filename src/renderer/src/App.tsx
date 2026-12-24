@@ -56,7 +56,7 @@ import { agentName, capabilities, type ProviderId, providerLabel } from "@shared
 import { showError } from "./errors";
 import { Beads } from "./Beads";
 import { BeadSetupPanel } from "./BeadSetup";
-import { ProjectBeads } from "./ProjectBeads";
+import { ProjectTasks, type TaskSource } from "./ProjectTasks";
 import { LinkChips, LinksContext } from "./Links";
 import { jiraSites } from "./linkView";
 import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
@@ -68,7 +68,7 @@ import { showIdleCompactNotice } from "./compaction";
 import { CompactNotice } from "./CompactNotice";
 import { Composer } from "./Composer";
 import { isMac, shortcutFor, shortcutLabel } from "./shortcuts";
-import { joinMessage, trimMessage } from "@shared/plainNames";
+import { issuePrompt } from "@shared/issues";
 import { type DiffQuote } from "./diffQuotes";
 import { type MessageRef, replyBlock } from "@shared/messageRefs";
 import { ChangeCounts } from "./ChangeCounts";
@@ -151,10 +151,10 @@ export type View =
    * `request` tells one ask for a new thread from the next, so asking again applies `workspace` again.
    * Explicit workspaces override role defaults. Without one, use the restored role or a worktree.
    * A palette template keeps any unspecified choices. With `fork`, the new thread is a fork of that
-   * thread after the reply at `seq`.
+   * thread after the reply at `seq`. `issue` is the GitHub issue to link, "owner/repo#12".
    */
-  | { kind: "new-thread"; projectId: string; workspace?: Workspace; request: number; beadId?: string; templateId?: string; fork?: { threadId: string; seq: number } }
-  | { kind: "project-beads"; projectId: string }
+  | { kind: "new-thread"; projectId: string; workspace?: Workspace; request: number; beadId?: string; issue?: string; templateId?: string; fork?: { threadId: string; seq: number } }
+  | { kind: "project-beads"; projectId: string; from?: TaskSource }
   | { kind: "project-settings"; projectId: string }
   /** `section` is the part of the page to show. Without one, it's General, or on a phone the list of sections. */
   | { kind: "settings"; section?: SettingsSection }
@@ -341,7 +341,7 @@ export function App() {
   const family = useMemo((): ThreadFamily | null => (familyKey ? JSON.parse(familyKey) : null), [familyKey]);
   const forkParent = view.kind === "new-thread" && view.fork ? threads.find((t) => t.id === view.fork!.threadId) : undefined;
   // The new-thread page is remounted, with its own draft, per project and per fork.
-  const newThreadKey = view.kind === "new-thread" ? (view.fork ? forkDraftKey(view.fork.threadId, view.fork.seq) : newThreadDraftKey(view.projectId, view.beadId)) : "";
+  const newThreadKey = view.kind === "new-thread" ? (view.fork ? forkDraftKey(view.fork.threadId, view.fork.seq) : newThreadDraftKey(view.projectId, view.beadId ?? view.issue)) : "";
   const newThreadFromTemplate = (projectId: string, templateId: string) =>
     setView({ kind: "new-thread", projectId, request: ++newThreadRequests.current, templateId });
   const openTemplateSettings = () => setView({ kind: "settings", section: "templates" });
@@ -612,7 +612,7 @@ export function App() {
             snippets={threadSnippets}
           />
         )}
-        {!!connected.length && view.kind === "new-thread" && !view.fork && !view.beadId && !view.templateId &&
+        {!!connected.length && view.kind === "new-thread" && !view.fork && !view.beadId && !view.issue && !view.templateId &&
           <RunOn peers={connected} local={projects} localId={view.projectId} here={newHere} there={(id, trust) => showPeer(id, true, trust)} />}
         {view.kind === "peer" && (route?.kind === "full" ? <>
           {view.create && <RunOn peers={connected} local={projects} remoteId={view.id} trustId={view.trustId} here={newHere} there={(id, trust) => showPeer(id, true, trust)} />}
@@ -637,6 +637,7 @@ export function App() {
             project={currentProject}
             workspace={view.workspace}
             request={view.request}
+            issue={view.issue}
             fork={view.fork && { thread: forkParent, seq: view.fork.seq }}
             template={view.templateId ? templates.find((t) => t.id === view.templateId) : undefined}
             templates={templates}
@@ -654,15 +655,29 @@ export function App() {
             }}
           />
         )}
-        {view.kind === "project-beads" && currentProject && <ProjectBeads key={currentProject.id + currentProject.beads} project={currentProject}
-          start={beadId => {
+        {view.kind === "project-beads" && currentProject && <ProjectTasks key={currentProject.id + currentProject.beads} project={currentProject} from={view.from}
+          startIssue={issue => {
+            const projectId = currentProject.id;
+            const key = newThreadDraftKey(projectId, issue.ref);
+            const kept = drafts.get(key), fresh = issuePrompt(issue);
+            if (!kept) drafts.set(key, fresh);
+            else if (kept !== fresh) toast.info("Opened the draft you saved for this issue.", { duration: 15_000, action: { label: "Start over", onClick: () => {
+              // As it is now: it may have been changed since, or sent.
+              const replaced = drafts.get(key);
+              if (!replaced) return;
+              drafts.set(key, fresh);
+              toast.info("Replaced your draft with the issue's text.", { duration: 15_000, action: { label: "Undo", onClick: () => drafts.set(key, replaced) } });
+            } } });
+            setView({ kind: "new-thread", projectId, issue: issue.ref, request: ++newThreadRequests.current });
+          }}
+          startBead={beadId => {
             const projectId = currentProject.id;
             const key = newThreadDraftKey(projectId, beadId);
             if (!drafts.get(key)) drafts.set(key, beadPrompt(beadId));
             setView({ kind: "new-thread", projectId, beadId, request: ++newThreadRequests.current });
           }}
           settings={() => setView({ kind: "project-settings", projectId: currentProject.id })} />}
-        {view.kind === "project-settings" && currentProject && settings && <ProjectSettings defaultHome={defaultAssistantHome(registered, settings)} settings={settings} syncSettings={syncSettings} syncProject={syncProject} key={view.projectId} project={currentProject} threads={threads} browse={() => setView({ kind: "project-beads", projectId: currentProject.id })} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} onOpenStorage={openStorageSettings} />}
+        {view.kind === "project-settings" && currentProject && settings && <ProjectSettings defaultHome={defaultAssistantHome(registered, settings)} settings={settings} syncSettings={syncSettings} syncProject={syncProject} key={view.projectId} project={currentProject} threads={threads} browse={() => setView({ kind: "project-beads", projectId: currentProject.id, from: "beads" })} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} onOpenStorage={openStorageSettings} />}
         {view.kind === "schedules" && settings && (
           <SchedulesView
             templates={templates}

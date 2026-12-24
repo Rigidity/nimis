@@ -28,6 +28,7 @@ import { Shimmer } from "@/components/ai-elements/shimmer";
 import { cn } from "@/lib/utils";
 import { providerLabel } from "@shared/providers";
 import { showError } from "./errors";
+import { hasTasks } from "./ProjectTasks";
 import { RowLinks } from "./Links";
 import { linksLine } from "./linkView";
 import { count as countOf, isWorking, waitingOnUser } from "./activity";
@@ -875,7 +876,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
             )}
           </button>
           <div className="flex pr-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 max-md:opacity-100">
-            {!host && p.beads && p.beads !== "off" && <IconButton label="Project tasks" onClick={() => setView({ kind: "project-beads", projectId: p.id })} className="size-6">
+            {!host && hasTasks(p) && <IconButton label="Project tasks" onClick={() => setView({ kind: "project-beads", projectId: p.id })} className="size-6">
               <ListChecks />
             </IconButton>}
             {!host && p.id !== NO_PROJECT && <IconButton label="Project settings" onClick={() => setView({ kind: "project-settings", projectId: p.id })} className="size-6">
