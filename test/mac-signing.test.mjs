@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { releaseLock, takeLock } from "../scripts/mac-update.mjs";
 import { buildSeal, configuredSigner, requirement, signApproved, signBundle, verifySigner } from "../scripts/mac-signing.mjs";
 
 // These run the real codesign, security and install tools, so they only run on macOS.
@@ -185,18 +186,22 @@ function installer(t) {
   }
   writeFileSync(join(cwd, "commands.mjs"), `
     import child from "node:child_process";
-    import { cpSync, writeFileSync } from "node:fs";
+    import { cpSync, existsSync, writeFileSync } from "node:fs";
+    const exec = child.execFileSync;
     const root = process.env.NIMIS_SMOKE_DIR;
     let launched, token;
     import { syncBuiltinESMExports } from "node:module";
-    child.execFileSync = (cmd, args) => {
+    child.execFileSync = (cmd, args, options) => {
       if (cmd === "/bin/cp") {
         cpSync(args[1], args[2], { recursive: true });
         return "";
       }
       if (cmd === "/usr/bin/plutil") return "com.rigidity.nimis";
       if (cmd === "/usr/bin/codesign" && args[0] === "--verify") return "";
-      if (cmd === "/usr/bin/codesign" && args[0] === "-d") return 'designated => ${dr}';
+      if (cmd === "/usr/bin/codesign" && args[0] === "-d")
+        return 'designated => ' + (existsSync(args.at(-1) + "/unsigned") ? "anything" : '${dr}');
+      if (cmd === "/bin/sync") return "";
+      if (cmd === "/usr/bin/osascript") return exec(cmd, args, options); // Only swaps the fixture's folders.
       if (cmd === "/usr/bin/security") return '${identity}';
       if (cmd === "/usr/bin/codesign" && args[0] === "--force") return "";
       if (cmd === "/usr/bin/pgrep") return launched ? String(process.pid) : "";
@@ -236,7 +241,7 @@ test("first install publishes Nimis.app and refuses either existing spelling", {
   assert.ok(readdirSync(cwd).includes("Nimis.app"));
   assert.throws(install, /already exists/);
   rmSync(join(cwd, "Nimis.app"), { recursive: true });
-  mkdirSync(join(cwd, "nimis.app"));
+  mkdirSync(join(cwd, "nimis.app/Contents"), { recursive: true });
   assert.throws(install, /already exists/);
   assert.ok(readdirSync(cwd).includes("nimis.app"));
 });
@@ -256,3 +261,63 @@ for (const spelling of ["Nimis.app", "nimis.app"]) {
     assert.deepEqual(readdirSync(cwd).filter(name => name.endsWith(".app") || name.startsWith(".nimis-")), ["Nimis.app"]);
   });
 }
+
+// What an update leaves when it's killed after it moved the old version aside.
+const buildFile = "Contents/Resources/app/build.json";
+function cutOff(t) {
+  const { cwd, run } = installer(t);
+  run("install");
+  const stage = join(cwd, ".nimis-Ab12Cd");
+  const app = join(cwd, "Nimis.app");
+  const previous = join(stage, "previous.app");
+  mkdirSync(stage);
+  cpSync(app, join(stage, "Nimis.app"), { recursive: true });
+  writeFileSync(join(app, buildFile), '{"commit":"previous"}');
+  renameSync(app, previous);
+  mkdirSync(join(cwd, ".nimis-update.lock"));
+  writeFileSync(join(cwd, ".nimis-update.lock/held"), "");
+  return { cwd, run, stage, app, previous, commit: () => JSON.parse(readFileSync(join(app, buildFile))).commit };
+}
+
+test("installing puts back the version a cut-off update set aside, rather than a new one", { skip: macOnly }, t => {
+  const { cwd, run, app, commit } = cutOff(t);
+  assert.match(run("install"), /Put back .*Nimis\.app, which an interrupted update had set aside/);
+  assert.equal(commit(), "previous");
+  assert.ok(!existsSync(join(cwd, ".nimis-update.lock")));
+  // It's installed now, so nothing touches it again.
+  assert.throws(() => run("install"), /already exists/);
+  assert.equal(commit(), "previous");
+  assert.ok(existsSync(app));
+});
+
+test("a relaunch after a cut-off update puts the previous version back, then updates it", { skip: macOnly }, t => {
+  const { cwd, run, commit, stage } = cutOff(t);
+  mkdirSync(join(cwd, "Nimis.app")); // Cut off before the app moved into the folder reserved for it.
+  assert.match(run("prepare", cwd, "0", "", "abc", "", pin + ":" + other), /Put back/);
+  assert.equal(commit(), "abc");
+  assert.ok(existsSync(join(stage, "Nimis.app")), "only a version that started clears what's left");
+  writeFileSync(join(stage, "started"), "");
+  run("prepare", cwd, "0", "", "abc", "", pin + ":" + other);
+  assert.deepEqual(readdirSync(cwd).filter(name => name.endsWith(".app") || name.startsWith(".nimis-")), ["Nimis.app"]);
+});
+
+test("a set-aside version that fails a signature check stays where it is", { skip: macOnly }, t => {
+  const { run, previous, commit } = cutOff(t);
+  writeFileSync(join(previous, "unsigned"), "");
+  assert.match(run("install"), /^Installed/);
+  assert.equal(commit(), "abc");
+  assert.ok(existsSync(join(previous, "unsigned")));
+});
+
+test("neither the repair nor an install goes ahead while an update's owner is alive", { skip: macOnly }, t => {
+  const { cwd, run, app, previous } = cutOff(t);
+  rmSync(join(cwd, ".nimis-update.lock"), { recursive: true });
+  const held = takeLock(cwd);
+  for (const args of [["install"], ["prepare", cwd, "0", "", "abc", "", pin + ":" + other]])
+    assert.throws(() => run(...args), /Another Nimis update is in progress/);
+  assert.ok(!existsSync(app));
+  assert.ok(existsSync(previous));
+  assert.ok(existsSync(join(cwd, ".nimis-update.lock/held")));
+  releaseLock(cwd, held);
+  assert.match(run("install"), /Put back/);
+});

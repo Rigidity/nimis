@@ -27,4 +27,18 @@ Run `npm ci` in a trusted clean checkout containing the signing changes.
 
 Settings, threads and paired devices stay in the existing profile under `~/Library/Application Support/nimis`. Launching from Finder loads the login shell’s PATH. Keep Node, npm, Git and your agent CLIs installed for builds and agent work.
 
-Settings, `relaunch_nimis` and `npm run relaunch` build in private slots, stage and check the new bundle before quitting, and reopen the same installation through LaunchServices. If startup fails after replacement, the updater restores the previous bundle when it can safely identify both copies and stop the failed instance. A first install has no previous bundle. Database migrations persist across rollback. Check `~/.nimis/app/launch.log` for failures. An interrupted update may leave a hidden `.nimis-*` directory beside the app containing `previous.app`. Check for a running updater and recover that copy if necessary before clearing a stale `.nimis-update.lock`. Builds predating packaged updates may require the CLI from this checkout to switch back.
+Settings, `relaunch_nimis` and `npm run relaunch` build in private slots, stage and check the new bundle before quitting, and reopen the same installation through LaunchServices. If startup fails after replacement, the updater restores the previous bundle when it can safely identify both copies and stop the failed instance. A first install has no previous bundle. Database migrations persist across rollback. Check `~/.nimis/app/launch.log` for failures. Builds predating packaged updates may require the CLI from this checkout to switch back.
+
+## If an update is cut off
+
+An update can be cut off by a crash, a power cut or a forced logout. The updater swaps the old and new versions in one step, so an app stays installed and opens as usual. It's the new version if the swap had happened, even if that version hadn't started yet.
+
+Two updates still take two moves, with no app installed for a moment in between: one that also changes the filename (`nimis.app` to `Nimis.app` or back), and one where macOS refuses the swap. If one of those is cut off at that moment, **nothing on the Mac repairs it by itself**, as there's no app left to open. Run either of these in a checkout with this version of the scripts:
+
+- `npm run install:mac` puts the previous version back.
+- `npm run relaunch -- main` puts it back, then updates it.
+
+Both build Nimis first, which takes a few minutes. The previous version has to pass the same signature checks as an installed app does before an update. Neither command goes back to it while an app is installed, even one that doesn't open. For that, run `npm run relaunch -- <branch>` with a branch that works.
+
+- **What's left behind** — An update that was cut off or failed leaves a hidden `.nimis-` folder beside the app, which can hold the previous version. The first update after Nimis has started again removes it.
+- **The update lock** — `.nimis-update.lock` stops two updates running at once. macOS releases it when the updater ends, however that happens, so a later update carries on. Updates from older versions of Nimis don't do that. If Nimis says an older version left the folder behind, check that no update is running (`pgrep -fl 'install-mac|apply.mjs'`), then delete it.

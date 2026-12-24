@@ -648,6 +648,16 @@ it("gets a packaged app's branch and origin without a checkout or launch record"
   expect(await describeCheckout(root, dir)).toEqual(build);
 });
 
+it("notes that an installed Mac app started in what updates left, and nowhere else", () => {
+  const root = tempDir();
+  const names = ["Nimis.app", ".nimis-Ab12Cd", ".nimis-update.lock", "Other.app"];
+  for (const name of names) mkdirSync(join(root, name));
+  confirmStarted(join(root, "Nimis.app"));
+  expect(names.map((name) => existsSync(join(root, name, "started")))).toEqual([false, true, false, false]);
+  // Starting matters more than this does.
+  expect(() => confirmStarted(join(root, "missing", "Nimis.app"))).not.toThrow();
+});
+
 it("notes that an installed Linux app started in what an update left", () => {
   const root = tempDir();
   for (const name of ["app", ".stage-1", ".stage-2"]) mkdirSync(join(root, name));

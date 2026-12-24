@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isatty } from "node:tty";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { app, BrowserWindow, contentTracing, dialog, ipcMain, MessageChannelMain, Notification, shell, utilityProcess, type UtilityProcess } from "electron";
 import { processMetrics } from "./electronMetrics";
 import { Rpc } from "@shared/rpc";
@@ -390,6 +390,9 @@ function started(): void {
 function markReady(): void {
   if (hasStarted || !backendProcess || quitting) return;
   if (appImage) confirmStarted(appDir);
+  // Only where updates install it: reading some other folder, like the Desktop, could ask for permission.
+  const bundle = resolve(appDir, "../../..");
+  if (installed && ["/Applications", join(homedir(), "Applications")].includes(dirname(bundle))) confirmStarted(bundle);
   hasStarted = recordStarted(runRoot, { pid: process.pid, dir: appDir }, !!process.env[LAUNCH_ENV.watched]);
   if (hasStarted) tellBackend("started");
 }
