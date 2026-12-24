@@ -1,5 +1,5 @@
 import { BellRing, Copy, Glasses, KeyRound, Mic, RotateCcw, Sparkles } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { providerLabel, providerOfModel } from "@shared/providers";
 import { permissionModeLabel, type PermissionMode, type PresetUpdate, type RemoteAccessState, type Settings, type Thread } from "@shared/types";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -8,11 +8,12 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Card } from "@/components/ui/card";
 import { MAX_INSTRUCTIONS } from "@shared/assistantPreferences";
 import { ASSISTANT_INSTRUCTIONS, CODING_PRESET_VERSION } from "@shared/assistantPreset";
-import { CodingPresetUpdate, comparedVersion, isEdit, takePreset, type InstructionsEdit } from "./CodingPresetUpdate";
+import { CodingPresetUpdate, comparedVersion, isEdit, keptMine, takePreset, type InstructionsEdit } from "./CodingPresetUpdate";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import { showError } from "./errors";
+import { keepRequest, keptRequest } from "./requestedSession";
 import { timeAgoPhrase } from "./time";
 import { AssistantBrowserProfileRow } from "./AssistantBrowserProfileRow";
 import { AssistantAccounts } from "./AssistantAccounts";
@@ -35,6 +36,10 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
   const asDraft = (value: string) => isEdit(value, saved, presetUpdate) ? value : undefined;
   const editInstructions = (value: string) => setEdit({ ...edit, draft: asDraft(value) });
   const instructions = draft ?? saved;
+  const [modelOverride, setSessionModel] = useState<string>();
+  /** Whether a new session was asked for what's changed here, so it's kept until that saves it (see requestedSession.ts). */
+  const [requested, setRequested] = useState(false);
+  const loaded = useRef(false);
   useEffect(() => {
     if (!settings.assistantProfiles || !homeId) return;
     let request = 0;
@@ -45,6 +50,16 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
         setPresetUpdate(update);
         const committed = value ?? ASSISTANT_INSTRUCTIONS;
         setSaved(committed);
+        if (!loaded.current) {
+          loaded.current = true;
+          const kept = assistant && keptRequest(assistant.id, { instructions: committed, model: assistant.model });
+          if (kept) {
+            setRequested(true);
+            setEdit(edit => edit.draft === undefined ? kept.edit : edit);
+            setSessionModel(model => model ?? kept.model);
+            return;
+          }
+        }
         setEdit(edit => edit.draft === undefined || isEdit(edit.draft, committed, update) ? edit : {});
       }, showError);
     }
@@ -59,6 +74,7 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
     try {
       await window.nimis.keepAssistantInstructions(id, CODING_PRESET_VERSION);
       setPresetUpdate(null);
+      setEdit(keptMine);
     } catch (error) {
       showError(error);
     }
@@ -70,7 +86,7 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
         <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => setEdit({ draft: asDraft("") })}>Blank</Button>
         <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => setEdit(takePreset(edit, asDraft(ASSISTANT_INSTRUCTIONS)))}>Coding</Button>
       </div>
-      {draft !== undefined && draft !== saved && <p className="mb-2 text-xs text-muted-foreground" role="status">Switching assistants discards unsaved instructions.</p>}
+      {draft !== undefined && draft !== saved && <p className="mb-2 text-xs text-muted-foreground" role="status">{requested ? "These changes are saved with the next session you start here." : "Switching assistants discards unsaved instructions."}</p>}
       {presetUpdate && homeId && saved !== undefined && draft !== "" &&
         <CodingPresetUpdate {...{ saved, edit, setEdit }} saving={presetUpdate === "saving"} disabled={creating} onKeep={() => void keepMine(homeId)} />}
       <Textarea aria-label="Assistant instructions" className="max-h-56 min-h-24" maxLength={MAX_INSTRUCTIONS} value={instructions ?? ""} disabled={creating || instructions === undefined} onChange={event => editInstructions(event.target.value)} />
@@ -80,11 +96,16 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
   const [mode, setMode] = useState<PermissionMode>(settings.defaultPermissionMode);
   const [folder, setFolder] = useState("");
   const [confirm, setConfirm] = useState<"reset" | "delete" | null>(null);
-  const [modelOverride, setSessionModel] = useState<string>();
   const sessionModel = modelOverride ?? assistant?.model ?? settings.defaultModel;
   useEffect(() => {
     if (modelOverride === assistant?.model) setSessionModel(undefined);
   }, [assistant?.model, modelOverride]);
+  const keep = () => {
+    if (assistant && saved !== undefined) setRequested(keepRequest(assistant.id, { edit, model: modelOverride, before: { instructions: saved, model: assistant.model } }));
+  };
+  useEffect(() => {
+    if (requested) keep();
+  }, [edit, modelOverride, saved, assistant?.model]);
 
   useEffect(() => {
     if (!assistant && !home && !additional) void window.nimis.assistantFolder().then((f) => setFolder((typed) => typed || f));
@@ -107,6 +128,8 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
     const erasure = "Erases the Nimis conversation, queue, watches, checklist, personal preferences and memory except holds. Disconnects managed MCP accounts. Reconnect to use them. Other threads and projects keep running.";
     const startNew = async () => {
       setCreating(true);
+      // Before asking, in case the answer never comes.
+      keep();
       try {
         await (draft === undefined ? window.nimis.startNewSession(assistant.id, sessionModel)
           : window.nimis.startNewSession(assistant.id, sessionModel, draft, presetVersion));

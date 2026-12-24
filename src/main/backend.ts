@@ -272,6 +272,11 @@ const PENDING_WORKTREES_KEY = "pendingWorktrees";
  * next start reads it, so the resumed thread can be told how it went.
  */
 const RELAUNCH_KEY = "relaunchRequested";
+/**
+ * The assistants updating their notes for a new session, by thread, with whether the user changed their model or
+ * instructions for it: what's here at a start was cut off by a crash.
+ */
+const NEW_SESSIONS_KEY = "newSessionsRequested";
 type PendingWorktrees = Record<string, { branch: string; worktreePath: string }>;
 import {
   asksForWork,
@@ -1435,6 +1440,9 @@ export class Backend {
         else if (resumeOnLaunch) this.setupCutOff(t.id, `${QUIT_MID_SETUP} Its setup had already been restarted once after Nimis quit, so it wasn't restarted again.${START_OVER}`);
         else this.setupCutOff(t.id, QUIT_MID_SETUP);
       }
+    }
+    for (const id of Object.keys(store.getValue<Record<string, boolean>>(NEW_SESSIONS_KEY) ?? {})) {
+      this.newSessionCalledOff(id, "Nimis stopped before the assistant had updated its notes.");
     }
     this.saveQueuePauses();
     this.recordBackgroundTasks();
@@ -4066,7 +4074,22 @@ export class Backend {
     this.checkUsageStop(thread.provider);
     const noteUuid = this.sendNow(threadId, handoffOutNote(target.provider !== thread.provider ? agentName(target.provider) : null), [], { fromThread: threadId });
     this.handoffs.set(threadId, { ...target, instructions, presetVersion, noteUuid, verify });
+    // An agent's proposed change isn't in the user's settings to go back to.
+    this.recordNewSession(threadId, !verify && (instructions !== undefined || target.provider !== thread.provider || target.model !== thread.model));
     if (instructions !== undefined) this.emit({ type: "assistant-settings-changed", threadId });
+  }
+
+  /** Keeps that the assistant is updating its notes for a new session, or without `changed` that it no longer is. Returns what was kept. */
+  private recordNewSession(threadId: string, changed?: boolean): boolean | undefined {
+    const { [threadId]: before, ...others } = this.store.getValue<Record<string, boolean>>(NEW_SESSIONS_KEY) ?? {};
+    if (changed !== before) this.store.setSetting(NEW_SESSIONS_KEY, changed === undefined ? others : { ...others, [threadId]: changed });
+    return before;
+  }
+
+  /** Says in the thread that the assistant's new session wasn't started. */
+  private newSessionCalledOff(threadId: string, why: string): void {
+    const kept = this.recordNewSession(threadId) ? " Your changes weren't applied, but Settings → Assistant still has them on the device you made them on. Start it again from there" : " Start a new session again";
+    this.appendEvent(threadId, { kind: "error", text: `The new session wasn't started: ${why}${kept} when it's ready.` });
   }
 
   /** Calls off the assistant's new session, saying why, and lets the messages held for it go to the current one. */
@@ -4074,7 +4097,7 @@ export class Backend {
     if (!this.handoffs.delete(threadId)) return;
     this.emit({ type: "assistant-settings-changed", threadId });
     this.pokeRotation(threadId);
-    this.appendEvent(threadId, { kind: "error", text: `The new session wasn't started: ${why} Start a new session again when it's ready.` });
+    this.newSessionCalledOff(threadId, why);
     this.drainQueue(threadId);
   }
 
@@ -4118,6 +4141,7 @@ export class Backend {
     }
     // Saved, even while the old session is still stopping.
     target.instructions = undefined;
+    this.recordNewSession(threadId);
     void this.sideChats.close(threadId, "Starting a new session ended this side chat.");
     this.emit({ type: "assignments-changed" });
     this.clearRotationDue(threadId, false);

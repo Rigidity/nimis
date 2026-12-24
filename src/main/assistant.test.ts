@@ -1,7 +1,7 @@
 import { renameSync, existsSync, linkSync, symlinkSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { guardsTellCaseApart, makeBackend, makeClone, tempDir, waitFor } from "../test/helpers";
+import { guardsTellCaseApart, holdNextTurn, makeBackend, makeClone, tempDir, waitFor } from "../test/helpers";
 import { PROVIDERS } from "@shared/providers";
 import { autoSettles } from "@shared/types";
 import { speakableText } from "@shared/speakable";
@@ -1002,6 +1002,61 @@ Personal preferences belong in Settings → Assistant. Never record grants here.
       await t.backend.startNewSession(assistant.id);
       await waitFor(() => t.eventKinds(assistant.id).includes("new-session"), "the new session");
       t.backend.shutdown();
+    });
+
+    describe("cut off while its notes are updated", () => {
+      /** An assistant asked for a new session, whose notes turn doesn't end if `held`. */
+      async function requested(change = true, held = true) {
+        const t = await setUp();
+        const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+        t.backend.sendMessage(assistant.id, "hello");
+        await waitFor(() => t.results(assistant.id).length === 1 && t.idle(assistant.id), "its first turn");
+        if (held) holdNextTurn(t.runners.at(-1)!);
+        await (change ? t.backend.startNewSession(assistant.id, undefined, "New instructions.") : t.backend.startNewSession(assistant.id));
+        return { ...t, id: assistant.id };
+      }
+      const calledOff = (t: Pick<Awaited<ReturnType<typeof makeBackend>>, "backend">, id: string) => t.backend.getEvents(id).flatMap(({ event }) => event.kind === "error" && event.text.includes("wasn't started") ? [event.text] : []);
+
+      it.each([[true, "crash"], [false, "crash"], [true, "quit"], [false, "quit"]] as const)("says so once after a restart (changes %s, %s)", async (change, how) => {
+        const t = await requested(change);
+        // After a crash the next start finds the database as it was, with nothing ended.
+        let dir = t.dir;
+        if (how === "crash") t.store["db"].prepare("VACUUM INTO ?").run(join(dir = tempDir(), "nimis.db"));
+        await t.backend.shutdown();
+        for (let start = 0; start < 2; start++) {
+          const next = await makeBackend(dir);
+          expect(calledOff(next, t.id)).toHaveLength(1);
+          expect(calledOff(next, t.id)[0].includes("Settings → Assistant still has them")).toBe(change);
+          await next.backend.shutdown();
+        }
+      });
+
+      it.each([["the user's", true], ["an agent's", false]])("says the changes are still in Settings only if they're the user's own (%s)", async (_, own) => {
+        const t = await setUp();
+        const { id } = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+        t.backend.sendMessage(id, "hello");
+        await waitFor(() => t.results(id).length === 1 && t.idle(id), "its first turn");
+        // As an approved proposal does, which checks the thread again before the switch.
+        await t.backend["beginNewSession"](id, "sonnet", undefined, own ? undefined : () => {});
+        await t.backend.interruptThread(id);
+        await waitFor(() => calledOff(t, id).length === 1, "the call-off");
+        expect(calledOff(t, id)[0].includes("Settings → Assistant still has them")).toBe(own);
+        t.backend.shutdown();
+      });
+
+      it("says nothing once it started, or was called off before the restart", async () => {
+        const t = await requested(true, false);
+        await t.backend.interruptThread(t.id);
+        await waitFor(() => calledOff(t, t.id).length === 1, "the call-off");
+        expect(calledOff(t, t.id)[0]).toContain("Settings → Assistant still has them");
+        await waitFor(() => t.idle(t.id), "the stop");
+        await t.backend.startNewSession(t.id, undefined, "New instructions.");
+        await waitFor(() => t.eventKinds(t.id).includes("new-session"), "the new session");
+        await t.backend.shutdown();
+        const next = await makeBackend(t.dir);
+        expect(calledOff(next, t.id)).toHaveLength(1);
+        next.backend.shutdown();
+      });
     });
 
     it("is called off when the session ends before the notes are updated", async () => {

@@ -3,18 +3,21 @@ import { adoptCodingPreset, CODING_PRESET_VERSION } from "@shared/assistantPrese
 import { Button } from "@/components/ui/button";
 import { AssistantSettingsDiff } from "./AssistantSettingsDiff";
 
-/** The unsaved instructions, and what the preset replaced there once the user takes it. */
-export type InstructionsEdit = { draft?: string; replaced?: { draft?: string } };
+/** The unsaved instructions, what the preset replaced there once the user takes it, and the preset version they were written with if it's an older one. */
+export type InstructionsEdit = { draft?: string; replaced?: { draft?: string }; version?: number };
 
 /** Going back from a blank editor means the saved copy. */
 export const takePreset = (edit: InstructionsEdit, draft: string | undefined): InstructionsEdit =>
   ({ draft, replaced: edit.replaced ?? { draft: edit.draft || undefined } });
 
+/** The edit once the user keeps their copy, having compared it with the current preset. */
+export const keptMine = ({ version: _, ...edit }: InstructionsEdit): InstructionsEdit => edit;
+
 /** Text that matches the saved copy isn't an edit, unless a session is about to save something else over it. */
 export const isEdit = (text: string, saved: string | undefined, update: PresetUpdate | null) => text !== saved || update === "saving";
 
 /** The preset version to save with. An update stays open through other edits until the user takes it or keeps theirs. */
-export const comparedVersion = (updated: boolean, edit: InstructionsEdit) => updated && !edit.replaced ? undefined : CODING_PRESET_VERSION;
+export const comparedVersion = (updated: boolean, edit: InstructionsEdit) => updated && !edit.replaced ? undefined : edit.version ?? CODING_PRESET_VERSION;
 
 /**
  * Settings → Assistant: an edited copy of the Coding preset, compared with the preset after an update.
