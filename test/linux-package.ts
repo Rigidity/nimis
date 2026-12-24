@@ -82,6 +82,8 @@ function openedFor(pid: number, id: string, fellBack: boolean): void {
   const environment = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
   assert(environment.includes(`NIMIS_LAUNCH_ID=${id}`));
   assert(environment.includes(`NIMIS_LAUNCH_FELL_BACK=${fellBack ? 1 : 0}`));
+  // Nothing would replace the version before a failed update, nor a restart of the same one.
+  assert(!environment.some((line) => line.startsWith("NIMIS_LAUNCH_WATCHED=")));
 }
 const stages = () => readdirSync(root).filter((name) => name.startsWith(".stage-"));
 async function settled(): Promise<void> {

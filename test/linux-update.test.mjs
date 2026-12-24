@@ -223,7 +223,7 @@ test("an update cancelled because something still uses Nimis's files opens Nimis
   t.after(() => holder.kill("SIGKILL"));
   await new Promise(ok => holder.stdout.once("data", ok));
   const opened = join(home, "opened");
-  writeFileSync(join(home, "note"), `[ -z "$NIMIS_LAUNCH_WATCHED" ] || echo "$NIMIS_LAUNCH_ID $NIMIS_LAUNCH_FELL_BACK" >> "${opened}"\n`);
+  writeFileSync(join(home, "note"), `[ -z "$NIMIS_LAUNCH_ID" ] || echo "$NIMIS_LAUNCH_ID $NIMIS_LAUNCH_FELL_BACK watched=$NIMIS_LAUNCH_WATCHED" >> "${opened}"\n`);
   const log = openSync(join(home, "log"), "a");
   const prepared = run(["prepare", home, "0", "asked", "", installed, ""], { stdio: ["ignore", log, "pipe"], env: { BASH_ENV: join(home, "note") } });
   closeSync(log);
@@ -233,6 +233,6 @@ test("an update cancelled because something still uses Nimis's files opens Nimis
   for (let i = 0; i < 150 && !(read(join(home, "log")).includes("cancelled") && read(opened).endsWith("\n")); i++) await sleep(200);
   assert.deepEqual(readdirSync(root).filter(name => name.startsWith(".stage-")), []);
   assert.match(read(join(home, "log")), /still in use\. Update cancelled/);
-  assert.equal(read(opened), "asked 1\n");
+  assert.equal(read(opened), "asked 1 watched=\n");
   validate(installed, "one");
 });

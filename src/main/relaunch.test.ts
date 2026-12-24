@@ -205,7 +205,7 @@ describe("building a branch", () => {
     const root = tempDir();
     // Files can be made but nothing written to them, as on a full disk.
     const command = `import(${JSON.stringify(join(import.meta.dirname, "relaunch.ts"))}).then(m => { try { m.lockRunFolder(${JSON.stringify(root)}); } catch (err) { console.log(err.code); } })`;
-    const out = execFileSync("/bin/sh", ["-c", 'ulimit -f 0; "$0" --eval "$1"', join(repoRoot, "node_modules/.bin/tsx"), command], { cwd: repoRoot, encoding: "utf8" });
+    const out = execFileSync("/bin/sh", ["-c", 'ulimit -f 0; "$0" --import tsx --input-type=module --eval "$1"', process.execPath, command], { cwd: repoRoot, encoding: "utf8" });
     expect(out.trim()).toBe("EFBIG");
     expect(existsSync(join(root, "build.lock"))).toBe(false);
   });

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { findInstallation, identity, matchesPath } from "../scripts/mac-app.mjs";
-import { handoffValidator, publish, replace } from "../scripts/mac-update.mjs";
+import { handoffValidator, launchEnv, publish, replace } from "../scripts/mac-update.mjs";
 
 // No macOS commands or application processes. Only the renames are real.
 function fixture(t, name = "Nimis.app") {
@@ -258,4 +258,11 @@ test("older signed builds still launch from the lowercase path their updater req
   await f.run({ open: (_, app) => assert.equal(app, legacy) });
   assert.equal(findInstallation([f.dir]), legacy);
   assert.equal(identity(legacy), f.candidate);
+});
+
+test("only a new version that could be replaced is told it's watched", () => {
+  const env = (fallback, commit) => launchEnv({ runRoot: "/run", id: "asked", fallback, commit });
+  assert.deepEqual(env(false, "abc"), { NIMIS_RUN_DIR: "/run", NIMIS_LAUNCH_ID: "asked", NIMIS_LAUNCH_FELL_BACK: "0", NIMIS_LAUNCH_WATCHED: "1" });
+  assert.deepEqual(env(true, "abc"), { NIMIS_RUN_DIR: "/run", NIMIS_LAUNCH_ID: "asked", NIMIS_LAUNCH_FELL_BACK: "1" });
+  assert.deepEqual(env(false, ""), { NIMIS_RUN_DIR: "/run", NIMIS_LAUNCH_ID: "asked", NIMIS_LAUNCH_FELL_BACK: "0" });
 });

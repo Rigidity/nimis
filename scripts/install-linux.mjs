@@ -2,7 +2,7 @@
 // plain Node, outside the app being replaced. "install" only publishes a first install. "prepare"
 // stages and checks the approved build, then returns before the caller quits.
 import { identity } from "./mac-app.mjs";
-import { publish, replace } from "./mac-update.mjs";
+import { launchEnv, publish, replace } from "./mac-update.mjs";
 import { appImage, desktopEntry, validate } from "./linux-app.mjs";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
@@ -73,7 +73,7 @@ let child;
 function open(fallback, dir) {
   child = spawn(appImage(dir), [], {
     cwd: root, detached: true, stdio: ["ignore", "inherit", "inherit"],
-    env: { ...process.env, NIMIS_RUN_DIR: runRoot, NIMIS_LAUNCH_WATCHED: "1", NIMIS_LAUNCH_ID: id, NIMIS_LAUNCH_FELL_BACK: fallback ? "1" : "0" },
+    env: { ...process.env, ...launchEnv({ runRoot, id, fallback, commit }) },
   });
   child.on("error", error => console.error(error));
   child.unref();

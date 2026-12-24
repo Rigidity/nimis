@@ -2,7 +2,7 @@
 // publishes a first install. "prepare" returns before the caller quits.
 import { bundleId, buildSeal, configuredSigner, signApproved, verifySigner } from "./mac-signing.mjs";
 import { appName, findInstallation, identity, matchesPath } from "./mac-app.mjs";
-import { publish, replace, handoffValidator } from "./mac-update.mjs";
+import { launchEnv, publish, replace, handoffValidator } from "./mac-update.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import { accessSync, constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -52,8 +52,7 @@ const alive = pid => {
 };
 
 function open(fallback, app) {
-  const env = { NIMIS_RUN_DIR: root, NIMIS_LAUNCH_WATCHED: "1", NIMIS_LAUNCH_ID: id,
-    NIMIS_LAUNCH_FELL_BACK: fallback ? "1" : "0", ...(smoke ? { NIMIS_SMOKE_DIR: smoke } : {}) };
+  const env = { ...launchEnv({ runRoot: root, id, fallback, commit }), ...(smoke ? { NIMIS_SMOKE_DIR: smoke } : {}) };
   const args = Object.entries(env).flatMap(([key, value]) => ["--env", key + "=" + value]);
   run("/usr/bin/open", "-n", ...args, app, "--args", token);
 }
