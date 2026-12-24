@@ -72,15 +72,29 @@ export function useNow(active: boolean, intervalMs = 1000): number {
   return now;
 }
 
-/** A clock time, as a chat row shows when it happened: "3:42 PM". */
-export function timeOfDay(ms: number): string {
-  return new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+/**
+ * Formats with a formatter kept between calls: making one takes far longer than using it, and an open
+ * chat formats every row's time as each event comes in. A new one is made when the computer changes
+ * time zone, since a formatter keeps the zone it was made in.
+ */
+function dateFormat(options: Intl.DateTimeFormatOptions): (ms: number) => string {
+  let offset: number | undefined;
+  let format: Intl.DateTimeFormat;
+  return (ms) => {
+    const now = new Date().getTimezoneOffset();
+    if (now !== offset) {
+      offset = now;
+      format = new Intl.DateTimeFormat(undefined, options);
+    }
+    return format.format(ms);
+  };
 }
 
+/** A clock time, as a chat row shows when it happened: "3:42 PM". */
+export const timeOfDay = dateFormat({ hour: "numeric", minute: "2-digit" });
+
 /** The full date and time, for a hover title: "Friday, December 18, 2026 at 3:42:10 PM". */
-export function fullDateTime(ms: number): string {
-  return new Date(ms).toLocaleString(undefined, { dateStyle: "full", timeStyle: "medium" });
-}
+export const fullDateTime = dateFormat({ dateStyle: "full", timeStyle: "medium" });
 
 function startOfDay(ms: number): number {
   const d = new Date(ms);
