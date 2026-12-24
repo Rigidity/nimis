@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { fstatSync, mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { type IncomingMessage, request } from "node:http";
 import { createConnection } from "node:net";
 import { networkInterfaces } from "node:os";
@@ -1324,14 +1324,23 @@ describe("serveStatic", () => {
 
   it("closes the file when the page goes away partway", async () => {
     const root = tempDir();
-    writeFileSync(join(root, "big.bin"), Buffer.alloc(32 * 1024 * 1024));
+    const file = join(root, "big.bin");
+    writeFileSync(file, Buffer.alloc(32 * 1024 * 1024));
+    const { ino } = statSync(file);
     const { createServer: createHttp, get } = await import("node:http");
     const server = createHttp(serveStatic(root));
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     const { port } = server.address() as { port: number };
-    const open = () => readdirSync("/dev/fd").length;
+    // Only this file's: earlier tests' files and connections may still be closing.
+    const open = () =>
+      readdirSync("/dev/fd").filter((fd) => {
+        try {
+          return fstatSync(Number(fd)).ino === ino;
+        } catch {
+          return false;
+        }
+      }).length;
     try {
-      const before = open();
       for (let i = 0; i < 10; i++) {
         // Takes the first piece of it, then hangs up.
         await new Promise<void>((done) => {
@@ -1340,7 +1349,7 @@ describe("serveStatic", () => {
           req.on("close", done);
         });
       }
-      await waitFor(() => open() < before + 5, "the files to be closed");
+      await waitFor(() => open() === 0, "the files to be closed");
     } finally {
       server.closeAllConnections();
       server.close();
