@@ -16,6 +16,7 @@ import {
   toolResultImages,
 } from "@shared/types";
 import { type ProviderId, providerLabel } from "@shared/providers";
+import { isAgentTool } from "@shared/tools";
 import { sameDay } from "./time";
 import { inputSummary, type InputOrigin } from "./turnTrigger";
 
@@ -27,8 +28,8 @@ export type ToolItem = {
   id: string;
   name: string;
   input: unknown;
-  /** `images` are what the tool returned to look at, e.g. a browser screenshot. */
-  result?: { text: string; images: ToolImage[]; isError: boolean };
+  /** `images` are what the tool returned to look at, e.g. a browser screenshot. `leftOut`: its text isn't here yet, and which event has it. */
+  result?: { text: string; images: ToolImage[]; isError: boolean; leftOut?: { seq: number } };
   /** The user, or the bypassAsks setting, denied this call. */
   denied: boolean;
   /** The bypassAsks setting answered this call's safety check without asking the user. */
@@ -85,11 +86,6 @@ export type Item = { at?: number } & (
       label: string;
       durationMs: number;
     });
-
-/** The tools that start a sub-agent: "Agent", called "Task" by older Claude Code versions. */
-export function isAgentTool(name: string): boolean {
-  return name === "Agent" || name === "Task";
-}
 
 /** How a sub-agent ended, as its task's events (or its tool call's result) report it. */
 export type SubagentEnd = "completed" | "failed" | "stopped";
@@ -409,7 +405,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         });
         for (const result of event.results) {
           const tool = tools.get(result.toolId);
-          if (tool) tool.result = { text: result.text, images: toolResultImages(result, threadId), isError: result.isError };
+          if (tool) tool.result = { text: result.text, images: toolResultImages(result, threadId), isError: result.isError, ...(result.leftOut && { leftOut: { seq } }) };
           const started = agents.get(result.toolId);
           if (!started) continue;
           if (result.subagent?.launched) {

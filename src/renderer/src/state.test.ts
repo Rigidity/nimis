@@ -1,5 +1,5 @@
 import { autoReadAllowed } from "@shared/attention";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { Project, Thread } from "@shared/types";
 import { showError } from "./errors";
 import { drafts } from "./drafts";
@@ -7,15 +7,20 @@ import { loadHostPlatform } from "./hostPlatform";
 import { localWindow } from "./localWindow";
 import { useAssistantTracking, useBackendState, useLiveTasks, useThreadEvents, useThreadQueue } from "./state";
 
-// Run one mount and inspect state again after promise jobs drain. The actual
+// Mount once and inspect state again after promise jobs drain. The actual
 // subscription, event handlers, snapshot reads and pruning run unchanged.
 const hooks = vi.hoisted(() => ({
-  values: [] as unknown[], index: 0, mounted: false, cleanup: [] as (() => void)[],
+  values: [] as unknown[], index: 0, mounted: false,
+  effects: [] as { deps: unknown[]; cleanup: () => void }[], effect: 0,
 }));
 vi.mock("react", async importOriginal => ({
   ...await importOriginal<typeof import("react")>(),
-  useEffect(effect: () => () => void) {
-    if (!hooks.mounted) hooks.cleanup.push(effect());
+  useEffect(effect: () => () => void, deps: unknown[]) {
+    const i = hooks.effect++;
+    const before = hooks.effects[i];
+    if (before && deps.every((dep, k) => Object.is(dep, before.deps[k]))) return;
+    before?.cleanup?.();
+    hooks.effects[i] = { deps, cleanup: effect() };
   },
   useState(initial: unknown) {
     const i = hooks.index++;
@@ -24,16 +29,22 @@ vi.mock("react", async importOriginal => ({
       hooks.values[i] = typeof value === "function" ? value(hooks.values[i]) : value;
     }];
   },
-  useRef: (current: unknown) => ({ current }),
-  useCallback: (fn: unknown) => fn,
+  useRef(current: unknown) {
+    const i = hooks.index++;
+    if (!hooks.mounted) hooks.values[i] = { current };
+    return hooks.values[i];
+  },
+  useCallback: (callback: unknown) => callback,
 }));
+const page = vi.hoisted(() => ({ viaHttp: false, collapseToolCalls: "routine" as "none" | "routine" }));
+vi.mock("./httpBridge", async importOriginal => ({ ...await importOriginal<typeof import("./httpBridge")>(), viaHttp: () => page.viaHttp }));
 vi.mock("./errors", async importOriginal => ({ ...await importOriginal<typeof import("./errors")>(), showError: vi.fn() }));
 vi.mock("./hostPlatform", () => ({ loadHostPlatform: vi.fn(async () => {}) }));
 vi.mock("./localWindow", () => ({ localWindow: vi.fn(() => true) }));
 vi.mock("./drafts", () => ({ drafts: { prune: vi.fn(), discardThread: vi.fn() } }));
 
 afterEach(() => {
-  for (const off of hooks.cleanup.splice(0)) off();
+  for (const { cleanup } of hooks.effects.splice(0)) cleanup?.();
   hooks.mounted = false;
   hooks.values.length = 0;
   vi.unstubAllGlobals();
@@ -63,6 +74,7 @@ function mount() {
     getQueue: vi.fn(async (): Promise<unknown> => null),
     getAssistantTracking: vi.fn(async (): Promise<unknown> => ({ checklist: [], paired: [] })),
     getEvents: vi.fn(async (): Promise<unknown> => ({ version: "a", events: [] })),
+    toolOutput: vi.fn(async (): Promise<unknown> => "output"),
     getSettings: async () => ({}),
     updateProject: async () => {},
     reorderProjects: vi.fn(async () => {}),
@@ -72,8 +84,8 @@ function mount() {
   };
   vi.stubGlobal("window", { nimis: api });
   function render() {
-    hooks.index = 0;
-    const state = { ...useBackendState(), queue: useThreadQueue("t"), live: useLiveTasks("t"), assistant: useAssistantTracking("t"), timeline: useThreadEvents("t", showError) };
+    hooks.index = hooks.effect = 0;
+    const state = { ...useBackendState(), queue: useThreadQueue("t"), live: useLiveTasks("t"), assistant: useAssistantTracking("t"), timeline: useThreadEvents("t", showError, page.collapseToolCalls) };
     hooks.mounted = true;
     return state;
   }
@@ -107,6 +119,46 @@ it("says why a thread's history is missing, and offers to try again unless it al
   await drain();
   expect(render().timeline).toMatchObject({ events: [event], missing: null });
   expect(showError).not.toHaveBeenCalled();
+});
+
+it("leaves out old tool output over HTTP, and puts it in the timeline when it's fetched", async () => {
+  onTestFinished(() => void Object.assign(page, { viaHttp: false, collapseToolCalls: "routine" }));
+  const first = { version: null, seq: 0, count: 0 };
+  const event = (result: object, seq = 1) => ({ threadId: "t", seq, at: 1, event: { kind: "tool-results", results: [{ toolId: "a", isError: false, ...result }] } });
+  const other = event({ text: "", leftOut: true }, 2);
+  page.viaHttp = true;
+  const { api, render, emit } = mount();
+  api.getEvents.mockResolvedValueOnce({ version: "a", events: [event({ text: "", leftOut: true }), other] });
+  const { loadOutput } = render().timeline;
+  await drain();
+  expect(api.getEvents.mock.calls).toEqual([["t", { ...first, leaveOutOldOutput: true }]]);
+  api.toolOutput.mockRejectedValueOnce(new Error("offline"));
+  await expect(loadOutput(1, "a")).rejects.toThrow("offline");
+  await loadOutput(1, "a");
+  expect(api.toolOutput).toHaveBeenCalledWith("t", 1, "a");
+  expect(render().timeline.events).toEqual([event({ text: "output" }), other]);
+  // Every card shows its output now, so it's all loaded, and stays when that changes back.
+  api.getEvents.mockClear();
+  api.getEvents.mockResolvedValue({ version: "a", events: [event({ text: "all of it" }), event({ text: "all of it" }, 2)] });
+  page.collapseToolCalls = "none";
+  expect(render().timeline).toMatchObject({ events: [event({ text: "output" }), other], loaded: true });
+  await drain();
+  const all = { version: null, seq: 2, count: 2 };
+  expect(api.getEvents.mock.calls).toEqual([["t", all]]);
+  page.collapseToolCalls = "routine";
+  expect(render().timeline).toMatchObject({ events: [event({ text: "all of it" }), event({ text: "all of it" }, 2)], loaded: true });
+  emit({ type: "resync" });
+  await drain();
+  expect(api.getEvents.mock.calls).toEqual([["t", all], ["t", { ...all, version: "a" }]]);
+});
+
+it("loads a thread once, with all tool output, when every card shows it", async () => {
+  onTestFinished(() => void Object.assign(page, { viaHttp: false, collapseToolCalls: "routine" }));
+  Object.assign(page, { viaHttp: true, collapseToolCalls: "none" });
+  const { api, render } = mount();
+  render();
+  await drain();
+  expect(api.getEvents.mock.calls).toEqual([["t", { version: null, seq: 0, count: 0 }]]);
 });
 
 it("asks which system runs Nimis on startup, and again after a resync in case that failed", () => {

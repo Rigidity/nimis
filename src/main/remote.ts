@@ -177,6 +177,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   getEvents: "id",
   searchThreads: true,
   toolImage: "id",
+  toolOutput: "id",
   addLink: "id",
   removeLink: "id",
   setLinkRole: "id",

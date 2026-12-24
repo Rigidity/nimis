@@ -658,6 +658,8 @@ export interface ToolResult {
   toolId: string;
   /** Its text; "[image]" stands for an image that can't be shown. */
   text: string;
+  /** Its text is only in the answer to NimisApi.toolOutput; `text` is empty. Never stored. */
+  leftOut?: true;
   images?: StoredImage[];
   isError: boolean;
   /**
@@ -927,6 +929,8 @@ export interface EventsHeld {
   version: string | null;
   seq: number;
   count: number;
+  /** Longer output of older tool calls may be left out (see ToolResult.leftOut). */
+  leaveOutOldOutput?: true;
 }
 
 /** The events a page lacks, or all of them if its copy can't be shown to match. */
@@ -2395,6 +2399,8 @@ export interface NimisApi {
    * "file") or one attached to a message. Null if it's gone.
    */
   toolImage(threadId: string, name: string): Promise<string | null>;
+  /** The text a tool call returned, stored in the thread's event `seq`. */
+  toolOutput(threadId: string, seq: number, toolId: string): Promise<string>;
   /**
    * Links an issue, PR or ticket to a thread: a GitHub URL, "owner/repo#12", "#12" (in the project's
    * GitHub repository), a Jira URL or a Jira key. Linking one that was removed brings it back.

@@ -89,6 +89,7 @@ const methods = {
   getEvents: true,
   searchThreads: true,
   toolImage: true,
+  toolOutput: true,
   addLink: true,
   removeLink: true,
   setLinkRole: true,

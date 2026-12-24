@@ -249,6 +249,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     getEvents: (threadId: string, held?: EventsHeld) => (held ? backend.eventsSince(threadId, held) : backend.getEvents(threadId)),
     searchThreads: (query: string) => backend.searchThreads(query),
     toolImage: (threadId: string, name: string) => backend.toolImage(threadId, name),
+    toolOutput: (threadId: string, seq: number, toolId: string) => backend.toolOutput(threadId, seq, toolId),
     addLink: (threadId: string, target: string, role?: LinkRole) => backend.addLink(threadId, target, role, "user"),
     removeLink: (threadId: string, linkId: string) => backend.removeLink(threadId, linkId, "user"),
     setLinkRole: (threadId: string, linkId: string, role: LinkRole) => backend.setLinkRole(threadId, linkId, role, "user"),
