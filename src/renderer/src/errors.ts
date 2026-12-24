@@ -12,5 +12,5 @@ export const UNREACHABLE = "Couldn't reach Nimis. Check your connection.";
 /** One outage fails many requests at once, which share a toast. */
 export function showError(err: unknown) {
   const text = errorText(err);
-  return toast.error(text, text === UNREACHABLE ? { id: "unreachable" } : undefined);
+  return text === UNREACHABLE ? toast.error(text, { id: "unreachable" }) : toast.error(text);
 }

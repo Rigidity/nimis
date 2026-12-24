@@ -12,6 +12,6 @@ it("shows one toast for an outage, and one for each other error", () => {
   showError(new Error("Denied"));
   expect(error.mock.calls).toEqual([
     [UNREACHABLE, { id: "unreachable" }],
-    ["Denied", undefined],
+    ["Denied"],
   ]);
 });
