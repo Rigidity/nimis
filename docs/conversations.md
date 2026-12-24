@@ -116,7 +116,7 @@ Worktrees of Rust projects can each hold many GB of build output while their PRs
 
 Only what Cargo made is deleted: what it put in the `deps`, `build`, `incremental` and `.fingerprint` folders of each profile, in a real folder called `target` with the `CACHEDIR.TAG` Cargo writes. It's recognized by the names Cargo and rustc give things, with a hash in them. Everything else stays, ignored by Git or not:
 
-- Finished programs and libraries, such as `target/debug/app` and `target/release/libapp.a`, but not the programs `cargo test` leaves in `deps`, so you can still launch a build you kept a thread for. On a Mac, crash reports from debug builds then lack line numbers, which are in the compiled files.
+- Finished programs and libraries, such as `target/debug/app` and `target/release/libapp.a`, so you can still launch a build you kept a thread for. Test programs, which Cargo leaves only in `deps`, do go. On a Mac, crash reports from debug builds then lack line numbers, which are in the compiled files.
 - What those may load while they run: every dynamic library Cargo built, such as Bevy's, and everything build scripts wrote. Nimis doesn't work out which ones a program needs, so older versions stay too. Only the libraries of procedural macros go, since just the compiler loads them.
 - `target/doc`, `target/package`, `target/tmp` and `examples` folders, and any screenshots, logs or reports in `target`, even next to what Cargo put in `deps`, where tests save files by default.
 - `node_modules` and other tools' output. Installing dependencies again can need the network or credentials, and people edit files in there.
