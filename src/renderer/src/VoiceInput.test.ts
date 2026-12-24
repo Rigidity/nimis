@@ -119,6 +119,10 @@ it("puts dictated text at the caret, or after a draft nobody has been in yet", (
   current.setSelectionRange(0, 0);
   boxEntered(current);
   expect(current.selectionStart).toBe(0);
+  // Text dragged in has its place before the focus comes.
+  const dropped = box(4, { entered: false }).current;
+  boxEntered(dropped);
+  expect(dropped.selectionStart).toBe(4);
 });
 
 it("keeps only the dictated text when it arrives while the message is being sent", () => {
