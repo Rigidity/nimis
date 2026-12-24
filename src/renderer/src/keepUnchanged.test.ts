@@ -37,6 +37,18 @@ it("matches items by id when some are added, removed or moved", () => {
   expect(keepUnchanged(old, { ...make(), threads: make().threads.slice(0, 1) }).threads).toHaveLength(1);
 });
 
+it("matches items that share an id by position, as linked Macs do", () => {
+  const peers = () => ["x", "y", "z"].map((device) => ({ id: "this-mac", device, threads: [{ id: `${device}1`, title: "T" }] }));
+  const old = peers();
+  expect(keepUnchanged(old, peers())).toBe(old);
+  const next = peers();
+  next[1].threads[0].title = "Renamed";
+  const kept = keepUnchanged(old, next);
+  expect(kept[0]).toBe(old[0]);
+  expect(kept[1]).toEqual({ id: "this-mac", device: "y", threads: [{ id: "y1", title: "Renamed" }] });
+  expect(kept[2]).toBe(old[2]);
+});
+
 it("tells every kind of difference apart", () => {
   const changes: ((s: ReturnType<typeof make>) => void)[] = [
     (s) => (s.online = false),
