@@ -362,6 +362,8 @@ describe("local-only conversations", () => {
     expect(await branches()).toEqual(["test/first", "test/loose"]);
     await backend.deleteThread("first", true);
     expect(store.getThread("first")).toBeUndefined();
+    expect(await branches()).toEqual(["test/loose"]);
+    expect(await backend.pruneMissingWorktrees()).toEqual({ pruned: 1 });
     add("second", true);
     add("other", false);
     insertPrivate(store, { ...row, id: "hidden", projectId: project.id, cwd: join(worktreesDir, "hidden") });

@@ -1,10 +1,10 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { describeInput } from "../renderer/src/turnTrigger";
 import { agentTime } from "./agentTime";
 import { codexInput } from "./codex/events";
 import { homedir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DEFAULT_PROJECT_UPDATES, replyText, type StoredEvent, type Thread, type ThreadEvent } from "@shared/types";
 import { buildItems, currentTurnStart } from "../renderer/src/timelineItems";
@@ -445,8 +445,10 @@ describe("worktree threads", () => {
 
     expect(await t.backend.deleteThread(merged.thread.id, true)).toEqual({ keptBranch: null });
     expect(sh(repo, "branch", "--list", merged.branch!)).toBe("");
-    // The first prune dropped both other registrations. Never delete by remembered
-    // name alone, or warn about unmerged work on a branch that has none.
+    // Only its own registration went.
+    expect(sh(repo, "worktree", "list").split("\n")).toHaveLength(3);
+    // Never delete by remembered name alone, or warn about unmerged work on a branch that has none.
+    sh(repo, "worktree", "prune");
     expect(await t.backend.deleteThread(alreadyPruned.thread.id, true)).toEqual({ keptBranch: null });
     expect(sh(repo, "branch", "--list", alreadyPruned.branch!)).toContain(alreadyPruned.branch!);
     expect(await t.backend.deleteThread(ownWork.thread.id, true)).toEqual({ keptBranch: ownWork.branch });
@@ -2929,6 +2931,37 @@ describe("settling", () => {
     expect(existsSync(thread.worktreePath!)).toBe(false);
     expect(sh(t.repo, "branch", "--list", thread.branch!)).toBe("");
     expect(t.events).toContainEqual({ type: "thread-deleted", threadId: thread.id });
+  });
+
+  it("still holds a thread for uncommitted work, and leaves other worktrees alone, while the folder they're in is missing", async () => {
+    const t = await settlingProject();
+    const [settled, active] = [await worktreeThread(t), await worktreeThread(t)];
+    writeFileSync(join(settled.worktreePath!, "notes.txt"), "not committed\n");
+    writeFileSync(join(active.worktreePath!, "wip.txt"), "staged\n");
+    sh(active.worktreePath!, "add", "wip.txt");
+    await t.backend.settleThread(settled.id);
+    t.advance(3 * DAY);
+    await t.backend.sweepSettled();
+    const held = { cleanupBlocked: expect.stringMatching(/uncommitted changes/) };
+    expect(t.thread(settled.id)).toMatchObject(held);
+    const root = t.backend.getSettings().worktreesDir;
+    renameSync(root, `${root}.away`);
+    t.advance(DAY);
+    await t.backend.sweepSettled();
+    expect(t.thread(settled.id)).toMatchObject(held);
+    // As when it was moved to a disk that's away, with a link left in its place.
+    mkdirSync(dirname(settled.worktreePath!), { recursive: true });
+    symlinkSync(join(root, "elsewhere"), settled.worktreePath!, "dir");
+    t.advance(DAY);
+    await t.backend.sweepSettled();
+    expect(t.thread(settled.id)).toMatchObject(held);
+    rmSync(root, { recursive: true });
+    // Deleting it by hand still works, and leaves the other thread's worktree alone.
+    await t.backend.deleteThread(settled.id, true);
+    expect(t.thread(settled.id)).toBeUndefined();
+    renameSync(`${root}.away`, root);
+    expect(existsSync(join(settled.worktreePath!, "notes.txt"))).toBe(true);
+    expect(sh(active.worktreePath!, "status", "--porcelain")).toContain("A  wip.txt");
   });
 
   it("reads only the threads that are due, since it runs every minute", async () => {
