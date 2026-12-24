@@ -11,7 +11,8 @@ import { cn } from "@/lib/utils";
 import { cancelStaged, inlineBytesOf, pendingUploads, totalProgress, type UploadProgress } from "./attachmentFiles";
 import { UploadProgressLine, useOpenRef } from "./ComposerAttachments";
 import { AttachmentList } from "./Attachments";
-import { editHold, type OpenEdit, queueDraft, queueHint } from "./queueView";
+import { drafts, queueEditKey } from "./drafts";
+import { editHold, keepEdit, keptEdit, type OpenEdit, queueDraft, type QueueEdit, queueHint } from "./queueView";
 import { type DropPlace, moveId } from "./reorder";
 import { useThreadQueue } from "./state";
 import { splitReply } from "@shared/messageRefs";
@@ -27,12 +28,21 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
   const queue = useThreadQueue(threadId);
   /** Names this panel's editor to the backend, so only it can let go of a message it holds. */
   const [editor] = useState(() => crypto.randomUUID());
-  /** The message open in this panel's editor, with its draft. The message it replies to (`quote`) is kept apart from its text. */
-  const [editing, setEditing] = useState<(OpenEdit & { quote: string; text: string; plainNames: number[]; attachments: AttachmentInput[] }) | null>(null);
+  /** The message open in this panel's editor, with its draft and the message as it was (`item`). The message it replies to (`quote`) is kept apart from its text. */
+  const [editing, setEditing] = useState<(OpenEdit & QueueEdit & { item: QueuedMessage; attachments: AttachmentInput[] }) | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
   const [drop, setDrop] = useState<{ id: string; place: DropPlace } | null>(null);
   const items = queue?.items ?? [];
   const release = (id: string) => window.nimis.updateQueuedMessage(id, { editor, editing: false });
+
+  // Unsaved text is kept, but not attachments (see drafts.ts), so reopening the editor finds it.
+  useEffect(() => {
+    if (editing) drafts.save(queueEditKey(threadId, editing.id), { text: keepEdit(editing.item, editing) });
+  }, [threadId, editing]);
+  const forgetEdit = (id: string) => void drafts.save(queueEditKey(threadId, id), { text: "" });
+  useEffect(() => {
+    if (queue) drafts.pruneQueueEdits(threadId, queue.items.map((m) => m.id));
+  }, [threadId, queue]);
 
   // The editor holds its message back; leaving the thread or closing the window lets it go as it was.
   const editingRef = useRef(editing);
@@ -77,7 +87,8 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
   const startEditing = (m: QueuedMessage) => {
     // One editor at a time: opening another lets the first go as it was.
     if (editing && editing.id !== m.id) run(release(editing.id));
-    setEditing({ id: m.id, ...queueDraft(m), attachments: m.attachments, claimed: false, openedWith: queue });
+    const kept = keptEdit(m, drafts.get(queueEditKey(threadId, m.id)));
+    setEditing({ id: m.id, item: m, ...(kept ?? queueDraft(m)), attachments: m.attachments, claimed: false, openedWith: queue });
     window.nimis.updateQueuedMessage(m.id, { editor, editing: true }).catch((err: unknown) => {
       setEditing((e) => (e?.id === m.id ? null : e));
       onError(err);
@@ -85,6 +96,7 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
   };
   const cancelEditing = () => {
     if (!editing) return;
+    forgetEdit(editing.id);
     run(release(editing.id));
     setEditing(null);
   };
@@ -94,7 +106,10 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
     const { id } = editing;
     const message = joinMessage([editing.quote, editing]);
     window.nimis.updateQueuedMessage(id, { editor, text: message.text, plainNames: message.plainNames ?? [], attachments: editing.attachments }).then(
-      () => setEditing((e) => (e?.id === id ? null : e)),
+      () => {
+        forgetEdit(id);
+        setEditing((e) => (e?.id === id ? null : e));
+      },
       onError,
     );
   };
@@ -205,6 +220,14 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
                       <Pencil className="size-3" /> Being edited in another window, so it's held.
                       <Button size="xs" variant="link" className="h-auto p-0 text-xs" onClick={() => startEditing(m)}>
                         Edit here
+                      </Button>
+                    </p>
+                  )}
+                  {m.editor === null && !m.sending && keptEdit(m, drafts.get(queueEditKey(threadId, m.id))) && (
+                    <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                      <Pencil className="size-3" /> You have an unsaved edit.
+                      <Button size="xs" variant="link" className="h-auto p-0 text-xs" onClick={() => startEditing(m)}>
+                        Continue editing
                       </Button>
                     </p>
                   )}

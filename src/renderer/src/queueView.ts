@@ -45,3 +45,24 @@ export function queueDraft(item: QueuedMessage) {
   const names = item.origin?.plainNames ?? (item.fromUser ? [] : plainNames(item.text));
   return { quote: block, text, plainNames: names.filter(pos => pos >= offset).map(pos => pos - offset) };
 }
+
+/** What the queue editor holds, attachments aside. */
+export type QueueEdit = ReturnType<typeof queueDraft>;
+
+/** The unsaved edit of `item`, to keep in the drafts; "" when its text hasn't changed. */
+export function keepEdit(item: QueuedMessage, { quote, text, plainNames }: QueueEdit): string {
+  const was = queueDraft(item);
+  return quote === was.quote && text === was.text ? "" : JSON.stringify({ original: item.text, quote, text, plainNames });
+}
+
+/** The unsaved edit `kept` for `item`, or null with none, or when the message has been changed since. */
+export function keptEdit(item: QueuedMessage, kept: string): QueueEdit | null {
+  if (!kept) return null;
+  try {
+    const { original, quote, text, plainNames } = JSON.parse(kept);
+    if (original !== item.text || typeof quote !== "string" || typeof text !== "string" || !Array.isArray(plainNames)) return null;
+    return { quote, text, plainNames };
+  } catch {
+    return null;
+  }
+}
