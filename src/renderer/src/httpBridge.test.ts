@@ -236,3 +236,24 @@ it("drops its background image and pairs again when nimis says it's unpaired", a
     vi.unstubAllGlobals();
   }
 });
+
+it("says a send may have gone through when its answer is lost, but not when it's refused", async () => {
+  const post = vi.fn(async (): Promise<Response> => { throw new TypeError("Failed to fetch"); });
+  vi.stubGlobal("window", {});
+  vi.stubGlobal("fetch", post);
+  vi.stubGlobal("EventSource", FakeStream);
+  try {
+    installHttpBridge();
+    const api = window.nimis;
+    await expect(api.sendMessage("t", "hello")).rejects.toThrow("Delivery unconfirmed. Check the thread before sending again.");
+    await expect(api.createThread({} as never)).rejects.toThrow("Couldn't confirm the thread started.");
+    await expect(api.listProjects()).rejects.toThrow("Failed to fetch");
+    // Cut off partway through the answer.
+    post.mockResolvedValueOnce(new Response("{", { status: 200 }));
+    await expect(api.sendMessage("t", "hello")).rejects.toThrow("Delivery unconfirmed.");
+    post.mockResolvedValueOnce(Response.json({ error: "The thread was deleted." }, { status: 400 }));
+    await expect(api.sendMessage("t", "hello")).rejects.toThrow("The thread was deleted.");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

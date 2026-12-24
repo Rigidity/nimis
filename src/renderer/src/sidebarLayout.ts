@@ -114,6 +114,14 @@ export function needsLimitedView(p: DesktopState, remote: boolean) {
 export const awaitingDirectory = (p: DesktopState, remote: boolean) =>
   !remote && p.online && !p.directory && !p.error && fullExpected(p);
 
+/**
+ * Which buffer holds what's typed for a linked Mac's threads. That Mac restarting or being offline keeps
+ * it. It's another one, so the old is dropped, once that Mac shares less or more, and none once it ends
+ * the pairing or its thread sharing.
+ */
+export const draftsKey = (p: DesktopState | undefined) =>
+  !p?.trustId || p.peerSharing === "off" ? "" : p.trustId + (p.directory || fullExpected(p) ? "/full" : "/basic");
+
 /** A Mac sharing full history with this one. */
 const fullExpected = (p: DesktopState) =>
   (p.peerSharing === "view" || p.peerSharing === "control") && p.features.includes("threads/1");

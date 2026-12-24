@@ -2,7 +2,7 @@ import { insertAt } from "@shared/templates";
 import { insertTranscript } from "./voice";
 import { NO_PROJECT } from "@shared/types";
 import { describe, expect, it } from "vitest";
-import { draftChoices, readDraft, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DRAFT_PREFIX, DraftStore, forkDraftKey, newThreadDraftKey, queueEditKey, replyDraftKey, sideDraftKey, threadDraftKey } from "./drafts";
+import { draftChoices, readDraft, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DRAFT_PREFIX, DraftStore, forkDraftKey, newThreadDraftKey, queueEditKey, quotesDraftKey, replyDraftKey, sideDraftKey, threadDraftKey } from "./drafts";
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const items = new Map(Object.entries(initial));
@@ -172,13 +172,15 @@ describe("DraftStore", () => {
     store.set(threadDraftKey("gone"), "b");
     store.set(replyDraftKey("gone"), "q");
     store.set(replyDraftKey("live"), "q");
+    store.set(quotesDraftKey("gone"), "[]");
+    store.set(quotesDraftKey("live"), "[]");
     store.set(forkDraftKey("gone", 4), "c");
     store.set(forkDraftKey("live", 4), "d");
     store.set(newThreadDraftKey("p-live"), "e");
     store.set(newThreadDraftKey("p-gone"), "f");
     store.set("role:" + newThreadDraftKey("p-gone"), "r:1");
     store.prune(new Set(["live"]), new Set(["p-live"]));
-    expect([...storage.items.keys()].sort()).toEqual([DRAFT_PREFIX + "fork:live:4", DRAFT_PREFIX + "new:p-live", DRAFT_PREFIX + "reply:thread:live", DRAFT_PREFIX + "thread:live", "unrelated"]);
+    expect([...storage.items.keys()].sort()).toEqual([DRAFT_PREFIX + "fork:live:4", DRAFT_PREFIX + "new:p-live", DRAFT_PREFIX + "quotes:thread:live", DRAFT_PREFIX + "reply:thread:live", DRAFT_PREFIX + "thread:live", "unrelated"]);
     expect(store.get(threadDraftKey("gone"))).toBe("");
     expect(store.get(threadDraftKey("live"))).toBe("a");
   });
@@ -323,4 +325,35 @@ it("keeps unsaved queue edits until their message leaves the queue or the thread
   expect(kept()).toEqual(["", "edit", ""]);
   store.discardThread("t");
   expect(kept()).toEqual(["", "", ""]);
+});
+
+it("adds late text to a draft, but not to a deleted thread's", () => {
+  const storage = memoryStorage();
+  const store = new DraftStore(() => storage);
+  store.addLate(threadDraftKey("t"), "First.");
+  store.addLate(threadDraftKey("t"), "Second.");
+  expect(store.get(threadDraftKey("t"))).toBe("First. Second.");
+  store.discardThread("t");
+  store.addLate(threadDraftKey("t"), "Third.");
+  expect([...storage.items.keys()]).toEqual([]);
+});
+
+it("clears what was sent and keeps what was added to it meanwhile", () => {
+  const store = new DraftStore(() => memoryStorage());
+  const key = threadDraftKey("t");
+  const send = () => {
+    store.set(key, "Sent.");
+    return store.snapshot(key);
+  };
+  store.clearSent(key, send());
+  expect(store.get(key)).toBe("");
+  const sent = send();
+  store.addLate(key, "Dictated.");
+  store.clearSent(key, sent);
+  expect(store.get(key)).toBe("Dictated.");
+  // Changed otherwise, it's a new draft.
+  const old = send();
+  store.set(key, "Something else");
+  store.clearSent(key, old);
+  expect(store.get(key)).toBe("Something else");
 });

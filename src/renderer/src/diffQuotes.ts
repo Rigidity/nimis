@@ -20,6 +20,29 @@ export function quoteBlock(quote: DiffQuote) {
   return withoutMentions(`${quoteLabel(quote)}\n${fence}\n${code}\n${fence}`);
 }
 
+/** The quotes saved in a draft (see quotesDraftKey), or none if they can't be read. */
+export function readQuotes(saved: string): DiffQuote[] {
+  try {
+    const quotes: unknown = JSON.parse(saved || "[]");
+    return Array.isArray(quotes) ? quotes.filter((q) => typeof q?.path === "string" && Array.isArray(q.lines)) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** How quotes are saved in a draft. None leave it empty, so it's dropped. */
+export const saveQuotes = (quotes: readonly DiffQuote[]) => (quotes.length ? JSON.stringify(quotes) : "");
+
+/** The quotes left without `removed`. Of two alike, removing one leaves the other. */
+export function withoutQuotes(quotes: readonly DiffQuote[], removed: readonly DiffQuote[]): DiffQuote[] {
+  const gone = removed.map((quote) => JSON.stringify(quote));
+  return quotes.filter((quote) => {
+    const at = gone.indexOf(JSON.stringify(quote));
+    if (at >= 0) gone.splice(at, 1);
+    return at < 0;
+  });
+}
+
 export function reviewComments(pending: { source: string; quotes: DiffQuote[]; body: string }[]) {
   return joinMessage(["Review comments", ...pending.map(p =>
     joinMessage([p.source, ...p.quotes.map(quoteBlock), { text: p.body }], "\n"))]);

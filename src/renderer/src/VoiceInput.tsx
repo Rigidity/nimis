@@ -9,6 +9,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { PromptInputButton } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
 import { openMicrophone } from "./audio";
+import { drafts } from "./drafts";
 import { errorText, showError } from "./errors";
 import { useModelState } from "./modelState";
 import { player } from "./ReadAloud";
@@ -48,8 +49,8 @@ const NOTHING_HEARD = "Nothing was heard. Check that the right microphone is sel
 /**
  * The composer's microphone: click it (or press the shortcut) to start recording and again to stop,
  * or hold the shortcut and let go to stop. The recording is transcribed on this machine and handed to
- * `onText` for the draft, to edit before sending. Escape drops a recording. Shows nothing when voice
- * input is off in Settings. `context` (the thread or project it's for) lends its names to the
+ * `onText` for the draft, to edit before sending, or added to the draft under `draftKey` if the
+ * composer was left meanwhile. Escape drops a recording. Shows nothing when voice input is off in Settings. `context` (the thread or project it's for) lends its names to the
  * transcription, so they come out spelled right.
  */
 export function VoiceInput({
@@ -57,12 +58,14 @@ export function VoiceInput({
   enabled,
   disabled,
   context,
+  draftKey,
   onText,
 }: {
   assistant?: boolean;
   enabled: boolean;
   disabled?: boolean;
   context?: SpeechContext;
+  draftKey: string;
   onText: (text: string) => void;
 }) {
   const [phase, setPhase] = useState<DictationPhase>("idle");
@@ -76,6 +79,8 @@ export function VoiceInput({
   onTextRef.current = onText;
   const contextRef = useRef(context);
   contextRef.current = context;
+  const draftKeyRef = useRef(draftKey);
+  draftKeyRef.current = draftKey;
 
   /** Lets go of the microphone and stops the meter. Safe to call more than once. */
   const release = (r: Recording) => {
@@ -181,12 +186,12 @@ export function VoiceInput({
       release(r);
       const samples = await decodeRecording(new Blob(r.chunks, { type: recorder.mimeType }));
       if (!samples || isSilent(samples)) return void toast(NOTHING_HEARD);
-      if (!mounted.current) return;
       const audio = encodePcm16(samples);
       const text = await window.nimis.transcribe(audio, contextRef.current);
-      if (!mounted.current) return;
       if (!text) return void toast(NOTHING_HEARD);
-      onTextRef.current(text);
+      // What was said is kept with the unsent message, for when its composer is opened again.
+      if (mounted.current) onTextRef.current(text);
+      else drafts.addLate(draftKeyRef.current, text);
     } catch (err) {
       showError(err);
     } finally {
@@ -197,7 +202,7 @@ export function VoiceInput({
     }
   };
 
-  // Leaving the composer drops a recording and lets go of the microphone.
+  // Leaving the composer drops a recording in progress and lets go of the microphone.
   useLayoutEffect(() => {
     mounted.current = true;
     return () => {

@@ -1,5 +1,5 @@
 import { autoReadAllowed } from "@shared/attention";
-import { ASSISTANT_ORDER, foldedMacs, linkedNeeds, machines, macSection, ordered, remoteClient, searchMacs, sectionNeeds, useLayout, withAssistantOrder } from "./sidebarLayout";
+import { ASSISTANT_ORDER, foldedMacs, linkedNeeds, draftsKey, machines, macSection, ordered, remoteClient, searchMacs, sectionNeeds, useLayout, withAssistantOrder } from "./sidebarLayout";
 import { PrivateThreads } from "./PrivateThreads";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 import { ProjectUpdatesCard } from "./AssistantUpdates";
@@ -219,15 +219,12 @@ export function App() {
   const peers = pair.state?.peers ?? [];
   const peer = view.kind === "peer" ? peers.find(p => p.trustId === view.trustId) : undefined;
   const directory = peer?.directory;
-  // Each peer's in-memory drafts and uncertain sends survive navigation.
+  // Each peer's in-memory drafts and uncertain sends survive navigation, and that computer restarting.
   const buffers = useRef(new Map<string, { drafts: DraftStore; questions: React.ContextType<typeof QuestionDrafts> }>());
-  const bufferKey = [peer?.trustId, directory?.grant].join("/");
+  const bufferKey = draftsKey(peer);
   useEffect(() => {
-    for (const key of buffers.current.keys()) {
-      const [trust, grant] = key.split("/");
-      const host = peers.find(p => p.trustId === trust);
-      if (!host || (host.online && grant !== (host.directory?.grant ?? ""))) buffers.current.delete(key);
-    }
+    const kept = new Set(peers.map(draftsKey));
+    for (const key of buffers.current.keys()) if (!key || !kept.has(key)) buffers.current.delete(key);
   }, [peers]);
   const { drafts: pairedDrafts, questions: pairedQuestions } = useMemo(() => {
     const saved = buffers.current.get(bufferKey);

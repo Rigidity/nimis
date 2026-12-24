@@ -152,7 +152,7 @@ export function NewThread({
   // A fork starts out like the thread it's forked from.
   const parent = fork?.thread;
   // Saved as it's typed (see drafts.ts), so leaving the page or quitting doesn't lose it.
-  const [prompt, setPrompt] = useDraft(draftKey);
+  const [prompt, setPrompt, promptSnapshot] = useDraft(draftKey);
   // Keep the role reference separate from free text. A restored draft with a stale role must
   // be reselected or explicitly detached before sending, never silently run unrestricted.
   const selectionKey = "role:" + draftKey;
@@ -274,9 +274,10 @@ export function NewThread({
         ...(issue && { links: [{ target: issue, role: "implementing" as const }] }),
       })));
       // Unless it was changed while the thread was being made (from this page opened again): that's a new draft.
-      if (drafts.get(draftKey) === prompt && drafts.get(selectionKey) === selection) {
-        setPrompt("");
-        if (selection) saveRole("");
+      // Dictation that arrived meanwhile stays in the draft.
+      if (drafts.get(selectionKey) === selection) {
+        drafts.clearSent(draftKey, promptSnapshot);
+        if (selection && !drafts.get(draftKey)) saveRole("");
       }
       if (created) onCreated(created, pageOpen(draftKey));
     } catch (err) {
@@ -372,7 +373,7 @@ export function NewThread({
               />
             </PromptInputTools>
             <div className="ml-auto flex min-w-0 items-center gap-1">
-              <VoiceInput enabled={settings.voiceModel !== "off"} disabled={submitting} context={{ projectId: project.id }} onText={insertIntoDraft(promptRef, prompt, setPrompt)} />
+              <VoiceInput enabled={settings.voiceModel !== "off"} disabled={submitting} context={{ projectId: project.id }} draftKey={draftKey} onText={insertIntoDraft(promptRef, prompt, setPrompt)} />
               <TemplateMenu templates={offered} onPick={applyTemplate} onManage={onManageTemplates} returnFocus={focusPrompt} disabled={submitting || !templatesLoaded} />
               <AttachButton disabled={submitting} />
               <PromptInputSubmit
