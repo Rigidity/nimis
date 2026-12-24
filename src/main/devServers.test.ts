@@ -160,8 +160,11 @@ describe("DevServerWatch stopping", () => {
       watch.wake();
       expect(looks).toBe(before + 1);
       // Woken again and again, as by a run of tool calls, it looks no more often than usual.
-      for (let i = 0; i < 100; i++) watch.wake();
-      expect(looks).toBe(before + 1);
+      for (let i = 0; i < 300; i++) {
+        await vi.advanceTimersByTimeAsync(100);
+        watch.wake();
+      }
+      expect(looks - before).toBeLessThanOrEqual(1 + 30_000 / DEV_SERVER_POLL_MS);
       expect(await during(30_000)).toBe(30_000 / DEV_SERVER_POLL_MS);
       watch.stop();
       await vi.advanceTimersByTimeAsync(DEV_SERVER_POLL_MS);

@@ -47,8 +47,8 @@ export function BuildOutputCard({ threads, onOpenThread, onCleared }: { threads:
       (err) => id === latest.current && setError(errorText(err)),
     );
   }, []);
-  // Whether a thread can be cleared changes as it starts and stops working, and with what doesn't show here, such as a server.
-  const states = threads.map((t) => `${t.id}:${t.status}:${t.worktreePath}`).join();
+  // Whether a thread can be cleared changes as it starts and stops working, with its servers, and with what doesn't show here.
+  const states = threads.map((t) => `${t.id}:${t.status}:${t.worktreePath}:${t.listeningPorts}`).join();
   useEffect(() => {
     ask();
     return () => void latest.current++;
