@@ -108,7 +108,7 @@ export interface WatchDeliveryHost {
   /** Whether nimis has the thread resolve the PR's conflict itself. */
   handlesConflict(thread: Thread, link: ThreadLink): boolean;
   /**
-   * The GitHub links (lowercase refs) GitHub hasn't answered about since a reopening, for a worker or for one watch ("worker:watcher").
+   * The issues and PRs (lowercase refs) GitHub hasn't answered about since a reopening, for a worker or for one watch ("worker:watcher").
    * "conflict:" before one means only whether it conflicts is still unknown.
    */
   unchecked(key: string): ReadonlySet<string> | undefined;

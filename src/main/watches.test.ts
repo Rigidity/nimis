@@ -2154,7 +2154,7 @@ describe("watch news delivery", () => {
     await t.backend.updateSettings({ usageStopPercent: null });
     vi.advanceTimersByTime(4000);
     expect(t.queued(t.self)).toEqual(queue);
-    expect(t.backend.getQueue(t.self).paused).not.toBeNull();
+    expect(t.backend.getQueue(t.self).paused).toBe("stopped");
     expect(t.notes(t.self)).toEqual([]);
   });
 
