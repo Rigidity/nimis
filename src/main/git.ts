@@ -208,10 +208,8 @@ interface OutputOptions {
 /** Runs git and returns its output untrimmed (file names can end in spaces). Rejects on a nonzero exit unless it's in `ok`. */
 async function gitOutput(cwd: string, args: string[], options: OutputOptions = {}): Promise<string> {
   const env = options.env ? { ...process.env, ...options.env } : undefined;
-  const read = async (git?: string) => (await run(args, { cwd, env, maxBuffer: options.maxChars ?? 64 * 1024 * 1024 }, undefined, git)).stdout;
   try {
-    // That git can go while nimis runs, as an update does with it. (So can `cwd`, which fails the same way again.)
-    return await read(await gitForReading()).catch((err) => (err.code === "ENOENT" ? read() : Promise.reject(err)));
+    return (await run(args, { cwd, env, maxBuffer: options.maxChars ?? 64 * 1024 * 1024 }, undefined, await gitForReading())).stdout;
   } catch (err) {
     const e = err as { code?: unknown; stdout?: string };
     if (typeof e.stdout === "string" && options.maxChars && e.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return e.stdout + TOO_LONG;
