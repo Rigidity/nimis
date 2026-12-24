@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { legacyPair } from "../test/legacyPair";
 import { feedSdk } from "../test/sdkEvents";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import type Bonjour from "bonjour-service";
 import { randomUUID } from "node:crypto";
@@ -1534,6 +1534,101 @@ it("steers and interrupts a running paired thread, holds news for a snoozed watc
   a.store.updateThread(lead.id, { snoozedUntil: null });
   await x.poll();
   await waitFor(() => news().length === 1, "news after waking");
+});
+
+describe("news after a watcher stops a paired thread", () => {
+  const scene = async () => {
+    const { a, b, x, sessions, hold } = await setup();
+    const { call, inbox } = await pairedLead(a, sessions);
+    hold.b = true;
+    const { id } = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "first", fromUser: true });
+    await waitFor(() => b.statusOf(id) === "running", "worker running");
+    await x.poll();
+    expect(await call("watch_thread", { threadId: id, events: ["finished", "stopped"] })).toMatchObject({ error: false });
+    const end = async (ok: boolean) => {
+      feedSdk(b.backend, id, ok ? { type: "result", subtype: "success", is_error: false } : { type: "result", subtype: "error_during_execution", is_error: true });
+      await waitFor(() => b.statusOf(id) === "idle", "turn over");
+    };
+    const send = async (text: string) => {
+      expect(await call("send_message", { threadId: id, text })).toMatchObject({ error: false });
+      await waitFor(() => b.statusOf(id) === "running", "working on " + text);
+    };
+    const news = () => inbox().flatMap((t) => t.split("\n")).filter((t) => t.includes("Watched thread " + id)).length;
+    const stop = () => call("interrupt_thread", { threadId: id });
+    return { b, x, end, send, news, stop, call, id };
+  };
+
+  it.each([true, false])("leaves out the stop itself but reports the work after it (stop seen by a poll: %s)", async (seen) => {
+    const t = await scene();
+    expect(await t.stop()).toEqual({ error: false, text: "Stopped its current turn." });
+    await t.end(false);
+    if (seen) await t.x.poll();
+    expect(t.news()).toBe(0);
+    await t.send("second");
+    if (!seen) expect(await t.call("watch_thread", { threadId: t.id, events: ["finished", "stopped"] })).toMatchObject({ error: false });
+    await t.x.poll();
+    await t.end(true);
+    await t.x.poll();
+    await waitFor(() => t.news() === 1, "news of the second turn");
+    // Stopped again, the second turn's report doesn't hide or repeat anything.
+    await t.send("third");
+    await t.x.poll();
+    await t.stop();
+    await t.end(false);
+    await t.x.poll();
+    expect(t.news()).toBe(1);
+  });
+
+  it("still knows of its stop after a second one that found nothing to stop", async () => {
+    const t = await scene();
+    await t.stop();
+    await t.end(false);
+    expect((await t.stop()).text).not.toBe("Stopped its current turn.");
+    await t.x.poll();
+    expect(t.news()).toBe(0);
+  });
+
+  it.each([true, false])("reports the turn if the stop failed (certain it never got there: %s)", async (certain) => {
+    const t = await scene();
+    const wire = t.x.transport;
+    t.x.transport = async () => {
+      throw certain ? Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED", syscall: "connect" }) : new Error("timed out");
+    };
+    const failed = await t.stop();
+    expect(failed.error).toBe(true);
+    expect(/outcome is unknown/.test(failed.text)).toBe(!certain);
+    t.x.transport = wire;
+    await t.end(true);
+    await t.x.poll();
+    await waitFor(() => t.news() === 1, "news of the turn");
+  });
+
+  it("reports background work that outlived the stop, once it ends", async () => {
+    const t = await scene();
+    const task = { type: "system", task_id: "dev", tool_use_id: "call" };
+    feedSdk(t.b.backend, t.id, { ...task, subtype: "task_started", description: "test", task_type: "local_bash", is_backgrounded: true });
+    await t.stop();
+    await t.end(false);
+    await t.x.poll();
+    expect(t.news()).toBe(0);
+    feedSdk(t.b.backend, t.id, { ...task, subtype: "task_updated", patch: { status: "completed", end_time: Date.now() } });
+    feedSdk(t.b.backend, t.id, { ...task, subtype: "task_notification", status: "completed", output_file: "", summary: "done" });
+    if (t.b.statusOf(t.id) === "running") await t.end(true);
+    await waitFor(() => !t.b.backend.liveTasks()[t.id] && t.b.statusOf(t.id) === "idle", "the command's end");
+    await t.x.poll();
+    await waitFor(() => t.news() === 1, "news of its end");
+  });
+
+  it("doesn't count a message held for the thread's resume as part of the stopped turn", async () => {
+    const t = await scene();
+    const before = t.b.backend.inputBeforeStop(t.id)!;
+    expect(before).toBe(t.b.backend.watchInputs(t.id).latest);
+    t.b.backend["resumes"].set(t.id, { held: [] });
+    t.b.backend.sendMessage(t.id, "while it resumes");
+    expect(t.b.backend.watchInputs(t.id).latest).toBeGreaterThan(before);
+    expect(t.b.backend.inputBeforeStop(t.id)).toBe(t.b.backend.watchInputs(t.id).latest! - 1);
+    t.b.backend["resumes"].delete(t.id);
+  });
 });
 
 it("refuses paired agents on view-only legacy pairs on both sides", async () => {

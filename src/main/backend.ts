@@ -1043,6 +1043,13 @@ export class Backend {
     return { latest, onWatchNews: !!onWatchNews, ...(routine && { routine: route.paired!.key }) };
   }
 
+  /** The latest input the turn being stopped can have had. Messages held for a thread's resume get a turn after the stop. */
+  inputBeforeStop(threadId: string): number | undefined {
+    const held = this.resumes.get(threadId)?.held[0];
+    const seq = held && this.store.userMessage(threadId, held.uuid)?.seq;
+    return seq === undefined ? this.watchInputs(threadId).latest : seq - 1;
+  }
+
   desktopReport(id: string, text: string) {
     try {
       this.desktopCaller(id, true);
