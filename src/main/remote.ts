@@ -71,6 +71,12 @@ const MAX_FORM_BODY = 4 * 1024;
 const SEEN_EVERY_MS = 60_000;
 /** Proxies (tailscale serve) and phones drop connections that are silent for long. */
 const KEEPALIVE_MS = 25_000;
+/**
+ * How much may wait for a device that has stopped reading its events (a phone asleep, a lost connection)
+ * before its stream is dropped. Back again, it reconnects and loads everything afresh, which by then is
+ * less than what was waiting.
+ */
+export const MAX_UNREAD_EVENTS = 16 * 1024 * 1024;
 /** How long closing waits for replies still being worked on before cutting their connections. */
 const CLOSE_GRACE_MS = 1_000;
 /** How often to look again for a Tailscale address that wasn't there (Tailscale still starting after a reboot). */
@@ -589,7 +595,14 @@ export class RemoteAccess {
   }
 
   private writeTo(res: ServerResponse, data: string): void {
-    if (!res.writableEnded && !res.destroyed) res.write(data);
+    if (res.writableEnded || res.destroyed) return;
+    // Checked before writing, so one large event never drops a device that keeps up.
+    if (res.writableLength > MAX_UNREAD_EVENTS) {
+      this.streams.delete(res);
+      res.destroy();
+      return;
+    }
+    res.write(data);
   }
 
   private config(): RemoteConfig {

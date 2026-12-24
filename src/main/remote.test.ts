@@ -10,7 +10,7 @@ import { insertPrivate, makeBackend, tempDir, waitFor, legacyPrivateAssistant } 
 import { Store } from "./db";
 import { INSTANCE } from "./httpApi";
 import { GLASSES_REPLY_CHARS } from "./assistant";
-import { DEVICE_COOKIE, GLASSES_HINT, isTailnetAddress, normalizeCode, PAIRING_MS, PAIRING_TRIES, REMOTE_CALLS, RemoteAccess, serveStatic, tailnetAddresses } from "./remote";
+import { DEVICE_COOKIE, GLASSES_HINT, isTailnetAddress, MAX_UNREAD_EVENTS, normalizeCode, PAIRING_MS, PAIRING_TRIES, REMOTE_CALLS, RemoteAccess, serveStatic, tailnetAddresses } from "./remote";
 
 const running: RemoteAccess[] = [];
 afterEach(async () => {
@@ -733,6 +733,38 @@ describe("RemoteAccess", () => {
     const state = await env.remote.update({ enabled: true, bind: "tailnet", port: env.port });
     expect(state.url).toBeNull();
     expect(state.error).toMatch(/More than one address.*100\.101\.1\.1, 100\.96\.0\.2/);
+  });
+
+  it("drops the stream of a device that stopped reading, and no other", async () => {
+    const env = await setup();
+    await env.enable();
+    const reading = await events(env, await paired(env));
+    const cookie = await paired(env, "Asleep");
+    const asleep = createConnection(env.port, "127.0.0.1");
+    asleep.on("error", () => {});
+    asleep.write(`GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:${env.port}\r\nCookie: ${cookie}\r\n\r\n`);
+    asleep.pause();
+    await waitFor(() => env.remote.streamCount === 2, "both streams");
+    const text = "x".repeat(1024 * 1024);
+    let sent = 0;
+    // One event larger than the limit, then small ones, each taken by the device that reads before the next.
+    const send = async (text: string) => {
+      const threadId = `t${++sent}`;
+      env.remote.broadcast({ type: "thread-partial", threadId, text });
+      await waitFor(() => reading.text().includes(`"${threadId}"`) && reading.text().endsWith("\n\n"), "the event");
+    };
+    await send("x".repeat(MAX_UNREAD_EVENTS + 1));
+    expect(env.remote.streamCount).toBe(2);
+    while (env.remote.streamCount === 2 && sent < 40) await send(text);
+    expect(env.remote.streamCount).toBe(1);
+    await send("still here");
+    expect(reading.closed()).toBe(false);
+    // It can come straight back.
+    const back = await events(env, cookie);
+    env.remote.broadcast({ type: "thread-partial", threadId: "new", text: "hello" });
+    await waitFor(() => back.text().includes('"hello"'), "the next event");
+    asleep.destroy();
+    for (const s of [reading, back]) s.res.destroy();
   });
 
   it("records when a device was last used, at most once a minute", async () => {
