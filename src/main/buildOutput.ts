@@ -4,20 +4,20 @@
 // never by git ignoring it: ignored folders also hold reports, screenshots and design files, and tests
 // write next to their own program. Anything else is never even moved.
 //
-// What's to be deleted is first moved aside, in one step with the last check that the thread is idle,
-// and deleted from there. So a turn that starts midway never finds a half-deleted build, and Cargo
-// builds anew. If something turns out to be using it, it's moved back.
+// What's to be deleted is first moved aside, right after the last check that the thread is idle, and
+// deleted from there once nothing is found to have used or changed it meanwhile. Otherwise it's moved
+// back. So a turn that starts midway never finds a half-deleted build.
 
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { existsSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, renameSync, rmdirSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
-import { basename, join, relative } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
+import { basename, dirname, join, relative } from "node:path";
+import { setImmediate as othersTurn, setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { BuildOutputThread, Thread, WorktreeSize } from "@shared/types";
-import { runDu } from "./disk";
+import { duSizes, runDu } from "./disk";
 import { git, realPath } from "./git";
 import { foldPath, insideFolder } from "./insideFolder";
 import { type FileUser, fileUsers } from "./openFiles";
@@ -30,13 +30,15 @@ const CACHE_TAG = "Signature: 8a477f597d28d172789f06886806bc55";
 const CARGO_TAG = "created by cargo";
 /** Folders Cargo makes for others to write in, or whose contents are worth keeping. */
 const KEPT_FOLDERS = new Set(["tmp", "doc", "package"]);
+/** Where pieces of a profile are moved, in the profile and at the same path as there: first to the one, then to the other once they're sure to go. */
 const ASIDE = /^\.nimis-clearing-[0-9a-f]{12}$/;
+const CLEARED = /^\.nimis-cleared-[0-9a-f]{12}$/;
+/** How many pieces are moved before letting other work run in between. */
+const MOVE_AT_ONCE = 500;
 /** How deep in a worktree target folders are looked for: app/src-tauri/target, say. */
 const TARGET_DEPTH = 3;
 /** How deep in a target folder profiles are: debug, or <triple>/debug. */
 const PROFILE_DEPTH = 2;
-/** How many paths `du` is given at once, to stay well below the system's limit. */
-const DU_PATHS = 1000;
 const HOUR_MS = 3_600_000;
 /** How long until automatic clearing tries a thread again. */
 const RETRY_MS = HOUR_MS;
@@ -55,16 +57,16 @@ export interface BuildOutputHost {
   cleared(thread: Thread): void;
 }
 
-/** A profile's folder in one of Cargo's target folders, such as target/debug, with something to delete. */
-export interface Profile {
+/** A profile's folder in one of Cargo's target folders, such as target/debug, or what an interrupted clearing moved out of one. */
+interface Profile {
   path: string;
   target: string;
   /** What the build made that goes, as few paths as possible: a folder holding nothing else is one. */
   pieces: string[];
+  /** What else was found in the folders with the pieces. */
+  others: string[];
   /** The folders looked through for that, with their identity then: a change means looking again. */
   seen: Map<string, string>;
-  /** Folders an earlier clearing moved pieces to, and didn't get to delete. */
-  leftovers: string[];
   /** Its own files, such as finished programs. They're kept, and share disk space with the pieces through hard links. */
   kept: string[];
   /** When something was last built in it. */
@@ -73,6 +75,7 @@ export interface Profile {
 
 /** Clearing was refused, for a reason to show the user. Nothing was deleted. */
 class Refused extends Error {}
+const CHANGED = "Its build output changed while it was being checked. Try again.";
 
 /** When the thread last did anything, or was changed. */
 const idleSince = (thread: Thread) => Math.max(thread.activityAt ?? 0, thread.updatedAt, thread.createdAt);
@@ -169,24 +172,29 @@ export class BuildOutput {
     };
     await refuseIfUsed();
 
-    // From here until everything is moved nothing awaits, so no turn can start in between.
-    const current = this.ready(threadId, automatic, Math.max(...profiles.map((p) => p.builtAt)));
-    if (current.root !== root || profiles.some((p) => [...p.seen].some(([path, id]) => identity(path) !== id))) {
-      throw new Refused("Its build output changed while it was being checked. Try again.");
-    }
-    const aside = moveAside(profiles);
+    // Nothing awaits between this check and the first pieces moving, and it's repeated between the rest.
+    const { root: now } = this.ready(threadId, automatic, Math.max(...profiles.map((p) => p.builtAt)));
+    if (now !== root || profiles.some((p) => [...p.seen].some(([path, id]) => identity(path) !== id))) throw new Refused(CHANGED);
+    const aside = await moveAside(profiles, () => this.ready(threadId, automatic));
     try {
-      // Something may have started since the check.
+      // Something may have started since, or have had a folder open while it moved.
       await refuseIfUsed();
+      if ((await trackedIn(root, [...new Set(profiles.map((p) => p.target))])).length || aside.some(changed)) throw new Refused(CHANGED);
     } catch (err) {
-      putBack(aside);
+      await putBack(aside);
       throw err;
     }
-    const doomed = [...aside.map((a) => a.folder), ...profiles.flatMap((p) => p.leftovers)];
-    const freedBytes = await sizeOf(doomed, profiles.flatMap((p) => p.kept)).catch(() => 0);
+    let freedBytes = 0;
     try {
+      const doomed = aside.map(({ folder }) => {
+        const cleared = join(dirname(folder), basename(folder).replace("clearing", "cleared"));
+        renameSync(folder, cleared);
+        return cleared;
+      });
+      freedBytes = await sizeOf(doomed, profiles.flatMap((p) => p.kept)).catch(() => 0);
       // `rm` doesn't follow symlinks, and with these flags it doesn't enter another disk mounted inside either.
       await run("/bin/rm", [...(process.platform === "darwin" ? ["-rfx"] : ["-rf", "--one-file-system"]), ...doomed], { maxBuffer: 64 * 1024 * 1024 });
+      for (const { path } of profiles) if (ASIDE.test(basename(path)) && !(await readdir(path)).length) rmdirSync(path);
     } catch (err) {
       console.warn(`[nimis] Couldn't delete all build output of thread ${threadId}: ${err instanceof Error ? err.message : err}`);
       throw new Error("Some build output couldn't be deleted. Clearing it again tries the rest.");
@@ -217,10 +225,7 @@ async function taggedByCargo(target: string): Promise<boolean> {
   return text.startsWith(CACHE_TAG) && text.includes(CARGO_TAG);
 }
 
-/**
- * The profiles in a worktree that have something to delete. Target folders with files git tracks are
- * left out, however their case or accents are written in the index. `root` has its symlinks resolved.
- */
+/** The profiles in a worktree that have something to delete, not in target folders with files git tracks. `root` has its symlinks resolved. */
 export async function findProfiles(root: string): Promise<Profile[]> {
   const { dev } = lstatSync(root);
   const targets: string[] = [];
@@ -233,14 +238,20 @@ export async function findProfiles(root: string): Promise<Profile[]> {
     }
   };
   await look(root, 1);
+  const tracked = await trackedIn(root, targets);
+  const found: Profile[] = [];
+  for (const target of targets) if (!tracked.includes(target)) found.push(...(await profilesIn(target, target, 1)));
+  return found;
+}
+
+/** The target folders git tracks files in, however their case or accents are written in the index. */
+async function trackedIn(root: string, targets: string[]): Promise<string[]> {
   if (!targets.length) return [];
   const tracked = (await git(root, { maxBuffer: 512 * 1024 * 1024 }, "ls-files", "-z", "--cached")).split("\0").map(foldPath);
-  const found: Profile[] = [];
-  for (const target of targets) {
+  return targets.filter((target) => {
     const inside = `${foldPath(relative(root, target))}/`;
-    if (!tracked.some((path) => path.startsWith(inside))) found.push(...(await profilesIn(target, target, 1)));
-  }
-  return found;
+    return tracked.some((path) => path.startsWith(inside));
+  });
 }
 
 /** The profiles under a folder of a target folder. The lock file Cargo keeps in each marks one. */
@@ -252,15 +263,21 @@ async function profilesIn(folder: string, target: string, depth: number): Promis
       if (depth < PROFILE_DEPTH) found.push(...(await profilesIn(path, target, depth + 1)));
       continue;
     }
-    const seen = new Map<string, string>();
-    const pieces = await findPieces(path, seen);
-    const entries = await readdir(path, { withFileTypes: true });
-    const leftovers = entries.filter((e) => e.isDirectory() && ASIDE.test(e.name)).map((e) => join(path, e.name));
-    if (!pieces.length && !leftovers.length) continue;
-    const kept = entries.filter((e) => e.isFile()).map((e) => join(path, e.name));
-    const builtAt = Math.max(lstatSync(path).mtimeMs, ...[...seen.values()].map((id) => Number(id.split(":")[2])));
-    found.push({ path, target, pieces, seen, leftovers, kept, builtAt });
+    found.push(...(await profileAt(path, target)));
   }
+  return found;
+}
+
+/** The profile at `path` if it has something to delete, and what clearings of it that were interrupted left in it. */
+async function profileAt(path: string, target: string, keptOutside: string[] = []): Promise<Profile[]> {
+  const entries = await readdir(path, { withFileTypes: true });
+  const named = (name: RegExp) => entries.filter((e) => e.isDirectory() && name.test(e.name)).map((e) => join(path, e.name));
+  const kept = [...keptOutside, ...entries.filter((e) => e.isFile()).map((e) => join(path, e.name))];
+  const { pieces, others, seen } = await findPieces(path);
+  pieces.push(...named(CLEARED));
+  const builtAt = Math.max(lstatSync(path).mtimeMs, ...[...seen.values()].map((id) => Number(id.split(":")[2])));
+  const found: Profile[] = pieces.length ? [{ path, target, pieces, others, seen, kept, builtAt }] : [];
+  for (const left of named(ASIDE)) found.push(...(await profileAt(left, target, kept)));
   return found;
 }
 
@@ -276,7 +293,9 @@ const COMPILED = /-[0-9a-f]{16}(\.(d|o|rlib|rmeta|so|dylib|dll|a|lib|exp|exe|pdb
 type Judge = (entry: Dirent, path: string, names: Set<string>) => boolean | Promise<string[]>;
 
 /** What the build made in a profile's folder that Cargo makes again on the next build. */
-async function findPieces(profile: string, seen: Map<string, string>): Promise<string[]> {
+async function findPieces(profile: string): Promise<Pick<Profile, "pieces" | "others" | "seen">> {
+  const seen = new Map<string, string>();
+  const others: string[] = [];
   /** The folder itself if all of it is the build's, or else what in it is. */
   const pick = async (folder: string, judge: Judge): Promise<string[]> => {
     const id = identity(folder);
@@ -291,6 +310,7 @@ async function findPieces(profile: string, seen: Map<string, string>): Promise<s
       const made = await judge(entry, path, names);
       if (made === true) pieces.push(path);
       else if (made) pieces.push(...made);
+      else others.push(path);
       whole &&= made === true || (made !== false && made[0] === path);
     }
     return whole ? [folder] : pieces;
@@ -309,7 +329,7 @@ async function findPieces(profile: string, seen: Map<string, string>): Promise<s
     return entry.name === "fingerprint" || entry.name === "run";
   };
   // Without its fingerprints Cargo builds everything again, so they go first.
-  return [
+  const pieces = [
     ...(await pick(join(profile, ".fingerprint"), (entry) => entry.isDirectory() && HASHED.test(entry.name))),
     ...(await pick(join(profile, "build"), (entry, path) => {
       if (!entry.isDirectory()) return false;
@@ -319,6 +339,7 @@ async function findPieces(profile: string, seen: Map<string, string>): Promise<s
     ...(await pick(join(profile, "deps"), compiled)),
     ...(await pick(join(profile, "incremental"), (entry, path) => entry.isDirectory() && /.-[0-9a-z]{10,13}$/.test(entry.name) && pick(path, (e) => SESSION.test(e.name)))),
   ];
+  return { pieces, others, seen };
 }
 
 /**
@@ -331,62 +352,86 @@ function uses(user: FileUser, root: string, profiles: Profile[], session: Set<nu
   return user.paths.some((path) => (session.has(user.pid) ? profiles.some((p) => insideFolder(path, p.target)) : insideFolder(path, root)));
 }
 
-/** Pieces moved to `folder`, each under its number in the list. */
+/** A profile's pieces that were moved to `folder`, each at the same path in it as in the profile. */
 interface Aside {
+  profile: Profile;
   folder: string;
-  pieces: string[];
+  moved: string[];
 }
 
-function moveAside(profiles: Profile[]): Aside[] {
-  const aside: Aside[] = [];
+const inAside = ({ profile, folder }: Aside, path: string) => join(folder, relative(profile.path, path));
+
+/** Moves the profiles' pieces aside. Lets other work run now and then, after which `check` throws if moving can't go on. */
+async function moveAside(profiles: Profile[], check: () => void): Promise<Aside[]> {
+  const all: Aside[] = [];
+  let count = 0;
   try {
-    for (const { path, pieces } of profiles) {
-      if (!pieces.length) continue;
-      const folder = join(path, `.nimis-clearing-${randomBytes(6).toString("hex")}`);
-      mkdirSync(folder);
-      const moved: string[] = [];
-      aside.push({ folder, pieces: moved });
-      // For a repository that only ignores some of the profile's folders.
-      writeFileSync(join(folder, ".gitignore"), "*\n");
-      for (const piece of pieces) {
-        renameSync(piece, join(folder, String(moved.length)));
-        moved.push(piece);
+    for (const profile of profiles) {
+      const aside: Aside = { profile, folder: join(profile.path, `.nimis-clearing-${randomBytes(6).toString("hex")}`), moved: [] };
+      mkdirSync(aside.folder);
+      all.push(aside);
+      for (const piece of profile.pieces) {
+        const to = inAside(aside, piece);
+        mkdirSync(dirname(to), { recursive: true });
+        renameSync(piece, to);
+        aside.moved.push(piece);
+        if (++count % MOVE_AT_ONCE) continue;
+        await othersTurn();
+        check();
       }
     }
   } catch (err) {
-    putBack(aside);
+    await putBack(all);
     throw err;
   }
-  return aside;
+  return all;
 }
 
-/** Undoes moveAside. If a new build has already started on a profile, what it had stays aside, for the next clearing. */
-function putBack(aside: Aside[]): void {
-  for (const { folder, pieces } of aside) {
-    if (pieces.some((piece) => existsSync(piece))) continue;
+/** Whether anything was saved in or removed from a folder that was moved whole, since it was looked through. */
+function changed(aside: Aside): boolean {
+  const { path: top, seen } = aside.profile;
+  const whole = new Set(aside.moved);
+  return [...seen].some(([path, id]) => {
+    let moved = path;
+    while (moved !== top && !whole.has(moved)) moved = dirname(moved);
+    return moved !== top && identity(inAside(aside, path)) !== id;
+  });
+}
+
+/** Undoes moveAside. If a new build has already started on a profile, what it had stays aside, and the next clearing looks through it again. */
+async function putBack(all: Aside[]): Promise<void> {
+  let count = 0;
+  for (const aside of all) {
+    if (aside.moved.some((piece) => existsSync(piece))) continue;
     try {
-      pieces.forEach((piece, i) => renameSync(join(folder, String(i)), piece));
-      rmSync(folder, { recursive: true });
+      // The fingerprints come last, so no build takes the rest to be there before it is.
+      for (const piece of aside.moved.toReversed()) {
+        if (!existsSync(piece)) renameSync(inAside(aside, piece), piece);
+        if (!(++count % MOVE_AT_ONCE)) await othersTurn();
+      }
+      await run("/usr/bin/find", [aside.folder, "-depth", "-type", "d", "-empty", "-delete"]);
     } catch (err) {
-      console.warn(`[nimis] Couldn't move build output back from ${folder}: ${err instanceof Error ? err.message : err}`);
+      console.warn(`[nimis] Couldn't move build output back from ${aside.folder}: ${err instanceof Error ? err.message : err}`);
     }
   }
 }
 
-/** How much deleting `paths` frees. `du` counts a file with several hard links once, so `kept` goes first. */
-async function sizeOf(paths: string[], kept: string[]): Promise<number> {
-  let bytes = 0;
-  for (let i = 0; i < paths.length; i += DU_PATHS) {
-    const some = new Set(paths.slice(i, i + DU_PATHS));
-    const lines = (await runDu(["-sk", ...kept, ...some])).split("\n").map((line) => line.split("\t"));
-    for (const [kib, path] of lines) if (some.has(path!)) bytes += Number(kib) * 1024;
-  }
-  return bytes;
+/** How much deleting `folders` frees, apart from `others` in them. `du` counts a file with several hard links once, so `kept` goes first. */
+async function sizeOf(folders: string[], kept: string[], others: string[] = []): Promise<number> {
+  if (!folders.length) return 0;
+  const sizes = duSizes(await runDu(["-sk", ...kept, ...folders, ...others]), "/");
+  const total = (paths: string[]) => paths.reduce((n, path) => n + (sizes.get(relative("/", path)) ?? 0), 0);
+  return total(folders) - total(others);
 }
 
 /** How much there is to clear in a worktree. */
 async function measure(worktree: string): Promise<WorktreeSize> {
+  let bytes = 0;
   const profiles = existsSync(join(worktree, ".git")) ? await findProfiles(realPath(worktree)) : [];
-  const bytes = await sizeOf(profiles.flatMap((p) => [...p.pieces, ...p.leftovers]), profiles.flatMap((p) => p.kept));
+  for (const { path, pieces, others, seen, kept } of profiles) {
+    // Whole folders less what stays, as there can be too many pieces to name.
+    const folders = [...seen.keys(), ...pieces.filter((piece) => CLEARED.test(basename(piece)))].filter((folder) => dirname(folder) === path);
+    bytes += await sizeOf(folders, kept, others);
+  }
   return { bytes, buildBytes: bytes };
 }

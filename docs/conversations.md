@@ -94,7 +94,7 @@ Worktrees of Rust projects can each hold many GB of build output while their PRs
 
 Only what Cargo made is deleted: what it put in the `deps`, `build`, `incremental` and `.fingerprint` folders of each profile, in a real folder called `target` with the `CACHEDIR.TAG` Cargo writes. It's recognized by the names Cargo and rustc give things, with a hash in them. That includes everything a build script wrote to its `OUT_DIR`. Everything else stays, ignored by Git or not:
 
-- Finished programs, such as `target/debug/app` and `target/release/app`, so you can still launch a build you kept a thread for. One that reads files from its `OUT_DIR` or loads libraries from `deps` while it runs, such as a Bevy game with dynamic linking, may need another build first.
+- Finished programs and libraries, such as `target/debug/app` and `target/release/libapp.a`, so you can still launch a build you kept a thread for. One that reads files from its `OUT_DIR` or loads libraries from `deps` while it runs, such as a Bevy game with dynamic linking, may need another build first.
 - `target/doc`, `target/package`, `target/tmp` and `examples` folders, and any screenshots, logs or reports in `target`, even next to what Cargo put in `deps`, where tests save files by default.
 - `node_modules` and other tools' output. Installing dependencies again can need the network or credentials, and people edit files in there.
 - `target` folders that are symlinks, on another disk, or have files Git tracks.

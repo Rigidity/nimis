@@ -33,7 +33,7 @@ export function BuildOutputCard({ threads, onOpenThread, onCleared }: { threads:
   const [clearing, setClearing] = useState<ReadonlySet<string>>(new Set());
   const [confirming, setConfirming] = useState(false);
   const latest = useRef(0);
-  useMinuteTick();
+  const minute = useMinuteTick();
 
   const ask = useCallback((refresh = false) => {
     const id = ++latest.current;
@@ -47,12 +47,12 @@ export function BuildOutputCard({ threads, onOpenThread, onCleared }: { threads:
       (err) => id === latest.current && setError(errorText(err)),
     );
   }, []);
-  // Whether a thread can be cleared changes as it starts and stops working.
+  // Whether a thread can be cleared changes as it starts and stops working, and with what doesn't show here, such as a server.
   const states = threads.map((t) => `${t.id}:${t.status}:${t.worktreePath}`).join();
   useEffect(() => {
     ask();
     return () => void latest.current++;
-  }, [ask, states]);
+  }, [ask, states, minute]);
 
   // Not after a failed request, whose answer would have said it's done.
   const measuring = !error && (list?.some((t) => t.size.measuring) ?? false);
@@ -77,7 +77,7 @@ export function BuildOutputCard({ threads, onOpenThread, onCleared }: { threads:
     if (failed.length < ids.length) toast.success(freed ? `Cleared about ${fileSize(freed)} of build output.` : "Cleared build output.");
     if (failed.length) toast.error(`Not cleared: ${failed.join(" ")}`);
     ask();
-    onCleared();
+    if (failed.length < ids.length) onCleared();
   };
 
   const rows = withBuildOutput(list ?? []);
@@ -90,7 +90,7 @@ export function BuildOutputCard({ threads, onOpenThread, onCleared }: { threads:
         <div className="min-w-0 flex-1">
           <div className="font-medium">Build output</div>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            What Cargo leaves in threads' worktrees. Your changes, finished programs and other files are kept. The next build takes longer.
+            What Cargo leaves in threads' worktrees. Your changes, finished programs and libraries, and other files are kept. The next build takes longer.
           </p>
           {space && (
             <p className={cn("mt-1.5 flex items-center gap-1.5 text-xs", space.low && "text-warning")}>
@@ -150,7 +150,7 @@ export function BuildOutputCard({ threads, onOpenThread, onCleared }: { threads:
               Clear build output from {ready.length} thread{ready.length === 1 ? "" : "s"}?
             </AlertDialogTitle>
             <AlertDialogDescription>
-              Frees about {fileSize(bytes)}. Worktrees, branches, changes, history and finished programs are kept. Each thread's next build starts from scratch.
+              Frees about {fileSize(bytes)}. Worktrees, branches, changes, history, and finished programs and libraries are kept. Each thread's next build starts from scratch.
               {rows.length > ready.length && " Threads in use are left alone."}
             </AlertDialogDescription>
           </AlertDialogHeader>

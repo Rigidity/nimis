@@ -51,7 +51,7 @@ const built = (folder: string) => ["deps", "build", "incremental", ".fingerprint
 
 /** The folder that a target folder's work folders were moved to, if it's still there. */
 const aside = (target: string) =>
-  readdirSync(target, { recursive: true, withFileTypes: true }).filter((e) => e.name.startsWith(".nimis-clearing-")).map((e) => join(e.parentPath, e.name))[0];
+  readdirSync(target, { recursive: true, withFileTypes: true }).filter((e) => /^\.nimis-clear(ing|ed)-/.test(e.name)).map((e) => join(e.parentPath, e.name))[0];
 
 /** Every file under a folder with its content, to show nothing else changed. */
 function files(folder: string): Record<string, string> {
@@ -132,12 +132,18 @@ describe("clearing build output", () => {
     cargoTarget(join(outside, "shared"));
     profile(join(outside, "profile"));
     write(join(outside, "deps", "precious.txt"));
+    // Named as Cargo would, so only being outside saves them.
+    write(join(outside, "deps", "libapp-0123456789abcdef.rlib"));
+    write(join(outside, "deps", "app-0123456789abcdef", "output"));
     symlinkSync(join(outside, "shared"), join(root, "target"));
     cargoTarget(join(root, "x", "target"));
     symlinkSync(join(outside, "profile"), join(root, "x", "target", "release"));
     rmSync(join(root, "x", "target", "debug", "build"), { recursive: true });
     symlinkSync(join(outside, "deps"), join(root, "x", "target", "debug", "build"));
-    symlinkSync(join(outside, "deps"), join(root, "x", "target", "debug", "incremental", "link"));
+    symlinkSync(join(outside, "deps"), join(root, "x", "target", "debug", "incremental", "app-3vf7a1lql4dko"));
+    cargoTarget(join(root, "y", "target"));
+    rmSync(join(root, "y", "target", "debug", "deps"), { recursive: true });
+    symlinkSync(join(outside, "deps"), join(root, "y", "target", "debug", "deps"));
     symlinkSync(outside, join(root, "linked"));
 
     const before = files(outside);
@@ -145,7 +151,8 @@ describe("clearing build output", () => {
     expect(files(outside)).toEqual(before);
     // Neither symlink is Cargo's.
     expect(built(join(root, "x", "target", "debug"))).toEqual(["build", "incremental"]);
-    expect(readdirSync(join(root, "x", "target", "debug", "incremental"))).toEqual(["link"]);
+    expect(readdirSync(join(root, "x", "target", "debug", "incremental"))).toEqual(["app-3vf7a1lql4dko"]);
+    expect(built(join(root, "y", "target", "debug"))).toEqual(["deps"]);
   });
 
   it("leaves other checkouts inside the worktree alone", async () => {
@@ -166,7 +173,7 @@ describe("clearing build output", () => {
     expect(await t.output.clear("one")).toEqual({ freedBytes: 0 });
     expect(built(join(target, "debug"))).toHaveLength(4);
     sh(root, "rm", "-q", "--cached", "target/debug/deps/app-62517cd1bd6b2a7a.o");
-    const blob = sh(root, "hash-object", "-w", "target/run.txt".replace("run.txt", "CACHEDIR.TAG"));
+    const blob = sh(root, "hash-object", "-w", "target/CACHEDIR.TAG");
     sh(root, "update-index", "--add", "--cacheinfo", `100644,${blob},Target/kept.txt`);
 
     // An accent can be written in two ways, which are the same folder on a Mac.
@@ -265,9 +272,11 @@ describe("clearing build output", () => {
     const t = setup();
     const root = t.add("one");
     const deps = join(cargoTarget(join(root, "target")), "debug", "deps");
+    utimesSync(deps, 1000, 1000);
     t.users.mockImplementationOnce(async () => {
       renameSync(deps, join(root, "old-deps"));
       write(join(deps, "mine.txt"));
+      utimesSync(deps, 1000, 1000);
       return [];
     });
     await expect(t.output.clear("one")).rejects.toThrow(/changed while/);
@@ -281,7 +290,7 @@ describe("clearing build output", () => {
     const before = files(root);
     t.users.mockImplementationOnce(async () => []).mockImplementationOnce(async () => {
       expect(built(join(target, "debug"))).toEqual([]);
-      return [t.user(join(aside(target)!, "2", "app.o"))];
+      return [t.user(join(aside(target)!, "deps", "app.o"))];
     });
     await expect(t.output.clear("one")).rejects.toThrow("cargo is using its folder.");
     expect(files(root)).toEqual(before);
@@ -292,7 +301,7 @@ describe("clearing build output", () => {
     const target = cargoTarget(join(t.add("one"), "target"));
     t.users.mockImplementationOnce(async () => []).mockImplementationOnce(async () => {
       write(join(target, "debug", "incremental", "app-2u3mzqpknxa1d", "s-hpd4b6hi9v-06ix02z.lock"), "new");
-      return [t.user(join(aside(target)!, "2"))];
+      return [t.user(join(aside(target)!, "deps"))];
     });
     await expect(t.output.clear("one")).rejects.toThrow("is using its folder");
     expect(built(join(target, "debug"))).toEqual(["incremental"]);
@@ -300,6 +309,70 @@ describe("clearing build output", () => {
     await t.output.clear("one");
     expect(aside(target)).toBeUndefined();
     expect(built(join(target, "debug"))).toEqual([]);
+  });
+
+  it("moves everything back if something was saved in a folder while it moved, or git began to track something", async () => {
+    const t = setup();
+    const root = t.add("one");
+    const target = cargoTarget(join(root, "target"));
+    const lib = write(join(target, "debug/deps/libapp-62517cd1bd6b2a7a.rlib"));
+    t.users.mockImplementationOnce(async () => []).mockImplementationOnce(async () => {
+      write(join(aside(target)!, "deps", "shot.png"));
+      return [];
+    });
+    await expect(t.output.clear("one")).rejects.toThrow(/changed while/);
+    expect(existsSync(join(target, "debug/deps/shot.png"))).toBe(true);
+    expect(built(join(target, "debug"))).toHaveLength(4);
+    t.users.mockImplementationOnce(async () => {
+      sh(root, "add", "-f", lib);
+      return [];
+    });
+    await expect(t.output.clear("one")).rejects.toThrow(/changed while/);
+    expect(sh(root, "status", "--short", "-uno")).toBe("A  target/debug/deps/libapp-62517cd1bd6b2a7a.rlib");
+    expect(aside(target)).toBeUndefined();
+  });
+
+  it("doesn't delete a file that was saved in a folder it couldn't move back", async () => {
+    const t = setup();
+    const target = cargoTarget(join(t.add("one"), "target"));
+    t.users.mockImplementationOnce(async () => []).mockImplementationOnce(async () => {
+      write(join(aside(target)!, "deps", "shot.png"));
+      write(join(target, "debug/deps/new-0123456789abcdef.o"));
+      return [];
+    });
+    await expect(t.output.clear("one")).rejects.toThrow(/changed while/);
+    await t.output.clear("one");
+    expect(built(join(target, "debug"))).toEqual([]);
+    expect(Object.keys(files(aside(target)!)).map((path) => path.slice(aside(target)!.length))).toEqual(["/deps/shot.png"]);
+  });
+
+  it("finishes what was already sure to go when Nimis quit", async () => {
+    const t = setup();
+    const target = cargoTarget(join(t.add("one"), "target"));
+    write(join(target, "debug/.nimis-cleared-0123456789ab/build/app/1a37a658e0cdae1e/out/g.rs"));
+    write(join(target, "debug/.nimis-clearing-0123456789ab/deps/libapp-62517cd1bd6b2a7a.rlib"));
+    await t.output.clear("one");
+    expect(aside(target)).toBeUndefined();
+    expect(readdirSync(join(target, "debug")).sort()).toEqual([".cargo-lock", "app"]);
+  });
+
+  it("moves a large folder in batches, and moves it all back if a turn starts in between", async () => {
+    const t = setup();
+    const root = t.add("one");
+    const deps = join(cargoTarget(join(root, "target")), "debug", "deps");
+    write(join(deps, "shot.png")); // So every other file moves by itself.
+    for (let i = 0; i < 1200; i++) writeFileSync(join(deps, `m-${String(i).padStart(16, "0")}.o`), "");
+    const before = files(root);
+    // At the start, before the move, and after the first batch.
+    vi.mocked(t.host.blocked).mockReturnValueOnce(null).mockReturnValueOnce(null).mockImplementationOnce(() => {
+      expect(readdirSync(deps).length).toBeLessThan(1000);
+      return "The thread is working.";
+    });
+    await expect(t.output.clear("one")).rejects.toThrow("The thread is working.");
+    expect(files(root)).toEqual(before);
+    expect(aside(join(root, "target"))).toBeUndefined();
+    await t.output.clear("one");
+    expect(readdirSync(deps)).toEqual(["shot.png"]);
   });
 
   it("clears what Cargo 1.100 lays out by unit, next to older output, and keeps programs", async () => {
@@ -325,9 +398,9 @@ describe("clearing build output", () => {
     const kept = [
       "deps/checkout.png", "deps/app-62517cd1bd6b2a7a.png", "deps/app-62517cd1bd6b2a7a.log", "deps/run-1.png", "deps/shot-0123456789abcdef0", "deps/shots-0123456789abcdef/a.png",
       "deps/rustcoutput/notes.md", "deps/libengine.dylib", "deps/engine.d", "build/notes.log", "build/shot-0123456789abcdef", "build/report/index.html", "build/run-0123456789abcdef/report.md",
-      "incremental/plots/s-curve.png", "incremental/app-3vf7a1lql4dko/notes.txt", ".fingerprint/todo.txt", ".fingerprint/todo/a.txt",
+      "incremental/plots/s-curve.png", "incremental/app-3vf7a1lql4dko/s-curve.png", ".fingerprint/todo.txt", ".fingerprint/todo/a.txt",
     ].map((name) => join(debug, name));
-    kept.push(...["shot.png", "app-902dd6f87a2d54b8.png", "shots/a.png", "notes"].map((name) => join(target, "ci/build/app/902dd6f87a2d54b8/out", name)));
+    kept.push(...["shot.png", "app-902dd6f87a2d54b8.png", "shots/a.png", "notes", "../shots/a.png"].map((name) => join(target, "ci/build/app/902dd6f87a2d54b8/out", name)));
     kept.push(join(target, "ci/build/app/902dd6f87a2d54b8/notes.md"), join(target, "ci/build/app/todo.md"));
     for (const path of kept) write(path, path);
     const made = ["deps/engine.engine.1a2b-cgu.0.rcgu.o", "deps/libapp-62517cd1bd6b2a7a.rlib", "build/app-12b27c39abacb709/out/gen.rs", "build/app-12b27c39abacb709/build_script_build-12b27c39abacb709.d"].map((name) => join(debug, name));
@@ -341,20 +414,6 @@ describe("clearing build output", () => {
     const left = Object.keys(files(target)).filter((path) => ![".cargo-lock", "app", "CACHEDIR.TAG"].some((name) => dirname(path) === debug || path === join(target, name) || path === join(target, "ci", name)));
     expect(left).toEqual([...kept].sort());
     for (const path of made) expect(existsSync(path)).toBe(false);
-  });
-
-  it("keeps what it moved out of git's sight", async () => {
-    const t = setup();
-    const root = t.add("one");
-    const target = cargoTarget(join(root, "target"));
-    commit(root, ".gitignore", ["deps", "build", "incremental", ".fingerprint", ".cargo-lock", "app", "CACHEDIR.TAG"].join("\n"));
-    t.users.mockImplementationOnce(async () => []).mockImplementationOnce(async () => {
-      expect(aside(target)).toBeDefined();
-      expect(sh(root, "status", "--short")).toBe("");
-      return [];
-    });
-    await t.output.clear("one");
-    expect(t.users).toHaveBeenCalledTimes(2);
   });
 
   it("moves everything back if one folder can't be moved", async () => {
@@ -376,13 +435,13 @@ describe("clearing build output", () => {
     const t = setup();
     const target = cargoTarget(join(t.add("one"), "target"));
     t.users.mockImplementationOnce(async () => []).mockImplementationOnce(async () => {
-      chmodSync(join(aside(target)!, "1", "app-12b27c39abacb709"), 0o555);
+      chmodSync(join(aside(target)!, "build", "app-12b27c39abacb709"), 0o555);
       return [];
     });
     try {
       await expect(t.output.clear("one")).rejects.toThrow(/couldn't be deleted/);
     } finally {
-      chmodSync(join(aside(target)!, "1", "app-12b27c39abacb709"), 0o755);
+      chmodSync(join(aside(target)!, "build", "app-12b27c39abacb709"), 0o755);
     }
     await t.output.clear("one");
     expect(aside(target)).toBeUndefined();
@@ -398,6 +457,12 @@ describe("clearing build output", () => {
     const { size } = t.output.report()[0]!;
     expect(size.bytes).toBeGreaterThanOrEqual(200_000);
     expect(size.bytes).toBeLessThan(1_000_000);
+    // Neither are files no build made.
+    write(join(debug, "deps", "video.mp4"), "v".repeat(5_000_000));
+    const { bytes } = size;
+    t.output.report(true);
+    await waitFor(() => !t.output.report()[0]!.size.measuring, "the size again");
+    expect(Math.abs(t.output.report()[0]!.size.bytes - bytes)).toBeLessThan(50_000);
     await t.output.clear("one");
     await waitFor(() => t.output.report()[0]!.size.bytes < 50_000, "the new size");
   });
@@ -561,6 +626,15 @@ describe("the backend's threads", () => {
     await refuses("Background work is still running.");
   });
 
+  it("isn't stopped by the thread's own session, which waits in its worktree", async () => {
+    const t = await project();
+    const { processes } = t.backend as unknown as { processes: { snapshot(id?: string): Promise<{ pid: number }[]> } };
+    vi.spyOn(processes, "snapshot").mockImplementation(async (id) => (id === t.id ? [{ pid: 77 }] : []));
+    Object.assign(t.backend.buildOutput, { users: async () => [{ pid: 77, ppid: 1, command: "claude", paths: [realpathSync(t.path)] }] });
+    await t.backend.clearBuildOutput(t.id);
+    expect(built(t.debug)).toEqual([]);
+  });
+
   it("lets a turn start midway, which finds no half-deleted build", async () => {
     const t = await project();
     const users = vi.fn().mockResolvedValueOnce([]).mockImplementationOnce(async () => {
@@ -582,7 +656,7 @@ describe("the backend's threads", () => {
     await waitFor(() => !built(t.debug).length && check.mock.calls.length > 0, "the sweep");
   });
 
-  it("warns about low disk space once, until it has recovered", async () => {
+  it("warns every window about low disk space, and remembers that it was dismissed", async () => {
     const t = await project();
     const GB = 1024 ** 3;
     const read = vi.fn(async () => ({ free: 5 * GB, total: 1000 * GB }));
@@ -593,10 +667,6 @@ describe("the backend's threads", () => {
     t.backend.space.dismiss();
     expect(await t.backend.space.check()).toMatchObject({ low: true, warn: false });
     expect(warned()).toBe(2);
-    read.mockResolvedValueOnce({ free: 500 * GB, total: 1000 * GB });
-    await t.backend.space.check();
-    expect(await t.backend.space.check()).toMatchObject({ warn: true });
-    expect(warned()).toBe(4);
   });
 
   it("doesn't offer a worktree another thread or project uses, or a project's own folder", async () => {

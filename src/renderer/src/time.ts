@@ -34,12 +34,13 @@ export function formatDuration(ms: number): string {
 }
 
 /** Re-renders every minute so relative times stay current. */
-export function useMinuteTick(): void {
-  const [, setTick] = useState(0);
+export function useMinuteTick(): number {
+  const [tick, setTick] = useState(0);
   useEffect(() => {
     const id = setInterval(() => setTick((t) => t + 1), 60_000);
     return () => clearInterval(id);
   }, []);
+  return tick;
 }
 
 /**

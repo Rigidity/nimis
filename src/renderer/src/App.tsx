@@ -3719,7 +3719,7 @@ function SettingsView({
                 id="clear-build-output"
                 title="Clear idle build output"
                 description="Deletes what Cargo built in a thread's worktree once the thread has been idle for a while."
-                details="Only Cargo's own work folders in a target folder are deleted. Finished programs, docs, screenshots, logs and everything outside target are kept, as are the worktree, branch and changes. Threads that are working or have queued messages, background tasks or a process using their folder are skipped, and so are worktrees where something was built more recently than this."
+                details="Finished programs and libraries, and files Cargo didn't make are kept. Threads in use are skipped, and so are worktrees where something was built more recently than this."
               >
                 <OptionSelect
                   id="clear-build-output"

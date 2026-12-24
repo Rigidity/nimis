@@ -40,9 +40,12 @@ export function DiskCleanupCard({
   projects,
   onOpenThread,
   onRemoved,
+  cleared,
 }: {
   projects: Project[];
   onOpenThread: (threadId: string) => void;
+  /** Changes when build output was cleared, so sizes are asked for again. */
+  cleared: number;
   /** After worktrees were removed or pruned, so the storage overview can measure again. */
   onRemoved?: () => void;
 }) {
@@ -67,6 +70,10 @@ export function DiskCleanupCard({
       },
     );
   };
+
+  useEffect(() => {
+    if (cleared && list) void measure(list, scanId.current, false);
+  }, [cleared]);
 
   /** Lists the worktrees again; `remeasure` measures them all again too, not just ones not measured yet. */
   const scan = async (remeasure: boolean) => {

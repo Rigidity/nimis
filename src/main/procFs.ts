@@ -2,6 +2,7 @@
 // Like lsof run without root, they only see the current user's processes.
 import { readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import type { FileUser } from "./openFiles";
 
 export const LSOF = process.platform === "darwin" ? "/usr/sbin/lsof" : "lsof";
 
@@ -83,7 +84,7 @@ export function procListeningPorts(pids: number[], proc = "/proc"): Map<number, 
 }
 
 /** Every process with what it has open, runs from and is working in, like `lsof` with no arguments. Deleted files keep their old path. */
-export function procFileUsers(proc = "/proc"): { pid: number; ppid: number; command: string; paths: string[] }[] {
+export function procFileUsers(proc = "/proc"): FileUser[] {
   const rows = [];
   for (const name of readdirSync(proc)) {
     if (!/^\d+$/.test(name)) continue;
