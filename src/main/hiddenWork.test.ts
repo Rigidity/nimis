@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { commit, makeClone, makeProject, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
@@ -103,6 +103,25 @@ describe("removalRisk", () => {
     expect(await removalRisk(path)).toMatch(/^Nimis couldn't check it for work \(fatal: not a git repository/);
   });
 
+  it.skipIf(process.getuid?.() === 0)("counts an ignored folder it can't read as work", async () => {
+    const { path } = worktree();
+    const folder = join(path, "out/closed");
+    mkdirSync(folder, { recursive: true });
+    chmodSync(folder, 0);
+    try {
+      expect(await hidden(path)).toMatch(/^Nimis couldn't check it for work \(EACCES/);
+    } finally {
+      chmodSync(folder, 0o755);
+    }
+  });
+
+  it("finds what's inside a worktree given by a symlink", async () => {
+    const { dir, path } = worktree();
+    makeRepo(join(path, "out/lib"));
+    symlinkSync(path, join(dir, "link"));
+    expect(await hidden(join(dir, "link"))).toMatch(/^there may be work in out\/lib inside it/);
+  });
+
   it("counts ignored folders it has too many of to look through as work, less packages and caches", async () => {
     const { path } = worktree();
     write(join(path, "node_modules/a/b/c"));
@@ -187,6 +206,11 @@ describe("removalRisk", () => {
         sh(lib, "add", ".gitignore");
         commit(lib, "w.txt", "w\n");
       }],
+      ["files its own untracked .gitignore hides", /untracked notes\/\.gitignore/, (lib) => {
+        write(join(lib, "notes/plan.md"));
+        write(join(lib, "notes/.gitignore"), "*\n");
+      }],
+      ["a .git that leads to another folder", /leads elsewhere/, (lib) => sh(lib, "config", "core.worktree", dirname(lib))],
       ["no remote", /on no branch of a remote/, (lib) => sh(lib, "remote", "remove", "origin")],
     ])("is work with %s", async (_, why, change) => {
       const { path, lib } = nested();
@@ -217,6 +241,46 @@ describe("removalRisk", () => {
       write(join(lib, "README.md"), "mine\n");
       expect(await hidden(path)).toMatch(/told not to look at/);
       expect(existsSync(ran)).toBe(false);
+    });
+
+    it.each([false, true])("never runs what a submodule of it configures (another file marked: %s)", async (marked) => {
+      const { path, lib } = nested();
+      sh(lib, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", makeRepo(join(tempDir(), "sub")), "sub");
+      sh(lib, "commit", "-qm", "Add a submodule");
+      sh(lib, "push", "-q", "origin", "main");
+      if (marked) sh(lib, "update-index", "--assume-unchanged", "README.md");
+      expect(await hidden(path)).toBeNull();
+      const ran = join(path, "out/ran");
+      const script = write(join(path, "out/run.sh"), `#!/bin/sh\ntouch '${ran}'\ncat\n`);
+      chmodSync(script, 0o755);
+      const sub = join(lib, "sub");
+      sh(sub, "config", "filter.x.clean", script);
+      write(join(lib, ".git/modules/sub/info/attributes"), "* filter=x\n");
+      write(join(sub, "README.md"), "mine\n");
+      expect(await hidden(path)).toMatch(/^there may be work in out\/lib\/sub inside it: .*configuration can run commands/);
+      expect(existsSync(ran)).toBe(false);
+    });
+
+    it("goes by the settings of a worktree of it too, and names with odd characters", async () => {
+      const { path, lib } = nested();
+      sh(lib, "config", "remote.a\tb.promisor", "true");
+      expect(await hidden(path)).toMatch(/configuration can run commands/);
+      sh(lib, "config", "--unset", "remote.a\tb.promisor");
+      sh(lib, "config", "extensions.worktreeConfig", "true");
+      expect(await hidden(path)).toBeNull();
+      sh(lib, "config", "--worktree", "core.fsmonitor", "/nowhere/run.sh");
+      expect(await hidden(path)).toMatch(/configuration can run commands/);
+    });
+
+    it("leaves out the commits of a worktree whose repository is elsewhere, but not its files", async () => {
+      const { dir, path } = worktree();
+      const other = makeRepo(join(dir, "other"));
+      const inner = join(path, "out/inner");
+      sh(other, "worktree", "add", "-q", "-b", "test/inner", inner);
+      commit(inner, "w.txt", "w\n");
+      expect(await hidden(path)).toBeNull();
+      write(join(inner, "new.txt"));
+      expect(await hidden(path)).toMatch(/work in out\/inner inside it: .*untracked files/);
     });
 
     it.each(["extensions.partialClone", "remote.origin.partialCloneFilter", "remote.origin.promisor"])("never fetches what's missing with %s set, and counts as work instead", async (setting) => {
@@ -280,6 +344,8 @@ describe("removalRisk", () => {
         sh(inner, "checkout", "-q", "--detach");
         commit(inner, "w.txt", "w\n");
       }],
+      ["a repository in an ignored folder of its own", /on no branch of a remote/, (inner) => makeRepo(join(inner, "out/lib"))],
+      ["an index git can't read", /couldn't check it/, (inner) => write(sh(inner, "rev-parse", "--path-format=absolute", "--git-path", "index"), "broken")],
       ["no .git left", /couldn't check it/, (inner) => rmSync(join(inner, ".git"))],
       ["a lock", /locked/, (inner) => sh(inner, "worktree", "lock", inner)],
     ])("is work with %s", async (_, why, change) => {
@@ -287,7 +353,7 @@ describe("removalRisk", () => {
       change(inner);
       const risk = await hidden(path);
       expect(risk).toMatch(why);
-      expect(risk).toMatch(/^there may be work in \.claude\/worktrees\/agent inside it: /);
+      expect(risk).toMatch(/^there may be work in \.claude\/worktrees\/agent(\/out\/lib)? inside it: /);
     });
   });
 });
