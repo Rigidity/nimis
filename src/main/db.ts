@@ -1730,9 +1730,17 @@ export class Store {
     if (existsSync(copy)) return;
     // Copied under another name first, so a copy cut short (a quit or crash) is never taken for a whole one.
     const partial = `${copy}.partial`;
-    rmSync(partial, { force: true });
-    this.db.prepare("VACUUM INTO ?").run(partial);
-    renameSync(partial, copy);
+    const discard = () => [partial, `${partial}-journal`].forEach((path) => rmSync(path, { force: true }));
+    discard();
+    try {
+      this.db.prepare("VACUUM INTO ?").run(partial);
+      renameSync(partial, copy);
+    } catch (err) {
+      // A full disk is a likely reason, and what was written can be most of what was left of it. The
+      // nimis started instead needs that room.
+      discard();
+      throw err;
+    }
   }
 
   // Projects
