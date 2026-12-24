@@ -298,6 +298,46 @@ it("keeps the dashboard's calls and answers in visible threads out of linked des
   expect(await shown()).not.toContain("heron");
 });
 
+it("keeps what Nimis writes about the dashboard in visible threads out of linked desktops too", async () => {
+  const { b, x, ask, start, idle, wire } = await linked();
+  const [lead, relies] = [await start("hello", "Lead"), await start("hello", "Relies")];
+  await Promise.all([idle(lead), idle(relies)]);
+  const secret = await start("hello", TITLE, undefined, { hideFromComputers: true });
+  await idle(secret);
+  const body = {
+    kind: "question" as const, question: "Should the heron list stay?", context: "The heron plan.", options: ["Keep heron", "Hide heron"].map((label) => ({ label, consequence: "" })),
+    recommended: "Keep heron", why: "Herons.", held: "Heron work", carryingOn: null, decided: null,
+  };
+  const decided = { ...body, held: null, decided: { costNow: "x", costLater: null, until: "never" as const, reached: null, step: null, reliedOnBy: [{ label: "Heron nest", threadId: relies }], instructed: false } };
+  const add = (threadId: string, what: typeof body | typeof decided) => b.store.dashboard.add({ body: what, ...b.backend.dashboard.about(b.thread(threadId)!) }, Date.now()).id;
+  // A lead hears that its worker waits.
+  const { id: worker } = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "slow", title: "Worker", permissionMode: "auto" }, lead, ["finished"]);
+  add(worker, body);
+  await waitFor(() => b.backend.getEvents(lead).some((e) => e.event.kind === "user" && e.event.text.includes("heron")), "the news");
+  await idle(lead);
+  // A thread is started for a hidden one that's gone, and another hears that its choice changed.
+  const item = add(secret, decided);
+  await b.backend.deleteThread(secret, false);
+  b.backend.dashboard.answer({ id: item, revision: 1, choice: "Hide heron" });
+  const started = await b.backend.dashboard.start(item);
+  await Promise.all([idle(started.id), idle(relies)]);
+  expect(b.backend.getEvents(relies).some((e) => e.event.kind === "user" && e.event.text.includes("Heron nest"))).toBe(true);
+  // One the user took back.
+  const chat = add(relies, body);
+  b.store.dashboard.setDelivery([b.store.dashboard.answer(chat, 1, { kind: "chat", choice: null, note: "heron", device: null, client: null }, 1).item.answer!.id], "sent");
+  b.backend.dashboard.reopen(chat);
+  await idle(relies);
+  wire.length = 0;
+  await x.poll();
+  // Not the replies, where the fake agent repeats all it's told: those are the visible threads' own words.
+  const told: string[] = [];
+  for (const id of [lead, relies, worker]) told.push(...(await ask({ kind: "read", id, after: 0 })).events!.flatMap(({ event }) => event.kind === "user" ? [event.text] : []));
+  expect(await ask({ kind: "read", id: started.id, after: 0 })).toEqual({ missingThread: true });
+  expect(told.join()).toContain("It waits for the user's answer on the dashboard.");
+  expect(told.filter((text) => text.startsWith("From Nimis: this is about the user's dashboard."))).toHaveLength(2);
+  expect(told.join()).not.toMatch(/heron/i);
+});
+
 it("takes a thread off a linked desktop when hidden, ends its watches and brings it back when shown", async () => {
   const { a, b, x, y, tool, ask, start, idle, lead } = await linked();
   const id = await start("hello", TITLE);

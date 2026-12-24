@@ -42,10 +42,12 @@ export interface DashboardHost {
   send(threadId: string, messageId: string, text: string, answers: DashboardReply[]): void;
   /** Takes a message off its thread's queue. */
   unqueue(messageId: string): void;
-  /** The thread whose queue the message waits in, and whether that queue is paused. */
-  queued(messageId: string): { threadId: string; paused: boolean } | undefined;
+  /** Where the message waits, the answers in it, and whether it's out of reach: edited by the user, being edited, or being sent. */
+  queued(messageId: string): { threadId: string; paused: boolean; answers: DashboardReply[]; touched: boolean } | undefined;
   /** Whether the thread's timeline has the message. */
   received(threadId: string, messageId: string): boolean;
+  /** Whether the thread was rolled back to before the message, or null if it never had it. */
+  undone(threadId: string, messageId: string): boolean | null;
   /** Whether the thread still has work running, or a message (this one, if given) to answer. */
   working(threadId: string, messageId: string | null): boolean;
   /** Tells a thread something as Nimis, if it can be told now. */
@@ -54,12 +56,15 @@ export interface DashboardHost {
   stackedOn(ref: string): string[];
   /** Settles the thread if only its question kept it from settling. */
   autoSettle(threadId: string): void;
-  createThread(projectId: string, prompt: string): Promise<Thread>;
+  /** Starts a thread on this message, `hidden` from linked desktops if what it's about was. */
+  createThread(projectId: string, text: string, answers: DashboardReply[], hidden: boolean): Promise<Thread>;
   approval(id: string): ApprovalRequest | undefined;
   /** Ends a native question unanswered, with this message to its agent. */
   putOff(approvalId: string, message: string): void;
 }
 
+const REPLACED = "You replaced it before it was sent.";
+const UNDONE = "The turn that had it was rolled back.";
 const undecided = ({ body }: DashboardItem): boolean => body.kind === "question" && !body.decided;
 const onUser = ({ state }: DashboardItem): boolean => state === "open" || state === "asked-back";
 const asText = (value: unknown, max: number, what: string): string => {
@@ -126,11 +131,14 @@ export class Dashboard {
     this.changed();
   }
 
-  /** Puts away an outcome, suggestion or note. A question needs an answer, or its agent to withdraw it. */
+  /**
+   * Puts away an outcome, suggestion or note. A question needs an answer, or its agent to withdraw it. One
+   * being changed can go once its thread stopped without confirming that, or can't be told.
+   */
   dismiss(id: string): void {
     const item = this.store.dashboard.get(id);
     if (!item || item.state === "closed") return;
-    if (item.body.kind === "question") throw new Error("Answer this question, or put it on hold.");
+    if (item.body.kind === "question" && !(item.state === "changing" && (item.unconfirmed || item.answer?.delivery === "unsent"))) throw new Error("Answer this question, or put it on hold.");
     this.store.dashboard.close(id, "dismissed", this.host.now());
     this.changed();
   }
@@ -140,8 +148,9 @@ export class Dashboard {
     const item = this.store.dashboard.get(id);
     if (!item) throw new Error("That item is no longer on the dashboard.");
     if (item.state !== "closed") return item;
-    if (!["chat", "settled", "dismissed"].includes(item.closed!.reason)) throw new Error("Change its answer instead.");
+    if (!["chat", "settled", "dismissed", "unreviewed"].includes(item.closed!.reason)) throw new Error("Change its answer instead.");
     const open = this.store.dashboard.reopen(id);
+    if (isQuestion(open)) this.checkReview(open);
     // Its thread went ahead on an answer the user says they didn't give.
     if (item.closed!.reason === "chat" && isQuestion(open) && open.threadId) this.host.note(open.threadId, notAnsweredNote(open));
     this.changed();
@@ -173,15 +182,17 @@ export class Dashboard {
 
   /** Saves what the user said before anything is sent, so that nothing after this can lose it. */
   private record({ id, revision }: { id: string; revision: number }, said: Omit<NewAnswer, "device" | "client">, device?: string, client?: string): DashboardResult {
-    const stage = this.store.dashboard.get(id)?.stage;
+    const { stage, state } = this.store.dashboard.get(id) ?? {};
+    if (said.replaces || state === "asked-back") this.checkReplaceable(id);
     const { status, item } = this.store.dashboard.answer(id, revision, { ...said, device: device ?? null, client: typeof client === "string" ? client : null }, this.host.now());
     if (status !== "done") return { status, item: this.shown(item) };
     const { body } = this.question(id);
     const answer = item.answer!;
-    // Keeping a choice costs no turn, unless there's more to hear, or merging its PR waited for this.
-    if (answer.kind === "keep" && !answer.note && !(stage === "soon" && body.decided?.costLater)) {
+    // Keeping a choice costs no turn, unless there's more to hear, merging its PR waited for this, or its thread took a chat for the answer.
+    if (answer.kind === "keep" && !answer.note && !(stage === "soon" && body.decided?.costLater)
+      && !this.store.dashboard.answers(id).some((a) => a.kind === "chat" && a.delivery === "sent" && a.revision === answer.revision)) {
       this.store.dashboard.setDelivery([answer.id], "quiet");
-      this.unsend(answer);
+      this.takeBack(answer);
     } else this.deliver(answer);
     this.changed();
     if (item.threadId) this.host.autoSettle(item.threadId);
@@ -209,7 +220,8 @@ export class Dashboard {
     const { dashboard } = this.store;
     this.starting.add(id);
     try {
-      const thread = await this.host.createThread(item.projectId, answersMessage([this.told(item, answer, "it's gone")]));
+      const thread = await this.host.createThread(item.projectId, answersMessage([this.told(item, answer, "it's gone")]), [this.reply(item, answer)],
+        this.store.isHiddenFromComputers(dashboard.lastThread(id)));
       dashboard.assign(id, thread.id);
       dashboard.setDelivery([answer.id], "sent");
       if (answer.kind === "change") this.tellRelied(answer.id);
@@ -253,11 +265,14 @@ export class Dashboard {
   deliver(answer: DashboardAnswer, from?: string): void {
     const { dashboard } = this.store;
     const item = this.question(answer.itemId);
-    this.dropReplaced(answer);
     const asker = this.unreachable(item);
     const to = asker === null ? item.threadId : item.leadId && this.host.unreachable(item.leadId) === null ? item.leadId : null;
+    this.takeBack(answer, to && this.host.waiting(to)?.id);
     if (!to) return dashboard.setDelivery([answer.id], "unsent", { problem: asker });
-    if (to === from) return dashboard.setDelivery([answer.id], "sent");
+    if (to === from) {
+      if (to !== item.threadId) dashboard.assign(item.id, to);
+      return dashboard.setDelivery([answer.id], "sent");
+    }
     const waiting = this.host.waiting(to);
     this.compose(to, waiting?.id ?? randomUUID(), [...this.others(waiting?.answers, item.id), answer]);
   }
@@ -266,16 +281,28 @@ export class Dashboard {
     return answers.flatMap((a) => (a.itemId === itemId ? [] : this.store.dashboard.getAnswer(a.answerId) ?? []));
   }
 
-  /** Takes what the user replaced with a quiet answer out of the thread's queue. */
-  private unsend(answer: DashboardAnswer): void {
-    this.dropReplaced(answer);
-    const { threadId, leadId } = this.question(answer.itemId);
-    for (const to of [threadId, leadId]) {
-      const waiting = to && this.host.waiting(to);
-      if (!waiting || !waiting.answers.some((a) => a.itemId === answer.itemId)) continue;
-      const rest = this.others(waiting.answers, answer.itemId);
-      if (rest.length) this.compose(to, waiting.id, rest);
-      else this.host.unqueue(waiting.id);
+  /** The answers to an item that this one replaces and no thread has yet. */
+  private replaced(itemId: string, by?: string): DashboardAnswer[] {
+    return this.store.dashboard.answers(itemId).filter((a) => a.id !== by && isPending(a));
+  }
+
+  /** Throws if the earlier answer is in a message that can't be changed from here, and would reach the thread after this one. */
+  private checkReplaceable(itemId: string): void {
+    if (this.replaced(itemId).some((a) => a.messageId && this.host.queued(a.messageId)?.touched)) {
+      throw new Error("Your earlier answer is in a message you edited, or that's being sent, in its thread's queue. Change it there, or remove it and answer again.");
+    }
+  }
+
+  /** Takes what this answer replaces out of the queues it waits in, except from the message (`into`) that's about to be rewritten. */
+  private takeBack({ id, itemId }: DashboardAnswer, into?: string | null): void {
+    for (const { id: old, messageId } of this.replaced(itemId, id)) {
+      const at = messageId ? this.host.queued(messageId) : undefined;
+      if (at?.touched) continue;
+      this.store.dashboard.setDelivery([old], "unsent", { problem: REPLACED });
+      if (!at || messageId === into) continue;
+      const rest = this.others(at.answers, itemId);
+      if (rest.length) this.compose(at.threadId, messageId!, rest);
+      else this.host.unqueue(messageId!);
     }
   }
 
@@ -286,19 +313,15 @@ export class Dashboard {
     });
     // First, so a quit before it's queued sends it again rather than losing it, and one after doesn't.
     this.store.dashboard.setDelivery(answers.map((a) => a.id), "queued", { messageId });
-    this.host.send(to, messageId, answersMessage(told), told.map(({ item: { id, body }, answer: a }) =>
-      ({ answerId: a.id, itemId: id, kind: a.kind, question: body.question, answer: saidShortly(a) })));
+    this.host.send(to, messageId, answersMessage(told), told.map(({ item, answer }) => this.reply(item, answer)));
+  }
+
+  private reply({ id, body }: QuestionItem, answer: DashboardAnswer): DashboardReply {
+    return { answerId: answer.id, itemId: id, kind: answer.kind, question: body.question, answer: saidShortly(answer) };
   }
 
   private unreachable({ threadId }: DashboardItem): string | null {
     return threadId ? this.host.unreachable(threadId) : "The thread was deleted.";
-  }
-
-  /** An answer the user replaced before its thread got it isn't sent any more. */
-  private dropReplaced({ id, itemId }: DashboardAnswer): void {
-    const { dashboard } = this.store;
-    const replaced = dashboard.answers(itemId).filter((a) => a.id !== id && isPending(a));
-    if (replaced.length) dashboard.setDelivery(replaced.map((a) => a.id), "unsent", { problem: "You replaced it before it was sent." });
   }
 
   private told(item: QuestionItem, answer: DashboardAnswer, passedOn: string | null): Told {
@@ -320,9 +343,11 @@ export class Dashboard {
     for (const { threadId, label } of relied.slice(0, MAX_RELIED_TOLD)) this.host.note(threadId!, reliedOnNote({ item, answer }, label));
   }
 
-  /** A message with these answers reached its thread. */
-  delivered(answers: readonly DashboardReply[], messageId: string): void {
-    this.store.dashboard.setDelivery(answers.map((a) => a.answerId), "sent", { messageId });
+  /** A message with these answers reached a thread, which has their questions from then on if another one asked. */
+  delivered(answers: readonly DashboardReply[], messageId: string, threadId: string): void {
+    const { dashboard } = this.store;
+    dashboard.setDelivery(answers.map((a) => a.answerId), "sent", { messageId });
+    for (const { itemId } of answers) if (dashboard.get(itemId) && dashboard.get(itemId)!.threadId !== threadId) dashboard.assign(itemId, threadId);
     for (const { answerId, kind } of answers) if (kind === "change") this.tellRelied(answerId);
     this.changed();
   }
@@ -339,6 +364,35 @@ export class Dashboard {
     this.changed();
   }
 
+  /** The thread was stopped, or its session ended, with these answers sent into its turn. */
+  unread(answers: readonly Pick<DashboardReply, "answerId">[], problem = "The thread was stopped, and may not have read it."): void {
+    const { dashboard } = this.store;
+    const sent = answers.map((a) => a.answerId).filter((id) => dashboard.getAnswer(id)?.delivery === "sent");
+    if (!sent.length) return;
+    dashboard.setDelivery(sent, "unsent", { problem });
+    this.changed();
+  }
+
+  /** A thread's turn never ran, or was cut off by a quit and not resumed, and gave up on these messages. */
+  cutOff(messageIds: readonly string[]): void {
+    if (!messageIds.length) return;
+    const given = this.store.dashboard.answersIn("sent").filter((a) => a.messageId && messageIds.includes(a.messageId));
+    this.unread(given.map((a) => ({ answerId: a.id })), "The thread's turn was cut off, and it may not have read it.");
+  }
+
+  /** The thread was rolled back, or that was undone: what its agent has read changes with it. */
+  rolledBack(threadId: string): void {
+    const { dashboard } = this.store;
+    let any = false;
+    for (const { id, kind, note, delivery, problem, messageId } of dashboard.answersIn("sent", "unsent", "quiet")) {
+      const undone = messageId && (delivery === "sent" || problem === UNDONE) ? this.host.undone(threadId, messageId) : null;
+      if (undone === null || undone === (delivery !== "sent")) continue;
+      dashboard.setDelivery([id], !undone ? "sent" : kind === "keep" && !note ? "quiet" : "unsent", { messageId, problem: undone ? UNDONE : null });
+      any = true;
+    }
+    if (any) this.changed();
+  }
+
   /** Sends again what was waiting in the queue of a thread that's gone, or that a quit cut off. */
   redeliver(): void {
     const { dashboard } = this.store;
@@ -350,7 +404,7 @@ export class Dashboard {
       if (messageId && this.host.queued(messageId)) continue;
       any = true;
       if (messageId && [item.threadId, item.leadId].some((to) => to && this.host.received(to, messageId))) dashboard.setDelivery([id], "sent", { messageId });
-      else if (item.answer?.id !== id) dashboard.setDelivery([id], "unsent", { problem: "You replaced it before it was sent." });
+      else if (item.answer?.id !== id) dashboard.setDelivery([id], "unsent", { problem: REPLACED });
       else this.deliver(answer);
     }
     if (any) this.changed();
@@ -363,10 +417,10 @@ export class Dashboard {
       const item = dashboard.get(a.itemId);
       return item && isQuestion(item) && item.threadId === threadId && item.answer?.id === a.id ? [{ item, id: a.id }] : [];
     });
-    const waiting = fromUser ? dashboard.open().filter(isQuestion).filter((i) => onUser(i) && (i.threadId === threadId || i.leadId === threadId)) : [];
+    const waiting = fromUser ? dashboard.open().filter(isQuestion).filter((i) => i.state === "open" && (i.threadId === threadId || i.leadId === threadId)) : [];
     // Its own first: a coordinator can have many more of its workers'.
     waiting.sort((a, b) => Number(b.threadId === threadId) - Number(a.threadId === threadId));
-    return { text: dashboardContext(kept.map((k) => k.item), waiting.slice(0, MAX_REMINDED), Math.max(0, waiting.length - MAX_REMINDED)), answers: kept.map((k) => k.id) };
+    return { text: dashboardContext(threadId, kept.map((k) => k.item), waiting.slice(0, MAX_REMINDED), Math.max(0, waiting.length - MAX_REMINDED)), answers: kept.map((k) => k.id) };
   }
 
   /** The thread has read that the user kept these choices. */
@@ -379,9 +433,14 @@ export class Dashboard {
 
   // Following threads and PRs
 
+  /** The thread's questions and choices that aren't answered yet. */
+  openOf(threadId: string): QuestionItem[] {
+    return this.store.dashboard.open().filter(isQuestion).filter((i) => i.threadId === threadId && onUser(i));
+  }
+
   /** The thread's questions that wait for the user, which it isn't done without. Choices made for now don't count. */
   waitingOn(threadId: string): QuestionItem[] {
-    return this.store.dashboard.open().filter((i): i is QuestionItem => i.threadId === threadId && isQuestion(i) && undecided(i) && onUser(i));
+    return this.openOf(threadId).filter(undecided);
   }
 
   /** The thread stopped working: what the user changed or asked it, and it didn't get to, goes back to them. */
@@ -394,7 +453,10 @@ export class Dashboard {
       if (answer.messageId ? !this.host.received(threadId, answer.messageId) : item.threadId !== threadId) continue;
       if (this.host.working(threadId, answer.messageId)) continue;
       if (state === "changing") dashboard.setUnconfirmed(id, true);
-      else dashboard.returnToUser(id);
+      else {
+        dashboard.returnToUser(id);
+        this.checkReview(this.question(id));
+      }
       any = true;
     }
     if (any) this.changed();
@@ -410,7 +472,7 @@ export class Dashboard {
   settled(threadId: string): void {
     const { dashboard } = this.store;
     const now = this.host.now();
-    const items = dashboard.open().filter((i): i is QuestionItem => i.threadId === threadId && isQuestion(i) && onUser(i));
+    const items = this.openOf(threadId);
     for (const item of items) {
       if (undecided(item)) dashboard.close(item.id, "settled", now);
       else if (!item.pr) dashboard.setFold(item.id, now + REVIEW_MS);
@@ -424,7 +486,7 @@ export class Dashboard {
 
   /** Before a thread is deleted: nobody settled it first, perhaps. */
   deleting(threadId: string): void {
-    for (const item of this.store.dashboard.open()) if (item.threadId === threadId && isQuestion(item) && !undecided(item) && !item.pr) this.store.dashboard.setFold(item.id, this.host.now() + REVIEW_MS);
+    for (const item of this.openOf(threadId)) if (!undecided(item) && !item.pr) this.store.dashboard.setFold(item.id, this.host.now() + REVIEW_MS);
   }
 
   /** A PR was seen, for a thread's link or an item of its own (see prs). */
@@ -445,9 +507,12 @@ export class Dashboard {
     if (any) this.changed();
   }
 
-  /** A choice whose PR is done waits for the user a week longer. */
+  /** A choice whose PR is done or, without one, whose thread is settled or gone waits for the user a week longer. */
   checkReview(item: QuestionItem): void {
-    if (!undecided(item) && item.pr) this.store.dashboard.setFold(item.id, DONE_STATES.has(this.store.dashboard.prState(item.id)) ? this.host.now() + REVIEW_MS : null);
+    if (undecided(item)) return;
+    const thread = item.threadId ? this.store.getThread(item.threadId) : undefined;
+    const done = item.pr ? DONE_STATES.has(this.store.dashboard.prState(item.id)) : !thread || thread.settledAt !== null;
+    this.store.dashboard.setFold(item.id, done ? this.host.now() + REVIEW_MS : null);
   }
 
   /** The PRs items are about that aren't known to be done, with a folder to ask GitHub from: no open thread may have them linked. */

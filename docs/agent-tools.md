@@ -216,13 +216,15 @@ Agents can ask you something without stopping. `ask_user` puts a question on you
 
 With `decidedForNow`, an agent records a choice it made itself and carries on with it, saying what changing it costs now and later. You can keep it, or change it and have the work redone.
 
+Threads you start yourself stop and ask as usual, unless you tell the agent to put something on the dashboard. Your assistant, and threads that agents start, use the dashboard.
+
 - **Your answer reaches the agent as a message**, with your words marked as yours. If the agent is working, it gets it during the turn when its provider allows, or next in its queue. If its thread is gone, the thread that coordinates it gets the answer. If there's none, you can start a new thread with it.
 - **An answer isn't permission.** It approves no tool or permission request, and lifts no pause, usage limit or snooze on other work.
-- **Agents can't answer for you.** With `close_item`, an agent can withdraw its question, close a choice it has redone as you asked, or record what you told it in chat. For that it has to quote your own message exactly, and you can bring the question back.
-- **A thread with an unanswered question isn't finished.** It doesn't settle by itself, and other agents can't settle it unless you ask. Choices made for now don't hold it. They leave your dashboard a week after their PR merges, or their thread is settled.
+- **Agents can't answer for you.** With `close_item`, an agent can withdraw its question, close a choice it has redone as you asked, or record what you told it in chat. For that it has to quote whole sentences from your own messages, and you can bring the question back.
+- **A thread with an unanswered question isn't finished.** It doesn't settle by itself, and other agents can't settle it unless you ask. Choices made for now don't hold it. One leaves your dashboard a week after its PR merges or closes or, if it has no PR, after its thread is settled.
 - **Limits.** A thread can have three questions and three choices made for now open at once. An assistant can have twelve of each.
 
-`ask_user` and `close_item` don't ask for permission first, because they only save text in Nimis and send messages between your threads. They still ask from a subagent, in Plan mode, and when a rule of yours or a safety check says so.
+`ask_user` and `close_item` don't ask for permission first, because they only save text in Nimis and send messages between your threads. They still ask from a subagent, in Plan mode, and when a rule of yours or a safety check says so. In Plan mode, `ask_user` is always refused, and the agent asks you directly instead.
 
 The dashboard covers threads on this computer. Agents can't ask through it for threads on [linked computers](linked-devices.md), which have dashboards of their own.
 

@@ -94,7 +94,7 @@ export interface WatchDeliveryHost {
   eligibleWatcher(id: string): Thread | undefined;
   inTurn(id: string): boolean;
   /** The thread's questions on the dashboard that wait for the user. */
-  asks(id: string): { id: string; question: string }[];
+  asks(id: string): { id: string; question: string; at: number }[];
   /** Whether the thread's last turn was stopped or cut off. */
   turnStopped(id: string): boolean;
   /** Whether the thread's turn, or the sub-agent `news` is about, works on what the user asked it for directly. */
@@ -155,7 +155,7 @@ export class WatchDelivery {
   private watchNews = new Map<string, WatchBatch>();
 
   constructor(
-    private store: Pick<Store, "dequeue" | "enqueue" | "finalReply" | "getAssistantThread" | "getQueued" | "getThread" | "getValue" | "inputsSince" | "lastSuccessfulEnd" | "listMessageEvents" | "listQueue" | "setQueuedOrigin" | "setSetting" | "snoozedRefs" | "updateQueuedMessage" | "watchersOf" | "watching">,
+    private store: Pick<Store, "dequeue" | "enqueue" | "finalReply" | "getAssistantThread" | "getQueued" | "getThread" | "getValue" | "inputsSince" | "lastMessageAt" | "lastSuccessfulEnd" | "listMessageEvents" | "listQueue" | "setQueuedOrigin" | "setSetting" | "snoozedRefs" | "updateQueuedMessage" | "watchersOf" | "watching">,
     private host: WatchDeliveryHost,
   ) {}
 
@@ -554,7 +554,9 @@ export class WatchDelivery {
     const settled = thread.settledAt !== null;
     // Otherwise it would look done.
     const asks = this.host.asks(thread.id);
-    const waits = asks.length ? { asks } : {};
+    // Its coordinator knows of the others already. An automatic turn on its PR begins with a message of its own.
+    const since = this.store.lastMessageAt(thread.id);
+    const waits = asks.length ? { asks: asks.map(({ id, question }) => ({ id, question })), ...(asks.some((a) => a.at >= since) && { asked: true as const }) } : {};
     if (thread.status === "error") return { kind: "failed", error: thread.error, settled };
     if (cutShort || this.host.turnStopped(thread.id)) return { kind: "stopped", settled, ...waits };
     // Its last message, if that's a reply: a turn that ended without one (on a tool call, say) has nothing to quote.

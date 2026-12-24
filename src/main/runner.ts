@@ -64,7 +64,9 @@ export type AgentEvent =
   | { type: "compacting"; active: boolean };
 
 /** A tool call's approval: allowed (with its input, which answering a question adds to) or denied, with why. */
-export type ApprovalDecision = { allow: true; input: Record<string, unknown> } | { allow: false; message: string; userReason?: string; bypassDenied?: true };
+export type ApprovalDecision = { allow: true; input: Record<string, unknown> } | { allow: false; message: string; userReason?: string; bypassDenied?: true;
+  /** A question the user will answer on the dashboard. `message` says so, and the agent carries on. */
+  later?: true };
 
 /** In bypass, the safety setting also covers sandbox exceptions. */
 export type SafetyCheck = "check" | "wide-removal" | "sandbox";

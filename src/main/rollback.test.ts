@@ -157,6 +157,27 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     expect(t.sent.at(-1)).toBe("fourth");
   });
 
+  it("takes back what the agent read of the user's answers on the dashboard, and gives it back when undone", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    const body = { kind: "question" as const, question: "Which?", context: "", options: ["A", "B"].map((label) => ({ label, consequence: "" })), recommended: "A", why: null, held: "x", carryingOn: null, decided: null };
+    const decided = { ...body, held: null, decided: { costNow: "x", costLater: null, until: "never" as const, reached: null, step: null, reliedOnBy: [], instructed: false } };
+    const add = (what: typeof body | typeof decided) => t.store.dashboard.add({ body: what, ...t.backend.dashboard.about(t.thread(id)!) }, Date.now()).id;
+    const [asked, kept] = [add(body), add(decided)];
+    const delivery = () => [asked, kept].map((item) => t.store.dashboard.get(item)!.answer!.delivery);
+    t.backend.dashboard.keep({ items: [{ id: kept, revision: 1 }] });
+    t.edits.push(() => write("a.txt", "two\n")(t.cwd(id)));
+    t.backend.dashboard.answer({ id: asked, revision: 1, choice: "A" });
+    await t.idle(id, 2);
+    expect(delivery()).toEqual(["sent", "sent"]);
+    await t.rollBack(id, t.points(id)[0].seq);
+    // A choice that was kept is told again with its next message. The answer is for the user to send again.
+    expect(delivery()).toEqual(["unsent", "quiet"]);
+    expect(t.store.dashboard.get(asked)!.answer!.problem).toBe("The turn that had it was rolled back.");
+    await t.undo(id);
+    expect(delivery()).toEqual(["sent", "sent"]);
+  });
+
   it("reaches a page that was disconnected, there and back", async () => {
     const t = await setup();
     const id = await t.start(write("a.txt", "one\n"));

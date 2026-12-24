@@ -250,6 +250,23 @@ describe("continuing a thread on another provider", { timeout: 60_000 }, () => {
     expect(t.backend.previewProviderSwitch(id, "codex").model).not.toBe(CODEX);
   });
 
+  it("keeps track of the user's answers from the dashboard when it goes back", async () => {
+    const t = await setup();
+    const id = await t.start();
+    t.state.broken = "codex";
+    await t.backend.switchProvider(id, { provider: "codex", model: CODEX, effort: "max" });
+    const body = { kind: "question" as const, question: "Which?", context: "", options: [{ label: "A", consequence: "" }], recommended: "A", why: null, held: "x", carryingOn: null, decided: null };
+    const item = t.store.dashboard.add({ body, ...t.backend.dashboard.about(t.thread(id)!) }, Date.now());
+    t.backend.dashboard.answer({ id: item.id, revision: 1, choice: "A" });
+    await waitFor(() => t.thread(id)!.provider === "claude", "the return");
+    const [message] = t.backend.getQueue(id).items;
+    expect(t.store.dashboard.get(item.id)!.answer).toMatchObject({ delivery: "queued", messageId: message.id });
+    t.backend.resumeQueue(id);
+    await t.done(id, 2);
+    expect(t.store.dashboard.get(item.id)!.answer!.delivery).toBe("sent");
+    expect(last(t.backend.getEvents(id).filter((e) => e.event.kind === "user")).event).toMatchObject({ dashboardAnswers: [{ itemId: item.id }] });
+  });
+
   it.each(["fail", "apierror"])("goes back when the new session's first turn ends in an error (%s)", async (failure) => {
     const t = await setup();
     const id = await t.start();

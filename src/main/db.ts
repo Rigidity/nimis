@@ -3026,6 +3026,12 @@ export class Store {
     });
   }
 
+  /** When the thread was last sent anything, or 0. */
+  lastMessageAt(threadId: string): number {
+    const row = this.db.prepare("SELECT at FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user' ORDER BY seq DESC LIMIT 1").get(threadId);
+    return Number(row?.at ?? 0);
+  }
+
   /** Only locally recorded launches belong to this session. Provider history can include a fork's ancestors. */
   *codexChildren(threadId: string, sessionId: string): IterableIterator<ThreadEvent> {
     const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND (

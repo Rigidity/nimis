@@ -239,6 +239,8 @@ export class DashboardStore {
     const { answer, revision } = this.must(id);
     const last = answer?.revision === revision ? answer : null;
     this.setState(id, last?.kind === "change" ? "changing" : last?.kind === "ask-back" && last.delivery !== "sent" ? "asked-back" : "open");
+    // Its thread knows, and nobody is at it any more.
+    if (last?.kind === "change" && last.delivery === "sent") this.setUnconfirmed(id, true);
     return this.must(id);
   }
 
@@ -258,9 +260,9 @@ export class DashboardStore {
       if (item.revision !== revision) return { status: "reworded", item };
       if (input.choice !== null && !isChoice(input.choice, options.map((o) => o.label), !!multiSelect)) throw new Error("That isn't one of the question's choices.");
       if (input.choice === null && !input.note.trim()) throw new Error("Pick a choice or write an answer.");
-      // Once the thread heard of a change, here or in chat, going back to its choice is one too.
+      // Once the thread heard of a change, here or in chat, going back to its choice is one too. Not if the user took back what it heard in chat.
       const kept = input.choice === recommended
-        && !this.answers(id).some((a) => a.revision === revision && a.delivery === "sent" && (a.kind === "change" || (a.kind === "chat" && a.choice !== recommended)));
+        && !this.answers(id).some((a) => a.revision === revision && a.delivery === "sent" && (a.kind === "change" || (a.kind === "chat" && item.state === "closed")));
       const kind = input.kind !== "answer" || !decided ? input.kind : kept ? "keep" : "change";
       this.db.prepare(`INSERT INTO dashboard_answers (id, item_id, revision, kind, choice, note, device, client, replaces, at, delivery) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'saved')`)
         .run(randomUUID(), id, revision, kind, input.choice, input.note, input.device, input.client, input.replaces ?? null, now);
@@ -303,6 +305,11 @@ export class DashboardStore {
     const set = this.db.prepare("UPDATE dashboard_items SET pr_seen = ? WHERE id = ?");
     for (const item of about) set.run(seen, item.id);
     return about.some((i) => i.stage !== this.must(i.id).stage);
+  }
+
+  /** Whose item it was at first or since it was passed on, even if that thread is deleted. */
+  lastThread(id: string): string {
+    return String(this.db.prepare("SELECT thread_id FROM dashboard_items WHERE id = ?").get(id)!.thread_id);
   }
 
   /** An assistant's thread is replaced by a new one, which its items belong to from here on. */

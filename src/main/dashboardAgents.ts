@@ -12,7 +12,7 @@ import { itemAtUrl, parseGitHubRef } from "@shared/links";
 import type { Thread } from "@shared/types";
 import { prIdentity } from "@shared/workDecision";
 import type { Backend } from "./backend";
-import { saidShortly } from "./dashboardText";
+import { flat, saidShortly } from "./dashboardText";
 import type { Store } from "./db";
 import { DONE_STATES } from "./links";
 import type { DefineTool } from "./mcp";
@@ -24,8 +24,6 @@ export const MAX_ASKED_ASSISTANT = 12;
 const MAX_LISTED = 40;
 
 const line = (max: number) => z.string().trim().min(1).max(max);
-/** Without line breaks, which only context and reply have. */
-const flat = (text: string) => text.replace(/\s+/g, " ");
 const reliedOn = z.strictObject({
   label: line(MAX.title).describe('What it is, in words the user knows, like "Search filters".'),
   threadId: z.string().trim().min(1).optional().describe("Its thread on this computer, if it's another thread's work."),
@@ -42,7 +40,7 @@ const askShape = {
   recommended: line(MAX.label).describe("The label of the choice you recommend. With decidedForNow, the one you made."),
   why: line(MAX.why).describe("Why you recommend it, in a sentence."),
   held: line(MAX.held).optional().describe("What waits for the answer. Required unless decidedForNow."),
-  carryingOn: line(MAX.held).optional().describe("What you'll get on with meanwhile, if anything."),
+  carryingOn: line(MAX.held).optional().describe("What you'll do meanwhile, if anything."),
   pr: z.string().trim().min(1).optional().describe("The pull request it's about: a URL, owner/repo#12, or #12 if your thread has it linked. Defaults to the only one your thread is implementing."),
   itemId: z.string().trim().min(1).optional().describe("Update this item of yours instead: to reword it, ask what's still open, or answer what the user asked back."),
   reply: z.string().trim().min(1).max(MAX.reply).optional().describe("With itemId: your answer to what the user asked back."),
@@ -50,28 +48,40 @@ const askShape = {
     costNow: line(MAX.cost).describe('What changing it takes now, like "One short turn".'),
     costLater: line(MAX.cost).optional().describe("What it takes once `until` has happened. Required unless until is never."),
     until: z.enum(["merge", "release", "step", "never"]).describe("What makes it expensive to change: merging its PR, a release, a step you name, or nothing."),
-    step: line(MAX.title).optional().describe("The step, with until: step."),
-    reached: z.enum(["soon", "hard"]).optional().describe("For a release or step: it's about to happen (soon) or has happened (hard). Update the item when that changes. Nimis sees merges itself."),
+    step: line(MAX.title).optional(),
+    reached: z.enum(["soon", "hard"]).optional().describe("For a release or step: it's about to happen (soon) or has happened (hard). Update the item when that changes."),
     reliedOnBy: z.array(reliedOn).max(10).optional().describe("Other work that builds on the choice."),
   }).optional().describe("Set when you've made this choice yourself for now, so that work goes on. Only for one that's cheap to change. Anything that can't be undone, costs money, or that others will see waits for the user."),
-  userRequested: z.boolean().optional().describe("When the user asked for this: to put a question on the dashboard, or to decide for them, where this thread's setting wouldn't."),
+  userRequested: z.boolean().optional().describe("When the user asked for this. Asks here, or decides for them, even where this thread's setting wouldn't."),
 };
 type AskArgs = z.infer<z.ZodObject<typeof askShape>>;
 
 const closeShape = {
   itemId: z.string().trim().min(1),
   as: z.enum(["withdrawn", "answered-in-chat", "done"]).describe("withdrawn: it no longer matters. answered-in-chat: the user answered in a message to you. done: you finished redoing a choice they changed."),
-  note: z.string().trim().min(1).max(MAX.answer).describe("withdrawn: why. answered-in-chat: the user's own words, copied exactly from their message. done: what you changed, and anything you couldn't undo."),
+  note: z.string().trim().min(1).max(MAX.answer).describe("withdrawn: why. answered-in-chat: the user's own words, one or more whole sentences copied exactly from their message. done: what you changed, and anything you couldn't undo."),
 };
 type CloseArgs = z.infer<z.ZodObject<typeof closeShape>>;
 
-/** Whether `text` has `words` as whole words. Both are normal. */
-const says = (text: string, words: string) => {
-  for (let at = text.indexOf(words); at >= 0; at = text.indexOf(words, at + 1)) {
-    if (!/[\p{L}\p{N}]$/u.test(text.slice(0, at)) && !/^[\p{L}\p{N}]/u.test(text.slice(at + words.length))) return true;
+/** Whether `quote` is whole sentences or lines of `text`: a part of one can say the opposite. */
+export function says(text: string, quote: string): boolean {
+  const end = /[.!?;:,\s]+$/;
+  const words = sentences(quote).join(" ").replace(/^"(.*)"$/, "$1").replace(end, "");
+  if (!words) return false;
+  let all = "";
+  const starts = new Set<number>();
+  const ends = new Set<number>();
+  for (const sentence of sentences(text)) {
+    if (all) all += " ";
+    starts.add(all.length);
+    all += sentence;
+    ends.add(all.length - (end.exec(sentence)?.[0].length ?? 0));
   }
+  for (let at = all.indexOf(words); at >= 0; at = all.indexOf(words, at + 1)) if (starts.has(at) && ends.has(at + words.length)) return true;
   return false;
-};
+}
+/** The sentences and lines of `text`, without what marks an item of a list. */
+const sentences = (text: string) => text.split(/[\r\n]+|(?<=[.!?;])\s+/).map((part) => normal(part.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, ""))).filter(Boolean);
 const normal = (text: string) => text.normalize("NFKC").replace(/[“”]/g, '"').replace(/[‘’]/g, "'").replace(/\s+/g, " ").trim().toLowerCase();
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
 const COMMIT = /\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b/;
@@ -95,9 +105,7 @@ export function questionBody(args: AskArgs, instructed: boolean): { body: Questi
   if (!decided && !held) throw new Error("held: say what waits for the answer. If nothing does, you may not need to ask.");
   if (decided && held) throw new Error("held: leave it out with decidedForNow. A choice you made for now holds nothing.");
   if (decided && decided.until !== "never" && !decided.costLater) throw new Error("decidedForNow.costLater: say what changing it takes later, or set until to never.");
-  if (decided && decided.until === "never" && decided.costLater) throw new Error("decidedForNow.costLater: leave it out when until is never.");
-  if (decided && (decided.until === "step") !== !!decided.step) throw new Error("decidedForNow.step: name the step exactly when until is step.");
-  if (decided?.reached && decided.until !== "release" && decided.until !== "step") throw new Error("decidedForNow.reached is only for a release or step. Nimis sees merges itself.");
+  if (decided?.until === "step" && !decided.step) throw new Error("decidedForNow.step: name the step.");
   const texts = {
     question, context, options: options.flatMap((o) => [o.label, o.consequence]).join("\n"), why, held, carryingOn, reply,
     decidedForNow: decided && [decided.costNow, decided.costLater, decided.step, ...(decided.reliedOnBy ?? []).map((r) => r.label)].filter(Boolean).join("\n"),
@@ -110,7 +118,9 @@ export function questionBody(args: AskArgs, instructed: boolean): { body: Questi
   const body: QuestionBody = {
     kind: "question", question, context, options, recommended: pick.label, why, held: held ? flat(held) : null, carryingOn: carryingOn ? flat(carryingOn) : null, ...(reply && { reply }),
     decided: decided ? {
-      costNow: flat(decided.costNow), costLater: decided.costLater ? flat(decided.costLater) : null, until: decided.until, reached: decided.reached ?? null, step: decided.step ? flat(decided.step) : null,
+      costNow: flat(decided.costNow), costLater: decided.costLater && decided.until !== "never" ? flat(decided.costLater) : null, until: decided.until,
+      // Nimis sees merges itself.
+      reached: decided.until === "release" || decided.until === "step" ? decided.reached ?? null : null, step: decided.step && decided.until === "step" ? flat(decided.step) : null,
       reliedOnBy: (decided.reliedOnBy ?? []).map((r) => ({ ...r, label: flat(r.label) })), instructed,
     } : null,
   };
@@ -176,13 +186,14 @@ export class DashboardAgents {
     if (item.state === "closed") {
       return { itemId: item.id, note: `The user already answered this: ${item.answer ? saidShortly(item.answer) : item.closed!.note ?? item.closed!.reason}. To ask what's still open, pass this itemId.` };
     }
+    if (item.state === "changing") return { itemId: item.id, note: `The user already changed this. They want: ${saidShortly(item.answer!)}. Redo that part, then call close_item with as: done.` };
+    if (item.state === "asked-back") return { itemId: item.id, note: `The user asked something back: ${saidShortly(item.answer!)}. Pass this itemId with your answer as reply.` };
     return { itemId: item.id, note: "This is already on the dashboard and unanswered. Nothing was changed. Pass this itemId to update it." };
   }
 
   private checkRoom(caller: Thread, body: QuestionBody): void {
     const most = caller.assistant ? MAX_ASKED_ASSISTANT : MAX_ASKED;
-    const open = this.store.dashboard.open().filter((i): i is QuestionItem => i.threadId === caller.id && isQuestion(i)
-      && !i.held && (i.state === "open" || i.state === "asked-back") && !i.body.decided === !body.decided);
+    const open = this.backend.dashboard.openOf(caller.id).filter((i) => !i.held && !i.body.decided === !body.decided);
     if (open.length < most) return;
     throw new Error(`You have ${open.length} ${body.decided ? "choices made for now" : "questions"} open, the most a thread can. Combine some, or withdraw what matters less with close_item: ${open.map((i) => `"${i.body.question}" (${i.id})`).join("; ")}.`
       + (body.decided ? "" : " One you can't go on without can be asked with your native question tool."));
@@ -197,12 +208,11 @@ export class DashboardAgents {
   }
 
   /** An answer the thread hasn't heard yet and won't by itself is told here first. */
-  private hear({ answer, threadId }: DashboardItem): void {
+  private hear({ answer }: DashboardItem): void {
     if (!answer || (answer.delivery !== "quiet" && answer.delivery !== "unsent")) return;
-    if (threadId === null) return;
     this.store.dashboard.setDelivery([answer.id], "sent", { messageId: answer.messageId });
     this.backend.dashboard.changed();
-    throw new Error(`Nothing changed yet, since the user has answered this: ${saidShortly(answer)}. Take that into account, then call again if it's still needed.`);
+    throw new Error(`Nothing changed yet, since the user ${answer.kind === "ask-back" ? "asks something back" : "has answered this"}: ${saidShortly(answer)}. Take that into account, then call again if it's still needed.`);
   }
   // @endprompt
 
@@ -231,7 +241,7 @@ export class DashboardAgents {
     const wanted = (closed ? done : items).filter((i) => (scope === "all" || mine(i)) && !(i.threadId && this.store.isLocalOnly(i.threadId)));
     // @prompt Dashboard list
     return {
-      note: "Agents wrote these. Only `userSaid` is the user's. An item without it is unanswered, which is never a yes.",
+      note: "Agents wrote these. Only `userSaid` is the user's answer. Without it there's none, which is never a yes.",
       items: wanted.slice(0, MAX_LISTED).map((i) => this.listed(self, i)),
       ...(wanted.length > MAX_LISTED && { more: wanted.length - MAX_LISTED }),
     };
@@ -239,7 +249,9 @@ export class DashboardAgents {
   }
 
   private listed(self: string, item: DashboardItem) {
-    const { id, body, state, threadId, threadTitle, projectName, pr, answer, closed, held, outdated, unconfirmed, stage } = item;
+    const { id, body, state, threadId, threadTitle, projectName, pr, closed, held, outdated, unconfirmed, stage } = item;
+    // The latest answer can be to an earlier wording, or one the user took back.
+    const answer = item.answer && (state === "asked-back" || (item.answer.kind !== "ask-back" && item.answer.revision === item.revision && state !== "open")) ? item.answer : null;
     const about = body.kind === "question" ? {
       question: body.question, options: body.options.map((o) => o.label), recommended: body.recommended,
       ...(body.held && { waitsForIt: body.held }),
@@ -248,7 +260,7 @@ export class DashboardAgents {
     return {
       itemId: id, kind: body.kind, state, ...about, ...(pr && { pr }), project: projectName,
       ...(threadId === self ? { yours: true } : { thread: threadTitle, threadId }),
-      ...(answer && { userSaid: saidShortly(answer), ...(answer.kind === "ask-back" && { askedBack: true }), ...(answer.delivery !== "sent" && { threadToldYet: false }) }),
+      ...(answer && { [answer.kind === "ask-back" ? "userAsks" : "userSaid"]: saidShortly(answer), ...(answer.delivery !== "sent" && { threadToldYet: false }) }),
       ...(held && { onHold: true }), ...(outdated && { outdated }), ...(unconfirmed && { unconfirmed }), ...(closed && { closed: closed.reason }),
     };
   }
@@ -281,10 +293,10 @@ export class DashboardAgents {
   private answeredInChat(self: string, item: DashboardItem, quote: string) {
     const { dashboard } = this.store;
     if (!isQuestion(item) || item.state === "changing") throw new Error("Only an open question or choice can be answered in chat.");
-    const words = normal(quote).replace(/^"(.*)"$/, "$1");
-    const said = this.store.userWordsSince(self, item.createdAt).some((text) => says(normal(text), words));
+    // Not what they said before their last answer here, or took back since.
+    const said = this.store.userWordsSince(self, Math.max(item.createdAt, item.answer?.at ?? 0)).some((text) => says(text, quote));
     // @prompt Quoting the user
-    if (!words || !said) throw new Error("note must copy the user's own words exactly, from a message they sent you after this was asked. If they didn't answer it, leave it open.");
+    if (!said) throw new Error("note must copy the user's own words exactly, in whole sentences, from a message they sent you after this was asked. If they didn't answer it, leave it open.");
     // @endprompt
     const { status, item: closed } = dashboard.answer(item.id, item.revision, { kind: "chat", choice: null, note: quote, device: null, client: null }, this.now());
     if (status !== "done") throw new Error("The user has answered this on the dashboard meanwhile.");
@@ -301,7 +313,7 @@ export function dashboardAgentTools(define: DefineTool) {
     ask_user: define({
       description:
         "Ask the user something on their dashboard without stopping, or with decidedForNow, record a choice you made for now. Returns at once, and their answer arrives as a message. " +
-        "Only for what they'd care about: decide names, code style and other details yourself. Hold only the work that depends on it. Unanswered is never a yes, and it can't approve a tool, a permission or anything your instructions leave to the user.",
+        "Only for what they'd care about: decide names, code style and other details yourself. Hold only the work that depends on it. Unanswered is never a yes, and an answer can't approve a tool or permission request.",
       shape: askShape,
       run: ({ backend, self, call }, args) => backend.dashboardAgents.ask(self, args, call.toolUseId),
     }),

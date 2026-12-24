@@ -370,13 +370,18 @@ export class Approvals {
     this.settle(id, true, undefined, true, { ...pending.request.input, answers: checked });
   }
 
+  /** Ends a question that the user will answer later, with what its agent is told. */
+  putOff(id: string, message: string): void {
+    this.settle(id, false, message, false, undefined, true);
+  }
+
   /**
    * Ends a request without checking who may answer or how: resolve, answerQuestion and answerForThread do that.
    * `by` is true when the user answered, a thread's id when that thread's agent did (see
    * answerForThread), and false when nimis declines on its own (session ended or cancelled), which
    * isn't a denial.
    */
-  settle(id: string, allow: boolean, message: string | undefined, by: boolean | string, updatedInput?: Record<string, unknown>): void {
+  settle(id: string, allow: boolean, message: string | undefined, by: boolean | string, updatedInput?: Record<string, unknown>, later?: true): void {
     const pending = this.pending.get(id);
     if (!pending) return;
     this.pending.delete(id);
@@ -398,6 +403,7 @@ export class Approvals {
       message: message || "The user denied this tool call.",
       // @endprompt
       ...(userReason && { userReason }),
+      ...(later && { later }),
     });
     this.host.emit({ type: "approval-resolved", id, threadId, answered: by !== false });
     // Keep a deferred decision attached to a still pending request in this thread.

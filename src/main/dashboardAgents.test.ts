@@ -1,9 +1,9 @@
 // What agents can do on the dashboard: ask, decide for now, look and close, and what they can't.
-import { expect, it, describe } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { holdTarget, type QuestionItem } from "@shared/dashboard";
 import type { PermissionMode, Settings, ThreadEvent } from "@shared/types";
 import { makeProject, waitFor } from "../test/helpers";
-import { MAX_ASKED, MAX_ASKED_ASSISTANT, questionBody } from "./dashboardAgents";
+import { MAX_ASKED, MAX_ASKED_ASSISTANT, questionBody, says } from "./dashboardAgents";
 import { nimisMcp, type NimisToolName } from "./mcp";
 import type { RunnerHooks } from "./runner";
 
@@ -143,13 +143,13 @@ describe("ask_user", () => {
     const two = (a: string, b: string) => ({ options: [{ label: a, consequence: "x" }, { label: b, consequence: "y" }], recommended: a });
     expect([
       { ...ask, question: "Tell me about bookings" }, { ...ask, ...two("Keep it", "keep  it") }, { ...ask, ...two("Keep it", "Other") }, { ...ask, recommended: "Neither" },
-      unheld, { ...choice, held: "Emails" }, { ...choice, decidedForNow: { costNow: "x", until: "merge" } }, { ...choice, decidedForNow: { ...now, until: "never" } },
-      { ...choice, decidedForNow: { ...now, until: "step" } }, { ...choice, decidedForNow: { ...now, step: "Launch" } }, { ...choice, decidedForNow: { ...now, reached: "soon" } },
+      unheld, { ...choice, held: "Emails" }, { ...choice, decidedForNow: { costNow: "x", until: "merge" } }, { ...choice, decidedForNow: { ...now, until: "step" } },
       { ...ask, context: "The token: hunter2hunter2 is used" }, { ...ask, why: "See ghp_abcdefghij0123456789" }, { ...ask, held: "Work in 2d44e6bd-c813-4693-9a3a-ef9ce7726864" }, { ...ask, context: "Since 0f94ff39" },
     ].map((args) => error(args)?.split(/[: ]/)[0])).toEqual([
-      "question", "options", "options", "recommended", "held", "held", "decidedForNow.costLater", "decidedForNow.costLater",
-      "decidedForNow.step", "decidedForNow.step", "decidedForNow.reached", "context", "why", "held", "context",
+      "question", "options", "options", "recommended", "held", "held", "decidedForNow.costLater", "decidedForNow.step", "context", "why", "held", "context",
     ]);
+    // What doesn't go together but does no harm is left out.
+    expect(questionBody({ ...choice, decidedForNow: { ...now, until: "never", step: "Launch", reached: "soon" } } as never, false).body.decided).toMatchObject({ costLater: null, step: null, reached: null });
     for (const fine of ["Should people reset their password by email?", "Do we keep 1234567 rows?", "Is the api key page public?"]) expect(error({ ...ask, question: fine })).toBeNull();
     expect(questionBody({ ...ask, context: "As we discussed, it's slow." } as never, false).warning).toMatch(/^context points at a conversation/);
     expect(questionBody(ask as never, false).warning).toBeNull();
@@ -195,13 +195,16 @@ describe("close_item", () => {
     t.backend.sendUserMessage(id, "I’d say “hide it”,\nbut not for hosts");
     await waitFor(() => t.statusOf(id) === "idle", "the turn");
     expect((await quote("hosts hide")).error).toMatch(/exactly/);
-    expect((await quote("id")).error).toMatch(/exactly/);
+    for (const part of ["id", "hide it", "not for hosts"]) expect((await quote(part)).error, part).toMatch(/whole sentences/);
     expect(await quote(`I'd say "hide it", but not for hosts`)).toEqual({ itemId, note: "Closed as answered. This authorizes only what they said." });
     expect(t.item(itemId)).toMatchObject({ state: "closed", closed: { reason: "chat" }, answer: { kind: "chat", choice: null, delivery: "sent" } });
     // The user can say that wasn't one, and the thread is told to stop acting on it.
     t.backend.dashboard.reopen(itemId);
     expect(t.item(itemId).state).toBe("open");
     await waitFor(() => t.backend.getEvents(id).some((e) => e.event.kind === "user" && e.event.text.includes("the user says they haven't answered this")), "the note");
+    await waitFor(() => t.statusOf(id) === "idle", "the turn");
+    expect((await quote(`I'd say "hide it", but not for hosts`)).error).toMatch(/exactly/);
+    expect((await t.call(id, "list_dashboard", {})).items[0]).not.toHaveProperty("userSaid");
   });
 
   it("lets a lead pass on what the user told it, and nobody else touch it", async () => {
@@ -214,10 +217,10 @@ describe("close_item", () => {
     await waitFor(() => t.statusOf(lead) === "idle", "the turn");
     const stranger = await t.start("other");
     expect((await t.call(stranger, "close_item", { itemId, as: "withdrawn", note: "x" })).error).toMatch(/Only the item's own thread or the one coordinating it/);
-    expect(await t.call(lead, "close_item", { itemId, as: "answered-in-chat", note: "hide them" })).toMatchObject({ note: expect.stringContaining("its thread is told") });
+    expect(await t.call(lead, "close_item", { itemId, as: "answered-in-chat", note: "tell it to hide them" })).toMatchObject({ note: expect.stringContaining("its thread is told") });
     await waitFor(() => t.item(itemId).answer!.delivery === "sent", "its thread to hear");
     const heard = t.backend.getEvents(worker).flatMap(({ event }) => (event.kind === "user" && event.dashboardAnswers ? [event.text] : []));
-    expect(heard).toEqual([expect.stringMatching(/The user answered your question in another thread, which quotes them\.[^]*> hide them/)]);
+    expect(heard).toEqual([expect.stringMatching(/^From Nimis: another thread says the user answered your question in a message to it\.[^]*and quotes them\.[^]*> tell it to hide them/)]);
   });
 
   it("withdraws, and finishes only what the user changed", async () => {
@@ -237,6 +240,33 @@ describe("close_item", () => {
   });
 });
 
+it("finds whole sentences the user wrote, however they're spaced", () => {
+  const text = "Please don't delete the data! Hide it instead.\n- keep the receipts\n2) yes";
+  for (const quote of ["Hide it instead", "hide it  instead.", "“Hide it instead.”", "keep the receipts", "yes", text, "Hide it instead. keep the receipts"]) expect(says(text, quote), quote).toBe(true);
+  for (const quote of ["delete the data", "don't delete the data", "Hide it", "keep", "", "...", "no"]) expect(says(text, quote), quote).toBe(false);
+});
+
+it("keeps what the user said about an earlier wording, asked back or took back apart from an answer", async () => {
+  const t = await setup({ questionModes: { agents: "decide", own: "decide" } });
+  const id = await t.start();
+  // Nothing the thread does by itself about it.
+  vi.spyOn((t.runners[0] as unknown as { hooks: RunnerHooks }).hooks.nimis, "call").mockResolvedValue({ content: [{ type: "text", text: "Refused" }], isError: true });
+  const { itemId } = await t.call(id, "ask_user", choice);
+  const listed = async () => (await t.call(id, "list_dashboard", {})).items[0];
+  t.backend.dashboard.askBack({ id: itemId, revision: 1, text: "How long?" });
+  expect(await listed()).toMatchObject({ state: "asked-back", userAsks: "How long?" });
+  expect(await listed()).not.toHaveProperty("userSaid");
+  expect((await t.call(id, "ask_user", choice)).note).toMatch(/^The user asked something back: How long\?/);
+  await waitFor(() => t.item(itemId).state === "open", "the turn to end without a reply");
+  expect(await listed()).not.toHaveProperty("userAsks");
+  t.answer(itemId, "Hide it");
+  expect(await listed()).toMatchObject({ state: "changing", userSaid: "Hide it" });
+  expect((await t.call(id, "ask_user", choice)).note).toMatch(/^The user already changed this\. They want: Hide it\. Redo/);
+  await waitFor(() => t.statusOf(id) === "idle", "the turn");
+  await t.call(id, "ask_user", { ...choice, itemId, why: "New reason." });
+  expect(await listed()).not.toHaveProperty("userSaid");
+});
+
 it("lists its own and its workers' items, or all, saying what the user really said", async () => {
   const t = await setup();
   const lead = await t.start("lead");
@@ -246,7 +276,7 @@ it("lists its own and its workers' items, or all, saying what the user really sa
   const ids = async (thread: string, input = {}) => (await t.call(thread, "list_dashboard", input)).items.map((i: { itemId: string }) => i.itemId);
   expect([await ids(lead), await ids(worker), (await ids(other, { scope: "all" })).sort()]).toEqual([[itemId], [itemId], [itemId, elsewhere].sort()]);
   const { note, items: [listed] } = await t.call(lead, "list_dashboard", {});
-  expect(note).toMatch(/An item without it is unanswered, which is never a yes/);
+  expect(note).toMatch(/Without it there's none, which is never a yes/);
   expect(listed).toMatchObject({ kind: "question", state: "open", recommended: "Keep it", decidedForNow: { until: "merge", toChange: "cheap" }, threadId: worker });
   expect(listed).not.toHaveProperty("userSaid");
   t.answer(elsewhere, "Hide it", "for guests");

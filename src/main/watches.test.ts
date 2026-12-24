@@ -1262,6 +1262,29 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it.each([true, false])("goes on following a PR with a question on the dashboard, but tells its coordinator of a new one (new %s)", async (fresh) => {
+    const t = await assigned();
+    const body = { kind: "question", question: "Which list?", context: "", options: [], recommended: null, why: null, held: "x", carryingOn: null, decided: null } as const;
+    const ask = () => t.store.dashboard.add({ body: { ...body, options: [] }, ...t.backend.dashboard.about(t.thread(t.worker)!) }, Date.now());
+    if (!fresh) {
+      ask();
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    } else {
+      const append = t.store.appendEvent.bind(t.store);
+      vi.spyOn(t.store, "appendEvent").mockImplementation((id, event) => {
+        if (id === t.worker && event.kind === "reply") ask();
+        return append(id, event);
+      });
+    }
+    t.github.setStatus("acme/app", 1, { unresolved: 1 });
+    await t.refresh();
+    await waitFor(() => t.results(t.worker).length === 2 && t.idle(t.worker), "the routine turn");
+    if (fresh) await waitFor(() => t.notes(t.parent).some((note) => note.includes("It waits for the user's answer on the dashboard")), "the news");
+    expect(!!t.backend.prFollowUp(t.worker)).toBe(!fresh);
+    if (!fresh) expect(t.notes(t.parent)).toEqual([]);
+    t.backend.shutdown();
+  });
+
   it("escalates a routine marker delivered as commentary without a final answer", async () => {
     const t = await assigned();
     const append = t.store.appendEvent.bind(t.store);

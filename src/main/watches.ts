@@ -40,10 +40,10 @@ interface DashboardQuestion { id: string; question: string }
 
 /** Something a watched thread did that its watchers hear about. */
 export type WatchNews =
-  /** `commandRunning`: a command it left in the background, a server say, hasn't ended. */
-  | { kind: "finished"; lastReply: string | null; settled?: boolean; commandRunning?: true; asks?: DashboardQuestion[] }
+  /** `commandRunning`: a command it left in the background, a server say, hasn't ended. `asked`: some of `asks` are from this turn. */
+  | { kind: "finished"; lastReply: string | null; settled?: boolean; commandRunning?: true; asks?: DashboardQuestion[]; asked?: true }
   | { kind: "failed"; error: string | null; settled?: boolean }
-  | { kind: "stopped"; settled?: boolean; commandRunning?: true; asks?: DashboardQuestion[] }
+  | { kind: "stopped"; settled?: boolean; commandRunning?: true; asks?: DashboardQuestion[]; asked?: true }
   | { kind: "approval"; approvalId: string; toolName: string; input: Record<string, unknown> }
   | { kind: "question"; approvalId: string; question: string }
   | { kind: "pr-ci" | "pr-review"; ref: string; head: string }

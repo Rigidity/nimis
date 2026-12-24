@@ -278,6 +278,21 @@ describe("the dashboard", () => {
     expect(() => backend.dashboard.reopen("gone")).toThrow("no longer");
   });
 
+  it("has pages read it again when a project is renamed or removed", async () => {
+    const { add, backend, project, thread, events } = await dashboard();
+    add();
+    const told = () => events.splice(0).some((e) => e.type === "dashboard-changed");
+    told();
+    backend.updateProject(project.id, { name: "Harbour" });
+    expect(told()).toBe(true);
+    expect(backend.dashboard.snapshot().items[0].projectName).toBe("Harbour");
+    await backend.deleteThread(thread.id, false);
+    told();
+    await backend.removeProject(project.id);
+    expect(told()).toBe(true);
+    expect(backend.dashboard.snapshot().items[0]).toMatchObject({ projectId: null, projectName: "Harbour" });
+  });
+
   it("has pages read it again when a name on it changes", async () => {
     const { backend, events, thread, add } = await dashboard();
     const changes = () => events.splice(0).filter((e) => e.type === "dashboard-changed").length;
