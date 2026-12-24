@@ -447,10 +447,11 @@ export async function hasCommit(repo: string, commit: string): Promise<boolean> 
 }
 
 /**
- * How git's error names a worktree's record in the repository that was only half there, or the folder
- * of them all, which comes with the first and goes with the last.
+ * Git's error at a worktree's record in the repository that was only half there, or at the folder of
+ * them all, which comes with the first and goes with the last. Not just any error with such a path:
+ * nimis's own worktrees are in a folder called "worktrees" too.
  */
-const HALF_A_RECORD = /(^|[\s'/])worktrees(\/[^/]+\/(commondir|locked)\b|')/;
+const HALF_A_RECORD = /failed to read '?(.*\/)?worktrees\/[^/]+\/(commondir|locked)'?:|Invalid path '(.*\/)?worktrees':/;
 
 /**
  * Runs a git command that reads every worktree's record, again if one was only half there. Git writes
@@ -629,11 +630,13 @@ export async function hasUnmergedBranch(repo: string, branch: string): Promise<b
 /** Deletes a worktree's branch unless it has commits that aren't merged anywhere (see BranchStart for `startedAt`). */
 export async function deleteBranch(repo: string, branch: string | null, startedAt?: BranchStart): Promise<{ branchKept: boolean }> {
   if (!branch) return { branchKept: false };
+  // Git won't delete a branch that a worktree has checked out.
+  const remove = (flag: "-d" | "-D") => readingWorktrees(() => git(repo, "branch", flag, branch));
   try {
     // A switched branch may track its own pushed tip. Git -d alone would then
     // delete it even if it hasn't been merged into the main checkout.
     await git(repo, "merge-base", "--is-ancestor", `refs/heads/${branch}`, "HEAD");
-    await git(repo, "branch", "-d", branch);
+    await remove("-d");
     return { branchKept: false };
   } catch {
     // Worktree branches have no upstream, so -d compares with the main checkout's HEAD, which is
@@ -644,14 +647,14 @@ export async function deleteBranch(repo: string, branch: string | null, startedA
     if (ref) {
       try {
         await git(repo, "merge-base", "--is-ancestor", `refs/heads/${branch}`, ref);
-        await git(repo, "branch", "-D", branch);
+        await remove("-D");
         return { branchKept: false };
       } catch {
         // Has commits of its own: keep it.
       }
     }
     if (startedAt && (await unused(repo, branch, startedAt))) {
-      await git(repo, "branch", "-D", branch);
+      await remove("-D");
       return { branchKept: false };
     }
     try {

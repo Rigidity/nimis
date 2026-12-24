@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { commit, isAlive, makeClone, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
@@ -348,6 +348,31 @@ describe("a worktree's record that another git is still writing", () => {
     const listed = listWorktrees(repo);
     setTimeout(complete, 100);
     expect((await listed).map((w) => w.branch)).toContain("test/other");
+  });
+
+  it("doesn't keep a merged branch from being deleted", async () => {
+    const { repo, complete } = halfWritten(tempDir());
+    sh(repo, "update-ref", "refs/heads/test/merged", "main");
+    const deleted = deleteBranch(repo, "test/merged");
+    setTimeout(complete, 100);
+    expect(await deleted).toEqual({ branchKept: false });
+    expect(await listBranches(repo)).not.toContain("test/merged");
+  });
+
+  it("isn't confused with a worktree in a folder with such a name", async () => {
+    const dir = tempDir();
+    const repo = makeRepo(join(dir, "repo"));
+    mkdirSync(join(repo, "stuck"));
+    commit(repo, "stuck/file.txt", "a\n");
+    const path = join(dir, "worktrees", "repo", "locked");
+    await addWorktree(repo, path, "test/locked", "main");
+    chmodSync(join(path, "stuck"), 0o555);
+    try {
+      // Another try would only say it's no longer a worktree.
+      await expect(removeWorktree(repo, path, null)).rejects.toThrow(/failed to delete/);
+    } finally {
+      chmodSync(join(path, "stuck"), 0o755);
+    }
   });
 
   it("is reported when it stays that way, and other failures are at once", async () => {
