@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { ChangeSection, ChangeTotals, FileChange, FileChangeStatus } from "@shared/types";
 import { command, forgetCommand, gitForReading } from "./commands";
+import { foldPath } from "./insideFolder";
 
 const execFileAsync = promisify(execFile);
 
@@ -690,26 +691,48 @@ export interface BranchStart {
   justMade?: boolean;
 }
 
+/**
+ * The branch the main checkout is on, as a full ref, or null when its HEAD is detached. A detached HEAD
+ * holds commits only until the next checkout, so having them there doesn't make a branch merged.
+ */
+async function checkedOutRef(repo: string): Promise<string | null> {
+  return git(repo, "symbolic-ref", "-q", "HEAD").catch(() => null);
+}
+
 /** A previous prune can leave only a last-known name. Check for unmerged work without deleting anything. */
 export async function hasUnmergedBranch(repo: string, branch: string): Promise<boolean> {
   const remote = await defaultRemote(repo);
-  const ref = remote && await remoteDefaultRef(repo, remote);
+  const merged = [await checkedOutRef(repo), remote && (await remoteDefaultRef(repo, remote))].filter((ref) => ref !== null);
   try {
-    return !!(await git(repo, "rev-list", "-1", `refs/heads/${branch}`, "--not", "HEAD", ...(ref ? [ref] : [])));
+    return !!(await git(repo, "rev-list", "-1", `refs/heads/${branch}`, "--not", ...merged));
   } catch {
     return false; // The branch may already be gone.
   }
 }
 
-/** Deletes a worktree's branch unless it has commits that aren't merged anywhere (see BranchStart for `startedAt`). */
+/**
+ * Whether a worktree has the branch checked out, in any case: on a case-insensitive filesystem "Foo" and
+ * "foo" are one branch, but git only compares the names as written. True if git can't tell.
+ */
+async function checkedOutSomewhere(repo: string, branch: string): Promise<boolean> {
+  const worktrees = await listWorktrees(repo).catch(() => null);
+  return !worktrees || worktrees.some((w) => w.branch !== null && foldPath(w.branch) === foldPath(branch));
+}
+
+/**
+ * Deletes a worktree's branch unless it has commits that aren't merged anywhere (see BranchStart for
+ * `startedAt`), or a worktree has it checked out.
+ */
 export async function deleteBranch(repo: string, branch: string | null, startedAt?: BranchStart): Promise<{ branchKept: boolean }> {
   if (!branch) return { branchKept: false };
-  // Git won't delete a branch that a worktree has checked out.
+  if (await checkedOutSomewhere(repo, branch)) return { branchKept: true };
   const remove = (flag: "-d" | "-D") => readingWorktrees(() => git(repo, "branch", flag, branch));
   try {
+    const mainRef = await checkedOutRef(repo);
+    if (!mainRef) throw new Error("The main checkout is on no branch.");
     // A switched branch may track its own pushed tip. Git -d alone would then
     // delete it even if it hasn't been merged into the main checkout.
-    await git(repo, "merge-base", "--is-ancestor", `refs/heads/${branch}`, "HEAD");
+    await git(repo, "merge-base", "--is-ancestor", `refs/heads/${branch}`, mainRef);
     await remove("-d");
     return { branchKept: false };
   } catch {
