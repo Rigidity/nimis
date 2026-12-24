@@ -11,7 +11,7 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { existsSync, lstatSync, mkdirSync, renameSync, rmdirSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, renameSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import { setImmediate as othersTurn, setTimeout as sleep } from "node:timers/promises";
@@ -30,11 +30,13 @@ const CACHE_TAG = "Signature: 8a477f597d28d172789f06886806bc55";
 const CARGO_TAG = "created by cargo";
 /** Folders Cargo makes for others to write in, or whose contents are worth keeping. */
 const KEPT_FOLDERS = new Set(["tmp", "doc", "package"]);
-/** Where pieces of a profile are moved, in the profile and at the same path as there: first to the one, then to the other once they're sure to go. */
+/** Folders in a profile that pieces are moved to, at the same relative paths: `clearing` until they're checked again, then `cleared`, which is deleted whole. */
 const ASIDE = /^\.nimis-clearing-[0-9a-f]{12}$/;
 const CLEARED = /^\.nimis-cleared-[0-9a-f]{12}$/;
 /** How many pieces are moved before letting other work run in between. */
 const MOVE_AT_ONCE = 500;
+/** How many paths `du` is given at once, to stay well below the system's limit. */
+const DU_PATHS = 1000;
 /** How deep in a worktree target folders are looked for: app/src-tauri/target, say. */
 const TARGET_DEPTH = 3;
 /** How deep in a target folder profiles are: debug, or <triple>/debug. */
@@ -67,7 +69,7 @@ interface Profile {
   others: string[];
   /** The folders looked through for that, with their identity then: a change means looking again. */
   seen: Map<string, string>;
-  /** Its own files, such as finished programs. They're kept, and share disk space with the pieces through hard links. */
+  /** Its own files, such as finished programs. They're kept, and can share disk space with the pieces through hard links. */
   kept: string[];
   /** When something was last built in it. */
   builtAt: number;
@@ -117,7 +119,7 @@ export class BuildOutput {
     return job;
   }
 
-  /** Clears the threads that have been idle long enough, one after another. Never rejects. */
+  /** Clears the threads that have been idle long enough, one after another. */
   async sweep(): Promise<void> {
     for (const thread of this.host.threads()) {
       const { id } = thread;
@@ -173,13 +175,17 @@ export class BuildOutput {
     await refuseIfUsed();
 
     // Nothing awaits between this check and the first pieces moving, and it's repeated between the rest.
-    const { root: now } = this.ready(threadId, automatic, Math.max(...profiles.map((p) => p.builtAt)));
-    if (now !== root || profiles.some((p) => [...p.seen].some(([path, id]) => identity(path) !== id))) throw new Refused(CHANGED);
-    const aside = await moveAside(profiles, () => this.ready(threadId, automatic));
+    const ready = (builtAt?: number) => {
+      // A symlink could also have taken the place of a folder further up.
+      if (this.ready(threadId, automatic, builtAt).root !== root || profiles.some((p) => realPath(p.path) !== p.path)) throw new Refused(CHANGED);
+    };
+    ready(Math.max(...profiles.map((p) => p.builtAt)));
+    if (profiles.some((p) => [...p.seen].some(([path, id]) => identity(path) !== id))) throw new Refused(CHANGED);
+    const aside = await moveAside(profiles, ready);
     try {
       // Something may have started since, or have had a folder open while it moved.
       await refuseIfUsed();
-      if ((await trackedIn(root, [...new Set(profiles.map((p) => p.target))])).length || aside.some(changed)) throw new Refused(CHANGED);
+      if ((await trackedIn(root, profiles.map((p) => p.target))).length || aside.some(changed)) throw new Refused(CHANGED);
     } catch (err) {
       await putBack(aside);
       throw err;
@@ -194,7 +200,17 @@ export class BuildOutput {
       freedBytes = await sizeOf(doomed, profiles.flatMap((p) => p.kept)).catch(() => 0);
       // `rm` doesn't follow symlinks, and with these flags it doesn't enter another disk mounted inside either.
       await run("/bin/rm", [...(process.platform === "darwin" ? ["-rfx"] : ["-rf", "--one-file-system"]), ...doomed], { maxBuffer: 64 * 1024 * 1024 });
-      for (const { path } of profiles) if (ASIDE.test(basename(path)) && !(await readdir(path)).length) rmdirSync(path);
+      for (const { path, others } of profiles) {
+        if (!ASIDE.test(basename(path))) continue;
+        // Something saved in a folder that couldn't be moved back then.
+        for (const other of others) {
+          const to = join(dirname(path), relative(path, other));
+          if (existsSync(to)) continue;
+          mkdirSync(dirname(to), { recursive: true });
+          renameSync(other, to);
+        }
+        await removeEmpty(path);
+      }
     } catch (err) {
       console.warn(`[nimis] Couldn't delete all build output of thread ${threadId}: ${err instanceof Error ? err.message : err}`);
       throw new Error("Some build output couldn't be deleted. Clearing it again tries the rest.");
@@ -286,8 +302,8 @@ const HASHED = /.-[0-9a-f]{16}$/;
 const SCRIPT_FILES = new Set(["out", "output", "root-output", "stderr", "invoked.timestamp"]);
 /** A session of incremental compilation, or its lock file: s-<time>-<random>-<hash>, s-<time>-<random>.lock. */
 const SESSION = /^s-[0-9a-z]{8,13}-[0-9a-z]{4,8}(-[0-9a-z]+|\.lock)$/;
-/** A file named with the hash of what was compiled, that has no ending or one of a compiler's. */
-const COMPILED = /-[0-9a-f]{16}(\.(d|o|rlib|rmeta|so|dylib|dll|a|lib|exp|exe|pdb|ilk|wasm|dwp|dwo))?$/;
+/** A file named with the hash of what was compiled, and with a compiler's ending. */
+const COMPILED = /-[0-9a-f]{16}\.(d|o|rlib|rmeta|so|dylib|dll|a|lib|exp|exe|pdb|ilk|wasm|dwp|dwo)$/;
 
 /** Whether an entry of a folder is the build's: all of it, or only these paths in it. */
 type Judge = (entry: Dirent, path: string, names: Set<string>) => boolean | Promise<string[]>;
@@ -315,8 +331,8 @@ async function findPieces(profile: string): Promise<Pick<Profile, "pieces" | "ot
     }
     return whole ? [folder] : pieces;
   };
-  // Tests write next to their own program, which is here, and finished programs may load a library
-  // from here that has no hash. Since Cargo 1.100 the programs here can have none, but have a .d file.
+  // Tests write next to their own program, which is here and has a .d file, and finished programs may
+  // load a library from here that has no hash.
   const compiled: Judge = (entry, _path, names) => {
     const { name } = entry;
     if (entry.isDirectory()) return false;
@@ -409,19 +425,25 @@ async function putBack(all: Aside[]): Promise<void> {
         if (!existsSync(piece)) renameSync(inAside(aside, piece), piece);
         if (!(++count % MOVE_AT_ONCE)) await othersTurn();
       }
-      await run("/usr/bin/find", [aside.folder, "-depth", "-type", "d", "-empty", "-delete"]);
+      await removeEmpty(aside.folder);
     } catch (err) {
       console.warn(`[nimis] Couldn't move build output back from ${aside.folder}: ${err instanceof Error ? err.message : err}`);
     }
   }
 }
 
-/** How much deleting `folders` frees, apart from `others` in them. `du` counts a file with several hard links once, so `kept` goes first. */
-async function sizeOf(folders: string[], kept: string[], others: string[] = []): Promise<number> {
-  if (!folders.length) return 0;
-  const sizes = duSizes(await runDu(["-sk", ...kept, ...folders, ...others]), "/");
-  const total = (paths: string[]) => paths.reduce((n, path) => n + (sizes.get(relative("/", path)) ?? 0), 0);
-  return total(folders) - total(others);
+/** Removes the folders in `folder` that hold nothing, and itself if nothing is left. */
+const removeEmpty = (folder: string) => run("/usr/bin/find", [folder, "-depth", "-type", "d", "-empty", "-delete"]);
+
+/** How much deleting `paths` frees. `du` counts a file with several hard links once, so `kept` goes first. */
+async function sizeOf(paths: string[], kept: string[]): Promise<number> {
+  let bytes = 0;
+  for (let i = 0; i < paths.length; i += DU_PATHS) {
+    const some = paths.slice(i, i + DU_PATHS);
+    const sizes = duSizes(await runDu(["-sk", ...kept, ...some]), "/");
+    for (const path of some) bytes += sizes.get(relative("/", path)) ?? 0;
+  }
+  return bytes;
 }
 
 /** How much there is to clear in a worktree. */
@@ -430,8 +452,8 @@ async function measure(worktree: string): Promise<WorktreeSize> {
   const profiles = existsSync(join(worktree, ".git")) ? await findProfiles(realPath(worktree)) : [];
   for (const { path, pieces, others, seen, kept } of profiles) {
     // Whole folders less what stays, as there can be too many pieces to name.
-    const folders = [...seen.keys(), ...pieces.filter((piece) => CLEARED.test(basename(piece)))].filter((folder) => dirname(folder) === path);
-    bytes += await sizeOf(folders, kept, others);
+    const folders = [...new Set([...seen.keys(), ...pieces])].filter((folder) => dirname(folder) === path);
+    bytes += (await sizeOf(folders, kept)) - (await sizeOf(others, kept));
   }
   return { bytes, buildBytes: bytes };
 }

@@ -27,6 +27,7 @@ function profile(folder: string): void {
   }
   write(join(folder, ".cargo-lock"), "");
   write(join(folder, "deps", "app-62517cd1bd6b2a7a"), "program");
+  write(join(folder, "deps", "app-62517cd1bd6b2a7a.d"));
   linkSync(join(folder, "deps", "app-62517cd1bd6b2a7a"), join(folder, "app"));
 }
 
@@ -117,7 +118,7 @@ describe("clearing build output", () => {
     write(join(root, "b", "target", "CACHEDIR.TAG"), "created by cargo");
     cargoTarget(join(root, "output")); // Not called target.
     write(join(root, "c", "target", "CACHEDIR.TAG"), TAG);
-    write(join(root, "c", "target", "reports", "deps", "graph.svg")); // Tagged, but not a profile.
+    write(join(root, "c", "target", "reports", "deps", "app-62517cd1bd6b2a7a.o")); // Tagged, but not a profile.
     write(join(root, "c", "target", "reports", "build", "log.txt"));
 
     const before = files(root);
@@ -266,6 +267,29 @@ describe("clearing build output", () => {
     });
     await expect(t.output.clear("one")).rejects.toThrow(/changed while/);
     expect(existsSync(join(deps, "shot.png"))).toBe(true);
+    // Before anything moved.
+    expect(t.users).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays in the worktree if a folder is swapped for a symlink while it's being checked", async () => {
+    const t = setup();
+    const root = t.add("one");
+    const target = cargoTarget(join(root, "target"));
+    write(join(target, "debug", "deps", "shot.png")); // So files are moved one by one.
+    for (const swapped of ["target", "target/debug", "target/debug/deps"]) {
+      const outside = join(tempDir(), "outside");
+      let before = {};
+      t.users.mockImplementationOnce(async () => {
+        renameSync(join(root, swapped), outside);
+        symlinkSync(outside, join(root, swapped));
+        before = files(outside);
+        return [];
+      });
+      await expect(t.output.clear("one")).rejects.toThrow(/changed while/);
+      expect(files(outside)).toEqual(before);
+      rmSync(join(root, swapped));
+      renameSync(outside, join(root, swapped));
+    }
   });
 
   it("refuses if a folder was replaced while it was being checked", async () => {
@@ -332,7 +356,7 @@ describe("clearing build output", () => {
     expect(aside(target)).toBeUndefined();
   });
 
-  it("doesn't delete a file that was saved in a folder it couldn't move back", async () => {
+  it("returns a file that was saved in a folder it couldn't move back the next time", async () => {
     const t = setup();
     const target = cargoTarget(join(t.add("one"), "target"));
     t.users.mockImplementationOnce(async () => []).mockImplementationOnce(async () => {
@@ -342,8 +366,8 @@ describe("clearing build output", () => {
     });
     await expect(t.output.clear("one")).rejects.toThrow(/changed while/);
     await t.output.clear("one");
-    expect(built(join(target, "debug"))).toEqual([]);
-    expect(Object.keys(files(aside(target)!)).map((path) => path.slice(aside(target)!.length))).toEqual(["/deps/shot.png"]);
+    expect(readdirSync(join(target, "debug", "deps"))).toEqual(["shot.png"]);
+    expect(aside(target)).toBeUndefined();
   });
 
   it("finishes what was already sure to go when Nimis quit", async () => {
@@ -396,7 +420,7 @@ describe("clearing build output", () => {
     newProfile(join(target, "ci"));
     // Tests write next to their own program, often under its name. A library without a hash may be needed by a finished program.
     const kept = [
-      "deps/checkout.png", "deps/app-62517cd1bd6b2a7a.png", "deps/app-62517cd1bd6b2a7a.log", "deps/run-1.png", "deps/shot-0123456789abcdef0", "deps/shots-0123456789abcdef/a.png",
+      "deps/checkout.png", "deps/app-62517cd1bd6b2a7a.png", "deps/app-62517cd1bd6b2a7a.log", "deps/run-1.png", "deps/shot-0123456789abcdef0", "deps/trace-1766520000123456", "deps/shots-0123456789abcdef/a.png",
       "deps/rustcoutput/notes.md", "deps/libengine.dylib", "deps/engine.d", "build/notes.log", "build/shot-0123456789abcdef", "build/report/index.html", "build/run-0123456789abcdef/report.md",
       "incremental/plots/s-curve.png", "incremental/app-3vf7a1lql4dko/s-curve.png", ".fingerprint/todo.txt", ".fingerprint/todo/a.txt",
     ].map((name) => join(debug, name));
@@ -440,6 +464,7 @@ describe("clearing build output", () => {
     });
     try {
       await expect(t.output.clear("one")).rejects.toThrow(/couldn't be deleted/);
+      expect(aside(target)).toContain("/.nimis-cleared-");
     } finally {
       chmodSync(join(aside(target)!, "build", "app-12b27c39abacb709"), 0o755);
     }
