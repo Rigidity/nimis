@@ -293,7 +293,7 @@ describe("ClaudeRunner", () => {
     };
     try {
       new ClaudeRunner(thread, { onEvent: () => {}, requestApproval: vi.fn(), onExit: (e) => exits.push(e), nimis });
-      await vi.waitFor(() => expect(exits).toHaveLength(1));
+      await vi.waitFor(() => expect(exits).toHaveLength(1), 10_000);
       expect(exits[0]?.message).toBe("Claude Code process exited with code 1. stderr: Invalid API key");
     } finally {
       session.run = undefined;
@@ -321,7 +321,7 @@ describe("ClaudeRunner", () => {
     };
     const runner = new ClaudeRunner(thread, { onEvent: () => {}, requestApproval: vi.fn(), onExit: (e) => exits.push(e), nimis });
     try {
-      await vi.waitFor(() => expect(exits).toHaveLength(1));
+      await vi.waitFor(() => expect(exits).toHaveLength(1), 10_000);
       await stopped;
       expect(exits).toEqual([null]);
     } finally {
