@@ -237,6 +237,7 @@ it("keeps a hidden thread out of what Nimis writes in visible threads", async ()
 });
 
 it("keeps what a hidden thread's PRs took out of usage and reports in visible threads", async () => {
+  const PRS = 7331733173317331; // Longer than any run of digits in a random ID, which can contain a short one.
   const { b, x, ask, start, idle } = await linked();
   const visible = await start("hello", "Visible work");
   await idle(visible);
@@ -249,21 +250,21 @@ it("keeps what a hidden thread's PRs took out of usage and reports in visible th
   await waitFor(() => b.backend.pendingApprovals().length === 1, "the report's approval");
   const waiting = await nimisMcp(b.backend, visible).call("get_thread", { threadId: visible });
   expect(waiting.content[0].text).toContain("acme/heron#2");
-  append({ kind: "tool-results", results: [{ toolId: "usage", text: JSON.stringify({ plans: "limits", mergedPrs: { models: [{ prs: 7331 }] } }), isError: false },
-    { toolId: "cut", text: '{"mergedPrs":{"models":[{"prs":7331', isError: false }, // can't be read, so none of it shows
+  append({ kind: "tool-results", results: [{ toolId: "usage", text: JSON.stringify({ plans: "limits", mergedPrs: { models: [{ prs: PRS }] } }), isError: false },
+    { toolId: "cut", text: `{"mergedPrs":{"models":[{"prs":${PRS}`, isError: false }, // can't be read, so none of it shows
     { toolId: "report", text: "Recorded for acme/heron#1.", isError: false },
     { toolId: "waiting", text: waiting.content[0].text, isError: false }] });
   const shown = async () => {
     await x.poll();
     return JSON.stringify((await ask({ kind: "read", id: visible, after: 0 })).events);
   };
-  for (const part of ["7331", "limits", "acme/heron#1", "acme/heron#2"]) expect(await shown()).toContain(part);
+  for (const part of [String(PRS), "limits", "acme/heron#1", "acme/heron#2"]) expect(await shown()).toContain(part);
   const secret = await start("hello", TITLE, undefined, { hideFromComputers: true });
   await idle(secret);
   const check = async () => {
     const text = await shown();
     expect(text).toContain("limits");
-    for (const part of ["7331", "mergedPrs", "acme/heron"]) expect(text).not.toContain(part);
+    for (const part of [String(PRS), "mergedPrs", "acme/heron"]) expect(text).not.toContain(part);
   };
   await check();
   await b.backend.deleteThread(secret, false);
