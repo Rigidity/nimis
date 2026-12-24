@@ -19,7 +19,7 @@ export const SLOTS_RESUME_NOTE =
 /** How long a request from a background thread waits before it ranks with interactive ones. */
 export const SLOT_AGING_MS = 10 * 60_000;
 
-/** How long a thread's first call waits before the thread carries on without a slot. */
+/** How long a call that shouldn't hold its thread up waits for a slot (see Waiter.brief). */
 export const SLOT_WAIT_MS = 30_000;
 
 export interface SlotAsk {
@@ -46,6 +46,11 @@ interface Waiter extends Entry {
   prioritizedAt: number | null;
   /** Ends the call that waits for it: whether the thread got it, or why it never will. Null while none does. */
   answer: ((result: boolean | Error) => void) | null;
+  /**
+   * Whether the next call waits only SLOT_WAIT_MS: the first does, since the thread may have other work,
+   * and so does one after a message its agent may not have read yet.
+   */
+  brief: boolean;
 }
 
 export interface SlotAnswer {
@@ -70,8 +75,6 @@ export interface WaitingSlot {
   resource?: string;
   interactive: boolean;
   prioritized?: true;
-  /** The thread is doing other work, so it's skipped until it asks again. */
-  away?: true;
   waitingSince: string;
   /** Its place among the waiting, from 1. */
   position: number;
@@ -88,31 +91,30 @@ export interface SlotState {
 export class SlotQueue {
   private held = new Map<string, Held>();
   private waiting: Waiter[] = [];
-  private waitMs = SLOT_WAIT_MS;
 
   /** `limit` is read each time: the user can change it while requests wait. Null turns slots off. */
   constructor(private readonly limit: () => number | null, private readonly now: () => number = Date.now) {}
 
   /**
    * Asks for a slot, at the thread's old place if it asked before. Resolves once the thread holds it.
-   * It resolves without it, the thread keeping its place, when `signal` aborts, at `interrupt`, or, the
-   * first time a thread asks, after SLOT_WAIT_MS. Rejects when slots are off, when the thread already
-   * holds one or has a call waiting, or when the request is withdrawn.
+   * It resolves without it, the thread keeping its place, when `signal` aborts, at `interrupt`, or after
+   * SLOT_WAIT_MS if the call is to be brief. Rejects when slots are off, when the thread already holds
+   * one or has a call waiting, or when the request is withdrawn.
    */
   request(threadId: string, ask: SlotAsk, signal?: AbortSignal): Promise<SlotAnswer> {
     if (this.limit() === null) return Promise.reject(new Error("Build slots are off. The user can turn them on in Settings → Storage and maintenance; until then, run the command without one."));
     if (signal?.aborted) return Promise.reject(new Error("Slot request withdrawn."));
     const place = this.waiting.find((w) => w.threadId === threadId);
-    const mine = [...this.held.values()].find((e) => e.threadId === threadId) ?? (place?.answer && place);
-    if (mine) {
-      return Promise.reject(new Error(`This thread already ${this.held.has(mine.id) ? "holds" : "waits for"} slot ${mine.id} (${mine.label}). Use it, or release it with release_slot first.`));
-    }
-    const waiter: Waiter = place ?? { ...ask, id: randomUUID().slice(0, 8), threadId, requestedAt: this.now(), prioritizedAt: null, answer: null };
+    const held = [...this.held.values()].find((e) => e.threadId === threadId);
+    if (held) return Promise.reject(new Error(`This thread already holds slot ${held.id} (${held.label}). Use it, or release it with release_slot first.`));
+    if (place?.answer) return Promise.reject(new Error(`Another call in this thread, perhaps a sub-agent's, already waits for slot ${place.id} (${place.label}). Let it finish first.`));
+    const waiter: Waiter = place ?? { ...ask, id: randomUUID().slice(0, 8), threadId, requestedAt: this.now(), prioritizedAt: null, answer: null, brief: true };
     if (place) Object.assign(place, ask);
     else this.waiting.push(waiter);
     return new Promise((resolve, reject) => {
       const giveUp = () => waiter.answer?.(false);
-      const timer = place ? undefined : setTimeout(giveUp, this.waitMs);
+      const timer = waiter.brief ? setTimeout(giveUp, SLOT_WAIT_MS) : undefined;
+      waiter.brief = false;
       timer?.unref();
       signal?.addEventListener("abort", giveUp, { once: true });
       waiter.answer = (result) => {
@@ -126,9 +128,11 @@ export class SlotQueue {
     });
   }
 
-  /** Ends the thread's waiting call, if any, so its agent can read a message. The thread keeps its place. */
+  /** Ends the thread's waiting call, or keeps its next one brief, so its agent can read a message. It keeps its place. */
   interrupt(threadId: string): void {
-    this.waiting.find((w) => w.threadId === threadId)?.answer?.(false);
+    const waiter = this.waiting.find((w) => w.threadId === threadId);
+    if (waiter?.answer) waiter.answer(false);
+    else if (waiter) waiter.brief = true;
   }
 
   /** Gives back the thread's slot, or withdraws its waiting request. False if it has no such slot. */
@@ -193,7 +197,7 @@ export class SlotQueue {
       })),
       waiting: this.ordered().map((w, i) => {
         const holder = w.resource ? busy.get(w.resource) : undefined;
-        const reason = holder !== undefined
+        const why = holder !== undefined
           ? `"${w.resource}" is in use by thread ${holder}`
           : `${this.held.size} of ${limit} slot${limit === 1 ? "" : "s"} in use`;
         return {
@@ -203,10 +207,9 @@ export class SlotQueue {
           ...(w.resource ? { resource: w.resource } : {}),
           interactive: w.interactive,
           ...(w.prioritizedAt !== null ? { prioritized: true as const } : {}),
-          ...(w.answer ? {} : { away: true as const }),
           waitingSince: new Date(w.requestedAt).toISOString(),
           position: i + 1,
-          reason,
+          reason: w.answer ? why : `${why}; skipped until the thread asks again`,
         };
       }),
     };
@@ -215,7 +218,7 @@ export class SlotQueue {
   /**
    * The waiting requests in the order they're granted: those moved to the front first (latest
    * moved first), then interactive ones and any that have waited SLOT_AGING_MS, then the rest; oldest
-   * first within each. Those away keep their place but aren't granted.
+   * first within each. One whose thread isn't asking keeps its place but isn't granted.
    */
   private ordered(): Waiter[] {
     const now = this.now();
@@ -232,7 +235,7 @@ export class SlotQueue {
       if (this.held.size >= limit) return;
       if (!w.answer || (w.resource && busy.has(w.resource))) continue;
       this.waiting.splice(this.waiting.indexOf(w), 1);
-      const { answer, requestedAt: _requested, prioritizedAt: _prioritized, ...entry } = w;
+      const { answer, brief: _brief, requestedAt: _requested, prioritizedAt: _prioritized, ...entry } = w;
       this.held.set(w.id, { ...entry, grantedAt: this.now() });
       if (w.resource) busy.set(w.resource, w.threadId);
       answer(true);

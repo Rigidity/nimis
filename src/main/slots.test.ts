@@ -87,7 +87,7 @@ describe("SlotQueue", () => {
     void ask("b");
     await settle();
     await expect(ask("a")).rejects.toThrow(/already holds/);
-    await expect(ask("b")).rejects.toThrow(/already waits/);
+    await expect(ask("b")).rejects.toThrow(/Another call in this thread.*already waits/);
   });
 
   it("keeps the place of a request whose call is cancelled, and withdraws requests when the turn ends", async () => {
@@ -208,12 +208,12 @@ describe("a thread that carries on while it waits", () => {
     const t = setUp(1);
     void t.ask("a");
     void t.ask("b");
-    await pass(SLOT_WAIT_MS - 1);
+    await pass(29_999);
     expect(t.waited).toEqual([]);
-    expect(t.queue.state().waiting[0].away).toBeUndefined();
+    expect(t.queue.state().waiting[0].reason).toBe("1 of 1 slot in use");
     await pass(1);
     expect(t.waited).toEqual(["b"]);
-    expect(t.queue.state().waiting).toEqual([expect.objectContaining({ threadId: "b", position: 1, away: true })]);
+    expect(t.queue.state().waiting).toEqual([expect.objectContaining({ threadId: "b", position: 1, reason: "1 of 1 slot in use; skipped until the thread asks again" })]);
     expect(t.queue.has("b")).toBe(false);
   });
 
@@ -263,6 +263,24 @@ describe("a thread that carries on while it waits", () => {
     // The first call's short wait is over with it: this one goes on past it.
     await pass(SLOT_WAIT_MS * 2);
     expect(t.waited).toEqual(["b", "c"]);
+  });
+
+  it("doesn't wait long when a message came while it did other work, which it may not have read", async () => {
+    const t = await waiting();
+    t.queue.interrupt("b");
+    void t.ask("b");
+    await pass(SLOT_WAIT_MS);
+    expect(t.waited).toEqual(["b", "c", "b"]);
+    // It has by now.
+    void t.ask("b");
+    await pass(SLOT_WAIT_MS * 10);
+    expect(t.waited).toEqual(["b", "c", "b"]);
+  });
+
+  it("ranks as its latest call does", async () => {
+    const t = await waiting();
+    void t.ask("c", { interactive: true });
+    expect(t.order()).toEqual(["c", "b"]);
   });
 
   it("stays at the front once moved there, and starts to rank with interactive ones from when it first asked", async () => {

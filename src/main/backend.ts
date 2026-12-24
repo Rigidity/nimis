@@ -6332,7 +6332,7 @@ export class Backend {
     }
     this.idleSessions.used(runner);
     runner.send(input, uuid, steer ? "next" : undefined);
-    // Its agent reads it only once the tool it's in returns, and waiting for a slot can take long.
+    // The agent reads a message only once its tool call returns, so don't leave it waiting for a slot.
     this.slots.interrupt(threadId);
   }
 

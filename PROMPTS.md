@@ -1717,7 +1717,7 @@ List every schedule in the project in full, including paused, completed, the use
 
 ### list_slots
 
-Limit, holders and ordered wait reasons. keptAfterTurn signals ongoing background work. away marks a thread doing other work, skipped until it asks again.
+Limit, holders and ordered wait reasons. keptAfterTurn signals ongoing background work.
 
 ### list_tasks
 
@@ -1879,7 +1879,7 @@ Set a fixed title or clear it for automatic naming, on this or a paired desktop.
 
 ### request_slot
 
-Get a slot before heavy commands, including builds and tests. Write the code first and ask only with one ready to run. If none is free within 30 seconds you keep your place: do other work, then ask again. Run when granted and release promptly. Turn end frees it unless subsequent background work continues.
+Get a slot before heavy commands, including builds and tests. Write the code first and ask only when you have a command to run. If none is free soon you keep your place: do other work, then ask again. Run when granted and release promptly. Turn end frees it unless subsequent background work continues.
 
 - `label` — What you'll run, like "npm test" or "cargo build --release".
 - `resource` — Something only one holder may use at a time, like "ios-simulator" or "port 5173". Others needing it wait even if slots are free.

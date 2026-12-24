@@ -5,6 +5,7 @@ import { claudeEvents } from "./claude/events";
 import { makeProject, waitFor } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
 import { nimisMcp, type NimisToolName } from "./mcp";
+import { SLOT_WAIT_MS } from "./slots";
 
 async function setUp(backend: BackendOptions = {}) {
   const t = await makeProject({ backend });
@@ -183,7 +184,7 @@ describe("build slot tools", () => {
     await waitFor(() => t.backend.slots.state().waiting.length === 1, "b to wait");
     cancel.abort();
     expect(JSON.parse((await result).content[0].text)).toMatchObject({ granted: false, position: 1 });
-    expect(t.backend.slots.state().waiting).toEqual([expect.objectContaining({ threadId: b, away: true })]);
+    expect(t.backend.slots.state().waiting).toEqual([expect.objectContaining({ threadId: b, reason: expect.stringMatching(/skipped until/) })]);
   });
 
   it("prioritizes a delegated worker answering a user over one answering its parent", async () => {
@@ -318,7 +319,6 @@ describe("a thread that carries on while it waits for a slot", () => {
   /** `a` holds the only slot. `b` is in a turn that lasts until the test ends it, and its first call came back without one. */
   async function waiting(provider?: "codex") {
     const t = await setUp();
-    t.backend.slots["waitMs"] = 10;
     await t.backend.updateSettings({ buildSlots: 1, ...(provider && { providers: ["claude", "codex"] }) });
     const a = await t.thread("one");
     const b = await t.thread("two", undefined, provider);
@@ -326,14 +326,16 @@ describe("a thread that carries on while it waits for a slot", () => {
     const { slotId } = JSON.parse(await t.call(a, "request_slot", { label: "npm run build" }));
     t.backend.sendMessage(b, "slow");
     await waitFor(() => t.statusOf(b) === "running", "b's turn");
-    const ask = async () => JSON.parse(await t.call(b, "request_slot", { label: "npm test" }));
-    const answer = await ask();
-    /** Asks again, resolving once that call waits. */
-    const wait = async () => {
-      const answer = ask();
-      await waitFor(() => !t.backend.slots.state().waiting[0].away, "the call to wait");
+    const ask = async (signal?: AbortSignal) => JSON.parse((await t.tools(b).call("request_slot", { label: "npm test" }, { signal })).content[0].text);
+    /** Asks, resolving once that call waits. */
+    const wait = async (signal?: AbortSignal) => {
+      const answer = ask(signal);
+      await waitFor(() => t.backend.slots.has(b), "the call to wait");
       return { answer };
     };
+    const first = await wait();
+    t.backend.slots.interrupt(b);
+    const answer = await first.answer;
     const stop = async () => {
       await t.backend.interruptThread(b);
       await waitFor(() => t.statusOf(b) === "idle", "the stop");
@@ -346,12 +348,12 @@ describe("a thread that carries on while it waits for a slot", () => {
   it("is told its position, and to do its other work first", async () => {
     const t = await waiting();
     expect(t.answer).toEqual({
-      slotId: expect.any(String), granted: false, position: 1, reason: "1 of 1 slot in use",
+      slotId: expect.any(String), granted: false, position: 1, reason: "1 of 1 slot in use; skipped until the thread asks again",
       note: expect.stringMatching(/^Don't run the command yet.*Do any other work first, then call request_slot again.*Ending your turn gives up your place/),
     });
     expect(t.waits()).toEqual([t.b]);
     const { description } = t.tools(t.b).server().tools.find((tool) => tool.name === "request_slot")!;
-    expect(description).toMatch(/Write the code first and ask only with one ready to run/);
+    expect(description).toMatch(/Write the code first and ask only when you have a command to run/);
   });
 
   it("gets its slot when it asks again", async () => {
@@ -370,6 +372,39 @@ describe("a thread that carries on while it waits for a slot", () => {
     expect(await answer).toMatchObject({ slotId: t.answer.slotId, granted: false, position: 1 });
     expect(sent).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining("change of plan") }), expect.anything(), "next");
     expect(t.waits()).toEqual([t.b]);
+  });
+
+  it("reads a message steered while it did other work, once it asks again", async () => {
+    const t = await waiting();
+    t.backend["deliverMessage"](t.b, "change of plan", { fromUser: true, unsnooze: false, steer: true });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const answer = t.ask();
+      await vi.advanceTimersByTimeAsync(SLOT_WAIT_MS);
+      expect(await answer).toMatchObject({ slotId: t.answer.slotId, granted: false });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("isn't given a slot once its call is cancelled", async () => {
+    const t = await waiting();
+    const cancel = new AbortController();
+    const { answer } = await t.wait(cancel.signal);
+    cancel.abort();
+    expect(await answer).toMatchObject({ granted: false });
+    expect(await t.call(t.b, "prioritize_slot", { slotId: t.answer.slotId, userRequested: true })).toMatch(/gets a slot when it asks again/);
+    await t.free();
+    expect(t.held()).toEqual([]);
+    expect(t.waits()).toEqual([t.b]);
+  });
+
+  it("gives up its place when its session ends", async () => {
+    const t = await waiting();
+    await t.stop();
+    expect(t.waits()).toEqual([t.b]);
+    await t.backend.settleThread(t.b);
+    expect(t.waits()).toEqual([]);
   });
 
   it("gives up its place when its turn ends, though no call waits", async () => {

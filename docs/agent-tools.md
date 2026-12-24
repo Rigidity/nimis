@@ -184,7 +184,7 @@ Several full builds or test runs at once can slow the computer down. Turn on **S
 - An agent that asks again waits until it gets a slot. A message you steer in ends that wait so the agent can read it.
 - A slot can name something only one thread may use at a time, such as `"ios-simulator"` or `"port 5173"`.
 - Threads you started or are talking to go first. Others move up after waiting 10 minutes.
-- Nimis frees a thread's slot when its turn ends, unless a background task it started after getting the slot, or a background sub-agent, is still running. A thread still waiting gives up its place too, unless you stopped the turn: then it keeps the place for your next message.
+- Nimis frees a thread's slot when its turn ends, unless a background task it started after getting the slot, or a background sub-agent, is still running. A thread still waiting gives up its place too, unless you stopped the turn: then it keeps the place for your next message, for as long as its session stays open.
 - A restart frees every slot. A resumed thread is told to ask again.
 
 ## Settings and themes
