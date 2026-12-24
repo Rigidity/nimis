@@ -1191,7 +1191,7 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
-  it.each([[false, false], [true, false], [false, true]])("defers auto-settlement and parent news until wake (restart=%s, session closed for being idle=%s)", async (restart, idle) => {
+  it.each([false, true])("defers auto-settlement and parent news until wake (restart=%s)", async restart => {
     let now = Date.now();
     const t = await assigned(false, () => now);
     await t.backend.updateSettings({ autoSettleMerged: true });
@@ -1200,10 +1200,6 @@ describe("delegated PR follow-up", () => {
     await t.refresh();
     expect(t.thread(t.worker)?.settledAt).toBeNull();
     expect(t.notes(t.parent)).toEqual([]);
-    if (idle) {
-      await t.backend["closeIdleSession"](t.worker);
-      expect(t.backend["runners"].has(t.worker)).toBe(false);
-    }
     if (restart) t.backend.shutdown();
     const u = restart ? await makeBackend(t.dir, { github: t.github, backend: { now: () => now, snoozeTimer: false } }) : t;
     if (restart) {
@@ -1214,6 +1210,43 @@ describe("delegated PR follow-up", () => {
     await waitFor(() => !!u.thread(t.worker)?.settledAt, "settlement");
     await waitFor(() => u.backend.getEvents(t.parent).some(({ event }) => event.kind === "user" && event.text.includes("merged")), "merge report");
     u.backend.shutdown();
+  });
+
+  it("settles a snoozed thread when its time is up though its session was closed for being idle", async () => {
+    let passed = 0;
+    const clock = performance.now.bind(performance);
+    vi.spyOn(performance, "now").mockImplementation(() => clock() + passed);
+    onTestFinished(() => void vi.restoreAllMocks());
+    const started = Date.now();
+    const t = await assigned(false, () => started + passed);
+    await t.backend.updateSettings({ autoSettleMerged: true });
+    // The fake agent has no process of its own.
+    vi.spyOn(t.backend["processes"], "mayRunShell").mockResolvedValue(false);
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    t.backend.snoozeThread(t.worker, 60);
+    const alarm = t.backend["snoozing"]["timer"];
+    const wake = timers.mock.calls[timers.mock.results.findIndex((r) => r.value === alarm)];
+    timers.mockRestore();
+    expect(wake[1]).toBe(60 * 60_000);
+    for (const number of [1, 2]) t.github.setState("acme/app", number, "merged");
+    await t.refresh();
+    const open = () => t.backend["runners"].has(t.worker);
+    passed = 29 * 60_000;
+    await t.backend["idleSessions"].check();
+    expect(open()).toBe(true);
+    passed = 31 * 60_000;
+    await t.backend["idleSessions"].check();
+    expect(open()).toBe(false);
+    expect(t.thread(t.worker)).toMatchObject({ settledAt: null, snoozedUntil: started + 60 * 60_000 });
+    expect(t.notes(t.parent)).toEqual([]);
+    // The same alarm is still set.
+    expect(t.backend["snoozing"]["timer"]).toBe(alarm);
+    passed = 60 * 60_000;
+    (wake[0] as () => void)();
+    expect(t.thread(t.worker)!.snoozedUntil).toBeNull();
+    await waitFor(() => !!t.thread(t.worker)?.settledAt, "settlement");
+    await waitFor(() => t.backend.getEvents(t.parent).some(({ event }) => event.kind === "user" && event.text.includes("merged")), "merge report");
+    t.backend.shutdown();
   });
 
   it("excludes snooze time from delegated follow-up deadlines", async () => {
