@@ -2732,6 +2732,12 @@ describe("settling", () => {
     const read = vi.spyOn(t.store, "getThread");
     await t.backend.sweepSettled();
     expect(new Set(read.mock.calls.map(([id]) => id))).toEqual(new Set([due.id]));
+    // With none due it reads none, and doesn't list them either.
+    read.mockClear();
+    const list = vi.spyOn(t.store, "listThreads");
+    await t.backend.sweepSettled();
+    expect(read).not.toHaveBeenCalled();
+    expect(list).not.toHaveBeenCalled();
     expect(t.thread(due.id)).toBeUndefined();
     expect(t.thread(recent.id)).toBeDefined();
   });
