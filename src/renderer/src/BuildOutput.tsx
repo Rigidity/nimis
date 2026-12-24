@@ -91,7 +91,7 @@ export function BuildOutputCard({ threads, onOpenThread, onCleared }: { threads:
         <div className="min-w-0 flex-1">
           <div className="font-medium">Build output</div>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            What Cargo leaves in threads' worktrees. Clearing it keeps your changes, finished programs and any other files, such as screenshots. The next build takes longer.
+            What Cargo leaves in threads' worktrees. Your changes, finished programs and other files are kept. The next build takes longer.
           </p>
           {space && (
             <p className={cn("mt-1.5 flex items-center gap-1.5 text-xs", space.low && "text-warning")}>
@@ -179,7 +179,7 @@ export function useDiskWarning(open: () => void) {
       toast.warning(`Only ${fileSize(space.free)} of disk space left`, {
         id: WARNING,
         duration: Infinity,
-        description: "Builds can fail when it runs out. Clearing build output from idle threads may free some.",
+        description: "Builds can fail when it runs out.",
         action: { label: "Free up space", onClick: () => (dismiss(), open()) },
         cancel: { label: "Dismiss", onClick: dismiss },
       });

@@ -101,7 +101,7 @@ Only what Cargo made is deleted: the `deps`, `build`, `incremental` and `.finger
 
 A thread is skipped while it's working or has queued messages, a pending approval, background tasks or a running server, and while any process Nimis didn't start, such as a terminal or editor, is working in its folder. Nimis checks again right before deleting. If a turn starts in the meantime, it finds a clean `target` rather than a half-deleted one.
 
-**Clear build output from idle threads** does this automatically once neither the thread nor its build has been touched for 3 days, or the delay you choose. **Never** turns it off.
+**Clear idle build output** does this automatically once neither the thread nor its build has been touched for 3 days, or the delay you choose. **Never** turns it off.
 
 Nimis warns once when the disk your worktrees are on has less than 60 GB free, or less than 10% on disks under 600 GB. It warns again only after space has recovered to a quarter more than that.
 
