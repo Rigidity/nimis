@@ -52,7 +52,7 @@ const alive = pid => {
 };
 
 function open(fallback, app) {
-  const env = { ...launchEnv({ runRoot: root, id, fallback, commit }), ...(smoke ? { NIMIS_SMOKE_DIR: smoke } : {}) };
+  const env = { ...launchEnv({ runRoot: root, id, fallback, commit, original }), ...(smoke ? { NIMIS_SMOKE_DIR: smoke } : {}) };
   const args = Object.entries(env).flatMap(([key, value]) => ["--env", key + "=" + value]);
   run("/usr/bin/open", "-n", ...args, app, "--args", token);
 }

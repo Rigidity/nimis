@@ -32,9 +32,9 @@ export function handoffValidator(validate, pin, seal, verify = verifySigner, rea
 
 // What the app is told as it opens. It's watched only if replace would put the previous version back:
 // otherwise it carries on without the record ready() waits for, as nothing takes its place.
-export function launchEnv({ runRoot, id, fallback, commit }) {
+export function launchEnv({ runRoot, id, fallback, commit, original }) {
   return { NIMIS_RUN_DIR: runRoot, NIMIS_LAUNCH_ID: id, NIMIS_LAUNCH_FELL_BACK: fallback ? "1" : "0",
-    ...(commit && !fallback ? { NIMIS_LAUNCH_WATCHED: "1" } : {}) };
+    ...(commit && original && !fallback ? { NIMIS_LAUNCH_WATCHED: "1" } : {}) };
 }
 
 // Linux (install-linux.mjs) has one fixed location, so it passes its own find and name.

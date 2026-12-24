@@ -73,7 +73,7 @@ let child;
 function open(fallback, dir) {
   child = spawn(appImage(dir), [], {
     cwd: root, detached: true, stdio: ["ignore", "inherit", "inherit"],
-    env: { ...process.env, ...launchEnv({ runRoot, id, fallback, commit }) },
+    env: { ...process.env, ...launchEnv({ runRoot, id, fallback, commit, original }) },
   });
   child.on("error", error => console.error(error));
   child.unref();
