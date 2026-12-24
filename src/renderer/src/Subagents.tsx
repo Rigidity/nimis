@@ -64,7 +64,8 @@ export function SubagentStats({ agent, status, className }: { agent: Subagent; s
     ...(agent.tokens ? [`${formatTokens(agent.tokens)} tokens`] : []),
     ...(agent.background ? ["background"] : []),
   ];
-  return <span className={cn("tabular-nums", className)}>{parts.join(" · ")}</span>;
+  // Where it wraps, it does so between the totals.
+  return <span className={cn("tabular-nums", className)}>{parts.map((p) => p.replaceAll(" ", "\u00a0")).join(" · ")}</span>;
 }
 
 /**

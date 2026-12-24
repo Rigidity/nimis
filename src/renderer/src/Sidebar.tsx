@@ -257,6 +257,7 @@ function SidebarThreadRow(props: {
               drag?.dragging && "opacity-50",
             )}
             aria-current={props.active || undefined}
+            data-thread-row={thread.id}
             draggable={drag !== undefined}
             onDragStart={drag?.onDragStart}
             onDragEnd={drag?.onDragEnd}
