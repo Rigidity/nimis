@@ -1712,7 +1712,8 @@ export class Store {
       this.setSetting(APPLIED_MIGRATIONS_KEY, Array.from({ length: i + 1 }, (_, j) => (j === i ? migrationHash(migrations[i]) : (applied[j] ?? null))));
       this.db.exec("COMMIT");
     }
-    // Events are only added, but for the odd mark on an old one. Not when they go with their thread.
+    // Changing a stored event gives threads a new version, so a page gets all of them (see eventsSince). So does
+    // removing one, but not with its whole thread. INSERT OR REPLACE would go unnoticed.
     this.db.function("events_changed", () => {
       this.eventsVersion = randomUUID();
       return null;
@@ -3035,8 +3036,8 @@ export class Store {
   }
 
   /**
-   * The events after those a page has, or all of them unless its copy is certainly still right: nothing
-   * changed since it was given this version, and none is missing up to its latest.
+   * Only the events after a page's copy, if that's certainly still right (nothing has changed since this
+   * version, and none is missing up to its latest); otherwise all of them.
    */
   eventsSince(threadId: string, held: EventsHeld): EventsAnswer {
     const version = this.eventsVersion;

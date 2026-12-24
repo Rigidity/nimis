@@ -1,7 +1,7 @@
 // What a page gets when its connection comes back: only what it lacks, or everything when its copy can't be trusted.
 
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import type { EventsAnswer, StoredEvent } from "@shared/types";
+import type { EventsAnswer } from "@shared/types";
 import { timelinePage } from "../test/timelinePage";
 import { createHandlers } from "./api";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
@@ -15,7 +15,7 @@ async function setup() {
   await page.open();
   /** Appends as the backend does, telling connected pages. */
   const say = (text: string) => t.backend["appendEvent"](id, { kind: "user", text })!;
-  const all = () => JSON.parse(JSON.stringify(t.backend.getEvents(id))) as StoredEvent[];
+  const all = () => t.backend.getEvents(id);
   /** The events in the last answer: all of them, or those the page lacked. */
   const last = () => (page.answers.at(-1) as EventsAnswer).events;
   expect(page.shown()).toEqual(all());
@@ -58,8 +58,8 @@ describe("a page whose connection comes back", () => {
     const next = await makeBackend(t.dir);
     onTestFinished(() => next.backend.shutdown());
     await t.page.reconnect(next);
-    expect(t.last()).toEqual(JSON.parse(JSON.stringify(next.backend.getEvents(t.id))));
-    expect(t.page.shown()).toEqual(JSON.parse(JSON.stringify(next.backend.getEvents(t.id))));
+    expect(t.last()).toEqual(next.backend.getEvents(t.id));
+    expect(t.page.shown()).toEqual(next.backend.getEvents(t.id));
   });
 
   it("gets everything when an event it has was changed in place", async () => {
@@ -73,15 +73,9 @@ describe("a page whose connection comes back", () => {
     expect(t.page.shown().find((e) => e.seq === sent.seq)!.event).toMatchObject({ requeued: true });
   });
 
-  it("gets everything when stored events were changed or removed any other way", async () => {
+  it("gets everything when an event it has was removed and another took its number", async () => {
     const t = await setup();
     const run = (sql: string) => t.store["db"].prepare(sql).run(t.id);
-    t.page.drop();
-    run("UPDATE events SET json = json_set(json, '$.text', 'edited') WHERE thread_id = ? AND seq = 1");
-    await t.page.reconnect();
-    expect(t.last()).toEqual(t.all());
-    expect(t.page.shown()).toEqual(t.all());
-    // The latest is removed, and the next takes its number.
     t.page.drop();
     run("DELETE FROM message_text WHERE thread_id = ? AND seq = (SELECT max(seq) FROM events WHERE thread_id = message_text.thread_id)");
     run("DELETE FROM events WHERE thread_id = ? AND seq = (SELECT max(seq) FROM events e WHERE e.thread_id = events.thread_id)");

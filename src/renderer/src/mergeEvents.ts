@@ -1,9 +1,9 @@
 import type { BackendEvent, NimisApi, StoredEvent } from "@shared/types";
 
 /**
- * A thread's timeline from a snapshot of it (`loaded`) and the events the page already had or got
- * while the snapshot loaded (`extra`): each event once, in order. A thread's events are only ever
- * added, so the snapshot holds every one the page had, and whatever it lacks arrived after it.
+ * A thread's timeline from what a load returned (`loaded`: all of it, or only what the page lacked) and
+ * the events the page already had or got meanwhile (`extra`): each event once, in order. Where both have
+ * one, the loaded one counts.
  */
 export function mergeEvents(loaded: StoredEvent[], extra: StoredEvent[]): StoredEvent[] {
   const seen = new Set(loaded.map((e) => e.seq));
@@ -52,13 +52,15 @@ export function timelineSync(threadId: string, host: TimelineHost) {
   const load = (): void => {
     pending++;
     const mine = ++asked;
+    const had = version;
     host.getEvents(threadId, { version, seq: events.at(-1)?.seq ?? 0, count: events.length }).then((answer) => {
-      // A later load's answer has all of this one's, and nothing this one has from before a change.
+      // A later load was answered first: the page has all of this, and this copy may be from before a change.
       if (mine < answered) return finish([]);
       answered = mine;
       // An older nimis always answers with the whole list.
       const sent = Array.isArray(answer) ? { version: null, events: answer } : answer;
-      version = sent.version;
+      // With the version asked with, this may be only the rest of a copy that an earlier load's answer has since replaced.
+      version = sent.version === had && version !== had ? null : sent.version;
       finish(sent.events);
     }, (err: unknown) => {
       if (cancelled) return;

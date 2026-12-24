@@ -5,7 +5,7 @@ import { showError } from "./errors";
 import { drafts } from "./drafts";
 import { loadHostPlatform } from "./hostPlatform";
 import { localWindow } from "./localWindow";
-import { useAssistantTracking, useBackendState, useLiveTasks, useThreadQueue } from "./state";
+import { useAssistantTracking, useBackendState, useLiveTasks, useThreadEvents, useThreadQueue } from "./state";
 
 // Run one mount and inspect state again after promise jobs drain. The actual
 // subscription, event handlers, snapshot reads and pruning run unchanged.
@@ -61,6 +61,7 @@ function mount() {
     liveTasks: vi.fn(async (): Promise<unknown> => ({})),
     getQueue: vi.fn(async (): Promise<unknown> => null),
     getAssistantTracking: vi.fn(async (): Promise<unknown> => ({ checklist: [], paired: [] })),
+    getEvents: vi.fn(async (): Promise<unknown> => ({ version: "a", events: [] })),
     getSettings: async () => ({}),
     updateProject: async () => {},
     reorderProjects: vi.fn(async () => {}),
@@ -71,7 +72,7 @@ function mount() {
   vi.stubGlobal("window", { nimis: api });
   function render() {
     hooks.index = 0;
-    const state = { ...useBackendState(), queue: useThreadQueue("t"), live: useLiveTasks("t"), assistant: useAssistantTracking("t") };
+    const state = { ...useBackendState(), queue: useThreadQueue("t"), live: useLiveTasks("t"), assistant: useAssistantTracking("t"), timeline: useThreadEvents("t", showError) };
     hooks.mounted = true;
     return state;
   }
@@ -79,6 +80,18 @@ function mount() {
 }
 
 const drain = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+
+it("asks for only the events a thread's page lacks after a resync", async () => {
+  const { api, render, emit } = mount();
+  const event = (seq: number) => ({ threadId: "t", seq, at: seq, event: { kind: "user", text: String(seq) } });
+  api.getEvents.mockResolvedValueOnce({ version: "a", events: [event(1), event(2)] }).mockResolvedValueOnce({ version: "a", events: [event(3)] });
+  render();
+  await drain();
+  emit({ type: "resync" });
+  await drain();
+  expect(api.getEvents.mock.calls).toEqual([["t", { version: null, seq: 0, count: 0 }], ["t", { version: "a", seq: 2, count: 2 }]]);
+  expect(render().timeline).toMatchObject({ events: [event(1), event(2), event(3)], loaded: true });
+});
 
 it("asks which system runs Nimis on startup, and again after a resync in case that failed", () => {
   const { render, emit } = mount();

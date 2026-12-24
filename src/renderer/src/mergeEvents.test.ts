@@ -133,6 +133,23 @@ describe("timelineSync", () => {
     expect(t.loads[3].held).toEqual({ version: "b", seq: 4, count: 4 });
   });
 
+  it("doesn't trust its copy when an answer it asked for with another one arrives", async () => {
+    const t = setup();
+    const changed = { ...ev(1), event: { ...ev(1).event, requeued: true } } as StoredEvent;
+    t.sync.load();
+    t.sync.onEvent({ type: "resync" });
+    // Nimis answered the second first, then event 1 changed.
+    t.loads[0].resolve({ version: "b", events: [changed] });
+    await t.settle();
+    t.sync.onEvent({ type: "resync" });
+    t.loads[1].resolve({ version: "a", events: [ev(1)] });
+    await t.settle();
+    t.loads[2].resolve({ version: "b", events: [] });
+    await t.settle();
+    t.sync.onEvent({ type: "resync" });
+    expect(t.loads[3].held.version).toBeNull();
+  });
+
   it("uses an earlier load's answer when the later one failed", async () => {
     const t = setup();
     t.sync.load();

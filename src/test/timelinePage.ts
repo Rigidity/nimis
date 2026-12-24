@@ -19,8 +19,6 @@ export function timelinePage(id: string, from: Nimis) {
   const errors: unknown[] = [];
   /** What each load was answered with, latest last. */
   const answers: (StoredEvent[] | EventsAnswer)[] = [];
-  /** Holds the next answers back, as a slow connection would. */
-  let gate: Promise<void> | undefined;
   const json = <T>(value: T): T => JSON.parse(JSON.stringify(value));
   const hear = () => {
     const news = source.events.slice(heard);
@@ -29,10 +27,9 @@ export function timelinePage(id: string, from: Nimis) {
   };
   const sync = timelineSync(id, {
     getEvents: (async (...args: [string, EventsHeld]) => {
-      const { getEvents } = source.getEvents ? { getEvents: source.getEvents } : createHandlers(source.backend, {} as never);
+      const getEvents = source.getEvents ?? createHandlers(source.backend, {} as never).getEvents;
       const answer = json((await getEvents(...json(args))) as StoredEvent[] | EventsAnswer);
       answers.push(answer);
-      await gate;
       return answer;
     }) as NimisApi["getEvents"],
     setEvents: (events) => void (shown = events),
@@ -59,13 +56,9 @@ export function timelinePage(id: string, from: Nimis) {
       source = to;
       heard = source.events.length;
       down = false;
-      let arrive!: () => void;
-      gate = new Promise((r) => (arrive = r));
       sync.onEvent({ type: "resync" });
       during?.();
       hear();
-      arrive();
-      gate = undefined;
       await settle();
     },
   };

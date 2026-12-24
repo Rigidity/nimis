@@ -921,7 +921,7 @@ export interface StoredEvent {
   event: ThreadEvent;
 }
 
-/** The copy of a thread's events a page has: the version it was first given, its latest event and how many there are. */
+/** The copy of a thread's events a page has: the version its last answer came with, its latest event and how many there are. */
 export interface EventsHeld {
   /** Null before the first answer. */
   version: string | null;

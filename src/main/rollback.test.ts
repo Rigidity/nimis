@@ -169,7 +169,7 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
       await change();
       await page.reconnect();
       expect((page.answers.at(-1) as EventsAnswer).events.length).toBeLessThan(page.shown().length);
-      expect(page.shown()).toEqual(JSON.parse(JSON.stringify(t.backend.getEvents(id))));
+      expect(page.shown()).toEqual(t.backend.getEvents(id));
       expect(rollbackPoints(page.shown(), "claude")).toEqual(t.points(id));
     }
   });
