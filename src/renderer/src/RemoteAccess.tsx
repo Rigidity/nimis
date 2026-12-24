@@ -14,7 +14,7 @@ import { OptionSelect } from "./OptionSelect";
 import { clockTime, timeAgoPhrase } from "./time";
 
 const BINDS: { value: RemoteBind; label: string }[] = [
-  { value: "localhost", label: "This Mac only" },
+  { value: "localhost", label: "This computer only" },
   { value: "tailnet", label: "Tailnet" },
 ];
 
@@ -88,7 +88,7 @@ export function RemoteAccessCard() {
     guarded(
       patch.enabled === false || (patch.bind !== undefined && patch.bind !== state.bind) || (patch.port !== undefined && patch.port !== state.port),
       patch.enabled === false
-        ? { title: "Turn off remote access?", description: "This device loses its connection at once. Only the Mac can turn remote access on again.", confirm: "Turn off" }
+        ? { title: "Turn off remote access?", description: "This device loses its connection at once. Only the computer running Nimis can turn remote access on again.", confirm: "Turn off" }
         : { title: "Move remote access?", description: "This device connects through the current address, so it loses its connection. Open Nimis again at the new address.", confirm: "Move it" },
       () => window.nimis.updateRemoteAccess(patch),
     );
@@ -120,7 +120,7 @@ export function RemoteAccessCard() {
       <SettingRow
         id="remote-enabled"
         title="Remote access"
-        description="Follow threads, reply and answer approvals from devices you pair. Pair only your own: a paired device can run commands on this Mac through threads."
+        description="Follow threads, reply and answer approvals from devices you pair. Pair only your own: a paired device can run commands on the computer running Nimis through threads."
         compact
       >
         <Checkbox id="remote-enabled" checked={state.enabled} disabled={busy} onCheckedChange={(v) => update({ enabled: v === true })} />
@@ -131,13 +131,13 @@ export function RemoteAccessCard() {
         description={
           state.bind === "localhost" ? (
             <>
-              Only this Mac can connect. To reach it from your phone, share it on your tailnet with HTTPS by running{" "}
+              Only the computer running Nimis can connect. To reach it from your phone, share it on your tailnet with HTTPS by running{" "}
               <code>tailscale serve --bg {state.port}</code>, then open the address it prints.
             </>
           ) : (
             <>
-              This Mac's Tailscale address, so devices on your tailnet can connect. Tailscale encrypts the connection, but Nimis serves it as plain HTTP; for
-              HTTPS, choose This Mac only and use <code>tailscale serve</code>.
+              The Tailscale address of that computer, so devices on your tailnet can connect. Tailscale encrypts the connection, but Nimis serves it as plain HTTP; for
+              HTTPS, choose This computer only and use <code>tailscale serve</code>.
             </>
           )
         }

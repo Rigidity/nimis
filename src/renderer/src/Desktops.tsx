@@ -243,7 +243,7 @@ export function LimitedThread({ state, view, stale, remote, thread }: {
       <p className="text-sm text-muted-foreground">{peerStatus(state, remote, { view, stale })}</p>
       <Owner.Provider value={{ device: state.device!, trustId: state.trustId! }}>
         <OtherThread thread={thread} />
-        {state.peerSharing === "view" && <p className="text-sm text-muted-foreground">View only. Answer requests on the owning Mac.</p>}
+        {state.peerSharing === "view" && <p className="text-sm text-muted-foreground">View only. Answer requests on the owning computer.</p>}
         <PairedActions current={thread} view={view} disabled={stale || state.peerSharing === "view"} />
       </Owner.Provider>
     </FormPage>
@@ -447,11 +447,11 @@ function Updates({ state, showLocal }: { state: DesktopState; showLocal: boolean
                   : build.branch === run.revision && health.boot === run.boot))) &&
             (build.warning ? (
               <div>
-                {build.warning} Review on the owning Mac.
+                {build.warning} Review on the owning computer.
                 {run && (
                   <>
                     <p>
-                      End this rolling update before continuing independently. Verify the running revision on each Mac
+                      End this rolling update before continuing independently. Verify the running revision on each computer
                       after local approval.
                     </p>
                   </>
@@ -486,7 +486,7 @@ function Updates({ state, showLocal }: { state: DesktopState; showLocal: boolean
       />
       <label>
         <input type="checkbox" disabled={!!state.rolling} checked={rolling} onChange={(e) => roll(e.target.checked)} />{" "}
-        Rolling update · remote Macs first
+        Rolling update · remote computers first
       </label>
       {error && <p role="alert">{error}</p>}
       {state.rolling && !advancing && (
@@ -503,7 +503,7 @@ function Updates({ state, showLocal }: { state: DesktopState; showLocal: boolean
           End rolling update
         </Button>
       )}
-      {advancing && <p>After the previous Mac restarts on the approved commit, build that commit here to continue the rollout.</p>}
+      {advancing && <p>After the previous computer restarts on the approved commit, build that commit here to continue the rollout.</p>}
       {panel(state.device!, desktopName(state), remote)}
       {!showLocal ? null : !rolling || verified ? (
         panel(state.id, "This desktop", local)
@@ -551,7 +551,7 @@ export function DesktopSettings({ pair, threads, openThread, openPeer }: {
   const work = <DesktopWork state={s} threads={threads} refresh={refresh} openThread={openThread} openPeer={openPeer} />;
   if (remoteClient(s)) return (
     <Card className="mb-4 gap-3 p-4 text-sm">
-      <p>Manage linked devices on a Mac.</p>
+      <p>Manage linked devices in the desktop app.</p>
       {work}
     </Card>
   );
@@ -564,13 +564,13 @@ export function DesktopSettings({ pair, threads, openThread, openPeer }: {
   return (
     <Card className="mb-4 gap-3 p-4 text-sm">
       <h2 className="font-semibold">Linked devices</h2>
-      <p className="wrap-anywhere">This Mac · {s.localName} · {s.id.slice(0, 8)}</p>
-      {!!s.checkRemovals?.length && <p role="alert">This Mac was removed. Check these removals on a remaining Mac and repeat any that didn’t sync before linking again. {s.checkRemovals.join(", ")}</p>}
+      <p className="wrap-anywhere">This computer · {s.localName} · {s.id.slice(0, 8)}</p>
+      {!!s.checkRemovals?.length && <p role="alert">This computer was removed. Check these removals on a remaining computer and repeat any that didn’t sync before linking again. {s.checkRemovals.join(", ")}</p>}
       {s.migrated && <p>Your existing pair upgraded automatically to full mutual access, replacing any earlier limits.</p>}
-      {s.device && !s.group && <p>Legacy pairing · {s.sharing}. When both Macs update, all limits automatically change to full mutual access. Remove this pairing first to prevent that.</p>}
-      {s.device && !s.group && !s.online && <p>If the other Mac removed this pairing while disconnected or during an update, remove it here too. Use a fresh code to link again.</p>}
+      {s.device && !s.group && <p>Legacy pairing · {s.sharing}. When both computers update, all limits automatically change to full mutual access. Remove this pairing first to prevent that.</p>}
+      {s.device && !s.group && !s.online && <p>If the other computer removed this pairing while disconnected or during an update, remove it here too. Use a fresh code to link again.</p>}
       {s.peers?.map(p => <DeviceRow key={p.trustId} state={p} showLocal={p.device === localPanel} busy={busy} run={run} />)}
-      {s.device && s.group && <p className="text-muted-foreground">An offline Mac's threads return when it reconnects. Disconnected Macs may still work together until removal reaches them. If another Mac was removed while offline, check its changes here. You may need to repeat a removal or approve a link again.</p>}
+      {s.device && s.group && <p className="text-muted-foreground">An offline computer's threads return when it reconnects. Disconnected computers may still work together until removal reaches them. If another computer was removed while offline, check its changes here. You may need to repeat a removal or approve a link again.</p>}
       <label>
         <input
           type="checkbox"
@@ -593,7 +593,7 @@ export function DesktopSettings({ pair, threads, openThread, openPeer }: {
           </label>
           {lan.error && <p role="alert">{lan.error}</p>}
           <label>
-            This Mac’s LAN address{" "}
+            This computer’s LAN address{" "}
             <select className="w-full border p-2" value={own} onChange={(e) => choose(e.target.value)}>
               {lan.addresses.map((a) => (
                 <option key={a}>{a}</option>
@@ -604,32 +604,32 @@ export function DesktopSettings({ pair, threads, openThread, openPeer }: {
         </>
       )}
       {(s.group || !s.device) && <section className="space-y-3 border-t pt-3">
-        <h3 className="font-medium">Link a Mac</h3>
-        <p>Only link Macs you own. Every linked Mac can read every thread except those you hide from other computers (right-click one, or use Hide threads from other computers below), answer approvals, run paid work and setup scripts, update apps, and add or remove Macs.</p>
+        <h3 className="font-medium">Link a computer</h3>
+        <p>Only link computers you own. Every linked computer can read every thread except those you hide from other computers (right-click one, or use Hide threads from other computers below), answer approvals, run paid work and setup scripts, update apps, and add or remove computers.</p>
         {s.pending ? <>
-          <p className="wrap-anywhere"><strong>{s.pending.name}</strong> wants to join. Confirm only if the new Mac shows this fingerprint.</p>
+          <p className="wrap-anywhere"><strong>{s.pending.name}</strong> wants to join. Confirm only if the new computer shows this fingerprint.</p>
           <code className="block select-all">{s.pending.fingerprint.slice(0, 16)}</code>
           <Button disabled={busy} onClick={() => void run({ op: "approve", fingerprint: s.pending!.fingerprint })}>
             Confirm and grant full access
           </Button>
         </> : s.joining ? <>
-          <p>Confirm on the inviting Mac. Check that both fingerprints match.</p>
+          <p>Confirm on the inviting computer. Check that both fingerprints match.</p>
           <code className="block select-all">{s.joining.slice(0, 16)}</code>
         </> : s.inviteExpires ? <>
-          <p>Transfer this code privately to the new Mac. Return here to confirm.</p>
+          <p>Transfer this code privately to the new computer. Return here to confirm.</p>
           {invite && invite.trustId === s.inviteId
             ? <Textarea aria-label="One-time code" className="max-h-24 break-all" readOnly value={invite.value} onFocus={e => e.target.select()} />
             : <p>Cancel and create a new code if you lost the original.</p>}
         </> : <>
-          <p>Enable LAN on both Macs. For Tailscale or fallback, enable Remote access on both and enter both HTTPS Serve origins.</p>
-          <Input placeholder="This Mac · https://name.tailnet.ts.net" value={local} onChange={e => here(e.target.value.trim())} />
-          <Input placeholder="New Mac · https://name.tailnet.ts.net" value={remote} onChange={e => there(e.target.value.trim())} />
+          <p>Enable LAN on both computers. For Tailscale or fallback, enable Remote access on both and enter both HTTPS Serve origins.</p>
+          <Input placeholder="This computer · https://name.tailnet.ts.net" value={local} onChange={e => here(e.target.value.trim())} />
+          <Input placeholder="New computer · https://name.tailnet.ts.net" value={remote} onChange={e => there(e.target.value.trim())} />
           <Button disabled={busy || (!local && !remote && !own)} onClick={() => void run({ op: "invite", local, remote, address: own })}>
             Create one-time code
           </Button>
           {!s.device && <>
             {s.group && <p>Joining another group replaces this empty group and stops sharing its removal records. Use a fresh code to link again.</p>}
-            <Textarea placeholder="Or paste the code from a linked Mac" value={incoming} onChange={e => paste(e.target.value)} />
+            <Textarea placeholder="Or paste the code from a linked computer" value={incoming} onChange={e => paste(e.target.value)} />
             <Button variant="outline" disabled={busy || !incoming.trim()} onClick={() => void run({ op: "pair", invite: incoming, address: own })}>
               Request full mutual access
             </Button>
@@ -660,8 +660,8 @@ function DeviceRow({ state, showLocal, busy, run }: { state: DesktopState; showL
       </Button>
       <Button variant="destructive" disabled={busy} onClick={() => {
         const warning = state.group
-          ? "Remove " + name + " from all linked Macs? Offline devices learn on reconnect. Running work and copied data may remain. Rejoining requires a new code."
-          : "Remove the legacy pairing with " + name + "? If the other Mac is disconnected, remove the pairing there too.";
+          ? "Remove " + name + " from all linked computers? Offline devices learn on reconnect. Running work and copied data may remain. Rejoining requires a new code."
+          : "Remove the legacy pairing with " + name + "? If the other computer is disconnected, remove the pairing there too.";
         if (confirm(warning))
           void run({ op: "revoke", trustId });
       }}>Remove</Button>

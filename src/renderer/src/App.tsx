@@ -1688,7 +1688,7 @@ export function App() {
           </QuestionDrafts.Provider>
         ) : route?.kind === "loading"
           ? <p role="status" className="m-auto p-5 text-sm text-muted-foreground">Loading thread…</p>
-          : <p role="status" className="m-auto p-5 text-sm">Paired thread unavailable. Check the connection and thread access on the owning Mac.</p>)}
+          : <p role="status" className="m-auto p-5 text-sm">Paired thread unavailable. Check the connection and thread access on the owning computer.</p>)}
         {view.kind === "new-thread" && settings && currentProject && (
           <NewThread
             key={newThreadKey}
@@ -3540,7 +3540,7 @@ function SettingsView({
                 id="wake-alarms"
                 title="Allow wake-up alarms"
                 description="Ask the assistant or a thread to “wake me when all three builds pass.” Alternating tones and a short spoken reason repeat until you choose Stop alarm."
-                details="Allows agents to ring via wake_user independently of ordinary alerts. Only preset phrases are spoken. Sound reaches full app volume in about 30 seconds. Keep Nimis running and your Mac awake and audible. Unlock to stop. Sends a high-priority backup to the phone topic above if configured."
+                details="Allows agents to ring via wake_user independently of ordinary alerts. Only preset phrases are spoken. Sound reaches full app volume in about 30 seconds. Keep Nimis running and your computer awake and audible. Unlock to stop. Sends a high-priority backup to the phone topic above if configured."
               >
                 <Checkbox id="wake-alarms" checked={draft.wakeAlarms} onCheckedChange={(v) => set("wakeAlarms", v === true)} />
               </SettingRow>
@@ -4034,7 +4034,7 @@ function AlarmTest() {
   };
 
   return (
-    <SettingRow title="Test on this Mac" description="Can get loud. Check your output and remove headphones first. No phone notification.">
+    <SettingRow title="Test on this computer" description="Can get loud. Check your output and remove headphones first. No phone notification.">
       {running ? (
         <Button size="sm" variant="destructive" onClick={() => void test(false).catch(showError)}>Stop test</Button>
       ) : (
@@ -4043,7 +4043,7 @@ function AlarmTest() {
       <AlertDialog open={confirming} onOpenChange={setConfirming}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Play a loud alarm on this Mac?</AlertDialogTitle>
+            <AlertDialogTitle>Play a loud alarm on this computer?</AlertDialogTitle>
             <AlertDialogDescription>
               Remove headphones and check your volume. Tones and speech rise to full app volume in 30 seconds.
               Choose Stop alarm or press Escape in the alarm window to end it early. The test ends after 35 seconds.

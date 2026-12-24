@@ -70,5 +70,5 @@ export function openLabel(target: OpenTarget, apps: OpenApps | null): string {
 
 /** What a device using nimis from afar is told once the folder opened, on the Mac's screen. */
 export function openedNote(target: OpenTarget, apps: OpenApps | null): string {
-  return `${target === "finder" ? "Shown" : "Opened"} in ${openAppName(target, apps)} on the Mac.`;
+  return `${target === "finder" ? "Shown" : "Opened"} in ${openAppName(target, apps)} on the computer running Nimis.`;
 }

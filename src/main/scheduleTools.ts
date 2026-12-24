@@ -3,7 +3,7 @@ import { PERMISSION_VALUES, PROVIDER_PERMISSION_HELP, type Schedule } from "@sha
 import type { def as define } from "./mcp";
 
 const once = z.strictObject({ kind: z.literal("once"), at: z.number().int().positive().max(8640000000000000).describe("Unix milliseconds.") });
-const cron = z.strictObject({ kind: z.literal("cron"), cron: z.string().trim().min(1).max(256).describe("Five fields or macro in the Mac's local timezone.") });
+const cron = z.strictObject({ kind: z.literal("cron"), cron: z.string().trim().min(1).max(256).describe("Five fields or macro in the computer's local timezone.") });
 const idle = z.strictObject({ kind: z.literal("idle") });
 const when = z.discriminatedUnion("kind", [once, cron, idle.describe("Idle follow-up to threadId without an assistant. Requires userRequested.")]);
 const regular = z.strictObject({
@@ -87,13 +87,13 @@ function recheckEditor(backend: Parameters<typeof live>[0], self: string, reques
 export function scheduleTools(def: typeof define) {
   return {
     list_schedules: def({
-      description: "List every schedule in the project in full, including paused, completed, the user's (user: true) and assistant follow-ups (which use their assistant's model and effort). Change managed ones directly, the user's and other agents' with userRequested. Times use Unix ms and local Mac cron.",
+      description: "List every schedule in the project in full, including paused, completed, the user's (user: true) and assistant follow-ups (which use their assistant's model and effort). Change managed ones directly, the user's and other agents' with userRequested. Times use Unix ms and cron in the computer's local time.",
       shape: { device, projectId: z.string().min(1).describe("Repository id or @no-project for general tasks") },
       readOnly: true,
       run: ({ backend, self }, { projectId }) => ({ timeZone: timeZone(), schedules: backend.scheduleTools.listFor(self, projectId) }),
     }),
     preview_schedule: def({
-      description: "Preview Mac local time including DST. Check the user’s timezone.",
+      description: "Preview the computer's local time including DST. Check the user’s timezone.",
       shape: { device, when: followUpEdit.shape.when },
       readOnly: true,
       run: ({ backend }, args) => {

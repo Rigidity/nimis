@@ -247,7 +247,7 @@ ipcMain.handle("nimis:reveal-local-link", (event, url: unknown) => {
 // Preview is available only to the desktop settings window. No remote or MCP route.
 ipcMain.handle("nimis:alarm-test", (event, start: boolean) => {
   if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame || quitting || !canRing) {
-    throw new Error("Alarm tests require the Mac desktop window.");
+    throw new Error("Alarm tests require the desktop window.");
   }
   if (start !== true) return wakeAlarm.stopTest();
   if (!mainWindow.isFocused()) throw new Error("Bring Settings to the front before testing.");

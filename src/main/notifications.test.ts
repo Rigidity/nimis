@@ -254,7 +254,7 @@ describe("describeApproval", () => {
     const draft = { kind: "role", projectId: null, name: "Docs", text: "Check docs", workspace: null,
       permissionMode: null, model: null, effort: null } as const;
     expect(describeApproval(request({ toolName: "review_worker_role", roleProposal: { draft } }))).toEqual({
-      subtitle: "Review a shared worker role", body: "Open Nimis on this Mac or a paired phone to edit, approve or cancel.", whole: false,
+      subtitle: "Review a shared worker role", body: "Open Nimis on this computer or a paired phone to edit, approve or cancel.", whole: false,
     });
   });
 
@@ -369,7 +369,7 @@ describe("Notifier", () => {
       s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "approval", recap });
       const alert = s.open()[0];
       expect(alert.spec.actions).toEqual(["Open"]);
-      expect(alert.spec.body).toBe(preview ? recap ?? "Open Nimis on this Mac or a paired phone to edit, approve or cancel." : "Open Nimis for an update.");
+      expect(alert.spec.body).toBe(preview ? recap ?? "Open Nimis on this computer or a paired phone to edit, approve or cancel." : "Open Nimis for an update.");
       alert.action(0);
     }
     expect(s.opened).toEqual(["t", "t"]);

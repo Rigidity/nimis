@@ -77,7 +77,7 @@ export function RunOn({
       >
         {local.map((p) => (
           <option key={p.id} value={"local/" + p.id}>
-            This Mac · {p.name}
+            This computer · {p.name}
           </option>
         ))}
         {remoteId && !peers.some(p => p.trustId === trustId && p.directory?.projects.some(item => item.id === remoteId)) &&
@@ -300,7 +300,7 @@ export function PairedConversation({
   const { device, online } = state;
   // This Mac's threads and other linked Macs', which agents there may have sent or answered from.
   const outer = useContext(ThreadNavContext);
-  const elsewhere = useMemo(() => [{ threads: outer.threads, where: "this Mac", open: outer.open }, ...(outer.elsewhere ?? []).filter(e => e.trustId !== trustId)],
+  const elsewhere = useMemo(() => [{ threads: outer.threads, where: "this computer", open: outer.open }, ...(outer.elsewhere ?? []).filter(e => e.trustId !== trustId)],
     [outer, trustId]);
   const { grant, control, defaults } = directory;
   const machine = desktopName(state);
@@ -488,7 +488,7 @@ export function PairedConversation({
       </header>
       {(create ? start.legacyPermissions : current?.legacyPermissions) && (
         <p role="status" className="px-4 py-2 text-sm">
-          {machine} still uses legacy permissions. Update that Mac to migrate them to Auto.
+          {machine} still uses legacy permissions. Update that computer to migrate them to Auto.
         </p>
       )}
       {(!online || error || loadError) && <PeerNotice error={error || loadError} />}

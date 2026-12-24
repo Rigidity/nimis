@@ -14,7 +14,7 @@ export const wakePage = `<!doctype html>
 </style>
 <h1>Wake-up alarm</h1>
 <div id="messages" role="log" tabindex="0"></div>
-<div id="status" role="status">Repeats until stopped. Check your Mac’s sound output if silent.</div>
+<div id="status" role="status">Repeats until stopped. Check your computer’s sound output if silent.</div>
 <button autofocus onclick="window.close()">Stop alarm</button>
 <script>document.onkeydown = e => { if (e.key === "Escape") window.close() }</script>
 </html>`;

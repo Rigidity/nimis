@@ -89,9 +89,9 @@ describe("openLabel", () => {
   });
 
   it("says where the folder opened, for a device away from the Mac", () => {
-    expect(openedNote("editor", { editor: "zed", terminal: "custom" })).toBe("Opened in Zed on the Mac.");
-    expect(openedNote("terminal", null)).toBe("Opened in your terminal on the Mac.");
-    expect(openedNote("finder", null)).toBe("Shown in Finder on the Mac.");
+    expect(openedNote("editor", { editor: "zed", terminal: "custom" })).toBe("Opened in Zed on the computer running Nimis.");
+    expect(openedNote("terminal", null)).toBe("Opened in your terminal on the computer running Nimis.");
+    expect(openedNote("finder", null)).toBe("Shown in Finder on the computer running Nimis.");
   });
 });
 
@@ -213,7 +213,7 @@ describe("from a device without the Mac's screen", () => {
     truncateSync(file.path, MAX_REMOTE_DOWNLOAD_BYTES);
     expect(base64Bytes(handlers.readAttachment(thread.id, file.path) as string)).toBe(MAX_REMOTE_DOWNLOAD_BYTES);
     truncateSync(file.path, MAX_REMOTE_DOWNLOAD_BYTES + 1);
-    expect(() => handlers.readAttachment(thread.id, file.path)).toThrow(/notes\.md is too big to open from here: files over 32 MB open only on the Mac\./);
+    expect(() => handlers.readAttachment(thread.id, file.path)).toThrow(/notes\.md is too big to open from here: files over 32 MB open only on the computer running Nimis\./);
     writeFileSync(file.path, "# notes");
     await expect(handlers.previewAttachment(thread.id, file.path)).resolves.toEqual({ text: "# notes", truncated: false });
     await expect(handlers.previewAttachment(thread.id, other)).rejects.toThrow(/isn't attached/);

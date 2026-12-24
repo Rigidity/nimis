@@ -34,7 +34,7 @@ describe("local links in saved and streaming replies", () => {
   it("explains desktop-only actions without emitting a navigable URL", () => {
     const root = "file:///Users/demo/Pictures/Sage-0.14.0-Review";
     const html = render(`[Preview all ten](${root}/Overview.jpg) [Full-resolution screenshots](${root}/Full-10)`);
-    expect(html.match(/Mac app only/g)).toHaveLength(2);
+    expect(html.match(/desktop app only/g)).toHaveLength(2);
     expect(html).toContain("Preview all ten");
     expect(html).toContain("Full-resolution screenshots");
     expect(html).not.toMatch(/href=|file:|blocked|<button/);
@@ -68,7 +68,7 @@ describe("local links in saved and streaming replies", () => {
       expect(html).toContain('title="/tmp/a.png"');
       expect(html).toContain('title="Show /tmp/out in its folder"');
       expect(html).toContain('title="Show /tmp/a.pdf in its folder"');
-      expect(html).not.toMatch(/Mac|href=|file:/);
+      expect(html).not.toMatch(/Mac|desktop app|href=|file:/);
       expect(revealLocalLink).not.toHaveBeenCalled();
       // A paired device's links stay text: the files are on the other machine.
       const paired = renderToStaticMarkup(createElement(LinksContext.Provider, { value: { repo: null, links: [], jiraSites: [], paired: true } },
@@ -81,7 +81,7 @@ describe("local links in saved and streaming replies", () => {
 
   it("leaves unsafe URLs, embedded files and HTML to the sanitizer", () => {
     const html = render('[bad](file://host/a.jpg) [run](javascript:alert) ![image](file:///private.png) <a href="file:///secret">html</a>');
-    expect(html).not.toMatch(/Mac app only|file:|javascript:|<img/);
+    expect(html).not.toMatch(/desktop app only|file:|javascript:|<img/);
     expect(html).toContain("[blocked]");
     expect(render("[site](https://example.org/path?a=b)")).toContain('href="https://example.org/path?a=b"');
     expect(render("`[code](file:///a.jpg)`")).toContain("file:///a.jpg");
@@ -91,7 +91,7 @@ describe("local links in saved and streaming replies", () => {
 it("handles reference links without exposing local URLs to the browser", () => {
   const markdown = "[Preview][item] ![inline][item]\n\n[item]: file:///tmp/Overview.jpg";
   const html = renderToStaticMarkup(createElement(MessageResponse, { components: RESPONSE_COMPONENTS }, markdown));
-  expect(html).toContain("Mac app only");
+  expect(html).toContain("desktop app only");
   expect(html).not.toMatch(/<img|file:|nimis-local/);
 });
 
@@ -100,7 +100,7 @@ it("offers linked text files as an in-app preview on every device, without a nav
   expect(html).toContain('title="/Users/demo/Documents/README.md"');
   expect(html.match(/<button/g)).toHaveLength(1);
   // A file that isn't text keeps the Mac-only note.
-  expect(html.match(/Mac app only/g)).toHaveLength(1);
+  expect(html.match(/desktop app only/g)).toHaveLength(1);
   expect(html).not.toMatch(/href=|file:/);
 });
 
