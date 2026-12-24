@@ -591,10 +591,6 @@ export class AssistantUpdater {
       }
     }
     // Repositories no longer watched are forgotten, so watching one again starts afresh.
-    if (JSON.stringify(memory) !== JSON.stringify(this.memory)) {
-      this.memory = memory;
-      this.saveMemory();
-    }
     // Complete searches replace the corresponding membership in memory.
     // Missing/truncated searches preserve it. Drop withdrawn requests before
     // any quieted or snoozed backlog can start a paid assistant turn.
@@ -614,9 +610,13 @@ export class AssistantUpdater {
     });
     const verified = pending.some(item => item.recheck && confirmed.has(item.key));
     if (verified) for (const item of pending) if (confirmed.has(item.key)) delete item.recheck;
-    if (verified || items.length || pending.length !== this.outbox.items.length) {
-      this.outbox = addToOutbox({ ...this.outbox, items: pending }, items);
-      this.saveOutbox();
+    const outbox = verified || items.length || pending.length !== this.outbox.items.length
+      ? addToOutbox({ ...this.outbox, items: pending }, items) : this.outbox;
+    if (outbox !== this.outbox || JSON.stringify(memory) !== JSON.stringify(this.memory)) {
+      // Both or neither: after a failed save the next check finds the same news again, and nothing was told yet.
+      this.store.setSettings({ [OUTBOX_KEY]: outbox, [MEMORY_KEY]: memory });
+      this.outbox = outbox;
+      this.memory = memory;
     }
     this.flush();
   }
