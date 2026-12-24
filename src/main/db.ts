@@ -1,5 +1,5 @@
 import { isOrdinary } from "@shared/privacy";
-import { NO_PROJECT, turnSource } from "@shared/types";
+import { NO_PROJECT, turnSource, type ReplyBlock } from "@shared/types";
 import { cleanProjectDefaults } from "@shared/projectDefaults";
 import { plainNames } from "@shared/plainNames";
 import { ownWords } from "@shared/messageRefs";
@@ -1605,12 +1605,13 @@ function nestsOver(value: unknown, levels: number): boolean {
   return levels === 0 || Object.values(value).some((v) => nestsOver(v, levels - 1));
 }
 
-/** `event`, with a note in place of any tool input nested too deeply to store. */
+/** `event`, with a note in place of any tool input nested too deeply to store. Odd shapes are left as they are. */
 function withoutDeepInput<T extends ThreadEvent>(event: T): T {
   if (event.kind === "imported") return { ...event, message: withoutDeepInput(event.message) };
-  if (event.kind !== "reply" || !event.blocks.some((b) => b.type === "tool" && nestsOver(b.input, MAX_INPUT_DEPTH))) return event;
+  const tooDeep = (b: ReplyBlock) => b?.type === "tool" && nestsOver(b.input, MAX_INPUT_DEPTH);
+  if (event.kind !== "reply" || !Array.isArray(event.blocks) || !event.blocks.some(tooDeep)) return event;
   return { ...event, blocks: event.blocks.map((b) =>
-    b.type === "tool" && nestsOver(b.input, MAX_INPUT_DEPTH) ? { ...b, input: { note: "Nimis left this input out: it's nested too deeply to store." } } : b) };
+    tooDeep(b) ? { ...b, input: { note: "Nimis left this input out: it's nested too deeply to store." } } : b) };
 }
 
 export class Store {
