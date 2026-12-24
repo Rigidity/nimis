@@ -23,7 +23,7 @@ export type WaitingItem =
   | { kind: "permission"; id: string; thread: Thread; since: number; requests: ApprovalRequest[] }
   /** A failure the user hasn't seen. */
   | { kind: "failed"; id: string; thread: Thread; since: number }
-  /** A PR's conflicts that Nimis gave up on, until the user has seen it. */
+  /** A PR that still conflicts after Nimis tried to resolve it, until the user has seen it. */
   | { kind: "conflict"; id: string; thread: Thread; since: number; link: ThreadLink };
 
 export type ReadyItem =
@@ -156,6 +156,7 @@ function baseOf(pr: OpenPr, all: readonly OpenPr[]): OpenPr | undefined {
 /** What's stopped until the user acts, the longest wait first. The dashboard's button and the sidebar's row count these. */
 export function needsYou({ threads, approvals }: { threads: readonly Thread[]; approvals: readonly ApprovalRequest[] }): WaitingItem[] {
   const items: WaitingItem[] = [];
+  const conflicts = new Set<string | undefined>();
   for (const thread of threads.filter(isListed)) {
     const permissions: ApprovalRequest[] = [];
     for (const request of approvals) {
@@ -169,8 +170,10 @@ export function needsYou({ threads, approvals }: { threads: readonly Thread[]; a
     }
     if (thread.attentionAt === null) continue;
     if (thread.status === "error") items.push({ kind: "failed", id: `failed:${thread.id}`, thread, since: recentActivity(thread) });
-    const link = thread.status === "idle" && !thread.assistant && thread.links.find((l) => isOpenPr(l) && l.pr?.conflicts && l.conflictResolution?.attempts === 3);
-    if (link) items.push({ kind: "conflict", id: `conflict:${thread.id}`, thread, since: recentActivity(thread), link });
+    const link = thread.status === "idle" && !thread.assistant && thread.links.find((l) => isOpenPr(l) && l.pr?.conflicts && l.conflictGivenUp && !conflicts.has(prIdentity(l.ref)));
+    if (!link) continue;
+    conflicts.add(prIdentity(link.ref));
+    items.push({ kind: "conflict", id: `conflict:${thread.id}`, thread, since: recentActivity(thread), link });
   }
   return items.sort((a, b) => a.since - b.since);
 }

@@ -126,8 +126,11 @@ it("shows a report's text, or the error that ended the thread", () => {
   expect(report("Out of memory", "error")).toMatch(/Out of memory.*done/s);
   state.report = { reply: { at: 1, text: "Done.", optional: [{ title: "Tidy the tests too?", options: ["Yes", "Later"] }] } };
   expect(report()).toMatch(/Tidy the tests too\?.*Yes.*Later/s);
-  state.report = { reply: { at: 1, text: "Nimis quit during this turn.", error: true } };
+  state.report = { reply: { at: 1, text: "", error: "Nimis quit during this turn." } };
   expect(report()).toContain("Nimis quit during this turn.");
+  expect(report()).not.toContain("without a report");
+  state.report = { reply: { at: 1, text: "Half **way**.", error: "Nimis quit during this turn." } };
+  expect(report()).toMatch(/Nimis quit.*way/s);
   state.report = { reply: null };
   expect(report()).toContain("It ended without a report.");
   expect(report("Out of memory")).toContain("Out of memory");

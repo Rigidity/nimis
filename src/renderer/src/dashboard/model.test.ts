@@ -53,11 +53,14 @@ describe("waiting for you", () => {
   });
 
   it("lists a conflict Nimis gave up on until the user has seen it, once it isn't being worked on", () => {
-    const gaveUp = (attempts: number, conflicts = true) => link("acme/web#1", { pr: pr({ conflicts }), conflictResolution: { paused: false, attempts, blocked: true } });
-    const t = thread("a", { attentionAt: 5, links: [gaveUp(3)] });
+    const conflicting = (extra: Partial<ThreadLink> = { conflictGivenUp: true }, conflicts = true) => link("acme/web#1", { pr: pr({ conflicts }), conflictResolution: { paused: false, attempts: 3, blocked: true }, ...extra });
+    const t = thread("a", { attentionAt: 5, links: [conflicting()] });
     const { waiting, progress } = show({ threads: [t] });
     expect([ids(waiting), progress]).toEqual([["conflict:a"], []]);
-    expect(needsYou({ threads: [{ ...t, attentionAt: null }, { ...t, status: "running" }, { ...t, links: [gaveUp(2)] }, { ...t, links: [gaveUp(3, false)] }], approvals: [] })).toEqual([]);
+    // Once for a PR two threads are linked to.
+    expect(needsYou({ threads: [t, { ...t, id: "b" }], approvals: [] })).toHaveLength(1);
+    // The last attempt has only just finished: GitHub hasn't said how it went.
+    expect(needsYou({ threads: [{ ...t, attentionAt: null }, { ...t, status: "running" }, { ...t, links: [conflicting({})] }, { ...t, links: [conflicting(undefined, false)] }], approvals: [] })).toEqual([]);
   });
 
   it("doesn't count finished work", () => {

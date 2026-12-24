@@ -17,12 +17,12 @@ export interface OpenThread {
   heardBy: string[];
 }
 
-/** The last thing a thread said, or why it ended without saying anything more. */
+/** The last thing a thread said, and why it was cut off if it was. */
 export interface LatestReply {
   at: number;
-  /** Markdown, unless it's an error. */
+  /** Markdown. Empty when it was cut off before it said anything. */
   text: string;
-  error?: true;
+  error?: string;
   /** Questions Codex asked along with it, without waiting for an answer. */
   optional?: { title: string; options?: string[] | null }[];
 }

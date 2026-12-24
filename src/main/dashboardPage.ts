@@ -36,10 +36,10 @@ export function lastLook(store: Pick<Store, "getValue" | "setSetting">, looking:
 export function latestReply(store: Pick<Store, "listMessageEvents" | "lastTurnCutOff">, threadId: string): LatestReply | null {
   const events = store.listMessageEvents(threadId, 20);
   const last = events.at(-1);
-  if (last?.event.kind === "error" && store.lastTurnCutOff(threadId)) return { at: last.at, text: last.event.text, error: true };
+  const error = last?.event.kind === "error" && store.lastTurnCutOff(threadId) ? { error: last.event.text } : null;
   // Notices can follow the reply.
   const said = events.findLast((e) => e.event.kind !== "error");
-  if (said?.event.kind !== "reply") return null;
+  if (said?.event.kind !== "reply") return error && { at: last!.at, text: "", ...error };
   const optional = said.event.blocks.flatMap((b) => (b.type === "text" ? b.optionalQuestions ?? [] : []));
-  return { at: said.at, text: replyText(said.event, "\n\n"), ...(optional.length && { optional }) };
+  return { at: said.at, text: replyText(said.event, "\n\n"), ...error, ...(optional.length && { optional }) };
 }

@@ -27,7 +27,7 @@ export function Report({ thread, context, settle }: { thread: Thread; context: R
     [repoOf, thread.projectId, thread.links, thread.id, jiraSite, loadRemoteImages],
   );
   // A thread that failed part way may have said something first.
-  const error = reply?.error ? reply.text : thread.status === "error" || !reply ? thread.error : null;
+  const error = reply?.error ?? (thread.status === "error" || !reply ? thread.error : null);
   return (
     <div className="flex flex-col gap-3 border-t px-3.5 py-3">
       {failed ? <LoadFailure text={failed} retry={retry} />
@@ -35,7 +35,7 @@ export function Report({ thread, context, settle }: { thread: Thread; context: R
         : <>
           {error && <p className="text-sm text-destructive wrap-anywhere">{error}</p>}
           {!reply && !error && <p className="text-sm text-muted-foreground">It ended without a report. Open the thread to see what it did.</p>}
-          {reply && !reply.error && (
+          {reply?.text && (
             <LinksContext.Provider value={links}>
               <div className="min-w-0 text-sm select-text">
                 <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{reply.text}</MessageResponse>

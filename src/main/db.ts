@@ -1380,6 +1380,7 @@ function toLink(r: Row): LinkRecord {
     ...(r.attempts != null && { conflictResolution: {
       paused: !!r.paused, attempts: Number(r.attempts), blocked: !!r.blocked,
     } }),
+    ...(!!r.escalated && { conflictGivenUp: true as const }),
     ...(typeof r.review_head === "string" && { reviewHead: r.review_head }),
     pr: r.pr_status ? (JSON.parse(r.pr_status as string) as PrStatus) : null,
     createdAt: r.created_at as number,

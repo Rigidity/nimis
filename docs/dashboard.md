@@ -8,7 +8,7 @@ To get back to it from anywhere, use the **Dashboard** button in the top bar, th
 
 | Part | What's in it |
 | --- | --- |
-| **Waiting for you** | Threads stopped until you act: an agent's question, a permission or safety check, or a failure or a pull request conflict Nimis gave up on that you haven't seen. The longest wait comes first |
+| **Waiting for you** | Threads stopped until you act: an agent's question, a permission or safety check, or a failure you haven't seen, a pull request that still conflicts after Nimis tried three times included. The longest wait comes first |
 | **Ready to look at** | Pull requests you can review or merge, and finished work without one that you haven't read |
 | **In progress** | Everything else that's open, with why each pull request isn't ready |
 | **Done** | What merged or was settled since you last looked |

@@ -84,7 +84,7 @@ describe("the dashboard's reads", () => {
     t.store.appendEvent(second, { kind: "user", text: "more" });
     t.store.appendEvent(second, { kind: "error", text: "Nimis quit during this turn." });
     expect(of(second).stopped).toBe(true);
-    expect(t.backend.latestReply(second)).toMatchObject({ text: "Nimis quit during this turn.", error: true });
+    expect(t.backend.latestReply(second)).toMatchObject({ text: "", error: "Nimis quit during this turn." });
     // A notice after a finished turn, as when a PR's conflicts couldn't be resolved, isn't how it ended.
     t.store.appendEvent(first, { kind: "error", text: "Paused conflict resolution." });
     expect(of(first).stopped).toBe(false);
@@ -102,7 +102,7 @@ describe("the dashboard's reads", () => {
     expect(stopped()).toBe(true);
     t.backend["lastTurnStopped"].delete(id);
     expect(stopped()).toBe(true);
-    expect(t.backend.latestReply(id)).toMatchObject({ text: "Nimis quit while its background work ran.", error: true });
+    expect(t.backend.latestReply(id)).toMatchObject({ text: "You said: hello", error: "Nimis quit while its background work ran." });
     t.backend.sendMessage(id, "carry on");
     await waitFor(() => t.backend.latestReply(id)?.text === "You said: carry on" && t.statusOf(id) === "idle", "the next turn");
     expect(stopped()).toBe(false);
