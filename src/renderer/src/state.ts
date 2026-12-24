@@ -388,21 +388,29 @@ export function useBackendState() {
 }
 
 /** A thread's timeline, loaded once and then appended to from live events. `missing` says why its history couldn't be loaded. */
-export function useThreadEvents(threadId: string, onError: (err: unknown) => void): { events: StoredEvent[]; loaded: boolean; missing: string | null; retry: () => void } {
+export function useThreadEvents(threadId: string, onError: (err: unknown) => void): { events: StoredEvent[]; loaded: boolean; missing: string | null; retry?: () => void } {
   const [events, setEvents] = useState<StoredEvent[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [missing, setMissing] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
   const load = useRef(() => {});
-  const retry = useCallback(() => load.current(), []);
+  const retry = useCallback(() => {
+    setRetrying(true);
+    load.current();
+  }, []);
   useEffect(() => {
     setEvents([]);
     setLoaded(false);
     setMissing(null);
+    setRetrying(false);
     const sync = timelineSync(threadId, {
       getEvents: window.nimis.getEvents,
       setEvents,
       loaded: () => setLoaded(true),
-      missing: (err) => setMissing(err === null ? null : errorText(err)),
+      missing: (err) => {
+        setMissing(err === null ? null : errorText(err));
+        setRetrying(false);
+      },
       onError,
     });
     const off = window.nimis.onEvent((e) => sync.onEvent(e));
@@ -413,7 +421,7 @@ export function useThreadEvents(threadId: string, onError: (err: unknown) => voi
       off();
     };
   }, [threadId]);
-  return { events, loaded, missing, retry };
+  return { events, loaded, missing, retry: retrying ? undefined : retry };
 }
 
 /**

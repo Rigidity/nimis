@@ -36,27 +36,27 @@ function useSchedules(): { schedules: Schedule[] | null; error: string | null; r
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    let live = false;
+    // Only the latest load counts, and an update that arrives during it is newer still.
+    let latest = 0;
     // Again after a resync, when an update may have been missed.
     const load = () => {
-      live = false;
+      const mine = ++latest;
       setError(null);
-      window.nimis.listSchedules().then((loaded) => {
-        if (!live) setSchedules(loaded);
-      }, (err) => {
-        if (!live) setError(errorText(err));
-      });
+      window.nimis.listSchedules().then(
+        (loaded) => mine === latest && setSchedules(loaded),
+        (err) => mine === latest && setError(errorText(err)),
+      );
     };
     load();
     const off = window.nimis.onEvent((e) => {
       if (e.type === "resync") return load();
       if (e.type !== "schedules-changed") return;
-      live = true;
+      latest++;
       setError(null);
       setSchedules(e.schedules);
     });
     return () => {
-      live = true;
+      latest++;
       off();
     };
   }, [attempt]);
