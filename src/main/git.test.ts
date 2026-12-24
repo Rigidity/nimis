@@ -371,29 +371,34 @@ describe("a worktree's record that another git is still writing", () => {
     expect(await listBranches(repo)).not.toContain("test/merged");
   });
 
-  it("doesn't leave a new thread on an old commit by failing its fetch", async () => {
+  it.each([
+    ["commondir", ""],
+    // Git before 2.44 writes this first, and the real one with another process.
+    ["HEAD", `${"0".repeat(40)}\n`],
+  ])("doesn't leave a new thread on an old commit by failing its fetch (%s)", async (file, half) => {
     const dir = tempDir();
-    const { clone, advanceOrigin } = makeClone(dir);
-    const { complete } = halfWritten(dir, clone);
+    const { origin, clone, advanceOrigin } = makeClone(dir);
+    sh(clone, "worktree", "add", "-q", "-b", "test/other", join(dir, "other"));
+    const record = join(clone, ".git/worktrees/other", file);
+    const whole = join(dir, "whole");
+    copyFileSync(record, whole);
+    writeFileSync(record, half);
     advanceOrigin();
     const old = sh(clone, "rev-parse", "origin/main");
-    expect(() => sh(clone, "fetch", "-q", "origin")).toThrow(/commondir/);
-    // The remote notes each fetch, and completes the record at the second one here.
+    // The remote notes each fetch, and once `complete` is there completes the record at the second.
     const tries = join(dir, "tries");
-    const whole = join(dir, "whole");
-    const record = join(clone, ".git/worktrees/other/commondir");
-    sh(clone, "config", "remote.origin.uploadpack", `echo >> '${tries}'; [ $(wc -l < '${tries}') = 2 ] && [ -e '${whole}' ] && cp '${whole}' '${record}'; git-upload-pack`);
+    const complete = join(dir, "complete");
+    sh(clone, "config", "remote.origin.uploadpack", `echo >> '${tries}'; [ $(wc -l < '${tries}') = 2 ] && [ -e '${complete}' ] && cp '${whole}' '${record}'; git-upload-pack`);
     // One that stays that way isn't fetched for over and over.
     expect(await resolveBaseRef(clone)).toBe("origin/main");
     expect(sh(clone, "rev-parse", "origin/main")).toBe(old);
     expect(readFileSync(tries, "utf8")).toBe("\n\n\n");
 
-    complete();
-    copyFileSync(record, whole);
-    writeFileSync(record, "");
+    advanceOrigin();
+    writeFileSync(complete, "");
     rmSync(tries);
     expect(await resolveBaseRef(clone)).toBe("origin/main");
-    expect(sh(clone, "rev-parse", "origin/main")).toBe(sh(join(dir, "origin.git"), "rev-parse", "main"));
+    expect(sh(clone, "rev-parse", "origin/main")).toBe(sh(origin, "rev-parse", "main"));
     expect(readFileSync(tries, "utf8")).toBe("\n\n");
   });
 
@@ -405,6 +410,7 @@ describe("a worktree's record that another git is still writing", () => {
     "ölümcül: .git/worktrees/other/commondir okunamadı: Success",
     "фатално: файлът „/repo/.git/worktrees/other/locked“ не може да бъде прочетен: Success",
     "致命错误:读取 worktrees/other/commondir 失败:成功",
+    "schwerwiegend: Ungültiges Objekt worktrees/other/HEAD",
   ])("is recognized in git's other languages: %s", async (stderr) => {
     const run = vi.fn().mockRejectedValueOnce(Object.assign(new Error("Command failed"), { stderr })).mockResolvedValue("done");
     expect(await readingWorktrees(run)).toBe("done");

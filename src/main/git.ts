@@ -501,8 +501,9 @@ export async function hasCommit(repo: string, commit: string): Promise<boolean> 
  * The path in git's error at a worktree's record that was only half there, or that was gone (or the
  * folder of them all, with the last one) by the time git had read part of it. Only the path is looked
  * for, from its first slash: git translates the words around it. "Invalid path" it never does.
+ * `HEAD` is all zeros at first with git before 2.44, which stops a fetch.
  */
-const RECORD_PATH = /(?:\/.*)?(?<![\w.-])worktrees\/[^/\n]+\/(?:commondir|locked)(?![\w./-])/;
+const RECORD_PATH = /(?:\/.*)?(?<![\w.-])worktrees\/[^/\n]+\/(?:commondir|locked|HEAD)(?![\w./-])/;
 const RECORD_GONE = /Invalid path '(.*\/)?worktrees(\/[^/]+)?':/;
 
 function isHalfARecord(stderr: string): boolean {
