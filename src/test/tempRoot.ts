@@ -40,14 +40,13 @@ function removeStale(parent: string): void {
 
 /**
  * On a Mac, /usr/bin/git only looks up the developer tools' own git and runs it, which takes three times
- * the CPU of running that one. The suite starts git thousands of times, so put the real one first.
+ * the CPU of running that one. The suite starts git thousands of times, so put the real one ahead of it.
  */
 function skipGitShim(): void {
   if (process.platform !== "darwin") return;
   try {
-    if (execFileSync("/usr/bin/which", ["git"], { encoding: "utf8" }).trim() !== "/usr/bin/git") return;
     const git = execFileSync("/usr/bin/xcrun", ["-f", "git"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    process.env.PATH = dirname(git) + delimiter + process.env.PATH;
+    process.env.PATH = process.env.PATH?.split(delimiter).flatMap((dir) => (dir === "/usr/bin" ? [dirname(git), dir] : dir)).join(delimiter);
   } catch {
     // The shim works too.
   }

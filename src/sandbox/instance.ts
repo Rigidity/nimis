@@ -45,9 +45,8 @@ export function lockFolder(dir: string): { lock: FolderLock } | { owner: LockOwn
   let db: DatabaseSync | undefined;
   try {
     db = new DatabaseSync(file);
-    // IMMEDIATE takes the one lock only a single writer can have, so the first to ask gets it and the
-    // rest are refused at once. EXCLUSIVE also waits for every reader to leave, and sandboxes starting
-    // together each count as one: they could all wait for each other, and all give up.
+    // Not EXCLUSIVE, which also waits for every reader to leave: sandboxes starting together each count
+    // as one, so they could all wait for each other and all give up.
     db.exec("BEGIN IMMEDIATE;");
   } catch (err) {
     db?.close();

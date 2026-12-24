@@ -410,11 +410,6 @@ export class FakeRunner implements AgentRunner {
     });
     const wait = (ms: number) => delay(ms * scale * (spec.pace ?? 1) * this.timeScale, task.abort.signal);
     const turn = this.currentTurn;
-    // In the background, it ends after the turn that started it, however late a busy machine runs the turn's timers.
-    const finish = async () => {
-      if (task.background) await unlessAborted(turn, task.abort.signal);
-      await wait(600);
-    };
     let text = "";
     try {
       for (const step of spec.steps) {
@@ -452,14 +447,11 @@ export class FakeRunner implements AgentRunner {
           progress("Agent");
         }
       }
-      if (spec.failure) {
-        await finish();
-        throw new AgentFailed(spec.failure);
-      }
-      if (!text) {
-        await finish();
-        text = spec.report;
-      }
+      // In the background, it ends after the turn that started it, however late a busy machine runs the turn's timers.
+      if (task.background) await unlessAborted(turn, task.abort.signal);
+      if (spec.failure || !text) await wait(600);
+      if (spec.failure) throw new AgentFailed(spec.failure);
+      text ||= spec.report;
       usage.total_tokens += 900;
       this.assistant([{ type: "text", text }], spec.id, meta);
       this.emit({ type: "system", subtype: "task_notification", task_id: taskId, tool_use_id: spec.id, status: "completed", output_file: "", summary: spec.description, usage: tick() });
@@ -557,7 +549,7 @@ export class FakeRunner implements AgentRunner {
     // A briefing's context (see briefingContext) quotes other threads, whose words would set off triggers here.
     // After an automatic handoff, Nimis's seed comes ahead of the message itself (see continueConversation).
     const incoming = isNimisNote(text) && text.includes(HANDOFF_INCOMING) ? text.slice(text.lastIndexOf(HANDOFF_INCOMING) + HANDOFF_INCOMING.length) : text;
-    // Nor do paths of attached files: a temporary folder's random name can hold a trigger word.
+    // Paths of attached files are left out: a temporary folder's random name can hold a trigger word.
     const lower = isNimisNote(incoming) ? "" : incoming.split(BRIEFING_CONTEXT_START)[0].replace(/^- \/.*$/gm, "").toLowerCase();
     // Except news that a thread it watches waits for approvals: it approves them, as a coordinator would.
     const approvals = isNimisNote(incoming) ? [...incoming.matchAll(/\(([\w-]+)\) is waiting for approval (\S+) to use/g)].map((m) => ({ threadId: m[1]!, approvalId: m[2]! })) : [];

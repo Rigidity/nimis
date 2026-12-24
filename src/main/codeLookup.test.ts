@@ -20,10 +20,11 @@ function cloneBehind() {
   return c;
 }
 
-/** Holds up every fetch in `clone` at its remote until the returned function is called. */
+/** Holds up every fetch in `clone` at its remote until the returned function is called, or the test's folders go. */
 function holdFetches(clone: string): () => void {
-  const gate = join(tempDir(), "release");
-  sh(clone, "config", "remote.origin.uploadpack", `while [ ! -e '${gate}' ]; do sleep 0.05; done; git-upload-pack`);
+  const dir = tempDir();
+  const gate = join(dir, "release");
+  sh(clone, "config", "remote.origin.uploadpack", `while [ -d '${dir}' ] && [ ! -e '${gate}' ]; do sleep 0.05; done; git-upload-pack`);
   return () => writeFileSync(gate, "");
 }
 

@@ -38,6 +38,7 @@ export function tempDir(): string {
   return dir;
 }
 
+// Read now: tests can change TMPDIR.
 const runRoot = tmpdir();
 
 /**
@@ -95,7 +96,7 @@ export async function stopBackends(): Promise<void> {
     } catch {
       // The test closed its database.
     }
-    await Promise.all([backend["turns"].idle(), backend["changes"].idle()]);
+    await Promise.all([backend.turnsRecorded(), backend.changesCounted()]);
   }));
 }
 
@@ -227,8 +228,11 @@ export async function waitFor(check: () => boolean, what: string, timeoutMs = 10
   });
 }
 
-/** Where a new test database goes, with every migration run already unless there's a database there. */
-export function newDatabase(dir: string): string {
+/**
+ * Where a test's database is, copied from one that's had every migration run unless it's there already
+ * (a restart). The copy's name has the migrations in it, since they can be edited during a watch run.
+ */
+function newDatabase(dir: string): string {
   const file = join(dir, "nimis.db");
   if (!existsSync(file)) copyFileSync(template(`${migrationHash(MIGRATIONS.join())}.db`, (path) => new Store(path)["db"].close()), file);
   return file;
