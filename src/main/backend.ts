@@ -1118,8 +1118,11 @@ export class Backend {
   /** The ports each thread's commands listen on (see devServers.ts). */
   private devServers: DevServerWatch;
   private idleSessions: IdleSessions;
-  /** Threads whose session was closed for being idle, until the next one starts, with its commands for the composer. */
-  private idleClosed = new Map<string, ProviderCommand[]>();
+  /**
+   * Threads whose session was closed for being idle, until the next one starts: its commands, for the
+   * composer, and whether its tools were due a refresh.
+   */
+  private idleClosed = new Map<string, { commands: ProviderCommand[]; refresh: boolean }>();
   /** The sessions closed for being idle, whose exit has nothing left to record. */
   private closedIdle = new WeakSet<AgentRunner>();
   private clones: ProjectClones;
@@ -3616,7 +3619,7 @@ export class Backend {
   // Discovery is read-only. Never start or resume a session for autocomplete.
   async composerCommands(threadId: string) {
     const runner = this.runners.get(threadId);
-    if (!runner) return this.idleClosed.get(threadId) ?? [];
+    if (!runner) return this.idleClosed.get(threadId)?.commands ?? [];
     const commands = await runner.composerCommands?.();
     return runner === this.runners.get(threadId) ? commands ?? [] : [];
   }
@@ -6190,7 +6193,7 @@ export class Backend {
       if (thread.assistant) refreshBriefing(thread.cwd);
       const access = this.options.browser && browserAccess(this.store, thread);
       const switches = this.switches.get(threadId);
-      const wasIdle = this.idleClosed.has(threadId);
+      const keepsTools = this.idleClosed.get(threadId)?.refresh === false;
       const hooks: RunnerHooks = {
         onEvent: (event) => {
           if (this.switches.get(threadId) === switches && (!thread.assistant || this.runners.get(threadId) === created)) this.onAgentEvent(threadId, event);
@@ -6219,7 +6222,7 @@ export class Backend {
         codexChildren: sessionId => this.store.codexChildren(threadId, sessionId),
         sessionTools: thread.provider === "codex" ? this.codexTools(thread, uuid, (pending) => {
           // It keeps its tools and whole conversation, as if it had stayed open.
-          if (wasIdle && !pending) return true;
+          if (keepsTools && !pending) return true;
           const continuity = this.store.continuity(threadId);
           const defer = pending || preserveSession() || this.handoffs.has(threadId)
             || (continuity?.pending === true && continuity.kind !== "compaction");
@@ -8570,12 +8573,7 @@ export class Backend {
       // The assistant is there to answer at once.
       || !!thread.assistant
       || !thread.sessionId || !!this.store.continuity(id)?.pending
-      || (thread.provider === "claude" && (this.sessionGone(thread.sessionId) || this.hasSavedJobs(thread)));
-  }
-
-  private hasSavedJobs(thread: Thread): boolean {
-    const project = this.store.getProject(thread.projectId);
-    return hasSavedJobs(thread.cwd) || (!!project?.path && hasSavedJobs(project.path));
+      || (thread.provider === "claude" && (this.sessionGone(thread.sessionId) || hasSavedJobs(thread.cwd)));
   }
 
   private async closeIdleSession(id: string): Promise<void> {
@@ -8583,9 +8581,13 @@ export class Backend {
     const commands = await runner?.composerCommands?.().catch(() => []);
     if (!runner || this.runners.get(id) !== runner || this.sessionNeeded(id)) return;
     this.closedIdle.add(runner);
-    this.endSession(id, true);
-    this.idleClosed.set(id, commands ?? []);
-    await runner.stop();
+    try {
+      this.endSession(id, true);
+    } finally {
+      // Saving can fail after the runner is let go (see stopRunner).
+      this.idleClosed.set(id, { commands: commands ?? [], refresh: this.deferredCatalogs.has(runner) });
+      await runner.stop();
+    }
   }
 
   private committingIn(folder: string): boolean {

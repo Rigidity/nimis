@@ -58,18 +58,13 @@ describe("closing idle sessions", () => {
   });
 });
 
-it("finds the jobs Claude Code saved for a folder or one above it, and counts ones it can't read", () => {
-  const root = tempDir();
-  const folder = join(root, "packages", "app");
-  mkdirSync(folder, { recursive: true });
+it("finds the jobs Claude Code saved for a folder, and counts ones it can't read", () => {
+  const folder = tempDir();
   expect(hasSavedJobs(folder)).toBe(false);
-  for (const at of [root, folder]) {
-    const file = join(at, ".claude", "scheduled_tasks.json");
-    mkdirSync(join(at, ".claude"));
-    for (const [text, found] of [[`{"tasks":[{"id":"a","cron":"0 9 * * *","prompt":"check"}]}`, true], ["{", true], ["{}", true], ["null", true], [`{"tasks":[]}`, false]] as const) {
-      writeFileSync(file, text);
-      expect(hasSavedJobs(folder)).toBe(found);
-    }
+  mkdirSync(join(folder, ".claude"));
+  for (const [text, found] of [[`{"tasks":[{"id":"a","cron":"0 9 * * *","prompt":"check"}]}`, true], ["{", true], ["{}", true], ["null", true], [`{"tasks":[]}`, false]] as const) {
+    writeFileSync(join(folder, ".claude", "scheduled_tasks.json"), text);
+    expect(hasSavedJobs(folder)).toBe(found);
   }
 });
 
@@ -189,6 +184,20 @@ describe("a thread whose idle session is closed", () => {
     expect(stops()).toBe(1);
   });
 
+  it("still ends the old session when that can't be saved", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { t, id, started, idle, stops, check } = await thread();
+    await idle();
+    vi.spyOn(t.backend as unknown as { recordBackgroundTasks(): void }, "recordBackgroundTasks").mockImplementationOnce(() => {
+      throw new Error("disk full");
+    });
+    await check();
+    expect(stops()).toBe(1);
+    t.backend.sendMessage(id, "what was it?");
+    await waitFor(() => t.results(id).length === 2, "the next turn");
+    expect(started).toHaveLength(2);
+  });
+
   it("doesn't offer its old commands once the thread switched provider", async () => {
     const { t, id, idle, check } = await thread();
     await idle();
@@ -212,13 +221,14 @@ describe("a thread whose idle session is closed", () => {
     vi.spyOn(t.backend["processes"], "mayRunShell").mockResolvedValue(false);
     await t.backend.updateSettings({ providers: ["claude", "codex"] });
     const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", provider: "codex" });
-    const turn = async (n: number) => {
+    const turn = async (n: number, refreshDue = false) => {
       const server = () => servers.at(-1)!;
       await waitFor(() => servers.length === n && server().count("turn/start") === 1, "the turn");
       server().notify("turn/started", { threadId: "codex-thread", turn: { id: "turn" } });
       server().notify("item/started", { threadId: "codex-thread", turnId: "turn", item: { type: "userMessage", id: "u", clientId: server().last("turn/start")!.clientUserMessageId } });
       server().notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn", status: "completed" } });
       await waitFor(() => t.results(id).length === n && t.statusOf(id) === "idle", "its end");
+      if (refreshDue) t.backend["deferredCatalogs"].add(t.backend["runners"].get(id)!);
       await t.backend["idleSessions"].check();
       expect(server().closed).toBe(true);
     };
@@ -231,5 +241,11 @@ describe("a thread whose idle session is closed", () => {
       expect(servers.at(-1)!.count("thread/start")).toBe(0);
       expect(servers.at(-1)!.last("thread/resume")).toMatchObject({ threadId: "codex-thread" });
     }
+    // One whose tools were already due a refresh still gets it.
+    t.backend.sendMessage(id, "again");
+    await turn(4, true);
+    t.backend.sendMessage(id, "again");
+    await turn(5);
+    expect(servers.at(-1)!.count("thread/start")).toBe(1);
   });
 });

@@ -6,7 +6,7 @@
 // can't be told, keeps it open.
 
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type { AgentRunner } from "./runner";
 
 /** How long a session must have been idle. */
@@ -24,19 +24,16 @@ export interface IdleSessionsHost {
 }
 
 /**
- * Whether Claude Code has jobs saved for the folder (CronCreate's `durable`), which run only while a session
- * is open there and which it doesn't report with the session's own. It keeps them at the project's root, so
- * every folder above counts too. True when the file can't be read.
+ * Whether Claude Code has jobs saved in the folder (CronCreate's `durable`). They run only while a session
+ * started there is open, and it doesn't report them with the session's own. It ignores the folders above and
+ * a worktree's main checkout. True when the file can't be read.
  */
 export function hasSavedJobs(folder: string): boolean {
-  for (let dir = folder; ; dir = dirname(dir)) {
-    try {
-      const { tasks } = JSON.parse(readFileSync(join(dir, ".claude", "scheduled_tasks.json"), "utf8")) as { tasks?: unknown };
-      if (!Array.isArray(tasks) || tasks.length) return true;
-    } catch (err) {
-      if (!["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code ?? "")) return true;
-    }
-    if (dirname(dir) === dir) return false;
+  try {
+    const { tasks } = JSON.parse(readFileSync(join(folder, ".claude", "scheduled_tasks.json"), "utf8")) as { tasks?: unknown };
+    return !Array.isArray(tasks) || tasks.length > 0;
+  } catch (err) {
+    return !["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code ?? "");
   }
 }
 
