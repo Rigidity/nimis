@@ -1699,9 +1699,9 @@ export class Backend {
             || this.inTurn(id) || this.queuePaused.has(id) || this.handoffs.has(id) || this.changingPermissions.has(id)) return false;
           if (!finished(thread)) throw new Error("Last turn unfinished. Continue manually before resuming this follow-up.");
           this.checkCanSend(thread);
-          this.checkUsageStop(thread.provider);
           return true;
         },
+        usageStopped: (thread) => !!this.stopped(thread.provider),
         sendMessage: (threadId, text, owner, scheduled) => {
           // A queued message loses its delegation and could run later under different permissions.
           if (owner && this.changingPermissions.has(threadId)) throw new Error("Scheduled target is changing permissions.");

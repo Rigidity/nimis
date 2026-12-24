@@ -182,6 +182,56 @@ describe("schedules", () => {
     await next.backend.shutdown();
   });
 
+  /** Stops Claude's work at the usage limit, as another thread's turn reports usage past it. */
+  async function stopAtLimit(t: Awaited<ReturnType<typeof owned>>) {
+    const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(other.id) === "idle", "a turn that reports usage");
+    await t.backend.updateSettings({ usageStopPercent: 10 });
+    expect(() => t.backend.sendMessage(other.id, "more")).toThrow(/weekly limit/);
+    return other;
+  }
+
+  it.each(["cron", "once", "worker"] as const)("runs an assistant follow-up due during a usage stop once, after the reset (%s)", async (kind) => {
+    const t = kind === "worker" ? await roleSchedule("claude") : await owned();
+    const inputs = () => t.backend.getEvents(t.owner.id).filter((e) => e.event.kind === "user").length;
+    if (kind !== "worker") {
+      // An idle session, which the stop closes.
+      t.backend.sendUserMessage(t.owner.id, "hello");
+      await waitFor(() => t.results(t.owner.id).length === 1 && t.statusOf(t.owner.id) === "idle", "the assistant's turn");
+    }
+    const s = t.backend.createSchedule(kind === "once" ? t.task : { ...t.task, when: { kind: "cron", cron: "@hourly" } });
+    await stopAtLimit(t);
+    const before = { threads: t.threads().length, inputs: inputs() };
+    const ran = () => t.threads().length - before.threads + inputs() - before.inputs;
+    t.advance(HOUR);
+    await t.backend.runDueSchedules();
+    // Waiting, not failed.
+    expect(t.store.getSchedule(s.id)).toMatchObject({ paused: false, lastRunAt: null, lastError: null, nextRunAt: t.now() + MINUTE });
+    t.advance(HOUR);
+    await t.backend.runDueSchedules();
+    expect(ran()).toBe(0);
+    // Past the reset, with many of its times missed.
+    t.advance(4 * 24 * HOUR);
+    await t.backend.runDueSchedules();
+    await waitFor(() => ran() === 1 && t.threads().every((x) => x.status === "idle") && t.statusOf(t.owner.id) === "idle", "the follow-up");
+    expect(t.store.getSchedule(s.id)).toMatchObject({ paused: false, lastError: null, nextRunAt: kind === "once" ? null : nextHour(t.now()) });
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    expect(ran()).toBe(1);
+    await t.backend.shutdown();
+  });
+
+  it("runs a follow-up to an assistant whose own provider isn't stopped, about a thread whose provider is", async () => {
+    const t = await owned("auto", "codex");
+    const target = await stopAtLimit(t);
+    const s = t.backend.createSchedule({ ...t.task, threadId: target.id, route: { ...t.route, targetMode: target.permissionMode } });
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    expect(t.store.getSchedule(s.id)).toMatchObject({ lastThreadId: t.owner.id, lastError: null });
+    await waitFor(() => t.statusOf(t.owner.id) === "idle", "the follow-up");
+    await t.backend.shutdown();
+  });
+
   it("defers a worker when its owner becomes busy during lookup and rejects an overdue workspace change", async () => {
     const t = await roleSchedule();
     const s = t.backend.createSchedule(t.task);
@@ -1217,7 +1267,7 @@ describe("the schedule timer", () => {
       followUpInput: () => { throw new Error("Unexpected delegated follow-up"); },
       checkParticipants: () => { throw new Error("Unexpected delegated follow-up"); },
       assistantRevision: () => { throw new Error("Unexpected assistant schedule"); },
-      idleReady: () => false,
+      idleReady: () => false, usageStopped: () => false,
       getThread: () => undefined,
       createThread: async (input) => {
         started.push(input.prompt);
@@ -1266,7 +1316,7 @@ describe("briefing runs", () => {
       followUpInput: () => { throw new Error("Unexpected delegated follow-up"); },
       checkParticipants: () => { throw new Error("Unexpected delegated follow-up"); },
       assistantRevision: () => { throw new Error("Unexpected assistant schedule"); },
-      idleReady: () => false,
+      idleReady: () => false, usageStopped: () => false,
       getThread: () => undefined,
       createThread: async () => {
         if (fail) throw new Error("Work is stopped.");
