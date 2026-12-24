@@ -9,6 +9,7 @@ import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
+import { outputRead } from "../processOutput";
 import type { SessionChild } from "../sessionProcesses";
 
 /** Where a line-based JSON-RPC peer is reached: the app server's process, or a fake in tests. */
@@ -89,7 +90,9 @@ export function processTransport(
     stderr = (stderr + chunk.toString()).slice(-4000);
   });
   let closing = false;
-  const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
+  const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+  // What it wrote last comes first: replies, and the reason in stderr. One that couldn't be started never exits.
+  const exited = child.pid === undefined ? closed : new Promise<void>((resolve) => child.once("exit", () => resolve(outputRead(closed))));
   const closeListeners: ((error: Error | null) => void)[] = [];
   let reported = false;
   const report = (error: Error | null) => {
@@ -98,9 +101,13 @@ export function processTransport(
     for (const listener of closeListeners) listener(error);
   };
   child.once("error", (err) => report(err));
-  child.once("close", (code, signal) => {
+  void exited.then(() => {
+    // Nothing more comes from it, even if something it started still has these open.
+    child.stdout.destroy();
+    child.stderr.destroy();
+    const { exitCode, signalCode } = child;
     const last = stderr.trim().split("\n").at(-1);
-    report(closing || code === 0 ? null : new Error(`Codex's app server exited (${signal ?? `code ${code}`})${last ? `: ${last}` : ""}`));
+    report(closing || exitCode === 0 ? null : new Error(`Codex's app server exited (${signalCode ?? `code ${exitCode}`})${last ? `: ${last}` : ""}`));
   });
   // A write after the process died would throw asynchronously; the close listener reports why.
   child.stdin.on("error", () => {});
