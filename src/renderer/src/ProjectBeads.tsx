@@ -49,7 +49,7 @@ export function ProjectBeads({ project, settings, start }: { start: (id: string)
   const rows = tasks?.filter(t => [t.title, t.id, t.assignee].join(" ").toLowerCase().includes(filter.trim().toLowerCase()));
   return <>
     <div className="flex flex-wrap items-center gap-1">
-      {selected ? <Button ref={back} size="sm" variant="ghost" onClick={() => select(undefined)}><ChevronLeft />Back to list</Button> :
+      {selected ? <Button ref={back} size="sm" variant="ghost" onClick={() => { setError(""); select(undefined); }}><ChevronLeft />Back to list</Button> :
         enabled && (["recent", "ready", "blocked"] as const).map(name =>
           <Button key={name} ref={view === name ? tab : undefined} size="sm" className="capitalize" aria-pressed={view === name}
             variant={view === name ? "secondary" : "ghost"} onClick={() => setView(name)}>{name}</Button>)}
