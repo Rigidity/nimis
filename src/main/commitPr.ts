@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { command } from "./commands";
-import { defaultRemote, git, gitBounded, remoteDefaultRef } from "./git";
+import { defaultRemote, git, gitBounded, OUTPUT_GRACE_MS, remoteDefaultRef, stopGroup } from "./git";
 import { parseGitHubRemote } from "./links";
 
 /** The longest a commit or push may take, hooks included (a pre-push hook may run the tests). */
@@ -177,10 +177,10 @@ function clipOutput(text: string): string {
 }
 
 /** Runs git with `input` on stdin, resolving with its exit code and its stdout and stderr together, as a terminal shows them. */
-function gitWithOutput(cwd: string, args: string[], input?: string): Promise<{ code: number | null; output: string }> {
+function gitWithOutput(cwd: string, args: string[], input?: string, timeoutMs = HOOK_TIMEOUT_MS): Promise<{ code: number | null; output: string }> {
   return new Promise((resolve, reject) => {
-    // Never wait on a credential prompt nobody can answer.
-    const child = spawn(command("git"), args, { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, stdio: ["pipe", "pipe", "pipe"] });
+    // Never wait on a credential prompt nobody can answer. Detached, so the time limit stops what a hook started too.
+    const child = spawn(command("git"), args, { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, stdio: ["pipe", "pipe", "pipe"], detached: true });
     let output = "";
     const add = (chunk: Buffer) => {
       output += chunk.toString();
@@ -189,16 +189,26 @@ function gitWithOutput(cwd: string, args: string[], input?: string): Promise<{ c
     child.stdout.on("data", add);
     child.stderr.on("data", add);
     const timer = setTimeout(() => {
-      output += `\n(Stopped after ${HOOK_TIMEOUT_MS / 60_000} minutes.)`;
-      child.kill("SIGTERM");
-    }, HOOK_TIMEOUT_MS);
+      output += `\n(Stopped after ${timeoutMs / 60_000} minutes.)`;
+      stopGroup(child);
+    }, timeoutMs);
     child.on("error", (err) => {
       clearTimeout(timer);
       reject(err);
     });
-    child.on("close", (code) => {
+    child.on("exit", (code) => {
       clearTimeout(timer);
-      resolve({ code, output });
+      const done = () => {
+        clearTimeout(grace);
+        resolve({ code, output });
+      };
+      // A process a hook left running can hold git's output open for as long as it runs.
+      const grace = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        done();
+      }, OUTPUT_GRACE_MS);
+      child.once("close", done);
     });
     // A hook can fail before git reads its input (git commit runs pre-commit first). Its exit code
     // and output say what went wrong; the write's EPIPE would otherwise be an uncaught exception.
@@ -208,10 +218,10 @@ function gitWithOutput(cwd: string, args: string[], input?: string): Promise<{ c
 }
 
 /** Stages everything in the checkout and commits it with `message`, hooks and all. Returns the new commit. */
-export async function commitAll(cwd: string, message: string): Promise<string> {
+export async function commitAll(cwd: string, message: string, timeoutMs?: number): Promise<string> {
   const add = await gitWithOutput(cwd, ["add", "-A"]);
   if (add.code !== 0) throw new CommitPrError("Couldn't stage the changes.", clipOutput(add.output));
-  const done = await gitWithOutput(cwd, ["commit", "-F", "-"], message);
+  const done = await gitWithOutput(cwd, ["commit", "-F", "-"], message, timeoutMs);
   if (done.code !== 0) throw new CommitPrError("The commit failed.", clipOutput(done.output));
   return git(cwd, "rev-parse", "HEAD");
 }

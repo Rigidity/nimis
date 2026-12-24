@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { constants, existsSync, realpathSync } from "node:fs";
 import { copyFile, lstat, mkdir, mkdtemp, open, readlink, rm, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -22,6 +22,21 @@ function run(args: string[], options: GitOptions & { cwd?: string } = {}, input?
     forgetCommand("git", err);
     throw err;
   });
+}
+
+/** Signals a detached process and everything it started, which share its process group. */
+export function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+  try {
+    if (child.pid) process.kill(-child.pid, signal);
+  } catch {
+    // The whole group has exited.
+  }
+}
+
+/** Stops a detached process and everything it started. Anything that ignores SIGTERM gets SIGKILL, even after the process itself exits. */
+export function stopGroup(child: ChildProcess): void {
+  signalGroup(child, "SIGTERM");
+  setTimeout(() => signalGroup(child, "SIGKILL"), 3000).unref();
 }
 
 /** Runs git in `cwd`. Pass `{ signal }` as the first argument to make it cancellable. */
@@ -111,23 +126,50 @@ export async function remoteDefaultRef(repo: string, remote: string): Promise<st
   return null;
 }
 
+/** Fetches from `remote` until `signal` aborts, which stops the ssh git started too: on a dead connection that would wait on without it. */
+function fetchRemote(repo: string, remote: string, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const child = spawn(command("git"), ["fetch", "--quiet", remote], { cwd: repo, stdio: "ignore", detached: true });
+    const stop = () => stopGroup(child);
+    signal.addEventListener("abort", stop, { once: true });
+    child.on("error", (err) => {
+      signal.removeEventListener("abort", stop);
+      forgetCommand("git", err);
+      reject(err);
+    });
+    child.on("exit", (code) => {
+      signal.removeEventListener("abort", stop);
+      if (code === 0) resolve();
+      else reject(signal.aborted ? signal.reason : new Error(`git fetch exited with ${code}`));
+    });
+  });
+}
+
+/** How long a new thread waits for its fetch. Long enough for a big one; git itself can wait forever on a connection that died. */
+const BASE_FETCH_MS = 5 * 60_000;
+
 /**
  * The ref new worktrees should branch from: the remote default branch when there is
  * a remote (fetched first, so it is current), otherwise the local HEAD's branch.
+ * `stalled` hears of a fetch given up on and the ref used without it, which can be out of date.
  */
-export async function resolveBaseRef(repo: string, signal?: AbortSignal): Promise<string> {
+export async function resolveBaseRef(repo: string, signal?: AbortSignal, stalled?: (remote: string, ref: string) => void, timeoutMs = BASE_FETCH_MS): Promise<string> {
+  const local = () => git(repo, "rev-parse", "--abbrev-ref", "HEAD");
   const remote = await defaultRemote(repo);
-  if (remote) {
-    try {
-      await git(repo, { signal }, "fetch", "--quiet", remote);
-    } catch (err) {
-      if (signal?.aborted) throw err;
-      // Offline or no access: fall through and use whatever was fetched before.
-    }
-    const ref = await remoteDefaultRef(repo, remote);
-    if (ref) return ref;
+  if (!remote) return local();
+  const limit = AbortSignal.timeout(timeoutMs);
+  let gaveUp = false;
+  try {
+    await fetchRemote(repo, remote, signal ? AbortSignal.any([signal, limit]) : limit);
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    gaveUp = limit.aborted;
+    // Offline or no access: fall through and use whatever was fetched before.
   }
-  return git(repo, "rev-parse", "--abbrev-ref", "HEAD");
+  const ref = (await remoteDefaultRef(repo, remote)) ?? (await local());
+  if (gaveUp) stalled?.(remote, ref);
+  return ref;
 }
 
 // Changes
@@ -639,8 +681,8 @@ export function wordSlug(text: string, { maxWords = Infinity, maxChars = 30, dro
   return slug || "thread";
 }
 
-/** How long to wait for a setup script's output after it exits, before giving up on the pipes. */
-const OUTPUT_GRACE_MS = 1000;
+/** How long to wait for a command's output after it exits, before giving up on the pipes. */
+export const OUTPUT_GRACE_MS = 1000;
 
 /**
  * Runs a project's setup script in a new worktree, streaming its output. Resolves with the exit
@@ -660,13 +702,6 @@ export function runSetupScript(
     const shell = process.env.SHELL || "/bin/sh";
     // detached: the script gets its own process group, so cancelling kills what it started too.
     const child = spawn(shell, ["-lc", script], { cwd, env: { ...process.env, ...env }, detached: true });
-    const signalGroup = (sig: NodeJS.Signals) => {
-      try {
-        if (child.pid) process.kill(-child.pid, sig);
-      } catch {
-        // The whole group has exited.
-      }
-    };
     let settled = false;
     const settle = (finish: () => void) => {
       if (settled) return;
@@ -676,13 +711,9 @@ export function runSetupScript(
       finish();
     };
     // Cancelling settles once the script has exited, so the caller can then remove its worktree.
-    const cancel = () => {
-      signalGroup("SIGTERM");
-      // Anything in the group that ignores SIGTERM gets SIGKILL, even after the shell itself exits.
-      setTimeout(() => signalGroup("SIGKILL"), 3000).unref();
-    };
+    const cancel = () => stopGroup(child);
     signal?.addEventListener("abort", cancel, { once: true });
-    const killNow = () => signalGroup("SIGKILL");
+    const killNow = () => signalGroup(child, "SIGKILL");
     killSignal?.addEventListener("abort", killNow, { once: true });
     child.stdout.on("data", (d: Buffer) => onOutput("stdout", d.toString()));
     child.stderr.on("data", (d: Buffer) => onOutput("stderr", d.toString()));

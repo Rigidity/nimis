@@ -1160,6 +1160,14 @@ c.id +
 c.text,
 ~~~~
 
+### Blocked desktop operation
+
+[`src/main/desktops.ts`](src/main/desktops.ts)
+
+~~~~ts
+const text = "Paired desktop assignment " + j.id + " is blocked: " + j.error + " Check desktop_work.";
+~~~~
+
 ### Paired watch removed
 
 [`src/main/desktops.ts`](src/main/desktops.ts)

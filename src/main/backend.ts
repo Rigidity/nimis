@@ -409,6 +409,8 @@ const BRIEFING_THREADS_KEY = "briefingThreads";
 const MAX_BRIEFING_THREADS_KEPT = 100;
 /** The most of a briefing's reply that goes to the phone. */
 const BRIEFING_PUSH_CHARS = 1000;
+/** The waits before trying again to send a briefing to the phone, which ntfy can refuse or miss for a moment. */
+const BRIEFING_RETRY_MS = [15_000, 60_000, 5 * 60_000];
 /**
  * How often instead while a linked open PR is in flux: checks running, or GitHub still working out
  * whether it conflicts. Never slower than the usual interval.
@@ -578,6 +580,10 @@ export interface BackendOptions {
   resumeGapMs?: number;
   /** Overrides OWN_TURN_WAIT_MS; tests use a short wait. */
   ownTurnWaitMs?: number;
+  /** How long a new thread's fetch may take. */
+  baseFetchMs?: number;
+  /** How long to wait before each new try at sending a briefing to the phone. */
+  briefingRetryMs?: number[];
   /** Tests shorten the four-second window for routine watch news. */
   watchBatchMs?: number;
   /** Overrides PARTIAL_INTERVAL_MS. */
@@ -1294,6 +1300,8 @@ export class Backend {
    * in its thread isn't the briefing.
    */
   private pendingBriefings = new Map<string, string>();
+  /** Briefing threads whose reply is still being sent to the phone, until the user reads it. */
+  private unsentBriefings = new Set<string>();
   /** When a look at every thread's links last got an answer for every repository, for briefings to say how fresh they are; null before the first. */
   private linksCheckedAt: number | null = null;
   /**
@@ -4046,9 +4054,21 @@ export class Backend {
       title: project ? `${name} · ${project}` : name,
       message: reply ? clip(reply, BRIEFING_PUSH_CHARS) : "The briefing didn't finish with a reply. Open Nimis to see what happened.",
     };
-    void this.phoneUpdate(threadId, n, true).catch((err: unknown) =>
-      console.warn(`[nimis] Couldn't send a briefing to the phone: ${errorMessage(err)}`),
-    );
+    const waits = [...(this.options.briefingRetryMs ?? BRIEFING_RETRY_MS)];
+    const input = this.store.lastInputSequence(threadId);
+    this.unsentBriefings.add(threadId);
+    const send = (): void => {
+      // Read in Nimis meanwhile, or followed by another message: it's old news on the phone.
+      if (!this.unsentBriefings.has(threadId) || this.quitting || !this.store.hasThread(threadId) || this.deleting.has(threadId)
+          || this.store.lastInputSequence(threadId) !== input) return void this.unsentBriefings.delete(threadId);
+      this.phoneUpdate(threadId, n, true).then(() => this.unsentBriefings.delete(threadId), (err: unknown) => {
+        console.warn(`[nimis] Couldn't send a briefing to the phone: ${errorMessage(err)}`);
+        const wait = waits.shift();
+        if (wait === undefined) this.unsentBriefings.delete(threadId);
+        else setTimeout(send, wait).unref();
+      });
+    };
+    send();
   }
 
   /**
@@ -5065,7 +5085,8 @@ export class Backend {
     let base = thread.forkedFrom?.commit;
     if (!base) {
       this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Fetching and resolving the base branch…` });
-      base = await resolveBaseRef(project.path, signal);
+      base = await resolveBaseRef(project.path, signal, (remote, ref) => this.appendEvent(thread.id, { kind: "setup", stream: "info",
+        text: `Fetching from ${remote} didn't finish, so this starts from ` + (ref.startsWith(`${remote}/`) ? `${ref} as it was last fetched, which can be out of date.` : `the local branch ${ref}.`) }), this.options.baseFetchMs);
     }
     signal.throwIfAborted();
     // Give the title a moment to arrive, so the branch says what the work is. If the user asks for
@@ -11515,6 +11536,7 @@ export class Backend {
       if (thread && thread.attentionAt === null && completedAssistant(thread) &&
           this.store.lastEventSequence(threadId) === silentReplySeq && !this.inTurn(threadId) && !this.hasActiveTasks(threadId)) {
         this.phoneDigest.seen(threadId);
+        this.unsentBriefings.delete(threadId);
       }
       return;
     }
@@ -11522,6 +11544,7 @@ export class Backend {
     if (approval) this.desktops.dismiss(threadId, "approval:" + approval.id);
     if (thread && (thread.status === "idle" || thread.status === "error") && !this.inTurn(threadId) && !this.hasActiveTasks(threadId)) {
       this.phoneDigest.seen(threadId);
+      this.unsentBriefings.delete(threadId);
     }
     if (thread?.attentionAt != null) this.update(threadId, { attentionAt: null, updatedAt: thread.updatedAt });
     this.owedAlerts.delete(threadId);

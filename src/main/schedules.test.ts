@@ -164,6 +164,24 @@ describe("schedules", () => {
     next.backend.shutdown();
   });
 
+  it("starts a worker after the restart when Nimis quit before it could start one", async () => {
+    const t = await roleSchedule();
+    const s = t.backend.createSchedule({ ...t.task, when: { kind: "cron", cron: "@hourly" } });
+    t.advance(HOUR);
+    const pending = t.backend.runDueSchedules();
+    expect(t.store.getSchedule(s.id)?.lastError).toMatch(/unconfirmed/);
+    const quit = t.backend.shutdown();
+    await pending;
+    await quit;
+    const next = await makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: t.now } });
+    await next.backend.runDueSchedules();
+    await waitFor(() => next.backend.listThreads(t.project.id)[0]?.status === "idle", "worker finished");
+    expect(next.store.getSchedule(s.id)).toMatchObject({ lastError: null, nextRunAt: expect.any(Number) });
+    await next.backend.runDueSchedules();
+    expect(next.backend.listThreads(t.project.id)).toHaveLength(1);
+    await next.backend.shutdown();
+  });
+
   it("defers a worker when its owner becomes busy during lookup and rejects an overdue workspace change", async () => {
     const t = await roleSchedule();
     const s = t.backend.createSchedule(t.task);

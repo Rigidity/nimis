@@ -40,6 +40,19 @@ it("records sidebar activity on input requests and completion, keeping it throug
 });
 
 describe("worktree threads", () => {
+  it("starts from what was last fetched, and says so, when the fetch hangs", async () => {
+    const dir = tempDir();
+    const repo = makeClone(dir);
+    sh(repo.clone, "config", "remote.origin.uploadpack", "sleep 60; git-upload-pack");
+    const t = await makeBackend(dir, { backend: { baseFetchMs: 300 } });
+    const project = await t.backend.addProject(repo.clone);
+    const { id } = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => t.statusOf(id) === "idle", "the first turn");
+    const lines = t.backend.getEvents(id).flatMap(({ event }) => event.kind === "setup" ? [event.text] : []);
+    expect(lines).toContainEqual(expect.stringMatching(/^Fetching from origin didn't finish, so this starts from origin\/main as it was last fetched/));
+    expect(sh(t.thread(id)!.cwd, "rev-parse", "HEAD")).toBe(sh(repo.clone, "rev-parse", "origin/main"));
+  });
+
   it("queues composer input through creation and setup, then runs the initial prompt first", async () => {
     const t = await makeProject();
     const gate = join(t.dir, "ready");

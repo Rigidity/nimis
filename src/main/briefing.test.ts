@@ -96,11 +96,17 @@ describe("briefing schedules", () => {
   async function setUp(at = new Date(2026, 0, 1, 12).getTime()) {
     let clock = at;
     const sent: Record<string, unknown>[] = [];
+    /** How many of the next sends to the phone fail. */
+    const refuse = { next: 0 };
     const fetch: typeof globalThis.fetch = async (_url, init) => {
+      if (refuse.next > 0) {
+        refuse.next--;
+        throw new TypeError("fetch failed");
+      }
       sent.push(JSON.parse(String(init?.body)));
       return new Response("{}", { status: 200 });
     };
-    const options = { backend: { fetch, sweepIntervalMs: 0, snoozeTimer: false, scheduleTimer: false, now: () => clock } };
+    const options = { backend: { fetch, briefingRetryMs: [20, 20], sweepIntervalMs: 0, snoozeTimer: false, scheduleTimer: false, now: () => clock } };
     const t = await makeProject(options);
     const input = (patch: Partial<ScheduleInput> = {}): ScheduleInput => ({
       projectId: t.project.id, name: "Morning briefing", prompt: "Brief me.", when: { kind: "cron", cron: "0 9 * * *" }, threadId: null,
@@ -109,7 +115,7 @@ describe("briefing schedules", () => {
     const userText = (id: string) => t.backend.getEvents(id).find((e) => e.event.kind === "user")?.event as { text: string };
     const idle = (id: string) => t.statusOf(id) === "idle";
     const lastReply = (id: string) => t.backend.getEvents(id).flatMap((e) => (e.event.kind === "reply" && !e.event.agent ? [replyText(e.event).trim()] : [])).filter(Boolean).at(-1)!;
-    return { ...t, options, sent, input, userText, idle, lastReply, advance: (ms: number) => (clock += ms), now: () => clock };
+    return { ...t, options, sent, refuse, input, userText, idle, lastReply, advance: (ms: number) => (clock += ms), now: () => clock };
   }
 
   it("is a new thread each time", async () => {
@@ -214,6 +220,37 @@ describe("briefing schedules", () => {
     await waitFor(() => t.sent.length === 2, "deferred assistant");
     expect(t.sent[1].message).toBe("pending assistant");
     u.backend.shutdown();
+  });
+
+  it("tries again when its reply couldn't be sent to the phone, and gives up in the end", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ ntfyTopic: "nimis-test" });
+    const s = t.backend.createSchedule(t.input());
+    t.refuse.next = 2;
+    const { id } = await t.backend.runScheduleNow(s.id);
+    await waitFor(() => t.sent.length === 1, "the briefing on the phone");
+    expect(t.sent[0].message).toBe(t.lastReply(id));
+    t.refuse.next = 4;
+    await t.backend.runScheduleNow(s.id);
+    await waitFor(() => t.refuse.next === 1, "every try");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(t.refuse.next).toBe(1);
+    expect(t.sent).toHaveLength(1);
+    await t.backend.shutdown();
+  });
+
+  it.each(["read it in Nimis", "send another message"])("doesn't try again once you %s", async (how) => {
+    const t = await setUp();
+    t.options.backend.briefingRetryMs.splice(0, 2, 400);
+    await t.backend.updateSettings({ ntfyTopic: "nimis-test" });
+    t.refuse.next = 1;
+    const { id } = await t.backend.runScheduleNow(t.backend.createSchedule(t.input()).id);
+    await waitFor(() => t.refuse.next === 0 && t.idle(id), "the first try");
+    if (how === "read it in Nimis") t.backend.markThreadSeen(id);
+    else t.backend.sendMessage(id, "thanks");
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(t.sent).toEqual([]);
+    await t.backend.shutdown();
   });
 
   it("sends its reply to the phone once, and holds it for the quiet hours recap", async () => {

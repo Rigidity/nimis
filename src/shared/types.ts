@@ -505,7 +505,7 @@ export interface PrStatus {
   running: number;
   /** Null when the repository doesn't require reviews and nobody has reviewed. */
   review: ReviewState | null;
-  /** Review threads not resolved yet (of the first 100). */
+  /** Review threads not resolved yet (of the last 100). */
   unresolved: number;
   /**
    * Whether it conflicts with its base branch: true or false once GitHub has worked it out, null while
