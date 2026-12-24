@@ -34,6 +34,8 @@ export interface DesktopState {
   sharing?: ThreadAccess;
   peerSharing?: ThreadAccess;
   directory?: DesktopDirectory;
+  /** Which copy of its directory this is, a new one whenever that's replaced; see the state action. */
+  directoryKey?: string;
   /** While offline: the titles of its ordinary threads from its last directory, which chips name. */
   known?: { id: string; title: string }[];
   lan: { enabled: boolean; discovery: boolean; addresses: string[]; discovered: string[]; error?: string; manual?: string };
@@ -94,7 +96,8 @@ export type DesktopAction =
   | { op: "sharing"; trustId: string; access: ThreadAccess }
   | { op: "thread"; device: string; trustId: string; grant: string; request: DesktopRequest }
   | { op: "revoke"; trustId: string }
-  | { op: "state" }
+  /** `have` lists the directoryKeys of the directories the asker holds, which come back without the directory. */
+  | { op: "state"; have?: string[] }
   | { op: "view"; device: string; trustId: string }
   | { op: "endRolling"; id: string }
   | { op: "lan"; enabled: boolean; discovery: boolean; manual?: string }
@@ -189,4 +192,17 @@ export const PAIRED_TURN_NEWS = "On a paired desktop, finished news also covers 
 export function desktopName(state: Pick<DesktopState, "url" | "device" | "name">) {
   if (state.name) return state.name + " · " + state.device?.slice(0, 8);
   return state.url?.startsWith("https://") ? state.url.slice(8).split(".")[0] : "Computer " + state.device?.slice(0, 8);
+}
+
+/** The keys of the linked Macs' directories in `state`, which needn't be sent again. */
+export const heldDirectories = (state: DesktopState | undefined) =>
+  (state?.peers ?? []).flatMap((p) => (p.directory && p.directoryKey ? [p.directoryKey] : []));
+
+/** `next` with the directories that were left out because `had` holds them (see heldDirectories) put back. */
+export function withDirectories(had: DesktopState | undefined, next: DesktopState | undefined): DesktopState | undefined {
+  if (!next?.peers?.length) return next;
+  const held = new Map(had?.peers?.map((p) => [p.directoryKey, p.directory]));
+  const peers = next.peers.map((p) => (p.directoryKey && !p.directory ? { ...p, directory: held.get(p.directoryKey) } : p));
+  // The top level repeats the first Mac's fields.
+  return { ...next, peers, directory: peers[0].directory };
 }

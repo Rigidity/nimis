@@ -13,6 +13,7 @@ import { handleAgentRequest } from "./pairedAgents";
 import { replyCursor } from "./replyPage";
 import { parseForm } from "@shared/elicitation";
 import { Desktops } from "./desktops";
+import { type DesktopDirectory, type DesktopState, heldDirectories, withDirectories } from "@shared/desktop";
 import { DEFAULT_WORKER_MODELS } from "@shared/workerModels";
 import * as desktopLan from "./desktopLan";
 import { FakeRunner } from "../sandbox/fakeRunner";
@@ -1177,6 +1178,87 @@ it("sends a linked desktop its thread list again only once something in it chang
   await x.poll();
   expect(answers.at(-1).unchanged).toBeUndefined();
   expect(x.state().directory).toBeDefined();
+});
+
+it("sends its window a linked desktop's thread list again only once it changed", async () => {
+  const { x, y, a, b } = await setup();
+  const thread = await b.backend.createThread({ projectId: b.project.id, prompt: "hello", workspace: "local" });
+  await waitFor(() => b.statusOf(thread.id) === "idle", "the first turn");
+  await x.poll();
+
+  // Looks as a window does, over JSON as a phone gets it. The answer to a look can get lost.
+  let had: DesktopState | undefined;
+  let desktops = x;
+  const look = async ({ lost = false, older = false } = {}) => {
+    const have = older ? undefined : heldDirectories(had);
+    const { state } = JSON.parse(JSON.stringify(await desktops.ui({ op: "state", have }))) as { state: DesktopState };
+    if (lost) return;
+    had = withDirectories(had, state);
+    // Whatever was left out, the window ends up with all of it.
+    expect(had).toEqual(JSON.parse(JSON.stringify(desktops.state())));
+    return state.peers!.map((p) => !!p.directory);
+  };
+  const title = () => had!.peers![0].directory!.threads.find((t) => t.id === thread.id)?.title;
+
+  expect(await look()).toEqual([true]);
+  const { directory } = had!;
+  await x.poll();
+  expect(await look()).toEqual([false]);
+  expect(had!.directory).toBe(directory);
+  expect(had!.peers![0].directory).toBe(directory);
+
+  await b.backend.renameThread(thread.id, "Renamed");
+  await x.poll();
+  await look({ lost: true });
+  expect(await look()).toEqual([true]);
+  expect(title()).toBe("Renamed");
+  expect(await look()).toEqual([false]);
+
+  // Offline there's no list, and once it's back the window needs it again, though it's the same one.
+  const { transport } = x;
+  x.transport = async () => { throw new Error("offline"); };
+  await x.poll();
+  expect(had!.peers).toHaveLength(1);
+  expect(await look()).toEqual([false]);
+  expect(had!.directory).toBeUndefined();
+  x.transport = transport;
+  await x.poll();
+  expect(await look()).toEqual([true]);
+  expect(title()).toBe("Renamed");
+
+  // A page from before this says nothing of what it has, and always gets the list.
+  expect(await look({ older: true })).toEqual([true]);
+  expect(await look({ older: true })).toEqual([true]);
+
+  // Restarted, this desktop knows nothing of what its windows hold.
+  x.shutdown();
+  desktops = new Desktops(a.backend, a.store, undefined, true);
+  onTestFinished(() => desktops.shutdown());
+  desktops.transport = transport;
+  await desktops.poll();
+  expect(await look()).toEqual([true]);
+  expect(title()).toBe("Renamed");
+  expect(await look()).toEqual([false]);
+
+  // The linked desktop withholds a thread, then stops sharing.
+  b.backend.setHideFromComputers(thread.id, true);
+  await desktops.poll();
+  expect(await look()).toEqual([true]);
+  expect(title()).toBeUndefined();
+  await y.ui({ op: "revoke", trustId: y.state().trustId! });
+  await desktops.poll();
+  await look();
+  expect(had!.directory).toBeUndefined();
+});
+
+it("reads a state that has no directory keys, from a version before them", () => {
+  const directory = { threads: [] } as unknown as DesktopDirectory;
+  const old = { directory, peers: [{ device: "b", directory }, { device: "c" }] } as unknown as DesktopState;
+  expect(heldDirectories(old)).toEqual([]);
+  expect(withDirectories(undefined, old)).toEqual(old);
+  expect(withDirectories(old, old)).toEqual(old);
+  const alone = { online: false, peers: [] } as unknown as DesktopState;
+  expect(withDirectories(old, alone)).toBe(alone);
 });
 
 it("maps an older host’s defaults, conversation and agent reads without changing the host revision", async () => {

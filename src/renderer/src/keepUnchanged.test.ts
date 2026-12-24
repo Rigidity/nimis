@@ -49,6 +49,18 @@ it("matches items that share an id by position, as linked Macs do", () => {
   expect(kept[2]).toBe(old[2]);
 });
 
+it("changes neither value, even where they share parts", () => {
+  const freeze = (v: unknown): void => { if (typeof v === "object" && v) Object.values(Object.freeze(v)).forEach(freeze); };
+  const old = { first: make(), peers: [make(), make()] };
+  old.peers[1].threads[0].title = "Other";
+  const next = { first: old.peers[1], peers: [old.peers[1], { ...make(), online: false }] };
+  freeze(old);
+  freeze(next);
+  const kept = keepUnchanged(old, next);
+  expect(kept).toStrictEqual(next);
+  expect(kept.first.threads[1]).toBe(old.first.threads[1]);
+});
+
 it("tells every kind of difference apart", () => {
   const changes: ((s: ReturnType<typeof make>) => void)[] = [
     (s) => (s.online = false),
