@@ -12,7 +12,7 @@ import type { BackendOptions } from "./backend";
 import { plainInput } from "./claude/runner";
 import { realPath } from "./git";
 import { githubLink } from "./links";
-import { LIMITS, MAX_FILE_BYTES } from "./turnSnapshots";
+import { KEEP_MS, LIMITS, MAX_FILE_BYTES } from "./turnSnapshots";
 import type { AgentInput, RunnerHooks } from "./runner";
 
 const MODELS: Record<ProviderId, string> = { claude: "claude-sonnet-5-6", codex: "gpt-6-luna" };
@@ -918,6 +918,40 @@ describe("around a rollback", { timeout: 90_000 }, () => {
     await expect(t.preview(id, t.rolledBack(id)[0].seq)).resolves.toMatchObject({ blocked: expect.stringMatching(/moved on/) });
     // The half-written one isn't as Nimis or the thread left it either.
     expect(await t.preview(id, t.points(id)[0].seq)).toMatchObject({ blocked: null, between: ["a.txt", "mine.txt"] });
+  });
+
+  it.each(["a queued message was sent by itself", "its record expired"])("doesn't tell the user to undo once %s", async (why) => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    await t.turn(id, write("a.txt", "two\n"));
+    vi.spyOn(t.store, "rollBack").mockImplementationOnce(() => {
+      write("a.txt", "half wri")(t.cwd(id));
+      throw new Error("The disk is full.");
+    });
+    await expect(t.rollBack(id, t.points(id)[0].seq)).rejects.toThrow(/stopped partway/);
+    const [{ seq }] = t.rolledBack(id);
+    t.backend.sendMessage(id, "go on");
+    t.backend.sendMessage(id, "and then this");
+    expect(t.backend.getQueue(id).paused).toMatch(/Undo it first/);
+    if (why === "its record expired") {
+      t.store.saveTurnSnapshot({ ...t.store.turnSnapshot(id, seq)!, at: Date.now() - KEEP_MS - 1 });
+      t.backend["turns"].clean();
+      await t.backend.turnsRecorded();
+      expect(t.queued(id)).toEqual(["go on", "and then this"]);
+    } else {
+      await t.backend.sendQueuedMessage(t.backend.getQueue(id).items[0].id, "now");
+      await t.idle(id, 3);
+      expect(t.queued(id)).toEqual(["and then this"]);
+    }
+    expect((await t.preview(id, seq)).blocked).toMatch(/moved on|no longer kept/);
+    if (why === "a queued message was sent by itself") {
+      const shown = t.events.findLast((e) => e.type === "queue-updated" && e.queue.threadId === id);
+      expect(shown).toMatchObject({ queue: { paused: expect.stringMatching(/can't be undone now/) } });
+    }
+    expect(t.backend.getQueue(id).paused).toBe("Rolling back stopped partway and can't be undone now. Resume to go on with the files as they are.");
+    t.backend.resumeQueue(id);
+    await t.idle(id, 4);
+    expect(t.sent.at(-1)).toBe("and then this");
   });
 
   it("is done, and can be undone, though git couldn't keep a record of what it changed", async () => {
