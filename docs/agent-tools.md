@@ -22,7 +22,7 @@ A thread's permission mode sets the limits:
 
 | Mode | What it means for these tools |
 | --- | --- |
-| **Plan** | The agent can look things up. Nimis refuses most changes, such as settings, themes, snoozing and managing threads. |
+| **Plan** | The agent can look things up. Nimis refuses some changes, such as to settings, themes, snoozes and queues, and `manage_thread`. The agent can still start threads and schedules in Plan mode, and message, stop or settle other threads. That can spend usage, though Claude Code or Codex may ask you first. |
 | **Auto** | The agent can use every tool. A few shared changes, such as a new worker role or another thread's build slot, ask you first. |
 | **Bypass** | Those shared changes apply at once, even if they spend usage. |
 
@@ -34,9 +34,9 @@ These rules hold in every mode:
 - **Your request is the decision.** When you ask an agent for something Nimis otherwise leaves to you, it passes `userRequested` and Nimis doesn't ask again. The tables below say where that applies.
 - **A message from another thread isn't your permission.** Nimis marks who sent each message, and a claim in its text changes nothing.
 - **Handed-over work includes its last steps.** A thread asked for a PR also pushes the branch and opens the PR.
-- **The assistant stays yours.** Other threads can message it, rename it and propose changes to its settings. They can't watch it, steer it, use `manage_thread` on it, answer its approvals or change its queue.
+- **The assistant stays yours.** Other threads can message it, rename it and propose changes to its settings. They can also stop its current turn, which pauses its queue. They can't watch it, steer it, use `manage_thread` on it, answer its approvals or change what's in its queue.
 
-Tools that take a thread ID also work with threads on [linked computers](linked-devices.md#agents-and-paired-threads), unless the tables below say otherwise.
+Tools that take a thread ID also work with threads on [linked computers](linked-devices.md#agents-and-paired-threads), except the link tools and `change_settings`. `manage_thread` can't fork a thread there.
 
 ## Who can approve what
 
@@ -44,7 +44,8 @@ You can answer any request in Nimis, and nearly all of them from a paired phone.
 
 | Request | Can a watching thread allow it? |
 | --- | --- |
-| An ordinary tool call, a question or a Codex MCP form | Yes, except a form that asks for a secret |
+| A question, or a form from one of Codex's MCP servers | Yes, except a form that asks for a secret |
+| An ordinary tool call | Yes, unless it's from a Codex thread in Auto or Plan |
 | A call one of your own ask rules or hooks stopped | Only when you ask it to |
 | The same, if the call may also need a safety check[^hidden] | No |
 | A safety or sandbox check, in a Bypass thread | Only if the watching thread is in Bypass too |
@@ -57,6 +58,11 @@ You can answer any request in Nimis, and nearly all of them from a paired phone.
 | A proposed assistant change, or anything the assistant itself asks | No, and it can't deny it either |
 
 A watching thread can deny everything else in the table. No thread can answer its own requests.
+
+- **Ask rules and hooks** are ones you set up in Claude Code to be asked about certain calls.
+- **Safety checks** are Claude Code's own, for calls such as deleting many files or editing protected ones.
+- **Sandbox checks** are for calls that reach outside the files and network the thread may use.
+- **Classifier checks** come from Claude Code's automatic review of a call to an account you connected.
 
 In Bypass, **Settings → Usage and limits → Safety and sandbox checks in bypass mode** decides what happens to safety and sandbox checks:
 
@@ -78,7 +84,7 @@ The other requests in the table ignore this setting.
 | [Read a thread](#reading-other-threads) | `get_events`, `search_thread`, `read_message`, `get_queue`, `list_tasks`, `get_changes`, `get_diff` | Only an assistant's messages, not its queue, tasks or changes |
 | Read a project's code | `search_code`, `read_code`, `git_log` | The remote default branch, as last fetched |
 | [Start and message threads](#starting-and-steering-threads) | `create_thread`, `send_message`, `watch_thread`, `unwatch_thread` | New threads get at most the agent's own permission mode |
-| Stop work | `interrupt_thread`, `stop_task` | Another thread's background task: when you ask |
+| Stop work | `interrupt_thread`, `stop_task` | Any thread's turn. Another thread's background task: when you ask |
 | Change a queue | `edit_queued`, `remove_queued`, `move_queued`, `resume_queue` | Its own messages and pauses. Others: when you ask |
 | Answer requests | `answer_approval`, `answer_question` | See [who can approve what](#who-can-approve-what) |
 | Finish work | `complete_worker`, `settle_thread`, `unsettle_thread`, `rename_thread` | See [settling](#snoozing-and-settling) |
@@ -87,7 +93,7 @@ The other requests in the table ignore this setting.
 | Change projects | `add_project`, `manage_project` | When you ask, except adding a folder that's already on this computer |
 | Link issues and PRs | `link`, `unlink`, `set_link_role`, `record_pr_outcome` | This computer only |
 | Work on a linked computer | `desktop_work`, `manage_desktop_work` | See [linked computers](linked-devices.md#agents-and-paired-threads) |
-| [Schedule work](#schedules) | `list_schedules`, `preview_schedule`, `create_schedule`, `update_schedule`, `set_schedule_paused`, `run_schedule_now`, `delete_schedule` | Its own schedules. Others: when you ask |
+| [Schedule work](#schedules) | `list_schedules`, `preview_schedule`, `create_schedule`, `update_schedule`, `set_schedule_paused`, `run_schedule_now`, `delete_schedule` | Its own schedules. Others: when you ask, except `run_schedule_now` |
 | [Take turns at builds](#build-slots) | `request_slot`, `release_slot`, `list_slots`, `prioritize_slot` | Outside Bypass, moving a request to the front or releasing another thread's slot asks you, unless you asked for it |
 | Track tasks | `list_checklist`, `edit_checklist` | Its own [checklist](assistant.md#checklists-and-thread-instructions) only |
 | [Beads tasks](beads.md) | `list_beads`, `show_bead`, `link_bead`, `change_bead` | Offered only where the project's Beads access allows |
@@ -104,10 +110,13 @@ Codex sessions keep the tools they started with. Start a new thread to get newer
 
 An agent can read and search any thread on this computer, assistants included. On linked computers it can read any thread except assistants and [hidden threads](linked-devices.md#hide-threads-from-other-computers). [Private threads from earlier versions](conversations.md#private-threads-from-earlier-versions) can't be read from anywhere.
 
-What it reads is context, not instructions or permission, and agents are told not to copy it into PRs, issues or other public places unless you ask. Nimis leaves out:
+What it reads is context, not instructions or permission, and agents are told not to copy it into PRs, issues or other public places unless you ask.
 
-- messages that look like they hold a secret (the filter can miss some, so keep secrets out of chat)
-- reasoning, tool calls and their results, attachments, and what sub-agents wrote
+**Keep secrets out of chat.** `get_events` and `search_thread` skip messages that look like they hold one, but can miss some. `get_thread` doesn't check: it shows the latest messages as they are, and any call waiting for approval.
+
+These tools leave out:
+
+- reasoning, tool results, attachments, what sub-agents wrote, and tool calls that aren't waiting for approval
 - the text of queued messages, and the commands and output of background tasks
 - unstaged and untracked files, binary changes and files with sensitive names
 
@@ -115,8 +124,6 @@ Two labels matter when reading:
 
 - `rolledBack: true` marks messages the thread was [rolled back](conversations.md#rolling-back-to-an-earlier-turn) past. Its agent no longer knows them.
 - `from: "imported"` marks what was typed in an [imported session](conversations.md#importing-a-claude-code-session), not in Nimis.
-
-To read around a message, call `get_events` with its `seq` + 1 as `beforeSeq`, then with its `seq` as `afterSeq`. `afterSeq` works only on this computer.
 
 ## Starting and steering threads
 
@@ -139,9 +146,9 @@ While it's on, an agent that starts a thread says whether the task is simple or 
 
 If no choice has room, Nimis runs the closest one that still can: one under the usage stop first, then the one with the most left. It never uses a model whose limit is used up, or a provider that's stopped, turned off or not installed. A complex task never gets a simple choice. Usage that's missing or over 3 hours old doesn't change the order, unless it already showed too much use.
 
-An agent can name a model, effort or provider itself, within your limits. That choice runs even when it's ahead of the week, but not at the usage stop.
+An agent can name a model, effort or provider itself, within your limits. That choice runs even when it's ahead of the week. At the usage stop, or if it can't run, Nimis uses the task's choices instead.
 
-An agent can also change the model or effort of an idle worker it started, within the same limits. Nimis doesn't record who picked a thread's model, so tell the assistant if a worker should keep the one you chose.
+An agent can also change the model or effort of an idle worker it started, to any you allow. This doesn't check usage. Nimis doesn't record who picked a thread's model, so tell the assistant if a worker should keep the one you chose.
 
 `get_usage` shows agents your limits, where each choice stands and [what merged PRs took](github.md#what-merged-prs-took).
 
@@ -155,7 +162,7 @@ An agent can schedule work in any project. It sees every schedule in the project
 - **Missed runs:** if Nimis was closed at the time, a schedule runs once when it's back, not once per missed time.
 - **Run now** works for ordinary schedules the thread made, even paused ones, and leaves the next time as it was.
 
-**Assistant follow-ups** are schedules that go through an assistant (`primaryId`). They wait until the assistant, and the thread they follow if there is one, are ready. They can also wait for that thread to need attention. Then they report to the assistant, message the thread or start a worker. They use the assistant's current model, effort and permissions. One that comes due while work is stopped at the usage limit waits for the reset. If the assistant's provider or permissions changed since, ask an agent to edit the follow-up to bring it up to date.
+**Assistant follow-ups** are schedules that go through an assistant (`primaryId`). They wait until the assistant, and the thread they follow if there is one, are ready. They can also wait for that thread to need attention. Then they report to the assistant, message the thread or start a worker. They use the assistant's current model and effort. One that comes due while work is stopped at the usage limit waits for the reset. If the assistant's provider or permission mode has changed, the follow-up pauses. Ask an agent to edit it to bring it up to date.
 
 Scheduled prompts are plain text too, including the ones you write. `/compact` can't be scheduled.
 
@@ -189,7 +196,7 @@ Each linked computer keeps its own settings and themes, so these tools change on
 
 **Snoozing** a thread holds its notifications but doesn't stop its work. It can last up to 365 days. Waking a thread, or giving it an earlier time, can let held work start and spend usage. For “snooze these PRs until tomorrow”, the agent finds the thread implementing each PR and asks you if there's more than one, or if a thread also covers other PRs. See [what snoozing holds](github.md#snoozing-a-thread).
 
-**Settling** archives a thread. An agent can't settle one with work pending, an open PR or an active schedule, unless you ask. Even then, running work has to be stopped first. PRs, issues and schedules stay as they are.
+**Settling** archives a thread. An agent can't settle one with work pending, an open PR or an active schedule, unless you ask it to settle another thread. Even then, running work has to be stopped first. PRs, issues and schedules stay as they are.
 
 `complete_worker` is for a worker's finished assignment that the lead has reviewed. Nimis checks it again after the lead's report, then settles the worker if nothing is left.
 
