@@ -222,6 +222,11 @@ export interface AgentRunner {
   stopTask(taskId: string, recheck?: () => void): Promise<void>;
   /** Moves the foreground task the tool call started to the background; false if there was none. */
   backgroundTask(toolUseId: string): Promise<boolean>;
+  /**
+   * Whether the provider says nothing is left in the idle session that ending it would lose, such as a
+   * command it runs in the background or a time it's set to wake at. Not true when that can't be told.
+   */
+  readonly canClose?: boolean;
   /** Ends the session. Resolves once it has exited, so nothing it ran is still writing. */
   stop(): Promise<void>;
 }
@@ -246,6 +251,7 @@ export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner,
   return {
     composerCommands: async () => active?.composerCommands?.() ?? [],
     get activeSettings() { return active?.activeSettings; },
+    get canClose() { return active?.canClose; },
     get canSteer() { return !!active && !stopped && active.canSteer !== false; },
     send: (input, uuid, priority) => void later((r) => r.send(input, uuid, priority)).catch(() => {}),
     interrupt: (options) => later((r) => r.interrupt(options)),

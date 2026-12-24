@@ -32,9 +32,16 @@ export class BackgroundTerminals {
   private tail = Promise.resolve();
   private inTurn = false;
   uncertain = false;
+  /** Whether the list has been read since the last turn that ran a command ended. */
+  private listed = false;
   private delay = 2000;
 
   constructor(private conn: CodexConnection, private threadId: string, private emit: (event: TaskEvent) => void) {}
+
+  /** Whether Codex has confirmed that no command is left running. Never with an app server that can't list them. */
+  get none(): boolean {
+    return this.listed && !this.closed && !this.uncertain && !this.live.size;
+  }
 
   close(): void {
     this.closed = true;
@@ -44,6 +51,7 @@ export class BackgroundTerminals {
 
   commandStarted(): void {
     this.inTurn = true;
+    this.listed = false;
     this.schedule();
   }
 
@@ -80,6 +88,7 @@ export class BackgroundTerminals {
       for (let attempt = 0; attempt < attempts; attempt++) {
         try {
           await this.read();
+          this.listed = !this.inTurn;
           this.uncertain = false;
           this.delay = 2000;
           break;

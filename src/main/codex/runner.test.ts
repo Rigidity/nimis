@@ -1739,6 +1739,28 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
+  it("can be closed once a turn ended with no command left, unless a sub-agent worked in it", async () => {
+    const { server, runner } = setup();
+    server.handle("thread/backgroundTerminals/list", () => ({ data: [], nextCursor: null }));
+    const turn = async (id: string) => {
+      runner.send({ text: "go", images: [] }, id);
+      await tick();
+      server.notify("turn/started", { threadId: "codex-thread", turn: { id } });
+      server.notify("item/started", { threadId: "codex-thread", item: { type: "commandExecution", id: "c-" + id, command: "ls", cwd: "/tmp" } });
+      expect(runner.canClose).toBe(false);
+      server.notify("turn/completed", { threadId: "codex-thread", turn: { id, status: "completed" } });
+      await tick();
+    };
+    expect(runner.canClose).toBe(false);
+    await turn("turn-a");
+    expect(runner.canClose).toBe(true);
+    // Commands it leaves running aren't listed.
+    server.notify("turn/completed", { threadId: "a-sub-agent", turn: { id: "other", status: "completed" } });
+    await turn("turn-b");
+    expect(runner.canClose).toBe(false);
+    await runner.stop();
+  });
+
   it("ignores other threads' turns, and queues a /compact sent to go next rather than steering it in", async () => {
     const { server, runner } = setup();
     runner.send({ text: "go", images: [] }, "m1");

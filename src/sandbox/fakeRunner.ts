@@ -121,6 +121,8 @@ export interface FakeRunnerOptions {
  * (steering), which the running turn takes in before it finishes and answers too. Auto simulates provider approval requests.
  */
 export class FakeRunner implements AgentRunner {
+  /** Its background work is all reported as tasks. */
+  readonly canClose = true;
   conflictReply = "I need your decision on the conflicting edits.";
   followUpReply = "PR_FOLLOWING";
   private sessionId: string;
