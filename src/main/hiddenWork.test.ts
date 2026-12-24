@@ -44,6 +44,11 @@ describe("removalRisk", () => {
     write(join(path, "env/.gitignore"), "*\n");
     write(join(path, ".pytest_cache/CACHEDIR.TAG"));
     write(join(path, ".pytest_cache/.gitignore"), "*\n");
+    // So do these tools, without saying it's a cache.
+    for (const folder of ["web/.husky/_", ".hypothesis", "htmlcov", ".pixi", ".ruby-lsp"]) {
+      write(join(path, folder, "made/file"));
+      write(join(path, folder, ".gitignore"), "*\n");
+    }
     write(join(path, "empty/.gitignore"), "*\n");
     expect(await hidden(path)).toBeNull();
   });
@@ -70,7 +75,32 @@ describe("removalRisk", () => {
     const { path } = worktree();
     write(join(path, "notes/plan.md"));
     write(join(path, "notes/.gitignore"), rules);
-    expect(await hidden(path)).toMatch(/only an untracked notes\/\.gitignore hides/);
+    expect(await hidden(path)).toMatch(/hidden only by an untracked notes\/\.gitignore/);
+  });
+
+  it("sees them when a personal ignore covers the folder too", async () => {
+    const { dir, repo, path } = worktree();
+    write(join(path, "notes/plan.md"));
+    write(join(path, "notes/.gitignore"), "*\n");
+    const exclude = write(join(repo, ".git/info/exclude"), "notes/\n");
+    expect(await hidden(path)).toMatch(/untracked notes\/\.gitignore/);
+    rmSync(exclude);
+    sh(repo, "config", "core.excludesFile", write(join(dir, "personal"), "notes/\n"));
+    expect(await hidden(path)).toMatch(/untracked notes\/\.gitignore/);
+  });
+
+  it("doesn't take a personal ignore file called .gitignore for one in the project", async () => {
+    const { dir, repo, path } = worktree();
+    commit(path, ".gitignore", ".vscode/*\n");
+    sh(repo, "config", "core.excludesFile", write(join(dir, ".gitignore"), ".vscode/\n"));
+    write(join(path, ".vscode/settings.json"));
+    expect(await hidden(path)).toBeNull();
+  });
+
+  it("gives git's own explanation when it can't check", async () => {
+    const { path } = worktree();
+    writeFileSync(join(path, ".git"), "gitdir: /nowhere/at/all\n");
+    expect(await removalRisk(path)).toMatch(/^Nimis couldn't check it for work \(fatal: not a git repository/);
   });
 
   it("counts ignored folders it has too many of to look through as work, less packages and caches", async () => {
@@ -109,11 +139,29 @@ describe("removalRisk", () => {
       // Also on a commit the remote has.
       sh(lib, "checkout", "-q", "--detach");
       expect(await hidden(path)).toBeNull();
+      // Swift's package manager sets this.
+      sh(lib, "config", "core.fsmonitor", "false");
+      expect(await hidden(path)).toBeNull();
+    });
+
+    it("is fine as a shallow clone of a tag on no branch, until it has a commit of its own", async () => {
+      const { dir, path } = worktree();
+      const { clone, origin } = makeClone(join(dir, "library"));
+      sh(clone, "checkout", "-q", "--detach");
+      commit(clone, "release.txt", "1\n");
+      sh(clone, "tag", "v1");
+      sh(clone, "push", "-q", "origin", "v1");
+      const lib = join(path, "out/lib");
+      sh(dir, "clone", "-q", "--depth", "1", "--branch", "v1", `file://${origin}`, lib);
+      expect(await hidden(path)).toBeNull();
+      sh(lib, "switch", "-q", "-c", "mine");
+      commit(lib, "w.txt", "w\n");
+      expect(await hidden(path)).toMatch(/on no branch of a remote/);
     });
 
     it.each<[string, RegExp, (lib: string) => void]>([
-      ["a commit on a branch", /aren't pushed/, (lib) => commit(lib, "w.txt", "w\n")],
-      ["a commit on a branch that isn't checked out", /aren't pushed/, (lib) => {
+      ["a commit on a branch", /on no branch of a remote/, (lib) => commit(lib, "w.txt", "w\n")],
+      ["a commit on a branch that isn't checked out", /on no branch of a remote/, (lib) => {
         sh(lib, "switch", "-q", "-c", "other");
         commit(lib, "w.txt", "w\n");
         sh(lib, "switch", "-q", "main");
@@ -128,7 +176,18 @@ describe("removalRisk", () => {
         write(join(lib, "README.md"), "mine\n");
         sh(lib, "stash");
       }],
-      ["no remote", /aren't pushed/, (lib) => sh(lib, "remote", "remove", "origin")],
+      ["a commit only a tag has", /on no branch of a remote/, (lib) => {
+        sh(lib, "checkout", "-q", "--detach");
+        commit(lib, "w.txt", "w\n");
+        sh(lib, "tag", "mine");
+      }],
+      ["a commit, and a Python environment at its top", /on no branch of a remote/, (lib) => {
+        write(join(lib, ".gitignore"), "pyvenv.cfg\n");
+        write(join(lib, "pyvenv.cfg"));
+        sh(lib, "add", ".gitignore");
+        commit(lib, "w.txt", "w\n");
+      }],
+      ["no remote", /on no branch of a remote/, (lib) => sh(lib, "remote", "remove", "origin")],
     ])("is work with %s", async (_, why, change) => {
       const { path, lib } = nested();
       change(lib);
@@ -157,6 +216,19 @@ describe("removalRisk", () => {
       renameSync(script, write(join(lib, ".git/hooks/post-index-change")));
       write(join(lib, "README.md"), "mine\n");
       expect(await hidden(path)).toMatch(/told not to look at/);
+      expect(existsSync(ran)).toBe(false);
+    });
+
+    it.each(["extensions.partialClone", "remote.origin.partialCloneFilter", "remote.origin.promisor"])("never fetches what's missing with %s set, and counts as work instead", async (setting) => {
+      const { path, lib } = nested();
+      const ran = join(path, "out/ran");
+      const script = write(join(path, "out/run.sh"), `#!/bin/sh\ntouch '${ran}'\nexit 1\n`);
+      chmodSync(script, 0o755);
+      sh(lib, "config", "remote.origin.uploadpack", script);
+      sh(lib, "config", setting, setting.startsWith("ext") ? "origin" : setting.endsWith("promisor") ? "true" : "blob:none");
+      const tree = sh(lib, "rev-parse", "HEAD^{tree}");
+      rmSync(join(lib, ".git/objects", tree.slice(0, 2), tree.slice(2)));
+      expect(await hidden(path)).toMatch(/configuration can run commands or fetch/);
       expect(existsSync(ran)).toBe(false);
     });
 
@@ -192,6 +264,15 @@ describe("removalRisk", () => {
       expect(await hidden(path)).toBeNull();
     });
 
+    it("isn't taken for one once another repository is in its place", async () => {
+      const { path, inner } = nested();
+      rmSync(inner, { recursive: true });
+      makeRepo(inner);
+      expect(await hidden(path)).toMatch(/on no branch of a remote/);
+      sh(inner, "config", "core.fsmonitor", "/nowhere/run.sh");
+      expect(await hidden(path)).toMatch(/configuration can run commands/);
+    });
+
     it.each<[string, RegExp, (inner: string) => void]>([
       ["a changed file", /uncommitted changes/, (inner) => write(join(inner, "README.md"), "mine\n")],
       ["a new file", /untracked files/, (inner) => write(join(inner, "new.txt"))],
@@ -199,6 +280,7 @@ describe("removalRisk", () => {
         sh(inner, "checkout", "-q", "--detach");
         commit(inner, "w.txt", "w\n");
       }],
+      ["no .git left", /couldn't check it/, (inner) => rmSync(join(inner, ".git"))],
       ["a lock", /locked/, (inner) => sh(inner, "worktree", "lock", inner)],
     ])("is work with %s", async (_, why, change) => {
       const { path, inner } = nested();

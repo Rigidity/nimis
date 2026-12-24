@@ -3496,7 +3496,7 @@ export class Backend {
       project: this.store.getProject(projectId)?.name ?? null,
       worktree: worktreePath && existsSync(worktreePath) ? {
         path: worktreePath,
-        atRisk: await removalRisk(worktreePath).catch(err => `Nimis couldn't check it for uncommitted work (${errorMessage(err)})`),
+        atRisk: await removalRisk(worktreePath),
       } : null,
     }));
     // Answered while the folders were checked.
@@ -8192,7 +8192,7 @@ export class Backend {
       const [atRisk, unpushed] = missing
         ? [null, null]
         : await Promise.all([
-            removalRisk(entry.path).catch((err) => `Nimis couldn't check it for uncommitted work (${errorMessage(err)})`),
+            removalRisk(entry.path),
             unpushedCommits(entry.path).catch(() => null),
           ]);
       return {

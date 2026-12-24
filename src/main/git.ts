@@ -548,8 +548,8 @@ export async function addWorktree(repo: string, path: string, branch: string, ba
 }
 
 /**
- * Why removing a worktree would lose work, or null if nothing git shows would be lost (see removalRisk in
- * hiddenWork.ts for what it doesn't):
+ * Why removing a worktree would lose work that git shows in it, or null if it wouldn't. Before removing
+ * one, use removalRisk (hiddenWork.ts), which also looks for what git doesn't show. This looks for:
  * - changes to tracked files;
  * - untracked files, except those the project's own .gitignore files exclude. Files hidden only by
  *   the user's personal ignores (core.excludesFile, .git/info/exclude) or by
@@ -557,9 +557,9 @@ export async function addWorktree(repo: string, path: string, branch: string, ba
  * - commits on a detached HEAD that no branch or tag contains (removing the worktree drops its
  *   HEAD and reflog, leaving them unreachable);
  * - a rebase, merge, cherry-pick or bisect in progress.
- * `inSubmodules`: whether git looks for changes inside submodules too, which reads their configuration.
+ * `inSubmodules`: whether to look for changes inside submodules too, which goes by their configuration.
  */
-export async function workAtRisk(path: string, inSubmodules = true): Promise<string | null> {
+export async function workAtRisk(path: string, { inSubmodules = true } = {}): Promise<string | null> {
   // No optional locks: a refresh of the index could collide with a session's own `git add` or commit.
   if ((await git(path, "--no-optional-locks", "status", "--porcelain", "--untracked-files=no", ...(inSubmodules ? [] : ["--ignore-submodules=dirty"]))) !== "") return "it has uncommitted changes";
   // ls-files with only the project's .gitignore files, so personal ignore rules can't hide anything.

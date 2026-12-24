@@ -1,20 +1,21 @@
 // Work in a worktree that `git status` and `git worktree remove` don't notice, looked for before a
 // worktree is deleted. Files the project's own .gitignore covers are not work here: they go with it.
 
-import { lstatSync } from "node:fs";
-import { lstat, readdir } from "node:fs/promises";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { readdir } from "node:fs/promises";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { mapLimit } from "@shared/mapLimit";
-import { git, gitOutput, headCommit, listWorktrees, privateIndex, realPath, workAtRisk } from "./git";
+import { errorMessage } from "./errorMessage";
+import { git, gitOutput, listWorktrees, privateIndex, realPath, workAtRisk } from "./git";
 
-/** Folders tools fill and can fill again, by name; others say so themselves (see isCache). */
-const CACHES = new Set(["node_modules", ".venv", "venv", "__pycache__"]);
+/** Folders tools fill and can fill again, by name. Others say so themselves (see isCache). */
+const CACHES = new Set(["node_modules", "__pycache__", ".hypothesis", "htmlcov", ".pixi", ".ruby-lsp"]);
 /** Past this many folders, a look through the ignored ones gives up. Installed packages and caches aren't counted. */
 const MAX_FOLDERS = 100_000;
 /** How many folders are read at once. */
 const AT_ONCE = 32;
 /** Settings with which only looking at a repository could run a command, or fetch. */
-const RUNS_COMMANDS = /^(filter\.|include|core\.fsmonitor$|remote\..*\.promisor$)/i;
+const RUNS_COMMANDS = /^(filter\..*|core\.fsmonitor|extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$/i;
 
 /**
  * Why deleting the worktree at `path` would lose work, or null if it wouldn't. Besides what workAtRisk
@@ -26,91 +27,83 @@ const RUNS_COMMANDS = /^(filter\.|include|core\.fsmonitor$|remote\..*\.promisor$
  */
 export async function removalRisk(path: string, maxFolders = MAX_FOLDERS): Promise<string | null> {
   const root = realPath(path);
-  return (await workAtRisk(root)) ?? (await hiddenWork(root, maxFolders).catch(unchecked));
+  try {
+    return (await workAtRisk(root)) ?? (await hiddenWork(root, maxFolders));
+  } catch (err) {
+    return unchecked(err);
+  }
 }
 
-const unchecked = (err: unknown) => `Nimis couldn't check it for work (${err instanceof Error ? err.message.split("\n")[0] : err})`;
+/** The last line of an error, which for git's is its own explanation. */
+const unchecked = (err: unknown) => `Nimis couldn't check it for work (${errorMessage(err).trim().split("\n").at(-1)})`;
 
 async function hiddenWork(root: string, maxFolders: number): Promise<string | null> {
   const entries = await ignoredEntries(root);
-  const risk = (await markedEdit(root)) ?? (await hiddenFile(root, entries));
+  const risk = (await markedEdit(root)) ?? hiddenFile(root, entries);
   if (risk) return risk;
   const within = (inner: string, why: string) => `there may be work in ${relative(root, inner)} inside it: ${why}`;
 
-  const worktrees = (await listWorktrees(root)).map((w) => ({ ...w, path: realPath(w.path) })).filter((w) => w.path.startsWith(root + sep) && lstatSync(w.path, { throwIfNoEntry: false }));
-  for (const w of worktrees) {
-    const why = w.locked ? "it's a locked worktree" : await checkoutRisk(w.path).catch(unchecked);
-    if (why) return within(w.path, why);
-  }
-
-  const known = new Set(worktrees.map((w) => w.path));
-  const found = await repositoriesIn(root, entries.filter((entry) => entry.endsWith("/")), maxFolders);
-  if (!found) return "it has too many ignored folders to check them for other repositories";
-  for (const folder of found) {
-    if (known.has(folder)) continue;
-    const why = await repositoryRisk(root, folder).catch(unchecked);
+  const worktrees = (await listWorktrees(root)).map((w) => ({ ...w, path: realPath(w.path) })).filter((w) => w.path.startsWith(root + sep) && existsSync(w.path));
+  const locked = worktrees.find((w) => w.locked);
+  if (locked) return within(locked.path, "it's a locked worktree");
+  const repositories = await repositoriesIn(root, entries.filter((entry) => entry.endsWith("/")), maxFolders);
+  if (!repositories) return "it has too many ignored folders to check them for other repositories";
+  const own = await commonDir(root);
+  for (const folder of new Set([...worktrees.map((w) => w.path), ...repositories])) {
+    const why = await repositoryRisk(root, own, folder).catch(unchecked);
     if (why) return within(folder, why);
   }
   return null;
-}
-
-/** What a checkout itself has, without what's in other ones inside it. */
-async function checkoutRisk(path: string): Promise<string | null> {
-  // Submodules are checked like other repositories.
-  return (await workAtRisk(path, false)) ?? (await markedEdit(path)) ?? (await hiddenFile(path, await ignoredEntries(path)));
 }
 
 /** An edited file that git was told not to look at. */
 async function markedEdit(path: string): Promise<string | null> {
   const files = (await gitOutput(path, ["ls-files", "-v", "-z"])).split("\0");
   const marked = files.filter((line) => /^[a-zS]/.test(line)).map((line) => line.slice(2));
-  // A sparse checkout marks every file it leaves out.
-  const there = await mapLimit(marked, AT_ONCE, (file) => lstat(join(path, file)).then(() => true, () => false));
-  const present = marked.filter((_, i) => there[i]);
-  if (!present.length) return null;
-  const edited = await privateIndex(path, async (env) => {
-    const input = present.map((file) => `${file}\0`).join("");
+  if (!marked.length) return null;
+  const changes = await privateIndex(path, async (env) => {
+    const input = marked.map((file) => `${file}\0`).join("");
     for (const mark of ["--no-assume-unchanged", "--no-skip-worktree"]) await gitOutput(path, ["-c", "core.hooksPath=/dev/null", "update-index", mark, "-z", "--stdin"], { env, input });
-    return (await gitOutput(path, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain", "-z", "--untracked-files=no", "--ignore-submodules=dirty"], { env })).split("\0")[0];
+    return (await gitOutput(path, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain", "-z", "--untracked-files=no", "--ignore-submodules=dirty"], { env })).split("\0");
   });
+  // A sparse checkout marks every file it leaves out, and those look deleted.
+  const edited = changes.find((line) => line && line[1] !== "D");
   return edited ? `it has changes to ${edited.slice(3)}, which git was told not to look at` : null;
 }
 
 /**
- * What git leaves out for the .gitignore files in a checkout. A folder ends in "/". One that a rule covers whole stands
- * for all in it, and one whose own .gitignore hides everything in it is listed with what's in it (not with --no-empty-directory).
+ * What a checkout's .gitignore files hide. A folder ends in "/". One that a rule covers whole stands for all
+ * in it, but one whose own .gitignore hides everything in it is listed along with what's in it.
  */
 async function ignoredEntries(path: string): Promise<string[]> {
+  // With --no-empty-directory, git would leave out what's in the latter.
   return (await gitOutput(path, ["ls-files", "--others", "--ignored", "--exclude-per-directory=.gitignore", "--directory", "-z"])).split("\0").filter(Boolean);
 }
 
-const isIgnoreFile = (path: string) => basename(path) === ".gitignore";
-
-/** A file that only an untracked .gitignore hides, such as one containing "*" in a folder of notes. */
-async function hiddenFile(path: string, ignored: string[]): Promise<string | null> {
-  const entries = ignored.filter((entry) => !isIgnoreFile(entry));
-  if (!entries.length) return null;
-  const tracked = new Set((await gitOutput(path, ["ls-files", "-z", "--", ".gitignore", ":(glob)**/.gitignore"])).split("\0"));
-  // For each path: the file with the rule, its line, the rule and the path.
-  const rules = (await gitOutput(path, ["check-ignore", "-v", "-n", "-z", "--stdin"], { ok: [1], input: entries.map((entry) => `${entry}\0`).join("") })).split("\0");
-  for (let i = 0; i + 3 < rules.length; i += 4) {
-    const [source, , , entry] = rules.slice(i, i + 4) as [string, string, string, string];
-    // A folder listed for its own rule has what's in it listed too.
-    if (!isIgnoreFile(source) || tracked.has(source) || entry === `${dirname(source)}/`) continue;
-    if (!inCache(path, entry)) return `it has files that only an untracked ${source} hides from git`;
+/** Files that may be hidden only by an untracked .gitignore, such as one with "*" in a folder of notes. It hides itself too, or it would show as a new file. */
+function hiddenFile(path: string, ignored: string[]): string | null {
+  const isIgnoreFile = (entry: string) => basename(entry) === ".gitignore";
+  for (const own of ignored.filter(isIgnoreFile)) {
+    const folder = own.slice(0, -".gitignore".length);
+    if (ignored.some((entry) => entry.startsWith(folder) && entry !== folder && !isIgnoreFile(entry) && !inCache(path, entry))) {
+      return `it has files that may be hidden only by an untracked ${own}`;
+    }
   }
   return null;
 }
 
-/** Whether a folder says it's a cache (https://bford.info/cachedir/) or a Python environment, or is named as one. */
-function isCache(folder: string, names?: ReadonlySet<string>): boolean {
-  const has = (name: string) => names?.has(name) ?? !!lstatSync(join(folder, name), { throwIfNoEntry: false });
-  return CACHES.has(basename(folder)) || has("CACHEDIR.TAG") || has("pyvenv.cfg");
+/** Whether a folder is a cache by its name, or says it's one (https://bford.info/cachedir/) or a Python environment. */
+function isCache(folder: string): boolean {
+  const has = (name: string) => existsSync(join(folder, name));
+  return isCacheName(folder) || has("CACHEDIR.TAG") || has("pyvenv.cfg");
 }
 
-function inCache(root: string, entry: string): boolean {
-  for (let folder = entry.endsWith("/") ? entry.slice(0, -1) : dirname(entry); folder !== "."; folder = dirname(folder)) {
-    if (isCache(join(root, folder))) return true;
+const isCacheName = (folder: string) => CACHES.has(basename(folder)) || /(^|\/)\.husky\/_\/?$/.test(folder);
+
+/** Whether `path` in `root` is a cache or in one. */
+function inCache(root: string, path: string): boolean {
+  for (; path !== "."; path = dirname(path)) {
+    if (isCache(join(root, path))) return true;
   }
   return false;
 }
@@ -118,7 +111,7 @@ function inCache(root: string, entry: string): boolean {
 /** The folders under `folders` with a repository or a worktree of their own, or null if there are too many to look through. */
 async function repositoriesIn(root: string, folders: string[], left: number): Promise<string[] | null> {
   const found: string[] = [];
-  let next = folders.filter((folder) => !inCache(root, folder)).map((folder) => join(root, folder));
+  let next = folders.filter((folder) => !isCacheName(folder) && !inCache(root, dirname(folder))).map((folder) => resolve(root, folder));
   while (next.length) {
     left -= next.length;
     if (left < 0) return null;
@@ -128,31 +121,46 @@ async function repositoriesIn(root: string, folders: string[], left: number): Pr
         throw err;
       });
       const names = new Set(entries.map((e) => e.name));
-      if (isCache(folder, names)) return [];
+      // Before looking for a cache: a repository can have an environment at its top.
       if (names.has(".git")) found.push(folder);
-      return entries.filter((e) => e.isDirectory() && e.name !== ".git" && !CACHES.has(e.name)).map((e) => join(folder, e.name));
+      if (names.has("CACHEDIR.TAG") || names.has("pyvenv.cfg")) return [];
+      return entries.filter((e) => e.isDirectory() && e.name !== ".git").map((e) => join(folder, e.name)).filter((f) => !isCacheName(f));
     });
     next = inner.flat();
   }
   return found;
 }
 
-/** Why deleting the repository in `folder`, inside `root`, would lose work. */
-async function repositoryRisk(root: string, folder: string): Promise<string | null> {
-  const link = lstatSync(join(folder, ".git"));
-  // Something else by that name, which git doesn't take for a repository either.
-  if (link.isDirectory() && !lstatSync(join(folder, ".git", "HEAD"), { throwIfNoEntry: false })) return null;
+/** Where a checkout's repository keeps its commits and branches. */
+const commonDir = async (path: string) => realPath(await git(path, "rev-parse", "--path-format=absolute", "--git-common-dir"));
+
+/** Why deleting the repository or worktree in `folder`, inside `root`, would lose work. `own` is root's repository. */
+async function repositoryRisk(root: string, own: string, folder: string): Promise<string | null> {
+  // Something else called .git, which git doesn't take for a repository either.
+  if (lstatSync(join(folder, ".git")).isDirectory() && !existsSync(join(folder, ".git", "HEAD"))) return null;
   if (realPath(await git(folder, "rev-parse", "--show-toplevel")) !== folder) throw new Error("its .git leads elsewhere");
-  // It may have come from anywhere, so nothing it configures may run.
-  const settings = (await git(folder, "config", "--list", "--show-scope", "--name-only")).split("\n").map((line) => line.split("\t"));
-  if (settings.some(([scope, name]) => (scope === "local" || scope === "worktree") && RUNS_COMMANDS.test(name ?? ""))) throw new Error("its configuration can run commands");
-  const risk = await checkoutRisk(folder);
-  if (risk) return risk;
-  // The commits of a worktree of a repository elsewhere stay there.
-  const common = realPath(await git(folder, "rev-parse", "--path-format=absolute", "--git-common-dir"));
-  if (!common.startsWith(root + sep)) return null;
-  if (await git(folder, "for-each-ref", "refs/stash")) return "it has stashed changes";
-  const head = (await headCommit(folder)) ? ["HEAD"] : [];
-  if (await git(folder, "rev-list", "-1", ...head, "--branches", "--not", "--remotes")) return "it has commits that aren't pushed";
-  return null;
+  const common = await commonDir(folder);
+  // Another repository may have come from anywhere, so nothing it configures may run.
+  if (common !== own && (await canRunCommands(folder))) throw new Error("its configuration can run commands or fetch");
+  // Its submodules are checked like other repositories.
+  const risk = (await workAtRisk(folder, { inSubmodules: false })) ?? (await markedEdit(folder)) ?? hiddenFile(folder, await ignoredEntries(folder));
+  // The commits of a worktree stay with a repository that's elsewhere.
+  if (risk || !common.startsWith(root + sep)) return risk;
+  // Where a shallow clone starts was fetched, though maybe on no branch. Tags don't say whether they were.
+  const shallow = join(common, "shallow");
+  const fetched = existsSync(shallow) ? readFileSync(shallow, "utf8").split("\n").filter(Boolean) : [];
+  const unpushed = await gitOutput(folder, ["rev-list", "-1", "--stdin", "--exclude=refs/tags/*", "--all", "--not", "--remotes"], { input: fetched.map((sha) => `^${sha}\n`).join("") });
+  return unpushed ? "it has stashed changes, or commits on no branch of a remote" : null;
+}
+
+/** Whether a repository's own configuration has git run something, or fetch, when it's only looked at. */
+async function canRunCommands(folder: string): Promise<boolean> {
+  // For each setting: where it's from, then its name and value on lines of their own.
+  const settings = (await gitOutput(folder, ["config", "--list", "--show-scope", "-z"])).split("\0");
+  return settings.some((setting, i) => {
+    if (i % 2 === 0 || (settings[i - 1] !== "local" && settings[i - 1] !== "worktree")) return false;
+    const [name = "", value] = setting.split("\n");
+    // Swift's package manager turns fsmonitor off in what it checks out.
+    return RUNS_COMMANDS.test(name) && !(/^core\.fsmonitor$/i.test(name) && value === "false");
+  });
 }
