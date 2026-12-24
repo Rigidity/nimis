@@ -131,6 +131,8 @@ export class FakeRunner implements AgentRunner {
   model: string | null;
   private queue: { text: string; uuid: string; priority?: "next"; compact?: true }[] = [];
   private busy = false;
+  /** The turn in progress, or the last one. */
+  private currentTurn = Promise.resolve();
   private cancelTurn: (() => void) | null = null;
   private started = false;
   private stopped = false;
@@ -255,7 +257,8 @@ export class FakeRunner implements AgentRunner {
     while (this.queue.length && !this.stopped) {
       const batch = this.queue.splice(0);
       recordTranscript(this.sessionId, batch.map((m) => m.uuid));
-      await this.turn(batch);
+      this.currentTurn = this.turn(batch);
+      await this.currentTurn;
     }
     this.busy = false;
   }
@@ -409,6 +412,7 @@ export class FakeRunner implements AgentRunner {
       ...(parentTaskId ? { parent_task_id: parentTaskId } : {}),
     });
     const wait = (ms: number) => delay(ms * scale * (spec.pace ?? 1) * this.timeScale, task.abort.signal);
+    const turn = this.currentTurn;
     let text = "";
     try {
       for (const step of spec.steps) {
@@ -446,14 +450,11 @@ export class FakeRunner implements AgentRunner {
           progress("Agent");
         }
       }
-      if (spec.failure) {
-        await wait(600);
-        throw new AgentFailed(spec.failure);
-      }
-      if (!text) {
-        await wait(600);
-        text = spec.report;
-      }
+      // In the background, it ends after the turn that started it, however late a busy machine runs the turn's timers.
+      if (task.background) await unlessAborted(turn, task.abort.signal);
+      if (spec.failure || !text) await wait(600);
+      if (spec.failure) throw new AgentFailed(spec.failure);
+      text ||= spec.report;
       usage.total_tokens += 900;
       this.assistant([{ type: "text", text }], spec.id, meta);
       this.emit({ type: "system", subtype: "task_notification", task_id: taskId, tool_use_id: spec.id, status: "completed", output_file: "", summary: spec.description, usage: tick() });
@@ -501,11 +502,7 @@ export class FakeRunner implements AgentRunner {
     this.tasks.set(taskId, { taskId, toolUseId, abort, background: true });
     this.emit({ type: "system", subtype: "task_started", task_id: taskId, tool_use_id: toolUseId, description, task_type: "local_bash", is_backgrounded: true });
     const startedAt = Date.now();
-    const runs = this.backgroundRuns;
-    void (runs ? new Promise<void>((resolve, reject) => {
-      abort.signal.addEventListener("abort", () => reject(new Error("stopped")), { once: true });
-      void runs().then(resolve);
-    }) : delay(ms * this.timeScale, abort.signal))
+    void (this.backgroundRuns ? unlessAborted(this.backgroundRuns(), abort.signal) : delay(ms * this.timeScale, abort.signal))
       .then(
         () => "completed" as const,
         () => "stopped" as const,
@@ -555,7 +552,8 @@ export class FakeRunner implements AgentRunner {
     // A briefing's context (see briefingContext) quotes other threads, whose words would set off triggers here.
     // After an automatic handoff, Nimis's seed comes ahead of the message itself (see continueConversation).
     const incoming = isNimisNote(text) && text.includes(HANDOFF_INCOMING) ? text.slice(text.lastIndexOf(HANDOFF_INCOMING) + HANDOFF_INCOMING.length) : text;
-    const lower = isNimisNote(incoming) ? "" : incoming.split(BRIEFING_CONTEXT_START)[0].toLowerCase();
+    // Paths of attached files are left out: a temporary folder's random name can hold a trigger word.
+    const lower = isNimisNote(incoming) ? "" : incoming.split(BRIEFING_CONTEXT_START)[0].replace(/^- \/.*$/gm, "").toLowerCase();
     // Except news that a thread it watches waits for approvals: it approves them, as a coordinator would.
     const approvals = isNimisNote(incoming) ? [...incoming.matchAll(/\(([\w-]+)\) is waiting for approval (\S+) to use/g)].map((m) => ({ threadId: m[1]!, approvalId: m[2]! })) : [];
     let steps = 1;
@@ -1226,6 +1224,15 @@ function completedOutput(outcome: AgentOutcome): Record<string, unknown> {
     totalToolUseCount: outcome.usage.tool_uses,
     totalDurationMs: outcome.usage.duration_ms,
   };
+}
+
+/** Resolves with `work`, or rejects once `signal` aborts. */
+function unlessAborted(work: Promise<void>, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(new Error("aborted"));
+    signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    work.then(resolve, reject);
+  });
 }
 
 /** Resolves after `ms`, or rejects once `signal` aborts. */

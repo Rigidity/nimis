@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { listenOnFreePort, lockFolder, portFree } from "./instance";
 
@@ -43,53 +44,48 @@ describe("data folder lock", () => {
     for (const child of children.splice(0)) child.kill("SIGKILL");
   });
 
-  // Locks the folder in a child process, printing "locked" or "refused", and keeps running until killed.
-  // Run with node directly rather than the tsx CLI, which runs the script in a child that a kill wouldn't reach.
-  // From the repo root, where `--import tsx` resolves (the test setup moves into a temporary folder).
-  const node = (script: string, ...args: string[]) =>
-    [process.execPath, ["--import", "tsx", script, ...args], { cwd: resolve(import.meta.dirname, "../..") }] as const;
-  function writeScript(): string {
-    const script = join(dir, "hold.mts");
-    writeFileSync(
-      script,
-      `import { lockFolder } from ${JSON.stringify(resolve(import.meta.dirname, "instance.ts"))};
-       const result = lockFolder(process.argv[2]);
-       console.log("lock" in result ? "locked" : "refused");
-       setInterval(() => {}, 1000); // Hold until killed.`,
-    );
-    return script;
+  /**
+   * A process that locks each folder it's sent and answers "locked" or "refused", holding what it locked
+   * until it's killed. Node runs the TypeScript itself: tsx would run it in a child that a kill wouldn't reach.
+   */
+  function locker() {
+    const script = `
+      const { lockFolder } = await import(${JSON.stringify(resolve(import.meta.dirname, "instance.ts"))});
+      const { createInterface } = await import("node:readline");
+      console.log("ready");
+      for await (const folder of createInterface({ input: process.stdin })) console.log("lock" in lockFolder(folder) ? "locked" : "refused");`;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["pipe", "pipe", "inherit"] });
+    children.push(child);
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    const answer = async () => (await lines.next()).value as string | undefined;
+    return { child, answer, lock: (folder: string) => child.stdin.write(folder + "\n") };
   }
 
   it("is free again once its holder is killed", async () => {
-    const data = join(dir, "data");
-    mkdirSync(data);
-    const child = spawn(...node(writeScript(), data));
-    children.push(child);
-    await new Promise<void>((r) => child.stdout.once("data", () => r()));
-    expect("owner" in lockFolder(data)).toBe(true);
+    const { child, answer, lock } = locker();
+    expect(await answer()).toBe("ready");
+    lock(dir);
+    expect(await answer()).toBe("locked");
+    expect("owner" in lockFolder(dir)).toBe(true);
     child.kill("SIGKILL");
     await new Promise((r) => child.once("exit", r));
-    const after = lockFolder(data);
+    const after = lockFolder(dir);
     expect("lock" in after).toBe(true);
     if ("lock" in after) after.lock.release();
   });
 
   it("goes to exactly one of several sandboxes starting at once", async () => {
-    const data = join(dir, "data");
-    mkdirSync(data);
-    const script = writeScript();
-    for (let trial = 0; trial < 3; trial++) {
-      const started = Array.from({ length: 6 }, () => spawn(...node(script, data)));
-      children.push(...started);
-      // Each prints once it knows; all keep running, so a slow starter can't find the lock already free.
-      const results = await Promise.all(
-        started.map((child) => new Promise<string>((r) => child.stdout.once("data", (d: Buffer) => r(d.toString().trim())))),
-      );
-      for (const child of started) child.kill("SIGKILL");
-      await Promise.all(started.map((child) => new Promise((r) => child.exitCode !== null ? r(null) : child.once("exit", r))));
-      expect(results.sort()).toEqual(["locked", "refused", "refused", "refused", "refused", "refused"]);
+    const lockers = Array.from({ length: 6 }, locker);
+    // Started already, so that they all go for each folder at the same moment.
+    expect(await Promise.all(lockers.map((l) => l.answer()))).toEqual(Array(6).fill("ready"));
+    for (let trial = 0; trial < 20; trial++) {
+      const data = join(dir, `data-${trial}`);
+      mkdirSync(data);
+      for (const l of lockers) l.lock(data);
+      const results = await Promise.all(lockers.map((l) => l.answer()));
+      expect(results.sort(), `trial ${trial}`).toEqual(["locked", "refused", "refused", "refused", "refused", "refused"]);
     }
-  }, 60_000);
+  });
 });
 
 describe("free port search", () => {

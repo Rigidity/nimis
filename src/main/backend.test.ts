@@ -2258,7 +2258,8 @@ describe("plan usage", () => {
     const { samples } = calibrationOf(t).five_hour;
     // Its first turn is held at an approval before it reports anything, as an API key session never does.
     const keyed = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local" });
-    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
+    // Naming it is plan usage of its own, which does hold one up.
+    await waitFor(() => t.backend.pendingApprovals().length === 1 && !t.backend.titlingThreads().length, "the approval request");
     t.backend.sendMessage(t.first.id, "hello again");
     await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the turn");
     expect(calibrationOf(t).five_hour.samples).toHaveLength(samples.length + 1);
@@ -2273,7 +2274,8 @@ describe("plan usage", () => {
     const t = await onPlan();
     // A second plan session, then held at an approval so its next turn stays in flight.
     const waiting = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
-    await waitFor(() => t.statusOf(waiting.id) === "idle", "its first turn");
+    // And named, which is plan usage of its own.
+    await waitFor(() => t.statusOf(waiting.id) === "idle" && !t.backend.titlingThreads().length, "its first turn");
     const { anchor, samples } = calibrationOf(t).five_hour;
     expect(anchor).not.toBeNull();
     t.backend.sendMessage(waiting.id, "use a tool");

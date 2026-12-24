@@ -35,9 +35,9 @@ function readOwner(dir: string): LockOwner {
 /**
  * Takes a data folder for this process, or returns who holds it.
  *
- * The lock is an exclusive SQLite transaction on `sandbox.lock`, held open until release. SQLite
- * takes it with an OS file lock, which the kernel drops when the process dies, so a crash or
- * `kill -9` can't leave a stale lock behind, and two sandboxes starting at once can't both get it.
+ * The lock is a SQLite write transaction on `sandbox.lock`, held open until release. SQLite takes it
+ * with an OS file lock, which the kernel drops when the process dies, so a crash or `kill -9` can't
+ * leave a stale lock behind, and two sandboxes starting at once can't both get it.
  * Who holds it goes in `sandbox.json` next to it, for the refusal message only.
  */
 export function lockFolder(dir: string): { lock: FolderLock } | { owner: LockOwner } {
@@ -45,10 +45,9 @@ export function lockFolder(dir: string): { lock: FolderLock } | { owner: LockOwn
   let db: DatabaseSync | undefined;
   try {
     db = new DatabaseSync(file);
-    // Without a busy timeout, sandboxes starting together can each see another's partial lock
-    // and all give up. With one they keep retrying, and the last still retrying when the others
-    // give up and close gets the lock. A folder that's really held is refused after a second or two.
-    db.exec("PRAGMA busy_timeout = 1000; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;");
+    // Not EXCLUSIVE, which also waits for every reader to leave: sandboxes starting together each count
+    // as one, so they could all wait for each other and all give up.
+    db.exec("BEGIN IMMEDIATE;");
   } catch (err) {
     db?.close();
     if ((err as { errcode?: number }).errcode === SQLITE_BUSY) return { owner: readOwner(dir) };
