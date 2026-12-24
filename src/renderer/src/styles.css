@@ -240,6 +240,21 @@
   }
 }
 
+/* A small control's touch area, made at least 32px without changing how it looks. The control must be positioned. */
+@utility touch-target {
+  @media (pointer: coarse) {
+    &::after {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: max(100%, 2rem);
+      height: max(100%, 2rem);
+      transform: translate(-50%, -50%);
+    }
+  }
+}
+
 /* Window dragging (Electron). `drag` areas move the window; controls inside them opt out. */
 @utility drag {
   -webkit-app-region: drag;

@@ -131,7 +131,7 @@ export function SchedulesView({
       )}
 
       {schedules?.length === 0 && editing === null && (
-        <Card className="items-center gap-2 py-10 text-center text-muted-foreground">
+        <Card className="items-center gap-2 px-4.5 py-10 text-center text-muted-foreground">
           <CalendarClock className="size-6" />
           <p className="max-w-90 text-sm">No schedules yet. A schedule can start a thread every weekday morning, or remind a thread to check on something tomorrow.</p>
         </Card>

@@ -46,6 +46,12 @@ it("shows each Codex difference on its pill until it clears", () => {
   expect(paired({ ...selected, activeSettings: selected }, true)).toContain("permission change applies next turn");
 });
 
+it("wraps the settings, and drops their arrows in a narrow composer, before cutting off a label", () => {
+  const html = local({ ...selected, activeSettings: selected });
+  expect(html).toMatch(/^<div class="[^"]*\bflex-wrap\b/);
+  expect(html.match(/<button[^>]*@max-md\/composer:\[&amp;&gt;svg:last-child\]:hidden/g)).toHaveLength(2);
+});
+
 it("keeps one Stop alongside a draft while the current sandbox still applies", () => {
   const buttons = (hasText: boolean, keepStop: boolean) => render(createElement(PromptInputProvider, {
     children: createElement(ComposerSend, { threadId: "t", busy: true, sending: false, canSend: true, hasText, keepStop }),

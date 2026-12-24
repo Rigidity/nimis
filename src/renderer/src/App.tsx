@@ -75,7 +75,7 @@ import { ChangeCounts } from "./ChangeCounts";
 import { ChangesPanel } from "./ChangesPanel";
 import { SideChatPanel } from "./SideChat";
 import { useTurnChanges } from "./turnChanges";
-import { type PanelChange, type PanelId, type PanelState, panelActionLabel, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelOpen, usePanelPlacement, useThreadTab } from "./panelLayout";
+import { browserOpenedItself, fitPanels, type PanelChange, type PanelId, panelActionLabel, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelOpen, usePanelPlacement, useThreadTab } from "./panelLayout";
 import { useChangeTotals } from "./changeTotals";
 import { defaultAssistantHome } from "./assistantHome";
 import { AssistantMemory } from "./AssistantMemory";
@@ -107,7 +107,7 @@ import { cleanupBlocked, cleanupText, dropPlace, EditLengths, HideDefault, MacRo
 import { OptionSelect } from "./OptionSelect";
 import { ProjectThreadDefaults } from "./ProjectThreadDefaults";
 import { useBackendState, useThreadEvents } from "./state";
-import { touchScreen, useNarrow } from "./narrow";
+import { touchScreen, useNarrow, useNoRoomBeside } from "./narrow";
 import { NewThread } from "./NewThread";
 import { useSwipeBack } from "./swipeBack";
 import { phoneBack } from "./phoneBack";
@@ -789,8 +789,8 @@ function ThreadTabs({ tabs, shown, onShow }: { tabs: ThreadTab[]; shown: ThreadT
       {tabs.map((t) => (
         <ToggleGroupItem key={t} value={t} className="h-7 gap-1.5 px-2.5 text-xs [&_svg]:size-3.5!" title={TAB_LABELS[t].label}>
           {TAB_LABELS[t].icon}
-          {/* Icons alone on a phone, to leave room for the buttons beside them. */}
-          <span className="max-md:sr-only">{TAB_LABELS[t].label}</span>
+          {/* Icons alone unless the view is wide, to leave room for the title and the buttons beside them. */}
+          <span className="@max-[900px]:sr-only">{TAB_LABELS[t].label}</span>
         </ToggleGroupItem>
       ))}
     </ToggleGroup>
@@ -868,7 +868,9 @@ const ThreadView = memo(function ThreadView({
     return { forkSeqs: new Set(seqs), latestForkPoint: seqs.at(-1) ?? null };
   }, [events, thread.provider, thread.assistant, thread.projectId]);
   const forkAt = useCallback((seq: number) => onFork(thread.projectId, thread.id, seq), [onFork, thread.projectId, thread.id]);
-  const narrow = useNarrow();
+  const root = useRef<HTMLDivElement>(null);
+  const noRoomBeside = useNoRoomBeside(root);
+  const narrow = noRoomBeside ?? false;
   const browser = useBrowserPanel(thread.id);
   const [changesOpen, setChangesOpen] = usePanelOpen("changes", thread.id);
   const changeTotals = useChangeTotals(thread.id);
@@ -882,18 +884,18 @@ const ThreadView = memo(function ThreadView({
   // Where Timeline renders the open sub-agent, once its panel is on screen.
   const [agentTargets, setAgentTargets] = useState<SubagentPanelTargets | null>(null);
   const [tab, setTab] = useThreadTab(thread.id);
-  // A phone has no room beside the chat, so there the panels always open in tabs.
-  const panelState: PanelState = {
+  // Without room beside the chat, as on a phone, the panels always open in tabs.
+  const panelState = fitPanels({
     changesOpen,
     browserOpen: browser.open,
     sideChatOpen,
     agentOpen: openAgent !== null,
-    changes: narrow ? "tab" : changesPlacement,
-    browser: narrow ? "tab" : browserPlacement,
-    sideChat: narrow ? "tab" : sideChatPlacement,
-    agent: narrow ? "tab" : agentPlacement,
+    changes: changesPlacement,
+    browser: browserPlacement,
+    sideChat: sideChatPlacement,
+    agent: agentPlacement,
     tab,
-  };
+  }, narrow);
   const turns = useTurnChanges(thread.id);
   // The replies it can be rolled back to, and the rollback it can undo: ones whose files are kept.
   const { rollbackSeqs, undoSeq } = useMemo(() => {
@@ -960,13 +962,13 @@ const ThreadView = memo(function ThreadView({
     apply(change);
   };
   const panels = panelLayout(panelState);
-  /** The panel on screen: beside the chat, or in place of it on its own tab. */
-  const panel = panels.shown === "chat" ? panels.side : panels.shown;
-  // The browser opening by itself (a page Claude opened) hides the changes beside the chat as
-  // opening it would, but leaves the chat on screen and the browser free to close with its page.
+  const measured = noRoomBeside !== null;
+  /** The panel on screen: beside the chat, or in place of it on its own tab. None until it's known which. */
+  const panel = !measured ? null : panels.shown === "chat" ? panels.side : panels.shown;
+  // Leaves the chat on screen, and the browser free to close with its page.
   useEffect(() => {
-    if (browser.open) apply({ changesOpen: showPanel(panelState, "browser", true).changesOpen });
-  }, [browser.open]);
+    if (browser.open) apply(browserOpenedItself(panelState, measured));
+  }, [measured, browser.open]);
   // A tab whose panel closed by itself (the page closed, even while the thread was off screen) is
   // forgotten, so it doesn't come back on screen when the panel reopens. Not before the browser's
   // state has loaded, when it only looks closed.
@@ -1093,10 +1095,10 @@ const ThreadView = memo(function ThreadView({
 
   return (
     // The browser panel, when open, takes a column beside the timeline and composer.
-    <div className="@container grid h-full min-h-0 grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_minmax(0,1fr)_auto]">
-      {/* On a phone the title gets a row of its own, with the tabs and buttons on the next. */}
-      <header className="drag col-span-2 flex items-center gap-4 border-b pt-9 pr-4 pb-3 pl-6 max-md:flex-wrap max-md:gap-1 max-md:pt-2 max-md:pr-2 max-md:pl-4">
-        <div className="flex min-w-0 flex-1 flex-col gap-1 max-md:mb-1 max-md:basis-full">
+    <div ref={root} className="@container grid h-full min-h-0 grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_minmax(0,1fr)_auto]">
+      {/* In a narrow view the title gets a row of its own, with the tabs and buttons on the next. */}
+      <header className={cn("drag col-span-2 flex items-center gap-4 border-b pt-9 pr-4 pb-3 pl-6 max-md:pt-2 max-md:pr-2 max-md:pl-4", narrow && "flex-wrap gap-1")}>
+        <div className={cn("flex min-w-0 flex-1 flex-col gap-1", narrow && "mb-1 basis-full")}>
           {renaming ? (
             <TitleInput thread={thread} onDone={() => setRenaming(false)} className="h-7 max-w-140 text-[15px] font-semibold" />
           ) : (
@@ -1111,7 +1113,7 @@ const ThreadView = memo(function ThreadView({
               </h1>
             </div>
           )}
-          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-muted-foreground [&_svg]:size-3.25 [&_svg]:shrink-0">
+          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-muted-foreground pointer-coarse:gap-y-2.5 [&_svg]:size-3.25 [&_svg]:shrink-0">
             <span
               className={cn("flex items-center gap-1.5 font-medium", INDICATOR_TEXT[indicator])}
               title={thread.status === "error" ? (thread.error ?? undefined) : undefined}
@@ -1133,7 +1135,7 @@ const ThreadView = memo(function ThreadView({
             )}
             {changeTotals && changeTotals.files > 0 && (
               <button
-                className="no-drag flex items-center gap-1.5 hover:text-foreground"
+                className="no-drag touch-target relative flex items-center gap-1.5 hover:text-foreground"
                 title={`${changeTotals.files} ${changeTotals.files === 1 ? "file" : "files"} changed since the branch started. Click to see the changes.`}
                 onClick={() => {
                   pickChanges("");
@@ -1635,7 +1637,7 @@ function ProjectSettings({
             <>
               Runs in each new worktree before Claude starts, through your login shell. Available:{" "}
               {SETUP_ENV.map((v) => (
-                <code key={v} className="mr-1 rounded border bg-muted px-1 font-mono text-[11px]">
+                <code key={v} className="mr-1 inline-block rounded border bg-muted px-1 font-mono text-[11px]">
                   {v}
                 </code>
               ))}

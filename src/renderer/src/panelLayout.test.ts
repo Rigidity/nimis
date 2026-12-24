@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type PanelAction, type PanelState, panelActionLabel, panelLayout, showPanel, togglePanel } from "./panelLayout";
+import { browserOpenedItself, fitPanels, type PanelAction, type PanelState, panelActionLabel, panelLayout, showPanel, togglePanel } from "./panelLayout";
 
 const closed: PanelState = { changesOpen: false, browserOpen: false, sideChatOpen: false, agentOpen: false, changes: "side", browser: "side", sideChat: "side", agent: "side", tab: "chat" };
 
@@ -103,5 +103,24 @@ describe("togglePanel", () => {
 describe("panelActionLabel", () => {
   it("names what the toggle does", () => {
     expect(["show", "hide", "go to tab"].map((a) => panelActionLabel(a as PanelAction, "browser"))).toEqual(["Show browser", "Hide browser", "Go to the browser tab"]);
+  });
+});
+
+describe("without room beside the chat", () => {
+  const open: PanelState = { ...closed, changesOpen: true, browserOpen: true, tab: "changes" };
+
+  it("puts every open panel in a tab, whatever the user chose", () => {
+    expect(panelLayout(fitPanels({ ...open, sideChatOpen: true, agentOpen: true }, true))).toEqual({ tabs: ["chat", "changes", "browser", "sideChat", "agent"], shown: "changes", side: null });
+    expect(fitPanels(open, false)).toEqual(open);
+  });
+
+  it("keeps the changes open when the browser is open too, as when coming back to the thread", () => {
+    // The first render, before the view is measured: they look like they're beside the chat.
+    expect(browserOpenedItself(fitPanels(open, false), false)).toEqual({});
+    expect(browserOpenedItself(fitPanels(open, true), true).changesOpen).toBeUndefined();
+  });
+
+  it("hides the changes under the browser where both are beside the chat, leaving the tab alone", () => {
+    expect(browserOpenedItself(fitPanels(open, false), true)).toEqual({ changesOpen: false });
   });
 });

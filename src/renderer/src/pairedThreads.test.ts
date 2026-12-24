@@ -576,6 +576,8 @@ it("renders the shared sidebar rows with the owning Mac's status and access", as
   expect(rows()).not.toContain('aria-label="Settle"'); // Background work still running.
   props.tasks = {};
   expect(rows()).toContain('aria-label="Settle"');
+  // It's see-through until the row is hovered, which a finger can't do, so a tap there mustn't settle.
+  expect(rows()).toMatch(/<div class="pointer-events-none [^"]*opacity-0 [^"]*group-hover\/row:pointer-events-auto[^"]*"><button[^>]*aria-label="Settle"/);
   thread.status = "running";
   props.live = { id: "t", status: "idle", attentionAt: null };
   expect(rows()).not.toContain('aria-label="Settle"');

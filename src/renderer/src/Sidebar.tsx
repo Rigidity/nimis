@@ -283,8 +283,9 @@ function SidebarThreadRow(props: {
       {action && (
         <div
           className={cn(
-            "absolute right-1 bottom-0.5 flex h-5.5 items-center opacity-0 transition-opacity group-hover/row:opacity-100 focus-within:opacity-100",
-            drag?.anyDragging && "pointer-events-none",
+            "pointer-events-none absolute right-1 bottom-0.5 flex h-5.5 items-center opacity-0 transition-opacity group-hover/row:opacity-100 focus-within:opacity-100",
+            // Only while it shows, which it never does for a finger: a tap there opens the thread.
+            !drag?.anyDragging && "group-hover/row:pointer-events-auto",
           )}
         >
           <IconButton label={action.label} onClick={action.onClick} className="size-6 [&_svg]:size-3.5!">
@@ -875,7 +876,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
               </Badge>
             )}
           </button>
-          <div className="flex pr-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 max-md:opacity-100">
+          <div className="flex pr-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 max-md:opacity-100 pointer-coarse:opacity-100">
             {!host && hasTasks(p) && <IconButton label="Project tasks" onClick={() => setView({ kind: "project-beads", projectId: p.id })} className="size-6">
               <ListChecks />
             </IconButton>}

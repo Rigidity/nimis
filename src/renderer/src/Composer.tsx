@@ -150,9 +150,10 @@ export const Composer = memo(function Composer({
             threadId={threadId} sessionId={sessionId} providers={[provider]} model={model} onModel={m => void setModel(threadId, m)}
             canClear={assistant && !busy} quoted={quotes.length > 0 || !!reply} disabled={!canSend} readOnly={guard.sending} />
         </PromptInputBody>
-        <PromptInputFooter className={conversing ? "max-md:flex-wrap max-md:[&>div:first-child]:min-w-16" : undefined}>
+        {/* The buttons take a second row when the settings' labels wouldn't fit beside them. */}
+        <PromptInputFooter className="@container/composer flex-wrap">
           <ComposerOptions model={model} activeSettings={activeSettings} permissionChange={permissionChange} provider={provider} threadId={threadId} permissionMode={permissionMode} effort={effort} />
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="ml-auto flex shrink-0 items-center gap-1">
             {readAloud && !conversing && <AutoReadButton />}
             {assistant && voice && <VoiceConversationControl threadId={threadId} busy={busy} waiting={waiting} readAloud={readAloud} disabled={!canSend} />}
             <VoiceInput assistant={assistant} enabled={voice && !conversing} disabled={!canSend || guard.sending} context={{ threadId }} onText={insertIntoDraft(textareaRef, draft, setDraft)} />

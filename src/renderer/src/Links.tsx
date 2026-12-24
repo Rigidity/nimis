@@ -155,7 +155,7 @@ function LinkChip({ link, repo }: { link: ThreadLink; repo: string | null }) {
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button
-            className="flex h-full items-center rounded-r-[5px] border-l px-0.5 text-muted-foreground/70 hover:bg-accent hover:text-foreground data-[state=open]:bg-accent"
+            className="flex h-full items-center rounded-r-[5px] border-l px-0.5 text-muted-foreground/70 hover:bg-accent hover:text-foreground pointer-coarse:px-2 data-[state=open]:bg-accent"
             aria-label={`${link.ref} options`}
           >
             <ChevronDown className="size-3!" />
@@ -275,7 +275,7 @@ function AddLink({ threadId }: { threadId: string }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button variant="ghost" size="icon-sm" className="no-drag size-5.5 text-muted-foreground" aria-label="Link an issue, PR or ticket" onClick={() => setOpen(true)}>
+        <Button variant="ghost" size="icon-sm" className="no-drag touch-target relative size-5.5 text-muted-foreground" aria-label="Link an issue, PR or ticket" onClick={() => setOpen(true)}>
           <Plus />
         </Button>
       </TooltipTrigger>
@@ -287,7 +287,7 @@ function AddLink({ threadId }: { threadId: string }) {
 /** The thread header's links, and the "+" to add one. */
 export function LinkChips({ threadId, links, repo }: { threadId: string; links: ThreadLink[]; repo: string | null }) {
   return (
-    <span className="flex flex-wrap items-center gap-1">
+    <span className="flex flex-wrap items-center gap-1 pointer-coarse:gap-1.5">
       {links.map((link) => (
         <LinkChip key={link.id} link={link} repo={repo} />
       ))}
