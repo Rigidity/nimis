@@ -35,11 +35,11 @@ An update can be cut off by a crash, a power cut or a forced logout. The updater
 
 Some updates still take two moves, with no app installed for a moment in between:
 
-- One run by an older version of Nimis, which includes the update that brings in the swap.
+- One started inside an older version of Nimis, or from an older checkout. That includes the update that brings in the swap, unless it's run from an updated checkout.
 - One that also changes the filename (`nimis.app` to `Nimis.app` or back).
 - One where macOS refuses the swap.
 
-If one of those is cut off at that moment, **nothing on the Mac repairs it by itself**, as there's no app left to open. Run either of these in a checkout with this version of the scripts. After an update run by an older version, clear its lock first (see below).
+If one of those is cut off at that moment, **nothing on the Mac repairs it by itself**, as there's no app left to open. Run either of these in a checkout with this version of the scripts. After an update that used the older scripts, clear its lock first (see below).
 
 - `npm run install:mac` puts the previous version back.
 - `npm run relaunch -- main` puts it back, then updates it.

@@ -199,7 +199,8 @@ function installer(t) {
       }
       if (cmd === "/usr/bin/plutil") return "com.rigidity.nimis";
       if (cmd === "/usr/bin/codesign" && args[0] === "--verify") {
-        if (existsSync(args.at(-1) + "/damaged")) throw Error("a sealed resource is missing or invalid");
+        // Only the deep check looks inside, not the signer's.
+        if (args.includes("--deep") && existsSync(args.at(-1) + "/damaged")) throw Error("a sealed resource is missing or invalid");
         return "";
       }
       if (cmd === "/usr/bin/codesign" && args[0] === "-d")
