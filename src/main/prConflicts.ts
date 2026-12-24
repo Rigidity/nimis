@@ -46,7 +46,7 @@ export interface PrConflictsHost {
   appendEvent(id: string, event: ThreadEvent): void;
   /** Tells the windows the thread changed. */
   emitThread(id: string): void;
-  /** Whether the thread is one that calls the user over at all. */
+  /** Whether the thread may call the user over: not if it's settled, snoozed or being deleted. */
   mayCallOver(thread: Thread): boolean;
   /** Calls the user over to the thread for its PR's conflict. */
   callOver(thread: Thread): void;
@@ -88,6 +88,7 @@ export class PrConflicts {
     if (on) await this.host.refreshLinks(threadId);
   }
 
+  /** Stops nimis having the PR's conflicts resolved, or allows it again. */
   pauseConflict(ref: string, paused = true): void {
     this.store.pauseConflict(ref, paused);
     this.conflictPaused(ref);
@@ -114,6 +115,10 @@ export class PrConflicts {
     if (implementers.length && implementers.every(owns)) this.pauseConflict(item.pr);
   }
 
+  /**
+   * Stops nimis having conflicts resolved for the thread, the workers it started and the PRs assigned to it.
+   * Unless the user asked for it (`direct`), only for assigned PRs that nobody else's workers implement.
+   */
   holdConflicts(id: string, direct: boolean): void {
     // A coordinator can reuse standalone workers. Only expand a hold
     // through its own notebook, never through another worker’s assignments.
@@ -121,6 +126,7 @@ export class PrConflicts {
     this.holdWorkerConflicts(id);
   }
 
+  /** Stops nimis having the thread, or any it started, resolve conflicts. */
   holdWorkerConflicts(id: string): void {
     for (const thread of [this.store.getThread(id), ...this.store.descendants(id).map(t => this.store.getThread(t.id))]) {
       if (!thread) continue;
@@ -131,6 +137,7 @@ export class PrConflicts {
     }
   }
 
+  /** Whether nimis has the thread resolve the PR's conflict, so nobody needs telling of it. */
   handlesConflict(t: Thread, link: ThreadLink): boolean {
     const settings = this.host.settings();
     const enabled = (thread: Thread) => thread.permissionMode !== "plan" && settings.providers.includes(thread.provider);
@@ -214,6 +221,10 @@ export class PrConflicts {
     if (this.store.finishConflict(id, !!retry)) this.host.emitThread(id);
   }
 
+  /**
+   * Starts a turn to resolve a conflict GitHub reported, if the thread and its coordinator are free for one.
+   * Pauses instead, and says so, if the checkout doesn't match the PR. `revision` is from before GitHub was asked.
+   */
   async checkConflict(snapshot: Thread, saved: ThreadLink, revision: number): Promise<void> {
     const { id } = snapshot;
     const ref = saved.ref;

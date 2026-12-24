@@ -61,9 +61,9 @@ export interface LinkStatusHost {
   now(): number;
   quitting(): boolean;
   deleting(id: string): boolean;
-  /** Saves the branch the thread's worktree is on. */
+  /** Saves the branch the thread's worktree is on, keeping `updatedAt` as it was. */
   setBranch(id: string, branch: string, updatedAt: number): void;
-  /** The branch git has checked out in the thread's worktree, if it's known. */
+  /** Tells worker reviews which branch the thread's worktree is on: null if it's detached, undefined if git doesn't list it. */
   checkedOut(id: string, branch: string | null | undefined): void;
   inTurn(id: string): boolean;
   /** Whether the thread's session has yet to answer a message. */
@@ -688,6 +688,7 @@ export class LinkStatus {
     void this.refreshLinks(worker.id);
   }
 
+  /** Whether a watcher on a linked desktop still waits for GitHub's first answer about the PR, or about its conflicts, since it was reopened. */
   pairedCatchingUp(worker: string, watcher: string, ref: string, conflict: boolean) {
     const pending = this.uncheckedSinceSettled.get(worker + ":" + watcher + ":paired");
     return pending?.has(ref) || (conflict && pending?.has("conflict:" + ref));

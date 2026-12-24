@@ -78,15 +78,12 @@ describe("a withheld private thread", () => {
     const links = (id: string) => store["db"].prepare("SELECT COUNT(*) AS n FROM thread_links WHERE thread_id = ?").get(id)?.n;
     // As if each thread's prompt, branch or tool call named the PR.
     const found = { ...githubLink("acme/widgets", "github-pr", 7), role: "reviewing" as const };
-    const internals = backend["threadLinks"] as unknown as {
-      detectLinks(id: string, detect: () => { links: typeof found[]; jiraSite: null }): void;
-      saveLinks(id: string, links: typeof found[], source: string): unknown[];
-    };
+    const internals = backend["threadLinks"];
     for (const x of [ordinary, hidden]) internals.detectLinks(x.id, () => ({ links: [found], jiraSite: null }));
     await waitFor(() => links(ordinary.id) === 1, "the ordinary thread's link");
     expect(internals.saveLinks(hidden.id, [found], "agent")).toEqual([]);
     // Nor does one teach Nimis its Jira site.
-    internals.detectLinks(hidden.id, () => ({ links: [], jiraSite: "acme.atlassian.net" } as never));
+    internals.detectLinks(hidden.id, () => ({ links: [], jiraSite: "acme.atlassian.net" }));
     expect(JSON.stringify(backend.getSettings())).not.toContain("acme.atlassian.net");
     await expect(backend.addLink(hidden.id, "https://github.com/acme/widgets/pull/7")).rejects.toThrow(/unavailable/);
     expect(links(hidden.id)).toBe(0);
