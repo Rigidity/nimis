@@ -3504,7 +3504,7 @@ describe("links", () => {
     const initial = new Promise<git.Remote[]>(resolve => { finish = resolve; });
     const probe = vi.spyOn(git, "listRemotes").mockReturnValueOnce(initial);
     const t = await makeProject().finally(() => probe.mockRestore());
-    const pending = t.backend["githubRepoLookups"].get(t.project.path);
+    const pending = t.backend["threadLinks"]["githubRepoLookups"].get(t.project.path);
     expect(pending).toBeDefined();
     sh(t.repo, "remote", "add", "origin", "git@github.com:acme/app.git");
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
@@ -3517,7 +3517,7 @@ describe("links", () => {
 
   it("uses a fresh remote for explicit links while a later thread is still looking it up", async () => {
     const t = await makeProject();
-    await t.backend["githubRepoLookups"].get(t.project.path);
+    await t.backend["threadLinks"]["githubRepoLookups"].get(t.project.path);
     const remotes = [{ name: "origin", url: "git@github.com:acme/app.git" }];
     let finish!: () => void;
     const pending = new Promise<git.Remote[]>(resolve => { finish = () => resolve(remotes); });
@@ -3605,7 +3605,7 @@ describe("link status and auto-settle", () => {
         ...Array.from(text.matchAll(/\b(?:issues?|prs?|fix(?:es)?)\s+(#\d+(?:\s*(?:,|and)\s*#\d+)*)/gi), (m) => m[1].match(/\d+/g)!.map((n) => `acme/app#${n}`)).flat(),
       ];
       const found = [...new Set(refs)].map((ref) => ({ ...githubLink(ref.split("#")[0], "github-issue", ref.split("#")[1]), role }) as FoundLink);
-      if (found.length) (t.backend as unknown as { saveLinks(id: string, found: FoundLink[], source: "auto"): void }).saveLinks(id, found, "auto");
+      if (found.length) t.backend["threadLinks"].saveLinks(id, found, "auto");
     };
     /** Starts a thread and waits for its first turn to end. */
     const start = async (prompt = "hello", workspace: "worktree" | "local" = "worktree", permissionMode: Thread["permissionMode"] = "bypassPermissions") => {

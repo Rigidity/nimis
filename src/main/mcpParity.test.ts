@@ -1194,7 +1194,7 @@ for (const path of ["server", "direct"] as const) {
     const start = (signal?: AbortSignal) => path === "direct" ? mcp.call("create_thread", args, { signal }) : tool.run(args, { signal });
     const count = t.backend.listThreads().length;
     const controller = new AbortController();
-    const lookup = vi.spyOn(t.backend as any, "lookUpGitHubRepo").mockImplementationOnce(async () => {
+    const lookup = vi.spyOn(t.backend["threadLinks"], "lookUpGitHubRepo").mockImplementationOnce(async () => {
       controller.abort();
       return null;
     });
@@ -1204,7 +1204,7 @@ for (const path of ["server", "direct"] as const) {
     } finally {
       lookup.mockRestore();
     }
-    const withdraw = vi.spyOn(t.backend as any, "lookUpGitHubRepo").mockImplementationOnce(async () => {
+    const withdraw = vi.spyOn(t.backend["threadLinks"], "lookUpGitHubRepo").mockImplementationOnce(async () => {
       t.backend.sendUserMessage(self, "stop");
       return null;
     });

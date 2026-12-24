@@ -263,6 +263,16 @@ export function parseLinkTarget(target: string, ctx: LinkContext): FoundLink | n
   return null;
 }
 
+/** What a target typed by hand links (see parseLinkTarget); throws, saying why, if it's none. */
+export function mustLinkTarget(target: string, ctx: LinkContext): FoundLink {
+  const found = parseLinkTarget(target, ctx);
+  if (found) return found;
+  if (!ctx.repo && /^#\d+$/.test(target.trim())) {
+    throw new Error(`This project has no GitHub remote to look up ${target.trim()} in. Use owner/repo${target.trim()} or the URL.`);
+  }
+  throw new Error(`"${target.trim()}" isn't a GitHub issue or PR, or a Jira ticket. Use a URL, owner/repo#12, #12 or a key like ABC-123.`);
+}
+
 /**
  * A Jira key in a thread's branch name, as "implementing". nimis names branches in lowercase, so a
  * key in any case counts if its project is one the user already has links to (`projects`, like

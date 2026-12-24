@@ -78,7 +78,7 @@ describe("a withheld private thread", () => {
     const links = (id: string) => store["db"].prepare("SELECT COUNT(*) AS n FROM thread_links WHERE thread_id = ?").get(id)?.n;
     // As if each thread's prompt, branch or tool call named the PR.
     const found = { ...githubLink("acme/widgets", "github-pr", 7), role: "reviewing" as const };
-    const internals = backend as unknown as {
+    const internals = backend["threadLinks"] as unknown as {
       detectLinks(id: string, detect: () => { links: typeof found[]; jiraSite: null }): void;
       saveLinks(id: string, links: typeof found[], source: string): unknown[];
     };

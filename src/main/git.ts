@@ -2,7 +2,7 @@ import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { constants, existsSync, realpathSync } from "node:fs";
 import { copyFile, lstat, mkdir, mkdtemp, open, readFile, readlink, realpath, rm, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { ChangeSection, ChangeTotals, FileChange, FileChangeStatus } from "@shared/types";
@@ -588,6 +588,14 @@ export function realPath(path: string): string {
   } catch {
     return path;
   }
+}
+
+/**
+ * A path to compare worktrees by: its folder with symlinks resolved, as git lists worktrees, even once
+ * the worktree itself is gone (when realPath can't resolve it).
+ */
+export function diskPathKey(path: string): string {
+  return join(realPath(dirname(path)), basename(path));
 }
 
 /**

@@ -288,7 +288,7 @@ export class Settling {
   }
 
   /**
-   * Settles a thread one of whose PRs was seen being merged or closed (see saveLinks), if every PR
+   * Settles a thread one of whose PRs was seen being merged or closed (see ThreadLinks.saveLinks), if every PR
    * it's implementing is now merged or closed (PRs it's only reviewing don't count), automatic settling
    * is on for it (see autoSettles), and it's idle, with a last turn
    * that neither failed nor was stopped. A busy thread, or one with messages still queued for it,
