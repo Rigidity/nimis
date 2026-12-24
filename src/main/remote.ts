@@ -91,6 +91,8 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   projectBeads: "id",
   projectBead: "id",
   editBead: "id",
+  projectIssues: "id",
+  projectIssue: "id",
   beadSetup: "id",
   initializeBeads: "id",
   beadSyncStatus: "id",

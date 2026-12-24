@@ -23,7 +23,7 @@ In **Settings → Appearance → Timeline**, use the **Tool calls** dropdown to 
 
 - **Claude Code and Codex threads**, each in a fresh worktree or your existing checkout, with its own model, effort and permission mode. Continue an idle thread on the other provider, or roll its files and conversation back to an earlier turn. [Import a session](docs/conversations.md#importing-a-claude-code-session) you started in a terminal. Ask about a running thread in a side chat that never adds to it.
 - **A Changes panel and a built-in browser** in every thread, for reviewing the diff (the whole branch's, or [one turn's](docs/turn-changes.md)) and trying out a local web app.
-- **GitHub and Jira links.** Threads track their pull requests and tickets, can watch CI and reviews, and can resolve base conflicts automatically.
+- **GitHub and Jira links.** Start threads from a project's GitHub issues. Threads track their pull requests and tickets, can watch CI and reviews, and can resolve base conflicts automatically.
 - **An assistant** that hands work to other threads, follows it until the PR is merged, remembers notes and preferences, and can send morning and evening briefings.
 - **Schedules** for one-off and recurring prompts.
 - **Phone access and voice.** Use Nimis from a paired phone, get notifications through [ntfy](https://ntfy.sh), and talk to the assistant hands-free. Speech-to-text and text-to-speech run on the computer (whisper.cpp and Kokoro) once you turn them on in **Settings → Voice**.
@@ -66,7 +66,7 @@ The [documentation index](docs/README.md) lists every page:
 - [Conversations](docs/conversations.md): importing terminal sessions, switching providers, rolling back, side chats and threads without a project
 - [The assistant](docs/assistant.md): memory, preferences, handoffs, briefings, GitHub updates and wake-up alarms
 - [Voice](docs/voice.md): hands-free conversations, read aloud and Even G2 glasses
-- [Pull requests, issues and watches](docs/github.md): links, Commit & PR, re-reviews, conflict resolution, attention modes and snoozing
+- [Pull requests, issues and watches](docs/github.md): links, starting threads from issues, Commit & PR, re-reviews, conflict resolution, attention modes and snoozing
 - [Linked computers](docs/linked-devices.md)
 - [Beads tasks](docs/beads.md)
 - [Installing on macOS](docs/install-macos.md): signing, installing, updating and rollback

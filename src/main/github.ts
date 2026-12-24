@@ -7,6 +7,8 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import type { BranchPr, ChecksState, FailedCheck, GitHubState, PrStatus, ReviewState } from "@shared/types";
 import { findCommand } from "./commands";
+import type { Issue, IssuePage } from "@shared/issues";
+import { buildIssueQuery, buildIssuesQuery, type IssuesQuery, parseIssue, parseIssues } from "./githubIssues";
 import { githubFields } from "./links";
 
 export interface GitHubItem {
@@ -16,6 +18,12 @@ export interface GitHubItem {
   state: GitHubState;
   /** A PR's checks and reviews: set while it's open or a draft, null once it's merged or closed, left out for an issue. */
   pr?: PrStatus | null;
+}
+
+/** What's left of the gh user's GraphQL rate limit, and when it resets (ms since the epoch). */
+export interface Quota {
+  remaining: number;
+  resetAt: number;
 }
 
 /** What to ask about one repository ("owner/repo"). */
@@ -59,6 +67,9 @@ export interface GitHub {
   branchPr?(cwd: string, branch: string, owner: string | null, signal: AbortSignal): Promise<BranchPr | null>;
   /** Opens a PR from `pr.head` and resolves with what gh printed, the new PR's URL last. Rejects with gh's whole complaint. */
   createPr?(cwd: string, pr: NewPr, signal: AbortSignal): Promise<string>;
+  /** A page of a repository's issues, and one with its text (see githubIssues.ts). Reject like query. */
+  issues?(query: IssuesQuery, signal: AbortSignal): Promise<Omit<IssuePage, "checkedAt"> & { rateLimit?: Quota }>;
+  issue?(repo: string, number: number, signal: AbortSignal): Promise<{ issue: Issue; rateLimit?: Quota }>;
 }
 
 /** A PR to open from a pushed branch. */
@@ -245,6 +256,25 @@ export class GitHubAsker {
     }
   }
 
+  /**
+   * A look the user is waiting for: rejects with the reason instead of going quiet. It asks even while
+   * the others are paused for gh, since the user may just have fixed it, but not once the limit is used up.
+   */
+  async lookUp<T extends { rateLimit?: Quota }>(ask: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    if (this.quota?.remaining === 0 && this.now() < this.quota.resetAt) {
+      throw new Error("API rate limit exceeded.");
+    }
+    try {
+      const answer = await ask(this.abort.signal);
+      if (answer.rateLimit) this.noteQuota(answer.rateLimit);
+      this.unavailableUntil = 0;
+      return answer;
+    } catch (err) {
+      if (err instanceof GitHubUnavailable) this.unavailableUntil = this.now() + UNAVAILABLE_MS;
+      throw err;
+    }
+  }
+
   /** Whether the last activity check failed, so the next failure isn't logged again. */
   private activityFailing = false;
 
@@ -325,7 +355,7 @@ const FAILED_CONCLUSIONS = new Set(["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION
 const SUMMARY_MAX = 300;
 
 const text = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
-const nodesOf = (v: unknown): Node[] => {
+export const nodesOf = (v: unknown): Node[] => {
   const nodes = (v as { nodes?: unknown } | null | undefined)?.nodes;
   return Array.isArray(nodes) ? nodes.filter((n): n is Node => !!n && typeof n === "object") : [];
 };
@@ -426,7 +456,7 @@ function prTarget(node: Node): Pick<PrStatus, "target"> {
 }
 
 /** gh's output as JSON. */
-function parseJson<T>(output: string): T {
+export function parseJson<T>(output: string): T {
   try {
     return JSON.parse(output) as T;
   } catch {
@@ -435,7 +465,7 @@ function parseJson<T>(output: string): T {
 }
 
 /** What GitHub said is left of the rate limit, from an answer's `rateLimit { remaining resetAt }`. */
-function rateLimitOf(limit: { remaining?: unknown; resetAt?: unknown } | null | undefined): { remaining: number; resetAt: number } | undefined {
+export function rateLimitOf(limit: { remaining?: unknown; resetAt?: unknown } | null | undefined): { remaining: number; resetAt: number } | undefined {
   const resetAt = typeof limit?.resetAt === "string" ? Date.parse(limit.resetAt) : NaN;
   return typeof limit?.remaining === "number" && Number.isFinite(resetAt) ? { remaining: limit.remaining, resetAt } : undefined;
 }
@@ -684,6 +714,14 @@ export class GhCli implements GitHub {
 
   async activity(q: ActivityQuery, signal: AbortSignal): Promise<ActivityAnswer> {
     return parseActivity(q, await this.graphql(buildActivityQuery(q), homedir(), signal));
+  }
+
+  async issues(q: IssuesQuery, signal: AbortSignal) {
+    return parseIssues(q, await this.graphql(buildIssuesQuery(q), homedir(), signal));
+  }
+
+  async issue(repo: string, number: number, signal: AbortSignal) {
+    return parseIssue(repo, number, await this.graphql(buildIssueQuery(repo, number), homedir(), signal));
   }
 
   async branchPr(cwd: string, branch: string, owner: string | null, signal: AbortSignal): Promise<BranchPr | null> {
