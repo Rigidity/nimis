@@ -2,14 +2,14 @@
 // Everything is created under the OS temp folder and never touches the user's own data.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { vi } from "vitest";
 import { NO_PROJECT, type BackendEvent, type Thread } from "@shared/types";
 import { Backend, type BackendOptions } from "../main/backend";
-import { MIGRATIONS, Store } from "../main/db";
+import { migrationHash, MIGRATIONS, Store } from "../main/db";
 import { FakeRunner, type FakeRunnerOptions, readFakeTranscript, forkFakeSession } from "../sandbox/fakeRunner";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { fakeAskSide } from "../sandbox/fakeSideChat";
@@ -38,6 +38,26 @@ export function tempDir(): string {
   return dir;
 }
 
+const runRoot = tmpdir();
+
+/**
+ * What `make` puts at the path it's given, made once per run and then copied: every test file needs
+ * the same few, and a copy takes a fraction of the time. Workers that make one at once each make
+ * their own, and the first to finish is the one that's kept.
+ */
+function template(name: string, make: (path: string) => void): string {
+  const path = join(runRoot, "templates-" + name);
+  if (existsSync(path)) return path;
+  const made = join(tempDir(), name);
+  make(made);
+  try {
+    renameSync(made, path);
+  } catch (err) {
+    if (!existsSync(path)) throw err;
+  }
+  return path;
+}
+
 /** Whether Nimis's folder guards tell names that differ only in case apart here: on Linux, with a case-sensitive temp folder. */
 export const guardsTellCaseApart = process.platform === "linux" && !existsSync(join(tmpdir(), basename(tempDir()).toUpperCase()));
 
@@ -60,16 +80,39 @@ export async function removeTempDirs(): Promise<void> {
   }
 }
 
+/** The backends makeBackend made in this file. */
+const backends: Backend[] = [];
+
+/**
+ * Stops the backends a test file left running, and waits for the git commands they were in the middle
+ * of. Those would still be writing to the file's folders while removeTempDirs() deletes them. Called
+ * after each test file (see setup.ts).
+ */
+export async function stopBackends(): Promise<void> {
+  await Promise.all(backends.splice(0).map(async (backend) => {
+    try {
+      if (!backend["quitting"]) await backend.shutdown();
+    } catch {
+      // The test closed its database.
+    }
+    await Promise.all([backend["turns"].idle(), backend["changes"].idle()]);
+  }));
+}
+
 export function sh(cwd: string, ...args: string[]): string {
   return execFileSync("git", [...identity, ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
 /** A repository with one commit on `main`. */
 export function makeRepo(path: string): string {
-  execFileSync("git", ["init", "-q", "-b", "main", path]);
-  writeFileSync(join(path, "README.md"), "hi\n");
-  sh(path, "add", ".");
-  sh(path, "commit", "-qm", "Initial commit");
+  cpSync(template("repo", (repo) => {
+    execFileSync("git", ["init", "-q", "-b", "main", repo]);
+    const hooks = join(repo, ".git/hooks");
+    for (const sample of readdirSync(hooks)) rmSync(join(hooks, sample));
+    writeFileSync(join(repo, "README.md"), "hi\n");
+    sh(repo, "add", ".");
+    sh(repo, "commit", "-qm", "Initial commit");
+  }), path, { recursive: true });
   return path;
 }
 
@@ -136,12 +179,53 @@ export function isAlive(pid: number): boolean {
   }
 }
 
+/** What each waitFor in progress does to check again. */
+const waiting = new Set<() => void>();
+let lookingSoon = false;
+
+/** Has every waitFor check again once the backend is done with the change it's in the middle of. */
+function lookSoon(): void {
+  if (lookingSoon || !waiting.size) return;
+  lookingSoon = true;
+  queueMicrotask(() => {
+    lookingSoon = false;
+    for (const look of [...waiting]) look();
+  });
+}
+
+/**
+ * Resolves once `check` is true. It's checked every 20 ms and after every event a test backend emits, so
+ * a state that lasts less than that (a turn between two others, say) isn't missed, however busy the
+ * machine. The test carries on before any timer fires, with the state still as it was.
+ */
 export async function waitFor(check: () => boolean, what: string, timeoutMs = 10_000): Promise<void> {
-  const start = Date.now();
-  while (!check()) {
-    if (Date.now() - start > timeoutMs) throw new Error(`Timed out waiting for ${what}`);
-    await new Promise((r) => setTimeout(r, 20));
-  }
+  if (check()) return;
+  await new Promise<void>((resolve, reject) => {
+    const start = Date.now();
+    const settle = (error?: unknown) => {
+      clearInterval(timer);
+      waiting.delete(look);
+      if (error) reject(error);
+      else resolve();
+    };
+    const look = () => {
+      try {
+        if (check()) settle();
+        else if (Date.now() - start > timeoutMs) settle(new Error(`Timed out waiting for ${what}`));
+      } catch (err) {
+        settle(err);
+      }
+    };
+    const timer = setInterval(look, 20);
+    waiting.add(look);
+  });
+}
+
+/** Where a new test database goes, with every migration run already unless there's a database there. */
+export function newDatabase(dir: string): string {
+  const file = join(dir, "nimis.db");
+  if (!existsSync(file)) copyFileSync(template(`${migrationHash(MIGRATIONS.join())}.db`, (path) => new Store(path)["db"].close()), file);
+  return file;
 }
 
 /** Runs only the permission upgrade again on an up-to-date database, as if its threads predated it. */
@@ -182,7 +266,7 @@ export interface BackendTestOptions {
 export async function makeBackend(dir: string, options: BackendTestOptions = {}) {
   const titler = options.titler ?? new FakeTitler({ timeScale: 0.02, costUsd: 0 });
   const github = options.github ?? new FakeGitHub();
-  const store = new Store(join(dir, "nimis.db"));
+  const store = new Store(newDatabase(dir));
   const events: BackendEvent[] = [];
   /** The thread each session was started for, as the runner saw it (cwd, session id, mode). */
   const runnerThreads: Thread[] = [];
@@ -193,6 +277,7 @@ export async function makeBackend(dir: string, options: BackendTestOptions = {})
   const backend = new Backend(store, (e) => {
     events.push(e);
     options.onEvent?.(e);
+    lookSoon();
   }, (thread, hooks) => {
     runnerThreads.push(thread);
     if (options.runner) {
@@ -204,6 +289,7 @@ export async function makeBackend(dir: string, options: BackendTestOptions = {})
     runners.push(runner);
     return runner;
   }, titler, github, { readTranscript: readFakeTranscript, forkSession: forkFakeSession, askSide: fakeAskSide(0.02), resumeGapMs: 10, githubPollIntervalMs: 0, devServerPollMs: 0, countChangesOnStart: false, changesDelayMs: 20, imagesDir: join(dir, "images"), clones: { env: githubRemotes(dir).env }, ...options.backend });
+  backends.push(backend);
   await backend.updateSettings({ worktreesDir: join(dir, "worktrees"), branchPrefix: "test/" });
   return {
     store,
