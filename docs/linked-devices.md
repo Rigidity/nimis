@@ -56,7 +56,7 @@ Click a linked computer's thread to open it. You can read its whole history, sen
 - **Start one** with the **+** beside a project in that computer's section, or choose the computer under **Run on**. Check **Run on** first: the new-thread page can open on the computer you last used for that repository. The thread uses the project's defaults on that computer, or else that computer's own.
 - **Send:** **Queue** waits for the current work to finish, **Steer** adds to it, and **Stop** ends the turn and pauses the queue. If Codex can't take a message mid-turn, it can start another turn with it there.
 - **Changes** shows the files as they are on that computer. Choose **Refresh changes** to check again. It can also show [one turn's changes](turn-changes.md).
-- **Unsent text** is kept until you quit Nimis on this computer or the link is removed. The other computer restarting doesn't clear it.
+- **Unsent text** is kept until you close the Nimis window, quit Nimis on this computer or the link is removed. The other computer restarting doesn't clear it.
 
 **Nothing you do there runs here instead.** If the computer is offline, you can't send, approve or stop anything on it, and Nimis doesn't save it for later. The exceptions are **Cancel work** under **Desktop work** and dismissed notifications, which are passed on when it's back.
 
