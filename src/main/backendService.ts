@@ -41,6 +41,8 @@ export interface BackendConfig {
   rendererUrl: string | null;
   /** The relaunch this app was started for, if a thread asked for one (launchedFor, from the main process's environment). */
   launchedFor: { id: string; fellBack: boolean } | null;
+  /** When this app was started, if that was because an update failed (fellBackAt). */
+  fellBackAt: number | null;
   /** The built UI, served to paired devices when there's no dev server. */
   rendererDir: string;
 }
@@ -180,6 +182,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
     quit: () => main.quit(),
     appPid: config.mainPid,
     launchedFor: config.launchedFor,
+    fellBackAt: config.fellBackAt,
     // Its UI comes from electron-vite's dev server, which goes when it quits.
     cannotRestart: config.rendererUrl ? "Nimis is running from `npm run dev`, so it can't start itself again as it is. Restart `npm run dev` instead, or relaunch into a branch." : undefined,
   });

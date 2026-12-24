@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_READ_ALOUD_VOICE, NO_PROJECT, type BackendEvent, type Project, type RemoteAccessState, type Thread } from "@shared/types";
 import { call, events as pairedEvents, freePort, pair } from "../test/pairedClient";
 import type { Store } from "./db";
-import { withhold, makeRepo, tempDir, waitFor } from "../test/helpers";
+import { withhold, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeRunner, readFakeTranscript } from "../sandbox/fakeRunner";
 import { FakeTitler } from "../sandbox/fakeTitler";
@@ -39,7 +39,7 @@ function start(wrap: (backend: Backend) => void = () => {}, rendererUrl: string 
     browser,
   };
   const service: BackendService = startBackend(
-    { userData: dir, appPath: dir, runRoot: join(dir, "run"), mainPid: 4242, rendererUrl, rendererDir: dir, launchedFor: null },
+    { userData: dir, appPath: dir, runRoot: join(dir, "run"), mainPid: 4242, rendererUrl, rendererDir: dir, launchedFor: null, fellBackAt: 1234 },
     main,
     (store, emit, options) => {
       db = store;
@@ -104,6 +104,13 @@ describe("the backend service", () => {
     } finally {
       for (const spy of [fetched, installed, speak]) spy.mockRestore();
     }
+  });
+
+  it("tells a window that Nimis is running because an update failed", async () => {
+    const t = start();
+    makeRepo(t.dir);
+    sh(t.dir, "remote", "add", "origin", "https://example.com/nimis.git");
+    expect(await t.service.handlers.relaunchInfo()).toMatchObject({ state: { status: "idle" }, fellBackAt: 1234 });
   });
 
   it("sends a window every event until it goes", async () => {

@@ -125,15 +125,19 @@ export function cleanEnv(): NodeJS.ProcessEnv {
 /**
  * What the launcher tells the app it starts (see launchWhenExited), in the environment: the id of
  * the relaunch a thread asked for, that the launcher is waiting for the app to come up, and that the
- * app is the one started again because the new one didn't.
+ * app is the one started again because the new one didn't, with whether that was another version
+ * (an update) rather than a restart of the same one.
  */
-export const LAUNCH_ENV = { id: "NIMIS_LAUNCH_ID", watched: "NIMIS_LAUNCH_WATCHED", fellBack: "NIMIS_LAUNCH_FELL_BACK" } as const;
+export const LAUNCH_ENV = { id: "NIMIS_LAUNCH_ID", watched: "NIMIS_LAUNCH_WATCHED", fellBack: "NIMIS_LAUNCH_FELL_BACK", failedUpdate: "NIMIS_LAUNCH_FAILED_UPDATE" } as const;
 
 /** The relaunch this app was started for, from LAUNCH_ENV, or null. */
 export function launchedFor(env: NodeJS.ProcessEnv): { id: string; fellBack: boolean } | null {
   const id = env[LAUNCH_ENV.id];
   return id ? { id, fellBack: env[LAUNCH_ENV.fellBack] === "1" } : null;
 }
+
+/** `now` if the launcher started this app again because an update failed, whoever asked for it; else null. */
+export const fellBackAt = (env: NodeJS.ProcessEnv, now = Date.now()): number | null => (env[LAUNCH_ENV.failedUpdate] === "1" ? now : null);
 
 /** Runs a command through the user's login shell, like setup scripts, so npm is on PATH even for an app started from Finder. */
 export const loginShell: CommandRunner = (command, cwd, onLine) =>
@@ -535,6 +539,7 @@ kill "$child" 2>/dev/null
 n=0
 while alive "$child" && [ "$n" -lt "$7" ]; do sleep 0.2; n=$((n + 1)); done
 kill -9 "$child" 2>/dev/null
+[ "$2" = "$5" ] || export ${LAUNCH_ENV.failedUpdate}=1
 ${LAUNCH_ENV.fellBack}=1 exec "$4" "$5"
 `;
 
@@ -833,6 +838,8 @@ export interface RelauncherOptions {
   verify?: (built: BuiltApp) => Promise<void>;
   /** The relaunch this app was started for, if a thread asked for one (see launchedFor). */
   launchedFor?: { id: string; fellBack: boolean } | null;
+  /** When this app was started, if that was because an update failed (see fellBackAt). */
+  fellBackAt?: number | null;
   describeWorktree?: (path: string) => Promise<LocalCheckout>;
 }
 
@@ -910,7 +917,7 @@ export class Relauncher {
   /** What the app is running and how the build is going, or null if the app isn't running from a git checkout. */
   async info(): Promise<RelaunchInfo | null> {
     const running = await describeCheckout(this.o.root, this.o.running);
-    return running && { running: { branch: running.branch, commit: running.commit }, state: this.state };
+    return running && { running: { branch: running.branch, commit: running.commit }, state: this.state, ...(this.o.fellBackAt ? { fellBackAt: this.o.fellBackAt } : {}) };
   }
 
   /** Starts building `branch`; resolves once it has started. */
