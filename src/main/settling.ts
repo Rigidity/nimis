@@ -10,6 +10,7 @@ export interface SettlingHost {
   settings(): Settings;
   schedules(): Schedule[];
   now(): number;
+  quitting(): boolean;
   deleting(id: string): boolean;
   /** Whether the thread's worktree is being removed. */
   freeing(id: string): boolean;
@@ -63,16 +64,29 @@ export class Settling {
   private afterTurn = new Set<string>();
   /**
    * Threads one of whose PRs was seen being merged or closed, waiting to be settled (see autoSettle):
-   * usually just until their turn ends.
+   * usually just until their turn ends. Kept across restarts, as that is only seen once.
    */
-  private waiting = new Set<string>();
+  private waiting: Set<string>;
   private onWake: Set<string>;
 
   constructor(
-    private store: Pick<Store, "getThread" | "getValue" | "listQueue" | "saveLink" | "setSetting" | "watching">,
+    private store: Pick<Store, "getThread" | "getValue" | "lastTurnSucceeded" | "listQueue" | "saveLink" | "setSetting" | "watching">,
     private host: SettlingHost,
   ) {
+    this.waiting = new Set(store.getValue<string[]>("settleWaiting") ?? []);
     this.onWake = new Set(store.getValue<string[]>("settleOnWake") ?? []);
+    // A closed PR can have been reopened since, so GitHub is asked again first, as after a snooze.
+    for (const id of this.waiting) {
+      if (store.getThread(id)?.links.some(l => l.role === "implementing" && l.kind === "github-pr" && l.state === "closed")) {
+        this.waiting.delete(id);
+        this.onWake.add(id);
+      }
+    }
+  }
+
+  private save(): void {
+    this.store.setSetting("settleWaiting", [...this.waiting]);
+    this.store.setSetting("settleOnWake", [...this.onWake]);
   }
 
   /** Whether the thread settles once its turn ends, as its agent asked. */
@@ -85,7 +99,10 @@ export class Settling {
     return this.afterTurn.has(threadId) || this.waiting.has(threadId);
   }
 
-  /** Threads one of whose PRs was merged or closed during their snooze: whether to settle them is checked again once they wake. */
+  /**
+   * Threads one of whose PRs was merged or closed during their snooze, or closed before a restart: whether to settle
+   * them is checked again once they're awake.
+   */
   get settlingOnWake(): ReadonlySet<string> {
     return this.onWake;
   }
@@ -93,6 +110,7 @@ export class Settling {
   /** One of the thread's PRs was seen being merged or closed. */
   prDone(threadId: string): void {
     this.waiting.add(threadId);
+    this.save();
     this.autoSettle(threadId);
   }
 
@@ -109,8 +127,8 @@ export class Settling {
       const closed = t.links.filter(l => l.role === "implementing" && l.kind === "github-pr" && l.state === "closed");
       if (closed.every(l => refreshed.has("closed:" + l.id))) {
         this.onWake.delete(id);
-        this.store.setSetting("settleOnWake", [...this.onWake]);
         this.waiting.add(id);
+        this.save();
       }
     }
   }
@@ -124,8 +142,10 @@ export class Settling {
 
   /** Forgets that the thread was to settle for its merged PRs, now or once it wakes. */
   clear(threadId: string): void {
-    this.waiting.delete(threadId);
-    if (this.onWake.delete(threadId)) this.store.setSetting("settleOnWake", [...this.onWake]);
+    // Quitting ends every session, but the turns it cuts off can be resumed at the next start.
+    if (this.host.quitting()) return;
+    const waited = this.waiting.delete(threadId);
+    if (this.onWake.delete(threadId) || waited) this.save();
   }
 
   private outstanding(thread: Thread): boolean {
@@ -296,7 +316,8 @@ export class Settling {
    * in turn.
    */
   autoSettle(threadId: string): void {
-    if (!this.waiting.has(threadId)) return;
+    // A quit ends the thread's work without it being done.
+    if (!this.waiting.has(threadId) || this.host.quitting()) return;
     const thread = this.store.getThread(threadId);
     const prs = thread?.links.filter((l) => l.kind === "github-pr" && l.role === "implementing") ?? [];
     if (!thread || thread.settledAt !== null || this.host.deleting(threadId) || !autoSettles(thread, this.host.settings()) || !prs.length || !prs.every((l) => DONE_STATES.has(l.state))) {
@@ -306,7 +327,7 @@ export class Settling {
     if (thread.snoozedUntil !== null) {
       this.waiting.delete(threadId);
       this.onWake.add(threadId);
-      this.store.setSetting("settleOnWake", [...this.onWake]);
+      this.save();
       return;
     }
     // Queued messages are work the user still wants done, even while the queue waits (paused, or held in an editor).
@@ -318,7 +339,8 @@ export class Settling {
     if (this.host.activeWork(thread)) return;
     this.clear(threadId);
     // A failed or stopped turn needs a look, whatever happened to the PRs meanwhile.
-    if (thread.status === "error" || this.host.turnStopped(threadId)) return;
+    // After a restart, only its events still say so.
+    if (thread.status === "error" || this.host.turnStopped(threadId) || !this.store.lastTurnSucceeded(threadId)) return;
     this.host.appendEvent(threadId, { kind: "auto-settled", links: prs });
     this.settleQuietly(threadId);
   }

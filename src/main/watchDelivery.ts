@@ -153,7 +153,7 @@ export class WatchDelivery {
   private watchNews = new Map<string, WatchBatch>();
 
   constructor(
-    private store: Pick<Store, "dequeue" | "enqueue" | "finalReply" | "getAssistantThread" | "getQueued" | "getThread" | "getValue" | "lastSuccessfulEnd" | "listMessageEvents" | "listQueue" | "setQueuedOrigin" | "setSetting" | "snoozedRefs" | "updateQueuedMessage" | "watchersOf" | "watching">,
+    private store: Pick<Store, "dequeue" | "enqueue" | "finalReply" | "getAssistantThread" | "getQueued" | "getThread" | "getValue" | "inputsSince" | "lastSuccessfulEnd" | "listMessageEvents" | "listQueue" | "setQueuedOrigin" | "setSetting" | "snoozedRefs" | "updateQueuedMessage" | "watchersOf" | "watching">,
     private host: WatchDeliveryHost,
   ) {}
 
@@ -332,6 +332,12 @@ export class WatchDelivery {
     if (keep.length !== this.heldNews.length) this.saveHeld(keep);
   }
 
+  /** Whether the thread was sent anything after `seq`, all of it by the user. */
+  private onlyUserSince(threadId: string, seq: number | undefined): boolean {
+    const inputs = seq === undefined ? [] : this.store.inputsSince(threadId, seq);
+    return !!inputs?.length && inputs.every((e) => e.fromUser || e.directEdit);
+  }
+
   // Wait for an actual response on open PRs. A cached head or a conflict
   // carried forward through an unknown GitHub answer cannot release a report.
   releaseNews(fresh = new Set<string>()): void {
@@ -370,8 +376,11 @@ export class WatchDelivery {
         const watch = subscriptions.get(watcher)!.find(w => w.threadId === worker);
         if (!watch?.events.includes(event) || (status && watch.verbosePr && watch.verbosePr !== ref)) continue;
         if (source === "turn") {
-          if (this.host.inTurn(worker) || isBusy(t.status) || row.seq !== this.store.listMessageEvents(worker, 1)[0]?.seq) continue;
-          if ((event === "failed") !== (t.status === "error")) continue;
+          // An assistant isn't told of the user's own turns, so no later report replaces this one.
+          if (!recipient.assistant || !this.onlyUserSince(worker, row.seq)) {
+            if (this.host.inTurn(worker) || isBusy(t.status) || row.seq !== this.store.listMessageEvents(worker, 1)[0]?.seq) continue;
+            if ((event === "failed") !== (t.status === "error")) continue;
+          }
         } else if (event === "needs-input") {
           if (this.host.approvals().get(source)?.threadId !== worker) continue;
         } else if (ref) {
