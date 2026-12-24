@@ -16,5 +16,15 @@ export default defineConfig({
     resolve: { alias: shared },
     build: { rollupOptions: { output: { format: "cjs", entryFileNames: "[name].cjs" } } },
   },
-  renderer: rendererConfig,
+  renderer: {
+    ...rendererConfig,
+    build: {
+      // Phones download the page over the network, and again after each update that changes it.
+      minify: true,
+      // Minifying the styles for this build's Chromium would drop the -webkit- rules Safari needs.
+      cssMinify: false,
+      // Function names, for the error page's stack and the performance monitor.
+      rolldownOptions: { output: { keepNames: true } },
+    },
+  },
 });
