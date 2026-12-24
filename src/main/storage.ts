@@ -55,6 +55,8 @@ export class SizeCache {
   /** Each key being measured or waiting its turn, with what resolves when it's done. */
   private pending = new Map<string, Promise<void>>();
   private running = 0;
+  /** Keys being measured that were forgotten meanwhile. */
+  private outdated = new Set<string>();
 
   constructor(
     private now: () => number,
@@ -78,7 +80,9 @@ export class SizeCache {
    * for a measurement already on its way. Throws if the measurement fails.
    */
   async measure<T>(key: string, measure: () => Promise<T>, refresh = false): Promise<T> {
-    await this.start(key, measure, refresh, true);
+    // Again if it was forgotten while being measured.
+    do await this.start(key, measure, refresh, true);
+    while (!this.entries.has(key));
     const entry = this.entries.get(key) as Entry<T> | undefined;
     if (!entry || entry.error !== null || entry.value === null) throw new Error(entry?.error ?? "It couldn't be measured.");
     return entry.value;
@@ -88,6 +92,12 @@ export class SizeCache {
   retain(keep: Set<string>): void {
     for (const key of this.entries.keys()) if (!keep.has(key) && !this.pending.has(key)) this.entries.delete(key);
     for (const key of this.wantedAt.keys()) if (!keep.has(key) && !this.pending.has(key)) this.wantedAt.delete(key);
+  }
+
+  /** Drops what's known about `key`, which just changed, with any measurement of it already under way. */
+  forget(key: string): void {
+    this.entries.delete(key);
+    if (this.pending.has(key)) this.outdated.add(key);
   }
 
   /** Resolves when nothing is being measured or waiting to be; for tests. */
@@ -126,6 +136,7 @@ export class SizeCache {
       // No view has asked for it lately: it was closed, so don't spend minutes of du on it.
       if (!awaited && this.now() - (this.wantedAt.get(key) ?? 0) > this.abandonMs) {
         this.pending.delete(key);
+        this.outdated.delete(key);
         done();
         continue;
       }
@@ -148,6 +159,7 @@ export class SizeCache {
         )
         .finally(() => {
           this.running--;
+          if (this.outdated.delete(key)) this.entries.delete(key);
           this.pending.delete(key);
           done();
           this.next();

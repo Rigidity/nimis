@@ -579,6 +579,20 @@ export function SettingsView({
                   onChange={(v) => set("cleanUpAfterHours", v === "null" ? null : Number(v))}
                 />
               </SettingRow>
+              <SettingRow
+                id="clear-build-output"
+                title="Clear idle build output"
+                description="Deletes what Cargo built in a thread's worktree once the thread has been idle for a while."
+                details="Finished programs and libraries, and files Cargo didn't make are kept. Threads in use are skipped, and so are worktrees where something was built more recently than this."
+              >
+                <OptionSelect
+                  id="clear-build-output"
+                  label="Clear idle build output"
+                  options={cleanupOptions(draft.clearBuildAfterHours)}
+                  value={String(draft.clearBuildAfterHours)}
+                  onChange={(v) => set("clearBuildAfterHours", v === "null" ? null : Number(v))}
+                />
+              </SettingRow>
             </Card>
             <Heading id="section-disk">Disk use</Heading>
             <StorageSettings projects={projects} threads={threads} onOpenThread={onOpenThread} onOpenProject={onOpenProject} />

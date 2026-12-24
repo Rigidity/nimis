@@ -1109,6 +1109,8 @@ export interface Settings {
    * no work would be lost), or null for never.
    */
   cleanUpAfterHours: number | null;
+  /** How long a thread is idle, in hours, before its build output is deleted (see src/main/buildOutput.ts), or null for never. */
+  clearBuildAfterHours: number | null;
   /** Pick up threads that were working when nimis quit, without waiting for a message. */
   resumeOnLaunch: boolean;
   /** Assistant only: the context percentage at which it hands off to a fresh session. null turns automatic handoff off. */
@@ -1830,6 +1832,26 @@ export interface StorageReport {
   total: StorageSize;
 }
 
+/** The space on the disk worktrees are on, in bytes. */
+export interface DiskSpace {
+  free: number;
+  total: number;
+  /** There's little left (see src/main/diskSpace.ts). */
+  low: boolean;
+  /** The user hasn't dismissed the warning about that yet. It comes once, and again only after space has recovered. */
+  warn: boolean;
+}
+
+/** What builds left in a thread's worktree that can be deleted and built again. */
+export interface BuildOutputThread {
+  threadId: string;
+  size: StorageSize;
+  /** Why it can't be cleared now (the thread is working, say), or null. */
+  blocked: string | null;
+  /** When the thread last did anything. */
+  idleSince: number;
+}
+
 /**
  * A worktree nimis made or looks after, as Settings' disk cleanup lists it: one a thread owns, or any
  * other in the worktrees folder. The user's own worktrees elsewhere aren't listed.
@@ -2018,6 +2040,8 @@ export type BackendEvent =
   | { type: "speech-updated"; state: SpeechState }
   /** A theme was added, changed, deleted or picked. Each window asks for what it shows (themeState). */
   | { type: "themes-changed" }
+  /** The warning about low disk space came or went (see DiskSpace.warn). */
+  | { type: "disk-warning-changed" }
   | { type: "settings-changed"; attention?: Pick<Settings, "attentionMode" | "routineUpdates">; hidePreview?: boolean }
   /** Automatic loading of HTTPS images in chat changed on this or another device. */
   | { type: "remote-images-enabled"; enabled: boolean }
@@ -2458,6 +2482,20 @@ export interface NimisApi {
    * named in the result.
    */
   removeDiskWorktree(path: string): Promise<{ keptBranch: string | null }>;
+  /**
+   * What builds left in the worktrees of this computer's threads, settled or not. Sizes are measured in
+   * the background as in getStorage. Never includes a linked desktop's threads.
+   */
+  getBuildOutput(refresh?: boolean): Promise<BuildOutputThread[]>;
+  /**
+   * Deletes what builds left in the thread's worktree, keeping finished programs and what they
+   * load, everything a build didn't make, and the thread as it is. Rejects, saying why, if the thread
+   * or its folder is in use.
+   */
+  clearBuildOutput(threadId: string): Promise<{ freedBytes: number }>;
+  /** The space left on the disk worktrees are on, or null if it can't be read. */
+  getDiskSpace(): Promise<DiskSpace | null>;
+  dismissDiskWarning(): Promise<void>;
   /** Tells git to forget the listed worktrees whose folders are gone. Branches are kept. */
   pruneMissingWorktrees(): Promise<PruneResult>;
 

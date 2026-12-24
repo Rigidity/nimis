@@ -22,14 +22,16 @@ export async function measureFolder(path: string): Promise<WorktreeSize> {
   return parseDu(await du(path, BUILD_DEPTH), path);
 }
 
+/** `du -k -d <depth> <path>`'s output: one "<KiB>\t<path>" line per folder, the root last. */
+export const du = (path: string, depth: number): Promise<string> => runDu(["-k", "-d", String(depth), path]);
+
 /**
- * `du -k -d <depth> <path>`'s output: one "<KiB>\t<path>" line per folder, the root last. du exits 1
- * when it can't read some of the folder (a socket, a file being written), but still lists what it
- * could, so that counts as a result.
+ * du's output. It exits 1 when it can't read something (a socket, a file being written), but still
+ * lists what it could, so that counts as a result.
  */
-export async function du(path: string, depth: number): Promise<string> {
+export async function runDu(args: string[]): Promise<string> {
   try {
-    return (await run("du", ["-k", "-d", String(depth), path], { maxBuffer: 64 * 1024 * 1024, timeout: DU_TIMEOUT_MS })).stdout;
+    return (await run("du", args, { maxBuffer: 64 * 1024 * 1024, timeout: DU_TIMEOUT_MS })).stdout;
   } catch (err) {
     const e = err as { code?: unknown; stdout?: string };
     if (e.code !== 1 || typeof e.stdout !== "string" || !e.stdout) throw err;

@@ -1,4 +1,4 @@
-import type { Project, StorageBucket, StorageReport, StorageSize, ThreadStorage } from "@shared/types";
+import type { BuildOutputThread, Project, StorageBucket, StorageReport, StorageSize, ThreadStorage } from "@shared/types";
 import { addSizes } from "@shared/storageSize";
 import { fileSize } from "./attachmentFiles";
 import { timeAgoPhrase } from "./time";
@@ -71,4 +71,9 @@ export function stopMeasuring(report: StorageReport): StorageReport {
     buckets: report.buckets.map((b) => ({ ...b, size: stop(b.size) })),
     total: stop(report.total),
   };
+}
+
+/** The threads to list with build output, the most first, including ones it couldn't be measured for. */
+export function withBuildOutput(threads: BuildOutputThread[]): BuildOutputThread[] {
+  return threads.filter((t) => t.size.bytes > 0 || (t.size.failed && !t.size.measuring)).sort((a, b) => b.size.bytes - a.size.bytes);
 }

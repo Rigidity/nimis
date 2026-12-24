@@ -18,6 +18,7 @@ import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { fileSize } from "./attachmentFiles";
+import { BuildOutputCard } from "./BuildOutput";
 import { DiskCleanupCard, RemovalNotes, SettledBadge } from "./DiskCleanup";
 import { errorText, showError } from "./errors";
 import { bucketShares, buildLabel, largestThreads, measuredLabel, projectTotals, sizeLabel, STORAGE_POLL_MS, stopMeasuring, visibleBuckets } from "./storageView";
@@ -279,7 +280,7 @@ function StorageOverviewCard({
   );
 }
 
-/** Disk use in Settings: the overview, then the worktrees that can be removed, which update the overview when they go. */
+/** Disk use in Settings: build output to clear, the overview, then the worktrees that can be removed, which update the overview when they go. */
 export function StorageSettings({
   projects,
   threads,
@@ -292,11 +293,14 @@ export function StorageSettings({
   onOpenProject: (projectId: string) => void;
 }) {
   const storage = useStorage({ all: true });
+  /** How often build output was cleared, which changes the sizes of a scan below. */
+  const [cleared, setCleared] = useState(0);
   useReloadWhenThreadsChange(threads, storage.reload);
   return (
     <>
+      <BuildOutputCard threads={threads} onOpenThread={onOpenThread} onCleared={() => (storage.reload(), setCleared((n) => n + 1))} />
       <StorageOverviewCard storage={storage} projects={projects} threads={threads} onOpenThread={onOpenThread} onOpenProject={onOpenProject} />
-      <DiskCleanupCard projects={projects} onOpenThread={onOpenThread} onRemoved={storage.reload} />
+      <DiskCleanupCard cleared={cleared} projects={projects} onOpenThread={onOpenThread} onRemoved={storage.reload} />
     </>
   );
 }

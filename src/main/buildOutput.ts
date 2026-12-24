@@ -1,0 +1,511 @@
+// Clearing what builds leave in threads' worktrees, while the worktree, its branch and changes stay.
+//
+// Only what Cargo and rustc made is deleted, going by the names they give things (see findPieces),
+// never by git ignoring it: ignored folders also hold reports, screenshots and design files, and tests
+// write next to their own program. Anything else is never even moved. Finished programs stay and must
+// still start, so what they may load while running does too: dynamic libraries, and all that build
+// scripts wrote.
+//
+// What's to be deleted is first moved aside, right after the last check that the thread is idle, and
+// deleted from there once nothing is found to have used or changed it meanwhile. Otherwise it's moved
+// back. So a turn that starts midway never finds a half-deleted build.
+
+import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import type { Dirent } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, renameSync, utimesSync } from "node:fs";
+import { readdir, readFile, stat } from "node:fs/promises";
+import { basename, dirname, join, relative } from "node:path";
+import { setImmediate as othersTurn, setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
+import type { BuildOutputThread, Thread, WorktreeSize } from "@shared/types";
+import { duSizes, runDu } from "./disk";
+import { git, realPath } from "./git";
+import { foldPath, insideFolder } from "./insideFolder";
+import { type FileUser, fileUsers } from "./openFiles";
+import { SizeCache, storageSize } from "./storage";
+
+const run = promisify(execFile);
+
+/** Every cache folder's tag starts with this (https://bford.info/cachedir/), and Cargo's says who made it. */
+const CACHE_TAG = "Signature: 8a477f597d28d172789f06886806bc55";
+const CARGO_TAG = "created by cargo";
+/** Folders Cargo makes for others to write in, or whose contents are worth keeping. */
+const KEPT_FOLDERS = new Set(["tmp", "doc", "package"]);
+/** Folders in a profile that pieces are moved to, at the same relative paths: `clearing` until they're checked again, then `cleared`, which is deleted whole. */
+const ASIDE = /^\.nimis-clearing-[0-9a-f]{12}$/;
+const CLEARED = /^\.nimis-cleared-[0-9a-f]{12}$/;
+/** How many pieces are moved before letting other work run in between. */
+const MOVE_AT_ONCE = 100;
+/** How many paths `du` is given at once, to stay well below the system's limit. */
+const DU_PATHS = 1000;
+/** How deep in a worktree target folders are looked for: app/src-tauri/target, say. */
+const TARGET_DEPTH = 3;
+/** How deep in a target folder profiles are: debug, or <triple>/debug. */
+const PROFILE_DEPTH = 2;
+const HOUR_MS = 3_600_000;
+/** How long until automatic clearing tries a thread again. */
+const RETRY_MS = HOUR_MS;
+
+/** What clearing needs of the backend. */
+export interface BuildOutputHost {
+  /** The threads on this computer with a worktree that no other thread or project uses, private ones left out. */
+  threads(): Thread[];
+  /** Why the thread's worktree can't be touched now (it's working, say), or null. */
+  blocked(thread: Thread): string | null;
+  /** The processes of the thread's own session, which waits in the worktree between turns. */
+  session(threadId: string): Promise<Set<number>>;
+  clearAfterHours(): number | null;
+  now(): number;
+  /** The thread's build output was deleted. */
+  cleared(thread: Thread): void;
+}
+
+/** A profile's folder in one of Cargo's target folders, such as target/debug, or what an interrupted clearing moved out of one. */
+interface Profile {
+  path: string;
+  target: string;
+  /** What the build made that goes, as few paths as possible: a folder holding nothing else is one. */
+  pieces: string[];
+  /** What else was found in the folders with the pieces. */
+  others: string[];
+  /** The profile's folder and the ones looked through for that, with their identity then: a change means looking again. */
+  seen: Map<string, string>;
+  /** Its own files, such as finished programs. They're kept, and can share disk space with the pieces through hard links. */
+  kept: string[];
+  /** When something was last built in it. */
+  builtAt: number;
+}
+
+/** Clearing was refused, for a reason to show the user. Nothing was deleted. */
+class Refused extends Error {}
+const CHANGED = "Its build output changed while it was being checked. Try again.";
+
+/** When the thread last did anything, or was changed. */
+const idleSince = (thread: Thread) => Math.max(thread.activityAt ?? 0, thread.updatedAt, thread.createdAt);
+
+export class BuildOutput {
+  private sizes: SizeCache;
+  /** The latest clearing asked for: they run one at a time. */
+  private last: Promise<unknown> = Promise.resolve();
+  private active: { threadId: string; done: Promise<unknown> } | null = null;
+  private tried = new Map<string, number>();
+
+  constructor(
+    private host: BuildOutputHost,
+    private users: () => Promise<FileUser[]> = () => fileUsers(),
+  ) {
+    this.sizes = new SizeCache(() => host.now());
+  }
+
+  /** Each thread's build output, as far as it's been measured. Asking measures what's missing, in the background. */
+  report(refresh = false): BuildOutputThread[] {
+    const threads = this.host.threads();
+    this.sizes.retain(new Set(threads.map((t) => t.worktreePath!)));
+    return threads.map((t) => ({
+      threadId: t.id,
+      size: storageSize(this.sizes.get(t.worktreePath!, () => measure(t.worktreePath!), { refresh })),
+      blocked: this.active?.threadId === t.id ? "Its build output is being cleared." : this.host.blocked(t),
+      idleSince: idleSince(t),
+    }));
+  }
+
+  /** Deletes the thread's build output. Rejects, saying why, if it can't be now. `automatic`: only if it's been idle for as long as the setting says. */
+  clear(threadId: string, automatic = false): Promise<{ freedBytes: number }> {
+    const job = this.last.then(() => {
+      const done = this.clearNow(threadId, automatic);
+      this.active = { threadId, done: done.catch(() => {}) };
+      return done.finally(() => (this.active = null));
+    });
+    this.last = job.catch(() => {});
+    return job;
+  }
+
+  /** Clears the threads that have been idle long enough, one after another. */
+  async sweep(): Promise<void> {
+    for (const thread of this.host.threads()) {
+      const { id } = thread;
+      const tried = this.tried.get(id);
+      if ((tried !== undefined && this.host.now() - tried < RETRY_MS) || !this.due(thread) || this.host.blocked(thread)) continue;
+      this.tried.set(id, this.host.now());
+      try {
+        const { freedBytes } = await this.clear(id, true);
+        if (freedBytes) console.log(`[nimis] Cleared ${Math.round(freedBytes / 1024 ** 2)} MB of build output from idle thread ${id}.`);
+      } catch (err) {
+        if (!(err instanceof Refused)) console.warn(`[nimis] Couldn't clear build output from thread ${id}: ${err instanceof Error ? err.message : err}`);
+      }
+    }
+  }
+
+  /** Resolves once nothing in the thread's worktree is being deleted. */
+  async settled(threadId: string): Promise<void> {
+    if (this.active?.threadId === threadId) await this.active.done;
+  }
+
+  private due(thread: Thread, builtAt = 0): boolean {
+    const hours = this.host.clearAfterHours();
+    return hours !== null && this.host.now() - Math.max(idleSince(thread), builtAt) >= hours * HOUR_MS;
+  }
+
+  /** The thread and its worktree's folder, if that may be cleared at this moment. `builtAt`: when its newest build was, for automatic clearing. */
+  private ready(threadId: string, automatic: boolean, builtAt = 0): { thread: Thread; root: string } {
+    const thread = this.host.threads().find((t) => t.id === threadId);
+    if (!thread) throw new Refused("This thread has no worktree of its own on this computer.");
+    const blocked = this.host.blocked(thread);
+    if (blocked) throw new Refused(blocked);
+    if (automatic && !this.due(thread, builtAt)) throw new Refused("It was used too recently.");
+    const root = realPath(thread.worktreePath!);
+    // A linked worktree's .git is a file. A project's own checkout is never touched.
+    if (!lstatSync(join(root, ".git"), { throwIfNoEntry: false })?.isFile()) throw new Refused("Its worktree's folder is missing.");
+    return { thread, root };
+  }
+
+  private async clearNow(threadId: string, automatic: boolean): Promise<{ freedBytes: number }> {
+    const { thread, root } = this.ready(threadId, automatic);
+    const profiles = await findProfiles(root);
+    if (!profiles.length) return { freedBytes: 0 };
+    const refuseIfUsed = async () => {
+      for (let tries = 3; ; tries--) {
+        const [users, session] = await Promise.all([this.users(), this.host.session(threadId)]);
+        const user = users.find((u) => uses(u, root, profiles, session));
+        if (!user) return;
+        // A child of Nimis can be one that's only just starting, such as a git that isn't called that yet.
+        if (user.ppid !== process.pid || !tries) throw new Refused(`${user.command} is using its folder.`);
+        await sleep(200);
+      }
+    };
+    await refuseIfUsed();
+
+    // Nothing awaits between this check and the first pieces moving, and it's repeated between the rest.
+    const ready = (builtAt?: number) => {
+      // A symlink could also have taken the place of a folder further up.
+      if (this.ready(threadId, automatic, builtAt).root !== root || profiles.some((p) => realPath(p.path) !== p.path)) throw new Refused(CHANGED);
+    };
+    ready(Math.max(...profiles.map((p) => p.builtAt)));
+    if (profiles.some((p) => [...p.seen].some(([path, id]) => identity(path) !== id))) throw new Refused(CHANGED);
+    const aside = await moveAside(profiles, ready);
+    try {
+      // Something may have started since, or have had a folder open while it moved.
+      await refuseIfUsed();
+      if ((await trackedIn(root, profiles.map((p) => p.target))).length || aside.some(changed)) throw new Refused(CHANGED);
+    } catch (err) {
+      await putBack(aside);
+      throw err;
+    }
+    let freedBytes = 0;
+    try {
+      const doomed = aside.map(({ folder }) => {
+        const cleared = join(dirname(folder), basename(folder).replace("clearing", "cleared"));
+        renameSync(folder, cleared);
+        return cleared;
+      });
+      for (const profile of profiles) returnOthers(profile);
+      freedBytes = await sizeOf(doomed, profiles.flatMap((p) => p.kept)).catch(() => 0);
+      // `rm` doesn't follow symlinks, and with these flags it doesn't enter another disk mounted inside either.
+      await run("/bin/rm", [...(process.platform === "darwin" ? ["-rfx"] : ["-rf", "--one-file-system"]), ...doomed], { maxBuffer: 64 * 1024 * 1024 });
+      // Inner ones first: one can be in another after two interruptions.
+      for (const { path } of profiles.toReversed()) if (ASIDE.test(basename(path))) await removeEmpty(path);
+    } catch (err) {
+      console.warn(`[nimis] Couldn't delete all build output of thread ${threadId}: ${err instanceof Error ? err.message : err}`);
+      throw new Error("Some build output couldn't be deleted. Clearing it again tries the rest.");
+    } finally {
+      this.sizes.forget(thread.worktreePath!);
+      this.host.cleared(thread);
+    }
+    return { freedBytes };
+  }
+}
+
+/** What tells a folder from another that takes its place, or from itself with entries added or removed. "" if it isn't a real folder. */
+function identity(path: string): string {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  return stat?.isDirectory() ? `${stat.dev}:${stat.ino}:${stat.mtimeMs}` : "";
+}
+
+/** When a folder last had entries added or removed, by its identity. */
+const modifiedAt = (id: string) => Number(id.split(":")[2]);
+
+/** The real folders in one: symlinks aren't, and neither are other checkouts, such as a worktree made inside this one. */
+async function foldersIn(path: string): Promise<string[]> {
+  const entries = await readdir(path, { withFileTypes: true }).catch(() => []);
+  return entries.filter((e) => e.isDirectory() && e.name !== ".git" && !existsSync(join(path, e.name, ".git"))).map((e) => join(path, e.name));
+}
+
+async function taggedByCargo(target: string): Promise<boolean> {
+  const tag = join(target, "CACHEDIR.TAG");
+  if (!lstatSync(tag, { throwIfNoEntry: false })?.isFile()) return false;
+  const text = await readFile(tag, "utf8");
+  return text.startsWith(CACHE_TAG) && text.includes(CARGO_TAG);
+}
+
+/** The profiles in a worktree that have something to delete, not in target folders with files git tracks. `root` has its symlinks resolved. */
+export async function findProfiles(root: string): Promise<Profile[]> {
+  const { dev } = lstatSync(root);
+  const targets: string[] = [];
+  const look = async (folder: string, depth: number): Promise<void> => {
+    for (const path of await foldersIn(folder)) {
+      if (basename(path) === "target") {
+        // Not one on another disk that's mounted there.
+        if (lstatSync(path).dev === dev && (await taggedByCargo(path))) targets.push(path);
+      } else if (depth < TARGET_DEPTH && basename(path) !== "node_modules") await look(path, depth + 1);
+    }
+  };
+  await look(root, 1);
+  const tracked = await trackedIn(root, targets);
+  const found: Profile[] = [];
+  for (const target of targets) if (!tracked.includes(target)) found.push(...(await profilesIn(target, target, 1)));
+  return found;
+}
+
+/** The target folders git tracks files in, however their case or accents are written in the index. */
+async function trackedIn(root: string, targets: string[]): Promise<string[]> {
+  if (!targets.length) return [];
+  const tracked = (await git(root, { maxBuffer: 512 * 1024 * 1024 }, "ls-files", "-z", "--cached")).split("\0").map(foldPath);
+  return targets.filter((target) => {
+    const inside = `${foldPath(relative(root, target))}/`;
+    return tracked.some((path) => path.startsWith(inside));
+  });
+}
+
+/** The profiles under a folder of a target folder. The lock file Cargo keeps in each marks one. */
+async function profilesIn(folder: string, target: string, depth: number): Promise<Profile[]> {
+  const found: Profile[] = [];
+  for (const path of await foldersIn(folder)) {
+    if (depth === 1 && KEPT_FOLDERS.has(basename(path))) continue;
+    if (!lstatSync(join(path, ".cargo-lock"), { throwIfNoEntry: false })?.isFile()) {
+      if (depth < PROFILE_DEPTH) found.push(...(await profilesIn(path, target, depth + 1)));
+      continue;
+    }
+    found.push(...(await profileAt(path, target)));
+  }
+  return found;
+}
+
+/** The profile at `path` if it has something to delete, and what clearings of it that were interrupted left in it. */
+async function profileAt(path: string, target: string, keptOutside: string[] = []): Promise<Profile[]> {
+  const entries = await readdir(path, { withFileTypes: true });
+  const named = (name: RegExp) => entries.filter((e) => e.isDirectory() && name.test(e.name)).map((e) => join(path, e.name));
+  const kept = [...keptOutside, ...entries.filter((e) => e.isFile()).map((e) => join(path, e.name))];
+  const { pieces, others, seen } = await findPieces(path);
+  pieces.push(...named(CLEARED));
+  const builtAt = Math.max(...[...seen.values()].map(modifiedAt));
+  const found: Profile[] = pieces.length || ASIDE.test(basename(path)) ? [{ path, target, pieces, others, seen, kept, builtAt }] : [];
+  for (const left of named(ASIDE)) found.push(...(await profileAt(left, target, kept)));
+  return found;
+}
+
+const HASHED = /.-[0-9a-f]{16}$/;
+/** A session of incremental compilation, or its lock file: s-<time>-<random>-<hash>, s-<time>-<random>.lock. */
+const SESSION = /^s-[0-9a-z]{8,13}-[0-9a-z]{4,8}(-[0-9a-z]+|\.lock)$/;
+/** A file named with the hash of what was compiled, and with an ending the compiler only uses next to a program. */
+const BESIDE_PROGRAM = /.-[0-9a-f]{16}\.(d|dwp)$/;
+/** The other endings of files named with that hash. */
+const ENDINGS = ["o", "rlib", "rmeta", "so", "dylib", "dll", "a", "lib", "exp", "exe", "pdb", "ilk", "wasm", "dwo"];
+const COMPILED = new RegExp(`^(.+-[0-9a-f]{16})\\.(${ENDINGS.join("|")})$`);
+const LIBRARY = /\.(so|dylib|dll)$/;
+/** What a procedural macro's library exports for the compiler. No other library has one. */
+const MACRO_SYMBOL = "__rustc_proc_macro_decls_";
+/** Macros are a few MB. Anything much larger isn't worth reading to find out. */
+const MACRO_BYTES = 64 * 1024 * 1024;
+
+/** Whether only the compiler loads this library, as far as can be told. */
+async function isMacro(library: string): Promise<boolean> {
+  if ((await stat(library)).size > MACRO_BYTES) return false;
+  const bytes = await readFile(library);
+  for (let at = bytes.indexOf(MACRO_SYMBOL); at >= 0; at = bytes.indexOf(MACRO_SYMBOL, at + 1)) {
+    if (/^[0-9a-f]+__/.test(bytes.toString("latin1", at + MACRO_SYMBOL.length, at + MACRO_SYMBOL.length + 40))) return true;
+  }
+  return false;
+}
+
+/** Whether an entry of a folder is the build's and can go: all of it, or only these paths in it. */
+type Judge = (entry: Dirent, path: string, names: Set<string>) => boolean | Promise<boolean | string[]>;
+
+/** What the build made in a profile's folder that Cargo makes again on the next build. */
+async function findPieces(profile: string): Promise<Pick<Profile, "pieces" | "others" | "seen">> {
+  const seen = new Map([[profile, identity(profile)]]);
+  const others: string[] = [];
+  /** The folder itself if all of it is the build's, or else what in it is. */
+  const pick = async (folder: string, judge: Judge): Promise<string[]> => {
+    const id = identity(folder);
+    if (!id) return [];
+    seen.set(folder, id);
+    const entries = await readdir(folder, { withFileTypes: true });
+    const names = new Set(entries.map((e) => e.name));
+    const pieces: string[] = [];
+    let whole = true;
+    for (const entry of entries) {
+      const path = join(folder, entry.name);
+      const made = await judge(entry, path, names);
+      if (made === true) pieces.push(path);
+      else if (made) pieces.push(...made);
+      else others.push(path);
+      whole &&= made === true || (made !== false && made[0] === path);
+    }
+    return whole ? [folder] : pieces;
+  };
+  // Programs here have a .d file, and tests write next to their own. A file with a program's name is
+  // one a test saved, and the program stays with it, to tell it from the compiler's the next time too.
+  const compiled: Judge = (entry, path, names) => {
+    const { name } = entry;
+    if (entry.isDirectory()) return false;
+    if (BESIDE_PROGRAM.test(name) || /\.rcgu\.(o|dwo)$/.test(name)) return true;
+    const [, stem] = COMPILED.exec(name) ?? [];
+    if (stem) return !names.has(stem) && (!LIBRARY.test(name) || (entry.isFile() && isMacro(path).catch(() => false)));
+    if (name.endsWith(".d")) return names.has(name.slice(0, -2));
+    return !name.includes(".") && names.has(`${name}.d`) && !ENDINGS.some((ending) => names.has(`${name}.${ending}`));
+  };
+  /** build/<package>/<hash>, since Cargo 1.100: what was compiled, or a build script's run, which stays as it is. */
+  const unit = async (folder: string): Promise<boolean | string[]> => {
+    if ((await readdir(join(folder, "fingerprint")).catch(() => [])).some((name) => name.startsWith("run-build-script-"))) return false;
+    return pick(folder, (entry, path) => entry.isDirectory() && (entry.name === "fingerprint" || (entry.name === "out" && pick(path, compiled))));
+  };
+  // Without its fingerprints Cargo builds everything again, so they go first.
+  const pieces = [
+    ...(await pick(join(profile, ".fingerprint"), (entry) => entry.isDirectory() && HASHED.test(entry.name))),
+    ...(await pick(join(profile, "build"), (entry, path) => {
+      if (!entry.isDirectory()) return false;
+      // Before Cargo 1.100, a build script and its run had a folder each.
+      if (HASHED.test(entry.name)) return pick(path, ({ name }) => /^build[-_]script[-_]/.test(name));
+      return pick(path, (e, hash) => e.isDirectory() && /^[0-9a-f]{16}$/.test(e.name) && unit(hash));
+    })),
+    ...(await pick(join(profile, "deps"), compiled)),
+    ...(await pick(join(profile, "incremental"), (entry, path) => entry.isDirectory() && /.-[0-9a-z]{10,13}$/.test(entry.name) && pick(path, (e) => SESSION.test(e.name)))),
+  ];
+  return { pieces, others, seen };
+}
+
+/**
+ * Whether a process is a reason to leave the worktree alone: it has something open, runs from or works
+ * in a target folder, or anywhere in the worktree unless it's the thread's own waiting session.
+ */
+function uses(user: FileUser, root: string, profiles: Profile[], session: Set<number>): boolean {
+  // What Nimis itself runs to measure folders and count changes only reads, and copes with files going.
+  if (user.pid === process.pid || (user.ppid === process.pid && ["du", "git"].includes(user.command))) return false;
+  return user.paths.some((path) => (session.has(user.pid) ? profiles.some((p) => insideFolder(path, p.target)) : insideFolder(path, root)));
+}
+
+/** A profile's pieces that were moved to `folder`, each at the same path in it as in the profile. */
+interface Aside {
+  profile: Profile;
+  folder: string;
+  moved: string[];
+}
+
+const inAside = ({ profile, folder }: Aside, path: string) => join(folder, relative(profile.path, path));
+
+/** Moves the profiles' pieces aside. Lets other work run now and then, after which `check` throws if moving can't go on. */
+async function moveAside(profiles: Profile[], check: () => void): Promise<Aside[]> {
+  const all: Aside[] = [];
+  let count = 0;
+  try {
+    for (const profile of profiles) {
+      const aside: Aside = { profile, folder: join(profile.path, `.nimis-clearing-${randomBytes(6).toString("hex")}`), moved: [] };
+      mkdirSync(aside.folder);
+      all.push(aside);
+      let parent = "";
+      for (const piece of profile.pieces) {
+        const to = inAside(aside, piece);
+        if (dirname(piece) !== parent) {
+          parent = dirname(piece);
+          if (realPath(parent) !== parent) throw new Refused(CHANGED); // Swapped for a symlink.
+          mkdirSync(dirname(to), { recursive: true });
+        }
+        renameSync(piece, to);
+        aside.moved.push(piece);
+        if (++count % MOVE_AT_ONCE) continue;
+        await othersTurn();
+        check();
+        parent = "";
+      }
+    }
+  } catch (err) {
+    await putBack(all);
+    throw err;
+  }
+  return all;
+}
+
+/** Whether anything was saved in or removed from a folder that was moved whole, since it was looked through. */
+function changed(aside: Aside): boolean {
+  const { path: top, seen } = aside.profile;
+  const whole = new Set(aside.moved);
+  return [...seen].some(([path, id]) => {
+    let moved = path;
+    while (moved !== top && !whole.has(moved)) moved = dirname(moved);
+    return moved !== top && identity(inAside(aside, path)) !== id;
+  });
+}
+
+/** Undoes moveAside. If a new build has already started on a profile, what it had stays aside, and the next clearing looks through it again. */
+async function putBack(all: Aside[]): Promise<void> {
+  let count = 0;
+  for (const aside of all) {
+    if (aside.moved.some((piece) => existsSync(piece))) continue;
+    try {
+      // The fingerprints come last, so no build takes the rest to be there before it is.
+      for (const piece of aside.moved.toReversed()) {
+        if (realPath(dirname(piece)) !== dirname(piece)) throw new Error("A symlink took a folder's place.");
+        if (!existsSync(piece)) renameSync(inAside(aside, piece), piece);
+        if (!(++count % MOVE_AT_ONCE)) await othersTurn();
+      }
+      await removeEmpty(aside.folder);
+      // Moving isn't building, so automatic clearing needn't wait all over again.
+      for (const [path, id] of aside.profile.seen) if (identity(path)) utimesSync(path, new Date(), modifiedAt(id) / 1000);
+    } catch (err) {
+      console.warn(`[nimis] Couldn't move build output back from ${aside.folder}: ${err instanceof Error ? err.message : err}`);
+    }
+  }
+}
+
+/** Whether there's anything at a path, a broken symlink included. */
+function isThere(path: string): boolean {
+  try {
+    return !!lstatSync(path);
+  } catch {
+    return false;
+  }
+}
+
+/** Returns what isn't the build's from where an interrupted clearing left it: something saved in a folder while that was moved. */
+function returnOthers({ path, others }: Profile): void {
+  let profile = path;
+  while (ASIDE.test(basename(profile))) profile = dirname(profile);
+  if (profile === path) return;
+  for (const other of others) {
+    let to = join(profile, relative(path, other));
+    // Not through a symlink or file that has taken a folder's place since.
+    for (let parent = dirname(to); parent !== profile; parent = dirname(parent)) {
+      if (isThere(parent) && !identity(parent)) to = join(profile, basename(other));
+    }
+    while (isThere(to)) to += "~";
+    mkdirSync(dirname(to), { recursive: true });
+    renameSync(other, to);
+  }
+}
+
+/** Removes the folders in `folder` that hold nothing, and itself if nothing is left. */
+const removeEmpty = (folder: string) => run("/usr/bin/find", [folder, "-depth", "-type", "d", "-empty", "-delete"]);
+
+/** How much deleting `paths` frees. `du` counts a file with several hard links once, so `kept` goes first. */
+async function sizeOf(paths: string[], kept: string[]): Promise<number> {
+  let bytes = 0;
+  for (let i = 0; i < paths.length; i += DU_PATHS) {
+    const some = paths.slice(i, i + DU_PATHS);
+    const sizes = duSizes(await runDu(["-sk", ...kept, ...some]), "/");
+    for (const path of some) bytes += sizes.get(relative("/", path)) ?? 0;
+  }
+  return bytes;
+}
+
+/** How much there is to clear in a worktree. */
+async function measure(worktree: string): Promise<WorktreeSize> {
+  let bytes = 0;
+  const profiles = existsSync(join(worktree, ".git")) ? await findProfiles(realPath(worktree)) : [];
+  for (const { path, pieces, others, seen, kept } of profiles) {
+    // Whole folders less what stays, as there can be too many pieces to name.
+    const folders = [...new Set([...seen.keys(), ...pieces])].filter((folder) => dirname(folder) === path);
+    bytes += (await sizeOf(folders, kept)) - (await sizeOf(others, kept));
+  }
+  return { bytes, buildBytes: bytes };
+}

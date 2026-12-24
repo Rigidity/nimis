@@ -8,7 +8,7 @@
 // Kept free of Electron and the backend, so it can be tested with a fake port lister.
 
 import { execFile } from "node:child_process";
-import { lsofMissing, procListeningPorts } from "./procFs";
+import { LSOF, lsofMissing, procListeningPorts } from "./procFs";
 
 /** How often the ports are looked at while a session runs. */
 export const DEV_SERVER_POLL_MS = 3_000;
@@ -44,8 +44,6 @@ export function parseLsof(output: string): Map<number, number[]> {
   }
   return ports;
 }
-
-const LSOF = process.platform === "darwin" ? "/usr/sbin/lsof" : "lsof";
 
 /** The TCP ports the processes listen on, from lsof. */
 export const lsofPorts: PortLister = (pids) =>

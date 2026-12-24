@@ -416,13 +416,14 @@ export class SessionProcesses {
   }
 
   /**
-   * What this start's sessions are running now, for stopAll. Taken before the sessions are told to
-   * stop, since what they started is only found through them while they still run.
+   * What this start's sessions, or only one thread's, are running now. stopAll needs it from before the
+   * sessions are told to stop, since what they started is only found through them while they still run.
    */
-  async snapshot(): Promise<ProcessRow[]> {
+  async snapshot(threadId?: string): Promise<ProcessRow[]> {
     await Promise.all([...this.recording]);
-    if (!this.live.size) return [];
-    return [...new ProcessIndex(await this.system.list(), this.system.self).processesOfAll(this.live.values()).values()];
+    const records = [...this.live.values()].filter((r) => threadId === undefined || r.threadId === threadId);
+    if (!records.length) return [];
+    return [...new ProcessIndex(await this.system.list(), this.system.self).processesOfAll(records).values()];
   }
 
   /**

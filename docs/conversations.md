@@ -110,6 +110,26 @@ In **Schedules → New schedule**, choose **No project**, then a new thread per 
 
 For MCP, pass `project: "@no-project"` to `create_thread` or `list_threads`, and `projectId: "@no-project"` to schedule tools. Use `workspace: "local"`. Projectless destinations always run locally. The selector is reserved. Use the repository ID for any project named `@no-project`. Omitting the project on creation inherits the caller’s project, including a projectless caller. The assistant has its own separate home and must specify a destination. Omitting the filter on listing returns all threads. Tools list only the caller’s own projectless schedules.
 
+## Clearing build output
+
+Worktrees of Rust projects can each hold many GB of build output while their PRs wait for review. **Settings → Storage and maintenance → Build output** lists how much each thread has, settled or not, and clears it for one thread or for all that aren't in use. The worktree, branch, changes and history stay. The next build starts from scratch.
+
+Only what Cargo made is deleted: what it put in the `deps`, `build`, `incremental` and `.fingerprint` folders of each profile, in a real folder called `target` with the `CACHEDIR.TAG` Cargo writes. It's recognized by the names Cargo and rustc give things, with a hash in them. Everything else stays, ignored by Git or not:
+
+- Finished programs and libraries, such as `target/debug/app` and `target/release/libapp.a`, so you can still launch a build you kept a thread for. Test programs, which Cargo leaves only in `deps`, do go. On a Mac, crash reports from debug builds then lack line numbers, which are in the compiled files.
+- What those may load while they run: every dynamic library Cargo built, such as Bevy's, and everything build scripts wrote. Nimis doesn't work out which ones a program needs, so older versions stay too. Only the libraries of procedural macros go, since just the compiler loads them.
+- `target/doc`, `target/package`, `target/tmp` and `examples` folders, and any screenshots, logs or reports in `target`, even next to what Cargo put in `deps`, where tests save files by default.
+- `node_modules` and other tools' output. Installing dependencies again can need the network or credentials, and people edit files in there.
+- `target` folders that are symlinks, on another disk, or have files Git tracks.
+
+A thread is skipped while it's working or has queued messages, a pending approval, background tasks or a running server, and while any process other than its own waiting session, such as a terminal or editor, is working in its folder. Nimis checks again right before deleting. If a turn starts in the meantime, it finds a clean `target` rather than a half-deleted one.
+
+**Clear idle build output** does this automatically once neither the thread nor its build has been touched for 3 days, or the delay you choose. **Never** turns it off.
+
+Nimis warns once when the disk your worktrees are on has less than 60 GB free, or less than 10% on disks under 600 GB. It warns again only after space has recovered to a quarter more than that.
+
+This works for threads on the computer whose Settings you have open, including from a paired phone. Threads on linked desktops aren't listed. Clear them in Settings there.
+
 ## Private threads from earlier versions
 
 Nimis used to have private threads and Incognito conversations. Both are gone. To keep a thread off your other computers, [hide it from them](linked-devices.md#hide-threads-from-other-computers).

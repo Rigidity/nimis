@@ -97,6 +97,7 @@ import { FormPage, IconButton, SettingRow } from "./FormParts";
 import { SchedulesView } from "./Schedules";
 import { folderName } from "./DiskCleanup";
 import { SwitchProviderDialog } from "./SwitchProvider";
+import { useDiskWarning } from "./BuildOutput";
 import { ProjectStorageCard, ThreadStorageDialog } from "./Storage";
 import { QuestionDrafts } from "./Question";
 import { PairedConversation, RunOn, sharedProject, type PeerView } from "./PairedConversation";
@@ -348,6 +349,7 @@ export function App() {
   const openTemplateSettings = () => setView({ kind: "settings", section: "templates" });
   // Stable: ThreadView is memoized.
   const openStorageSettings = useCallback(() => setView({ kind: "settings", section: "disk" }), []);
+  useDiskWarning(openStorageSettings);
   // Memoized, so the open thread's view only re-renders when they change.
   const threadSnippets = useMemo(() => templatesFor(templates, "snippet", currentThread?.projectId ?? null), [templates, currentThread?.projectId]);
 

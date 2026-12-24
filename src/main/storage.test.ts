@@ -39,6 +39,21 @@ describe("SizeCache", () => {
     expect(started).toBe(3);
   });
 
+  it("forgets a key that changed, with a measurement of it from before", async () => {
+    const cache = new SizeCache(() => 0, 1000, 2);
+    const old = deferred<number>();
+    cache.get("a", () => old.promise);
+    const waiting = cache.measure("a", async () => 7);
+    cache.forget("a");
+    old.resolve(5);
+    // Whoever waits for it gets one from after the change.
+    expect(await waiting).toBe(7);
+    cache.forget("a");
+    expect(cache.get("a", async () => 1)).toMatchObject({ value: null, measuring: true });
+    await cache.idle();
+    expect(cache.get("a", async () => 2).value).toBe(1);
+  });
+
   it("measures again once a measurement is stale, or on refresh, keeping the old value meanwhile", async () => {
     let clock = 0;
     const cache = new SizeCache(() => clock, 1000, 2);
