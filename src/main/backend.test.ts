@@ -4936,6 +4936,46 @@ describe("link status and auto-settle", () => {
     next.backend.shutdown();
   });
 
+  it.each(["before", "during"])("calls the user over for a conflict in a legacy PR report resumed %s a GitHub check", async when => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ resolveConflicts: false });
+    const id = await t.start("openpr");
+    const { number } = t.pr(id);
+    t.github.setStatus("acme/app", number, { conflicts: true });
+    await t.backend.refreshLinks(id);
+    t.backend.markThreadSeen(id);
+    t.backend.shutdown();
+    const text = (await import("./prActivity")).prActivityMessage("acme/app", number,
+      { failed: [], changesRequested: false, newThreads: 0, conflicts: true });
+    t.store.enqueue({ id: "old", threadId: id, text, attachments: [], createdAt: 1 });
+    t.store.setSetting("queuePauses", { reasons: { [id]: "Stop" }, stopping: [] });
+    const next = await makeBackend(t.dir, { github: t.github });
+    await next.backend.resumeInterrupted();
+    const calls = () => next.events.filter(e => e.type === "thread-attention" && e.threadId === id && e.reason === "pr-conflict").length;
+    let check: Promise<void> | undefined;
+    if (when === "during") {
+      let release!: () => void;
+      t.github.hold = new Promise(resolve => (release = resolve));
+      const asked = t.github.queries.length;
+      check = next.backend.refreshLinks(id);
+      await waitFor(() => t.github.queries.length > asked, "the check asking GitHub");
+      next.backend.resumeQueue(id);
+      t.github.hold = null;
+      release();
+    } else next.backend.resumeQueue(id);
+    await check;
+    await next.backend.refreshLinks(id);
+    expect(next.backend.getQueue(id).items).toEqual([]);
+    expect(calls()).toBe(1);
+    expect(next.thread(id)?.attentionAt).not.toBeNull();
+    expect(next.store.getValue("heldConflictAlerts")).toEqual([]);
+    // Said once: the conflict itself isn't new.
+    next.backend.markThreadSeen(id);
+    await next.backend.refreshLinks(id);
+    expect(calls()).toBe(1);
+    next.backend.shutdown();
+  });
+
   it("recovers legacy PR notes separately from direct queue work on upgrade", async () => {
     const t = await ghProject();
     await t.backend.updateSettings({ notifyPrActivity: true });
