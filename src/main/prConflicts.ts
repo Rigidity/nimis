@@ -148,6 +148,19 @@ export class PrConflicts {
     return !!parent && enabled(parent) && permissionWithin(t.permissionMode, parent.permissionMode);
   }
 
+  /**
+   * Whether the thread's own turns about PRs (conflicts and re-reviews) have to wait: until its next
+   * message if it was stopped or cut off (unless `resumed`), or while its permissions are being changed.
+   */
+  mustWait(id: string, resumed = false): boolean {
+    return this.host.changingPermissions(id) || this.host.stopping(id) || (!resumed && this.stopped(id));
+  }
+
+  /** Whether the thread was stopped or cut off since its last message. */
+  private stopped(id: string): boolean {
+    return this.host.turnStopped(id) || this.store.stoppedSinceMessage(id);
+  }
+
   private conflictReady(t: Thread, role: "worker" | "resumed" | "parent"): boolean {
     const id = t.id;
     // A settled parent still limits the worker's authority but receives no watch updates.
@@ -155,8 +168,7 @@ export class PrConflicts {
       && t.status === "idle" && t.permissionMode !== "plan" && t.snoozedUntil === null
       && !this.host.inTurn(id) && !this.host.hasActiveTasks(id) && !this.host.hasPendingApproval(id)
       && !this.host.queuePaused(id) && !this.store.listQueue(id).length && !this.host.resuming(id)
-      && !this.host.handingOff(id) && !this.host.changingPermissions(id) && !this.host.stopping(id)
-      && (role === "resumed" || (!this.host.turnStopped(id) && !this.store.stoppedSinceMessage(id)))
+      && !this.host.handingOff(id) && !this.mustWait(id, role === "resumed")
       && this.host.settings().providers.includes(t.provider);
   }
 
@@ -168,7 +180,7 @@ export class PrConflicts {
     const stuck = (t: Thread, resumed = false) => t.snoozedUntil === null && !isBusy(t.status) && !this.host.inTurn(t.id)
       && !this.host.hasActiveTasks(t.id) && !this.host.resuming(t.id) && !this.host.handingOff(t.id)
       && (t.status === "error" || t.assistantDisabled === true || this.host.queuePaused(t.id)
-        || (!resumed && (this.host.turnStopped(t.id) || this.store.stoppedSinceMessage(t.id))));
+        || (!resumed && this.stopped(t.id)));
     if (stuck(worker, !!link.conflictResolution)) return true;
     const parent = worker.parentId && this.store.getThread(worker.parentId);
     return worker.status === "idle" && !this.host.inTurn(worker.id) && !this.host.hasActiveTasks(worker.id) && !!parent && stuck(parent);

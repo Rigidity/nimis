@@ -133,7 +133,7 @@ export class LinkStatus {
     private store: Pick<Store, "descendants" | "escalateConflict" | "getLink" | "getProject" | "getThread" | "getValue" | "hasThread" | "lastEventSequence" | "linksForThreads" | "listQueue" | "listThreads" | "resetConflict" | "saveLink" | "setSetting" | "watching">,
     private github: Pick<GitHubAsker, "ask" | "lowOnQuota" | "unavailable">,
     private links: Pick<ThreadLinks, "linkContext" | "saveLinks">,
-    private conflicts: Pick<PrConflicts, "callOverForConflict" | "checkConflict" | "forgetConflict" | "handlesConflict" | "reportedConflict" | "reportUnrepaired" | "revision">,
+    private conflicts: Pick<PrConflicts, "callOverForConflict" | "checkConflict" | "forgetConflict" | "handlesConflict" | "reportedConflict" | "reportUnrepaired" | "revision" | "mustWait">,
     private followUps: Pick<PrFollowUps, "get" | "pauseAll" | "routePrUpdate">,
     private delivery: Pick<WatchDelivery, "gathers" | "held" | "releaseNews" | "sleeping" | "tellWatchers">,
     private settling: Pick<Settling, "aboutToSettle" | "confirmOnWake" | "settleWaiting" | "settlingOnWake">,
@@ -632,7 +632,7 @@ export class LinkStatus {
     }
     if (!changes.length || thread.status !== "idle" || this.host.hasActiveTasks(threadId) || this.host.awaitingReply(threadId) || this.host.hasPendingApproval(threadId)) return;
     if (this.host.queuePaused(threadId) || this.store.listQueue(threadId).length || this.host.resuming(threadId) || this.host.handingOff(threadId)) return;
-    if (this.settling.aboutToSettle(threadId) || !this.host.canTakeNote(thread)) return;
+    if (this.conflicts.mustWait(threadId) || this.settling.aboutToSettle(threadId) || !this.host.canTakeNote(thread)) return;
 
     const pushes = changes.map(({ link, head }) => `- ${link.ref}: ${link.reviewHead} -> ${head}`);
     // A thread in plan mode can't post, so it only reports.

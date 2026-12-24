@@ -5974,6 +5974,84 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
+  it.each(["next message", "restart"] as const)("holds a re-review after a Stop until the thread's next message, then reviews only the latest push (%s)", async when => {
+    const t = await reviewProject();
+    t.push(5, "a");
+    await t.enable(5);
+    t.backend.sendMessage(t.id, "slow");
+    await waitFor(() => t.statusOf(t.id) === "running", "busy");
+    await t.backend.interruptThread(t.id);
+    await waitFor(() => t.statusOf(t.id) === "idle", "stopped");
+    for (const head of ["b", "c"]) {
+      t.push(5, head);
+      await t.refresh();
+      expect([head, t.notes(), t.link(t.id, "acme/app#5")?.reviewHead]).toEqual([head, [], "a"]);
+    }
+    let { backend } = t;
+    if (when === "restart") {
+      t.backend.shutdown();
+      ({ backend } = await makeBackend(t.dir, { github: t.github }));
+      await backend.resumeInterrupted();
+      await backend.refreshLinks(t.id);
+      expect(t.notes(backend)).toEqual([]);
+    }
+    t.push(5, "d");
+    // Its turn's end looks at GitHub by itself.
+    backend.sendMessage(t.id, "carry on");
+    await waitFor(() => t.notes(backend).length === 1 && t.statusOf(t.id) === "idle", "the re-review");
+    expect(t.notes(backend)[0]).toContain("#5: a -> d");
+    await backend.refreshLinks(t.id);
+    expect(t.notes(backend)).toHaveLength(1);
+    backend.shutdown();
+  });
+
+  it("holds a re-review for a thread whose turn was cut off by a quit and not resumed, until its next message", async () => {
+    const t = await reviewProject();
+    await t.backend.updateSettings({ resumeOnLaunch: false });
+    t.push(5, "a");
+    await t.enable(5);
+    t.backend.sendMessage(t.id, "slow");
+    await waitFor(() => t.statusOf(t.id) === "running", "busy");
+    t.backend.shutdown();
+    const { backend } = await makeBackend(t.dir, { github: t.github });
+    await backend.resumeInterrupted();
+    t.push(5, "b");
+    await backend.refreshLinks(t.id);
+    expect([t.statusOf(t.id), t.notes(backend)]).toEqual(["idle", []]);
+    backend.sendMessage(t.id, "carry on");
+    await waitFor(() => t.notes(backend).length === 1 && t.statusOf(t.id) === "idle", "the re-review");
+    expect(t.notes(backend)[0]).toContain("#5: a -> b");
+    backend.shutdown();
+  });
+
+  it.each(["confirmed", "refused"] as const)("holds a re-review until a permission change is %s, then reviews only the latest push", async outcome => {
+    const t = await reviewProject();
+    t.push(5, "a");
+    await t.enable(5);
+    let answer!: () => void;
+    const answered = new Promise<void>(resolve => (answer = resolve));
+    vi.spyOn(t.runners.at(-1)!, "setPermissionMode").mockImplementationOnce(async mode => {
+      await answered;
+      if (outcome === "refused") throw new Error("not now");
+      return mode;
+    });
+    const change = t.backend.setPermissionMode(t.id, "plan");
+    for (const head of ["b", "c"]) {
+      t.push(5, head);
+      await t.refresh();
+      expect([head, t.notes(), t.link(t.id, "acme/app#5")?.reviewHead]).toEqual([head, [], "a"]);
+    }
+    answer();
+    if (outcome === "refused") await expect(change).rejects.toThrow("not now");
+    else await change;
+    await t.refresh();
+    await waitFor(() => t.notes().length === 1 && t.statusOf(t.id) === "idle", "the re-review");
+    expect(t.notes()[0]).toContain("#5: a -> c");
+    await t.refresh();
+    expect(t.notes()).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
   it("asks re-reviews to post on the PR, never push, only with postReReviews on", async () => {
     const t = await reviewProject();
     await t.backend.updateSettings({ postReReviews: true });
