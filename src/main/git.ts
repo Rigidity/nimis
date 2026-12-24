@@ -3,6 +3,7 @@ import { constants, existsSync, realpathSync } from "node:fs";
 import { copyFile, lstat, mkdir, mkdtemp, open, readlink, rm, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { ChangeSection, ChangeTotals, FileChange, FileChangeStatus } from "@shared/types";
 import { command, forgetCommand } from "./commands";
@@ -445,9 +446,36 @@ export async function hasCommit(repo: string, commit: string): Promise<boolean> 
   }
 }
 
+/**
+ * Git's error at a worktree's record in the repository that was only half there, or that was gone (or
+ * the folder of them all, with the last one) by the time git had read part of it. Not just any error with such a path:
+ * nimis's own worktrees are in a folder called "worktrees" too.
+ */
+const HALF_A_RECORD = /failed to read '?(.*\/)?worktrees\/[^/]+\/(commondir|locked)'?:|Invalid path '(.*\/)?worktrees(\/[^/]+)?':/;
+
+/**
+ * Runs a git command that reads every worktree's record, again if one was only half there. Git writes
+ * and deletes them without a lock, so it can die at one that another git is adding or removing right
+ * then, for another thread or in a session.
+ */
+async function readingWorktrees<T>(run: (again: boolean) => Promise<T>): Promise<T> {
+  for (let tries = 0; ; tries++) {
+    try {
+      return await run(tries > 0);
+    } catch (err) {
+      if (tries === 20 || !HALF_A_RECORD.test(String((err as { stderr?: unknown }).stderr))) throw err;
+      await delay(50);
+    }
+  }
+}
+
 export async function addWorktree(repo: string, path: string, branch: string, baseRef: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  await git(repo, "worktree", "add", "--no-track", "-b", branch, path, baseRef);
+  await readingWorktrees(async (again) => {
+    // Git makes the branch before the worktree, so a try that died may have left it.
+    const made = again && (await git(repo, "for-each-ref", `refs/heads/${branch}`)) !== "";
+    await git(repo, "worktree", "add", ...(made ? [path, branch] : ["--no-track", "-b", branch, path, baseRef]));
+  });
 }
 
 /**
@@ -483,7 +511,7 @@ export async function workAtRisk(path: string): Promise<string | null> {
 
 /** Whether git still lists `path` as one of `repo`'s worktrees. */
 export async function isRegisteredWorktree(repo: string, path: string): Promise<boolean> {
-  const list = await git(repo, "worktree", "list", "--porcelain");
+  const list = await readingWorktrees(() => git(repo, "worktree", "list", "--porcelain"));
   return list.split("\n").some((line) => line.startsWith("worktree ") && realPath(line.slice("worktree ".length)) === realPath(path));
 }
 
@@ -503,7 +531,7 @@ export function realPath(path: string): string {
 export async function removeWorktree(repo: string, path: string, branch: string | null, startedAt?: BranchStart): Promise<{ branchKept: boolean }> {
   // `git worktree remove` checks for untracked files the way `git status` lists them, so with
   // status.showUntrackedFiles=no in the user's config it would delete them. Override it.
-  await git(repo, "-c", "status.showUntrackedFiles=normal", "worktree", "remove", path);
+  await readingWorktrees(() => git(repo, "-c", "status.showUntrackedFiles=normal", "worktree", "remove", path));
   return deleteBranch(repo, branch, startedAt);
 }
 
@@ -529,7 +557,7 @@ export interface WorktreeEntry {
 
 /** `repo`'s worktrees, the main checkout first. */
 export async function listWorktrees(repo: string): Promise<WorktreeEntry[]> {
-  const list = await git(repo, "worktree", "list", "--porcelain");
+  const list = await readingWorktrees(() => git(repo, "worktree", "list", "--porcelain"));
   const worktrees: WorktreeEntry[] = [];
   for (const line of list.split("\n")) {
     if (line.startsWith("worktree ")) {
@@ -602,11 +630,13 @@ export async function hasUnmergedBranch(repo: string, branch: string): Promise<b
 /** Deletes a worktree's branch unless it has commits that aren't merged anywhere (see BranchStart for `startedAt`). */
 export async function deleteBranch(repo: string, branch: string | null, startedAt?: BranchStart): Promise<{ branchKept: boolean }> {
   if (!branch) return { branchKept: false };
+  // Git won't delete a branch that a worktree has checked out.
+  const remove = (flag: "-d" | "-D") => readingWorktrees(() => git(repo, "branch", flag, branch));
   try {
     // A switched branch may track its own pushed tip. Git -d alone would then
     // delete it even if it hasn't been merged into the main checkout.
     await git(repo, "merge-base", "--is-ancestor", `refs/heads/${branch}`, "HEAD");
-    await git(repo, "branch", "-d", branch);
+    await remove("-d");
     return { branchKept: false };
   } catch {
     // Worktree branches have no upstream, so -d compares with the main checkout's HEAD, which is
@@ -617,14 +647,14 @@ export async function deleteBranch(repo: string, branch: string | null, startedA
     if (ref) {
       try {
         await git(repo, "merge-base", "--is-ancestor", `refs/heads/${branch}`, ref);
-        await git(repo, "branch", "-D", branch);
+        await remove("-D");
         return { branchKept: false };
       } catch {
         // Has commits of its own: keep it.
       }
     }
     if (startedAt && (await unused(repo, branch, startedAt))) {
-      await git(repo, "branch", "-D", branch);
+      await remove("-D");
       return { branchKept: false };
     }
     try {

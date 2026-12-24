@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { commit, isAlive, makeClone, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
@@ -303,6 +303,95 @@ describe("listWorktrees and listBranches", () => {
     expect(after).not.toContain(realGone);
     expect(after).toContain(realLocked);
     expect(await listBranches(clone)).toContain("test/gone");
+  });
+});
+
+describe("a worktree's record that another git is still writing", () => {
+  /** A worktree with a record that's only half there, as git leaves it for a moment, and what completes it. */
+  function halfWritten(dir: string, repo = makeRepo(join(dir, "repo")), gitDir = join(repo, ".git")) {
+    sh(repo, "worktree", "add", "-q", "-b", "test/other", join(dir, "other"));
+    const record = join(gitDir, "worktrees/other/commondir");
+    const whole = readFileSync(record, "utf8");
+    writeFileSync(record, "");
+    return { repo, complete: () => writeFileSync(record, whole) };
+  }
+
+  it("doesn't stop another worktree from being added, listed or removed", async () => {
+    const dir = tempDir();
+    const project = makeRepo(join(dir, "repo"));
+    const old = join(dir, "old");
+    sh(project, "worktree", "add", "-q", "-b", "test/old", old);
+    const { repo, complete } = halfWritten(dir, project);
+    // What each would run into.
+    expect(() => sh(repo, "worktree", "list")).toThrow(/commondir/);
+    const path = join(dir, "wt", "thread");
+    const added = addWorktree(repo, path, "test/thread", "main");
+    const listed = listWorktrees(repo);
+    const removed = removeWorktree(repo, old, "test/old");
+    // Git leaves the new branch behind when it dies there.
+    await waitFor(() => existsSync(join(repo, ".git/refs/heads/test/thread")), "a first try");
+    complete();
+    await added;
+    expect(await removed).toEqual({ branchKept: false });
+    expect(existsSync(old)).toBe(false);
+    expect((await listed).map((w) => w.branch)).toEqual(expect.arrayContaining(["main", "test/other"]));
+    expect((await listWorktrees(repo)).find((w) => w.branch === "test/thread")).toMatchObject({ path: realpathSync(path) });
+    expect(sh(path, "status", "--porcelain")).toBe("");
+  });
+
+  it("is recognized in a bare repository too", async () => {
+    const dir = tempDir();
+    const bare = join(dir, "bare");
+    sh(dir, "clone", "-q", "--bare", makeRepo(join(dir, "source")), bare);
+    const { repo, complete } = halfWritten(dir, bare, bare);
+    expect(() => sh(repo, "worktree", "list")).toThrow(/ worktrees\/other\/commondir/);
+    const listed = listWorktrees(repo);
+    setTimeout(complete, 100);
+    expect((await listed).map((w) => w.branch)).toContain("test/other");
+  });
+
+  it("doesn't matter either when the record goes while git reads it", async () => {
+    const dir = tempDir();
+    const { repo, complete } = halfWritten(dir);
+    // Where git finds nothing, as when the record is deleted between its two looks.
+    writeFileSync(join(repo, ".git/worktrees/other/commondir"), "../gone/../..\n");
+    expect(() => sh(repo, "worktree", "list")).toThrow(/Invalid path '.*\/worktrees\/gone'/);
+    const listed = listWorktrees(repo);
+    setTimeout(complete, 100);
+    expect((await listed).map((w) => w.branch)).toContain("test/other");
+  });
+
+  it("doesn't keep a merged branch from being deleted", async () => {
+    const { repo, complete } = halfWritten(tempDir());
+    sh(repo, "update-ref", "refs/heads/test/merged", "main");
+    const deleted = deleteBranch(repo, "test/merged");
+    setTimeout(complete, 100);
+    expect(await deleted).toEqual({ branchKept: false });
+    expect(await listBranches(repo)).not.toContain("test/merged");
+  });
+
+  it("isn't confused with a worktree in a folder with such a name", async () => {
+    const dir = tempDir();
+    const repo = makeRepo(join(dir, "repo"));
+    mkdirSync(join(repo, "stuck"));
+    commit(repo, "stuck/file.txt", "a\n");
+    const path = join(dir, "worktrees", "repo", "locked");
+    await addWorktree(repo, path, "test/locked", "main");
+    chmodSync(join(path, "stuck"), 0o555);
+    try {
+      // Another try would only say it's no longer a worktree.
+      await expect(removeWorktree(repo, path, null)).rejects.toThrow(/failed to delete/);
+    } finally {
+      chmodSync(join(path, "stuck"), 0o755);
+    }
+  });
+
+  it("is reported when it stays that way, and other failures are at once", async () => {
+    const dir = tempDir();
+    const { repo } = halfWritten(dir);
+    await expect(listWorktrees(repo)).rejects.toThrow(/commondir/);
+    const plain = makeRepo(join(dir, "plain"));
+    await expect(addWorktree(plain, join(dir, "x"), "main", "main")).rejects.toThrow(/already exists/);
   });
 });
 
