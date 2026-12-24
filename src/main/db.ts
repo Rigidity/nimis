@@ -2621,6 +2621,7 @@ export class Store {
         ...thread, id: randomUUID(), cwd: folder, sessionId: null, title: thread.title, titleSource: "user",
         status: "idle", error: null, costUsd: 0, createdAt: now, updatedAt: now,
       }) : undefined;
+      if (next) this.dashboard.moveThread(thread.id, next.id);
       this.db.exec("COMMIT");
       return next;
     } catch (error) {

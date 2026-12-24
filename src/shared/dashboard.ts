@@ -3,6 +3,7 @@
 // state. An item is never permission for anything, and one without an answer never counts as a yes.
 
 import type { Settings, Thread, ThreadLink } from "./types";
+import { prIdentity } from "./workDecision";
 
 /** What an agent does with a question: stop until it's answered, put it on the dashboard and carry on, or also make cheap choices itself for now. */
 export const QUESTION_MODES = ["ask", "dashboard", "decide"] as const;
@@ -24,7 +25,7 @@ export function questionMode(thread: Pick<Thread, "questionMode" | "startedByAge
 /** Longest texts, in characters. */
 export const DASHBOARD_LIMITS = {
   question: 160, context: 600, label: 60, consequence: 160, why: 200, held: 160, cost: 200,
-  title: 120, outcome: 4000, note: 500, prompt: 4000, answer: 4000,
+  reply: 600, title: 120, outcome: 4000, note: 500, prompt: 4000, answer: 4000,
 } as const;
 
 export interface DashboardOption {
@@ -38,10 +39,12 @@ export interface DashboardOption {
 export interface DecidedForNow {
   /** What changing it takes now. */
   costNow: string;
-  /** What it takes once `until` has happened, or null when it stays as cheap. */
+  /** What it takes once `until` has happened. Null exactly when that's "never". */
   costLater: string | null;
-  /** What makes it expensive. Nimis sees only a merge (of the item's PR); for the others the agent updates the item. */
+  /** What makes it expensive. Nimis sees only a merge (of the item's PR). */
   until: "merge" | "release" | "step" | "never";
+  /** For a release or step, which only the agent can tell: whether it's about to happen, or has. */
+  reached: "soon" | "hard" | null;
   /** The step, with `until: "step"`. */
   step: string | null;
   /** What relies on the choice, each with a name to show. */
@@ -55,10 +58,15 @@ export interface QuestionBody {
   question: string;
   /** Why it came up, readable without the conversation. */
   context: string;
+  /** What the agent answers to what the user asked back, once it asks again. */
+  reply?: string | null;
+  /** Empty for a native question without any, which takes only the user's own words. */
   options: DashboardOption[];
-  /** The label of the option the agent recommends. With `decided`, the one it chose. */
-  recommended: string;
-  why: string;
+  /** Several can be picked. Only from a native question. */
+  multiSelect?: true;
+  /** The label of the option the agent recommends, with the reason. With `decided`, the one it chose. Null for a native question, which has none. */
+  recommended: string | null;
+  why: string | null;
   /** What waits for the answer. Null when decided for now. */
   held: string | null;
   /** What carries on meanwhile. */
@@ -135,7 +143,7 @@ export interface DashboardAnswer {
   revision: number;
   /** `ask-back`: a question back, not an answer. `chat`: from the conversation, as the agent quoted it. */
   kind: "answer" | "keep" | "change" | "ask-back" | "chat";
-  /** The option's label, or null for an answer in the user's own words. */
+  /** The option's label (several joined with ", " for a multiSelect), or null for an answer in the user's own words. */
   choice: string | null;
   /** The user's own words, or "". */
   note: string;
@@ -191,11 +199,9 @@ export interface DashboardItem<B extends DashboardBody = DashboardBody> {
 export type QuestionItem = DashboardItem<QuestionBody>;
 export const isQuestion = (item: DashboardItem): item is QuestionItem => item.body.kind === "question";
 
-/**
- * What the user put aside, saved here so every device agrees: `item:<id>`, `pr:<owner/repo#12>`
- * (lowercase) or `thread:<id>`. Items carry theirs too (DashboardItem.held).
- */
+/** A PR the user put aside, saved here so every device agrees. Items carry their own (DashboardItem.held). */
 export interface DashboardHold {
+  /** See holdTarget. */
   target: string;
   note: string | null;
   at: number;
@@ -206,26 +212,24 @@ export interface DashboardSnapshot {
   items: DashboardItem[];
   /** Closed ones, newest first, up to MAX_CLOSED_SHOWN. */
   closed: DashboardItem[];
+  /** PRs on hold. */
   holds: DashboardHold[];
-  /** When the user last looked, for what's been done since. Null before the first time. */
-  seenAt: number | null;
 }
 
 export const MAX_CLOSED_SHOWN = 100;
 
-/** Who sends an answer. `client` is a random id the page keeps. `device` is set by remote access, never by a page. */
+/** Who sends an answer: `client` is a random id the page keeps. Nimis adds the paired device's name itself. */
 export interface DashboardSender {
   client?: string;
-  device?: string;
 }
 
 export interface DashboardAnswerInput extends DashboardSender {
   id: string;
   revision: number;
-  /** An option's label, or null with `note` for the user's own words. */
+  /** An option's label (several joined with ", " for a multiSelect), or null with `note` for the user's own words. */
   choice: string | null;
   note?: string;
-  /** The answer this changes (DashboardItem.answer.id). Without it, only an open item takes an answer. */
+  /** The answer this changes (DashboardItem.answer.id). Without it, only an item nobody has answered takes one. */
   replaces?: string;
 }
 
@@ -251,20 +255,21 @@ export interface DashboardResult {
 
 export const holdTarget = {
   item: (id: string) => `item:${id}`,
-  pr: (ref: string) => `pr:${ref.toLowerCase()}`,
-  thread: (id: string) => `thread:${id}`,
+  pr: (ref: string) => `pr:${prIdentity(ref)}`,
 };
 
-/** Whether a linked PR looks ready for the user: open, checks passed or none, and nothing asked for. Says nothing about its thread. */
+/** Whether a linked PR looks ready for the user: open, checks passed or none, and nothing asked for. What GitHub hasn't said counts against it. Says nothing about its thread. */
 export function prReady(link: Pick<ThreadLink, "kind" | "state" | "pr">): boolean {
   const { pr } = link;
   return link.kind === "github-pr" && link.state === "open" && !!pr && !pr.running
-    && (pr.checks === null || pr.checks === "passing") && pr.conflicts !== true && pr.review !== "changes-requested" && pr.unresolved === 0;
+    && (pr.checks === null || pr.checks === "passing") && pr.conflicts === false && pr.review !== "changes-requested" && pr.unresolved === 0;
 }
 
 /** Where a choice made for now stands, given its PR as last seen. Only a merge is Nimis's to tell. */
-export function choiceStage(decided: Pick<DecidedForNow, "until">, pr: Pick<ThreadLink, "kind" | "state" | "pr"> | null): ChoiceStage {
-  if (decided.until !== "merge" || !pr) return "cheap";
+export function choiceStage({ until, reached }: Pick<DecidedForNow, "until" | "reached">, pr: Pick<ThreadLink, "kind" | "state" | "pr"> | null): ChoiceStage {
+  if (until === "never") return "cheap";
+  if (until !== "merge") return reached ?? "cheap";
+  if (!pr) return "cheap";
   if (pr.state === "merged") return "hard";
   return prReady(pr) ? "soon" : "cheap";
 }

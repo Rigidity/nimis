@@ -2288,19 +2288,15 @@ export interface NimisApi {
   getAssistantTracking(threadId: string): Promise<import("./checklist").AssistantTracking>;
   /** The dashboard's saved items for threads on this computer. Read it again on "dashboard-changed". */
   getDashboard(): Promise<import("./dashboard").DashboardSnapshot>;
-  /** One item, however long it's been closed, or null once it's gone. */
-  getDashboardItem(id: string): Promise<import("./dashboard").DashboardItem | null>;
-  /** The user has looked at the dashboard (DashboardSnapshot.seenAt). Call it when they leave the page. */
-  markDashboardSeen(): Promise<void>;
-  /** Answers a question or, with `replaces`, changes an answer. Saved before it's sent to the thread. */
-  answerDashboardItem(input: import("./dashboard").DashboardAnswerInput): Promise<import("./dashboard").DashboardResult>;
+  /** Answers a question or, with `replaces`, changes an answer. Saved before it's sent to the thread. `device` is the paired device's name, which remote access fills in, here and below. */
+  answerDashboardItem(input: import("./dashboard").DashboardAnswerInput, device?: string): Promise<import("./dashboard").DashboardResult>;
   /** Keeps choices made for now. One result for each, in order. */
-  keepDashboardItems(input: import("./dashboard").DashboardKeepInput): Promise<import("./dashboard").DashboardResult[]>;
+  keepDashboardItems(input: import("./dashboard").DashboardKeepInput, device?: string): Promise<import("./dashboard").DashboardResult[]>;
   /** Asks the agent something about its question, which stays unanswered. */
-  askBackDashboardItem(input: import("./dashboard").DashboardAskBackInput): Promise<import("./dashboard").DashboardResult>;
+  askBackDashboardItem(input: import("./dashboard").DashboardAskBackInput, device?: string): Promise<import("./dashboard").DashboardResult>;
   /** Tries again to send an answer that couldn't be (AnswerDelivery "unsent"). */
   resendDashboardAnswer(answerId: string): Promise<import("./dashboard").DashboardItem>;
-  /** Puts an item, PR or thread on hold, or brings it back. `target` comes from holdTarget. */
+  /** Puts an item or PR on hold, or brings it back. `target` comes from holdTarget. */
   holdOnDashboard(target: string, held: boolean, note?: string): Promise<void>;
   /** Puts away an outcome, suggestion or ready note. */
   dismissDashboardItem(id: string): Promise<void>;

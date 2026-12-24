@@ -37,8 +37,6 @@ const methods = {
   getAssistantInstructions: true,
   getAssistantTracking: true,
   getDashboard: true,
-  getDashboardItem: true,
-  markDashboardSeen: true,
   answerDashboardItem: true,
   keepDashboardItems: true,
   askBackDashboardItem: true,

@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { choiceStage, holdTarget, prReady, questionMode, resultItemId, type DashboardAnswerInput, type QuestionBody } from "@shared/dashboard";
+import { choiceStage, holdTarget, prReady, questionMode, resultItemId, type QuestionBody } from "@shared/dashboard";
 import type { PrStatus, ThreadLink } from "@shared/types";
 import { makeProject, tempDir, waitFor } from "../test/helpers";
 import { MIGRATIONS, Store } from "./db";
@@ -11,7 +11,7 @@ const waiting: QuestionBody = {
   options: [{ label: "Keep it", consequence: "Their list gets longer." }, { label: "Hide it", consequence: "The email link stops working." }],
   recommended: "Keep it", why: "The link keeps working.", held: "Cancellation emails", carryingOn: "Receipts", decided: null,
 };
-const decided: QuestionBody = { ...waiting, held: null, decided: { costNow: "One short turn", costLater: "Moving files", until: "merge", step: null, reliedOnBy: [], instructed: false } };
+const decided: QuestionBody = { ...waiting, held: null, decided: { costNow: "One short turn", costLater: "Moving files", until: "merge", reached: null, step: null, reliedOnBy: [], instructed: false } };
 const passing: PrStatus = { head: "abc", checks: "passing", failed: [], running: 0, review: null, unresolved: 0, conflicts: false };
 const pr = (state: string, status: PrStatus | null = passing): Pick<ThreadLink, "kind" | "ref" | "state" | "pr"> => ({ kind: "github-pr", ref: "acme/harbor#212", state, pr: status });
 const says = (choice: string | null, note = "", more: Partial<NewAnswer> = {}): NewAnswer => ({ kind: "answer", choice, note, device: null, client: "page", ...more });
@@ -74,6 +74,57 @@ describe("answers", () => {
     expect(items.answer(id, 1, says("Hide it"), 210)).toMatchObject({ status: "done", item: { closed: { reason: "answered" } } });
   });
 
+  it("can still change a choice that was folded away unreviewed", async () => {
+    const { add, items } = await dashboard();
+    const { id } = add(decided);
+    items.close(id, "unreviewed", 200);
+    expect(items.answer(id, 1, says("Hide it"), 210)).toMatchObject({ status: "done", item: { state: "changing", closed: null } });
+  });
+
+  it("counts going back to the agent's choice as a change once the work was redone, until it asks again", async () => {
+    const { add, items } = await dashboard();
+    const { id } = add(decided);
+    const { id: replaces } = items.answer(id, 1, says("Hide it"), 200).item.answer!;
+    expect(items.answer(id, 1, says("Keep it", "", { replaces }), 210).item).toMatchObject({ state: "changing", answer: { kind: "change" } });
+    items.setDelivery([items.get(id)!.answer!.id], "sent");
+    items.reword(id, decided, 220);
+    expect(items.answer(id, 2, says("Keep it"), 230).item).toMatchObject({ closed: { reason: "kept" } });
+  });
+
+  it("asks the rest of a question that was partly answered, once the thread has the answer", async () => {
+    const { add, items } = await dashboard();
+    const { id } = add();
+    const answer = items.answer(id, 1, says("Keep it"), 200).item.answer!;
+    expect(() => items.reword(id, waiting, 210)).toThrow("on its way to you");
+    expect(items.answersIn("saved", "queued")).toEqual([answer]);
+    items.setDelivery([answer.id], "sent", { messageId: "m" });
+    expect(items.getAnswer(answer.id)).toMatchObject({ delivery: "sent", messageId: "m", problem: null });
+    expect(items.reword(id, waiting, 210)).toMatchObject({ state: "open", closed: null });
+    items.answer(id, 2, says("Hide it"), 220);
+    expect(items.answers(id).map((a) => a.choice)).toEqual(["Keep it", "Hide it"]);
+  });
+
+  it("keeps an answer over a later withdrawal, and doesn't take a question back for one", async () => {
+    const { add, items } = await dashboard();
+    const answered = add().id;
+    items.answer(answered, 1, says("Keep it"), 200);
+    expect(items.close(answered, "withdrawn", 210).closed).toMatchObject({ at: 200, reason: "answered" });
+    const { id } = add();
+    items.answer(id, 1, says(null, "How long?", { kind: "ask-back" }), 200);
+    items.close(id, "settled", 210);
+    expect(items.answer(id, 1, says("Keep it"), 220).status).toBe("closed");
+  });
+
+  it("takes several picks only where the agent's native question did, and quotes from chat", async () => {
+    const { add, items } = await dashboard();
+    const options = ["CSV", "PDF, A4", "Print"].map((label) => ({ label, consequence: "" }));
+    const native: QuestionBody = { ...waiting, options, multiSelect: true, recommended: null, why: null };
+    expect(items.answer(add(native).id, 1, says("CSV, PDF, A4"), 200).status).toBe("done");
+    for (const bad of ["CSV, Fax", "Print, CSV", ""]) expect(() => items.answer(add(native).id, 1, says(bad), 200), bad).toThrow("isn't one of");
+    expect(() => items.answer(add({ ...native, multiSelect: undefined }).id, 1, says("CSV, Print"), 200)).toThrow("isn't one of");
+    expect(items.answer(add().id, 1, says(null, "yes, keep them", { kind: "chat" }), 200).item).toMatchObject({ closed: { reason: "chat", note: "yes, keep them" }, answer: { kind: "chat" } });
+  });
+
   it("takes nothing that isn't an answer", async () => {
     const { add, items } = await dashboard();
     const { id } = add();
@@ -86,13 +137,25 @@ describe("answers", () => {
 });
 
 describe("items", () => {
-  it("outlive their thread, with its names", async () => {
+  it("outlive their thread and project, with their last names", async () => {
     const { store, thread, add, items } = await dashboard();
-    const { id } = add();
+    const { id } = add(waiting, { leadId: thread.id });
     store.updateThread(thread.id, { title: "Guest photos" });
     expect(items.get(id)).toMatchObject({ threadId: thread.id, threadTitle: "Guest photos" });
     store.deleteThread(thread.id);
-    expect(items.get(id)).toMatchObject({ threadId: null, threadTitle: "Photo upload", projectId: thread.projectId, state: "open" });
+    expect(items.get(id)).toMatchObject({ threadId: null, leadId: null, threadTitle: "Guest photos", projectId: thread.projectId, state: "open" });
+    store.deleteProject(thread.projectId);
+    expect(items.get(id)).toMatchObject({ projectId: null, projectName: "repo" });
+  });
+
+  it("follow an assistant that's replaced", async () => {
+    const { backend, add, items } = await dashboard();
+    const assistant = await backend.createAssistant({ permissionMode: "auto" });
+    const [own, led] = [add(waiting, { threadId: assistant.id }), add(waiting, { leadId: assistant.id })];
+    await backend.manageAssistant(assistant.id, "reset");
+    const next = backend.listThreads().find((t) => t.assistant)!;
+    expect(next.id).not.toBe(assistant.id);
+    expect([items.get(own.id)!.threadId, items.get(led.id)!.leadId]).toEqual([next.id, next.id]);
   });
 
   it("follow their PR, and remember it", async () => {
@@ -109,13 +172,29 @@ describe("items", () => {
     expect(items.reword(id, decided, 300, "acme/harbor#213").stage).toBe("cheap");
   });
 
+  it("know a PR that was already linked, and one that merged while they were closed", async () => {
+    const { backend, store, thread, add, items } = await dashboard();
+    const other = await backend.createThread({ projectId: thread.projectId, prompt: "hello", workspace: "local" });
+    const link = { id: "l", threadId: thread.id, kind: "github-pr", ref: "acme/harbor#212", url: null, title: "Photos", state: "open", pr: passing, role: "implementing", source: "agent", dismissed: false, createdAt: 1, updatedAt: 1 };
+    store.saveLink(link as never);
+    const { id } = add(decided, { pr: "acme/harbor#212" });
+    expect(items.get(id)!.stage).toBe("soon");
+    items.close(id, "settled", 200);
+    items.sawPr(pr("merged", null));
+    store.saveLink({ ...link, id: "m", threadId: other.id, state: null, pr: null, updatedAt: 9 } as never);
+    expect(items.reopen(id).stage).toBe("hard");
+    // A thread that just linked it doesn't know its state yet.
+    expect(add(decided, { pr: "acme/harbor#212" }).stage).toBe("soon");
+  });
+
   it("keep holds and closed items apart, and forget old ones with their answers", async () => {
     const { add, items } = await dashboard();
     const { id } = add();
     items.hold(holdTarget.item(id), "after launch", 120);
     expect(items.open()[0].held).toEqual({ at: 120, note: "after launch" });
+    items.answer(id, 1, says(null, "Why?", { kind: "ask-back" }), 200);
+    expect(items.get(id)!.held).toBeNull();
     items.answer(id, 1, says("Keep it"), 200);
-    expect(items.holds()).toEqual([]);
     expect([items.open(), items.closed().map((i) => i.id)]).toEqual([[], [id]]);
     expect([items.prune(200), items.prune(201)]).toEqual([0, 1]);
     expect([items.get(id), items.answers(id)]).toEqual([undefined, []]);
@@ -124,32 +203,34 @@ describe("items", () => {
 
 describe("the dashboard", () => {
   it("shows, holds, puts away and brings back items, telling every page", async () => {
-    const { backend, events, add, items } = await dashboard();
+    const { backend, events, thread, add, items } = await dashboard();
     const { id } = add();
     const outcome = add({ kind: "outcome", title: "Formats compared", text: "Use CSV." } as never);
     const changes = () => events.filter((e) => e.type === "dashboard-changed").length;
-    expect(backend.dashboard.snapshot()).toMatchObject({ items: [{ id }, { id: outcome.id }], closed: [], holds: [], seenAt: null });
+    expect(backend.dashboard.snapshot()).toMatchObject({ items: [{ id }, { id: outcome.id }], closed: [], holds: [] });
     backend.dashboard.hold(holdTarget.pr("Acme/Harbor#0212"), true);
     backend.dashboard.hold(holdTarget.item(id), true, " later ");
-    expect(backend.dashboard.snapshot().holds.map((h) => [h.target, h.note]).sort()).toEqual([[`item:${id}`, "later"], ["pr:acme/harbor#212", null]]);
-    for (const bad of ["pr:nope", "item:gone", "thread:gone", "x"]) expect(() => backend.dashboard.hold(bad, true), bad).toThrow();
+    expect(backend.dashboard.snapshot()).toMatchObject({ holds: [{ target: holdTarget.pr("acme/harbor.git#212"), note: null }], items: [{ held: { note: "later" } }, { held: null }] });
+    for (const bad of ["pr:nope", "item:gone", `thread:${thread.id}`, "x", null as never]) expect(() => backend.dashboard.hold(bad, true), String(bad)).toThrow();
+    expect(() => backend.dashboard.hold(holdTarget.item(id), true, "x".repeat(501))).toThrow("too long");
     backend.dashboard.hold("pr:acme/harbor#212", false);
     expect(() => backend.dashboard.dismiss(id)).toThrow("Answer this question");
     backend.dashboard.dismiss(outcome.id);
-    expect(backend.dashboard.item(outcome.id)).toMatchObject({ closed: { reason: "dismissed" } });
+    expect(items.get(outcome.id)).toMatchObject({ closed: { reason: "dismissed" } });
     expect(backend.dashboard.reopen(outcome.id).state).toBe("open");
     items.answer(id, 1, says("Keep it"), 200);
     expect(() => backend.dashboard.reopen(id)).toThrow("Change its answer");
-    backend.dashboard.seen();
-    expect(backend.dashboard.snapshot().seenAt).toBeGreaterThan(0);
-    expect(changes()).toBe(6);
-    expect(backend.dashboard.item("gone")).toBeNull();
+    expect(changes()).toBe(5);
+    expect(() => backend.dashboard.reopen("gone")).toThrow("no longer");
   });
 
   it("answers nothing until answers can be delivered", async () => {
     const { backend, add, items } = await dashboard();
     const { id } = add();
-    expect(() => backend.dashboard.answer({ id, revision: 1, choice: "Keep it" } satisfies DashboardAnswerInput)).toThrow("isn't available yet");
+    const engine = backend.dashboard;
+    const calls = [() => engine.answer({ id, revision: 1, choice: "Keep it" }), () => engine.keep({ items: [{ id, revision: 1 }] }),
+      () => engine.askBack({ id, revision: 1, text: "Why?" }), () => engine.resend("a"), () => engine.start(id), () => engine.answerLater("a")];
+    for (const call of calls) expect(call).toThrow("isn't available yet");
     expect(items.get(id)).toMatchObject({ state: "open", answer: null });
   });
 });
@@ -159,12 +240,15 @@ describe("how a thread asks", () => {
     const { backend, store, thread, project } = await dashboard();
     const child = await backend.createThread({ projectId: project.id, prompt: "help", workspace: "local" }, thread.id);
     const mode = (id: string) => questionMode(store.getThread(id)!, backend.getSettings());
-    expect([mode(thread.id), mode(child.id)]).toEqual(["ask", "decide"]);
+    const assistant = await backend.createAssistant({ permissionMode: "auto" });
+    expect([mode(thread.id), mode(child.id), mode(assistant.id)]).toEqual(["ask", "decide", "decide"]);
     await backend.updateSettings({ questionModes: { agents: "dashboard", own: "ask" } });
     store.deleteThread(thread.id);
     expect([store.getThread(child.id)!.parentId, mode(child.id)]).toEqual([null, "dashboard"]);
     backend.dashboard.setMode(child.id, "decide");
     expect(mode(child.id)).toBe("decide");
+    backend.dashboard.setMode(child.id, null);
+    expect([mode(child.id), store.getThread(child.id)!.questionMode]).toEqual(["dashboard", null]);
     store.updateThread(child.id, { permissionMode: "plan" });
     expect(mode(child.id)).toBe("ask");
     expect(() => backend.dashboard.setMode(child.id, "guess" as never)).toThrow();
@@ -180,10 +264,11 @@ describe("how a thread asks", () => {
     const row = (id: string, parentId: string | null) => ({ id, projectId: "p", title: id, titleSource: "auto", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/harbor", worktreePath: null,
       branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "auto", effort: "high", costUsd: 0, error: null, createdAt: 1, updatedAt: 1, parentId }) as never;
     for (const [id, parent] of [["mine", null], ["lead", null], ["worker", "mine"], ["orphan", "lead"]] as const) old.insertThread(row(id, parent));
+    old.insertThread({ ...(row("home", null) as object), assistant: true } as never);
     old.deleteThread("lead");
     old["db"].close();
     const store = new Store(file);
-    expect(["mine", "worker", "orphan"].map((id) => store.getThread(id)!.startedByAgent)).toEqual([false, true, true]);
+    expect(["mine", "worker", "orphan", "home"].map((id) => store.getThread(id)!.startedByAgent)).toEqual([false, true, true, true]);
     expect(store.getThread("mine")!.questionMode).toBeNull();
     expect(store.dashboard.open()).toEqual([]);
   });
@@ -191,11 +276,13 @@ describe("how a thread asks", () => {
 
 it("tells a ready PR, and what merging it does to a choice", () => {
   expect(prReady(pr("open"))).toBe(true);
-  expect(prReady(pr("open", { ...passing, checks: null, conflicts: null, review: "review-required" }))).toBe(true);
-  for (const bad of [pr("draft"), pr("merged", null), pr("open", null), ...([{ checks: "failing" }, { running: 1 }, { conflicts: true }, { review: "changes-requested" }, { unresolved: 1 }] as Partial<PrStatus>[])
+  expect(prReady(pr("open", { ...passing, checks: null, review: "review-required" }))).toBe(true);
+  for (const bad of [pr("draft"), pr("merged", null), pr("open", null), ...([{ checks: "failing" }, { running: 1 }, { conflicts: true }, { conflicts: null }, { review: "changes-requested" }, { unresolved: 1 }] as Partial<PrStatus>[])
     .map((s) => pr("open", { ...passing, ...s }))]) expect(prReady(bad), JSON.stringify(bad)).toBe(false);
-  expect(choiceStage({ until: "never" }, pr("merged", null))).toBe("cheap");
-  expect(choiceStage({ until: "merge" }, null)).toBe("cheap");
+  expect(choiceStage({ until: "never", reached: "hard" }, pr("merged", null))).toBe("cheap");
+  expect(choiceStage({ until: "merge", reached: null }, null)).toBe("cheap");
+  // Only the agent sees these happen.
+  for (const reached of ["soon", "hard"] as const) expect(choiceStage({ until: "release", reached }, pr("merged", null))).toBe(reached);
 });
 
 it("finds the item in ask_user's result", () => {
