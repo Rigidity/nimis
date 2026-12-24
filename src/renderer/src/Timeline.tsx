@@ -594,7 +594,7 @@ export const Timeline = memo(function Timeline({
       if (ids.length) ctx.reveal(ids, true);
     }
   }
-  // Until then, the few rows that arrived live all show.
+  // Until the history is in, the few rows that arrived live all show.
   const windowFrom = historyIn ? pinnedFrom ?? firstShownRow(timeline.items.length, savedScroll.get(threadId)) : 0;
   const from = focusRow >= 0 ? Math.min(windowFrom, focusRow) : windowFrom;
   if (historyIn && pinnedFrom !== from) setPinnedFrom(from);
