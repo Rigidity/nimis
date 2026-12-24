@@ -186,8 +186,9 @@ function installer(t) {
   }
   writeFileSync(join(cwd, "commands.mjs"), `
     import child from "node:child_process";
-    import { cpSync, existsSync, writeFileSync } from "node:fs";
-    const exec = child.execFileSync;
+    import { appendFileSync, cpSync, existsSync, writeFileSync } from "node:fs";
+    import { basename } from "node:path";
+    const exec = child.execFileSync, spawnSync = child.spawnSync;
     const root = process.env.NIMIS_SMOKE_DIR;
     let launched, token;
     import { syncBuiltinESMExports } from "node:module";
@@ -197,14 +198,27 @@ function installer(t) {
         return "";
       }
       if (cmd === "/usr/bin/plutil") return "com.rigidity.nimis";
-      if (cmd === "/usr/bin/codesign" && args[0] === "--verify") return "";
+      if (cmd === "/usr/bin/codesign" && args[0] === "--verify") {
+        if (existsSync(args.at(-1) + "/damaged")) throw Error("a sealed resource is missing or invalid");
+        return "";
+      }
       if (cmd === "/usr/bin/codesign" && args[0] === "-d")
         return 'designated => ' + (existsSync(args.at(-1) + "/unsigned") ? "anything" : '${dr}');
       if (cmd === "/bin/sync") return "";
-      if (cmd === "/usr/bin/osascript") return exec(cmd, args, options); // Only swaps the fixture's folders.
+      if (cmd === "/usr/bin/osascript") {
+        appendFileSync(root + "/swaps", basename(args.at(-2)) + "\\n");
+        return exec(cmd, args, options); // Only swaps the fixture's folders.
+      }
       if (cmd === "/usr/bin/security") return '${identity}';
       if (cmd === "/usr/bin/codesign" && args[0] === "--force") return "";
-      if (cmd === "/usr/bin/pgrep") return launched ? String(process.pid) : "";
+      if (cmd === "/usr/bin/pgrep") {
+        // Once the new app is open, only the updater is left to hold the lock.
+        if (launched) {
+          const taker = spawnSync(process.execPath, ["take.mjs"], { cwd: root, encoding: "utf8" });
+          appendFileSync(root + "/lock", (taker.status === 0 ? "taken" : /in progress$/m.test(taker.stderr) ? "held" : taker.stderr) + "\\n");
+        }
+        return launched ? String(process.pid) : "";
+      }
       if (cmd === "/bin/ps") return launched + "/Contents/MacOS/nimis" + (args.at(-1) === "comm=" ? "" : " " + token);
       if (cmd === "/usr/bin/open") {
         launched = args.at(-3);
@@ -229,6 +243,7 @@ function installer(t) {
     };
     syncBuiltinESMExports();
   `);
+  writeFileSync(join(cwd, "take.mjs"), 'import { takeLock } from "./mac-update.mjs"; takeLock(import.meta.dirname);');
   const run = (...args) => execFileSync(process.execPath, ["--import", "./commands.mjs", "install-mac.mjs", ...args],
     { cwd, encoding: "utf8", stdio: "pipe", env: { NIMIS_SMOKE_DIR: cwd }, timeout: 10_000 });
   return { cwd, run };
@@ -258,6 +273,10 @@ for (const spelling of ["Nimis.app", "nimis.app"]) {
     const record = JSON.parse(readFileSync(join(cwd, "nimis.pid")));
     assert.equal(record.dir, join(cwd, "Nimis.app/Contents/Resources/app"));
     assert.equal(JSON.parse(readFileSync(join(record.dir, "build.json"))).commit, "abc");
+    // In one step, unless the filename changes too. The updater holds the lock on its own.
+    assert.equal(existsSync(join(cwd, "swaps")) ? readFileSync(join(cwd, "swaps"), "utf8") : "", spelling === "Nimis.app" ? "Nimis.app\n" : "");
+    const lock = readFileSync(join(cwd, "lock"), "utf8").trim().split("\n");
+    assert.deepEqual([...new Set(lock)], ["held"]);
     assert.deepEqual(readdirSync(cwd).filter(name => name.endsWith(".app") || name.startsWith(".nimis-")), ["Nimis.app"]);
   });
 }
@@ -301,13 +320,17 @@ test("a relaunch after a cut-off update puts the previous version back, then upd
   assert.deepEqual(readdirSync(cwd).filter(name => name.endsWith(".app") || name.startsWith(".nimis-")), ["Nimis.app"]);
 });
 
-test("a set-aside version that fails a signature check stays where it is", { skip: macOnly }, t => {
-  const { run, previous, commit } = cutOff(t);
-  writeFileSync(join(previous, "unsigned"), "");
-  assert.match(run("install"), /^Installed/);
-  assert.equal(commit(), "abc");
-  assert.ok(existsSync(join(previous, "unsigned")));
-});
+// Another signer, a failed codesign --verify, or a missing file.
+for (const fault of ["unsigned", "damaged", "incomplete"]) {
+  test(`a set-aside version that's ${fault} stays where it is`, { skip: macOnly }, t => {
+    const { run, previous, commit } = cutOff(t);
+    if (fault === "incomplete") rmSync(join(previous, "Contents/Resources/app/out/main/index.js"));
+    else writeFileSync(join(previous, fault), "");
+    assert.match(run("install"), /^Installed/);
+    assert.equal(commit(), "abc");
+    assert.ok(existsSync(previous));
+  });
+}
 
 test("neither the repair nor an install goes ahead while an update's owner is alive", { skip: macOnly }, t => {
   const { cwd, run, app, previous } = cutOff(t);

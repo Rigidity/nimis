@@ -33,12 +33,19 @@ Settings, `relaunch_nimis` and `npm run relaunch` build in private slots, stage 
 
 An update can be cut off by a crash, a power cut or a forced logout. The updater swaps the old and new versions in one step, so an app stays installed and opens as usual. It's the new version if the swap had happened, even if that version hadn't started yet.
 
-Two updates still take two moves, with no app installed for a moment in between: one that also changes the filename (`nimis.app` to `Nimis.app` or back), and one where macOS refuses the swap. If one of those is cut off at that moment, **nothing on the Mac repairs it by itself**, as there's no app left to open. Run either of these in a checkout with this version of the scripts:
+Some updates still take two moves, with no app installed for a moment in between:
+
+- One run by an older version of Nimis, which includes the update that brings in the swap.
+- One that also changes the filename (`nimis.app` to `Nimis.app` or back).
+- One where macOS refuses the swap.
+
+If one of those is cut off at that moment, **nothing on the Mac repairs it by itself**, as there's no app left to open. Run either of these in a checkout with this version of the scripts. After an update run by an older version, clear its lock first (see below).
 
 - `npm run install:mac` puts the previous version back.
 - `npm run relaunch -- main` puts it back, then updates it.
 
-Both build Nimis first, which takes a few minutes. The previous version has to pass the same signature checks as an installed app does before an update. Neither command goes back to it while an app is installed, even one that doesn't open. For that, run `npm run relaunch -- <branch>` with a branch that works.
+Both build Nimis first, which takes a few minutes. The previous version has to pass the same signature checks as an installed app does before an update. If it doesn't, it stays where it is and the new build is installed instead. Neither command goes back to it while an app is installed, even one that doesn't open. For that, run `npm run relaunch -- <branch>` with a branch that works.
 
 - **What's left behind** — An update that was cut off or failed leaves a hidden `.nimis-` folder beside the app, which can hold the previous version. The first update after Nimis has started again removes it.
+- **A damaged app** — A power cut can also leave the installed app damaged, and then neither command replaces it. Move it to the Trash, then run `npm run install:mac`, which puts the previous version back if it's still there.
 - **The update lock** — `.nimis-update.lock` stops two updates running at once. macOS releases it when the updater ends, however that happens, so a later update carries on. Updates from older versions of Nimis don't do that. If Nimis says an older version left the folder behind, check that no update is running (`pgrep -fl 'install-mac|apply.mjs'`), then delete it.

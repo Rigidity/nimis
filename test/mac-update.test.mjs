@@ -313,6 +313,15 @@ test("a swap keeps the old version until readiness, and swaps back if it doesn't
   }
 });
 
+test("opens the old version again even if nothing more can be written", async t => {
+  const f = fixture(t);
+  // As a full disk does: the swaps work, and no folder can be made for the renames after them.
+  for (const name of ["previous.app", "failed.app"]) mkdirSync(join(f.stage, name));
+  await assert.rejects(f.run({ swap: swapFolders }), /EEXIST/);
+  assert.equal(identity(f.target), f.original);
+  assert.deepEqual(f.calls, ["stop", [true, f.original]]);
+});
+
 test("moves the apps one at a time where they can't be swapped", async t => {
   const f = fixture(t);
   await assert.rejects(f.run({ swap: () => false, ready: async () => false }), /did not report ready/);

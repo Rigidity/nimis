@@ -61,8 +61,9 @@ export function takeLock(parent) {
   try {
     fd = openSync(file, constants.O_RDWR | constants.O_NONBLOCK | O_EXLOCK | (created ? constants.O_CREAT | constants.O_EXCL : 0));
   } catch (error) {
-    if (created) rmdirSync(lock);
+    // Someone else got it first, so the folder is theirs now.
     if (error.code === "EAGAIN") throw Error(busy);
+    if (created) rmdirSync(lock);
     if (error.code === "ENOENT")
       throw Error(`${busy}, or an older version of Nimis left ${lock} behind. If no update is running, delete that folder and try again.`);
     throw error;
@@ -205,8 +206,10 @@ export async function replace({ stage, target, roots, original, commit, validate
       }
       if (identity(saved) !== original) throw Error("Cannot restore backup at " + saved);
       const failed = join(stage, "failed.app");
-      if (published && launch === target && swap?.(target, saved)) publish(saved, failed);
-      else {
+      if (published && launch === target && swap?.(target, saved)) {
+        try { publish(saved, failed); }
+        catch (error) { console.error(`Couldn't rename ${saved}: ${error.message}`); } // Only a tidier name.
+      } else {
         if (published) publish(launch, failed);
         if (find()) throw Error("Cannot restore backup at " + saved);
         publish(saved, target);

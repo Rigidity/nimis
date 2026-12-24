@@ -156,9 +156,9 @@ if (mode === "apply") {
       if (mode === "install") throw Error(`${target} already exists. Use relaunch to update.`);
       validate(target);
       if (pin) verifySigner(target, pin, true);
-      clearStarted(parent);
     }
     if (installed && (!before || !matchesPath(installed, target, "Contents/Resources/app"))) throw Error("Running bundle is outside the install location");
+    if (before) clearStarted(parent);
     const stage = mkdtempSync(join(parent, ".nimis-"));
     const next = join(stage, appName);
     try {
@@ -184,7 +184,7 @@ if (mode === "apply") {
         for (const file of ["mac-app.mjs", "mac-update.mjs", "mac-signing.mjs"])
           copyFileSync(join(import.meta.dirname, file), join(stage, file));
         const signedSeal = pin ? buildSeal(next, pin) : "";
-        // On disk before anything is moved, so a power cut can't leave a moved but incomplete app.
+        // Starts writing it to disk before anything is moved, so a power cut is less likely to leave it incomplete.
         run("/bin/sync");
         const child = spawn(process.execPath, [helper, "apply", root, waitPid, id, commit, installed, signedSeal, target, before], {
           detached: true, cwd: stage, stdio: ["ignore", "inherit", "inherit", "ipc", held],
