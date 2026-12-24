@@ -6,7 +6,7 @@ import { realPath } from "../git";
 import { withinFolder } from "../insideFolder";
 import type { SideHooks, SideRequest } from "../sideChat";
 import { liveClaudeEvents } from "./events";
-import { spawnClaudeCode, withStderr } from "./runner";
+import { spawnClaudeCode, type StderrTail, withStderr } from "./runner";
 
 /** The only tools the copy has. None runs commands, writes or reaches the network. */
 const SIDE_TOOLS = ["Read", "Grep", "Glob"];
@@ -78,7 +78,7 @@ export async function askClaudeSide(request: SideRequest, hooks: SideHooks): Pro
   const abortController = new AbortController();
   const abort = () => abortController.abort();
   hooks.signal.addEventListener("abort", abort, { once: true });
-  const stderr = { tail: "" };
+  const stderr: StderrTail = { tail: "" };
   let exited: Promise<void> = Promise.resolve();
   try {
     const q = query({
@@ -99,7 +99,7 @@ export async function askClaudeSide(request: SideRequest, hooks: SideHooks): Pro
     const events = liveClaudeEvents();
     for await (const message of q) for (const event of events(message)) hooks.onEvent(event);
   } catch (err) {
-    throw withStderr(err instanceof Error ? err : new Error(String(err)), stderr.tail);
+    throw await withStderr(err instanceof Error ? err : new Error(String(err)), stderr);
   } finally {
     hooks.signal.removeEventListener("abort", abort);
     // Ends the process if it's still there.

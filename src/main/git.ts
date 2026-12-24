@@ -3,6 +3,7 @@ import { constants, existsSync, realpathSync } from "node:fs";
 import { copyFile, lstat, mkdir, mkdtemp, open, readlink, rm, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { ChangeSection, ChangeTotals, FileChange, FileChangeStatus } from "@shared/types";
 import { command, forgetCommand } from "./commands";
@@ -445,9 +446,32 @@ export async function hasCommit(repo: string, commit: string): Promise<boolean> 
   }
 }
 
+/** How git's error names a worktree's record in the repository that was only half there. */
+const HALF_A_RECORD = /\.git\/worktrees(\/[^/]+\/(commondir|locked)|')/;
+
+/**
+ * Runs a git command that reads every worktree's record, again if one was only half there. Git writes
+ * and deletes them without a lock, so it can die at one that another git is adding or removing right
+ * then, for another thread or in a session.
+ */
+async function readingWorktrees<T>(run: (again: boolean) => Promise<T>): Promise<T> {
+  for (let tries = 0; ; tries++) {
+    try {
+      return await run(tries > 0);
+    } catch (err) {
+      if (tries === 20 || !HALF_A_RECORD.test(String((err as { stderr?: unknown }).stderr))) throw err;
+      await delay(50);
+    }
+  }
+}
+
 export async function addWorktree(repo: string, path: string, branch: string, baseRef: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  await git(repo, "worktree", "add", "--no-track", "-b", branch, path, baseRef);
+  await readingWorktrees(async (again) => {
+    // Git makes the branch before the worktree, so a try that died may have left it.
+    const made = again && (await git(repo, "for-each-ref", `refs/heads/${branch}`)) !== "";
+    await git(repo, "worktree", "add", ...(made ? [path, branch] : ["--no-track", "-b", branch, path, baseRef]));
+  });
 }
 
 /**
@@ -483,7 +507,7 @@ export async function workAtRisk(path: string): Promise<string | null> {
 
 /** Whether git still lists `path` as one of `repo`'s worktrees. */
 export async function isRegisteredWorktree(repo: string, path: string): Promise<boolean> {
-  const list = await git(repo, "worktree", "list", "--porcelain");
+  const list = await readingWorktrees(() => git(repo, "worktree", "list", "--porcelain"));
   return list.split("\n").some((line) => line.startsWith("worktree ") && realPath(line.slice("worktree ".length)) === realPath(path));
 }
 
@@ -529,7 +553,7 @@ export interface WorktreeEntry {
 
 /** `repo`'s worktrees, the main checkout first. */
 export async function listWorktrees(repo: string): Promise<WorktreeEntry[]> {
-  const list = await git(repo, "worktree", "list", "--porcelain");
+  const list = await readingWorktrees(() => git(repo, "worktree", "list", "--porcelain"));
   const worktrees: WorktreeEntry[] = [];
   for (const line of list.split("\n")) {
     if (line.startsWith("worktree ")) {

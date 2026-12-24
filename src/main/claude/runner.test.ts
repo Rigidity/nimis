@@ -1,3 +1,4 @@
+import type { ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Thread } from "@shared/types";
 import type { NimisMcp } from "../mcp";
 import type { RunnerHooks } from "../runner";
+import type { StderrTail } from "./runner";
 
 // ClaudeRunner is the only code that hands a thread's settings to Claude Code, so pin what it
 // passes to the SDK. A stand-in session records the options and the calls it gets.
@@ -286,7 +288,6 @@ describe("ClaudeRunner", () => {
       const spawnClaude = options.spawnClaudeCodeProcess as (o: unknown) => { once(e: "exit", l: () => void): void };
       const child = spawnClaude({ command: process.execPath, args: ["-e", "process.stderr.write('Invalid API key')"], env: process.env, cwd: process.cwd(), signal: new AbortController().signal });
       await new Promise<void>((resolve) => child.once("exit", resolve));
-      await new Promise((r) => setTimeout(r, 20));
       throw new Error("Claude Code process exited with code 1");
     };
     try {
@@ -537,7 +538,7 @@ describe("spawnClaudeCode", () => {
   it("starts Claude Code in a process group of its own, records it, and keeps the end of its stderr", async () => {
     const { spawnClaudeCode, withStderr } = await import("./runner");
     const { execFileSync } = await import("node:child_process");
-    const stderr = { tail: "" };
+    const stderr: StderrTail = { tail: "" };
     const tracked: number[] = [];
     const child = spawnClaudeCode(
       { command: process.execPath, args: ["-e", "process.stderr.write('bad flag'); process.stdin.resume(); process.stdin.on('end', () => process.exit(2))"], env: process.env, cwd: process.cwd(), signal: new AbortController().signal },
@@ -547,13 +548,28 @@ describe("spawnClaudeCode", () => {
     const pid = (child as unknown as { pid: number }).pid;
     expect(tracked).toEqual([pid]);
     expect(Number(execFileSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" }).trim())).toBe(pid);
-    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    // Nothing it wrote has been read yet when it exits.
+    (child as unknown as ChildProcess).stderr!.pause();
+    const error = new Promise<Error>((resolve) => child.once("exit", () => {
+      expect(stderr.tail).toBe("");
+      resolve(withStderr(new Error("Claude Code process exited with code 2"), stderr));
+    }));
     child.stdin.end();
-    await exited;
-    expect(stderr.tail).toBe("bad flag");
-    expect(withStderr(new Error("Claude Code process exited with code 2"), stderr.tail).message).toBe("Claude Code process exited with code 2. stderr: bad flag");
-    expect(withStderr(new Error("Claude Code process exited with code 2. stderr: x"), "y").message).toBe("Claude Code process exited with code 2. stderr: x");
-    expect(withStderr(new Error("Something else"), "y").message).toBe("Something else");
+    expect((await error).message).toBe("Claude Code process exited with code 2. stderr: bad flag");
+    expect((await withStderr(new Error("Claude Code process exited with code 2. stderr: x"), { tail: "y" })).message).toBe("Claude Code process exited with code 2. stderr: x");
+    expect((await withStderr(new Error("Something else"), { tail: "y" })).message).toBe("Something else");
+  });
+
+  it("doesn't wait for good when something Claude Code started keeps its stderr open", async () => {
+    const { spawnClaudeCode, withStderr } = await import("./runner");
+    const stderr: StderrTail = { tail: "" };
+    const child = spawnClaudeCode({ command: "/bin/sh", args: ["-c", "echo 'bad flag' >&2; sleep 30 & exit 2"], env: process.env, cwd: process.cwd(), signal: new AbortController().signal }, stderr);
+    try {
+      await new Promise<void>((resolve) => child.once("exit", () => resolve()));
+      expect((await withStderr(new Error("Claude Code process exited with code 2"), stderr)).message).toBe("Claude Code process exited with code 2. stderr: bad flag");
+    } finally {
+      process.kill(-(child as unknown as ChildProcess).pid!, "SIGKILL");
+    }
   });
 });
 
