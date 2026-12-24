@@ -22,7 +22,7 @@ function write(path: string, content = "x"): string {
 
 /** A profile folder as Cargo 1.97 leaves it, with a program that's also linked from deps. */
 function profile(folder: string): void {
-  for (const name of [".fingerprint/app-0e8884d40dd7c60d/lib-app", "build/app-12b27c39abacb709/output", "deps/app-62517cd1bd6b2a7a.o", "incremental/app-2u3mzqpknxa1d/s-hpd4b6hi9v-06ix02z-4gwf0tgloho64bzz/dep-graph.bin"]) {
+  for (const name of [".fingerprint/app-0e8884d40dd7c60d/lib-app", "build/app-12b27c39abacb709/output", "deps/app-62517cd1bd6b2a7a.1td3c8g.rcgu.o", "incremental/app-2u3mzqpknxa1d/s-hpd4b6hi9v-06ix02z-4gwf0tgloho64bzz/dep-graph.bin"]) {
     write(join(folder, name), "o".repeat(50_000));
   }
   write(join(folder, ".cargo-lock"), "");
@@ -33,7 +33,7 @@ function profile(folder: string): void {
 
 /** The same as Cargo 1.100 leaves it: a folder for each unit, with a build script's `run` and `out` in its own. */
 function newProfile(folder: string): void {
-  for (const name of ["app/902dd6f87a2d54b8/fingerprint/bin-app", "app/902dd6f87a2d54b8/out/app.d", "app/902dd6f87a2d54b8/out/app.1td3c8g.rcgu.o", "app/1a37a658e0cdae1e/run/stdout", "app/1a37a658e0cdae1e/fingerprint/run-build-script", "app/1a37a658e0cdae1e/out/g.rs", "dy-lib/97d25d5690e122b3/fingerprint/lib-dy_lib", "dy-lib/97d25d5690e122b3/out/libdy_lib-97d25d5690e122b3.rmeta"]) {
+  for (const name of ["app/902dd6f87a2d54b8/fingerprint/bin-app", "app/902dd6f87a2d54b8/out/app.d", "app/902dd6f87a2d54b8/out/app.1td3c8g.rcgu.o", "app/1a37a658e0cdae1e/run/stdout", "app/1a37a658e0cdae1e/fingerprint/run-build-script-build-script-build", "app/1a37a658e0cdae1e/out/g.rs", "dy-lib/97d25d5690e122b3/fingerprint/lib-dy_lib", "dy-lib/97d25d5690e122b3/out/libdy_lib-97d25d5690e122b3.rmeta"]) {
     write(join(folder, "build", name), "o".repeat(50_000));
   }
   write(join(folder, "incremental/app-0bn8losxk59xr/s-hpd4b6hi9v-06ix02z.lock"));
@@ -118,7 +118,7 @@ describe("clearing build output", () => {
     write(join(root, "b", "target", "CACHEDIR.TAG"), "created by cargo");
     cargoTarget(join(root, "output")); // Not called target.
     write(join(root, "c", "target", "CACHEDIR.TAG"), TAG);
-    write(join(root, "c", "target", "reports", "deps", "app-62517cd1bd6b2a7a.o")); // Tagged, but not a profile.
+    write(join(root, "c", "target", "reports", "deps", "app-62517cd1bd6b2a7a.1td3c8g.rcgu.o")); // Tagged, but not a profile.
     write(join(root, "c", "target", "reports", "build", "log.txt"));
 
     const before = files(root);
@@ -170,10 +170,10 @@ describe("clearing build output", () => {
     const t = setup();
     const root = t.add("one");
     const target = cargoTarget(join(root, "target"));
-    sh(root, "add", "-f", "target/debug/deps/app-62517cd1bd6b2a7a.o");
+    sh(root, "add", "-f", "target/debug/deps/app-62517cd1bd6b2a7a.1td3c8g.rcgu.o");
     expect(await t.output.clear("one")).toEqual({ freedBytes: 0 });
     expect(built(join(target, "debug"))).toHaveLength(4);
-    sh(root, "rm", "-q", "--cached", "target/debug/deps/app-62517cd1bd6b2a7a.o");
+    sh(root, "rm", "-q", "--cached", "target/debug/deps/app-62517cd1bd6b2a7a.1td3c8g.rcgu.o");
     const blob = sh(root, "hash-object", "-w", "target/CACHEDIR.TAG");
     sh(root, "update-index", "--add", "--cacheinfo", `100644,${blob},Target/kept.txt`);
 
@@ -252,6 +252,7 @@ describe("clearing build output", () => {
     t.users.mockReturnValueOnce(new Promise((resolve) => (release = () => resolve([]))));
     const both = [t.output.clear("one"), t.output.clear("two")];
     await waitFor(() => t.users.mock.calls.length > 0, "the first check");
+    expect(t.output.report().map((r) => r.blocked)).toEqual(["Its build output is being cleared.", null]);
     await new Promise((r) => setTimeout(r, 50));
     expect(t.users).toHaveBeenCalledTimes(1);
     release();
@@ -370,6 +371,20 @@ describe("clearing build output", () => {
     expect(aside(target)).toBeUndefined();
   });
 
+  it("returns files from every interrupted clearing, next to newer ones of the same name", async () => {
+    const t = setup();
+    const debug = join(cargoTarget(join(t.add("one"), "target")), "debug");
+    const left = join(debug, ".nimis-clearing-0123456789ab");
+    write(join(left, "deps/libapp-62517cd1bd6b2a7a.rlib"));
+    write(join(left, "deps/shot.png"), "old");
+    write(join(left, ".nimis-clearing-ba9876543210/deps/inner.png"), "inner");
+    write(join(debug, "deps/shot.png"), "new");
+    await t.output.clear("one");
+    const deps = join(debug, "deps");
+    expect(Object.fromEntries(Object.entries(files(deps)).map(([path, text]) => [path.slice(deps.length + 1), text]))).toEqual({ "inner.png": "inner", "shot.png": "new", "shot.png~": "old" });
+    expect(aside(debug)).toBeUndefined();
+  });
+
   it("finishes what was already sure to go when Nimis quit", async () => {
     const t = setup();
     const target = cargoTarget(join(t.add("one"), "target"));
@@ -385,14 +400,21 @@ describe("clearing build output", () => {
     const root = t.add("one");
     const deps = join(cargoTarget(join(root, "target")), "debug", "deps");
     write(join(deps, "shot.png")); // So every other file moves by itself.
-    for (let i = 0; i < 1200; i++) writeFileSync(join(deps, `m-${String(i).padStart(16, "0")}.o`), "");
+    for (let i = 0; i < 300; i++) writeFileSync(join(deps, `m-${String(i).padStart(16, "0")}.o`), "");
     const before = files(root);
-    // At the start, before the move, and after the first batch.
-    vi.mocked(t.host.blocked).mockReturnValueOnce(null).mockReturnValueOnce(null).mockImplementationOnce(() => {
-      expect(readdirSync(deps).length).toBeLessThan(1000);
-      return "The thread is working.";
+    // The turn can only start if something else gets to run in between.
+    let midway: string[] = [];
+    t.users.mockImplementationOnce(async () => {
+      setImmediate(() => {
+        t.state.blocked = "The thread is working.";
+        midway = built(dirname(deps));
+      });
+      return [];
     });
     await expect(t.output.clear("one")).rejects.toThrow("The thread is working.");
+    // Without its fingerprints, Cargo doesn't take the rest to be there.
+    expect(midway).toEqual(["deps", "incremental"]);
+    t.state.blocked = null;
     expect(files(root)).toEqual(before);
     expect(aside(join(root, "target"))).toBeUndefined();
     await t.output.clear("one");
@@ -421,10 +443,10 @@ describe("clearing build output", () => {
     // Tests write next to their own program, often under its name. A library without a hash may be needed by a finished program.
     const kept = [
       "deps/checkout.png", "deps/app-62517cd1bd6b2a7a.png", "deps/app-62517cd1bd6b2a7a.log", "deps/run-1.png", "deps/shot-0123456789abcdef0", "deps/trace-1766520000123456", "deps/shots-0123456789abcdef/a.png",
-      "deps/rustcoutput/notes.md", "deps/libengine.dylib", "deps/engine.d", "build/notes.log", "build/shot-0123456789abcdef", "build/report/index.html", "build/run-0123456789abcdef/report.md",
+      "deps/rustcoutput/notes.md", "deps/libengine.dylib", "deps/engine.d", "deps/app-62517cd1bd6b2a7a.wasm", "deps/old-0123456789abcdef.o/notes.md", "build/report/monday/run/log.txt", "build/notes.log", "build/shot-0123456789abcdef", "build/report/index.html", "build/run-0123456789abcdef/report.md",
       "incremental/plots/s-curve.png", "incremental/app-3vf7a1lql4dko/s-curve.png", ".fingerprint/todo.txt", ".fingerprint/todo/a.txt",
     ].map((name) => join(debug, name));
-    kept.push(...["shot.png", "app-902dd6f87a2d54b8.png", "shots/a.png", "notes", "../shots/a.png"].map((name) => join(target, "ci/build/app/902dd6f87a2d54b8/out", name)));
+    kept.push(...["shot.png", "app-902dd6f87a2d54b8.png", "shots/a.png", "notes", "../shots/a.png", "../run/r.png"].map((name) => join(target, "ci/build/app/902dd6f87a2d54b8/out", name)));
     kept.push(join(target, "ci/build/app/902dd6f87a2d54b8/notes.md"), join(target, "ci/build/app/todo.md"));
     for (const path of kept) write(path, path);
     const made = ["deps/engine.engine.1a2b-cgu.0.rcgu.o", "deps/libapp-62517cd1bd6b2a7a.rlib", "build/app-12b27c39abacb709/out/gen.rs", "build/app-12b27c39abacb709/build_script_build-12b27c39abacb709.d"].map((name) => join(debug, name));
@@ -497,14 +519,14 @@ describe("clearing idle threads automatically", () => {
   it("waits until both the thread and its last build are old enough", async () => {
     const t = setup();
     const root = t.add("one");
-    const debug = join(cargoTarget(join(root, "target")), "debug");
+    const debug = join(cargoTarget(join(root, "target"), "debug", "release"), "debug");
     await t.output.sweep();
     expect(built(debug)).toHaveLength(4);
 
     t.advance(73 * HOUR);
     // Someone built there by hand an hour ago.
     const recent = (Date.now() + 72 * HOUR) / 1000;
-    utimesSync(join(debug, "deps"), recent, recent);
+    utimesSync(join(root, "target", "release", "deps"), recent, recent);
     await t.output.sweep();
     expect(built(debug)).toHaveLength(4);
 
@@ -512,6 +534,23 @@ describe("clearing idle threads automatically", () => {
     await t.output.sweep();
     expect(built(debug)).toEqual([]);
     expect(existsSync(join(debug, "app"))).toBe(true);
+  });
+
+  it("tries again an hour after something got in the way at the last moment", async () => {
+    const t = setup();
+    const target = cargoTarget(join(t.add("one"), "target"));
+    const debug = join(target, "debug");
+    const old = Date.now() / 1000 - 100 * 3600;
+    write(join(debug, "deps", "shot.png"));
+    for (const name of ["deps", "build", "incremental", ".fingerprint", "."]) utimesSync(join(debug, name), old, old);
+    for (const name of ["build/app-12b27c39abacb709", "incremental/app-2u3mzqpknxa1d"]) utimesSync(join(debug, name), old, old);
+    Object.assign(t.threads[0]!, { createdAt: old * 1000, updatedAt: old * 1000 });
+    t.users.mockImplementationOnce(async () => []).mockImplementationOnce(async () => [t.user(join(debug, "app"))]);
+    await t.output.sweep();
+    expect(built(debug)).toHaveLength(4);
+    t.advance(1.1 * HOUR);
+    await t.output.sweep();
+    expect(built(debug)).toEqual(["deps"]);
   });
 
   it("counts work in the thread and changes to it as use", async () => {
@@ -778,6 +817,19 @@ describe("which processes use a folder", () => {
 
   it.runIf(process.platform === "linux")("reads /proc where lsof isn't installed", () => {
     expect(procFileUsers().find((r) => r.pid === process.pid)?.paths).toContain(realpathSync(process.cwd()));
+  });
+
+  it("reads working folders, programs, open and mapped files from /proc", () => {
+    const proc = tempDir();
+    write(join(proc, "42", "stat"), "42 (my (odd) app) S 7 42 42 0");
+    write(join(proc, "42", "maps"), "7f00-7f01 r-xp 00000000 08:01 12 /w/target/lib a.so\n7f02-7f03 rw-p 00000000 00:00 0 [heap]\n");
+    mkdirSync(join(proc, "42", "fd"));
+    symlinkSync("/w", join(proc, "42", "cwd"));
+    symlinkSync("/w/target/debug/app (deleted)", join(proc, "42", "exe"));
+    symlinkSync("/w/run.log", join(proc, "42", "fd", "3"));
+    symlinkSync("socket:[99]", join(proc, "42", "fd", "4"));
+    mkdirSync(join(proc, "self"));
+    expect(procFileUsers(proc)).toEqual([{ pid: 42, ppid: 7, command: "my (odd) app", paths: ["/w", "/w/target/debug/app", "/w/run.log", "/w/target/lib a.so"] }]);
   });
 
   it("finds a real process working in a folder", async () => {
