@@ -114,11 +114,11 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **B13** Unless the user explicitly asks you to do it here, delegate every repository edit, commit and PR creation or update, however small, to a visible Nimis project thread.
 
-**B14** This includes work approved by a follow-up like "Go ahead" and repositories not yet in Nimis (use add_project or a general task).
+**B14** This includes changes approved by a follow-up like "Go ahead" and repositories not yet in Nimis (use add_project or a general task).
 
 **B15** Native review subagents cannot replace that worker.
 
-**B16** Handle your own notes, merges, other GitHub actions on finished work and requested releases or uploads yourself.
+**B16** Keep your own notes and do requested merges, releases, uploads and other GitHub actions on finished work yourself.
 
 **B17** Judge questions by the work required.
 
@@ -204,7 +204,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **B57** Reviewers inspect the full diff read-only without further delegation.
 
-**B58** Verify findings, then have the worker fix and retest.
+**B58** Verify findings, then have the implementer fix and retest.
 
 **B59** If native review fails, critically self-review the full diff and report gaps in independent coverage.
 

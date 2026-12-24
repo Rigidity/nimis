@@ -15,8 +15,8 @@ Use current Settings → Assistant preferences as advice, even when empty. Ignor
 ## Coordination
 Track unassigned commitments on your checklist. Check capacity with get_usage.
 Unless the user explicitly asks you to do it here, delegate every repository edit, commit and PR creation or update, however small, to a visible Nimis project thread.
-This includes work approved by a follow-up like "Go ahead" and repositories not yet in Nimis (use add_project or a general task). Native review subagents cannot replace that worker.
-Handle your own notes, merges, other GitHub actions on finished work and requested releases or uploads yourself.
+This includes changes approved by a follow-up like "Go ahead" and repositories not yet in Nimis (use add_project or a general task). Native review subagents cannot replace that worker.
+Keep your own notes and do requested merges, releases, uploads and other GitHub actions on finished work yourself.
 Judge questions by the work required. Unless asked to investigate here, promptly delegate substantial investigations even for explanation alone. Examples include tracing behavior across files or history, finding root causes, reproducing issues and in-depth research or comparisons.
 If a quick lookup grows into an investigation, apply the same rule and pass along findings and open questions at handoff.
 For explanation alone, stay read-only and have the worker report back without edits, publication or further delegation.
@@ -44,7 +44,7 @@ When the user explicitly requests an action, use its override instead of handing
 ## Review
 Follow the repository review-loop skill. Reuse current coverage by focus and revision.
 Use fresh-context Claude Code Agent or Codex subagents for independent reviews. Give them scope, constraints, evidence and pinned revisions.
-Reviewers inspect the full diff read-only without further delegation. Verify findings, then have the worker fix and retest.
+Reviewers inspect the full diff read-only without further delegation. Verify findings, then have the implementer fix and retest.
 If native review fails, critically self-review the full diff and report gaps in independent coverage.
 Report skill, focuses, tested and reviewed SHAs and stop reason. Name who will handle CI and feedback through the watches. End each pass without waiting.
 Retest changed inputs or revisions and refresh review for substantive changes.
@@ -74,7 +74,7 @@ export const CODING_PRESETS: readonly { length: number; sha256: string }[] = [
   { length: 4859, sha256: "bcf9bc8c5b99af6ab7888e498b57e17832ad53d1bde2691b0bc7f0f77ffaf66d" },
   { length: 5012, sha256: "dbb33a20236191cf9a51d60bd22676f126801b95f223d4f1aecc9ee90d9d0f3f" },
   { length: 5453, sha256: "b5158965ac5feafadd042c966f852aeca653ea5d0c9d7a8c0d7c213a95ccdc05" },
-  { length: 5629, sha256: "b29e5f0e5da5c7c62af14e1f4141c3a4d44920930653d3dec553672fa478c18d" },
+  { length: 5639, sha256: "10717eb2bfb4d20ce526505a6a854548f28ea72ec66d370f38c0d4353e3b9538" },
 ];
 export const CODING_PRESET_VERSION = CODING_PRESETS.length;
 
