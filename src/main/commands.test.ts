@@ -1,8 +1,9 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { command, findCommand, findOnPath, forgetCommand } from "./commands";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { command, findCommand, findOnPath, forgetCommand, gitForReading } from "./commands";
 
 describe("findOnPath", () => {
   let root: string;
@@ -76,5 +77,100 @@ describe("command", () => {
       forgetCommand("git", { code: "ENOENT" });
     }
     expect(command("git")).toBe(found);
+  });
+});
+
+describe("gitForReading", () => {
+  /** A launcher first on the PATH, and an xcrun that finds the git of the tools chosen: with DEVELOPER_DIR, or else `choose`. */
+  function setup() {
+    const root = mkdtempSync(join(tmpdir(), "nimis-launcher-"));
+    const script = (file: string, text: string) => {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, "#!/bin/sh\n" + text);
+      chmodSync(file, 0o755);
+      return file;
+    };
+    const install = (name: string) => script(join(root, name, "usr/bin/git"), "");
+    const choose = (name: string) => writeFileSync(join(root, "tools"), name);
+    const launcher = script(join(root, "bin/git"), "");
+    const xcrun = script(join(root, "xcrun"), `echo "$*" >> "${root}/asked"\ngit="\${DEVELOPER_DIR:-${root}/$(cat "${root}/tools")}/usr/bin/git"\n[ -f "$git" ] && echo "$git"\n`);
+    vi.stubEnv("PATH", join(root, "bin") + ":" + process.env.PATH);
+    vi.stubEnv("DEVELOPER_DIR", undefined);
+    forgetCommand("git", { code: "ENOENT" });
+    // Later than anything remembered from another test.
+    let now = performance.now() + 1e9 * ++setups;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
+      forgetCommand("git", { code: "ENOENT" });
+      rmSync(root, { recursive: true, force: true });
+    });
+    const asks = () => (existsSync(join(root, "asked")) ? readFileSync(join(root, "asked"), "utf8").trim().split("\n") : []);
+    return { root, launcher, install, choose, asks, later: (ms: number) => void (now += ms), find: () => gitForReading(launcher, xcrun) };
+  }
+  let setups = 0;
+
+  it("is the git the launcher would run, asked for once", async () => {
+    const t = setup();
+    const xcode = t.install("xcode");
+    t.choose("xcode");
+    expect(await Promise.all([t.find(), t.find()])).toEqual([xcode, xcode]);
+    t.later(59_000);
+    expect(await t.find()).toBe(xcode);
+    expect(t.asks()).toEqual(["-f git"]);
+    // Everything else still goes through the launcher.
+    expect(command("git")).toBe(t.launcher);
+  });
+
+  it("follows DEVELOPER_DIR", async () => {
+    const t = setup();
+    t.install("xcode");
+    t.choose("xcode");
+    const other = t.install("other");
+    vi.stubEnv("DEVELOPER_DIR", join(t.root, "other"));
+    expect(await t.find()).toBe(other);
+  });
+
+  it("follows a switch to other tools within a minute", async () => {
+    const t = setup();
+    const [xcode, cli] = [t.install("xcode"), t.install("cli")];
+    t.choose("xcode");
+    expect(await t.find()).toBe(xcode);
+    t.choose("cli");
+    t.later(60_000);
+    expect(await t.find()).toBe(cli);
+  });
+
+  it("is the launcher while the tools' git is gone or can't be found", async () => {
+    const t = setup();
+    const xcode = t.install("xcode");
+    t.choose("xcode");
+    expect(await t.find()).toBe(xcode);
+    rmSync(xcode);
+    expect(await t.find()).toBe(t.launcher);
+    t.later(60_000);
+    expect(await t.find()).toBe(t.launcher);
+    t.install("xcode");
+    t.later(60_000);
+    expect(await t.find()).toBe(xcode);
+  });
+
+  it("leaves any other git on the PATH alone", async () => {
+    const t = setup();
+    expect(await gitForReading("/usr/bin/git", join(t.root, "xcrun"))).toBe(t.launcher);
+    expect(await gitForReading(null, join(t.root, "xcrun"))).toBe(t.launcher);
+    expect(t.asks()).toEqual([]);
+  });
+
+  it.runIf(process.platform === "darwin")("finds the git Apple's launcher runs", async () => {
+    setup();
+    // The tests' own PATH has that git ahead of the launcher (see tempRoot.ts).
+    vi.stubEnv("PATH", "/usr/bin:/bin");
+    forgetCommand("git", { code: "ENOENT" });
+    const git = await gitForReading();
+    expect(git).not.toBe("/usr/bin/git");
+    const [direct, launched] = [git, "/usr/bin/git"].map((file) => execFileSync(file, ["--exec-path"], { encoding: "utf8" }));
+    expect(direct).toBe(launched);
   });
 });

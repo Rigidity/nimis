@@ -1,5 +1,7 @@
-import { accessSync, constants, statSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { promisify } from "node:util";
 
 /**
  * Finds `name` on `path` (a PATH-style list) as libuv would: the first entry holding an executable file
@@ -53,4 +55,27 @@ export function command(name: string): string {
 /** Forgets where `name` was found, after running it failed with ENOENT (uninstalled or moved), so the next run looks again. */
 export function forgetCommand(name: string, err: unknown): void {
   if ((err as { code?: unknown } | null)?.code === "ENOENT") resolved.delete(name);
+}
+
+/** On a Mac, not git itself but Apple's launcher for the one in the developer tools (chosen with xcode-select or DEVELOPER_DIR). */
+const GIT_LAUNCHER = process.platform === "darwin" ? "/usr/bin/git" : null;
+/** How long the launcher's choice is remembered, in case the tools are switched. */
+const LAUNCHED_MS = 60_000;
+let launched: { at: number; git: Promise<string> } | null = null;
+
+/**
+ * Git for reading a checkout, which happens after nearly every tool call: the one `command` finds or, if
+ * that's Apple's launcher, the one it would run. Launching takes 7-8 ms of CPU each time, more than many
+ * reads. Only for reads: the launcher also gives what git starts the tools' settings (SDKROOT, CPATH),
+ * which commit, checkout and push hooks can rely on.
+ */
+export async function gitForReading(launcher = GIT_LAUNCHER, xcrun = "/usr/bin/xcrun"): Promise<string> {
+  const git = command("git");
+  if (git !== launcher) return git;
+  if (!launched || performance.now() - launched.at >= LAUNCHED_MS) {
+    launched = { at: performance.now(), git: promisify(execFile)(xcrun, ["-f", "git"]).then(({ stdout }) => stdout.trim(), () => launcher) };
+  }
+  const found = await launched.git;
+  // An update or a removal of the tools can take it away meanwhile.
+  return existsSync(found) ? found : launcher;
 }

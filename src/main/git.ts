@@ -6,15 +6,15 @@ import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { ChangeSection, ChangeTotals, FileChange, FileChangeStatus } from "@shared/types";
-import { command, forgetCommand } from "./commands";
+import { command, forgetCommand, gitForReading } from "./commands";
 
 const execFileAsync = promisify(execFile);
 
 type GitOptions = { env?: NodeJS.ProcessEnv; maxBuffer?: number; signal?: AbortSignal; timeout?: number };
 
 /** Runs git by its absolute path (see `command`): spawning it by name blocks the main thread for far longer. */
-function run(args: string[], options: GitOptions & { cwd?: string } = {}, input?: string) {
-  const running = execFileAsync(command("git"), args, options);
+function run(args: string[], options: GitOptions & { cwd?: string } = {}, input?: string, git = command("git")) {
+  const running = execFileAsync(git, args, options);
   if (input !== undefined) {
     running.child.stdin?.on("error", () => {}); // It exited without reading it all; its exit code says why.
     running.child.stdin?.end(input);
@@ -209,7 +209,7 @@ interface OutputOptions {
 async function gitOutput(cwd: string, args: string[], options: OutputOptions = {}): Promise<string> {
   const env = options.env ? { ...process.env, ...options.env } : undefined;
   try {
-    return (await run(args, { cwd, env, maxBuffer: options.maxChars ?? 64 * 1024 * 1024 })).stdout;
+    return (await run(args, { cwd, env, maxBuffer: options.maxChars ?? 64 * 1024 * 1024 }, undefined, await gitForReading())).stdout;
   } catch (err) {
     const e = err as { code?: unknown; stdout?: string };
     if (typeof e.stdout === "string" && options.maxChars && e.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return e.stdout + TOO_LONG;
