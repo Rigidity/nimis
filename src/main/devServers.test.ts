@@ -159,8 +159,13 @@ describe("DevServerWatch stopping", () => {
       const before = looks;
       watch.wake();
       expect(looks).toBe(before + 1);
+      // Woken again and again, as by a run of tool calls, it looks no more often than usual.
+      for (let i = 0; i < 100; i++) watch.wake();
+      expect(looks).toBe(before + 1);
       expect(await during(30_000)).toBe(30_000 / DEV_SERVER_POLL_MS);
       watch.stop();
+      await vi.advanceTimersByTimeAsync(DEV_SERVER_POLL_MS);
+      watch.wake();
       expect(await during(60_000)).toBe(0);
     } finally {
       watch.stop();
@@ -238,8 +243,11 @@ it("looks at the usual pace for turns, background work and sub-agents, and when 
   await waitFor(working, "the turn");
   // The turn ends while its command still runs.
   await waitFor(() => !t.backend["inTurn"](id) && t.backend["hasActiveTasks"](id), "the background command");
-  expect(working()).toBe(true);
-  await waitFor(() => !working(), "everything to end");
+  // It could be a dev server, which can run for days.
+  expect(working()).toBe(false);
+  // Its report starts a turn of its own.
+  await waitFor(working, "the report's turn");
+  await waitFor(() => !working() && !t.backend["hasActiveTasks"](id), "everything to end");
 
   const event = (event: object) => t.backend["onAgentEvent"](id, { type: "record", event } as never);
   const task = (type: string, change: object) => event({ kind: "task", taskId: type, type, ambient: true, ...change });
@@ -247,17 +255,19 @@ it("looks at the usual pace for turns, background work and sub-agents, and when 
   expect(await wakes(() => task("agent", { change: "started" }))).toBe(1);
   expect(working()).toBe(true);
   expect(await wakes(() => task("agent", { change: "ended", status: "completed" }))).toBe(1);
-  // A server left running has nothing more to do. Stopping it takes its port away.
+  // Stopping a server left running takes its port away.
   task("command", { change: "started" });
   expect(working()).toBe(false);
   expect(await wakes(() => task("command", { change: "ended", status: "stopped" }))).toBe(1);
 
-  // A turn can be over before the next look.
+  // A turn can be over before the next look, and a tool call can start a server.
+  expect(await wakes(() => event({ kind: "tool-results", results: [] }))).toBe(1);
   expect(await wakes(() => event({ kind: "turn-end", ok: true, durationMs: 1, turns: 1, sessionCostUsd: 0, turnCostUsd: 0, answers: [] }))).toBeGreaterThan(0);
   const handlers = createHandlers(t.backend, {} as never);
   expect(await wakes(() => handlers.getEvents(id))).toBe(1);
   expect(await wakes(() => handlers.previewProviderSwitch(id, "codex"))).toBe(1);
   expect(await wakes(() => handlers.previewRollback(id, 1))).toBe(1);
+  expect(await wakes(() => handlers.getBuildOutput())).toBe(1);
   expect(await wakes(() => t.backend["stopRunner"](id))).toBeGreaterThan(0);
 });
 

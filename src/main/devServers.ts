@@ -75,8 +75,9 @@ export class DevServerWatch {
   private polling: Promise<void> | null = null;
   private warned = false;
   private stopped = false;
-  private lookedAt = 0;
-  private activeAt = 0;
+  /** By performance.now(), which setting the clock doesn't change. */
+  private lookedAt = -Infinity;
+  private activeAt = -Infinity;
 
   /** `working` says whether any session is working now. */
   constructor(
@@ -96,8 +97,8 @@ export class DevServerWatch {
   start(): void {
     if (this.timer || !this.intervalMs) return;
     this.timer = setInterval(() => {
-      if (this.working()) this.activeAt = Date.now();
-      if (Date.now() - this.activeAt < ACTIVE_FOR_MS || Date.now() - this.lookedAt >= IDLE_POLL_MS) void this.poll();
+      if (this.working()) this.activeAt = performance.now();
+      if (performance.now() - this.activeAt < ACTIVE_FOR_MS || performance.now() - this.lookedAt >= IDLE_POLL_MS) void this.poll();
     }, this.intervalMs);
     this.timer.unref?.();
   }
@@ -105,8 +106,8 @@ export class DevServerWatch {
   /** Something may have started or stopped a server, or the user is about to see the ports: looks now, and at the usual pace for a while. */
   wake(): void {
     if (!this.timer) return;
-    this.activeAt = Date.now();
-    if (Date.now() - this.lookedAt >= this.intervalMs) void this.poll();
+    this.activeAt = performance.now();
+    if (performance.now() - this.lookedAt >= this.intervalMs) void this.poll();
   }
 
   /** Stops looking; a look in progress reports nothing more. */
@@ -122,7 +123,7 @@ export class DevServerWatch {
   }
 
   private async pollOnce(): Promise<void> {
-    this.lookedAt = Date.now();
+    this.lookedAt = performance.now();
     let next = new Map<string, number[]>();
     try {
       const byThread = await this.source.threadProcesses();

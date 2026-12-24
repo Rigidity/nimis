@@ -1422,8 +1422,7 @@ export class Backend {
       add: (path) => this.addProject(path),
     }, options.clones);
     this.devServers = new DevServerWatch(this.processes, options.listPorts ?? lsofPorts, (id) => this.emitThread(id), options.devServerPollMs,
-      // Codex's sub-agents can work on after the turn without counting as activity.
-      () => [...this.runners.keys()].some((id) => this.inTurn(id) || [...(this.tasks.get(id)?.values() ?? [])].some((t) => t.active || t.subagent)));
+      () => [...this.runners.keys()].some((id) => this.inTurn(id) || this.agentsWorking(id)));
     this.devServers.start();
     // Before anything is resumed (see recoverWork): two sessions must never work in one thread at once.
     this.leftovers = this.processes.sweep().catch((err) => {
@@ -4666,6 +4665,11 @@ export class Backend {
     return this.rollbacks.preview(...args);
   }
 
+  getBuildOutput(refresh?: boolean): ReturnType<BuildOutput["report"]> {
+    this.devServers.wake(); // It says which threads have a server running.
+    return this.buildOutput.report(refresh);
+  }
+
   previewProviderSwitch(threadId: string, provider: ProviderId): ProviderSwitchPreview {
     this.devServers.wake(); // It warns about running servers.
     const thread = this.mustThread(threadId);
@@ -7110,6 +7114,14 @@ export class Backend {
     }
     // A build the slot was kept for may have ended while other tasks (a dev server) carry on.
     this.freeSlotsIfDone(threadId);
+  }
+
+  /**
+   * Whether sub-agents or the like work on after the thread's turn: Codex's too, which don't count as activity.
+   * A command left running, such as a dev server, doesn't.
+   */
+  private agentsWorking(threadId: string): boolean {
+    return [...(this.tasks.get(threadId)?.values() ?? [])].some((t) => t.subagent || (t.active && t.type !== "command"));
   }
 
   /** Whether the thread's session is running tasks that count as activity (see Task.active). */

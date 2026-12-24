@@ -309,7 +309,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     getStorage: (scope: StorageScope, refresh?: boolean) => backend.getStorage(scope, refresh),
     removeDiskWorktree: (path: string) => backend.removeDiskWorktree(path),
     pruneMissingWorktrees: () => backend.pruneMissingWorktrees(),
-    getBuildOutput: (refresh?: boolean) => backend.buildOutput.report(refresh),
+    getBuildOutput: (refresh?: boolean) => backend.getBuildOutput(refresh),
     clearBuildOutput: (threadId: string) => backend.clearBuildOutput(threadId),
     getDiskSpace: () => backend.space.check(),
     dismissDiskWarning: () => backend.space.dismiss(),
