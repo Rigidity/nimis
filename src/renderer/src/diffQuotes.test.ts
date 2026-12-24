@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { diffQuotes, quoteBlock, reviewComments } from "./diffQuotes";
+import { diffQuotes, quoteBlock, readQuotes, reviewComments, saveQuotes, withoutQuotes } from "./diffQuotes";
 
 describe("quoting rendered diff rows", () => {
   it("splits a drag across replacements and gaps without quoting hidden lines", () => {
@@ -51,4 +51,17 @@ it("keeps each review comment distinct from the file names and quoted code", () 
   ]);
   expect(text).toBe("Review comments\n\nturn\n" + quoteBlock(quote) + "\nSee $one\n\n" + quoteBlock(quote) + "\nUse $two");
   expect(plainNames).toEqual(Array.from(text.matchAll(/\$(file|HOME|5)/g), m => m.index));
+});
+
+describe("quotes kept with a draft", () => {
+  const quote = (start: number) => ({ path: "src/a.ts", start, removed: false, lines: ["one", "two"] });
+  it("reads back what it saved, and nothing from an empty or unreadable draft", () => {
+    expect(readQuotes(saveQuotes([quote(1), quote(5)]))).toEqual([quote(1), quote(5)]);
+    expect(saveQuotes([])).toBe("");
+    for (const saved of ["", "{", "{}", '["text"]', "null"]) expect(readQuotes(saved)).toEqual([]);
+  });
+  it("removes what was sent and keeps what was added meanwhile, one of two alike at a time", () => {
+    expect(withoutQuotes([quote(1), quote(5)], [quote(1)])).toEqual([quote(5)]);
+    expect(withoutQuotes([quote(1), quote(1)], [quote(1)])).toEqual([quote(1)]);
+  });
 });

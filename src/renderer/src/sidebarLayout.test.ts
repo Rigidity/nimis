@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { generalTasks, type Project, type Thread } from "@shared/types";
 import { desktopName, type DesktopState } from "@shared/desktop";
 import { defaultAssistantHome } from "./assistantHome";
-import { ASSISTANT_ORDER, linkedNeeds, machines, ordered, organize, searchMacs, withAssistantOrder } from "./sidebarLayout";
+import { ASSISTANT_ORDER, draftsKey, linkedNeeds, machines, ordered, organize, searchMacs, withAssistantOrder } from "./sidebarLayout";
 
 const projects = [{ id: "repo", name: "demo" } as Project, generalTasks];
 const threads = ["one", "two"].map(id => ({ id, projectId: "repo", settledAt: null, snoozedUntil: null, createdAt: 10 } as Thread));
@@ -151,4 +151,24 @@ it("counts what waits on the user on linked Macs, from full directories and basi
   expect(linkedNeeds(macs, limited, (trustId, id) => trustId === "full" && id === "new")).toBe(3);
   expect(linkedNeeds(macs, limited, (trustId, id) => trustId === "full" && id === "asking")).toBe(3);
   expect(linkedNeeds(machines([]), {}, () => false)).toBe(0);
+});
+
+it("keeps what's typed for a linked computer until its pairing or thread sharing changes", () => {
+  const peer = { trustId: "t", online: true, peerSharing: "control", features: ["threads/1"], directory: { grant: "one" } } as unknown as DesktopState;
+  const key = draftsKey(peer);
+  expect(key).toBeTruthy();
+  // It restarts: offline, then connected without its threads yet, then listing them under a new grant.
+  expect(draftsKey({ ...peer, online: false, directory: undefined })).toBe(key);
+  expect(draftsKey({ ...peer, directory: undefined })).toBe(key);
+  expect(draftsKey({ ...peer, directory: undefined, error: "Timed out" })).toBe(key);
+  expect(draftsKey({ ...peer, directory: { grant: "two" } } as unknown as DesktopState)).toBe(key);
+  expect(draftsKey({ ...peer, trustId: "again" })).not.toBe(key);
+  // A computer sharing only the basic level still has questions to answer.
+  const basic = { ...peer, directory: undefined, peerSharing: "legacy" } as DesktopState;
+  expect(draftsKey(basic)).toBeTruthy();
+  expect(draftsKey(basic)).not.toBe(key);
+  expect(draftsKey({ ...basic, online: false })).toBe(draftsKey(basic));
+  // Turned off there, whether we heard it or were refused and so count it as offline.
+  for (const online of [true, false]) expect(draftsKey({ ...peer, online, directory: undefined, peerSharing: "off" })).toBe("");
+  expect(draftsKey(undefined)).toBe("");
 });

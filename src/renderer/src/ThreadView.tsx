@@ -55,7 +55,7 @@ import { type ThreadCommands } from "./CommandPalette";
 import { showIdleCompactNotice } from "./compaction";
 import { CompactNotice } from "./CompactNotice";
 import { Composer } from "./Composer";
-import { type DiffQuote } from "./diffQuotes";
+import { type DiffQuote, readQuotes, saveQuotes, withoutQuotes } from "./diffQuotes";
 import { type MessageRef, replyBlock } from "@shared/messageRefs";
 import { ChangeCounts } from "./ChangeCounts";
 import { ChangesPanel } from "./ChangesPanel";
@@ -70,7 +70,7 @@ import { INDICATOR_TEXT, indicatorLabel, ThreadStatusIcon, threadIndicator } fro
 import { OpenInMenuItems } from "./OpenIn";
 import { CommitPrDialog } from "./CommitPr";
 import { QueuePanel } from "./QueuePanel";
-import { drafts, replyDraftKey, threadDraftKey } from "./drafts";
+import { drafts, quotesDraftKey, replyDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { StartedBy } from "./ThreadRefs";
 import { IconButton } from "./FormParts";
 import { folderName } from "./DiskCleanup";
@@ -329,12 +329,14 @@ export const ThreadView = memo(function ThreadView({
   const canCompose = !thread.assistantDisabled && !stranded && !removing;
   const canSend = canCompose && !settingUp;
 
-  const [quotes, setQuotes] = useState<DiffQuote[]>([]);
+  // Kept with the draft, so leaving the thread doesn't drop them from an unsent message.
+  const quotesKey = quotesDraftKey(thread.id);
+  const [savedQuotes] = useDraft(quotesKey);
+  const quotes = useMemo(() => readQuotes(savedQuotes), [savedQuotes]);
+  const addQuotes = (added: DiffQuote[]) => drafts.save(quotesKey, { text: saveQuotes([...readQuotes(drafts.get(quotesKey)), ...added]) });
   const removeQuotes = useCallback((sent: DiffQuote[]) => {
-    if (!sent.length) return;
-    const removed = new Set(sent);
-    setQuotes((current) => current.filter((quote) => !removed.has(quote)));
-  }, []);
+    if (sent.length) drafts.save(quotesKey, { text: saveQuotes(withoutQuotes(readQuotes(drafts.get(quotesKey)), sent)) });
+  }, [quotesKey]);
 
   // Opening the thread puts the cursor in the composer, unless
   // something else is taking keys (a title being renamed, a queued message being edited, a dialog).
@@ -618,7 +620,7 @@ export const ThreadView = memo(function ThreadView({
         <div className={cn("row-span-2 row-start-2 flex min-h-0", panels.shown === "chat" ? "col-start-2" : "col-span-2 col-start-1")}>
           {panel === "changes" ? (
             <ChangesPanel onQuote={(added) => {
-              setQuotes((current) => [...current, ...added]);
+              addQuotes(added);
               setTab("chat");
               requestAnimationFrame(() => composer.current?.focus());
             }} thread={thread} turns={turns} picked={pickedChanges} onPick={pickChanges} tab={panels.shown === "changes"} onPlacement={narrow ? undefined : (inTab) => place("changes", inTab)} onHide={() => showChanges(false)} />

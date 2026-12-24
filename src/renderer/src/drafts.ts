@@ -2,6 +2,7 @@ import { editedNames, joinMessage, trimMessage, type MessageText } from "@shared
 import type { ProviderId } from "@shared/providers";
 import { applyPresets, type PromptTemplate, type ComposerChoices } from "@shared/templates";
 import { EFFORT_LEVELS, NO_PROJECT, upgradePermissionMode, PERMISSION_MODES } from "@shared/types";
+import { insertTranscript } from "./voice";
 import { useCallback, useSyncExternalStore } from "react";
 
 /**
@@ -17,6 +18,8 @@ export const DRAFT_PREFIX = "nimis.draft:";
 export const threadDraftKey = (threadId: string) => `thread:${threadId}`;
 /** The draft key for the message a thread's composer is replying to (a reply block; see messageRefs.ts). */
 export const replyDraftKey = (threadId: string) => `reply:${threadDraftKey(threadId)}`;
+/** The draft key for the lines of changes quoted in a thread's composer (see readQuotes in diffQuotes.ts). */
+export const quotesDraftKey = (threadId: string) => `quotes:${threadDraftKey(threadId)}`;
 /** The draft key for a thread's side chat. */
 export const sideDraftKey = (threadId: string) => `side:${threadId}`;
 /** The draft key for an unsaved edit of a message in a thread's queue (see queueEdits.ts). */
@@ -28,7 +31,7 @@ export const forkDraftKey = (threadId: string, seq: number) => `fork:${threadId}
 
 /** The thread or project a draft belongs to. */
 function draftOwner(key: string): { thread: string } | { project: string } | null {
-  const [kind, id] = key.replace(/^(?:role|reply):/, "").split(":");
+  const [kind, id] = key.replace(/^(?:role|reply|quotes):/, "").split(":");
   if (kind === "thread" || kind === "side" || kind === "fork" || kind === "queued") return { thread: id };
   if (kind === "new" && id !== NO_PROJECT) return { project: id };
   return null;
@@ -91,6 +94,8 @@ export function readDraft(snapshot: string): MessageText {
 export class DraftStore {
   private readonly memory = new Map<string, string>();
   private readonly listeners = new Map<string, Set<() => void>>();
+  /** Threads discarded while the app runs, for text that arrives late (see addLate). */
+  private readonly discarded = new Set<string>();
 
   constructor(private readonly storage: () => DraftStorage | undefined) {}
 
@@ -167,6 +172,22 @@ export class DraftStore {
     return persisted;
   }
 
+  /** Adds text that was still on its way when the composer was left to the end of its draft, unless the thread is gone. */
+  addLate(key: string, text: string): void {
+    const owner = draftOwner(key);
+    if (owner && "thread" in owner && this.discarded.has(owner.thread)) return;
+    const draft = this.get(key);
+    this.set(key, insertTranscript(draft, draft.length, draft.length, text).value);
+  }
+
+  /** The draft as it was at `snapshot` was sent: clears it, but for text added after it meanwhile. */
+  clearSent(key: string, snapshot: string): void {
+    const now = this.get(key);
+    const { text } = readDraft(snapshot);
+    if (this.snapshot(key) === snapshot) this.set(key, "");
+    else if (text && now.startsWith(text)) this.set(key, now.slice(text.length).trimStart());
+  }
+
   /** Drops the drafts of threads and projects that no longer exist. */
   prune(threadIds: ReadonlySet<string>, projectIds: ReadonlySet<string>): void {
     this.discard((key) => {
@@ -178,6 +199,7 @@ export class DraftStore {
 
   /** Drops a deleted thread's drafts: its composer's, its side chat's, and those of forks of it not yet started. */
   discardThread(threadId: string): void {
+    this.discarded.add(threadId);
     this.discard((key) => {
       const owner = draftOwner(key);
       return !!owner && "thread" in owner && owner.thread === threadId;

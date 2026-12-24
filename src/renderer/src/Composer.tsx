@@ -108,14 +108,12 @@ export const Composer = memo(function Composer({
         checkCommand(text, provider, !!sessionId, files.length > 0);
         await sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (uploads) => window.nimis.sendMessage(threadId, text, uploads, settingUp, plainNames));
       } catch (err) {
-        // The text and quotes are still there to send again, unless the thread was opened again
-        // meanwhile: its quotes went with the old view, so they go back into the text instead.
-        if (!open.current && quotes.length) drafts.save(key, joinMessage([...quotes.map(quoteBlock), drafts.trimmed(key)]));
+        // The text and quotes are still in the draft to send again.
         showSendFailure(err, signal, files, open);
         throw err;
       }
       // Kept (read-only) until it's sent, so closing the window while big files copy doesn't lose the text.
-      if (drafts.snapshot(key) === snapshot) setDraft("");
+      drafts.clearSent(key, snapshot);
       if (drafts.get(replyDraftKey(threadId)) === replyDraft) setReplyDraft("");
       removeQuotes(quotes);
     } finally {
@@ -156,7 +154,7 @@ export const Composer = memo(function Composer({
           <div className="ml-auto flex min-w-0 items-center gap-1">
             {readAloud && !conversing && <AutoReadButton />}
             {assistant && voice && <VoiceConversationControl threadId={threadId} busy={busy} waiting={waiting} readAloud={readAloud} disabled={!canSend} />}
-            <VoiceInput assistant={assistant} enabled={voice && !conversing} disabled={!canSend || guard.sending} context={{ threadId }} onText={insertIntoDraft(textareaRef, draft, setDraft)} />
+            <VoiceInput assistant={assistant} enabled={voice && !conversing} disabled={!canSend || guard.sending} context={{ threadId }} draftKey={threadDraftKey(threadId)} onText={insertIntoDraft(textareaRef, draft, setDraft)} />
             <SnippetMenu snippets={snippets} onPick={insertSnippet} returnFocus={focusComposer} disabled={!canSend || guard.sending} />
             <AttachButton disabled={!canSend || guard.sending} />
             <ComposerSend keepStop={!!activeSettings && activeSettings.permissionMode !== permissionMode} threadId={threadId} busy={busy} sending={guard.sending} canSend={canSend && !guard.sending} hasText={!!draft.trim() || quotes.length > 0} />
