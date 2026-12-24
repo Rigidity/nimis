@@ -65,6 +65,21 @@ function setup(reach: Awaited<ReturnType<EventsHost["reach"]>>[]) {
 }
 
 describe("connectEvents", () => {
+  it("puts streaming text sent in pieces back together, across streams too", () => {
+    const t = setup([]);
+    const texts = () => t.delivered.flatMap((e) => (e.type === "thread-partial" ? [e.text] : []));
+    const piece = { type: "thread-partial", threadId: "t" } as const;
+    t.streams[0].open();
+    t.streams[0].send({ ...piece, text: "One" });
+    t.streams[0].send({ ...piece, text: " two", added: true } as BackendEvent);
+    // The browser reconnects by itself, and the server starts whole again.
+    t.streams[0].drop();
+    t.streams[0].open();
+    t.streams[0].send({ ...piece, text: "One two three" });
+    t.streams[0].send({ ...piece, text: " four", added: true } as BackendEvent);
+    expect(texts()).toEqual(["One", "One two", "One two three", "One two three four"]);
+  });
+
   it("reloads the page when the stream comes back from another run of nimis", async () => {
     const t = setup(["paired"]);
     t.streams[0].open();

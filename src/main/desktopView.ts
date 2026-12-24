@@ -7,7 +7,7 @@
 // Text an agent or the user wrote is left alone, except as the input of a call to one of Nimis's own tools,
 // and the references to messages in it, which Nimis wrote (see messageRefs.ts).
 
-import type { ApprovalRequest, Schedule, ScheduledInput, StoredEvent, Thread, ThreadEvent, ThreadQueue, ToolResult, TurnChanges } from "@shared/types";
+import type { ApprovalRequest, ImportedMessage, Schedule, ScheduledInput, StoredEvent, Thread, ThreadEvent, ThreadQueue, ToolResult, TurnChanges } from "@shared/types";
 import type { PrAssignment } from "@shared/workDecision";
 import type { WatchDisplay } from "@shared/watchUpdate";
 import { withoutHiddenRefs } from "@shared/messageRefs";
@@ -201,6 +201,10 @@ export class DesktopView {
         return event.prompt === null ? event : { ...event, prompt: this.prompt(threadId, event.to) };
       case "error":
         return this.mentions(event.text) ? { ...event, text: HIDDEN_NOTE } : event;
+      case "imported": {
+        const message = this.content({ threadId, seq, event: event.message });
+        return message === event.message ? event : { ...event, message: message as ImportedMessage };
+      }
       default:
         return event;
     }

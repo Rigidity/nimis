@@ -21,11 +21,14 @@ import { createReadStream, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { networkInterfaces } from "node:os";
-import { extname, resolve, sep } from "node:path";
+import { extname, join, resolve, sep } from "node:path";
+import { pipeline } from "node:stream";
+import { createGzip } from "node:zlib";
+import { packPartial } from "@shared/partialDelta";
 import type { BackendEvent, NimisApi, RemoteAccessPatch, RemoteAccessState, RemoteBind, RemoteDevice } from "@shared/types";
 import { glassesReply } from "./assistant";
 import { serveDesktop } from "./desktopLan";
-import { BodyTooLarge, eventData, openEventStream, readBody, sendJson, serveCall } from "./httpApi";
+import { acceptsGzip, BodyTooLarge, eventData, openEventStream, readBody, sendJson, serveCall } from "./httpApi";
 import { DEVICES_KEY } from "./remoteDevices";
 
 export const DEFAULT_REMOTE_PORT = 4780;
@@ -91,6 +94,8 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   projectBeads: "id",
   projectBead: "id",
   editBead: "id",
+  projectIssues: "id",
+  projectIssue: "id",
   beadSetup: "id",
   initializeBeads: "id",
   beadSyncStatus: "id",
@@ -124,6 +129,8 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   listThreads: "id",
   reorderThreads: "reorder",
   createThread: true,
+  listSessions: "id",
+  importSession: "id",
   // Asked only on this Mac, in its own window.
   listPrivateThreads: false,
   keepPrivateThread: false,
@@ -406,8 +413,8 @@ export class RemoteAccess {
   private url: string | null = null;
   private error: string | null = null;
   private pairing: { code: string; expiresAt: number; triesLeft: number; timer: NodeJS.Timeout } | null = null;
-  /** Open event streams, by the device they belong to. */
-  private readonly streams = new Map<ServerResponse, string>();
+  /** Open event streams: the device each belongs to, and the streaming text it was last sent (see packPartial). */
+  private readonly streams = new Map<ServerResponse, { deviceId: string; texts: Map<string, string> }>();
   /** Requests being answered, so closing can have their connections end with the reply. */
   private readonly answering = new Set<ServerResponse>();
   private keepalive: NodeJS.Timeout | null = null;
@@ -555,7 +562,7 @@ export class RemoteAccess {
     const kept = id === null ? [] : devices.filter((d) => d.id !== id);
     if (kept.length === devices.length) return this.state();
     this.options.store.setSetting(DEVICES_KEY, kept);
-    for (const [res, deviceId] of this.streams) {
+    for (const [res, { deviceId }] of this.streams) {
       if (id !== null && deviceId !== id) continue;
       // Out of the map now, not when its close event comes, or the next event would be written after its end.
       this.streams.delete(res);
@@ -571,11 +578,18 @@ export class RemoteAccess {
     if (event.type === "thread-attention" && event.members) {
       event = { ...event, members: event.members.filter(m => !m.threadId.startsWith("paired/")) };
     }
-    if (!localEvent(event, this.options.store)) this.write(eventData(event));
+    if (localEvent(event, this.options.store)) return;
+    if (event.type === "thread-partial") {
+      for (const [res, { texts }] of this.streams) this.writeTo(res, eventData(packPartial(texts, event)));
+    } else this.write(eventData(event));
   }
 
   private write(data: string): void {
-    for (const res of this.streams.keys()) if (!res.writableEnded && !res.destroyed) res.write(data);
+    for (const res of this.streams.keys()) this.writeTo(res, data);
+  }
+
+  private writeTo(res: ServerResponse, data: string): void {
+    if (!res.writableEnded && !res.destroyed) res.write(data);
   }
 
   private config(): RemoteConfig {
@@ -735,7 +749,7 @@ export class RemoteAccess {
 
     if (path === "/api/events") {
       openEventStream(req, res, () => this.streams.delete(res));
-      this.streams.set(res, device.id);
+      this.streams.set(res, { deviceId: device.id, texts: new Map() });
       return;
     }
 
@@ -1082,9 +1096,14 @@ export function serveStatic(root: string): (req: IncomingMessage, res: ServerRes
     } catch {
       return sendJson(res, 404, { error: "Not found." });
     }
-    res.writeHead(200, { "content-type": CONTENT_TYPES[extname(file)] ?? "application/octet-stream", "content-length": size, "cache-control": "no-cache" });
-    if (req.method === "HEAD") res.end();
-    else createReadStream(file).pipe(res);
+    const type = CONTENT_TYPES[extname(file)] ?? "application/octet-stream";
+    // Vite names each file in assets after its contents, so a page never has to ask for one again.
+    const headers = { "content-type": type, "cache-control": file.startsWith(join(base, "assets") + sep) ? "private, max-age=31536000, immutable" : "no-cache" };
+    const zip = /^text\/|json|svg|wasm/.test(type) && acceptsGzip(req);
+    res.writeHead(200, { ...headers, ...(zip ? { "content-encoding": "gzip" } : { "content-length": size }) });
+    if (req.method === "HEAD") return void res.end();
+    // Closes the file if the device goes away partway.
+    pipeline([createReadStream(file), ...(zip ? [createGzip()] : []), res], () => {});
   };
 }
 

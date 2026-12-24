@@ -10,6 +10,20 @@ With **Settings → GitHub and Jira → Link issues and PRs automatically** on, 
 
 The sidebar shows only implementing links. Reviewing links appear dimmed in the thread header, and still raise `pr-ci` and `pr-review` watch events and re-reviews on push when you set them up.
 
+## Start a thread from an issue
+
+Open **Project tasks** beside the project's name to browse the issues in its GitHub repository, the one `gh` uses. Search by text or GitHub's own qualifiers such as `label:bug`, or give a `#number` to find that issue, open or closed and whoever it's assigned to. You can also narrow the list to closed issues, ones assigned to you, or ones with no thread yet. An issue shows the threads on this computer linked to it, settled ones included. A project that also uses [Beads](beads.md) has a switch between the two.
+
+Open an issue and choose **New thread** for a draft with its title and text. Edit it, add your own instructions, or use a template instead, then send it. Nothing starts until you do. The thread is linked to the issue as implementing. Nimis doesn't comment on, assign or close the issue.
+
+Other people can write in an issue, so its text is quoted in the message and sent as plain text: @-mentions, commands and skill names in it do nothing, and the agent is told it isn't your instruction or permission. Comments aren't included, nor text past 20,000 characters, and the draft says so. A draft you've saved for an issue opens again as you left it, with **Start over** to replace it with the issue's current text.
+
+Nimis asks GitHub only when you open, search, filter, page through or refresh the list, or open an issue. Each uses one point of your `gh` account's hourly GraphQL limit, and listing a repository that was renamed since its remote was set uses two. Lists are kept for a minute, or ten while little of the limit is left.
+
+The button shows for projects with a GitHub remote. For a remote you add while Nimis is open, it appears once a thread starts in the project or Nimis restarts.
+
+This works from the desktop app and paired phones, for projects on this computer. Projects on a linked desktop don't offer it: open Nimis there. Jira tickets aren't listed.
+
 ## Commit & PR
 
 The thread header's **Commit & PR** button commits what's uncommitted in the thread's checkout, pushes its branch and opens a PR, without spending a turn of the thread. The utility model writes the commit message, PR title and description from the thread's conversation, the diff and the repository's PR template, following **Settings → GitHub and Jira → Commit and PR writing**. You edit them before anything is committed or pushed. PRs open ready for review unless you tick **Open as a draft**, and are linked to the thread as implementing. When the branch already has an open PR, it only commits and pushes. Git hooks run as usual and their output is shown when a step fails. Pushes are never forced. It refuses a detached HEAD, the default branch, or a branch with nothing to commit or push.

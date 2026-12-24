@@ -54,7 +54,13 @@ type Shared = ((event: ThreadEvent) => ThreadEvent) | undefined;
 
 function visibleText(payload: string, shared?: Shared) {
   const stored: ThreadEvent = JSON.parse(payload);
-  const event = stored.kind === "user" && shared ? shared(stored) : stored;
+  const event = (stored.kind === "user" || stored.kind === "imported") && shared ? shared(stored) : stored;
+  if (event.kind === "imported") {
+    // Read from a transcript on disk: whoever wrote it, it wasn't sent here.
+    const { message } = event;
+    if (message.kind === "user") return { from: "imported", text: message.text, event };
+    return message.kind === "reply" ? { from: "assistant", text: replyText(message), event } : null;
+  }
   if (event.kind === "user" && !event.welcome && !event.requeued) {
     const sent = parseSenderNote(event.text);
     const from = inputOrigin(event);

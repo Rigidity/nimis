@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import { withSenderNote } from "@shared/threadRefs";
 import type { ThreadEvent } from "@shared/types";
 import { insertLegacyEvent } from "../test/legacyEvents";
@@ -1052,4 +1052,38 @@ it("keeps where an automated message came from when an interrupted turn puts it 
   ]);
   store["db"].close();
   rmSync(dir, { recursive: true, force: true });
+});
+
+it("counts the session each thread has when importing comes, and any it gets later, as Nimis's own", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "nimis.db");
+  const old = new Store(file, MIGRATIONS.slice(0, MIGRATIONS.findIndex((m) => m.includes("own_sessions"))));
+  const db = old["db"];
+  db.exec("INSERT INTO projects (id, name, path, setup_script, created_at) VALUES ('p', 'p', '/tmp/p', '', 0)");
+  for (const [id, session] of [["a", "'s1'"], ["b", "NULL"]]) {
+    db.exec(`INSERT INTO threads (id, project_id, title, status, workspace, cwd, session_id, permission_mode, cost_usd, created_at, updated_at) VALUES ('${id}', 'p', 'T', 'idle', 'local', '/tmp/p', ${session}, 'auto', 0, 0, 0)`);
+  }
+  db.close();
+  const store = new Store(file);
+  expect(store.takenSessions()).toEqual(new Set(["s1"]));
+  store.updateThread("b", { sessionId: "s2" });
+  store.updateThread("b", { sessionId: null });
+  store.deleteThread("a");
+  expect(store.takenSessions()).toEqual(new Set(["s1", "s2"]));
+});
+
+it("adds an imported thread with all its history, or nothing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(join(dir, "nimis.db"));
+  store.insertProject({ id: "p", name: "p", path: dir, setupScript: "", createdAt: 0 });
+  const thread = (id: string) => ({ id, projectId: "p", title: "T", titleSource: "auto", titledAtTurn: 1, status: "idle", workspace: "local", cwd: dir, worktreePath: null, branch: null,
+    sessionId: `copy-${id}`, provider: "claude", model: null, permissionMode: "auto", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0 }) as Parameters<Store["importThread"]>[0];
+  const history = [{ at: 1, event: { kind: "imported" as const, message: { kind: "user" as const, text: "fern" } } }];
+  store.importThread(thread("a"), "original", history);
+  expect(() => store.importThread(thread("b"), "original", history)).toThrow();
+  expect(store.listThreads().map((t) => t.id)).toEqual(["a"]);
+  expect([store.listEvents("a").length, store.listEvents("b").length, store.search("fern").length]).toEqual([1, 0, 1]);
+  expect(store.takenSessions()).toEqual(new Set(["copy-a", "original"]));
 });

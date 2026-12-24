@@ -213,3 +213,21 @@ it("takes thread counts out while a thread is hidden", async () => {
   await backend.deleteThread(secret.id, false);
   expect(shown()).toMatchObject({ results: [{ text: uncounted }] });
 });
+
+it("takes a hidden thread out of an imported session's history too", async () => {
+  const { seen, secret, open, store, view } = await fixture();
+  const quote = referenceText({ author: "you", title: TITLE, sent: "today", text: "hello", threadId: secret.id, seq: 1 });
+  expect(seen({ kind: "imported", message: { kind: "user", text: `See ${quote}` } })).toMatchObject({ kind: "imported", message: { kind: "user", text: expect.stringContaining("See") } });
+  expect(seen({ kind: "imported", message: { kind: "reply", blocks: [{ type: "tool", id: "t", name: "mcp__nimis__get_thread", input: { threadId: secret.id } }] } }))
+    .toEqual({ kind: "imported", message: { kind: "reply", blocks: [{ type: "tool", id: "t", name: "mcp__nimis__get_thread", input: { note: HIDDEN_NOTE } }] } });
+  // The answer to a call that's imported too, as after a terminal continued a thread's own session.
+  const results = (text: string): ThreadEvent => ({ kind: "imported", message: { kind: "tool-results", results: [{ toolId: "l", text, isError: false }] } });
+  seen({ kind: "imported", message: { kind: "reply", blocks: [{ type: "tool", id: "l", name: "mcp__nimis__list_threads", input: {} }] } });
+  expect(seen(results(JSON.stringify([{ id: secret.id, title: TITLE }])))).toEqual(results(HIDDEN_NOTE));
+  // And a call by what it was answered.
+  const made = store.appendEvent(open.id, { kind: "imported", message: { kind: "reply", blocks: [{ type: "tool", id: "c", name: "mcp__nimis__create_thread", input: { prompt: TITLE } }] } });
+  store.appendEvent(open.id, { kind: "imported", message: { kind: "tool-results", results: [{ toolId: "c", text: JSON.stringify({ id: secret.id }), isError: false }] } });
+  expect(view.event(made).event).toMatchObject({ message: { blocks: [{ input: { note: HIDDEN_NOTE } }] } });
+  const plain: ThreadEvent = { kind: "imported", message: { kind: "user", text: "Water the ferns" } };
+  expect(seen(plain)).toEqual(plain);
+});
