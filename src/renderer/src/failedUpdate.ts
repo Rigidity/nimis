@@ -14,7 +14,7 @@ export function showFailedUpdate(info: RelaunchInfo | null, storage: Pick<Storag
     try {
       storage.setItem(SEEN, String(at));
     } catch {
-      // It shows again when the page is next loaded.
+      // It shows again when this next asks.
     }
   };
   toast.warning("The update failed. Nimis is running the previous version.", {
@@ -26,7 +26,7 @@ export function showFailedUpdate(info: RelaunchInfo | null, storage: Pick<Storag
   });
 }
 
-/** Asks again when a page comes back to a Nimis that may have been relaunched meanwhile. */
+/** Asks again once events are back, in case it couldn't be reached. */
 export function useFailedUpdateNotice(): void {
   useEffect(() => {
     let current = true;

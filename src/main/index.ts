@@ -43,6 +43,8 @@ if (appImage) for (const key of ["APPIMAGE", "APPDIR", "ARGV0", "OWD"]) delete p
 const appDir = appImage ? dirname(appImage) : app.getAppPath();
 // Once, so a backend that's started again doesn't tell of the same failed update as another.
 const failedUpdate = fellBackAt(process.env);
+// Not for a Nimis that an agent's session starts.
+delete process.env[LAUNCH_ENV.failedUpdate];
 if (installed) {
   // The updater already waits for exit. A Finder or app menu duplicate must leave before
   // shell startup, app.whenReady and any window or shutdown handlers.

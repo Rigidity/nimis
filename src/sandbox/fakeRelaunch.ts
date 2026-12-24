@@ -11,7 +11,7 @@ import { type BuildOptions, type BuiltApp, fellBackAt, readDatabaseState, Relaun
  * trigger words:
  * - "fail"  the build fails
  * - "old"   the build's code knows fewer migrations than the database, so relaunching warns
- * Started with NIMIS_LAUNCH_FELL_BACK=1, as the launcher starts the app after an update failed, it says so.
+ * Started with NIMIS_LAUNCH_FAILED_UPDATE=1, as the launcher starts the app after an update failed, it says so.
  * A thread's relaunch tool builds a worktree as the branch named after its folder, without looking at it.
  */
 const FAKE_COMMIT = "4f1c2e9a7b3d5e6f8a9b0c1d2e3f4a5b6c7d8e9f";

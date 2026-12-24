@@ -125,9 +125,10 @@ export function cleanEnv(): NodeJS.ProcessEnv {
 /**
  * What the launcher tells the app it starts (see launchWhenExited), in the environment: the id of
  * the relaunch a thread asked for, that the launcher is waiting for the app to come up, and that the
- * app is the one started again because the new one didn't.
+ * app is the one started again because the new one didn't, with whether that was another version
+ * (an update) rather than a restart of the same one.
  */
-export const LAUNCH_ENV = { id: "NIMIS_LAUNCH_ID", watched: "NIMIS_LAUNCH_WATCHED", fellBack: "NIMIS_LAUNCH_FELL_BACK" } as const;
+export const LAUNCH_ENV = { id: "NIMIS_LAUNCH_ID", watched: "NIMIS_LAUNCH_WATCHED", fellBack: "NIMIS_LAUNCH_FELL_BACK", failedUpdate: "NIMIS_LAUNCH_FAILED_UPDATE" } as const;
 
 /** The relaunch this app was started for, from LAUNCH_ENV, or null. */
 export function launchedFor(env: NodeJS.ProcessEnv): { id: string; fellBack: boolean } | null {
@@ -135,8 +136,8 @@ export function launchedFor(env: NodeJS.ProcessEnv): { id: string; fellBack: boo
   return id ? { id, fellBack: env[LAUNCH_ENV.fellBack] === "1" } : null;
 }
 
-/** `now` if the launcher started this app again because the new version didn't start, whoever asked for it; else null. */
-export const fellBackAt = (env: NodeJS.ProcessEnv, now = Date.now()): number | null => (env[LAUNCH_ENV.fellBack] === "1" ? now : null);
+/** `now` if the launcher started this app again because an update failed, whoever asked for it; else null. */
+export const fellBackAt = (env: NodeJS.ProcessEnv, now = Date.now()): number | null => (env[LAUNCH_ENV.failedUpdate] === "1" ? now : null);
 
 /** Runs a command through the user's login shell, like setup scripts, so npm is on PATH even for an app started from Finder. */
 export const loginShell: CommandRunner = (command, cwd, onLine) =>
@@ -538,6 +539,7 @@ kill "$child" 2>/dev/null
 n=0
 while alive "$child" && [ "$n" -lt "$7" ]; do sleep 0.2; n=$((n + 1)); done
 kill -9 "$child" 2>/dev/null
+[ "$2" = "$5" ] || export ${LAUNCH_ENV.failedUpdate}=1
 ${LAUNCH_ENV.fellBack}=1 exec "$4" "$5"
 `;
 

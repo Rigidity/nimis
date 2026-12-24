@@ -521,25 +521,35 @@ describe("launching", () => {
     // Left by the app that's quitting: another pid's record doesn't count.
     writePidFile(root, { pid: process.pid, dir: "/old" });
     // Each says what the launcher told it, which the app reads with launchedFor.
-    const env = 'echo "id=$NIMIS_LAUNCH_ID watched=$NIMIS_LAUNCH_WATCHED fellBack=$NIMIS_LAUNCH_FELL_BACK" >> "$1/launched-with"';
+    const env = 'echo "id=$NIMIS_LAUNCH_ID watched=$NIMIS_LAUNCH_WATCHED fellBack=$NIMIS_LAUNCH_FELL_BACK failedUpdate=$NIMIS_LAUNCH_FAILED_UPDATE" >> "$1/launched-with"';
     const broken = scriptedSlot(`${env}; exit 1`);
     const old = scriptedSlot(env);
     // Long enough that only noticing the exit starts it in time. What the launcher told this app isn't passed on.
     process.env.NIMIS_LAUNCH_FELL_BACK = "1";
+    process.env.NIMIS_LAUNCH_FAILED_UPDATE = "1";
     process.env.NIMIS_LAUNCH_WATCHED = "1";
     try {
       launchWhenExited(root, broken.dir, null, { fallback: old.dir, startTimeoutMs: 60_000, relaunchId: "r1" });
     } finally {
       delete process.env.NIMIS_LAUNCH_FELL_BACK;
+      delete process.env.NIMIS_LAUNCH_FAILED_UPDATE;
       delete process.env.NIMIS_LAUNCH_WATCHED;
     }
     await waitFor(() => existsSync(old.record) && readFileSync(old.record, "utf8").includes("id="), "the old app to start again", 3_000);
-    expect(readFileSync(broken.record, "utf8")).toBe(`${broken.dir}\nid=r1 watched=1 fellBack=\n`);
-    expect(readFileSync(old.record, "utf8")).toBe(`${old.dir}\nid=r1 watched= fellBack=1\n`);
+    expect(readFileSync(broken.record, "utf8")).toBe(`${broken.dir}\nid=r1 watched=1 fellBack= failedUpdate=\n`);
+    expect(readFileSync(old.record, "utf8")).toBe(`${old.dir}\nid=r1 watched= fellBack=1 failedUpdate=1\n`);
     expect(launchedFor({ NIMIS_LAUNCH_ID: "r1", NIMIS_LAUNCH_FELL_BACK: "1" })).toEqual({ id: "r1", fellBack: true });
     expect(launchedFor({ NIMIS_LAUNCH_ID: "r1", NIMIS_LAUNCH_WATCHED: "1" })).toEqual({ id: "r1", fellBack: false });
     expect(launchedFor({})).toBeNull();
     expect(readFileSync(join(root, "launch.log"), "utf8")).toContain(`${broken.dir} didn't start`);
+  });
+
+  it("doesn't call it a failed update when the same version had to be started twice", async () => {
+    const root = tempDir();
+    const slot = scriptedSlot('echo "fellBack=$NIMIS_LAUNCH_FELL_BACK failedUpdate=$NIMIS_LAUNCH_FAILED_UPDATE" >> "$1/launched-with"; exit 1');
+    launchWhenExited(root, slot.dir, null, { fallback: slot.dir, startTimeoutMs: 60_000 });
+    await waitFor(() => existsSync(slot.record) && readFileSync(slot.record, "utf8").includes("fellBack=1"), "the app to start again", 3_000);
+    expect(readFileSync(slot.record, "utf8")).toContain("fellBack=1 failedUpdate=\n");
   });
 
   it("stops a new app that hangs without recording itself, even one that ignores SIGTERM, then starts the old one", async () => {
@@ -952,9 +962,9 @@ describe("the app's relauncher", () => {
   });
 
   it("says when the app is running because an update failed, whoever asked for it", async () => {
-    expect(fellBackAt({ NIMIS_LAUNCH_FELL_BACK: "1" }, 5)).toBe(5);
-    expect(fellBackAt({ NIMIS_LAUNCH_ID: "r1", NIMIS_LAUNCH_FELL_BACK: "1" }, 5)).toBe(5);
-    for (const env of [{}, { NIMIS_LAUNCH_FELL_BACK: "0" }, { NIMIS_LAUNCH_WATCHED: "1" }]) expect(fellBackAt(env)).toBeNull();
+    expect(fellBackAt({ NIMIS_LAUNCH_FAILED_UPDATE: "1" }, 5)).toBe(5);
+    // Starting the same version again isn't an update.
+    for (const env of [{}, { NIMIS_LAUNCH_FELL_BACK: "1" }, { NIMIS_LAUNCH_WATCHED: "1" }]) expect(fellBackAt(env)).toBeNull();
     expect(await relauncher(async (o) => built(o), undefined, { fellBackAt: 5 }).r.info()).toMatchObject({ state: { status: "idle" }, fellBackAt: 5 });
     expect(await relauncher(async (o) => built(o), undefined, { fellBackAt: null }).r.info()).not.toHaveProperty("fellBackAt");
   });

@@ -263,7 +263,9 @@ test("older signed builds still launch from the lowercase path their updater req
 test("only a new version that could be replaced is told it's watched", () => {
   const env = (fallback, commit, original = "1:2") => launchEnv({ runRoot: "/run", id: "asked", fallback, commit, original });
   assert.deepEqual(env(false, "abc"), { NIMIS_RUN_DIR: "/run", NIMIS_LAUNCH_ID: "asked", NIMIS_LAUNCH_FELL_BACK: "0", NIMIS_LAUNCH_WATCHED: "1" });
-  assert.deepEqual(env(true, "abc"), { NIMIS_RUN_DIR: "/run", NIMIS_LAUNCH_ID: "asked", NIMIS_LAUNCH_FELL_BACK: "1" });
+  assert.deepEqual(env(true, "abc"), { NIMIS_RUN_DIR: "/run", NIMIS_LAUNCH_ID: "asked", NIMIS_LAUNCH_FELL_BACK: "1", NIMIS_LAUNCH_FAILED_UPDATE: "1" });
+  // A restart of the same version is no update.
+  assert.deepEqual(env(true, ""), { NIMIS_RUN_DIR: "/run", NIMIS_LAUNCH_ID: "asked", NIMIS_LAUNCH_FELL_BACK: "1" });
   // A first install has no version to go back to.
   assert.deepEqual(env(false, "abc", ""), { NIMIS_RUN_DIR: "/run", NIMIS_LAUNCH_ID: "asked", NIMIS_LAUNCH_FELL_BACK: "0" });
   assert.deepEqual(env(false, ""), { NIMIS_RUN_DIR: "/run", NIMIS_LAUNCH_ID: "asked", NIMIS_LAUNCH_FELL_BACK: "0" });
