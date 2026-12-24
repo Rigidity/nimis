@@ -529,7 +529,7 @@ it("previews standalone reasoning only when intermediate text is visible", () =>
 
 it("offers project tasks for this computer's projects only", async () => {
   const { TooltipProvider } = await import("./components/ui/tooltip");
-  const { MacRows } = await import("./App");
+  const { MacRows } = await import("./Sidebar");
   const rows = (githubRepo: string | null, host?: DesktopState) => {
     const project = { id: "repo", name: "clone", path: "/work/clone", githubRepo } as Project;
     // Pinned, so its row isn't folded away for having no threads.
@@ -548,7 +548,7 @@ it("offers project tasks for this computer's projects only", async () => {
 
 it("renders the shared sidebar rows with the owning Mac's status and access", async () => {
   const { TooltipProvider } = await import("./components/ui/tooltip");
-  const { MacRows } = await import("./App");
+  const { MacRows } = await import("./Sidebar");
   const project = { id: "repo", name: "clone", path: "/work/clone" } as Project;
   const thread = { id: "t", title: "Needs a decision", projectId: project.id, provider: "claude",
     status: "awaiting-approval", settledAt: null, snoozedUntil: null, updatedAt: 1, links: [], attentionAt: null } as unknown as Thread;

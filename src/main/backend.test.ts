@@ -8,7 +8,7 @@ import { basename, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_PROJECT_UPDATES, replyText, type StoredEvent, type Thread, type ThreadEvent } from "@shared/types";
 import { buildItems, currentTurnStart } from "../renderer/src/timelineItems";
-import type { AgentRunner } from "./runner";
+import type { AgentRunner, RunnerHooks } from "./runner";
 import { FakeRunner, type FakeRunnerOptions, resetFakeUsage } from "../sandbox/fakeRunner";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeTitler } from "../sandbox/fakeTitler";
@@ -481,6 +481,58 @@ describe("turns", () => {
     const statuses = t.statuses(t.created.id);
     const afterStart = statuses.slice(statuses.indexOf("running"));
     expect(afterStart.filter((s) => s === "idle")).toHaveLength(1);
+  });
+
+  it("Stop drops a steered follow-up the agent hasn't read, rather than letting it run", async () => {
+    const t = await localThread("slow one");
+    await waitFor(() => t.statusOf(t.created.id) === "running", "the turn to start");
+    await t.steer(t.created.id, "slow follow-up");
+    t.backend.sendMessage(t.created.id, "later");
+    await t.backend.interruptThread(t.created.id);
+    await waitFor(() => t.results(t.created.id).length === 1, "the stopped turn");
+    expect(t.statusOf(t.created.id)).toBe("idle");
+    expect(t.results(t.created.id)[0]).toMatchObject({ ok: false });
+    expect(t.results(t.created.id)[0].answers).toHaveLength(2);
+    // Had the follow-up run, its success would have resumed the queue as well.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(t.results(t.created.id)).toHaveLength(1);
+    expect(t.eventKinds(t.created.id)).not.toContain("reply");
+    expect(t.queued(t.created.id)).toEqual(["later"]);
+    expect(t.backend.getQueue(t.created.id).paused).toMatch(/stopped/);
+  });
+
+  it("a follow-up Stop drops just after its turn finished well reads as stopped, not failed", async () => {
+    let session!: { hooks: RunnerHooks; sent: string[] };
+    const t = await makeProject({ runner: (_thread, hooks) => {
+      session = { hooks, sent: [] };
+      return {
+        send: (_input, uuid) => void session.sent.push(uuid),
+        interrupt: async () => {}, setPermissionMode: async (mode) => mode, setEffort: async () => {}, setModel: async () => {},
+        stopTask: async () => {}, backgroundTask: async () => false, stop: async () => hooks.onExit(null),
+      };
+    } });
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "one", workspace: "local" });
+    await waitFor(() => t.statusOf(id) === "running", "the turn to start");
+    await t.steer(id, "two");
+    await t.backend.interruptThread(id);
+    const end = (ok: boolean, answers: string[]) => session.hooks.onEvent({ type: "record", event: { kind: "turn-end", ok, ...(!ok && { failure: "Interrupted." }), durationMs: 0, turns: 1, sessionCostUsd: null, answers } });
+    end(true, [session.sent[0]]);
+    expect(t.statusOf(id)).toBe("running");
+    end(false, [session.sent[1]]);
+    expect(t.thread(id)).toMatchObject({ status: "idle", error: null });
+    expect(t.eventKinds(id)).toContain("interrupted");
+  });
+
+  it("Send now still runs a steered follow-up the agent hadn't read", async () => {
+    const t = await localThread("slow one");
+    await waitFor(() => t.statusOf(t.created.id) === "running", "the turn to start");
+    await t.steer(t.created.id, "follow-up");
+    t.backend.sendMessage(t.created.id, "urgent");
+    await t.backend.sendQueuedMessage(t.backend.getQueue(t.created.id).items[0].id, "now");
+    await waitFor(() => t.statusOf(t.created.id) === "idle", "both messages to be answered");
+    const replies = t.backend.getEvents(t.created.id).flatMap((e) => (e.event.kind === "reply" ? [JSON.stringify(e.event.blocks)] : []));
+    for (const text of ["follow-up", "urgent"]) expect(replies.filter((r) => r.includes(text)), text).toHaveLength(1);
+    expect(new Set(t.results(t.created.id).flatMap((r) => r.answers ?? [])).size).toBe(3);
   });
 
   it("a failed turn with a steered follow-up left over stays running, and the follow-up can be stopped", async () => {
@@ -2206,7 +2258,8 @@ describe("plan usage", () => {
     const { samples } = calibrationOf(t).five_hour;
     // Its first turn is held at an approval before it reports anything, as an API key session never does.
     const keyed = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local" });
-    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
+    // Naming it is plan usage of its own, which does hold one up.
+    await waitFor(() => t.backend.pendingApprovals().length === 1 && !t.backend.titlingThreads().length, "the approval request");
     t.backend.sendMessage(t.first.id, "hello again");
     await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the turn");
     expect(calibrationOf(t).five_hour.samples).toHaveLength(samples.length + 1);
@@ -2221,7 +2274,8 @@ describe("plan usage", () => {
     const t = await onPlan();
     // A second plan session, then held at an approval so its next turn stays in flight.
     const waiting = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
-    await waitFor(() => t.statusOf(waiting.id) === "idle", "its first turn");
+    // And named, which is plan usage of its own.
+    await waitFor(() => t.statusOf(waiting.id) === "idle" && !t.backend.titlingThreads().length, "its first turn");
     const { anchor, samples } = calibrationOf(t).five_hour;
     expect(anchor).not.toBeNull();
     t.backend.sendMessage(waiting.id, "use a tool");

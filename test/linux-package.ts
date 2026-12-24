@@ -261,11 +261,13 @@ step("Goes back to the old version when an update is cut off");
 await update();
 delete process.env.NIMIS_TEST_HANG;
 process.kill(pid, "SIGTERM");
-await until("the new version to be in place and running", () => commitIn(app) === broken && serving().length === 1 && !isAlive(pid));
+// As an AppImage opens it's one process, then several, before the app runs from its mount. Killed before
+// then, what it had yet to start would go on without it.
+const hung = () => processes((exe) => /^\/tmp\/\.mount_[^/]+\/nimis$/.test(exe));
+await until("the new version to be in place and running", () => commitIn(app) === broken && serving().length === 1 && hung().length > 0 && !isAlive(pid));
 const updater = processes((_exe, command) => command.includes("install-linux.mjs apply"));
 assert.equal(updater.length, 1);
-const hung = processes((exe) => /^\/tmp\/\.mount_[^/]+\/nimis$/.test(exe));
-for (const victim of [...updater, ...serving(), ...hung]) spawnSync("kill", ["-9", String(victim)]);
+for (const victim of [...updater, ...serving(), ...hung()]) spawnSync("kill", ["-9", String(victim)]);
 await until("everything to be gone", () => serving().length === 0);
 assert.equal(commitIn(app), broken);
 execFileSync("gio", ["launch", entry], { env: menu, stdio: "inherit" });

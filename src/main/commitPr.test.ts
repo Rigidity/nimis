@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeTitler } from "../sandbox/fakeTitler";
-import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
+import { commit, makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
 import { branchState, parseCommitPrReply } from "./commitPr";
 
 /** A backend whose project is a clone of a local bare `origin`, with a fake GitHub and a fake utility model. */
@@ -94,6 +94,34 @@ describe("Commit & PR", () => {
     await expect(local.backend.commitAndPr(local.id, { commitMessage: "x", title: "x", body: "", draft: false })).rejects.toThrow(/default branch/);
     expect(local.remoteHead("refs/heads/main")).toBe(sh(local.cwd, "rev-parse", "origin/main"));
     expect(sh(local.cwd, "status", "--porcelain")).toBe("?? b.txt");
+  });
+
+  it.each(["merge", "cherry-pick"])("refuses unresolved conflicts from a %s until they're resolved and staged", async (how) => {
+    const t = await setup();
+    commit(t.clone, "README.md", "theirs\n");
+    commit(t.clone, "other.txt", "theirs\n");
+    sh(t.clone, "push", "-q", "origin", "main");
+    commit(t.cwd, "other.txt", "ours\n");
+    commit(t.cwd, "README.md", "ours\n");
+    const before = sh(t.cwd, "rev-parse", "HEAD");
+    expect(() => sh(t.cwd, how, how === "merge" ? "origin/main" : "origin/main~1")).toThrow();
+
+    const message = how === "merge" ? /Unresolved conflicts in README\.md and 1 more file\. .*git add/ : /Unresolved conflicts in README\.md\. .*git add/;
+    const request = { commitMessage: "Merge main", title: "Add a greeting", body: "", draft: false };
+    await expect(t.backend.draftCommitPr(t.id)).rejects.toThrow(message);
+    await expect(t.backend.commitAndPr(t.id, request)).rejects.toThrow(message);
+    expect(sh(t.cwd, "rev-parse", "HEAD")).toBe(before);
+    expect(sh(t.cwd, "status", "--porcelain")).toContain("UU README.md");
+    expect(t.remoteHead(`refs/heads/${t.branch}`)).toBeNull();
+    expect(t.github.createdPrs).toEqual([]);
+
+    // Resolving and staging is enough: finishing the merge is what the commit does.
+    writeFileSync(join(t.cwd, "README.md"), "both\n");
+    writeFileSync(join(t.cwd, "other.txt"), "both\n");
+    sh(t.cwd, "add", "README.md", "other.txt");
+    const { commit: head } = await t.backend.commitAndPr(t.id, request);
+    expect(sh(t.cwd, "show", "HEAD:README.md")).toBe("both");
+    expect(t.remoteHead(`refs/heads/${t.branch}`)).toBe(head);
   });
 
   it("reports a failing hook that exits before git reads the message", async () => {

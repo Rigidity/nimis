@@ -1,9 +1,11 @@
 // Runs before every test file: isolate tests from the user's own git and shell configuration,
 // and remove the temporary folders they create.
 
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll } from "vitest";
 import { GhCli, GitHubUnavailable } from "../main/github";
-import { removeTempDirs, tempDir } from "./helpers";
+import { removeTempDirs, stopBackends, tempDir } from "./helpers";
 
 Object.assign(process.env, {
   // Fixture repositories can have GitHub-shaped remotes for identity tests.
@@ -11,7 +13,7 @@ Object.assign(process.env, {
   GIT_ALLOW_PROTOCOL: "file",
   GIT_TERMINAL_PROMPT: "0",
   GIT_ASKPASS: "/usr/bin/false",
-  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_GLOBAL: join(tmpdir(), "gitconfig"), // See tempRoot.ts.
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_AUTHOR_NAME: "nimis test",
   GIT_AUTHOR_EMAIL: "test@localhost",
@@ -44,4 +46,7 @@ for (const name of ["branchPr", "createPr"] as const) {
 }
 
 // Deleting many folders on a loaded machine can take longer than a hook's usual 10 seconds.
-afterAll(removeTempDirs, 60_000);
+afterAll(async () => {
+  await stopBackends();
+  await removeTempDirs();
+}, 60_000);

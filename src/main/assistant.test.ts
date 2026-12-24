@@ -358,7 +358,8 @@ describe("the assistant", () => {
     await waitFor(() => t.results(id).length === 1 && t.idle(id), "PR lookup");
     t.backend.sendMessage(id, "triage");
     await waitFor(() => t.results(id).length === 2 && t.idle(id), "issue lookup");
-    expect(t.backend.getSettings().jiraSite).toBe("https://acme.atlassian.net");
+    // Tool calls are looked at in the background, once git has said what the project's repository is.
+    await waitFor(() => t.backend.getSettings().jiraSite === "https://acme.atlassian.net", "the Jira site");
 
     const worker = await t.backend.createThread(
       { projectId: t.project.id, prompt: "triage", workspace: "local", permissionMode: "bypassPermissions" },
@@ -366,6 +367,7 @@ describe("the assistant", () => {
       ["finished"],
     );
     await waitFor(() => t.results(id).length === 3 && t.idle(id), "worker news");
+    await waitFor(() => t.thread(worker.id)!.links.length > 0, "the worker's link");
     // It made a branch for #31 (gh issue develop); it only read #15.
     expect(t.thread(worker.id)!.links).toEqual([expect.objectContaining({ ref: "octo/demo#31", role: "implementing", source: "auto" })]);
     expect(t.thread(id)!.links).toEqual([]);

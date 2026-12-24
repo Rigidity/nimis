@@ -5735,8 +5735,9 @@ export class Backend {
 
   resumeAgentQueue(self: string, threadId: string, revision: string, userRequested = false, paired?: PermissionMode) {
     const { target, queue } = this.agentQueue(self, threadId, revision, userRequested, paired);
-    if (!queue.paused || target.status !== "idle" || target.snoozedUntil !== null) {
-      throw new Error("Resume requires a paused queue and an idle, unsnoozed thread.");
+    // The user's request reaches what their own Resume does, failed and snoozed threads included.
+    if (!queue.paused || (userRequested ? isBusy(target.status) : target.status !== "idle" || target.snoozedUntil !== null)) {
+      throw new Error(`Resume requires a paused queue and ${userRequested ? "a thread that isn't working" : "an idle, unsnoozed thread"}.`);
     }
     if (!queue.items.length) throw new Error("The queue is empty. Nothing to resume.");
     if (!userRequested && queue.items.some((m) => !this.ownsQueuedMessage(self, m))) {
@@ -5994,16 +5995,21 @@ export class Backend {
       this.giveUpOwnTurn(threadId);
       return;
     }
-    this.interrupted.add(threadId);
+    const inTurn = this.inTurn(threadId);
+    if (inTurn) this.interrupted.add(threadId);
     this.emitQueue(threadId);
     try {
-      await runner.interrupt();
+      await runner.interrupt({ keepUnread: true });
     } catch (err) {
       if (this.forcing.get(threadId) === id) this.forcing.delete(threadId);
-      this.interrupted.delete(threadId);
+      if (inTurn) this.interrupted.delete(threadId);
       this.emitQueue(threadId);
       throw err;
     }
+    // Busy with no turn: only a background sub-agent's approval was open, so no result is coming to
+    // send the message, unless a turn has begun meanwhile. A Stop meanwhile leaves it queued.
+    if (inTurn || this.quitting || this.forcing.get(threadId) !== id || this.inTurn(threadId)) return;
+    this.afterResult(threadId, false);
   }
 
   /** Takes a message off the queue and sends it (see sendNow). */
@@ -6667,7 +6673,8 @@ export class Backend {
     }
     this.ownTurns.delete(threadId);
     this.recordTurnUsage(threadId, end);
-    const wasInterrupted = !deferInterrupt && this.interrupted.delete(threadId);
+    // A Stop can land as the turn finishes well, using up the mark, and then end the messages left over.
+    const wasInterrupted = !deferInterrupt && (this.interrupted.delete(threadId) || (!end.ok && this.pendingStops.has(threadId)));
     if (wasInterrupted && !end.ok) this.appendEvent(threadId, { kind: "interrupted" });
     if (wasInterrupted) this.lastTurnStopped.add(threadId);
     else this.lastTurnStopped.delete(threadId);

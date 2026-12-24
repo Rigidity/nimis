@@ -8,11 +8,12 @@ import { withSenderNote } from "@shared/threadRefs";
 import { renderTitlePrompt, type TitleContext, type Titler } from "./titler";
 
 /**
- * A title model that answers with `reply` after `delayMs` (abortable). Each request is recorded,
- * along with how many were cancelled. A fake turn takes about 8 ms in tests, so the default delay
- * is deliberately slower than a turn: naming at creation is still running when the first turn ends.
+ * A title model that answers with `reply` after `delay`: a number of milliseconds, or something to
+ * wait for (abortable). Each request is recorded, along with how many were cancelled. A fake turn
+ * takes about 8 ms in tests, so the default delay is deliberately slower than a turn: naming at
+ * creation is still running when the first turn ends.
  */
-function scriptedTitler(reply: (ctx: TitleContext, n: number) => string, delayMs = 30) {
+function scriptedTitler(reply: (ctx: TitleContext, n: number) => string, delay: number | Promise<void> = 30) {
   const requests: TitleContext[] = [];
   let aborted = 0;
   const titler: Titler = {
@@ -20,13 +21,14 @@ function scriptedTitler(reply: (ctx: TitleContext, n: number) => string, delayMs
       requests.push(ctx);
       const n = requests.length;
       return new Promise((resolve, reject) => {
-        const t = setTimeout(() => {
+        const answer = () => {
           try {
             resolve({ text: reply(ctx, n), costUsd: 0.001 });
           } catch (err) {
             reject(err);
           }
-        }, delayMs);
+        };
+        const t = typeof delay === "number" ? setTimeout(answer, delay) : void delay.then(answer);
         signal.addEventListener("abort", () => (clearTimeout(t), aborted++, reject(new Error("aborted"))), { once: true });
       });
     },
@@ -405,7 +407,8 @@ describe("thread titles", () => {
 
   it("names the branch and folder with a few whole words of a long first message when the title is late", async () => {
     // The title arrives after the branch was picked, as when Haiku took over 4 seconds to answer.
-    const s = scriptedTitler(() => "NAME: Swap logo for pixel art\nBRANCH: pixel-art-logo", 3000);
+    let name!: () => void;
+    const s = scriptedTitler(() => "NAME: Swap logo for pixel art\nBRANCH: pixel-art-logo", new Promise((resolve) => (name = resolve)));
     const t = await makeProject({ titler: s.titler, backend: { branchNameWaitMs: 50 } });
     const prompt = "Use retro diffusion to create a pixel art logo and open a PR to swap out the current one with it";
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "worktree" });
@@ -414,6 +417,7 @@ describe("thread titles", () => {
     expect(branch).toBe("test/use-retro-diffusion-create");
     expect(worktreePath!.split("/").pop()).toBe("use-retro-diffusion-create");
     // The late title doesn't rename a branch that exists.
+    name();
     await waitFor(() => t.thread(thread.id)!.title === "Swap logo for pixel art", "the title");
     expect(t.thread(thread.id)!.branch).toBe("test/use-retro-diffusion-create");
     await settled(t, thread.id);

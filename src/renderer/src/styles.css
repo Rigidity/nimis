@@ -278,14 +278,19 @@
   }
 }
 
-/* The built-in Light only, whose muted text and status colors are just readable, so fading them isn't. Icons,
-   separators and logos stay faded. The :where()s are as for custom themes, below. */
+/* The built-ins only, whose muted text is just readable, so small text that fades it isn't. Separators, and
+   icons with the class themselves, stay faded. The :where()s are as for custom themes, below. */
 @layer utilities {
-  :where(:root:not(.dark, [data-theme])) {
+  :where(:root:not([data-theme])) {
     /* The last is Streamdown's line numbers. */
     :is(.text-muted-foreground\/60, .text-muted-foreground\/70, .text-muted-foreground\/80):not(:where(svg)), .before\:text-muted-foreground\/50::before {
       color: var(--muted-foreground);
     }
+  }
+}
+/* Light only: its status colors and sidebar text are just readable too. Logos stay faded. */
+@layer utilities {
+  :where(:root:not(.dark, [data-theme])) {
     .text-sidebar-foreground\/55 {
       color: color-mix(in oklab, var(--sidebar-foreground) 60%, transparent);
     }

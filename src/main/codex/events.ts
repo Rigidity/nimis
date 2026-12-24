@@ -297,6 +297,11 @@ export class CodexEvents {
     this.steeredIn.push(uuid);
   }
 
+  /** Whether the running turn has shown a message to the model: Codex reports an item for it only then. */
+  hasRead(uuid: string): boolean {
+    return this.answers.includes(uuid);
+  }
+
   /** Follows a different thread (once the server has said which). */
   setThread(threadId: string, children: Iterable<ThreadEvent> = []): void {
     this.threadId = threadId;
