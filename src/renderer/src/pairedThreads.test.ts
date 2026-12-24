@@ -529,7 +529,7 @@ it("previews standalone reasoning only when intermediate text is visible", () =>
 
 it("renders the shared sidebar rows with the owning Mac's status and access", async () => {
   const { TooltipProvider } = await import("./components/ui/tooltip");
-  const { MacRows } = await import("./App");
+  const { MacRows } = await import("./Sidebar");
   const project = { id: "repo", name: "clone", path: "/work/clone" } as Project;
   const thread = { id: "t", title: "Needs a decision", projectId: project.id, provider: "claude",
     status: "awaiting-approval", settledAt: null, snoozedUntil: null, updatedAt: 1, links: [], attentionAt: null } as unknown as Thread;
