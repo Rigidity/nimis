@@ -6,6 +6,7 @@ import { otherProvider, type ProviderId } from "@shared/providers";
 import { autoSettles, hiddenFromComputers, COMPACT_COMMAND, DEFAULT_SETTLE_MERGED, DEFAULT_SNOOZE_MINUTES, type EffortLevel, type PermissionMode, type Settings, type Thread } from "@shared/types";
 import { toast } from "sonner";
 import { showError } from "./errors";
+import { hostPlatform } from "./hostPlatform";
 import { viaHttp } from "./httpBridge";
 
 /** The lengths a thread can be snoozed for, in minutes, from Settings (the defaults until they've loaded). */
@@ -77,4 +78,4 @@ export const setEffort = (threadId: string, effort: EffortLevel) => window.nimis
 export const setModel = (threadId: string, model: string) => window.nimis.setModel(threadId, model).catch(showError);
 /** Opens the thread's folder on the Mac. On a device using nimis from afar nothing shows, so it's told where it opened. */
 export const openThreadIn = (threadId: string, target: OpenTarget, apps: OpenApps | null) =>
-  window.nimis.openThreadIn(threadId, target).then(() => void (viaHttp() && toast(openedNote(target, apps))), showError);
+  window.nimis.openThreadIn(threadId, target).then(() => void (viaHttp() && toast(openedNote(target, apps, hostPlatform()))), showError);

@@ -176,7 +176,7 @@ export class ProjectClones {
       }
       if (failure) {
         throw new Error(isAccessFailure(failure)
-          ? `Couldn't access ${repo} on GitHub. Check its name, and that git or gh is signed in to an account that can read it on the Mac cloning it (gh auth login).`
+          ? `Couldn't access ${repo} on GitHub. Check its name, and that git or gh is signed in to an account that can read it on the computer cloning it (gh auth login).`
           : `Couldn't clone ${repo}: ${failure}`);
       }
       signal.throwIfAborted();
@@ -233,7 +233,7 @@ export class ProjectClones {
       const abort = () => stop(signal.reason as Error);
       signal.addEventListener("abort", abort, { once: true });
       const stallMs = this.options.stallMs ?? STALL_MS;
-      const stall = setTimeout(() => stop(new Error(`Cloning stopped: git made no progress for ${Math.round(stallMs / 1000)} seconds. It may be waiting for a sign-in on that Mac.`)), stallMs);
+      const stall = setTimeout(() => stop(new Error(`Cloning stopped: git made no progress for ${Math.round(stallMs / 1000)} seconds. It may be waiting for a sign-in on that computer.`)), stallMs);
       const limit = setTimeout(() => stop(new Error(`Cloning stopped after ${LIMIT_MS / 60_000} minutes.`)), LIMIT_MS);
       const done = () => {
         for (const timer of [stall, limit, force]) clearTimeout(timer);

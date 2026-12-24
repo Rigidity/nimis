@@ -553,7 +553,7 @@ function ResponseLink(props: ComponentProps<"a"> & ExtraProps) {
   const { jiraSites, paired } = useContext(LinksContext);
   const local = localLinkTarget(props.href);
   if (local) {
-    if (paired) return <span title={local.path}>{props.children} (on paired Mac)</span>;
+    if (paired) return <span title={local.path}>{props.children} (on the paired computer)</span>;
     const reveal = revealer(local.url);
     if (canPreviewLocalText(local.path) || (reveal && canPreviewLocalImage(local.path))) return <LocalFileLink url={local.url} path={local.path}>{props.children}</LocalFileLink>;
     if (reveal) {
@@ -565,7 +565,7 @@ function ResponseLink(props: ComponentProps<"a"> & ExtraProps) {
       );
     }
     const view = globalThis.window?.viewLocalLink;
-    if (!view) return <span>{props.children} <span className="text-muted-foreground">(Mac app only)</span></span>;
+    if (!view) return <span>{props.children} <span className="text-muted-foreground">(desktop app only)</span></span>;
     return (
       <button
         type="button"

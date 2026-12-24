@@ -819,7 +819,7 @@ throw new Error(fromThread === undefined ? why : `${why} Report the blocked work
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-if (!bypass && [...this.approvals.values()].some(a => a.assistantProposal)) throw new Error("Another assistant settings proposal is waiting for the user. Tell them they can approve or cancel it in Nimis on the Mac or from a paired phone, then stop. Don't retry until they've decided.");
+if (!bypass && [...this.approvals.values()].some(a => a.assistantProposal)) throw new Error("Another assistant settings proposal is waiting for the user. Tell them they can approve or cancel it in Nimis on the computer running it or from a paired phone, then stop. Don't retry until they've decided.");
 ~~~~
 
 ### Assignment origin
@@ -1403,7 +1403,7 @@ Union of assistant and worker tools, including optional Beads and build slots. I
 Register or return a git repository when requested, here or on a paired desktop. Returns the existing project if it's already registered. Waits for a clone. Use the returned ID as create_thread's project, with the same device.
 
 - `path` — A repository's folder that's already there: an absolute path, or one starting with ~/. With device, a folder on that desktop. Not for where to clone.
-- `repo` — Instead of path: a GitHub repository, as owner/repo or its https://github.com URL. That Mac clones it to <its clones folder>/<repo>, with its own GitHub access.
+- `repo` — Instead of path: a GitHub repository, as owner/repo or its https://github.com URL. That computer clones it to <its clones folder>/<repo>, with its own GitHub access.
 - `cloneTo` — Only with repo: where to clone it instead, if that folder is taken or the user wants another. A new folder's name in the clones folder, or the clone's full path. Never overwrites. A repo that's already registered stays where it is.
 - `device` — Add it on a paired desktop instead: its name or ID, as list_threads shows it.
 - `userRequested` — When the user asked for this. Required with repo or device.
@@ -1445,8 +1445,8 @@ Show Nimis settings, or change them when the user asked (userRequested): attenti
 
 - `attentionMode` — Attention mode: focus holds routine updates that would alert, for one catch-up.
 - `quietHours` — Phone quiet hours. Omitted fields keep their values.
-- `quietHours.start` — HH:MM, Mac local time.
-- `quietHours.end` — HH:MM, Mac local time.
+- `quietHours.start` — HH:MM, the computer's local time.
+- `quietHours.end` — HH:MM, the computer's local time.
 - `wakeAlarms` — Allow wake_user alarms.
 - `autoSettleMerged` — The default: settle a thread once every PR it implements is merged or closed.
 - `hideThreadsByDefault` — The default: hide threads from the user's other computers (paired desktops). Their phone still sees them.
@@ -1506,12 +1506,12 @@ Schedule requested work in any registered repository or @no-project. Paired runs
 - `device` — Paired desktop name or ID from list_threads. Use the same device for preview, listing and changes. Creation follows the target thread automatically.
 - `input.anyOf.0.projectId` — Repository id or @no-project for general tasks
 - `input.anyOf.0.when.oneOf.0.at` — Unix milliseconds.
-- `input.anyOf.0.when.oneOf.1.cron` — Five fields or macro in the Mac's local timezone.
+- `input.anyOf.0.when.oneOf.1.cron` — Five fields or macro in the computer's local timezone.
 - `input.anyOf.0.when.oneOf.2` — Idle follow-up to threadId without an assistant. Requires userRequested.
 - `input.anyOf.0.threadId` — An active thread in the destination project, including your own thread ID to continue here. Use null for a new thread each run.
 - `input.anyOf.0.permissionMode` — Capped by the creator’s mode. Also caps the target’s mode. Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.
 - `input.anyOf.1.when.oneOf.0.at` — Unix milliseconds.
-- `input.anyOf.1.when.oneOf.1.cron` — Five fields or macro in the Mac's local timezone.
+- `input.anyOf.1.when.oneOf.1.cron` — Five fields or macro in the computer's local timezone.
 - `input.anyOf.1.projectId` — Repository id or @no-project for general tasks
 - `input.anyOf.1.threadId` — Active ordinary thread to watch, or null. Required for idle, attention and thread delivery.
 - `input.anyOf.1.roleId` — Shared role ID for worker delivery only.
@@ -1670,7 +1670,7 @@ Registered repositories and active thread counts. General tasks use @no-project.
 
 ### list_schedules
 
-List every schedule in the project in full, including paused, completed, the user's (user: true) and assistant follow-ups (which use their assistant's model and effort). Change managed ones directly, the user's and other agents' with userRequested. Times use Unix ms and local Mac cron.
+List every schedule in the project in full, including paused, completed, the user's (user: true) and assistant follow-ups (which use their assistant's model and effort). Change managed ones directly, the user's and other agents' with userRequested. Times use Unix ms and cron in the computer's local time.
 
 - `device` — Paired desktop name or ID from list_threads. Use the same device for preview, listing and changes. Creation follows the target thread automatically.
 - `projectId` — Repository id or @no-project for general tasks
@@ -1745,11 +1745,11 @@ Press a key or chord such as Enter or Shift+Tab.
 
 ### preview_schedule
 
-Preview Mac local time including DST. Check the user’s timezone.
+Preview the computer's local time including DST. Check the user’s timezone.
 
 - `device` — Paired desktop name or ID from list_threads. Use the same device for preview, listing and changes. Creation follows the target thread automatically.
 - `when.oneOf.0.at` — Unix milliseconds.
-- `when.oneOf.1.cron` — Five fields or macro in the Mac's local timezone.
+- `when.oneOf.1.cron` — Five fields or macro in the computer's local timezone.
 
 ### prioritize_slot
 
@@ -1760,14 +1760,14 @@ Move a waiting request first with direct user approval except in bypass mode or 
 
 ### propose_assistant_settings
 
-Propose one assistant change. For create use primaryId null, a name and blank or coding preset, with optional extra instructions. Creates a fresh home in Plan mode using the configured model. For an existing assistant replace instructions, add, edit or delete a preference (zero-based index), or use profile for one name, model ID, effort, permissionMode or browserProfile. Switching browser profiles can expose saved logins to this assistant. Propose provider switches and Codex permission increases from another thread while the assistant is idle. Switching providers requests a new session that may spend usage. Bypass applies immediately. Otherwise the user reviews on Mac or paired phone (Mac only for browser switches). One proposal waits until decided or turn end. Never include secrets. Use automaticSaving for local memory saving only. Use followUp for a new assistant-owned schedule. For requested schedules including assistant follow-ups use create_schedule directly. No grants or visibility changes.
+Propose one assistant change. For create use primaryId null, a name and blank or coding preset, with optional extra instructions. Creates a fresh home in Plan mode using the configured model. For an existing assistant replace instructions, add, edit or delete a preference (zero-based index), or use profile for one name, model ID, effort, permissionMode or browserProfile. Switching browser profiles can expose saved logins to this assistant. Propose provider switches and Codex permission increases from another thread while the assistant is idle. Switching providers requests a new session that may spend usage. Bypass applies immediately. Otherwise the user reviews on this computer or a paired phone (browser switches only here). One proposal waits until decided or turn end. Never include secrets. Use automaticSaving for local memory saving only. Use followUp for a new assistant-owned schedule. For requested schedules including assistant follow-ups use create_schedule directly. No grants or visibility changes.
 
 - `primaryId` — Null only for create. Otherwise the exact assistant thread ID from list_threads or current_thread.
 - `change.oneOf.3.enabled` — Save edits to existing memory notes automatically and request note updates before manual session changes.
 - `change.oneOf.4.instructions` — Extra instructions appended to the preset.
 - `change.oneOf.5.value` — Embedded browser profile (home, alternate, off), name, enabled model ID (selects its provider), effort (low, medium, high, xhigh, max) or permission mode (plan, auto, bypassPermissions).
 - `change.oneOf.7.when.oneOf.0.at` — Unix milliseconds.
-- `change.oneOf.7.when.oneOf.1.cron` — Five fields or macro in the Mac's local timezone.
+- `change.oneOf.7.when.oneOf.1.cron` — Five fields or macro in the computer's local timezone.
 - `change.oneOf.7.projectId` — Repository id or @no-project for general tasks
 - `change.oneOf.7.threadId` — Active ordinary thread to watch, or null. Required for idle, attention and thread delivery.
 - `change.oneOf.7.roleId` — Shared role ID for worker delivery only.
@@ -1775,7 +1775,7 @@ Propose one assistant change. For create use primaryId null, a name and blank or
 
 ### propose_worker_role
 
-Propose a shared role for future workers. Bypass saves immediately. Otherwise the user reviews on Mac or paired phone until decided or turn end. Omitting permissionMode keeps the saved limit. Other omitted presets reset to defaults. No account or schedule changes.
+Propose a shared role for future workers. Bypass saves immediately. Otherwise the user reviews on this computer or a paired phone until decided or turn end. Omitting permissionMode keeps the saved limit. Other omitted presets reset to defaults. No account or schedule changes.
 
 - `role.replaceRoleId` — Replace a role from current_thread in the same scope. Omit to create.
 - `role.projectId` — Repository ID from list_projects or null for all projects.
@@ -1813,7 +1813,7 @@ Record how many review rounds a PR took, or which earlier PRs' bugs it fixes, fo
 
 Relaunch Nimis. Stops all sessions and resumes this turn on the selected build. Use committed worktree code, a remote branch or neither for the current build. Settings can block, ask (default) or approve automatically, including builds. Failed builds leave the app unchanged. branch "main" goes back to the usual build.
 
-- `worktree` — Committed Nimis checkout on this Mac (absolute path or ~/).
+- `worktree` — Committed Nimis checkout on this computer (absolute path or ~/).
 - `branch` — A branch of Nimis on its remote to build and run, like "main".
 
 ### release_slot
@@ -1886,7 +1886,7 @@ Search full replies and eligible user messages literally, ignoring case, on this
 
 ### send_message
 
-Send as yourself, to a thread on this or a paired desktop. Reopens settled threads. Busy threads queue by default (returns messageId and revision). Idle threads run new messages even with a paused queue, leaving it paused unless a failed turn paused it and this one succeeds. Check get_thread and get_queue. Retry confirmed failures, resume paused deliveries or report who needs to act.
+Send as yourself, to a thread on this or a paired desktop. Reopens settled threads. Busy threads queue by default (returns messageId and revision). Idle threads run new messages even with a paused queue (except after a rollback stopped partway), leaving it paused unless a failed turn paused it and this one succeeds. Check get_thread and get_queue. Retry confirmed failures, resume paused deliveries or report who needs to act.
 
 - `threadId` — The thread's id, from list_threads or current_thread.
 - `text` — The message.
@@ -1990,12 +1990,12 @@ Replace a managed schedule, or any other with userRequested, using the full requ
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
 - `input.anyOf.0.projectId` — Repository id or @no-project for general tasks
 - `input.anyOf.0.when.oneOf.0.at` — Unix milliseconds.
-- `input.anyOf.0.when.oneOf.1.cron` — Five fields or macro in the Mac's local timezone.
+- `input.anyOf.0.when.oneOf.1.cron` — Five fields or macro in the computer's local timezone.
 - `input.anyOf.0.when.oneOf.2` — Idle follow-up to threadId without an assistant. Requires userRequested.
 - `input.anyOf.0.threadId` — An active thread in the destination project, including your own thread ID to continue here. Use null for a new thread each run.
 - `input.anyOf.0.permissionMode` — Capped by the creator’s mode. Also caps the target’s mode. Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.
 - `input.anyOf.1.when.oneOf.0.at` — Unix milliseconds.
-- `input.anyOf.1.when.oneOf.1.cron` — Five fields or macro in the Mac's local timezone.
+- `input.anyOf.1.when.oneOf.1.cron` — Five fields or macro in the computer's local timezone.
 - `input.anyOf.1.projectId` — Repository id or @no-project for general tasks
 - `input.anyOf.1.threadId` — Active ordinary thread to watch, or null. Required for idle, attention and thread delivery.
 - `input.anyOf.1.roleId` — Shared role ID for worker delivery only.
@@ -2013,7 +2013,7 @@ Wait for text, selector or elapsed time.
 
 ### wake_user
 
-Ring this Mac now until acknowledged, with optional ntfy backup. Requires an explicit wake request and verified condition. Check current_thread.wakeAlarms and warn about sleep, mute and approvals. For batches only the coordinator rings once after watching and checking all results via get_thread. Workers need separate explicit wake requests. Failed or stopped workers can ring; running or queued ones can't. Report failures. Retry only with the same ID.
+Ring this computer now until acknowledged, with optional ntfy backup. Requires an explicit wake request and verified condition. Check current_thread.wakeAlarms and warn about sleep, mute and approvals. For batches only the coordinator rings once after watching and checking all results via get_thread. Workers need separate explicit wake requests. Failed or stopped workers can ring; running or queued ones can't. Report failures. Retry only with the same ID.
 
 - `requestId` — Unique per wake request. Reuse across retries and threads.
 - `message` — What the user asked to wake for and what happened. No secrets.
@@ -2209,7 +2209,7 @@ User-selected Auto and Bypass modes, SDK support for switching modes, user setti
 
 `send_message` returns `Sent.`, a steering receipt or a queued ID and revision. Use the latest whole-queue revision from the receipt or `get_queue`. A queued steer includes a reason and has not reached the turn. Use interrupt_thread for urgent stops. On workers, get_thread shows staleQueuedMessages when any have waited at least 30 minutes. Check get_thread and get_queue before retrying a failed send. Retry only confirmed non-delivery. Report uncertain delivery to the coordinator.
 
-- Omit delivery for independent follow-ups. An idle worker runs new messages even with a paused queue. Only a pause from a failed turn or crashed session lifts by itself, once a later turn succeeds. The queue then continues in order, so withdraw stale messages first.
+- Omit delivery for independent follow-ups. An idle worker runs new messages even with a paused queue, unless a rollback stopped partway. Only a pause from a failed turn or crashed session lifts by itself, once a later turn succeeds. The queue then continues in order, so withdraw stale messages first.
 - Main agents outside plan mode can use `steer` for running corrections or `idleOnly` for immediate delivery to idle workers with both queues empty. Local cross-project delivery is supported at equal or lower permissions. No self or assistant targets. Steering may queue or start a paid turn if the worker becomes idle. It never interrupts or resumes a paused queue.
 - For urgent stops or revocations use `interrupt_thread`. It pauses the queue. Wait for idle and refresh the revision. Only the interrupter can `resume_queue` while still owning every message, unless the user asked: then `userRequested` resumes any paused queue. Interrupting a thread whose queue was already paused gives no right to resume, and keeps a failure's pause from lifting. Resuming can spend usage.
 

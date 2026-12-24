@@ -53,6 +53,8 @@ interface Target {
 
 /** Why messages wait after a rollback stopped partway. */
 export const HALF_ROLLED_BACK = "Rolling back stopped partway. Undo it first, or resume to go on with the files as they are.";
+/** The same once Undo is gone: the thread went on, or the files it needs are no longer kept. */
+const CANT_UNDO = "Rolling back stopped partway and can't be undone now. Resume to go on with the files as they are.";
 /** Why it can't do something else until then. */
 export const UNDO_FIRST = "The last rollback stopped partway. Undo that first.";
 const MIXED = "Some files may be missing or from another turn, and the conversation didn't change.";
@@ -118,6 +120,15 @@ export class Rollbacks {
   /** Whether the thread's last rollback stopped partway, so nothing should run on its files until the user has seen to it. */
   stuck(threadId: string): boolean {
     return this.store.wasRolledBack(threadId) && stuckRollback(this.store.listEvents(threadId)) !== null;
+  }
+
+  /** Why the queue is paused, as far as that still holds: Undo can go while messages wait. */
+  pauseReason(threadId: string, reason: string | null): string | null {
+    if (reason !== HALF_ROLLED_BACK) return reason;
+    const seq = stuckRollback(this.store.listEvents(threadId));
+    // Until its own record is saved, what `hold` kept is there.
+    const kept = seq !== null && (this.store.turnSnapshot(threadId, seq)?.start || this.store.turnSnapshot(threadId, 0)?.rollback);
+    return kept ? reason : CANT_UNDO;
   }
 
   private target(threadId: string, seq: number): Target {

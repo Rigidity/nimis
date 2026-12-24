@@ -26,7 +26,7 @@ You can do this on this computer and from a paired phone. It isn't offered for p
 
 ## Continuing a thread on the other provider
 
-**More actions → Continue in Codex…** (or **Continue in Claude Code…**), also in the command palette, moves an idle thread to the other provider when both are on in **Settings → General → Providers**. It keeps the same folder, branch and timeline, along with its links, watches, schedules, queue and draft. It works on this Mac and on a paired phone.
+**More actions → Continue in Codex…** (or **Continue in Claude Code…**), also in the command palette, moves an idle thread to the other provider when both are on in **Settings → General → Providers**. It keeps the same folder, branch and timeline, along with its links, watches, schedules, queue and draft. It works on this computer and on a paired phone.
 
 The dialog shows the model, effort and permissions the thread will get. You can change the model and effort. The model starts as the one this thread last used on that provider, or your default. The permission mode never changes in a switch, but what it allows differs by provider, so the dialog describes it.
 
@@ -36,7 +36,7 @@ A thread can't switch while a turn, approval, question or background task is ope
 
 ## Rolling back to an earlier turn
 
-**Roll back to here** under an earlier reply puts the thread's files and conversation back to how they were after it. The later turns stay in the timeline, marked by a line beside them, and the agent no longer knows about them. Your next message continues from that reply. Nimis puts a note about the rollback ahead of it, so a Claude Code command such as `/review` doesn't run if you send it first (`/compact` does). Send something else before it. It works with Claude Code and Codex, on this Mac and from a paired phone.
+**Roll back to here** under an earlier reply puts the thread's files and conversation back to how they were after it. The later turns stay in the timeline, marked by a line beside them, and the agent no longer knows about them. Your next message continues from that reply. Nimis puts a note about the rollback ahead of it, so a Claude Code command such as `/review` doesn't run if you send it first (`/compact` does). Send something else before it. It works with Claude Code and Codex, on this computer and from a paired phone.
 
 The confirmation lists every file that would change. It marks those that also changed outside this thread's turns, which are probably your own edits, because they are undone too.
 
@@ -65,7 +65,7 @@ Staged changes are unstaged. A turn from before a provider switch takes the thre
 
 If something fails partway, Nimis puts the files back. If it can't, or it closed partway, the timeline says so, the conversation stays where it was, and **Undo** restores the files. Until then the thread can't be rolled back again, switch provider or use Commit & PR, and every message waits in the queue, including those from Nimis and other agents. Resume the queue to carry on without undoing. If it was an Undo that stopped, you can undo the original rollback again afterwards.
 
-Agents can't roll threads back. A linked Mac's thread can only be rolled back on that Mac.
+Agents can't roll threads back. A linked computer's thread can only be rolled back on that computer.
 
 ## Replying to a message and referencing one
 
@@ -91,7 +91,7 @@ Closing the panel discards the chat, on every device. So does quitting Nimis, ro
 
 Usage includes what each answer cost, except one you stop in Claude Code, which ends before its cost is known. In Claude Code, the first question can't use the thread's prompt cache, so on a long thread it costs more than the ones right after it. Side chats stop with the provider's threads at your usage limit.
 
-They work on a paired phone too. A linked Mac's thread has side chats only on that Mac. Agents can't use them.
+They work on a paired phone too. A linked computer's thread has side chats only on that computer. Agents can't use them.
 
 ## When a queue pauses
 
@@ -100,7 +100,7 @@ Messages sent while a thread works wait in its queue and go one at a time. A pau
 - **A failed turn or a crashed session** pauses it until a later turn succeeds. It then continues in order.
 - **Any other pause**, including one that comes after a failure, lasts until it's resumed, by you or by an agent allowed to. Examples are a Stop, the weekly usage limit, settling the thread, switching provider, [rolling back](#rolling-back-to-an-earlier-turn) or a message that couldn't be sent.
 
-Removing the last queued message also ends a pause. Pauses survive a restart. Failure pauses saved by versions whose queues didn't continue by themselves wait for **Resume**, since their messages may be out of date. Linked desktops work the same, following the owning Mac's version.
+Removing the last queued message also ends a pause. Pauses survive a restart. Failure pauses saved by versions whose queues didn't continue by themselves wait for **Resume**, since their messages may be out of date. Linked desktops work the same, following the owning computer's version.
 
 ## Tasks without a project
 

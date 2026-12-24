@@ -51,6 +51,7 @@ import {
 import { capabilities, type ProviderId, providerLabel } from "@shared/providers";
 import { openLabel, type OpenTarget } from "@shared/openIn";
 import type { PromptTemplate } from "@shared/templates";
+import { hostPlatform } from "./hostPlatform";
 import { rankBy, rankThreads, type ThreadTier } from "./paletteSearch";
 import { type PanelAction, panelActionLabel } from "./panelLayout";
 import { perfMonitorEnabled, togglePerfMonitor } from "./perfMonitor";
@@ -289,7 +290,7 @@ function threadItems(t: Thread, { view, titling, compacting, settings, codexMode
     });
   }
   for (const target of ["editor", "terminal", "finder"] as const) {
-    items.push({ id: `open-${target}`, label: openLabel(target, settings), keywords: OPEN_KEYWORDS[target], icon: OPEN_ICONS[target], run: () => void openThreadIn(t.id, target, settings) });
+    items.push({ id: `open-${target}`, label: openLabel(target, settings, hostPlatform()), keywords: OPEN_KEYWORDS[target], icon: OPEN_ICONS[target], run: () => void openThreadIn(t.id, target, settings) });
   }
   return items;
 }

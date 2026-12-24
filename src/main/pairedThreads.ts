@@ -28,8 +28,8 @@ const request = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.enum(["interrupt", "resume"]), ...change }),
 ]);
 const revision = (...values: unknown[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
-const unavailable = "Thread unavailable on the owning Mac.";
-const changed = "State changed on the owning Mac. Refresh and review before continuing.";
+const unavailable = "Thread unavailable on the owning computer.";
+const changed = "State changed on the owning computer. Refresh and review before continuing.";
 
 // One instance per grant and boot. Requests from an earlier instance cannot be
 // replayed, even after revoking and granting the same access again.
@@ -109,8 +109,8 @@ export class PairedThreads {
     const b = this.b;
     const id = a.id;
     if ("operation" in a) {
-      if (!this.control) throw new Error("View only on the owning Mac.");
-      if (this.used.has(a.operation)) throw new Error("Already attempted. Check the owning Mac before sending again.");
+      if (!this.control) throw new Error("View only on the owning computer.");
+      if (this.used.has(a.operation)) throw new Error("Already attempted. Check the owning computer before sending again.");
       this.used.add(a.operation);
     }
     if (a.kind === "create") {
