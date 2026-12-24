@@ -106,7 +106,7 @@ describe("Commit & PR", () => {
     const before = sh(t.cwd, "rev-parse", "HEAD");
     expect(() => sh(t.cwd, how, how === "merge" ? "origin/main" : "origin/main~1")).toThrow();
 
-    const message = /Unresolved conflicts in README\.md.*git add/;
+    const message = how === "merge" ? /Unresolved conflicts in README\.md and 1 more file\. .*git add/ : /Unresolved conflicts in README\.md\. .*git add/;
     const request = { commitMessage: "Merge main", title: "Add a greeting", body: "", draft: false };
     await expect(t.backend.draftCommitPr(t.id)).rejects.toThrow(message);
     await expect(t.backend.commitAndPr(t.id, request)).rejects.toThrow(message);
