@@ -1,4 +1,4 @@
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { fstatSync, mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { type IncomingMessage, request } from "node:http";
 import { createConnection } from "node:net";
 import { networkInterfaces } from "node:os";
@@ -586,6 +586,38 @@ describe("RemoteAccess", () => {
     await waitFor(() => env.remote.streamCount === 1, "the second stream to be forgotten");
     stream.res.destroy();
     await waitFor(() => env.remote.streamCount === 0, "the stream to be forgotten");
+  });
+
+  it("sends each stream only what was added to a thread's streaming text, starting whole", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    const texts = (stream: Awaited<ReturnType<typeof events>>) => [...stream.text().matchAll(/"text":"([^"]*)"/g)].map((m) => m[1]);
+    const first = await events(env, cookie);
+    await waitFor(() => env.remote.streamCount === 1, "the first stream");
+    env.remote.broadcast({ type: "thread-partial", threadId: "t1", text: "One" });
+    const second = await events(env, cookie);
+    await waitFor(() => env.remote.streamCount === 2, "the second stream");
+    env.remote.broadcast({ type: "thread-partial", threadId: "t1", text: "One two" });
+    env.remote.broadcast({ type: "thread-partial", threadId: "t1", text: "One two three" });
+    await waitFor(() => texts(first).length === 3 && texts(second).length === 2, "the text");
+    expect(texts(first)).toEqual(["One", " two", " three"]);
+    expect(texts(second)).toEqual(["One two", " three"]);
+    first.res.destroy();
+    second.res.destroy();
+  });
+
+  it("compresses long answers for a page that takes them", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    const threads = Array.from({ length: 100 }, (_, i) => ({ id: `t${i}`, title: "Héllo" }));
+    env.calls.listThreads.mockReturnValue(threads);
+    // fetch asks for gzip and unpacks it, as browsers do.
+    const long = await call(env, "listThreads", [], cookie);
+    expect(long.headers.get("content-encoding")).toBe("gzip");
+    expect(await long.json()).toEqual(threads);
+    expect((await call(env, "listProjects", [], cookie)).headers.get("content-encoding")).toBeNull();
   });
 
   it("cuts a revoked device off at once, open streams included", async () => {
@@ -1271,12 +1303,55 @@ describe("serveStatic", () => {
       const index = await fetch(`${base}/`);
       expect(index.headers.get("content-type")).toContain("text/html");
       expect(await index.text()).toBe("<html></html>");
-      expect((await fetch(`${base}/assets/app.js`)).headers.get("content-type")).toContain("javascript");
+      expect(index.headers.get("cache-control")).toBe("no-cache");
+      // Named after its contents, so it's fetched once per build.
+      const script = await fetch(`${base}/assets/app.js`);
+      expect(script.headers.get("content-type")).toContain("javascript");
+      expect(script.headers.get("cache-control")).toContain("immutable");
+      expect(script.headers.get("content-encoding")).toBe("gzip");
+      expect(await script.text()).toBe("console.log(1)");
+      const plain = await fetch(`${base}/assets/app.js`, { headers: { "accept-encoding": "identity" } });
+      expect(plain.headers.get("content-length")).toBe("14");
+      expect(await plain.text()).toBe("console.log(1)");
       expect((await fetch(`${base}/..%2Fsecret.txt`)).status).toBe(404);
       expect((await fetch(`${base}/assets/..%2F..%2Fsecret.txt`)).status).toBe(404);
       expect((await fetch(`${base}/assets`)).status).toBe(404);
       expect((await fetch(`${base}/missing.js`)).status).toBe(404);
     } finally {
+      server.close();
+    }
+  });
+
+  it("closes the file when the page goes away partway", async () => {
+    const root = tempDir();
+    const file = join(root, "big.bin");
+    writeFileSync(file, Buffer.alloc(32 * 1024 * 1024));
+    const { ino } = statSync(file);
+    const { createServer: createHttp, get } = await import("node:http");
+    const server = createHttp(serveStatic(root));
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const { port } = server.address() as { port: number };
+    // Only this file's: earlier tests' files and connections may still be closing.
+    const open = () =>
+      readdirSync("/dev/fd").filter((fd) => {
+        try {
+          return fstatSync(Number(fd)).ino === ino;
+        } catch {
+          return false;
+        }
+      }).length;
+    try {
+      for (let i = 0; i < 10; i++) {
+        // Takes the first piece of it, then hangs up.
+        await new Promise<void>((done) => {
+          const req = get({ port, path: "/big.bin", agent: false }, (res) => res.once("data", () => req.destroy()));
+          req.on("error", () => {});
+          req.on("close", done);
+        });
+      }
+      await waitFor(() => open() === 0, "the files to be closed");
+    } finally {
+      server.closeAllConnections();
       server.close();
     }
   });
