@@ -151,9 +151,8 @@ const commonDir = async (path: string) => realPath(await git(path, "rev-parse", 
 
 /** Why deleting the repository or worktree in `folder`, inside `root`, would lose work. `own` is root's repository. */
 async function repositoryRisk(root: string, own: string, folder: string): Promise<string | null> {
-  const has = (name: string) => lstatSync(join(folder, ".git", name), { throwIfNoEntry: false });
-  // Something else called .git, which git doesn't take for a repository either.
-  if (lstatSync(join(folder, ".git")).isDirectory() && !has("HEAD") && !has("objects")) return null;
+  // Something else called .git, with no commits in it.
+  if (lstatSync(join(folder, ".git")).isDirectory() && !existsSync(join(folder, ".git/objects"))) return null;
   if (realPath(await git(folder, "rev-parse", "--show-toplevel")) !== folder) throw new Error("its .git leads elsewhere");
   const common = await commonDir(folder);
   if (await canRunCommands(folder, common === own)) throw new Error("its configuration can run commands or fetch");
