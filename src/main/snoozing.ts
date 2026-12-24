@@ -32,7 +32,7 @@ export interface SnoozingHost {
   dropConflictCheck(): void;
   /** Pauses the PR follow-ups the thread is part of. */
   holdFollowUps(id: string): void;
-  /** Resumes the PR follow-ups the thread is part of, and has its links checked afresh. */
+  /** Resumes the PR follow-ups the thread is part of, unless the other thread still sleeps. What was found about its PRs before now no longer counts. */
   resumeFollowUps(thread: Thread): void;
   /** Holds the watch updates queued or gathered for the thread or about it. */
   holdNews(id: string): void;

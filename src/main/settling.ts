@@ -15,15 +15,18 @@ export interface SettlingHost {
   freeing(id: string): boolean;
   /** Whether the thread has a session. */
   hasRunner(id: string): boolean;
-  /** Whether the thread is working, waits for an approval or has messages queued. `self`: its own turn asks, so that doesn't count. */
+  /**
+   * Whether the thread is being set up, in a turn, waiting to be resumed or for an approval, or has background tasks
+   * or queued messages. `self`: its own turn asks, so the turn doesn't count.
+   */
   activeWork(thread: Thread, self?: boolean): boolean;
-  /** Whether the thread is in a turn, waits for an approval or has background tasks. */
+  /** Whether the thread is in a turn, waits for an approval or has background tasks. Unlike activeWork, no more than that. */
   atWork(thread: Thread): boolean;
   /** Whether the thread just stopped working and hasn't been checked for attention yet. */
   justStopped(id: string): boolean;
   /** Whether the thread's last turn was stopped or cut off. */
   turnStopped(id: string): boolean;
-  /** Whether a scheduled run the thread delegated is still going. */
+  /** Whether a delegated schedule the thread owns or is the target of is running or still due to. */
   hasActiveDelegation(id: string): boolean;
   /** Whether updates on the threads it watches wait for it. */
   awaitingNews(id: string): boolean;
@@ -35,8 +38,8 @@ export interface SettlingHost {
   update(id: string, patch: Partial<Thread>): void;
   appendEvent(id: string, event: ThreadEvent): void;
   /**
-   * Before it's marked settled: drops its assignment and naming, and notes for its watchers whether this cuts work
-   * short and that `fromThread` did it, if a thread did.
+   * Before it's marked settled: drops its assignment, any review of it, its naming and its cleanup retry, and notes for its
+   * watchers whether this cuts work short and that `fromThread` did it, if a thread did.
    */
   ending(thread: Thread, fromThread: string | undefined): void;
   /** If the thread's session still waits to be resumed after a restart, it isn't: its turn ends as cut off. */

@@ -7875,7 +7875,7 @@ export class Backend {
     };
   }
 
-  /** The PR follow-ups `thread` is part of go on now that it's awake, and its links are checked afresh. */
+  /** The PR follow-ups `thread` is part of go on now that it's awake (see SnoozingHost.resumeFollowUps). */
   private resumeFollowUps(thread: Thread): void {
     const id = thread.id;
     this.changedDuringCheck?.add(id);

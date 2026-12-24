@@ -227,7 +227,7 @@ export class WorkerReviews {
     // The checkout can change during the network round trip without any thread event.
     if (!await unchangedWorker(repo, thread.cwd, branch, commit)) return;
     if (remote ? this.reviews.get(id)?.token !== remote.token || !this.host.getThread(id) : !this.reportCurrent(owner, report)) return;
-    // No await between the final state check and settleThread marking it settled.
+    // No await between the final state check and the worker being marked settled.
     const current = this.finishedAssignment(owner, id, anyOwner, remote);
     if (!current || current.branch !== branch || current.thread.cwd !== thread.cwd) return;
     await this.host.settle(id, owner);
