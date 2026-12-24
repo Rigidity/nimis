@@ -1421,7 +1421,8 @@ export class Backend {
       projects: () => this.listProjects(),
       add: (path) => this.addProject(path),
     }, options.clones);
-    this.devServers = new DevServerWatch(this.processes, options.listPorts ?? lsofPorts, (id) => this.emitThread(id), options.devServerPollMs);
+    this.devServers = new DevServerWatch(this.processes, options.listPorts ?? lsofPorts, (id) => this.emitThread(id), options.devServerPollMs,
+      () => [...this.runners.keys()].some((id) => this.inTurn(id) || this.hasActiveTasks(id)));
     this.devServers.start();
     // Before anything is resumed (see recoverWork): two sessions must never work in one thread at once.
     this.leftovers = this.processes.sweep().catch((err) => {
@@ -3718,7 +3719,9 @@ export class Backend {
     return runner === this.runners.get(threadId) ? commands ?? [] : [];
   }
 
+  /** A thread's whole conversation, for a window opening it. */
   getEvents(threadId: string): StoredEvent[] {
+    this.devServers.opened(); // Its header shows its ports.
     return this.store.listEvents(threadId);
   }
 
@@ -4657,7 +4660,13 @@ export class Backend {
     return { provider, model, effort };
   }
 
+  previewRollback(...args: Parameters<Rollbacks["preview"]>): ReturnType<Rollbacks["preview"]> {
+    this.devServers.opened(); // It warns about running servers.
+    return this.rollbacks.preview(...args);
+  }
+
   previewProviderSwitch(threadId: string, provider: ProviderId): ProviderSwitchPreview {
+    this.devServers.opened(); // It warns about running servers.
     const thread = this.mustThread(threadId);
     const { model } = this.switchTarget(thread, { provider });
     return { model, blocked: this.switchBlocked(thread, provider) };

@@ -1,11 +1,11 @@
 // Finding the ports a thread's commands listen on (see devServers.ts): lsof's output, the watch, and
 // the backend showing them on the thread, with a fake process table and port lister.
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Thread } from "@shared/types";
 import { FakeProcesses, processRow } from "../test/fakeProcesses";
 import { makeProject, waitFor } from "../test/helpers";
-import { DevServerWatch, lsofPorts, parseLsof } from "./devServers";
+import { ACTIVE_FOR_MS, DEV_SERVER_POLL_MS, DevServerWatch, IDLE_POLL_MS, lsofPorts, parseLsof } from "./devServers";
 import type { RunnerHooks } from "./runner";
 import { SessionProcesses } from "./sessionProcesses";
 
@@ -129,6 +129,44 @@ describe("DevServerWatch stopping", () => {
     expect(warnings).toHaveLength(1);
   });
 
+  it("looks less often while every session is idle, and at the usual pace again once one works or a thread is opened", async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    let looks = 0;
+    let working = true;
+    const watch = new DevServerWatch({ threadProcesses: async () => (looks++, new Map()) }, async () => new Map(), () => {}, undefined, () => working);
+    /** How many times it looks in `ms`. */
+    const during = async (ms: number) => {
+      const before = looks;
+      await vi.advanceTimersByTimeAsync(ms);
+      return looks - before;
+    };
+    const usual = 60_000 / DEV_SERVER_POLL_MS;
+    try {
+      watch.opened(); // Not started yet.
+      expect(looks).toBe(0);
+      watch.start();
+      expect(await during(60_000)).toBe(usual);
+      working = false;
+      // A server started as the turn ended is still noticed as soon as before.
+      expect(await during(ACTIVE_FOR_MS - DEV_SERVER_POLL_MS)).toBe(usual - 1);
+      expect(await during(10 * IDLE_POLL_MS)).toBe(10);
+      working = true;
+      expect(await during(DEV_SERVER_POLL_MS)).toBe(1);
+      expect(await during(60_000)).toBe(usual);
+      working = false;
+      await during(ACTIVE_FOR_MS + IDLE_POLL_MS);
+      const before = looks;
+      watch.opened();
+      expect(looks).toBe(before + 1);
+      expect(await during(30_000)).toBe(30_000 / DEV_SERVER_POLL_MS);
+      watch.stop();
+      expect(await during(60_000)).toBe(0);
+    } finally {
+      watch.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("doesn't poll by itself with an interval of 0", () => {
     const watch = new DevServerWatch({ threadProcesses: async () => { throw new Error("polled"); } }, async () => new Map(), () => {}, 0);
     watch.start();
@@ -177,6 +215,27 @@ describe("a thread's listening ports", () => {
     await waitFor(() => t.backend.getThread(thread.id)?.listeningPorts === undefined, "the port to go");
     expect(updates.at(-1)?.listeningPorts).toBeUndefined();
   });
+});
+
+it("counts a turn, background work and opening a thread as reasons to look at the usual pace", async () => {
+  const t = await makeProject({ fake: { timeScale: 0.1 } });
+  onTestFinished(async () => {
+    await t.backend.shutdown();
+    await t.backend.turnsRecorded();
+  });
+  const watch = t.backend["devServers"] as unknown as { working: () => boolean };
+  const opened = vi.spyOn(t.backend["devServers"], "opened");
+  expect(watch.working()).toBe(false);
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "background", workspace: "local", permissionMode: "bypassPermissions" });
+  await waitFor(() => watch.working(), "the turn");
+  // The turn ends while its command still runs.
+  await waitFor(() => !t.backend["inTurn"](id) && t.backend["hasActiveTasks"](id), "the background command");
+  expect(watch.working()).toBe(true);
+  await waitFor(() => !watch.working(), "everything to end");
+  opened.mockClear();
+  t.backend.getEvents(id);
+  t.backend.previewProviderSwitch(id, "codex");
+  expect(opened).toHaveBeenCalledTimes(2);
 });
 
 describe("lsofPorts", () => {

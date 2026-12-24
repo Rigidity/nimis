@@ -226,7 +226,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     setModel: (threadId: string, model: string) => backend.setModel(threadId, model),
     previewProviderSwitch: async (threadId, provider) => backend.previewProviderSwitch(threadId, provider),
     switchProvider: (threadId, to) => backend.switchProvider(threadId, to),
-    previewRollback: (threadId, seq) => backend.rollbacks.preview(threadId, seq),
+    previewRollback: (threadId, seq) => backend.previewRollback(threadId, seq),
     rollBack: (threadId, seq, state) => backend.rollbacks.run(threadId, seq, state),
     sideChat: async (threadId) => backend.sideChats.get(threadId),
     askSideChat: (threadId, question) => backend.sideChats.ask(threadId, question),
