@@ -48,7 +48,7 @@ export interface PrFollowUpsHost {
   /** Whether nimis is still taking up what it quit in the middle of. */
   launching(): boolean;
   quitting(): boolean;
-  /** Whether the thread is open for work: not settled or about to be, deleted or disabled. */
+  /** Whether the thread is open for work: not settled, settling once its turn ends, being deleted or disabled. */
   activeWatcher(thread: Thread): boolean;
   /** Whether the thread's permissions are being changed right now. */
   changingPermissions(id: string): boolean;

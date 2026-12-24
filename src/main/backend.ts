@@ -450,9 +450,7 @@ function checkedCorrection(text: string): string {
   return text.startsWith("/") || isNimisNote(text) ? "Correction: " + text : text;
 }
 
-
 const WATCH_BASELINES = "watchBaselines.v1";
-
 
 const WATCH_AUTHOR = Symbol("watch news");
 
@@ -10022,14 +10020,12 @@ export class Backend {
 
   private watchDeliveryHost(): WatchDeliveryHost {
     return {
-      thread: (id) => this.mustThread(id),
       settings: () => this.getSettings(),
       now: () => this.now(),
       launching: () => this.launching,
       quitting: () => this.quitting,
       batchMs: () => this.options.watchBatchMs ?? 4000,
       eligibleWatcher: (id) => this.eligibleWatcher(id),
-      activeWatcher: (thread) => this.activeWatcher(thread),
       inTurn: (id) => this.inTurn(id),
       turnStopped: (id) => this.lastTurnStopped.has(id),
       directTurn: (id, news) => this.directTurn(id, news),
@@ -10051,7 +10047,8 @@ export class Backend {
       forgetQueuedItem: (item) => this.forgetQueuedItem(item),
       queuedAsNews: (messageId) => this.queueAuthors.get(messageId) === WATCH_AUTHOR,
       markAsNews: (messageId) => void this.queueAuthors.set(messageId, WATCH_AUTHOR),
-      checkCanSend: (thread) => {
+      checkCanSend: (id) => {
+        const thread = this.mustThread(id);
         this.checkCanSend(thread);
         this.checkUsageStop(thread.provider);
       },

@@ -26,7 +26,7 @@ export interface WatchingHost {
   now(): number;
   /** Whether `owner`, on the paired desktop `device` if given, started the worker. */
   childOf(worker: Thread, owner: string, device?: string): boolean;
-  /** The PRs GitHub hasn't been asked about since a reopening, for a worker or for one watch ("worker:watcher"). */
+  /** The PRs (lowercase refs) GitHub hasn't answered about since a reopening, for a worker or for one watch ("worker:watcher", with ":paired" after it for a watcher on another desktop). */
   unchecked(key: string): ReadonlySet<string> | undefined;
   hasActiveTasks(id: string): boolean;
   /** Stops nimis having the PR's conflicts resolved. */
@@ -50,13 +50,7 @@ export class Watching {
     private host: WatchingHost,
   ) {}
 
-  /**
-   * Has `watcherId` watch `watchedId` for these kinds of news (in place of any it watched for before):
-   * it hears from nimis when that thread finishes, fails or is stopped, needs an answer, or its PR is
-   * merged, closed or starts to conflict, as chosen. Refuses a watch that would make news go round in
-   * a circle (a thread watching itself, or one that hears about it), where each thread's turn on the
-   * news could end in news for the next, for ever.
-   */
+  /** As watchThread, once the worker is idle if it's to follow up on a PR, and no circle goes through other desktops. */
   async watchWhenIdle(owner: string, id: string, events: WatchEvent[], options: Parameters<Watching["watchThread"]>[3], signal?: AbortSignal) {
     let pending: { owner: string; recheck: () => void } | undefined;
     // Only one lead can own paid follow-up. A later watch or revocation wins during either wait.
@@ -99,6 +93,13 @@ export class Watching {
     return linkedPr(this.host.thread(threadId), ref).ref;
   }
 
+  /**
+   * Has `watcherId` watch `watchedId` for these kinds of news (in place of any it watched for before):
+   * it hears from nimis when that thread finishes, fails or is stopped, needs an answer, or its PR is
+   * merged, closed or starts to conflict, as chosen. Refuses a watch that would make news go round in
+   * a circle (a thread watching itself, or one that hears about it), where each thread's turn on the
+   * news could end in news for the next, for ever.
+   */
   watchThread(watcherId: string, watchedId: string, events: WatchEvent[],
     options: { verbosePr?: string; maxTurns?: number; followPr?: string; continueOnPass?: boolean; userRequested?: boolean } = {},
     deferPaired = false, paired?: RemoteLead & { key: string; stale: boolean }): { exits?: string[]; tookOver?: boolean } {

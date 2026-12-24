@@ -27,7 +27,7 @@ export interface WatchItem {
   fromUpdates?: true;
 }
 
-export interface QueuedWatch {
+interface QueuedWatch {
   /** Absent on older versions, which indexed turn sequences by rendered line. */
   reports?: WatchItem[];
   hash: string;
@@ -83,8 +83,6 @@ export function watchFields(reports?: WatchItem[]) {
 
 /** What telling watchers needs from the rest of the backend. */
 export interface WatchDeliveryHost {
-  /** The thread, withheld ones included. Throws if there's none. */
-  thread(id: string): Thread;
   settings(): Settings;
   now(): number;
   /** Whether nimis is still taking up what it quit in the middle of. */
@@ -92,10 +90,8 @@ export interface WatchDeliveryHost {
   quitting(): boolean;
   /** How long routine news is gathered before it's told. */
   batchMs(): number;
-  /** The thread, if it can still hear news: it's not settled or about to be, deleted or disabled. */
+  /** The thread, unless it's settled, settling once its turn ends, being deleted or disabled. One about to settle for its merged PRs still hears news. */
   eligibleWatcher(id: string): Thread | undefined;
-  /** As eligibleWatcher, for a thread already read. */
-  activeWatcher(thread: Thread): boolean;
   inTurn(id: string): boolean;
   /** Whether the thread's last turn was stopped or cut off. */
   turnStopped(id: string): boolean;
@@ -111,7 +107,10 @@ export interface WatchDeliveryHost {
   fromUpdates(id: string, agentId?: string): boolean;
   /** Whether nimis has the thread resolve the PR's conflict itself. */
   handlesConflict(thread: Thread, link: ThreadLink): boolean;
-  /** The PRs GitHub hasn't been asked about since a reopening, for a worker or for one watch ("worker:watcher"). */
+  /**
+   * The PRs (lowercase refs) GitHub hasn't answered about since a reopening, for a worker or for one watch ("worker:watcher").
+   * "conflict:" before one means only whether it conflicts is still unknown.
+   */
   unchecked(key: string): ReadonlySet<string> | undefined;
   /** What the thread's project is called in a note. */
   projectName(projectId: string): string | undefined;
@@ -128,8 +127,8 @@ export interface WatchDeliveryHost {
   /** Whether nimis queued the message as watch news and nobody has edited it. */
   queuedAsNews(messageId: string): boolean;
   markAsNews(messageId: string): void;
-  /** Throws if the thread can't be sent a message now, or usage has reached the user's stop. */
-  checkCanSend(thread: Thread): void;
+  /** Throws if there's no such thread, it can't be sent a message now, or usage has reached the user's stop. */
+  checkCanSend(id: string): void;
   /** Sends the thread a note of news, or queues it. */
   deliver(id: string, text: string, reports: WatchItem[]): void;
   /** The PR follow-up on the worker, if any. */
@@ -353,7 +352,7 @@ export class WatchDelivery {
         if (!updatesActive(settings.assistantUpdates)) continue;
         if (row.github ? this.host.assistantUpdater().restoreItem(row.github) : this.host.assistantUpdater().restoreRequest(row.line)) continue;
         // Summaries have no repository to recheck. Never send one to an old destination.
-        if (!this.host.activeWatcher(t) || this.store.getAssistantThread(settings.assistantUpdates.assistantId)?.id !== watcher) continue;
+        if (!this.host.eligibleWatcher(watcher) || this.store.getAssistantThread(settings.assistantUpdates.assistantId)?.id !== watcher) continue;
         const ref = row.github ? undefined : this.githubSource(row.line);
         if ((ref && asleep.has(ref)) || quiet) {
           keep.push(row);
@@ -724,8 +723,7 @@ export class WatchDelivery {
     // Behind messages the user left paused, it waits with them rather than going ahead. In a turn that's
     // to be resumed it would be taken for a message the turn was cut off on.
     if (this.host.queuePaused(watcherId) || this.host.resuming(watcherId)) {
-      const watcher = this.host.thread(watcherId);
-      this.host.checkCanSend(watcher);
+      this.host.checkCanSend(watcherId);
       const id = randomUUID();
       this.store.enqueue({ id, threadId: watcherId, text, attachments: [], createdAt: Date.now() });
       this.recordWatchNote(id, text, reports);
