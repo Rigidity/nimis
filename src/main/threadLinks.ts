@@ -35,7 +35,7 @@ export interface ThreadLinksHost {
   settings(): Settings;
   /** Keeps a check under way from overwriting what just changed: a thread, or one link ("threadId lowercase-ref"). */
   linkChanged(key: string): void;
-  /** The thread's PRs (lowercase refs) GitHub hasn't answered about since it was reopened. */
+  /** The thread's GitHub links (lowercase refs) GitHub hasn't answered about since it was reopened. */
   unchecked(threadId: string): ReadonlySet<string> | undefined;
   /** Forgets the news about the link its thread wasn't told yet. */
   clearUntold(linkId: string): void;

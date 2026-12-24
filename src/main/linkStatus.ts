@@ -141,7 +141,7 @@ export class LinkStatus {
     private host: LinkStatusHost,
   ) {}
 
-  /** Reads which PRs GitHub hadn't answered about since their threads or watchers were reopened. */
+  /** Reads which GitHub links GitHub hadn't answered about since their threads or watchers were reopened. */
   restoreBaselines(): void {
     for (const [key, refs] of this.store.getValue<[string, string[]][]>(WATCH_BASELINES) ?? []) {
       const [worker, watcher, location] = key.split(":");
@@ -170,7 +170,7 @@ export class LinkStatus {
     return this.linksCheckedAt;
   }
 
-  /** The PRs (lowercase refs) GitHub hasn't answered about since a reopening, for a worker or for one watch (see uncheckedSinceSettled). */
+  /** The GitHub links (lowercase refs) GitHub hasn't answered about since a reopening, for a worker or for one watch (see uncheckedSinceSettled). */
   unchecked(key: string): ReadonlySet<string> | undefined {
     return this.uncheckedSinceSettled.get(key);
   }

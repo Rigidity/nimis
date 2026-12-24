@@ -26,7 +26,7 @@ export interface WatchingHost {
   now(): number;
   /** Whether `owner`, on the paired desktop `device` if given, started the worker. */
   childOf(worker: Thread, owner: string, device?: string): boolean;
-  /** The PRs (lowercase refs) GitHub hasn't answered about since a reopening, for a worker or for one watch ("worker:watcher", with ":paired" after it for a watcher on another desktop). */
+  /** The GitHub links (lowercase refs) GitHub hasn't answered about since a reopening, for a worker or for one watch ("worker:watcher", with ":paired" after it for a watcher on another desktop). */
   unchecked(key: string): ReadonlySet<string> | undefined;
   hasActiveTasks(id: string): boolean;
   /** Stops nimis having the PR's conflicts resolved. */

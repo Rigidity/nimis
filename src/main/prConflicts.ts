@@ -21,7 +21,7 @@ export interface PrConflictsHost {
   prAssignments(owner?: string): PrAssignment[];
   /** Whether a hold the user had an assistant remember covers the PR, one of these threads or their project. */
   memoryHolds(ref: string, ids: string[]): boolean;
-  /** Whether the thread could be told news: not settling once its turn ends, being deleted or disabled. */
+  /** Whether the thread could be told news: not one that settles once its turn ends or is being deleted, nor a disabled assistant or one being changed or reset. */
   watcherAvailable(thread: Thread): boolean;
   inTurn(id: string): boolean;
   hasActiveTasks(id: string): boolean;
