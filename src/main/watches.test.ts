@@ -4,6 +4,7 @@ import { buildItems } from "../renderer/src/timelineItems";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { groupThreadUpdates, parseThreadNews } from "../renderer/src/parseThreadNews";
 import { createHandlers } from "./api";
+import type { BackendOptions } from "./backend";
 import { FakeSpeech } from "../sandbox/fakeSpeech";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { holdNextTurn, makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
@@ -18,12 +19,12 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const ALL = [...WATCH_EVENTS];
 
 /** A project whose origin is acme/app on a fake GitHub, with one local thread (the watcher) that has finished its first turn. */
-async function setUp(watchBatchMs: number | null = 20, now?: () => number, backgroundRuns?: () => Promise<void>, reportsBackground?: () => boolean) {
+async function setUp(watchBatchMs: number | null = 20, now?: () => number, backgroundRuns?: () => Promise<void>, reportsBackground?: () => boolean, backend: BackendOptions = {}) {
   const github = new FakeGitHub({ repo: "acme/app" });
   const dir = tempDir();
   const { clone } = makeClone(dir);
   sh(clone, "config", "remote.origin.gh-resolved", "acme/app");
-  const t = await makeBackend(dir, { github, fake: { backgroundRuns, reportsBackground }, backend: { watchBatchMs: watchBatchMs ?? undefined, now } });
+  const t = await makeBackend(dir, { github, fake: { backgroundRuns, reportsBackground }, backend: { watchBatchMs: watchBatchMs ?? undefined, now, ...backend } });
   const project = await t.backend.addProject(clone);
   const idle = (id: string) => t.statusOf(id) === "idle" && !t.backend.getQueue(id).items.length;
   /** A local thread, finished with its first turn. */
@@ -2280,6 +2281,144 @@ describe("thread watches", () => {
     await sleep(200);
     expect(t.notes(t.self)).toHaveLength(1);
     t.backend.shutdown();
+  });
+
+  describe("a command left running in the background", () => {
+    /** A worker watched by a coordinator, whose background command runs until `end`, with a short wait for it. */
+    async function withServer(reports = true) {
+      let end!: () => void;
+      const running = new Promise<void>((resolve) => { end = resolve; });
+      const t = await setUp(20, undefined, () => running, () => reports, { backgroundCommandWaitMs: 1000, ownTurnWaitMs: 50 });
+      const worker = await t.start("hello");
+      await t.call("watch_thread", { threadId: worker, events: ALL });
+      t.backend.sendMessage(worker, "background", t.self);
+      await waitFor(() => t.results(worker).length === 2 && t.statusOf(worker) === "idle", "the worker's turn");
+      return { ...t, worker, end };
+    }
+    const RUNNING = "A background command is still running.";
+
+    it("has the thread reported finished after a few minutes, once", async () => {
+      const t = await withServer(false);
+      expect(t.notes(t.self)).toEqual([]);
+      await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "the note");
+      const [note] = t.notes(t.self);
+      expect(note).toMatch(new RegExp(`\\(${t.worker}\\) finished: ".*benchmarks are running.*" ${RUNNING}`));
+      expect(parseThreadNews(note)).toMatchObject([{ status: "Finished", id: t.worker }]);
+      // The command itself is left alone, and the thread still counts as working.
+      expect(t.backend.liveTasks()[t.worker].otherTasks).toBe(1);
+      expect(t.thread(t.worker)!.attentionAt).toBeNull();
+      await sleep(500);
+      t.end();
+      await waitFor(() => t.thread(t.worker)!.attentionAt !== null, "the command's end");
+      await sleep(200);
+      expect(t.notes(t.self)).toHaveLength(1);
+      t.backend.shutdown();
+    });
+
+    it("still has the command's own report told", async () => {
+      const t = await withServer();
+      await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "the first note");
+      t.end();
+      await waitFor(() => t.notes(t.self).length === 2, "the report");
+      expect(t.notes(t.self)[1]).toContain("every benchmark ran");
+      expect(t.notes(t.self)[1]).not.toContain(RUNNING);
+      t.backend.shutdown();
+    });
+
+    it("tells a thread that began watching since of the command's end", async () => {
+      const t = await withServer(false);
+      await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "the note");
+      const late = await t.start("hello");
+      t.backend.watchThread(late, t.worker, ALL);
+      t.end();
+      await waitFor(() => t.notes(late).length === 1, "the late watcher's note");
+      expect(t.notes(late)[0]).not.toContain(RUNNING);
+      expect(t.notes(t.self)).toHaveLength(1);
+      t.backend.shutdown();
+    });
+
+    it("starts the wait over with a new turn", async () => {
+      const t = await withServer(false);
+      t.backend.sendMessage(t.worker, "slow work", t.self);
+      await waitFor(() => t.results(t.worker).length === 3 && t.statusOf(t.worker) === "idle", "the next turn");
+      await waitFor(() => t.notes(t.self).length === 1, "the note");
+      expect(t.notes(t.self)[0]).toMatch(/slow work.*A background command is still running\./);
+      t.end();
+      await sleep(300);
+      expect(t.notes(t.self)).toHaveLength(1);
+      t.backend.shutdown();
+    });
+
+    it("tells a watcher that was settled meanwhile of the command's end", async () => {
+      const t = await withServer(false);
+      const other = await t.start("hello");
+      t.backend.watchThread(other, t.worker, ALL);
+      t.backend.settleThread(other);
+      await waitFor(() => t.notes(t.self).length === 1, "the note");
+      t.backend.unsettleThread(other);
+      t.end();
+      await waitFor(() => t.notes(other).length === 1, "the reopened watcher's note");
+      expect(t.notes(other)[0]).not.toContain(RUNNING);
+      t.backend.shutdown();
+    });
+
+    it("has a snoozed watcher hear only how it ended", async () => {
+      const t = await withServer(false);
+      t.backend.snoozeThread(t.self, 60);
+      await waitFor(() => t.backend["watchDelivery"].holdsFor(t.self), "the held note");
+      t.end();
+      await waitFor(() => !t.backend["hasActiveTasks"](t.worker) && t.statusOf(t.worker) === "idle" && !t.backend["inTurn"](t.worker), "the command's end");
+      await sleep(100);
+      t.backend.unsnoozeThread(t.self);
+      await waitFor(() => t.notes(t.self).length === 1, "the note on waking");
+      expect(t.notes(t.self)[0]).not.toContain(RUNNING);
+      t.backend.shutdown();
+    });
+
+    it("doesn't say a finished worker stopped when settling it ends the command", async () => {
+      const t = await withServer(false);
+      await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "the note");
+      t.backend.settleThread(t.worker);
+      await waitFor(() => !t.backend["hasActiveTasks"](t.worker), "the command's end");
+      await sleep(300);
+      expect(t.notes(t.self)).toHaveLength(1);
+      t.backend.shutdown();
+    });
+
+    it("tells an assistant once of a stopped turn, and never of the user's own", async () => {
+      let end!: () => void;
+      const running = new Promise<void>((resolve) => { end = resolve; });
+      const t = await setUp(5, undefined, () => running, () => false, { backgroundCommandWaitMs: 1000, ownTurnWaitMs: 50 });
+      const assistant = (await t.backend.createAssistant({ permissionMode: "auto" })).id;
+      const worker = await t.start("hello");
+      t.backend.watchThread(assistant, worker, ALL);
+      t.backend.sendUserMessage(worker, "background");
+      await waitFor(() => t.results(worker).length === 2 && t.statusOf(worker) === "idle", "the user's turn");
+      await sleep(1500);
+      expect(t.notes(assistant)).toEqual([]);
+      t.backend.sendMessage(worker, "slow work", assistant);
+      await waitFor(() => t.statusOf(worker) === "running", "the delegated turn");
+      await t.backend.interruptThread(worker);
+      await waitFor(() => t.notes(assistant).length === 1, "the stopped note");
+      await sleep(1500);
+      end();
+      await sleep(300);
+      expect(t.notes(assistant)).toHaveLength(1);
+      expect(t.notes(assistant)[0]).toContain("stopped.");
+      t.backend.shutdown();
+    });
+
+    it("waits on while a sub-agent works", async () => {
+      const t = await withServer(false);
+      t.backend["trackTask"](t.worker, { kind: "task", change: "started", taskId: "agent", type: "agent", background: true });
+      await sleep(1500);
+      expect(t.notes(t.self)).toEqual([]);
+      t.backend["trackTask"](t.worker, { kind: "task", change: "ended", taskId: "agent", status: "stopped" } as never);
+      await waitFor(() => t.notes(t.self).length === 1, "the note");
+      expect(t.notes(t.self)[0]).toContain(RUNNING);
+      t.end();
+      t.backend.shutdown();
+    });
   });
 
   it("tells the watcher when a thread it started settles itself as its turn ends", async () => {

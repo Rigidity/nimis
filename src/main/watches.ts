@@ -22,7 +22,7 @@ export type WatchEvent = (typeof WATCH_EVENTS)[number];
 
 /** What each kind of news is, for the agent choosing. */
 export const WATCH_EVENT_DESCRIPTIONS: Record<WatchEvent, string> = {
-  finished: "it finished its turn (and any background work), with a short preview (get_thread for the report)",
+  finished: "it finished its turn (and any background work, except a command still running minutes later), with a short preview (get_thread for the report)",
   failed: "its turn failed",
   stopped: "its turn was stopped partway (by the user or another thread)",
   "needs-input": "it waits for a tool approval or an answer to a question",
@@ -37,9 +37,10 @@ export function isWatchEvent(value: unknown): value is WatchEvent {
 
 /** Something a watched thread did that its watchers hear about. */
 export type WatchNews =
-  | { kind: "finished"; lastReply: string | null; settled?: boolean }
+  /** `commandRunning`: a command it left in the background, a server say, hasn't ended. */
+  | { kind: "finished"; lastReply: string | null; settled?: boolean; commandRunning?: true }
   | { kind: "failed"; error: string | null; settled?: boolean }
-  | { kind: "stopped"; settled?: boolean }
+  | { kind: "stopped"; settled?: boolean; commandRunning?: true }
   | { kind: "approval"; approvalId: string; toolName: string; input: Record<string, unknown> }
   | { kind: "question"; approvalId: string; question: string }
   | { kind: "pr-ci" | "pr-review"; ref: string; head: string }
@@ -107,7 +108,7 @@ export function watchReport(thread: WatchThread, news: WatchNews, project?: stri
   const labels = (display: boolean) => own.slice(-3).map(link => prLabel(link, display)).join(", ") +
     (own.length > 3 ? `, plus ${own.length - 3} more` : "");
   const pr = own.length ? labels(true) : undefined;
-  const suffix = ("settled" in news && news.settled ? " Settled." : "") + (pr ? ` Linked PRs: ${labels(false)}.` : "");
+  const suffix = ("commandRunning" in news && news.commandRunning ? " A background command is still running." : "") + ("settled" in news && news.settled ? " Settled." : "") + (pr ? ` Linked PRs: ${labels(false)}.` : "");
   switch (news.kind) {
     case "finished": {
       const detail = news.lastReply ? `: ${quote(news.lastReply)}${news.lastReply.length > QUOTE_CHARS ? " Read the full report with get_thread." : ""}` : ".";
