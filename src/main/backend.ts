@@ -2111,9 +2111,10 @@ export class Backend {
         if (signal.aborted) this.setupAborted(threadId);
         else this.setupRecoveryFailed(threadId, err);
       } finally {
-        // Set up and running its first turn: that turn ending clears it, as for a resumed turn.
+        // Set up and running its first turn: that turn counts as a resumed one, with its own time to work.
         const status = this.store.getThread(threadId)?.status;
         if (!status || !isBusy(status)) this.endAutoResume(threadId);
+        else if (!this.quitting) this.autoResumed.add(threadId);
       }
     });
   }

@@ -943,11 +943,8 @@ describe("resuming after a restart", () => {
     await second.backend.resumeInterrupted();
     await waitFor(() => second.backend.pendingApprovals().length === 1, "the approval to be asked again");
     // A crash: the list of resumed threads is still stored, as no clean quit cleared it.
-    const resumed = second.store.getValue<string[]>("autoResumed");
-    expect(resumed).toEqual([thread.id]);
-    second.backend.shutdown();
-    second.store.setSetting("autoResumed", resumed);
-    await new Promise((r) => setTimeout(r, 20));
+    expect(second.store.getValue("autoResumed")).toEqual([thread.id]);
+    await crash(second);
 
     const third = await makeBackend(first.dir);
     await third.backend.resumeInterrupted();
@@ -2026,11 +2023,8 @@ describe("setting up again after a restart", () => {
     await second.backend.resumeInterrupted();
     await waitFor(() => runCount(runs) === 2, "the setup script to run again");
     // A crash: the guard is still stored, as no clean quit cleared it.
-    const resumed = second.store.getValue<string[]>("autoResumed");
-    expect(resumed).toEqual([thread.id]);
-    second.backend.shutdown();
-    second.store.setSetting("autoResumed", resumed);
-    await new Promise((r) => setTimeout(r, 20));
+    expect(second.store.getValue("autoResumed")).toEqual([thread.id]);
+    await crash(second);
 
     const third = await makeBackend(first.dir);
     expect(third.statusOf(thread.id)).toBe("error");
@@ -2053,6 +2047,26 @@ describe("setting up again after a restart", () => {
     await third.backend.resumeInterrupted();
     await waitFor(() => third.results(thread.id).length === 1, "the first turn");
     expect(runCount(runs)).toBe(3);
+  });
+
+  it("counts a set-up thread's first turn from its own start, not its setup's", async () => {
+    const { first, thread, runs } = await quitDuringSetup("use a tool");
+    const go = join(first.dir, "go");
+    first.backend.updateProject(first.project.id, { setupScript: `echo working; until [ -e "${go}" ]; do sleep 0.02; done; echo run >> "${runs}"` });
+    const second = await makeBackend(first.dir);
+    await second.backend.resumeInterrupted();
+    await waitFor(() => second.backend.getEvents(thread.id).some((e) => e.event.kind === "setup" && e.event.text.includes("working")), "the setup script's output");
+    for (let i = 0; i < WORKED_SWEEPS; i++) second.backend["autoResumed"].swept();
+    expect(second.store.getValue("autoResumed")).toEqual([]);
+    writeFileSync(go, "");
+    await waitFor(() => second.backend.pendingApprovals().length === 1, "the first turn's approval");
+    await waitFor(() => second.store.getValue<string[]>("autoResumed")!.length === 1, "the first turn to count as resumed");
+    await crash(second);
+
+    const third = await makeBackend(first.dir);
+    await third.backend.resumeInterrupted();
+    expect(third.runnersCreated()).toBe(0);
+    expect(third.backend.getEvents(thread.id).at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/resumed once/) });
   });
 
   it("sets a thread up again after a clean quit during the first try", async () => {

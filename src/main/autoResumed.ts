@@ -20,7 +20,8 @@ function isOutput(event: ThreadEvent): boolean {
 
 /**
  * Threads resumed automatically whose resumed turn hasn't ended, and threads set up again
- * automatically whose setup hasn't ended (once set up, their first turn counts as the resumed one).
+ * automatically whose setup hasn't ended (once set up, their first turn counts as the resumed one,
+ * with its own time to work).
  * A clean quit clears them, so one still stored at the next start means Nimis went down during that
  * turn, and it isn't resumed again. One that has worked for a while is taken out early: it isn't what
  * would bring Nimis down, so it may be resumed after the next crash too.

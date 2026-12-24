@@ -682,10 +682,8 @@ describe("resuming threads whose background tasks a restart ended", () => {
     await second.backend.resumeInterrupted();
     expect(second.statusOf(thread.id)).toBe("running");
     // A crash during the resumed turn: the list of resumed threads is still stored, as no clean quit cleared it.
-    const resumed = second.store.getValue<string[]>("autoResumed");
-    expect(resumed).toEqual([thread.id]);
-    second.backend.shutdown();
-    second.store.setSetting("autoResumed", resumed);
+    expect(second.store.getValue("autoResumed")).toEqual([thread.id]);
+    await crash(second);
     const third = await makeBackend(first.dir);
     await third.backend.resumeInterrupted();
     expect(third.runnersCreated()).toBe(0);
