@@ -1299,6 +1299,48 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it("keeps a follow-up through an outage, and acts on what GitHub says afterwards", async () => {
+    let now = Date.now();
+    const t = await assigned(false, () => now);
+    for (let minute = 0; minute <= 36; minute++) {
+      t.github.failWith = minute < 16 ? new Error("error connecting to api.github.com") : null;
+      await t.backend.refreshLinks();
+      now += 60_000;
+    }
+    expect(t.backend.prFollowUp(t.worker)).toBeDefined();
+    t.github.setStatus("acme/app", 1, { checks: "failing", running: 0 });
+    await t.refresh();
+    await waitFor(() => t.results(t.worker).length === 2, "the follow-up's turn");
+    expect(t.notes(t.parent).some(line => line.includes("needs follow-up"))).toBe(false);
+    t.backend.shutdown();
+  });
+
+  it.each(["error connecting to api.github.com", "gh isn't available"])("doesn't count an outage towards a wait that had begun (%s)", async outage => {
+    let now = Date.now();
+    const t = await assigned(false, () => now);
+    const controller = new AbortController();
+    const request = t.backend["requestApproval"](t.parent, "Read", {}, "approval", undefined, controller.signal);
+    t.github.setStatus("acme/app", 1, { checks: "failing", running: 0 });
+    await t.refresh();
+    expect(t.backend["prRoutes"].get(t.worker)?.blockedSince).toBeDefined();
+    const unavailable = outage.startsWith("gh") ? vi.spyOn(t.backend["githubAsker"], "unavailable", "get").mockReturnValue(true) : undefined;
+    if (!unavailable) t.github.failWith = new Error(outage);
+    for (let i = 0; i < 4; i++) {
+      now += 15 * 60_000;
+      await t.backend.refreshLinks();
+    }
+    controller.abort();
+    await request;
+    unavailable?.mockRestore();
+    t.github.failWith = null;
+    // Past the back-off.
+    now += 60 * 60_000;
+    await t.backend.refreshLinks();
+    await waitFor(() => t.results(t.worker).length === 2, "the follow-up's turn");
+    expect(t.notes(t.parent).some(line => line.includes("needs follow-up"))).toBe(false);
+    t.backend.shutdown();
+  });
+
   it("escalates a stalled wait once and ignores a late pass", async () => {
     let now = Date.now();
     const t = await assigned(false, () => now);
@@ -2361,6 +2403,38 @@ describe("thread watches", () => {
     await sleep(100);
     expect([...t.notes(t.self), ...t.queued(t.self)]).toEqual([]);
     t.backend.shutdown();
+  });
+
+  it("tells watchers after a restart what it was still gathering when it quit", async () => {
+    const t = await setUp(60_000);
+    const child = await t.child("hello");
+    await waitFor(() => t.results(child).length === 1 && t.idle(child), "the child's turn");
+    const merged = await t.start();
+    await t.call("watch_thread", { threadId: merged, events: ALL });
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "Change", state: "open" });
+    await t.backend.addLink(merged, "acme/app#1", "implementing");
+    await t.backend.refreshLinks(merged);
+    t.github.setState("acme/app", 1, "merged");
+    await t.backend.refreshLinks(merged);
+    expect(t.notes(t.self)).toEqual([]);
+    await t.backend.shutdown();
+
+    const again = await makeBackend(t.dir, { github: t.github, backend: { watchBatchMs: 20 } });
+    const notes = () => again.backend.getEvents(t.self).flatMap(({ event }) => (event.kind === "user" && watchNoteLines(event.text) !== null ? [event.text] : []));
+    await again.backend.resumeInterrupted();
+    await again.backend.refreshLinks();
+    await waitFor(() => notes().length > 0, "the news");
+    expect(notes()).toHaveLength(1);
+    expect(notes()[0]).toContain(child);
+    expect(notes()[0]).toMatch(/acme\/app#1.*merged/);
+    // Told once: another start has nothing more to say.
+    await again.backend.shutdown();
+    const third = await makeBackend(t.dir, { github: t.github, backend: { watchBatchMs: 20 } });
+    await third.backend.resumeInterrupted();
+    await third.backend.refreshLinks();
+    await sleep(100);
+    expect(third.backend.getEvents(t.self).filter(({ event }) => event.kind === "user" && watchNoteLines(event.text) !== null)).toHaveLength(1);
+    await third.backend.shutdown();
   });
 
   it("tells watchers nothing about what nimis cut off by quitting, and starts no session at launch", async () => {

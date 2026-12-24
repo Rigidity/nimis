@@ -43,7 +43,8 @@ export type WatchNews =
   | { kind: "approval"; approvalId: string; toolName: string; input: Record<string, unknown> }
   | { kind: "question"; approvalId: string; question: string }
   | { kind: "pr-ci" | "pr-review"; ref: string; head: string }
-  | { kind: "pr"; ref: string; change: "merged" | "closed" | "conflicts" | "stalled"; conflictLimit?: true };
+  /** `unrepaired`: Nimis was to resolve the conflict but can't, so the coordinator it kept this from hears after all. */
+  | { kind: "pr"; ref: string; change: "merged" | "closed" | "conflicts" | "stalled"; conflictLimit?: true; unrepaired?: true };
 
 /** The kind of news `news` is, which a watcher hears only if it watches for it. */
 export function newsEvent(news: WatchNews): WatchEvent {

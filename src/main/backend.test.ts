@@ -1430,6 +1430,26 @@ describe("resuming after a restart", () => {
     t.backend.shutdown();
   });
 
+  it("resumes a Codex coordinator's turn before the news saved for it at quit", async () => {
+    const { dir, store } = cutOffThreads([
+      { id: "t", provider: "codex", events: [{ kind: "user", text: "coordinate", uuid: "u-t" }] },
+      { id: "worker", status: "idle", events: [{ kind: "user", text: "work", uuid: "u-worker" }, { kind: "reply", blocks: [{ type: "text", text: "Done." }] }] },
+    ]);
+    store.setWatch("t", "worker", ["finished"], Date.now());
+    const seq = store.listMessageEvents("worker", 1)[0].seq;
+    store.setSetting("snoozedNews", [{ watcher: "t", worker: "worker", event: "finished", source: "turn", key: "k", line: "worker finished", urgent: false, seq }]);
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(["u-t"]), compactedAt: null, codex: {} }) } });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await t.backend.resumeInterrupted();
+    const kinds = () => t.backend.getEvents("t").map(({ event }) => event.kind);
+    await finishTurn(t, "t");
+    await waitFor(() => t.backend.getEvents("t").some(({ event }) => event.kind === "user" && event.text.includes("worker finished")), "the news");
+    expect(kinds()).toContain("resumed");
+    expect(kinds()).not.toContain("error");
+    expect(kinds().indexOf("turn-end")).toBeLessThan(kinds().lastIndexOf("user"));
+    t.backend.shutdown();
+  });
+
   it("does not replay a watch update as plain input after recovery and unwatch", async () => {
     const { dir, store } = cutOffThreads([
       { id: "t", provider: "codex", events: [
@@ -5103,6 +5123,139 @@ describe("link status and auto-settle", () => {
       await t.backend.shutdown();
     },
   );
+
+  describe("a conflict automatic resolution can't start on", () => {
+    const setUp = async (child: boolean) => {
+      const t = await ghProject({ watchBatchMs: 10 });
+      const parent = child ? await t.start("coordinate", "local") : undefined;
+      const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "openpr", workspace: "worktree", permissionMode: "bypassPermissions" }, parent);
+      await waitFor(() => t.results(id).length === 1 && t.statusOf(id) === "idle", "worker");
+      await t.backend.refreshLinks(id);
+      if (parent) t.backend.watchThread(parent, id, ["pr"]);
+      const refresh = () => t.backend.refreshLinks(id);
+      /** GitHub reports the PR the worker's checkout is on as conflicting (or not). */
+      const conflict = (ref: string, conflicts = true) => t.github.setStatus("acme/app", parseGitHubRef(ref)!.number, { conflicts,
+        head: sh(t.thread(id)!.worktreePath!, "rev-parse", "HEAD"), target: { repo: "acme/app", branch: t.thread(id)!.branch!, base: "main", baseHead: "base" } });
+      const told = () => parent ? t.backend.getEvents(parent).filter(e => e.event.kind === "user" && /conflict/.test(e.event.text)).length : 0;
+      const alerts = () => t.events.filter(e => e.type === "thread-attention" && e.threadId === id && e.reason === "pr-conflict").length;
+      const attempts = (ref: string) => t.link(id, ref)?.conflictResolution?.attempts ?? 0;
+      return { ...t, id, parent, refresh, conflict, told, alerts, attempts, ref: t.pr(id).ref };
+    };
+
+    it.each(["merged", "open"] as const)("still starts when the worker has another PR (%s)", async state => {
+      const t = await setUp(true);
+      t.github.put("acme/app", { kind: "github-pr", number: 77, title: "Other", state });
+      await t.backend.addLink(t.id, "acme/app#77", "implementing");
+      await t.refresh();
+      t.conflict(t.ref);
+      await t.refresh();
+      expect(t.attempts(t.ref)).toBe(1);
+      expect(t.told()).toBe(0);
+      await t.backend.shutdown();
+    });
+
+    it("tells the coordinator and the user about one on a PR the worker isn't on", async () => {
+      const t = await setUp(true);
+      t.github.put("acme/app", { kind: "github-pr", number: 77, title: "Lower", state: "open", status: { head: "other", checks: "passing", running: 0, failed: [], unresolved: 0, review: null, conflicts: false } });
+      await t.backend.addLink(t.id, "acme/app#77", "implementing");
+      await t.refresh();
+      t.github.setStatus("acme/app", 77, { conflicts: true, target: { repo: "acme/app", branch: "lower", base: "main", baseHead: "base" } });
+      for (let i = 0; i < 3; i++) await t.refresh();
+      await waitFor(() => t.told() === 1, "the coordinator's news");
+      expect(t.alerts()).toBe(1);
+      expect(t.attempts("acme/app#77")).toBe(0);
+      expect(t.link(t.id, "acme/app#77")?.conflictResolution?.paused).toBe(true);
+      await t.backend.shutdown();
+    });
+
+    it("is reported for a PR linked by itself that isn't on the thread's branch", async () => {
+      const t = await setUp(true);
+      t.github.put("acme/app", { kind: "github-pr", number: 77, title: "Lower", state: "open", status: { head: "other", checks: "passing", running: 0, failed: [], unresolved: 0, review: null, conflicts: false } });
+      const link = await t.backend.addLink(t.id, "acme/app#77", "implementing");
+      t.store.saveLink({ ...t.store.getLink(link.id)!, source: "auto" });
+      await t.refresh();
+      t.backend.sendMessage(t.id, "fail");
+      await waitFor(() => t.statusOf(t.id) === "error", "the failed turn");
+      t.backend.markThreadSeen(t.id);
+      t.github.setStatus("acme/app", 77, { conflicts: true, target: { repo: "acme/app", branch: "lower", base: "main", baseHead: "base" } });
+      await t.refresh();
+      await waitFor(() => t.told() === 1, "the coordinator's news");
+      expect(t.alerts()).toBe(1);
+      await t.backend.shutdown();
+    });
+
+    it("isn't reported again once told as usual, until the link or thread starts afresh", async () => {
+      const t = await setUp(true);
+      await t.backend.updateSettings({ resolveConflicts: false });
+      t.backend.sendMessage(t.id, "fail");
+      await waitFor(() => t.statusOf(t.id) === "error", "the failed turn");
+      t.conflict(t.ref);
+      await t.refresh();
+      await waitFor(() => t.told() === 1, "the usual news");
+      await t.backend.updateSettings({ resolveConflicts: true });
+      for (let i = 0; i < 2; i++) await t.refresh();
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(t.told()).toBe(1);
+      const { id: link } = t.link(t.id, t.ref)!;
+      expect(t.store.getValue("toldConflicts")).toEqual([link]);
+      t.backend.removeLink(t.id, link);
+      expect(t.store.getValue("toldConflicts")).toEqual([]);
+      await t.backend.shutdown();
+    });
+
+    it("keeps held news that the follow-up was cancelled", async () => {
+      const t = await setUp(true);
+      const item = (key: string) => ({ event: "pr" as const, source: t.ref, key, line: key, urgent: true });
+      t.backend["hold"](t.parent!, t.id, item("stalled"));
+      t.backend["hold"](t.parent!, t.id, item("conflicts"));
+      expect(t.backend["heldNews"].map(row => row.key)).toEqual(["stalled"]);
+      t.backend["hold"](t.parent!, t.id, item("merged"));
+      expect(t.backend["heldNews"].map(row => row.key)).toEqual(["merged"]);
+      await t.backend.shutdown();
+    });
+
+    it.each(["failed worker", "worker that fails later", "failed coordinator", "standalone"] as const)("is reported once, and again only for a new conflict (%s)", async scenario => {
+      const t = await setUp(scenario !== "standalone");
+      const fail = async (thread: string) => {
+        t.backend.sendMessage(thread, "fail");
+        await waitFor(() => t.statusOf(thread) === "error", "the failed turn");
+        t.backend.markThreadSeen(thread);
+      };
+      if (scenario === "worker that fails later") {
+        // The conflict appears while the worker is busy, which passes by itself.
+        t.backend.sendMessage(t.id, "slow fail");
+        await waitFor(() => t.statusOf(t.id) === "running", "a running turn");
+        t.conflict(t.ref);
+        await t.refresh();
+        expect([t.told(), t.alerts()]).toEqual([0, 0]);
+        await waitFor(() => t.statusOf(t.id) === "error", "the failed turn");
+      } else {
+        await fail(scenario === "failed coordinator" ? t.parent! : t.id);
+        t.conflict(t.ref);
+      }
+      const reports = t.parent ? 1 : 0;
+      await t.refresh();
+      await waitFor(() => t.told() === reports && (!t.parent || t.statusOf(t.parent) === "idle"), "the coordinator's turn on the news");
+      for (let i = 0; i < 2; i++) await t.refresh();
+      expect([t.told(), t.alerts()]).toEqual([reports, 1]);
+      // The news got a failed coordinator going again, so resolution can start.
+      expect(t.attempts(t.ref)).toBe(scenario === "failed coordinator" ? 1 : 0);
+
+      // Remembered across a restart.
+      expect(t.store.getValue("toldConflicts")).toHaveLength(1);
+      await waitFor(() => t.statusOf(t.id) !== "running", "the worker's turn");
+      t.conflict(t.ref, false);
+      await t.refresh();
+      expect(t.store.getValue("toldConflicts")).toEqual([]);
+      if (scenario !== "failed coordinator") {
+        t.conflict(t.ref);
+        await t.refresh();
+        await waitFor(() => t.told() === 2 * reports, "news of the new conflict");
+        expect(t.alerts()).toBe(2);
+      }
+      await t.backend.shutdown();
+    });
+  });
 
   it.each([false, true])("resolves existing conflicts independently of CI notes (child=%s)", async child => {
     const t = await ghProject();

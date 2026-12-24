@@ -1202,6 +1202,8 @@ export class Backend {
    */
   private untoldSince = new Map<string, PrStatus>();
   private heldConflictAlerts = new Map<string, string>();
+  /** Links whose conflict was reported, so one Nimis turns out unable to resolve isn't reported again; until it clears. */
+  private toldConflicts = new Set<string>();
 
   private clearUntold(id: string): void {
     if (this.untoldSince.delete(id)) this.store.setSetting("untoldPr", [...this.untoldSince]);
@@ -1454,6 +1456,7 @@ export class Backend {
       if (store.getThread(id)?.snoozedUntil === null) this.snoozing.rejoin(id);
     }
     this.heldConflictAlerts = new Map(store.getValue<[string, string][]>("heldConflictAlerts") ?? []);
+    this.toldConflicts = new Set(store.getValue<string[]>("toldConflicts") ?? []);
     this.untoldSince = new Map(store.getValue<[string, PrStatus][]>("untoldPr") ?? []);
     this.heldNews = store.getValue<HeldNews[]>("snoozedNews") ?? [];
     for (const row of this.heldNews) {
@@ -7710,6 +7713,8 @@ export class Backend {
     const threadId = thread.id;
     this.cleanupTried.delete(threadId);
     this.store.moveThreadToTop(thread.id);
+    // A conflict can have cleared and come back while GitHub wasn't asked.
+    for (const link of thread.links) this.forgetConflict(link.id);
 
     // Catch up at once, so a PR merged from here on (by the turn a reply starts, say) counts again.
     const unchecked = thread.links.filter((l) => pollable(l)).map((l) => l.ref.toLowerCase());
@@ -8994,14 +8999,11 @@ export class Backend {
     }
     for (const timer of this.ownTurnWaits.values()) clearTimeout(timer);
     this.ownTurnWaits.clear();
+    // News still being gathered is told at the next start, like a snoozed thread's.
+    for (const watcher of [...this.watchNews.keys()]) this.holdBatches(watcher);
     this.quitting = true;
     this.rotation?.controller.abort();
     for (const id of [...this.rotationDue.keys()]) this.clearRotationDue(id);
-    for (const batch of this.watchNews.values()) {
-      clearTimeout(batch.timer);
-      clearTimeout(batch.retryTimer);
-    }
-    this.watchNews.clear();
     if (this.sweepTimer) clearTimeout(this.sweepTimer);
     this.devServers.stop();
     this.clones.stop();
@@ -9111,6 +9113,7 @@ export class Backend {
     this.store.saveLink({ ...link, reviewHead: undefined, dismissed: true, source, updatedAt: Date.now() });
     // Added back, it starts afresh (see mergeLink).
     this.clearUntold(linkId);
+    this.forgetConflict(linkId);
     this.emitThread(threadId);
   }
 
@@ -9190,6 +9193,57 @@ export class Backend {
       && this.getSettings().providers.includes(t.provider);
   }
 
+  /**
+   * Whether a conflict Nimis would resolve has to wait for someone: the thread or its coordinator
+   * failed, was stopped or cut off, or has a paused queue. Anything that passes by itself isn't.
+   */
+  private conflictStuck(worker: Thread, link: ThreadLink): boolean {
+    const stuck = (t: Thread, resumed = false) => t.snoozedUntil === null && !isBusy(t.status) && !this.inTurn(t.id)
+      && !this.hasActiveTasks(t.id) && !this.resumes.has(t.id) && !this.handoffs.has(t.id)
+      && (t.status === "error" || t.assistantDisabled === true || this.queuePaused.has(t.id)
+        || (!resumed && (this.lastTurnStopped.has(t.id) || this.store.stoppedSinceMessage(t.id))));
+    if (stuck(worker, !!link.conflictResolution)) return true;
+    const parent = worker.parentId && this.store.getThread(worker.parentId);
+    return worker.status === "idle" && !this.inTurn(worker.id) && !this.hasActiveTasks(worker.id) && !!parent && stuck(parent);
+  }
+
+  /** Reports each conflict Nimis can't resolve, once, to the user and the coordinator that was spared the news. */
+  private reportUnrepaired(threadId: string, saved: ThreadLink[], refreshed: Set<string>): void {
+    const thread = this.store.getThread(threadId);
+    if (!thread || this.launching || thread.snoozedUntil !== null) return;
+    let stuck = false;
+    for (const { id, ref } of saved) {
+      const link = thread.links.find(l => l.id === id);
+      if (!link || link.role !== "implementing" || !OPEN_STATES.has(link.state) || link.pr?.conflicts === false) {
+        this.forgetConflict(id);
+        continue;
+      }
+      if (!link.pr?.conflicts || !refreshed.has("known:" + id) || this.toldConflicts.has(id)
+        || !this.handlesConflict(thread, link) || !this.conflictStuck(thread, link)) continue;
+      stuck = true;
+      this.tellUnrepaired(threadId, id, ref);
+    }
+    if (stuck) this.callOverForConflict(threadId);
+  }
+
+  private tellUnrepaired(threadId: string, linkId: string, ref: string): void {
+    if (!this.reportedConflict(linkId)) return;
+    this.tellWatchers(threadId, { kind: "pr", ref, change: "conflicts", unrepaired: true });
+  }
+
+  /** Marks a link's conflict as reported. False if it already was. */
+  private reportedConflict(linkId: string): boolean {
+    if (this.toldConflicts.has(linkId)) return false;
+    for (const id of this.toldConflicts) if (!this.store.getLink(id)) this.toldConflicts.delete(id);
+    this.toldConflicts.add(linkId);
+    this.store.setSetting("toldConflicts", [...this.toldConflicts]);
+    return true;
+  }
+
+  private forgetConflict(linkId: string): void {
+    if (this.toldConflicts.delete(linkId)) this.store.setSetting("toldConflicts", [...this.toldConflicts]);
+  }
+
   // Only an unambiguous final retry report permits another attempt. Decisions,
   // interruptions and unrecognized replies remain blocked until user action.
   private finishConflict(id: string, ok: boolean): void {
@@ -9235,7 +9289,6 @@ export class Backend {
     for (const item of this.prAssignments()) {
       const samePr = prIdentity(item.pr) === prIdentity(ref);
       if (!samePr && !item.threadIds.includes(id)) continue;
-      if (!samePr && this.ownsConflictWork(item.ownerId, id)) return;
       // The saved user Hold is authoritative, regardless of which coordinator
       // watches the worker.
       memoryScope.push(...item.threadIds);
@@ -9246,6 +9299,8 @@ export class Backend {
       || repo?.toLowerCase() !== target.repo.toLowerCase() || repo?.toLowerCase() !== parseGitHubRef(ref)?.repo.toLowerCase()) {
       this.pauseConflict(ref);
       this.appendEvent(id, { kind: "error", text: `Paused conflict resolution for ${ref}. ${risk ?? "Check the implementing thread, branch, repository and head revision."} Resume from the PR menu when safe.` });
+      // Without a known target the coordinator was told of the conflict itself (see handlesConflict).
+      if (target) this.tellUnrepaired(id, link.id, ref);
       if (target || worker.attentionAt === null) this.callOverForConflict(id);
       return;
     }
@@ -9294,6 +9349,7 @@ export class Backend {
     this.conflictRevision++;
     if (role === "implementing" && link.role !== role) this.store.inheritConflictHold(threadId, link.ref);
     if (role !== "implementing" && this.prRoutes.get(threadId)?.linkId === linkId) this.removePrRoute(threadId);
+    if (role !== "implementing") this.forgetConflict(linkId);
     this.store.saveLink({ ...link, role, source, reviewHead: role === "reviewing" ? link.reviewHead : undefined, updatedAt: Date.now() });
     this.emitThread(threadId);
   }
@@ -9568,7 +9624,10 @@ export class Backend {
       if (latest?.worktreePath !== thread.worktreePath || this.deleting.has(thread.id)) continue;
       this.update(thread.id, { branch, updatedAt: latest.updatedAt });
     }
-    if (this.githubAsker.unavailable) return;
+    if (this.githubAsker.unavailable) {
+      for (const [id, route] of this.prRoutes) if (!only || only.has(id)) this.pauseFollow(route);
+      return;
+    }
     const autoLink = !linkedOnly && this.getSettings().autoLink;
     // What to ask about each repository, by lowercase "owner/repo".
     const asks = new Map<string, { repo: string; cwd: string; numbers: Set<number>; heads: Set<string> }>();
@@ -9714,6 +9773,8 @@ export class Backend {
             if (!unknownConflicts.has(prIdentity(link.ref)!)) refreshed.add("conflicts:" + link.id);
           }
           if (observation?.pr?.conflicts == null || unknownConflicts.has(prIdentity(link.ref)!)) continue;
+          // Whether or not the thread is on the PR's branch.
+          refreshed.add("known:" + link.id);
           if (link.role !== "implementing" || !OPEN_STATES.has(link.state) || !link.pr) continue;
           if (link.pr.conflicts === false && this.store.resetConflict(link.ref)) this.emitThread(threadId);
           if (link.pr.conflicts && thread.snoozedUntil === null && revision === this.conflictRevision
@@ -9725,7 +9786,10 @@ export class Backend {
           if (unchanged && link.pr.conflicts && this.getSettings().resolveConflicts) conflicts.push([thread, link]);
         }
       }
-      void this.routePrUpdate(threadId, saved, ownPrs).catch(error => console.warn("PR follow-up failed", error));
+      const followed = this.prRoutes.get(threadId);
+      const repo = followed && parseGitHubRef(followed.ref)?.repo.toLowerCase();
+      const answered = !repo || !asks.has(repo) || answers.has(repo);
+      void this.routePrUpdate(threadId, saved, ownPrs, answered).catch(error => console.warn("PR follow-up failed", error));
       const told = notify && notes.length > 0 && this.canTakeNote(thread) && !isBusy(thread.status)
         && !this.inTurn(threadId) && !this.store.listQueue(threadId).length && !this.handoffs.has(threadId);
       // A conflict that's new since the last look: a held-back note may still say it, but it was news then.
@@ -9738,6 +9802,8 @@ export class Backend {
         if (link.role !== "implementing" || !OPEN_STATES.has(link.state) || !link.pr?.conflicts
           || (!held && old?.pr?.conflicts !== false)) continue;
         if (this.handlesConflict(thread, { ...link, conflictResolution: old?.conflictResolution })) continue;
+        // Reported as usual, so it isn't again if resolution is turned on later and can't start.
+        this.reportedConflict(link.id);
         if (thread.snoozedUntil !== null) alerts.set(link.id, threadId);
         else if (!held || thread.attentionAt === null) newConflict = true;
       }
@@ -9753,6 +9819,7 @@ export class Backend {
       }
       // The thread won't hear about a new conflict now: the user does.
       if (!told && newConflict) this.callOverForConflict(threadId);
+      this.reportUnrepaired(threadId, saved, refreshed);
       if (thread.links.some((link) => link.reviewHead !== undefined)) this.reviewPushes(threadId, fresh);
       // What GitHub has now answered about counts again, if it was waiting for that after an unsettle.
       for (const [key, unchecked] of this.uncheckedSinceSettled) {
@@ -9970,6 +10037,9 @@ export class Backend {
     const seq = item.seq;
     if (seq !== undefined && this.heldNews.some(row => row.watcher === watcher && row.worker === worker
       && row.source === item.source && (row.seq ?? 0) > seq)) return;
+    // A cancelled follow-up needs the coordinator more than the conflict it finds there anyway.
+    if (item.key === "conflicts" && this.heldNews.some(row => row.watcher === watcher && row.worker === worker
+      && row.source === item.source && row.key === "stalled")) return;
     const rows = this.heldNews.filter(row => row.watcher !== watcher || row.worker !== worker || row.source !== item.source);
     this.saveHeld([...rows, { ...item, watcher, worker, ref, seq, editorRow }]);
   }
@@ -10104,7 +10174,7 @@ export class Backend {
             }
           } else {
             if (t.settledAt !== null || !OPEN_STATES.has(link.state)) continue;
-            const prefix = key === "stalled" ? "observed:" : key === "conflicts" || key === "conflict-limit" ? "conflicts:" : "";
+            const prefix = key === "stalled" ? "observed:" : key === "conflicts" ? "known:" : key === "conflict-limit" ? "conflicts:" : "";
             if (!fresh.has(prefix + link.id)) {
               keep.push(row);
               continue;
@@ -10367,6 +10437,13 @@ export class Backend {
     if (this.handoffs.has(t.id)) throw new Error("Session switch in progress on " + t.id);
   }
 
+  /** Stops the clock on a follow-up's wait, until resumeFollow. */
+  private pauseFollow(route: PrRoute): void {
+    if (route.asleepSince !== undefined) return;
+    route.asleepSince = this.now();
+    this.savePrRoutes();
+  }
+
   private resumeFollow(route: PrRoute) {
     const since = route.asleepSince;
     if (since === undefined) return;
@@ -10411,7 +10488,7 @@ export class Backend {
 
   /** Advance only from fresh observations. While busy, compare against the last
    * delivered snapshot, so a superseded failure never lands in the queue. */
-  private async routePrUpdate(id: string, saved: ThreadLink[], ownPrs: Set<string>): Promise<void> {
+  private async routePrUpdate(id: string, saved: ThreadLink[], ownPrs: Set<string>, answered: boolean): Promise<void> {
     const route = this.prRoutes.get(id);
     if (!route || this.quitting || this.launching) return;
     let worker = this.store.getThread(id);
@@ -10440,17 +10517,15 @@ export class Backend {
       worker = this.getThread(id);
       if (!state || !worker || this.followProblem(undefined, worker, route.requested, { ...route.paired, owner: route.parent, permissionMode: state.permissionMode })) return stall();
       if (worker.snoozedUntil !== null || (link && worker.links.find(l => l.id === route.linkId)?.updatedAt !== link.updatedAt)) return;
-      if (state.asleep) {
-        route.asleepSince ??= this.now();
-        this.savePrRoutes();
-        return;
-      }
-      if (route.asleepSince !== undefined) {
-        this.resumeFollow(route);
-        this.savePrRoutes();
-      }
+      if (state.asleep) return this.pauseFollow(route);
       blocked = state.blocked;
     } else if (!parent || this.followProblem(parent, worker, route.requested)) return stall();
+    // The wait doesn't run while GitHub doesn't answer: nothing says the pull request needs anyone.
+    if (!answered) return this.pauseFollow(route);
+    if (route.asleepSince !== undefined) {
+      this.resumeFollow(route);
+      this.savePrRoutes();
+    }
     const now = this.now();
     if ([route.blockedSince, route.pass?.since].some(start => start !== undefined && now - start >= 30 * 60_000)) return stall();
     const wait = () => { if (route.blockedSince === undefined) { route.blockedSince = now; this.savePrRoutes(); } };
@@ -10882,7 +10957,9 @@ export class Backend {
   private tellWatchers(threadId: string, news: WatchNews, except?: string, assistantOnly = false, durable = false): void {
     if ((this.launching && !durable) || this.quitting) return;
     // Watchers on paired desktops fetch PR news (see Desktops.remotePrNews).
-    if ("ref" in news) {
+    const unrepaired = news.kind === "pr" && news.unrepaired;
+    // They heard of the conflict itself, unless they follow the pull request.
+    if ("ref" in news && !unrepaired) {
       try {
         this.desktops.remotePrNews(threadId, news);
       } catch (error) {
@@ -10915,12 +10992,12 @@ export class Backend {
     for (const { threadId: watcherId, verbosePr } of watchers) {
       const route = this.prRoutes.get(threadId);
       if ("ref" in news && this.uncheckedSinceSettled.get(threadId + ":" + watcherId)?.has(news.ref.toLowerCase())) continue;
-      if (news.kind === "pr" && news.change === "conflicts" && watcherId === thread.parentId
+      if (unrepaired ? watcherId !== thread.parentId : news.kind === "pr" && news.change === "conflicts" && watcherId === thread.parentId
           && thread.links.some(l => l.ref === news.ref && this.handlesConflict(thread, l))) continue;
       if (news.kind === "pr" && news.change === "conflicts" && this.awaitingConflict(threadId, watcherId, news.ref)) continue;
       if ("head" in news && verbosePr && verbosePr !== news.ref) continue;
       if (route?.parent === watcherId && verbosePr !== route.ref) {
-        if (news.kind === "pr" && news.change === "conflicts" && route.ref === news.ref) continue;
+        if (news.kind === "pr" && news.change === "conflicts" && !unrepaired && route.ref === news.ref) continue;
         if (route.automatic && routinePrReply(news)) continue;
       }
       // A task stopping without a report can repeat the attention check
@@ -11051,8 +11128,9 @@ export class Backend {
       this.emitQueue(watcherId);
       return;
     }
-    // Behind messages the user left paused, it waits with them rather than going ahead.
-    if (this.queuePaused.has(watcherId)) {
+    // Behind messages the user left paused, it waits with them rather than going ahead. In a turn that's
+    // to be resumed it would be taken for a message the turn was cut off on.
+    if (this.queuePaused.has(watcherId) || this.resumes.has(watcherId)) {
       const watcher = this.mustThread(watcherId);
       this.checkCanSend(watcher);
       this.checkUsageStop(watcher.provider);
