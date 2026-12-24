@@ -423,10 +423,10 @@ describe("launching", () => {
     const ready = join(tempDir(), "ready");
     const command = `import(${JSON.stringify(join(import.meta.dirname, "relaunch.ts"))}).then(async m => {
       await m.launchWhenExited(${JSON.stringify(tempDir())}, ${JSON.stringify(dir)}, ${old.pid});
-      require("node:fs").writeFileSync(${JSON.stringify(ready)}, "");
+      (await import("node:fs")).writeFileSync(${JSON.stringify(ready)}, "");
       setTimeout(() => {}, 90_000);
     })`;
-    const session = spawn("/bin/sh", ["-c", '"$0" --eval "$1"; true', join(repoRoot, "node_modules/.bin/tsx"), command], { cwd: repoRoot, detached: true, stdio: ["ignore", "ignore", "inherit"] });
+    const session = spawn("/bin/sh", ["-c", '"$0" --import tsx --input-type=module --eval "$1"; true', process.execPath, command], { cwd: repoRoot, detached: true, stdio: ["ignore", "ignore", "inherit"] });
     const processes = new SessionProcesses({ load: () => [], save: () => {} });
     try {
       await processes.track(session, "thread", "claude");
