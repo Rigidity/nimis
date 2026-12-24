@@ -167,7 +167,8 @@ An agent can schedule work in any project. It sees every schedule in the project
 These are schedules that go through an assistant (`primaryId`). A follow-up reports to the assistant, messages a thread or starts a worker.
 
 - **It waits** until the assistant, and the thread it follows if there is one, are ready. It can also wait for that thread to need attention, or for a usage limit to reset.
-- **It pauses** if the thread that made it is settled, or if the assistant's or followed thread's last turn failed or was stopped, including by the usage stop. It also pauses if the assistant's provider or permission mode has changed: ask an agent to edit it to bring it up to date. After a change of browser profile or folder, it needs a new schedule.
+- **It pauses** if the thread that made it is settled, or if the last turn of that thread, the assistant or the followed thread failed or was stopped, including by the usage stop. Reopen or continue that thread, then resume the follow-up.
+- **It also pauses** if the assistant's provider has changed, or the permission mode of the assistant or the followed thread. Ask an agent to update the follow-up and resume it. After a change of browser profile or folder, it needs a new schedule.
 - **Model and usage:** reports to the assistant and new workers use the assistant's current model and effort. A message to a thread uses that thread's own.
 
 ### What a schedule sends
