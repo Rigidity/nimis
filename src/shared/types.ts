@@ -2488,8 +2488,9 @@ export interface NimisApi {
    */
   getBuildOutput(refresh?: boolean): Promise<BuildOutputThread[]>;
   /**
-   * Deletes what builds left in the thread's worktree, keeping finished programs, everything a build
-   * didn't make, and the thread as it is. Rejects, saying why, if the thread or its folder is in use.
+   * Deletes what builds left in the thread's worktree, keeping finished programs and what they
+   * load, everything a build didn't make, and the thread as it is. Rejects, saying why, if the thread
+   * or its folder is in use.
    */
   clearBuildOutput(threadId: string): Promise<{ freedBytes: number }>;
   /** The space left on the disk worktrees are on, or null if it can't be read. */

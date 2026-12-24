@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -574,6 +574,66 @@ describe("clearing build output", () => {
     expect(Math.abs(t.output.report()[0]!.size.bytes - bytes)).toBeLessThan(50_000);
     await t.output.clear("one");
     await waitFor(() => t.output.report()[0]!.size.bytes < 50_000, "the new size");
+  });
+});
+
+describe("clearing what a real Cargo built", () => {
+  const cargo = spawnSync("cargo", ["--version"]).status === 0 && spawnSync("cc", ["--version"]).status === 0;
+
+  it.runIf(cargo)("leaves programs that load libraries from the build's folders launching", { timeout: 180_000 }, async () => {
+    const t = setup();
+    const root = t.add("one");
+    // Libraries from a repository get a hash in their name, as from a registry. One loads the other.
+    const libs = makeRepo(join(tempDir(), "libs"));
+    const crate = (folder: string, name: string, more: string, source: string, file = "lib.rs") => {
+      write(join(folder, "Cargo.toml"), `[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n${more}`);
+      write(join(folder, "src", file), source);
+    };
+    crate(join(libs, "inner"), "inner", '[lib]\ncrate-type = ["dylib"]\n', "pub fn seven() -> u32 { 7 }");
+    crate(join(libs, "outer"), "outer", '[lib]\ncrate-type = ["dylib"]\n[dependencies]\ninner = { path = "../inner" }\n', "pub fn six_times() -> u32 { inner::seven() * 6 }");
+    crate(join(libs, "mac"), "mac", "[lib]\nproc-macro = true\n", "#[proc_macro] pub fn one(_: proc_macro::TokenStream) -> proc_macro::TokenStream { \"1u32\".parse().unwrap() }");
+    sh(libs, "add", ".");
+    sh(libs, "commit", "-qm", "crates");
+    const from = `{ git = "file://${libs}" }`;
+    crate(root, "app", `[dependencies]\nouter = ${from}\nmac = ${from}\n[profile.custom]\ninherits = "dev"\n[workspace]\n`, `extern "C" { fn native() -> u32; }
+      fn main() { println!("{} {} {}", outer::six_times() + mac::one!(), unsafe { native() }, std::fs::read_to_string(concat!(env!("OUT_DIR"), "/data.txt")).unwrap()); }`, "main.rs");
+    write(join(root, "native.c"), "unsigned native(void) { return 5; }");
+    const mac = process.platform === "darwin";
+    write(join(root, "build.rs"), `fn main() {
+      let out = std::env::var("OUT_DIR").unwrap();
+      let lib = format!("{out}/libnative.${mac ? "dylib" : "so"}");
+      let made = std::process::Command::new("cc").args(["-shared", "-fPIC", "native.c", "-o", &lib${mac ? ', "-install_name", &lib' : ""}]).status().unwrap();
+      assert!(made.success());
+      std::fs::write(format!("{out}/data.txt"), "data").unwrap();
+      println!("cargo:rustc-link-search=native={out}\\ncargo:rustc-link-lib=dylib=native\\ncargo:rustc-link-arg=-Wl,-rpath,{out}");
+    }`);
+    const env = { ...process.env, CARGO_HOME: tempDir(), CARGO_TARGET_DIR: join(root, "target"), CARGO_BUILD_JOBS: "2" };
+    const programs: string[] = [];
+    const build = (...args: string[]) => execFileSync("cargo", ["build", "-q", ...args], { cwd: root, env, stdio: "pipe" });
+    for (const name of ["debug", "custom"]) {
+      build("--profile", name === "debug" ? "dev" : name);
+      programs.push(join(root, "target", name, "app"));
+    }
+    // As `cargo run` starts them. On a Mac they know where the build's own libraries are, so only Rust's needs finding.
+    const rust = execFileSync("rustc", ["--print", "target-libdir"], { encoding: "utf8" }).trim();
+    const found = Object.keys(files(join(root, "target"))).filter((path) => /\.(so|dylib)$/.test(path)).map((path) => dirname(path));
+    const paths = mac ? { DYLD_FALLBACK_LIBRARY_PATH: rust } : { LD_LIBRARY_PATH: [rust, ...new Set(found)].join(":") };
+    const launch = () => programs.map((path) => execFileSync(path, { cwd: tempDir(), encoding: "utf8", env: { ...process.env, ...paths } }).trim());
+    const works = ["43 5 data", "43 5 data"];
+    expect(launch()).toEqual(works);
+
+    const freed = [];
+    for (let times = 0; times < 2; times++) {
+      freed.push((await t.output.clear("one")).freedBytes);
+      expect(launch()).toEqual(works);
+    }
+    expect(freed[0]).toBeGreaterThan(100_000);
+    expect(freed[1]).toBe(0);
+    const left = Object.keys(files(join(root, "target")));
+    expect(left.filter((path) => /\.(rlib|rmeta|o)$|libmac/.test(path))).toEqual([]);
+
+    build();
+    expect(launch()).toEqual(works);
   });
 });
 

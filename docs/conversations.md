@@ -114,9 +114,10 @@ For MCP, pass `project: "@no-project"` to `create_thread` or `list_threads`, and
 
 Worktrees of Rust projects can each hold many GB of build output while their PRs wait for review. **Settings → Storage and maintenance → Build output** lists how much each thread has, settled or not, and clears it for one thread or for all that aren't in use. The worktree, branch, changes and history stay. The next build starts from scratch.
 
-Only what Cargo made is deleted: what it put in the `deps`, `build`, `incremental` and `.fingerprint` folders of each profile, in a real folder called `target` with the `CACHEDIR.TAG` Cargo writes. It's recognized by the names Cargo and rustc give things, with a hash in them. That includes everything a build script wrote to its `OUT_DIR`. Everything else stays, ignored by Git or not:
+Only what Cargo made is deleted: what it put in the `deps`, `build`, `incremental` and `.fingerprint` folders of each profile, in a real folder called `target` with the `CACHEDIR.TAG` Cargo writes. It's recognized by the names Cargo and rustc give things, with a hash in them. Everything else stays, ignored by Git or not:
 
-- Finished programs and libraries, such as `target/debug/app` and `target/release/libapp.a`, so you can still launch a build you kept a thread for. One that reads files from its `OUT_DIR` or loads libraries from `deps` while it runs, such as a Bevy game with dynamic linking, may need another build first.
+- Finished programs and libraries, such as `target/debug/app` and `target/release/libapp.a`, so you can still launch a build you kept a thread for.
+- What those may load while they run: every dynamic library Cargo built, such as Bevy's, and everything build scripts wrote. Nimis doesn't work out which ones a program needs, so older versions stay too. Only the libraries of procedural macros go, since just the compiler loads them.
 - `target/doc`, `target/package`, `target/tmp` and `examples` folders, and any screenshots, logs or reports in `target`, even next to what Cargo put in `deps`, where tests save files by default.
 - `node_modules` and other tools' output. Installing dependencies again can need the network or credentials, and people edit files in there.
 - `target` folders that are symlinks, on another disk, or have files Git tracks.
