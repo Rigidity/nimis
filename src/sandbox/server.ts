@@ -3,6 +3,7 @@
 //
 //   npm run sandbox                 real Claude Code sessions (new threads default to Haiku)
 //   npm run sandbox -- --fake       scripted fake agent (no tokens; see fakeRunner.ts)
+//   npm run sandbox -- --fake-github   real sessions, with the fake GitHub's made-up issues and PRs
 //   npm run sandbox -- --fake --api-key   the fake acts like an API key login: no plan usage
 //   npm run sandbox -- --fake --speech-fail   voice input's model fails to download (see fakeSpeech.ts)
 //   npm run sandbox -- --fake --speech-missing   voice input acts as if whisper.cpp isn't installed
@@ -53,6 +54,7 @@ const DEFAULT_PORT = 4791;
 const { values: args } = parseArgs({
   options: {
     fake: { type: "boolean", default: process.env.NIMIS_FAKE_AGENT === "1" },
+    "fake-github": { type: "boolean", default: false },
     "desktop-loopback": { type: "boolean", default: false },
     "api-key": { type: "boolean", default: false },
     "speech-fail": { type: "boolean", default: false },
@@ -112,7 +114,7 @@ const remote = new RemoteAccess({
   proposal: (id) => backend.remoteProposal(id),
   approvalThread: (id) => backend.approvalThread(id),
 });
-const github = args.fake ? new FakeGitHub({ seed: true }) : undefined;
+const github = args.fake || args["fake-github"] ? new FakeGitHub({ seed: true }) : undefined;
 if (args.fake) useFakeTranscriptFile(join(dir, "fake-transcripts.json"));
 // No Electron here to draw pages: the panel shows them in an iframe, and a stand-in answers the tools.
 // The fake agent browses this sandbox's own demo pages; runners are only made once it's listening, so `url` is set.
@@ -162,7 +164,7 @@ if (backend.listProjects().length === 0) {
     await git(repo, "init", "-q", "-b", "main");
     await git(repo, "add", ".");
     await git(repo, "-c", "user.name=nimis sandbox", "-c", "user.email=sandbox@localhost", "commit", "-qm", "Initial commit");
-    if (args.fake) {
+    if (github) {
       // An origin to fetch from that gh (here, the fake GitHub) would take for octo/demo.
       const origin = join(dir, "repos", "demo-origin.git");
       await git(dir, "clone", "-q", "--bare", repo, origin);
@@ -292,6 +294,7 @@ const url = `http://127.0.0.1:${port}`;
 lock.recordUrl(url);
 console.log(`nimis sandbox: ${url}`);
 console.log(`  agent: ${args.fake ? "fake (scripted, no tokens)" : "real Claude Code"}`);
+if (github && !args.fake) console.log("  GitHub: fake (made-up issues and PRs)");
 console.log(`  data:  ${dir}`);
 void backend.resumeInterrupted();
 void remote.start(calls as CallTable);
