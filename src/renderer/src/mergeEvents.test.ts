@@ -29,6 +29,7 @@ describe("timelineSync", () => {
       getEvents: ((_id: string, held: EventsHeld) => new Promise((resolve, reject) => loads.push({ held, resolve, reject }))) as NimisApi["getEvents"],
       setEvents: (es: StoredEvent[]) => (events = es),
       loaded: vi.fn(),
+      missing: vi.fn(),
       onError: vi.fn(),
     };
     const sync = timelineSync("t", host);
@@ -72,6 +73,25 @@ describe("timelineSync", () => {
     t.loads[1].reject(new Error("offline"));
     await t.settle();
     expect(t.host.onError).toHaveBeenCalledOnce();
+    expect(t.seqs()).toEqual([1, 2, 3]);
+  });
+
+  it("says the history is missing when the first load fails, until one arrives", async () => {
+    const t = setup();
+    const offline = new Error("offline");
+    t.sync.load();
+    t.sync.onEvent(event(3));
+    t.loads[0].reject(offline);
+    await t.settle();
+    expect(t.host.missing).toHaveBeenLastCalledWith(offline);
+    expect(t.host.onError).not.toHaveBeenCalled();
+    // What arrived live still shows, so an approval can be answered.
+    expect(t.host.loaded).toHaveBeenCalledOnce();
+    expect(t.seqs()).toEqual([3]);
+    t.sync.load();
+    t.loads[1].resolve([ev(1), ev(2), ev(3)]);
+    await t.settle();
+    expect(t.host.missing).toHaveBeenLastCalledWith(null);
     expect(t.seqs()).toEqual([1, 2, 3]);
   });
 

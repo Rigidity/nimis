@@ -25,8 +25,9 @@ vi.mock("react", async importOriginal => ({
     }];
   },
   useRef: (current: unknown) => ({ current }),
+  useCallback: (fn: unknown) => fn,
 }));
-vi.mock("./errors", () => ({ showError: vi.fn() }));
+vi.mock("./errors", async importOriginal => ({ ...await importOriginal<typeof import("./errors")>(), showError: vi.fn() }));
 vi.mock("./hostPlatform", () => ({ loadHostPlatform: vi.fn(async () => {}) }));
 vi.mock("./localWindow", () => ({ localWindow: vi.fn(() => true) }));
 vi.mock("./drafts", () => ({ drafts: { prune: vi.fn(), discardThread: vi.fn() } }));
@@ -91,6 +92,21 @@ it("asks for only the events a thread's page lacks after a resync", async () => 
   await drain();
   expect(api.getEvents.mock.calls).toEqual([["t", { version: null, seq: 0, count: 0 }], ["t", { version: "a", seq: 2, count: 2 }]]);
   expect(render().timeline).toMatchObject({ events: [event(1), event(2), event(3)], loaded: true });
+});
+
+it("says why a thread's history is missing, and offers to try again unless it already is", async () => {
+  const { api, render } = mount();
+  const event = { threadId: "t", seq: 1, at: 1, event: { kind: "user", text: "1" } };
+  api.getEvents.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({ version: "a", events: [event] });
+  // The callback stays the first render's, as useCallback keeps it.
+  const { retry } = render().timeline;
+  await drain();
+  expect(render().timeline).toMatchObject({ events: [], loaded: true, missing: "offline" });
+  retry!();
+  expect(render().timeline).toMatchObject({ missing: "offline", retry: undefined });
+  await drain();
+  expect(render().timeline).toMatchObject({ events: [event], missing: null });
+  expect(showError).not.toHaveBeenCalled();
 });
 
 it("asks which system runs Nimis on startup, and again after a resync in case that failed", () => {

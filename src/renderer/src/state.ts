@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ApprovalRequest, Project, ProviderUsage, Settings, StoredEvent, TaskCounts, Thread, ThreadQueue } from "@shared/types";
 import type { AssistantTracking } from "@shared/checklist";
 import type { PromptTemplate } from "@shared/templates";
@@ -7,7 +7,7 @@ import { timelineSync } from "./mergeEvents";
 import { bySidebarOrder, restoreProjectOrder } from "./reorder";
 import { eventsConnected } from "./httpBridge";
 import { RefreshFailure } from "./settingsDraft";
-import { showError } from "./errors";
+import { errorText, showError } from "./errors";
 import { drafts } from "./drafts";
 import { loadHostPlatform } from "./hostPlatform";
 import { localWindow } from "./localWindow";
@@ -387,27 +387,41 @@ export function useBackendState() {
   return { refreshUsage, projects, threads, approvals, titling, compacting, tasks, settings, attentionSettings: privacyReady ? settings : null, loadRemoteImages: privacyReady && !!settings?.loadRemoteImages, usage, templates, templatesLoaded: templateStatus === "loaded", retryTemplates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread, reorderProjects, reorderThreads };
 }
 
-/** A thread's timeline, loaded once and then appended to from live events. */
-export function useThreadEvents(threadId: string, onError: (err: unknown) => void): { events: StoredEvent[]; loaded: boolean } {
+/** A thread's timeline, loaded once and then appended to from live events. `missing` says why its history couldn't be loaded. */
+export function useThreadEvents(threadId: string, onError: (err: unknown) => void): { events: StoredEvent[]; loaded: boolean; missing: string | null; retry?: () => void } {
   const [events, setEvents] = useState<StoredEvent[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const [missing, setMissing] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const load = useRef(() => {});
+  const retry = useCallback(() => {
+    setRetrying(true);
+    load.current();
+  }, []);
   useEffect(() => {
     setEvents([]);
     setLoaded(false);
+    setMissing(null);
+    setRetrying(false);
     const sync = timelineSync(threadId, {
       getEvents: window.nimis.getEvents,
       setEvents,
       loaded: () => setLoaded(true),
+      missing: (err) => {
+        setMissing(err === null ? null : errorText(err));
+        setRetrying(false);
+      },
       onError,
     });
     const off = window.nimis.onEvent((e) => sync.onEvent(e));
+    load.current = sync.load;
     sync.load();
     return () => {
       sync.cancel();
       off();
     };
   }, [threadId]);
-  return { events, loaded };
+  return { events, loaded, missing, retry: retrying ? undefined : retry };
 }
 
 /**

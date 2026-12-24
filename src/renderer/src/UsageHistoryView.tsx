@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { TurnUsage } from "@shared/types";
 import { isProviderId, PROVIDER_IDS, type ProviderId, providerLabel } from "@shared/providers";
 import { CodexHistoryView } from "./CodexHistoryView";
@@ -10,7 +10,8 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { count } from "./activity";
-import { showError } from "./errors";
+import { errorText, showError } from "./errors";
+import { LoadFailure } from "./LoadFailure";
 import { useMinuteTick } from "./time";
 import {
   dayStart,
@@ -40,10 +41,19 @@ const dayName = (start: number, today: number, style: "short" | "long" = "long")
     ? "Today"
     : new Date(start).toLocaleDateString(undefined, style === "short" ? { month: "short", day: "numeric" } : { weekday: "short", month: "short", day: "numeric" });
 
-/** Keep the previous results during a refresh only if they cover the requested range. */
-function useHistory<T>(provider: HistoryTab, load: (since: number) => Promise<T>, since: number): T | null {
+/**
+ * What was loaded, and what to show in its place until then: that it's loading, or why it failed.
+ * Keep the previous results during a refresh only if they cover the requested range.
+ */
+function useHistory<T>(provider: HistoryTab, load: (since: number) => Promise<T>, since: number): [T | null, ReactNode] {
   const [data, setData] = useState<{ since: number; value: T } | null>(null);
+  const shown = data && data.since <= since ? data.value : null;
+  const showing = useRef(false);
+  showing.current = shown !== null;
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    setError(null);
     let live = true;
     let loading = false;
     let pending = false;
@@ -60,9 +70,13 @@ function useHistory<T>(provider: HistoryTab, load: (since: number) => Promise<T>
       loading = true;
       try {
         const value = await load(since);
-        if (live) setData({ since, value });
+        if (live) {
+          setData({ since, value });
+          setError(null);
+        }
       } catch (err) {
-        if (live) showError(err);
+        if (live && showing.current) showError(err);
+        else if (live) setError(errorText(err));
       } finally {
         loading = false;
         if (live && pending) later();
@@ -81,8 +95,8 @@ function useHistory<T>(provider: HistoryTab, load: (since: number) => Promise<T>
       off();
       clearTimeout(timer);
     };
-  }, [provider, load, since]);
-  return data && data.since <= since ? data.value : null;
+  }, [provider, load, since, attempt]);
+  return [shown, error === null ? <p role="status">Loading…</p> : <LoadFailure text={`Couldn't load the history. ${error}`} retry={() => setAttempt((n) => n + 1)} />];
 }
 
 interface HistoryProps {
@@ -119,13 +133,13 @@ export function UsageHistoryView({ provider, onProviderChange, onOpenThread }: H
 
 function CodexHistory({ days, onOpenThread }: Pick<HistoryProps, "onOpenThread"> & { days: number }) {
   const [chosen, setChosen] = useState<string>();
-  const history = useHistory("codex", window.nimis.getCodexHistory, dayStart(Date.now(), days - 1));
-  return history && <CodexHistoryView onOpenThread={onOpenThread} history={history} days={days} chosen={chosen} onChoose={setChosen} />;
+  const [history, waiting] = useHistory("codex", window.nimis.getCodexHistory, dayStart(Date.now(), days - 1));
+  return !history ? waiting : <CodexHistoryView onOpenThread={onOpenThread} history={history} days={days} chosen={chosen} onChoose={setChosen} />;
 }
 
 function PrHistory({ days }: { days: number }) {
-  const prs = useHistory("prs", window.nimis.getPrOutcomes, dayStart(Date.now(), days - 1));
-  return prs && <PrOutcomesView prs={prs} days={days} />;
+  const [prs, waiting] = useHistory("prs", window.nimis.getPrOutcomes, dayStart(Date.now(), days - 1));
+  return !prs ? waiting : <PrOutcomesView prs={prs} days={days} />;
 }
 
 async function loadClaude(since: number): Promise<TurnUsage[]> {
@@ -133,9 +147,9 @@ async function loadClaude(since: number): Promise<TurnUsage[]> {
 }
 
 function ClaudeHistory({ days, onOpenThread }: Pick<HistoryProps, "onOpenThread"> & { days: number }) {
-  const turns = useHistory("claude", loadClaude, dayStart(Date.now(), Math.max(...HISTORY_RANGES) - 1));
+  const [turns, waiting] = useHistory("claude", loadClaude, dayStart(Date.now(), Math.max(...HISTORY_RANGES) - 1));
   const [chosen, setChosen] = useState<string | null>(null);
-  if (!turns) return null;
+  if (!turns) return waiting;
   const measures = usageMeasures(turns);
   const measure = measures.find((m) => measureKey(m) === chosen) ?? measures[0];
   const now = Date.now();

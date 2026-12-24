@@ -32,6 +32,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { showError } from "./errors";
+import { LoadFailure } from "./LoadFailure";
 import { BeadSetupPanel } from "./BeadSetup";
 import { ProjectTasks, type TaskSource } from "./ProjectTasks";
 import { activity } from "./activity";
@@ -428,7 +429,8 @@ export function App() {
                   onOpen={host ? tid => showPeer(tid, false, id) : openResult} />}
               </div>
             ))}
-            {!matchesByMac.length && <SearchResults found={localMatches ? found : null} threads={threads}
+            {localMatches && found?.failed ? <div className="px-3 py-2 text-xs"><LoadFailure {...found.failed} /></div>
+              : !matchesByMac.length && <SearchResults found={localMatches ? found : null} threads={threads}
               projects={allProjects} activeThreadId={openThreadId} onOpen={openResult} />}
           </nav>
         )}

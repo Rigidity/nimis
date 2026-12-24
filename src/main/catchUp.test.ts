@@ -103,8 +103,12 @@ describe("a page whose connection comes back", () => {
     const failing = vi.spyOn(t.backend, "eventsSince").mockImplementation(() => {
       throw new Error("offline");
     });
+    const had = t.page.shown();
     await t.page.reconnect();
     expect(t.page.errors).toHaveLength(1);
+    // What it has stays, and isn't said to be missing.
+    expect(t.page.missing()).toBeNull();
+    expect(t.page.shown()).toEqual(had);
     failing.mockRestore();
     t.say("heard");
     expect(t.page.shown()).toHaveLength(t.all().length - 1);
@@ -112,6 +116,24 @@ describe("a page whose connection comes back", () => {
     await t.page.reconnect();
     expect(t.last()).toEqual(t.all());
     expect(t.page.shown()).toEqual(t.all());
+  });
+
+  it("gets everything after its first load failed, though it heard events since", async () => {
+    const t = await setup();
+    const page = timelinePage(t.id, t);
+    const failing = vi.spyOn(t.backend, "eventsSince").mockImplementation(() => {
+      throw new Error("offline");
+    });
+    await page.open();
+    expect(page.missing()).toMatchObject({ message: "offline" });
+    expect(page.errors).toEqual([]);
+    const heard = t.say("heard");
+    expect(page.shown()).toEqual([heard]);
+    failing.mockRestore();
+    // As "Try again" does.
+    await page.open();
+    expect(page.missing()).toBeNull();
+    expect(page.shown()).toEqual(t.all());
   });
 
   it("catches up on a thread settled meanwhile, and is told nothing is left of a deleted one", async () => {
