@@ -1,8 +1,8 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { constants, existsSync, realpathSync } from "node:fs";
-import { copyFile, lstat, mkdir, mkdtemp, open, readlink, rm, stat, utimes } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, open, readFile, readlink, realpath, rm, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { ChangeSection, ChangeTotals, FileChange, FileChangeStatus } from "@shared/types";
@@ -240,13 +240,45 @@ export async function gitBounded(cwd: string, args: string[], options: { timeout
 }
 
 /**
+ * A linked worktree's own folder in its repository's, from its .git file, which saves asking git. Null for
+ * anything else, and for a link git would have to work out (a relative one, which symlinks can redirect).
+ */
+async function worktreeGitDir(cwd: string): Promise<string | null> {
+  const link = await readFile(join(cwd, ".git"), "utf8").catch(() => "");
+  const gitDir = /^gitdir: (\/[^\r\n]+)\n$/.exec(link)?.[1];
+  return gitDir && !gitDir.split("/").includes("..") ? gitDir : null;
+}
+
+/** Where a linked worktree's index is; null if it isn't where it usually is. */
+async function worktreeIndex(cwd: string): Promise<string | null> {
+  const gitDir = await worktreeGitDir(cwd);
+  return gitDir && existsSync(join(gitDir, "index")) ? join(gitDir, "index") : null;
+}
+
+/**
+ * The ref of origin's default branch, as a file in `repo` names it. Null if none does, or unless `repo` is the
+ * main checkout of this worktree's repository: git has to find any other kind's.
+ */
+async function originHead(repo: string, worktree: string): Promise<string | null> {
+  const gitDir = await worktreeGitDir(worktree);
+  if (!gitDir) return null;
+  try {
+    const common = resolve(await realpath(gitDir), (await readFile(join(gitDir, "commondir"), "utf8")).trimEnd());
+    if ((await realpath(join(repo, ".git"))) !== common) return null;
+    return /^ref: (refs\/[^\s~^:]+)\n$/.exec(await readFile(join(common, "refs/remotes/origin/HEAD"), "utf8"))?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Runs `use` with an environment pointing git at a copy of the checkout's index. Comparing the files on
  * disk with the index (`git diff HEAD`) refreshes the index's stat cache, writing it under index.lock, even
  * with --no-optional-locks; on the copy, the user's (and Claude's) own `git add` or `commit` can't collide.
  * `index` is where the checkout's index is, for a caller that knows.
  */
 export async function privateIndex<T>(cwd: string, use: (env: Record<string, string>) => Promise<T>, index?: string): Promise<T> {
-  index ??= await git(cwd, "rev-parse", "--path-format=absolute", "--git-path", "index");
+  index ??= (await worktreeIndex(cwd)) ?? (await git(cwd, "rev-parse", "--path-format=absolute", "--git-path", "index"));
   const dir = await mkdtemp(join(tmpdir(), "nimis-index-"));
   try {
     const copy = join(dir, "index");
@@ -274,7 +306,7 @@ export async function privateIndex<T>(cwd: string, use: (env: Record<string, str
  * the repository has no remote. Null if there's no such branch or no common commit.
  */
 export async function changesBase(repo: string, worktree: string): Promise<{ ref: string; commit: string } | null> {
-  // A clone's origin has this, which saves listing the remotes: this runs after nearly every tool call.
+  // A clone's origin has this, which saves listing the remotes.
   let ref = await git(repo, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD").catch(() => null);
   if (!ref) {
     const remote = await defaultRemote(repo);
@@ -397,9 +429,17 @@ export async function listChanges(cwd: string, base: string | null) {
   return { head, committed, uncommitted, untrackedOmitted: untracked.omitted, totals: sumChanges(net ?? tracked, untracked.files) };
 }
 
-/** Just the totals of `listChanges`, for counting often. */
-export async function countChanges(cwd: string, base: string | null): Promise<ChangeTotals> {
-  const [net, untracked] = await privateIndex(cwd, (env) => Promise.all([diffFiles(cwd, base ? [base] : ["HEAD"], env), untrackedFiles(cwd)]));
+/**
+ * Just the totals `listChanges` has for a worktree of `repo` with its `changesBase`. This runs after nearly
+ * every tool call, so usually git finds the base while it diffs. Where it can't (origin's default branch
+ * isn't recorded, nothing in common, or several equally good bases), `changesBase` does.
+ */
+export async function countChanges(repo: string, worktree: string): Promise<ChangeTotals> {
+  const [net, untracked] = await privateIndex(worktree, async (env) => {
+    const ref = await originHead(repo, worktree);
+    const fromBase = async () => diffFiles(worktree, [(await changesBase(repo, worktree))?.commit ?? "HEAD"], env);
+    return Promise.all([ref ? diffFiles(worktree, ["--merge-base", ref], env).catch(fromBase) : fromBase(), untrackedFiles(worktree)]);
+  });
   return sumChanges(net, untracked.files);
 }
 
