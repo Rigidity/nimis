@@ -456,7 +456,7 @@ describe("ClaudeRunner", () => {
     const assistant = new ClaudeRunner({ ...thread, assistant: true, sessionId: "its-session" }, hooks);
     expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: `${QUESTION_INSTRUCTIONS}\n\n${ASSISTANT_INSTRUCTIONS}` });
     expect((session.options?.systemPrompt as { append: string }).append).not.toContain("**Your choice:**");
-    expect((session.options?.systemPrompt as { append: string }).append).toContain("delegate substantial project work to a visible Nimis project thread");
+    expect((session.options?.systemPrompt as { append: string }).append).toContain("delegate every repository edit, commit and PR creation or update, however small, to a visible Nimis project thread");
     await assistant.stop();
   });
 

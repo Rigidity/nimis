@@ -76,9 +76,11 @@ describe("assistant guidance", () => {
     expect(guidance).toContain("Unless asked to wait, acknowledge delegated investigations and resume on updates");
   });
 
-  it("delegates approved implementation while keeping explicit overrides", () => {
-    expect(guidance).toContain("Unless the user explicitly asks you to do the work here, delegate substantial project work");
-    expect(guidance).toContain('implementation approved by a follow-up like "Go ahead"');
+  it("delegates every project change, however small, while keeping explicit overrides and finishing steps", () => {
+    expect(guidance).toContain("Unless the user explicitly asks you to do it here, delegate every repository edit, commit and PR creation or update, however small, to a visible Nimis project thread");
+    expect(guidance).toContain('work approved by a follow-up like "Go ahead" and repositories not yet in Nimis (use add_project or a general task)');
+    expect(guidance).toContain("Handle your own notes, merges, other GitHub actions on finished work and requested releases or uploads yourself");
+    expect(guidance).toContain("Verify findings, then have the worker fix and retest");
     expect(guidance).toContain("Native review subagents cannot replace that worker");
     expect(guidance).toContain("Reuse a compatible worker with send_message or use create_thread in the target project");
     expect(guidance).toContain("use manage_thread to set its model and effort together to the current choice for the task's complexity");
