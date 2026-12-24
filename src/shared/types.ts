@@ -2330,9 +2330,11 @@ export interface NimisApi {
   backgroundTask(threadId: string, toolUseId: string): Promise<boolean>;
   /**
    * Opens the thread's folder (its worktree, or the project folder) in the editor or terminal chosen
-   * in Settings, or in Finder. Rejects if the folder is gone or the app couldn't be started.
+   * in Settings, or in Finder (the file manager on Linux). Rejects if the folder is gone or the app couldn't be started.
    */
   openThreadIn(threadId: string, target: OpenTarget): Promise<void>;
+  /** The operating system of the computer running Nimis (Node's `process.platform`), which its paired devices' pages can't tell. */
+  hostPlatform(): Promise<string>;
   /** The ids of the terminals Settings offers for `terminal`: on Linux, only installed ones. */
   listTerminals(): Promise<string[]>;
   /** Opens a file attached to one of the thread's messages (its `path`) in its app. Refuses any other path. */

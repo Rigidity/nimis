@@ -9,6 +9,7 @@ import { eventsConnected } from "./httpBridge";
 import { RefreshFailure } from "./settingsDraft";
 import { showError } from "./errors";
 import { drafts } from "./drafts";
+import { loadHostPlatform } from "./hostPlatform";
 import { localWindow } from "./localWindow";
 
 /** A thread's task counts from what the backend sent, keeping `old` when they're unchanged so rows showing them don't re-render. */
@@ -216,6 +217,7 @@ export function useBackendState() {
       loadProjectsAndThreads();
       void approvalSync.load(api.pendingApprovals()).catch(showError);
       void loadSettings().catch(showError);
+      void loadHostPlatform().catch(showError);
       void loadTemplates().catch(showError);
       void usageSync.load(api.getUsage()).catch(showError);
       void titlingSync.load(api.titlingThreads().then(ids => new Set(ids))).catch(showError);

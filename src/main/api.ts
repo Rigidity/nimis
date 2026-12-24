@@ -271,6 +271,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       if (target === "finder") return host.openPath(thread.cwd);
       return host.launch(await openCommand(target, backend.getSettings(), thread.cwd));
     },
+    hostPlatform: () => process.platform,
     listTerminals: async () => process.platform === "linux" ? installedTerminals() : openPresets("terminal", process.platform).map((p) => p.id),
     openAttachment: (threadId: string, path: string) => host.openPath(backend.attachmentPath(threadId, path)),
     readAttachment: (threadId: string, path: string) => {

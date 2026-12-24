@@ -179,6 +179,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   stopTask: "id",
   backgroundTask: "id",
   openThreadIn: "id",
+  hostPlatform: true,
   listTerminals: true,
   openAttachment: "id",
   readAttachment: "id",

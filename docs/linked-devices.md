@@ -61,7 +61,7 @@ Each online computer has its own assistant, Grouped projects or Recent list, and
 
 On compatible computers with control access, right-click a linked thread to rename it, regenerate its name, snooze or wake it, settle or restore it, or change automatic settlement. Naming can use the owner's model budget. Settling can stop work and make the thread eligible for cleanup on its computer. Snooze durations come from this viewer's preferences. Layout changes remain available with view access. Older hosts without sidebar controls still support navigation and their existing conversation actions.
 
-Opening Finder, editors or terminals, changing project settings, managing project tasks and bulk renaming remain local. These actions affect the desktop, project configuration or multiple threads outside the selected row. Decisions stay in the existing conversation approval flow.
+Opening Finder or the file manager, editors or terminals, changing project settings, managing project tasks and bulk renaming remain local. These actions affect the desktop, project configuration or multiple threads outside the selected row. Decisions stay in the existing conversation approval flow.
 
 ## Where paired and local differ
 
