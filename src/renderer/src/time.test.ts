@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clockTime, dayLabel, sameDay, sentLabel, timeAgo, timeAgoPhrase, timeOfDay, timeUntil } from "./time";
+import { clockTime, dayLabel, fullDateTime, sameDay, sentLabel, timeAgo, timeAgoPhrase, timeOfDay, timeUntil } from "./time";
 
 const now = new Date(2026, 11, 10, 12, 0).getTime();
 const minute = 60_000;
@@ -84,5 +84,23 @@ describe("chat row times", () => {
     // From another day, with the date.
     const midnight = new Date(2026, 11, 10).getTime();
     expect(sentLabel(midnight + minute, midnight - minute)).toBe(`Sent ${new Date(midnight - minute).toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${timeOfDay(midnight - minute)}`);
+  });
+});
+
+describe("timeOfDay and fullDateTime", () => {
+  const zone = process.env.TZ;
+  afterEach(() => {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  });
+
+  it("follow the computer to another time zone", () => {
+    const at = Date.UTC(2026, 11, 18, 20, 42, 10);
+    for (const TZ of ["America/New_York", "Asia/Tokyo", "America/New_York"]) {
+      process.env.TZ = TZ;
+      expect(timeOfDay(at)).toBe(new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }));
+      expect(fullDateTime(at)).toBe(new Date(at).toLocaleString(undefined, { dateStyle: "full", timeStyle: "medium" }));
+    }
+    expect(timeOfDay(at)).toContain("3:42");
   });
 });
