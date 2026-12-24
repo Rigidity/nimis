@@ -9,13 +9,13 @@ import { errorMessage } from "./errorMessage";
 import { git, gitOutput, listWorktrees, privateIndex, realPath, workAtRisk } from "./git";
 
 /** Folders tools fill and can fill again, by name. Others say so themselves (see isCache). */
-const CACHES = new Set(["node_modules", "__pycache__", ".hypothesis", "htmlcov", ".pixi", ".ruby-lsp"]);
+const CACHES = new Set(["node_modules", "__pycache__", ".hypothesis", "htmlcov", ".pixi", ".ruby-lsp", ".elixir_ls"]);
 /** Past this many folders, a look through the ignored ones gives up. Installed packages and caches aren't counted. */
 const MAX_FOLDERS = 100_000;
 /** How many folders are read at once. */
 const AT_ONCE = 32;
 /** Settings with which only looking at a repository could run a command, or fetch. */
-const RUNS_COMMANDS = /^(filter\.|lfs\.extension\.|core\.fsmonitor$|extensions\.partialclone$|remote\.[^]*\.(promisor|partialclonefilter)$)/;
+const RUNS_COMMANDS = /^(filter\.|hook\.|lfs\.extension\.|core\.fsmonitor$|extensions\.partialclone$|remote\.[^]*\.(promisor|partialclonefilter)$)/;
 
 /**
  * Why deleting the worktree at `path` would lose work, or null if it wouldn't. Besides what workAtRisk
@@ -35,8 +35,11 @@ export async function removalRisk(path: string, maxFolders = MAX_FOLDERS): Promi
   }
 }
 
-/** The last line of an error, which for git's is its own explanation. */
-const unchecked = (err: unknown) => `Nimis couldn't check it for work (${errorMessage(err).trim().split("\n").at(-1)})`;
+/** With git's own explanation, if it gave one. */
+function unchecked(err: unknown): string {
+  const lines = errorMessage(err).trim().split("\n");
+  return `Nimis couldn't check it for work (${lines.find((line) => line.startsWith("fatal: ")) ?? lines.at(-1)})`;
+}
 
 async function hiddenWork(root: string, maxFolders: number): Promise<string | null> {
   const [entries, files] = await Promise.all([ignoredEntries(root), indexed(root)]);
@@ -69,7 +72,7 @@ async function markedEdit(path: string, files: string[]): Promise<string | null>
   const changes = await privateIndex(path, async (env) => {
     const input = marked.map((file) => `${file}\0`).join("");
     for (const mark of ["--no-assume-unchanged", "--no-skip-worktree"]) await gitOutput(path, ["-c", "core.hooksPath=/dev/null", "update-index", mark, "-z", "--stdin"], { env, input });
-    return (await gitOutput(path, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain", "-z", "--untracked-files=no", "--ignore-submodules=dirty"], { env })).split("\0");
+    return (await gitOutput(path, ["--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=no", "--ignore-submodules=dirty"], { env })).split("\0");
   });
   // A sparse checkout marks every file it leaves out, and those look deleted. So does one with a folder in its place.
   const edited = changes.find((line) => line && (line[1] !== "D" || existsSync(join(path, line.slice(3)))));
@@ -128,7 +131,9 @@ async function repositoriesIn(root: string, folders: string[], left: number): Pr
       const names = new Set(entries.map((e) => e.name));
       // Before looking for a cache: a repository can have an environment at its top.
       if (names.has(".git")) found.push(folder);
-      if (names.has("CACHEDIR.TAG") || names.has("pyvenv.cfg")) return [];
+      if (names.has("CACHEDIR.TAG")) return [];
+      // Where pip puts repositories to work on (pip install -e git+…). The rest of an environment can be made again.
+      if (names.has("pyvenv.cfg")) return names.has("src") ? [join(folder, "src")] : [];
       return entries.filter((e) => e.isDirectory() && e.name !== ".git").map((e) => join(folder, e.name)).filter((f) => !isCacheName(f));
     });
     next = inner.flat();
@@ -158,7 +163,7 @@ async function repositoryRisk(root: string, own: string, folder: string): Promis
   if (await canRunCommands(folder, common === own)) throw new Error("its configuration can run commands or fetch");
   // Its submodules are checked like other repositories.
   const risk = (await workAtRisk(folder, { inSubmodules: false })) ?? (await markedEdit(folder, await indexed(folder))) ?? hiddenFile(folder, await ignoredEntries(folder));
-  // The commits of a worktree stay with its repository, if that's elsewhere. A submodule's go with the worktree it's in.
+  // The commits of a worktree stay with its repository, unless that's in root too. A submodule's go with the worktree it's in.
   const linked = realPath(await git(folder, "rev-parse", "--absolute-git-dir")) !== common;
   if (risk || (linked && !common.startsWith(root + sep))) return risk;
   // Where a shallow clone starts was fetched, though maybe on no branch. Tags don't say whether they were.

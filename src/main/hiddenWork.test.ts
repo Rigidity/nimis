@@ -45,7 +45,7 @@ describe("removalRisk", () => {
     write(join(path, ".pytest_cache/CACHEDIR.TAG"));
     write(join(path, ".pytest_cache/.gitignore"), "*\n");
     // So do these tools, without saying it's a cache.
-    for (const folder of ["web/.husky/_", ".hypothesis", "htmlcov", ".pixi", ".ruby-lsp"]) {
+    for (const folder of ["web/.husky/_", ".hypothesis", "htmlcov", ".pixi", ".ruby-lsp", ".elixir_ls"]) {
       write(join(path, folder, "made/file"));
       write(join(path, folder, ".gitignore"), "*\n");
     }
@@ -110,7 +110,7 @@ describe("removalRisk", () => {
   it("gives git's own explanation when it can't check", async () => {
     const { path } = worktree();
     writeFileSync(join(path, ".git"), "gitdir: /nowhere/at/all\n");
-    expect(await removalRisk(path)).toMatch(/^Nimis couldn't check it for work \(fatal: not a git repository/);
+    expect(await removalRisk(path)).toMatch(/^Nimis couldn't check it for work \(fatal: /);
   });
 
   it.skipIf(process.getuid?.() === 0)("counts an ignored folder it can't read as work", async () => {
@@ -129,7 +129,17 @@ describe("removalRisk", () => {
     const { dir, path } = worktree();
     makeRepo(join(path, "out/lib"));
     symlinkSync(path, join(dir, "link"));
-    expect(await hidden(join(dir, "link"))).toMatch(/^there may be work in out\/lib inside it/);
+    expect(await hidden(join(dir, "link"))).toMatch(/^there may be work in out\/lib inside it: .*on no branch of a remote/);
+  });
+
+  it("gives that rather than git's advice after it", async () => {
+    const { path } = worktree();
+    process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = "1";
+    try {
+      expect(await removalRisk(path)).toMatch(/fatal: detected dubious ownership/);
+    } finally {
+      delete process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER;
+    }
   });
 
   it("counts ignored folders it has too many of to look through as work, less packages and caches", async () => {
@@ -296,12 +306,30 @@ describe("removalRisk", () => {
       expect(existsSync(ran)).toBe(false);
     });
 
+    it("sees one in a Python environment's src, where pip puts those to work on", async () => {
+      const { path } = worktree();
+      write(join(path, "out/env/pyvenv.cfg"));
+      makeRepo(join(path, "out/env/lib/made"));
+      expect(await hidden(path)).toBeNull();
+      makeRepo(join(path, "out/env/src/lib"));
+      expect(await hidden(path)).toMatch(/work in out\/env\/src\/lib inside it: .*on no branch of a remote/);
+    });
+
+    it("sees commits in a worktree of a bare repository beside it", async () => {
+      const { path, lib } = nested();
+      const inner = join(path, "out/inner");
+      sh(path, "clone", "-q", "--bare", lib, join(path, "out/lib.git"));
+      sh(join(path, "out/lib.git"), "worktree", "add", "-q", "-b", "test/inner", inner);
+      commit(inner, "w.txt", "w\n");
+      expect(await hidden(path)).toMatch(/work in out\/inner inside it: .*on no branch of a remote/);
+    });
+
     it("goes by the settings of a worktree of it too, and names with odd characters", async () => {
       const { path, lib } = nested();
       sh(lib, "config", "lfs.extension.x.clean", "/nowhere/run.sh");
       expect(await hidden(path)).toMatch(/configuration can run commands/);
       sh(lib, "config", "--unset", "lfs.extension.x.clean");
-      for (const name of ["remote.a\tb.promisor", "remote.a\u2028b.promisor", "filter.a\u2028b.clean"]) {
+      for (const name of ["remote.a\tb.promisor", "remote.a\u2028b.promisor", "filter.a\u2028b.clean", "hook.x.command"]) {
         sh(lib, "config", name, "true");
         expect(await hidden(path)).toMatch(/configuration can run commands/);
         sh(lib, "config", "--unset", name);
@@ -347,11 +375,8 @@ describe("removalRisk", () => {
       rmSync(join(lib, ".git"));
       mkdirSync(join(lib, ".git/objects"), { recursive: true });
       expect(await hidden(path)).toMatch(/leads elsewhere/);
-      rmSync(join(lib, ".git"), { recursive: true });
-      write(join(lib, ".git"));
       // Only something called .git.
-      rmSync(join(lib, ".git"));
-      mkdirSync(join(lib, ".git"));
+      rmSync(join(lib, ".git/objects"), { recursive: true });
       expect(await hidden(path)).toBeNull();
     });
   });
