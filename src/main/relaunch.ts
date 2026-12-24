@@ -402,8 +402,10 @@ export interface LaunchOptions {
  * With a `fallback`, the launcher watches the new app: if it exits, or hasn't written its pid file
  * (see writePidFile) within `startTimeoutMs`, it's stopped and the fallback is started instead, so a
  * build that won't start never leaves the user without nimis.
+ *
+ * Resolves once the launcher runs on its own. Only then may the app be asked to quit.
  */
-export function launchWhenExited(root: string, dir: string, pid: number | null, o: LaunchOptions = {}): void | Promise<void> {
+export function launchWhenExited(root: string, dir: string, pid: number | null, o: LaunchOptions = {}): Promise<void> {
   // The launcher suite exercises the wait/rollback shell with disposable
   // shell scripts. Never let a default launcher stage or start a real app.
   if (isolatedTest()) {
@@ -438,9 +440,11 @@ export function launchWhenExited(root: string, dir: string, pid: number | null, 
   try {
     const args = [String(pid ?? 0), binary, dir, pidFile(root), fallbackBinary, fallback ?? "", ticks(o.startTimeoutMs ?? START_TIMEOUT_MS), ticks(o.killGraceMs ?? KILL_GRACE_MS)];
     const env = { ...cleanEnv(), ...(o.relaunchId ? { [LAUNCH_ENV.id]: o.relaunchId } : {}) };
-    const child = spawn("/bin/sh", ["-c", LAUNCHER, ...args], { cwd: dir, env, detached: true, stdio: ["ignore", log, log] });
-    child.on("error", (err) => console.error(`[nimis] Couldn't start the launcher for ${dir}: ${err.message}`));
-    child.unref();
+    const child = spawn("/bin/sh", ["-c", ORPHAN, "sh", LAUNCHER, ...args], { cwd: dir, env, detached: true, stdio: ["ignore", log, log] });
+    return new Promise((resolve, reject) => {
+      child.once("error", (err) => reject(new Error(`Couldn't start the launcher for ${dir}: ${err.message}`)));
+      child.once("exit", (code) => (code === 0 ? resolve() : reject(new Error(`Couldn't start the launcher for ${dir}. See ${launchLog(root)}.`))));
+    });
   } finally {
     closeSync(log);
   }
@@ -508,6 +512,13 @@ while alive "$child" && [ "$n" -lt "$7" ]; do sleep 0.2; n=$((n + 1)); done
 kill -9 "$child" 2>/dev/null
 ${LAUNCH_ENV.fellBack}=1 exec "$4" "$5"
 `;
+
+/**
+ * Starts the script $1 in the background with the other arguments, and exits. That leaves the launcher
+ * nobody's child: as one of `npm run relaunch` in a thread, it would be stopped with that thread's
+ * session as nimis quits (see SessionProcesses), and nothing would start nimis again.
+ */
+const ORPHAN = 'launcher=$1; shift; /bin/sh -c "$launcher" "$@" &';
 
 /** What the running app records about itself, so `npm run relaunch` can ask it to quit. */
 export interface RunningApp {

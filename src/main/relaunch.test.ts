@@ -7,6 +7,7 @@ import { confirmCliRelaunch as nativeConfirmation } from "./confirmCliRelaunch";
 import type { RelaunchState } from "@shared/types";
 import { commit, makeRepo, sh, tempDir, waitFor, waitForPid } from "../test/helpers";
 import { realPath } from "./git";
+import { SessionProcesses } from "./sessionProcesses";
 import { DEFAULT_SETTINGS } from "./backend";
 import { APPLIED_MIGRATIONS_KEY, MIGRATIONS, migrationHash, Store } from "./db";
 import {
@@ -400,6 +401,30 @@ describe("launching", () => {
     old.kill();
     await waitFor(() => existsSync(record) && readFileSync(record, "utf8").includes("renderer="), "the new app to start");
     expect(readFileSync(record, "utf8")).toBe(`${dir}\nrenderer=\n`);
+  });
+
+  it("starts the build even when a thread's session started the launcher, and is stopped as the old app quits", async () => {
+    const { dir, record } = fakeSlot();
+    const old = spawn("sleep", ["30"]);
+    // What `npm run relaunch` does in a thread: it starts the launcher, then waits for the app to quit.
+    const ready = join(tempDir(), "ready");
+    const command = `import(${JSON.stringify(join(import.meta.dirname, "relaunch.ts"))}).then(async m => {
+      await m.launchWhenExited(${JSON.stringify(tempDir())}, ${JSON.stringify(dir)}, ${old.pid});
+      require("node:fs").writeFileSync(${JSON.stringify(ready)}, "");
+      setTimeout(() => {}, 30_000);
+    })`;
+    const session = spawn("/bin/sh", ["-c", '"$0" --eval "$1"; true', join(repoRoot, "node_modules/.bin/tsx"), command], { cwd: repoRoot, detached: true, stdio: ["ignore", "ignore", "inherit"] });
+    const processes = new SessionProcesses({ load: () => [], save: () => {} });
+    try {
+      await processes.track(session, "thread", "claude");
+      await waitFor(() => existsSync(ready), "the launcher to start", 20_000);
+      await processes.stopAll(await processes.snapshot());
+      expect(isAlive(session.pid!)).toBe(false);
+      expect(existsSync(record)).toBe(false);
+    } finally {
+      old.kill();
+    }
+    await waitFor(() => existsSync(record), "the new app to start");
   });
 
   it("starts at once without an app to wait for", async () => {
