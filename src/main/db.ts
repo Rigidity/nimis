@@ -47,6 +47,8 @@ import { undoneRanges } from "@shared/rollback";
 import { byName, type PromptTemplate, type TemplateKind } from "@shared/templates";
 import { CODING_PRESET_VERSION } from "@shared/assistantPreset";
 import { followCodingPreset, fromCodingPreset, textHash } from "./codingPreset";
+import type { QuestionMode } from "@shared/dashboard";
+import { DASHBOARD_TABLES, DashboardStore } from "./dashboardStore";
 import { MAX_CHECKLIST, type ChecklistChange, type ChecklistItem } from "@shared/checklist";
 import { threadMatched } from "@shared/types";
 import { type LinkRecord } from "./links";
@@ -1079,6 +1081,7 @@ export const MIGRATIONS = [
    CREATE TRIGGER threads_new_session AFTER UPDATE OF session_id ON threads WHEN NEW.session_id IS NOT NULL BEGIN
      INSERT OR IGNORE INTO own_sessions VALUES (NEW.session_id);
    END;`,
+  DASHBOARD_TABLES,
 ];
 
 /**
@@ -1464,6 +1467,8 @@ function toThread(r: Row, links: ThreadLink[]): Thread {
     parentId: (r.parent_id as string | null) ?? null,
     autoSettle: r.auto_settle === 1 ? true : r.auto_settle === 0 ? false : null,
     hideFromComputers: r.hide_from_computers === 1 ? true : r.hide_from_computers === 0 ? false : null,
+    questionMode: (r.question_mode as QuestionMode | null) ?? null,
+    startedByAgent: r.started_by_agent === 1,
     assistant: r.assistant === 1,
     headline: parseHeadline(r.headline),
   };
@@ -1519,7 +1524,7 @@ interface CodexTools {
 const SESSION_COLUMNS = ["provider", "model", "effort", "session_id", "cost_usd", "assistant_continuity", "switched_from", "codex_tools", "session_instructions", "headline"];
 
 // A thread's provider changes only with its session (see switchProvider), so it isn't one of the columns an update can change.
-const THREAD_COLUMNS: Record<keyof Omit<Thread, "privacy" | "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "assistantId" | "activeSettings" | "permissionChange" | "listeningPorts" | "watchedThreadIds" | "assistantDisabled" | "headline">, string> = {
+const THREAD_COLUMNS: Record<keyof Omit<Thread, "privacy" | "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "assistantId" | "activeSettings" | "permissionChange" | "listeningPorts" | "watchedThreadIds" | "assistantDisabled" | "headline" | "startedByAgent">, string> = {
   title: "title",
   beadId: "bead_id",
   titleSource: "title_source",
@@ -1542,6 +1547,7 @@ const THREAD_COLUMNS: Record<keyof Omit<Thread, "privacy" | "id" | "projectId" |
   activityAt: "activity_at",
   autoSettle: "auto_settle",
   hideFromComputers: "hide_from_computers",
+  questionMode: "question_mode",
 };
 
 function toSchedule(r: Row): Schedule {
@@ -1681,6 +1687,8 @@ export class Store {
   private readonly conflictJoin: string;
   /** What merged PRs took, and what agents reported about them. */
   readonly prs: PrOutcomes;
+  /** What agents put on the dashboard, and the user's answers. */
+  readonly dashboard: DashboardStore;
   private readonly tracksPrs: boolean;
 
   /** `migrations` is for tests, which play a database's history forward; nimis always runs them all. */
@@ -1689,6 +1697,7 @@ export class Store {
     this.tracksPrs = migrations.some(m => m.includes("CREATE TABLE pr_threads"));
     this.db = new DatabaseSync(file);
     this.prs = new PrOutcomes(this.db);
+    this.dashboard = new DashboardStore(this.db);
     this.db.function("holds_pr_work", { deterministic: true }, text => Number(typeof text === "string" && holdsPrWork(text)));
     this.db.function("pr_key", { deterministic: true }, ref => prIdentity(String(ref))!);
     // Every write runs on Electron's main thread, which also draws the window and routes its input,
@@ -2608,10 +2617,14 @@ export class Store {
       this.db.prepare("UPDATE projects SET path = ?, name = ? WHERE id = ? AND assistant = 1").run(folder, thread.title, thread.projectId);
       if (!reset) this.setSetting(this.assistantKey("assistantDisabled", thread.projectId), false);
       const now = Date.now();
-      const next = reset ? this.insertThread({
+      let next = reset ? this.insertThread({
         ...thread, id: randomUUID(), cwd: folder, sessionId: null, title: thread.title, titleSource: "user",
         status: "idle", error: null, costUsd: 0, createdAt: now, updatedAt: now,
       }) : undefined;
+      if (next) {
+        this.dashboard.moveThread(thread.id, next.id);
+        if (thread.questionMode) next = this.updateThread(next.id, { questionMode: thread.questionMode });
+      }
       this.db.exec("COMMIT");
       return next;
     } catch (error) {

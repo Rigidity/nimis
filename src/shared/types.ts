@@ -371,6 +371,10 @@ export interface Thread {
    * Settings.hideFromComputers (see hiddenFromComputers). A phone connected to this one still sees it.
    */
   hideFromComputers: boolean | null;
+  /** How its agent asks the user things, or null to follow Settings.questionModes (see questionMode in dashboard.ts). Only for threads on this computer. */
+  questionMode?: import("./dashboard").QuestionMode | null;
+  /** An agent started it, or it's an assistant. Kept when its parent is deleted. */
+  startedByAgent?: boolean;
   /**
    * Whether this is the user's long-lived assistant: one thread, in its own project (its home
    * folder), that hands work to other threads. It's pinned in the sidebar and never settles.
@@ -1151,6 +1155,8 @@ export interface Settings {
    * already so when linked). PRs it's only reviewing don't count. A thread can override this (Thread.autoSettle).
    */
   autoSettleMerged: boolean;
+  /** What agents do with a question for the user: in the assistant and threads agents start, and in threads the user starts. A thread can override it (Thread.questionMode). */
+  questionModes: import("./dashboard").QuestionModes;
   /** Hide threads from linked desktops, though not from phones connected to this one. A thread can override this (Thread.hideFromComputers). */
   hideFromComputers: boolean;
   /**
@@ -2028,6 +2034,8 @@ export type BackendEvent =
   | { type: "assistant-settings-changed"; threadId: string }
   /** An assistant's checklist or its watches on linked Macs changed (see getAssistantTracking). */
   | { type: "assistant-tracking-changed"; threadId: string }
+  /** Something on the dashboard changed. Read it again (see getDashboard). */
+  | { type: "dashboard-changed" }
   /** `answered`: by the user or a watching thread's agent, rather than cancelled. */
   | { type: "approval-resolved"; id: string; threadId: string; answered?: boolean }
   /** The thread's session's tasks that are running now (not persisted). */
@@ -2280,6 +2288,28 @@ export interface NimisApi {
   getAssistantInstructions(assistantId: string): Promise<string | null>;
   /** The checklist and linked Macs' watches of the assistant whose thread this is. Read-only. */
   getAssistantTracking(threadId: string): Promise<import("./checklist").AssistantTracking>;
+  /** The dashboard's saved items for threads on this computer. Read it again on "dashboard-changed". */
+  getDashboard(): Promise<import("./dashboard").DashboardSnapshot>;
+  /** Answers a question or, with `replaces`, changes an answer. Saved before it's sent to the thread. `device` is the paired device's name, which remote access fills in, here and below. */
+  answerDashboardItem(input: import("./dashboard").DashboardAnswerInput, device?: string): Promise<import("./dashboard").DashboardResult>;
+  /** Keeps choices made for now. One result for each, in order. */
+  keepDashboardItems(input: import("./dashboard").DashboardKeepInput, device?: string): Promise<import("./dashboard").DashboardResult[]>;
+  /** Asks the agent something about its question, which stays unanswered. */
+  askBackDashboardItem(input: import("./dashboard").DashboardAskBackInput, device?: string): Promise<import("./dashboard").DashboardResult>;
+  /** Tries again to send an answer that couldn't be (AnswerDelivery "unsent"). */
+  resendDashboardAnswer(answerId: string): Promise<import("./dashboard").DashboardItem>;
+  /** Puts an item or PR on hold, or brings it back. `target` comes from holdTarget. */
+  holdOnDashboard(target: string, held: boolean, note?: string): Promise<void>;
+  /** Puts away an outcome, suggestion or ready note. */
+  dismissDashboardItem(id: string): Promise<void>;
+  /** Undoes a close from chat, with the thread's settling, or by dismissDashboardItem. */
+  reopenDashboardItem(id: string): Promise<import("./dashboard").DashboardItem>;
+  /** Starts a thread for a suggestion, or for an answer with no thread left to take it. */
+  startDashboardItem(id: string): Promise<Thread>;
+  /** "Answer later": moves a waiting native question to the dashboard, so its thread carries on. One item for each question in it. */
+  answerQuestionLater(approvalId: string): Promise<import("./dashboard").DashboardItem[]>;
+  /** How the thread's agent asks, or null to follow Settings.questionModes. */
+  setQuestionMode(threadId: string, mode: import("./dashboard").QuestionMode | null): Promise<void>;
   /** An update of the Coding preset that the user hasn't compared with their edited copy, if there is one. */
   getAssistantPresetUpdate(assistantId: string): Promise<PresetUpdate | null>;
   /** Keeps the edited copy, having compared it with this version of the preset (CODING_PRESET_VERSION). */

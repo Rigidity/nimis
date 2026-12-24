@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ApprovalRequest, Project, ProviderUsage, Settings, StoredEvent, TaskCounts, Thread, ThreadQueue } from "@shared/types";
 import type { AssistantTracking } from "@shared/checklist";
+import type { DashboardSnapshot } from "@shared/dashboard";
 import type { PromptTemplate } from "@shared/templates";
 import { taskCount } from "./activity";
 import { timelineSync } from "./mergeEvents";
@@ -337,6 +338,8 @@ export function useBackendState() {
           break; // Open assistant settings cards refresh their own home.
         case "assistant-tracking-changed":
           break; // Per-thread; handled by useAssistantTracking.
+        case "dashboard-changed":
+          break; // Handled by useDashboard.
         case "side-chat-updated":
           break; // Per-thread; handled by the side chat's panel (SideChat.tsx).
         case "remote-access-updated":
@@ -495,6 +498,21 @@ export function useAssistantTracking(threadId: string): AssistantTracking | null
     return () => { sync.cancel(); off(); };
   }, [threadId]);
   return tracking;
+}
+
+/** The dashboard's saved items, read again as they change. Null until it's first read. */
+export function useDashboard(): DashboardSnapshot | null {
+  const [dashboard, setDashboard] = useState<DashboardSnapshot | null>(null);
+  useEffect(() => {
+    const sync = snapshot<DashboardSnapshot | null>(null, setDashboard);
+    const load = () => void sync.load(window.nimis.getDashboard()).catch(showError);
+    const off = window.nimis.onEvent((e) => {
+      if (e.type === "resync" || e.type === "dashboard-changed") load();
+    });
+    load();
+    return () => { sync.cancel(); off(); };
+  }, []);
+  return dashboard;
 }
 
 /** The ids of the sub-agent tasks running right now in a thread's session. */

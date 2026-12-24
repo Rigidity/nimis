@@ -182,8 +182,10 @@ it("takes a hidden thread out of tool calls, answers, errors and references", as
   const { id } = await backend.createThread({ projectId: secret.projectId, prompt: "carry on", title: "Fork", fork: { threadId: secret.id, seq } }, open.id);
   expect(store.getThread(id)!.hideFromComputers).toBe(true);
   backend.setHideFromComputers(id, false);
+  backend.dashboard.setMode(id, "dashboard");
+  expect(store.getThread(id)).toMatchObject({ questionMode: "dashboard", startedByAgent: true });
   const fork = view.thread({ ...store.getThread(id)!, error: `Couldn't reach ${secret.id}.`, watchedThreadIds: [secret.id, open.id] });
-  expect(fork).toMatchObject({ error: HIDDEN_NOTE, forkedFrom: null, parentId: open.id, hideFromComputers: null, watchedThreadIds: [open.id] });
+  expect(fork).toMatchObject({ error: HIDDEN_NOTE, forkedFrom: null, parentId: open.id, hideFromComputers: null, watchedThreadIds: [open.id], questionMode: undefined, startedByAgent: undefined });
   const notes = JSON.stringify(view.events(backend.getEvents(id)));
   expect(JSON.stringify(backend.getEvents(id))).toContain(TITLE);
   expect(notes).toContain("Forked from a thread hidden from this computer.");
