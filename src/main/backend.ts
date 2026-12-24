@@ -132,9 +132,9 @@ import {
   slugify,
   unpushedCommits,
   wordSlug,
-  workAtRisk,
   type WorktreeEntry,
 } from "./git";
+import { removalRisk } from "./hiddenWork";
 import { measureFolder } from "./disk";
 import { bucket, type DataDirSize, measureDataDir, SizeCache, storageSize, worktreeFolders } from "./storage";
 import { addSizes, NO_SIZE } from "@shared/storageSize";
@@ -2062,7 +2062,7 @@ export class Backend {
       if (usedByOthers(w.path, null, this.protectedPaths())) continue;
       let branchKept: boolean;
       if (existsSync(w.path)) {
-        const risk = await workAtRisk(w.path);
+        const risk = await removalRisk(w.path);
         if (risk) throw new Error(`the worktree ${w.path} it had started creating wasn't removed because ${risk}.`);
         ({ branchKept } = await removeWorktree(project.path, w.path, w.branch, forkStart(thread, true)));
       } else {
@@ -3496,7 +3496,7 @@ export class Backend {
       project: this.store.getProject(projectId)?.name ?? null,
       worktree: worktreePath && existsSync(worktreePath) ? {
         path: worktreePath,
-        atRisk: await workAtRisk(worktreePath).catch(err => `Nimis couldn't check it for uncommitted work (${errorMessage(err)})`),
+        atRisk: await removalRisk(worktreePath).catch(err => `Nimis couldn't check it for uncommitted work (${errorMessage(err)})`),
       } : null,
     }));
     // Answered while the folders were checked.
@@ -8022,7 +8022,7 @@ export class Backend {
    */
   private async stopAndRemoveWorktree(thread: Thread, remove: { repo: string; worktreePath: string } | null): Promise<{ branch: string | null; branchKept: boolean }> {
     const refuseIfAtRisk = async () => {
-      const risk = remove && (await workAtRisk(remove.worktreePath));
+      const risk = remove && (await removalRisk(remove.worktreePath));
       if (risk) throw new ThreadKeptError(`The worktree wasn't removed because ${risk}.`);
     };
     await refuseIfAtRisk();
@@ -8192,7 +8192,7 @@ export class Backend {
       const [atRisk, unpushed] = missing
         ? [null, null]
         : await Promise.all([
-            workAtRisk(entry.path).catch((err) => `Nimis couldn't check it for uncommitted work (${errorMessage(err)})`),
+            removalRisk(entry.path).catch((err) => `Nimis couldn't check it for uncommitted work (${errorMessage(err)})`),
             unpushedCommits(entry.path).catch(() => null),
           ]);
       return {
@@ -8354,7 +8354,7 @@ export class Backend {
     const key = diskPathKey(entry.path);
     this.removingOrphans.add(key);
     try {
-      const risk = await workAtRisk(entry.path);
+      const risk = await removalRisk(entry.path);
       if (risk) throw new Error(`It wasn't removed because ${risk}.`);
       const { branchKept } = await removeWorktree(project.path, entry.path, entry.branch);
       return { keptBranch: branchKept ? entry.branch : null };

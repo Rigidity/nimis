@@ -1,0 +1,231 @@
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { commit, makeClone, makeProject, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
+import { workAtRisk } from "./git";
+import { removalRisk } from "./hiddenWork";
+
+/** A thread's worktree of a project whose .gitignore covers node_modules, out, .env and .claude/worktrees. */
+function worktree() {
+  const dir = realpathSync(tempDir());
+  const repo = makeRepo(join(dir, "repo"));
+  commit(repo, "config.local", "shared\n");
+  commit(repo, ".gitignore", "node_modules/\nout/\n.env\n.claude/worktrees/\n");
+  const path = join(dir, "wt");
+  sh(repo, "worktree", "add", "-q", "-b", "test/thread", path);
+  return { dir, repo, path };
+}
+
+function write(path: string, text = "x\n"): string {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+  return path;
+}
+
+/** What only removalRisk sees. */
+async function hidden(path: string): Promise<string | null> {
+  expect(await workAtRisk(path)).toBeNull();
+  return removalRisk(path);
+}
+
+describe("removalRisk", () => {
+  it("sees nothing in an ordinary worktree, with packages, builds, caches and an .env", async () => {
+    const { path } = worktree();
+    write(join(path, ".env"));
+    write(join(path, "out/report.md"));
+    // Installed from Git, so a repository of its own.
+    makeRepo(join(path, "node_modules/from-git"));
+    makeRepo(join(path, "app/node_modules/from-git"));
+    write(join(path, "out/build/CACHEDIR.TAG"));
+    makeRepo(join(path, "out/build/dep"));
+    // Python writes this .gitignore in an environment, and pytest in its cache.
+    write(join(path, "env/pyvenv.cfg"));
+    write(join(path, "env/lib/site.py"));
+    write(join(path, "env/.gitignore"), "*\n");
+    write(join(path, ".pytest_cache/CACHEDIR.TAG"));
+    write(join(path, ".pytest_cache/.gitignore"), "*\n");
+    write(join(path, "empty/.gitignore"), "*\n");
+    expect(await hidden(path)).toBeNull();
+  });
+
+  it.each(["--assume-unchanged", "--skip-worktree"])("sees an edit to a file marked %s", async (mark) => {
+    const { path } = worktree();
+    sh(path, "update-index", mark, "config.local");
+    expect(await hidden(path)).toBeNull();
+    const index = readFileSync(sh(path, "rev-parse", "--path-format=absolute", "--git-path", "index"));
+    write(join(path, "config.local"), "mine\n");
+    expect(await hidden(path)).toMatch(/changes to config\.local, which git was told not to look at/);
+    // Looking leaves the marks alone.
+    expect(readFileSync(sh(path, "rev-parse", "--path-format=absolute", "--git-path", "index"))).toEqual(index);
+  });
+
+  it("doesn't take files a sparse checkout leaves out for deleted ones", async () => {
+    const { path } = worktree();
+    sh(path, "sparse-checkout", "set", "--no-cone", "/README.md");
+    expect(existsSync(join(path, "config.local"))).toBe(false);
+    expect(await hidden(path)).toBeNull();
+  });
+
+  it.each(["*\n", "plan.md\n.gitignore\n"])("sees files that only an untracked .gitignore hides (%j)", async (rules) => {
+    const { path } = worktree();
+    write(join(path, "notes/plan.md"));
+    write(join(path, "notes/.gitignore"), rules);
+    expect(await hidden(path)).toMatch(/only an untracked notes\/\.gitignore hides/);
+  });
+
+  it("counts ignored folders it has too many of to look through as work, less packages and caches", async () => {
+    const { path } = worktree();
+    write(join(path, "node_modules/a/b/c"));
+    write(join(path, "out/a/b"));
+    expect(await removalRisk(path, 2)).toBeNull();
+    write(join(path, "out/c/d"));
+    expect(await removalRisk(path, 2)).toMatch(/too many ignored folders/);
+  });
+
+  it("goes by a .gitignore of the project in a folder", async () => {
+    const { path } = worktree();
+    write(join(path, "notes/plan.md"));
+    write(join(path, "notes/.gitignore"), "*\n");
+    sh(path, "add", "-f", "notes/.gitignore");
+    sh(path, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "Ignore notes");
+    expect(await hidden(path)).toBeNull();
+  });
+
+  describe("another repository in an ignored folder", () => {
+    /** A clone in out/lib, with everything pushed. */
+    function nested() {
+      const { dir, path } = worktree();
+      const { clone } = makeClone(join(dir, "library"));
+      mkdirSync(join(path, "out"));
+      const lib = join(path, "out/lib");
+      renameSync(clone, lib);
+      return { path, lib };
+    }
+
+    it("is fine while everything in it is pushed", async () => {
+      const { path, lib } = nested();
+      sh(lib, "tag", "v1");
+      expect(await hidden(path)).toBeNull();
+      // Also on a commit the remote has.
+      sh(lib, "checkout", "-q", "--detach");
+      expect(await hidden(path)).toBeNull();
+    });
+
+    it.each<[string, RegExp, (lib: string) => void]>([
+      ["a commit on a branch", /aren't pushed/, (lib) => commit(lib, "w.txt", "w\n")],
+      ["a commit on a branch that isn't checked out", /aren't pushed/, (lib) => {
+        sh(lib, "switch", "-q", "-c", "other");
+        commit(lib, "w.txt", "w\n");
+        sh(lib, "switch", "-q", "main");
+      }],
+      ["a commit on a detached HEAD", /detached HEAD/, (lib) => {
+        sh(lib, "checkout", "-q", "--detach");
+        commit(lib, "w.txt", "w\n");
+      }],
+      ["a changed file", /uncommitted changes/, (lib) => write(join(lib, "README.md"), "mine\n")],
+      ["a new file", /untracked files/, (lib) => write(join(lib, "new.txt"))],
+      ["a stash", /stashed/, (lib) => {
+        write(join(lib, "README.md"), "mine\n");
+        sh(lib, "stash");
+      }],
+      ["no remote", /aren't pushed/, (lib) => sh(lib, "remote", "remove", "origin")],
+    ])("is work with %s", async (_, why, change) => {
+      const { path, lib } = nested();
+      change(lib);
+      const risk = await hidden(path);
+      expect(risk).toMatch(why);
+      expect(risk).toMatch(/^there may be work in out\/lib inside it: /);
+    });
+
+    it("never runs what it configures, and counts as work instead", async () => {
+      const { path, lib } = nested();
+      const ran = join(path, "out/ran");
+      const script = write(join(path, "out/run.sh"), `#!/bin/sh\ntouch '${ran}'\ncat\n`);
+      chmodSync(script, 0o755);
+      sh(lib, "config", "filter.x.clean", script);
+      write(join(lib, ".git/info/attributes"), "* filter=x\n");
+      write(join(lib, "README.md"), "mine\n");
+      expect(await hidden(path)).toMatch(/configuration can run commands/);
+      sh(lib, "config", "--remove-section", "filter.x");
+      sh(lib, "config", "core.fsmonitor", script);
+      expect(await hidden(path)).toMatch(/configuration can run commands/);
+      sh(lib, "config", "--unset", "core.fsmonitor");
+      // A hook git runs whenever it writes an index, a copy of one too.
+      rmSync(join(lib, "README.md"));
+      sh(lib, "checkout", "-q", "README.md");
+      sh(lib, "update-index", "--assume-unchanged", "README.md");
+      renameSync(script, write(join(lib, ".git/hooks/post-index-change")));
+      write(join(lib, "README.md"), "mine\n");
+      expect(await hidden(path)).toMatch(/told not to look at/);
+      expect(existsSync(ran)).toBe(false);
+    });
+
+    it("counts as work when it can't be read", async () => {
+      const { path, lib } = nested();
+      writeFileSync(join(lib, ".git/HEAD"), "broken\n");
+      expect(await hidden(path)).toMatch(/^there may be work in out\/lib inside it: Nimis couldn't check it/);
+      rmSync(join(lib, ".git"), { recursive: true });
+      writeFileSync(join(lib, ".git"), "gitdir: /nowhere/at/all\n");
+      expect(await hidden(path)).toMatch(/^there may be work in out\/lib inside it: Nimis couldn't check it/);
+      // Only something called .git.
+      rmSync(join(lib, ".git"));
+      mkdirSync(join(lib, ".git"));
+      expect(await hidden(path)).toBeNull();
+    });
+  });
+
+  describe("another worktree in an ignored folder", () => {
+    function nested() {
+      const { repo, path } = worktree();
+      const inner = join(path, ".claude/worktrees/agent");
+      sh(path, "worktree", "add", "-q", "-b", "test/agent", inner);
+      return { repo, path, inner };
+    }
+
+    it("is fine while clean, commits on its branch included", async () => {
+      const { path, inner } = nested();
+      expect(await hidden(path)).toBeNull();
+      commit(inner, "w.txt", "w\n");
+      expect(await hidden(path)).toBeNull();
+      // Its folder is gone, though git still lists it.
+      rmSync(inner, { recursive: true });
+      expect(await hidden(path)).toBeNull();
+    });
+
+    it.each<[string, RegExp, (inner: string) => void]>([
+      ["a changed file", /uncommitted changes/, (inner) => write(join(inner, "README.md"), "mine\n")],
+      ["a new file", /untracked files/, (inner) => write(join(inner, "new.txt"))],
+      ["a commit on a detached HEAD", /detached HEAD/, (inner) => {
+        sh(inner, "checkout", "-q", "--detach");
+        commit(inner, "w.txt", "w\n");
+      }],
+      ["a lock", /locked/, (inner) => sh(inner, "worktree", "lock", inner)],
+    ])("is work with %s", async (_, why, change) => {
+      const { path, inner } = nested();
+      change(inner);
+      const risk = await hidden(path);
+      expect(risk).toMatch(why);
+      expect(risk).toMatch(/^there may be work in \.claude\/worktrees\/agent inside it: /);
+    });
+  });
+});
+
+it("keeps a thread whose worktree has work git doesn't show, for a delete, automatic cleanup and disk cleanup alike", async () => {
+  let now = Date.now();
+  const t = await makeProject({ backend: { sweepIntervalMs: 0, now: () => now } });
+  const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
+  await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+  const path = t.thread(thread.id)!.worktreePath!;
+  write(join(path, "notes/plan.md"));
+  write(join(path, "notes/.gitignore"), "*\n");
+  const why = /untracked notes\/\.gitignore/;
+
+  await expect(t.backend.deleteThread(thread.id, true)).rejects.toThrow(why);
+  await t.backend.settleThread(thread.id);
+  expect((await t.backend.listDiskWorktrees()).find((w) => w.thread?.id === thread.id)?.atRisk).toMatch(why);
+  await expect(t.backend.removeDiskWorktree(path)).rejects.toThrow(why);
+  now += 4 * 24 * 3_600_000;
+  await t.backend.sweepSettled();
+  expect(t.thread(thread.id)!.cleanupBlocked).toMatch(why);
+  expect(existsSync(join(path, "notes/plan.md"))).toBe(true);
+});
