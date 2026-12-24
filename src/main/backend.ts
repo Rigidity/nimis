@@ -1,4 +1,4 @@
-import { eventSentAt, sentNote, wakeTimes } from "./agentTime";
+import { eventSentAt, sentNote } from "./agentTime";
 import { followUpEdit, type FollowUp, type RequestedFollowUp } from "./scheduleTools";
 import { isDeepStrictEqual } from "node:util";
 import { eligiblePrimary } from "./managedAccounts";
@@ -25,7 +25,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { editedNames, joinMessage, plainNames, trimMessage } from "@shared/plainNames";
 import type { IssueFilter } from "@shared/issues";
 import { messageRefs } from "@shared/messageRefs";
-import { FORKED_FROM, parseSenderNote, WATCHER_ANSWER, WATCHER_DENIAL, withSenderNote } from "@shared/threadRefs";
+import { FORKED_FROM, parseSenderNote, withSenderNote } from "@shared/threadRefs";
 import { GITHUB_URL_TARGET } from "@shared/links";
 import {
   type ApprovalRequest,
@@ -99,7 +99,7 @@ import {
 import { forkPoints } from "@shared/forks";
 import { FRESH_CODEX_KEY, GOAL_WORKER_NOTICE_KEY, publicLink, RETIRED_WORKERS_KEY, type QueuedOrigin, type StoredQueuedMessage, type Store, type ThreadWatch } from "./db";
 import type { WakeRequest, WakeResult } from "./wake";
-import { MAX_TIMER_MS, sameRepository, scheduleDirectory, Scheduler } from "./schedules";
+import { sameRepository, scheduleDirectory, Scheduler } from "./schedules";
 import { type UpdateItem, updateRef, AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesActive, updatesQuiet } from "./proactive";
 import { reviewKey, type ReviewRequest, type ReviewList, turnOf } from "@shared/types";
 import { READING_TOOLS, TurnSnapshots } from "./turnSnapshots";
@@ -132,7 +132,6 @@ import {
   resolveBaseRef,
   runSetupScript,
   slugify,
-  unchangedWorker,
   unpushedCommits,
   wordSlug,
   workAtRisk,
@@ -144,6 +143,8 @@ import { addSizes, NO_SIZE } from "@shared/storageSize";
 import { mapLimit } from "@shared/mapLimit";
 import { signsBuild } from "@shared/packageSeal";
 import {
+  DONE_STATES,
+  OPEN_STATES,
   type Detection,
   findJiraSite,
   type FoundLink,
@@ -187,7 +188,7 @@ import { briefingContext, withoutBriefingContext } from "./briefing";
 import { ASSISTANT_UNWATCHED, WATCH_CIRCLE, newsEvent, watchReport, type WatchEvent, type WatchNews } from "./watches";
 import { beadSetup, initializeBeads } from "./beadSetup";
 import { Beads, beadEdit, taskDigest, type BeadChange } from "./beads";
-import { COMPLETE_WORKER_TOOL, isScheduleMutation, nimisMcp, RELAUNCH_TOOL } from "./mcp";
+import { COMPLETE_WORKER_TOOL, nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import { rolePrompt, templatesFor, type PromptTemplate, type TemplateInput } from "@shared/templates";
 import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, type ProviderUsage, SESSION_OUTLIVED_QUIT, type TaskEvent, type TaskType, MIN_VIEWPORT_WIDTH } from "@shared/types";
@@ -201,12 +202,15 @@ import type { OutcomeReport } from "./prOutcomes";
 import type { PrOutcome } from "@shared/prOutcomes";
 import { THEME_IMAGES_DIR, ThemeImages } from "./themeImages";
 import { agentInput, BASE64, saveAttachments, withAttachments } from "./attachments";
+import { type ApprovalHost, Approvals, type AssistantProposal } from "./approvals";
+import { Settling, type SettlingHost } from "./settling";
+import { SNOOZED_BY_UPDATES, Snoozing, type SnoozingHost } from "./snoozing";
+import { type RemoteLead, type WorkerReviewHost, WorkerReviews } from "./workerReviews";
 import { ChangeTracker } from "./changes";
 import type { AttentionReason, BranchPr, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, PresetUpdate, PrivateThreads, PrStatus, ProviderStatus, ProviderSwitch, ProviderSwitchPreview, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, TurnChanges, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
-import { answers as formAnswers, watcherForm, type Form, type Reply as FormReply } from "@shared/elicitation";
-import { checkAnswers, DISMISSED_BY_THREAD, QUESTION_TOOL, questionsIn, type QuestionAnswers } from "@shared/questions";
-import { type AgentEvent, type AgentRecord, type AgentRunner, type ApprovalDecision, deferredRunner, type PlanUsageReport, type RunnerFactory, type RunnerHooks, type SafetyCheck, type TranscriptReader, type UserOnly } from "./runner";
+import { watcherForm } from "@shared/elicitation";
+import { type AgentEvent, type AgentRecord, type AgentRunner, deferredRunner, type PlanUsageReport, type RunnerFactory, type RunnerHooks, type TranscriptReader } from "./runner";
 import { askSide, createRunner as providerRunner, forkSessionAt, ProviderTitler, readTranscript } from "./providers";
 import { type SideAsker, type SideChatHost, SideChats } from "./sideChat";
 import { type UsageReader, UsageRefresher } from "./usageRefresh";
@@ -425,7 +429,6 @@ function coversFollowUp(events: readonly WatchEvent[]): boolean {
 
 class WorkerBusy extends Error {}
 
-type RemoteLead = { device: string; permissionMode: PermissionMode };
 type PrRoute = {
   paired?: { device: string; key: string };
   parent: string;
@@ -440,9 +443,6 @@ type PrRoute = {
   /** Set when the user asked `parent` to follow another thread's worker (watch_thread's userRequested). */
   requested?: true;
 };
-
-const OPEN_STATES = new Set<string | null>(["open", "draft"]);
-const DONE_STATES = new Set<string | null>(["merged", "closed"]);
 
 function legacyPrReport(text: string, direct: boolean, attachments?: readonly unknown[]): boolean {
   return !direct && !attachments?.length && /^From [Nn]imis: (?:Checks failed on |New review comments on )?PR [\w.-]+\/[\w.-]+#\d+/.test(text);
@@ -631,8 +631,6 @@ function checkSnoozeMinutes(value: unknown): number[] {
 
 /** How long Commit & PR waits for the utility model's text. */
 const COMMIT_PR_WAIT_MS = 90_000;
-/** Before a thread's id: whether the snooze it's in (or was last) came of a GitHub update (see Backend.fromUpdates). */
-const SNOOZED_BY_UPDATES = "snoozedByUpdates:";
 /** The longest an alert about the assistant's reply waits for its written headline, before showing the one by rule. */
 const HEADLINE_WAIT_MS = 3_000;
 /** The longest Settings.commitInstructions may be, so they stay a small part of the utility model's input. */
@@ -731,28 +729,6 @@ function anyActive(tasks: Map<string, Task> | null | undefined): boolean {
   return [...(tasks?.values() ?? [])].some((t) => t.active);
 }
 
-
-interface AssistantProposal {
-  release: () => void;
-  review: () => AssistantSettingsPreview;
-  apply: (text: string, creationName?: string) => void | Promise<void> | { cleanup: Promise<void> };
-  applying?: boolean;
-  profile?: boolean;
-  /** A browser profile switch, which paired devices can cancel but not review or apply. */
-  browserProfile?: boolean;
-  reviewed: boolean;
-}
-
-interface PendingApproval {
-  form?: Form;
-  assistantProposal?: AssistantProposal;
-  request: ApprovalRequest;
-  resolve: (result: ApprovalDecision) => void;
-  /** Which of Claude Code's safety checks asked, if one did. */
-  safetyCheck: SafetyCheck | null;
-  /** Only the user should allow it, or only on their request (see RunnerHooks.requestApproval). */
-  userOnly: UserOnly;
-}
 
 /** Where setUpWorktree starts. */
 type SetupStart =
@@ -1069,7 +1045,10 @@ export class Backend {
 
   private runners = new Map<string, AgentRunner>();
   private deferredCatalogs = new WeakSet<AgentRunner>();
-  private approvals = new Map<string, PendingApproval>();
+  private approvals: Approvals;
+  private settling: Settling;
+  private snoozing: Snoozing;
+  private workerReviews: WorkerReviews;
   private setups = new Map<string, Setup>();
   /** Text of the content block each thread is currently streaming, and how much of it the UI was sent. */
   private partials = new Map<string, { text: string; sent: string; quiet: boolean }>();
@@ -1176,8 +1155,6 @@ export class Backend {
   /** The sweep in progress, if any; sweeps never overlap. */
   private sweeping: Promise<void> | null = null;
   private sweepTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Fires when the next snoozed thread is due back (see scheduleWake). */
-  private wakeTimer: ReturnType<typeof setTimeout> | null = null;
   /**
    * Threads cut off mid-turn by the last quit, or whose background tasks it ended, that are waiting to
    * be resumed, or being resumed: `held` are the messages sent to each meanwhile, which the resume
@@ -1252,8 +1229,6 @@ export class Backend {
   private githubRepoLookups = new Map<string, Promise<string | null>>();
   /** Tool calls that may show a link once their result arrives (see mayLink), by thread and tool-use id. */
   private linkCalls = new Map<string, Map<string, ToolCall>>();
-  /** Threads whose agent settled them through nimis's tools: they're settled once their turn ends (see settleWhenTurnEnds). */
-  private settleAfterTurn = new Set<string>();
   /** First message carrying continuity, awaiting acknowledgement. */
   private continuityMessage = new Map<string, string>();
   private rotation?: { id: string; controller: AbortController };
@@ -1318,17 +1293,6 @@ export class Backend {
    * one merged, say): they know better than the answer, which is from before.
    */
   private changedDuringCheck: Set<string> | null = null;
-  /**
-   * Threads one of whose PRs was seen being merged or closed, waiting to be settled (see autoSettle):
-   * usually just until their turn ends.
-   */
-  private settleWaiting = new Set<string>();
-  private settleOnWake = new Set<string>();
-
-  private clearSettlement(threadId: string): void {
-    this.settleWaiting.delete(threadId);
-    if (this.settleOnWake.delete(threadId)) this.store.setSetting("settleOnWake", [...this.settleOnWake]);
-  }
   /**
    * Threads whose last turn the user stopped, or that was cut off (by nimis quitting, say). Like one that failed (its
    * status is "error"), such a thread needs a look, so it isn't settled on its own until a turn ends
@@ -1400,6 +1364,10 @@ export class Backend {
     private options: BackendOptions = {},
   ) {
     this.emit = event => emit(event.type === "thread-updated" ? { ...event, thread: this.withActiveSettings(event.thread) } : event);
+    this.approvals = new Approvals(store, this.approvalHost());
+    this.settling = new Settling(store, this.settlingHost());
+    this.snoozing = new Snoozing(store, this.snoozingHost());
+    this.workerReviews = new WorkerReviews(store, this.workerReviewHost());
     this.desktopView = new DesktopView(store);
     this.desktops = new Desktops(this, store, options.desktopUpdates, options.desktopLoopback, this.emit);
     this.integrations = new AssistantIntegrations(store, this, id =>
@@ -1482,9 +1450,8 @@ export class Backend {
     for (const [id, note] of this.queuedWatches) {
       if (note.omit) this.releaseWatchNote(store.getQueued(id)!, note);
     }
-    this.settleOnWake = new Set(store.getValue<string[]>("settleOnWake") ?? []);
-    for (const id of this.settleOnWake) {
-      if (store.getThread(id)?.snoozedUntil === null) this.resumingNews.add(id);
+    for (const id of this.settling.settlingOnWake) {
+      if (store.getThread(id)?.snoozedUntil === null) this.snoozing.rejoin(id);
     }
     this.heldConflictAlerts = new Map(store.getValue<[string, string][]>("heldConflictAlerts") ?? []);
     this.untoldSince = new Map(store.getValue<[string, PrStatus][]>("untoldPr") ?? []);
@@ -1508,7 +1475,7 @@ export class Backend {
         this.pruneQueuedNews(watcher.threadId, home.id, false);
       }
     }
-    for (const row of this.heldNews) if (!this.sleeping(row)) this.resumingNews.add(row.worker);
+    for (const row of this.heldNews) if (!this.sleeping(row)) this.snoozing.rejoin(row.worker);
     this.startupQueues = new Set(store.threadsWithQueue());
     for (const id of new Set([...this.startupQueues, ...this.heldNews.map(r => r.watcher)])) {
       const thread = store.getThread(id);
@@ -1791,7 +1758,7 @@ export class Backend {
     // After the attention checks the cut-offs above queued (see launching).
     queueMicrotask(() => {
       this.launching = false;
-      this.resumeNews();
+      this.snoozing.resumeNews();
     });
   }
 
@@ -1812,7 +1779,7 @@ export class Backend {
   private cutOff(threadId: string, text: string, keep: string[] = []): void {
     this.endTurnWithError(threadId, text, keep);
     // A turn a quit cut off, and that wasn't resumed, never finished: like a stopped one, it needs a
-    // look before the thread settles on its own (see autoSettle).
+    // look before the thread settles on its own (see Settling.autoSettle).
     this.lastTurnStopped.add(threadId);
     // A thread already in error (a delete that went partway, say) says so rather than looking ready.
     const before = this.store.getThread(threadId);
@@ -2871,7 +2838,7 @@ export class Backend {
     signal.throwIfAborted();
     const bypass = this.mustThread(self).permissionMode === "bypassPermissions";
     // @prompt Another assistant settings proposal pending
-    if (!bypass && [...this.approvals.values()].some(a => a.assistantProposal)) throw new Error("Another assistant settings proposal is waiting for the user. Tell them they can approve or cancel it in Nimis on the computer running it or from a paired phone, then stop. Don't retry until they've decided.");
+    if (!bypass && this.approvals.hasAssistantProposal()) throw new Error("Another assistant settings proposal is waiting for the user. Tell them they can approve or cancel it in Nimis on the computer running it or from a paired phone, then stop. Don't retry until they've decided.");
     // @endprompt
     let proposal: AssistantProposal;
     if (change.action === "create" && primaryId === null) proposal = this.creationProposal(self, change);
@@ -2926,9 +2893,9 @@ export class Backend {
    * whether it's a browser profile switch, which stays on the Mac. Undefined once it's gone.
    */
   remoteProposal(id: string): { threadId: string; browserProfile: boolean } | undefined {
-    const pending = this.approvals.get(id);
-    if (!pending?.assistantProposal && !pending?.request.roleProposal) return undefined;
-    return { threadId: pending.request.threadId, browserProfile: !!pending.assistantProposal?.browserProfile };
+    const request = this.approvals.get(id);
+    if (!request?.assistantProposal && !request?.roleProposal) return undefined;
+    return { threadId: request.threadId, browserProfile: !!this.approvals.assistantProposal(id)?.browserProfile };
   }
 
   private checkFollowUpWorkspace(owner: Thread, target?: Thread | null) {
@@ -3240,7 +3207,7 @@ export class Backend {
   }
 
   reviewAssistantSettings(id: string) {
-    const proposal = this.approvals.get(id)?.assistantProposal;
+    const proposal = this.approvals.assistantProposal(id);
     if (!proposal) throw new Error("This proposal is no longer pending.");
     const preview = proposal.review();
     proposal.reviewed = true;
@@ -3248,22 +3215,22 @@ export class Backend {
   }
 
   cancelAssistantSettings(id: string) {
-    const proposal = this.approvals.get(id)?.assistantProposal;
+    const proposal = this.approvals.assistantProposal(id);
     if (!proposal) throw new Error("This proposal is no longer pending.");
     if (proposal.profile && proposal.applying) throw new Error("The approved change is already being applied.");
-    this.settleApproval(id, false, undefined, true);
+    this.approvals.settle(id, false, undefined, true);
   }
 
   approveAssistantSettings(id: string, text: string, creationName?: string) {
-    const proposal = this.approvals.get(id)?.assistantProposal;
+    const proposal = this.approvals.assistantProposal(id);
     if (!proposal?.reviewed || proposal.applying) throw new Error("No reviewed proposal pending.");
     const saving = proposal.apply(text, creationName);
     if (saving && !("cleanup" in saving)) {
       proposal.applying = true;
-      return saving.then(() => this.settleApproval(id, true, undefined, true)).finally(() => { proposal.applying = false; });
+      return saving.then(() => this.approvals.settle(id, true, undefined, true)).finally(() => { proposal.applying = false; });
     }
     // Cleanup can still warn the local user, but the setting is already committed.
-    this.settleApproval(id, true, undefined, true);
+    this.approvals.settle(id, true, undefined, true);
     return saving?.cleanup;
   }
 
@@ -3308,13 +3275,13 @@ export class Backend {
   }
 
   approveWorkerRole(id: string, draft: TemplateInput): void {
-    const request = this.approvals.get(id)?.request;
+    const request = this.approvals.get(id);
     if (!request?.roleProposal) throw new Error("This proposal is no longer pending.");
     const { replace, draft: original } = request.roleProposal;
     const current = this.checkRoleProposal(request.threadId, draft, replace?.id, original);
     if (current?.updatedAt !== replace?.updatedAt) throw new Error("Role changed. Cancel and request a fresh proposal.");
     this.saveRole(draft, current, original.text);
-    this.settleApproval(id, true, undefined, true);
+    this.approvals.settle(id, true, undefined, true);
   }
 
   private saveRole({ plainNames: marks, ...draft }: TemplateInput, current?: PromptTemplate, proposed = draft.text) {
@@ -3351,7 +3318,7 @@ export class Backend {
 
   /** A worker that delegated, here or on a paired desktop, has dependencies. */
   delegated(self: string) {
-    this.assignments.delete(self);
+    this.workerReviews.endAssignment(self);
   }
 
   private checkDelegator(id: string) {
@@ -3873,7 +3840,7 @@ export class Backend {
     if (fromThread) this.delegated(fromThread);
     if (request?.pairedDevice) this.store.setSetting("pairedLead:" + id, { device: request.pairedDevice, owner: lead });
     if ((fromThread || request?.pairedDevice) && !recheckSchedule && !fork && workspace === "worktree") {
-      this.assignments.set(id, {});
+      this.workerReviews.assign(id);
     }
     if (holdsPrWork(assignment)) this.store.holdConflictLinks(id);
     // Links the creator gave take the place of what detection would find in the prompt.
@@ -5088,8 +5055,7 @@ export class Backend {
       }
       // Thread.branch follows checkout changes. Remember the allocation separately
       // for the life of this assignment, before any setup script can switch it.
-      const assignment = this.assignments.get(thread.id);
-      if (assignment) assignment.branch ??= branch;
+      this.workerReviews.allocated(thread.id, branch);
       this.update(thread.id, { worktreePath, branch, cwd: worktreePath, status: "setting-up" });
       // A failed binding leaves the schedule unable to dispatch. It must not
       // abort the independent worktree setup being watched.
@@ -5308,11 +5274,11 @@ export class Backend {
     if (!how.watch && !how.direct && !how.note) this.prInput(threadId, trimmed, { direct: how.fromUser });
     // Writing to a settled thread means you're back on it, and to one about to settle, that it isn't
     // done, even if the message waits in the queue.
-    this.cancelSettleAfterTurn(threadId);
+    this.settling.cancelAfterTurn(threadId);
     if (thread.settledAt !== null) this.unsettleThread(threadId);
     if (thread.snoozedUntil !== null && how.unsnooze) {
-      this.wake(thread, false, true);
-      this.scheduleWake();
+      this.snoozing.wake(thread, false, true);
+      this.snoozing.schedule();
     }
     // Whatever it is waits for the user, who may not have seen yet that the files are from two turns.
     const stuck = this.rollbacks.stuck(threadId);
@@ -5519,7 +5485,7 @@ export class Backend {
     if (blocked) throw new Error(`Not sent. ${blocked} A one-turn usage override needs an idle, awake thread with an empty queue.`);
     this.checkCanSend(target);
     this.prInput(threadId, text, {});
-    this.cancelSettleAfterTurn(threadId);
+    this.settling.cancelAfterTurn(threadId);
     this.sendNow(threadId, text, [], { delegatedBy: self, source: `Message from thread ${self}. One turn requested despite the usage stop.`, overrideUsageStop: true });
     return "Sent with a one-turn usage stop override. Settings unchanged.";
   }
@@ -6262,7 +6228,7 @@ export class Backend {
             const reply = await desktop(signal);
             return current() && reply ? reply : { action: "cancel" };
           }
-          const reply = await this.askServerForm(threadId, shared, signal, desktop);
+          const reply = await this.approvals.askServerForm(threadId, shared, signal, desktop);
           return current() ? reply : { action: "cancel" };
         },
         codexChildren: sessionId => this.store.codexChildren(threadId, sessionId),
@@ -6601,7 +6567,7 @@ export class Backend {
     }
     const rotating = record.kind === "turn-end" && own && record.ok && record.context
       && !this.compacting.has(threadId) && !this.handoffs.has(threadId);
-    const reporting = record.kind === "turn-end" && own && this.workerReviews.size > 0;
+    const reporting = record.kind === "turn-end" && own && this.workerReviews.hasReviews;
     const messages = reporting && this.pending.get(threadId);
     const reportTurn = messages && messages.length === 1 ? messages[0].uuid : undefined;
     // Before it, as the next turn may start with it.
@@ -6650,14 +6616,11 @@ export class Backend {
     if (record.kind === "turn-end") {
       const waiting = this.pending.has(threadId) || this.store.listQueue(threadId).length > 0;
       if (reporting) {
-        this.finishWorkerReviews(threadId, !waiting && record.ok ? reportTurn : undefined, stored?.seq);
+        this.workerReviews.finishReviews(threadId, !waiting && record.ok ? reportTurn : undefined, stored?.seq);
       }
       // The agent settled its own thread during this turn. A failed turn, or a message waiting for the
       // next one (sent to the session or still queued), means it isn't done after all.
-      if (this.settleAfterTurn.delete(threadId) && !waiting && record.ok && !this.pendingSettlementWork(this.mustThread(threadId), true)) {
-        this.settleQuietly(threadId);
-        return;
-      }
+      if (this.settling.turnEnded(threadId, !waiting && record.ok)) return;
       // The turn updating the assistant's notes for its new session ended (see startNewSession).
       const handoff = this.handoffs.get(threadId);
       if (handoff?.noteUuid && !record.agent && record.answers?.includes(handoff.noteUuid)) {
@@ -6690,9 +6653,7 @@ export class Backend {
   /** A turn ended: what it answered, what it cost, and where the thread stands now. Runs before the turn-end is stored. */
   private onTurnEnd(threadId: string, end: Extract<AgentRecord, { kind: "turn-end" }>, deferInterrupt: boolean): void {
     // A later turn must not revive a pending configuration change.
-    for (const [id, { request }] of this.approvals) {
-      if (request.threadId === threadId && (request.roleProposal || request.assistantProposal)) this.settleApproval(id, false, "Turn ended.", false);
-    }
+    this.approvals.endProposals(threadId);
     if (end.answers !== undefined) this.stampsUuids.add(threadId);
     this.clearOwnTurnWait(threadId);
     // A report turn stopped before its first output arrived (see stoppedWaits) ends here.
@@ -7186,7 +7147,7 @@ export class Backend {
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
     this.pauseQueue(threadId, QUEUE_PAUSED.stopped, fromThread);
     // Stopped by hand, the thread isn't done; it shouldn't settle when the turn ends.
-    this.cancelSettleAfterTurn(threadId);
+    this.settling.cancelAfterTurn(threadId);
     // The report turn hasn't begun: the thread stops working now rather than once it would have ended.
     // Its request may already be on its way, so the session is interrupted too, and a report turn that
     // begins within the wait is stopped as it begins.
@@ -7655,40 +7616,61 @@ export class Backend {
     return true;
   }
 
-  // Settling
+  // Settling (see settling.ts)
+
+  private settlingHost(): SettlingHost {
+    return {
+      thread: (id) => this.mustThread(id),
+      settings: () => this.getSettings(),
+      schedules: () => this.listSchedules(),
+      now: () => this.now(),
+      deleting: (id) => this.deleting.has(id),
+      freeing: (id) => this.freeing.has(id),
+      hasRunner: (id) => this.runners.has(id),
+      activeWork: (thread, self) => this.activeWork(thread, self),
+      atWork: ({ id, status }) => isBusy(status) || this.pending.has(id) || this.hasActiveTasks(id) || this.hasPendingApproval(id),
+      justStopped: (id) => this.attentionChecks.has(id),
+      turnStopped: (id) => this.lastTurnStopped.has(id),
+      hasActiveDelegation: (id) => this.scheduler.hasActiveDelegation(id),
+      awaitingNews: (id) => this.watchNews.has(id) || this.heldNews.some(row => row.watcher === id),
+      undelivered: (id) => this.undeliveredNews(id),
+      followUps: () => this.prRoutes,
+      desktops: () => this.desktops,
+      update: (id, patch) => this.update(id, patch),
+      appendEvent: (id, event) => void this.appendEvent(id, event),
+      ending: ({ id, status }, fromThread) => {
+        this.workerReviews.forget(id);
+        this.noteStoppedBy(id, fromThread);
+        // Work it's doing now is cut short, not finished: that's what its watchers hear.
+        if (isBusy(status) || this.hasActiveTasks(id)) this.cutShort.add(id);
+        this.cancelTitling(id);
+        this.cleanupTried.delete(id);
+      },
+      cutOffResume: (id) => {
+        if (!this.resumes.has(id)) return;
+        // Settled before its session was resumed: it's done, so it isn't resumed, nor are messages held for it sent.
+        const quit = this.quitNote(id);
+        this.dropResume(id);
+        this.cutOff(id, `${quit} It was settled before it resumed.`);
+      },
+      linkChanged: (key) => void this.changedDuringCheck?.add(key),
+      scheduleWake: () => this.snoozing.schedule(),
+      settled: (id) => {
+        this.queuesAwaitingReport.delete(id);
+        this.suspendWatches(id);
+        this.pauseQueue(id, QUEUE_PAUSED.settled);
+      },
+      stopSession: (id) => Promise.all([this.stopRunner(id), this.sideChats.stop(id, "The thread was settled.")]),
+      closeBrowser: (id) => this.closeBrowserQuietly(id),
+      reopening: (thread) => this.reopening(thread),
+    };
+  }
 
   private activeWork(thread: Thread, self = false): boolean {
     const id = thread.id;
     return isSettingUp(thread.status) || (!self && (isBusy(thread.status) || this.pending.has(id))) || this.resumes.has(id)
       || this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.store.listQueue(id).length > 0;
   }
-
-  private outstandingAssignments(thread: Thread): boolean {
-    const id = thread.id;
-    return thread.links.some(l => l.kind === "github-pr" && OPEN_STATES.has(l.state))
-      || this.watchNews.has(id) || this.heldNews.some(row => row.watcher === id)
-      || this.store.watching(id, true).some(({ threadId }) => {
-        const child = this.store.getThread(threadId);
-        return child?.parentId === id && (this.activeWork(child) || this.attentionChecks.has(threadId));
-      })
-      || this.desktops.pairedFollows(id).length > 0
-      || this.scheduler.hasActiveDelegation(id) || this.desktops.scheduleDependsOn(id, "active") || [...this.prRoutes.values()].some(route => route.parent === id);
-  }
-
-  private pendingSettlementWork(thread: Thread, self = false): boolean {
-    return this.activeWork(thread, self) || this.outstandingAssignments(thread);
-  }
-
-  /** Settles a thread, logging a failure rather than rejecting. */
-  private settleQuietly(threadId: string): void {
-    this.settleThread(threadId).catch((err) => console.warn(`[nimis] Couldn't settle thread ${threadId}: ${errorMessage(err)}`));
-  }
-
-  // Only live, directly delegated, single-turn assignments. A restart, follow-up,
-  // explicit settlement or a second turn permanently drops eligibility.
-  private assignments = new Map<string, { branch?: string; end?: number }>();
-  /** `child` is false for another thread's worker, which only the user's request lets `owner` complete. */
-  private workerReviews = new Map<string, { device?: string; confirmed?: boolean; owner: string; turn: string; end: number; token: string; child: boolean; confirmedAfter?: number }>();
 
   private quietForSettlement(id: string): boolean {
     return !this.quitting && !this.deleting.has(id) && !this.freeing.has(id) && !this.resumes.has(id)
@@ -7704,212 +7686,8 @@ export class Backend {
     return lead?.device === device && lead.owner === owner;
   }
 
-  private coordinatorMode(owner: string) {
-    const t = this.getThread(owner);
-    if (t && t.settledAt === null && !this.changingPermissions.has(owner)) return t.permissionMode;
-  }
-
-  /**
-   * A delegated worker that finished its one turn and can be settled once its owner reviewed it. Not
-   * while it's implementing anything still open (a PR, an issue, a ticket whose state isn't known to be
-   * done): that work isn't finished. Nor while it re-reviews a PR on each push, which settling would
-   * stop. Any open PR holds the worker, including review assignments. `anyOwner`, for the user's
-   * request, reaches another thread's worker too: its parent no longer holds it.
-   */
-  private finishedAssignment(owner: string, id: string, anyOwner = false, remote?: RemoteLead) {
-    const assignment = this.assignments.get(id);
-    if (!assignment?.branch || !assignment.end || !this.quietForSettlement(id)) return;
-    const mode = remote?.permissionMode ?? this.coordinatorMode(owner);
-    if (!mode || mode === "plan") return;
-    const t = this.store.getThread(id);
-    if (!t || (!anyOwner && !this.childOf(t, owner, remote?.device)) || !permissionWithin(t.permissionMode, mode) || this.changingPermissions.has(id) || t.status !== "idle" || t.error || t.settledAt !== null || t.snoozedUntil !== null
-      || this.pendingSettlementWork(t) || !autoSettles(t, this.getSettings()) || t.branch !== assignment.branch || !t.worktreePath || t.cwd !== t.worktreePath
-      || t.links.some(l => (l.role === "implementing" && !DONE_STATES.has(l.state)) || l.reviewHead !== undefined)
-      || this.store.watching(id).length || this.desktops.pairedWatching(id).length
-      || this.desktops.otherPairedWatcher(id, owner, remote?.device, anyOwner ? this.store.getValue("pairedLead:" + id) : null)
-      || this.store.watchersOf(id).some(w => w.threadId !== owner && !(anyOwner && w.threadId === t.parentId))
-      || this.listSchedules().some(s => s.threadId === id || s.creatorId === id)) return;
-    return { thread: t, branch: assignment.branch, end: assignment.end };
-  }
-
-  // The competing review may belong to a turn on another Mac. Only that Mac knows
-  // whether the turn is over or its final report is still being verified.
-  async reviewForTool(owner: string, id: string, remote?: RemoteLead & { turn: string }) {
-    const existing = this.workerReviews.get(id);
-    const worker = this.getThread(id);
-    if (existing?.device && worker && (existing.owner !== owner || existing.device !== remote?.device)
-      && (existing.confirmed || !this.childOf(worker, owner, remote?.device))) {
-      const turn = remote?.turn ?? this.reviewTurn(owner);
-      if (!turn || await this.desktops.reviewActive(existing.device, id, existing.token, existing.owner, existing.turn)) return;
-      if (this.workerReviews.get(id) !== existing || (!remote && this.reviewTurn(owner) !== turn)) return;
-      this.workerReviews.delete(id);
-    }
-    return this.reviewWorker(owner, id, remote);
-  }
-
-  /**
-   * A full get_thread offers a review token bound to this finished assignment. Another thread's
-   * finished worker gets one too, which complete_worker accepts only on the user's request.
-   */
-  reviewWorker(owner: string, id: string, remote?: RemoteLead & { turn: string }): string | undefined {
-    const turn = remote?.turn ?? this.reviewTurn(owner);
-    if (!turn) return;
-    const assignment = this.finishedAssignment(owner, id, true, remote);
-    if (!assignment || !this.store.finalReply(id, assignment.end)) return;
-    const child = this.childOf(assignment.thread, owner, remote?.device);
-    // One review per worker: another thread's confirmed completion stands, and its parent's current review outranks the rest.
-    const existing = this.workerReviews.get(id);
-    if (existing && (existing.owner !== owner || existing.device !== remote?.device) && (existing.confirmed || existing.confirmedAfter !== undefined
-      || (!child && (existing.device || this.pending.get(existing.owner)?.[0]?.uuid === existing.turn)))) return;
-    const token = randomUUID();
-    this.workerReviews.set(id, { owner, device: remote?.device, turn, end: assignment.end, token, child });
-    return token;
-  }
-
-  reviewTurn(owner: string) {
-    const pending = this.pending.get(owner);
-    const mode = this.coordinatorMode(owner);
-    if (mode && mode !== "plan" && pending?.length === 1) return pending[0].uuid;
-  }
-
-  // Keep the report boundary on the lead's Mac. The worker's Mac holds the actual review.
-  recordPairedReview(owner: string, id: string, device: string, token: string, turn: string) {
-    if (turn !== this.reviewTurn(owner)) throw new Error("The requesting turn changed during setup.");
-    this.workerReviews.set(id, { owner, turn, device, token, end: 0, child: false,
-      confirmedAfter: this.store.listMessageEvents(owner, 1)[0].seq });
-  }
-
-  /** Returns what the user's request overrode, if anything. */
-  confirmWorker(owner: string, id: string, token: string, userRequested = false, remote?: RemoteLead & { turn: string }): string | undefined {
-    const review = this.workerReviews.get(id);
-    const turn = remote?.turn ?? this.reviewTurn(owner);
-    if (!turn || !review || review.device !== remote?.device || review.owner !== owner || review.token !== token || (!userRequested && turn !== review.turn)
-      || this.finishedAssignment(owner, id, !review.child, remote)?.end !== review.end) {
-      throw new Error("No current review of this completed assignment. Get a fresh completionToken from get_thread in this turn, or leave the worker active. If the user wants it dropped, settle it with settle_thread instead.");
-    }
-    if (!review.child && !userRequested) throw new Error("Another thread delegated this worker. If the user asked you to complete it, pass userRequested; otherwise leave it to its parent.");
-    const overrode = [...(review.child ? [] : ["another thread delegated it"]), ...(turn === review.turn ? [] : ["your review is from an earlier turn"])];
-    review.turn = turn;
-    if (remote) review.confirmed = true;
-    else review.confirmedAfter = this.store.listMessageEvents(owner, 1)[0].seq;
-    return overrode.length ? `Accepted on the user's request although ${overrode.join(" and ")}.` : undefined;
-  }
-
-  private finishWorkerReviews(owner: string, turn: string | undefined, end: number | undefined): void {
-    const reviews = [...this.workerReviews].filter(([, review]) => review.owner === owner && review.confirmedAfter !== undefined);
-    if (!reviews.length) return;
-    for (const [id] of reviews) this.workerReviews.delete(id);
-    if (!turn || !this.quietForSettlement(owner)) return;
-    const report = this.store.finalReply(owner, end);
-    if (!report) return;
-    for (const [id, review] of reviews) {
-      if (review.turn !== turn || review.confirmedAfter === undefined || report <= review.confirmedAfter) continue;
-      const settlement = review.device
-        ? this.desktops.finishReview(review.device, owner, id, review.token, report)
-        : this.settleReviewedWorker(owner, id, report, !review.child);
-      void settlement.catch(() => console.warn(`[nimis] Could not verify settlement for ${id}`));
-    }
-  }
-
-  reportCurrent(owner: string, report: number) {
-    return this.quietForSettlement(owner) && this.getThread(owner)?.status === "idle"
-      && this.store.listMessageEvents(owner, 1)[0]?.seq === report && this.coordinatorMode(owner);
-  }
-
-  async finishPairedReview(owner: string, id: string, remote: RemoteLead, token: string, report: number) {
-    const review = this.workerReviews.get(id);
-    if (!review?.confirmed || review.owner !== owner || review.device !== remote.device || review.token !== token) return;
-    await this.settleReviewedWorker(owner, id, report, !review.child, { ...remote, token });
-  }
-
-  private async settleReviewedWorker(owner: string, id: string, report: number, anyOwner: boolean, remote?: RemoteLead & { token: string }): Promise<void> {
-    const assignment = this.finishedAssignment(owner, id, anyOwner, remote);
-    if (!assignment) return;
-    const { thread, branch, end } = assignment;
-    const repo = this.store.getProject(thread.projectId)?.path;
-    const commit = this.store.turnCommit(id, end);
-    if (!repo || !commit) return;
-    if (remote) {
-      const mode = await this.desktops.checkReport(remote.device, id, remote.token, report);
-      if (!mode || this.workerReviews.get(id)?.token !== remote.token || !this.getThread(id)) return;
-      remote.permissionMode = mode;
-    }
-    // The checkout can change during the network round trip without any thread event.
-    if (!await unchangedWorker(repo, thread.cwd, branch, commit)) return;
-    if (remote ? this.workerReviews.get(id)?.token !== remote.token || !this.getThread(id) : !this.reportCurrent(owner, report)) return;
-    // No await between the final state check and settleThread marking it settled.
-    const current = this.finishedAssignment(owner, id, anyOwner, remote);
-    if (!current || current.branch !== branch || current.thread.cwd !== thread.cwd) return;
-    await this.settleThread(id, owner);
-    console.info(`[nimis] Settled worker ${id} after owner report ${report}`);
-  }
-
-  /**
-   * Marks a thread as done for now. Its session stops (cutting off a running turn and cancelling any
-   * approval), it isn't named again, and automatic cleanup may delete it once it's due. `fromThread`
-   * is the thread whose agent settles it, if one does.
-   */
-  async settleThread(threadId: string, fromThread?: string, userRequested = false): Promise<void> {
-    const thread = this.mustThread(threadId);
-    if (thread.settledAt !== null) return;
-    if (thread.assistant) throw new Error("The assistant doesn't settle: it's there for good.");
-    if (isSettingUp(thread.status)) throw new Error("This thread is still being set up.");
-    if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
-    if (fromThread && !userRequested && this.pendingSettlementWork(thread)) throw new Error("Pending work. Finish it, pass userRequested if the user asked you to settle it, or let the user settle this thread in Nimis.");
-    this.assignments.delete(threadId);
-    this.workerReviews.delete(threadId);
-    this.noteStoppedBy(threadId, fromThread);
-    // Work it's doing now is cut short, not finished: that's what its watchers hear.
-    if (isBusy(thread.status) || this.hasActiveTasks(threadId)) this.cutShort.add(threadId);
-    this.cancelTitling(threadId);
-    this.cleanupTried.delete(threadId);
-    this.clearSettlement(threadId);
-    if (this.resumes.has(threadId)) {
-      // Settled before its session was resumed: it's done, so it isn't resumed, nor are messages held for it sent.
-      const quit = this.quitNote(threadId);
-      this.dropResume(threadId);
-      this.cutOff(threadId, `${quit} It was settled before it resumed.`);
-    }
-    // Discard deferred pushes even if nimis restarts before the thread is taken back.
-    for (const link of thread.links) {
-      if (link.reviewHead === undefined) continue;
-      this.changedDuringCheck?.add(`${threadId} ${link.ref.toLowerCase()}`);
-      this.store.saveLink({ ...link, dismissed: false, reviewHead: "" });
-    }
-    // Settling isn't activity, so the thread keeps its age. A settled thread isn't snoozed: it stays settled.
-    this.update(threadId, { settledAt: this.now(), cleanupBlocked: null, snoozedUntil: null, attentionAt: null, updatedAt: thread.updatedAt });
-    if (thread.snoozedUntil !== null) this.scheduleWake();
-    this.queuesAwaitingReport.delete(threadId);
-    this.suspendWatches(threadId);
-    this.pauseQueue(threadId, QUEUE_PAUSED.settled);
-    await Promise.all([this.stopRunner(threadId), this.sideChats.stop(threadId, "The thread was settled.")]);
-    this.closeBrowserQuietly(threadId);
-  }
-
-  /**
-   * Settles another thread with pending work, for an agent the user asked to settle it. A live turn, approval or background task must be stopped first: settling doesn't cut work
-   * short on an agent's say. Otherwise it settles as the user settling it in Nimis would. PRs, issues
-   * and schedules are never closed or deleted. Returns what was cleared and what was left, to report.
-   */
-  async settleAtUserRequest(threadId: string, fromThread: string): Promise<{ cleared: string[]; left: string[] }> {
-    const thread = this.mustThread(threadId);
-    const id = thread.id;
-    if (thread.settledAt !== null || thread.assistant || isSettingUp(thread.status) || this.deleting.has(id)) {
-      await this.settleThread(id, fromThread);
-      return { cleared: [], left: [] };
-    }
-    if (isBusy(thread.status) || this.pending.has(id) || this.hasActiveTasks(id) || this.hasPendingApproval(id)) {
-      throw new Error("It's working. If the user wants it stopped, interrupt it (interrupt_thread or stop_task) first.");
-    }
-    const schedules = this.listSchedules().filter(s => s.threadId === id || s.creatorId === id);
-    if (schedules.some(s => s.launching)) throw new Error("A schedule is starting work for it. Try again once that run has started.");
-
-    const cleared: string[] = [];
-    const left: string[] = [];
-    // Every line about another thread names its id, which DesktopView goes by.
-    const named = (other: string) => `${this.store.getThread(other)?.title || "Thread"} (${other})`;
-    const count = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
-    // What suspendWatches drops: held and batched updates, and update rows in its queued watch notes.
+  // What suspendWatches drops: held and batched updates, and update rows in its queued watch notes.
+  private undeliveredNews(id: string): number {
     let dropped = this.heldNews.filter(row => row.watcher === id).length
       + [...(this.watchNews.get(id)?.threads.values() ?? [])].reduce((n, items) => n + items.length, 0);
     for (const item of this.store.listQueue(id)) {
@@ -7918,63 +7696,112 @@ export class Backend {
       const omit = new Set(note.omit);
       dropped += note.reports?.filter((report, index) => report.update && !omit.has(index)).length ?? 0;
     }
-    if (dropped) cleared.push(`${count(dropped, "undelivered watch update")} dropped.`);
-    for (const { thread, ref } of this.desktops.pairedFollows(id)) {
-      cleared.push(`${thread}'s follow-up on PR ${ref} for it was cancelled.`);
-    }
-    for (const [worker, route] of this.prRoutes) {
-      if (worker === id) cleared.push(`Its follow-up on PR ${route.ref} was cancelled.`);
-      else if (route.parent === id) cleared.push(`${named(worker)}'s follow-up on PR ${route.ref} for it was cancelled.`);
-    }
-    for (const link of thread.links) {
-      if (DONE_STATES.has(link.state)) continue;
-      const kind = link.kind === "github-pr" ? "PR" : link.kind === "jira" ? "Ticket" : "Issue";
-      left.push(OPEN_STATES.has(link.state) ? `${kind} ${link.ref} is still open.` : `${kind} ${link.ref} (${link.state ?? "state unknown"}) is left as is.`);
-    }
-    for (const { threadId: child } of this.store.watching(id, true)) {
-      const t = this.store.getThread(child);
-      if (t?.parentId === id && (this.activeWork(t) || this.attentionChecks.has(child))) left.push(`Its worker ${named(t.id)} keeps working.`);
-    }
-    for (const s of schedules) {
-      if (s.nextRunAt === null && !s.paused) continue;
-      // Readiness checks pause these when their target or owner is settled; timed runs are skipped or, undelegated, reopen it.
-      const effect = s.paused ? "It's paused."
-        : s.route || s.when.kind === "idle" ? "It pauses at its next check until resumed."
-        : s.creatorId === id ? "Its runs are skipped while its owner is settled."
-        : s.creatorId ? "Its runs are skipped while this thread is settled."
-        : "It reopens this thread when it next runs.";
-      const other = [s.threadId, s.creatorId].find(t => t && t !== id)?.split(":").at(-1);
-      left.push(`Schedule "${s.name}" (${s.id}${other ? `, with thread ${other}` : ""}) is kept. ${effect}`);
-    }
-    if (this.desktops.scheduleDependsOn(id, "active"))
-      left.push("Schedules on paired desktops are kept. While this creator is settled, timed runs are skipped and assistant follow-ups pause at their next check.");
-    const settling = this.settleThread(id, fromThread, true);
-    // Settling pauses what's left of its queue before its first await.
-    const queued = this.store.listQueue(id).length;
-    if (queued) left.unshift(`${count(queued, "queued message")} kept, paused. The user can resume its queue in Nimis, which sends them and unsettles it. Automatic cleanup of settled threads deletes them with the thread.`);
-    await settling;
-    return { cleared, left };
+    return dropped;
   }
 
-  /**
-   * Settles a thread once its current turn ends, for an agent settling its own thread: settling now
-   * would stop the session in the middle of the tool call. A thread that isn't working settles now.
-   * It doesn't settle if the turn fails or is stopped, the session ends, or a message or an unsettle
-   * arrives first.
-   */
-  settleWhenTurnEnds(threadId: string): Promise<void> {
-    const thread = this.mustThread(threadId);
-    if (thread.assistant) return this.settleThread(threadId);
-    if (this.pendingSettlementWork(thread, true)) return Promise.reject(new Error("Pending work. Finish it or let the user settle this thread in Nimis."));
-    if (!isBusy(thread.status) || !this.runners.has(threadId)) return this.settleThread(threadId);
-    this.settleAfterTurn.add(threadId);
-    return Promise.resolve();
+  /** Has the links and watches of a thread being taken back catch up (see SettlingHost.reopening). */
+  private reopening(thread: Thread): () => void {
+    const threadId = thread.id;
+    this.cleanupTried.delete(threadId);
+    this.store.moveThreadToTop(thread.id);
+
+    // Catch up at once, so a PR merged from here on (by the turn a reply starts, say) counts again.
+    const unchecked = thread.links.filter((l) => pollable(l)).map((l) => l.ref.toLowerCase());
+    if (unchecked.length) this.uncheckedSinceSettled.set(threadId, new Set(unchecked));
+    // A watcher can have slept through changes on a worker that remained
+    // active. Suppress only this subscription's first fresh PR observations.
+    this.desktops.reopenPrWatches(threadId);
+    const watched = this.store.watching(threadId, true)
+      .filter(watch => watch.events.some(event => event.startsWith("pr")))
+      .map(watch => watch.threadId);
+    const catchUp = new Map<string, Set<string>>();
+    for (const link of this.store.linksForThreads(watched)) {
+      if (!pollable(link)) continue;
+      const refs = catchUp.get(link.threadId) ?? new Set<string>();
+      refs.add(link.ref.toLowerCase());
+      catchUp.set(link.threadId, refs);
+    }
+    for (const [worker, refs] of catchUp) {
+      const key = worker + ":" + threadId;
+      this.changedDuringCheck?.add(key);
+      this.uncheckedSinceSettled.set(key, refs);
+    }
+    if (unchecked.length || catchUp.size) this.saveWatchBaselines();
+    this.changedDuringCheck?.add(threadId);
+    return () => {
+      this.refreshWatchingAssistant(this.store.watchersOf(threadId));
+      if (unchecked.length) {
+        // Get the linked PRs' state before a reply can merge one. Discovering
+        // branch PRs can wait for the next regular refresh or the end of the turn.
+        void this.refreshLinks(threadId, true);
+      }
+      for (const id of catchUp.keys()) void this.refreshLinks(id);
+    };
   }
 
-  /** Forgets that a thread was to be settled once its turn ends, by its agent or for its merged PRs: it isn't done after all. */
-  private cancelSettleAfterTurn(threadId: string): void {
-    this.settleAfterTurn.delete(threadId);
-    this.clearSettlement(threadId);
+  settleThread(...args: Parameters<Settling["settle"]>) {
+    return this.settling.settle(...args);
+  }
+
+  settleAtUserRequest(...args: Parameters<Settling["settleAtUserRequest"]>) {
+    return this.settling.settleAtUserRequest(...args);
+  }
+
+  settleWhenTurnEnds(...args: Parameters<Settling["settleWhenTurnEnds"]>) {
+    return this.settling.settleWhenTurnEnds(...args);
+  }
+
+  setAutoSettle(...args: Parameters<Settling["setAutoSettle"]>): void {
+    this.settling.setAutoSettle(...args);
+  }
+
+  unsettleThread(...args: Parameters<Settling["unsettle"]>): void {
+    this.settling.unsettle(...args);
+  }
+
+  // Reviewed workers (see workerReviews.ts)
+
+  private workerReviewHost(): WorkerReviewHost {
+    return {
+      getThread: (id) => this.getThread(id),
+      settings: () => this.getSettings(),
+      schedules: () => this.listSchedules(),
+      changingPermissions: (id) => this.changingPermissions.has(id),
+      quiet: (id) => this.quietForSettlement(id),
+      pendingWork: (thread) => this.settling.pendingWork(thread),
+      childOf: (worker, owner, device) => this.childOf(worker, owner, device),
+      turnMessages: (id) => this.pending.get(id),
+      settle: (id, owner) => this.settleThread(id, owner),
+      desktops: () => this.desktops,
+    };
+  }
+
+  reviewForTool(...args: Parameters<WorkerReviews["reviewForTool"]>) {
+    return this.workerReviews.reviewForTool(...args);
+  }
+
+  reviewWorker(...args: Parameters<WorkerReviews["reviewWorker"]>) {
+    return this.workerReviews.reviewWorker(...args);
+  }
+
+  reviewTurn(...args: Parameters<WorkerReviews["reviewTurn"]>) {
+    return this.workerReviews.reviewTurn(...args);
+  }
+
+  recordPairedReview(...args: Parameters<WorkerReviews["recordPairedReview"]>): void {
+    this.workerReviews.recordPairedReview(...args);
+  }
+
+  confirmWorker(...args: Parameters<WorkerReviews["confirmWorker"]>) {
+    return this.workerReviews.confirmWorker(...args);
+  }
+
+  reportCurrent(...args: Parameters<WorkerReviews["reportCurrent"]>) {
+    return this.workerReviews.reportCurrent(...args);
+  }
+
+  finishPairedReview(...args: Parameters<WorkerReviews["finishPairedReview"]>) {
+    return this.workerReviews.finishPairedReview(...args);
   }
 
   /**
@@ -8028,18 +7855,6 @@ export class Backend {
   }
 
   /**
-   * Turns settling on its own once the PRs it's implementing are done on or off for the thread. Matching
-   * the setting stores no choice, so the thread follows the setting again. Only PRs seen being merged or
-   * closed from now on settle it.
-   */
-  setAutoSettle(threadId: string, on: boolean): void {
-    const thread = this.mustThread(threadId);
-    if (typeof on !== "boolean") throw new Error("Auto-settle must be on or off.");
-    const autoSettle = on === this.getSettings().autoSettleMerged ? null : on;
-    if (thread.autoSettle !== autoSettle) this.update(threadId, { autoSettle, updatedAt: thread.updatedAt });
-  }
-
-  /**
    * Hides the thread from the user's other computers or shows it there (see DesktopView). Unlike
    * setAutoSettle, always the thread's own choice from then on: changing the setting later must not show
    * a thread the user hid. Another computer sees the change the next time it asks, within seconds.
@@ -8051,174 +7866,45 @@ export class Backend {
     if (thread.hideFromComputers !== hide) this.update(threadId, { hideFromComputers: hide, updatedAt: thread.updatedAt });
   }
 
-  /** Takes a thread back from the settled threads, to the top of its project. */
-  unsettleThread(threadId: string): void {
-    const thread = this.mustThread(threadId);
-    this.cancelSettleAfterTurn(threadId);
-    if (thread.settledAt === null) return;
-    if (this.freeing.has(threadId)) throw new Error("This thread's worktree is being removed.");
-    // Cleanup may be deleting it right now; taking it back must not leave you a thread about to vanish.
-    if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
-    this.cleanupTried.delete(threadId);
-    this.store.moveThreadToTop(thread.id);
+  // Snoozing (see snoozing.ts)
 
-    // Catch up at once, so a PR merged from here on (by the turn a reply starts, say) counts again.
-    const unchecked = thread.links.filter((l) => pollable(l)).map((l) => l.ref.toLowerCase());
-    if (unchecked.length) this.uncheckedSinceSettled.set(threadId, new Set(unchecked));
-    // A watcher can have slept through changes on a worker that remained
-    // active. Suppress only this subscription's first fresh PR observations.
-    this.desktops.reopenPrWatches(threadId);
-    const watched = this.store.watching(threadId, true)
-      .filter(watch => watch.events.some(event => event.startsWith("pr")))
-      .map(watch => watch.threadId);
-    const catchUp = new Map<string, Set<string>>();
-    for (const link of this.store.linksForThreads(watched)) {
-      if (!pollable(link)) continue;
-      const refs = catchUp.get(link.threadId) ?? new Set<string>();
-      refs.add(link.ref.toLowerCase());
-      catchUp.set(link.threadId, refs);
-    }
-    for (const [worker, refs] of catchUp) {
-      const key = worker + ":" + threadId;
-      this.changedDuringCheck?.add(key);
-      this.uncheckedSinceSettled.set(key, refs);
-    }
-    if (unchecked.length || catchUp.size) this.saveWatchBaselines();
-    this.changedDuringCheck?.add(threadId);
-    this.update(threadId, { settledAt: null, cleanupBlocked: null, updatedAt: thread.updatedAt });
-    this.refreshWatchingAssistant(this.store.watchersOf(threadId));
-    if (unchecked.length) {
-      // Get the linked PRs' state before a reply can merge one. Discovering
-      // branch PRs can wait for the next regular refresh or the end of the turn.
-      void this.refreshLinks(threadId, true);
-    }
-    for (const id of catchUp.keys()) void this.refreshLinks(id);
+  private snoozingHost(): SnoozingHost {
+    return {
+      thread: (id) => this.mustThread(id),
+      settings: () => this.getSettings(),
+      now: () => this.now(),
+      running: () => !this.quitting && !this.launching,
+      timed: () => !this.quitting && this.options.snoozeTimer !== false,
+      deleting: (id) => this.deleting.has(id),
+      inTurn: (id) => this.inTurn(id),
+      hasPendingApproval: (id) => this.hasPendingApproval(id),
+      quietTurn: (id, reason) => this.quietTurn(id, reason),
+      resultTime: (thread) => this.resultTime(thread),
+      update: (id, patch) => this.update(id, patch),
+      dropConflictCheck: () => void this.conflictRevision++,
+      holdFollowUps: (id) => {
+        for (const [worker, route] of this.prRoutes) {
+          if (worker === id || route.parent === id) route.asleepSince ??= this.now();
+        }
+        if (this.prRoutes.size) this.savePrRoutes();
+      },
+      resumeFollowUps: (thread) => this.resumeFollowUps(thread),
+      holdNews: (id) => {
+        this.holdQueuedUpdates(id);
+        this.holdBatches(id);
+      },
+      drainQueue: (id) => this.drainQueue(id),
+      catchUp: (waking) => this.catchUp(waking),
+      alerted: (id) => void this.owedAlerts.delete(id),
+      attention: () => this.attention,
+      phoneDigest: () => this.phoneDigest,
+      desktops: () => this.desktops,
+    };
   }
 
-  // Snoozing
-
-  /**
-   * Snooze or wake one thread as requested. Ownership, permission limits and an active turn still apply.
-   * `paired` is the permission mode of a sender on a paired desktop, which checks its own side there
-   * (see checkSnoozeCaller): this Mac checks only the target.
-   */
-  changeSnooze(self: string, threadId: string, timing: { minutes?: number; until?: number } | null, userRequested = false, paired?: PermissionMode) {
-    if (paired === undefined) this.snoozeCaller(self);
-    const target = this.controlTarget(self, threadId, true, { anyPermission: userRequested }, paired);
-    const now = this.now();
-    let until: number | null = null;
-    if (timing !== null) {
-      const { minutes, until: at } = timing;
-      if ((minutes === undefined) === (at === undefined) || (minutes !== undefined && (!Number.isSafeInteger(minutes) || minutes <= 0))) {
-        throw new Error("Choose either positive whole minutes or an absolute wake time in Unix milliseconds.");
-      }
-      until = minutes === undefined ? at! : now + minutes * 60_000;
-      if (!Number.isSafeInteger(until) || until <= now || until > now + MAX_SNOOZE_MINUTES * 60_000) {
-        throw new Error("Choose a future wake time within 365 days.");
-      }
-    }
-    const changed = target.snoozedUntil !== until;
-    const note = changed && target.snoozedUntil !== null && (until === null || until < target.snoozedUntil)
-      ? `Held updates and paid automatic work may resume${until === null ? "" : " sooner"}.` : undefined;
-    if (changed) {
-      if (until === null) this.unsnoozeThread(threadId);
-      else this.snoozeUntil(threadId, until, paired === undefined && !userRequested && this.fromUpdates(self));
-    }
-    return { threadId, changed, ...(note && { note }), ...(until === null ? { snoozedUntil: null } : wakeTimes(until)) };
-  }
-
-  private snoozeCaller(self: string) {
-    const sender = this.activeCaller(self, true);
-    if (sender.snoozedUntil !== null || !this.pending.has(self)) throw new Error("Request this from an awake thread during its turn.");
-  }
-
-  /** The calling thread's half of changeSnooze, checked first wherever the target is (on a paired desktop too). */
-  checkSnoozeCaller(self: string) {
-    this.snoozeCaller(self);
-    this.controlCaller(self);
-  }
-
-  /**
-   * Hides a thread from its project's threads for `minutes`, in its Snoozed section. It keeps running
-   * meanwhile; when the time is up (or you write to it), it comes back to
-   * the top of its project.
-   */
-  snoozeThread(threadId: string, minutes: number): void {
-    if (!(typeof minutes === "number" && Number.isFinite(minutes) && minutes > 0 && minutes <= MAX_SNOOZE_MINUTES)) {
-      throw new Error("A snooze must last a positive number of minutes, up to a year.");
-    }
-    this.snoozeUntil(threadId, this.now() + Math.round(minutes * 60_000));
-  }
-
-  /** `fromUpdates`: a turn only GitHub updates led to asked for it, so its end can't alert during quiet hours. */
-  private snoozeUntil(threadId: string, until: number, fromUpdates = false): void {
-    const thread = this.mustThread(threadId);
-    if (thread.settledAt !== null) throw new Error("A settled thread can't be snoozed. Unsettle it first.");
-    if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
-    this.conflictRevision++;
-    for (const [worker, route] of this.prRoutes) {
-      if (worker === threadId || route.parent === threadId) route.asleepSince ??= this.now();
-    }
-    if (this.prRoutes.size) this.savePrRoutes();
-    // Snoozing isn't activity, so the thread keeps its age.
-    if (fromUpdates || this.store.getValue(SNOOZED_BY_UPDATES + threadId)) this.store.setSetting(SNOOZED_BY_UPDATES + threadId, fromUpdates || null);
-    this.update(threadId, { snoozedUntil: until, updatedAt: thread.updatedAt });
-    this.phoneDigest.refresh();
-    this.holdQueuedUpdates(threadId);
-    this.holdBatches(threadId);
-    this.scheduleWake();
-  }
-
-  /** Brings a snoozed thread back now, to the top of its project. */
-  unsnoozeThread(threadId: string): void {
-    const thread = this.mustThread(threadId);
-    if (thread.snoozedUntil === null) return;
-    this.wake(thread, false);
-    this.scheduleWake();
-  }
-
-  /** Brings back every snoozed thread whose time is up, then waits for the next one. */
-  wakeSnoozed(): void {
-    const now = this.now();
-    for (const { id, snoozedUntil } of this.store.snoozedThreads()) {
-      const thread = snoozedUntil <= now && !this.deleting.has(id) ? this.store.getThread(id) : undefined;
-      if (thread) this.wake(thread, true);
-    }
-    this.scheduleWake();
-  }
-
-  private wake(thread: Thread, timeUp: boolean, writing = false): void {
+  /** The PR follow-ups `thread` is part of go on now that it's awake (see SnoozingHost.resumeFollowUps). */
+  private resumeFollowUps(thread: Thread): void {
     const id = thread.id;
-    this.conflictRevision++;
-    this.store.moveThreadToTop(thread.id);
-    const attention = "snoozeAttention:" + id;
-    const pending = this.store.getValue<number>(attention);
-    const finished = !writing && pending !== null && pending === this.store.lastEventSequence(id) && !this.inTurn(id);
-    if (pending !== null) this.store.setSetting(attention, null);
-    const approval = this.hasPendingApproval(id);
-    const settings = this.getSettings();
-    const routine = rulesFor(settings, thread)[settings.attentionMode].routine;
-    let attentionAt: number | null | undefined;
-    if (!approval) {
-      if (finished) attentionAt = routine === "silent" ? null : this.resultTime(thread);
-      else if (timeUp && routine !== "silent") attentionAt = thread.attentionAt ?? this.now();
-    }
-    if (finished && attentionAt != null) this.phoneDigest.bindResult(id, attentionAt);
-    this.update(id, { snoozedUntil: null, ...(attentionAt !== undefined && { attentionAt }), updatedAt: thread.updatedAt });
-    this.phoneDigest.woke(id);
-    // The snooze doesn't decide about a result that came during it.
-    if (finished && this.store.getValue(SNOOZED_BY_UPDATES + id) && !this.quietTurn(id, "finished")) this.store.setSetting(SNOOZED_BY_UPDATES + id, null);
-    const resumed = !writing && !approval && !finished && this.attention.postponed(thread, timeUp && !this.quietTurn(id, "snooze-ended"));
-    if (!writing && !resumed && (approval || timeUp || finished)) {
-      this.desktops.renewAlert(id);
-      // Preserve the immediate timer reminder, but describe the actual result in a later digest.
-      // The user's own reminder comes even if quiet hours hold the request.
-      const reminder = timeUp && routine === "immediate" && this.quietTurn(id, "approval") && !this.quietTurn(id, "snooze-ended");
-      const reason = approval ? reminder ? "snooze-ended" : "approval" : finished && thread.status === "error" ? "failed"
-        : timeUp && !(finished && routine === "digest") ? "snooze-ended" : "finished";
-      this.attention.route(id, reason);
-      if (finished) this.owedAlerts.delete(id);
-    }
     this.changedDuringCheck?.add(id);
     if (this.changedDuringCheck) {
       for (const child of this.store.descendants(id)) this.changedDuringCheck.add(child.id);
@@ -8231,22 +7917,10 @@ export class Backend {
     }
     if (this.prRoutes.size) this.savePrRoutes();
     this.assistantUpdater.requireFreshUpdates(thread.assistant ? undefined : new Set(thread.links.map(l => prIdentity(l.ref)!)));
-    this.resumingNews.add(id);
-    // Wait for other simultaneous wakes, direct user input and constructor startup.
-    queueMicrotask(() => this.resumeNews());
   }
 
-  private resumingNews = new Set<string>();
-
-  private resumeNews(): void {
-    if (this.quitting || !this.resumingNews.size) return;
-    if (this.launching) return;
-    const waking = this.resumingNews;
-    this.resumingNews = new Set();
-    // A held item may have moved or been removed while snoozed.
-    for (const id of waking) this.drainQueue(id);
-    this.attention.resume(waking);
-    this.phoneDigest.refresh();
+  /** Releases the updates held for the threads in `waking` or about them, once GitHub was asked about their PRs. */
+  private catchUp(waking: ReadonlySet<string>): void {
     const refresh = new Set<string>();
     for (const t of this.store.listThreads()) {
       if (t.snoozedUntil !== null || t.settledAt !== null) continue;
@@ -8272,20 +7946,38 @@ export class Backend {
   }
 
   /**
-   * Sets the timer for the next snoozed thread due back, replacing the one set before. Threads being
-   * deleted are left out (wakeSnoozed skips them, so a due one would fire the timer again at once);
-   * the delete re-arms it when it ends, in case it was refused.
+   * Snooze or wake one thread as requested. Ownership, permission limits and an active turn still apply.
+   * `paired` is the permission mode of a sender on a paired desktop, which checks its own side there
+   * (see checkSnoozeCaller): this Mac checks only the target.
    */
-  private scheduleWake(): void {
-    if (this.wakeTimer) clearTimeout(this.wakeTimer);
-    this.wakeTimer = null;
-    if (this.quitting || this.options.snoozeTimer === false) return;
-    let next = Infinity;
-    for (const { id, snoozedUntil } of this.store.snoozedThreads()) if (snoozedUntil < next && !this.deleting.has(id)) next = snoozedUntil;
-    if (next === Infinity) return;
-    this.wakeTimer = setTimeout(() => this.wakeSnoozed(), Math.min(Math.max(0, next - this.now()), MAX_TIMER_MS));
-    // A pending wake shouldn't keep the process (the sandbox, a test run) alive.
-    this.wakeTimer.unref?.();
+  changeSnooze(self: string, threadId: string, timing: { minutes?: number; until?: number } | null, userRequested = false, paired?: PermissionMode) {
+    if (paired === undefined) this.snoozeCaller(self);
+    const target = this.controlTarget(self, threadId, true, { anyPermission: userRequested }, paired);
+    return this.snoozing.change(target, timing, () => paired === undefined && !userRequested && this.fromUpdates(self));
+  }
+
+  private snoozeCaller(self: string) {
+    const sender = this.activeCaller(self, true);
+    if (sender.snoozedUntil !== null || !this.pending.has(self)) throw new Error("Request this from an awake thread during its turn.");
+  }
+
+  /** The calling thread's half of changeSnooze, checked first wherever the target is (on a paired desktop too). */
+  checkSnoozeCaller(self: string) {
+    this.snoozeCaller(self);
+    this.controlCaller(self);
+  }
+
+  snoozeThread(...args: Parameters<Snoozing["snooze"]>): void {
+    this.snoozing.snooze(...args);
+  }
+
+  unsnoozeThread(...args: Parameters<Snoozing["unsnooze"]>): void {
+    this.snoozing.unsnooze(...args);
+  }
+
+  /** Brings back every snoozed thread whose time is up, then waits for the next one. */
+  wakeSnoozed(): void {
+    this.snoozing.wakeDue();
   }
 
   private scheduleSweep(delay: number, interval: number): void {
@@ -8482,7 +8174,7 @@ export class Backend {
       } catch { /* Keep nonempty, missing or changed folders. */ }
     }
     this.cleanupTried.delete(threadId);
-    this.clearSettlement(threadId);
+    this.settling.clear(threadId);
     this.queuesAwaitingReport.delete(threadId);
     const count = this.uncheckedSinceSettled.size;
     for (const key of this.uncheckedSinceSettled.keys()) {
@@ -8491,8 +8183,7 @@ export class Backend {
     if (count !== this.uncheckedSinceSettled.size) this.saveWatchBaselines();
     this.lastTurnStopped.delete(threadId);
     this.reportOrigins.delete(threadId);
-    this.assignments.delete(threadId);
-    this.workerReviews.delete(threadId);
+    this.workerReviews.forget(threadId);
     this.closeBrowserQuietly(threadId);
     this.images?.removeThread(threadId);
     this.changes.forget(threadId);
@@ -8778,352 +8469,98 @@ export class Backend {
     return { pruned: missing.filter(({ entry }) => !left.has(diskPathKey(entry.path))).length };
   }
 
-  // Approvals
+  // Approvals (see approvals.ts)
 
-  // Share only a generic notice. Keep the schema and answers off the event stream,
-  // and let the first valid watcher or desktop answer close both routes.
-  private async askServerForm(threadId: string, form: Form, signal: AbortSignal,
-    desktop: (signal: AbortSignal) => Promise<FormReply | undefined> | undefined): Promise<FormReply> {
-    const id = randomUUID();
-    const controller = new AbortController();
-    const request = { id, threadId, toolUseId: id, toolName: QUESTION_TOOL, requestedAt: Date.now(),
-      input: { questions: [{ question: "Codex MCP form pending. Read get_thread for fields.", options: [] }] } };
-    const watcher = new Promise<FormReply>(resolve => {
-      this.approvals.set(id, { request, form, safetyCheck: null, userOnly: false, resolve: decision =>
-        resolve(decision.allow ? { action: "accept", values: decision.input.answers as QuestionAnswers } : { action: "decline" }) });
-    });
-    const cancel = () => this.settleApproval(id, false, undefined, false);
-    signal.addEventListener("abort", cancel, { once: true });
-    try {
-      this.tellWatchers(threadId, { kind: "question", approvalId: id, question: request.input.questions[0].question });
-      const local = desktop(controller.signal);
-      // A disconnected port is not a user cancellation. The runner still bounds
-      // the watcher by the turn and the form timeout.
-      const reply = local && await Promise.race([watcher, local]);
-      return reply ?? await watcher;
-    } finally {
-      signal.removeEventListener("abort", cancel);
-      cancel();
-      controller.abort();
-    }
+  private approvalHost(): ApprovalHost {
+    return {
+      thread: (id) => this.mustThread(id),
+      isLocalOnly: (id) => this.isLocalOnly(id),
+      bypassAsks: () => this.getSettings().bypassAsks,
+      inTurn: (id) => this.inTurn(id),
+      hasSession: (id) => !this.quitting && this.runners.has(id),
+      update: (id, patch) => this.update(id, patch),
+      appendEvent: (id, event) => void this.appendEvent(id, event),
+      emit: (event) => this.emit(event),
+      attention: () => this.attention,
+      stillWorking: (id) => this.workerReviews.stillWorking(id),
+      userAnswered: (id) => {
+        this.turnOrigin(id).fromUpdates = undefined;
+      },
+      drainQueue: (id) => this.drainQueue(id),
+      pauseFailed: (id) => this.pauseQueue(id, QUEUE_PAUSED.failed),
+      tellWatchers: (id, news) => this.tellWatchers(id, news),
+      forgetNews: (id, approvalId) => {
+        for (const watcherId of this.watchNews.keys()) {
+          this.filterWatchNews(watcherId, id, (item) => item.source !== approvalId);
+        }
+      },
+      watchForInput: (watcherId, id, watch) => {
+        if (!watch) this.watchThread(watcherId, id, ["needs-input"]);
+        else {
+          // Add needs-input to the existing watch, keeping its events, verbose PR and any delegated follow-up.
+          this.store.setWatch(watcherId, id, [...watch.events, "needs-input"], this.now(), watch.verbosePr);
+          this.refreshAssistantWatches(watcherId);
+        }
+      },
+      checkWatchPaths: (owner, id) => this.checkWatchPaths(owner, id),
+    };
   }
 
-  pendingForms(self: string, threadId: string) {
-    return this.callerAnswerBlocked(self, this.watchesForInput(self, threadId)) ? [] : this.pairedForms(self, threadId).map(f => ({ ...f, canAllow: true }));
+  pendingForms(...args: Parameters<Approvals["pendingForms"]>) {
+    return this.approvals.pendingForms(...args);
   }
 
-  /** The forms no rule keeps `sender` from: for get_thread from a paired desktop, which drops those its caller can't answer (see pendingForms). */
-  pairedForms(sender: string, threadId: string) {
-    return [...this.approvals.values()].flatMap(p => p.form && p.request.threadId === threadId && !this.answerTargetBlocked(sender, p)
-      ? [{ approvalId: p.request.id, form: p.form }] : []);
+  pairedForms(...args: Parameters<Approvals["pairedForms"]>) {
+    return this.approvals.pairedForms(...args);
   }
 
-  /** Pending Codex MCP form requests by thread: for paired watchers' needs-input news (see Desktops.pairedWatchNews). */
-  pendingFormIds(): Record<string, string[]> {
-    const forms: Record<string, string[]> = {};
-    for (const { form, request } of this.approvals.values()) {
-      if (form && !this.isLocalOnly(request.threadId)) (forms[request.threadId] ??= []).push(request.id);
-    }
-    return forms;
+  pendingFormIds() {
+    return this.approvals.pendingFormIds();
   }
 
   pendingApprovals(): ApprovalRequest[] {
-    return [...this.approvals.values()].filter(a => !a.form).map((a) => a.request).filter((r) => !this.isLocalOnly(r.threadId));
+    return this.approvals.list();
   }
 
   /** The thread an approval waits in, withheld ones included (for RemoteAccess's check). */
   approvalThread(id: string): string | undefined {
-    return this.approvals.get(id)?.request.threadId;
+    return this.approvals.get(id)?.threadId;
   }
 
-  private requestApproval(
-    threadId: string,
-    toolName: string,
-    input: Record<string, unknown>,
-    toolUseId: string,
-    reason: string | undefined,
-    signal: AbortSignal,
-    agentId?: string,
-    safetyCheck: SafetyCheck | null = null,
-    userOnly: UserOnly = false,
-    roleProposal?: ApprovalRequest["roleProposal"],
-    assistantProposal?: AssistantProposal,
-  ): Promise<ApprovalDecision> {
-    // A late approval can open and close while Git is running. Even an
-    // allowed call means the worker still has work after its answer.
-    if (this.assignments.get(threadId)?.end) this.assignments.delete(threadId);
-    if (safetyCheck && !userOnly && this.mustThread(threadId).permissionMode === "bypassPermissions") {
-      const policy = this.getSettings().bypassAsks;
-      if (policy === "approve" || policy === "reject") {
-        const allowed = policy === "approve";
-        this.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed });
-        if (allowed) return Promise.resolve({ allow: true, input });
-        // @prompt Automatic denial
-        const message = safetyCheck === "sandbox"
-          ? "Denied by Nimis: its settings reject sandbox requests in bypass permissions mode. Don't retry it; tell the user what you needed it for."
-          : "Denied by Nimis: its settings reject the calls Claude Code's safety checks ask about in bypass permissions mode. Don't retry it; tell the user what you needed it for.";
-        // @endprompt
-        return Promise.resolve({ allow: false, bypassDenied: true, message });
-      }
-    }
-    const request: ApprovalRequest = { ...(assistantProposal && { assistantProposal: true }), ...(roleProposal && { roleProposal }), id: randomUUID(), threadId, toolUseId, toolName, input, reason, ...(agentId ? { agentId } : {}), requestedAt: Date.now() };
-    return new Promise((resolve) => {
-      // Only the first of several approvals at once starts the thread needing the user.
-      const alreadyWaiting = this.hasPendingApproval(threadId);
-      this.approvals.set(request.id, { request, resolve, safetyCheck, userOnly, assistantProposal });
-      signal.addEventListener("abort", () => this.settleApproval(request.id, false, "Cancelled.", false), { once: true });
-      this.update(threadId, { status: "awaiting-approval", ...(!alreadyWaiting && { activityAt: Date.now() }) });
-      this.emit({ type: "approval-requested", request });
-      if (!alreadyWaiting && this.store.getThread(threadId)?.snoozedUntil === null) this.attention.route(threadId, "approval");
-      // The one before it may be waiting for quiet hours to end, which this one may not.
-      if (alreadyWaiting) this.attention.releaseQuiet();
-      // Each one, since a watcher can answer each (see answerForThread).
-      const question = questionsIn(toolName, input)?.[0];
-      this.tellWatchers(threadId, question ? { kind: "question", approvalId: request.id, question: question.question } : { kind: "approval", approvalId: request.id, toolName, input });
-    });
+  private requestApproval(...args: Parameters<Approvals["request"]>) {
+    return this.approvals.request(...args);
   }
 
-  resolveApproval(id: string, allow: boolean, message?: string): void {
-    const pending = this.approvals.get(id);
-    if (pending?.form) throw new Error("Answer in the server form.");
-    if (pending?.assistantProposal) throw new Error("Review or cancel assistant settings from its proposal.");
-    if (allow && pending?.request.roleProposal) throw new Error("Review the role before applying it.");
-    // Allowing a question without its answers would run it with none; it's answered with answerQuestion.
-    if (allow && pending && questionsIn(pending.request.toolName, pending.request.input)) throw new Error("Answer this question rather than allowing it.");
-    this.settleApproval(id, allow, typeof message === "string" ? message : undefined, true);
+  resolveApproval(...args: Parameters<Approvals["resolve"]>): void {
+    this.approvals.resolve(...args);
   }
 
-  /**
-   * Answers a pending approval or question of `threadId`'s for the agent of `fromThread`, which must
-   * watch it for "needs-input" (see watchThread): allows or denies the call, or answers its questions
-   * (`answers`) or dismisses them. Its own permission mode already decided whether it could make the
-   * call that asks this, which names `threadId` so that decision can see whose it is. It can deny, but
-   * not allow, what only the user should (see userOnlyReason).
-   *
-   * `paired`: `fromThread` is on a paired desktop, which checks its own side (see
-   * callerAnswerBlocked) and keeps its watch there. Its refusal, if any, comes after this
-   * Mac's own checks, so the same error shows as for a local caller.
-   */
-  answerForThread(fromThread: string, threadId: string, approvalId: string, decision: { allow: boolean; message?: string; answers?: QuestionAnswers },
-    userRequested = false, paired?: { callerBlocked?: string; permissionMode: PermissionMode; lengthError?: string }, circle = false): ApprovalRequest {
-    const pending = this.approvals.get(approvalId);
-    if (!pending || pending.request.threadId !== threadId) throw new Error("That thread has no approval or question with that id waiting. It may have been answered or cancelled already; get_thread shows what's waiting.");
-    const { request } = pending;
-    // On the user's request, set up the needs-input watch answering requires once every other check passes.
-    // An existing watch keeps its own events and options.
-    let watch: ThreadWatch | undefined, watching = false, callerBlocked: string | null;
-    if (paired) callerBlocked = paired.callerBlocked ?? null;
-    else {
-      watch = this.store.watching(fromThread).find((w) => w.threadId === threadId);
-      watching = userRequested && !watch?.events.includes("needs-input");
-      callerBlocked = this.callerAnswerBlocked(fromThread, watching || this.watchesForInput(fromThread, threadId));
-    }
-    const blocked = this.answerTargetBlocked(fromThread, pending) ?? callerBlocked;
-    if (blocked) throw new Error(blocked);
-    const questions = questionsIn(request.toolName, request.input);
-    if (decision.allow && questions && decision.answers === undefined) throw new Error("Answer this question with answer_question rather than allowing it.");
-    const userOnly = decision.allow && this.userOnlyBlocked(paired?.permissionMode ?? this.mustThread(fromThread).permissionMode, pending, userRequested);
-    if (userOnly) throw new Error(userOnly);
-    if (paired?.lengthError) throw new Error(paired.lengthError);
-    // A provider otherwise renders a watcher's response exactly like the user's.
-    if (pending.form && decision.allow && !formAnswers(pending.form, decision.answers)) {
-      throw new Error("Invalid or sensitive MCP form response. Check the fields in get_thread.");
-    }
-    const answered = decision.answers !== undefined && !pending.form ? checkAnswers(request.input, decision.answers) : undefined;
-    if (circle) throw new Error(WATCH_CIRCLE);
-    if (watching && !watch) this.watchThread(fromThread, threadId, ["needs-input"]);
-    else if (watching) {
-      // Add needs-input to the existing watch, keeping its events, verbose PR and any delegated follow-up.
-      this.store.setWatch(fromThread, threadId, [...watch!.events, "needs-input"], this.now(), watch!.verbosePr);
-      this.refreshAssistantWatches(fromThread);
-    }
-    const updatedInput = pending.form ? { answers: decision.answers } : answered && { ...request.input, answers: Object.fromEntries(
-      // @prompt Answers and denials from a watcher
-      Object.entries(answered).map(([key, value]) => [key, `${WATCHER_ANSWER}${fromThread}: ${value}`]),
-    ) };
-    const message = decision.allow ? undefined : questions ? DISMISSED_BY_THREAD : `${WATCHER_DENIAL}${fromThread})${decision.message?.trim() ? `: ${decision.message.trim()}` : "."}`;
-      // @endprompt
-    this.settleApproval(approvalId, decision.allow, message, fromThread, updatedInput);
-    return request;
+  answerForThread(...args: Parameters<Approvals["answerForThread"]>) {
+    return this.approvals.answerForThread(...args);
   }
 
-  /** Only a new local edge needs to follow paths through other desktops. */
-  private checkWatchPaths(owner: string, id: string) {
-    const target = this.getThread(id);
-    if (!target || target.assistant || id === owner || this.getThread(owner)?.assistant || this.store.watching(owner).some(w => w.threadId === id)) return;
-    const { exits } = this.watchPaths(id);
-    if (exits.length) return this.desktops.watchCircle(owner, exits);
+  answerLocal(...args: Parameters<Approvals["answerLocal"]>) {
+    return this.approvals.answerLocal(...args);
   }
 
-  async answerLocal(from: string, id: string, approvalId: string, decision: Parameters<Backend["answerForThread"]>[3],
-    userRequested?: boolean, signal?: AbortSignal) {
-    const pending = this.approvals.get(approvalId);
-    const check = userRequested && pending?.request.threadId === id && !this.answerTargetBlocked(from, pending)
-      && !this.callerAnswerBlocked(from, true) && this.checkWatchPaths(from, id);
-    const circle = check ? await check : false;
-    signal?.throwIfAborted();
-    return this.answerForThread(from, id, approvalId, decision, userRequested, undefined, circle);
+  allowBlocked(...args: Parameters<Approvals["allowBlocked"]>) {
+    return this.approvals.allowBlocked(...args);
   }
 
-  /**
-   * Why `fromThread` can't allow this pending approval, or answer its questions, through
-   * answerForThread, or null if it can. The same checks answerForThread enforces, for get_thread.
-   */
-  allowBlocked(fromThread: string, approvalId: string): string | null {
-    const pending = this.approvals.get(approvalId);
-    if (!pending) return "It's no longer waiting.";
-    return this.answerTargetBlocked(fromThread, pending) ?? this.callerAnswerBlocked(fromThread, this.watchesForInput(fromThread, pending.request.threadId))
-      ?? this.userOnlyBlocked(this.mustThread(fromThread).permissionMode, pending);
+  answerReasons(...args: Parameters<Approvals["answerReasons"]>) {
+    return this.approvals.answerReasons(...args);
   }
 
-  /**
-   * For get_thread from a paired desktop, which adds its caller's side in between (see
-   * allowBlocked): why its `sender` can't answer this request, as what blocks any watcher and
-   * what only the user may allow.
-   */
-  answerReasons(approvalId: string, sender: string, permissionMode: PermissionMode): { blocked?: string; userOnly?: string } {
-    const pending = this.approvals.get(approvalId);
-    if (!pending) return { blocked: "It's no longer waiting." };
-    const blocked = this.answerTargetBlocked(sender, pending);
-    const userOnly = this.userOnlyBlocked(permissionMode, pending);
-    return { ...(blocked && { blocked }), ...(userOnly && { userOnly }) };
+  callerAnswerBlocked(...args: Parameters<Approvals["callerAnswerBlocked"]>) {
+    return this.approvals.callerAnswerBlocked(...args);
   }
 
-  /** Why no thread, `fromThread` included, can answer this request, or null. */
-  private answerTargetBlocked(fromThread: string, { request }: PendingApproval): string | null {
-    if (request.assistantProposal) return "Only the user can decide this proposal, in Nimis on the computer running it or from a paired phone.";
-    if (request.threadId === fromThread) return "A thread can't answer its own approvals or questions.";
-    if (this.mustThread(request.threadId).assistant) return "Only the user can answer the assistant's approvals and questions.";
-    return null;
-  }
-
-  /** Whether `fromThread`'s active watches include `threadId` for needs-input. */
-  private watchesForInput(fromThread: string, threadId: string) {
-    return !!this.store.watching(fromThread, true).find((w) => w.threadId === threadId)?.events.includes("needs-input");
-  }
-
-  /**
-   * Why `fromThread` itself can't answer, or null: the caller's side, for a target here or on a
-   * paired desktop. `watching`: it watches the target for needs-input, or the user asked.
-   */
-  callerAnswerBlocked(fromThread: string, watching: boolean): string | null {
-    if (this.mustThread(fromThread).settledAt !== null) return "Your thread is settled, which pauses its watches; it can answer approvals and questions again once reopened.";
-    if (!watching) {
-      return 'Only a thread watching that thread for "needs-input" can answer its approvals and questions. If the user asked you to answer it, pass userRequested, which adds needs-input to your watch; otherwise watch it for needs-input first (watch_thread).';
-    }
-    return null;
-  }
-
-  /** Why a watching thread can't allow this one, or null if it can. `userRequested` lifts only the user's own ask rules and hooks. */
-  private userOnlyBlocked(callerMode: PermissionMode, pending: PendingApproval, userRequested = false): string | null {
-    const { request, userOnly, safetyCheck } = pending;
-    const reserved = isScheduleMutation(request.toolName) || request.toolName === RELAUNCH_TOOL;
-    if (!reserved && ((safetyCheck && !userOnly) || userOnly === "classifier")
-      && this.mustThread(request.threadId).permissionMode === "bypassPermissions") {
-      return callerMode === "bypassPermissions"
-        ? null : "This check requires a watcher with bypass permissions.";
-    }
-    const why = this.userOnlyReason(pending);
-    if (!why) return null;
-    // Only the user's own ask rules and hooks, never a schedule change or relaunch one of them also caught.
-    const own = !reserved && userOnly === "rule" && !safetyCheck;
-    if (own && userRequested) return null;
-    // @prompt User-only approval refusal
-    return `Only the user can allow this: ${why}. ${own ? "If the user asked you to allow it, pass userRequested; otherwise deny" : "Deny"} it, or leave it for the user, who can allow it in Nimis or from a paired phone.`;
-    // @endprompt
-  }
-
-  /** Remaining restrictions after checking the watcher’s bypass authority. */
-  private userOnlyReason({ request, safetyCheck, userOnly }: PendingApproval): string | null {
-    // @prompt User-only approval reasons
-    if (safetyCheck === "sandbox") return "it goes beyond the thread's sandbox";
-    if (userOnly === "classifier") return "a linked account classifier asked outside bypass mode";
-    if (safetyCheck === "wide-removal") return "it removes the filesystem root, the home folder or another top-level path";
-    if (safetyCheck) return "it's one of Claude Code's safety checks, which the user decides";
-    if (isScheduleMutation(request.toolName)) return "changing a schedule can commit future usage or remove planned work";
-    if (request.toolName === RELAUNCH_TOOL) return "relaunching Nimis stops every thread and runs other code";
-    if (userOnly === "rule") return "the user's own ask rules or hooks ask them about it";
-    if (userOnly) return "it goes beyond the thread's sandbox, the user's or their organization's settings ask them about it, or it needs them in person";
-    // @endprompt
-    return null;
-  }
-
-  /** Answers a pending AskUserQuestion call: Claude Code runs it with the answers added to its input. */
-  answerQuestion(id: string, answers: QuestionAnswers): void {
-    const pending = this.approvals.get(id);
-    if (pending?.form) throw new Error("Answer in the server form.");
-    if (!pending) throw new Error("This question was already answered or cancelled.");
-    const questions = questionsIn(pending.request.toolName, pending.request.input);
-    if (!questions) throw new Error("This approval isn't a question.");
-    const checked = checkAnswers(pending.request.input, answers);
-    // Only this entry point is a direct user answer. Watchers go straight to settleApproval.
-    if (!pending.request.agentId && this.inTurn(pending.request.threadId)) {
-      this.appendEvent(pending.request.threadId, {
-        kind: "user-answer", uuid: id, choices: questions.map(({ question }) => ({ question, answer: checked[question] })),
-      });
-      // What follows is theirs, even in a turn that reports work updates led to.
-      this.turnOrigin(pending.request.threadId).fromUpdates = undefined;
-    }
-    this.settleApproval(id, true, undefined, true, { ...pending.request.input, answers: checked });
-  }
-
-  /**
-   * `by` is true when the user answered, a thread's id when that thread's agent did (see
-   * answerForThread), and false when nimis declines on its own (session ended or cancelled), which
-   * isn't a denial.
-   */
-  private settleApproval(id: string, allow: boolean, message: string | undefined, by: boolean | string, updatedInput?: Record<string, unknown>): void {
-    const pending = this.approvals.get(id);
-    if (!pending) return;
-    this.approvals.delete(id);
-    pending.assistantProposal?.release();
-    const { threadId, input, toolUseId } = pending.request;
-    // A blocked watcher may still be waiting to hear about this request.
-    for (const watcherId of this.watchNews.keys()) {
-      this.filterWatchNews(watcherId, threadId, (item) => item.source !== id);
-    }
-    if (pending.form) {
-      pending.resolve(allow ? { allow: true, input: updatedInput! } : { allow: false, message: "Dismissed." });
-      return;
-    }
-    if (typeof by === "string") this.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed: allow, byThread: by });
-    else if (!allow && by) this.appendEvent(threadId, { kind: "denied", toolUseId });
-    // Only text entered by the user can be sent as a user message to Codex.
-    const userReason = by === true && !allow ? message?.trim() : undefined;
-    pending.resolve(allow ? { allow: true, input: updatedInput ?? input } : {
-      allow: false,
-      // @prompt User denial
-      message: message || "The user denied this tool call.",
-      // @endprompt
-      ...(userReason && { userReason }),
-    });
-    this.emit({ type: "approval-resolved", id, threadId });
-    // Keep a deferred decision attached to a still pending request in this thread.
-    if (this.hasPendingApproval(threadId)) this.attention.nextDecision(threadId, id);
-    // A background sub-agent can ask after the turn that started it has ended; then nothing is running.
-    if (!this.hasPendingApproval(threadId) && this.store.getThread(threadId)?.status === "awaiting-approval") {
-      const thread = this.store.getThread(threadId);
-      const status = this.inTurn(threadId) ? "running" : thread?.error ? "error" : "idle";
-      this.update(threadId, { status });
-      if (status === "idle") {
-        // Cancelled approvals can also be part of session teardown. Let that finish
-        // before checking whether the same session can take another turn.
-        if (by) this.drainQueue(threadId);
-        else queueMicrotask(() => {
-          if (!this.quitting && this.runners.has(threadId)) this.drainQueue(threadId);
-        });
-      } else if (status === "error") this.pauseQueue(threadId, QUEUE_PAUSED.failed);
-    }
+  answerQuestion(...args: Parameters<Approvals["answerQuestion"]>): void {
+    this.approvals.answerQuestion(...args);
   }
 
   private hasPendingApproval(threadId: string): boolean {
-    return [...this.approvals.values()].some((a) => !a.form && a.request.threadId === threadId);
-  }
-
-  private clearApprovals(threadId: string): void {
-    for (const [id, a] of this.approvals) {
-      if (a.request.threadId === threadId) this.settleApproval(id, false, "Session ended.", false);
-    }
+    return this.approvals.waiting(threadId);
   }
 
   // Browser
@@ -9562,7 +8999,7 @@ export class Backend {
     if (this.sweepTimer) clearTimeout(this.sweepTimer);
     this.devServers.stop();
     this.clones.stop();
-    if (this.wakeTimer) clearTimeout(this.wakeTimer);
+    this.snoozing.stop();
     this.usageRefresher?.stop();
     this.scheduler.stop();
     this.assistantUpdater.stop();
@@ -9926,8 +9363,7 @@ export class Backend {
     if (changed) this.emitThread(threadId);
     if (scope) this.noteScopeChange(threadId, true);
     if (done) {
-      this.settleWaiting.add(threadId);
-      this.autoSettle(threadId);
+      this.settling.prDone(threadId);
     }
     return saved;
   }
@@ -10069,7 +9505,7 @@ export class Backend {
    * Asks GitHub about the GitHub links of every unsettled thread, or just `threadId`'s: their state,
    * title and kind (a "#12" linked as an issue may be a PR), skipping finished links except as in pollable.
    * Links the PRs opened from each thread's branch too, if automatic linking is on. Then settles
-   * threads whose PRs were seen being merged or closed, once they're idle (see autoSettle). Checks
+   * threads whose PRs were seen being merged or closed, once they're idle (see Settling.autoSettle). Checks
    * never overlap; one asked for meanwhile runs after. Never rejects.
    */
   refreshLinks(threadId?: string, linkedOnly = false): Promise<void> {
@@ -10095,7 +9531,7 @@ export class Backend {
         console.warn(`[nimis] Couldn't check linked issues and PRs: ${errorMessage(err)}`);
       }
       // Threads that were busy when their PRs were merged may be idle by now.
-      for (const id of [...this.settleWaiting]) this.autoSettle(id);
+      this.settling.settleWaiting();
     }
     // In the same step as the last look, so a check asked for from now on starts a new loop.
     this.refreshing = null;
@@ -10120,8 +9556,7 @@ export class Backend {
       const branch = byPath.get(diskPathKey(thread.worktreePath));
       // A different or unknown checkout permanently disqualifies this assignment,
       // even if a later refresh sees the original branch again.
-      const assignment = this.assignments.get(thread.id);
-      if (assignment && branch !== assignment.branch) this.assignments.delete(thread.id);
+      this.workerReviews.checkedOut(thread.id, branch);
       if (!branch || branch === thread.branch) continue;
       const latest = this.store.getThread(thread.id);
       if (latest?.worktreePath !== thread.worktreePath || this.deleting.has(thread.id)) continue;
@@ -10144,7 +9579,7 @@ export class Backend {
       const project = this.store.getProject(thread.projectId);
       if (!project) continue;
       for (const link of thread.links) {
-        const verifyClosed = link.state === "closed" && (this.settleOnWake.has(id)
+        const verifyClosed = link.state === "closed" && (this.settling.settlingOnWake.has(id)
           || this.heldNews.some(row => row.worker === id && row.ref === link.ref && row.key === "closed"));
         const item = pollable(link, verifyClosed);
         if (item) ask(item.repo, project.path).numbers.add(item.number);
@@ -10338,16 +9773,7 @@ export class Backend {
       this.heldConflictAlerts = alerts;
       this.store.setSetting("heldConflictAlerts", [...alerts]);
     }
-    for (const id of this.settleOnWake) {
-      const t = this.store.getThread(id);
-      if (!t || t.snoozedUntil !== null || !asked.has(id)) continue;
-      const closed = t.links.filter(l => l.role === "implementing" && l.kind === "github-pr" && l.state === "closed");
-      if (closed.every(l => refreshed.has("closed:" + l.id))) {
-        this.settleOnWake.delete(id);
-        this.store.setSetting("settleOnWake", [...this.settleOnWake]);
-        this.settleWaiting.add(id);
-      }
-    }
+    this.settling.confirmOnWake(asked, refreshed);
     this.releaseNews(refreshed);
     if (clearedBaseline) this.saveWatchBaselines();
     for (const [thread, link] of conflicts) await this.checkConflict(thread, link, revision);
@@ -10388,7 +9814,7 @@ export class Backend {
     }
     if (!changes.length || thread.status !== "idle" || this.hasActiveTasks(threadId) || this.pending.has(threadId) || this.hasPendingApproval(threadId)) return;
     if (this.queuePaused.has(threadId) || this.store.listQueue(threadId).length || this.resumes.has(threadId) || this.handoffs.has(threadId)) return;
-    if (this.settleAfterTurn.has(threadId) || this.settleWaiting.has(threadId) || !this.canTakeNote(thread)) return;
+    if (this.settling.aboutToSettle(threadId) || !this.canTakeNote(thread)) return;
 
     const pushes = changes.map(({ link, head }) => `- ${link.ref}: ${link.reviewHead} -> ${head}`);
     // Only an immediate turn can cover these heads. Never leave a stale review in the message queue.
@@ -10480,42 +9906,6 @@ export class Backend {
     } catch (err) {
       console.warn(`[nimis] Couldn't tell thread ${threadId} about its PR: ${errorMessage(err)}`);
     }
-  }
-
-  /**
-   * Settles a thread one of whose PRs was seen being merged or closed (see saveLinks), if every PR
-   * it's implementing is now merged or closed (PRs it's only reviewing don't count), automatic settling
-   * is on for it (see autoSettles), and it's idle, with a last turn
-   * that neither failed nor was stopped. A busy thread, or one with messages still queued for it,
-   * waits for that work to end; anything else drops it, so a PR still open settles it when it's merged
-   * in turn.
-   */
-  private autoSettle(threadId: string): void {
-    if (!this.settleWaiting.has(threadId)) return;
-    const thread = this.store.getThread(threadId);
-    const prs = thread?.links.filter((l) => l.kind === "github-pr" && l.role === "implementing") ?? [];
-    if (!thread || thread.settledAt !== null || this.deleting.has(threadId) || !autoSettles(thread, this.getSettings()) || !prs.length || !prs.every((l) => DONE_STATES.has(l.state))) {
-      this.clearSettlement(threadId);
-      return;
-    }
-    if (thread.snoozedUntil !== null) {
-      this.settleWaiting.delete(threadId);
-      this.settleOnWake.add(threadId);
-      this.store.setSetting("settleOnWake", [...this.settleOnWake]);
-      return;
-    }
-    // Queued messages are work the user still wants done, even while the queue waits (paused, or held in an editor).
-    // So is work still running in the background: settling would stop it.
-    if (this.outstandingAssignments(thread)) {
-      this.clearSettlement(threadId);
-      return;
-    }
-    if (this.activeWork(thread)) return;
-    this.clearSettlement(threadId);
-    // A failed or stopped turn needs a look, whatever happened to the PRs meanwhile.
-    if (thread.status === "error" || this.lastTurnStopped.has(threadId)) return;
-    this.appendEvent(threadId, { kind: "auto-settled", links: prs });
-    this.settleQuietly(threadId);
   }
 
   // Watches
@@ -10657,7 +10047,7 @@ export class Backend {
   // Wait for an actual response on open PRs. A cached head or a conflict
   // carried forward through an unknown GitHub answer cannot release a report.
   private releaseNews(fresh = new Set<string>()): void {
-    if (!this.heldNews.length || this.quitting || this.resumingNews.size || this.launching) return;
+    if (!this.heldNews.length || this.quitting || this.snoozing.resuming || this.launching) return;
     const deliver = new Map<string, HeldNews[]>();
     const subscriptions = new Map<string, ThreadWatch[]>();
     const asleep = this.store.snoozedRefs();
@@ -10695,7 +10085,7 @@ export class Backend {
           if (this.inTurn(worker) || isBusy(t.status) || row.seq !== this.store.listMessageEvents(worker, 1)[0]?.seq) continue;
           if ((event === "failed") !== (t.status === "error")) continue;
         } else if (event === "needs-input") {
-          if (this.approvals.get(source)?.request.threadId !== worker) continue;
+          if (this.approvals.get(source)?.threadId !== worker) continue;
         } else if (ref) {
           const link = t.links.find(l => l.ref === ref);
           if (!link || (event === "pr" && link.role !== "implementing")) continue;
@@ -10764,11 +10154,11 @@ export class Backend {
     }
     for (const row of held) {
       delete row.editorRow;
-      this.resumingNews.add(row.worker);
+      this.snoozing.rejoin(row.worker);
     }
     this.saveHeld(this.heldNews);
     this.reclaimGithubReports();
-    queueMicrotask(() => this.resumeNews());
+    queueMicrotask(() => this.snoozing.resumeNews());
   }
 
   private forgetWatchNote(id: string): void {
@@ -10865,7 +10255,7 @@ export class Backend {
         const news = this.turnNews(worker, false, true);
         if (!routinePrReply(news)) {
           this.tellWatchers(id, news, undefined, false, true);
-          this.resumingNews.add(id);
+          this.snoozing.rejoin(id);
           continue;
         }
         route.automatic = false;
@@ -11400,6 +10790,14 @@ export class Backend {
     return { watching: this.store.watching(threadId, activeOnly), watchedBy: this.store.watchersOf(threadId, activeOnly) };
   }
 
+  /** Only a new local edge needs to follow paths through other desktops. */
+  private checkWatchPaths(owner: string, id: string) {
+    const target = this.getThread(id);
+    if (!target || target.assistant || id === owner || this.getThread(owner)?.assistant || this.store.watching(owner).some(w => w.threadId === id)) return;
+    const { exits } = this.watchPaths(id);
+    if (exits.length) return this.desktops.watchCircle(owner, exits);
+  }
+
   /** Follow local watches up to each edge leaving this Mac. Only those exits travel over the wire. */
   watchPaths(from: string) {
     const exits = new Set<string>();
@@ -11450,7 +10848,7 @@ export class Backend {
   }
 
   private directTurn(threadId: string, news?: WatchNews): boolean {
-    const agent = news && "approvalId" in news ? this.approvals.get(news.approvalId)?.request.agentId : undefined;
+    const agent = news && "approvalId" in news ? this.approvals.get(news.approvalId)?.agentId : undefined;
     return agent ? this.directAgent(threadId, agent) : this.turnOrigin(threadId).directAt !== null;
   }
 
@@ -11524,7 +10922,7 @@ export class Backend {
       if (assistantOnly && news.kind === "finished") this.turnOrigin(threadId).announced = true;
       // A turn on an update can end with a result of the user's own, which the watcher hears of as theirs too.
       const fromUpdates = !(source === "turn" && this.owedAlerts.has(threadId))
-        && this.fromUpdates(threadId, "approvalId" in news ? this.approvals.get(news.approvalId)?.request.agentId : undefined);
+        && this.fromUpdates(threadId, "approvalId" in news ? this.approvals.get(news.approvalId)?.agentId : undefined);
       const item = { event, source, key, line: report?.line ?? "", update: report?.update, urgent, seq, status: "head" in news ? news : undefined,
         ...(fromUpdates && { fromUpdates }) };
       if (durable || thread.snoozedUntil !== null || snoozed.has(watcherId)
@@ -11581,7 +10979,7 @@ export class Backend {
 
   private watcherAvailable({ id, assistantDisabled }: Thread): boolean {
     if (assistantDisabled || id === this.managingAssistant) return false;
-    return !this.deleting.has(id) && !this.settleAfterTurn.has(id);
+    return !this.deleting.has(id) && !this.settling.endsWithTurn(id);
   }
 
   private takeWatchBatch(watcherId: string) {
@@ -11706,7 +11104,7 @@ export class Backend {
       if (this.store.getThread(threadId)?.status === "running") this.update(threadId, { status: "idle" });
     }
     // First, while the turn's messages are still pending: a turn cut off waiting for an approval is still busy.
-    this.clearApprovals(threadId);
+    this.approvals.clear(threadId);
     // The session ended while updating the assistant's notes for a new one (handOver's own stop has no note uuid).
     if (this.handoffs.get(threadId)?.noteUuid) this.callOffHandoff(threadId, "the assistant's session ended before it had updated its notes.");
     // A message being sent now stays queued; whatever ended the session says what the queue does next.
@@ -11722,7 +11120,7 @@ export class Backend {
     this.pending.delete(threadId);
     this.linkCalls.delete(threadId);
     // A session that ended (crashed, say) mid-turn needs a look, not settling.
-    this.cancelSettleAfterTurn(threadId);
+    this.settling.cancelAfterTurn(threadId);
     this.interrupted.delete(threadId);
     if (!this.quitting && this.pendingStops.delete(threadId)) this.saveQueuePauses();
     this.reportingSessions.delete(threadId);
@@ -11780,7 +11178,7 @@ export class Backend {
       this.attentionChecks.delete(threadId);
       // One whose PRs were merged while it worked settles now it's idle, rather than after the next
       // look at its links, and so doesn't call the user over first.
-      this.autoSettle(threadId);
+      this.settling.autoSettle(threadId);
       const stoppedBy = this.stoppedBy.get(threadId);
       const cutShort = this.cutShort.delete(threadId);
       this.stoppedBy.delete(threadId);
@@ -11931,18 +11329,7 @@ export class Backend {
   }
 
   private publishEvent(stored: StoredEvent): void {
-    const { threadId, event, seq } = stored;
-    const assignment = this.assignments.get(threadId);
-    if (assignment) {
-      // Work the worker takes on (an implementing link) ends it too; a PR it only reviews doesn't (see finishedAssignment).
-      if (assignment.end || event.kind === "user" || (event.kind === "linked" && event.link.role === "implementing") || event.kind === "interrupted"
-        || event.kind === "denied" || event.kind === "error" || (event.kind === "auto-answered" && !event.allowed)) {
-        this.assignments.delete(threadId);
-      } else if (event.kind === "turn-end") {
-        if (assignment.branch && event.ok && !event.agent && this.quietForSettlement(threadId)) assignment.end = seq;
-        else this.assignments.delete(threadId);
-      }
-    }
+    this.workerReviews.noticed(stored);
     this.emit({ type: "thread-event", event: stored });
     for (const follow of this.eventFollowers) follow(stored.threadId, stored.event);
   }

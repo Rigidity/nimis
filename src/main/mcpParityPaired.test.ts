@@ -201,8 +201,7 @@ for (const path of ["server", "direct"] as const)
       expect(await record("unwatch_thread", {})).toMatchObject({ error: false, text: "No longer watching it." });
       const form = hooks.elicit!(parseForm({ serverName: "demo", environmentId: "desktop-only", mode: "form", message: "Pick a count",
         requestedSchema: { type: "object", properties: { count: { type: "integer", minimum: 1 } }, required: ["count"] } })!, signal);
-      const approvals = (backend as unknown as { approvals: Map<string, { form?: unknown; request: { threadId: string } }> }).approvals;
-      await waitFor(() => [...approvals.values()].some((p) => p.form && p.request.threadId === worker), "form raised");
+      await waitFor(() => !!backend.pendingFormIds()[worker], "form raised");
       expect(await waiting()).toBeUndefined();
       expect(await record("watch_thread", { events: ["needs-input"] })).toMatchObject({ error: false });
       const [{ approvalId: formId }] = await waiting();
@@ -1284,7 +1283,7 @@ for (const path of ["server", "direct"] as const)
       transcripts.push(log);
     }
     expect(transcripts[1]).toEqual(transcripts[0]);
-    const attempts = [a, b].map(({ backend }) => vi.spyOn(backend as unknown as {
+    const attempts = [a, b].map(({ backend }) => vi.spyOn(backend["workerReviews"] as unknown as {
       settleReviewedWorker(...args: unknown[]): Promise<void>;
     }, "settleReviewedWorker"));
     feedSdk(a.backend, lead, { uuid: "reply", type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "Done" }] } });

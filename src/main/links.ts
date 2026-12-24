@@ -26,6 +26,10 @@ export function holdsPrWork(text: string): boolean {
   return /^(?:stop|hold|pause|do not push|don['’]t push|stop resolving conflicts|pause conflict resolution)[.!]?$/i.test(ownRequest(text));
 }
 
+/** States of a linked issue or PR. One that isn't known yet (null) is in neither. */
+export const OPEN_STATES = new Set<string | null>(["open", "draft"]);
+export const DONE_STATES = new Set<string | null>(["merged", "closed"]);
+
 /** A link as found in a prompt, tool call, branch name or target typed by hand, before it's stored. */
 export interface FoundLink {
   kind: LinkKind;
