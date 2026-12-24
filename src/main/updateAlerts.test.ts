@@ -732,7 +732,7 @@ it("alerts in the morning for a snooze an update led to", async () => {
   await idle(t, worker.id);
   t.backend.sendUserMessage(t.assistant, "hello");
   t.backend.markThreadSeen(worker.id);
-  t.backend["snoozeUntil"](worker.id, night + 60_000, true);
+  t.backend["snoozing"].until(worker.id, night + 60_000, true);
   t.clock.now += 61_000;
   t.backend.wakeSnoozed();
   expect(alerts(t).filter((a) => a.startsWith(worker.id))).toEqual([]);

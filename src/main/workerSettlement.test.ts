@@ -228,16 +228,16 @@ it("keeps open PRs active for implementation and review", async () => {
 
 it("ends an assignment when the worker takes on work as it runs, not when it links a PR it reviews", async () => {
   const t = await setup();
-  const backend = t.backend as unknown as { assignments: Map<string, object>; appendEvent(id: string, event: ThreadEvent): void };
+  const backend = t.backend as unknown as { workerReviews: { assignments: Map<string, object> }; appendEvent(id: string, event: ThreadEvent): void };
   const linked = (role: LinkRecord["role"], n: number): ThreadEvent => ({
     kind: "linked",
     link: { id: `l${n}`, threadId: t.threadId, kind: "github-pr", ref: `o/r#${n}`, url: null, role, source: "auto", title: null, state: "open", pr: null, createdAt: 1, updatedAt: 1 },
   });
-  backend.assignments.set(t.threadId, {});
+  backend.workerReviews.assignments.set(t.threadId, {});
   backend.appendEvent(t.threadId, linked("reviewing", 1));
-  expect(backend.assignments.has(t.threadId)).toBe(true);
+  expect(backend.workerReviews.assignments.has(t.threadId)).toBe(true);
   backend.appendEvent(t.threadId, linked("implementing", 2));
-  expect(backend.assignments.has(t.threadId)).toBe(false);
+  expect(backend.workerReviews.assignments.has(t.threadId)).toBe(false);
 });
 
 it("keeps ignored files and tracked changes hidden by index flags out of automatic cleanup", async () => {

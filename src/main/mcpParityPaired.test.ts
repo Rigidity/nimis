@@ -1281,7 +1281,7 @@ for (const path of ["server", "direct"] as const)
       transcripts.push(log);
     }
     expect(transcripts[1]).toEqual(transcripts[0]);
-    const attempts = [a, b].map(({ backend }) => vi.spyOn(backend as unknown as {
+    const attempts = [a, b].map(({ backend }) => vi.spyOn(backend["workerReviews"] as unknown as {
       settleReviewedWorker(...args: unknown[]): Promise<void>;
     }, "settleReviewedWorker"));
     feedSdk(a.backend, lead, { uuid: "reply", type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "Done" }] } });
