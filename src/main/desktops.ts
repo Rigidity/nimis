@@ -71,6 +71,8 @@ type Job = DesktopJob & {
   stops?: boolean;
   humanStop?: boolean;
   uncertain?: string;
+  /** The operation the lead was last told is blocked. */
+  toldBlocked?: string;
   workerInstruction?: number;
 };
 type Receipt = {
@@ -813,13 +815,17 @@ export class Desktops {
       if (channel === "work" || humanStop) {
         const c = humanStop ? (body as { command: Command }).command : (body as Command);
         const job = this.data.jobs.find((j) => j.id === c.id);
-        requireThat(job && job.queue[0] === c, "Assignment changed.");
-        if (c.action !== "stop" || !job.humanStop) {
-          const lead = this.backend.desktopCaller(c.owner, true);
-          requireThat(
-            c.instruction === this.store.desktopInstruction(c.owner) && permissionWithin(c.ceiling, lead.permissionMode),
-            "Lead changed.",
-          );
+        try {
+          requireThat(job && job.queue[0] === c, "Assignment changed.");
+          if (c.action !== "stop" || !job.humanStop) {
+            const lead = this.backend.desktopCaller(c.owner, true);
+            requireThat(
+              c.instruction === this.store.desktopInstruction(c.owner) && permissionWithin(c.ceiling, lead.permissionMode),
+              "Lead changed.",
+            );
+          }
+        } catch (error) {
+          throw Object.assign(new Error(message(error)), { name: "BeforeDelivery" });
         }
       }
     }, p, retryable).catch((error) => {
@@ -1913,6 +1919,14 @@ export class Desktops {
       if (stopping) this.save();
     }
   }
+  /** Tells the lead once that an operation waits for it: nothing else reports a blocked assignment. */
+  private tellBlocked(j: Job, c: Command): void {
+    if (j.toldBlocked === c.operation || j.humanStop) return;
+    // @prompt Blocked desktop operation
+    const text = "Paired desktop assignment " + j.id + " is blocked: " + j.error + " Check desktop_work.";
+    // @endprompt
+    if (this.backend.desktopReport(j.owner, text)) j.toldBlocked = c.operation;
+  }
   /** Who sends an agent's request to `p`, if it can. */
   private sender(self: string, p: Peer) {
     const caller = this.backend.getThread(self);
@@ -2795,6 +2809,7 @@ export class Desktops {
           if (j.uncertain === c.operation) {
             j.status = "blocked";
             j.error = "Delivery unconfirmed. Inspect the owning computer before cancelling.";
+            this.tellBlocked(j, c);
             this.save();
             continue;
           }
@@ -2814,6 +2829,7 @@ export class Desktops {
             } catch (e) {
               j.error = message(e);
               j.status = "blocked";
+              this.tellBlocked(j, c);
               this.save();
               continue;
             }
@@ -2821,10 +2837,19 @@ export class Desktops {
           // After a crash or lost reply, only a receipt can confirm delivery.
           j.uncertain = c.operation;
           this.save();
-          const result =
-            c.action === "stop" && j.humanStop
+          let result;
+          try {
+            result = c.action === "stop" && j.humanStop
               ? await this.send(p, "human", { op: "stopAssignment", command: c })
               : await this.send(p, "work", c);
+          } catch (error) {
+            // It certainly never left, so the next poll can try again.
+            if (beforeDelivery(error) && j.uncertain === c.operation) {
+              delete j.uncertain;
+              this.save();
+            }
+            throw error;
+          }
           if (j.queue[0] !== c) continue;
           delete j.uncertain;
           // A busy host explicitly declined this operation before reserving it.

@@ -629,6 +629,9 @@ export class Scheduler {
       (s.route?.condition !== "attention" || needsAttention(target))));
   }
 
+  /** Claimed worker launches that can't have started one yet (see checkReady), and when they were claimed. */
+  private launching = new Map<string, { original: Schedule; claimedAt: number }>();
+
   private async checkReady(s: Schedule, now: number): Promise<void> {
     // Claim before delivery. A crash between the two writes leaves an uncertain
     // outcome for inspection, never an automatic retry.
@@ -670,6 +673,7 @@ export class Scheduler {
       let authorized = false;
       let waiting = false;
       this.running.add(s.id);
+      this.launching.set(s.id, { original: s, claimedAt: claim.updatedAt });
       try {
         recipient = await this.host.createThread({
           projectId: s.projectId, prompt, workspace: s.workspace, provider: owner.provider, model: owner.model ?? undefined,
@@ -683,9 +687,11 @@ export class Scheduler {
           waiting = !this.ready(live.owner, live.target, s);
           if (waiting) throw new Error("Waiting for readiness.");
           authorized = true;
+          this.launching.delete(s.id);
         }, s.creatorId);
       } catch (err) {
         this.running.delete(s.id);
+        this.launching.delete(s.id);
         if (this.stopped || this.store.getSchedule(s.id)?.updatedAt !== claim.updatedAt) return;
         // A rejected pre-insertion check cannot have started a worker. After authorization
         // the launch may have succeeded, so keep the terminal claim.
@@ -894,6 +900,11 @@ export class Scheduler {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    // From here on they can't start one either, so they're still due at the next start.
+    for (const [id, { original, claimedAt }] of this.launching) {
+      if (this.store.getSchedule(id)?.updatedAt === claimedAt) this.store.saveSchedule({ ...original, updatedAt: claimedAt + 1 });
+    }
+    this.launching.clear();
   }
 }
 

@@ -111,17 +111,23 @@ export async function remoteDefaultRef(repo: string, remote: string): Promise<st
   return null;
 }
 
+/** How long a new thread waits for its fetch. Long enough for a big one; git itself can wait forever on a connection that died. */
+const BASE_FETCH_MS = 5 * 60_000;
+
 /**
  * The ref new worktrees should branch from: the remote default branch when there is
  * a remote (fetched first, so it is current), otherwise the local HEAD's branch.
+ * `stalled` hears of a fetch given up on, after which the ref can be out of date.
  */
-export async function resolveBaseRef(repo: string, signal?: AbortSignal): Promise<string> {
+export async function resolveBaseRef(repo: string, signal?: AbortSignal, stalled?: (remote: string) => void, timeoutMs = BASE_FETCH_MS): Promise<string> {
   const remote = await defaultRemote(repo);
   if (remote) {
+    const limit = AbortSignal.timeout(timeoutMs);
     try {
-      await git(repo, { signal }, "fetch", "--quiet", remote);
+      await git(repo, { signal: signal ? AbortSignal.any([signal, limit]) : limit }, "fetch", "--quiet", remote);
     } catch (err) {
       if (signal?.aborted) throw err;
+      if (limit.aborted) stalled?.(remote);
       // Offline or no access: fall through and use whatever was fetched before.
     }
     const ref = await remoteDefaultRef(repo, remote);
@@ -639,8 +645,8 @@ export function wordSlug(text: string, { maxWords = Infinity, maxChars = 30, dro
   return slug || "thread";
 }
 
-/** How long to wait for a setup script's output after it exits, before giving up on the pipes. */
-const OUTPUT_GRACE_MS = 1000;
+/** How long to wait for a command's output after it exits, before giving up on the pipes. */
+export const OUTPUT_GRACE_MS = 1000;
 
 /**
  * Runs a project's setup script in a new worktree, streaming its output. Resolves with the exit

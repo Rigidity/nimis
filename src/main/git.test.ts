@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { commit, isAlive, makeClone, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
 import {
   addWorktree,
@@ -53,6 +53,21 @@ describe("resolveBaseRef", () => {
     expect(await resolveBaseRef(repo.clone)).toBe("origin/main");
     // The fetch brought in the new commit.
     expect(sh(repo.clone, "log", "--oneline", "origin/main")).toContain("upstream-1.txt");
+  });
+
+  it("gives up on a fetch that hangs, says so, and uses what was fetched before", async () => {
+    const repo = makeClone(tempDir());
+    sh(repo.clone, "config", "remote.origin.uploadpack", "sleep 60; git-upload-pack");
+    const stalled = vi.fn();
+    expect(await resolveBaseRef(repo.clone, undefined, stalled, 300)).toBe("origin/main");
+    expect(stalled.mock.calls).toEqual([["origin"]]);
+    // Cancelling still cancels.
+    await expect(resolveBaseRef(repo.clone, AbortSignal.timeout(300), stalled, 60_000)).rejects.toThrow();
+    expect(stalled).toHaveBeenCalledTimes(1);
+    // A fetch that fails by itself, as when offline, isn't one that hung.
+    sh(repo.clone, "config", "remote.origin.uploadpack", "false");
+    expect(await resolveBaseRef(repo.clone, undefined, stalled)).toBe("origin/main");
+    expect(stalled).toHaveBeenCalledTimes(1);
   });
 });
 

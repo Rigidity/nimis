@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeTitler } from "../sandbox/fakeTitler";
-import { commit, makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
-import { branchState, parseCommitPrReply } from "./commitPr";
+import { commit, isAlive, makeBackend, makeClone, sh, tempDir, waitFor, waitForPid } from "../test/helpers";
+import { branchState, commitAll, parseCommitPrReply } from "./commitPr";
 
 /** A backend whose project is a clone of a local bare `origin`, with a fake GitHub and a fake utility model. */
 async function setup(prompt = "add a greeting", workspace: "worktree" | "local" = "worktree") {
@@ -25,7 +25,7 @@ async function setup(prompt = "add a greeting", workspace: "worktree" | "local" 
       return null;
     }
   };
-  return { ...t, ...repo, github, titler, id: thread.id, cwd, branch, remoteHead };
+  return { ...t, ...repo, dir, github, titler, id: thread.id, cwd, branch, remoteHead };
 }
 
 const hook = (clone: string, name: string, script: string) => {
@@ -131,6 +131,34 @@ describe("Commit & PR", () => {
     // Far more than a pipe holds, so writing it fails once git has exited without reading it.
     const request = { commitMessage: "Add c\n\n" + "x".repeat(1_000_000), title: "Add c", body: "", draft: false };
     await expect(t.backend.commitAndPr(t.id, request)).rejects.toThrow(/The commit failed\.[\s\S]*lint failed/);
+  });
+
+  it("finishes once git has, even if a hook leaves something running that holds git's output open", async () => {
+    const t = await setup();
+    writeFileSync(join(t.cwd, "c.txt"), "c\n");
+    const pidFile = join(t.dir, "left.pid");
+    hook(t.clone, "post-commit", `sleep 60 &\necho $! > "${pidFile}"`);
+    const started = Date.now();
+    const result = await t.backend.commitAndPr(t.id, { commitMessage: "Add c", title: "Add c", body: "", draft: false });
+    const left = await waitForPid(pidFile);
+    try {
+      expect(result).toMatchObject({ commit: sh(t.cwd, "rev-parse", "HEAD"), pr: { created: true } });
+      expect(Date.now() - started).toBeLessThan(30_000);
+      // It's the hook's to run on, like a watcher it started.
+      expect(isAlive(left)).toBe(true);
+    } finally {
+      process.kill(left, "SIGKILL");
+    }
+  });
+
+  it("stops a hook that hangs, with what it started, at the time limit", async () => {
+    const { clone } = makeClone(tempDir());
+    writeFileSync(join(clone, "c.txt"), "c\n");
+    const pidFile = join(clone, ".git", "hung.pid");
+    hook(clone, "pre-commit", `sleep 60 &\necho $! > "${pidFile}"\nwait`);
+    await expect(commitAll(clone, "Add c", 1500)).rejects.toThrow(/The commit failed\.[\s\S]*Stopped after/);
+    const hung = await waitForPid(pidFile);
+    await waitFor(() => !isAlive(hung), "the hung hook stopped");
   });
 
   it("shows a failing hook's output, keeps what got through and picks up from there", async () => {

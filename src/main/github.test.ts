@@ -36,6 +36,8 @@ describe("buildQuery", () => {
     expect(query).toContain("h1: pullRequests(headRefName: $h1,");
     expect(query).toContain("headRefOid headRefName headRepository { nameWithOwner } baseRefName baseRefOid mergeable");
     // Without these, checks a newer run replaced count again (see currentChecks).
+    // The newest threads: a PR can have more than one page, and the first ones are usually resolved.
+    expect(query).toMatch(/reviewThreads\(last: \d+\)/);
     expect(query).toContain("pageInfo { hasNextPage }");
     expect(query).toContain("on CheckRun { databaseId name");
     expect(query).toContain("checkSuite { databaseId app { slug } workflowRun { event workflow { databaseId } } }");

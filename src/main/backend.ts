@@ -409,6 +409,8 @@ const BRIEFING_THREADS_KEY = "briefingThreads";
 const MAX_BRIEFING_THREADS_KEPT = 100;
 /** The most of a briefing's reply that goes to the phone. */
 const BRIEFING_PUSH_CHARS = 1000;
+/** The waits before trying again to send a briefing to the phone, which ntfy can refuse or miss for a moment. */
+const BRIEFING_RETRY_MS = [15_000, 60_000, 5 * 60_000];
 /**
  * How often instead while a linked open PR is in flux: checks running, or GitHub still working out
  * whether it conflicts. Never slower than the usual interval.
@@ -578,6 +580,10 @@ export interface BackendOptions {
   resumeGapMs?: number;
   /** Overrides OWN_TURN_WAIT_MS; tests use a short wait. */
   ownTurnWaitMs?: number;
+  /** How long a new thread's fetch may take. */
+  baseFetchMs?: number;
+  /** How long to wait before each new try at sending a briefing to the phone. */
+  briefingRetryMs?: number[];
   /** Tests shorten the four-second window for routine watch news. */
   watchBatchMs?: number;
   /** Overrides PARTIAL_INTERVAL_MS. */
@@ -4046,9 +4052,16 @@ export class Backend {
       title: project ? `${name} · ${project}` : name,
       message: reply ? clip(reply, BRIEFING_PUSH_CHARS) : "The briefing didn't finish with a reply. Open Nimis to see what happened.",
     };
-    void this.phoneUpdate(threadId, n, true).catch((err: unknown) =>
-      console.warn(`[nimis] Couldn't send a briefing to the phone: ${errorMessage(err)}`),
-    );
+    const waits = [...(this.options.briefingRetryMs ?? BRIEFING_RETRY_MS)];
+    const send = (): void => {
+      if (this.quitting || !this.store.hasThread(threadId) || this.deleting.has(threadId)) return;
+      void this.phoneUpdate(threadId, n, true).catch((err: unknown) => {
+        console.warn(`[nimis] Couldn't send a briefing to the phone: ${errorMessage(err)}`);
+        const wait = waits.shift();
+        if (wait !== undefined) setTimeout(send, wait).unref();
+      });
+    };
+    send();
   }
 
   /**
@@ -5065,7 +5078,8 @@ export class Backend {
     let base = thread.forkedFrom?.commit;
     if (!base) {
       this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Fetching and resolving the base branch…` });
-      base = await resolveBaseRef(project.path, signal);
+      base = await resolveBaseRef(project.path, signal, (remote) => this.appendEvent(thread.id, { kind: "setup", stream: "info",
+        text: `Fetching from ${remote} didn't finish, so this starts from what was last fetched, which can be out of date.` }), this.options.baseFetchMs);
     }
     signal.throwIfAborted();
     // Give the title a moment to arrive, so the branch says what the work is. If the user asks for

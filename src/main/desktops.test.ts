@@ -387,6 +387,43 @@ it("rejects a spoofed discovery target, recovers over Tailscale and reconciles a
   await x.poll();
   expect(x.state().path).toBe("Tailscale");
 });
+it("delivers an assignment on a later poll when the first try never reached the other computer", async () => {
+  const { a, b, x, y } = await setup();
+  const owner = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
+  const wire = x.transport;
+  let refused = 0;
+  x.transport = async (...args) => {
+    if (args[1] === "work" && !refused++) throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED", syscall: "connect" });
+    return wire(...args);
+  };
+  const report = vi.spyOn(a.backend, "desktopReport");
+  x.submit(owner.id, { request: randomUUID(), action: "start", project: b.project.id, device: y.state().id, text: "one task", reason: "Only there" });
+  await x.poll();
+  expect(refused).toBe(1);
+  expect(b.backend.listThreads()).toHaveLength(0);
+  await x.poll();
+  await x.poll();
+  expect(b.backend.listThreads()).toHaveLength(1);
+  expect(x.state().jobs[0].pending).toBeUndefined();
+  expect(report.mock.calls.filter(([, text]) => text.includes("is blocked"))).toEqual([]);
+});
+it("tells the lead once when an assignment may or may not have been delivered, and never sends it again", async () => {
+  const { a, b, x, y } = await setup();
+  const owner = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
+  const wire = x.transport;
+  let sent = 0;
+  x.transport = async (...args) => {
+    if (args[1] !== "work") return wire(...args);
+    sent++;
+    throw new Error("socket hang up");
+  };
+  const report = vi.spyOn(a.backend, "desktopReport");
+  x.submit(owner.id, { request: randomUUID(), action: "start", project: b.project.id, device: y.state().id, text: "one task", reason: "Only there" });
+  for (let i = 0; i < 4; i++) await x.poll();
+  expect(sent).toBe(1);
+  expect(x.state().jobs[0]).toMatchObject({ status: "blocked", pending: "start" });
+  expect(report.mock.calls).toEqual([[owner.id, expect.stringMatching(/is blocked: Delivery unconfirmed\./)]]);
+});
 it("continues management when work versions diverge and never starts an incompatible assignment", async () => {
   const { a, b, x, y } = await legacy();
   const owner = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
