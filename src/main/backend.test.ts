@@ -3699,6 +3699,17 @@ describe("link status and auto-settle", () => {
     expect(t.thread(id)!.links.map((l) => `${l.ref} ${l.source}`)).toEqual(["acme/app#5 auto", "acme/app#596 user"]);
   });
 
+  it("tells the windows when it drops a thread's only link", async () => {
+    const t = await ghProject();
+    t.github.reportsMissing = true;
+    const id = await t.start("Avoid conflicts with PR #596.", "local");
+    await waitFor(() => t.store.findLink(id, "acme/app#596") !== undefined, "the link");
+    await t.backend.refreshLinks(id);
+    const shown = t.events.flatMap(e => e.type === "thread-updated" && e.thread.id === id ? [e.thread.links.length] : []);
+    expect(shown).toContain(1);
+    expect(shown.at(-1)).toBe(0);
+  });
+
   it("keeps an automatic link when GitHub can't be asked, or doesn't say it's missing", async () => {
     const t = await ghProject();
     t.github.failWith = new Error("offline");
@@ -5847,7 +5858,11 @@ describe("link status and auto-settle", () => {
     t.store.updateThread(id, { updatedAt: 1 });
     await t.backend.refreshLinks(id);
     expect(t.thread(id)).toMatchObject({ branch: "elsewhere", updatedAt: 1 });
-    t.backend.shutdown();
+    // Not once Nimis is quitting.
+    await t.backend.shutdown();
+    sh(t.thread(id)!.worktreePath!, "checkout", "-qb", "later");
+    await t.backend.refreshLinks(id);
+    expect(t.thread(id)!.branch).toBe("elsewhere");
   });
 
   it("drops an answer from before the thread woke", async () => {
@@ -5919,17 +5934,22 @@ describe("link status and auto-settle", () => {
     next.backend.shutdown();
   });
 
-  it("keeps nothing to catch up on for a deleted thread", async () => {
+  it("keeps nothing to catch up on or tell for a deleted thread", async () => {
     const t = await ghProject();
-    const id = await t.start("openpr");
-    const { ref } = t.pr(id);
-    await t.backend.settleThread(id);
+    await t.backend.updateSettings({ notifyPrActivity: true });
+    const [reopened, snoozed] = [await t.start("openpr"), await t.start("openpr")];
+    await t.backend.refreshLinks();
+    t.backend.snoozeThread(snoozed, 60);
+    t.github.setStatus("acme/app", t.pr(snoozed).number, { unresolved: 1 });
+    await t.backend.refreshLinks();
+    await t.backend.settleThread(reopened);
     t.github.failWith = new Error("offline");
-    t.backend.unsettleThread(id);
-    await t.backend.refreshLinks(id);
-    expect(t.store.getValue("watchBaselines.v1")).toEqual([[id, [ref.toLowerCase()]]]);
-    await t.backend.deleteThread(id, false);
-    expect(t.store.getValue("watchBaselines.v1")).toEqual([]);
+    t.backend.unsettleThread(reopened);
+    await t.backend.refreshLinks(reopened);
+    const kept = () => [t.store.getValue<[string, unknown][]>("watchBaselines.v1"), t.store.getValue<[string, unknown][]>("untoldPr")].map(rows => rows?.map(([key]) => key));
+    expect(kept()).toEqual([[reopened], [t.thread(snoozed)!.links[0].id]]);
+    for (const id of [reopened, snoozed]) await t.backend.deleteThread(id, false);
+    expect(kept()).toEqual([[], []]);
     t.backend.shutdown();
   });
 
