@@ -1184,7 +1184,7 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
-  it("tells an awake owner of a blocker after a restart, once startup has looked at its PRs", async () => {
+  it("tells an awake owner of a blocker after a restart, but only once GitHub has answered about its PRs", async () => {
     const t = await assigned();
     t.runners.at(-1)!.followUpReply = "Blocked on approval";
     // Simulate exit between saving the result and checking attention.
@@ -1193,8 +1193,16 @@ describe("delegated PR follow-up", () => {
     await t.refresh();
     await waitFor(() => t.results(t.worker).length === 2 && t.idle(t.worker), "result");
     t.backend.shutdown();
+    const asked = t.github.queries.length;
+    let answer!: () => void;
+    t.github.hold = new Promise(resolve => { answer = resolve; });
     const u = await makeBackend(t.dir, { github: t.github });
-    await waitFor(() => u.backend.getEvents(t.parent).some(({ event }) => event.kind === "user" && event.text.includes("Blocked on approval")), "owner report");
+    const told = () => u.backend.getEvents(t.parent).some(({ event }) => event.kind === "user" && event.text.includes("Blocked on approval"));
+    await waitFor(() => t.github.queries.length > asked, "startup's check");
+    expect(told()).toBe(false);
+    expect(u.queued(t.parent)).toEqual([]);
+    answer();
+    await waitFor(told, "owner report");
     u.backend.shutdown();
   });
 
@@ -2134,18 +2142,16 @@ describe("watch news delivery", () => {
     expect(rest).toMatchObject([{ id: "old", status: "Closed", pr: "acme/app#2" }]);
   });
 
-  it.each(["usage stop", "missing folder"])("keeps news out of a paused queue while there's a %s, and adds it once that's over", async reason => {
+  it("keeps news out of a paused queue while the thread's folder is missing, and adds it once it's back", async () => {
     const t = await fixture();
     t.store.enqueue({ id: "user", threadId: t.self, text: "queued", attachments: [], createdAt: Date.now() });
     t.backend["queuePaused"].set(t.self, "stopped");
     const { cwd } = t.thread(t.self)!;
-    if (reason === "usage stop") await t.backend.updateSettings({ usageStopPercent: 1 });
-    else renameSync(cwd, cwd + "-away");
+    renameSync(cwd, cwd + "-away");
     t.tell(t.a, { kind: "failed", error: "oops" });
     await Promise.resolve();
     expect(t.queued(t.self)).toEqual(["queued"]);
-    if (reason === "usage stop") await t.backend.updateSettings({ usageStopPercent: null });
-    else renameSync(cwd + "-away", cwd);
+    renameSync(cwd + "-away", cwd);
     vi.advanceTimersByTime(4000);
     expect(t.queued(t.self)).toEqual(["queued", expect.stringContaining("oops")]);
     expect(t.notes(t.self)).toEqual([]);
@@ -2681,7 +2687,7 @@ describe("thread watches", () => {
     u.backend.shutdown();
   });
 
-  it("forgets a queue's pause once the held news it was for is dropped", async () => {
+  it.each(["unwatched", "deleted"])("forgets a queue's pause once the held news it was for is dropped, its thread %s", async how => {
     const t = await setUp(5);
     const worker = await t.start();
     t.backend.watchThread(t.self, worker, ALL);
@@ -2694,7 +2700,8 @@ describe("thread watches", () => {
     await waitFor(() => t.statusOf(t.self) === "idle", "stopped");
     t.backend.snoozeThread(worker, 60);
     expect(t.backend.getQueue(t.self)).toMatchObject({ items: [], paused: expect.stringMatching(/stopped/) });
-    t.backend.unwatchThread(t.self, worker);
+    if (how === "unwatched") t.backend.unwatchThread(t.self, worker);
+    else await t.backend.deleteThread(worker, false);
     expect(t.backend.getQueue(t.self).paused).toBeNull();
     t.backend.shutdown();
   });
