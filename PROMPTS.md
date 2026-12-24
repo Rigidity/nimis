@@ -1865,7 +1865,7 @@ Wait for one slot before heavy commands, including builds and tests. Run when gr
 Resume your interrupt_thread pause, on this or a paired desktop, only when idle and all messages are yours, or any paused queue when the user asked (userRequested). Refresh get_queue first. Otherwise after restart, lost ownership or a user pause, the user can resume in Nimis. May start paid work.
 
 - `revision` — Latest queue revision. Refresh with get_queue after interrupt_thread or any queue change.
-- `userRequested` — When the user asked for this. Resumes any paused queue of another idle thread, whoever paused it or queued its messages, whatever its permissions. Reopens a settled thread.
+- `userRequested` — When the user asked for this. Resumes any paused queue of another idle or failed thread, whoever paused it or queued its messages, whatever its permissions. Reopens a settled thread and wakes a snoozed one.
 
 ### run_schedule_now
 

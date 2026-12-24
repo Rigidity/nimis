@@ -20,6 +20,14 @@ function cloneBehind() {
   return c;
 }
 
+/** Holds up every fetch in `clone` at its remote until the returned function is called, or the test's folders go. */
+function holdFetches(clone: string): () => void {
+  const dir = tempDir();
+  const gate = join(dir, "release");
+  sh(clone, "config", "remote.origin.uploadpack", `while [ -d '${dir}' ] && [ ! -e '${gate}' ]; do sleep 0.05; done; git-upload-pack`);
+  return () => writeFileSync(gate, "");
+}
+
 describe("CodeLookup", () => {
   it("reads the remote default branch, never the local main or the working tree", async () => {
     const { clone } = cloneBehind();
@@ -206,30 +214,29 @@ describe("CodeLookup", () => {
   it("stops waiting for a slow fetch once, not on every lookup while it runs", async () => {
     const c = makeClone(tempDir());
     c.advanceOrigin();
-    const lookup = new CodeLookup(Date.now, { fetchWaitMs: 2000 });
-    // Hold the fetch up: a remote whose upload-pack takes a few seconds to start.
-    sh(c.clone, "config", "remote.origin.uploadpack", "sleep 6; git-upload-pack");
+    const lookup = new CodeLookup(Date.now, { fetchWaitMs: 500 });
+    const release = holdFetches(c.clone);
     const first = Date.now();
     expect(await lookup.log(c.clone, {})).toMatch(/still running/);
-    expect(Date.now() - first).toBeGreaterThanOrEqual(1900);
-    const second = Date.now();
+    expect(Date.now() - first).toBeGreaterThanOrEqual(490);
+    // A second wait would now outlast the test.
+    lookup["limits"].fetchWaitMs = 600_000;
     expect(await lookup.log(c.clone, {})).toMatch(/still running/);
-    expect(Date.now() - second).toBeLessThan(1500);
+    release();
     await waitFor(() => sh(c.clone, "rev-parse", "origin/main") === sh(c.origin, "rev-parse", "main"), "the fetch", 20_000);
   }, 30_000);
 
   it("ends a lookup waiting on a fetch as soon as it's cancelled", async () => {
     const c = makeClone(tempDir());
     c.advanceOrigin();
-    sh(c.clone, "config", "remote.origin.uploadpack", "sleep 5; git-upload-pack");
+    const release = holdFetches(c.clone);
     const lookup = new CodeLookup(Date.now, { fetchWaitMs: 60_000 });
     const cancel = new AbortController();
-    const started = Date.now();
     const call = lookup.log(c.clone, {}, cancel.signal);
     setTimeout(() => cancel.abort(new Error("Interrupted.")), 100);
     await expect(call).rejects.toThrow(/Interrupted\./);
-    expect(Date.now() - started).toBeLessThan(3500);
     // The fetch carries on, and the next lookup waits for it.
+    setTimeout(release, 100);
     expect(await lookup.log(c.clone, {})).toContain("Change upstream-1.txt");
   }, 30_000);
 

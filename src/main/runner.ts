@@ -191,6 +191,10 @@ export interface AgentInput {
   fromUser?: true;
 }
 
+export interface InterruptOptions {
+  keepUnread?: boolean;
+}
+
 /** One live agent session for a thread. Each provider has its own; the sandbox can swap in a fake. */
 export interface AgentRunner {
   readonly activeSettings?: Thread["activeSettings"];
@@ -203,7 +207,12 @@ export interface AgentRunner {
    * (steering).
    */
   send(input: AgentInput, uuid: string, priority?: "next"): void;
-  interrupt(): Promise<void>;
+  /**
+   * Stops the running turn. A message steered into it that the agent hasn't read yet is dropped with
+   * it, and answered by the turn's end; with `keepUnread` (another message is to go first, but this
+   * isn't a Stop) it gets a turn of its own instead.
+   */
+  interrupt(options?: InterruptOptions): Promise<void>;
   /** The mode accepted by the runner, or null for an unconfirmed response. */
   setPermissionMode(mode: PermissionMode): Promise<string | null>;
   setEffort(effort: EffortLevel): Promise<void>;
@@ -239,7 +248,7 @@ export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner,
     get activeSettings() { return active?.activeSettings; },
     get canSteer() { return !!active && !stopped && active.canSteer !== false; },
     send: (input, uuid, priority) => void later((r) => r.send(input, uuid, priority)).catch(() => {}),
-    interrupt: () => later((r) => r.interrupt()),
+    interrupt: (options) => later((r) => r.interrupt(options)),
     setPermissionMode: (mode) => real.then(r => r ? r.setPermissionMode(mode) : null),
     setEffort: (effort) => later((r) => r.setEffort(effort)),
     setModel: (model) => later((r) => r.setModel(model)),

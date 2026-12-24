@@ -57,7 +57,7 @@ describe("the UI's colors", () => {
     const seeThrough = found(/(?<![\w-])(?:[^\s"'`:]+:)*opacity-(\d+)\b/g).filter(({ match }) => !["0", "100"].includes(match[1]) && !/disabled/.test(match[0]) && !covered(match[0]) && !whileDragged(match));
     expect(seeThrough.map((f) => f.where).sort()).toEqual([
       // Icons that only repeat what's beside them.
-      "App.tsx: opacity-50", "components/ui/command.tsx: opacity-50", "components/ui/select.tsx: opacity-50",
+      "NewThread.tsx: opacity-50", "components/ui/command.tsx: opacity-50", "components/ui/select.tsx: opacity-50",
     ]);
     const rings = found(/(?<![\w-])[^\s"'`]*focus-visible[^\s"'`]*:(?:ring|outline)-[a-z]+\/\d+/g).filter(({ match }) => !covered(match[0]));
     expect(rings.map((f) => f.where)).toEqual([]);
@@ -211,23 +211,28 @@ describe("the built-in Light", () => {
     }
   });
 
-  it("fades no text past reading", () => {
-    const rules = css.slice(css.indexOf("/* The built-in Light only"), css.indexOf("/* Custom themes only."));
+  it("fades no text past reading, and neither does Dark", () => {
+    const rules = css.slice(css.indexOf("/* The built-ins only"), css.indexOf("/* Custom themes only."));
     // Each rule whole, so none can be weakened or reach another theme unnoticed.
     expect(rules.replace(/\/\*.*?\*\//gs, "").replace(/\s+/g, " ").trim()).toBe([
-      "@layer utilities { :where(:root:not(.dark, [data-theme])) {",
+      "@layer utilities { :where(:root:not([data-theme])) {",
       String.raw`:is(.text-muted-foreground\/60, .text-muted-foreground\/70, .text-muted-foreground\/80):not(:where(svg)), .before\:text-muted-foreground\/50::before { color: var(--muted-foreground); }`,
+      "} } @layer utilities { :where(:root:not(.dark, [data-theme])) {",
       String.raw`.text-sidebar-foreground\/55 { color: color-mix(in oklab, var(--sidebar-foreground) 60%, transparent); }`,
       String.raw`:is(.opacity-60, .opacity-75, .opacity-80, .hover\:opacity-80:hover):not(:where(img)) { opacity: 1; }`,
       "} } @layer base { :where(:root:not(.dark, [data-theme])) ::placeholder { color: var(--muted-foreground); } }",
     ].join(" "));
-    const solid = new Set([...rules.matchAll(/\.((?:[\w-]|\\.)+)/g)].map(([, name]) => name.replaceAll("\\", "")));
-    const failing = found(/(?<![\w-])(?:[^\s"'`:]+:)*text-([a-z-]+)\/(\d+)/g).filter(({ match: [name, token, percent] }) =>
-      !solid.has(name) && BUILT_IN_SURFACES.some((s) => contrast(mix(colors[token], colors[s], Number(percent) / 100), colors[s]) < TEXT_CONTRAST));
-    expect(failing.map((f) => f.where).sort()).toEqual([
-      // Separators between counts, and a seen thread's icon.
-      "ActivitySummary.tsx: text-muted-foreground/50", "ActivitySummary.tsx: text-muted-foreground/50", "ThreadStatusIcon.tsx: text-muted-foreground/45",
-    ]);
+    const named = (text: string) => new Set([...text.matchAll(/\.((?:[\w-]|\\.)+)/g)].map(([, name]) => name.replaceAll("\\", "")));
+    const solid = named(rules);
+    for (const [mode, covered] of [["light", solid], ["dark", named(rules.slice(0, rules.indexOf(":where(:root:not(.dark")))]] as const) {
+      const colors = builtIn(mode);
+      const failing = found(/(?<![\w-])(?:[^\s"'`:]+:)*text-([a-z-]+)\/(\d+)/g).filter(({ match: [name, token, percent] }) =>
+        !covered.has(name) && BUILT_IN_SURFACES.some((s) => contrast(mix(colors[token], colors[s], Number(percent) / 100), colors[s]) < TEXT_CONTRAST));
+      expect(failing.map((f) => f.where).sort(), mode).toEqual([
+        // Separators between counts, and a seen thread's icon.
+        "ActivitySummary.tsx: text-muted-foreground/50", "ActivitySummary.tsx: text-muted-foreground/50", "ThreadStatusIcon.tsx: text-muted-foreground/45",
+      ]);
+    }
     const seeThrough = found(/(?<![\w-])(?:[^\s"'`:]+:)*opacity-(\d+)\b/g).filter(({ match }) => !["0", "50", "100"].includes(match[1]) && !/disabled/.test(match[0]) && !solid.has(match[0]));
     // The X that closes a dialog or sheet. (Those at 50 are checked for custom themes, above.)
     expect(seeThrough.map((f) => f.where).sort()).toEqual(["components/ui/dialog.tsx: opacity-70", "components/ui/sheet.tsx: opacity-70"]);
@@ -262,7 +267,7 @@ it("knows the built-ins' own colors for what a theme leaves out", () => {
   expect(CHART_DEFAULTS.map((_, i) => builtIn("light")[`chart-${i + 1}`])).toEqual(CHART_DEFAULTS);
 });
 
-// Dark is to look as it did before there were themes, and Light too but for the text and buttons darkened to read. Changing one on purpose changes this too.
+// Dark's colors are to stay as they were before there were themes, and Light's too but for the text and buttons darkened to read. Changing one on purpose changes this too.
 it("keeps every color of the built-ins", () => {
   // Tailwind's names for them too, which say what bg-success and the like draw.
   const declared = [":root", ".dark", "@theme inline"].flatMap((block) => css.slice(css.indexOf(`\n${block} {`), css.indexOf("\n}", css.indexOf(`\n${block} {`))).match(/--[\w-]+: [^;]+;/g) ?? []);

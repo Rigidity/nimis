@@ -11,8 +11,7 @@ import { claudeEvents } from "./claude/events";
 
 type T = Awaited<ReturnType<typeof makeProject>>;
 
-// Slower than the default test pace, so the turn reliably ends before the background agent does.
-const project = () => makeProject({ fake: { timeScale: 0.05 } });
+const project = () => makeProject();
 
 const start = (t: T, prompt: string, permissionMode: "auto" | "bypassPermissions" = "bypassPermissions") =>
   t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local", permissionMode });
@@ -113,6 +112,25 @@ describe("sub-agents", () => {
     await waitFor(() => t.results(thread.id).length === 2, "the next turn");
     expect(t.statusOf(thread.id)).toBe("error");
     expect(buildItems(t.backend.getEvents(thread.id)).filter((i) => i.kind === "result").map((i) => i.kind === "result" && i.label)).toEqual(["Done", "Failed (error during execution)"]);
+  });
+
+  it("Send now while only a background agent's approval is open sends the message, and leaves no mark on its turn", async () => {
+    const t = await project();
+    const { id } = await start(t, "run an agent", "auto");
+    await waitFor(() => t.backend.pendingApprovals().length === 1 && t.results(id).length === 1, "the background agent's approval");
+    t.backend.sendMessage(id, "this one will fail");
+    t.backend.sendMessage(id, "later");
+    await t.backend.sendQueuedMessage(t.backend.getQueue(id).items[0].id, "now");
+    await waitFor(() => t.results(id).length === 2, "the sent message's turn");
+    expect(t.backend.pendingApprovals()).toEqual([]);
+    expect(t.queued(id)).toEqual(["later"]);
+    expect(t.statusOf(id)).toBe("error");
+    expect(t.eventKinds(id)).not.toContain("interrupted");
+    expect(t.backend.getEvents(id).flatMap((e) => (e.event.kind === "user" ? [e.event.text] : []))).toEqual(["run an agent", "this one will fail"]);
+    // Nothing is left half-sent: the queue moves on when resumed.
+    t.backend.resumeQueue(id);
+    await waitFor(() => t.results(id).length === 3, "the next message's turn");
+    expect(t.queued(id)).toEqual([]);
   });
 
   it("a task that ends with a terminal task_updated is no longer live", async () => {
