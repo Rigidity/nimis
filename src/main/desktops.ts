@@ -562,6 +562,8 @@ export class Desktops {
       p.inputs = inputs;
       if (p.online && (p.peerSharing === "view" || p.peerSharing === "control")) {
         p.directoryAt = requested;
+        // Set only once it's all gone through. If saving fails halfway, the next request gets the whole list.
+        p.directoryStamp = undefined;
         // Even an unchanged one is gone through again: what to alert about also depends on this Mac.
         this.setDirectory(p, unchanged ? current : directory);
         p.directoryStamp = stamp;

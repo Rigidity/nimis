@@ -1117,6 +1117,17 @@ it("sends a linked desktop its thread list again only once something in it chang
   await x.poll();
   expect(row()).toBeUndefined();
 
+  // If taking in a list fails halfway, the stamp from before mustn't vouch for it once the owner is back to that.
+  b.backend.setHideFromComputers(thread.id, false);
+  await x.poll();
+  const title = row()!.title;
+  await b.backend.renameThread(thread.id, "Other");
+  vi.spyOn(x as unknown as { rememberTitles: () => void }, "rememberTitles").mockImplementationOnce(() => { throw new Error("disk is full"); });
+  await x.poll();
+  await b.backend.renameThread(thread.id, title);
+  await x.poll();
+  expect(row()?.title).toBe(title);
+
   // With no list of its own there's nothing for it to keep.
   x["peers"].get(y.state().id)!.directory = undefined;
   await x.poll();
