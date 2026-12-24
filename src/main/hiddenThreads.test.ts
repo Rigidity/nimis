@@ -546,7 +546,7 @@ it("hides what a visible thread waits for, has queued and follows up for a hidde
   await waitFor(() => remote.has(id), "active thread");
   await b.backend.updateSettings({ buildSlots: 1 });
   const signal = new AbortController().signal;
-  const slotId = await b.backend.requestSlot(secret, "build heron", null, signal);
+  const { slotId } = await b.backend.requestSlot(secret, "build heron", null, signal);
   void remote.get(id)!.nimis.call("release_slot", { slotId });
   void remote.get(id)!.requestApproval("mcp__nimis__send_message", { threadId: secret, text: WORDS }, "call", undefined, signal);
   await waitFor(() => b.backend.pendingApprovals().length === 2, "approvals");

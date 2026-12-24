@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { BackendOptions } from "./backend";
 import type { RunnerHooks } from "./runner";
 import { claudeEvents } from "./claude/events";
@@ -170,7 +170,7 @@ describe("build slot tools", () => {
     expect(t.backend.slots.state().waiting).toEqual([]);
   });
 
-  it("withdraw a waiting request when the tool call is cancelled", async () => {
+  it("keep a waiting request's place when the tool call is cancelled", async () => {
     const t = await setUp();
     await t.backend.updateSettings({ buildSlots: 1 });
     const a = await t.thread("one");
@@ -180,8 +180,8 @@ describe("build slot tools", () => {
     const result = t.tools(b).call("request_slot", { label: "npm test" }, { signal: cancel.signal });
     await waitFor(() => t.backend.slots.state().waiting.length === 1, "b to wait");
     cancel.abort();
-    expect((await result).isError).toBe(true);
-    expect(t.backend.slots.state().waiting).toEqual([]);
+    expect(JSON.parse((await result).content[0].text)).toMatchObject({ granted: false, position: 1 });
+    expect(t.backend.slots.state().waiting.map((w) => w.threadId)).toEqual([b]);
   });
 
   it("prioritizes a delegated worker answering a user over one answering its parent", async () => {
@@ -309,5 +309,134 @@ describe("user-requested slot changes", () => {
     expect(await t.call(caller, "release_slot", { slotId, userRequested })).toBe("Released.");
     expect(t.backend.pendingApprovals()).toHaveLength(0);
     await waitFor(() => t.held().join() === c, "the prioritized request's slot");
+  });
+});
+
+describe("a thread that carries on while it waits for a slot", () => {
+  /** `a` holds the only slot, and `b`, in a turn that lasts until it's stopped, waits for it, its call having returned. */
+  async function waiting(options: BackendOptions = {}) {
+    const t = await setUp({ slotWaitMs: 10, ...options });
+    await t.backend.updateSettings({ buildSlots: 1 });
+    const a = await t.thread("one");
+    const b = await t.thread("two");
+    const c = await t.thread("three");
+    const lasting = (index: number) => ((t.runners[index] as unknown as { timeScale: number }).timeScale = 1000);
+    const { slotId } = JSON.parse(await t.call(a, "request_slot", { label: "npm run build" }));
+    lasting(1);
+    t.backend.sendMessage(b, "slow");
+    await waitFor(() => t.statusOf(b) === "running", "b's turn");
+    const answer = JSON.parse(await t.call(b, "request_slot", { label: "npm test" }));
+    const sent = vi.spyOn(t.runners[1], "send");
+    const free = () => t.call(a, "release_slot", { slotId });
+    const waits = () => t.backend.slots.state().waiting.map((w) => w.threadId);
+    return { ...t, a, b, c, answer, sent, free, waits, lasting };
+  }
+
+  it("is told its position, and to carry on", async () => {
+    const t = await waiting();
+    expect(t.answer).toEqual({
+      slotId: expect.any(String), granted: false, position: 1, reason: "1 of 1 slot in use",
+      note: expect.stringMatching(/do other work/),
+    });
+    expect(t.waits()).toEqual([t.b]);
+    const tool = t.tools(t.b).server().tools.find((tool) => tool.name === "request_slot")!;
+    expect(tool.description).toMatch(/Write the code first/);
+  });
+
+  it("gets a message in its turn when the slot is ready, and takes it by asking again", async () => {
+    const t = await waiting();
+    await t.free();
+    await waitFor(() => t.sent.mock.calls.length > 0, "the message");
+    const [input, , priority] = t.sent.mock.calls[0];
+    expect(input.text).toMatch(/build slot you asked for is ready \(npm test\)/);
+    expect(priority).toBe("next");
+    expect(JSON.parse(await t.call(t.b, "list_slots")).held[0]).toMatchObject({ threadId: t.b, offered: true });
+    expect(JSON.parse(await t.call(t.b, "request_slot", { label: "npm test" }))).toEqual({ slotId: t.answer.slotId, note: expect.stringMatching(/Run the command now/) });
+    expect(t.held()).toEqual([t.b]);
+    expect(t.sent).toHaveBeenCalledTimes(1);
+  });
+
+  it("loses a slot it doesn't take to the next thread, but not its place", async () => {
+    const t = await waiting({ slotOfferMs: 50 });
+    await t.call(t.c, "request_slot", { label: "lint" });
+    t.lasting(2);
+    t.backend.sendMessage(t.c, "slow");
+    await waitFor(() => t.statusOf(t.c) === "running", "c's turn");
+    await t.free();
+    expect(t.held()).toEqual([t.b]);
+    await waitFor(() => t.held().join() === t.c, "c to be offered it");
+    expect(t.waits()).toEqual([t.b]);
+  });
+
+  it("reads a steered message while it waits with nothing else to do", async () => {
+    const t = await waiting();
+    const again = t.call(t.b, "request_slot", { label: "npm test" });
+    await t.settle();
+    t.backend["deliverMessage"](t.b, "change of plan", { fromUser: true, unsnooze: false, steer: true });
+    expect(JSON.parse(await again)).toMatchObject({ slotId: t.answer.slotId, granted: false, position: 1 });
+    expect(t.waits()).toEqual([t.b]);
+  });
+
+  it("gives up its place, and a slot it was offered, when its turn ends", async () => {
+    const t = await setUp({ slotWaitMs: 10 });
+    await t.backend.updateSettings({ buildSlots: 1 });
+    const a = await t.thread("one");
+    const b = await t.thread("two");
+    const { slotId } = JSON.parse(await t.call(a, "request_slot", { label: "npm run build" }));
+    t.backend.sendMessage(b, "slow");
+    await waitFor(() => t.statusOf(b) === "running", "b's turn");
+    await t.call(b, "request_slot", { label: "npm test" });
+    await t.call(a, "release_slot", { slotId });
+    expect(t.held()).toEqual([b]);
+    await waitFor(() => t.statusOf(b) === "idle", "b's turn to end");
+    expect(t.backend.slots.state()).toEqual({ limit: 1, held: [], waiting: [] });
+  });
+
+  it("keeps its place when its turn is stopped, for the instructions that follow", async () => {
+    const t = await waiting();
+    const again = t.call(t.b, "request_slot", { label: "npm test" });
+    await t.settle();
+    await t.backend.interruptThread(t.b);
+    await waitFor(() => t.statusOf(t.b) === "idle", "the stop");
+    // Its call is over, so it can't be given a slot nobody would use.
+    expect(JSON.parse(await again)).toMatchObject({ granted: false });
+    expect(t.waits()).toEqual([t.b]);
+
+    t.backend.sendMessage(t.b, "slow, but another way");
+    await waitFor(() => t.statusOf(t.b) === "running", "the next turn");
+    await t.free();
+    await waitFor(() => t.sent.mock.calls.some(([input]) => /build slot you asked for is ready/.test(input.text)), "the message");
+    expect(JSON.parse(await t.call(t.b, "request_slot", { label: "npm test" })).slotId).toBe(t.answer.slotId);
+  });
+
+  it("keeps its place when a queued message is sent now", async () => {
+    const t = await waiting();
+    t.backend.sendUserMessage(t.b, "slow, but another way");
+    const [queued] = t.backend.getQueue(t.b).items;
+    await t.backend.sendQueuedMessage(queued.id, "now");
+    await waitFor(() => t.sent.mock.calls.some(([input]) => /another way/.test(input.text)), "the message");
+    expect(t.waits()).toEqual([t.b]);
+  });
+
+  it("doesn't hold up a slot while it's stopped", async () => {
+    const t = await waiting();
+    await t.backend.interruptThread(t.b);
+    await waitFor(() => t.statusOf(t.b) === "idle", "the stop");
+    await t.free();
+    expect(t.held()).toEqual([]);
+    expect(t.waits()).toEqual([t.b]);
+    expect(t.sent).not.toHaveBeenCalled();
+    // Asking again puts it back in line.
+    expect(JSON.parse(await t.call(t.b, "request_slot", { label: "npm test" })).slotId).toBe(t.answer.slotId);
+    expect(t.held()).toEqual([t.b]);
+  });
+
+  it("passes on a slot it was offered when its turn is stopped", async () => {
+    const t = await waiting();
+    await t.free();
+    expect(t.held()).toEqual([t.b]);
+    await t.backend.interruptThread(t.b);
+    await waitFor(() => t.held().length === 0, "the slot to be passed on");
+    expect(t.waits()).toEqual([t.b]);
   });
 });

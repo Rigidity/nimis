@@ -1038,6 +1038,15 @@ const divider = this.store.getThread(fork.threadId)
   : `Thread ${fork.threadId}, forked here into thread ${id}, was deleted. Its conversation is unavailable.`;
 ~~~~
 
+### Build slot ready
+
+[`src/main/backend.ts`](src/main/backend.ts)
+
+~~~~ts
+this.deliverMessage(threadId, `${NIMIS_NOTE} The build slot you asked for is ready (${label}). Take it with request_slot within ${SLOT_OFFER_MS / 60_000} minutes, or give it up with release_slot (${slotId}). After that the next thread gets it, and you keep your place for when you ask again.`,
+  { unsnooze: false, note: true, steer: true });
+~~~~
+
 ### Missing history after compaction
 
 [`src/main/backend.ts`](src/main/backend.ts)
@@ -1717,7 +1726,7 @@ List every schedule in the project in full, including paused, completed, the use
 
 ### list_slots
 
-Limit, holders and ordered wait reasons. keptAfterTurn signals ongoing background work.
+Limit, holders and ordered wait reasons. keptAfterTurn signals ongoing background work, offered a slot its thread hasn't taken yet.
 
 ### list_tasks
 
@@ -1879,7 +1888,7 @@ Set a fixed title or clear it for automatic naming, on this or a paired desktop.
 
 ### request_slot
 
-Wait for one slot before heavy commands, including builds and tests. Run when granted and release promptly. Turn end frees it unless subsequent background work continues.
+Take a slot before heavy commands, including builds and tests. Write the code first and ask only with one ready to run. If none is free you keep your place: do other work until a message says it's ready, or ask again to wait. Run and release promptly. Turn end frees it unless subsequent background work continues.
 
 - `label` — What you'll run, like "npm test" or "cargo build --release".
 - `resource` — Something only one holder may use at a time, like "ios-simulator" or "port 5173". Others needing it wait even if slots are free.
