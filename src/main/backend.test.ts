@@ -3580,6 +3580,30 @@ describe("links", () => {
   });
 });
 
+/**
+ * States that keep Nimis from giving an idle thread a turn. Calling one puts the thread in it and
+ * returns a function that takes it out. Real ones often come together (an approval changes the
+ * status too, say), so each is set alone, to show that Nimis checks it.
+ */
+function busyWith(backend: Backend, id: string) {
+  const add = (set: Set<string>) => () => { set.add(id); return () => void set.delete(id); };
+  const put = <T>(map: Map<string, T>, value: T) => () => { map.set(id, value); return () => void map.delete(id); };
+  return {
+    "yet to answer a message": put(backend["pending"], []),
+    "running background work": put(backend["tasks"], new Map([["task", { active: true } as never]])),
+    "waiting for approval": put(backend["approvals"]["pending"], { request: { threadId: id } } as never),
+    "being interrupted": add(backend["interrupted"]),
+    "being stopped": add(backend["pendingStops"]),
+    "stopped": add(backend["lastTurnStopped"]),
+    "changing permissions": put(backend["changingPermissions"], { pending: undefined }),
+    "with a paused queue": put(backend["queuePaused"], "Paused"),
+    "waiting to be resumed": put(backend["resumes"], { held: [] }),
+    "switching sessions": put(backend["handoffs"], null),
+    "being deleted": put(backend["deleting"], Promise.resolve({ keptBranch: null })),
+    "being reset": () => { backend["managingAssistant"] = id; return () => { backend["managingAssistant"] = null; }; },
+  };
+}
+
 describe("link status and auto-settle", () => {
   /**
    * A project whose repository gh takes for acme/app (its origin is a local bare repository, so
@@ -3673,6 +3697,17 @@ describe("link status and auto-settle", () => {
     await t.backend.addLink(id, "#596");
     await t.backend.refreshLinks(id);
     expect(t.thread(id)!.links.map((l) => `${l.ref} ${l.source}`)).toEqual(["acme/app#5 auto", "acme/app#596 user"]);
+  });
+
+  it("tells the windows when it drops a thread's only link", async () => {
+    const t = await ghProject();
+    t.github.reportsMissing = true;
+    const id = await t.start("Avoid conflicts with PR #596.", "local");
+    await waitFor(() => t.store.findLink(id, "acme/app#596") !== undefined, "the link");
+    await t.backend.refreshLinks(id);
+    const shown = t.events.flatMap(e => e.type === "thread-updated" && e.thread.id === id ? [e.thread.links.length] : []);
+    expect(shown).toContain(1);
+    expect(shown.at(-1)).toBe(0);
   });
 
   it("keeps an automatic link when GitHub can't be asked, or doesn't say it's missing", async () => {
@@ -5299,13 +5334,14 @@ describe("link status and auto-settle", () => {
   );
 
   describe("a conflict automatic resolution can't start on", () => {
-    const setUp = async (child: boolean) => {
+    const setUp = async (child: boolean, { watch = child, assistant = false } = {}) => {
       const t = await ghProject({ watchBatchMs: 10 });
-      const parent = child ? await t.start("coordinate", "local") : undefined;
+      const parent = assistant ? (await t.backend.createAssistant({ permissionMode: "bypassPermissions" })).id : child ? await t.start("coordinate", "local") : undefined;
+      if (assistant) await t.send(parent!, "hello"); // Only a running session can start a worker.
       const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "openpr", workspace: "worktree", permissionMode: "bypassPermissions" }, parent);
       await waitFor(() => t.results(id).length === 1 && t.statusOf(id) === "idle", "worker");
       await t.backend.refreshLinks(id);
-      if (parent) t.backend.watchThread(parent, id, ["pr"]);
+      if (parent && watch) t.backend.watchThread(parent, id, ["pr"]);
       const refresh = () => t.backend.refreshLinks(id);
       /** GitHub reports the PR the worker's checkout is on as conflicting (or not). */
       const conflict = (ref: string, conflicts = true) => t.github.setStatus("acme/app", parseGitHubRef(ref)!.number, { conflicts,
@@ -5313,7 +5349,20 @@ describe("link status and auto-settle", () => {
       const told = () => parent ? t.backend.getEvents(parent).filter(e => e.event.kind === "user" && /conflict/.test(e.event.text)).length : 0;
       const alerts = () => t.events.filter(e => e.type === "thread-attention" && e.threadId === id && e.reason === "pr-conflict").length;
       const attempts = (ref: string) => t.link(id, ref)?.conflictResolution?.attempts ?? 0;
-      return { ...t, id, parent, refresh, conflict, told, alerts, attempts, ref: t.pr(id).ref };
+      const fail = async (thread: string) => {
+        t.backend.sendMessage(thread, "fail");
+        await waitFor(() => t.statusOf(thread) === "error", "the failed turn");
+        t.backend.markThreadSeen(thread);
+      };
+      /** Starts a check of the PR, which just started to conflict, and waits until it has GitHub's answer and is reading the checkout with Git. */
+      const reading = async () => {
+        const { ref } = t.pr(id);
+        conflict(ref);
+        const check = refresh();
+        await waitFor(() => t.link(id, ref)?.pr?.conflicts === true, "GitHub's answer");
+        return { check };
+      };
+      return { ...t, id, parent, refresh, conflict, told, alerts, attempts, fail, reading, ref: t.pr(id).ref };
     };
 
     it.each(["merged", "open"] as const)("still starts when the worker has another PR (%s)", async state => {
@@ -5339,6 +5388,7 @@ describe("link status and auto-settle", () => {
       expect(t.alerts()).toBe(1);
       expect(t.attempts("acme/app#77")).toBe(0);
       expect(t.link(t.id, "acme/app#77")?.conflictResolution?.paused).toBe(true);
+      expect(t.backend.getEvents(t.id).filter(({ event }) => event.kind === "error" && event.text.startsWith("Paused conflict resolution for acme/app#77."))).toHaveLength(1);
       await t.backend.shutdown();
     });
 
@@ -5348,9 +5398,7 @@ describe("link status and auto-settle", () => {
       const link = await t.backend.addLink(t.id, "acme/app#77", "implementing");
       t.store.saveLink({ ...t.store.getLink(link.id)!, source: "auto" });
       await t.refresh();
-      t.backend.sendMessage(t.id, "fail");
-      await waitFor(() => t.statusOf(t.id) === "error", "the failed turn");
-      t.backend.markThreadSeen(t.id);
+      await t.fail(t.id);
       t.github.setStatus("acme/app", 77, { conflicts: true, target: { repo: "acme/app", branch: "lower", base: "main", baseHead: "base" } });
       await t.refresh();
       await waitFor(() => t.told() === 1, "the coordinator's news");
@@ -5390,11 +5438,6 @@ describe("link status and auto-settle", () => {
 
     it.each(["failed worker", "worker that fails later", "failed coordinator", "standalone"] as const)("is reported once, and again only for a new conflict (%s)", async scenario => {
       const t = await setUp(scenario !== "standalone");
-      const fail = async (thread: string) => {
-        t.backend.sendMessage(thread, "fail");
-        await waitFor(() => t.statusOf(thread) === "error", "the failed turn");
-        t.backend.markThreadSeen(thread);
-      };
       if (scenario === "worker that fails later") {
         // The conflict appears while the worker is busy, which passes by itself.
         t.backend.sendMessage(t.id, "slow fail");
@@ -5404,7 +5447,7 @@ describe("link status and auto-settle", () => {
         expect([t.told(), t.alerts()]).toEqual([0, 0]);
         await waitFor(() => t.statusOf(t.id) === "error", "the failed turn");
       } else {
-        await fail(scenario === "failed coordinator" ? t.parent! : t.id);
+        await t.fail(scenario === "failed coordinator" ? t.parent! : t.id);
         t.conflict(t.ref);
       }
       const reports = t.parent ? 1 : 0;
@@ -5428,6 +5471,167 @@ describe("link status and auto-settle", () => {
         expect(t.alerts()).toBe(2);
       }
       await t.backend.shutdown();
+    });
+
+    it.each(["worker", "coordinator"] as const)("waits while the %s is stopped, waiting or changing", async who => {
+      // Unwatched, since news of the conflict would start a turn too.
+      const t = await setUp(true, { watch: false });
+      t.conflict(t.ref);
+      for (const [name, start] of Object.entries(busyWith(t.backend, who === "worker" ? t.id : t.parent!))) {
+        const end = start();
+        await t.refresh();
+        expect([name, t.attempts(t.ref), t.statusOf(t.id)]).toEqual([name, 0, "idle"]);
+        end();
+      }
+      await t.refresh();
+      expect(t.attempts(t.ref)).toBe(1);
+      await t.backend.shutdown();
+    });
+
+    it("waits if the thread is stopped, waiting or changing by the time its checkout was read", async () => {
+      const t = await setUp(false);
+      for (const [name, start] of Object.entries(busyWith(t.backend, t.id))) {
+        const { check } = await t.reading();
+        const end = start();
+        await check;
+        expect([name, t.attempts(t.ref), t.statusOf(t.id)]).toEqual([name, 0, "idle"]);
+        end();
+        t.conflict(t.ref, false);
+        await t.refresh();
+      }
+      await (await t.reading()).check;
+      expect(t.attempts(t.ref)).toBe(1);
+      await t.backend.shutdown();
+    });
+
+    it("starts nothing if Nimis quits while the checkout is read", async () => {
+      const t = await setUp(false);
+      const { check } = await t.reading();
+      const closed = t.backend.shutdown();
+      await Promise.all([check, closed]);
+      expect(t.attempts(t.ref)).toBe(0);
+      expect(t.runnersCreated()).toBe(1);
+    });
+
+    it("spends no attempt while plan usage has stopped work", async () => {
+      const t = await setUp(false);
+      await t.backend.updateSettings({ usageStopPercent: 1 });
+      t.conflict(t.ref);
+      await t.refresh();
+      expect([t.attempts(t.ref), t.statusOf(t.id)]).toEqual([0, "idle"]);
+      await t.backend.updateSettings({ usageStopPercent: null });
+      await t.refresh();
+      expect(t.attempts(t.ref)).toBe(1);
+      await t.backend.shutdown();
+    });
+
+    it("waits until a permission change is confirmed", async () => {
+      const t = await setUp(false);
+      t.conflict(t.ref);
+      let confirm!: () => void;
+      const confirmed = new Promise<void>(resolve => (confirm = resolve));
+      vi.spyOn(t.runners.at(-1)!, "setPermissionMode").mockImplementationOnce(async mode => { await confirmed; return mode; });
+      const change = t.backend.setPermissionMode(t.id, "auto");
+      await t.refresh();
+      expect(t.attempts(t.ref)).toBe(0);
+      confirm();
+      await change;
+      await t.refresh();
+      expect(t.attempts(t.ref)).toBe(1);
+      await t.backend.shutdown();
+    });
+
+    it("waits while the coordinator is a disabled assistant", async () => {
+      const t = await setUp(true, { watch: false, assistant: true });
+      await t.backend.manageAssistant(t.parent!, "disable");
+      t.conflict(t.ref);
+      await t.refresh();
+      expect(t.attempts(t.ref)).toBe(0);
+      await t.backend.manageAssistant(t.parent!, "enable");
+      await t.refresh();
+      expect(t.attempts(t.ref)).toBe(1);
+      await t.backend.shutdown();
+    });
+
+    it.each(["permissions", "conflict setting", "snooze"] as const)("is looked at afresh if its %s changed while its checkout was read", async what => {
+      const t = await setUp(false);
+      await t.reading();
+      // The next look begins once this one is over. Its answer is held, so it can't start a turn yet.
+      let release!: () => void;
+      t.github.hold = new Promise(resolve => (release = resolve));
+      const asked = t.github.queries.length;
+      switch (what) {
+        case "permissions": await t.backend.setPermissionMode(t.id, "auto"); break;
+        case "conflict setting":
+          await t.backend.updateSettings({ resolveConflicts: false });
+          await t.backend.updateSettings({ resolveConflicts: true });
+          break;
+        case "snooze":
+          t.backend.snoozeThread(t.id, 60);
+          t.backend.unsnoozeThread(t.id);
+          break;
+      }
+      const next = t.refresh();
+      await waitFor(() => t.github.queries.length > asked, "the next look");
+      expect(t.attempts(t.ref)).toBe(0);
+      t.github.hold = null;
+      release();
+      await next;
+      expect(t.attempts(t.ref)).toBe(1);
+      await t.backend.shutdown();
+    });
+
+    it.each(["stopping", "deleting"] as const)("holds once the user is %s its coordinator", async how => {
+      // Deleting one holds the workers it started. Stopping it also holds the PRs it follows on others' workers.
+      const t = await setUp(how === "deleting", { watch: false });
+      const coordinator = t.parent ?? await t.start("coordinate", "local");
+      if (how === "stopping") {
+        t.backend.watchThread(coordinator, t.id, ["finished"]);
+        await t.backend.interruptThread(coordinator);
+      } else await t.backend.deleteThread(coordinator, false);
+      t.conflict(t.ref);
+      await t.refresh();
+      expect(t.link(t.id, t.ref)?.conflictResolution).toMatchObject({ paused: true, attempts: 0 });
+      await t.backend.setConflictResolution(t.id, t.link(t.id, t.ref)!.id, true);
+      expect(t.attempts(t.ref)).toBe(1);
+      await t.backend.shutdown();
+    });
+
+    it("leaves the thread failed if its session can't start", async () => {
+      const t = await setUp(false);
+      await t.backend.shutdown();
+      t.conflict(t.ref);
+      const next = await makeBackend(t.dir, { github: t.github, runner: () => { throw new Error("no agent here"); } });
+      await next.backend.resumeInterrupted();
+      await next.backend.refreshLinks(t.id);
+      expect(next.thread(t.id)).toMatchObject({ status: "error", error: "no agent here" });
+      expect(next.thread(t.id)!.links[0].conflictResolution).toMatchObject({ attempts: 1, blocked: true });
+      await next.backend.shutdown();
+    });
+
+    it("can only be turned on or off from the thread with the link", async () => {
+      const t = await setUp(false);
+      const other = await t.start("hello", "local");
+      const link = t.link(t.id, t.ref)!;
+      await expect(t.backend.setConflictResolution(other, link.id, false)).rejects.toThrow(/Unknown link/);
+      expect(t.link(t.id, t.ref)?.conflictResolution).toBeUndefined();
+      await t.backend.shutdown();
+    });
+
+    it("isn't reported again after a restart", async () => {
+      const t = await setUp(false);
+      await t.fail(t.id);
+      t.conflict(t.ref);
+      await t.refresh();
+      expect(t.alerts()).toBe(1);
+      t.backend.markThreadSeen(t.id);
+      await t.backend.shutdown();
+      const next = await makeBackend(t.dir, { github: t.github });
+      await next.backend.resumeInterrupted();
+      await next.backend.refreshLinks(t.id);
+      expect(next.statusOf(t.id)).toBe("error");
+      expect(next.events.filter(e => e.type === "thread-attention" && e.reason === "pr-conflict")).toEqual([]);
+      await next.backend.shutdown();
     });
   });
 
@@ -5586,6 +5790,167 @@ describe("link status and auto-settle", () => {
     expect(t.notes(again.backend)[0]).toContain("#5: a -> b");
     expect(t.notes(again.backend)[0]).not.toMatch(/#6|#7/);
     again.backend.shutdown();
+  });
+
+  // Each of these holds a re-review by itself.
+  const HOLD_REVIEWS = ["yet to answer a message", "running background work", "waiting for approval", "with a paused queue", "waiting to be resumed", "switching sessions"] as const;
+  it(`starts no re-review while the thread is ${HOLD_REVIEWS.join(", ")}`, async () => {
+    const t = await reviewProject();
+    t.push(5, "a");
+    await t.enable(5);
+    t.push(5, "b");
+    const busy = busyWith(t.backend, t.id);
+    for (const name of HOLD_REVIEWS) {
+      const end = busy[name]();
+      await t.refresh();
+      expect([name, t.notes()]).toEqual([name, []]);
+      end();
+    }
+    await t.refresh();
+    await waitFor(() => t.notes().length === 1 && t.statusOf(t.id) === "idle", "the re-review");
+    expect(t.notes()[0]).toContain("#5: a -> b");
+    t.backend.shutdown();
+  });
+
+  it("tells a thread about its PR only once it has answered and isn't switching sessions", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ notifyPrActivity: true });
+    const id = await t.start("openpr");
+    await t.backend.refreshLinks(id);
+    t.github.setStatus("acme/app", t.pr(id).number, { unresolved: 1 });
+    const notes = () => [...t.queued(id), ...t.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" ? [event.text] : [])]
+      .filter(text => text.startsWith(NIMIS_NOTE)).length;
+    const busy = busyWith(t.backend, id);
+    for (const name of ["yet to answer a message", "switching sessions"] as const) {
+      const end = busy[name]();
+      await t.backend.refreshLinks(id);
+      expect([name, notes()]).toEqual([name, 0]);
+      end();
+    }
+    await t.backend.refreshLinks(id);
+    expect(notes()).toBe(1);
+    t.backend.shutdown();
+  });
+
+  it("doesn't ask GitHub about a thread being deleted", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    await t.backend.refreshLinks(id);
+    const asked = t.github.queries.length;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => (release = resolve));
+    const runner = t.runners.at(-1)!;
+    const stop = runner.stop.bind(runner);
+    vi.spyOn(runner, "stop").mockImplementationOnce(() => held.then(stop));
+    const deleted = t.backend.deleteThread(id, false);
+    await t.backend.refreshLinks(id);
+    expect(t.github.queries.length).toBe(asked);
+    release();
+    await deleted;
+    expect(t.thread(id)).toBeUndefined();
+    t.backend.shutdown();
+  });
+
+  it("follows the worktree's branch without moving the thread up the list", async () => {
+    const t = await ghProject();
+    const id = await t.start();
+    sh(t.thread(id)!.worktreePath!, "checkout", "-qb", "elsewhere");
+    t.store.updateThread(id, { updatedAt: 1 });
+    await t.backend.refreshLinks(id);
+    expect(t.thread(id)).toMatchObject({ branch: "elsewhere", updatedAt: 1 });
+    // Not once Nimis is quitting.
+    await t.backend.shutdown();
+    sh(t.thread(id)!.worktreePath!, "checkout", "-qb", "later");
+    await t.backend.refreshLinks(id);
+    expect(t.thread(id)!.branch).toBe("elsewhere");
+  });
+
+  it("drops an answer from before the thread woke", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ resolveConflicts: false });
+    const id = await t.start("openpr");
+    const { ref, number } = t.pr(id);
+    await t.backend.refreshLinks(id);
+    t.backend.snoozeThread(id, 60);
+    t.github.setStatus("acme/app", number, { conflicts: true });
+    let release!: () => void;
+    t.github.hold = new Promise(resolve => (release = resolve));
+    const asked = t.github.queries.length;
+    const check = t.backend.refreshLinks(id);
+    await waitFor(() => t.github.queries.length > asked, "the check asking GitHub");
+    t.github.setStatus("acme/app", number, { conflicts: false });
+    t.backend.unsnoozeThread(id);
+    t.github.hold = null;
+    release();
+    await check;
+    expect(t.link(id, ref)?.pr?.conflicts).toBe(false);
+    expect(t.events.filter(e => e.type === "thread-attention" && e.reason === "pr-conflict")).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("tells a thread after a restart what it couldn't be told while snoozed", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ notifyPrActivity: true, resolveConflicts: false });
+    const id = await t.start("openpr");
+    await t.backend.refreshLinks(id);
+    const other = await t.start("openpr");
+    await t.backend.refreshLinks(other);
+    t.backend.markThreadSeen(other);
+    for (const thread of [id, other]) t.backend.snoozeThread(thread, 60);
+    t.github.setStatus("acme/app", t.pr(id).number, { unresolved: 1 });
+    t.github.setStatus("acme/app", t.pr(other).number, { conflicts: true });
+    await t.backend.refreshLinks();
+    t.backend.shutdown();
+    const next = await makeBackend(t.dir, { github: t.github });
+    await next.backend.resumeInterrupted();
+    const notes = () => next.backend.getEvents(id).filter(({ event }) => event.kind === "user" && event.text.startsWith(NIMIS_NOTE)).length;
+    expect(notes()).toBe(0);
+    for (const thread of [id, other]) next.backend.unsnoozeThread(thread);
+    await next.backend.refreshLinks();
+    await waitFor(() => notes() === 1, "the note about the comment");
+    expect(next.events.flatMap(e => e.type === "thread-attention" && e.reason === "pr-conflict" ? [e.threadId] : [])).toEqual([other]);
+    next.backend.shutdown();
+  });
+
+  it("tells a thread what a legacy PR report said when its queue is resumed, without another refresh", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    const { number } = t.pr(id);
+    // Already seen, so GitHub has nothing new to say about it.
+    t.github.setStatus("acme/app", number, { unresolved: 1 });
+    await t.backend.refreshLinks(id);
+    await t.backend.updateSettings({ notifyPrActivity: true });
+    t.backend.shutdown();
+    const text = (await import("./prActivity")).prActivityMessage("acme/app", number,
+      { failed: [], changesRequested: false, newThreads: 1, conflicts: false });
+    t.store.enqueue({ id: "old", threadId: id, text, attachments: [], createdAt: 1 });
+    t.store.setSetting("queuePauses", { reasons: { [id]: "Stop" }, stopping: [] });
+    const next = await makeBackend(t.dir, { github: t.github });
+    await next.backend.resumeInterrupted();
+    next.backend.resumeQueue(id);
+    const notes = () => next.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" && event.text.startsWith(NIMIS_NOTE) ? [event.text] : []);
+    await waitFor(() => notes().length === 1, "the note, once GitHub was asked");
+    expect(notes()[0]).toContain(`acme/app#${number}`);
+    next.backend.shutdown();
+  });
+
+  it("keeps nothing to catch up on or tell for a deleted thread", async () => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ notifyPrActivity: true });
+    const [reopened, snoozed] = [await t.start("openpr"), await t.start("openpr")];
+    await t.backend.refreshLinks();
+    t.backend.snoozeThread(snoozed, 60);
+    t.github.setStatus("acme/app", t.pr(snoozed).number, { unresolved: 1 });
+    await t.backend.refreshLinks();
+    await t.backend.settleThread(reopened);
+    t.github.failWith = new Error("offline");
+    t.backend.unsettleThread(reopened);
+    await t.backend.refreshLinks(reopened);
+    const kept = () => [t.store.getValue<[string, unknown][]>("watchBaselines.v1"), t.store.getValue<[string, unknown][]>("untoldPr")].map(rows => rows?.map(([key]) => key));
+    expect(kept()).toEqual([[reopened], [t.thread(snoozed)!.links[0].id]]);
+    for (const id of [reopened, snoozed]) await t.backend.deleteThread(id, false);
+    expect(kept()).toEqual([[], []]);
+    t.backend.shutdown();
   });
 
   it("records the entire review batch before notifying the session", async () => {
