@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Project, StorageBucket, StorageSize, ThreadStorage } from "@shared/types";
-import { bucketShares, buildLabel, largestThreads, measuredLabel, projectTotals, sizeLabel, stopMeasuring, visibleBuckets } from "./storageView";
+import type { BuildOutputThread, Project, StorageBucket, StorageSize, ThreadStorage } from "@shared/types";
+import { bucketShares, buildLabel, clearable, largestThreads, measuredLabel, projectTotals, sizeLabel, stopMeasuring, visibleBuckets, withBuildOutput } from "./storageView";
 
 const MB = 1024 ** 2;
 const size = (bytes: number, more: Partial<StorageSize> = {}): StorageSize => ({ bytes, buildBytes: 0, measuring: false, partial: false, failed: false, measuredAt: Date.now(), ...more });
@@ -89,4 +89,11 @@ describe("stopMeasuring", () => {
     const flags = [stopped.total, stopped.buckets[0].size, stopped.threads[0].worktree!, stopped.threads[0].images, stopped.threads[0].total].map((s) => s.measuring);
     expect(flags).toEqual([false, false, false, false, false]);
   });
+});
+
+it("lists threads with build output, largest first, and clears only the ones not in use", () => {
+  const row = (threadId: string, bytes: number, blocked: string | null = null, more: Partial<StorageSize> = {}): BuildOutputThread => ({ threadId, size: size(bytes, more), blocked, idleSince: 0 });
+  const rows = withBuildOutput([row("unknown", 0, null, { failed: true }), row("small", 1), row("none", 0), row("busy", 5, "The thread is working."), row("big", 9)]);
+  expect(rows.map((r) => r.threadId)).toEqual(["big", "busy", "small", "unknown"]);
+  expect(clearable(rows).map((r) => r.threadId)).toEqual(["big", "small", "unknown"]);
 });

@@ -8743,9 +8743,7 @@ export class Backend {
   async clearBuildOutput(threadId: string): Promise<{ freedBytes: number }> {
     const device = this.desktops.threadDevice(threadId);
     if (device) throw new Error(`That thread is on ${device}, and clearing build output works only with threads on this computer.`);
-    const result = await this.buildOutput.clear(threadId);
-    void this.space.check();
-    return result;
+    return this.buildOutput.clear(threadId);
   }
 
   private buildOutputHost(): BuildOutputHost {
@@ -8755,9 +8753,10 @@ export class Backend {
         return this.store.listThreads().filter((t) => t.workspace === "worktree" && t.worktreePath && !usedByOthers(t.worktreePath, t, used));
       },
       blocked: (thread) => this.buildOutputBlocked(thread),
+      session: (threadId) => this.processes.ofThread(threadId),
       clearAfterHours: () => this.getSettings().clearBuildAfterHours,
       now: () => this.now(),
-      cleared: ({ worktreePath }) => void this.sizes.get(folderKey(worktreePath!), () => measureFolder(worktreePath!), { refresh: true }),
+      cleared: ({ worktreePath }) => this.sizes.forget(folderKey(worktreePath!)),
     };
   }
 
@@ -8768,8 +8767,8 @@ export class Backend {
     if (this.deleting.has(id)) return "The thread or its worktree is being deleted.";
     if (isSettingUp(thread.status) || this.setups.has(id) || this.setupResumes.has(id)) return "The thread is being set up.";
     if (this.hasPendingApproval(id)) return "An approval or question is waiting.";
-    if (this.store.listQueue(id).length || this.startupQueues.has(id)) return "The thread has queued messages.";
-    if (isBusy(thread.status) || this.inTurn(id) || this.ownTurnWaits.has(id) || this.compacting.has(id) || this.resumes.has(id) || this.pendingStops.has(id)
+    if (this.store.listQueue(id).length) return "The thread has queued messages.";
+    if (isBusy(thread.status) || this.inTurn(id) || this.compacting.has(id) || this.resumes.has(id) || this.pendingStops.has(id)
       || this.forcing.has(id) || this.handoffs.has(id) || this.changingPermissions.has(id) || this.slots.has(id)) return "The thread is working.";
     // Any task, even ones that don't count as activity, such as a monitor.
     if (this.tasks.get(id)?.size) return "Background work is still running.";

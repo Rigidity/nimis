@@ -415,6 +415,13 @@ export class SessionProcesses {
     return byThread;
   }
 
+  /** The thread's own session processes and everything they run. */
+  async ofThread(threadId: string): Promise<Set<number>> {
+    await Promise.all([...this.recording]);
+    const records = [...this.live.values()].filter((r) => r.threadId === threadId);
+    return new Set(records.length ? new ProcessIndex(await this.system.list(), this.system.self).processesOfAll(records).keys() : []);
+  }
+
   /**
    * What this start's sessions are running now, for stopAll. Taken before the sessions are told to
    * stop, since what they started is only found through them while they still run.

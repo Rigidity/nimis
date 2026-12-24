@@ -18,8 +18,7 @@ import { cn } from "@/lib/utils";
 import { fileSize } from "./attachmentFiles";
 import { SettledBadge } from "./DiskCleanup";
 import { errorText } from "./errors";
-import { clearable, withBuildOutput } from "./buildOutputView";
-import { sizeLabel, STORAGE_POLL_MS } from "./storageView";
+import { clearable, sizeLabel, STORAGE_POLL_MS, withBuildOutput } from "./storageView";
 import { timeAgoPhrase, useMinuteTick } from "./time";
 
 /**
@@ -55,12 +54,13 @@ export function BuildOutputCard({ threads, onOpenThread, onCleared }: { threads:
     return () => void latest.current++;
   }, [ask, states]);
 
-  const measuring = list?.some((t) => t.size.measuring) ?? false;
+  // Not after a failed request, whose answer would have said it's done.
+  const measuring = !error && (list?.some((t) => t.size.measuring) ?? false);
   useEffect(() => {
-    if (!measuring || error) return;
+    if (!measuring) return;
     const timer = setTimeout(ask, STORAGE_POLL_MS);
     return () => clearTimeout(timer);
-  }, [measuring, error, list, ask]);
+  }, [measuring, list, ask]);
 
   const clear = async (ids: string[]) => {
     setClearing(new Set(ids));
@@ -74,8 +74,7 @@ export function BuildOutputCard({ threads, onOpenThread, onCleared }: { threads:
       }
       setClearing((left) => new Set([...left].filter((t) => t !== id)));
     }
-    if (freed) toast.success(`Cleared about ${fileSize(freed)} of build output.`);
-    else if (!failed.length) toast.info("There was nothing left to clear.");
+    if (failed.length < ids.length) toast.success(freed ? `Cleared about ${fileSize(freed)} of build output.` : "Cleared build output.");
     if (failed.length) toast.error(`Not cleared: ${failed.join("; ")}`);
     ask();
     onCleared();
@@ -182,6 +181,8 @@ export function useDiskWarning(open: () => void) {
         description: "Builds can fail when it runs out.",
         action: { label: "Free up space", onClick: () => (dismiss(), open()) },
         cancel: { label: "Dismiss", onClick: dismiss },
+        // Swiped away.
+        onDismiss: dismiss,
       });
     };
     void ask();

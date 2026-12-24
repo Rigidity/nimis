@@ -6,13 +6,6 @@ import { lsofMissing, procFileUsers } from "./procFs";
 
 /** A process and every path it has open, runs from or is working in. */
 export interface FileUser {
-  command: string;
-  paths: string[];
-  /** This process, or one started by it, however deep: an agent's session, say, but not what a session left running. */
-  own: boolean;
-}
-
-export interface OpenFilesRow {
   pid: number;
   ppid: number;
   command: string;
@@ -30,8 +23,8 @@ function unescape(name: string): string {
 }
 
 /** Parses `lsof -F pRcn`: a line per field, each process's `p`, `R` and `c` before the `n` of its files. */
-export function parseOpenFiles(output: string): OpenFilesRow[] {
-  const rows: OpenFilesRow[] = [];
+export function parseOpenFiles(output: string): FileUser[] {
+  const rows: FileUser[] = [];
   for (const line of output.split("\n")) {
     const value = line.slice(1);
     if (line[0] === "p") rows.push({ pid: Number(value), ppid: 0, command: "", paths: [] });
@@ -45,35 +38,18 @@ export function parseOpenFiles(output: string): OpenFilesRow[] {
   return rows;
 }
 
-export function markOwn(rows: OpenFilesRow[], self = process.pid): FileUser[] {
-  const parents = new Map(rows.map((r) => [r.pid, r.ppid]));
-  const own = (pid: number) => {
-    const seen = new Set<number>();
-    for (let p: number | undefined = pid; p && !seen.has(p); p = parents.get(p)) {
-      if (p === self) return true;
-      seen.add(p);
-    }
-    return false;
-  };
-  return rows.map(({ pid, command, paths }) => ({ command, paths, own: own(pid) }));
-}
-
 /** Every process's open files. Rejects if they can't be listed, so nothing is taken to be unused by mistake. */
-export async function fileUsers(): Promise<FileUser[]> {
-  const rows = await new Promise<OpenFilesRow[]>((resolve, reject) => {
-    execFile(
-      LSOF,
-      ["-nPw", "-F", "pRcn"],
-      { env: { ...process.env, LC_ALL: "C" }, maxBuffer: 256 * 1024 * 1024, timeout: 60_000 },
+export async function fileUsers(lsof = LSOF, timeout = 60_000): Promise<FileUser[]> {
+  const listed = await new Promise<FileUser[] | null>((resolve) => {
+    execFile(lsof, ["-nPw", "-F", "pRcn"], { env: { ...process.env, LC_ALL: "C" }, maxBuffer: 256 * 1024 * 1024, timeout }, (err, stdout) => {
+      if (lsofMissing(err)) return resolve(null);
       // lsof exits 1 when it couldn't look at something, still listing the rest.
-      (err, stdout) => {
-        if (lsofMissing(err)) resolve(procFileUsers());
-        else if (err && err.code !== 1) reject(err);
-        else resolve(parseOpenFiles(stdout));
-      },
-    );
+      if (err && err.code !== 1) console.warn(`[nimis] Couldn't list open files: ${err.message}`);
+      resolve(err && err.code !== 1 ? [] : parseOpenFiles(stdout));
+    });
   });
+  const users = listed ?? procFileUsers();
   // It always sees at least this process.
-  if (!rows.some((r) => r.pid === process.pid && r.paths.length)) throw new Error("Nimis couldn't check which folders are in use.");
-  return markOwn(rows);
+  if (!users.some((u) => u.pid === process.pid && u.paths.length)) throw new Error("Nimis couldn't check which folders are in use.");
+  return users;
 }

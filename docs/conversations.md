@@ -92,14 +92,14 @@ For MCP, pass `project: "@no-project"` to `create_thread` or `list_threads`, and
 
 Worktrees of Rust projects can each hold many GB of build output while their PRs wait for review. **Settings → Storage and maintenance → Build output** lists how much each thread has, settled or not, and clears it for one thread or for all that aren't in use. The worktree, branch, changes and history stay. The next build starts from scratch.
 
-Only what Cargo made is deleted: the `deps`, `build`, `incremental` and `.fingerprint` folders of each profile, in a real folder called `target` with the `CACHEDIR.TAG` Cargo writes. Everything else stays, ignored by Git or not:
+Only what Cargo made is deleted: what it put in the `deps`, `build`, `incremental` and `.fingerprint` folders of each profile, in a real folder called `target` with the `CACHEDIR.TAG` Cargo writes. It's recognized by the hashes Cargo puts in names. That includes everything inside a folder Cargo named, such as a build script's `out`. Everything else stays, ignored by Git or not:
 
-- Finished programs, such as `target/debug/app` and `target/release/app`, so you can still launch a build you kept a thread for.
-- `target/doc`, `target/package`, `target/tmp` and `examples` folders, and any screenshots, logs or reports in `target`.
+- Finished programs, such as `target/debug/app` and `target/release/app`, so you can still launch a build you kept a thread for. One that loads libraries from `deps`, such as a Bevy game with dynamic linking, may need another build first.
+- `target/doc`, `target/package`, `target/tmp` and `examples` folders, and any screenshots, logs or reports in `target`, even next to what Cargo put in `deps`.
 - `node_modules` and other tools' output. Installing dependencies again can need the network or credentials, and people edit files in there.
 - `target` folders that are symlinks, on another disk, or have files Git tracks.
 
-A thread is skipped while it's working or has queued messages, a pending approval, background tasks or a running server, and while any process Nimis didn't start, such as a terminal or editor, is working in its folder. Nimis checks again right before deleting. If a turn starts in the meantime, it finds a clean `target` rather than a half-deleted one.
+A thread is skipped while it's working or has queued messages, a pending approval, background tasks or a running server, and while any process other than its own waiting session, such as a terminal or editor, is working in its folder. Nimis checks again right before deleting. If a turn starts in the meantime, it finds a clean `target` rather than a half-deleted one.
 
 **Clear idle build output** does this automatically once neither the thread nor its build has been touched for 3 days, or the delay you choose. **Never** turns it off.
 
