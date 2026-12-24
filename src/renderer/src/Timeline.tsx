@@ -1174,7 +1174,7 @@ function SubagentCard({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
   const approval = pending.length > 0 && !agent.ended;
   const activity = agent.codex && approval ? "Waiting for input" : subagentActivity(agent, status);
   return (
-    <div className="not-first:border-t">
+    <div className="@container not-first:border-t">
       {/* The whole row opens it, apart from its own buttons (Background, Stop). */}
       <div
         className={cn("group/agent cursor-pointer hover:bg-accent/50", ctx.openAgent === agent.toolUseId && "bg-accent/50")}
@@ -1196,10 +1196,11 @@ function SubagentCard({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
           )}
           <ChevronRight className="size-3.5 shrink-0 text-muted-foreground/60" />
         </button>
-        <div className="flex min-h-7 items-center gap-2 pr-3 pb-1.5 pl-9.5 text-xs text-muted-foreground">
-          <span className={cn("min-w-0 flex-1 truncate", status === "running" ? "font-mono" : "", status === "failed" && "text-destructive")}>{activity}</span>
+        {/* In a narrow chat, what a running one is doing gets its own line, so the totals and buttons fit on the next. */}
+        <div className={cn("flex min-h-7 items-center gap-2 pr-3 pb-1.5 pl-9.5 text-xs text-muted-foreground", status === "running" && "@max-lg:flex-wrap @max-lg:gap-y-0")}>
+          <span className={cn("min-w-0 flex-1 truncate", status === "running" ? "font-mono @max-lg:basis-full" : "", status === "failed" && "text-destructive")}>{activity}</span>
           <Timestamp at={agent.startedAt} className="sr-only group-hover/agent:not-sr-only group-focus-within/agent:not-sr-only" />
-          <SubagentStats agent={agent} status={status} className="shrink-0" />
+          <SubagentStats agent={agent} status={status} className={cn("shrink-0", status === "running" && "@max-lg:min-w-0 @max-lg:flex-1 @max-lg:truncate")} />
           {!ctx.remote && <SubagentControls threadId={ctx.threadId} agent={agent} status={status} onError={ctx.onError} />}
         </div>
       </div>
