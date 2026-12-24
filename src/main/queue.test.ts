@@ -437,6 +437,58 @@ describe("message queue", () => {
       await staysPaused(t, t.id, /Couldn't send it/);
     });
 
+    it.each(["steer", "now"] as const)("ends in error when a message sent from a paused queue can't start a session (%s)", async (how) => {
+      const first = await busyThread();
+      first.backend.sendMessage(first.id, "one");
+      first.backend.sendMessage(first.id, "two");
+      await first.backend.interruptThread(first.id);
+      await first.idle();
+      await first.backend.shutdown();
+      let fail = true;
+      const t = await makeBackend(first.dir, {
+        runner: (thread, hooks) => {
+          if (fail) throw new Error("No agent here.");
+          return new FakeRunner(thread, hooks, { timeScale: 0.02 });
+        },
+      });
+      const { id } = first;
+      await expect(t.backend.sendQueuedMessage(t.backend.getQueue(id).items[0].id, how)).rejects.toThrow("No agent here.");
+      expect(t.thread(id)).toMatchObject({ status: "error", error: "No agent here." });
+      expect(t.queued(id)).toEqual(["two"]);
+      fail = false;
+      // Not stuck: the next message goes, and the rest of the queue once it's resumed.
+      t.backend.sendMessage(id, "again");
+      await waitFor(() => t.results(id).length === 2 && t.statusOf(id) === "idle", "the next turn");
+      t.backend.resumeQueue(id);
+      await waitFor(() => t.results(id).length === 3 && t.statusOf(id) === "idle", "the queue");
+      expect(t.queued(id)).toEqual([]);
+      t.backend.shutdown();
+    });
+
+    it("ends in error when the message a turn was stopped for can't be sent", async () => {
+      const t = await busyThread();
+      t.backend.sendMessage(t.id, "one");
+      t.backend.sendMessage(t.id, "two");
+      vi.spyOn(t.backend as unknown as { sendRecorded(): void }, "sendRecorded").mockImplementationOnce(() => { throw new Error("No agent here."); });
+      await t.backend.sendQueuedMessage(t.items()[0].id, "now");
+      await waitFor(() => t.statusOf(t.id) === "error", "the failure");
+      expect(t.thread(t.id)!.error).toBe("No agent here.");
+      expect(t.queued(t.id)).toEqual(["two"]);
+      expect(t.paused()).toBeTruthy();
+      t.backend.shutdown();
+    });
+
+    it("keeps the turn that's running when a message can't be sent into it", async () => {
+      const t = await busyThread();
+      t.backend.sendMessage(t.id, "one");
+      const send = vi.spyOn(t.backend as unknown as { sendRecorded(): void }, "sendRecorded").mockImplementationOnce(() => { throw new Error("Not now."); });
+      await expect(t.backend.sendQueuedMessage(t.items()[0].id, "steer")).rejects.toThrow("Not now.");
+      expect(send).toHaveBeenCalledOnce();
+      expect(t.statusOf(t.id)).toBe("running");
+      await t.idle();
+      t.backend.shutdown();
+    });
+
     it("stays paused for an older PR report", async () => {
       const t = await busyThread("slow apierror");
       const text = "From Nimis: PR acme/project#12 check details from an old report";

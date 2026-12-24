@@ -5,14 +5,14 @@ import { commit, isAlive, makeClone, makeRepo, sh, stubbornChildScript, tempDir,
 import {
   addWorktree,
   deleteBranch,
-  forgetMissingWorktree,
   git,
   hasUnmergedBranch,
   isRegisteredWorktree,
   isValidBranchPrefix,
   listBranches,
   listWorktrees,
-  pruneWorktrees,
+  forgetMissingWorktree,
+  forgetWorktrees,
   removeWorktree,
   readingWorktrees,
   resolveBaseRef,
@@ -144,7 +144,7 @@ describe("removeWorktree", () => {
     await addWorktree(clone, other, "test/other", base);
     sh(other, "symbolic-ref", "HEAD", "refs/heads/Feature/Work");
     if (how === "missing") rmSync(path, { recursive: true });
-    expect(await (how === "missing" ? forgetMissingWorktree(clone, "feature/work") : removeWorktree(clone, path, "feature/work"))).toEqual({ branchKept: true });
+    expect(await (how === "missing" ? forgetMissingWorktree(clone, path, "feature/work") : removeWorktree(clone, path, "feature/work"))).toEqual({ branchKept: true });
     expect(sh(clone, "rev-parse", "refs/heads/feature/work")).toBe(sh(clone, "rev-parse", base));
     // Once that worktree is gone too, it's deleted as usual.
     sh(other, "symbolic-ref", "HEAD", "refs/heads/test/other");
@@ -356,26 +356,64 @@ describe("listWorktrees and listBranches", () => {
     expect((await listBranches(clone)).sort()).toEqual(["main", "plain", "test/listed", "test/other"]);
   });
 
-  it("marks worktrees whose folders are gone, and locked ones; pruning forgets only the unlocked gone ones and keeps their branches", async () => {
+  it("marks worktrees whose folders are gone, and locked ones; forgetting one leaves the others, the locked ones and every branch", async () => {
     const dir = tempDir();
     const { clone, path } = await worktreeFromOrigin(dir, "test/gone");
+    const other = join(dir, "wt", "other");
+    sh(clone, "worktree", "add", "-q", "-b", "test/other", other);
+    const realOther = realpathSync(other);
     const locked = join(dir, "wt", "locked");
     sh(clone, "worktree", "add", "-q", "-b", "test/locked", locked);
     sh(clone, "worktree", "lock", locked);
     const realGone = realpathSync(path);
     const realLocked = realpathSync(locked);
-    rmSync(path, { recursive: true, force: true });
-    rmSync(locked, { recursive: true, force: true });
+    for (const gone of [path, other, locked]) rmSync(gone, { recursive: true, force: true });
 
     const before = await listWorktrees(clone);
     expect(before.find((w) => w.path === realGone)).toMatchObject({ prunable: true, locked: false });
     expect(before.find((w) => w.path === realLocked)).toMatchObject({ locked: true });
 
-    await pruneWorktrees(clone);
-    const after = (await listWorktrees(clone)).map((w) => w.path);
-    expect(after).not.toContain(realGone);
-    expect(after).toContain(realLocked);
-    expect(await listBranches(clone)).toContain("test/gone");
+    const left = async () => (await listWorktrees(clone)).slice(1).map((w) => w.path).sort();
+    await forgetWorktrees(clone, [realGone, realLocked]);
+    expect(await left()).toEqual([realLocked, realOther].sort());
+    // Its folder is back without what made it a worktree. Git only drops that along with every other missing one.
+    mkdirSync(other);
+    sh(clone, "worktree", "add", "-q", "-b", "test/third", path);
+    rmSync(path, { recursive: true, force: true });
+    await forgetWorktrees(clone, [realOther]);
+    expect(await left()).toEqual([realLocked, realOther, realGone].sort());
+    await forgetWorktrees(clone, [realOther, realGone]);
+    expect(await left()).toEqual([realLocked]);
+    expect(existsSync(other)).toBe(true);
+    expect(await listBranches(clone)).toEqual(expect.arrayContaining(["test/gone", "test/other", "test/third"]));
+  });
+});
+
+describe("forgetMissingWorktree", () => {
+  it("forgets one whose folders are gone up to a symlink, and its branch", async () => {
+    const dir = tempDir();
+    const repo = makeRepo(join(dir, "repo"));
+    mkdirSync(join(dir, "real"));
+    symlinkSync(join(dir, "real"), join(dir, "link"), "dir");
+    const path = join(dir, "link", "repo", "one");
+    sh(repo, "worktree", "add", "-q", "-b", "test/one", path);
+    rmSync(join(dir, "real", "repo"), { recursive: true });
+    expect(await forgetMissingWorktree(repo, path, "test/one")).toEqual({ branchKept: false });
+    expect(await listWorktrees(repo)).toHaveLength(1);
+  });
+
+  it("doesn't fail on one replaced by a symlink to a disk that isn't there, and keeps the others", async () => {
+    const dir = tempDir();
+    const repo = makeRepo(join(dir, "repo"));
+    const [path, other] = [join(dir, "wt", "one"), join(dir, "wt", "other")];
+    sh(repo, "worktree", "add", "-q", "-b", "test/one", path);
+    sh(repo, "worktree", "add", "-q", "-b", "test/other", other);
+    for (const gone of [path, other]) rmSync(gone, { recursive: true });
+    symlinkSync(join(dir, "away"), path, "dir");
+    expect(await forgetMissingWorktree(repo, path, "test/one")).toEqual({ branchKept: true });
+    expect(await listWorktrees(repo)).toHaveLength(3);
+    await forgetWorktrees(repo, (await listWorktrees(repo)).slice(1).map((w) => w.path));
+    expect(await listWorktrees(repo)).toHaveLength(1);
   });
 });
 

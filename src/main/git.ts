@@ -1,5 +1,5 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process";
-import { constants, existsSync, realpathSync } from "node:fs";
+import { constants, existsSync, lstatSync, realpathSync } from "node:fs";
 import { copyFile, lstat, mkdir, mkdtemp, open, readFile, readlink, realpath, rm, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -597,10 +597,25 @@ export function realPath(path: string): string {
 
 /**
  * A path to compare worktrees by: its folder with symlinks resolved, as git lists worktrees, even once
- * the worktree itself is gone (when realPath can't resolve it).
+ * the worktree itself, or folders it's in, are gone (when realPath can't resolve them).
  */
 export function diskPathKey(path: string): string {
-  return join(realPath(dirname(path)), basename(path));
+  const folder = dirname(path);
+  return join(existsSync(folder) || folder === path ? realPath(folder) : diskPathKey(folder), basename(path));
+}
+
+/** Whether nothing is at `path`, not even a symlink to somewhere that's missing. */
+function nothingAt(path: string): boolean {
+  try {
+    return !lstatSync(path, { throwIfNoEntry: false });
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOTDIR"; // One of its folders is a file now.
+  }
+}
+
+/** Whether a missing worktree may only be on a disk that isn't there right now: the folder it was in is missing too, or a symlink is in its place. */
+export function maybeAway(path: string): boolean {
+  return !existsSync(path) && (!existsSync(dirname(path)) || !nothingAt(path));
 }
 
 /**
@@ -608,18 +623,20 @@ export function diskPathKey(path: string): string {
  * branch has commits that aren't merged anywhere or is checked out elsewhere. Resolves with whether the branch was kept.
  */
 export async function removeWorktree(repo: string, path: string, branch: string | null, startedAt?: BranchStart): Promise<{ branchKept: boolean }> {
-  // `git worktree remove` checks for untracked files the way `git status` lists them, so with
-  // status.showUntrackedFiles=no in the user's config it would delete them. Override it.
-  await readingWorktrees(() => git(repo, "-c", "status.showUntrackedFiles=normal", "worktree", "remove", path));
+  await removeCheckout(repo, path);
   return deleteBranch(repo, branch, startedAt);
 }
 
-/**
- * For a worktree whose folder is already gone: forgets the missing worktree (`git worktree prune`
- * only drops entries whose folders no longer exist) and deletes its branch as `removeWorktree` would.
- */
-export async function forgetMissingWorktree(repo: string, branch: string | null, startedAt?: BranchStart): Promise<{ branchKept: boolean }> {
-  await git(repo, "worktree", "prune");
+async function removeCheckout(repo: string, path: string): Promise<void> {
+  // `git worktree remove` checks for untracked files the way `git status` lists them, so with
+  // status.showUntrackedFiles=no in the user's config it would delete them. Override it.
+  await readingWorktrees(() => git(repo, "-c", "status.showUntrackedFiles=normal", "worktree", "remove", path));
+}
+
+/** For a worktree whose folder is already gone: forgets it and deletes its branch as `removeWorktree` would. */
+export async function forgetMissingWorktree(repo: string, path: string, branch: string | null, startedAt?: BranchStart): Promise<{ branchKept: boolean }> {
+  const key = diskPathKey(path);
+  await forgetWorktrees(repo, (await listWorktrees(repo)).flatMap((w) => (diskPathKey(w.path) === key ? [w.path] : [])));
   return deleteBranch(repo, branch, startedAt);
 }
 
@@ -652,9 +669,18 @@ export async function listWorktrees(repo: string): Promise<WorktreeEntry[]> {
   return worktrees;
 }
 
-/** Forgets the worktrees whose folders are gone (except locked ones). Touches no branch or file. */
-export async function pruneWorktrees(repo: string): Promise<void> {
-  await git(repo, "worktree", "prune");
+/**
+ * Forgets these worktrees (by their paths as git lists them), if their folders are gone and they aren't
+ * locked. Touches no branch or file. Others whose folders are missing are left: those may only be on a
+ * disk that isn't there right now, and couldn't be used again once forgotten.
+ */
+export async function forgetWorktrees(repo: string, paths: string[]): Promise<void> {
+  const missing = async () => (await listWorktrees(repo)).filter((w) => !w.locked && (w.prunable || !existsSync(w.path)));
+  const asked = (await missing()).filter((w) => paths.includes(w.path));
+  // Git takes one missing worktree at a time, unless something is in its place. Then only a prune forgets it.
+  for (const { path } of asked) if (nothingAt(path)) await removeCheckout(repo, path);
+  if (asked.every((w) => nothingAt(w.path))) return;
+  if ((await missing()).every((w) => paths.includes(w.path))) await git(repo, "worktree", "prune");
 }
 
 /**

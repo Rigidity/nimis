@@ -123,7 +123,8 @@ import {
   listBranches,
   listRemoteBranches,
   listWorktrees,
-  pruneWorktrees,
+  forgetWorktrees,
+  maybeAway,
   diskPathKey,
   realPath,
   removeWorktree,
@@ -2070,7 +2071,7 @@ export class Backend {
         ({ branchKept } = await removeWorktree(project.path, w.path, w.branch, forkStart(thread, true)));
       } else {
         if (!(await this.canPruneWorktrees(project.path))) throw new Error("Worktree cleanup unavailable.");
-        ({ branchKept } = await forgetMissingWorktree(project.path, w.branch, forkStart(thread, true)));
+        ({ branchKept } = await forgetMissingWorktree(project.path, w.path, w.branch, forkStart(thread, true)));
       }
       // Say what was removed even when the branch was kept, so the folder going isn't a surprise.
       this.appendEvent(thread.id, { kind: "setup", stream: "info", text: branchKept ? `Removed the unfinished worktree ${w.path}.` : `Removed the unfinished worktree ${w.path} and its branch ${w.branch}.` });
@@ -5892,13 +5893,13 @@ export class Backend {
       // Waiting to be resumed: there's no turn to stop, only the cut-off one to close. Messages held
       // for the resume go then, and this one right after them rather than cutting them off.
       this.abandonResume(threadId, `${this.quitNote(threadId)} It was stopped before it resumed.`, false);
-      this.dispatchQueued(item);
+      this.sendQueued(item);
       return;
     }
     const runner = this.runners.get(threadId);
     const status = this.store.getThread(threadId)!.status;
     if (how === "steer" || !runner || !isBusy(status)) {
-      this.dispatchQueued(item, how === "steer");
+      this.sendQueued(item, how === "steer");
       return;
     }
     this.forcing.set(threadId, id);
@@ -5952,6 +5953,27 @@ export class Backend {
     this.sendRecorded(threadId, text, attachments, id, steer, source);
   }
 
+  /**
+   * As dispatchQueued. If a session couldn't be started for the message, which is off the queue by then, its
+   * turn ends with the error, so the thread isn't left working on nothing. Throws either way.
+   */
+  private sendQueued(item: StoredQueuedMessage, steer = false): void {
+    const { threadId } = item;
+    const working = this.inTurn(threadId);
+    try {
+      this.dispatchQueued(item, steer);
+    } catch (err) {
+      if (!working && !this.store.getQueued(item.id)) {
+        const error = errorMessage(err);
+        void this.stopRunner(threadId);
+        this.endTurnWithError(threadId, error);
+        this.update(threadId, { status: "error", error });
+        this.pauseQueue(threadId, error);
+      }
+      throw err;
+    }
+  }
+
   private awaitingPrReport(threadId: string): boolean {
     return !!this.followUps.get(threadId)?.automatic && (this.attentionChecks.has(threadId) || this.hasActiveTasks(threadId));
   }
@@ -5989,17 +6011,15 @@ export class Backend {
       this.pauseQueue(threadId, errorMessage(err));
       return;
     }
+    this.sendNext(head);
+  }
+
+  /** Sends a queued message whose turn has come. One session failing to start must not strand the other queues or interrupted turns. */
+  private sendNext(item: StoredQueuedMessage): void {
     try {
-      this.dispatchQueued(head);
+      this.sendQueued(item);
     } catch (err) {
-      // One session failing to start must not strand the other queues or interrupted turns.
-      const error = errorMessage(err);
-      if (!this.store.getQueued(head.id)) {
-        void this.stopRunner(threadId);
-        this.endTurnWithError(threadId, error);
-        this.update(threadId, { status: "error", error });
-      }
-      this.pauseQueue(threadId, error);
+      this.pauseQueue(item.threadId, errorMessage(err));
     }
   }
 
@@ -6756,7 +6776,7 @@ export class Backend {
     if (forcing) {
       this.forcing.delete(threadId);
       const item = this.store.getQueued(forcing);
-      if (item) this.dispatchQueued(item);
+      if (item) this.sendNext(item);
       return;
     }
     const status = this.store.getThread(threadId)?.status;
@@ -7962,6 +7982,8 @@ export class Backend {
       // An earlier cleanup removed its worktree only partly. Retrying would delete the thread and,
       // with it, the only note of the files left behind; leave that to the user.
       if (thread.workspace === "worktree" && !thread.worktreePath && thread.cleanupBlocked !== null && thread.cleanupBlocked !== CLEANUP_QUEUED) continue;
+      // Held already, and its worktree can't be looked at right now.
+      if (thread.cleanupBlocked !== null && thread.worktreePath && maybeAway(thread.worktreePath)) continue;
       const due = cleanupDueAt(thread, settings);
       const now = this.now();
       if (due === null || due > now) continue;
@@ -8090,7 +8112,7 @@ export class Backend {
       try {
         const branch = await this.cleanupBranch(project.path, thread.worktreePath);
         if (!(await this.canPruneWorktrees(project.path, thread.id))) throw new Error("Worktree cleanup unavailable.");
-        const { branchKept } = await forgetMissingWorktree(project.path, branch, forkStart(thread, false));
+        const { branchKept } = await forgetMissingWorktree(project.path, thread.worktreePath, branch, forkStart(thread, false));
         if (branchKept) keptBranch = branch;
         // A previous prune may already have dropped this registration. Report an
         // unmerged last-known branch, but never delete it on that evidence alone.
@@ -8475,7 +8497,7 @@ export class Backend {
     return [...this.committing].some((path) => withinFolder(path, folder));
   }
 
-  // Git prunes every missing checkout in the repository, even ones excluded from the list.
+  // Forgetting a missing checkout can take a prune, which drops every one that's missing in the repository.
   /** `except` is a thread being deleted, whose own (private) checkout doesn't count. */
   private async canPruneWorktrees(repo: string, except?: string): Promise<boolean> {
     const paths = this.protectedPaths(except);
@@ -8487,7 +8509,9 @@ export class Backend {
   async pruneMissingWorktrees(): Promise<PruneResult> {
     const missing = (await this.diskWorktreeEntries()).filter(({ entry, missing }) => missing && !entry.locked);
     const projects = new Map(missing.map(({ project }) => [project.id, project]));
-    for (const project of projects.values()) if (await this.canPruneWorktrees(project.path)) await pruneWorktrees(project.path);
+    for (const project of projects.values()) {
+      if (await this.canPruneWorktrees(project.path)) await forgetWorktrees(project.path, missing.flatMap((m) => (m.project.id === project.id ? [m.entry.path] : [])));
+    }
     const left = new Set((await this.diskWorktreeEntries()).map(({ entry }) => diskPathKey(entry.path)));
     return { pruned: missing.filter(({ entry }) => !left.has(diskPathKey(entry.path))).length };
   }
