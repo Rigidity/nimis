@@ -464,7 +464,10 @@ describe("clearing build output", () => {
     const deps = join(cargoTarget(join(t.add("one"), "target")), "debug", "deps");
     const outside = tempDir();
     write(join(deps, "shot.png"));
-    for (let i = 0; i < 300; i++) for (const folder of [deps, outside]) writeFileSync(join(folder, `m-${String(i).padStart(16, "0")}.o`), "");
+    const names = Array.from({ length: 300 }, (_, i) => `m-${String(i).padStart(16, "0")}.o`);
+    for (const name of names) writeFileSync(join(deps, name), "");
+    // What the next batch would move from there. The first is moved by then, and would be moved back there.
+    for (const name of names.slice(150)) writeFileSync(join(outside, name), "");
     t.users.mockImplementationOnce(async () => {
       setImmediate(() => {
         renameSync(deps, `${deps}-moved`);
@@ -473,7 +476,7 @@ describe("clearing build output", () => {
       return [];
     });
     await expect(t.output.clear("one")).rejects.toThrow(/changed while it was being checked/);
-    expect(readdirSync(outside).filter((name) => name.startsWith("m-"))).toHaveLength(300);
+    expect(readdirSync(outside).sort()).toEqual(names.slice(150));
   });
 
   it("clears what Cargo 1.100 lays out by unit, next to older output, and keeps programs", async () => {

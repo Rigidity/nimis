@@ -445,6 +445,7 @@ async function putBack(all: Aside[]): Promise<void> {
     try {
       // The fingerprints come last, so no build takes the rest to be there before it is.
       for (const piece of aside.moved.toReversed()) {
+        if (realPath(dirname(piece)) !== dirname(piece)) throw new Error("A symlink took a folder's place.");
         if (!existsSync(piece)) renameSync(inAside(aside, piece), piece);
         if (!(++count % MOVE_AT_ONCE)) await othersTurn();
       }
