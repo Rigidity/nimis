@@ -410,6 +410,22 @@ export interface CreateAssistantInput {
   folder?: string;
 }
 
+/** A session the user can import (see NimisApi.listSessions). */
+export interface ImportableSession {
+  id: string;
+  title: string;
+  updatedAt: number;
+  /** Where it was started, and where its thread will work. */
+  folder: string;
+  /** The folder is one of the repository's worktrees rather than the project's own, with this branch checked out. */
+  worktree: boolean;
+  branch: string | null;
+  /** It's open in a terminal now, as far as Nimis can tell. */
+  open: boolean;
+  /** Why it can't be imported, or null. */
+  blocked: string | null;
+}
+
 /** Settings.autoSettleMerged until changed. */
 export const DEFAULT_SETTLE_MERGED = true;
 
@@ -830,8 +846,28 @@ export type ThreadEvent =
    * conversation didn't go back then, so `to` is the event before this one.
    */
   | { kind: "rolled-back"; to: number; prompt: string | null; undo?: true; cutShort?: string; from?: { provider: ProviderId; model: string | null }; provider?: ProviderId; model?: string | null }
+  /**
+   * A message of a session the user started outside Nimis and imported (see main/sessionImport.ts), kept in
+   * a kind of its own so that nothing takes it for one sent here: it's no instruction or permission,
+   * nothing answers it and no recovery sends it again. What only shows or quotes messages looks inside.
+   */
+  | { kind: "imported"; message: ImportedMessage }
+  /** The imported history ends here. `cut`: the session has earlier messages that aren't shown. */
+  | { kind: "import-end"; provider: ProviderId; cut?: true }
   /** Direct answers on the assistant. Only the answer is the user's. Never a resumable message. */
   | { kind: "user-answer"; uuid: string; choices: { question: string; answer: string }[] };
+
+/** What an imported session's history can hold. The user's messages have only their text: who really wrote it can't be checked. */
+export type ImportedMessage =
+  | { kind: "user"; text: string }
+  | { kind: "reply"; blocks: ReplyBlock[]; contextTokens?: number }
+  | { kind: "tool-results"; results: ToolResult[] }
+  | { kind: "compacted"; auto: boolean; preTokens: number | null; postTokens: number | null };
+
+/** The message an imported event holds, or any other event as it is. Only for showing or quoting it. */
+export function importedMessage(event: ThreadEvent): Exclude<ThreadEvent, { kind: "imported" }> {
+  return event.kind === "imported" ? event.message : event;
+}
 
 /** Moving a thread to another provider (see NimisApi.switchProvider). Without a model it gets the preview's, and without an effort it keeps its own. */
 export interface ProviderSwitch {
@@ -1884,7 +1920,7 @@ export interface ThreadChanges {
   head: string | null;
   /**
    * What the committed changes are compared with: where the thread's branch forked from the remote's
-   * default branch (or the project's branch, with no remote). Null for a thread in the project folder,
+   * default branch (or the project's branch, with no remote). Null for a thread with no worktree of its own,
    * which shows only the checkout's uncommitted changes (whoever made them), or when no base can be found.
    */
   base: { ref: string; commit: string } | null;
@@ -2163,6 +2199,13 @@ export interface NimisApi {
   reorderThreads(projectId: string, ids: string[]): Promise<void>;
   createThread(input: CreateThreadInput): Promise<Thread>;
   /**
+   * The Claude Code sessions started outside Nimis in the project's folder or its repository's worktrees
+   * that aren't threads yet, the latest first. Only reads them. For projects on this computer.
+   */
+  listSessions(projectId: string): Promise<ImportableSession[]>;
+  /** Makes a thread that carries on from a copy of one of those sessions, with its history. Runs nothing until the user sends a message. */
+  importSession(projectId: string, sessionId: string): Promise<Thread>;
+  /**
    * The private threads an earlier Nimis left, for this Mac's window to ask about. Until each is kept
    * (keepPrivateThread) or deleted (deleteThread), nothing else shows it: not the sidebar, search,
    * agents or paired devices.
@@ -2343,7 +2386,7 @@ export interface NimisApi {
    */
   backgroundTask(threadId: string, toolUseId: string): Promise<boolean>;
   /**
-   * Opens the thread's folder (its worktree, or the project folder) in the editor or terminal chosen
+   * Opens the thread's folder (its worktree, or the folder it runs in) in the editor or terminal chosen
    * in Settings, or in Finder (the file manager on Linux). Rejects if the folder is gone or the app couldn't be started.
    */
   openThreadIn(threadId: string, target: OpenTarget): Promise<void>;
@@ -2376,7 +2419,7 @@ export interface NimisApi {
   setViewed(id: string, key: string, text: string | null, mode?: string): Promise<void>;
 
   /**
-   * What the thread has changed in its worktree (or, for a thread in the project folder, the
+   * What the thread has changed in its worktree (or, for a thread without one of its own, the
    * checkout's uncommitted changes). Null when it has no folder to look at (still being set up, or gone).
    */
   getChanges(threadId: string): Promise<ThreadChanges | null>;

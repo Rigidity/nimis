@@ -27,6 +27,8 @@ const methods = {
   listThreads: true,
   reorderThreads: true,
   createThread: true,
+  listSessions: true,
+  importSession: true,
   listPrivateThreads: true,
   keepPrivateThread: true,
   manageAssistant: true,

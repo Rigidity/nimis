@@ -10,7 +10,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { replyText as eventReplyText } from "@shared/types";
+import { importedMessage, replyText as eventReplyText } from "@shared/types";
 import { DatabaseSync } from "node:sqlite";
 import { DEFAULT_PROVIDER, isProviderId, type ProviderId } from "@shared/providers";
 import { claudeRecord, taskType } from "./claude/events";
@@ -1064,6 +1064,19 @@ export const MIGRATIONS = [
   `ALTER TABLE threads ADD COLUMN rolled_back_from TEXT;`,
   // Keep the wording of shared roles intact. Older roles have no record of which names the user typed.
   `ALTER TABLE templates ADD COLUMN plain_names TEXT;`,
+  // The session a thread was imported from (see sessionImport.ts), once each. own_sessions has the
+  // sessions threads have now or get later, and copies made for them, which all outlive the threads on disk,
+  // so none is offered as one to import. The SDK's own filter leaves out those threads had moved on from before.
+  `ALTER TABLE threads ADD COLUMN imported_session TEXT;
+   CREATE UNIQUE INDEX threads_imported_session ON threads(imported_session) WHERE imported_session IS NOT NULL;
+   CREATE TABLE own_sessions (id TEXT PRIMARY KEY) WITHOUT ROWID;
+   INSERT OR IGNORE INTO own_sessions SELECT session_id FROM threads WHERE session_id IS NOT NULL;
+   CREATE TRIGGER threads_own_session AFTER INSERT ON threads WHEN NEW.session_id IS NOT NULL BEGIN
+     INSERT OR IGNORE INTO own_sessions VALUES (NEW.session_id);
+   END;
+   CREATE TRIGGER threads_new_session AFTER UPDATE OF session_id ON threads WHEN NEW.session_id IS NOT NULL BEGIN
+     INSERT OR IGNORE INTO own_sessions VALUES (NEW.session_id);
+   END;`,
 ];
 
 /**
@@ -1611,20 +1624,20 @@ export class Store {
       UNION SELECT id FROM hidden_deleted_threads`).all(this.readSetting("hideFromComputers") === true ? 1 : 0).map(row => String(row.id)));
   }
 
-  /** The tool call a result at `before` answers. */
+  /** The tool call a result at `before` answers, in an imported session's history too. */
   toolCallInput(threadId: string, toolId: string, before: number): { name: string; input: unknown } | undefined {
-    const row = this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND seq < ? AND json LIKE '{"kind":"reply"%' AND instr(json, ?) > 0
+    const row = this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND seq < ? AND (json LIKE '{"kind":"reply"%' OR json LIKE '{"kind":"imported","message":{"kind":"reply"%') AND instr(json, ?) > 0
       ORDER BY seq DESC LIMIT 1`).get(threadId, before, JSON.stringify(toolId));
     if (!row) return undefined;
-    const event = JSON.parse(String(row.json)) as ThreadEvent;
+    const event = importedMessage(JSON.parse(String(row.json)) as ThreadEvent);
     return event.kind === "reply" ? event.blocks.find(b => b.type === "tool" && b.id === toolId) as { name: string; input: unknown } | undefined : undefined;
   }
 
   /** What the tool call at `after` was answered, once it has been. */
   toolCallResult(threadId: string, toolId: string, after: number): string | undefined {
-    const row = this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND seq > ? AND json LIKE '{"kind":"tool-results"%' AND instr(json, ?) > 0
+    const row = this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND seq > ? AND (json LIKE '{"kind":"tool-results"%' OR json LIKE '{"kind":"imported","message":{"kind":"tool-results"%') AND instr(json, ?) > 0
       ORDER BY seq LIMIT 1`).get(threadId, after, JSON.stringify(toolId));
-    const event = row && JSON.parse(String(row.json)) as ThreadEvent;
+    const event = row && importedMessage(JSON.parse(String(row.json)) as ThreadEvent);
     return event?.kind === "tool-results" ? event.results.find(r => r.toolId === toolId)?.text : undefined;
   }
 
@@ -2118,6 +2131,40 @@ export class Store {
       );
     this.hiddenIds = undefined;
     return this.getThread(t.id)!;
+  }
+
+  /** The sessions that aren't there to import: those imported already, and Nimis's own. */
+  takenSessions(): Set<string> {
+    return new Set(this.db.prepare("SELECT id FROM own_sessions UNION SELECT imported_session FROM threads WHERE imported_session IS NOT NULL").all().map((r) => String(r.id)));
+  }
+
+  ownSession(id: string): void {
+    this.db.prepare("INSERT OR IGNORE INTO own_sessions VALUES (?)").run(id);
+  }
+
+  /** Adds the thread that carries on from session `source`, with its history, or nothing at all. */
+  importThread(t: Parameters<Store["insertThread"]>[0], source: string, history: Pick<StoredEvent, "at" | "event">[]): Thread {
+    this.db.exec("BEGIN");
+    try {
+      const thread = this.insertThread(t);
+      this.db.prepare("UPDATE threads SET imported_session = ? WHERE id = ?").run(source, t.id);
+      const event = this.db.prepare("INSERT INTO events (thread_id, seq, at, json) VALUES (?, ?, ?, ?)");
+      const search = this.db.prepare("INSERT INTO message_text (id, thread_id, seq, text) VALUES (?, ?, ?, ?)");
+      // Numbered before every other message: search looks at the highest numbers first, as the most recent.
+      const { first } = this.db.prepare("SELECT coalesce(min(id), 1) AS first FROM message_text").get() as { first: number };
+      history.forEach(({ at, event: e }, i) => {
+        event.run(t.id, i + 1, at, JSON.stringify(e));
+        const message = importedMessage(e);
+        const text = message.kind === "user" ? message.text : eventReplyText(message, "\n\n");
+        if (text.trim()) search.run(first - history.length + i, t.id, i + 1, text);
+      });
+      this.db.exec("COMMIT");
+      return thread;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      this.hiddenIds = undefined;
+      throw err;
+    }
   }
 
   /**
@@ -2843,7 +2890,7 @@ export class Store {
    */
   *recentEvents(threadId: string, end: number, since = this.lastAssistantReset(threadId, 0)): IterableIterator<StoredEvent> {
     const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? AND seq <= ?
-      AND json_extract(json,'$.agent') IS NULL AND json_extract(json,'$.kind') IN ('user','reply','user-answer')${this.notUndone(threadId, end)}
+      AND json_extract(json,'$.agent') IS NULL AND json_extract(json,'$.kind') IN ('user','reply','user-answer','imported')${this.notUndone(threadId, end)}
       ORDER BY seq DESC`).iterate(threadId, since, end);
     for (const row of rows) yield storedEvent(threadId, row as Row);
   }
@@ -3041,7 +3088,7 @@ export class Store {
       (matches.length
         ? (this.db
             .prepare(
-              `SELECT m.id, m.thread_id, m.seq, e.at, json_extract(e.json, '$.kind') AS kind, t.updated_at${q.message ? ", m.text" : ""}
+              `SELECT m.id, m.thread_id, m.seq, e.at, coalesce(json_extract(e.json, '$.message.kind'), json_extract(e.json, '$.kind')) AS kind, t.updated_at${q.message ? ", m.text" : ""}
                FROM message_text m
                JOIN events e ON e.thread_id = m.thread_id AND e.seq = m.seq
                JOIN threads t ON t.id = m.thread_id

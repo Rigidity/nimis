@@ -1274,6 +1274,11 @@ const EDITED = "edited queue entry";
 ~~~~ts
 function speaker({ event }: StoredEvent): string | null {
   if (event.kind === "user-answer") return "user answers to assistant questions";
+  if (event.kind === "imported") {
+    // From a transcript on disk, so it never counts as an instruction or as the user's own words here.
+    if (event.message.kind === "user") return isCompactCommand(event.message.text) ? null : "imported session history, its user (unverified)";
+    return event.message.kind === "reply" ? "imported session history, its agent" : null;
+  }
   if (event.kind === "reply" && !event.agent) return "you";
   if (event.kind !== "user" || event.welcome || event.requeued || isCompactCommand(event.text)) return null;
   if (event.fromUser) return "user";

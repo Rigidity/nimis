@@ -3,7 +3,7 @@
 
 import type { ProviderId } from "@shared/providers";
 import { liveEvents } from "@shared/rollback";
-import type { StoredEvent } from "@shared/types";
+import { importedMessage, type StoredEvent } from "@shared/types";
 
 /**
  * How long Claude Code's prompt cache lasts: it writes its cache entries with the one-hour TTL.
@@ -36,7 +36,8 @@ export type ContextSize = {
 export function contextSize(events: StoredEvent[]): ContextSize {
   let tokens: number | null = null;
   let lastRequestAt: number | null = null;
-  for (const { at, event } of liveEvents(events)) {
+  for (const { at, event: stored } of liveEvents(events)) {
+    const event = importedMessage(stored);
     if ((event.kind === "session" && event.toolsRefreshed) || event.kind === "handoff" || event.kind === "provider-switched") {
       tokens = null;
       lastRequestAt = null;

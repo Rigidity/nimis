@@ -231,8 +231,12 @@ export async function privateIndex<T>(cwd: string, use: (env: Record<string, str
  * the repository has no remote. Null if there's no such branch or no common commit.
  */
 export async function changesBase(repo: string, worktree: string): Promise<{ ref: string; commit: string } | null> {
-  const remote = await defaultRemote(repo);
-  const ref = (remote && (await remoteDefaultRef(repo, remote))) || (await git(repo, "symbolic-ref", "-q", "--short", "HEAD").catch(() => null));
+  // A clone's origin has this, which saves listing the remotes: this runs after nearly every tool call.
+  let ref = await git(repo, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD").catch(() => null);
+  if (!ref) {
+    const remote = await defaultRemote(repo);
+    ref = (remote && (await remoteDefaultRef(repo, remote))) || (await git(repo, "symbolic-ref", "-q", "--short", "HEAD").catch(() => null));
+  }
   if (!ref) return null;
   try {
     return { ref, commit: await git(worktree, "merge-base", "HEAD", ref) };
@@ -250,30 +254,24 @@ function changeStatus(letter: string): FileChangeStatus {
 
 /** The files `git diff <range>` changes, with their line counts. A range against the files on disk needs `env` from privateIndex. */
 export async function diffFiles(cwd: string, range: string[], env?: Record<string, string>): Promise<FileChange[]> {
-  const [names, counts] = await Promise.all([
-    gitOutput(cwd, [...DIFF, "--name-status", "-z", ...range, "--"], { env }),
-    gitOutput(cwd, [...DIFF, "--numstat", "-z", ...range, "--"], { env }),
-  ]);
+  // One run lists each file twice: every --raw entry, then every --numstat one.
+  const fields = (await gitOutput(cwd, [...DIFF, "--raw", "--no-abbrev", "--numstat", "-z", ...range, "--"], { env })).split("\0");
   const files: FileChange[] = [];
-  const n = names.split("\0");
-  for (let i = 0; i + 1 < n.length; ) {
-    const letter = n[i][0];
-    if (letter === "R" || letter === "C") {
-      files.push({ path: n[i + 2], oldPath: letter === "R" ? n[i + 1] : null, status: changeStatus(letter), added: null, removed: null });
-      i += 3;
-    } else {
-      files.push({ path: n[i + 1], oldPath: null, status: changeStatus(letter), added: null, removed: null });
-      i += 2;
-    }
+  let i = 0;
+  // --raw: ":<modes and hashes> <status>", then the path, or the old and new ones for a rename or copy.
+  while (fields[i]?.startsWith(":")) {
+    const letter = fields[i][fields[i].lastIndexOf(" ") + 1];
+    const moved = letter === "R" || letter === "C";
+    files.push({ path: fields[i + (moved ? 2 : 1)], oldPath: letter === "R" ? fields[i + 1] : null, status: changeStatus(letter), added: null, removed: null });
+    i += moved ? 3 : 2;
   }
-  // --numstat lists the same files: "added\tremoved\tpath", or for a rename or copy
-  // "added\tremoved\t" followed by the old and new paths. Matched by path, in case they differ.
+  // --numstat: "added\tremoved\tpath", or for a rename or copy "added\tremoved\t" followed by the
+  // old and new paths. Matched by path, in case the two lists differ.
   const byPath = new Map(files.map((f) => [f.path, f]));
-  const c = counts.split("\0");
-  for (let i = 0; i < c.length; ) {
-    const m = /^(-|\d+)\t(-|\d+)\t(.*)$/s.exec(c[i]);
+  while (i < fields.length) {
+    const m = /^(-|\d+)\t(-|\d+)\t(.*)$/s.exec(fields[i]);
     if (!m) break;
-    const path = m[3] === "" ? c[i + 2] : m[3];
+    const path = m[3] === "" ? fields[i + 2] : m[3];
     i += m[3] === "" ? 3 : 1;
     const file = byPath.get(path);
     if (!file) continue;

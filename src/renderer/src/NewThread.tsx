@@ -38,6 +38,7 @@ import { draftChoices, readRoleDraft, roleDraft, roleKey, selectRoleDraft, draft
 import { showSendFailure } from "./attachmentFiles";
 import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, pageOpen, sendWithComposerFiles, useComposerSend, useOpenPage, useOpenRef } from "./ComposerAttachments";
 import { PermissionSelect } from "./FormParts";
+import { ImportSessionButton } from "./ImportSession";
 import { pillTrigger } from "./OptionSelect";
 import { newThreadDefaults } from "@shared/projectDefaults";
 import { touchScreen } from "./narrow";
@@ -408,6 +409,9 @@ export function NewThread({
             <><Kbd>↩</Kbd> to start, <Kbd>⇧</Kbd> <Kbd>↩</Kbd> for a new line</>
           )}
         </p>
+        {!fork && project.id !== NO_PROJECT && settings.providers.includes("claude") && (
+          <ImportSessionButton project={project} disabled={submitting} upsertThread={upsertThread} onImported={(t) => onCreated(t, true)} />
+        )}
       </div>
     </div>
   );

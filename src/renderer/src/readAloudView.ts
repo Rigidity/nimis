@@ -67,6 +67,8 @@ export function turnReplies(events: readonly StoredEvent[]): TurnReply[] {
       case "provider-switched":
       case "rolled-back":
       case "handoff":
+      case "imported":
+      case "import-end":
         break;
       case "user-answer":
         break;
