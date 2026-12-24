@@ -137,7 +137,7 @@ export function installHttpBridge(): void {
     ...bindApiCalls(call),
     // There's no folder dialog to show here, so the path is typed (or a thread adds it with its add_project tool).
     async addProject() {
-      const path = window.prompt("The full path of a git repository on the Mac running Nimis (like ~/code/app):");
+      const path = window.prompt("The full path of a git repository on the computer running Nimis (like ~/code/app):");
       return path?.trim() ? call("addProject", path) : null;
     },
     onEvent(listener) {

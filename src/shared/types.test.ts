@@ -165,8 +165,8 @@ describe("checkRemoteDownload", () => {
     expect(MAX_REMOTE_DOWNLOAD_BYTES).toBe(32 * 1024 * 1024);
     expect(() => checkRemoteDownload("log.txt", 0)).not.toThrow();
     expect(() => checkRemoteDownload("log.txt", MAX_REMOTE_DOWNLOAD_BYTES)).not.toThrow();
-    expect(() => checkRemoteDownload("log.txt", MAX_REMOTE_DOWNLOAD_BYTES + 1)).toThrow("log.txt is too big to open from here: files over 32 MB open only on the Mac.");
+    expect(() => checkRemoteDownload("log.txt", MAX_REMOTE_DOWNLOAD_BYTES + 1)).toThrow("log.txt is too big to open from here: files over 32 MB open only on the computer running Nimis.");
     // Attachments themselves can still be far bigger.
-    expect(() => checkRemoteDownload("build.zip", MAX_ATTACHMENT_BYTES)).toThrow(/open only on the Mac/);
+    expect(() => checkRemoteDownload("build.zip", MAX_ATTACHMENT_BYTES)).toThrow(/open only on the computer running Nimis/);
   });
 });

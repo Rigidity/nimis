@@ -48,12 +48,12 @@ export function ordered<T extends { id: string }>(items: T[], ids?: string[], un
  * directory has nothing to list (no projects and no assistant) gets no section.
  */
 export function machines(peers: DesktopState[], ids?: string[]) {
-  const all: { id: string; name: string; host?: DesktopState; remote?: DesktopState }[] = [{ id: "local", name: "This Mac" }];
+  const all: { id: string; name: string; host?: DesktopState; remote?: DesktopState }[] = [{ id: "local", name: "This computer" }];
   for (const remote of peers) {
     if (!remote.trustId || !remote.device) continue;
     const directory = remote.online ? remote.directory : undefined;
     if (directory && !directory.projects.some(p => !p.assistant) && !directory.threads.some(t => t.assistant)) continue;
-    all.push({ id: remote.trustId, name: remote.name?.trim() || "Mac", remote, ...(directory && { host: remote }) });
+    all.push({ id: remote.trustId, name: remote.name?.trim() || "Computer", remote, ...(directory && { host: remote }) });
   }
   return ordered(all.map(m => m.remote && all.some(other => other !== m && other.name === m.name)
     ? { ...m, name: m.name + " · " + m.remote.device!.slice(0, 8) } : m), ids);
@@ -126,18 +126,18 @@ const fullExpected = (p: DesktopState) =>
 export function peerStatus(state: DesktopState, remote: boolean, limited?: { view?: unknown; stale: boolean }) {
   const off = state.peerSharing === "off";
   if (!state.online) {
-    if (off) return "Offline · Thread access unavailable. Check trust on both Macs.";
+    if (off) return "Offline · Thread access unavailable. Check trust on both computers.";
     return /^offline/i.test(state.error ?? "") ? state.error
-      : "Offline · " + (state.error || "Threads return once both Macs can connect over LAN or Remote access.");
+      : "Offline · " + (state.error || "Threads return once both computers can connect over LAN or Remote access.");
   }
-  if (off) return "Not sharing threads with this Mac.";
+  if (off) return "Not sharing threads with this computer.";
   if (state.directory) return;
-  if (!state.features.includes("decisions/1")) return "Threads unavailable. Update both Macs.";
+  if (!state.features.includes("decisions/1")) return "Threads unavailable. Update both computers.";
   if (awaitingDirectory(state, remote)) return "Connecting…";
   if (limited && !limited.view) return "Threads unavailable. Check the connection and compatible versions.";
   const fuller = remote ? "Open the desktop app for full history."
     : state.features.includes("threads/1") && !fullExpected(state) ? "Enable thread sharing there for full history."
-    : "Update both Macs for full history.";
+    : "Update both computers for full history.";
   return (limited?.stale ? "Reconnecting… " : "") + (state.error ? state.error + " · " : "") + "Latest messages and approvals only. " + fuller;
 }
 

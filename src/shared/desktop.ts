@@ -188,5 +188,5 @@ export const PAIRED_TURN_NEWS = "On a paired desktop, finished news also covers 
 
 export function desktopName(state: Pick<DesktopState, "url" | "device" | "name">) {
   if (state.name) return state.name + " · " + state.device?.slice(0, 8);
-  return state.url?.startsWith("https://") ? state.url.slice(8).split(".")[0] : "Mac " + state.device?.slice(0, 8);
+  return state.url?.startsWith("https://") ? state.url.slice(8).split(".")[0] : "Computer " + state.device?.slice(0, 8);
 }

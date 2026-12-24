@@ -11,8 +11,8 @@ export const settingsChangeShape = {
   attentionMode: z.enum(["normal", "focus"]).optional().describe("Attention mode: focus holds routine updates that would alert, for one catch-up."),
   quietHours: z.strictObject({
     enabled: z.boolean().optional(),
-    start: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional().describe("HH:MM, Mac local time."),
-    end: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional().describe("HH:MM, Mac local time."),
+    start: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional().describe("HH:MM, the computer's local time."),
+    end: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional().describe("HH:MM, the computer's local time."),
   }).optional().describe("Phone quiet hours. Omitted fields keep their values."),
   wakeAlarms: onOff("Allow wake_user alarms."),
   autoSettleMerged: onOff("The default: settle a thread once every PR it implements is merged or closed."),

@@ -81,7 +81,7 @@ function PerfPanel({ context }: { context: () => string }) {
           {s.main && stat("Main loop", `p99 ${s.main.loop.loopP99} ms, max ${s.main.loop.loopMax} ms`, s.main.loop.loopMax > 100)}
           {s.main?.backend && stat("Backend loop", `p99 ${s.main.backend.loopP99} ms, max ${s.main.backend.loopMax} ms`, s.main.backend.loopMax > 100)}
           {s.main && stat("Round trip", `mean ${s.main.roundTripMean} ms, max ${s.main.roundTripMax} ms`, s.main.roundTripMax > 100)}
-          {s.main && stat("Mac load", `${s.main.load} on ${s.main.cores} cores`, s.main.load > s.main.cores)}
+          {s.main && stat("Computer load", `${s.main.load} on ${s.main.cores} cores`, s.main.load > s.main.cores)}
           {topProcess && stat("Busiest process", `${topProcess.type}${topProcess.label ? ` ${topProcess.label}` : ""} ${topProcess.cpu}%`, topProcess.cpu > 50)}
           {s.page && stat("Page", `${s.page.domNodes} nodes${s.page.heapMb !== null ? `, ${s.page.heapMb} MB` : ""}`)}
           <div className="flex gap-1 pt-1.5">

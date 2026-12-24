@@ -179,6 +179,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   stopTask: "id",
   backgroundTask: "id",
   openThreadIn: "id",
+  hostPlatform: true,
   listTerminals: true,
   openAttachment: "id",
   readAttachment: "id",
@@ -629,12 +630,12 @@ export class RemoteAccess {
       // Other VPNs (Cloudflare WARP, NetBird) use the same range on the same kind of interface. Rather than guess, which
       // could open the pairing page to that network's peers, refuse.
       if (addresses.length > 1) {
-        this.error = `More than one address looks like Tailscale's (${addresses.join(", ")}), so Nimis won't guess. Choose This Mac only and use tailscale serve instead.`;
+        this.error = `More than one address looks like Tailscale's (${addresses.join(", ")}), so Nimis won't guess. Choose This computer only and use tailscale serve instead.`;
         return;
       }
       const address = addresses[0];
       if (!address) {
-        this.error = "This Mac has no Tailscale address. Nimis will start listening once Tailscale connects.";
+        this.error = "This computer has no Tailscale address. Nimis will start listening once Tailscale connects.";
         return;
       }
       host = address;
@@ -748,7 +749,7 @@ export class RemoteAccess {
       // A JSON body can't come from a plain form, and from another site's script it needs CORS, which isn't offered.
       if (!sameOrigin(req) || !req.headers["content-type"]?.startsWith("application/json")) return sendJson(res, 403, { error: "Refused." });
       const fn = this.calls[call[1]];
-      if (!fn || !remoteCallAllowed(call[1])) return sendJson(res, 403, { error: "That can only be done on the Mac running Nimis." });
+      if (!fn || !remoteCallAllowed(call[1])) return sendJson(res, 403, { error: "That can only be done on the computer running Nimis." });
       // Remote access's state says which device is asking, so its page can warn before cutting itself off.
       if (REMOTE_ACCESS_CALLS.has(call[1])) {
         // Applying a change closes every connection, this request's included, so a device's own change is
@@ -804,7 +805,7 @@ export class RemoteAccess {
           // A hidden thread's proposal looks like none at all.
           if (!proposal || hidden(proposal.threadId)) throw new Error("This proposal is no longer pending.");
           // Switching browser profiles can expose saved logins. Cancelling it from here is fine.
-          if (proposal.browserProfile && name !== "cancelAssistantSettings") throw new Error("Review browser profile changes in Nimis on the Mac. You can cancel this proposal here.");
+          if (proposal.browserProfile && name !== "cancelAssistantSettings") throw new Error("Review browser profile changes on the computer running Nimis. You can cancel this proposal here.");
         }
         // An older client may ask for a private thread. Refuse, rather than start an ordinary one.
         if (name === "createThread" && (typeof first !== "object" || first === null || !isOrdinary(first))) throw new Error("Unavailable.");
@@ -971,7 +972,7 @@ export class RemoteAccess {
     const typed = normalizeCode(form.get("code") ?? "");
     if (!pairing || pairing.expiresAt <= this.now() || !sameText(typed, pairing.code)) {
       if (pairing && --pairing.triesLeft <= 0) this.endPairing();
-      return sendPairPage(res, 401, "That code isn't right, or it's no longer valid. Get a new one in Nimis (on the Mac or a paired device): Settings → Remote access → Pair a device.");
+      return sendPairPage(res, 401, "That code isn't right, or it's no longer valid. Get a new one in Nimis (on the computer running it or a paired device): Settings → Remote access → Pair a device.");
     }
 
     this.endPairing(false);
@@ -1039,7 +1040,7 @@ function sendPairPage(res: ServerResponse, status: number, error: string | null)
 <body>
 <form method="post" action="/pair">
   <h1>Pair with Nimis</h1>
-  <p>In Nimis, on the Mac or a device already paired, open Settings → Remote access and choose Pair a device, then enter the code it shows.</p>
+  <p>In Nimis, on the computer running it or a device already paired, open Settings → Remote access and choose Pair a device, then enter the code it shows.</p>
   ${error ? `<p class="error">${error}</p>` : ""}
   <label>Pairing code <input id="code" name="code" required autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX" maxlength="12" autofocus></label>
   <label>Name this device <input name="name" maxlength="${MAX_DEVICE_NAME}" placeholder="My phone"></label>

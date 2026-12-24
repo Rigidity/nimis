@@ -77,7 +77,7 @@ export function BeadSetupPanel({ project, browse }: { project: Project; browse: 
         setNotice(""); setError(""); reload(n => n + 1);
       }}><RefreshCw /></Button>
     </div>
-    {status && !status.cli && <p>Install Beads on this Mac with <code>brew install beads</code>. Make sure bd is on Nimis’s PATH, then check again.</p>}
+    {status && !status.cli && <p>Install Beads on this computer with <code>brew install beads</code>. Make sure bd is on Nimis’s PATH, then check again.</p>}
     {status?.state === "unsupported" && <p>{status.reason}</p>}
     {status?.state === "available" && status.cli && <>
       <p>Start with a local task database. You can connect it to your Git remote later.</p>

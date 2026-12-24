@@ -79,9 +79,9 @@ A line like `MESA-LOADER: failed to open dri ... dri_gbm.so ... permission denie
 
 Links to local text files and images in replies open in Nimis, with **Show in folder** to select the file in your file manager (Nemo on Cinnamon). Links to folders and other files go straight to the file manager. Text files preview from your home folder and projects, never hidden ones. PNG, JPEG, GIF and WebP images up to 8 MB preview from any path, as [images in replies](conversations.md#images-in-replies) do.
 
-## Linking with your Macs
+## Linking with your other computers
 
-[Linked devices](linked-devices.md) work as between Macs, over LAN or Tailscale. With a firewall on (`ufw`), allow the LAN port and Bonjour from your network:
+[Linked devices](linked-devices.md) work as they do between Macs, over LAN or Tailscale. With a firewall on (`ufw`), allow the LAN port and Bonjour from your network:
 
 ```sh
 sudo ufw allow from 192.168.0.0/16 to any port 4781 proto tcp
@@ -92,7 +92,7 @@ Adjust the range to your network.
 
 ## Wake-up alarm
 
-[Wake-up alarms](assistant.md#wake-up-alarms-on-mac) ring here too, with the same window and phone backup. The tones play with the first of these that works:
+[Wake-up alarms](assistant.md#wake-up-alarms) ring here too, with the same window and phone backup. The tones play with the first of these that works:
 
 1. `paplay`, for PulseAudio and PipeWire (`sudo apt install pulseaudio-utils`).
 2. `pw-play`, for PipeWire (`pipewire-bin`).
@@ -113,7 +113,3 @@ Closing a notification never answers it. Cinnamon also closes all of Nimis's not
 ## Music during read aloud
 
 Read aloud pauses whatever is playing through MPRIS (Spotify, Rhythmbox, VLC, a video in Firefox or Chrome) and afterwards resumes only what it paused. It uses `busctl`, which comes with systemd. Players without MPRIS keep playing, and one that stops instead of pausing (a live stream, say) stays stopped.
-
-## Not on Linux yet
-
-Some text still says "Mac".

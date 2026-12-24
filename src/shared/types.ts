@@ -1008,7 +1008,7 @@ export const MAX_REMOTE_DOWNLOAD_BYTES = 32 * 1024 * 1024;
 
 /** Throws, saying why, if a file of `size` bytes is too big to open from afar (see MAX_REMOTE_DOWNLOAD_BYTES). */
 export function checkRemoteDownload(name: string, size: number): void {
-  if (size > MAX_REMOTE_DOWNLOAD_BYTES) throw new Error(`${name} is too big to open from here: files over ${MAX_REMOTE_DOWNLOAD_BYTES / 1024 ** 2} MB open only on the Mac.`);
+  if (size > MAX_REMOTE_DOWNLOAD_BYTES) throw new Error(`${name} is too big to open from here: files over ${MAX_REMOTE_DOWNLOAD_BYTES / 1024 ** 2} MB open only on the computer running Nimis.`);
 }
 
 /** How many bytes base64 data decodes to. */
@@ -2354,9 +2354,11 @@ export interface NimisApi {
   backgroundTask(threadId: string, toolUseId: string): Promise<boolean>;
   /**
    * Opens the thread's folder (its worktree, or the project folder) in the editor or terminal chosen
-   * in Settings, or in Finder. Rejects if the folder is gone or the app couldn't be started.
+   * in Settings, or in Finder (the file manager on Linux). Rejects if the folder is gone or the app couldn't be started.
    */
   openThreadIn(threadId: string, target: OpenTarget): Promise<void>;
+  /** The operating system of the computer running Nimis (Node's `process.platform`), which its paired devices' pages can't tell. */
+  hostPlatform(): Promise<string>;
   /** The ids of the terminals Settings offers for `terminal`: on Linux, only installed ones. */
   listTerminals(): Promise<string[]>;
   /** Opens a file attached to one of the thread's messages (its `path`) in its app. Refuses any other path. */
@@ -2652,7 +2654,7 @@ export function checkCompactArguments(trimmed: string, provider: ProviderId, fil
 export function checkCommand(text: string, provider: ProviderId, session: boolean, files: boolean) {
   const trimmed = text.trim();
   if (/^\/(model|clear)(?:\s|$)/.test(trimmed)) {
-    throw new Error("Select the command in the / menu on the owning Mac. New sessions are available only for an idle assistant.");
+    throw new Error("Select the command in the / menu on the owning computer. New sessions are available only for an idle assistant.");
   }
   if (!isCompactCommand(trimmed)) return;
   if (!session) throw new Error("Start the conversation before compacting it.");

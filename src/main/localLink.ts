@@ -51,7 +51,7 @@ export async function revealLocalLink(url: unknown, reveal: (path: string) => vo
 export async function viewLocalLink(url: unknown, actions: { preview(path: string): void; reveal(path: string): void }): Promise<void> {
   const path = localItemPath(url);
   const info = await lstat(path).catch(() => null);
-  if (!info) throw new Error("Can't find or access this item on your Mac.");
+  if (!info) throw new Error("Can't find or access this item on this computer.");
   if (info.isDirectory() && !/\.app$/i.test(path)) return actions.reveal(path);
   if (info.isFile() && !(info.mode & 0o111) && /\.(?:jpe?g|png|gif|webp|heic|tiff?|bmp|avif)$/i.test(path)) {
     return actions.preview(path);
@@ -60,7 +60,7 @@ export async function viewLocalLink(url: unknown, actions: { preview(path: strin
 }
 
 const BLOCKED = "This file can't be previewed. Only text files in your home folder or your projects open, never hidden, secret-looking, executable or linked ones.";
-const MISSING = "Can't find or access this file on the Mac.";
+const MISSING = "Can't find or access this file on the computer running Nimis.";
 const NOT_TEXT = "This file isn't UTF-8 text.";
 
 /**

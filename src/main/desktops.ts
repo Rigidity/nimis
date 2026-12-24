@@ -263,17 +263,17 @@ function pairingFailure(error: unknown) {
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
   if (code === "ECONNREFUSED") return "Connection refused. Check that Nimis is listening on port 4781.";
   if (code === "EACCES" || code === "EPERM") return "Permission denied. Check Local Network access for Nimis.";
-  if (code === "CERT_HAS_EXPIRED" || code === "CERT_NOT_YET_VALID") return "Check the certificate dates and both Macs’ clocks.";
+  if (code === "CERT_HAS_EXPIRED" || code === "CERT_NOT_YET_VALID") return "Check the certificate dates and both computers’ clocks.";
   if (code?.includes("CERT") || code?.includes("ISSUER") || message(error) === "Wrong desktop certificate")
     return "Could not verify the certificate. Check the selected LAN addresses and use a fresh invitation.";
-  if (error instanceof SyntaxError) return "Invalid reply from the LAN address. Check that both Macs are running compatible versions.";
+  if (error instanceof SyntaxError) return "Invalid reply from the LAN address. Check that both computers are running compatible versions.";
   if (
     error instanceof Error &&
     (error.name === "TimeoutError" || (error.cause instanceof Error && error.cause.name === "TimeoutError") ||
       code === "ETIMEDOUT" || error.message === "LAN unavailable")
   )
     return "Last attempt timed out.";
-  return "No valid response. Check the LAN address selected on each Mac.";
+  return "No valid response. Check the LAN address selected on each computer.";
 }
 
 // A remote host can still enforce an earlier policy. Keep that distinction visible
@@ -754,10 +754,10 @@ export class Desktops {
       }
     validate();
     if (lanPairing) {
-      requireThat(this.data.lan, channel === "pair" ? "LAN is disabled on this Mac." : "LAN is disabled on the inviting Mac.");
+      requireThat(this.data.lan, channel === "pair" ? "LAN is disabled on this computer." : "LAN is disabled on the inviting computer.");
       this.lan.refreshDiscovery();
-      const direction = channel === "pair" ? "to the inviting Mac" : "back to this Mac";
-      const reason = lastFailure ?? "No LAN address available. Check the selection on both Macs.";
+      const direction = channel === "pair" ? "to the inviting computer" : "back to this computer";
+      const reason = lastFailure ?? "No LAN address available. Check the selection on both computers.";
       throw new Error(`LAN pairing failed ${direction}. ${reason}`);
     }
     if (!url || !this.tail()) throw Object.assign(new Error("Offline. Check LAN addresses or Tailscale Serve."), { name: "BeforeDelivery" });
@@ -852,7 +852,7 @@ export class Desktops {
       }
       case "sharing": {
         const p = this.byTrust(a.trustId);
-        requireThat(p && this.data.pair && !this.data.group, "Linked Macs have full access.");
+        requireThat(p && this.data.pair && !this.data.group, "Linked computers have full access.");
         const access = z.enum(["off", "view", "control", "legacy"]).parse(a.access);
         this.data.pair.sharing = p.sharing = access;
         // Without control, the other Mac's watchers get no PR news here, and none is kept for them.
@@ -868,7 +868,7 @@ export class Desktops {
         requireThat(p.online && p.features.includes("threads/1") && p.directory?.grant === a.grant,
           "Offline or access changed. Reopen the paired thread.");
         const result = await this.send(p, "human", a);
-        requireThat(p.directory?.grant === a.grant, "Access changed. Check the owning Mac.");
+        requireThat(p.directory?.grant === a.grant, "Access changed. Check the owning computer.");
         const thread: Thread | undefined = result.conversation?.thread;
         if (thread) {
           const changing = thread.provider === "codex" && thread.activeSettings && thread.activeSettings.permissionMode !== thread.permissionMode;
@@ -892,7 +892,7 @@ export class Desktops {
           requireThat(this.data.lan && a.address, "Enable LAN and choose a private IPv4 address. Check Wi-Fi and the LAN listener.");
         requireThat(this.enabled() && !this.data.pair && !this.connecting &&
           ((a.local !== a.remote && a.local && a.remote && this.tail()) || (!a.local && !a.remote && this.data.lan && a.address)),
-          "Update both Macs first or check the two Serve URLs.");
+          "Update both computers first or check the two Serve URLs.");
         const me = await this.profile(a.local, a.address ? endpoint(a.address) : undefined);
         requireThat(!this.connecting && me.id === this.data.id);
         this.invite = invitation.parse({
@@ -956,7 +956,7 @@ export class Desktops {
         // callback fails, authenticated hello will finish the same enrollment.
         await this.route(candidate.url, candidate.id, candidate.cert, candidate.address, "verify",
           token(i.secret, "verify", candidate.id), { group: this.data.group, proof: token(i.secret, "admit", digest(this.data.group)) }, () => this.check(p), p)
-          .catch(() => { p.error = "Waiting for the new Mac to reconnect."; });
+          .catch(() => { p.error = "Waiting for the new computer to reconnect."; });
         return {};
       }
       case "revoke": {
@@ -1162,7 +1162,7 @@ export class Desktops {
     if (channel === "work" || (channel === "management" && body.action !== "health") ||
         (channel === "human" && !["view", "directory", "dismiss", "prNews"].includes(body.op) &&
           !["diff", "changes", "seen", ...READ_KINDS].includes(body.request?.kind))) {
-      requireThat(!p.attempted.has(nonce), "Already attempted. Check the owning Mac.");
+      requireThat(!p.attempted.has(nonce), "Already attempted. Check the owning computer.");
       p.attempted.add(nonce);
     }
     try {
@@ -1200,8 +1200,8 @@ export class Desktops {
         }
         if (body.op === "agent") {
           // Agents get what people with control get, checked here as for a local sender.
-          requireThat(p.host && body.device === this.data.id, "Thread sharing is disabled on the owning Mac.");
-          requireThat(p.host.control, "View only on the owning Mac.");
+          requireThat(p.host && body.device === this.data.id, "Thread sharing is disabled on the owning computer.");
+          requireThat(p.host.control, "View only on the owning computer.");
           try {
             const reply = await handleAgentRequest(this.backend, body.request, this.trustId(p), p.device);
             return body.request.kind === "schedule" ? { ...reply, schedules: this.scheduleOwners(p) } : reply;
@@ -1225,13 +1225,13 @@ export class Desktops {
           return watch ? this.backend.followLeadState(watch.watcher) : "revoked";
         }
         if (body.op === "prNews") {
-          requireThat(p.host && body.device === this.data.id, "Thread sharing is disabled on the owning Mac.");
-          requireThat(p.host.control, "View only on the owning Mac.");
+          requireThat(p.host && body.device === this.data.id, "Thread sharing is disabled on the owning computer.");
+          requireThat(p.host.control, "View only on the owning computer.");
           return this.prNewsFor(p.device, prNewsRequest.parse(body));
         }
         if (body.op === "directory" || body.op === "thread") {
           const host = p.host;
-          requireThat(host && body.device === this.data.id, "Thread sharing is disabled on the owning Mac.");
+          requireThat(host && body.device === this.data.id, "Thread sharing is disabled on the owning computer.");
           if (body.op === "directory") {
             const directory = this.directory(host);
             const changes: Record<string, string> = {};
@@ -1251,9 +1251,9 @@ export class Desktops {
           return forOlder(result, p.features);
         }
         if (body.grant !== undefined) requireThat(body.grant === p.host?.grant, "Thread access changed.");
-        requireThat(p.sharing !== "off", "Thread sharing is disabled on the owning Mac.");
+        requireThat(p.sharing !== "off", "Thread sharing is disabled on the owning computer.");
         if (p.sharing === "view")
-          requireThat(body.op === "view" || body.method === "getEvents", "View only on the owning Mac.");
+          requireThat(body.op === "view" || body.method === "getEvents", "View only on the owning computer.");
         return this.human(body);
       case "work": {
         const c: Command = command.parse(body);
@@ -1334,7 +1334,7 @@ export class Desktops {
       const completed = previous?.completed ?? [];
       const advance = previous && previous.device !== p.device;
       if (advance) {
-        requireThat(previous.commit && a.revision === previous.commit && !completed.includes(p.device), "Select the approved commit on a remaining Mac.");
+        requireThat(previous.commit && a.revision === previous.commit && !completed.includes(p.device), "Select the approved commit on a remaining computer.");
         await this.verifyStep(previous);
         this.check(p);
       }
@@ -2761,7 +2761,7 @@ export class Desktops {
         if (c) {
           if (j.uncertain === c.operation) {
             j.status = "blocked";
-            j.error = "Delivery unconfirmed. Inspect the owning Mac before cancelling.";
+            j.error = "Delivery unconfirmed. Inspect the owning computer before cancelling.";
             this.save();
             continue;
           }
