@@ -2,7 +2,7 @@
 
 The assistant is a long-running thread with its own home folder, memory and coordination duties. Set one up in **Settings → Assistant**.
 
-Other threads on the same desktop, including other assistants, can [read and search its messages](agent-tools.md#read-only-mcp-thread-inspection). Its memory, home folder, queue and approvals stay its own.
+Other threads on the same desktop, including other assistants, can [read and search its messages](agent-tools.md#reading-other-threads). Its memory, home folder, queue and approvals stay its own.
 
 ## Memory
 
@@ -30,7 +30,7 @@ Nimis leaves existing Markdown notes in place. The assistant is instructed to ig
 
 ### Proposals
 
-An agent can propose a new assistant, an instructions, preference or profile change, automatic saving or a follow-up draft (`propose_assistant_settings`), or a shared worker role (`propose_worker_role`). In [Bypass](agent-tools.md#thread-permissions), these changes apply immediately, including browser switches that can expose saved logins and follow-ups that can spend usage. In other modes the proposal shows in the thread with **Cancel** and **Review and edit**, on the computer or on a paired phone. With phone notifications set up, Nimis also sends one under your attention settings. It waits with no timeout until you approve or cancel it, or the turn ends. Only one assistant settings proposal waits at a time. Review browser profile switches on the computer; a paired phone can only cancel them.
+An agent can propose a new assistant, an instructions, preference or profile change, automatic saving or a follow-up draft (`propose_assistant_settings`), or a shared worker role (`propose_worker_role`). In [Bypass](agent-tools.md#what-agents-can-do), these changes apply immediately, including browser switches that can expose saved logins and follow-ups that can spend usage. In other modes the proposal shows in the thread with **Cancel** and **Review and edit**, on the computer or on a paired phone. With phone notifications set up, Nimis also sends one under your attention settings. It waits with no timeout until you approve or cancel it, or the turn ends. Only one assistant settings proposal waits at a time. Review browser profile switches on the computer; a paired phone can only cancel them.
 
 ## Browser profile and managed accounts
 

@@ -13,5 +13,5 @@ Start with the [README](../README.md) for what Nimis is and how to get going. Th
 | [Beads tasks](beads.md) | Setting up Beads, access levels and manual sync |
 | [Installing on macOS](install-macos.md) | Signing identity, installing, upgrading and rollback |
 | [Nimis on Linux](linux.md) | Prerequisites, installing the AppImage, updates and rollback, running from a checkout and linking with other computers |
-| [Nimis MCP tools for agents](agent-tools.md) | Thread permissions, schedules, build slots, thread inspection, snoozing and the embedded browser tools |
+| [Nimis tools for agents](agent-tools.md) | What agents can do, who can approve what, and every tool by task |
 | [Development](development.md) | Commands, the browser sandbox, prompts and local usage measurement |

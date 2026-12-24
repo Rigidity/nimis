@@ -18,7 +18,7 @@ Each session can be imported once. Delete its thread to import it again. Session
 - The latest 5,000 messages, up to 4 million characters, with very long ones cut. The timeline says when earlier ones were left out. Claude Code still has the whole session, or its summary if it was compacted.
 - No images or subagent chats in the timeline. An image shows as “[image]” and a subagent as its report.
 
-Imported messages are history. Nimis never treats them as instructions or permission from you. It can use them to name the thread, and quotes them, marked as imported, when the thread moves to a new session. [Other threads' agents](agent-tools.md#read-only-mcp-thread-inspection) see the ones you wrote marked `imported`. You can't fork from or roll back to a reply from before the import. Sessions over 256 MB can't be imported.
+Imported messages are history. Nimis never treats them as instructions or permission from you. It can use them to name the thread, and quotes them, marked as imported, when the thread moves to a new session. [Other threads' agents](agent-tools.md#reading-other-threads) see the ones you wrote marked `imported`. You can't fork from or roll back to a reply from before the import. Sessions over 256 MB can't be imported.
 
 A session from the folder of a thread you [hid from your other computers](linked-devices.md#hide-threads-from-other-computers) starts hidden too.
 
@@ -79,7 +79,7 @@ Hover over a message (on a phone the buttons always show) and choose **Reply**, 
 
 Select part of a message first to quote only that part. On a phone, **Select text** in the menu starts a selection. Links and images keep their own right-click menu. For selected text, this menu replaces the browser's and has **Copy**.
 
-The agent gets who wrote the message, when, the quoted text (up to 2,000 characters for a reply and 500 for a reference), and the thread and event IDs, so it can [read the rest and what's around it](agent-tools.md#read-only-mcp-thread-inspection). Quoted text is sent as plain text, as context rather than instructions: an `@` that starts a word and a `$` before a name get a space after them, and "ultrathink" is split in two. If the source was deleted or isn't on this computer, the quote says so and keeps its text, and Nimis asks before sending a message with it.
+The agent gets who wrote the message, when, the quoted text (up to 2,000 characters for a reply and 500 for a reference), and the thread and event IDs, so it can [read the rest and what's around it](agent-tools.md#reading-other-threads). Quoted text is sent as plain text, as context rather than instructions: an `@` that starts a word and a `$` before a name get a space after them, and "ultrathink" is split in two. If the source was deleted or isn't on this computer, the quote says so and keeps its text, and Nimis asks before sending a message with it.
 
 This works in threads on this computer and from a paired phone. Messages in a [linked desktop's](linked-devices.md) threads don't offer Reply or Copy reference yet. A reference pasted there is sent as text, and one to a [hidden thread](linked-devices.md#hide-threads-from-other-computers) in a visible thread is left out of what linked desktops see. A quoted assistant message is part of the message quoting it, so linked desktops see it there.
 
