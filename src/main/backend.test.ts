@@ -1943,20 +1943,27 @@ describe("setting up again after a restart", () => {
     expect(second.store.getValue("autoResumed")).toEqual([]);
   });
 
-  it("leaves a worktree with work in it alone, and the thread in error", async () => {
+  it.each([
+    { rules: null, why: "it has uncommitted changes" },
+    // Git doesn't show these.
+    { rules: "*\n", why: "it has files that may be hidden only by an untracked notes/.gitignore" },
+  ])("leaves a worktree with work in it alone, and the thread in error: $why", async ({ rules, why }) => {
     const t = await cutOffCreating();
     const leftover = join(t.worktrees, "old-name-c0ffee");
     sh(t.repo, "worktree", "add", "-q", "-b", "test/old-name-c0ffee", leftover);
-    writeFileSync(join(leftover, "work.txt"), "work\n");
+    mkdirSync(join(leftover, "notes"));
+    writeFileSync(join(leftover, "notes/work.txt"), "work\n");
+    if (rules) writeFileSync(join(leftover, "notes/.gitignore"), rules);
     const second = await makeBackend(t.dir);
     await second.backend.resumeInterrupted();
     await waitFor(() => second.statusOf(ID) === "error", "setting up again to fail");
     expect(second.backend.getEvents(ID).at(-1)?.event).toMatchObject({
       kind: "error",
       during: "setup",
-      text: expect.stringMatching(/quit while.*Setting it up again failed: the worktree .*old-name-c0ffee it had started creating wasn't removed because it has uncommitted changes/),
+      text: expect.stringMatching(/quit while.*Setting it up again failed: the worktree .*old-name-c0ffee it had started creating wasn't removed because /),
     });
-    expect(existsSync(join(leftover, "work.txt"))).toBe(true);
+    expect(second.thread(ID)!.error).toContain(why);
+    expect(existsSync(join(leftover, "notes/work.txt"))).toBe(true);
     expect(sh(t.repo, "branch", "--list", "test/old-name-c0ffee")).toContain("test/old-name-c0ffee");
     expect(sh(t.repo, "worktree", "list").split("\n")).toHaveLength(2);
     expect(second.runnersCreated()).toBe(0);

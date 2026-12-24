@@ -149,7 +149,7 @@ Nimis used to have private threads and Incognito conversations. Both are gone. T
 If an earlier version left private threads, Nimis asks about them on the computer that has them, at launch and from the sidebar until you've answered for each one:
 
 - **Keep** makes it an ordinary thread with its title, history, queued messages, worktree and uncommitted work. Agents and search on that computer can see it, and so can your connected phone. It starts hidden from your other computers. Queued messages wait until you resume them.
-- **Delete** removes the thread, its history and its worktree. A worktree with uncommitted work or commits only it has stays on disk, as does one Git won't remove, and so does a branch with unmerged commits. If the worktree's folder is already gone, its branch stays too.
+- **Delete** removes the thread, its history and its worktree. A worktree with uncommitted work or commits only it has stays on disk, as does one Git won't remove, and so does a branch with unmerged commits. Uncommitted work includes what Git doesn't show, such as work in another repository in an ignored folder, and a worktree Nimis can't check stays too. If the worktree's folder is already gone, its branch stays too.
 
 Until you answer, private threads are withheld from the sidebar, search, agents, your phone and other computers, and they don't run. They aren't cleaned up automatically either. A project that has some can't be removed.
 

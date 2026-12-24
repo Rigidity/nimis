@@ -202,15 +202,17 @@ interface OutputOptions {
   ok?: number[];
   /** Environment for git on top of nimis's own (see privateIndex). */
   env?: Record<string, string>;
+  /** What to give git on stdin. */
+  input?: string;
   /** Most output to keep: past it, what was read so far comes back, with `cut` set. Rejects past 64MB otherwise. */
   maxChars?: number;
 }
 
 /** Runs git and returns its output untrimmed (file names can end in spaces). Rejects on a nonzero exit unless it's in `ok`. */
-async function gitOutput(cwd: string, args: string[], options: OutputOptions = {}): Promise<string> {
+export async function gitOutput(cwd: string, args: string[], options: OutputOptions = {}): Promise<string> {
   const env = options.env ? { ...process.env, ...options.env } : undefined;
   try {
-    return (await run(args, { cwd, env, maxBuffer: options.maxChars ?? 64 * 1024 * 1024 }, undefined, await gitForReading())).stdout;
+    return (await run(args, { cwd, env, maxBuffer: options.maxChars ?? 64 * 1024 * 1024 }, options.input, await gitForReading())).stdout;
   } catch (err) {
     const e = err as { code?: unknown; stdout?: string };
     if (typeof e.stdout === "string" && options.maxChars && e.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return e.stdout + TOO_LONG;
@@ -546,7 +548,8 @@ export async function addWorktree(repo: string, path: string, branch: string, ba
 }
 
 /**
- * Why removing a worktree would lose work, or null if nothing would be lost:
+ * Why removing a worktree would lose work that git shows in it, or null if it wouldn't. Before removing
+ * one, use removalRisk (hiddenWork.ts), which also looks for what git doesn't show. This looks for:
  * - changes to tracked files;
  * - untracked files, except those the project's own .gitignore files exclude. Files hidden only by
  *   the user's personal ignores (core.excludesFile, .git/info/exclude) or by
@@ -554,10 +557,11 @@ export async function addWorktree(repo: string, path: string, branch: string, ba
  * - commits on a detached HEAD that no branch or tag contains (removing the worktree drops its
  *   HEAD and reflog, leaving them unreachable);
  * - a rebase, merge, cherry-pick or bisect in progress.
+ * `inSubmodules`: whether to look for changes inside submodules too, which goes by their configuration.
  */
-export async function workAtRisk(path: string): Promise<string | null> {
+export async function workAtRisk(path: string, { inSubmodules = true } = {}): Promise<string | null> {
   // No optional locks: a refresh of the index could collide with a session's own `git add` or commit.
-  if ((await git(path, "--no-optional-locks", "status", "--porcelain", "--untracked-files=no")) !== "") return "it has uncommitted changes";
+  if ((await git(path, "--no-optional-locks", "status", "--porcelain", "--untracked-files=no", ...(inSubmodules ? [] : ["--ignore-submodules=dirty"]))) !== "") return "it has uncommitted changes";
   // ls-files with only the project's .gitignore files, so personal ignore rules can't hide anything.
   if ((await git(path, "ls-files", "--others", "--exclude-per-directory=.gitignore", "--directory", "--no-empty-directory")) !== "") {
     return "it has uncommitted changes (untracked files the project's .gitignore doesn't cover)";

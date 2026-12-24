@@ -105,6 +105,16 @@ describe("disk cleanup", () => {
     expect(await listBranches(t.repo)).toContain("test/dirty");
   });
 
+  it("refuses to remove a worktree with work git doesn't show", async () => {
+    const t = await setup();
+    const orphan = t.addOrphan("hidden");
+    mkdirSync(join(orphan, "notes"));
+    writeFileSync(join(orphan, "notes/plan.md"), "work\n");
+    writeFileSync(join(orphan, "notes/.gitignore"), "*\n");
+    await expect(t.backend.removeDiskWorktree(orphan)).rejects.toThrow(/untracked notes\/\.gitignore/);
+    expect(existsSync(join(orphan, "notes/plan.md"))).toBe(true);
+  });
+
   it("refuses paths it doesn't look after", async () => {
     const t = await setup();
     const elsewhere = join(t.dir, "mine");
