@@ -179,7 +179,7 @@ export function CommandPalette(props: {
                   <CommandItem key={item.id} value={item.id} title={item.description} disabled={item.disabled} onSelect={() => choose(item)}>
                     <ItemIcon item={item} tasks={props.tasks} isSeen={props.isSeen} />
                     <span className="truncate">{item.label}</span>
-                    <span className="ml-auto flex max-w-2/5 shrink-0 items-center gap-2 pl-2">
+                    <span className="ml-auto flex max-w-2/5 shrink-0 sm:max-w-1/2 items-center gap-2 pl-2">
                       {item.hint && <span className="truncate text-xs text-muted-foreground">{item.hint}</span>}
                       {item.checked && <Check />}
                       {item.shortcut && <CommandShortcut className="ml-0">{shortcutLabel(item.shortcut)}</CommandShortcut>}

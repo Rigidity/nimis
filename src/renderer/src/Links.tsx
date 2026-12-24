@@ -155,7 +155,7 @@ function LinkChip({ link, repo }: { link: ThreadLink; repo: string | null }) {
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button
-            className="flex h-full items-center rounded-r-[5px] border-l px-0.5 text-muted-foreground/70 hover:bg-accent hover:text-foreground data-[state=open]:bg-accent"
+            className="flex h-full items-center rounded-r-[5px] border-l px-0.5 text-muted-foreground/70 hover:bg-accent hover:text-foreground pointer-coarse:px-2 data-[state=open]:bg-accent"
             aria-label={`${link.ref} options`}
           >
             <ChevronDown className="size-3!" />

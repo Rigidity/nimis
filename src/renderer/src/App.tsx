@@ -88,7 +88,7 @@ import { ChangeCounts } from "./ChangeCounts";
 import { ChangesPanel } from "./ChangesPanel";
 import { SideChatPanel } from "./SideChat";
 import { useTurnChanges } from "./turnChanges";
-import { type PanelChange, type PanelId, type PanelState, panelActionLabel, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelOpen, usePanelPlacement, useThreadTab } from "./panelLayout";
+import { browserOpenedItself, fitPanels, type PanelChange, type PanelId, panelActionLabel, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelOpen, usePanelPlacement, useThreadTab } from "./panelLayout";
 import { useChangeTotals } from "./changeTotals";
 import { defaultAssistantHome } from "./assistantHome";
 import { AssistantMemory } from "./AssistantMemory";
@@ -1778,8 +1778,8 @@ function ThreadTabs({ tabs, shown, onShow }: { tabs: ThreadTab[]; shown: ThreadT
       {tabs.map((t) => (
         <ToggleGroupItem key={t} value={t} className="h-7 gap-1.5 px-2.5 text-xs [&_svg]:size-3.5!" title={TAB_LABELS[t].label}>
           {TAB_LABELS[t].icon}
-          {/* Icons alone in a narrow view (see useNoRoomBeside), to leave room for the buttons beside them. */}
-          <span className="@max-[680px]:sr-only">{TAB_LABELS[t].label}</span>
+          {/* Icons alone unless the view is wide, to leave room for the title and the buttons beside them. */}
+          <span className="@max-[900px]:sr-only">{TAB_LABELS[t].label}</span>
         </ToggleGroupItem>
       ))}
     </ToggleGroup>
@@ -1871,17 +1871,17 @@ const ThreadView = memo(function ThreadView({
   const [agentTargets, setAgentTargets] = useState<SubagentPanelTargets | null>(null);
   const [tab, setTab] = useThreadTab(thread.id);
   // Without room beside the chat, as on a phone, the panels always open in tabs.
-  const panelState: PanelState = {
+  const panelState = fitPanels({
     changesOpen,
     browserOpen: browser.open,
     sideChatOpen,
     agentOpen: openAgent !== null,
-    changes: narrow ? "tab" : changesPlacement,
-    browser: narrow ? "tab" : browserPlacement,
-    sideChat: narrow ? "tab" : sideChatPlacement,
-    agent: narrow ? "tab" : agentPlacement,
+    changes: changesPlacement,
+    browser: browserPlacement,
+    sideChat: sideChatPlacement,
+    agent: agentPlacement,
     tab,
-  };
+  }, narrow);
   const turns = useTurnChanges(thread.id);
   // The replies it can be rolled back to, and the rollback it can undo: ones whose files are kept.
   const { rollbackSeqs, undoSeq } = useMemo(() => {
@@ -1948,14 +1948,12 @@ const ThreadView = memo(function ThreadView({
     apply(change);
   };
   const panels = panelLayout(panelState);
-  /** The panel on screen: beside the chat, or in place of it on its own tab. */
-  const panel = panels.shown === "chat" ? panels.side : panels.shown;
-  // The browser opening by itself (a page Claude opened) hides the changes beside the chat as
-  // opening it would, but leaves the chat on screen and the browser free to close with its page.
-  // Not before the view is measured, when panels that belong in tabs look like they're beside the chat.
   const measured = noRoomBeside !== null;
+  /** The panel on screen: beside the chat, or in place of it on its own tab. None until it's known which. */
+  const panel = !measured ? null : panels.shown === "chat" ? panels.side : panels.shown;
+  // Leaves the chat on screen, and the browser free to close with its page.
   useEffect(() => {
-    if (measured && browser.open) apply({ changesOpen: showPanel(panelState, "browser", true).changesOpen });
+    if (browser.open) apply(browserOpenedItself(panelState, measured));
   }, [measured, browser.open]);
   // A tab whose panel closed by itself (the page closed, even while the thread was off screen) is
   // forgotten, so it doesn't come back on screen when the panel reopens. Not before the browser's

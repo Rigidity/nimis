@@ -70,6 +70,11 @@ export interface PanelState {
   tab: ThreadTab;
 }
 
+/** The panels as they show: all in tabs without room beside the chat (see useNoRoomBeside), whatever the user chose. */
+export function fitPanels(chosen: PanelState, noRoomBeside: boolean): PanelState {
+  return noRoomBeside ? { ...chosen, changes: "tab", browser: "tab", sideChat: "tab", agent: "tab" } : chosen;
+}
+
 /**
  * The thread's tabs (Chat, then each open panel that's in a tab), the one on screen, and the panel
  * beside the chat, if any. A tab whose panel has closed falls back to the chat. Only one panel sits
@@ -109,6 +114,15 @@ export function showPanel(s: PanelState, panel: PanelId, open: boolean): PanelCh
   }
   change.tab = s[panel] === "tab" ? panel : "chat";
   return change;
+}
+
+/**
+ * What the browser opening by itself (a page Claude opened) changes: beside the chat it hides the changes
+ * there, as opening it would, but leaves the tab alone. Nothing before the view is measured, when panels
+ * that belong in tabs look like they're beside the chat.
+ */
+export function browserOpenedItself(s: PanelState, measured: boolean): PanelChange {
+  return measured ? { changesOpen: showPanel(s, "browser", true).changesOpen } : {};
 }
 
 /** What the header's button for a panel does, and the command palette's toggle. */
