@@ -176,7 +176,7 @@ export class ChangeTracker {
           return;
         }
         try {
-          const totals = await countChanges(checkout.cwd, (await this.base(checkout))?.commit ?? null);
+          const totals = await countChanges(checkout.repo, checkout.cwd);
           // Deleted (or its worktree removed) while this counted.
           if (this.worktree(threadId) === checkout.cwd) this.record(threadId, totals);
         } catch {

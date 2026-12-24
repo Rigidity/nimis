@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 import { reviewKey, type ChangeTotals } from "@shared/types";
 import { commit, makeBackend, makeClone, makeProject, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
@@ -76,7 +76,7 @@ describe("listChanges", () => {
       { path: "dir/new file.txt", oldPath: null, status: "added", added: 2, removed: 0, untracked: true },
     ]);
     expect(changes.totals).toEqual({ added: 7, removed: 0, files: 5 });
-    expect(await countChanges(t.path, base)).toEqual(changes.totals);
+    expect(await countChanges(t.clone, t.path)).toEqual(changes.totals);
   });
 
   it("nets out work that was committed and then undone", async () => {
@@ -163,7 +163,7 @@ describe("listChanges", () => {
     const later = new Date(Date.now() + 5000);
     for (const file of ["a.txt", "README.md"]) utimesSync(join(t.path, file), later, later);
     const changes = await listChanges(t.path, base);
-    await countChanges(t.path, base);
+    await countChanges(t.clone, t.path);
     await fileDiff(t.path, base, "uncommitted", { path: "a.txt", oldPath: null, status: "modified", added: 0, removed: 0 });
     expect(changes.uncommitted).toEqual([]);
     expect(statSync(index).mtimeMs).toBe(before);
@@ -193,6 +193,167 @@ describe("listChanges", () => {
     const changes = await listChanges(t.path, base);
     expect(changes.committed).toEqual([{ path: "a.txt", oldPath: null, status: "added", added: 1, removed: 0 }]);
     expect(await fileDiff(t.path, base, "committed", changes.committed[0])).toContain("+one");
+  });
+});
+
+describe("countChanges", () => {
+  type Worktree = { clone: string; path: string; dir: string };
+
+  /** Counts a worktree's changes, checking they're what the full listing adds up to. */
+  async function counted(t: Pick<Worktree, "clone" | "path">) {
+    const { totals } = await listChanges(t.path, (await changesBase(t.clone, t.path))?.commit ?? null);
+    expect(await countChanges(t.clone, t.path)).toEqual(totals);
+    return totals;
+  }
+
+  /** Leaves a worktree with a commit, a staged change, an unstaged one, a rename and an untracked file. */
+  function work(path: string) {
+    commit(path, "old.txt", "1\n2\n3\n4\n5\n6\n");
+    sh(path, "mv", "old.txt", "new.txt");
+    writeFileSync(join(path, "staged.txt"), "a\nb\n");
+    sh(path, "add", "staged.txt");
+    writeFileSync(join(path, "README.md"), "changed\n");
+    writeFileSync(join(path, "untracked.txt"), "x\ny\n");
+  }
+  const worked = { added: 11, removed: 1, files: 4 };
+
+  /** The git commands `use` runs, less any git starts itself. */
+  async function runs(dir: string, use: () => Promise<unknown>) {
+    const trace = join(dir, "trace");
+    mkdirSync(trace);
+    process.env.GIT_TRACE2_EVENT = trace;
+    try {
+      await use();
+    } finally {
+      delete process.env.GIT_TRACE2_EVENT;
+    }
+    const events = readdirSync(trace).flatMap((f) => readFileSync(join(trace, f), "utf8").trim().split("\n")).map((line) => JSON.parse(line));
+    return events.filter((e) => e.event === "start" && !e.sid.includes("/")).map((e) => e.argv[1]).sort();
+  }
+
+  it("counts commits, staged and unstaged edits, renames and untracked files in two runs of git", async () => {
+    const t = await worktree();
+    work(t.path);
+    expect(await counted(t)).toEqual(worked);
+    t.advanceOrigin();
+    await resolveBaseRef(t.clone); // origin/main moving on doesn't change what the thread did.
+    expect(await counted(t)).toEqual(worked);
+    expect(await runs(t.dir, () => countChanges(t.clone, t.path))).toEqual(["diff", "ls-files"]);
+    // A rename of a file the base has is one file, with only the lines that changed.
+    sh(t.path, "checkout", "-qf", "HEAD", "--", "README.md");
+    sh(t.path, "mv", "README.md", "READ ME.md");
+    expect(await counted(t)).toEqual({ added: 10, removed: 0, files: 4 });
+  });
+
+  it("counts on a detached HEAD and during a merge conflict", async () => {
+    const t = await worktree();
+    work(t.path);
+    sh(t.path, "checkout", "-q", "--detach");
+    expect(await counted(t)).toEqual(worked);
+    sh(t.path, "add", "-A");
+    sh(t.path, "commit", "-qm", "Mine");
+    sh(t.path, "checkout", "-q", "-b", "theirs", "HEAD~1");
+    commit(t.path, "README.md", "theirs\n");
+    expect(() => sh(t.path, "merge", "-q", "HEAD@{2}")).toThrow();
+    expect(sh(t.path, "ls-files", "--unmerged")).not.toBe("");
+    expect((await counted(t)).files).toBeGreaterThan(0);
+  });
+
+  it("finds the index and the base through links that only git can follow", async () => {
+    const t = await worktree();
+    // The folder is reached through a symlink, and its relative link leads out of where that really is.
+    mkdirSync(join(t.dir, "deep", "er"), { recursive: true });
+    sh(t.clone, "worktree", "move", t.path, join(t.dir, "deep", "er", "wt"));
+    symlinkSync(join(t.dir, "deep", "er"), join(t.dir, "short"));
+    const path = join(t.dir, "short", "wt");
+    work(path);
+    expect(await counted({ clone: t.clone, path })).toEqual(worked);
+    const gitDir = sh(path, "rev-parse", "--absolute-git-dir");
+    writeFileSync(join(path, ".git"), `gitdir: ${relative(realpathSync(path), gitDir)}\n`);
+    expect(await counted({ clone: t.clone, path })).toEqual(worked);
+    writeFileSync(join(path, ".git"), `gitdir: ${gitDir}\n\n`);
+    expect(await counted({ clone: t.clone, path })).toEqual(worked);
+    // A broken link is an error, not a checkout with everything deleted.
+    writeFileSync(join(path, ".git"), `gitdir: ${gitDir}-gone\n`);
+    await expect(countChanges(t.clone, path)).rejects.toThrow();
+  });
+
+  it("counts submodules that moved or have changes of their own", async () => {
+    const t = await worktree();
+    sh(t.path, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", t.origin, "sub");
+    sh(t.path, "commit", "-qm", "Add a submodule");
+    expect(await counted(t)).toEqual({ added: 4, removed: 0, files: 2 });
+    commit(join(t.path, "sub"), "inner.txt", "1\n");
+    expect((await counted(t)).files).toBe(2);
+    writeFileSync(join(t.path, "sub", "README.md"), "dirty\n");
+    writeFileSync(join(t.path, "sub", "untracked.txt"), "x\n");
+    await counted(t);
+  });
+
+  it("counts from the same base when origin's default branch isn't recorded, or was pruned", async () => {
+    const t = await worktree();
+    work(t.path);
+    sh(t.clone, "remote", "set-head", "origin", "--delete");
+    expect(await counted(t)).toEqual(worked);
+    // A commit rather than a branch, which fetching doesn't move, isn't origin's default branch.
+    sh(t.clone, "update-ref", "refs/remotes/origin/HEAD", sh(t.path, "rev-parse", "HEAD"));
+    expect(await counted(t)).toEqual(worked);
+    sh(t.clone, "update-ref", "-d", "refs/remotes/origin/HEAD");
+    sh(t.clone, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/gone");
+    // Without a base, only what isn't committed counts.
+    expect(await counted(t)).toEqual({ added: 5, removed: 1, files: 4 });
+    sh(t.clone, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
+    sh(t.clone, "remote", "rename", "origin", "upstream");
+    expect(await counted(t)).toEqual(worked);
+  });
+
+  it("counts only what isn't committed once the project's folder doesn't lead to its repository, as the Changes panel does", async () => {
+    const t = await worktree();
+    work(t.path);
+    const uncommitted = { added: 5, removed: 1, files: 4 };
+    expect(await counted({ clone: join(t.clone, "gone"), path: t.path })).toEqual(uncommitted);
+    // Emptied, a submodule's folder is part of the repository around it, whose default branch isn't its own.
+    const around = makeClone(join(t.dir, "around"));
+    sh(around.clone, "branch", "-q", "-m", "trunk");
+    sh(around.clone, "push", "-q", "origin", "trunk");
+    sh(around.clone, "remote", "set-head", "origin", "trunk");
+    sh(around.clone, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", t.origin, "sub");
+    sh(around.clone, "commit", "-qm", "Add a submodule");
+    const sub = { clone: join(around.clone, "sub"), path: join(t.dir, "of-sub") };
+    sh(sub.clone, "worktree", "add", "-q", "-b", "mine", sub.path);
+    work(sub.path);
+    expect(await counted(sub)).toEqual(worked);
+    sh(around.clone, "submodule", "deinit", "-q", "-f", "sub");
+    expect(await counted(sub)).toEqual(uncommitted);
+  });
+
+  it("counts from the main checkout's branch when there's no remote", async () => {
+    const p = await makeProject();
+    const path = join(p.dir, "wt");
+    await addWorktree(p.repo, path, "test/x", "main");
+    work(path);
+    expect((await counted({ clone: p.repo, path })).files).toBe(4);
+  });
+
+  it("counts without a common commit, and with several equally good ones", async () => {
+    const t = await worktree();
+    commit(t.path, "a.txt", "a\n");
+    const a = sh(t.path, "rev-parse", "HEAD");
+    const root = sh(t.path, "rev-parse", "HEAD~1");
+    sh(t.path, "checkout", "-q", "-b", "other", root);
+    commit(t.path, "b.txt", "b\n");
+    const b = sh(t.path, "rev-parse", "HEAD");
+    sh(t.path, "merge", "-q", "--no-edit", a);
+    sh(t.clone, "update-ref", "refs/remotes/origin/main", sh(t.path, "rev-parse", "HEAD"));
+    sh(t.path, "checkout", "-q", "test/thread");
+    sh(t.path, "merge", "-q", "--no-edit", b);
+    commit(t.path, "mine.txt", "1\n2\n");
+    expect(sh(t.path, "merge-base", "--all", "HEAD", "origin/main").split("\n")).toHaveLength(2);
+    expect((await counted(t)).files).toBe(2);
+    sh(t.path, "checkout", "-q", "--orphan", "fresh");
+    sh(t.path, "commit", "-qm", "Unrelated");
+    writeFileSync(join(t.path, "mine.txt"), "1\n");
+    expect(await counted(t)).toEqual({ added: 0, removed: 1, files: 1 });
   });
 });
 
