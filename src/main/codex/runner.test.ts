@@ -1936,6 +1936,29 @@ describe("a Codex thread in the backend", () => {
     return { ...t, id, steer, caller };
   }
 
+  it("doesn't pass on a watching thread's denial reason as the user's message", async () => {
+    const server = new FakeCodexServer();
+    server.handle("turn/start", () => ({ turn: { id: "active" } }));
+    server.handle("turn/steer", () => ({ turnId: "active" }));
+    const t = await steeringPeers(server);
+    const context = { threadId: "codex-thread", turnId: "active" };
+    server.notify("turn/started", { ...context, turn: { id: "active" } });
+    t.backend.watchThread(t.caller.id, t.id, ["needs-input"]);
+    const deny = async (itemId: string, by: (id: string) => void) => {
+      const { answer } = server.request("item/commandExecution/requestApproval", { ...context, itemId });
+      by(t.backend.pendingApprovals()[0].id);
+      return (await answer).result;
+    };
+    expect(await deny("first", id => t.backend.answerForThread(t.caller.id, t.id, id, { allow: false, message: "use the staging folder" }))).toEqual({ decision: "decline" });
+    expect(t.backend.getEvents(t.id).find(e => e.event.kind === "auto-answered")?.event).toMatchObject({ allowed: false, byThread: t.caller.id });
+    await tick();
+    expect(server.count("turn/steer")).toBe(0);
+    // The same words from the user do reach the turn.
+    expect(await deny("second", id => t.backend.resolveApproval(id, false, "use the staging folder"))).toEqual({ decision: "decline" });
+    expect(server.count("turn/steer")).toBe(1);
+    expect(JSON.stringify(server.last("turn/steer"))).toContain("use the staging folder");
+  });
+
   it.each(["native", "legacy", "dynamic"])("lets a watcher answer blocking %s questions in Default", async route => {
     const server = new FakeCodexServer();
     server.handle("turn/start", () => ({ turn: { id: "active" } }));
