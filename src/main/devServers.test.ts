@@ -2,7 +2,7 @@
 // the backend showing them on the thread, with a fake process table and port lister.
 
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import type { Thread } from "@shared/types";
+import type { Thread, NimisApi } from "@shared/types";
 import { FakeProcesses, processRow } from "../test/fakeProcesses";
 import { makeProject, waitFor } from "../test/helpers";
 import { ACTIVE_FOR_MS, DEV_SERVER_POLL_MS, DevServerWatch, IDLE_POLL_MS, lsofPorts, parseLsof } from "./devServers";
@@ -268,6 +268,7 @@ it("looks at the usual pace for turns, background work and sub-agents, and when 
   expect(await wakes(() => event({ kind: "turn-end", ok: true, durationMs: 1, turns: 1, sessionCostUsd: 0, turnCostUsd: 0, answers: [] }))).toBeGreaterThan(0);
   const handlers = createHandlers(t.backend, {} as never);
   expect(await wakes(() => handlers.getEvents(id))).toBe(1);
+  expect(await wakes(() => (handlers as unknown as NimisApi).getEvents(id, { version: null, seq: 0, count: 0 }))).toBe(1);
   expect(await wakes(() => handlers.previewProviderSwitch(id, "codex"))).toBe(1);
   expect(await wakes(() => handlers.previewRollback(id, 1))).toBe(1);
   expect(await wakes(() => handlers.getBuildOutput())).toBe(1);

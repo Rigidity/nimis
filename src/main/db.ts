@@ -17,6 +17,8 @@ import { claudeRecord, taskType } from "./claude/events";
 import type {
   CodexHistory,
   EffortLevel,
+  EventsAnswer,
+  EventsHeld,
   ForkOrigin,
   LinkKind,
   LinkRole,
@@ -1674,6 +1676,8 @@ export class Store {
     return this.privateHomes.has(id);
   }
 
+  /** New for each run, and whenever a stored event changes or goes (see eventsSince). */
+  private eventsVersion = randomUUID();
   private readonly conflictJoin: string;
   /** What merged PRs took, and what agents reported about them. */
   readonly prs: PrOutcomes;
@@ -1708,6 +1712,14 @@ export class Store {
       this.setSetting(APPLIED_MIGRATIONS_KEY, Array.from({ length: i + 1 }, (_, j) => (j === i ? migrationHash(migrations[i]) : (applied[j] ?? null))));
       this.db.exec("COMMIT");
     }
+    // Changing a stored event gives threads a new version, so a page gets all of them (see eventsSince). So does
+    // removing one, but not with its whole thread. INSERT OR REPLACE would go unnoticed.
+    this.db.function("events_changed", () => {
+      this.eventsVersion = randomUUID();
+      return null;
+    });
+    this.db.exec(`CREATE TEMP TRIGGER event_updated AFTER UPDATE ON main.events BEGIN SELECT events_changed(); END;
+      CREATE TEMP TRIGGER event_deleted AFTER DELETE ON main.events WHEN EXISTS (SELECT 1 FROM threads WHERE id = old.thread_id) BEGIN SELECT events_changed(); END;`);
     if (migrations.some(m => m.includes("ADD COLUMN privacy"))) {
       for (const row of this.db.prepare("SELECT id FROM threads WHERE privacy IS NOT 'ordinary'").all()) {
         this.localIds.add(String(row.id));
@@ -3016,11 +3028,22 @@ export class Store {
     return row && storedEvent(threadId, row as Row);
   }
 
-  listEvents(threadId: string): StoredEvent[] {
+  listEvents(threadId: string, after = Number.MIN_SAFE_INTEGER): StoredEvent[] {
     return this.db
-      .prepare("SELECT seq, at, json FROM events WHERE thread_id = ? ORDER BY seq")
-      .all(threadId)
+      .prepare("SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? ORDER BY seq")
+      .all(threadId, after)
       .map((r) => storedEvent(threadId, r as Row));
+  }
+
+  /**
+   * Only the events after a page's copy, if that's certainly still right (nothing has changed since this
+   * version, and none is missing up to its latest); otherwise all of them.
+   */
+  eventsSince(threadId: string, held: EventsHeld): EventsAnswer {
+    const version = this.eventsVersion;
+    const kept = held.version === version
+      && this.db.prepare("SELECT count(*) AS n FROM events WHERE thread_id = ? AND seq <= ?").get(threadId, held.seq)!.n === held.count;
+    return { version, events: this.listEvents(threadId, kept ? held.seq : undefined) };
   }
 
   /** Usage accounting may follow the last reply before its turn-end. Any other

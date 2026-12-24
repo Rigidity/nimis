@@ -5,8 +5,9 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { rollbackPoints } from "@shared/rollback";
 import type { ProviderId } from "@shared/providers";
 import { withSenderNote } from "@shared/threadRefs";
-import type { Thread } from "@shared/types";
+import type { EventsAnswer, Thread } from "@shared/types";
 import { FakeRunner, type FakeRunnerOptions, forkFakeSession } from "../sandbox/fakeRunner";
+import { timelinePage } from "../test/timelinePage";
 import { commit, makeBackend, makeProject, sh, waitFor } from "../test/helpers";
 import type { BackendOptions } from "./backend";
 import { plainInput } from "./claude/runner";
@@ -154,6 +155,23 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     expect(t.backend.turnChanges(id)[0]).toMatchObject({ files: 1, since: null, prompt: "third" });
     await t.turn(id, undefined, "fourth");
     expect(t.sent.at(-1)).toBe("fourth");
+  });
+
+  it("reaches a page that was disconnected, there and back", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    await t.turn(id, write("a.txt", "two\n"));
+    const page = timelinePage(id, t);
+    await page.open();
+    const [point] = t.points(id);
+    for (const change of [() => t.rollBack(id, point.seq), () => t.undo(id)]) {
+      page.drop();
+      await change();
+      await page.reconnect();
+      expect((page.answers.at(-1) as EventsAnswer).events.length).toBeLessThan(page.shown().length);
+      expect(page.shown()).toEqual(t.backend.getEvents(id));
+      expect(rollbackPoints(page.shown(), "claude")).toEqual(t.points(id));
+    }
   });
 
   it("can be undone until the thread moves on, and again after a restart", async () => {

@@ -395,7 +395,7 @@ export function useThreadEvents(threadId: string, onError: (err: unknown) => voi
     setEvents([]);
     setLoaded(false);
     const sync = timelineSync(threadId, {
-      getEvents: () => window.nimis.getEvents(threadId),
+      getEvents: window.nimis.getEvents,
       setEvents,
       loaded: () => setLoaded(true),
       onError,

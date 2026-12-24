@@ -198,7 +198,7 @@ import { PrConflicts, type PrConflictsHost } from "./prConflicts";
 import { ThreadLinks, type ThreadLinksHost } from "./threadLinks";
 import { errorMessage } from "./errorMessage";
 import { ChangeTracker } from "./changes";
-import type { AttentionReason, BranchPr, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, PresetUpdate, PrivateThreads, ProviderCommand, ProviderStatus, ProviderSwitch, ProviderSwitchPreview, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, TurnChanges, WorktreeSize } from "@shared/types";
+import type { AttentionReason, BranchPr, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, EventsAnswer, EventsHeld, PresetUpdate, PrivateThreads, ProviderCommand, ProviderStatus, ProviderSwitch, ProviderSwitchPreview, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, TurnChanges, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
 import { watcherForm } from "@shared/elicitation";
 import { type AgentEvent, type AgentRecord, type AgentRunner, deferredRunner, type PlanUsageReport, type RunnerFactory, type RunnerHooks, type TranscriptReader } from "./runner";
@@ -3523,6 +3523,12 @@ export class Backend {
   getEvents(threadId: string): StoredEvent[] {
     this.devServers.wake(); // Its header shows its ports.
     return this.store.listEvents(threadId);
+  }
+
+  /** The same for a page that already has some of them. */
+  eventsSince(threadId: string, held: EventsHeld): EventsAnswer {
+    this.devServers.wake();
+    return this.store.eventsSince(threadId, held);
   }
 
   searchThreads(query: string): SearchResult[] {

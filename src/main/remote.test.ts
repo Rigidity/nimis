@@ -32,6 +32,7 @@ async function setup(options: { approvalThread?: (id: string) => string | undefi
     pendingApprovals: vi.fn(() => [{ id: "q", toolName: "AskUserQuestion" }]),
     answerQuestion: vi.fn(),
     listThreads: vi.fn((): unknown[] => []),
+    getEvents: vi.fn((_id: string, _held: unknown) => ({ version: "v", events: [] })),
     titlingThreads: vi.fn((): unknown[] => []),
     compactingThreads: vi.fn((): unknown[] => []),
     liveTasks: vi.fn(() => ({})),
@@ -103,6 +104,24 @@ async function paired(env: Env, name = "My phone"): Promise<string> {
 const proposalCalls = ["reviewAssistantSettings", "cancelAssistantSettings", "approveAssistantSettings", "approveWorkerRole"] as const;
 
 describe("RemoteAccess", () => {
+  it("doesn't let a page catch up on a thread hidden from it, or after its pairing ended", async () => {
+    const env = await setup();
+    const hidden = new Set<string>();
+    vi.spyOn(env.store, "isLocalOnly").mockImplementation(id => hidden.has(id));
+    await env.enable();
+    const cookie = await paired(env);
+    const held = { version: "v", seq: 4, count: 4 };
+    const catchUp = () => call(env, "getEvents", ["t1", held], cookie);
+    expect(await (await catchUp()).json()).toEqual({ version: "v", events: [] });
+    expect(env.calls.getEvents).toHaveBeenCalledWith("t1", held);
+    hidden.add("t1");
+    expect(await (await catchUp()).json()).toEqual({ error: "Unavailable." });
+    hidden.clear();
+    await env.remote.revoke(env.remote.state().devices[0].id);
+    expect((await catchUp()).status).toBe(401);
+    expect(env.calls.getEvents).toHaveBeenCalledTimes(1);
+  });
+
   it("scopes proposal review and decisions to a pending proposal on a visible thread, across paired reconnects", async () => {
     const proposals: Record<string, { threadId: string; browserProfile: boolean }> = {
       ordinary: { threadId: "t1", browserProfile: false },
