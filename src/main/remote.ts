@@ -93,7 +93,7 @@ export type CallTable = Record<string, (...args: unknown[]) => unknown>;
  * the home and the primary thread). Reply memory inspection and placement of the native browser view
  * stay on the originating Mac.
  */
-export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" | "image" | "reorder" | "proposal" | "device" } = {
+export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" | "image" | "reorder" | "proposal" } = {
   listProjects: true,
   addProject: true,
   projectBeads: "id",
@@ -120,9 +120,9 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   getDashboard: true,
   getDashboardItem: true,
   markDashboardSeen: true,
-  answerDashboardItem: "device",
-  keepDashboardItems: "device",
-  askBackDashboardItem: "device",
+  answerDashboardItem: true,
+  keepDashboardItems: true,
+  askBackDashboardItem: true,
   resendDashboardAnswer: true,
   holdOnDashboard: true,
   dismissDashboardItem: true,
@@ -293,6 +293,9 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   prepareReadAloud: true,
   readAloud: true,
 };
+
+/** The calls that save who answered (see DashboardSender.device). */
+const DASHBOARD_ANSWERS = new Set<string>(["answerDashboardItem", "keepDashboardItems", "askBackDashboardItem"] satisfies ApiCall[]);
 
 /** The calls that answer with remote access's state. */
 const REMOTE_ACCESS_CALLS = new Set<string>(["getRemoteAccess", "updateRemoteAccess", "startRemotePairing", "revokeRemoteDevice", "revokeVoiceToken", "revokeGlassesToken"] satisfies ApiCall[]);
@@ -810,6 +813,7 @@ export class RemoteAccess {
       // Which device is asking comes from its cookie, never from the page.
       if (call[1] === "themeState") return serveCall(req, res, async () => fn(device.id), MAX_CALL_BODY);
       if (call[1] === "chooseTheme") return serveCall(req, res, async (choice, where) => fn(choice, where, device.id), MAX_CALL_BODY);
+      if (DASHBOARD_ANSWERS.has(call[1])) return serveCall(req, res, async (input) => fn({ ...(input as object), device: device.name }), MAX_CALL_BODY);
       if (call[1] === "setThemeImage") return serveCall(req, res, async (choice, data) => fn(choice, data, device.id), MAX_CALL_BODY);
       // A paired phone keeps the original decision flow. Only the desktop
       // window can grant or use full thread sharing with another Mac, or
@@ -859,8 +863,6 @@ export class RemoteAccess {
             throw new Error("Project cannot be removed.");
           }
         }
-        // Which device answered is for the user to read, so it comes from its cookie, never from the page.
-        if (scope === "device") return fn({ ...(first as object), device: device.name });
         if (name === "resolveApproval" || name === "answerQuestion" || name === "answerQuestionLater") {
           if (typeof first !== "string" || hidden(this.options.approvalThread(first))) throw new Error("Unavailable.");
         }
