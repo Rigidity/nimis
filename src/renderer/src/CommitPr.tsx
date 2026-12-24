@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { changedSince, type CommitPrEdit, type CommitPrText, forgetCommitPr, keepCommitPr, keptCommitPr } from "./commitPrEdits";
+import { changedSince, type CommitPrEdit, type CommitPrText, forgetCommitPr, keepCommitPr, keptCommitPr, sameText } from "./commitPrEdits";
 import { errorText } from "./errors";
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -74,6 +74,8 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
     if (!draft) return;
     const next = { ...text, changes: draft.changes, ...change };
     setText(next);
+    // Only the checkbox: the text it could still be undone to stays.
+    if (replaced && sameText(next, text)) return;
     setReplaced(null);
     keepCommitPr(thread.id, next, written);
   };
