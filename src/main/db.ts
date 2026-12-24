@@ -2617,11 +2617,14 @@ export class Store {
       this.db.prepare("UPDATE projects SET path = ?, name = ? WHERE id = ? AND assistant = 1").run(folder, thread.title, thread.projectId);
       if (!reset) this.setSetting(this.assistantKey("assistantDisabled", thread.projectId), false);
       const now = Date.now();
-      const next = reset ? this.insertThread({
+      let next = reset ? this.insertThread({
         ...thread, id: randomUUID(), cwd: folder, sessionId: null, title: thread.title, titleSource: "user",
         status: "idle", error: null, costUsd: 0, createdAt: now, updatedAt: now,
       }) : undefined;
-      if (next) this.dashboard.moveThread(thread.id, next.id);
+      if (next) {
+        this.dashboard.moveThread(thread.id, next.id);
+        if (thread.questionMode) next = this.updateThread(next.id, { questionMode: thread.questionMode });
+      }
       this.db.exec("COMMIT");
       return next;
     } catch (error) {

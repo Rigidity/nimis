@@ -27,6 +27,11 @@ export class Dashboard {
     this.host.emit({ type: "dashboard-changed" });
   }
 
+  /** A thread or project was renamed or deleted, which items show. */
+  namesChanged(): void {
+    if (this.store.dashboard.any()) this.changed();
+  }
+
   snapshot(): DashboardSnapshot {
     const { dashboard } = this.store;
     return { items: dashboard.open(), closed: dashboard.closed(), holds: dashboard.holds() };

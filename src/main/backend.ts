@@ -1218,7 +1218,10 @@ export class Backend {
     private github: GitHub = new GhCli(),
     private options: BackendOptions = {},
   ) {
-    this.emit = event => emit(event.type === "thread-updated" ? { ...event, thread: this.withActiveSettings(event.thread) } : event);
+    this.emit = event => {
+      emit(event.type === "thread-updated" ? { ...event, thread: this.withActiveSettings(event.thread) } : event);
+      if (event.type === "thread-deleted" || event.type === "projects-changed") this.dashboard.namesChanged();
+    };
     this.approvals = new Approvals(store, this.approvalHost());
     this.settling = new Settling(store, this.settlingHost());
     this.dashboard = new Dashboard(store, {
@@ -9705,6 +9708,7 @@ export class Backend {
     if (patch.settledAt || patch.status === "error") this.conflicts.finishConflict(id, false);
     if (patch.settledAt || patch.status === "error") this.cancelPrRoutes(id, !patch.settledAt && patch.status === "error");
     this.emit({ type: "thread-updated", thread });
+    if (patch.title !== undefined) this.dashboard.namesChanged();
     // Idle includes the last approval resolving and turns without a fresh context reading.
     if (patch.status === "idle" || patch.snoozedUntil === null || patch.sessionId !== undefined || patch.model !== undefined) {
       this.pokeRotation(id);

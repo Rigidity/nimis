@@ -96,18 +96,11 @@ const text = (value: unknown) => (value as string | null) ?? null;
 /** Whether the thread has yet to get the answer. */
 export const isPending = ({ delivery }: Pick<DashboardAnswer, "delivery">): boolean => delivery === "saved" || delivery === "queued";
 
-/** The labels in `choice`, or null if it has one that isn't an option, or several where one is wanted. */
-function pickedOptions(choice: string, labels: readonly string[], several: boolean): string[] | null {
-  if (labels.includes(choice)) return [choice];
-  if (!several) return null;
-  // Labels can have commas of their own, so it's matched against the options in their order, as answerText joins them.
-  let rest = choice;
-  const picked = labels.filter((label) => {
-    if (rest !== label && !rest.startsWith(label + ", ")) return false;
-    rest = rest.slice(label.length + 2);
-    return true;
-  });
-  return rest || !picked.length ? null : picked;
+/** Whether `choice` is an option's label, or with `several`, the labels of some joined in the options' order as answerText does. */
+function isChoice(choice: string, labels: readonly string[], several: boolean): boolean {
+  if (labels.includes(choice)) return true;
+  // Labels can have commas of their own, so each that fits is tried.
+  return several && labels.some((label, i) => choice.startsWith(label + ", ") && isChoice(choice.slice(label.length + 2), labels.slice(i + 1), true));
 }
 
 function toAnswer(r: Row): DashboardAnswer {
@@ -181,7 +174,7 @@ export class DashboardStore {
   /** A PR as its links last had it, for an item that's just come to be about it. */
   private lastSeen(pr: string | null): SeenPr | null {
     const row = pr && this.db.prepare(`SELECT state, pr_status FROM thread_links WHERE kind = 'github-pr' AND state IS NOT NULL AND pr_key(ref) = pr_key(?)
-      ORDER BY state = 'merged' DESC, updated_at DESC LIMIT 1`).get(pr);
+      ORDER BY state = 'merged' DESC, dismissed, updated_at DESC LIMIT 1`).get(pr);
     return row ? { kind: "github-pr", state: text(row.state), pr: row.pr_status ? JSON.parse(String(row.pr_status)) : null } : null;
   }
 
@@ -195,6 +188,12 @@ export class DashboardStore {
     return this.must(id);
   }
 
+  /** Throws if the agent hasn't heard the item's latest answer, which it would act against. */
+  private mustBeHeard({ answer }: DashboardItem): void {
+    if (!answer || answer.delivery === "sent") return;
+    throw new Error(isPending(answer) ? "The user has just answered this. Their answer is on its way to you." : "The user answered this, and you haven't been told yet.");
+  }
+
   /**
    * The agent rewords an item, which puts it back on the user, answered or not: an answer can leave part of
    * it open. Its earlier answers stay in its history. Not while the thread has yet to get the last one.
@@ -203,7 +202,7 @@ export class DashboardStore {
     return this.atomic(() => {
       const item = this.must(id);
       if (item.body.kind !== body.kind) throw new Error(`That item is a ${item.body.kind}, not a ${body.kind}.`);
-      if (item.answer && isPending(item.answer)) throw new Error("The user has just answered this. Their answer is on its way to you.");
+      this.mustBeHeard(item);
       const samePr = prIdentity(pr) === prIdentity(item.pr);
       const known = this.db.prepare("SELECT pr_seen FROM dashboard_items WHERE id = ?").get(id)!.pr_seen;
       const seen = samePr && known ? String(known) : JSON.stringify(this.lastSeen(pr));
@@ -221,16 +220,20 @@ export class DashboardStore {
     if (state !== "open") this.release(holdTarget.item(id));
   }
 
-  /** Closes an item that isn't yet. One that is keeps its reason. */
+  /** Closes an item that isn't yet. One that is keeps its reason. An agent can't close one on an answer it hasn't heard. */
   close(id: string, reason: DashboardCloseReason, now: number, note: string | null = null): DashboardItem {
-    if (this.must(id).state !== "closed") this.setState(id, "closed", { at: now, reason, note });
+    const item = this.must(id);
+    if (item.state === "closed") return item;
+    if (reason === "withdrawn" || reason === "changed") this.mustBeHeard(item);
+    this.setState(id, "closed", { at: now, reason, note });
     return this.must(id);
   }
 
-  /** Puts an item back on the user, as it was worded. */
+  /** Brings an item back as it was worded: on the user, or on the agent if what the user last said is still to be dealt with. */
   reopen(id: string): DashboardItem {
-    this.must(id);
-    this.setState(id, "open");
+    const { answer, revision } = this.must(id);
+    const last = answer?.revision === revision ? answer.kind : null;
+    this.setState(id, last === "change" ? "changing" : last === "ask-back" ? "asked-back" : "open");
     return this.must(id);
   }
 
@@ -243,17 +246,16 @@ export class DashboardStore {
       const item = this.must(id);
       if (!isQuestion(item)) throw new Error("Only a question takes an answer.");
       const { decided, options, recommended, multiSelect } = item.body;
+      if (item.closed && ["withdrawn", "settled"].includes(item.closed.reason)) return { status: "closed", item };
       // Asking back doesn't answer it, so the user can still go ahead without waiting for the reply.
-      const answered = item.answer && item.answer.kind !== "ask-back" ? item.answer : null;
-      if (item.closed && item.closed.reason !== "unreviewed" && (!answered || item.closed.reason === "withdrawn")) return { status: "closed", item };
-      const free = item.state === "open" || item.state === "asked-back" || (item.closed?.reason === "unreviewed" && !answered);
+      const free = item.state === "open" || item.state === "asked-back" || item.closed?.reason === "unreviewed";
       if (input.replaces ? item.answer?.id !== input.replaces : !free) return { status: "answered", item };
       if (item.revision !== revision) return { status: "reworded", item };
-      const picked = input.choice === null ? null : pickedOptions(input.choice, options.map((o) => o.label), !!multiSelect);
-      if (input.choice !== null && !picked) throw new Error("That isn't one of the question's choices.");
-      if (!picked && !input.note.trim()) throw new Error("Pick a choice or write an answer.");
-      // Once it was changed, going back to the agent's choice is a change too.
-      const kept = input.choice === recommended && !this.answers(id).some((a) => a.kind === "change" && a.revision === revision);
+      if (input.choice !== null && !isChoice(input.choice, options.map((o) => o.label), !!multiSelect)) throw new Error("That isn't one of the question's choices.");
+      if (input.choice === null && !input.note.trim()) throw new Error("Pick a choice or write an answer.");
+      // Once it was changed, here or in chat, going back to the agent's choice is a change too.
+      const kept = input.choice === recommended
+        && !this.answers(id).some((a) => a.revision === revision && (a.kind === "change" || (a.kind === "chat" && a.choice !== recommended)));
       const kind = input.kind !== "answer" || !decided ? input.kind : kept ? "keep" : "change";
       this.db.prepare(`INSERT INTO dashboard_answers (id, item_id, revision, kind, choice, note, device, client, replaces, at, delivery) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'saved')`)
         .run(randomUUID(), id, revision, kind, input.choice, input.note, input.device, input.client, input.replaces ?? null, now);
@@ -262,6 +264,11 @@ export class DashboardStore {
       else this.setState(id, "closed", { at: now, reason: kind === "keep" ? "kept" : kind === "chat" ? "chat" : "answered", note: kind === "chat" ? input.note : null });
       return { status: "done", item: this.must(id) };
     });
+  }
+
+  /** Whether anything is saved at all. */
+  any(): boolean {
+    return !!this.db.prepare("SELECT 1 FROM dashboard_items LIMIT 1").get();
   }
 
   /** Every answer to the item, oldest first. */

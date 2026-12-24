@@ -89,6 +89,9 @@ describe("answers", () => {
     items.setDelivery([items.get(id)!.answer!.id], "sent");
     items.reword(id, decided, 220);
     expect(items.answer(id, 2, says("Keep it"), 230).item).toMatchObject({ closed: { reason: "kept" } });
+    const chat = add(decided).id;
+    const { id: said } = items.answer(chat, 1, says(null, "hide them", { kind: "chat" }), 200).item.answer!;
+    expect(items.answer(chat, 1, says("Keep it", "", { replaces: said }), 210).item).toMatchObject({ state: "changing", answer: { kind: "change" } });
   });
 
   it("asks the rest of a question that was partly answered, once the thread has the answer", async () => {
@@ -115,12 +118,50 @@ describe("answers", () => {
     expect(items.answer(id, 1, says("Keep it"), 220).status).toBe("closed");
   });
 
+  it("lets the agent take back or ask again only what it knows the answer to", async () => {
+    const { add, items } = await dashboard();
+    for (const delivery of ["saved", "queued", "quiet", "unsent"] as const) {
+      const { id } = add(decided);
+      const { id: answer } = items.answer(id, 1, says("Hide it"), 200).item.answer!;
+      items.setDelivery([answer], delivery);
+      for (const act of [() => items.reword(id, decided, 210), () => items.close(id, "withdrawn", 210), () => items.close(id, "changed", 210)]) expect(act, delivery).toThrow(/^The user/);
+      items.setDelivery([answer], "sent");
+      expect(items.close(id, "changed", 210).closed).toMatchObject({ reason: "changed" });
+    }
+  });
+
+  it("goes back to where it was when it's brought back", async () => {
+    const { add, items } = await dashboard();
+    for (const [answer, state] of [[says("Hide it"), "changing"], [says(null, "Why?", { kind: "ask-back" }), "asked-back"]] as const) {
+      const { id } = add(decided);
+      items.setDelivery([items.answer(id, 1, answer, 200).item.answer!.id], "sent");
+      items.close(id, "settled", 210);
+      expect(items.reopen(id).state).toBe(state);
+      items.reword(id, decided, 220);
+      items.close(id, "settled", 230);
+      expect(items.reopen(id).state).toBe("open");
+    }
+  });
+
+  it("doesn't take an answer to an earlier wording for one to this", async () => {
+    const { add, items } = await dashboard();
+    const { id } = add(decided);
+    const { id: replaces } = items.answer(id, 1, says("Hide it"), 200).item.answer!;
+    items.setDelivery([replaces], "sent");
+    items.reword(id, decided, 210);
+    items.close(id, "settled", 220);
+    expect(items.answer(id, 2, says("Keep it", "", { replaces }), 230).status).toBe("closed");
+    items.reopen(id);
+    items.close(id, "unreviewed", 240);
+    expect(items.answer(id, 2, says("Keep it"), 250)).toMatchObject({ status: "done", item: { closed: { reason: "kept" } } });
+  });
+
   it("takes several picks only where the agent's native question did, and quotes from chat", async () => {
     const { add, items } = await dashboard();
-    const options = ["CSV", "PDF, A4", "Print"].map((label) => ({ label, consequence: "" }));
+    const options = ["CSV", "PDF", "PDF, A4", "Print"].map((label) => ({ label, consequence: "" }));
     const native: QuestionBody = { ...waiting, options, multiSelect: true, recommended: null, why: null };
-    expect(items.answer(add(native).id, 1, says("CSV, PDF, A4"), 200).status).toBe("done");
-    for (const bad of ["CSV, Fax", "Print, CSV", ""]) expect(() => items.answer(add(native).id, 1, says(bad), 200), bad).toThrow("isn't one of");
+    for (const picks of ["CSV, PDF, A4", "PDF, A4, Print", "PDF, PDF, A4", "CSV, Print"]) expect(items.answer(add(native).id, 1, says(picks), 200).status, picks).toBe("done");
+    for (const bad of ["CSV, Fax", "Print, CSV", "CSV, ", "CSV, CSV", ""]) expect(() => items.answer(add(native).id, 1, says(bad), 200), bad).toThrow("isn't one of");
     expect(() => items.answer(add({ ...native, multiSelect: undefined }).id, 1, says("CSV, Print"), 200)).toThrow("isn't one of");
     expect(items.answer(add().id, 1, says(null, "yes, keep them", { kind: "chat" }), 200).item).toMatchObject({ closed: { reason: "chat", note: "yes, keep them" }, answer: { kind: "chat" } });
   });
@@ -152,8 +193,10 @@ describe("items", () => {
     const { backend, add, items } = await dashboard();
     const assistant = await backend.createAssistant({ permissionMode: "auto" });
     const [own, led] = [add(waiting, { threadId: assistant.id }), add(waiting, { leadId: assistant.id })];
+    backend.dashboard.setMode(assistant.id, "ask");
     await backend.manageAssistant(assistant.id, "reset");
     const next = backend.listThreads().find((t) => t.assistant)!;
+    expect(next).toMatchObject({ questionMode: "ask", startedByAgent: true });
     expect(next.id).not.toBe(assistant.id);
     expect([items.get(own.id)!.threadId, items.get(led.id)!.leadId]).toEqual([next.id, next.id]);
   });
@@ -174,7 +217,7 @@ describe("items", () => {
 
   it("know a PR that was already linked, and one that merged while they were closed", async () => {
     const { backend, store, thread, add, items } = await dashboard();
-    const other = await backend.createThread({ projectId: thread.projectId, prompt: "hello", workspace: "local" });
+    const [other, third] = await Promise.all([1, 2].map(() => backend.createThread({ projectId: thread.projectId, prompt: "hello", workspace: "local" })));
     const link = { id: "l", threadId: thread.id, kind: "github-pr", ref: "acme/harbor#212", url: null, title: "Photos", state: "open", pr: passing, role: "implementing", source: "agent", dismissed: false, createdAt: 1, updatedAt: 1 };
     store.saveLink(link as never);
     const { id } = add(decided, { pr: "acme/harbor#212" });
@@ -183,6 +226,8 @@ describe("items", () => {
     items.sawPr(pr("merged", null));
     store.saveLink({ ...link, id: "m", threadId: other.id, state: null, pr: null, updatedAt: 9 } as never);
     expect(items.reopen(id).stage).toBe("hard");
+    // A link that was removed keeps what it last knew.
+    store.saveLink({ ...link, id: "n", threadId: third.id, pr: { ...passing, checks: "pending", running: 1 }, dismissed: true, updatedAt: 10 } as never);
     // A thread that just linked it doesn't know its state yet.
     expect(add(decided, { pr: "acme/harbor#212" }).stage).toBe("soon");
   });
@@ -222,6 +267,19 @@ describe("the dashboard", () => {
     expect(() => backend.dashboard.reopen(id)).toThrow("Change its answer");
     expect(changes()).toBe(5);
     expect(() => backend.dashboard.reopen("gone")).toThrow("no longer");
+  });
+
+  it("has pages read it again when a name on it changes", async () => {
+    const { backend, events, thread, add } = await dashboard();
+    const changes = () => events.splice(0).filter((e) => e.type === "dashboard-changed").length;
+    changes();
+    await backend.renameThread(thread.id, "Guest photos");
+    expect(changes()).toBe(0);
+    add();
+    await backend.renameThread(thread.id, "Guest pictures");
+    expect(changes()).toBe(1);
+    await backend.deleteThread(thread.id, false);
+    expect(changes()).toBe(1);
   });
 
   it("answers nothing until answers can be delivered", async () => {
