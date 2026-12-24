@@ -132,7 +132,7 @@ Apart from `list_threads`, tools that aren't in this table or in the next sectio
 An agent can start work on another computer in two ways:
 
 - **`create_thread` with `device`** starts an ordinary thread there. The agent watches it, and every tool in the table works on it.
-- **`manage_desktop_work`** starts a tracked assignment in a new worktree, listed here under **Linked devices → Desktop work** with **View worker** and **Cancel work**. The agent checks on it with `desktop_work`. The worker can't start threads or hand the work on.
+- **`manage_desktop_work`** starts a tracked assignment in a new worktree, listed here under **Linked devices → Desktop work** with **View worker** and **Cancel work**. The agent checks on it with `desktop_work`, which gives open assignments and the 10 latest results in full. For older ones it gives the status and thread, and the rest when asked for by ID. The worker can't start threads or hand the work on.
 
 Before you leave assignments running:
 

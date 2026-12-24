@@ -67,6 +67,8 @@ type Job = DesktopJob & {
   repo?: string;
   queue: Command[];
   reported?: string;
+  /** When it closed. Not kept by earlier versions. */
+  closedAt?: number;
   failures?: string[];
   stops?: boolean;
   humanStop?: boolean;
@@ -75,6 +77,8 @@ type Job = DesktopJob & {
   toldBlocked?: string;
   workerInstruction?: number;
 };
+/** How many of its finished assignments an agent gets with their results. */
+const FULL_RESULTS = 10;
 type Receipt = {
   terminal?: { id: string; thread: string; status: string; result?: string; seq?: number | string };
   messages?: string[];
@@ -437,6 +441,7 @@ export class Desktops {
     for (const j of this.data.jobs)
       if (j.device === p.device && !j.closed) {
         j.closed = true;
+        j.closedAt = Date.now();
         j.status = "revoked";
         j.queue = [];
         j.error = "Trust revoked. Check running work on its desktop.";
@@ -1511,12 +1516,21 @@ export class Desktops {
     (this.data.lastUsed ??= {})[repo.toLowerCase()] = device;
     this.save();
   }
-  inspect(owner: string, query?: RouteQuery) {
+  inspect(owner: string, query?: RouteQuery, id?: string) {
     this.backend.activeCaller(owner);
     requireThat(!this.inbound(owner), "Remote work cannot be forwarded. This assignment originated on another desktop. Its lead must dispatch it to prevent loops.");
     const snapshot = this.state(owner);
     const { lan, path, peers, lastUsed, ...state } = snapshot;
-    return { ...state, peers: peers?.map(({ lan, jobs, ...peer }) => peer),
+    if (id) requireThat(state.jobs.some(j => j.id === id), "No assignment of yours has this ID.");
+    // An agent reads this after every update, so older results are left out unless it asks for one.
+    const latest = new Set(this.data.jobs.filter(j => j.owner === owner && j.closed && j.result)
+      .sort((a, b) => (a.closedAt ?? 0) - (b.closedAt ?? 0)).slice(-FULL_RESULTS).map(j => j.id));
+    const jobs = id ? state.jobs.filter(j => j.id === id) : state.jobs.map((j): Partial<DesktopJob> => {
+      if (!j.closed || latest.has(j.id)) return j;
+      const { id, device, title, thread, status, closed, error } = j;
+      return { id, device, title, thread, status, closed, error };
+    });
+    return { ...state, jobs, peers: peers?.map(({ lan, jobs, ...peer }) => peer),
       route: query ? desktopRoute(snapshot, this.catalog(), query) : undefined };
   }
   submit(
@@ -2894,7 +2908,10 @@ export class Desktops {
         ) {
           for (const { job, stamp } of batch) {
             job.reported = stamp;
-            if (job.status !== "awaiting-approval" && !job.queue.length) job.closed = true;
+            if (job.status !== "awaiting-approval" && !job.queue.length) {
+              job.closed = true;
+              job.closedAt = Date.now();
+            }
           }
           this.save();
         }
