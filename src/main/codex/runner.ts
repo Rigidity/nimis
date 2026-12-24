@@ -325,14 +325,6 @@ export class CodexRunner implements AgentRunner {
     void this.ready.then(() => this.next());
   }
 
-  /** Steered in like a denial's reason, so it's read after the current step. No message of the thread's waits on it. */
-  async note(text: string): Promise<boolean> {
-    if (!this.conn || !this.threadId || !this.turnId || this.held) return false;
-    return this.conn
-      .request("turn/steer", { threadId: this.threadId, expectedTurnId: this.turnId, input: codexInput({ text, images: [] }) })
-      .then(() => true, () => false);
-  }
-
   /** Starts a turn for the next queued message, unless one is running. */
   private next(): void {
     const conn = this.conn;
@@ -523,6 +515,19 @@ export class CodexRunner implements AgentRunner {
       if (!this.conn) throw err;
       this.conn.fail(err);
     }
+    // A command that ends is a result, or in the background a task's end.
+    if (event.type === "record" && (event.event.kind === "tool-results" || event.event.kind === "task")) this.addNote();
+  }
+
+  /**
+   * Adds what nimis has to tell the agent to the conversation, for the model's next request to include. A
+   * steer would cost a request of its own when it comes as the turn is ending.
+   */
+  private addNote(): void {
+    const text = this.hooks.note?.();
+    if (!text) return;
+    const items = [{ type: "message", role: "user", content: [{ type: "input_text", text }] }];
+    void this.conn?.request("thread/inject_items", { threadId: this.threadId, items }).catch(() => {});
   }
 
   private emitAll(events: AgentEvent[]): void {

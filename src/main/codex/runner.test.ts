@@ -70,6 +70,7 @@ function setup(
     sessionTools?: RunnerHooks["sessionTools"];
     elicit?: RunnerHooks["elicit"];
     freshSession?: boolean;
+    note?: RunnerHooks["note"];
   } = {},
 ) {
   const server = new FakeCodexServer();
@@ -81,6 +82,7 @@ function setup(
   const hooks: RunnerHooks = {
     elicit: options.elicit,
     freshSession: options.freshSession,
+    note: options.note,
     onEvent: (e) => events.push(e),
     onExit: (e) => exits.push(e),
     requestApproval: (name, input, toolUseId, _reason, signal, _agentId, _safetyCheck, userOnly) => {
@@ -2018,22 +2020,33 @@ describe("a Codex thread in the backend", () => {
     await t.backend.shutdown();
   });
 
-  it("tells the agent something in its running turn, and says when it couldn't", async () => {
-    const { server, runner } = setup();
-    expect(await runner.note("early")).toBe(false);
+  it("adds what nimis has to tell the agent to the conversation once a command ends, without a steer", async () => {
+    const note = vi.fn((): string | undefined => undefined);
+    const { server, runner } = setup({ note });
     server.handle("turn/start", () => ({ turn: { id: "turn-a" } }));
     runner.send({ text: "hi", images: [] }, "m1");
     await waitFor(() => server.count("turn/start") === 1, "the turn");
-    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "turn-a" } });
+    const threadId = "codex-thread";
+    server.notify("turn/started", { threadId, turn: { id: "turn-a" } });
+    const command = (method: string, id: string) => server.notify(method, { threadId, turnId: "turn-a", item: { type: "commandExecution", id, command: "npm test", status: method === "item/started" ? "inProgress" : "completed", exitCode: 0 } });
+    command("item/started", "c1");
+    command("item/completed", "c1");
     await tick();
-    expect(await runner.note("Slot freed.")).toBe(true);
-    expect(server.last("turn/steer")).toEqual({ threadId: "codex-thread", expectedTurnId: "turn-a", input: [expect.objectContaining({ text: "Slot freed." })] });
-    server.handle("turn/steer", () => { throw new Error("not steerable"); });
-    expect(await runner.note("again")).toBe(false);
-    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn-a", status: "completed" } });
-    await waitFor(() => runner["turnId"] === null, "the turn's end");
-    expect(await runner.note("late")).toBe(false);
-    expect(server.count("turn/steer")).toBe(2);
+    expect(note).toHaveBeenCalledExactlyOnceWith();
+    expect(server.count("thread/inject_items")).toBe(0);
+    note.mockReturnValueOnce("Slot freed.");
+    // An app server without it answers with an error, which ends nothing.
+    server.handle("thread/inject_items", () => { throw new Error("unknown variant"); });
+    command("item/started", "c2");
+    command("item/completed", "c2");
+    await tick();
+    expect(server.last("thread/inject_items")).toEqual({ threadId, items: [{ type: "message", role: "user", content: [{ type: "input_text", text: "Slot freed." }] }] });
+    command("item/started", "c3");
+    command("item/completed", "c3");
+    await tick();
+    expect(note).toHaveBeenCalledTimes(3);
+    expect(server.count("thread/inject_items")).toBe(1);
+    expect(server.count("turn/steer")).toBe(0);
     await runner.stop();
   });
 

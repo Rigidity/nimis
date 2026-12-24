@@ -7,7 +7,7 @@ import { makeProject, waitFor } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
 import { nimisMcp, type NimisToolName } from "./mcp";
 import { slotGrantedNote } from "./mcpSlots";
-import { SLOT_RUN_MS } from "./slotRuns";
+import { type ReturnedCommand, SLOT_RUN_MS } from "./slotRuns";
 import { SLOT_WAIT_MS } from "./slots";
 
 async function setUp(backend: BackendOptions = {}) {
@@ -444,7 +444,8 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     await waitFor(() => t.statusOf(a) === "running", "a's turn");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     onTestFinished(() => void vi.useRealTimers());
-    const s = session(t.backend, a);
+    const { hooks } = t.runners[0] as unknown as { hooks: RunnerHooks };
+    const s = session(t.backend, a, (command) => void hooks.note!(undefined, command));
     before?.(s);
     const request = async (agent = asker) => {
       const toolUseId = s.asks(agent);
@@ -453,12 +454,11 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     const { slotId } = await request();
     void t.call(b, "request_slot", { label: "cargo test" }).catch(() => {});
     await pass(0);
-    const { hooks } = t.runners[0] as unknown as { hooks: RunnerHooks };
     return { ...t, ...s, a, b, slotId, request, hooks };
   }
 
   /** What `threadId`'s session reports, through its provider's own conversion. */
-  function session(backend: unknown, threadId: string) {
+  function session(backend: unknown, threadId: string, returned: (command: ReturnedCommand) => void) {
     const emit = (events: AgentEvent[]) => {
       for (const event of events) (backend as { onAgentEvent(id: string, event: AgentEvent): void }).onAgentEvent(threadId, event);
     };
@@ -478,18 +478,23 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
       result: (id: string, agent?: string) => provider === "codex"
         ? emit(codex.notification("item/completed", item(id, "completed", agent)))
         : claude({ type: "user", ...parent(agent), message: { content: [{ type: "tool_result", tool_use_id: id, content: "" }] } }),
-      /** The command goes on in the background: Claude Code's call returns, Codex's stays open. */
+      /**
+       * The command goes on in the background: Claude Code's call returns, after its hook, and Codex's stays
+       * open. Codex lists any command still running, as its terminals do (see BackgroundTerminals).
+       */
       background(id: string) {
-        if (provider === "codex") return emit([{ type: "record", event: { kind: "task", change: "started", type: "command", taskId: `task-${id}`, toolId: id, background: true, description: "npm test" } }]);
+        if (provider === "codex") return emit([{ type: "record", event: { kind: "task", change: "started", type: "command", taskId: `codex-${id}`, toolId: id, commandCwd: "/", background: true, ambient: false, description: "npm test" } }]);
         system({ subtype: "task_started", task_id: `task-${id}`, tool_use_id: id, description: "npm test", task_type: "local_bash", is_backgrounded: true });
+        returned({ id, background: true });
         this.result(id);
       },
+      /** The command's process ends. Codex says so in its result, before its terminals notice. */
       backgroundEnds(id: string) {
-        if (provider === "codex") {
-          this.result(id);
-          return emit([{ type: "record", event: { kind: "task", change: "ended", type: "command", taskId: `task-${id}`, toolId: id, reason: "terminal_closed" } }]);
-        }
+        if (provider === "codex") return this.result(id);
         system({ subtype: "task_updated", task_id: `task-${id}`, patch: { status: "completed", end_time: Date.now() } });
+      },
+      backgroundEndReported(id: string) {
+        if (provider === "codex") return emit([{ type: "record", event: { kind: "task", change: "ended", type: "command", taskId: `codex-${id}`, toolId: id, commandCwd: "/", reason: "terminal_closed" } }]);
         system({ subtype: "task_notification", task_id: `task-${id}`, tool_use_id: id, status: "completed", output_file: "", summary: "" });
       },
       agent: (id: string) => provider === "codex"
@@ -541,7 +546,7 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     expect(t.held()).toEqual([t.b]);
   });
 
-  it("goes on in the background, past the turn, until it ends", async () => {
+  it("goes on in the background until it ends", async () => {
     const t = await holding();
     t.command("build");
     t.background("build");
@@ -551,6 +556,24 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     t.result("wait");
     expect(t.held()).toEqual([t.a]);
     t.backgroundEnds("build");
+    expect(t.held()).toEqual([t.b]);
+  });
+
+  it.each([false, true])("goes on past the turn, and its agent is told and may go ahead (a server from before: %s)", async (server) => {
+    const t = await holding({ before: (s) => { if (server) { s.command("server"); s.background("server"); } } });
+    t.command("build");
+    t.background("build");
+    await pass(60_000);
+    const answers = t.backend.getEvents(t.a).flatMap(({ event }) => (event.kind === "user" && event.uuid ? [event.uuid] : []));
+    t.backend["onAgentEvent"](t.a, { type: "record", event: { kind: "turn-end", ok: true, durationMs: 0, turns: 1, sessionCostUsd: 0, answers } });
+    expect(t.statusOf(t.a)).toBe("idle");
+    void t.call(t.b, "request_slot", { label: "cargo test" }).catch(() => {});
+    expect(t.held()).toEqual([t.a]);
+    t.backgroundEnds("build");
+    expect(t.held()).toEqual([t.b]);
+    t.backgroundEndReported("build");
+    expect(t.hooks.note!()).toMatch(/was freed because its run ended/);
+    expect(t.backend.slots.wasFreed(t.a, t.slotId)).toBe(true);
     expect(t.held()).toEqual([t.b]);
   });
 
@@ -583,13 +606,28 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     expect(sub.held()).toEqual([sub.b]);
   });
 
-  it("begins once it's approved", async () => {
+  it.each([true, false])("doesn't count a wait for approval (allowed: %s)", async (allow) => {
     const t = await holding();
+    await t.backend.setPermissionMode(t.a, "auto");
     t.command("status");
+    const asked = t.hooks.requestApproval("Bash", { command: "git status" }, "status", undefined, new AbortController().signal);
     await pass(60_000);
-    t.backend["slotRuns"].approved(t.a, "status");
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, allow);
+    await asked;
+    await pass(0);
     t.result("status");
     expect(t.held()).toEqual([t.a]);
+  });
+
+  it("isn't over when another server's tool returns quickly, or one of nimis's own takes long", async () => {
+    const t = await holding();
+    for (const [name, ms, holds] of [["mcp__docs__search", 1000, true], ["mcp__nimis__get_thread", 60_000, true], ["mcp__nimis-browser__wait_for", 60_000, true], ["mcp__xcode__build", SLOT_RUN_MS, false]] as const) {
+      const record = (event: Extract<AgentEvent, { type: "record" }>["event"]) => t.backend["onAgentEvent"](t.a, { type: "record", event });
+      record({ kind: "reply", blocks: [{ type: "tool", id: name, name, input: {} }] });
+      await pass(ms);
+      record({ kind: "tool-results", results: [{ toolId: name, text: "", isError: false }] });
+      expect([name, t.held()[0] === t.a]).toEqual([name, holds]);
+    }
   });
 
   it("is over when the turn is stopped", async () => {
@@ -599,6 +637,17 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     await t.backend.interruptThread(t.a);
     await pass(0);
     expect(t.held()).toEqual([t.b]);
+    expect(t.hooks.note!()).toBeUndefined();
+  });
+
+  it("leaves nothing to tell the next session", async () => {
+    const t = await holding();
+    t.command("build");
+    await pass(SLOT_RUN_MS);
+    t.result("build");
+    vi.useRealTimers();
+    await t.backend.interruptThread(t.a);
+    await t.backend.settleThread(t.a);
     expect(t.hooks.note!()).toBeUndefined();
   });
 
@@ -622,16 +671,6 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     expect(t.hooks.note!()).toBeUndefined();
   });
 
-  it("has its agent told with the next message, if that comes first", async () => {
-    const t = await holding();
-    t.command("build");
-    await pass(SLOT_RUN_MS);
-    t.result("build");
-    const sent = vi.spyOn(t.runners[0], "send");
-    for (const text of ["/context", "go on", "and on"]) t.backend["deliverMessage"](t.a, text, { fromUser: true, unsnooze: false, steer: true });
-    expect(sent.mock.calls.map(([input]) => !!input.preferences?.includes("was freed because its run ended"))).toEqual([false, true, false]);
-  });
-
   it("has the sub-agent that asked told if its provider can, or else the main agent", async () => {
     const t = await holding({ before: (s) => s.agent("sub"), asker: "sub" });
     t.command("build", "sub");
@@ -652,26 +691,45 @@ describe("telling an agent about its slot", () => {
     await t.call(a, "request_slot", { label: "npm test" });
     feedSdk(t.backend, a, { type: "assistant", uuid: "u", session_id: "s", message: { content: [{ type: "tool_use", id: "build", name: "Bash", input: { command: "npm test" } }] } });
     now += SLOT_RUN_MS;
-    expect(hooks.note!(undefined, "another")).toBeUndefined();
+    expect(hooks.note!(undefined, { id: "another", background: false, ms: SLOT_RUN_MS })).toBeUndefined();
     expect(t.held()).toEqual([a]);
-    expect(hooks.note!(undefined, "build")).toMatch(/was freed because its run ended/);
+    expect(hooks.note!(undefined, { id: "build", background: false, ms: SLOT_RUN_MS })).toMatch(/was freed because its run ended/);
     expect(t.held()).toEqual([]);
   });
 
-  it("tells Codex in its running turn, or with the next message if it can't", async () => {
-    for (const told of [true, false]) {
-      const t = await setUp();
-      await t.backend.updateSettings({ buildSlots: 1, providers: ["claude", "codex"] });
-      const a = await t.thread("one", undefined, "codex");
-      const note = vi.fn(async () => told);
-      Object.assign(t.runners[0], { note });
+  it("goes by how long the session says a command ran, not how long it waited for others", async () => {
+    let now = Date.now();
+    const t = await setUp({ now: () => now });
+    await t.backend.updateSettings({ buildSlots: 1 });
+    const a = await t.thread("one");
+    const { hooks } = t.runners[0] as unknown as { hooks: RunnerHooks };
+    await t.call(a, "request_slot", { label: "npm test" });
+    feedSdk(t.backend, a, { type: "assistant", uuid: "u", session_id: "s", message: { content: [{ type: "tool_use", id: "status", name: "Bash", input: { command: "git status" } }] } });
+    now += SLOT_RUN_MS * 2;
+    expect(hooks.note!(undefined, { id: "status", background: false, ms: 40 })).toBeUndefined();
+    feedSdk(t.backend, a, { type: "user", uuid: "r", session_id: "s", message: { content: [{ type: "tool_result", tool_use_id: "status", content: "" }] } });
+    expect(t.held()).toEqual([a]);
+  });
+
+  it("keeps the slot while a command moved to the background midway may run, whatever Claude Code reports", async () => {
+    // Claude Code 0.3.354 sent no task events for one moved seven seconds in, only the hook's word for it.
+    for (const reported of [false, true]) {
+      let now = Date.now();
+      const t = await setUp({ now: () => now });
+      await t.backend.updateSettings({ buildSlots: 1 });
+      const a = await t.thread("one");
+      const { hooks } = t.runners[0] as unknown as { hooks: RunnerHooks };
       await t.call(a, "request_slot", { label: "npm test" });
-      t.backend["slotRunEnded"](a);
-      expect(note).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^From Nimis: Build slot \w+ was freed/));
-      await t.settle();
-      const sent = vi.spyOn(t.runners[0], "send");
-      t.backend.sendMessage(a, "go on");
-      expect(!!sent.mock.calls[0][0].preferences?.includes("was freed")).toBe(!told);
+      feedSdk(t.backend, a, { type: "assistant", uuid: "u", session_id: "s", message: { content: [{ type: "tool_use", id: "toolu_build", name: "Bash", input: { command: "npm test" } }] } });
+      if (reported) t.taskStarted(0, "build", { is_backgrounded: false });
+      now += SLOT_RUN_MS * 2;
+      expect(hooks.note!(undefined, { id: "toolu_build", background: true, ms: SLOT_RUN_MS * 2 })).toBeUndefined();
+      feedSdk(t.backend, a, { type: "user", uuid: "r", session_id: "s", message: { content: [{ type: "tool_result", tool_use_id: "toolu_build", content: "" }] } });
+      expect(t.held()).toEqual([a]);
+      if (reported) {
+        t.taskEnded(0, "build");
+        expect(t.held()).toEqual([]);
+      }
     }
   });
 

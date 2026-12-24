@@ -330,8 +330,8 @@ describe("a thread whose run ended", () => {
 
   it("gives back its slot, once", async () => {
     const t = await ended();
-    expect(t.queue.wasFreed(t.first)).toBe(true);
-    expect(t.queue.wasFreed(t.idOf("b"))).toBe(false);
+    expect(t.queue.wasFreed("a", t.first)).toBe(true);
+    expect(t.queue.wasFreed("b", t.idOf("b"))).toBe(false);
     expect(t.queue.runEnded("a")).toBeNull();
     // One waiting isn't holding any.
     expect(t.queue.runEnded("c")).toBeNull();
@@ -345,7 +345,6 @@ describe("a thread whose run ended", () => {
     t.clock.now += SLOT_RETURN_MS;
     void t.ask("a");
     expect(t.order()).toEqual(["d", "a", "c"]);
-    expect(t.queue.state().waiting.map((w) => w.returning)).toEqual([undefined, true, undefined]);
     // It may give up its place and ask again, but not later than that.
     t.queue.withdrawWaiting("a");
     void t.ask("a");

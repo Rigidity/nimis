@@ -274,7 +274,9 @@ export class ClaudeRunner implements AgentRunner {
         if (input.hook_event_name !== "PostToolUse" && input.hook_event_name !== "PostToolUseFailure") return {};
         const shell = input.tool_name === "Bash" || input.tool_name === "PowerShell";
         const response = input.hook_event_name === "PostToolUse" ? (input.tool_response as { backgroundTaskId?: unknown } | null) : null;
-        const additionalContext = hooks.note?.(input.agent_id, shell && !response?.backgroundTaskId ? input.tool_use_id : undefined);
+        // Claude Code may say nowhere else that a command went on in the background.
+        const command = shell ? { id: input.tool_use_id, background: !!response?.backgroundTaskId, ms: input.duration_ms } : undefined;
+        const additionalContext = hooks.note?.(input.agent_id, command);
         return additionalContext ? { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext } } : {};
       }],
     };

@@ -2,12 +2,14 @@
 //
 // Nimis sees when a command starts and ends, for both providers and their sub-agents, but not how heavy it
 // is. So the run is any command the slot's agent starts once it has it that lasts SLOT_RUN_MS: shorter ones,
-// such as git status, don't use it up. A command that goes on in the background ends when its task does.
+// such as git status, don't use it up.
 //
 // What it can't see keeps the slot until it's released or the turn ends: a command detached with & or
-// nohup, and one a sub-agent runs on its parent's slot.
+// nohup, one a sub-agent runs on its parent's slot, and one moved to the background that Claude Code never
+// says has ended.
 
 import { NIMIS_NOTE } from "@shared/watchNote";
+import type { TaskType } from "@shared/types";
 import type { AgentRecord } from "./runner";
 import { slotFreedNote } from "./slots";
 
@@ -22,14 +24,25 @@ const RUNS_COMMANDS = /^(Bash|PowerShell|Monitor)$|^mcp__(?!nimis(-browser)?__)/
 const REQUEST_SLOT = "mcp__nimis__request_slot";
 
 /** What it needs of the backend's tasks: those running, by id. */
-type Tasks = ReadonlyMap<string, { subagent: boolean; toolUseId?: string; backgrounded: boolean }>;
+type Tasks = ReadonlyMap<string, { subagent: boolean; type?: TaskType; toolUseId?: string; backgrounded: boolean }>;
+
+/** A command's call that returned, as Claude Code's hook tells it. */
+export interface ReturnedCommand {
+  id: string;
+  /** Whether the command goes on in the background. */
+  background: boolean;
+  /** How long it ran, without any wait for approval. */
+  ms?: number;
+}
 
 interface Holder {
   /** The sub-agent that asked for the slot (its own call's id), or undefined for the main agent. */
   agent: string | undefined;
-  /** The commands it started since that still run, by call, and when each did. */
-  running: Map<string, number>;
-  /** Whether one of them lasted long enough to be what the slot was for. */
+  /** The tasks already running when it got the slot. */
+  before: ReadonlySet<string>;
+  /** The commands it started since that still run, by call. */
+  running: Map<string, { since: number; background: boolean }>;
+  /** Whether one that ended lasted long enough to be what the slot was for. */
   used: boolean;
 }
 
@@ -43,14 +56,19 @@ export class SlotRuns {
   constructor(private readonly now: () => number) {}
 
   /** The thread got a slot, which the tool call `toolUseId` asked for. */
-  granted(threadId: string, toolUseId?: string): void {
-    this.holders.set(threadId, { agent: toolUseId === undefined ? undefined : this.asking.get(toolUseId), running: new Map(), used: false });
+  granted(threadId: string, tasks: Tasks, toolUseId?: string): void {
+    this.holders.set(threadId, { agent: this.asking.get(toolUseId ?? ""), before: new Set(tasks.keys()), running: new Map(), used: false });
     this.notes.delete(threadId);
   }
 
+  /** Whether the task was already running when the thread got its slot. */
+  startedBefore(threadId: string, taskId: string): boolean {
+    return !!this.holders.get(threadId)?.before.has(taskId);
+  }
+
   /**
-   * Follows the thread's commands. `tasks` are those running. Returns whether the run its slot was for has
-   * now ended, with nothing its agent started since still running.
+   * Follows the thread's commands. `tasks` are those running before the record. Returns whether the run its
+   * slot was for has now ended, with nothing its agent started since still running.
    */
   record(threadId: string, record: AgentRecord, tasks: Tasks): boolean {
     if (record.kind === "reply" && record.agent) {
@@ -59,57 +77,60 @@ export class SlotRuns {
     const holder = this.holders.get(threadId);
     if (!holder) return false;
     if (record.kind === "reply" && record.agent === holder.agent) {
-      for (const b of record.blocks) if (b.type === "tool" && RUNS_COMMANDS.test(b.name)) holder.running.set(b.id, this.now());
+      for (const b of record.blocks) if (b.type === "tool" && RUNS_COMMANDS.test(b.name)) holder.running.set(b.id, { since: this.now(), background: false });
     } else if (record.kind === "tool-results") {
-      const background = new Set([...tasks.values()].flatMap((t) => (t.backgrounded && t.toolUseId ? [t.toolUseId] : [])));
-      for (const { toolId } of record.results) if (!background.has(toolId)) this.end(holder, toolId);
-    } else if (record.kind === "task" && record.change === "ended" && record.toolId) this.end(holder, record.toolId);
+      // Another server's call goes on as a task. A command doesn't, unless the hook said so (see returned).
+      const tasked = new Set([...tasks.values()].flatMap((t) => (t.backgrounded && t.type !== "command" && t.toolUseId ? [t.toolUseId] : [])));
+      for (const { toolId } of record.results) if (!holder.running.get(toolId)?.background && !tasked.has(toolId)) this.end(holder, toolId);
+    } else if (record.kind === "task" && (record.change === "ended" || (record.change === "updated" && ["completed", "failed", "stopped"].includes(record.status ?? "")))) {
+      // Claude Code's update doesn't name the call.
+      this.end(holder, record.toolId ?? tasks.get(record.taskId)?.toolUseId);
+    }
     return holder.used && !holder.running.size;
   }
 
-  /** As `record`, for a command that ended, learned before its result is recorded. */
-  commandEnded(threadId: string, toolUseId: string): boolean {
+  /** As `record`, for a command whose result is about to be recorded. */
+  returned(threadId: string, { id, background, ms }: ReturnedCommand): boolean {
     const holder = this.holders.get(threadId);
-    if (!holder) return false;
-    this.end(holder, toolUseId);
+    const command = holder?.running.get(id);
+    if (!holder || !command) return false;
+    if (background) command.background = true;
+    else this.end(holder, id, ms);
     return holder.used && !holder.running.size;
   }
 
-  /** The command starts only now, having waited for approval. */
-  approved(threadId: string, toolUseId: string): void {
-    const running = this.holders.get(threadId)?.running;
-    if (running?.has(toolUseId)) running.set(toolUseId, this.now());
+  /** The command's call was approved or denied, so it starts only now, if at all. */
+  decided(threadId: string, toolUseId: string): void {
+    const command = this.holders.get(threadId)?.running.get(toolUseId);
+    if (command) command.since = this.now();
   }
 
-  private end(holder: Holder, toolUseId: string): void {
-    const since = holder.running.get(toolUseId);
-    if (since === undefined) return;
-    holder.running.delete(toolUseId);
-    if (this.now() - since >= SLOT_RUN_MS) holder.used = true;
+  private end(holder: Holder, toolUseId: string | undefined, ms?: number): void {
+    const command = toolUseId === undefined ? undefined : holder.running.get(toolUseId);
+    if (!command) return;
+    holder.running.delete(toolUseId!);
+    if ((ms ?? this.now() - command.since) >= SLOT_RUN_MS) holder.used = true;
   }
 
-  /** The thread's slot was freed as its run ended, which its agent is to be told. */
-  freed(threadId: string, slotId: string): void {
+  /** The thread no longer holds its slot. With `slotId`, its run ended, which its agent is to be told. */
+  freed(threadId: string, slotId?: string): void {
     const agent = this.holders.get(threadId)?.agent;
     this.holders.delete(threadId);
     // Codex can't be told anything for a sub-agent, so its main agent is.
-    this.notes.set(threadId, { text: `${NIMIS_NOTE} ${slotFreedNote(slotId)}`, agent: agent?.startsWith("codex-agent:") ? undefined : agent });
+    if (slotId) this.notes.set(threadId, { text: `${NIMIS_NOTE} ${slotFreedNote(slotId)}`, agent: agent?.startsWith("codex-agent:") ? undefined : agent });
   }
 
   /**
-   * What to tell the thread's main agent, or its sub-agent with the task id `agentId`, if anything. It's
-   * for the sub-agent that asked for the slot while that one works, and the main agent otherwise.
+   * What to tell the thread's main agent, or its sub-agent with the task id `agentId`, once, if anything.
+   * It's for the sub-agent that asked for the slot while that one works, and the main agent otherwise.
    */
-  note(threadId: string, tasks: Tasks, agentId?: string): string | undefined {
+  takeNote(threadId: string, tasks: Tasks, agentId?: string): string | undefined {
     const note = this.notes.get(threadId);
     if (!note) return undefined;
     const asked = note.agent && [...tasks].find(([, t]) => t.subagent && t.toolUseId === note.agent)?.[0];
-    return (asked || undefined) === agentId ? note.text : undefined;
-  }
-
-  /** The agent was told `text`. */
-  told(threadId: string, text: string): void {
-    if (this.notes.get(threadId)?.text === text) this.notes.delete(threadId);
+    if ((asked || undefined) !== agentId) return undefined;
+    this.notes.delete(threadId);
+    return note.text;
   }
 
   /** The thread's session ended. */

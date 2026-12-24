@@ -16,7 +16,7 @@ function slotOwner(backend: Backend, threadId: string) {
 export function slotGrantedNote(limit: number | null, cores = availableParallelism()) {
   const jobs = Math.floor(cores / (limit ?? 1));
   const share = limit && limit > 1 ? ` Limit it to ${jobs > 1 ? `about ${jobs} parallel jobs` : "one job at a time"}, as other slots share this computer.` : "";
-  return `Run the command now, in one call. Nimis frees the slot when it ends. To run it in the background use your tool's option, not & or nohup.${share}`;
+  return `Run the command now, in one call. Nimis frees the slot when it ends. After one shorter than 5 seconds, use the slot again or release it. To run it in the background use your tool's option, not & or nohup.${share}`;
 }
 
 /** Tools for taking turns at heavy builds and tests (see slots.ts). Offered only while Settings.buildSlots is set. */
@@ -24,7 +24,7 @@ export function slotTools(define: DefineTool) {
   return {
     request_slot: define({
       description:
-        "Get a slot before each heavy command, including builds and tests. One slot covers one run, which may chain commands, and is freed when the run ends. Request another for the next. Write the code first and ask only when you have a command to run. If none is free soon you keep your place: do other work, then ask again. Your next request within 10 minutes of a run goes ahead of the line, once per ordinary turn in it. Turn end frees it unless subsequent background work continues.",
+        "Get a slot before each heavy command, including builds and tests. One slot covers one run, which may chain commands, and is freed when that ends. Request another for the next. Write the code first and ask only when you have a command to run. If none is free soon you keep your place: do other work, then ask again. Ask again within 10 minutes of a run to go ahead of the line once. Turn end frees it unless subsequent background work continues.",
       shape: {
         label: z.string().trim().min(1).max(200).describe('What you\'ll run, like "npm test" or "cargo build --release".'),
         resource: z.string().trim().min(1).max(100).optional().describe('Something only one holder may use at a time, like "ios-simulator" or "port 5173". Others needing it wait even if slots are free.'),
@@ -40,18 +40,17 @@ export function slotTools(define: DefineTool) {
       },
     }),
     release_slot: define({
-      description: "Release a slot you won't use or cancel a request. A slot is freed by itself when its run ends. Other owners require direct user approval except in bypass mode or when the user asked (userRequested).",
+      description: "Release a slot you won't use, or cancel a request. A slot is freed by itself when a run of 5 seconds or longer ends. Other owners require direct user approval except in bypass mode or when the user asked (userRequested).",
       shape: { slotId, userRequested },
       run: async ({ backend, self, call }, args) => {
         backend.activeCaller(self);
         const state = backend.slots.state();
         const slot = [...state.held, ...state.waiting].find(s => s.slotId === args.slotId);
-        if (!slot && backend.slots.wasFreed(args.slotId)) return ALREADY_FREED;
+        if (!slot && backend.slots.wasFreed(self, args.slotId)) return ALREADY_FREED;
         if (!slot) throw new Error("This thread has no slot with that id. It may already have been freed.");
         if (slot.threadId !== self) {
           const phase = "heldSince" in slot ? "held" : "waiting";
           await backend.confirmSharedChange(self, "release_slot", { phase, ...slotOwner(backend, slot.threadId), ...slot }, call.signal, undefined, args.userRequested);
-          if (backend.slots.wasFreed(args.slotId)) return ALREADY_FREED;
           if (!backend.slots.state()[phase].some(s => s.slotId === slot.slotId)) {
             throw new Error("Slot changed. Check list_slots and request approval again.");
           }
