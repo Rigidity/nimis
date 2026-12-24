@@ -104,6 +104,17 @@ describe("chooseWorkerModel", () => {
     expect(chooseWorkerModel(rules, { complexity: "complex" }, both)).toMatchObject({ model: "claude-opus-5-6", why: expect.stringMatching(/no choice has room, so the closest runs \(under the usage stop first, then the most headroom\)/) });
   });
 
+  it("paces a week the provider reset early from that reset", () => {
+    // 90% of the week has gone, but only half the time from the early reset to the next.
+    const left = 0.1 * WEEK;
+    const early = (used: number): PlanUsage => ({ windows: [{ id: "seven_day", utilization: used, resetsAt: now + left, startedAt: now - left, status: "allowed" }], at: now });
+    expect(weighChoice(opus, at({ claude: early(0.4) }))).toMatchObject({ kind: "room", why: "Claude Code's weekly limit is at 40% with 50% of the time from its early reset to the next gone" });
+    expect(weighChoice(opus, at({ claude: early(0.6) }))).toMatchObject({ kind: "over", atStop: false });
+    // The usage stop is as strict as ever.
+    expect(weighChoice(opus, { ...at({ claude: early(0.9) }), stopPercent: 90 })).toMatchObject({ kind: "over", atStop: true });
+    expect(weighChoice(opus, { ...at({ claude: early(0.5) }), stopPercent: 90 })).toMatchObject({ kind: "room" });
+  });
+
   it("finds a limit over pace wherever it is in the report", () => {
     // The general weekly limit ahead of the week, reported before a model's own limit that isn't.
     const usage: PlanUsage = {

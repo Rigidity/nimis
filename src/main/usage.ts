@@ -1,27 +1,61 @@
 import type { PlanUsageReport } from "./runner";
-import { type PlanUsage, USAGE_READINGS_MS, type UsageWindow, usageWindowParts, windowHasReset } from "@shared/types";
+import { type PlanUsage, type UsageReading, type UsageWindow, usageWindowParts, windowHasReset, windowLength } from "@shared/types";
 
 /** A window whose reset time moved by more than this has started a new period. */
 const RESET_TOLERANCE_MS = 10 * 60_000;
 
+/** Reports are whole points and sessions' can differ by one, so only a fall of more than that is real. */
+const WOBBLE = 0.015;
+const fell = (from: number, to: number) => from - to > WOBBLE;
+
 /** Whether `window` is in the same period as an earlier report of it: not reset, and not fallen. */
 function samePeriod(earlier: Pick<UsageWindow, "utilization" | "resetsAt">, window: UsageWindow): boolean {
-  return window.utilization >= earlier.utilization && Math.abs((earlier.resetsAt ?? 0) - (window.resetsAt ?? 0)) <= RESET_TOLERANCE_MS;
+  return !fell(earlier.utilization, window.utilization) && Math.abs((earlier.resetsAt ?? 0) - (window.resetsAt ?? 0)) <= RESET_TOLERANCE_MS;
 }
+
+/**
+ * A fall to this or less, with the reset time unchanged, is the provider resetting the limit early.
+ * A fall to more is the limit itself changing (a plan upgrade, say).
+ */
+const EARLY_RESET_MAX = 0.05;
 
 /** While utilization holds still, a reading is kept this often, so the span of steady use stays known. */
 const READING_EVERY_MS = 5 * 60_000;
 
 /**
  * `window`, as reported at `at`, with its readings: those of the same window last time (`previous`)
- * from the past USAGE_READINGS_MS, plus this report when utilization moved or READING_EVERY_MS has
- * gone by. A window that reset or fell has started a new period, so its old readings are dropped.
+ * from as far back as the window is long, plus this report when utilization moved or READING_EVERY_MS
+ * has gone by. A steady stretch keeps only its first and last reading. Use before a reset still tells
+ * the pace, so a reset adds a reading of 0 instead of dropping them; a limit that changed size drops
+ * them, as its points were worth something else.
  */
 function withReadings(window: UsageWindow, previous: UsageWindow | undefined, at: number): UsageWindow {
-  const kept = (previous && samePeriod(previous, window) ? (previous.readings ?? []) : []).filter((r) => r.at >= at - USAGE_READINGS_MS && r.at <= at);
+  let kept: UsageReading[] = (previous?.readings ?? []).filter((r) => r.at <= at);
+  let startedAt = previous?.startedAt;
+  if (previous) {
+    const used = kept.at(-1)?.utilization ?? previous.utilization;
+    const down = fell(used, window.utilization);
+    const moved = previous.resetsAt !== null && window.resetsAt !== null && Math.abs(previous.resetsAt - window.resetsAt) > RESET_TOLERANCE_MS;
+    const due = previous.resetsAt !== null && previous.resetsAt <= at && (moved || window.resetsAt === null);
+    if (due || (moved && down)) {
+      kept.push({ at: due ? Math.max(previous.resetsAt!, kept.at(-1)?.at ?? 0) : at, utilization: 0 });
+      startedAt = undefined;
+    } else if (down && window.utilization <= EARLY_RESET_MAX) {
+      kept.push({ at, utilization: 0 });
+      startedAt = at;
+    } else if (down) kept = [];
+    else if (moved) startedAt = undefined;
+  }
   const last = kept.at(-1);
-  const add = !last || last.utilization !== window.utilization || at - last.at >= READING_EVERY_MS;
-  return { ...window, readings: add ? [...kept, { at, utilization: window.utilization }] : kept };
+  // Level through a wobble, so that a fall between readings is always a reset.
+  const utilization = last && !fell(last.utilization, window.utilization) ? Math.max(last.utilization, window.utilization) : window.utilization;
+  if (!last || last.utilization !== utilization || at - last.at >= READING_EVERY_MS) {
+    if (last?.utilization === utilization && kept.at(-2)?.utilization === utilization) kept.pop();
+    kept.push({ at, utilization });
+  }
+  // A limit of unknown length has no pace, but its last reading still says how old it is (see claudeReadAgainst).
+  const since = at - (windowLength(window.id) ?? 3_600_000);
+  return { ...window, ...(startedAt !== undefined ? { startedAt } : {}), readings: kept.filter((r) => r.at >= since) };
 }
 
 /** Usage without the windows' readings, for a copy that's only shown, such as a turn's usage event. */

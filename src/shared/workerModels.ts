@@ -6,7 +6,7 @@
 // chooseWorkerModel, and Settings shows what it would choose now with the same function.
 
 import { enabledModel, modelLabel, modelOptions, PROVIDERS, providerOfModel, type ProviderId } from "./providers";
-import { EFFORT_LEVELS, effortLabel, type EffortLevel, formatPercent, providerLabel, type ProviderUsage, usageAt, usageWindowLabel, usageWindowParts, windowHasReset, windowLength } from "./types";
+import { EFFORT_LEVELS, effortLabel, type EffortLevel, formatPercent, providerLabel, type ProviderUsage, usageAt, usageWindowLabel, usageWindowParts, windowHasReset, windowLength, windowStart } from "./types";
 
 export type TaskComplexity = "simple" | "complex";
 
@@ -326,9 +326,12 @@ export function weighChoice(choice: WorkerChoice, c: WorkerConditions): ChoiceSt
   if (used) return { kind: "blocked", why: `${limit(used.id)} is used up` };
   const measured = windows.map((w) => {
     // The share of the week gone, for a weekly limit that says when it resets and hasn't since the report.
-    const elapsed = windowLength(w.id) === WEEK && w.resetsAt !== null && !windowHasReset(w, c.now) ? Math.max(0, 1 - (w.resetsAt - c.now) / WEEK) : null;
+    // One the provider reset early has only the time since then to spread its use over.
+    const start = windowLength(w.id) === WEEK && !windowHasReset(w, c.now) ? windowStart(w) : null;
+    const elapsed = start === null || w.resetsAt === null ? null : Math.max(0, (c.now - start) / (w.resetsAt - start));
+    const span = w.startedAt === undefined ? "the week" : "the time from its early reset to the next";
     return {
-      at: `${limit(w.id)} is at ${formatPercent(w.utilization)}${elapsed === null ? "" : ` with ${formatPercent(elapsed)} of the week gone`}`,
+      at: `${limit(w.id)} is at ${formatPercent(w.utilization)}${elapsed === null ? "" : ` with ${formatPercent(elapsed)} of ${span} gone`}`,
       // Without pace (a 5-hour limit, or a weekly one that doesn't say when it resets), only the usage stop.
       paceRoom: elapsed === null ? Infinity : elapsed + PACE_SLACK - w.utilization,
       stopRoom: c.stopPercent === null ? Infinity : c.stopPercent / 100 - w.utilization,
