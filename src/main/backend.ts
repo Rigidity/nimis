@@ -7119,6 +7119,8 @@ export class Backend {
       return;
     }
     this.stoppedWithTasks.add(threadId);
+    // Not every Stop leaves a stopped turn: only the wait for a report may end, say.
+    this.conflicts.holdTurns(threadId);
     if (this.hasActiveTasks(threadId)) this.recordBackgroundTasks();
     // Stop means stop: nothing queued goes by itself afterwards, including a message being sent now.
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);

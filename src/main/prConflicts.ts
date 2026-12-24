@@ -58,15 +58,18 @@ export class PrConflicts {
   private conflictRevision = 0;
   /** Links whose conflict was reported, so one Nimis turns out unable to resolve isn't reported again; until it clears. */
   private toldConflicts = new Set<string>();
+  /** Threads whose turns about PRs wait for their next message (see holdTurns), with their last event as that began. */
+  private heldTurns = new Map<string, number>();
 
   constructor(
-    private store: Pick<Store, "claimConflict" | "conflictOwners" | "descendants" | "finalReply" | "finishConflict" | "getLink" | "getThread" | "getValue" | "holdConflictLinks" | "lastEventSequence" | "lastSuccessfulEnd" | "listMessageEvents" | "listQueue" | "listThreads" | "pauseConflict" | "setSetting" | "stoppedSinceMessage">,
+    private store: Pick<Store, "claimConflict" | "conflictOwners" | "descendants" | "finalReply" | "finishConflict" | "getLink" | "getThread" | "getValue" | "holdConflictLinks" | "lastEventSequence" | "lastSuccessfulEnd" | "listMessageEvents" | "listQueue" | "listThreads" | "noMessageSince" | "pauseConflict" | "setSetting" | "stoppedSinceMessage">,
     private delivery: Pick<WatchDelivery, "tellWatchers">,
     private host: PrConflictsHost,
   ) {}
 
-  /** Reads what was reported before a restart. */
+  /** Reads what was reported and held before a restart. */
   restore(): void {
+    this.heldTurns = new Map(this.store.getValue<[string, number][]>("heldPrTurns") ?? []);
     this.toldConflicts = new Set(this.store.getValue<string[]>("toldConflicts") ?? []);
   }
 
@@ -149,6 +152,16 @@ export class PrConflicts {
   }
 
   /**
+   * Has the thread's own turns about PRs (conflicts and re-reviews) wait for its next message, across
+   * restarts too. Holds nothing else back, unlike a stopped turn.
+   */
+  holdTurns(id: string): void {
+    for (const [thread, seq] of this.heldTurns) if (!this.store.noMessageSince(thread, seq)) this.heldTurns.delete(thread);
+    this.heldTurns.set(id, this.store.lastEventSequence(id));
+    this.store.setSetting("heldPrTurns", [...this.heldTurns]);
+  }
+
+  /**
    * Whether the thread's own turns about PRs (conflicts and re-reviews) have to wait: until its next
    * message if it was stopped or cut off (unless `resumed`), or while its permissions are being changed.
    */
@@ -158,7 +171,8 @@ export class PrConflicts {
 
   /** Whether the thread was stopped or cut off since its last message. */
   private stopped(id: string): boolean {
-    return this.host.turnStopped(id) || this.store.stoppedSinceMessage(id);
+    const held = this.heldTurns.get(id);
+    return this.host.turnStopped(id) || this.store.stoppedSinceMessage(id) || (held !== undefined && this.store.noMessageSince(id, held));
   }
 
   private conflictReady(t: Thread, role: "worker" | "resumed" | "parent"): boolean {

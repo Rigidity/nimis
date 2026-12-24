@@ -1131,3 +1131,26 @@ it("adds an imported thread with all its history, or nothing", () => {
   expect([store.listEvents("a").length, store.listEvents("b").length, store.search("fern").length]).toEqual([2, 0, 1]);
   expect(store.takenSessions()).toEqual(new Set(["copy-a", "original"]));
 });
+
+it("tells whether a thread has had a message since an event, leaving out what a rollback undid", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(join(dir, "nimis.db"));
+  store.insertProject({ id: "p", name: "p", path: dir, setupScript: "", createdAt: 0 });
+  store.importThread({ id: "a", projectId: "p", title: "T", titleSource: "auto", titledAtTurn: 1, status: "idle", workspace: "local", cwd: dir, worktreePath: null, branch: null,
+    sessionId: "s", provider: "claude", model: null, permissionMode: "auto", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0 } as Parameters<Store["importThread"]>[0], "original", []);
+  const add = (event: ThreadEvent) => store.appendEvent("a", event).seq;
+  const end = (): ThreadEvent => ({ kind: "turn-end", ok: true, durationMs: 0, turns: 1, sessionCostUsd: null });
+  add({ kind: "user", text: "one", uuid: "one" });
+  const first = add(end());
+  expect(store.noMessageSince("a", first)).toBe(true);
+  add({ kind: "user", text: "two", uuid: "two" });
+  const second = add(end());
+  expect([store.noMessageSince("a", first), store.noMessageSince("a", second)]).toEqual([false, true]);
+  // Back at the first turn: the second message is gone, and so is whatever was held at its end.
+  const back = store.rollBack("a", { to: first, prompt: "one" }, { provider: "claude", model: null, sessionId: "copy", from: "s", note: "" });
+  expect([store.noMessageSince("a", first), store.noMessageSince("a", second)]).toEqual([true, false]);
+  store.undoRollback("a", back.seq);
+  expect([store.noMessageSince("a", first), store.noMessageSince("a", second)]).toEqual([false, true]);
+  expect(store.noMessageSince("gone", first)).toBe(false);
+});
