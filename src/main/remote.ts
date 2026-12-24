@@ -596,7 +596,7 @@ export class RemoteAccess {
   private writeTo(res: ServerResponse, data: string): void {
     if (res.writableEnded || res.destroyed) return;
     // Checked before writing, so an event isn't held against itself. Node counts a write as waiting until
-    // all of it is out, so a slow device can be dropped while still reading a very large one.
+    // all of it is out, so a slow device can be dropped while it's still catching up.
     if (res.writableLength > MAX_UNREAD_EVENTS) {
       this.streams.delete(res);
       res.destroy();
