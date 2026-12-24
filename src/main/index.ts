@@ -25,7 +25,7 @@ import { LoopSampler } from "./perf";
 import { traceRecorder } from "./perfTrace";
 import type { NotificationSpec } from "./notifications";
 import { SystemNotifications } from "./systemNotifications";
-import { confirmStarted, defaultRunRoot, LAUNCH_ENV, launchedFor, removePidFile, writePidFile } from "./relaunch";
+import { confirmStarted, defaultRunRoot, LAUNCH_ENV, launchedFor, recordStarted, removePidFile } from "./relaunch";
 
 // The name Electron's menus show ("About Nimis", "Quit Nimis"). It defaults to package.json's name,
 // which also names the data folder, so keep the folder where that name put it.
@@ -389,10 +389,9 @@ function started(): void {
 
 function markReady(): void {
   if (hasStarted || !backendProcess || quitting) return;
-  hasStarted = true;
   if (appImage) confirmStarted(appDir);
-  writePidFile(runRoot, { pid: process.pid, dir: appDir });
-  tellBackend("started");
+  hasStarted = recordStarted(runRoot, { pid: process.pid, dir: appDir }, !!process.env[LAUNCH_ENV.watched]);
+  if (hasStarted) tellBackend("started");
 }
 
 // `npm run relaunch` asks nimis to quit this way; quit as from the menu, so threads resume in the next one.
