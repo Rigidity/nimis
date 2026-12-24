@@ -5,14 +5,15 @@ import { codexInput } from "./codex/events";
 import { homedir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { basename, join } from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DEFAULT_PROJECT_UPDATES, replyText, type StoredEvent, type Thread, type ThreadEvent } from "@shared/types";
 import { buildItems, currentTurnStart } from "../renderer/src/timelineItems";
 import type { AgentRunner, RunnerHooks } from "./runner";
 import { FakeRunner, type FakeRunnerOptions, resetFakeUsage } from "../sandbox/fakeRunner";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeTitler } from "../sandbox/fakeTitler";
-import { commit, holdNextTurn, isAlive, makeBackend, makeClone, makeProject, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
+import { commit, crash, holdNextTurn, isAlive, makeBackend, makeClone, makeProject, makeRepo, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
+import { WORKED_SWEEPS } from "./autoResumed";
 import * as git from "./git";
 import { Backend, type BackendOptions, projectPath, threadModel } from "./backend";
 import { GitHubUnavailable } from "./github";
@@ -955,6 +956,57 @@ describe("resuming after a restart", () => {
     // The guard has been used; the next start begins with a clean list.
     expect(third.store.getValue("autoResumed")).toEqual([]);
     expect(third.backend.getEvents(thread.id).at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/resumed once/) });
+  });
+
+  it.each(["claude", "codex"] as const)("resumes again after each crash once the resumed turn has worked a while (%s)", async (provider) => {
+    const first = await makeProject();
+    await first.backend.updateSettings({ providers: ["claude", "codex"] });
+    const { id } = await first.backend.createThread({ projectId: first.project.id, prompt: "use a tool", workspace: "local", provider });
+    await waitFor(() => first.backend.pendingApprovals().length === 1, "the approval request");
+    first.backend.sendMessage(id, "later");
+    await crash(first);
+    /** Starts again, and has the resumed turn worked on for so many sweeps before it crashes. */
+    const run = async (sweeps: number) => {
+      const t = await makeBackend(first.dir);
+      await t.backend.resumeInterrupted();
+      if (t.runnersCreated()) await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval to be asked again");
+      for (let i = 0; i < sweeps; i++) t.backend["autoResumed"].swept();
+      await crash(t);
+      return t;
+    };
+    const second = await run(WORKED_SWEEPS);
+    const third = await run(WORKED_SWEEPS);
+    expect(second.runnersCreated()).toBe(1);
+    expect(third.runnersCreated()).toBe(1);
+    // Each resume needs its own time: this one goes down just short of it.
+    const fourth = await run(WORKED_SWEEPS - 1);
+    expect(fourth.runnersCreated()).toBe(1);
+    expect(fourth.queued(id)).toEqual(["later"]);
+    expect(fourth.backend.getQueue(id).paused).toBeNull();
+    const fifth = await run(0);
+    expect(fifth.runnersCreated()).toBe(0);
+    expect(fifth.backend.getEvents(id).at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/resumed once/) });
+    expect(fifth.queued(id)).toEqual(["later"]);
+    expect(fifth.backend.getQueue(id).paused).toMatch(/again/);
+  });
+
+  it("counts Nimis's own sweeps, from the resumed session's first output", async () => {
+    const { first, thread } = await quitMidTurn();
+    const second = await makeBackend(first.dir, { backend: { sweepIntervalMs: 10 } });
+    let release!: () => void;
+    const send = vi.spyOn(FakeRunner.prototype, "send").mockImplementationOnce(function (this: FakeRunner, ...args) {
+      release = () => this.send(...args);
+    });
+    onTestFinished(() => send.mockRestore());
+    const swept = vi.spyOn(second.backend["autoResumed"], "swept");
+    await second.backend.resumeInterrupted();
+    // A session that never answers isn't working, however long it's been.
+    await waitFor(() => swept.mock.calls.length > 2 * WORKED_SWEEPS, "sweeps with no output");
+    expect(second.store.getValue("autoResumed")).toEqual([thread.id]);
+    release();
+    await waitFor(() => second.backend.pendingApprovals().length === 1, "the approval to be asked again");
+    await waitFor(() => second.store.getValue<string[]>("autoResumed")!.length === 0, "the turn to have worked a while");
+    expect(second.statusOf(thread.id)).toBe("awaiting-approval");
   });
 
   it("resumes again after a clean quit during the resumed turn", async () => {
@@ -1986,6 +2038,21 @@ describe("setting up again after a restart", () => {
     await third.backend.resumeInterrupted();
     expect(runCount(runs)).toBe(2);
     expect(third.runnersCreated()).toBe(0);
+  });
+
+  it("sets a thread up again after another crash once setup has worked a while", async () => {
+    const { first, thread, runs } = await quitDuringSetup();
+    first.backend.updateProject(first.project.id, { setupScript: `echo run >> "${runs}"; echo working; [ $(wc -l < "${runs}") -ge 3 ] || exec sleep 60` });
+    const second = await makeBackend(first.dir);
+    await second.backend.resumeInterrupted();
+    await waitFor(() => second.backend.getEvents(thread.id).some((e) => e.event.kind === "setup" && e.event.text.includes("working")), "the setup script to run again");
+    for (let i = 0; i < WORKED_SWEEPS; i++) second.backend["autoResumed"].swept();
+    await crash(second);
+
+    const third = await makeBackend(first.dir);
+    await third.backend.resumeInterrupted();
+    await waitFor(() => third.results(thread.id).length === 1, "the first turn");
+    expect(runCount(runs)).toBe(3);
   });
 
   it("sets a thread up again after a clean quit during the first try", async () => {

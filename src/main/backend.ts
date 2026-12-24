@@ -203,6 +203,7 @@ import type { OutcomeReport } from "./prOutcomes";
 import type { PrOutcome } from "@shared/prOutcomes";
 import { THEME_IMAGES_DIR, ThemeImages } from "./themeImages";
 import { agentInput, BASE64, saveAttachments, withAttachments } from "./attachments";
+import { AutoResumed } from "./autoResumed";
 import { type ApprovalHost, Approvals, type AssistantProposal } from "./approvals";
 import { Settling, type SettlingHost } from "./settling";
 import { SNOOZE_RESULT, SNOOZED_BY_UPDATES, Snoozing, type SnoozingHost } from "./snoozing";
@@ -243,11 +244,6 @@ function usageKey(provider: ProviderId): string {
 function calibrationKey(provider: ProviderId): string {
   return provider === "claude" ? "planUsageCalibration" : `planUsageCalibration.${provider}`;
 }
-/**
- * Where the threads resumed automatically after a restart are kept, until their resumed turn ends.
- * One still listed at the next start means nimis didn't quit cleanly during it (see resumeInterrupted).
- */
-const AUTO_RESUMED_KEY = "autoResumed";
 /** The agent processes sessions run in, so a start can stop what an earlier nimis left running (see sessionProcesses.ts). */
 const SESSION_PROCESSES_KEY = "sessionProcesses";
 /** How long quitting lets sessions stop by themselves before their processes are signalled. */
@@ -1113,12 +1109,8 @@ export class Backend {
    * up again. A delete takes a thread out once it goes through.
    */
   private setupResumes = new Set<string>();
-  /**
-   * Threads resumed automatically whose resumed turn hasn't ended, and threads set up again
-   * automatically whose setup hasn't ended (once set up, their first turn counts as the resumed one);
-   * see AUTO_RESUMED_KEY.
-   */
-  private autoResumed: Set<string>;
+  /** Threads resumed or set up again automatically that are still on that turn or setup. */
+  private autoResumed: AutoResumed;
   private handingOffRelaunch = false;
   /** The relaunch a thread asked for that this start is, waiting for that thread to be resumed; `fellBack`: the new code didn't start. */
   private relaunched: { record: RelaunchRecord; fellBack: boolean } | null;
@@ -1376,11 +1368,9 @@ export class Backend {
       if (usage) this.usage[provider] = usage;
       this.calibrations[provider] = store.getValue<Calibration>(calibrationKey(provider)) ?? {};
     }
-    // Threads resumed after the last start whose resumed turn never ended: nimis didn't quit cleanly
-    // during it (a clean quit clears these), so resuming again could crash it again.
-    const resumedBefore = new Set(store.getValue<string[]>(AUTO_RESUMED_KEY) ?? []);
-    this.autoResumed = new Set();
-    store.setSetting(AUTO_RESUMED_KEY, []);
+    // Threads Nimis went down with soon after resuming them: resuming again could crash it again.
+    this.autoResumed = new AutoResumed(store);
+    const resumedBefore = this.autoResumed.before;
     // Only when the launcher says this start is that relaunch: code that doesn't know the record leaves
     // it behind. Kept in the store until resumeInterrupted, which the hosts call once they're up, so a
     // build that dies before then leaves it to the one started instead.
@@ -2033,7 +2023,6 @@ export class Backend {
     // From here, messages go straight to the session; the ones held so far are in the plan's resend.
     this.dropResume(threadId);
     this.autoResumed.add(threadId);
-    this.store.setSetting(AUTO_RESUMED_KEY, [...this.autoResumed]);
     // The note also picks up a turn of the session's own, or tells it about background tasks it lost,
     // standing for none of the user's messages then.
     const nudge = plan.covers.length || ownTurn || lost ? randomUUID() : undefined;
@@ -2100,7 +2089,6 @@ export class Backend {
     const settings = this.getSettings();
     // Until its setup ends (and, if setup succeeds, its first turn), a crash means it isn't set up again.
     this.autoResumed.add(threadId);
-    this.store.setSetting(AUTO_RESUMED_KEY, [...this.autoResumed]);
     const since = Date.now();
     this.trackSetup(threadId, async (signal, killSignal) => {
       try {
@@ -2197,8 +2185,7 @@ export class Backend {
   /** The resumed turn has ended, one way or another; a later restart may resume the thread again. */
   private endAutoResume(threadId: string): void {
     // While quitting, the list was already cleared for the next start.
-    if (this.quitting || !this.autoResumed.delete(threadId)) return;
-    this.store.setSetting(AUTO_RESUMED_KEY, [...this.autoResumed]);
+    if (!this.quitting) this.autoResumed.delete(threadId);
   }
 
   private get readTranscript(): TranscriptReader {
@@ -8045,6 +8032,7 @@ export class Backend {
       this.wakeSnoozed();
       void this.scheduler.runDue();
       this.turns.clean();
+      this.autoResumed.swept();
       void this.space.check();
       void this.buildOutput.sweep();
       void this.sweepSettled().finally(() => {
@@ -9134,7 +9122,6 @@ export class Backend {
     this.scopeChanged.clear();
     // A clean quit: whatever was resumed automatically can be resumed again at the next start.
     this.autoResumed.clear();
-    this.store.setSetting(AUTO_RESUMED_KEY, []);
     return sessionsStopped;
   }
 
@@ -10768,6 +10755,7 @@ export class Backend {
 
   private publishEvent(stored: StoredEvent): void {
     this.workerReviews.noticed(stored);
+    this.autoResumed.noticed(stored);
     this.emit({ type: "thread-event", event: stored });
     for (const follow of this.eventFollowers) follow(stored.threadId, stored.event);
   }
