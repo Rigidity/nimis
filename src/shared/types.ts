@@ -467,6 +467,8 @@ export interface ForkOrigin {
    * ancestors' when it was a fork too (see forkPrompt in runner.ts).
    */
   cwds: string[];
+  /** The fork's own copies of the files attached to the conversation's earlier messages, if there were any. */
+  files?: string[];
 }
 
 /** A commit's short form, as git shows it. */

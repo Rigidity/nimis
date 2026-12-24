@@ -3,8 +3,8 @@
 // the database holding every one. Each thread has a folder, deleted with it.
 
 import { createHash, randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, join, sep } from "node:path";
+import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, sep } from "node:path";
 import { IMAGE_EXTENSIONS, isShownImageType, MAX_ATTACHMENT_BYTES, UPLOAD_CHUNK_BYTES } from "@shared/types";
 
 /** Each shown image format by its file extension. */
@@ -128,6 +128,28 @@ export class ImageFiles {
     if (!THREAD_ID.test(threadId)) throw new Error("Unknown thread.");
     const dir = join(this.dir, threadId, "files", createHash("sha256").update(data).digest("hex").slice(0, 16));
     return writeWhole(dir, safeFileName(name), data);
+  }
+
+  /**
+   * Gives a thread files attached to another, which then outlast that one, and returns their paths. Each
+   * keeps its name and its folder's. They're hard links, so they take no more space. Leaves out any that's
+   * gone or can't be linked.
+   */
+  shareFiles(fromThreadId: string, threadId: string, paths: string[]): string[] {
+    if (!THREAD_ID.test(threadId)) return [];
+    return [...new Set(paths)].flatMap((path) => {
+      const source = this.attachedFile(fromThreadId, path);
+      if (!source) return [];
+      const file = join(this.dir, threadId, "files", basename(dirname(source)), basename(source));
+      try {
+        mkdirSync(dirname(file), { recursive: true });
+        if (!existsSync(file)) linkSync(source, file);
+        return [file];
+      } catch (err) {
+        console.warn(`[nimis] Couldn't share an attached file with thread ${threadId}: ${err instanceof Error ? err.message : String(err)}`);
+        return [];
+      }
+    });
   }
 
   /**
