@@ -85,12 +85,14 @@ export function ProjectBeads({ project, settings, start }: { start: (id: string)
 
 function Task({ project, task, saved, start }: { start: (id: string) => void; project: Project; task?: Bead; saved: (id: string) => void }) {
   const [edited, setEdited] = useState({ title: task?.title ?? "", priority: task?.priority ?? 2 });
-  const [kept, keep, forget] = useKeptForm(newBeadDraftKey(project.id), NEW_BEAD);
-  const fields = task ? edited : kept;
-  const change = (update: Partial<typeof fields>) => (task ? setEdited((f) => ({ ...f, ...update })) : keep(update));
+  const kept = useKeptForm(newBeadDraftKey(project.id), NEW_BEAD);
+  const fields = task ? edited : kept.form;
+  const change = (update: Partial<typeof fields>) => (task ? setEdited((f) => ({ ...f, ...update })) : kept.change(update));
   const { title, priority } = fields;
   const [closing, setClosing] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [running, setBusy] = useState(false);
+  // Its save can still be on its way from before the page was left.
+  const busy = running || (!task && kept.saving);
   const [error, setError] = useState("");
   const [thread, setThread] = useState("choose");
   const { threads } = useContext(ThreadNavContext);
@@ -110,9 +112,10 @@ function Task({ project, task, saved, start }: { start: (id: string) => void; pr
     finally { setBusy(false); }
   }
   const save = (edit: BeadEdit) => run(async () => {
-    const result = await window.nimis.editBead(project.id, edit);
-    if (edit.action === "create") forget();
-    if (active.current) saved(result.id);
+    const send = () => window.nimis.editBead(project.id, edit);
+    const done = ({ id }: Bead) => { if (active.current) saved(id); };
+    if (edit.action === "create") await kept.save(send, done);
+    else done(await send());
   });
   return <Card className="gap-4 p-4">
     {task ? <>

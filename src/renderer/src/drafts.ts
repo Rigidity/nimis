@@ -258,7 +258,8 @@ export const drafts = new DraftStore(() => globalThis.localStorage);
  */
 export function useDraft(key: string, store = drafts): [string, (text: string, picked?: number, cursor?: number) => void, string] {
   const subscribe = useCallback((listener: () => void) => store.subscribe(key, listener), [key, store]);
-  const snapshot = useSyncExternalStore(subscribe, () => store.snapshot(key));
+  const current = () => store.snapshot(key);
+  const snapshot = useSyncExternalStore(subscribe, current, current);
   const set = useCallback((next: string, picked?: number, cursor?: number) => store.set(key, next, picked, cursor, snapshot), [key, store, snapshot]);
   return [readDraft(snapshot).text, set, snapshot];
 }

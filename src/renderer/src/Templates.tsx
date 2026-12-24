@@ -347,7 +347,7 @@ function TemplateEditor({ slot, id, initial, missing, projects, providers, onClo
   slot?: string; review?: { id: string; previous?: PromptTemplate; cancel: () => void }; missing: boolean; syncTemplate?: SyncTemplate; id: string | null; initial: TemplateInput; projects: Project[]; providers: readonly ProviderId[]; onClose: () => void }) {
   const codexModels = useCodexModels();
   const [created, setCreated] = useState(() => review ? { ...initial, plainNames: plainNames(initial.text) } : initial);
-  const [kept, keep, forget] = useKeptForm(templateDraftKey(slot ?? "none"), initial);
+  const kept = useKeptForm(templateDraftKey(slot ?? "none"), initial);
   // The backend trims names. Keep the space between words during typing pauses.
   const [typedName, setTypedName] = useState<string>();
   const [saving, setSaving] = useState(false);
@@ -359,10 +359,10 @@ function TemplateEditor({ slot, id, initial, missing, projects, providers, onClo
   const { patch, pending, errors } = useEdits(queue);
   const last = useRef(initial);
   if (!missing) last.current = initial;
-  const draft = id ? { ...(missing ? last.current : initial), ...patch } : slot ? kept : created;
+  const draft = id ? { ...(missing ? last.current : initial), ...patch } : slot ? kept.form : created;
   const set = <K extends keyof TemplateInput>(key: K, value: TemplateInput[K]) => {
     if (id && syncTemplate) queue.edit(initial, key, value, change => syncTemplate(id, change), key === "plainNames" ? "text" : key);
-    else if (slot) keep({ [key]: value });
+    else if (slot) kept.change({ [key]: value });
     else setCreated(d => ({ ...d, [key]: value }));
   };
   const isRole = draft.kind === "role";
@@ -376,11 +376,11 @@ function TemplateEditor({ slot, id, initial, missing, projects, providers, onClo
     e.preventDefault();
     e.stopPropagation();
     if ((id && !missing) || saving) return;
+    if (slot) return kept.save(() => window.nimis.createTemplate(draft), onClose).catch(showError);
     setSaving(true);
     try {
       if (review) await window.nimis.approveWorkerRole(review.id, draft);
       else await window.nimis.createTemplate(draft);
-      if (slot) forget();
       onClose();
     } catch (err) {
       showError(err);
@@ -480,9 +480,9 @@ function TemplateEditor({ slot, id, initial, missing, projects, providers, onClo
               <AutosaveStatus queue={queue} />
               <Button type="button" disabled={pending || !!errors.length} onClick={onClose}>Done</Button>
             </> : <>
-              <Button type="button" variant="outline" onClick={() => { if (slot) forget(); onClose(); }}>Cancel</Button>
+              <Button type="button" variant="outline" onClick={() => { if (slot) kept.forget(); onClose(); }}>Cancel</Button>
               {missing && <p role="alert">Deleted on another device. Create a copy to keep these edits.</p>}
-              <Button type="submit" disabled={saving || pending}>Create {draft.kind}</Button>
+              <Button type="submit" disabled={saving || kept.saving || pending}>Create {draft.kind}</Button>
             </>}
           </DialogFooter>
         </form>

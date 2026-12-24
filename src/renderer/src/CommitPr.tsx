@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { changedSince, type CommitPrEdit, type CommitPrText, forgetCommitPr, keepCommitPr, keptCommitPr, sameText } from "./commitPrEdits";
+import { changedSince, type CommitPrEdit, type CommitPrText, forgetCommitPr, keepCommitPr, keptCommitPr, openCommitPr, sameText, submitCommitPr } from "./commitPrEdits";
 import { errorText } from "./errors";
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -32,7 +32,7 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
   const [written, setWritten] = useState<CommitPrText | null>(null);
   const [stale, setStale] = useState(false);
   const [writing, setWriting] = useState(false);
-  /** The user's text that was just written over, until they change the new one. */
+  /** The user's text that was written over, to put back for as long as the dialog is open. */
   const [replaced, setReplaced] = useState<CommitPrEdit | null>(null);
   const live = useRef(true);
   const [reopened] = useState(() => !!keptCommitPr(thread.id));
@@ -53,10 +53,8 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
   useEffect(() => {
     live.current = true;
     let current = true;
-    const kept = keptCommitPr(thread.id);
-    // Text the user edited is shown again as they left it, without the utility model.
-    window.nimis.draftCommitPr(thread.id, !kept).then(
-      (d) => {
+    openCommitPr(thread.id).then(
+      ({ draft: d, kept }) => {
         if (!current) return;
         if (!kept) return showWritten(d);
         setDraft(d);
@@ -72,12 +70,13 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
 
   const edit = (change: Partial<CommitPrEdit>) => {
     if (!draft) return;
-    const next = { ...text, changes: draft.changes, ...change };
+    const next = { ...text, ...change };
+    const typed = !sameText(next, text);
+    // The checkbox says nothing about whether the text still fits the files.
+    if (typed) next.changes = draft.changes;
     setText(next);
-    // Only the checkbox: the text it could still be undone to stays.
-    if (replaced && sameText(next, text)) return;
-    setReplaced(null);
-    keepCommitPr(thread.id, next, written);
+    // Nor is it worth keeping by itself, or dropping what's kept while a stand-in shows (see writeAgain).
+    if (typed || !written || !sameText(text, written)) keepCommitPr(thread.id, next, written);
   };
 
   const writeAgain = async () => {
@@ -103,7 +102,8 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
     keepCommitPr(thread.id, replaced, null);
     showKept(replaced, draft);
     setDraft({ ...draft, note: null });
-    setReplaced(null);
+    // What they've typed since can be undone to in turn.
+    setReplaced(written && sameText(text, written) ? null : text);
   };
 
   const submit = async () => {
@@ -111,9 +111,7 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
     setRunning(true);
     setError(null);
     try {
-      const result = await window.nimis.commitAndPr(thread.id, { commitMessage: text.commitMessage, title: text.title, body: text.body, draft: text.asDraft });
-      forgetCommitPr(thread.id);
-      const { pr } = result;
+      const { pr } = await submitCommitPr(thread.id, text);
       toast.success(pr.created ? `Opened PR #${pr.number}` : `Pushed ${draft.branch} to PR #${pr.number}`, {
         action: { label: "Open", onClick: () => window.open(pr.url, "_blank", "noreferrer") },
       });
@@ -122,7 +120,10 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
       // Says what got through first (a commit before a failed push, say); trying again picks up from there.
       setError(errorText(err));
       window.nimis.draftCommitPr(thread.id, false).then(
-        (now) => setDraft((old) => old && { ...old, uncommitted: now.uncommitted, files: now.files, unpushed: now.unpushed, pr: now.pr, changes: now.changes }),
+        (now) => {
+          setDraft((old) => old && { ...old, uncommitted: now.uncommitted, files: now.files, unpushed: now.unpushed, pr: now.pr, changes: now.changes });
+          setStale((!written || !sameText(text, written)) && changedSince(text, now));
+        },
         () => {},
       );
     } finally {

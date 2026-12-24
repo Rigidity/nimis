@@ -110,7 +110,7 @@ export async function branchState(cwd: string): Promise<BranchState> {
 
 /**
  * See CommitPrDraft.changes: the checkout's files as a git tree, and any too large to put in one.
- * Committing them doesn't change it, so text kept from before a failed push still fits.
+ * Committing them doesn't change it (but for the large ones), so text kept from before a failed push still fits.
  */
 export async function changesId(cwd: string): Promise<string | null> {
   try {

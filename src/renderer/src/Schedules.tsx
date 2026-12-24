@@ -353,16 +353,11 @@ function ScheduleEditor({
   onDone: () => void;
 }) {
   // Of a saved schedule only what the user changed is kept; the rest follows the schedule.
-  const [kept, setDraft, forget] = useKeptForm(scheduleDraftKey(slot), initial, scheduleId === null);
+  const { form: kept, change: setDraft, forget, save: saveKept, saving } = useKeptForm(scheduleDraftKey(slot), initial, scheduleId === null);
   // The project can be removed while the form is kept.
-  const homeless = projects.length > 0 && kept.projectId !== NO_PROJECT && !projects.some(p => p.id === kept.projectId);
-  const draft = homeless ? { ...kept, projectId: initial.projectId, target: NEW_THREAD } : kept;
-  const [saving, setSaving] = useState(false);
+  const homeless = projects.some(p => p.id !== NO_PROJECT) && kept.projectId !== NO_PROJECT && !projects.some(p => p.id === kept.projectId);
+  const draft = homeless ? { ...kept, projectId: initial.projectId, target: initial.target, briefing: kept.briefing && initial.projectId !== NO_PROJECT } : kept;
   const set = <K extends keyof ScheduleDraft>(key: K, value: ScheduleDraft[K]) => setDraft((d) => ({ ...d, [key]: value }));
-  const close = () => {
-    forget();
-    onDone();
-  };
   const assistants = threads.filter(t => t.assistant && t.assistantId && !t.assistantDisabled && t.settledAt === null);
   const route = draft.route;
   const fixedOwner = !!(current?.creatorId && current.route);
@@ -388,16 +383,8 @@ function ScheduleEditor({
 
   const save = async () => {
     if (!input || routeError) return;
-    setSaving(true);
-    try {
-      if (scheduleId) await window.nimis.updateSchedule(scheduleId, input);
-      else await window.nimis.createSchedule(input);
-      close();
-    } catch (err) {
-      showError(err);
-    } finally {
-      setSaving(false);
-    }
+    // Sent from here even if the page is left meanwhile.
+    await saveKept(() => (scheduleId ? window.nimis.updateSchedule(scheduleId, input) : window.nimis.createSchedule(input)), onDone).catch(showError);
   };
 
   return (
@@ -527,7 +514,7 @@ function ScheduleEditor({
       </SettingRow>
       {current?.creatorId && <p className="px-4.5 pb-3 text-xs text-muted-foreground">Saving here puts future edits under your control. The creating thread can no longer manage this schedule.</p>}
       <div className="flex justify-end gap-2 border-t px-4.5 py-3">
-        <Button variant="ghost" size="sm" onClick={close}>
+        <Button variant="ghost" size="sm" onClick={() => { forget(); onDone(); }}>
           Cancel
         </Button>
         <Button size="sm" disabled={!input || !!routeError || (idle && !target) || "error" in next || saving} onClick={() => void save()}>

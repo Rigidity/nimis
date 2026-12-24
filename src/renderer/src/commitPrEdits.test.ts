@@ -1,5 +1,6 @@
-import { expect, it } from "vitest";
-import { changedSince, forgetCommitPr, keepCommitPr, keptCommitPr } from "./commitPrEdits";
+import type { CommitPrDraft, CommitPrResult } from "@shared/types";
+import { expect, it, vi } from "vitest";
+import { changedSince, forgetCommitPr, keepCommitPr, keptCommitPr, openCommitPr, submitCommitPr } from "./commitPrEdits";
 import { commitPrDraftKey, DraftStore } from "./drafts";
 
 const store = () => new DraftStore(() => undefined);
@@ -49,4 +50,34 @@ it("says the files have changed only when git could tell both times", () => {
   expect(changedSince(edit, { changes: "tree1" })).toBe(false);
   expect(changedSince(edit, { changes: null })).toBe(false);
   expect(changedSince({ ...edit, changes: null }, { changes: "tree1" })).toBe(false);
+});
+
+it("asks the utility model to write only when no edited text is kept", async () => {
+  const s = store();
+  const draft = { ...written, branch: "b", changes: "tree1" } as CommitPrDraft;
+  const api = { draftCommitPr: vi.fn(async () => draft) };
+  expect(await openCommitPr("t", api, s)).toEqual({ draft, kept: null });
+  expect(api.draftCommitPr).toHaveBeenLastCalledWith("t", true);
+  keepCommitPr("t", edit, written, s);
+  expect(await openCommitPr("t", api, s)).toEqual({ draft, kept: edit });
+  expect(api.draftCommitPr).toHaveBeenLastCalledWith("t", false);
+});
+
+it("forgets the text once it's committed and the PR is open, and not when that fails or it changed meanwhile", async () => {
+  const s = store();
+  const result = { pr: { number: 1, url: "", created: true } } as CommitPrResult;
+  const api = { commitAndPr: vi.fn(async (): Promise<CommitPrResult> => { throw new Error("rejected"); }) };
+  keepCommitPr("t", edit, written, s);
+  await expect(submitCommitPr("t", edit, api, s)).rejects.toThrow("rejected");
+  expect(keptCommitPr("t", s)).toEqual(edit);
+
+  const later = { ...edit, body: "More." };
+  api.commitAndPr.mockImplementationOnce(async () => { keepCommitPr("t", later, written, s); return result; });
+  await submitCommitPr("t", edit, api, s);
+  expect(keptCommitPr("t", s)).toEqual(later);
+
+  api.commitAndPr.mockResolvedValueOnce(result);
+  expect(await submitCommitPr("t", later, api, s)).toBe(result);
+  expect(api.commitAndPr).toHaveBeenLastCalledWith("t", { commitMessage: "Add a", title: edit.title, body: "More.", draft: true });
+  expect(keptCommitPr("t", s)).toBeNull();
 });

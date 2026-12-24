@@ -1,4 +1,4 @@
-import type { CommitPrDraft } from "@shared/types";
+import type { CommitPrDraft, CommitPrResult, NimisApi } from "@shared/types";
 import { commitPrDraftKey, type DraftStore, drafts } from "./drafts";
 
 export type CommitPrText = Pick<CommitPrDraft, "commitMessage" | "title" | "body">;
@@ -29,6 +29,21 @@ export function keepCommitPr(threadId: string, edit: CommitPrEdit, written: Comm
 
 export function forgetCommitPr(threadId: string, store: DraftStore = drafts): void {
   store.save(commitPrDraftKey(threadId), { text: "" });
+}
+
+/** Where the thread's branch stands, and its text: what the user left, or if that's nothing, what the utility model writes now. */
+export async function openCommitPr(threadId: string, api: Pick<NimisApi, "draftCommitPr"> = window.nimis, store: DraftStore = drafts): Promise<{ draft: CommitPrDraft; kept: CommitPrEdit | null }> {
+  const kept = keptCommitPr(threadId, store);
+  return { draft: await api.draftCommitPr(threadId, !kept), kept };
+}
+
+/** Commits, pushes and opens the PR, then forgets the text that was used. It stays if any of that fails. */
+export async function submitCommitPr(threadId: string, { commitMessage, title, body, asDraft }: CommitPrEdit, api: Pick<NimisApi, "commitAndPr"> = window.nimis, store: DraftStore = drafts): Promise<CommitPrResult> {
+  const sent = store.snapshot(commitPrDraftKey(threadId));
+  const result = await api.commitAndPr(threadId, { commitMessage, title, body, draft: asDraft });
+  // Unless it was changed meanwhile, in the dialog opened again.
+  if (store.snapshot(commitPrDraftKey(threadId)) === sent) forgetCommitPr(threadId, store);
+  return result;
 }
 
 /** Whether the files have changed since the text was edited, as far as git could tell. */
