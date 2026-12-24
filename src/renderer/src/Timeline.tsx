@@ -34,7 +34,7 @@ import { describeInput } from "./turnTrigger";
 import { QuotableMessage } from "./MessageRefs";
 import { quoteMessage } from "./messageQuotes";
 import { NoticeCard, ThreadNews } from "./ThreadNews";
-import { parseThreadNews } from "./parseThreadNews";
+import { threadNews } from "./parseThreadNews";
 import { SenderLine, ThreadChip, ToolThreadLine } from "./ThreadRefs";
 import { useLiveTasks, useThreadPartial } from "./state";
 import { EARLIER_ROWS, firstShownRow, rowOfMessage } from "./timelineWindow";
@@ -911,8 +911,7 @@ const ItemList = memo(function ItemList({
   function renderItem(item: Exclude<Item, { kind: "tools" }>): ReactNode {
     switch (item.kind) {
       case "user": {
-        // Watch reports are never returned to the queue, so a restored message is never one.
-        const updates = !item.attachments && !item.restored && !item.fromUser && !item.directEdit && !item.scheduled && (item.watchUpdates ?? parseThreadNews(item.text));
+        const updates = threadNews(item);
         if (updates) return <ThreadNews key={item.key} seq={item.key} at={item.at} sentAt={item.sentAt} updates={updates} text={item.text} />;
         const card = describeInput(item);
         const restored = item.restored && <div className="pb-0.5 text-muted-foreground">Returned to the queue</div>;

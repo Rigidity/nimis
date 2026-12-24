@@ -364,9 +364,9 @@ it("names each state that keeps a worker from taking a message now", async () =>
   backend["resumes"].set(threadId, {} as never);
   for (const args of [{ delivery: "steer" }, { overrideUsageStop: true }]) expect(await refusal(args)).toMatch(/^Not sent\. The worker is resuming after a restart\./);
   backend["resumes"].delete(threadId);
-  backend["settleAfterTurn"].add(threadId);
+  backend["settling"]["afterTurn"].add(threadId);
   expect(await refusal({ delivery: "steer" })).toMatch(/^Not sent\. The worker is about to settle\./);
-  backend["settleAfterTurn"].delete(threadId);
+  backend["settling"]["afterTurn"].delete(threadId);
   const tasks = vi.spyOn(backend, "hasActiveTasks").mockReturnValue(true);
   expect(await refusal({ delivery: "idleOnly" })).toMatch(/^Not sent\. The worker has background tasks running\./);
   tasks.mockRestore();

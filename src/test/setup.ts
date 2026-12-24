@@ -21,6 +21,9 @@ Object.assign(process.env, {
   SHELL: "/bin/sh",
 });
 
+// The user's own Claude Code sessions, which Nimis can list and copy, stay out of tests (see claudeSessions.ts).
+process.env.CLAUDE_CONFIG_DIR = tempDir();
+
 // Run each test file from a temporary folder, so a relative path in a test can never write into
 // the repository (or the user's real .git) the tests are run from.
 process.chdir(tempDir());

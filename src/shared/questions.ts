@@ -88,7 +88,7 @@ export function checkAnswers(input: unknown, answers: unknown): QuestionAnswers 
   return checked;
 }
 
-/** The message Claude gets when a thread watching its thread dismisses its questions (see Backend.answerForThread). */
+/** The message Claude gets when a thread watching its thread dismisses its questions (see Approvals.answerForThread). */
 export const DISMISSED_BY_THREAD = "The thread watching yours dismissed your questions without answering them. Carry on as best you can, or ask the user in your reply.";
 
 /** The message Claude gets when the user dismisses its questions without answering them. */

@@ -19,8 +19,8 @@ export const threadDraftKey = (threadId: string) => `thread:${threadId}`;
 export const replyDraftKey = (threadId: string) => `reply:${threadDraftKey(threadId)}`;
 /** The draft key for a thread's side chat. */
 export const sideDraftKey = (threadId: string) => `side:${threadId}`;
-/** The draft key for the new-thread page of a project or a particular Beads task. */
-export const newThreadDraftKey = (projectId: string, beadId?: string) => `new:${projectId}` + (beadId ? ":" + beadId : "");
+/** The draft key for the new-thread page of a project, or of a particular Beads task or GitHub issue ("owner/repo#12"). */
+export const newThreadDraftKey = (projectId: string, task?: string) => `new:${projectId}` + (task ? ":" + task : "");
 /** The draft key for the prompt of a fork of `threadId` after the reply at `seq`. */
 export const forkDraftKey = (threadId: string, seq: number) => `fork:${threadId}:${seq}`;
 

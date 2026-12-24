@@ -527,6 +527,25 @@ it("previews standalone reasoning only when intermediate text is visible", () =>
   }
 });
 
+it("offers project tasks for this computer's projects only", async () => {
+  const { TooltipProvider } = await import("./components/ui/tooltip");
+  const { MacRows } = await import("./App");
+  const rows = (githubRepo: string | null, host?: DesktopState) => {
+    const project = { id: "repo", name: "clone", path: "/work/clone", githubRepo } as Project;
+    // Pinned, so its row isn't folded away for having no threads.
+    const props = { mac: "mac", host, source: [project], rows: [], tasks: {}, layout: { flags: { "mac/pin/repo": true }, orders: {}, flag() {}, order() {} },
+      focused: false, recentFirst: false, setRenamingId() {}, setView() {}, open() {}, newThread() {},
+      openThreadId: null, settings: null, openApps: null, titling: new Set<string>(), renamingId: null } as unknown as Parameters<typeof MacRows>[0];
+    return renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(MacRows, props) }));
+  };
+  expect(rows("octo/demo")).toContain("Project tasks");
+  expect(rows(null)).toContain("Project settings");
+  expect(rows(null)).not.toContain("Project tasks");
+  const linked = rows("octo/demo", { online: true, directory: { control: true } } as DesktopState);
+  expect(linked).toContain("clone");
+  expect(linked).not.toContain("Project tasks");
+});
+
 it("renders the shared sidebar rows with the owning Mac's status and access", async () => {
   const { TooltipProvider } = await import("./components/ui/tooltip");
   const { MacRows } = await import("./App");

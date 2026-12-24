@@ -399,7 +399,7 @@ export function ThreadStorageDialog({
                     : thread.projectId === NO_PROJECT
                       ? "Its folder is excluded from this total. Saved files remain after deletion."
                     : thread.workspace === "local"
-                      ? "Runs in the project's own folder, which isn't counted"
+                      ? "Has no worktree of its own. The folder it runs in isn't counted"
                       : "None: it was removed"}
                 </div>
               </dt>

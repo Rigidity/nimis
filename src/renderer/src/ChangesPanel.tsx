@@ -237,7 +237,7 @@ export function ChangesPanel({
         ? isSettingUp(thread.status)
           ? "Setting up the worktree…"
           : thread.workspace === "local"
-            ? "Project folder unavailable"
+            ? "Folder unavailable"
             : "Worktree unavailable"
         : filter || only
           ? "No matching files"

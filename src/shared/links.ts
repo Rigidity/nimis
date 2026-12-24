@@ -32,6 +32,9 @@ export function parseGitHubRef(ref: string): { repo: string; number: number } | 
   return m ? { repo: m[1], number: Number(m[2]) } : null;
 }
 
+/** Where a GitHub issue's ref, "owner/repo#12", opens. */
+export const issueUrl = (ref: string) => `https://github.com/${ref.replace("#", "/issues/")}`;
+
 export function githubLink(repo: string, kind: "github-issue" | "github-pr", n: number | string) {
   return { kind, ref: `${repo}#${n}`, url: `https://github.com/${repo}/${kind === "github-pr" ? "pull" : "issues"}/${n}` };
 }

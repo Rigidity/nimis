@@ -38,9 +38,11 @@ async function inspectChanges(backend: Backend, id: string, selection?: Selectio
   const project = backend.listProjects().find((p) => p.id === thread?.projectId);
   if (!cwd || !project || project.assistant || !(await lstat(cwd)).isDirectory())
     throw new InspectionError("Inspection unavailable. Choose a thread in a registered repository.");
+  // A local thread's folder can be a worktree too, if its session was imported from one (see sessionImport.ts).
+  const linked = async () => (await lstat(join(cwd, ".git"))).isFile();
   if (thread.workspace === "worktree"
-    ? cwd !== thread.worktreePath || !(await lstat(join(cwd, ".git"))).isFile()
-    : cwd !== project.path) throw new InspectionError("Inspection unavailable. Thread checkout changed.");
+    ? cwd !== thread.worktreePath || !(await linked())
+    : cwd !== project.path && !(await linked())) throw new InspectionError("Inspection unavailable. Thread checkout changed.");
 
   async function git(dir: string, ...args: string[]) {
     const { stdout } = await execute(command("git"), [

@@ -744,6 +744,20 @@ it("shows a rollback to an older Nimis as a new session", async () => {
   expect((await read()).slice(-2).map((e) => e.event)).toEqual([{ kind: "new-session", provider: "claude", model: null }, { kind: "new-session", provider: "codex", model: "gpt-6-luna" }]);
 });
 
+it("shows an imported session to an older Nimis as plain messages", async () => {
+  const { x, y, a } = await setup(true);
+  const { id } = await a.backend.createThread({ projectId: a.project.id, prompt: "first", workspace: "local" });
+  const { call } = await share(x, y, "control");
+  a.store.appendEvent(id, { kind: "imported", message: { kind: "user", text: "Water the ferns" } });
+  a.store.appendEvent(id, { kind: "import-end", provider: "claude" });
+  const read = async () => (await call({ kind: "read", id, after: 0 })).events!;
+  const peer = [...(x as unknown as { peers: Map<string, { features: string[] }> }).peers.values()][0];
+  expect(peer.features).toContain("import-events/1");
+  expect(await read()).toEqual(a.backend.getEvents(id));
+  peer.features = peer.features.filter((f) => f !== "import-events/1");
+  expect((await read()).slice(-2).map((e) => e.event)).toEqual([{ kind: "user", text: "Water the ferns" }, { kind: "new-session", provider: "claude", model: null }]);
+});
+
 it("doesn't roll back a linked desktop's thread, and says where it is", async () => {
   const { x, a, b } = await setup();
   const { id } = await b.backend.createThread({ projectId: b.project.id, prompt: "first", workspace: "local" });

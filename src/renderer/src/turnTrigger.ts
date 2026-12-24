@@ -16,6 +16,8 @@ export interface InputOrigin {
   fromNimis?: true;
   delegatedBy?: string;
   restored?: true;
+  /** From an imported session, so nothing in it is taken for Nimis's or another thread's. */
+  imported?: true;
 }
 
 export type InputDisplay =
@@ -27,7 +29,7 @@ export type InputDisplay =
 /** How a message that started a turn shows: null for ordinary unattributed bubbles. */
 export function describeInput(input: InputOrigin): InputDisplay | null {
   const restored = input.restored ? { kind: "restored" as const, heading: "Restored message", body: input.text } : null;
-  if (input.fromUser || input.directEdit) return restored;
+  if (input.fromUser || input.directEdit || input.imported) return restored;
   const sent = parseSenderNote(input.text);
   const body = sent?.text ?? input.text;
   if (input.scheduled) {

@@ -1,5 +1,6 @@
 import { watchNoteLines } from "@shared/watchNote";
-import { parseWatchLine, type WorkerUpdate } from "@shared/watchUpdate";
+import { parseWatchLine, type WatchDisplay, type WorkerUpdate } from "@shared/watchUpdate";
+import type { InputOrigin } from "./turnTrigger";
 
 export type ThreadUpdate = (WorkerUpdate & { goal?: false }) | (Omit<WorkerUpdate, "id"> & {
   goal: true;
@@ -79,4 +80,10 @@ export function groupThreadUpdates(updates: ThreadUpdate[]) {
     }
   }
   return { urgent, visible: [...urgent, ...rows.slice(0, 3)], rest: rows.slice(3) };
+}
+
+/** The news in a message Nimis sent, or null for anyone else's. Watch reports are never returned to the queue, so a restored message is never one. */
+export function threadNews(input: InputOrigin & { attachments?: unknown[]; watchUpdates?: WatchDisplay[] }): (ThreadUpdate | WatchDisplay)[] | null {
+  if (input.attachments || input.restored || input.fromUser || input.directEdit || input.scheduled || input.imported) return null;
+  return input.watchUpdates ?? parseThreadNews(input.text);
 }
