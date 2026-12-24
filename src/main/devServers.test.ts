@@ -1,11 +1,12 @@
 // Finding the ports a thread's commands listen on (see devServers.ts): lsof's output, the watch, and
 // the backend showing them on the thread, with a fake process table and port lister.
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Thread } from "@shared/types";
 import { FakeProcesses, processRow } from "../test/fakeProcesses";
 import { makeProject, waitFor } from "../test/helpers";
-import { DevServerWatch, lsofPorts, parseLsof } from "./devServers";
+import { ACTIVE_FOR_MS, DEV_SERVER_POLL_MS, DevServerWatch, IDLE_POLL_MS, lsofPorts, parseLsof } from "./devServers";
+import { createHandlers } from "./api";
 import type { RunnerHooks } from "./runner";
 import { SessionProcesses } from "./sessionProcesses";
 
@@ -129,6 +130,52 @@ describe("DevServerWatch stopping", () => {
     expect(warnings).toHaveLength(1);
   });
 
+  it("looks less often while every session is idle, and at the usual pace again once one works or it's woken", async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    let looks = 0;
+    let working = true;
+    const watch = new DevServerWatch({ threadProcesses: async () => (looks++, new Map()) }, async () => new Map(), () => {}, undefined, () => working);
+    /** How many times it looks in `ms`. */
+    const during = async (ms: number) => {
+      const before = looks;
+      await vi.advanceTimersByTimeAsync(ms);
+      return looks - before;
+    };
+    const usual = 60_000 / DEV_SERVER_POLL_MS;
+    try {
+      watch.wake(); // Not started yet.
+      expect(looks).toBe(0);
+      watch.start();
+      expect(await during(60_000)).toBe(usual);
+      working = false;
+      // A server started as the turn ended is still noticed as soon as before.
+      expect(await during(ACTIVE_FOR_MS - DEV_SERVER_POLL_MS)).toBe(usual - 1);
+      expect(await during(10 * IDLE_POLL_MS)).toBe(10);
+      working = true;
+      expect(await during(DEV_SERVER_POLL_MS)).toBe(1);
+      expect(await during(60_000)).toBe(usual);
+      working = false;
+      await during(ACTIVE_FOR_MS + IDLE_POLL_MS);
+      const before = looks;
+      watch.wake();
+      expect(looks).toBe(before + 1);
+      // Woken again and again, as by a run of tool calls, it looks no more often than usual.
+      for (let i = 0; i < 300; i++) {
+        await vi.advanceTimersByTimeAsync(100);
+        watch.wake();
+      }
+      expect(looks - before).toBeLessThanOrEqual(1 + 30_000 / DEV_SERVER_POLL_MS);
+      expect(await during(30_000)).toBe(30_000 / DEV_SERVER_POLL_MS);
+      watch.stop();
+      await vi.advanceTimersByTimeAsync(DEV_SERVER_POLL_MS);
+      watch.wake();
+      expect(await during(60_000)).toBe(0);
+    } finally {
+      watch.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("doesn't poll by itself with an interval of 0", () => {
     const watch = new DevServerWatch({ threadProcesses: async () => { throw new Error("polled"); } }, async () => new Map(), () => {}, 0);
     watch.start();
@@ -177,6 +224,54 @@ describe("a thread's listening ports", () => {
     await waitFor(() => t.backend.getThread(thread.id)?.listeningPorts === undefined, "the port to go");
     expect(updates.at(-1)?.listeningPorts).toBeUndefined();
   });
+});
+
+it("looks at the usual pace for turns, background work and sub-agents, and when a server may have changed or its ports are about to be seen", async () => {
+  const t = await makeProject({ fake: { timeScale: 0.1 } });
+  onTestFinished(async () => {
+    await t.backend.shutdown();
+    await t.backend.turnsRecorded();
+  });
+  const watch = t.backend["devServers"];
+  const working = () => (watch as unknown as { working: () => boolean }).working();
+  const wake = vi.spyOn(watch, "wake");
+  /** How often `act` wakes the watch. */
+  const wakes = async (act: () => unknown) => {
+    wake.mockClear();
+    await act();
+    return wake.mock.calls.length;
+  };
+  expect(working()).toBe(false);
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "background", workspace: "local", permissionMode: "bypassPermissions" });
+  await waitFor(working, "the turn");
+  // The turn ends while its command still runs.
+  await waitFor(() => !t.backend["inTurn"](id) && t.backend["hasActiveTasks"](id), "the background command");
+  // It could be a dev server, which can run for days.
+  expect(working()).toBe(false);
+  // Its report starts a turn of its own.
+  await waitFor(working, "the report's turn");
+  await waitFor(() => !working() && !t.backend["hasActiveTasks"](id), "everything to end");
+
+  const event = (event: object) => t.backend["onAgentEvent"](id, { type: "record", event } as never);
+  const task = (type: string, change: object) => event({ kind: "task", taskId: type, type, ambient: true, ...change });
+  // A sub-agent Codex left working after the turn doesn't count as activity, but it can start a server.
+  expect(await wakes(() => task("agent", { change: "started" }))).toBe(1);
+  expect(working()).toBe(true);
+  expect(await wakes(() => task("agent", { change: "ended", status: "completed" }))).toBe(1);
+  // Stopping a server left running takes its port away.
+  task("command", { change: "started" });
+  expect(working()).toBe(false);
+  expect(await wakes(() => task("command", { change: "ended", status: "stopped" }))).toBe(1);
+
+  // A turn can be over before the next look, and a tool call can start a server.
+  expect(await wakes(() => event({ kind: "tool-results", results: [] }))).toBe(1);
+  expect(await wakes(() => event({ kind: "turn-end", ok: true, durationMs: 1, turns: 1, sessionCostUsd: 0, turnCostUsd: 0, answers: [] }))).toBeGreaterThan(0);
+  const handlers = createHandlers(t.backend, {} as never);
+  expect(await wakes(() => handlers.getEvents(id))).toBe(1);
+  expect(await wakes(() => handlers.previewProviderSwitch(id, "codex"))).toBe(1);
+  expect(await wakes(() => handlers.previewRollback(id, 1))).toBe(1);
+  expect(await wakes(() => handlers.getBuildOutput())).toBe(1);
+  expect(await wakes(() => t.backend["stopRunner"](id))).toBeGreaterThan(0);
 });
 
 describe("lsofPorts", () => {

@@ -1320,7 +1320,8 @@ export class Backend {
       projects: () => this.listProjects(),
       add: (path) => this.addProject(path),
     }, options.clones);
-    this.devServers = new DevServerWatch(this.processes, options.listPorts ?? lsofPorts, (id) => this.emitThread(id), options.devServerPollMs);
+    this.devServers = new DevServerWatch(this.processes, options.listPorts ?? lsofPorts, (id) => this.emitThread(id), options.devServerPollMs,
+      () => [...this.runners.keys()].some((id) => this.inTurn(id) || this.agentsWorking(id)));
     this.devServers.start();
     // Before anything is resumed (see recoverWork): two sessions must never work in one thread at once.
     this.leftovers = this.processes.sweep().catch((err) => {
@@ -3604,7 +3605,9 @@ export class Backend {
     return runner === this.runners.get(threadId) ? commands ?? [] : [];
   }
 
+  /** A thread's whole conversation, for a window opening it. */
   getEvents(threadId: string): StoredEvent[] {
+    this.devServers.wake(); // Its header shows its ports.
     return this.store.listEvents(threadId);
   }
 
@@ -4543,7 +4546,18 @@ export class Backend {
     return { provider, model, effort };
   }
 
+  previewRollback(...args: Parameters<Rollbacks["preview"]>): ReturnType<Rollbacks["preview"]> {
+    this.devServers.wake(); // It warns about running servers.
+    return this.rollbacks.preview(...args);
+  }
+
+  getBuildOutput(refresh?: boolean): ReturnType<BuildOutput["report"]> {
+    this.devServers.wake(); // It says which threads have a server running.
+    return this.buildOutput.report(refresh);
+  }
+
   previewProviderSwitch(threadId: string, provider: ProviderId): ProviderSwitchPreview {
+    this.devServers.wake(); // It warns about running servers.
     const thread = this.mustThread(threadId);
     const { model } = this.switchTarget(thread, { provider });
     return { model, blocked: this.switchBlocked(thread, provider) };
@@ -6650,7 +6664,10 @@ export class Backend {
       }
     }
     // A tool call (the thread's own or a sub-agent's) may have changed files, and so may a turn.
-    if (record.kind === "tool-results" || record.kind === "turn-end") this.changes.schedule(threadId);
+    if (record.kind === "tool-results" || record.kind === "turn-end") {
+      this.changes.schedule(threadId);
+      this.devServers.wake();
+    }
     if (record.kind === "turn-end") {
       // A turn stopped to send a message now isn't a success, though Codex can report it as ok.
       if (record.ok && lifts(this.queuePaused.get(threadId)) && !this.lastTurnStopped.has(threadId)) {
@@ -6975,6 +6992,7 @@ export class Backend {
     const now = liveTasks(tasks);
     const was = liveTasks(before ?? null);
     const changed = now.taskIds.length !== was.taskIds.length || now.taskIds.some((id) => !before?.has(id));
+    if (changed) this.devServers.wake();
     if (changed || now.subagents !== was.subagents || now.otherTasks !== was.otherTasks) this.emit({ type: "tasks-changed", threadId, ...now });
     if (anyActive(before) && !anyActive(tasks)) {
       this.backgroundWorkEnded(threadId, reported);
@@ -6982,6 +7000,14 @@ export class Backend {
     }
     // A build the slot was kept for may have ended while other tasks (a dev server) carry on.
     this.freeSlotsIfDone(threadId);
+  }
+
+  /**
+   * Whether sub-agents or the like work on after the thread's turn: Codex's too, which don't count as activity.
+   * A command left running, such as a dev server, doesn't.
+   */
+  private agentsWorking(threadId: string): boolean {
+    return [...(this.tasks.get(threadId)?.values() ?? [])].some((t) => t.subagent || (t.active && t.type !== "command"));
   }
 
   /** Whether the thread's session is running tasks that count as activity (see Task.active). */
@@ -10440,6 +10466,7 @@ export class Backend {
     // A message being sent now stays queued; whatever ended the session says what the queue does next.
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
     this.runners.delete(threadId);
+    this.devServers.wake(); // Its servers stop with it.
     // A replacement session must not inherit the previous runner's pending change.
     if (this.changingPermissions.delete(threadId)) this.emitThread(threadId);
     // Whatever the session ran ended with it.

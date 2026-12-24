@@ -3,7 +3,8 @@
 //
 // While any session is running, every few seconds this looks at what each thread's session process
 // runs (see SessionProcesses.threadProcesses), background commands included, and asks lsof which of
-// those processes listen on TCP. A port goes away when its process stops or the session ends.
+// those processes listen on TCP. A port goes away when its process stops or the session ends. Once
+// every session is idle it looks less often, until one works again or the user opens a thread.
 //
 // Kept free of Electron and the backend, so it can be tested with a fake port lister.
 
@@ -12,6 +13,10 @@ import { LSOF, lsofMissing, procListeningPorts } from "./procFs";
 
 /** How often the ports are looked at while a session runs. */
 export const DEV_SERVER_POLL_MS = 3_000;
+/** How often once every session has been idle for ACTIVE_FOR_MS. */
+export const IDLE_POLL_MS = 30_000;
+/** How long after the last work, or after `wake`, it keeps the usual pace: a server can take a while to start listening. */
+export const ACTIVE_FOR_MS = 60_000;
 
 /** Which of the given processes listen on TCP, and on what ports. Tests pass a fake. */
 export type PortLister = (pids: number[]) => Promise<Map<number, number[]>>;
@@ -70,12 +75,17 @@ export class DevServerWatch {
   private polling: Promise<void> | null = null;
   private warned = false;
   private stopped = false;
+  /** By performance.now(), which setting the clock doesn't change. */
+  private lookedAt = -Infinity;
+  private activeAt = -Infinity;
 
+  /** `working` says whether any session is working now. */
   constructor(
     private source: ThreadProcessSource,
     private listPorts: PortLister,
     private changed: (threadId: string) => void,
     private intervalMs = DEV_SERVER_POLL_MS,
+    private working: () => boolean = () => true,
   ) {}
 
   /** The thread's listening ports, lowest first, if any. */
@@ -83,11 +93,21 @@ export class DevServerWatch {
     return this.ports.get(threadId);
   }
 
-  /** Looks every `intervalMs`; with 0, only when poll is called. */
+  /** Looks every `intervalMs`, or less often while every session is idle; with 0, only when poll is called. */
   start(): void {
     if (this.timer || !this.intervalMs) return;
-    this.timer = setInterval(() => void this.poll(), this.intervalMs);
+    this.timer = setInterval(() => {
+      if (this.working()) this.activeAt = performance.now();
+      if (performance.now() - this.activeAt < ACTIVE_FOR_MS || performance.now() - this.lookedAt >= IDLE_POLL_MS) void this.poll();
+    }, this.intervalMs);
     this.timer.unref?.();
+  }
+
+  /** Something may have started or stopped a server, or the user is about to see the ports: looks now, and at the usual pace for a while. */
+  wake(): void {
+    if (!this.timer) return;
+    this.activeAt = performance.now();
+    if (performance.now() - this.lookedAt >= this.intervalMs) void this.poll();
   }
 
   /** Stops looking; a look in progress reports nothing more. */
@@ -103,6 +123,7 @@ export class DevServerWatch {
   }
 
   private async pollOnce(): Promise<void> {
+    this.lookedAt = performance.now();
     let next = new Map<string, number[]>();
     try {
       const byThread = await this.source.threadProcesses();
