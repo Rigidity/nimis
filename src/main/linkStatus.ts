@@ -428,7 +428,6 @@ export class LinkStatus {
       }
     }
     const refreshed = new Set<string>();
-    const alerts = new Map(this.heldConflictAlerts);
     const conflicts: [Thread, ThreadLink][] = [];
     const answers = new Map<string, GitHubAnswer>();
     const changed = (this.changedDuringCheck = new Set());
@@ -442,6 +441,8 @@ export class LinkStatus {
       this.changedDuringCheck = null;
     }
     if (this.host.quitting()) return;
+    // Copied only now: resuming a queue while GitHub was asked can have added one (see keepUntold).
+    const alerts = new Map(this.heldConflictAlerts);
     // Fresh only when every repository answered: offline, an error or a back-off leaves it as it was.
     if (!only && !linkedOnly && answers.size === asks.size) this.linksCheckedAt = this.host.now();
 
