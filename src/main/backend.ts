@@ -7937,11 +7937,10 @@ export class Backend {
       // A schedule still writes to it: it's settled between runs, not done with.
       if (this.scheduler.needsThread(thread.id) || this.desktops.scheduleDependsOn(thread.id, "needed")) continue;
       // The user still meant to send them, and they exist nowhere else.
-      const blocked = this.store.listQueue(thread.id).length ? CLEANUP_QUEUED : null;
-      if (blocked !== thread.cleanupBlocked && (blocked || thread.cleanupBlocked === CLEANUP_QUEUED)) {
-        this.update(thread.id, { cleanupBlocked: blocked, updatedAt: thread.updatedAt });
+      if (this.store.listQueue(thread.id).length) {
+        if (thread.cleanupBlocked !== CLEANUP_QUEUED) this.update(thread.id, { cleanupBlocked: CLEANUP_QUEUED, updatedAt: thread.updatedAt });
+        continue;
       }
-      if (blocked) continue;
       const tried = this.cleanupTried.get(thread.id);
       if (tried !== undefined && now - tried < CLEANUP_RETRY_MS) continue;
       this.cleanupTried.set(thread.id, now);
