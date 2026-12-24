@@ -77,6 +77,23 @@ describe("attention", () => {
     expect(t.thread(thread.id)!.attentionAt).toBeNull();
   });
 
+  it.each(["taken back", "snoozed for longer"])("forgets a result that came during a snooze once the thread is settled, but not when only the snooze's time changes (%s)", async (then) => {
+    const t = await makeProject({ backend: { sweepIntervalMs: 0, snoozeTimer: false } });
+    const thread = await local(t, "slow one");
+    await waitFor(() => t.statusOf(thread.id) === "running", "the turn");
+    t.backend.snoozeThread(thread.id, 60);
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn to finish");
+    await new Promise((r) => setTimeout(r, 50));
+    if (then === "taken back") {
+      await t.backend.settleThread(thread.id);
+      t.backend.unsettleThread(thread.id);
+    }
+    t.backend.snoozeThread(thread.id, 120);
+    t.backend.unsnoozeThread(thread.id);
+    expect(alerts(t, thread.id)).toEqual(then === "taken back" ? [] : ["finished"]);
+    expect(needsAttention(t.thread(thread.id)!)).toBe(then !== "taken back");
+  });
+
   it("a snoozed thread doesn't count as waiting on the user, even with something unseen", async () => {
     const t = await makeProject({ backend: { sweepIntervalMs: 0, snoozeTimer: false } });
     const thread = await local(t, "hello");

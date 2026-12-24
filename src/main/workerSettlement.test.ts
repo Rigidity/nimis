@@ -138,6 +138,54 @@ it("rechecks the worker after Git returns, even if a follow-up has already finis
   expect(t.current().settledAt).toBeNull();
 });
 
+it.each([
+  ["worker", "review"], ["lead", "review"], ["worker", "report"], ["lead", "report"], ["worker", "Git check"], ["lead", "Git check"],
+] as const)("doesn't complete the worker while the %s's permissions are changing at the %s", async (who, when) => {
+  const t = await setup();
+  let allow!: (ok: boolean) => void;
+  const probe = vi.spyOn(git, "unchangedWorker").mockReturnValueOnce(new Promise<boolean>(resolve => { allow = resolve; }));
+  onTestFinished(() => probe.mockRestore());
+  // The change would widen what's allowed, so the stored mode stays within the lead's until it's confirmed.
+  const [id, runner] = who === "lead" ? [t.id, t.runners[0]] : [t.threadId, t.runners[1]];
+  for (const thread of [t.id, t.threadId]) t.store.updateThread(thread, { permissionMode: "auto" });
+  let refuse!: () => void;
+  vi.spyOn(runner, "setPermissionMode").mockReturnValueOnce(new Promise((_, reject) => { refuse = () => reject(new Error("refused")); }));
+  const change = () => {
+    const changing = t.backend.setPermissionMode(id, "bypassPermissions").catch((err: Error) => err.message);
+    return async () => {
+      refuse();
+      expect(await changing).toBe("refused");
+      expect(t.thread(id)!.permissionMode).toBe("auto");
+    };
+  };
+
+  t.backend.sendMessage(t.id, "slow report");
+  const token = await t.inspect();
+  if (when === "review") {
+    const end = change();
+    expect((await t.confirm(token)).isError).toBe(true);
+    await end();
+    // Nothing else stood in the way.
+    expect((await t.confirm(token)).isError).toBeUndefined();
+    return;
+  }
+  expect((await t.confirm(token)).isError).toBeUndefined();
+  if (when === "report") {
+    const end = change();
+    await waitFor(() => t.results(t.id).length === 2, "report");
+    await new Promise(resolve => setImmediate(resolve));
+    expect(probe).not.toHaveBeenCalled();
+    await end();
+  } else {
+    await waitFor(() => probe.mock.calls.length > 0, "Git check");
+    const end = change();
+    allow(true);
+    await new Promise(resolve => setImmediate(resolve));
+    await end();
+  }
+  expect(t.current().settledAt).toBeNull();
+});
+
 it.each([true, false])("requires the active parent and rechecks the worker ceiling (ordinary %s)", async ordinary => {
   const t = await setup(false, ordinary);
   const other = ordinary ? await t.backend.createAssistant({ permissionMode: "auto" })
