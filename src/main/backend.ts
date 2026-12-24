@@ -2048,7 +2048,7 @@ export class Backend {
     );
     const worktrees = await listWorktrees(project.path);
     const leftovers = worktrees.flatMap((w) => (w.branch && ourWorktree(w) && !others.has(w.branch) && !others.has(realPath(w.path)) ? [{ path: w.path, branch: w.branch }] : []));
-    const kept = (branch: string) => new Error(`the branch ${branch} it had started creating has commits of its own, so it was kept.`);
+    const kept = (branch: string) => new Error(`the branch ${branch} it had started creating may have commits of its own or be checked out elsewhere, so it was kept.`);
     for (const w of leftovers) {
       if (usedByOthers(w.path, null, this.protectedPaths())) continue;
       let branchKept: boolean;
@@ -7983,7 +7983,7 @@ export class Backend {
 
   /**
    * Stops the thread's session and removes its worktree (if `remove` names one) and then its branch,
-   * unless the branch has unmerged commits; resolves with whether the branch was kept. Refuses, with a
+   * unless the branch has unmerged commits or is checked out elsewhere; resolves with whether the branch was kept. Refuses, with a
    * ThreadKeptError, if removing it would lose work: before stopping anything, so a removal that can't
    * happen leaves the session running, and again once it has stopped. If git gets partway, the thread
    * is left in error without a worktree, saying which files are left, so cleanup leaves it alone.
@@ -8333,7 +8333,7 @@ export class Backend {
 
   /**
    * Removes a settled thread's worktree, keeping the thread (settled, with its history) and its branch
-   * if it has unmerged commits. Refuses if that would lose work, as Delete does. Meanwhile the thread
+   * if it has unmerged commits or is checked out elsewhere. Refuses if that would lose work, as Delete does. Meanwhile the thread
    * counts as being deleted, so nothing can start a session in the worktree; a Delete waits for it.
    */
   private removeSettledWorktree(threadId: string, project: Project): Promise<{ keptBranch: string | null }> {

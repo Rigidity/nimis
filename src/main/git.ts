@@ -739,7 +739,7 @@ export async function deleteBranch(repo: string, branch: string | null, startedA
       await remove(flag);
       return { branchKept: false };
     } catch {
-      // Has commits of its own there.
+      // Has commits that aren't there, or git won't delete it.
     }
   }
   if (startedAt && (await unused(repo, branch, startedAt)) && (await remove("-D").then(() => true, () => false))) return { branchKept: false };

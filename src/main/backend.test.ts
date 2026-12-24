@@ -1926,7 +1926,7 @@ describe("setting up again after a restart", () => {
     const second = await makeBackend(t.dir);
     await second.backend.resumeInterrupted();
     await waitFor(() => second.statusOf(ID) === "error", "setting up again to fail");
-    expect(second.backend.getEvents(ID).at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/the branch test\/old-name-c0ffee it had started creating has commits of its own, so it was kept/) });
+    expect(second.backend.getEvents(ID).at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/the branch test\/old-name-c0ffee it had started creating may have commits of its own or be checked out elsewhere, so it was kept/) });
     // The clean folder went; the commits are safe on the branch, and the log says both.
     expect(sh(t.repo, "branch", "--list", "test/old-name-c0ffee")).toContain("test/old-name-c0ffee");
     expect(setupLines(second, ID)).toContain(`Removed the unfinished worktree ${realpathSync(t.worktrees)}/old-name-c0ffee.`);
