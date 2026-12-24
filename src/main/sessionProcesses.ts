@@ -416,6 +416,16 @@ export class SessionProcesses {
   }
 
   /**
+   * Whether a shell that Claude Code or Codex runs commands in is running in the thread's session, or could
+   * be: its process wasn't recorded or found. Not sh, which Claude Code runs a helper of its own in.
+   */
+  async mayRunShell(threadId: string): Promise<boolean> {
+    const rows = await this.snapshot(threadId);
+    const found = rows.some((row) => this.live.get(row.pid)?.threadId === threadId);
+    return !found || rows.some((row) => !this.live.has(row.pid) && /(^|[/-])(zsh|bash)$/.test(row.command));
+  }
+
+  /**
    * What this start's sessions, or only one thread's, are running now. stopAll needs it from before the
    * sessions are told to stop, since what they started is only found through them while they still run.
    */

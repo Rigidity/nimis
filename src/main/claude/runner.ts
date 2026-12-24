@@ -255,6 +255,8 @@ export class ClaudeRunner implements AgentRunner {
   private queue = new MessageQueue();
   private q: Query;
   private stopped = false;
+  /** Set by a turn's end, when Claude Code says no background work or scheduled wakeup is left. */
+  canClose = false;
   private exited: Promise<void>;
   /** The end of what Claude Code wrote to stderr, for the error if it exits with one. */
   private stderr: StderrTail = { tail: "" };
@@ -290,6 +292,14 @@ export class ClaudeRunner implements AgentRunner {
         forwardSubagentText: true,
         // Subagents share the MCP server. Bypass and allow rules can skip canUseTool.
         hooks: {
+          // A turn that's interrupted or fails ends without this.
+          Stop: [{
+            hooks: [async input => {
+              // Versions that don't say leave these out.
+              if (input.hook_event_name === "Stop") this.canClose = input.background_tasks?.length === 0 && input.session_crons?.length === 0;
+              return {};
+            }],
+          }],
           PreToolUse: [{
             matcher: `^mcp__nimis__(${TURN_BOUND_TOOLS.join("|")}|create_schedule|update_schedule|change_settings|change_theme)$`,
             hooks: [async input => {
@@ -363,6 +373,7 @@ export class ClaudeRunner implements AgentRunner {
   }
 
   send(input: AgentInput, uuid: string, priority?: "next"): void {
+    this.canClose = false;
     this.sent.set(uuid, { taken: false, steered: priority === "next" });
     this.queue.push({
       type: "user",
@@ -374,6 +385,7 @@ export class ClaudeRunner implements AgentRunner {
   }
 
   async interrupt(options: InterruptOptions = {}): Promise<void> {
+    this.canClose = false;
     // An interrupt can overtake a message still on its way (while Claude Code starts, for one), which
     // would then run as if nothing had stopped it. It's interrupted again once it arrives.
     for (const message of this.sent.values()) {

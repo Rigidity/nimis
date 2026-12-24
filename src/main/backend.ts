@@ -212,7 +212,7 @@ import { PrFollowUps, type PrFollowUpsHost, routinePrReply } from "./prFollowUps
 import { WatchDelivery, type WatchDeliveryHost, watchFields, type WatchItem } from "./watchDelivery";
 import { Watching, type WatchingHost } from "./watching";
 import { ChangeTracker } from "./changes";
-import type { AttentionReason, BranchPr, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, PresetUpdate, PrivateThreads, PrStatus, ProviderStatus, ProviderSwitch, ProviderSwitchPreview, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, TurnChanges, WorktreeSize } from "@shared/types";
+import type { AttentionReason, BranchPr, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, PresetUpdate, PrivateThreads, PrStatus, ProviderCommand, ProviderStatus, ProviderSwitch, ProviderSwitchPreview, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, TurnChanges, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
 import { watcherForm } from "@shared/elicitation";
 import { type AgentEvent, type AgentRecord, type AgentRunner, deferredRunner, type PlanUsageReport, type RunnerFactory, type RunnerHooks, type TranscriptReader } from "./runner";
@@ -227,6 +227,7 @@ import type { WatchInputs } from "./pairedAgents";
 import type { RelaunchTarget, Relauncher } from "./relaunch";
 import { SessionImports } from "./sessionImport";
 import { type ProcessSystem, type SessionRecord, SessionProcesses, type SweepResult } from "./sessionProcesses";
+import { hasSavedJobs, IdleSessions } from "./idleSessions";
 import { DevServerWatch, lsofPorts, type PortLister } from "./devServers";
 import { commandOf, coveredInputs, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { SlotQueue, SLOTS_RESUME_NOTE } from "./slots";
@@ -498,6 +499,8 @@ export interface BackendOptions {
   readTranscript?: TranscriptReader;
   /** Whether Claude Code has deleted a session (see claudeSessionGone). */
   sessionGone?: (sessionId: string) => boolean;
+  /** Overrides IDLE_CLOSE_MS. */
+  idleCloseMs?: number;
   /** How long to wait before trying again to save that a session ended. */
   exitRetryMs?: number;
   /** Copies part of a session for a rollback (see forkSessionAt); the sandbox and tests copy the fake agent's. */
@@ -1129,6 +1132,14 @@ export class Backend {
   private processes: SessionProcesses;
   /** The ports each thread's commands listen on (see devServers.ts). */
   private devServers: DevServerWatch;
+  private idleSessions: IdleSessions;
+  /**
+   * Threads whose session was closed for being idle, until the next one starts: its commands, for the
+   * composer, and whether its tools were due a refresh.
+   */
+  private idleClosed = new Map<string, { commands: ProviderCommand[]; refresh: boolean }>();
+  /** The sessions closed for being idle, whose exit has nothing left to record. */
+  private closedIdle = new WeakSet<AgentRunner>();
   private clones: ProjectClones;
   /** Stopping what earlier starts left running (see SessionProcesses.sweep). */
   private leftovers: Promise<SweepResult>;
@@ -1338,6 +1349,13 @@ export class Backend {
     this.devServers = new DevServerWatch(this.processes, options.listPorts ?? lsofPorts, (id) => this.emitThread(id), options.devServerPollMs,
       () => [...this.runners.keys()].some((id) => this.inTurn(id) || this.agentsWorking(id)));
     this.devServers.start();
+    this.idleSessions = new IdleSessions({
+      sessions: () => this.runners,
+      needed: (id) => this.sessionNeeded(id),
+      mayRunShell: (id) => this.processes.mayRunShell(id),
+      close: (id) => this.closeIdleSession(id),
+    }, options.idleCloseMs);
+    this.idleSessions.start();
     // Before anything is resumed (see recoverWork): two sessions must never work in one thread at once.
     this.leftovers = this.processes.sweep().catch((err) => {
       console.warn(`[nimis] Couldn't stop the sessions an earlier Nimis left running: ${errorMessage(err)}`);
@@ -3614,7 +3632,8 @@ export class Backend {
   // Discovery is read-only. Never start or resume a session for autocomplete.
   async composerCommands(threadId: string) {
     const runner = this.runners.get(threadId);
-    const commands = await runner?.composerCommands?.();
+    if (!runner) return this.idleClosed.get(threadId)?.commands ?? [];
+    const commands = await runner.composerCommands?.();
     return runner === this.runners.get(threadId) ? commands ?? [] : [];
   }
 
@@ -4613,6 +4632,7 @@ export class Backend {
     this.handoffs.set(threadId, null);
     try {
       await this.stopForHandoff(threadId);
+      this.idleClosed.delete(threadId);
       if (this.quitting) throw new Error("Nimis is closing.");
       await change();
       this.switches.set(threadId, (this.switches.get(threadId) ?? 0) + 1);
@@ -6187,6 +6207,7 @@ export class Backend {
       if (thread.assistant) refreshBriefing(thread.cwd);
       const access = this.options.browser && browserAccess(this.store, thread);
       const switches = this.switches.get(threadId);
+      const keepsTools = this.idleClosed.get(threadId)?.refresh === false;
       const hooks: RunnerHooks = {
         onEvent: (event) => {
           if (this.switches.get(threadId) === switches && (!thread.assistant || this.runners.get(threadId) === created)) this.onAgentEvent(threadId, event);
@@ -6214,6 +6235,8 @@ export class Backend {
         },
         codexChildren: sessionId => this.store.codexChildren(threadId, sessionId),
         sessionTools: thread.provider === "codex" ? this.codexTools(thread, uuid, (pending) => {
+          // It keeps its tools and whole conversation, as if it had stayed open.
+          if (keepsTools && !pending) return true;
           const continuity = this.store.continuity(threadId);
           const defer = pending || preserveSession() || this.handoffs.has(threadId)
             || (continuity?.pending === true && continuity.kind !== "compaction");
@@ -6237,6 +6260,7 @@ export class Backend {
         }),
         track: (child) => this.processes.track(child, threadId, thread.provider),
         onExit: (error) => {
+          if (this.closedIdle.has(created)) return;
           // A session stopped earlier can finish exiting after a new one has started; leave that one be.
           if ((this.runners.has(threadId) || this.handoffs.has(threadId) || this.switches.get(threadId) !== switches) && this.runners.get(threadId) !== created) return;
           const onPlan = this.reportingSessions.has(threadId);
@@ -6285,6 +6309,7 @@ export class Backend {
       };
       const created: AgentRunner = (runner = this.processes.awaitingSweep(threadId) ? deferredRunner(this.leftovers, create, hooks.onExit) : create());
       this.runners.set(threadId, created);
+      this.idleClosed.delete(threadId);
     }
     // Whether the message holds PR work, from the user's own words, before Nimis adds anything to them.
     // Recovery resends prior UUIDs here without going through prInput.
@@ -6361,6 +6386,7 @@ export class Backend {
       if (stored && !(stored.fromUser && isSlashCommand(text))) input.sent = `${NIMIS_NOTE} ${sentNote(stored.sentAt, Date.now())}${messageRefs(stored.text).length ? ` ${QUOTES_NOTE}` : ""}`;
       input.preferences = (withdrawal + personal) || undefined;
     }
+    this.idleSessions.used(runner);
     runner.send(input, uuid, steer ? "next" : undefined);
   }
 
@@ -6398,8 +6424,7 @@ export class Backend {
     if (thread.provider !== "claude") return thread;
     const homes = this.store.getValue<string[]>("claudeHomes") ?? [];
     if (!homes.includes(claudeHomeDir())) this.store.setSetting("claudeHomes", [...homes, claudeHomeDir()]);
-    const gone = this.options.sessionGone ?? ((session: string) => claudeSessionGone(session, homes));
-    if (!thread.sessionId || !gone(thread.sessionId)) return thread;
+    if (!thread.sessionId || !this.sessionGone(thread.sessionId)) return thread;
     const { id } = thread;
     // Nimis's note resuming a thread is no message, but the ones it sends again follow it.
     const resumed = this.store.listEvents(id).findLast(({ event }) => event.kind === "resumed" && event.uuid === uuid)?.event;
@@ -6409,6 +6434,11 @@ export class Backend {
     this.publishEvent(this.store.replaceSession(id, seed, this.undeliveredNote(id)));
     this.emitThread(id);
     return this.mustThread(id);
+  }
+
+  /** Whether Claude Code has deleted the session. */
+  private sessionGone(session: string): boolean {
+    return (this.options.sessionGone ?? ((id: string) => claudeSessionGone(id, this.store.getValue<string[]>("claudeHomes") ?? [])))(session);
   }
 
   /** What a rollback left for the session to be told, if no turn has got it across yet. */
@@ -6476,6 +6506,7 @@ export class Backend {
   }
 
   private onAgentEvent(threadId: string, event: AgentEvent): void {
+    this.idleSessions.used(this.runners.get(threadId));
     switch (event.type) {
       case "turn-settings":
         this.emitThread(threadId);
@@ -8530,6 +8561,12 @@ export class Backend {
 
   /** Why nothing may be deleted from the thread's worktree now, or null. Anything that could be building there counts. */
   private buildOutputBlocked(thread: Thread): string | null {
+    // Hooks can build.
+    return this.occupied(thread) ?? (this.committingIn(thread.worktreePath!) ? "Commit & PR is running." : null);
+  }
+
+  /** What the thread is doing or waiting for, or null. */
+  private occupied(thread: Thread): string | null {
     const id = thread.id;
     if (this.quitting) return "Nimis is closing.";
     if (this.deleting.has(id)) return "The thread or its worktree is being deleted.";
@@ -8541,9 +8578,33 @@ export class Backend {
     // Any task, even ones that don't count as activity, such as a monitor.
     if (this.tasks.get(id)?.size) return "Background work is still running.";
     if (this.devServers.get(id)?.length) return "A server it started is still running.";
-    if (this.sideChats.get(id).some((e) => e.status === "running")) return "A side chat is being answered.";
-    // Hooks can build.
-    return this.committingIn(thread.worktreePath!) ? "Commit & PR is running." : null;
+    return this.sideChats.get(id).some((e) => e.status === "running") ? "A side chat is being answered." : null;
+  }
+
+  /** Whether ending the thread's idle session could lose something, or its next one not carry on the same conversation. */
+  private sessionNeeded(id: string): boolean {
+    const thread = this.store.getThread(id);
+    const runner = this.runners.get(id);
+    return !thread || thread.status !== "idle" || !!this.occupied(thread) || this.pendingReports.has(id)
+      || (!!runner && (this.changingSettings.model.has(runner) || this.changingSettings.effort.has(runner)))
+      // The assistant is there to answer at once.
+      || !!thread.assistant
+      || !thread.sessionId || !!this.store.continuity(id)?.pending
+      || (thread.provider === "claude" && (this.sessionGone(thread.sessionId) || hasSavedJobs(thread.cwd)));
+  }
+
+  private async closeIdleSession(id: string): Promise<void> {
+    const runner = this.runners.get(id);
+    const commands = await runner?.composerCommands?.().catch(() => []);
+    if (!runner || this.runners.get(id) !== runner || this.sessionNeeded(id)) return;
+    this.closedIdle.add(runner);
+    try {
+      this.endSession(id, true);
+    } finally {
+      // Saving can fail after the runner is let go (see stopRunner).
+      this.idleClosed.set(id, { commands: commands ?? [], refresh: this.deferredCatalogs.has(runner) });
+      await runner.stop();
+    }
   }
 
   private committingIn(folder: string): boolean {
@@ -9091,6 +9152,7 @@ export class Backend {
     for (const id of [...this.rotationDue.keys()]) this.clearRotationDue(id);
     if (this.sweepTimer) clearTimeout(this.sweepTimer);
     this.devServers.stop();
+    this.idleSessions.stop();
     this.clones.stop();
     this.snoozing.stop();
     this.usageRefresher?.stop();
@@ -10466,7 +10528,7 @@ export class Backend {
   }
 
   /** Forgets everything about a thread's session: its runner, queued messages, stream and approvals. */
-  private endSession(threadId: string): void {
+  private endSession(threadId: string, idle = false): void {
     this.deliveryLimits.delete(threadId);
     // A delete or crash makes an outstanding summary useless. The switch
     // itself also ends a session, after the summary has been accepted.
@@ -10496,11 +10558,12 @@ export class Backend {
     this.pending.delete(threadId);
     this.linkCalls.delete(threadId);
     // A session that ended (crashed, say) mid-turn needs a look, not settling.
-    this.settling.cancelAfterTurn(threadId);
+    if (!idle) this.settling.cancelAfterTurn(threadId);
     this.interrupted.delete(threadId);
     if (!this.quitting && this.pendingStops.delete(threadId)) this.saveQueuePauses();
     this.reportingSessions.delete(threadId);
     this.stampsUuids.delete(threadId);
+    this.idleClosed.delete(threadId);
     this.ownTurns.delete(threadId);
     this.clearOwnTurnWait(threadId);
     this.stoppedWaits.delete(threadId);

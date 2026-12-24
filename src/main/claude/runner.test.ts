@@ -8,7 +8,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ASSISTANT_INSTRUCTIONS } from "../assistant";
 import { QUESTION_INSTRUCTIONS } from "../runner";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Thread } from "@shared/types";
 import type { NimisMcp } from "../mcp";
 import type { RunnerHooks } from "../runner";
@@ -94,6 +94,42 @@ const thread: Thread = {
   assistant: false,
   headline: null,
 };
+
+describe("whether an idle Claude Code session can be closed", () => {
+  const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
+  const start = () => {
+    const runner = new ClaudeRunner(thread, { onEvent: () => {}, onExit: () => {}, requestApproval: vi.fn(), nimis });
+    onTestFinished(() => runner.stop());
+    const { Stop } = session.options!.hooks as { Stop: { hooks: ((input: unknown) => Promise<unknown>)[] }[] };
+    const turnEnds = (left: object) => Stop[0].hooks[0]({ hook_event_name: "Stop", stop_hook_active: false, ...left });
+    return { runner, turnEnds };
+  };
+  const task = { id: "b", type: "shell", status: "running", description: "npm run dev" };
+  const wakeup = { id: "c", schedule: "35 0 24 12 *", recurring: false, prompt: "check in" };
+
+  it("says so only once a turn ended with no background work or wakeup left", async () => {
+    const { runner, turnEnds } = start();
+    expect(runner.canClose).toBe(false);
+    runner.send({ text: "hi", images: [] }, "m1");
+    expect(await turnEnds({ background_tasks: [], session_crons: [] })).toEqual({});
+    expect(runner.canClose).toBe(true);
+    for (const left of [{ background_tasks: [task], session_crons: [] }, { background_tasks: [], session_crons: [wakeup] }, { background_tasks: [] }, {}]) {
+      await turnEnds(left);
+      expect(runner.canClose).toBe(false);
+    }
+  });
+
+  it("doesn't rely on an earlier turn once another has started or been interrupted", async () => {
+    const { runner, turnEnds } = start();
+    const none = { background_tasks: [], session_crons: [] };
+    await turnEnds(none);
+    runner.send({ text: "hi", images: [] }, "m1");
+    expect(runner.canClose).toBe(false);
+    await turnEnds(none);
+    await runner.interrupt();
+    expect(runner.canClose).toBe(false);
+  });
+});
 
 describe("interrupting Claude Code", () => {
   const input = { text: "hi", images: [] };

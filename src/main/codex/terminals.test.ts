@@ -52,6 +52,42 @@ it("polls across pages and closes only missing tasks, never on a partial snapsho
   }
 });
 
+it("says no command is left only once a list read after the turn shows it", async () => {
+  const { server, tasks } = setup();
+  try {
+    expect(tasks.none).toBe(false);
+    tasks.commandStarted();
+    await tasks.refresh();
+    server.handle(list, () => page());
+    await tasks.refresh();
+    expect(tasks.none).toBe(false); // Still in the turn, which can start more.
+    await tasks.refresh(true);
+    expect(tasks.none).toBe(true);
+    tasks.commandStarted();
+    expect(tasks.none).toBe(false);
+    server.handle(list, () => page(dev));
+    await tasks.refresh(true);
+    expect(tasks.none).toBe(false);
+    server.handle(list, () => { throw new Error("unavailable"); });
+    await tasks.refresh(true);
+    expect(tasks.none).toBe(false);
+    server.handle(list, () => page());
+    await tasks.refresh();
+    expect(tasks.none).toBe(true);
+  } finally {
+    tasks.close();
+  }
+  expect(tasks.none).toBe(false);
+});
+
+it("never says no command is left with an app server that can't list them", async () => {
+  const { server, tasks } = setup();
+  server.handle(list, () => { throw new CodexRpcError("Method not found", -32601); });
+  tasks.commandStarted();
+  await tasks.refresh(true);
+  expect(tasks.none).toBe(false);
+});
+
 it("rejects unconfirmed stops, stale handles, and cancellation during validation", async () => {
   const { server, tasks, events } = setup();
   await tasks.refresh();

@@ -116,6 +116,8 @@ export class CodexRunner implements AgentRunner {
   /** Null when Codex couldn't be started at all. */
   private conn: CodexConnection | null = null;
   private terminals?: BackgroundTerminals;
+  /** Whether a sub-agent has worked in this session. Commands it left running aren't in the terminals' list. */
+  private hadSubagents = false;
   private events: CodexEvents;
   private ready: Promise<string | null>;
   private threadId: string | null = null;
@@ -478,6 +480,10 @@ export class CodexRunner implements AgentRunner {
     return false;
   }
 
+  get canClose(): boolean {
+    return !this.hadSubagents && !!this.terminals?.none;
+  }
+
   async stop(): Promise<void> {
     if (this.stopped) return this.exitedPromise;
     this.stopped = true;
@@ -517,6 +523,7 @@ export class CodexRunner implements AgentRunner {
 
   private onNotification(method: string, params: unknown): void {
     if (this.stopped || this.exited) return;
+    if (this.threadId && isObj(params) && typeof params.threadId === "string" && params.threadId !== this.threadId) this.hadSubagents = true;
     // A provider-initiated turn can start during the final read. Keep its
     // messages together so it cannot reset the previous turn's answers.
     if (method !== "serverRequest/resolved" && this.held && isObj(params) && params.threadId === this.threadId &&
