@@ -552,12 +552,12 @@ export class WatchDelivery {
   /** How the turn of a thread that just stopped working ended, for its watchers. */
   turnNews(thread: Thread, cutShort: boolean, automatic = this.host.followUp(thread.id)?.automatic): WatchNews {
     const settled = thread.settledAt !== null;
+    if (thread.status === "error") return { kind: "failed", error: thread.error, settled };
     // Otherwise it would look done.
     const asks = this.host.asks(thread.id);
     // Its coordinator knows of the others already. An automatic turn on its PR begins with a message of its own.
-    const since = this.store.lastMessageAt(thread.id);
-    const waits = asks.length ? { asks: asks.map(({ id, question }) => ({ id, question })), ...(asks.some((a) => a.at >= since) && { asked: true as const }) } : {};
-    if (thread.status === "error") return { kind: "failed", error: thread.error, settled };
+    const asked = asks.length > 0 && Math.max(...asks.map((a) => a.at)) >= this.store.lastMessageAt(thread.id);
+    const waits = asks.length ? { asks: asks.map(({ id, question }) => ({ id, question })), ...(asked && { asked }) } : {};
     if (cutShort || this.host.turnStopped(thread.id)) return { kind: "stopped", settled, ...waits };
     // Its last message, if that's a reply: a turn that ended without one (on a tool call, say) has nothing to quote.
     const last = this.store.listMessageEvents(thread.id, 1)[0];

@@ -162,9 +162,16 @@ export class DashboardStore {
     return item;
   }
 
-  /** Everything not closed, oldest first. */
-  open(): DashboardItem[] {
-    return this.db.prepare(`${ITEMS} WHERE i.state <> 'closed' ORDER BY i.created_at, i.rowid`).all().map((r) => this.toItem(r));
+  /** Everything not closed, oldest first, or only what's a thread's or about a PR. */
+  open({ threadId, pr }: { threadId?: string; pr?: string } = {}): DashboardItem[] {
+    const only = threadId !== undefined ? "AND i.thread_id = ?" : pr !== undefined ? "AND i.pr IS NOT NULL AND pr_key(i.pr) = pr_key(?)" : "";
+    return this.db.prepare(`${ITEMS} WHERE i.state <> 'closed' ${only} ORDER BY i.created_at, i.rowid`).all(...[threadId ?? pr ?? []].flat()).map((r) => this.toItem(r));
+  }
+
+  /** The thread's items whose latest answer it gets with its next message. */
+  quiet(threadId: string): DashboardItem[] {
+    return this.db.prepare(`${ITEMS} WHERE i.thread_id = ? AND EXISTS (SELECT 1 FROM dashboard_answers a WHERE a.item_id = i.id AND a.delivery = 'quiet') ORDER BY i.rowid`)
+      .all(threadId).map((r) => this.toItem(r)).filter((i) => i.answer!.delivery === "quiet");
   }
 
   closed(): DashboardItem[] {

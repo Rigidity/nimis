@@ -3027,6 +3027,19 @@ export class Store {
     });
   }
 
+  /** How many messages took this answer from the dashboard to the thread. */
+  timesTold(threadId: string, answerId: string): number {
+    return Number(this.db.prepare(`SELECT count(*) AS n FROM events, json_each(events.json, '$.dashboardAnswers') a WHERE thread_id = ? AND json_extract(events.json, '$.kind') = 'user'
+      AND json_extract(a.value, '$.answerId') = ?`).get(threadId, answerId)!.n);
+  }
+
+  /** The thread's messages by id, and whether each was rolled back. */
+  messagesUndone(threadId: string): Map<string, boolean> {
+    const undone = this.undone(threadId);
+    return new Map(this.db.prepare("SELECT seq, json_extract(json, '$.uuid') AS uuid FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'").all(threadId)
+      .map(({ seq, uuid }) => [String(uuid), undone.some((r) => Number(seq) > r.after && Number(seq) < r.before)]));
+  }
+
   /** When the thread was last sent anything, or 0. */
   lastMessageAt(threadId: string): number {
     const row = this.db.prepare("SELECT at FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user' ORDER BY seq DESC LIMIT 1").get(threadId);

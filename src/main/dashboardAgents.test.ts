@@ -181,9 +181,38 @@ describe("ask_user", () => {
 });
 
 describe("close_item", () => {
+  it("tells the agent what the user asked back before it can close the question", async () => {
+    const t = await setup();
+    const id = await t.start();
+    const { itemId } = await t.call(id, "ask_user", ask);
+    const { answer } = t.store.dashboard.answer(itemId, 1, { kind: "ask-back", choice: null, note: "How long?", device: null, client: null }, Date.now()).item;
+    t.store.dashboard.setDelivery([answer!.id], "unsent");
+    const close = () => t.call(id, "close_item", { itemId, as: "withdrawn", note: "Because." });
+    expect((await close()).error).toMatch(/the user asks something back: How long\?/);
+    expect(t.item(itemId).state).toBe("asked-back");
+    expect(await close()).toMatchObject({ note: "Closed." });
+  });
+
+  it("takes back what waits in its queue once the user answers in chat", async () => {
+    const t = await setup();
+    const id = await t.start();
+    const { itemId } = await t.call(id, "ask_user", ask);
+    vi.spyOn(t.backend as unknown as { hasPendingApproval: () => boolean }, "hasPendingApproval").mockReturnValue(true);
+    t.backend.dashboard.askBack({ id: itemId, revision: 1, text: "How long?" });
+    expect(t.queued(id)).toHaveLength(1);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    t.store.appendEvent(id, { kind: "user", text: "Hide it", fromUser: true } as ThreadEvent);
+    expect(await t.call(id, "close_item", { itemId, as: "answered-in-chat", note: "Hide it" })).toMatchObject({ note: expect.stringContaining("Closed as answered") });
+    expect(t.queued(id)).toEqual([]);
+    vi.restoreAllMocks();
+  });
+
   it("takes the user's own words as an answer, and nobody else's", async () => {
     const t = await setup();
-    const id = await t.start("hello Keep it");
+    const id = await t.start();
+    t.backend.sendUserMessage(id, "Keep it");
+    await waitFor(() => t.statusOf(id) === "idle", "the turn");
+    await new Promise((resolve) => setTimeout(resolve, 2));
     const { itemId } = await t.call(id, "ask_user", ask);
     const quote = (note: string, thread = id) => t.call(thread, "close_item", { itemId, as: "answered-in-chat", note });
     // Said before it was asked, by a note, by another agent, or by nobody.
@@ -244,6 +273,8 @@ it("finds whole sentences the user wrote, however they're spaced", () => {
   const text = "Please don't delete the data! Hide it instead.\n- keep the receipts\n2) yes";
   for (const quote of ["Hide it instead", "hide it  instead.", "“Hide it instead.”", "keep the receipts", "yes", text, "Hide it instead. keep the receipts"]) expect(says(text, quote), quote).toBe(true);
   for (const quote of ["delete the data", "don't delete the data", "Hide it", "keep", "", "...", "no"]) expect(says(text, quote), quote).toBe(false);
+  // Nor is a question a statement.
+  expect([says("Hide it?", "Hide it."), says("Hide it?", "Hide it?")]).toEqual([false, true]);
 });
 
 it("keeps what the user said about an earlier wording, asked back or took back apart from an answer", async () => {

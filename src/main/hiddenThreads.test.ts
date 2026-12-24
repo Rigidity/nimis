@@ -278,8 +278,9 @@ it("keeps the dashboard's calls and answers in visible threads out of linked des
   const question = "Should the heron list stay?";
   const append = (event: StoredEvent["event"]) => b.store.appendEvent(visible, event);
   const dashboardAnswers = [{ answerId: "a", itemId: "i", kind: "answer" as const, question, answer: "Yes, the heron one" }];
-  append({ kind: "reply", blocks: [{ type: "tool", id: "asked", name: "mcp__nimis__ask_user", input: { question } }, { type: "tool", id: "listed", name: "mcp__nimis__list_dashboard", input: {} }] });
-  append({ kind: "tool-results", results: [{ toolId: "asked", text: "Recorded heron", isError: false }, { toolId: "listed", text: "A heron list", isError: false }] });
+  append({ kind: "reply", blocks: [{ type: "tool", id: "asked", name: "mcp__nimis__ask_user", input: { question } }, { type: "tool", id: "listed", name: "mcp__nimis__list_dashboard", input: {} },
+    { type: "tool", id: "closed", name: "mcp__nimis__close_item", input: { itemId: "i", as: "answered-in-chat", note: "Keep the heron" } }] });
+  append({ kind: "tool-results", results: [{ toolId: "asked", text: "Recorded heron", isError: false }, { toolId: "listed", text: "A heron list", isError: false }, { toolId: "closed", text: "Closed heron", isError: false }] });
   append({ kind: "user", text: `From Nimis: the user replied from the dashboard.\n\nQuestion: ${question}`, dashboardAnswers });
   b.store.enqueue({ id: "queued", threadId: visible, text: `From Nimis: the user replied from the dashboard.\n\n${question} again`, attachments: [], createdAt: 1, fromUser: false, origin: { dashboard: dashboardAnswers } });
   const shown = async () => {
@@ -287,7 +288,7 @@ it("keeps the dashboard's calls and answers in visible threads out of linked des
     return JSON.stringify(await ask({ kind: "read", id: visible, after: 0 }));
   };
   const before = await shown();
-  for (const part of ["Recorded heron", "A heron list", `Question: ${question}`, `${question} again`]) expect(before).toContain(part);
+  for (const part of ["Recorded heron", "A heron list", "Keep the heron", "Closed heron", `Question: ${question}`, `${question} again`]) expect(before).toContain(part);
   // Linked desktops have no dashboard, so they're never given the answers' parts.
   expect(before).not.toContain("dashboardAnswers");
   const secret = await start("hello", TITLE, undefined, { hideFromComputers: true });
@@ -331,7 +332,7 @@ it("keeps what Nimis writes about the dashboard in visible threads out of linked
   await x.poll();
   // Not the replies, where the fake agent repeats all it's told: those are the visible threads' own words.
   const told: string[] = [];
-  for (const id of [lead, relies, worker]) told.push(...(await ask({ kind: "read", id, after: 0 })).events!.flatMap(({ event }) => event.kind === "user" ? [event.text] : []));
+  for (const id of [lead, relies, worker]) told.push(...(await ask({ kind: "read", id, after: 0 })).events!.flatMap(({ event }) => event.kind === "user" ? [event.text, JSON.stringify(event.watchUpdates ?? [])] : []));
   expect(await ask({ kind: "read", id: started.id, after: 0 })).toEqual({ missingThread: true });
   expect(told.join()).toContain("It waits for the user's answer on the dashboard.");
   expect(told.filter((text) => text.startsWith("From Nimis: this is about the user's dashboard."))).toHaveLength(2);

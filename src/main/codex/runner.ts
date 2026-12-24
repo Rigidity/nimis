@@ -396,7 +396,7 @@ export class CodexRunner implements AgentRunner {
   /** Ends messages that never got a turn of their own as a failed turn that answers them. */
   private endUnstarted(answers: string[], failure: string): void {
     this.emit({ type: "turn-start" });
-    this.emit({ type: "record", event: { kind: "turn-end", ok: false, failure, durationMs: 0, turns: 0, sessionCostUsd: null, answers } });
+    this.emit({ type: "record", event: { kind: "turn-end", ok: false, unstarted: true, failure, durationMs: 0, turns: 0, sessionCostUsd: null, answers } });
   }
 
   async interrupt({ keepUnread = false }: InterruptOptions = {}): Promise<void> {

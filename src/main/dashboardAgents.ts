@@ -10,9 +10,8 @@ import {
 } from "@shared/dashboard";
 import { itemAtUrl, parseGitHubRef } from "@shared/links";
 import type { Thread } from "@shared/types";
-import { prIdentity } from "@shared/workDecision";
 import type { Backend } from "./backend";
-import { flat, saidShortly } from "./dashboardText";
+import { CARRY_ON, flat, saidShortly } from "./dashboardText";
 import type { Store } from "./db";
 import { DONE_STATES } from "./links";
 import type { DefineTool } from "./mcp";
@@ -65,7 +64,8 @@ type CloseArgs = z.infer<z.ZodObject<typeof closeShape>>;
 
 /** Whether `quote` is whole sentences or lines of `text`: a part of one can say the opposite. */
 export function says(text: string, quote: string): boolean {
-  const end = /[.!?;:,\s]+$/;
+  // Not a question mark: a question isn't an answer.
+  const end = /[.!;:,\s]+$/;
   const words = sentences(quote).join(" ").replace(/^"(.*)"$/, "$1").replace(end, "");
   if (!words) return false;
   let all = "";
@@ -129,7 +129,7 @@ export function questionBody(args: AskArgs, instructed: boolean): { body: Questi
 }
 
 // @prompt Dashboard tool results
-const RECORDED = "Recorded, not answered. Carry on with work that doesn't depend on this. If none is left, say what's held and finish your turn.";
+const RECORDED = `Recorded, not answered. ${CARRY_ON}`;
 const DECIDED = "Recorded as your choice for now, not the user's approval. Carry on with it. They can keep it or change it, and you'll be told if they change it.";
 // @endprompt
 
@@ -178,13 +178,13 @@ export class DashboardAgents {
   private twin(self: string, question: string): QuestionItem | undefined {
     const { dashboard } = this.store;
     const same = (i: DashboardItem): i is QuestionItem => i.threadId === self && isQuestion(i) && normal(i.body.question) === normal(question);
-    return dashboard.open().find(same) ?? dashboard.closed().filter(same).find((i) => ["answered", "kept", "changed", "chat"].includes(i.closed!.reason));
+    return dashboard.open({ threadId: self }).find(same) ?? dashboard.closed().filter(same).find((i) => ["answered", "kept", "changed", "chat"].includes(i.closed!.reason));
   }
 
   // @prompt Repeated dashboard questions
   private repeated(item: QuestionItem) {
     if (item.state === "closed") {
-      return { itemId: item.id, note: `The user already answered this: ${item.answer ? saidShortly(item.answer) : item.closed!.note ?? item.closed!.reason}. To ask what's still open, pass this itemId.` };
+      return { itemId: item.id, note: `The user already answered this: ${saidShortly(item.answer!)}. To ask what's still open, pass this itemId.` };
     }
     if (item.state === "changing") return { itemId: item.id, note: `The user already changed this. They want: ${saidShortly(item.answer!)}. Redo that part, then call close_item with as: done.` };
     if (item.state === "asked-back") return { itemId: item.id, note: `The user asked something back: ${saidShortly(item.answer!)}. Pass this itemId with your answer as reply.` };
@@ -301,8 +301,7 @@ export class DashboardAgents {
     const { status, item: closed } = dashboard.answer(item.id, item.revision, { kind: "chat", choice: null, note: quote, device: null, client: null }, this.now());
     if (status !== "done") throw new Error("The user has answered this on the dashboard meanwhile.");
     const answer = closed.answer!;
-    if (item.threadId === self) dashboard.setDelivery([answer.id], "sent");
-    else this.backend.dashboard.deliver(answer, self);
+    this.backend.dashboard.deliver(answer, self);
     this.backend.dashboard.closed(item);
     return { itemId: item.id, note: item.threadId === self ? "Closed as answered. This authorizes only what they said." : "Closed as answered, and its thread is told what they said." };
   }

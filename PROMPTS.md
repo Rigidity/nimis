@@ -1111,7 +1111,7 @@ return { contentItems: [{ type: "inputText", text: "Not available in a side chat
 [`src/main/dashboardAgents.ts`](src/main/dashboardAgents.ts)
 
 ~~~~ts
-const RECORDED = "Recorded, not answered. Carry on with work that doesn't depend on this. If none is left, say what's held and finish your turn.";
+const RECORDED = `Recorded, not answered. ${CARRY_ON}`;
 const DECIDED = "Recorded as your choice for now, not the user's approval. Carry on with it. They can keep it or change it, and you'll be told if they change it.";
 ~~~~
 
@@ -1135,7 +1135,7 @@ if (args.decidedForNow && mode !== "decide" && !asked && !before?.body.decided) 
 ~~~~ts
 private repeated(item: QuestionItem) {
   if (item.state === "closed") {
-    return { itemId: item.id, note: `The user already answered this: ${item.answer ? saidShortly(item.answer) : item.closed!.note ?? item.closed!.reason}. To ask what's still open, pass this itemId.` };
+    return { itemId: item.id, note: `The user already answered this: ${saidShortly(item.answer!)}. To ask what's still open, pass this itemId.` };
   }
   if (item.state === "changing") return { itemId: item.id, note: `The user already changed this. They want: ${saidShortly(item.answer!)}. Redo that part, then call close_item with as: done.` };
   if (item.state === "asked-back") return { itemId: item.id, note: `The user asked something back: ${saidShortly(item.answer!)}. Pass this itemId with your answer as reply.` };
@@ -1203,6 +1203,8 @@ notAnswered: `${NIMIS_NOTE} the user says they haven't answered this`,
 [`src/main/dashboardText.ts`](src/main/dashboardText.ts)
 
 ~~~~ts
+export const CARRY_ON = "Carry on with work that doesn't depend on this. If none is left, say what's held and finish your turn.";
+
 function told({ item, answer, before, passedOn, pr, stacked }: Told): string {
   const { body } = item;
   const { decided } = body;
@@ -1249,7 +1251,7 @@ function told({ item, answer, before, passedOn, pr, stacked }: Told): string {
 /** The message that carries these answers to a thread. */
 export function answersMessage(all: Told[]): string {
   const several = all.length > 1;
-  const act = all.some(({ answer }) => answer.kind !== "ask-back" && answer.kind !== "keep");
+  const act = all.some(({ answer }) => answer.kind === "answer" || answer.kind === "chat");
   return [
     `${all.every(({ answer }) => answer.kind === "chat") ? STARTS.passedOn : STARTS.replied}${several ? ` ${all.length} replies follow.` : ""}`,
     ...all.map((one, i) => (several ? `${i + 1}. ${told(one)}` : told(one))),
@@ -1286,7 +1288,7 @@ export function notAnsweredNote(item: QuestionItem): string {
 
 /** What a native question the user put off is answered with. */
 export function answeredLater(ids: string[]): string {
-  return `The user will answer this later, from the dashboard. Recorded, not answered (${ids.length === 1 ? "item" : "items"} ${ids.join(", ")}). Carry on with work that doesn't depend on this. If none is left, say what's held and finish your turn.`;
+  return `The user will answer this later, from the dashboard. Recorded, not answered (${ids.length === 1 ? "item" : "items"} ${ids.join(", ")}). ${CARRY_ON}`;
 }
 ~~~~
 

@@ -11,6 +11,7 @@ import { questionsIn } from "@shared/questions";
 import type { ApprovalRequest, BackendEvent, Thread, ThreadLink } from "@shared/types";
 import { answeredLater, answersMessage, dashboardContext, notAnsweredNote, reliedOnNote, saidShortly, type Told } from "./dashboardText";
 import { isPending, type NewAnswer } from "./dashboardStore";
+import { prIdentity } from "@shared/workDecision";
 import type { Store } from "./db";
 import { DONE_STATES, OPEN_STATES } from "./links";
 
@@ -44,19 +45,13 @@ export interface DashboardHost {
   unqueue(messageId: string): void;
   /** Where the message waits, the answers in it, and whether it's out of reach: edited by the user, being edited, or being sent. */
   queued(messageId: string): { threadId: string; paused: boolean; answers: DashboardReply[]; touched: boolean } | undefined;
-  /** Whether the thread's timeline has the message. */
-  received(threadId: string, messageId: string): boolean;
-  /** Whether the thread was rolled back to before the message, or null if it never had it. */
-  undone(threadId: string, messageId: string): boolean | null;
   /** Whether the thread still has work running, or a message (this one, if given) to answer. */
   working(threadId: string, messageId: string | null): boolean;
-  /** Tells a thread something as Nimis, if it can be told now. */
-  note(threadId: string, text: string): void;
-  /** The PRs based on this one's branch, as far as threads' links show. */
-  stackedOn(ref: string): string[];
+  /** Tells a thread something as Nimis if it can be told now, or with `keep`, once a usage stop is over. */
+  note(threadId: string, text: string, keep?: boolean): void;
   /** Settles the thread if only its question kept it from settling. */
   autoSettle(threadId: string): void;
-  /** Starts a thread on this message, `hidden` from linked desktops if what it's about was. */
+  /** Starts a thread on this message, `hidden` from linked desktops if what it's about was. Reports it through `delivered`. */
   createThread(projectId: string, text: string, answers: DashboardReply[], hidden: boolean): Promise<Thread>;
   approval(id: string): ApprovalRequest | undefined;
   /** Ends a native question unanswered, with this message to its agent. */
@@ -149,10 +144,16 @@ export class Dashboard {
     if (!item) throw new Error("That item is no longer on the dashboard.");
     if (item.state !== "closed") return item;
     if (!["chat", "settled", "dismissed", "unreviewed"].includes(item.closed!.reason)) throw new Error("Change its answer instead.");
+    const chat = item.closed!.reason === "chat";
+    // What another thread took for an answer mustn't reach the one that asked.
+    if (chat) {
+      this.checkReplaceable(id);
+      this.takeBack(id);
+    }
     const open = this.store.dashboard.reopen(id);
     if (isQuestion(open)) this.checkReview(open);
     // Its thread went ahead on an answer the user says they didn't give.
-    if (item.closed!.reason === "chat" && isQuestion(open) && open.threadId) this.host.note(open.threadId, notAnsweredNote(open));
+    if (chat && item.answer?.delivery === "sent" && isQuestion(open) && open.threadId) this.host.note(open.threadId, notAnsweredNote(open), true);
     this.changed();
     return open;
   }
@@ -192,7 +193,7 @@ export class Dashboard {
     if (answer.kind === "keep" && !answer.note && !(stage === "soon" && body.decided?.costLater)
       && !this.store.dashboard.answers(id).some((a) => a.kind === "chat" && a.delivery === "sent" && a.revision === answer.revision)) {
       this.store.dashboard.setDelivery([answer.id], "quiet");
-      this.takeBack(answer);
+      this.takeBack(id, answer.id);
     } else this.deliver(answer);
     this.changed();
     if (item.threadId) this.host.autoSettle(item.threadId);
@@ -222,10 +223,10 @@ export class Dashboard {
     try {
       const thread = await this.host.createThread(item.projectId, answersMessage([this.told(item, answer, "it's gone")]), [this.reply(item, answer)],
         this.store.isHiddenFromComputers(dashboard.lastThread(id)));
-      dashboard.assign(id, thread.id);
-      dashboard.setDelivery([answer.id], "sent");
-      if (answer.kind === "change") this.tellRelied(answer.id);
       return thread;
+    } catch (err) {
+      this.unread([{ answerId: answer.id }], "The new thread couldn't start.");
+      throw err;
     } finally {
       this.starting.delete(id);
       this.changed();
@@ -265,14 +266,15 @@ export class Dashboard {
   deliver(answer: DashboardAnswer, from?: string): void {
     const { dashboard } = this.store;
     const item = this.question(answer.itemId);
-    const asker = this.unreachable(item);
+    const asker = from === item.threadId ? null : this.unreachable(item);
     const to = asker === null ? item.threadId : item.leadId && this.host.unreachable(item.leadId) === null ? item.leadId : null;
-    this.takeBack(answer, to && this.host.waiting(to)?.id);
-    if (!to) return dashboard.setDelivery([answer.id], "unsent", { problem: asker });
-    if (to === from) {
-      if (to !== item.threadId) dashboard.assign(item.id, to);
+    if (to && to === from) {
+      this.takeBack(item.id, answer.id);
+      dashboard.assign(item.id, to);
       return dashboard.setDelivery([answer.id], "sent");
     }
+    this.takeBack(item.id, answer.id, to && this.host.waiting(to)?.id);
+    if (!to) return dashboard.setDelivery([answer.id], "unsent", { problem: asker });
     const waiting = this.host.waiting(to);
     this.compose(to, waiting?.id ?? randomUUID(), [...this.others(waiting?.answers, item.id), answer]);
   }
@@ -281,7 +283,7 @@ export class Dashboard {
     return answers.flatMap((a) => (a.itemId === itemId ? [] : this.store.dashboard.getAnswer(a.answerId) ?? []));
   }
 
-  /** The answers to an item that this one replaces and no thread has yet. */
+  /** The answers to an item, except `by`, that no thread has yet. */
   private replaced(itemId: string, by?: string): DashboardAnswer[] {
     return this.store.dashboard.answers(itemId).filter((a) => a.id !== by && isPending(a));
   }
@@ -293,9 +295,9 @@ export class Dashboard {
     }
   }
 
-  /** Takes what this answer replaces out of the queues it waits in, except from the message (`into`) that's about to be rewritten. */
-  private takeBack({ id, itemId }: DashboardAnswer, into?: string | null): void {
-    for (const { id: old, messageId } of this.replaced(itemId, id)) {
+  /** Takes an item's answers, except the new one (`by`), out of the queues they wait in, except from the message (`into`) that's about to be rewritten. */
+  private takeBack(itemId: string, by?: string, into?: string | null): void {
+    for (const { id: old, messageId } of this.replaced(itemId, by)) {
       const at = messageId ? this.host.queued(messageId) : undefined;
       if (at?.touched) continue;
       this.store.dashboard.setDelivery([old], "unsent", { problem: REPLACED });
@@ -330,8 +332,15 @@ export class Dashboard {
     return {
       item, answer, passedOn, before: earlier.at(-1) ?? null,
       pr: state === "merged" ? "merged" : OPEN_STATES.has(state) ? "open" : null,
-      stacked: answer.kind === "change" && item.pr ? this.host.stackedOn(item.pr) : [],
+      stacked: answer.kind === "change" && item.pr ? this.stackedOn(item.pr) : [],
     };
+  }
+
+  /** The PRs based on this one's branch, as far as threads' links show. */
+  private stackedOn(ref: string): string[] {
+    const links = this.store.listThreads().flatMap((t) => t.links.filter((l) => l.kind === "github-pr"));
+    const target = links.find((l) => prIdentity(l.ref) === prIdentity(ref) && l.pr?.target)?.pr!.target;
+    return !target ? [] : [...new Set(links.filter((l) => !DONE_STATES.has(l.state) && l.pr?.target?.repo === target.repo && l.pr.target.base === target.branch).map((l) => l.ref))];
   }
 
   /** Other threads whose work was said to rely on a choice hear that it changed. Best effort: its own thread checks them. */
@@ -347,8 +356,9 @@ export class Dashboard {
   delivered(answers: readonly DashboardReply[], messageId: string, threadId: string): void {
     const { dashboard } = this.store;
     dashboard.setDelivery(answers.map((a) => a.answerId), "sent", { messageId });
-    for (const { itemId } of answers) if (dashboard.get(itemId) && dashboard.get(itemId)!.threadId !== threadId) dashboard.assign(itemId, threadId);
-    for (const { answerId, kind } of answers) if (kind === "change") this.tellRelied(answerId);
+    for (const { itemId } of answers) dashboard.assign(itemId, threadId);
+    // Not when it's sent again.
+    for (const { answerId, kind } of answers) if (kind === "change" && this.store.timesTold(threadId, answerId) === 1) this.tellRelied(answerId);
     this.changed();
   }
 
@@ -383,10 +393,11 @@ export class Dashboard {
   /** The thread was rolled back, or that was undone: what its agent has read changes with it. */
   rolledBack(threadId: string): void {
     const { dashboard } = this.store;
+    const messages = this.store.messagesUndone(threadId);
     let any = false;
     for (const { id, kind, note, delivery, problem, messageId } of dashboard.answersIn("sent", "unsent", "quiet")) {
-      const undone = messageId && (delivery === "sent" || problem === UNDONE) ? this.host.undone(threadId, messageId) : null;
-      if (undone === null || undone === (delivery !== "sent")) continue;
+      const undone = messageId && (delivery === "sent" || problem === UNDONE) ? messages.get(messageId) : undefined;
+      if (undone === undefined || undone === (delivery !== "sent")) continue;
       dashboard.setDelivery([id], !undone ? "sent" : kind === "keep" && !note ? "quiet" : "unsent", { messageId, problem: undone ? UNDONE : null });
       any = true;
     }
@@ -403,8 +414,11 @@ export class Dashboard {
       const item = dashboard.get(answer.itemId)!;
       if (messageId && this.host.queued(messageId)) continue;
       any = true;
-      if (messageId && [item.threadId, item.leadId].some((to) => to && this.host.received(to, messageId))) dashboard.setDelivery([id], "sent", { messageId });
-      else if (item.answer?.id !== id) dashboard.setDelivery([id], "unsent", { problem: REPLACED });
+      const got = messageId && [item.threadId, item.leadId].find((to) => to && this.store.userMessage(to, messageId));
+      if (got) {
+        dashboard.setDelivery([id], "sent", { messageId });
+        dashboard.assign(item.id, got);
+      } else if (item.answer?.id !== id) dashboard.setDelivery([id], "unsent", { problem: REPLACED });
       else this.deliver(answer);
     }
     if (any) this.changed();
@@ -413,14 +427,11 @@ export class Dashboard {
   /** What goes along with the thread's next message, and the kept choices in it to pass to `delivered` once a turn has read it. */
   context(threadId: string, fromUser: boolean): { text: string; answers: string[] } {
     const { dashboard } = this.store;
-    const kept = dashboard.answersIn("quiet").flatMap((a) => {
-      const item = dashboard.get(a.itemId);
-      return item && isQuestion(item) && item.threadId === threadId && item.answer?.id === a.id ? [{ item, id: a.id }] : [];
-    });
+    const kept = dashboard.quiet(threadId).filter(isQuestion);
     const waiting = fromUser ? dashboard.open().filter(isQuestion).filter((i) => i.state === "open" && (i.threadId === threadId || i.leadId === threadId)) : [];
     // Its own first: a coordinator can have many more of its workers'.
     waiting.sort((a, b) => Number(b.threadId === threadId) - Number(a.threadId === threadId));
-    return { text: dashboardContext(threadId, kept.map((k) => k.item), waiting.slice(0, MAX_REMINDED), Math.max(0, waiting.length - MAX_REMINDED)), answers: kept.map((k) => k.id) };
+    return { text: dashboardContext(threadId, kept, waiting.slice(0, MAX_REMINDED), Math.max(0, waiting.length - MAX_REMINDED)), answers: kept.map((k) => k.answer!.id) };
   }
 
   /** The thread has read that the user kept these choices. */
@@ -435,7 +446,7 @@ export class Dashboard {
 
   /** The thread's questions and choices that aren't answered yet. */
   openOf(threadId: string): QuestionItem[] {
-    return this.store.dashboard.open().filter(isQuestion).filter((i) => i.threadId === threadId && onUser(i));
+    return this.store.dashboard.open({ threadId }).filter(isQuestion).filter(onUser);
   }
 
   /** The thread's questions that wait for the user, which it isn't done without. Choices made for now don't count. */
@@ -447,10 +458,8 @@ export class Dashboard {
   stopped(threadId: string): void {
     const { dashboard } = this.store;
     let any = false;
-    for (const { id, state, unconfirmed, answer, ...item } of dashboard.open()) {
+    for (const { id, state, unconfirmed, answer } of dashboard.open({ threadId })) {
       if (answer?.delivery !== "sent" || (state !== "asked-back" && (state !== "changing" || unconfirmed))) continue;
-      // It can have gone to the coordinating thread. One a new thread was started for has no message.
-      if (answer.messageId ? !this.host.received(threadId, answer.messageId) : item.threadId !== threadId) continue;
       if (this.host.working(threadId, answer.messageId)) continue;
       if (state === "changing") dashboard.setUnconfirmed(id, true);
       else {
@@ -481,7 +490,7 @@ export class Dashboard {
   }
 
   unsettled(threadId: string): void {
-    for (const item of this.store.dashboard.open()) if (item.threadId === threadId && !item.pr) this.store.dashboard.setFold(item.id, null);
+    for (const item of this.store.dashboard.open({ threadId })) if (!item.pr) this.store.dashboard.setFold(item.id, null);
   }
 
   /** Before a thread is deleted: nobody settled it first, perhaps. */
@@ -489,15 +498,19 @@ export class Dashboard {
     for (const item of this.openOf(threadId)) if (!undecided(item) && !item.pr) this.store.dashboard.setFold(item.id, this.host.now() + REVIEW_MS);
   }
 
+  /** The thread took on a PR. Its choices that a merge makes expensive are about that one, unless it has others open. */
+  tookOn({ threadId, ref }: Pick<ThreadLink, "threadId" | "ref">): void {
+    const open = this.store.getThread(threadId)!.links.filter((l) => l.kind === "github-pr" && l.role === "implementing" && !DONE_STATES.has(l.state));
+    if (open.length === 1 && open[0].ref === ref && this.store.dashboard.attachPr(threadId, ref)) this.changed();
+  }
+
   /** A PR was seen, for a thread's link or an item of its own (see prs). */
-  sawPr(link: Pick<ThreadLink, "kind" | "ref" | "state" | "pr"> & Partial<Pick<ThreadLink, "threadId" | "role">>): void {
+  sawPr(link: Pick<ThreadLink, "kind" | "ref" | "state" | "pr">): void {
     if (link.kind !== "github-pr") return;
     const { dashboard } = this.store;
-    const attached = !!link.threadId && link.role === "implementing" && dashboard.attachPr(link.threadId, link.ref);
-    let any = dashboard.sawPr(link) || attached;
-    const target = holdTarget.pr(link.ref);
-    for (const item of link.state === null ? [] : dashboard.open()) {
-      if (!item.pr || holdTarget.pr(item.pr) !== target || !isQuestion(item)) continue;
+    let any = dashboard.sawPr(link);
+    for (const item of link.state === null ? [] : dashboard.open({ pr: link.ref })) {
+      if (!isQuestion(item)) continue;
       this.checkReview(item);
       const outdated = undecided(item) && DONE_STATES.has(link.state) ? `Its PR was ${link.state}.` : null;
       if (item.outdated === outdated) continue;
@@ -518,9 +531,11 @@ export class Dashboard {
   /** The PRs items are about that aren't known to be done, with a folder to ask GitHub from: no open thread may have them linked. */
   prs(): { ref: string; cwd: string }[] {
     const { dashboard } = this.store;
-    return dashboard.open().flatMap(({ id, pr, projectId }) => {
+    const found = new Map<string, { ref: string; cwd: string }>();
+    for (const { id, pr, projectId } of dashboard.open()) {
       const cwd = projectId && this.store.getProject(projectId)?.path;
-      return pr && cwd && !DONE_STATES.has(dashboard.prState(id)) ? [{ ref: pr, cwd }] : [];
-    });
+      if (pr && cwd && !DONE_STATES.has(dashboard.prState(id))) found.set(prIdentity(pr)!, { ref: pr, cwd });
+    }
+    return [...found.values()];
   }
 }

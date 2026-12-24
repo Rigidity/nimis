@@ -40,6 +40,8 @@ const STARTS = {
 export const isDashboardNote = (text: string): boolean => Object.values(STARTS).some((start) => text.startsWith(start));
 
 // @prompt Dashboard answers
+export const CARRY_ON = "Carry on with work that doesn't depend on this. If none is left, say what's held and finish your turn.";
+
 function told({ item, answer, before, passedOn, pr, stacked }: Told): string {
   const { body } = item;
   const { decided } = body;
@@ -86,7 +88,7 @@ function told({ item, answer, before, passedOn, pr, stacked }: Told): string {
 /** The message that carries these answers to a thread. */
 export function answersMessage(all: Told[]): string {
   const several = all.length > 1;
-  const act = all.some(({ answer }) => answer.kind !== "ask-back" && answer.kind !== "keep");
+  const act = all.some(({ answer }) => answer.kind === "answer" || answer.kind === "chat");
   return [
     `${all.every(({ answer }) => answer.kind === "chat") ? STARTS.passedOn : STARTS.replied}${several ? ` ${all.length} replies follow.` : ""}`,
     ...all.map((one, i) => (several ? `${i + 1}. ${told(one)}` : told(one))),
@@ -123,6 +125,6 @@ export function notAnsweredNote(item: QuestionItem): string {
 
 /** What a native question the user put off is answered with. */
 export function answeredLater(ids: string[]): string {
-  return `The user will answer this later, from the dashboard. Recorded, not answered (${ids.length === 1 ? "item" : "items"} ${ids.join(", ")}). Carry on with work that doesn't depend on this. If none is left, say what's held and finish your turn.`;
+  return `The user will answer this later, from the dashboard. Recorded, not answered (${ids.length === 1 ? "item" : "items"} ${ids.join(", ")}). ${CARRY_ON}`;
 }
 // @endprompt

@@ -774,6 +774,8 @@ export type ThreadEvent =
    */
   | {
       kind: "turn-end";
+      /** The turn never began, so the agent hasn't seen what it `answers`. */
+      unstarted?: true;
       codexTurnId?: string;
       commandsUnverified?: true;
       ok: boolean;

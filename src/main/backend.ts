@@ -1674,7 +1674,7 @@ export class Backend {
     const closes = (unansweredMessages(this.store.listEvents(threadId)) ?? []).map((m) => m.uuid).filter((uuid) => !keep.includes(uuid));
     const stored = this.appendEvent(threadId, { kind: "error", text, ...(closes.length ? { closes } : {}), ...(cutOff && { cutOff }) });
     if (stored) this.turns.end(threadId, stored.seq, this.hasActiveTasks(threadId));
-    if (cutOff) this.dashboard.cutOff(closes);
+    this.dashboard.cutOff(closes);
   }
 
   /** What a thread waiting to be resumed says it was cut off by, if it's not resumed after all. */
@@ -3744,6 +3744,7 @@ export class Backend {
     const paired = reservedId && this.desktops.inbound(id);
     const delegatedBy = paired ? "paired desktop" : recheckSchedule ? undefined : lead;
     this.appendEvent(id, { kind: "user", text: prompt, uuid, ...(roleNames?.length && { plainNames: roleNames }), ...(this.updatesOnly(id, { fromThread, scheduled: request?.scheduled }) && { fromUpdates: true as const }), ...(request?.scheduled && { scheduled: request.scheduled }), ...(delegatedBy && { delegatedBy }), ...(input.fromUser && !fromThread && { fromUser: true as const }), ...(request?.dashboard && { dashboardAnswers: request.dashboard }), ...withAttachments(attachments) });
+    if (request?.dashboard) this.dashboard.delivered(request.dashboard, uuid, id);
     if (fromThread) this.delegated(fromThread);
     if (request?.pairedDevice) this.store.setSetting("pairedLead:" + id, { device: request.pairedDevice, owner: lead });
     if ((fromThread || request?.pairedDevice) && !recheckSchedule && !fork && workspace === "worktree") {
@@ -6332,7 +6333,8 @@ export class Backend {
       this.turns.begin(threadId);
       this.blocking.delete(threadId);
     }
-    const dashboard = compact ? null : this.dashboard.context(threadId, !!stored?.fromUser);
+    // Nothing goes along with the user's slash commands, which have to stay plain to run.
+    const dashboard = compact || (stored?.fromUser && isSlashCommand(text)) ? null : this.dashboard.context(threadId, !!stored?.fromUser);
     const pending: PendingMessage = { uuid, userMessages, workNotice, ...(dashboard?.answers.length && { dashboardAnswers: dashboard.answers }), ...(steer && stored?.dashboardAnswers && { steered: stored.dashboardAnswers }) };
     this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), pending]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
@@ -6608,6 +6610,7 @@ export class Backend {
       this.store.setSetting(GOAL_WORKER_NOTICE_KEY, rest.length ? rest : null);
     }
     if (own && record.kind === "turn-end" && this.pendingStops.has(threadId)) this.unreadAnswers(threadId, record.answers);
+    if (own && record.kind === "turn-end" && record.unstarted) this.dashboard.cutOff(record.answers ?? []);
     const supplied: MemoryReceipt[] = [];
     if (own && record.kind === "turn-end" && record.ok) {
       // Stop can close unconfirmed steers as answered even on a successful Codex result.
@@ -9164,6 +9167,7 @@ export class Backend {
       refreshLinks: (threadId) => this.refreshLinks(threadId),
       scopeChanged: (id) => this.noteScopeChange(id, true),
       sawLink: (link) => this.dashboard.sawPr(link),
+      tookOn: (link) => this.dashboard.tookOn(link),
       prDone: (id) => this.settling.prDone(id),
       appendEvent: (id, event) => void this.appendEvent(id, event),
       emit: (event) => this.emit(event),
@@ -9307,11 +9311,11 @@ export class Backend {
   }
 
   /** Sends a thread a message from nimis itself, as the user would (it isn't unsnoozed). Logs why it couldn't, if it couldn't. */
-  private sendNimisNote(threadId: string, text: string): void {
+  private sendNimisNote(threadId: string, text: string, about = "its PR", ownNews = false): void {
     try {
-      this.deliverMessage(threadId, text, { unsnooze: false, note: true });
+      this.deliverMessage(threadId, text, { unsnooze: false, note: true, ownNews });
     } catch (err) {
-      console.warn(`[nimis] Couldn't tell thread ${threadId} about its PR: ${errorMessage(err)}`);
+      console.warn(`[nimis] Couldn't tell thread ${threadId} about ${about}: ${errorMessage(err)}`);
     }
   }
 
@@ -9334,26 +9338,14 @@ export class Backend {
         const item = this.store.getQueued(id);
         return item && { threadId: item.threadId, paused: this.queuePaused.has(item.threadId), answers: item.origin?.dashboard ?? [], touched: this.queueTouched(item) };
       },
-      received: (threadId, id) => !!this.store.userMessage(threadId, id),
-      undone: (threadId, id) => {
-        const message = this.store.userMessage(threadId, id);
-        return message ? this.store.undone(threadId).some((r) => message.seq > r.after && message.seq < r.before) : null;
-      },
       // A command it left running, a server say, does nothing about its items.
       working: (id, message) => this.resumes.has(id) || this.agentsWorking(id) || !!this.pending.get(id)?.some((m) => m.uuid === message),
-      note: (id, text) => {
+      note: (id, text, keep) => {
         const thread = this.store.getThread(id);
         if (!thread || thread.settledAt !== null) return;
-        try {
-          this.deliverMessage(id, text, { unsnooze: false, note: true, ownNews: true });
-        } catch (err) {
-          console.warn(`[nimis] Couldn't tell thread ${id} about a dashboard item: ${errorMessage(err)}`);
-        }
-      },
-      stackedOn: (ref) => {
-        const links = this.listThreads().flatMap((t) => t.links.filter((l) => l.kind === "github-pr"));
-        const target = links.find((l) => prIdentity(l.ref) === prIdentity(ref) && l.pr?.target)?.pr!.target;
-        return !target ? [] : [...new Set(links.filter((l) => l.state !== "merged" && l.state !== "closed" && l.pr?.target?.repo === target.repo && l.pr.target.base === target.branch).map((l) => l.ref))];
+        if (!keep || !this.stopped(thread.provider)) return this.sendNimisNote(id, text, "a dashboard item", true);
+        this.queueFirst({ id: randomUUID(), threadId: id, text, attachments: [], createdAt: Date.now(), origin: { fromNimis: true } });
+        this.pauseQueue(id, usagePaused(thread.provider));
       },
       autoSettle: (id) => this.settling.autoSettle(id),
       createThread: (projectId, prompt, dashboard, hidden) => this.createThread({ projectId, prompt, ...(hidden && { hideFromComputers: true }) }, undefined, [], undefined, undefined, { dashboard }),
@@ -9399,11 +9391,7 @@ export class Backend {
     if (snoozedUntil !== null) this.unsnoozeThread(threadId);
     const waiting = this.store.getQueued(id);
     if (waiting) this.store.updateQueuedMessage(id, text, [], false, { ...waiting.origin, dashboard });
-    else {
-      const rest = this.store.listQueue(threadId).map((m) => m.id);
-      this.store.enqueue({ id, threadId, text, attachments: [], createdAt: Date.now(), origin: { dashboard } });
-      this.store.reorderQueue(threadId, [id, ...rest]);
-    }
+    else this.queueFirst({ id, threadId, text, attachments: [], createdAt: Date.now(), origin: { dashboard } });
     this.emitQueue(threadId);
     const thread = this.mustThread(threadId);
     if (this.rollbacks.stuck(threadId)) return this.pauseQueue(threadId, HALF_ROLLED_BACK);
@@ -9413,6 +9401,11 @@ export class Backend {
     // Waiting to be resumed, it goes along with the rest (see sendRecorded). An idle thread takes it even if its queue is paused, as it does the user's messages.
     const steer = !this.resumes.has(threadId) && isBusy(thread.status);
     if (!steer || this.canSteerTurn(thread)) this.sendNext(this.store.getQueued(id)!, steer);
+  }
+
+  private queueFirst(message: Parameters<Store["enqueue"]>[0]): void {
+    this.store.enqueue(message);
+    this.store.reorderQueue(message.threadId, [message.id]);
   }
 
   /** Messages with answers that a quit or a switch put back in the queue have new ids. */
