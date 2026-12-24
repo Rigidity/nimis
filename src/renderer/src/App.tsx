@@ -2782,7 +2782,7 @@ function NewThread({
               value={prompt} setValue={setPrompt} readOnly={submitting} providers={parent ? [parent.provider] : settings.providers}
               model={model} onModel={model => choose({ model })} />
           </PromptInputBody>
-          <PromptInputFooter>
+          <PromptInputFooter className="@container/composer flex-wrap">
             <PromptInputTools className="min-w-0 flex-wrap gap-2">
               {/* A fork always gets a worktree of its own, so it can't change the original's files. */}
               {!fork && project.id !== NO_PROJECT && (
@@ -2814,7 +2814,7 @@ function NewThread({
                 providers={parent ? [parent.provider] : settings.providers}
               />
             </PromptInputTools>
-            <div className="flex items-center gap-1">
+            <div className="ml-auto flex items-center gap-1">
               <VoiceInput enabled={settings.voiceModel !== "off"} disabled={submitting} context={{ projectId: project.id }} onText={insertIntoDraft(promptRef, prompt, setPrompt)} />
               <TemplateMenu templates={offered} onPick={applyTemplate} onManage={onManageTemplates} returnFocus={focusPrompt} disabled={submitting || !templatesLoaded} />
               <AttachButton disabled={submitting} />

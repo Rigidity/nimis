@@ -151,7 +151,7 @@ export const Composer = memo(function Composer({
             canClear={assistant && !busy} quoted={quotes.length > 0 || !!reply} disabled={!canSend} readOnly={guard.sending} />
         </PromptInputBody>
         {/* The buttons take a second row when the settings' labels wouldn't fit beside them. */}
-        <PromptInputFooter className="@container flex-wrap">
+        <PromptInputFooter className="@container/composer flex-wrap">
           <ComposerOptions model={model} activeSettings={activeSettings} permissionChange={permissionChange} provider={provider} threadId={threadId} permissionMode={permissionMode} effort={effort} />
           <div className="ml-auto flex shrink-0 items-center gap-1">
             {readAloud && !conversing && <AutoReadButton />}

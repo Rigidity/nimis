@@ -49,7 +49,7 @@ it("shows each Codex difference on its pill until it clears", () => {
 it("wraps the settings, and drops their arrows in a narrow composer, before cutting off a label", () => {
   const html = local({ ...selected, activeSettings: selected });
   expect(html).toMatch(/^<div class="[^"]*\bflex-wrap\b/);
-  expect(html.match(/<button[^>]*@max-md:\[&amp;&gt;svg:last-child\]:hidden/g)).toHaveLength(2);
+  expect(html.match(/<button[^>]*@max-md\/composer:\[&amp;&gt;svg:last-child\]:hidden/g)).toHaveLength(2);
 });
 
 it("keeps one Stop alongside a draft while the current sandbox still applies", () => {
