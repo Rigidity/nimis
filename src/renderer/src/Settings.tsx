@@ -273,9 +273,10 @@ export function SettingsView({
   const active = section === "disk" ? "storage" : section ?? (narrow ? null : "general");
   useEffect(() => {
     const list = scroller.current;
-    list?.scrollTo({ top: 0 });
-    const heading = section && list?.querySelector('#section-' + section);
-    if (heading) scrollToStart(list!, heading);
+    if (!list) return;
+    list.scrollTo({ top: 0 });
+    const heading = section && list.querySelector('#section-' + section);
+    if (heading) scrollToStart(list, heading);
   }, [section, active]);
   useEffect(() => { void syncSettings().catch(showError); }, []);
   useEffect(() => preferences.flush, [active]);
