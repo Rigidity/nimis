@@ -17,6 +17,8 @@ import { claudeRecord, taskType } from "./claude/events";
 import type {
   CodexHistory,
   EffortLevel,
+  EventsAnswer,
+  EventsHeld,
   ForkOrigin,
   LinkKind,
   LinkRole,
@@ -1674,6 +1676,8 @@ export class Store {
     return this.privateHomes.has(id);
   }
 
+  /** Tells this run's versions of a thread's events from another's (see eventsSince). */
+  private readonly run = randomUUID();
   private readonly conflictJoin: string;
   /** What merged PRs took, and what agents reported about them. */
   readonly prs: PrOutcomes;
@@ -1708,6 +1712,12 @@ export class Store {
       this.setSetting(APPLIED_MIGRATIONS_KEY, Array.from({ length: i + 1 }, (_, j) => (j === i ? migrationHash(migrations[i]) : (applied[j] ?? null))));
       this.db.exec("COMMIT");
     }
+    // Events are only added, but for the odd mark on an old one. Counting the rest here, for this run, catches
+    // every change (see eventsSince).
+    this.db.exec(`CREATE TEMP TABLE event_edits (thread_id TEXT PRIMARY KEY, edits INTEGER NOT NULL);
+      ${["UPDATE", "DELETE"].map(change => `CREATE TEMP TRIGGER event_${change.toLowerCase()} AFTER ${change} ON main.events BEGIN
+        INSERT INTO event_edits VALUES (old.thread_id, 1) ON CONFLICT (thread_id) DO UPDATE SET edits = edits + 1;
+      END;`).join("\n")}`);
     if (migrations.some(m => m.includes("ADD COLUMN privacy"))) {
       for (const row of this.db.prepare("SELECT id FROM threads WHERE privacy IS NOT 'ordinary'").all()) {
         this.localIds.add(String(row.id));
@@ -3016,11 +3026,23 @@ export class Store {
     return row && storedEvent(threadId, row as Row);
   }
 
-  listEvents(threadId: string): StoredEvent[] {
+  listEvents(threadId: string, after = Number.MIN_SAFE_INTEGER): StoredEvent[] {
     return this.db
-      .prepare("SELECT seq, at, json FROM events WHERE thread_id = ? ORDER BY seq")
-      .all(threadId)
+      .prepare("SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? ORDER BY seq")
+      .all(threadId, after)
       .map((r) => storedEvent(threadId, r as Row));
+  }
+
+  /**
+   * The events after those a page has, or all of them unless its copy is certainly still right: from this
+   * run, with no event changed or removed since, and none missing up to its latest.
+   */
+  eventsSince(threadId: string, { version: had, seq, count }: EventsHeld): EventsAnswer {
+    const edits = this.db.prepare("SELECT edits FROM temp.event_edits WHERE thread_id = ?").get(threadId)?.edits ?? 0;
+    const version = `${this.run}.${edits}`;
+    const whole = had !== version || !Number.isSafeInteger(seq)
+      || this.db.prepare("SELECT count(*) AS n FROM events WHERE thread_id = ? AND seq <= ?").get(threadId, seq)!.n !== count;
+    return { version, whole, events: this.listEvents(threadId, whole ? undefined : seq) };
   }
 
   /** Usage accounting may follow the last reply before its turn-end. Any other

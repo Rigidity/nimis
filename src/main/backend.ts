@@ -198,7 +198,7 @@ import { PrConflicts, type PrConflictsHost } from "./prConflicts";
 import { ThreadLinks, type ThreadLinksHost } from "./threadLinks";
 import { errorMessage } from "./errorMessage";
 import { ChangeTracker } from "./changes";
-import type { AttentionReason, BranchPr, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, PresetUpdate, PrivateThreads, ProviderCommand, ProviderStatus, ProviderSwitch, ProviderSwitchPreview, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, TurnChanges, WorktreeSize } from "@shared/types";
+import type { AttentionReason, BranchPr, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, EventsAnswer, EventsHeld, PresetUpdate, PrivateThreads, ProviderCommand, ProviderStatus, ProviderSwitch, ProviderSwitchPreview, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, TurnChanges, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
 import { watcherForm } from "@shared/elicitation";
 import { type AgentEvent, type AgentRecord, type AgentRunner, deferredRunner, type PlanUsageReport, type RunnerFactory, type RunnerHooks, type TranscriptReader } from "./runner";
@@ -3520,9 +3520,11 @@ export class Backend {
   }
 
   /** A thread's whole conversation, for a window opening it. */
-  getEvents(threadId: string): StoredEvent[] {
+  getEvents(threadId: string, held: EventsHeld): EventsAnswer;
+  getEvents(threadId: string): StoredEvent[];
+  getEvents(threadId: string, held?: EventsHeld): StoredEvent[] | EventsAnswer {
     this.devServers.wake(); // Its header shows its ports.
-    return this.store.listEvents(threadId);
+    return held ? this.store.eventsSince(threadId, held) : this.store.listEvents(threadId);
   }
 
   searchThreads(query: string): SearchResult[] {

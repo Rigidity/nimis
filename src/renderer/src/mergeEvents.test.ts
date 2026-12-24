@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { BackendEvent, StoredEvent } from "@shared/types";
+import type { BackendEvent, EventsAnswer, EventsHeld, StoredEvent } from "@shared/types";
 import { mergeEvents, timelineSync } from "./mergeEvents";
 
 const ev = (seq: number) => ({ seq, threadId: "t", at: seq, event: { kind: "user", text: String(seq) } }) as unknown as StoredEvent;
@@ -24,10 +24,10 @@ describe("timelineSync", () => {
 
   function setup() {
     let events: StoredEvent[] = [];
-    const loads: { resolve: (es: StoredEvent[]) => void; reject: (err: unknown) => void }[] = [];
+    const loads: { held: EventsHeld; resolve: (answer: StoredEvent[] | EventsAnswer) => void; reject: (err: unknown) => void }[] = [];
     const host = {
-      getEvents: () => new Promise<StoredEvent[]>((resolve, reject) => loads.push({ resolve, reject })),
-      setEvents: (update: (es: StoredEvent[]) => StoredEvent[]) => (events = update(events)),
+      getEvents: (held: EventsHeld) => new Promise<StoredEvent[] | EventsAnswer>((resolve, reject) => loads.push({ held, resolve, reject })),
+      setEvents: (es: StoredEvent[]) => (events = es),
       loaded: vi.fn(),
       onError: vi.fn(),
     };
@@ -97,5 +97,32 @@ describe("timelineSync", () => {
     await t.settle();
     expect(t.seqs()).toEqual([]);
     expect(t.host.loaded).not.toHaveBeenCalled();
+  });
+
+  it("says what it has when it loads again, and takes only the rest", async () => {
+    const t = setup();
+    t.sync.load();
+    expect(t.loads[0].held).toEqual({ version: null, seq: 0, count: 0 });
+    t.loads[0].resolve({ version: "a", whole: true, events: [ev(1), ev(3)] });
+    await t.settle();
+    t.sync.onEvent(event(4));
+    t.sync.onEvent({ type: "resync" });
+    expect(t.loads[1].held).toEqual({ version: "a", seq: 4, count: 3 });
+    t.sync.onEvent(event(6));
+    t.loads[1].resolve({ version: "a", whole: false, events: [ev(5), ev(6)] });
+    await t.settle();
+    expect(t.seqs()).toEqual([1, 3, 4, 5, 6]);
+  });
+
+  it("never vouches for a copy that an overlapping, older answer changed", async () => {
+    const t = setup();
+    t.sync.load();
+    t.sync.onEvent({ type: "resync" });
+    t.loads[1].resolve({ version: "b", whole: true, events: [ev(1), ev(2)] });
+    await t.settle();
+    t.loads[0].resolve({ version: "a", whole: true, events: [ev(1)] });
+    await t.settle();
+    t.sync.onEvent({ type: "resync" });
+    expect(t.loads[2].held).toEqual({ version: "a", seq: 2, count: 2 });
   });
 });

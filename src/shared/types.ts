@@ -921,6 +921,22 @@ export interface StoredEvent {
   event: ThreadEvent;
 }
 
+/** The copy of a thread's events a page has: the version it was first given, its latest event and how many there are. */
+export interface EventsHeld {
+  /** Null before the first answer. */
+  version: string | null;
+  seq: number;
+  count: number;
+}
+
+export interface EventsAnswer {
+  /** Stays the same while the thread's events are only added to. */
+  version: string;
+  /** Whether `events` is all of them, because the page's copy can't be shown to match, rather than those after its latest. */
+  whole: boolean;
+  events: StoredEvent[];
+}
+
 export interface ApprovalRequest {
   /** Backend-created draft. Generic tool approvals cannot apply it. */
   assistantProposal?: true;
@@ -2371,6 +2387,8 @@ export interface NimisApi {
   /** Resolves with the branch it kept, if removing the worktree left a branch with unmerged commits. */
   deleteThread(threadId: string, removeWorktree: boolean): Promise<{ keptBranch: string | null }>;
   composerCommands(threadId: string): Promise<ProviderCommand[]>;
+  /** The thread's events, leaving out those the page already has. An older nimis answers with all of them, as a plain list. */
+  getEvents(threadId: string, held: EventsHeld): Promise<EventsAnswer | StoredEvent[]>;
   getEvents(threadId: string): Promise<StoredEvent[]>;
   /** Threads whose title, links or messages match `query`, best first (see SearchResult). */
   searchThreads(query: string): Promise<SearchResult[]>;
