@@ -71,7 +71,7 @@ The [documentation index](docs/README.md) lists every page:
 - [Beads tasks](docs/beads.md)
 - [Installing on macOS](docs/install-macos.md): signing, installing, updating and rollback
 - [Nimis on Linux](docs/linux.md): installing, updating, Electron's sandbox and running from a checkout
-- [Nimis MCP tools for agents](docs/agent-tools.md): schedules, build slots, thread inspection and permissions
+- [Nimis tools for agents](docs/agent-tools.md): what agents can do, who can approve what, and every tool by task
 - [Development](docs/development.md): commands, the browser sandbox, prompts and usage measurement
 
 Contributing? Start with [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md).
