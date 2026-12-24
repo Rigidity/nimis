@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -71,6 +71,24 @@ describe("CodeLookup", () => {
     // A failed fetch isn't retried on every call.
     now += 1000;
     expect(await lookup.log(c.clone, {})).not.toMatch(/refreshing it didn't finish/);
+  });
+
+  it("fetches again when another git was still writing a worktree's record", async () => {
+    const dir = tempDir();
+    const c = makeClone(dir);
+    sh(c.clone, "worktree", "add", "-q", "-b", "test/other", join(dir, "other"));
+    const record = join(c.clone, ".git/worktrees/other/commondir");
+    const whole = join(dir, "whole");
+    renameSync(record, whole);
+    writeFileSync(record, "");
+    c.advanceOrigin();
+    expect(() => sh(c.clone, "fetch", "-q", "origin")).toThrow(/commondir/);
+    // The remote completes the record at the second fetch.
+    const tried = join(dir, "tried");
+    sh(c.clone, "config", "remote.origin.uploadpack", `[ -e '${tried}' ] && cp '${whole}' '${record}'; touch '${tried}'; git-upload-pack`);
+    const found = await new CodeLookup().read(c.clone, { path: "upstream-1.txt" });
+    expect(found).toContain("1\t1");
+    expect(found).not.toMatch(/refreshing it didn't finish/);
   });
 
   it("refuses a project with no remote, or a path outside the repository", async () => {
