@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { QueuedMessage, ThreadQueue } from "@shared/types";
 import { replyBlock } from "@shared/messageRefs";
 import { editedNames, joinMessage } from "@shared/plainNames";
-import { editHold, keepEdit, keptEdit, queueDraft, queueHint } from "./queueView";
+import { editHold, queueDraft, queueHint } from "./queueView";
 
 const item = (patch: Partial<QueuedMessage> = {}): QueuedMessage => ({ id: "m", threadId: "t", text: "hi", attachments: [], position: 1, createdAt: 0, editor: null, sending: false, ...patch });
 const queue = (items: QueuedMessage[], paused: string | null = null): ThreadQueue => ({ threadId: "t", items, paused });
@@ -87,22 +87,4 @@ it("edits repeated names beside a queued reply and keeps the remaining occurrenc
   const remaining = { text: "$docs", plainNames: editedNames(draft, "$docs", 0) };
   expect(joinMessage([quote, remaining]).plainNames).toEqual([quote.length + 2]);
   expect(queueDraft(item({ text })).plainNames).toEqual([0, 6]);
-});
-
-describe("an unsaved edit", () => {
-  const quote = replyBlock({ threadId: "x", seq: 3, title: "Login", author: "Claude", sent: "Tue", text: "It expires early." });
-  const quoted = item({ text: quote + "\n\nWhy?" });
-
-  it("comes back as it was typed, with its quote kept or removed", () => {
-    for (const edit of [{ quote, text: "Why now?", plainNames: [] }, { quote: "", text: "Why?", plainNames: [] }]) {
-      expect(keptEdit(quoted, keepEdit(quoted, edit))).toEqual(edit);
-    }
-  });
-
-  it("isn't kept when nothing changed, nor restored over a message changed since", () => {
-    for (const m of [quoted, item({ text: " spaced \n" }), item({ text: "" })]) expect(keepEdit(m, queueDraft(m))).toBe("");
-    const kept = keepEdit(item(), { quote: "", text: "hi there", plainNames: [] });
-    expect(keptEdit(item({ text: "hello" }), kept)).toBeNull();
-    for (const bad of ["", "x", "null", "{}"]) expect(keptEdit(item(), bad)).toBeNull();
-  });
 });

@@ -101,12 +101,12 @@ They work on a paired phone too. A linked computer's thread has side chats only 
 
 Messages sent while a thread works wait in its queue and go one at a time. A paused queue says why, and new messages to the idle thread still go straight away, unless a rollback stopped partway.
 
-While you edit a queued message, it's held. If you leave the thread or close Nimis before saving, it can go as it was. The text you were typing is kept on that device until the message goes: **Continue editing** on the message brings it back. Files you added or removed aren't kept.
-
 - **A failed turn or a crashed session** pauses it until a later turn succeeds. It then continues in order.
 - **Any other pause**, including one that comes after a failure, lasts until it's resumed, by you or by an agent allowed to. Examples are a Stop, the weekly usage limit, settling the thread, switching provider, [rolling back](#rolling-back-to-an-earlier-turn) or a message that couldn't be sent.
 
 Removing the last queued message also ends a pause. Pauses survive a restart. Failure pauses saved by versions whose queues didn't continue by themselves wait for **Resume**, since their messages may be out of date. Linked desktops work the same, following the owning computer's version.
+
+While you edit a queued message, it's held. If you leave the thread or close Nimis before saving, it can go as it was. The text you were typing is kept on that device until the message goes or is changed some other way: **Continue editing** on the message brings it back. Files you added or removed aren't kept. The view of a linked desktop's thread has no queue editor.
 
 ## Tasks without a project
 

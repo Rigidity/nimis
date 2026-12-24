@@ -19,7 +19,7 @@ export const threadDraftKey = (threadId: string) => `thread:${threadId}`;
 export const replyDraftKey = (threadId: string) => `reply:${threadDraftKey(threadId)}`;
 /** The draft key for a thread's side chat. */
 export const sideDraftKey = (threadId: string) => `side:${threadId}`;
-/** The draft key for an unsaved edit of a message in a thread's queue (see queueView.ts). */
+/** The draft key for an unsaved edit of a message in a thread's queue (see queueEdits.ts). */
 export const queueEditKey = (threadId: string, messageId: string) => `queued:${threadId}:${messageId}`;
 /** The draft key for the new-thread page of a project, or of a particular Beads task or GitHub issue ("owner/repo#12"). */
 export const newThreadDraftKey = (projectId: string, task?: string) => `new:${projectId}` + (task ? ":" + task : "");

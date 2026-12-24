@@ -4,9 +4,8 @@ import { expect, it, vi } from "vitest";
 import { referenceText, replyBlock } from "@shared/messageRefs";
 import type { QueuedMessage, ThreadQueue } from "@shared/types";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { drafts, queueEditKey } from "./drafts";
 import { QueuePanel } from "./QueuePanel";
-import { keepEdit } from "./queueView";
+import { queueEdits } from "./queueEdits";
 
 let queue: ThreadQueue;
 vi.mock("./state", async (original) => ({ ...(await original<object>()), useThreadQueue: () => queue }));
@@ -49,7 +48,7 @@ it("shows what a queued message quotes as it'll look once sent", () => {
 
 it("offers an unsaved edit again on its own message only", () => {
   render(2);
-  drafts.save(queueEditKey("t", "m1"), { text: keepEdit(queue.items[1], { quote: "", text: "Message one", plainNames: [] }) });
+  queueEdits.keep(queue.items[1], { quote: "", text: "Message one", plainNames: [] });
   const [, first, second] = render(2).split("<li");
   expect(first).not.toContain("Continue editing");
   expect(second).toContain("Continue editing");
