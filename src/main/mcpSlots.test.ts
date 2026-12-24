@@ -296,8 +296,8 @@ describe("user-requested slot changes", () => {
     const c = await t.thread("three");
     const caller = await t.thread("four");
     const { slotId } = JSON.parse(await t.call(a, "request_slot", { label: "npm run build" }));
-    void t.call(b, "request_slot", { label: "npm test" });
-    void t.call(c, "request_slot", { label: "cargo test" });
+    void t.call(b, "request_slot", { label: "npm test" }).catch(() => {});
+    void t.call(c, "request_slot", { label: "cargo test" }).catch(() => {});
     await waitFor(() => t.backend.slots.state().waiting.length === 2, "both requests to wait");
     const waiting = t.backend.slots.state().waiting.find((w) => w.threadId === c)!.slotId;
 
