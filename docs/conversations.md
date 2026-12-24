@@ -106,6 +106,8 @@ Messages sent while a thread works wait in its queue and go one at a time. A pau
 
 Removing the last queued message also ends a pause. Pauses survive a restart. Failure pauses saved by versions whose queues didn't continue by themselves wait for **Resume**, since their messages may be out of date. Linked desktops work the same, following the owning computer's version.
 
+While you edit a queued message, it's held. If you leave the thread or close Nimis before saving, it can go as it was. The text you were typing is kept on that device until the message goes or is changed some other way: **Continue editing** on the message brings it back. Files you added or removed aren't kept. The view of a linked desktop's thread has no queue editor.
+
 ## Tasks without a project
 
 On desktop or phone, use **No project → +** in the sidebar, or **New thread without a project** on the welcome screen. No repositories need to be registered. Each thread has its own folder under the app data directory (`general/<thread id>`) and its own browser partition. Reopening or resuming uses that same folder. Deleting the thread removes an empty folder and leaves saved files in place. Normal provider permissions still apply. The working directory alone does not restrict filesystem access.

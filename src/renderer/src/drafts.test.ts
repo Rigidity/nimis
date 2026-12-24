@@ -2,7 +2,7 @@ import { insertAt } from "@shared/templates";
 import { insertTranscript } from "./voice";
 import { NO_PROJECT } from "@shared/types";
 import { describe, expect, it } from "vitest";
-import { draftChoices, readDraft, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DRAFT_PREFIX, DraftStore, forkDraftKey, newThreadDraftKey, replyDraftKey, sideDraftKey, threadDraftKey } from "./drafts";
+import { draftChoices, readDraft, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DRAFT_PREFIX, DraftStore, forkDraftKey, newThreadDraftKey, queueEditKey, replyDraftKey, sideDraftKey, threadDraftKey } from "./drafts";
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const items = new Map(Object.entries(initial));
@@ -306,4 +306,21 @@ it("keeps a typed replacement and a name inserted before the same suggested word
   store.save(key, answer);
   store.set(key, voice.value, undefined, voice.value.length - answer.text.length);
   expect(store.trimmed(key).plainNames).toEqual([6]);
+});
+
+it("keeps unsaved queue edits until their message leaves the queue or the thread is gone", () => {
+  const storage = memoryStorage();
+  const store = new DraftStore(() => storage);
+  const keys = [queueEditKey("t", "a"), queueEditKey("t", "b"), queueEditKey("t2", "a")];
+  for (const key of keys) store.set(key, "edit");
+  store.set(threadDraftKey("t"), "composer");
+  const kept = () => keys.map((key) => new DraftStore(() => storage).get(key));
+  store.pruneQueueEdits("t", ["b"]);
+  expect(kept()).toEqual(["", "edit", "edit"]);
+  store.prune(new Set(["t", "t2"]), new Set());
+  expect(kept()).toEqual(["", "edit", "edit"]);
+  store.prune(new Set(["t"]), new Set());
+  expect(kept()).toEqual(["", "edit", ""]);
+  store.discardThread("t");
+  expect(kept()).toEqual(["", "", ""]);
 });

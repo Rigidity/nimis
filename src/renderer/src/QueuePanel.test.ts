@@ -5,6 +5,7 @@ import { referenceText, replyBlock } from "@shared/messageRefs";
 import type { QueuedMessage, ThreadQueue } from "@shared/types";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueuePanel } from "./QueuePanel";
+import { queueEdits } from "./queueEdits";
 
 let queue: ThreadQueue;
 vi.mock("./state", async (original) => ({ ...(await original<object>()), useThreadQueue: () => queue }));
@@ -43,4 +44,14 @@ it("shows what a queued message quotes as it'll look once sent", () => {
   const text = html.replace(/<svg.*?<\/svg>/g, "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
   expect(text).toMatch(/Claude · unavailable It expires early\. Why, given Login the logs unavailable \?/);
   expect(text).not.toMatch(/\[Replying|\[Message|seq 3/);
+});
+
+it("offers an unsaved edit again on its own message only", () => {
+  render(2);
+  queueEdits.keep(queue.items[1], { quote: "", text: "Message one", plainNames: [] });
+  const [, first, second] = render(2).split("<li");
+  expect(first).not.toContain("Continue editing");
+  expect(second).toContain("Continue editing");
+  // Changed since, by an agent or another window.
+  expect(render(2, null, "Something else")).not.toContain("Continue editing");
 });

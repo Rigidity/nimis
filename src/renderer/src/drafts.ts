@@ -19,6 +19,8 @@ export const threadDraftKey = (threadId: string) => `thread:${threadId}`;
 export const replyDraftKey = (threadId: string) => `reply:${threadDraftKey(threadId)}`;
 /** The draft key for a thread's side chat. */
 export const sideDraftKey = (threadId: string) => `side:${threadId}`;
+/** The draft key for an unsaved edit of a message in a thread's queue (see queueEdits.ts). */
+export const queueEditKey = (threadId: string, messageId: string) => `queued:${threadId}:${messageId}`;
 /** The draft key for the new-thread page of a project, or of a particular Beads task or GitHub issue ("owner/repo#12"). */
 export const newThreadDraftKey = (projectId: string, task?: string) => `new:${projectId}` + (task ? ":" + task : "");
 /** The draft key for the prompt of a fork of `threadId` after the reply at `seq`. */
@@ -27,7 +29,7 @@ export const forkDraftKey = (threadId: string, seq: number) => `fork:${threadId}
 /** The thread or project a draft belongs to. */
 function draftOwner(key: string): { thread: string } | { project: string } | null {
   const [kind, id] = key.replace(/^(?:role|reply):/, "").split(":");
-  if (kind === "thread" || kind === "side" || kind === "fork") return { thread: id };
+  if (kind === "thread" || kind === "side" || kind === "fork" || kind === "queued") return { thread: id };
   if (kind === "new" && id !== NO_PROJECT) return { project: id };
   return null;
 }
@@ -180,6 +182,12 @@ export class DraftStore {
       const owner = draftOwner(key);
       return !!owner && "thread" in owner && owner.thread === threadId;
     });
+  }
+
+  /** Drops a thread's unsaved queue edits whose messages have left the queue: sent as they were, or removed. */
+  pruneQueueEdits(threadId: string, messageIds: readonly string[]): void {
+    const kept = new Set(messageIds.map((id) => queueEditKey(threadId, id)));
+    this.discard((key) => key.startsWith(queueEditKey(threadId, "")) && !kept.has(key));
   }
 
   private discard(stale: (key: string) => boolean): void {
