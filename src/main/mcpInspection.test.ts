@@ -63,7 +63,7 @@ it("only registers read-only inspections, shows only an assistant's messages and
   const [request] = t.backend.pendingApprovals();
   const own = await nimisMcp(t.backend, assistant.id).call("get_thread", target);
   expect(JSON.parse(own.content[0].text).waitingFor[0]).toMatchObject({ approvalId: request.id, canAllow: false, whyNot: expect.stringMatching(/its own/) });
-  vi.spyOn(t.backend, "reviewTurn").mockReturnValue("turn");
+  vi.spyOn(t.backend["workerReviews"], "reviewTurn").mockReturnValue("turn");
   const seen = await t.call("get_thread", target);
   expect(seen.recentMessages.map((m: { text: string }) => m.text)).toEqual([expect.stringContaining("compost"), "question", "Before I start, a couple of questions."]);
   expect(seen).not.toHaveProperty("waitingFor");
