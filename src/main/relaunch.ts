@@ -135,6 +135,9 @@ export function launchedFor(env: NodeJS.ProcessEnv): { id: string; fellBack: boo
   return id ? { id, fellBack: env[LAUNCH_ENV.fellBack] === "1" } : null;
 }
 
+/** `now` if the launcher started this app again because the new version didn't start, whoever asked for it; else null. */
+export const fellBackAt = (env: NodeJS.ProcessEnv, now = Date.now()): number | null => (env[LAUNCH_ENV.fellBack] === "1" ? now : null);
+
 /** Runs a command through the user's login shell, like setup scripts, so npm is on PATH even for an app started from Finder. */
 export const loginShell: CommandRunner = (command, cwd, onLine) =>
   new Promise((resolve, reject) => {
@@ -827,6 +830,8 @@ export interface RelauncherOptions {
   verify?: (built: BuiltApp) => Promise<void>;
   /** The relaunch this app was started for, if a thread asked for one (see launchedFor). */
   launchedFor?: { id: string; fellBack: boolean } | null;
+  /** When this app was started, if that was because an update failed (see fellBackAt). */
+  fellBackAt?: number | null;
   describeWorktree?: (path: string) => Promise<LocalCheckout>;
 }
 
@@ -904,7 +909,7 @@ export class Relauncher {
   /** What the app is running and how the build is going, or null if the app isn't running from a git checkout. */
   async info(): Promise<RelaunchInfo | null> {
     const running = await describeCheckout(this.o.root, this.o.running);
-    return running && { running: { branch: running.branch, commit: running.commit }, state: this.state };
+    return running && { running: { branch: running.branch, commit: running.commit }, state: this.state, ...(this.o.fellBackAt ? { fellBackAt: this.o.fellBackAt } : {}) };
   }
 
   /** Starts building `branch`; resolves once it has started. */

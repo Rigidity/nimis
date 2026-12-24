@@ -2156,6 +2156,8 @@ export interface RelaunchInfo {
   /** The code the app is running: the branch (null when detached) and commit. */
   running: { branch: string | null; commit: string };
   state: RelaunchState;
+  /** When this app was started, if that was because an update to another version failed (see LAUNCH_ENV). */
+  fellBackAt?: number;
 }
 
 /** How renaming every open thread went (see NimisApi.regenerateOpenTitles). */

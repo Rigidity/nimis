@@ -25,7 +25,7 @@ import { LoopSampler } from "./perf";
 import { traceRecorder } from "./perfTrace";
 import type { NotificationSpec } from "./notifications";
 import { SystemNotifications } from "./systemNotifications";
-import { confirmStarted, defaultRunRoot, LAUNCH_ENV, launchedFor, recordStarted, removePidFile } from "./relaunch";
+import { confirmStarted, defaultRunRoot, fellBackAt, LAUNCH_ENV, launchedFor, recordStarted, removePidFile } from "./relaunch";
 
 // The name Electron's menus show ("About Nimis", "Quit Nimis"). It defaults to package.json's name,
 // which also names the data folder, so keep the folder where that name put it.
@@ -41,6 +41,8 @@ const installed = app.isPackaged;
 const appImage = installed && process.platform === "linux" ? process.env.APPIMAGE : undefined;
 if (appImage) for (const key of ["APPIMAGE", "APPDIR", "ARGV0", "OWD"]) delete process.env[key];
 const appDir = appImage ? dirname(appImage) : app.getAppPath();
+// Once, so a backend that's started again doesn't tell of the same failed update as another.
+const failedUpdate = fellBackAt(process.env);
 if (installed) {
   // The updater already waits for exit. A Finder or app menu duplicate must leave before
   // shell startup, app.whenReady and any window or shutdown handlers.
@@ -179,6 +181,7 @@ function startBackend(): void {
     mainPid: process.pid,
     rendererUrl: process.env.ELECTRON_RENDERER_URL ?? null,
     launchedFor: launchedFor(process.env),
+    fellBackAt: failedUpdate,
     rendererDir: join(import.meta.dirname, "../renderer"),
   };
   backendReady = started.then(() => rpc.call("start", config)).then(() => sendWindowState());

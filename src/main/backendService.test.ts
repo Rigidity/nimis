@@ -39,7 +39,7 @@ function start(wrap: (backend: Backend) => void = () => {}, rendererUrl: string 
     browser,
   };
   const service: BackendService = startBackend(
-    { userData: dir, appPath: dir, runRoot: join(dir, "run"), mainPid: 4242, rendererUrl, rendererDir: dir, launchedFor: null },
+    { userData: dir, appPath: dir, runRoot: join(dir, "run"), mainPid: 4242, rendererUrl, rendererDir: dir, launchedFor: null, fellBackAt: 1234 },
     main,
     (store, emit, options) => {
       db = store;

@@ -52,6 +52,7 @@ import { AutosaveStatus } from "./AutosaveStatus";
 import { FormPage, IconButton, SettingRow } from "./FormParts";
 import { SchedulesView } from "./Schedules";
 import { useDiskWarning } from "./BuildOutput";
+import { useFailedUpdateNotice } from "./failedUpdate";
 import { ProjectStorageCard } from "./Storage";
 import { QuestionDrafts } from "./Question";
 import { PairedConversation, RunOn, sharedProject, type PeerView } from "./PairedConversation";
@@ -285,6 +286,7 @@ export function App() {
   // Stable: ThreadView is memoized.
   const openStorageSettings = useCallback(() => setView({ kind: "settings", section: "disk" }), []);
   useDiskWarning(openStorageSettings);
+  useFailedUpdateNotice();
   // Memoized, so the open thread's view only re-renders when they change.
   const threadSnippets = useMemo(() => templatesFor(templates, "snippet", currentThread?.projectId ?? null), [templates, currentThread?.projectId]);
 

@@ -20,6 +20,7 @@ import {
   confirmStarted,
   describeCheckout,
   describeWorktree,
+  fellBackAt,
   isAlive,
   launchedFor,
   launchedSlot,
@@ -948,6 +949,14 @@ describe("the app's relauncher", () => {
   it("describes what's running", async () => {
     const t = relauncher(async (o) => built(o));
     expect(await t.r.info()).toEqual({ running: { branch: "main", commit: sh(t.source, "rev-parse", "HEAD") }, state: { status: "idle" } });
+  });
+
+  it("says when the app is running because an update failed, whoever asked for it", async () => {
+    expect(fellBackAt({ NIMIS_LAUNCH_FELL_BACK: "1" }, 5)).toBe(5);
+    expect(fellBackAt({ NIMIS_LAUNCH_ID: "r1", NIMIS_LAUNCH_FELL_BACK: "1" }, 5)).toBe(5);
+    for (const env of [{}, { NIMIS_LAUNCH_FELL_BACK: "0" }, { NIMIS_LAUNCH_WATCHED: "1" }]) expect(fellBackAt(env)).toBeNull();
+    expect(await relauncher(async (o) => built(o), undefined, { fellBackAt: 5 }).r.info()).toMatchObject({ state: { status: "idle" }, fellBackAt: 5 });
+    expect(await relauncher(async (o) => built(o), undefined, { fellBackAt: null }).r.info()).not.toHaveProperty("fellBackAt");
   });
 
   it("isn't available for an app not run from a git checkout", async () => {
