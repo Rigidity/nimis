@@ -1,4 +1,4 @@
-import { NO_PROJECT } from "@shared/types";
+import { CLEANUP_QUEUED, NO_PROJECT } from "@shared/types";
 import { useCodexModels } from "./codexModels";
 import { AlarmClock, AlarmClockOff, ArrowRightLeft, Bot, ChevronDown, CircleCheck, Cpu, Ellipsis, FileDiff, GitBranch, GitFork, GitPullRequestArrow, Globe, HardDrive, MessageCircleQuestion, MessageSquare, Pencil, Sparkles, Trash2, TriangleAlert, Undo2 } from "lucide-react";
 import { memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -77,7 +77,7 @@ import { folderName } from "./DiskCleanup";
 import { SwitchProviderDialog } from "./SwitchProvider";
 import { ThreadStorageDialog } from "./Storage";
 import { cleanupBlocked, cleanupText, EditLengths, ThreadTitle, TitleInput, wakeText } from "./Sidebar";
-import { useThreadEvents } from "./state";
+import { useThreadEvents, useThreadQueue } from "./state";
 import { touchScreen, useNoRoomBeside } from "./narrow";
 import { type PromptTemplate } from "@shared/templates";
 import { RoleReviewProviders } from "./Templates";
@@ -687,6 +687,7 @@ export const ThreadView = memo(function ThreadView({
                 Also remove the worktree and branch
                 <span className="text-xs text-muted-foreground">
                   If that would lose work (uncommitted changes, commits on a detached HEAD, a rebase in progress), nothing is deleted. A branch with unmerged commits is kept.
+                  Ignored files, such as .env and reports, are deleted too.
                 </span>
               </Label>
             </div>
@@ -882,8 +883,12 @@ function SnoozedBanner({ thread }: { thread: Thread }) {
 function SettledBanner({ thread, settings }: { thread: Thread; settings: Settings | null }) {
   // Its own tick: ThreadView is memoized, so the app's minute tick doesn't reach it.
   useMinuteTick();
-  const blocked = cleanupBlocked(thread, settings);
+  const queue = useThreadQueue(thread.id);
+  const reason = cleanupBlocked(thread, settings);
   const cleanup = cleanupText(thread, settings, true);
+  // The queue itself says so sooner than the reason, which only the next cleanup sets or clears.
+  const queued = queue ? queue.items.length > 0 : reason === CLEANUP_QUEUED;
+  const blocked = reason === CLEANUP_QUEUED ? null : reason;
   return (
     <div className="mb-2 flex items-center gap-2 px-1 text-xs text-muted-foreground">
       {blocked ? <TriangleAlert className="size-3.5 shrink-0 text-warning" /> : <CircleCheck className="size-3.5 shrink-0" />}
@@ -892,7 +897,7 @@ function SettledBanner({ thread, settings }: { thread: Thread; settings: Setting
         {blocked ? (
           <span className="text-warning"> · Not cleaned up: {blocked}</span>
         ) : (
-          cleanup && <> · {cleanup}</>
+          cleanup && <> · {queued ? "Won't be cleaned up while messages are queued" : cleanup}</>
         )}
       </span>
       <Button size="sm" variant="ghost" className="h-6 px-2 text-xs" onClick={() => void unsettleThread(thread.id)}>

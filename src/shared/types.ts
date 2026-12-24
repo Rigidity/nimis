@@ -565,6 +565,9 @@ export function cleanupDueAt(thread: Pick<Thread, "settledAt">, settings: Pick<S
   return thread.settledAt + settings.cleanUpAfterHours * 3_600_000;
 }
 
+/** `cleanupBlocked` of a settled thread that was due while messages waited in its queue. Cleanup carries on once they're gone. */
+export const CLEANUP_QUEUED = "It has queued messages.";
+
 /** Delays offered for cleaning up settled threads, in hours. */
 export const CLEANUP_DELAYS: { value: number; label: string }[] = [
   { value: 1, label: "1 hour" },
