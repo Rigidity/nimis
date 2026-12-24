@@ -3082,6 +3082,14 @@ export class Store {
     return eventReplyText(last.event).trim() && this.onlyUsageBetween(id, last.seq, end) ? last.seq : undefined;
   }
 
+  /** Whether the thread's last turn ended with an error in place of a result, as when Nimis quits during it. An error after the result is only a notice. */
+  lastTurnCutOff(threadId: string): boolean {
+    const row = this.db.prepare(`SELECT json_extract(json, '$.kind') AS kind FROM events WHERE thread_id = ?
+      AND json_extract(json, '$.agent') IS NULL AND json_extract(json, '$.kind') IN ('user', 'turn-end')${this.notUndone(threadId)}
+      ORDER BY seq DESC LIMIT 1`).get(threadId);
+    return row?.kind === "user" && this.listMessageEvents(threadId, 1)[0]?.event.kind === "error";
+  }
+
   /** Whether the user stopped the thread's turn since the last message it was sent: kept across a restart. */
   stoppedSinceMessage(threadId: string): boolean {
     const row = this.db.prepare(`SELECT json_extract(json, '$.kind') AS kind FROM events WHERE thread_id = ?

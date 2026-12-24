@@ -3,7 +3,7 @@ import { parseReply } from "./speakable";
 
 /**
  * Headlines: a reply in one short line, for where there's no room (or time) for all of it: a
- * notification, a sidebar row's tooltip, the "needs you" list, and later a glasses display. The full
+ * notification, a sidebar row's tooltip, the dashboard, and later a glasses display. The full
  * reply is a tap away, in its thread.
  *
  * Every reply gets one by rule (replyHeadline), at once and for free. The utility model

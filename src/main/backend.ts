@@ -171,6 +171,8 @@ import { ASSISTANT_TITLE, clip, defaultAssistantFolder, GLASSES_PUSH_TITLE, glas
 import { speakableText, speechContext } from "@shared/speakable";
 import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from "@shared/brief";
 import { parseReply } from "@shared/speakable";
+import type { DashboardLive, LatestReply } from "@shared/dashboardPage";
+import { lastLook, latestReply } from "./dashboardPage";
 import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline } from "@shared/headline";
 import { briefingContext, withoutBriefingContext } from "./briefing";
 import type { WatchEvent, WatchNews } from "./watches";
@@ -9523,6 +9525,34 @@ export class Backend {
     const change = this.store.editChecklist(this.checklistOwner(thread), add, remove, this.now(), update);
     this.trackingChanged(self);
     return change;
+  }
+
+  /** See NimisApi.dashboardLive. */
+  dashboardLive(looking: boolean): DashboardLive {
+    const since = lastLook(this.store, looking, this.now());
+    const open: DashboardLive["open"] = {};
+    // Withheld threads aren't among these.
+    for (const { id, status, settledAt } of this.store.pollThreads()) {
+      if (settledAt !== null) continue;
+      open[id] = {
+        idle: status === "idle",
+        stopped: status === "idle" && (this.store.stoppedSinceMessage(id) || this.lastTurnStopped.has(id) || this.store.lastTurnCutOff(id)),
+        heardBy: this.directTurn(id) ? [] : this.store.watchersOf(id, true).filter((w) => w.events.includes("finished") && this.hearsNow(w.threadId)).map((w) => w.threadId),
+      };
+    }
+    return { since, open, merged: this.store.prs.mergedSince(since) };
+  }
+
+  /** Whether news reaches a watcher now, rather than waiting for the user to resume its queue. */
+  private hearsNow(watcherId: string): boolean {
+    const watcher = this.eligibleWatcher(watcherId);
+    return !!watcher && !this.isLocalOnly(watcherId) && !this.queuePaused.has(watcherId) && !this.stopped(watcher.provider);
+  }
+
+  /** See NimisApi.latestReply. */
+  latestReply(threadId: string): LatestReply | null {
+    this.mustThread(threadId);
+    return latestReply(this.store, threadId);
   }
 
   /** For the user's view of an assistant, whatever state its thread is in. Agents read their own with listChecklist. */

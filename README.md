@@ -22,6 +22,7 @@ In **Settings → Appearance → Timeline**, use the **Tool calls** dropdown to 
 **Intermediate text** controls provider reasoning and progress messages separately. **Always show** is the default. **Hide after the turn** keeps live updates visible until the turn ends. **Always hide** keeps a one-line status while work is in progress. Expand the adjacent tool group or select **Show messages** to read hidden text in order. Final replies, questions and pending decisions stay visible.
 
 - **Claude Code and Codex threads**, each in a fresh worktree or your existing checkout, with its own model, effort and permission mode. Continue an idle thread on the other provider, or roll its files and conversation back to an earlier turn. [Import a session](docs/conversations.md#importing-a-claude-code-session) you started in a terminal. Ask about a running thread in a side chat that never adds to it.
+- **[A dashboard](docs/dashboard.md)** that Nimis opens on: questions to answer, pull requests that are ready, and finished work to read, across every project.
 - **A Changes panel and a built-in browser** in every thread, for reviewing the diff (the whole branch's, or [one turn's](docs/turn-changes.md)) and trying out a local web app.
 - **GitHub and Jira links.** Start threads from a project's GitHub issues. Threads track their pull requests and tickets, can watch CI and reviews, and can resolve base conflicts automatically.
 - **An assistant** that hands work to other threads, follows it until the PR is merged, remembers notes and preferences, and can send morning and evening briefings.
@@ -46,7 +47,7 @@ On Linux, follow [Nimis on Linux](docs/linux.md) to install it as an app or run 
 
 1. Choose **Add project** and pick a local Git repository.
 2. Select **+** next to the project in the sidebar to start a new thread. Choose **Worktree** to work on a fresh branch from the remote default branch (worktrees go under `~/.nimis/worktrees/`), or **Local** to work in your existing checkout. Pick a model and choose **Plan**, **Auto** (the default) or **Bypass**, then describe the task. Auto uses Claude Code’s classifier or gives Codex workspace writes and network access with approval for escalations. Existing Ask before tools and Accept edits selections migrate to Auto.
-3. Let the agent work. When it asks a question or wants permission to run a tool, answer it in the thread.
+3. Let the agent work. When it asks a question or wants permission to run a tool, answer it in the thread. The [dashboard](docs/dashboard.md), where Nimis opens, lists every thread that's waiting for you.
 4. Check the agent's changes in the **Changes** tab, and use the **Browser** tab to try a local app.
 5. Ask the agent to open a pull request. The thread links to it and shows its CI and review status. Nimis doesn't merge pull requests on its own.
 6. When the work is done, choose **Settle** on the thread to move it into the sidebar's **Settled** group. By default, threads settle on their own once their PR is merged.
@@ -63,6 +64,7 @@ Claude Code is on by default. To use Codex, sign in to the Codex CLI and turn it
 
 The [documentation index](docs/README.md) lists every page:
 
+- [The dashboard](docs/dashboard.md): what waits for you and what's ready to look at
 - [Conversations](docs/conversations.md): importing terminal sessions, switching providers, rolling back, side chats and threads without a project
 - [The assistant](docs/assistant.md): memory, preferences, handoffs, briefings, GitHub updates and wake-up alarms
 - [Voice](docs/voice.md): hands-free conversations, read aloud and Even G2 glasses

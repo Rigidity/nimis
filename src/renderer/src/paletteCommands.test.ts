@@ -48,6 +48,7 @@ function input(patch: Partial<PaletteInput> = {}): PaletteInput {
     newThread: vi.fn(),
     newThreadFromTemplate: vi.fn(),
     templates: [],
+    openDashboard: vi.fn(),
     openSettings: vi.fn(),
     openAssistantSettings: vi.fn(),
     openUsageHistory: vi.fn(),
@@ -68,6 +69,13 @@ describe("places to go", () => {
     item(i, "usage-history")!.run?.();
     expect(i.openUsageHistory).toHaveBeenCalled();
     expect(i.openSettings).not.toHaveBeenCalled();
+  });
+
+  it("include the dashboard, first", () => {
+    const i = input();
+    expect(ids(i, "Go to")[0]).toBe("dashboard");
+    item(i, "dashboard")!.run?.();
+    expect(i.openDashboard).toHaveBeenCalled();
   });
 
   it("include hiding or showing the sidebar, but not on a phone", () => {

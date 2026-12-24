@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TaskCounts, Thread, ThreadStatus } from "@shared/types";
-import { activity, count, watchedWork } from "./activity";
+import { activity, count, waitingOnUser, watchedWork } from "./activity";
 
 const agents = (n: number) => ({ subagents: n, otherTasks: 0 });
 const commands = (n: number) => ({ subagents: 0, otherTasks: n });
@@ -29,7 +29,7 @@ describe("activity", () => {
     expect(a.subagents).toBe(4);
   });
 
-  it("lists threads waiting on the user, longest waiting first, leaving settled and snoozed ones out", () => {
+  it("tells threads waiting on the user, leaving settled and snoozed ones out", () => {
     const threads = [
       thread("finished-late", "idle", { attentionAt: 30 }),
       thread("failed-early", "error", { attentionAt: 10 }),
@@ -38,9 +38,10 @@ describe("activity", () => {
       thread("settled", "idle", { attentionAt: 5, settledAt: 6 }),
       thread("snoozed", "idle", { attentionAt: 4, snoozedUntil: 100 }),
     ];
-    expect(activity(threads, {}).attention.map((t) => t.id)).toEqual(["failed-early", "approval", "finished-late"]);
+    const waiting = (seen: string | null) => threads.filter((t) => waitingOnUser(t, (o) => o.id === seen)).map((t) => t.id);
+    expect(waiting(null)).toEqual(["finished-late", "failed-early", "approval"]);
     // Nor the one in front of the user.
-    expect(activity(threads, {}, (t) => t.id === "approval").attention.map((t) => t.id)).toEqual(["failed-early", "finished-late"]);
+    expect(waiting("approval")).toEqual(["finished-late", "failed-early"]);
   });
 
   it("doesn't count a finished turn as waiting on the user while its subagents or background commands still run", () => {
@@ -51,8 +52,8 @@ describe("activity", () => {
       thread("approval", "awaiting-approval", { updatedAt: 30 }),
     ];
     // Subagents running don't hide a failure or an approval, which need the user whatever else goes on.
-    const tasks = { finished: agents(1), "finished-command": commands(1), failed: agents(1), approval: commands(1) };
-    expect(activity(threads, tasks).attention.map((t) => t.id)).toEqual(["failed", "approval"]);
+    const tasks: Record<string, TaskCounts> = { finished: agents(1), "finished-command": commands(1), failed: agents(1), approval: commands(1) };
+    expect(threads.filter((t) => waitingOnUser(t, () => false, tasks[t.id])).map((t) => t.id)).toEqual(["failed", "approval"]);
   });
 });
 

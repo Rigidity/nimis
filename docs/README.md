@@ -4,6 +4,7 @@ Start with the [README](../README.md) for what Nimis is and how to get going. Th
 
 | Page | What it covers |
 | --- | --- |
+| [The dashboard](dashboard.md) | What waits for you, what's ready to look at, and answering questions and reading reports without opening a thread |
 | [Conversations](conversations.md) | Importing a Claude Code session from a terminal, switching a thread between Claude Code and Codex, rolling back to an earlier turn, side chats, projectless threads, private threads from earlier versions and performance recordings |
 | [The assistant](assistant.md) | Memory, preferences, automatic handoff, checklists, briefings, updates from GitHub and wake-up alarms |
 | [Appearance](appearance.md) | Light, Dark and custom themes, background images, a different theme on a phone, and how text stays readable |

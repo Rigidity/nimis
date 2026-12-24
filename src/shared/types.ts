@@ -2450,6 +2450,13 @@ export interface NimisApi {
   setLinkRole(threadId: string, linkId: string, role: LinkRole): Promise<void>;
   setAutoReview(threadId: string, linkId: string, on: boolean): Promise<void>;
   setConflictResolution(threadId: string, linkId: string, on: boolean): Promise<void>;
+  /**
+   * What the dashboard needs besides the projects, threads and approvals. `looking` says the user is at
+   * it now, which counts as a visit on every device (see DashboardLive.since).
+   */
+  dashboardLive(looking: boolean): Promise<import("./dashboardPage").DashboardLive>;
+  /** The last thing the thread's own agent said, or the error that cut its turn off. Null if a message came after. */
+  latestReply(threadId: string): Promise<import("./dashboardPage").LatestReply | null>;
   /** The user has looked at the thread, so it no longer needs their attention for what it last finished. */
   markThreadSeen(threadId: string, silentReplySeq?: number): Promise<void>;
   /** Dismiss only this alert, without marking a newer result seen or answering an approval. */

@@ -117,6 +117,15 @@ async function createdRow<T extends Project | Thread>(
 export function useBackendState() {
   const [projects, projectSync] = useSnapshot<Project[]>([]);
   const [threads, threadSync] = useSnapshot<Thread[]>([]);
+  /** Whether the lists have all loaded once, so an empty one means there's nothing rather than nothing yet. */
+  const [loaded, setLoaded] = useState(false);
+  const hasLoaded = useRef(false);
+  const checkLoaded = () => {
+    if ([projectSync, threadSync, approvalSync, taskSync].every((sync) => sync.ready)) {
+      hasLoaded.current = true;
+      setLoaded(true);
+    }
+  };
   // A create response can trail its deletion. Thread IDs are never reused.
   const deletedThreads = useRef(new Set<string>());
   const prunePending = useRef(false);
@@ -136,12 +145,16 @@ export function useBackendState() {
     prunePending.current = false;
     drafts.prune(new Set([...threadSync.value.map(t => t.id), ...withheld]), new Set(projectSync.value.map(p => p.id)));
   };
-  const loadProjects = () => projectSync.load(window.nimis.listProjects(), prune);
-  const loadThreads = () => threadSync.load(window.nimis.listThreads(), prune);
-  const loadProjectsAndThreads = () => {
+  const listed = () => {
+    checkLoaded();
+    void prune();
+  };
+  const loadProjects = () => projectSync.load(window.nimis.listProjects(), listed);
+  const loadThreads = () => threadSync.load(window.nimis.listThreads(), listed);
+  const loadProjectsAndThreads = (onError: (err: unknown) => void = showError) => {
     prunePending.current = true;
-    void loadProjects().catch(showError);
-    void loadThreads().catch(showError);
+    void loadProjects().catch(onError);
+    void loadThreads().catch(onError);
   };
   const syncProject = async (id: string, change: Partial<Project>) => {
     await window.nimis.updateProject(id, change);
@@ -214,9 +227,17 @@ export function useBackendState() {
 
   useEffect(() => {
     const api = window.nimis;
+    let again: ReturnType<typeof setTimeout> | undefined;
+    /** The page waits for these lists, so until they've loaded once it keeps trying. */
+    const listFailed = (err: unknown) => {
+      showError(err);
+      clearTimeout(again);
+      if (!hasLoaded.current) again = setTimeout(load, 5000);
+    };
     const load = () => {
-      loadProjectsAndThreads();
-      void approvalSync.load(api.pendingApprovals()).catch(showError);
+      clearTimeout(again);
+      loadProjectsAndThreads(listFailed);
+      void approvalSync.load(api.pendingApprovals(), checkLoaded).catch(listFailed);
       void loadSettings().catch(showError);
       void loadHostPlatform().catch(showError);
       void loadTemplates().catch(showError);
@@ -227,7 +248,7 @@ export function useBackendState() {
         const counts: Record<string, TaskCounts> = {};
         for (const [id, t] of Object.entries(loaded)) if (taskCount(t)) counts[id] = taskCounts(t);
         return counts;
-      })).catch(showError);
+      }), checkLoaded).catch(listFailed);
     };
     load();
     const unsubscribe = api.onEvent((e) => {
@@ -354,6 +375,7 @@ export function useBackendState() {
       for (const sync of [projectSync, threadSync, approvalSync, usageSync, titlingSync, compactingSync, taskSync]) sync.cancel();
       templateRead.current = null;
       revision.current++;
+      clearTimeout(again);
       unsubscribe();
     };
   }, []);
@@ -387,7 +409,7 @@ export function useBackendState() {
   };
 
   const refreshUsage = () => void usageSync.load(window.nimis.getUsage()).catch(showError);
-  return { refreshUsage, projects, threads, approvals, titling, compacting, tasks, settings, attentionSettings: privacyReady ? settings : null, loadRemoteImages: privacyReady && !!settings?.loadRemoteImages, usage, templates, templatesLoaded: templateStatus === "loaded", retryTemplates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread, reorderProjects, reorderThreads };
+  return { refreshUsage, loaded, projects, threads, approvals, titling, compacting, tasks, settings, attentionSettings: privacyReady ? settings : null, loadRemoteImages: privacyReady && !!settings?.loadRemoteImages, usage, templates, templatesLoaded: templateStatus === "loaded", retryTemplates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread, reorderProjects, reorderThreads };
 }
 
 /** Fetches a tool call's output that the thread's timeline left out, and puts it there. Rejects if it can't. */
