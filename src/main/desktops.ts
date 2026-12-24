@@ -2673,7 +2673,7 @@ export class Desktops {
     const active = watches.flatMap(w => w.followKey && this.backend.prFollowUp(w.thread)?.parent === w.watcher ? [w.followKey] : []);
     return { items, ...(request.watches.some(w => w.followKey) && { active }), ...(error !== undefined && { error }), ...(verbosePr !== undefined && { verbosePr }), ...(tookOver && { tookOver }), ...(request.gen < applied && { applied }) };
   }
-  /** Keeps PR news of `threadId` for watchers on other Macs that watch it for that (see Backend.tellWatchers). */
+  /** Keeps PR news of `threadId` for watchers on other Macs that watch it for that (see WatchDelivery.tellWatchers). */
   remotePrNews(threadId: string, news: Extract<WatchNews, { ref: string }>) {
     if (!this.data.prWatches) return;
     const event = newsEvent(news) as PrEvent;

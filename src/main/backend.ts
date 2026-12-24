@@ -1176,7 +1176,7 @@ export class Backend {
   private launching = true;
   /**
    * Threads another thread's agent is stopping or settling mid-turn, with that thread's id: it doesn't
-   * need telling what it did itself (see tellWatchers). Until the stopped turn's attention check.
+   * need telling what it did itself (see WatchDelivery.tellWatchers). Until the stopped turn's attention check.
    */
   private stoppedBy = new Map<string, string>();
   /** Threads being settled while they worked, until the attention check that follows: their watchers hear they were stopped. */

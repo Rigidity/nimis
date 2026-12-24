@@ -101,7 +101,7 @@ export interface WatchDeliveryHost {
   turnStopped(id: string): boolean;
   /** Whether the thread's turn, or the sub-agent `news` is about, works on what the user asked it for directly. */
   directTurn(id: string, news: WatchNews): boolean;
-  /** What's known of the thread's turn for reports: whether its assistant was told, and the event before a background report began. */
+  /** What's known of the thread's turn for reports: whether its assistant was told, and the last event before a background report. */
   reportOrigin(id: string): { announced?: true; after?: number } | undefined;
   /** The assistant watching the thread hears of its result now, and needn't again. */
   setAnnounced(id: string): void;
