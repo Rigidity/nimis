@@ -1,6 +1,7 @@
 import { bindApiCalls } from "@shared/apiCalls";
 import { type SentEvent, unpackPartial } from "@shared/partialDelta";
 import type { BackendEvent, NimisApi } from "@shared/types";
+import { UNREACHABLE } from "./errors";
 import { forgetThemeImages } from "./themeImage";
 
 /**
@@ -97,11 +98,13 @@ function post(name: string, args: unknown[]): Promise<Response> {
   return fetch(`/api/call/${name}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(args) });
 }
 
-/** What a call that sends something says when its answer never came: it may have gone through, so sending it again could do it twice. */
+/** What a call that sends or starts something says when its answer never came: it may have gone through, so sending it again could do it twice. */
 const UNCONFIRMED: Partial<Record<string, string>> = {
   sendMessage: "Delivery unconfirmed. Check the thread before sending again.",
   createThread: "Couldn't confirm the thread started. Check the thread list before trying again.",
   askSideChat: "Delivery unconfirmed. Check the side chat before sending again.",
+  runScheduleNow: "Couldn't confirm it ran. Check its thread before running it again.",
+  createSchedule: "Couldn't confirm the schedule was created. Check the list before trying again.",
 };
 
 /** An open page finds its device isn't paired any more: it drops the background image it kept, and asks to pair again. */
@@ -118,8 +121,9 @@ export function installHttpBridge(): void {
     try {
       res = await post(name, args);
       body = await res.json();
-    } catch (err) {
-      throw UNCONFIRMED[name] ? new Error(UNCONFIRMED[name]) : err;
+    } catch {
+      // Every answer from Nimis is JSON. Without one, the connection failed or a proxy in between answered.
+      throw new Error(UNCONFIRMED[name] ?? UNREACHABLE);
     }
     // Remote access, from a device that was revoked (or never paired): pair it again.
     if (res.status === 401 && body?.unpaired) pairAgain();

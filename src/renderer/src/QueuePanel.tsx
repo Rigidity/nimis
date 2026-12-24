@@ -12,6 +12,7 @@ import { cancelStaged, inlineBytesOf, pendingUploads, totalProgress, type Upload
 import { UploadProgressLine, useOpenRef } from "./ComposerAttachments";
 import { AttachmentList } from "./Attachments";
 import { drafts } from "./drafts";
+import { showError } from "./errors";
 import { type QueueEdit, queueEdits } from "./queueEdits";
 import { editHold, type OpenEdit, queueDraft, queueHint } from "./queueView";
 import { type DropPlace, moveId } from "./reorder";
@@ -424,7 +425,7 @@ function QueueEditor({
           });
         },
         // Stopped by closing the editor: nothing went wrong to tell the user about.
-        (err: unknown) => signal.aborted || toast.error(err instanceof Error ? err.message : String(err)),
+        (err: unknown) => signal.aborted || showError(err),
       );
   };
   const remove = (index: number) => {

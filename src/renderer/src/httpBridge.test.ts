@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BackendEvent, NimisApi } from "@shared/types";
 import { bindApiCalls } from "@shared/apiCalls";
+import { UNREACHABLE } from "./errors";
 import { connectEvents, installHttpBridge, type EventStream, type EventsHost, RECONNECT_MS } from "./httpBridge";
 
 class FakeStream implements EventStream {
@@ -202,6 +203,11 @@ it("prompts for browser projects, forwards every other call by its own name and 
     // Any error answer rejects the call. Which calls a device may make is tested in src/main/remote.test.ts.
     post.mockResolvedValueOnce(Response.json({ error: "Denied" }, { status: 403 }));
     await expect(api.listProjects()).rejects.toThrow("Denied");
+    // Nothing answered, or something other than nimis did.
+    post.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await expect(api.listProjects()).rejects.toThrow(UNREACHABLE);
+    post.mockResolvedValueOnce(new Response("<html>Bad gateway</html>", { status: 502 }));
+    await expect(api.listProjects()).rejects.toThrow(UNREACHABLE);
   } finally {
     vi.unstubAllGlobals();
   }
@@ -247,7 +253,10 @@ it("says a send may have gone through when its answer is lost, but not when it's
     const api = window.nimis;
     await expect(api.sendMessage("t", "hello")).rejects.toThrow("Delivery unconfirmed. Check the thread before sending again.");
     await expect(api.createThread({} as never)).rejects.toThrow("Couldn't confirm the thread started.");
-    await expect(api.listProjects()).rejects.toThrow("Failed to fetch");
+    await expect(api.askSideChat("t", "why?")).rejects.toThrow("Delivery unconfirmed. Check the side chat before sending again.");
+    await expect(api.runScheduleNow("s")).rejects.toThrow("Couldn't confirm it ran.");
+    await expect(api.createSchedule({} as never)).rejects.toThrow("Couldn't confirm the schedule was created.");
+    await expect(api.listProjects()).rejects.toThrow(UNREACHABLE);
     // Cut off partway through the answer.
     post.mockResolvedValueOnce(new Response("{", { status: 200 }));
     await expect(api.sendMessage("t", "hello")).rejects.toThrow("Delivery unconfirmed.");

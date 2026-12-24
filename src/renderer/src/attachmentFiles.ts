@@ -1,6 +1,6 @@
 import { type AttachmentInput, type AttachmentUpload, base64Bytes, MAX_IMAGE_BYTES, MAX_INLINE_UPLOAD_BYTES, type NimisApi, UPLOAD_CHUNK_BYTES } from "@shared/types";
 import { toast } from "sonner";
-import { errorText } from "./errors";
+import { errorText, showError } from "./errors";
 
 /**
  * The most one message sends inline, in bytes, so its call stays well under remote access's 64 MB
@@ -55,7 +55,7 @@ export function showSendFailure(err: unknown, signal: AbortSignal | undefined, f
     if (files.length && !open.current) toast.info("Sending cancelled. Attach the files again to send them.");
     return;
   }
-  toast.error(sendError(err, files, open).message);
+  showError(sendError(err, files, open));
 }
 
 /**

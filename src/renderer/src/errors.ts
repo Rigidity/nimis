@@ -6,4 +6,11 @@ export function errorText(err: unknown): string {
   return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
 }
 
-export const showError = (err: unknown) => toast.error(errorText(err));
+/** What a paired device or the sandbox says when a request gets no answer from Nimis. */
+export const UNREACHABLE = "Couldn't reach Nimis. Check your connection.";
+
+/** One outage fails many requests at once, which share a toast. */
+export function showError(err: unknown) {
+  const text = errorText(err);
+  return text === UNREACHABLE ? toast.error(text, { id: "unreachable" }) : toast.error(text);
+}
