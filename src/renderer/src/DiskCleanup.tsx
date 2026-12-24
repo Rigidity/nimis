@@ -148,7 +148,7 @@ export function DiskCleanupCard({
   const total = list ? totalSize(list, sizes) : null;
 
   return (
-    <Card id="disk" className="gap-0 py-0">
+    <Card id="disk" tabIndex={-1} className="gap-0 py-0 outline-none">
       <div className="flex items-start gap-6 px-4.5 py-4">
         <div className="min-w-0 flex-1">
           <div className="font-medium">Worktrees on disk</div>

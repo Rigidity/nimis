@@ -58,7 +58,7 @@ function BackgroundImage({ choice, theme }: { choice: ThemeChoice; theme: Theme 
         description={theme ? `Shown behind the whole app in “${theme.name}”.` : "Makes a new theme with these colors and your image behind them."}
         details="Panels over the image keep text readable. Code, changes, menus and dialogs stay solid. Large images are scaled down."
       >
-        <div className="flex justify-end gap-2 max-md:justify-start">
+        <div className="flex justify-end gap-2 @max-lg:justify-start">
           {theme?.image && <Button size="sm" variant="outline" disabled={busy} onClick={() => void set(null)}>Remove</Button>}
           <Button size="sm" variant="outline" disabled={busy} onClick={() => input.current?.click()}>
             <ImagePlus /> {busy ? "Saving…" : theme?.image ? "Change image" : "Choose image"}

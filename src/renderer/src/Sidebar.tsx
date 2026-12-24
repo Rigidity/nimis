@@ -215,8 +215,14 @@ function SidebarThreadRow(props: {
   const row = useRef<HTMLButtonElement>(null);
   const wasRenaming = useRef(props.renaming);
   useEffect(() => {
-    if (wasRenaming.current && !props.renaming && document.activeElement === document.body) row.current?.focus();
+    const finished = wasRenaming.current && !props.renaming;
     wasRenaming.current = props.renaming;
+    if (!finished) return;
+    // Later, because a click or Tab that ends the renaming hasn't moved the focus to its target yet.
+    const timer = setTimeout(() => {
+      if (document.activeElement === document.body) row.current?.focus({ preventScroll: true });
+    });
+    return () => clearTimeout(timer);
   }, [props.renaming]);
   if (props.renaming) {
     return (
@@ -299,7 +305,7 @@ function SidebarThreadRow(props: {
           className="w-60"
           onCloseAutoFocus={(e) => {
             e.preventDefault();
-            if (document.activeElement === document.body) row.current?.focus();
+            if (document.activeElement === document.body) row.current?.focus({ preventScroll: true });
           }}
         >
           {readOnly ? <ContextMenuItem onSelect={() => props.actions.open(thread.id)}>Open thread</ContextMenuItem> : props.menu}
