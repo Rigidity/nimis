@@ -211,7 +211,7 @@ export class Approvals {
 
   /**
    * Answers a pending approval or question of `threadId`'s for the agent of `fromThread`, which must
-   * watch it for "needs-input" (see Backend.watchThread): allows or denies the call, or answers its questions
+   * watch it for "needs-input" (see Watching.watchThread): allows or denies the call, or answers its questions
    * (`answers`) or dismisses them. Its own permission mode already decided whether it could make the
    * call that asks this, which names `threadId` so that decision can see whose it is. It can deny, but
    * not allow, what only the user should (see userOnlyReason).

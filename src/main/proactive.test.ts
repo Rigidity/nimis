@@ -388,7 +388,7 @@ describe("the assistant's updates in a backend", () => {
       { key: "summary", repo: "", line: "GitHub: 1 more update not listed.", urgent: false },
     ]);
     const report = 'Thread "Worker" (worker) finished.';
-    t.backend["deliverWatchNews"](t.assistant.id, [report]);
+    t.backend["watchDelivery"].deliverWatchNews(t.assistant.id, [report]);
     t.backend.sendMessage(t.assistant.id, "user message");
     expect(t.queued(t.assistant.id).join("")).toContain("GitHub");
     await t.watch({}, t.assistant.projectId);
@@ -665,7 +665,7 @@ describe("the assistant's updates in a backend", () => {
     t.backend.assistantUpdater["host"].deliver(t.assistant.id, [2, 3].map(number => ({
       key: "review#" + number + ":" + REPO.toLowerCase(), repo: REPO, line: "Review " + number, urgent: false,
     })));
-    t.backend["tellWatchers"](other.id, { kind: "pr", ref: "acme/app#4", change: "conflicts" });
+    t.backend["watchDelivery"].tellWatchers(other.id, { kind: "pr", ref: "acme/app#4", change: "conflicts" });
     await Promise.resolve();
     t.backend.snoozeThread(id, 60);
     expect(t.store.getValue("snoozedNews")).toEqual(expect.arrayContaining([
@@ -696,7 +696,7 @@ describe("the assistant's updates in a backend", () => {
     await waitFor(() => t.statusOf(id) === "idle", "worker");
     t.backend.sendMessage(t.assistant.id, "slow work");
     const line = "GitHub " + REPO + ": new PR #2 something";
-    t.backend["deliverWatchNews"](t.assistant.id, [line, "GitHub " + REPO + ": new PR #3 unrelated"]);
+    t.backend["watchDelivery"].deliverWatchNews(t.assistant.id, [line, "GitHub " + REPO + ": new PR #3 unrelated"]);
     t.backend.snoozeThread(id, 60);
     expect(t.queued(t.assistant.id).join("")).not.toContain("something");
     expect(t.queued(t.assistant.id).join("")).toContain("unrelated");
@@ -715,7 +715,7 @@ describe("the assistant's updates in a backend", () => {
     const t = await setUp();
     await t.watch();
     t.backend.sendMessage(t.assistant.id, "slow work");
-    t.backend["deliverWatchNews"](t.assistant.id, [
+    t.backend["watchDelivery"].deliverWatchNews(t.assistant.id, [
       "GitHub " + REPO + ": new PR #2 something",
       "GitHub " + REPO + ": new issue #3 another",
     ]);
@@ -735,7 +735,7 @@ describe("the assistant's updates in a backend", () => {
     await t.watch();
     await t.backend.assistantUpdater.check();
     t.backend.sendMessage(t.assistant.id, "slow work");
-    t.backend["deliverWatchNews"](t.assistant.id, [
+    t.backend["watchDelivery"].deliverWatchNews(t.assistant.id, [
       'GitHub ' + REPO + ': CI on "main" is failing at old.',
       'GitHub ' + REPO + ': new commits on PR #2 "Review" by @alice, now at old.',
     ]);
@@ -754,7 +754,7 @@ describe("the assistant's updates in a backend", () => {
     await t.watch();
     await t.backend.assistantUpdater.check();
     t.backend.sendMessage(t.assistant.id, "slow work");
-    t.backend["deliverWatchNews"](t.assistant.id, ["GitHub " + REPO + ": you're asked to review PR #2 withdrawn"]);
+    t.backend["watchDelivery"].deliverWatchNews(t.assistant.id, ["GitHub " + REPO + ": you're asked to review PR #2 withdrawn"]);
     t.backend.snoozeThread(t.assistant.id, 60);
     await waitFor(() => t.statusOf(t.assistant.id) === "idle", "worker");
     t.backend.unsnoozeThread(t.assistant.id);

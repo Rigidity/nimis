@@ -42,7 +42,7 @@ it("retires legacy assistant watches and only the private rows of mixed news on 
   t.store.setWatch(id, t.assistant.id, ["finished"], Date.now());
   t.backend.watchThread(id, worker.id, ["finished"]);
   t.backend.sendUserMessage(id, "slow");
-  t.backend["deliverWatchNews"](id, [
+  t.backend["watchDelivery"].deliverWatchNews(id, [
     watchLine(t.assistant, { kind: "finished", lastReply: "private" }),
     watchLine(worker, { kind: "finished", lastReply: "public" }),
   ]);

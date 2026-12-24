@@ -1020,10 +1020,10 @@ describe("automatic assistant handoff", () => {
     const worker = await watchedWorker(t);
     await t.backend.setPermissionMode(t.id, "bypassPermissions");
     t.backend.sendMessage(worker.id, "step one");
-    await waitFor(() => !!t.backend["watchNews"].get(t.id)?.timer, "news collected");
+    await waitFor(() => !!t.backend["watchDelivery"]["watchNews"].get(t.id)?.timer, "news collected");
     // Queued during the turn, the news waits for its end like anything else. Nothing here waits, so the turn can't end first.
     t.backend.sendMessage(t.id, "slow background");
-    t.backend["sendWatchNews"](t.id);
+    t.backend["watchDelivery"]["sendWatchNews"](t.id);
     expect(t.statusOf(t.id)).toBe("running");
     expect(shown()?.items).toHaveLength(1);
     expect(shown()?.holdingForHandoff).toBe(false);

@@ -482,7 +482,7 @@ it("lets the assistant tell of the user's job even if an update's message follow
   t.backend.sendAgentMessage(worker.id, "hello", t.assistant);
   await idle(t, worker.id, 2);
   await waitFor(() => t.statusOf(t.assistant) === "idle", "the update's turn");
-  t.backend["sendWatchNews"](t.assistant);
+  t.backend["watchDelivery"]["sendWatchNews"](t.assistant);
   await waitFor(() => t.results(t.assistant).length === 3 && t.statusOf(t.assistant) === "idle", "the worker's news");
   const news = t.backend.getEvents(t.assistant).findLast(({ event }) => event.kind === "user")!.event;
   expect(news).not.toHaveProperty("fromUpdates");
@@ -624,7 +624,7 @@ it("asks at once when a held request keeps a schedule or news the user waits for
     sendUpdate(t, t.assistant, RESUME_NUDGE);
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval");
     if (waiting === "schedule") t.backend["deliverMessage"](t.assistant, "hello", { scheduled: { id: "s", name: "Nightly" } as never, unsnooze: false, enqueue: true });
-    else if (waiting === "news") t.backend["deliverWatchNews"](t.assistant, [{ event: "finished", source: "worker", key: "worker", line: "worker", urgent: false } as never]);
+    else if (waiting === "news") t.backend["watchDelivery"].deliverWatchNews(t.assistant, [{ event: "finished", source: "worker", key: "worker", line: "worker", urgent: false } as never]);
     else sendUpdate(t, t.assistant, "another");
     expect(t.store.listQueue(t.assistant)).toHaveLength(1);
     t.backend.attention.releaseQuiet();
@@ -855,7 +855,7 @@ it("tells the assistant whose request a worker's is, by the sub-agent that asks"
     const abort = new AbortController();
     const turns = t.results(t.assistant).length;
     void t.backend["requestApproval"](worker.id, "Bash", { command: "ls" }, "tool", undefined, abort.signal, "agent");
-    t.backend["sendWatchNews"](t.assistant);
+    t.backend["watchDelivery"]["sendWatchNews"](t.assistant);
     await waitFor(() => t.results(t.assistant).length > turns && t.statusOf(t.assistant) === "idle", "the news");
     const news = t.backend.getEvents(t.assistant).findLast(({ event }) => event.kind === "user")!.event as Extract<ThreadEvent, { kind: "user" }>;
     expect(news.text).toContain("Bash");
@@ -1184,7 +1184,7 @@ it("covers workers the assistant starts or messages because of an update, and th
   await idle(t, mine.id, 2);
   // The worker's own urgent message waits too.
   expect(await t.backend.notifyUser(worker.id, { message: "Blocked" })).toMatch(/quiet hours recap/);
-  t.backend["sendWatchNews"](t.assistant);
+  t.backend["watchDelivery"]["sendWatchNews"](t.assistant);
   await waitFor(() => t.results(t.assistant).length === 2 && t.statusOf(t.assistant) === "idle", "the worker's news");
   expect(alerts(t)).toHaveLength(1);
   endQuietHours(t);
@@ -1201,8 +1201,8 @@ it("covers news that waited for a snoozed thread", async () => {
   t.backend.snoozeThread(t.assistant, 60);
   await idle(t, worker.id);
   t.backend.unsnoozeThread(t.assistant);
-  t.backend["releaseNews"]();
-  t.backend["sendWatchNews"](t.assistant);
+  t.backend["watchDelivery"].releaseNews();
+  t.backend["watchDelivery"]["sendWatchNews"](t.assistant);
   await waitFor(() => t.results(t.assistant).length === 2 && t.statusOf(t.assistant) === "idle", "the worker's news");
   expect(alerts(t)).toEqual([]);
   await t.backend.shutdown();
@@ -1212,7 +1212,7 @@ it("alerts for news of the user's own worker that comes with an update", async (
   const t = await atNight();
   const item = (key: string, own: object) => ({ event: "finished", source: key, key, line: key, urgent: false, ...own }) as never;
   const github = { key: "issue#1", repo: "octo/app", line: "issue", urgent: false };
-  t.backend["deliverWatchNews"](t.assistant, [item("issue#1", { github }), item("worker", {})]);
+  t.backend["watchDelivery"].deliverWatchNews(t.assistant, [item("issue#1", { github }), item("worker", {})]);
   await idle(t, t.assistant);
   expect(alerts(t)).toHaveLength(1);
   await t.backend.shutdown();
