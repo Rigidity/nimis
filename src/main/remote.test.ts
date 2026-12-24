@@ -1,4 +1,4 @@
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { type IncomingMessage, request } from "node:http";
 import { createConnection } from "node:net";
 import { networkInterfaces } from "node:os";
@@ -1318,6 +1318,31 @@ describe("serveStatic", () => {
       expect((await fetch(`${base}/assets`)).status).toBe(404);
       expect((await fetch(`${base}/missing.js`)).status).toBe(404);
     } finally {
+      server.close();
+    }
+  });
+
+  it("closes the file when the page goes away partway", async () => {
+    const root = tempDir();
+    writeFileSync(join(root, "big.bin"), Buffer.alloc(32 * 1024 * 1024));
+    const { createServer: createHttp, get } = await import("node:http");
+    const server = createHttp(serveStatic(root));
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const { port } = server.address() as { port: number };
+    const open = () => readdirSync("/dev/fd").length;
+    try {
+      const before = open();
+      for (let i = 0; i < 10; i++) {
+        // Takes the first piece of it, then hangs up.
+        await new Promise<void>((done) => {
+          const req = get({ port, path: "/big.bin", agent: false }, (res) => res.once("data", () => req.destroy()));
+          req.on("error", () => {});
+          req.on("close", done);
+        });
+      }
+      await waitFor(() => open() < before + 5, "the files to be closed");
+    } finally {
+      server.closeAllConnections();
       server.close();
     }
   });
