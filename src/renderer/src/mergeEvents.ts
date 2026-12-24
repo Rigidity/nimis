@@ -17,6 +17,9 @@ export interface TimelineHost {
   setEvents(events: StoredEvent[]): void;
   /** The timeline has loaded (at least once). */
   loaded(): void;
+  /** Why the history isn't shown, when no load has been answered yet; null once one is. */
+  missing(err: unknown): void;
+  /** A later load failed, which leaves the history that's shown. */
   onError(err: unknown): void;
 }
 
@@ -30,6 +33,7 @@ export interface TimelineHost {
 export function timelineSync(threadId: string, host: TimelineHost) {
   let pending = 0;
   let cancelled = false;
+  let shown = false;
   let held: StoredEvent[] = [];
   let events: StoredEvent[] = [];
   let version: string | null = null;
@@ -54,6 +58,9 @@ export function timelineSync(threadId: string, host: TimelineHost) {
     const mine = ++asked;
     const had = version;
     host.getEvents(threadId, { version, seq: events.at(-1)?.seq ?? 0, count: events.length }).then((answer) => {
+      if (cancelled) return;
+      shown = true;
+      host.missing(null);
       // A later load was answered first: the page has all of this, and this copy may be from before a change.
       if (mine < answered) return finish([]);
       answered = mine;
@@ -64,7 +71,8 @@ export function timelineSync(threadId: string, host: TimelineHost) {
       finish(sent.events);
     }, (err: unknown) => {
       if (cancelled) return;
-      host.onError(err);
+      if (shown) host.onError(err);
+      else host.missing(err);
       finish([]);
     });
   };

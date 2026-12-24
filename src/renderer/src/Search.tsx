@@ -1,9 +1,10 @@
 import { AlarmClock, CircleCheck, Search as SearchIcon, X } from "lucide-react";
-import { type RefObject, useEffect, useState } from "react";
+import { type ComponentProps, type RefObject, useEffect, useState } from "react";
 import type { Project, SearchHit, SearchResult, SnippetPart, Thread } from "@shared/types";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { cn } from "@/lib/utils";
-import { showError } from "./errors";
+import { errorText } from "./errors";
+import { LoadFailure } from "./LoadFailure";
 import { shortRef } from "./linkView";
 import { TONE } from "./status";
 import { liveResults, resultMessage, STATE_LABEL, threadState } from "./searchView";
@@ -64,9 +65,17 @@ export function SearchField({
 /** How long typing has to pause before searching. */
 const SEARCH_DELAY_MS = 150;
 
+/** What a search found, or why it `failed`. */
+interface Found {
+  query: string;
+  results: SearchResult[];
+  failed?: ComponentProps<typeof LoadFailure>;
+}
+
 /** The search's results for `query`, refreshed shortly after it stops changing; null until the first ones arrive. */
-export function useSearch(query: string): { query: string; results: SearchResult[] } | null {
-  const [found, setFound] = useState<{ query: string; results: SearchResult[] } | null>(null);
+export function useSearch(query: string): Found | null {
+  const [found, setFound] = useState<Found | null>(null);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const q = query.trim();
     if (!q) {
@@ -78,13 +87,13 @@ export function useSearch(query: string): { query: string; results: SearchResult
       window.nimis
         .searchThreads(q)
         .then((results) => current && setFound({ query: q, results }))
-        .catch((err) => current && showError(err));
+        .catch((err) => current && setFound({ query: q, results: [], failed: { text: `Couldn't search your threads. ${errorText(err)}`, retry: () => { setFound(null); setAttempt((n) => n + 1); } } }));
     }, SEARCH_DELAY_MS);
     return () => {
       current = false;
       clearTimeout(timer);
     };
-  }, [query]);
+  }, [query, attempt]);
   return found;
 }
 
@@ -96,7 +105,7 @@ export function SearchResults({
   activeThreadId,
   onOpen,
 }: {
-  found: { query: string; results: SearchResult[] } | null;
+  found: Found | null;
   threads: Thread[];
   projects: Project[];
   activeThreadId: string | null;

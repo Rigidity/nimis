@@ -17,6 +17,7 @@ export function timelinePage(id: string, from: Nimis) {
   let heard = source.events.length;
   let down = false;
   const errors: unknown[] = [];
+  let missing: unknown = null;
   /** What each load was answered with, latest last. */
   const answers: (StoredEvent[] | EventsAnswer)[] = [];
   const json = <T>(value: T): T => JSON.parse(JSON.stringify(value));
@@ -34,12 +35,15 @@ export function timelinePage(id: string, from: Nimis) {
     }) as NimisApi["getEvents"],
     setEvents: (events) => void (shown = events),
     loaded() {},
+    missing: (err) => void (missing = err),
     onError: (err) => void errors.push(err),
   });
   const settle = () => new Promise((r) => setTimeout(r, 0));
   return {
     shown: () => (hear(), shown),
     errors,
+    /** Why it says its history couldn't be loaded, or null. */
+    missing: () => missing,
     answers,
     async open() {
       hear();

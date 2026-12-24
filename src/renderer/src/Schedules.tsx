@@ -23,33 +23,44 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { showError } from "./errors";
+import { errorText, showError } from "./errors";
+import { LoadFailure } from "./LoadFailure";
 import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
 import { OptionSelect } from "./OptionSelect";
 import { briefingDraft, BRIEFINGS, draftFrom, draftInput, draftNextRun, draftRouteError, moveDraft, NEW_THREAD, newDraft, REPEATS, type ScheduleDraft } from "./scheduleDraft";
 import { clockTime, timeAgoPhrase, timeUntil, useMinuteTick } from "./time";
 
-/** Every schedule, kept current from the backend's schedules-changed events. */
-function useSchedules(): Schedule[] | null {
+/** Every schedule, kept current from the backend's schedules-changed events, and why they couldn't be loaded. */
+function useSchedules(): { schedules: Schedule[] | null; error: string | null; retry: () => void } {
   const [schedules, setSchedules] = useState<Schedule[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let live = false;
     // Again after a resync, when an update may have been missed.
     const load = () => {
       live = false;
-      void window.nimis.listSchedules().then((loaded) => {
+      setError(null);
+      window.nimis.listSchedules().then((loaded) => {
         if (!live) setSchedules(loaded);
+      }, (err) => {
+        if (!live) setError(errorText(err));
       });
     };
     load();
-    return window.nimis.onEvent((e) => {
+    const off = window.nimis.onEvent((e) => {
       if (e.type === "resync") return load();
       if (e.type !== "schedules-changed") return;
       live = true;
+      setError(null);
       setSchedules(e.schedules);
     });
-  }, []);
-  return schedules;
+    return () => {
+      live = true;
+      off();
+    };
+  }, [attempt]);
+  return { schedules, error, retry: () => setAttempt((n) => n + 1) };
 }
 
 /** When a schedule runs, in words: "Once, Fri 3:00 PM" or "Weekdays at 9:00 AM". */
@@ -78,7 +89,7 @@ export function SchedulesView({
   defaultProjectId: string;
   openThread: (threadId: string) => void;
 }) {
-  const schedules = useSchedules();
+  const { schedules, error, retry } = useSchedules();
   const roleLabel = (s: Schedule) => {
     if (s.route?.delivery !== "worker") return undefined;
     if (retryTemplates) return "Could not verify role";
@@ -130,6 +141,7 @@ export function SchedulesView({
         />
       )}
 
+      {error ? <LoadFailure text={`Couldn't load your schedules. ${error}`} retry={retry} /> : !schedules && <p role="status">Loading…</p>}
       {schedules?.length === 0 && editing === null && (
         <Card className="items-center gap-2 px-4.5 py-10 text-center text-muted-foreground">
           <CalendarClock className="size-6" />

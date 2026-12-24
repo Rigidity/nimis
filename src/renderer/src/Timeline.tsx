@@ -13,6 +13,7 @@ import { AssistantSettingsReview } from "./AssistantSettingsReview";
 import { ReplyMemoryButton, useLocalMemoryOwner } from "./ReplyMemory";
 import { RoleReview } from "./Templates";
 import { showError } from "./errors";
+import { LoadFailure } from "./LoadFailure";
 import { QUESTION_TOOL, questionsIn } from "@shared/questions";
 import { PATCH_TOOL, patchText, toolLabel, toolSummary } from "@shared/tools";
 import type { MessageRef } from "@shared/messageRefs";
@@ -399,6 +400,8 @@ export const Timeline = memo(function Timeline({
   paired,
   agent,
   loaded,
+  missing,
+  onRetry,
   events,
   approvals,
   running,
@@ -441,6 +444,9 @@ export const Timeline = memo(function Timeline({
   agent: string;
   /** Whether the thread's stored events have arrived yet. */
   loaded: boolean;
+  /** Why its earlier messages couldn't be loaded, and how to try again. */
+  missing?: string | null;
+  onRetry?: () => void;
   /** Shows an error from a sub-agent control. */
   onError: (err: unknown) => void;
   events: StoredEvent[];
@@ -634,6 +640,7 @@ export const Timeline = memo(function Timeline({
       ) : (
         <Conversation className="min-h-0">
           <ConversationContent className="mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8 max-md:px-3 max-md:pt-4">
+            {missing && onRetry && <LoadFailure text={`Couldn't load this thread's messages. ${missing}`} retry={onRetry} />}
             {from > 0 && <EarlierRows from={from} onMore={showEarlier} />}
             <ItemList items={timeline.items} from={from} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} />
             {unmountedApprovals(timeline, approvals, from).map(({ request, who }) => (

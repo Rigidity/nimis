@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { errorText } from "./errors";
+import { LoadFailure } from "./LoadFailure";
 import { TaskList } from "./TaskList";
 import { ThreadChip, ThreadNavContext } from "./ThreadRefs";
 import { timeAgoPhrase } from "./time";
@@ -71,7 +72,7 @@ export function ProjectIssues({ project, start }: { project: Project; start: (is
 
   if (selected !== undefined) return <IssueDetail key={selected} project={project} number={selected} back={() => select(undefined)} start={start} />;
   const rows = page?.issues.map(issue => ({ issue, on: issueThreads(threads, issue, project.githubRepo) })).filter(row => !unstarted || !row.on.length);
-  const failure = failed && <Failure text={failed.text} retry={() => load(failed.how)} />;
+  const failure = failed && <LoadFailure text={failed.text} retry={() => load(failed.how)} />;
   const narrowed = !!filter.text.trim() || filter.mine || unstarted;
   return <>
     <div className="flex flex-wrap items-center gap-1">
@@ -101,13 +102,6 @@ export function ProjectIssues({ project, start }: { project: Project; start: (is
   </>;
 }
 
-function Failure({ text, retry }: { text: string; retry: () => void }) {
-  return <div role="alert" className="flex flex-wrap items-center gap-2 text-destructive">
-    <p className="min-w-0 wrap-anywhere">{text}</p>
-    <Button size="sm" variant="outline" className="text-foreground" onClick={retry}>Try again</Button>
-  </div>;
-}
-
 function IssueDetail({ project, number, back, start }: { project: Project; number: number; back: () => void; start: (issue: Issue) => void }) {
   const [issue, setIssue] = useState<Issue>();
   const [error, setError] = useState("");
@@ -127,7 +121,7 @@ function IssueDetail({ project, number, back, start }: { project: Project; numbe
         <a href={issueUrl(issue.ref)} target="_blank" rel="noreferrer"><ExternalLink />Open on GitHub</a>
       </Button>}
     </div>
-    {error ? <Failure text={error} retry={() => retry(n => n + 1)} /> : !issue ? <p role="status">Loading…</p> : <Card className="gap-4 p-4">
+    {error ? <LoadFailure text={error} retry={() => retry(n => n + 1)} /> : !issue ? <p role="status">Loading…</p> : <Card className="gap-4 p-4">
       <IssueLine issue={issue} />
       {/* As written, not rendered: what a thread would be sent, with nothing hidden and no images loaded. */}
       <p className="max-h-[50vh] overflow-auto whitespace-pre-wrap wrap-anywhere">{issue.body.trim() || <span className="text-muted-foreground">No description.</span>}</p>
