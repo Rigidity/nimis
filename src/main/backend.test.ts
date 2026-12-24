@@ -1092,10 +1092,18 @@ describe("resuming after a restart", () => {
       await next.backend.shutdown();
     };
 
+    const afterTurn = (...texts: string[]): ThreadEvent[] => [
+      { kind: "user", text: "hello", uuid: "a" }, ...texts.map((text) => ({ kind: "user" as const, text, uuid: text })),
+      { kind: "turn-end", ok: true, answers: ["a"], durationMs: 0, turns: 1, sessionCostUsd: null },
+    ];
+
     it.each([
       ["resuming it failed", {}, undefined],
       ["its messages went back to the queue", { provider: "codex" }, { received: new Set<string>(), compactedAt: null, codex: {} }],
       ["a /compact couldn't be confirmed", { provider: "codex", sessionId: "s", events: [{ kind: "user", text: "/compact", uuid: "c" }] }, { received: new Set<string>(), compactedAt: null, codex: {} }],
+      // Sent during a turn that finished before the quit.
+      ["later messages went back to the queue", { provider: "codex", events: afterTurn("then this", "and this") }, { received: new Set(["a"]), compactedAt: null, codex: {} }],
+      ["a later /compact couldn't be confirmed", { provider: "codex", sessionId: "s", events: afterTurn("/compact") }, { received: new Set(["a"]), compactedAt: null, codex: {} }],
     ] as [string, Partial<Thread> & { events?: ThreadEvent[] }, Awaited<ReturnType<NonNullable<BackendOptions["readTranscript"]>>> | undefined][])("and %s", async (_, thread, transcript) => {
       const { dir } = cutOffThreads([{ id: "t", permissionMode: "bypassPermissions", ...thread }]);
       const t = await makeBackend(dir, transcript && { backend: { readTranscript: async () => transcript } });
@@ -1104,9 +1112,13 @@ describe("resuming after a restart", () => {
       await check(t, dir);
     });
 
-    it("and its session ended", async () => {
+    it.each(["a message", "background work it reported on"])("and its session ended while it dealt with %s", async (what) => {
       const t = await makeProject();
-      const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local" });
+      const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: what === "a message" ? "slow" : "hello", workspace: "local" });
+      if (what !== "a message") {
+        await waitFor(() => t.results(id).length === 1 && t.statusOf(id) === "idle", "the first turn");
+        feedSdk(t.backend, id, { type: "assistant", uuid: "report", session_id: "s", parent_tool_use_id: null, message: { role: "assistant", content: [{ type: "text", text: "It finished." }] } });
+      }
       await waitFor(() => t.statusOf(id) === "running", "busy");
       await t.runners.at(-1)!.stop();
       await check(t, t.dir, id);
