@@ -11,6 +11,7 @@ import { signsBuild } from "@shared/packageSeal";
 import { providerLabel } from "@shared/providers";
 import { Owner, useDecisionOwner } from "./decisionOwner";
 import { showError, errorText } from "./errors";
+import { keepUnchanged } from "./keepUnchanged";
 import { awaitingDirectory, needsLimitedView, peerStatus, remoteClient } from "./sidebarLayout";
 
 /**
@@ -34,7 +35,7 @@ export function mergeLimited(old: Record<string, LimitedEntry>, p: DesktopState,
   const key = limitedKey(p);
   const last = old[p.trustId!]?.key === key ? old[p.trustId!] : undefined;
   if (last && last.at > at) return old;
-  return { ...old, [p.trustId!]: fetched ? { key, view: fetched, stale: false, at } : { key, view: last?.view, stale: true, at } };
+  return { ...old, [p.trustId!]: fetched ? { key, view: keepUnchanged(last?.view, fetched), stale: false, at } : { key, view: last?.view, stale: true, at } };
 }
 
 /**
@@ -93,8 +94,10 @@ export function useDesktops(sidebar: { folded: string[]; open?: string; thread?:
       timer: ReturnType<typeof setTimeout>;
     async function poll() {
       try {
-        const { state } = await window.nimis.desktop({ op: "state" });
+        const response = await window.nimis.desktop({ op: "state" });
         if (done) return;
+        // Usually nothing changed, and then nothing needs drawing again.
+        const state = keepUnchanged(latest.current, response.state);
         latest.current = state;
         set(state);
         setViews((old) => pruneLimited(old, state));

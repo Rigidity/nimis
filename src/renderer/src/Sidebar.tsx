@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import {
   cleanupDueAt,
   snoozeLabel,
+  type ChangeTotals,
   type Project,
   type Settings,
   type TaskCounts,
@@ -152,6 +153,14 @@ function DropLine({ place }: { place: DropPlace }) {
   return <span className={cn("pointer-events-none absolute inset-x-1 z-10 h-0.5 rounded-full bg-primary", place === "before" ? "-top-px" : "-bottom-px")} />;
 }
 
+/** What a linked Mac says of one of its threads, for its row. Not set for this Mac's own threads. */
+interface LinkedRow {
+  /** It can only be opened from here. */
+  readOnly?: boolean;
+  /** What it changed. */
+  linkedTotals?: ChangeTotals;
+}
+
 /** Drag-and-drop wiring for a sidebar row that can be reordered. */
 interface RowDrag {
   /** This row is the one being dragged. */
@@ -192,13 +201,11 @@ function SidebarThreadRow(props: {
   drag?: RowDrag;
   /** How deep it's nested under the threads that started it (see threadTree.ts). */
   depth?: number;
-}) {
-  const { thread, drag } = props;
-  const host = props.actions.host;
-  const readOnly = host && (!host.directory?.control || !host.directory.sidebar?.revisions?.[thread.id]);
+} & LinkedRow) {
+  const { thread, drag, readOnly } = props;
   const action = readOnly ? undefined : props.action;
   const localTotals = useChangeTotals(thread.id);
-  const totals = host ? host.directory?.sidebar?.totals[thread.id] : localTotals;
+  const totals = props.actions.linked ? props.linkedTotals : localTotals;
   const indent = nestedIndent(props.depth);
   if (props.renaming) {
     return (
@@ -418,7 +425,8 @@ function HideMenuItem({ thread }: { thread: Thread }) {
 
 /** What the sidebar's thread rows do, as one object that keeps its identity so the rows can be memoized. */
 interface RowActions {
-  host?: DesktopState;
+  /** The rows are a linked Mac's. */
+  linked: boolean;
   save?: (value: string) => void;
   mutate: (id: string, command: Exclude<SidebarAction, { action: "rename" }>) => void;
   open: (threadId: string) => void;
@@ -454,7 +462,9 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   openApps,
   actions,
   depth,
-}: {
+  readOnly,
+  linkedTotals,
+}: LinkedRow & {
   thread: Thread;
   /** The project's GitHub repository, which links are shown relative to. */
   repo: string | null;
@@ -494,6 +504,8 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
       active={active}
       renaming={renaming}
       actions={actions}
+      readOnly={readOnly}
+      linkedTotals={linkedTotals}
       icon={<ThreadStatusIcon indicator={indicator} />}
       trailing={trailing}
       attention={attention}
@@ -517,10 +529,10 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
                 <CircleCheck /> Settle
               </ContextMenuItem>
               <AutoSettleMenuItem actions={actions} thread={t} fallback={autoSettle} />
-              {!actions.host && <HideMenuItem thread={t} />}
+              {!actions.linked && <HideMenuItem thread={t} />}
             </>
           )}
-          {!actions.host && <OpenInMenuItems threadId={t.id} apps={openApps} />}
+          {!actions.linked && <OpenInMenuItems threadId={t.id} apps={openApps} />}
         </>
       }
       // Not on a busy thread, where a stray click would cut its turn off; the menu and header still offer it.
@@ -554,7 +566,9 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
   autoSettle,
   openApps,
   actions,
-}: {
+  readOnly,
+  linkedTotals,
+}: LinkedRow & {
   thread: Thread;
   repo: string | null;
   projectName?: string;
@@ -578,6 +592,8 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
       active={active}
       renaming={renaming}
       actions={actions}
+      readOnly={readOnly}
+      linkedTotals={linkedTotals}
       dimmed
       icon={<AlarmClock className="size-3 shrink-0 text-muted-foreground/60" />}
       trailing={wake}
@@ -596,9 +612,9 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
               <CircleCheck /> Settle
             </ContextMenuItem>
             <AutoSettleMenuItem actions={actions} thread={t} fallback={autoSettle} />
-            {!actions.host && <HideMenuItem thread={t} />}
+            {!actions.linked && <HideMenuItem thread={t} />}
           </>}
-          {!actions.host && <OpenInMenuItems threadId={t.id} apps={openApps} />}
+          {!actions.linked && <OpenInMenuItems threadId={t.id} apps={openApps} />}
         </>
       }
       action={{ label: "Unsnooze", icon: <AlarmClockOff />, onClick: () => actions.mutate(t.id, { action: "unsnooze" }) }}
@@ -619,7 +635,9 @@ const SettledThreadRow = memo(function SettledThreadRow({
   cleanupLong,
   openApps,
   actions,
-}: {
+  readOnly,
+  linkedTotals,
+}: LinkedRow & {
   thread: Thread;
   repo: string | null;
   projectName?: string;
@@ -643,6 +661,8 @@ const SettledThreadRow = memo(function SettledThreadRow({
       active={active}
       renaming={renaming}
       actions={actions}
+      readOnly={readOnly}
+      linkedTotals={linkedTotals}
       dimmed
       icon={blocked ? <TriangleAlert className="size-3 shrink-0 text-warning" /> : <CircleCheck className="size-3 shrink-0 text-muted-foreground/60" />}
       trailing={blocked ? null : cleanup}
@@ -655,8 +675,8 @@ const SettledThreadRow = memo(function SettledThreadRow({
           <ContextMenuItem onSelect={() => actions.rename(t.id)}>
             <Pencil /> Rename
           </ContextMenuItem>
-          {!actions.host && !t.assistant && <HideMenuItem thread={t} />}
-          {!actions.host && <OpenInMenuItems threadId={t.id} apps={openApps} />}
+          {!actions.linked && !t.assistant && <HideMenuItem thread={t} />}
+          {!actions.linked && <OpenInMenuItems threadId={t.id} apps={openApps} />}
         </>
       }
       action={{ label: "Unsettle", icon: <Undo2 />, onClick: () => actions.mutate(t.id, { action: "unsettle" }) }}
@@ -763,39 +783,50 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
     endDrag();
   };
 
-  // The rows' actions keep one identity for the app's lifetime, so the memoized rows skip
-  // re-rendering; the drag handlers they call are this render's, read through a ref.
-  const dragHandlers = useRef({ startDrag, endDrag, dragOver, drop });
-  dragHandlers.current = { startDrag, endDrag, dragOver, drop };
-  const localActions = useMemo(
-    (): RowActions => ({
-      open,
-      mutate: localMutation,
-      rename: setRenamingId,
-      renameDone: () => setRenamingId(null),
-      dragStart: (e, t) => dragHandlers.current.startDrag(e, { kind: "thread", id: t.id, projectId: t.projectId }),
-      dragEnd: () => dragHandlers.current.endDrag(),
-      dragOver: (e, targetId, accepts) => dragHandlers.current.dragOver(e, targetId, accepts),
-      drop: (e, targetId, accepts) => dragHandlers.current.drop(e, targetId, accepts),
-    }),
-    [open, setRenamingId],
-  );
+  const mutateLinked: RowActions["mutate"] = (id, command) => {
+    if (!host) return;
+    if (command.action === "settle") {
+      const thread = rows.find(t => t.id === id);
+      if (!thread) return;
+      const children = unsettledDescendants(thread, rows);
+      if (children.length) return ask({ host, thread, children });
+    }
+    remoteMutation(host, id, command);
+  };
 
-  const rowActions: RowActions = host ? {
-    ...localActions, host,
-    rename: id => edit({ host, id }),
-    renameDone: () => edit(undefined),
-    save: title => { if (editing) remoteMutation(editing.host, editing.id, { action: "rename", title }); },
-    mutate: (id, command) => {
-      if (command.action === "settle") {
-        const thread = rows.find(t => t.id === id);
-        if (!thread) return;
-        const children = unsettledDescendants(thread, rows);
-        if (children.length) return ask({ host, thread, children });
-      }
-      remoteMutation(host, id, command);
-    },
-  } : localActions;
+  // The rows' actions keep one identity for as long as the section shows, so the memoized rows skip
+  // re-rendering; the handlers they call are this render's, read through a ref.
+  const handlers = useRef({ startDrag, endDrag, dragOver, drop, open, host, editing, mutateLinked });
+  handlers.current = { startDrag, endDrag, dragOver, drop, open, host, editing, mutateLinked };
+  const linked = !!host;
+  const rowActions = useMemo(
+    (): RowActions => ({
+      linked,
+      open: (id) => handlers.current.open(id),
+      dragStart: (e, t) => handlers.current.startDrag(e, { kind: "thread", id: t.id, projectId: t.projectId }),
+      dragEnd: () => handlers.current.endDrag(),
+      dragOver: (e, targetId, accepts) => handlers.current.dragOver(e, targetId, accepts),
+      drop: (e, targetId, accepts) => handlers.current.drop(e, targetId, accepts),
+      ...(linked ? {
+        rename: (id) => handlers.current.host && edit({ host: handlers.current.host, id }),
+        renameDone: () => edit(undefined),
+        save: (title) => {
+          const { editing } = handlers.current;
+          if (editing) remoteMutation(editing.host, editing.id, { action: "rename", title });
+        },
+        mutate: (id, command) => handlers.current.mutateLinked(id, command),
+      } : {
+        rename: setRenamingId,
+        renameDone: () => setRenamingId(null),
+        mutate: localMutation,
+      }),
+    }),
+    [linked, setRenamingId],
+  );
+  const linkedRow = (id: string): LinkedRow | undefined => host && {
+    readOnly: !host.directory?.control || !owner?.revisions?.[id],
+    linkedTotals: owner?.totals[id],
+  };
   const editingId = host ? editing?.id : renamingId;
   const naming = (id: string) => host ? !!owner?.titling.includes(id) : titling.has(id);
   const renderGroup = ({ project: p, active, activeThreads, snoozed: snoozedThreads, settled: settledThreads }: typeof main[number]) => {
@@ -811,7 +842,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
     const acceptsProject = !!p && dragging?.kind === "project" && inMore(p.id) === inMore(dragging.id);
     const rowProject = (t: Thread) => {
       const project = projectById.get(t.projectId)!;
-      return { repo: project.githubRepo, projectName: p ? undefined : labels.get(project.id) };
+      return { repo: project.githubRepo, projectName: p ? undefined : labels.get(project.id), ...linkedRow(t.id) };
     };
     /** Active threads' rows, with the threads each one's agent started under it (see threadTree.ts). */
     const activeRows = (nodes: ThreadNode[], depth: number): ReactNode =>
@@ -949,11 +980,11 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
       onDrop={e => drop(e, assistant.projectId, dragging?.kind === "assistant")}>
       {dragging?.kind === "assistant" && dropTarget?.id === assistant.projectId && <DropLine place={dropTarget.place} />}
       {assistant.snoozedUntil !== null ? (
-        <SnoozedThreadRow thread={assistant} repo={null} titling={false} active={openThreadId === assistant.id}
+        <SnoozedThreadRow {...linkedRow(assistant.id)} thread={assistant} repo={null} titling={false} active={openThreadId === assistant.id}
           renaming={editingId === assistant.id} wake={wakeText(assistant)} wakeLong={wakeText(assistant, true)}
           snoozeChoices={snoozeChoices(settings)} autoSettle={false} openApps={openApps} actions={rowActions} />
       ) : (
-        <ActiveThreadRow recentFirst={recentFirst} thread={assistant} repo={null} titling={false}
+        <ActiveThreadRow {...linkedRow(assistant.id)} recentFirst={recentFirst} thread={assistant} repo={null} titling={false}
           active={openThreadId === assistant.id} renaming={editingId === assistant.id} trailing={timeAgo(assistant.updatedAt)}
           attention={waitingOnUser(assistant, isSeen, tasks[assistant.id])} tasks={tasks[assistant.id]}
           dragging={false} anyDragging={dragging !== null} acceptsDrop={false} dropPlace={null}
