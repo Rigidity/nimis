@@ -246,7 +246,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     unsnoozeThread: (threadId: string) => backend.unsnoozeThread(threadId),
     deleteThread: (threadId: string, removeWorktree: boolean) => backend.deleteThread(threadId, removeWorktree),
     composerCommands: (threadId: string) => backend.composerCommands(threadId),
-    getEvents: ((threadId: string, held?: EventsHeld) => (held ? backend.getEvents(threadId, held) : backend.getEvents(threadId))) as Backend["getEvents"],
+    getEvents: (threadId: string, held?: EventsHeld) => (held ? backend.eventsSince(threadId, held) : backend.getEvents(threadId)),
     searchThreads: (query: string) => backend.searchThreads(query),
     toolImage: (threadId: string, name: string) => backend.toolImage(threadId, name),
     addLink: (threadId: string, target: string, role?: LinkRole) => backend.addLink(threadId, target, role, "user"),

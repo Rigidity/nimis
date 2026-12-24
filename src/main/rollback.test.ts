@@ -5,7 +5,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { rollbackPoints } from "@shared/rollback";
 import type { ProviderId } from "@shared/providers";
 import { withSenderNote } from "@shared/threadRefs";
-import type { Thread } from "@shared/types";
+import type { EventsAnswer, Thread } from "@shared/types";
 import { FakeRunner, type FakeRunnerOptions, forkFakeSession } from "../sandbox/fakeRunner";
 import { timelinePage } from "../test/timelinePage";
 import { commit, makeBackend, makeProject, sh, waitFor } from "../test/helpers";
@@ -168,7 +168,7 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
       page.drop();
       await change();
       await page.reconnect();
-      expect(page.answers.at(-1)).toMatchObject({ whole: false });
+      expect((page.answers.at(-1) as EventsAnswer).events.length).toBeLessThan(page.shown().length);
       expect(page.shown()).toEqual(JSON.parse(JSON.stringify(t.backend.getEvents(id))));
       expect(rollbackPoints(page.shown(), "claude")).toEqual(t.points(id));
     }

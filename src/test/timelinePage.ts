@@ -1,10 +1,17 @@
-import type { BackendEvent, EventsAnswer, EventsHeld, StoredEvent } from "@shared/types";
+import type { BackendEvent, EventsAnswer, EventsHeld, NimisApi, StoredEvent } from "@shared/types";
+import { createHandlers } from "../main/api";
+import type { Backend } from "../main/backend";
 import { timelineSync } from "../renderer/src/mergeEvents";
 
-type Source = { getEvents(id: string, held?: EventsHeld): StoredEvent[] | EventsAnswer };
+/** One run of nimis, as a page reaches it: `getEvents` stands in for an older one's. */
+interface Nimis {
+  backend: Backend;
+  events: BackendEvent[];
+  getEvents?: (id: string, held?: EventsHeld) => StoredEvent[] | EventsAnswer;
+}
 
 /** A page showing a thread, as on a phone: everything crosses as JSON, and events sent while its stream is down are lost. */
-export function timelinePage(id: string, from: { backend: Source; events: BackendEvent[] }) {
+export function timelinePage(id: string, from: Nimis) {
   let source = from;
   let shown: StoredEvent[] = [];
   let heard = source.events.length;
@@ -21,12 +28,13 @@ export function timelinePage(id: string, from: { backend: Source; events: Backen
     if (!down) for (const e of news) sync.onEvent(json(e));
   };
   const sync = timelineSync(id, {
-    async getEvents(held) {
-      const answer = json(source.backend.getEvents(id, held && json(held)));
+    getEvents: (async (...args: [string, EventsHeld]) => {
+      const { getEvents } = source.getEvents ? { getEvents: source.getEvents } : createHandlers(source.backend, {} as never);
+      const answer = json((await getEvents(...json(args))) as StoredEvent[] | EventsAnswer);
       answers.push(answer);
       await gate;
       return answer;
-    },
+    }) as NimisApi["getEvents"],
     setEvents: (events) => void (shown = events),
     loaded() {},
     onError: (err) => void errors.push(err),

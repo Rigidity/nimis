@@ -1,4 +1,4 @@
-import type { BackendEvent, EventsAnswer, EventsHeld, StoredEvent } from "@shared/types";
+import type { BackendEvent, NimisApi, StoredEvent } from "@shared/types";
 
 /**
  * A thread's timeline from a snapshot of it (`loaded`) and the events the page already had or got
@@ -13,7 +13,7 @@ export function mergeEvents(loaded: StoredEvent[], extra: StoredEvent[]): Stored
 
 /** What timelineSync works with: useThreadEvents passes React's state setters; tests pass plain ones. */
 export interface TimelineHost {
-  getEvents(held: EventsHeld): Promise<EventsAnswer | StoredEvent[]>;
+  getEvents: NimisApi["getEvents"];
   setEvents(events: StoredEvent[]): void;
   /** The timeline has loaded (at least once). */
   loaded(): void;
@@ -33,6 +33,9 @@ export function timelineSync(threadId: string, host: TimelineHost) {
   let held: StoredEvent[] = [];
   let events: StoredEvent[] = [];
   let version: string | null = null;
+  /** Loads asked for, and the latest that was answered. */
+  let asked = 0;
+  let answered = 0;
   const show = (next: StoredEvent[]) => {
     events = next;
     host.setEvents(next);
@@ -48,12 +51,15 @@ export function timelineSync(threadId: string, host: TimelineHost) {
   };
   const load = (): void => {
     pending++;
-    host.getEvents({ version, seq: events.at(-1)?.seq ?? 0, count: events.length }).then((answer) => {
+    const mine = ++asked;
+    host.getEvents(threadId, { version, seq: events.at(-1)?.seq ?? 0, count: events.length }).then((answer) => {
+      // A later load's answer has all of this one's, and nothing this one has from before a change.
+      if (mine < answered) return finish([]);
+      answered = mine;
       // An older nimis always answers with the whole list.
-      const { whole, events: sent } = Array.isArray(answer) ? { whole: true, events: answer } : answer;
-      // What the page has is now this answer's, whatever a load that overlapped it gave.
-      if (whole) version = Array.isArray(answer) ? null : answer.version;
-      finish(whole ? sent : mergeEvents(events, sent));
+      const sent = Array.isArray(answer) ? { version: null, events: answer } : answer;
+      version = sent.version;
+      finish(sent.events);
     }, (err: unknown) => {
       if (cancelled) return;
       host.onError(err);

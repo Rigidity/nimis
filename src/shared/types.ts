@@ -929,11 +929,9 @@ export interface EventsHeld {
   count: number;
 }
 
+/** The events a page lacks, or all of them if its copy can't be shown to match. */
 export interface EventsAnswer {
-  /** Stays the same while the thread's events are only added to. */
   version: string;
-  /** Whether `events` is all of them, because the page's copy can't be shown to match, rather than those after its latest. */
-  whole: boolean;
   events: StoredEvent[];
 }
 

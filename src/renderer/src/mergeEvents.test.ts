@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { BackendEvent, EventsAnswer, EventsHeld, StoredEvent } from "@shared/types";
+import type { BackendEvent, EventsAnswer, EventsHeld, NimisApi, StoredEvent } from "@shared/types";
 import { mergeEvents, timelineSync } from "./mergeEvents";
 
 const ev = (seq: number) => ({ seq, threadId: "t", at: seq, event: { kind: "user", text: String(seq) } }) as unknown as StoredEvent;
@@ -26,14 +26,14 @@ describe("timelineSync", () => {
     let events: StoredEvent[] = [];
     const loads: { held: EventsHeld; resolve: (answer: StoredEvent[] | EventsAnswer) => void; reject: (err: unknown) => void }[] = [];
     const host = {
-      getEvents: (held: EventsHeld) => new Promise<StoredEvent[] | EventsAnswer>((resolve, reject) => loads.push({ held, resolve, reject })),
+      getEvents: ((_id: string, held: EventsHeld) => new Promise((resolve, reject) => loads.push({ held, resolve, reject }))) as NimisApi["getEvents"],
       setEvents: (es: StoredEvent[]) => (events = es),
       loaded: vi.fn(),
       onError: vi.fn(),
     };
     const sync = timelineSync("t", host);
     const settle = () => new Promise((r) => setTimeout(r, 0));
-    return { sync, host, loads, settle, seqs: () => seqs(events) };
+    return { sync, host, loads, settle, events: () => events, seqs: () => seqs(events) };
   }
 
   it("holds events that arrive while it loads, then adds them after the snapshot", async () => {
@@ -103,26 +103,44 @@ describe("timelineSync", () => {
     const t = setup();
     t.sync.load();
     expect(t.loads[0].held).toEqual({ version: null, seq: 0, count: 0 });
-    t.loads[0].resolve({ version: "a", whole: true, events: [ev(1), ev(3)] });
+    t.loads[0].resolve({ version: "a", events: [ev(1), ev(3)] });
     await t.settle();
     t.sync.onEvent(event(4));
     t.sync.onEvent({ type: "resync" });
     expect(t.loads[1].held).toEqual({ version: "a", seq: 4, count: 3 });
     t.sync.onEvent(event(6));
-    t.loads[1].resolve({ version: "a", whole: false, events: [ev(5), ev(6)] });
+    t.loads[1].resolve({ version: "a", events: [ev(5), ev(6)] });
     await t.settle();
     expect(t.seqs()).toEqual([1, 3, 4, 5, 6]);
   });
 
-  it("never vouches for a copy that an overlapping, older answer changed", async () => {
+  it("ignores an answer that arrives after a later load's", async () => {
+    const t = setup();
+    const changed = { ...ev(1), event: { ...ev(1).event, requeued: true } } as StoredEvent;
+    t.sync.load();
+    t.sync.onEvent({ type: "resync" });
+    t.loads[1].resolve({ version: "b", events: [changed, ev(2)] });
+    await t.settle();
+    t.sync.onEvent({ type: "resync" });
+    t.loads[0].resolve({ version: "a", events: [ev(1)] }); // From before event 1 changed.
+    await t.settle();
+    expect(t.loads[2].held).toEqual({ version: "b", seq: 2, count: 2 });
+    t.sync.onEvent(event(4));
+    t.loads[2].resolve({ version: "b", events: [ev(3)] });
+    await t.settle();
+    expect(t.events()).toEqual([changed, ev(2), ev(3), ev(4)]);
+    t.sync.onEvent({ type: "resync" });
+    expect(t.loads[3].held).toEqual({ version: "b", seq: 4, count: 4 });
+  });
+
+  it("uses an earlier load's answer when the later one failed", async () => {
     const t = setup();
     t.sync.load();
     t.sync.onEvent({ type: "resync" });
-    t.loads[1].resolve({ version: "b", whole: true, events: [ev(1), ev(2)] });
+    t.loads[1].reject(new Error("offline"));
     await t.settle();
-    t.loads[0].resolve({ version: "a", whole: true, events: [ev(1)] });
+    t.loads[0].resolve({ version: "a", events: [ev(1), ev(2)] });
     await t.settle();
-    t.sync.onEvent({ type: "resync" });
-    expect(t.loads[2].held).toEqual({ version: "a", seq: 2, count: 2 });
+    expect(t.seqs()).toEqual([1, 2]);
   });
 });

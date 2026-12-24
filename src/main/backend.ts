@@ -3520,11 +3520,15 @@ export class Backend {
   }
 
   /** A thread's whole conversation, for a window opening it. */
-  getEvents(threadId: string, held: EventsHeld): EventsAnswer;
-  getEvents(threadId: string): StoredEvent[];
-  getEvents(threadId: string, held?: EventsHeld): StoredEvent[] | EventsAnswer {
+  getEvents(threadId: string): StoredEvent[] {
     this.devServers.wake(); // Its header shows its ports.
-    return held ? this.store.eventsSince(threadId, held) : this.store.listEvents(threadId);
+    return this.store.listEvents(threadId);
+  }
+
+  /** The same for a page that already has some of them. */
+  eventsSince(threadId: string, held: EventsHeld): EventsAnswer {
+    this.devServers.wake();
+    return this.store.eventsSince(threadId, held);
   }
 
   searchThreads(query: string): SearchResult[] {

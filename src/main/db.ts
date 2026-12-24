@@ -1676,8 +1676,8 @@ export class Store {
     return this.privateHomes.has(id);
   }
 
-  /** Tells this run's versions of a thread's events from another's (see eventsSince). */
-  private readonly run = randomUUID();
+  /** New for each run, and whenever a stored event changes or goes (see eventsSince). */
+  private eventsVersion = randomUUID();
   private readonly conflictJoin: string;
   /** What merged PRs took, and what agents reported about them. */
   readonly prs: PrOutcomes;
@@ -1712,12 +1712,13 @@ export class Store {
       this.setSetting(APPLIED_MIGRATIONS_KEY, Array.from({ length: i + 1 }, (_, j) => (j === i ? migrationHash(migrations[i]) : (applied[j] ?? null))));
       this.db.exec("COMMIT");
     }
-    // Events are only added, but for the odd mark on an old one. Counting the rest here, for this run, catches
-    // every change (see eventsSince).
-    this.db.exec(`CREATE TEMP TABLE event_edits (thread_id TEXT PRIMARY KEY, edits INTEGER NOT NULL);
-      ${["UPDATE", "DELETE"].map(change => `CREATE TEMP TRIGGER event_${change.toLowerCase()} AFTER ${change} ON main.events BEGIN
-        INSERT INTO event_edits VALUES (old.thread_id, 1) ON CONFLICT (thread_id) DO UPDATE SET edits = edits + 1;
-      END;`).join("\n")}`);
+    // Events are only added, but for the odd mark on an old one. Not when they go with their thread.
+    this.db.function("events_changed", () => {
+      this.eventsVersion = randomUUID();
+      return null;
+    });
+    this.db.exec(`CREATE TEMP TRIGGER event_updated AFTER UPDATE ON main.events BEGIN SELECT events_changed(); END;
+      CREATE TEMP TRIGGER event_deleted AFTER DELETE ON main.events WHEN EXISTS (SELECT 1 FROM threads WHERE id = old.thread_id) BEGIN SELECT events_changed(); END;`);
     if (migrations.some(m => m.includes("ADD COLUMN privacy"))) {
       for (const row of this.db.prepare("SELECT id FROM threads WHERE privacy IS NOT 'ordinary'").all()) {
         this.localIds.add(String(row.id));
@@ -3034,15 +3035,14 @@ export class Store {
   }
 
   /**
-   * The events after those a page has, or all of them unless its copy is certainly still right: from this
-   * run, with no event changed or removed since, and none missing up to its latest.
+   * The events after those a page has, or all of them unless its copy is certainly still right: nothing
+   * changed since it was given this version, and none is missing up to its latest.
    */
-  eventsSince(threadId: string, { version: had, seq, count }: EventsHeld): EventsAnswer {
-    const edits = this.db.prepare("SELECT edits FROM temp.event_edits WHERE thread_id = ?").get(threadId)?.edits ?? 0;
-    const version = `${this.run}.${edits}`;
-    const whole = had !== version || !Number.isSafeInteger(seq)
-      || this.db.prepare("SELECT count(*) AS n FROM events WHERE thread_id = ? AND seq <= ?").get(threadId, seq)!.n !== count;
-    return { version, whole, events: this.listEvents(threadId, whole ? undefined : seq) };
+  eventsSince(threadId: string, held: EventsHeld): EventsAnswer {
+    const version = this.eventsVersion;
+    const kept = held.version === version
+      && this.db.prepare("SELECT count(*) AS n FROM events WHERE thread_id = ? AND seq <= ?").get(threadId, held.seq)!.n === held.count;
+    return { version, events: this.listEvents(threadId, kept ? held.seq : undefined) };
   }
 
   /** Usage accounting may follow the last reply before its turn-end. Any other

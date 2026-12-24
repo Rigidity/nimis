@@ -32,7 +32,7 @@ async function setup(options: { approvalThread?: (id: string) => string | undefi
     pendingApprovals: vi.fn(() => [{ id: "q", toolName: "AskUserQuestion" }]),
     answerQuestion: vi.fn(),
     listThreads: vi.fn((): unknown[] => []),
-    getEvents: vi.fn((_id: string, _held: unknown) => ({ version: "v", whole: false, events: [] })),
+    getEvents: vi.fn((_id: string, _held: unknown) => ({ version: "v", events: [] })),
     titlingThreads: vi.fn((): unknown[] => []),
     compactingThreads: vi.fn((): unknown[] => []),
     liveTasks: vi.fn(() => ({})),
@@ -112,7 +112,7 @@ describe("RemoteAccess", () => {
     const cookie = await paired(env);
     const held = { version: "v", seq: 4, count: 4 };
     const catchUp = () => call(env, "getEvents", ["t1", held], cookie);
-    expect(await (await catchUp()).json()).toEqual({ version: "v", whole: false, events: [] });
+    expect(await (await catchUp()).json()).toEqual({ version: "v", events: [] });
     expect(env.calls.getEvents).toHaveBeenCalledWith("t1", held);
     hidden.add("t1");
     expect(await (await catchUp()).json()).toEqual({ error: "Unavailable." });
