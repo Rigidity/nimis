@@ -112,7 +112,8 @@ type Peer = Pair & {
 };
 /**
  * `seen` is the last state handled. `input` is the host's latest input that wasn't watch news when
- * news was last reported (see reportsTurn). `stoppedByWatcher` marks a stop the watcher made.
+ * news was last reported (see reportsTurn). `stoppedByWatcher` marks a stop the watcher made:
+ * the latest input the thread had then, so only that turn's end is taken for it, or `true` before the host says (older ones don't).
  */
 /** `prKey` names a watch's PR news on the owning Mac, so a watch started again never gets the old one's. */
 /** A watch's `seen` for a thread it watched from its start, which no news matches. */
@@ -124,7 +125,7 @@ const followRequest = z.strictObject({
   continueOnPass: z.boolean().optional(), userRequested: z.boolean().optional(),
 });
 /** `asked` is the thread's pending requests (approvals, questions and forms) already known to the watch: each new one is needs-input news, as locally. */
-type PairedWatch = { reopened?: true; hold?: { key: string; source: "direct" | "indirect" }; follow?: { key: string; ref: string }; watcher: string; device: string; thread: string; events: string[]; seen?: string; input?: number; stoppedByWatcher?: boolean; verbosePr?: string; prKey?: string; asked?: string[] };
+type PairedWatch = { reopened?: true; hold?: { key: string; source: "direct" | "indirect" }; follow?: { key: string; ref: string }; watcher: string; device: string; thread: string; events: string[]; seen?: string; input?: number; stoppedByWatcher?: boolean | number; verbosePr?: string; prKey?: string; asked?: string[] };
 /** A watch of a thread on the owning Mac for PR news, as the watcher's Mac states it (see Desktops.restatePr). */
 const prWatchRequest = z.strictObject({ reopened: z.literal(true).optional(), hold: z.strictObject({ key: uuid, source: z.enum(["direct", "indirect"]) }).optional(), followKey: uuid.optional(), watcher: z.string().min(1).max(128), thread: z.string().min(1).max(128), key: z.string().uuid(),
   events: z.array(z.enum(PR_EVENTS)).max(PR_EVENTS.length), verbosePr: z.string().min(1).max(256).optional() });
@@ -1878,23 +1879,29 @@ export class Desktops {
       request = { ...request, reviewTurn: this.backend.reviewTurn(self) };
     // As locally, a thread isn't told about a stop it made itself. Marked first, since the stop
     // can show in a poll before the reply arrives.
-    const stopping = request.kind === "interrupt"
-      ? (this.data.pairedWatches ?? []).filter(w => w.watcher === self && w.thread === target.thread.id && !w.stoppedByWatcher) : [];
-    for (const w of stopping) w.stoppedByWatcher = true;
-    // The watch may have been replaced meanwhile.
-    const unmark = () => {
-      for (const w of this.data.pairedWatches ?? []) if (w.watcher === self && w.thread === target.thread.id) delete w.stoppedByWatcher;
+    const stopping = request.kind === "interrupt" ? this.pairedWatch(self, target.thread.id) : undefined;
+    const earlier = stopping?.stoppedByWatcher;
+    if (stopping) stopping.stoppedByWatcher = true;
+    // The watch may have been replaced meanwhile, or a poll may have seen the stop already.
+    const mark = (stop: PairedWatch["stoppedByWatcher"]) => {
+      const watch = stopping && this.pairedWatch(self, target.thread.id);
+      if (watch?.stoppedByWatcher !== true) return;
+      if (stop === undefined) delete watch.stoppedByWatcher;
+      else watch.stoppedByWatcher = stop;
     };
     try {
       const reply = await this.ask(sender, target.p, { ...request, id: target.thread.id });
       if (reply.thread && upgradeRemoteThread(reply.thread)) reply.thread.legacyPermissions = true;
-      if (reply.stopped === false) unmark();
+      // This request stopped nothing. One before it still may have.
+      if (reply.stopped === false) mark(typeof earlier === "number" ? earlier : undefined);
+      else if (reply.inputs?.latest !== undefined) mark(reply.inputs.latest);
       return reply;
     } catch (error) {
-      if (error instanceof PeerRefusal) unmark();
+      // Even if it may have got there: hearing of its own stop costs a thread less than missing a turn's end.
+      mark(earlier);
       throw error;
     } finally {
-      if (stopping.length) this.save();
+      if (stopping) this.save();
     }
   }
   /** Who sends an agent's request to `p`, if it can. */
@@ -1910,7 +1917,8 @@ export class Desktops {
       return await this.send(p, "human", { op: "agent", device: p.device, boot: this.boot, request: { ...request, sender } });
     } catch (error) {
       // A lost reply can follow delivery. Never invite a blind repeat.
-      const cannotLand = request.kind === "answer" && (request.lengthError || request.circle || beforeDelivery(error));
+      const cannotLand = (request.kind === "answer" && (request.lengthError || request.circle || beforeDelivery(error)))
+        || (request.kind === "interrupt" && beforeDelivery(error));
       if (!readOnly && !READ_KINDS.includes(request.kind) && !(error instanceof PeerRefusal) && !cannotLand) {
         if (request.kind === "addProject") throw new UnknownOutcome(message(error) + " The outcome is unknown. Call add_project again: it never adds or clones a project twice.");
         throw new UnknownOutcome(message(error) + ` The outcome is unknown: check ${OUTCOME_CHECKS[request.kind] ?? "get_thread"} before trying again.`);
@@ -2464,10 +2472,16 @@ export class Desktops {
         changed = true;
       }
       const news = pairedNews(thread, p.directory!.tasks[thread.id]);
+      if (!news && thread.status === "idle" && typeof w.stoppedByWatcher === "number") {
+        // The stopped turn is over and background work carries on. As locally, its end is news.
+        delete w.stoppedByWatcher;
+        changed = true;
+      }
       if (!news || news.stamp === w.seen) continue;
       const state = this.backend.pairedWatcher(w.watcher);
       if (state === "hold") continue;
-      const selfStop = news.event === "finished" && w.stoppedByWatcher;
+      const stop = news.event === "finished" ? w.stoppedByWatcher : undefined;
+      const selfStop = stop === true;
       let wanted = state === "ready" && !selfStop && (w.events.includes(news.event) || (news.event === "finished" && w.events.includes("stopped")));
       let input = w.input;
       if (wanted) {
@@ -2480,7 +2494,8 @@ export class Desktops {
         // Read again on the next poll if the thread moved on meanwhile.
         if (!current(w) || read.thread?.status !== thread.status) continue;
         input = read.inputs?.latest;
-        wanted = reportsTurn(read.inputs, w.input) && !(w.follow && read.inputs?.routine === w.follow.key
+        // Given anything since the watcher stopped it, this is the end of a later turn.
+        wanted = (stop === undefined || read.inputs?.latest !== stop) && reportsTurn(read.inputs, w.input) && !(w.follow && read.inputs?.routine === w.follow.key
           && w.verbosePr?.toLowerCase() !== w.follow.ref.toLowerCase());
       }
       // @prompt Paired watch news
