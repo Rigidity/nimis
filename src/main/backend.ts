@@ -11,7 +11,7 @@ import { asPlainText, withoutMentions } from "@shared/mentions";
 import { isOrdinary } from "@shared/privacy";
 import { removeIncognitoLeftovers } from "./incognitoLeftovers";
 import { foldLegacyPrivateThreads } from "./privateFold";
-import { NO_PROJECT, generalTasks } from "@shared/types";
+import { NO_PROJECT, generalTasks, importedMessage } from "@shared/types";
 import { newThreadDefaults, type NewThreadDefaults } from "@shared/projectDefaults";
 import type { AssistantTracking, ChecklistChange, ChecklistItem } from "@shared/checklist";
 import { STALE_DECISION, prIdentity, workDecision, type DecisionResponse, type PrAssignment } from "@shared/workDecision";
@@ -99,6 +99,7 @@ import { sameRepository, scheduleDirectory, Scheduler } from "./schedules";
 import { AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesActive } from "./proactive";
 import { reviewKey, type ReviewRequest, type ReviewList, turnOf } from "@shared/types";
 import { READING_TOOLS, TurnSnapshots } from "./turnSnapshots";
+import { withoutOldOutput } from "./toolOutput";
 import { BuildOutput, type BuildOutputHost } from "./buildOutput";
 import { readSpace, SpaceWatch } from "./diskSpace";
 import { HALF_ROLLED_BACK, type RollbackHost, Rollbacks, UNDO_FIRST } from "./rollback";
@@ -3528,7 +3529,17 @@ export class Backend {
   /** The same for a page that already has some of them. */
   eventsSince(threadId: string, held: EventsHeld): EventsAnswer {
     this.devServers.wake();
-    return this.store.eventsSince(threadId, held);
+    const answer = this.store.eventsSince(threadId, held);
+    return held.leaveOutOldOutput ? { ...answer, events: withoutOldOutput(answer.events) } : answer;
+  }
+
+  /** See NimisApi.toolOutput. */
+  toolOutput(threadId: string, seq: number, toolId: string): string {
+    const stored = this.store.getEvent(threadId, seq);
+    const event = stored && importedMessage(stored.event);
+    const result = event?.kind === "tool-results" ? event.results.find((r) => r.toolId === toolId) : undefined;
+    if (!result) throw new Error("It isn't stored any more.");
+    return result.text;
   }
 
   searchThreads(query: string): SearchResult[] {

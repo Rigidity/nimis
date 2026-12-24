@@ -5,7 +5,7 @@ import type { PromptTemplate } from "@shared/templates";
 import { taskCount } from "./activity";
 import { timelineSync } from "./mergeEvents";
 import { bySidebarOrder, restoreProjectOrder } from "./reorder";
-import { eventsConnected } from "./httpBridge";
+import { eventsConnected, viaHttp } from "./httpBridge";
 import { RefreshFailure } from "./settingsDraft";
 import { errorText, showError } from "./errors";
 import { drafts } from "./drafts";
@@ -387,17 +387,26 @@ export function useBackendState() {
   return { refreshUsage, projects, threads, approvals, titling, compacting, tasks, settings, attentionSettings: privacyReady ? settings : null, loadRemoteImages: privacyReady && !!settings?.loadRemoteImages, usage, templates, templatesLoaded: templateStatus === "loaded", retryTemplates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread, reorderProjects, reorderThreads };
 }
 
-/** A thread's timeline, loaded once and then appended to from live events. `missing` says why its history couldn't be loaded. */
-export function useThreadEvents(threadId: string, onError: (err: unknown) => void): { events: StoredEvent[]; loaded: boolean; missing: string | null; retry?: () => void } {
+/** Fetches a tool call's output that the thread's timeline left out, and puts it there. Rejects if it can't. */
+export type LoadOutput = (seq: number, toolId: string) => Promise<void>;
+
+/**
+ * A thread's timeline, loaded once and then appended to from live events. `missing` says why its history
+ * couldn't be loaded. A phone or browser gets older tool output only through `loadOutput`, unless every
+ * tool call shows its own.
+ */
+export function useThreadEvents(threadId: string, onError: (err: unknown) => void, collapseToolCalls: Settings["collapseToolCalls"] | undefined): { events: StoredEvent[]; loaded: boolean; missing: string | null; retry?: () => void; loadOutput: LoadOutput } {
   const [events, setEvents] = useState<StoredEvent[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [missing, setMissing] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
-  const load = useRef(() => {});
+  const latest = useRef<ReturnType<typeof timelineSync>>(undefined);
   const retry = useCallback(() => {
     setRetrying(true);
-    load.current();
+    void latest.current?.load();
   }, []);
+  const loadOutput = useCallback<LoadOutput>(async (...args) => latest.current?.loadOutput(...args), []);
+  const showsOutput = collapseToolCalls === "none";
   useEffect(() => {
     setEvents([]);
     setLoaded(false);
@@ -405,6 +414,8 @@ export function useThreadEvents(threadId: string, onError: (err: unknown) => voi
     setRetrying(false);
     const sync = timelineSync(threadId, {
       getEvents: window.nimis.getEvents,
+      toolOutput: window.nimis.toolOutput,
+      leaveOutOldOutput: viaHttp() && !showsOutput,
       setEvents,
       loaded: () => setLoaded(true),
       missing: (err) => {
@@ -413,15 +424,18 @@ export function useThreadEvents(threadId: string, onError: (err: unknown) => voi
       },
       onError,
     });
+    latest.current = sync;
     const off = window.nimis.onEvent((e) => sync.onEvent(e));
-    load.current = sync.load;
-    sync.load();
+    void sync.load();
     return () => {
       sync.cancel();
       off();
     };
   }, [threadId]);
-  return { events, loaded, missing, retry: retrying ? undefined : retry };
+  useEffect(() => {
+    if (showsOutput) latest.current?.loadAll();
+  }, [showsOutput]);
+  return { events, loaded, missing, retry: retrying ? undefined : retry, loadOutput };
 }
 
 /**

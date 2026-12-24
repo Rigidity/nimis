@@ -15,7 +15,7 @@ import { RoleReview } from "./Templates";
 import { showError } from "./errors";
 import { LoadFailure } from "./LoadFailure";
 import { QUESTION_TOOL, questionsIn } from "@shared/questions";
-import { PATCH_TOOL, patchText, toolLabel, toolSummary } from "@shared/tools";
+import { isAgentTool, PATCH_TOOL, patchText, toolLabel, toolSummary } from "@shared/tools";
 import type { MessageRef } from "@shared/messageRefs";
 import { toolThreadId } from "@shared/threadRefs";
 import { Conversation, ConversationContent, ConversationScrollButton, useConversation } from "@/components/ai-elements/conversation";
@@ -28,7 +28,9 @@ import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
 import { parseChatBlocks } from "@/lib/markdownPlugins";
-import { localUrls } from "./localUrls";
+import { localUrls } from "@shared/localUrls";
+import { LeftOutOutput } from "./LeftOutOutput";
+import type { LoadOutput } from "./state";
 import { AttachmentList } from "./Attachments";
 import { AutoSettledRow, LinkedRow, RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
 import { describeInput } from "./turnTrigger";
@@ -53,7 +55,6 @@ import {
   hasQuestion,
   lastLine,
   unmountedApprovals,
-  isAgentTool,
   type Item,
   newlyRevealedTools,
   placeApprovals,
@@ -184,6 +185,7 @@ function ToolCall({ item, approval, live, ctx, grouped = false }: { grouped?: bo
   const patch = patchText(item.name, item.input);
   const label = toolLabel(item.name);
   const images = item.result?.images ?? [];
+  const leftOut = item.result?.leftOut;
   const output = item.result && !item.result.isError ? item.result.text.slice(0, OUTPUT_LIMIT) || (images.length ? undefined : "(no output)") : undefined;
   const truncated = (item.result?.text.length ?? 0) > OUTPUT_LIMIT;
   const urls = useMemo(() => item.name === "Bash" && output ? localUrls(output, truncated) : [], [item.name, output, truncated]);
@@ -221,7 +223,8 @@ function ToolCall({ item, approval, live, ctx, grouped = false }: { grouped?: bo
       {item.answeredBy && <ToolThreadLine threadId={item.answeredBy} label={answeredLabel(!!questions, item.denied)} />}
       <ToolContent>
         {questions ? <QuestionList questions={questions} /> : withheld ? null : approval && !command && !patch && JSON.stringify(item.input) === JSON.stringify(approval.input) ? null : <ToolInput input={item.input} code={command ?? patch} language={patch ? "diff" : "bash"} />}
-        <ToolOutput output={output} errorText={item.result?.isError ? item.result.text : undefined} />
+        {leftOut ? <LeftOutOutput load={() => ctx.loadOutput?.(leftOut.seq, item.id) ?? Promise.reject(new Error("Unavailable."))} />
+          : <ToolOutput output={output} errorText={item.result?.isError ? item.result.text : undefined} />}
         {(!item.result || (!output && !item.result.isError)) && <div className="h-3" />}
       </ToolContent>
       {!ctx.remote && images.length > 0 && <ToolImages images={images} label={label} />}
@@ -408,6 +411,7 @@ export const Timeline = memo(function Timeline({
   compacting,
   settingUp,
   onError,
+  loadOutput,
   focus,
   forkSeqs,
   forks,
@@ -449,6 +453,8 @@ export const Timeline = memo(function Timeline({
   onRetry?: () => void;
   /** Shows an error from a sub-agent control. */
   onError: (err: unknown) => void;
+  /** Fetches tool output the events left out; undefined for ones that never do, a linked desktop's. */
+  loadOutput: LoadOutput | undefined;
   events: StoredEvent[];
   approvals: ApprovalRequest[];
   running: boolean;
@@ -543,6 +549,7 @@ export const Timeline = memo(function Timeline({
       remote,
       agent,
       onError,
+      loadOutput,
       timeline,
       collapseToolCalls,
       intermediateText,
@@ -575,7 +582,7 @@ export const Timeline = memo(function Timeline({
       onOpenThread,
       onOpenLocal,
     };
-  }, [events, assistantId, remote, collapseToolCalls, intermediateText, toolOverrides, revealed, threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, rollbackAnchors, undone, undoSeq, onRollBack, turns, onOpenTurn, onDraftReply, onReply, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
+  }, [events, assistantId, remote, collapseToolCalls, intermediateText, toolOverrides, revealed, threadId, agent, onError, loadOutput, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, rollbackAnchors, undone, undoSeq, onRollBack, turns, onOpenTurn, onDraftReply, onReply, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
 
   // The first row mounted. Opening a long thread used to build every message and tool call in it at
   // once, freezing the window for a second or more; only the latest rows go in at first, and the
@@ -780,6 +787,7 @@ type Ctx = {
   /** What the thread's agent is called ("Claude", "Codex"), for its approvals. */
   agent: string;
   onError: (err: unknown) => void;
+  loadOutput: LoadOutput | undefined;
   timeline: TimelineData;
   collapseToolCalls: Settings["collapseToolCalls"];
   intermediateText: Settings["intermediateText"];

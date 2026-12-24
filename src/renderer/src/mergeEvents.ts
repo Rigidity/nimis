@@ -1,4 +1,5 @@
-import type { BackendEvent, NimisApi, StoredEvent } from "@shared/types";
+import { changeToolResults } from "@shared/toolResults";
+import { type BackendEvent, importedMessage, type NimisApi, type StoredEvent, type ToolResult } from "@shared/types";
 
 /**
  * A thread's timeline from what a load returned (`loaded`: all of it, or only what the page lacked) and
@@ -11,9 +12,24 @@ export function mergeEvents(loaded: StoredEvent[], extra: StoredEvent[]): Stored
   return added.length === 0 ? loaded : [...loaded, ...added].sort((a, b) => a.seq - b.seq);
 }
 
+/** Whether an event is missing some of its tool output. */
+function leavesOut(stored: StoredEvent | undefined): boolean {
+  const event = stored && importedMessage(stored.event);
+  return event?.kind === "tool-results" && event.results.some((result) => result.leftOut);
+}
+
+/** What a load returned, but with the page's own copy of an event whose tool output it left out: that has as much or more. */
+function withOutputHere(loaded: StoredEvent[], here: StoredEvent[]): StoredEvent[] {
+  const bySeq = new Map(here.map((e) => [e.seq, e]));
+  return loaded.map((e) => (leavesOut(e) && bySeq.get(e.seq)) || e);
+}
+
 /** What timelineSync works with: useThreadEvents passes React's state setters; tests pass plain ones. */
 export interface TimelineHost {
   getEvents: NimisApi["getEvents"];
+  /** Loads leave out older tool output, for loadOutput to fetch, until loadAll. */
+  leaveOutOldOutput: boolean;
+  toolOutput: NimisApi["toolOutput"];
   setEvents(events: StoredEvent[]): void;
   /** The timeline has loaded (at least once). */
   loaded(): void;
@@ -40,12 +56,16 @@ export function timelineSync(threadId: string, host: TimelineHost) {
   /** Loads asked for, and the latest that was answered. */
   let asked = 0;
   let answered = 0;
+  let { leaveOutOldOutput } = host;
+  /** The load that brings all output, while it's under way: why it failed, or null. */
+  let all: Promise<unknown> | null = null;
   const show = (next: StoredEvent[]) => {
     events = next;
     host.setEvents(next);
   };
   const finish = (snapshot: StoredEvent[]) => {
     if (cancelled) return;
+    snapshot = withOutputHere(snapshot, [...events, ...held]);
     // Only the last load in flight lets go of what was held, so an earlier snapshot can't drop an event a later one lacks.
     if (--pending > 0) return show(mergeEvents(snapshot, events));
     const arrived = held;
@@ -53,36 +73,58 @@ export function timelineSync(threadId: string, host: TimelineHost) {
     show(mergeEvents(snapshot, [...events, ...arrived]));
     host.loaded();
   };
-  const load = (): void => {
+  /** Resolves with why it failed, or null. */
+  const load = (): Promise<unknown> => {
     pending++;
     const mine = ++asked;
-    const had = version;
-    host.getEvents(threadId, { version, seq: events.at(-1)?.seq ?? 0, count: events.length }).then((answer) => {
-      if (cancelled) return;
+    // To get what's left out, it asks for everything.
+    const had = !leaveOutOldOutput && events.some(leavesOut) ? null : version;
+    return host.getEvents(threadId, { version: had, seq: events.at(-1)?.seq ?? 0, count: events.length, ...(leaveOutOldOutput && { leaveOutOldOutput: true }) }).then((answer) => {
+      if (cancelled) return null;
       shown = true;
       host.missing(null);
       // A later load was answered first: the page has all of this, and this copy may be from before a change.
-      if (mine < answered) return finish([]);
+      if (mine < answered) return (finish([]), null);
       answered = mine;
       // An older nimis always answers with the whole list.
       const sent = Array.isArray(answer) ? { version: null, events: answer } : answer;
       // With the version asked with, this may be only the rest of a copy that an earlier load's answer has since replaced.
       version = sent.version === had && version !== had ? null : sent.version;
       finish(sent.events);
+      return null;
     }, (err: unknown) => {
-      if (cancelled) return;
+      if (cancelled) return null;
       if (shown) host.onError(err);
       else host.missing(err);
       finish([]);
+      return err;
     });
   };
   return {
     load,
     onEvent(e: BackendEvent): void {
-      if (e.type === "resync") return load();
+      if (e.type === "resync") return void load();
       if (e.type !== "thread-event" || e.event.threadId !== threadId) return;
       if (pending > 0) held.push(e.event);
       else show(mergeEvents(events, [e.event]));
+    },
+    /** Fetches a tool call's output and puts it in the event that left it out. Rejects if it can't. */
+    async loadOutput(seq: number, toolId: string): Promise<void> {
+      // The change that opened this card may have loadAll called next.
+      await null;
+      const error = await all;
+      if (error) throw error;
+      if (cancelled || !leavesOut(events.find((e) => e.seq === seq))) return;
+      const text = await host.toolOutput(threadId, seq, toolId);
+      if (cancelled) return;
+      const add = (result: ToolResult): ToolResult => (result.leftOut && result.toolId === toolId ? { ...result, text, leftOut: undefined } : result);
+      show(events.map((e) => (e.seq === seq ? changeToolResults(e, add) : e)));
+    },
+    /** Loads all tool output from now on, and what was left out so far. */
+    loadAll(): void {
+      if (!leaveOutOldOutput) return;
+      leaveOutOldOutput = false;
+      all = load().finally(() => (all = null));
     },
     cancel(): void {
       cancelled = true;

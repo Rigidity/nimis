@@ -11,7 +11,7 @@ interface Nimis {
 }
 
 /** A page showing a thread, as on a phone: everything crosses as JSON, and events sent while its stream is down are lost. */
-export function timelinePage(id: string, from: Nimis) {
+export function timelinePage(id: string, from: Nimis, { leaveOutOldOutput = false } = {}) {
   let source = from;
   let shown: StoredEvent[] = [];
   let heard = source.events.length;
@@ -33,6 +33,8 @@ export function timelinePage(id: string, from: Nimis) {
       answers.push(answer);
       return answer;
     }) as NimisApi["getEvents"],
+    leaveOutOldOutput,
+    toolOutput: async (...args) => (await createHandlers(source.backend, {} as never).toolOutput(...args)) as string,
     setEvents: (events) => void (shown = events),
     loaded() {},
     missing: (err) => void (missing = err),
@@ -45,9 +47,11 @@ export function timelinePage(id: string, from: Nimis) {
     /** Why it says its history couldn't be loaded, or null. */
     missing: () => missing,
     answers,
+    /** Opens a tool card whose output was left out. */
+    fetchOutput: sync.loadOutput,
     async open() {
       hear();
-      sync.load();
+      void sync.load();
       await settle();
     },
     drop() {

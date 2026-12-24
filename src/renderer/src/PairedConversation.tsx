@@ -532,6 +532,7 @@ export function PairedConversation({
                 title={current.thread.title}
                 agent={providerLabel(current.thread.provider)}
                 loaded
+                loadOutput={undefined}
                 readAloud={false}
                 paired={{ partial: current.partial, tasks: liveTasks }}
                 events={events}

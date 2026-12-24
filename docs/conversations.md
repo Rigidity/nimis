@@ -38,6 +38,10 @@ A thread can't switch while a turn, approval, question or background task is ope
 
 Claude Code deletes sessions that have gone unused for a while, 30 days by default. When you send a message to a thread whose session is gone, Nimis starts a new one with a handoff of recent messages, as when [switching provider](#continuing-a-thread-on-the-other-provider). The timeline shows **Continued in a new session**, and your message goes along with it. Threads opened from a linked computer do the same on the computer they belong to.
 
+## Old tool output on a phone
+
+A phone or browser opens a long thread without the longer output of its older tool calls, which is most of what there is to download. All messages are there, and so is the output of roughly the last 150 tool calls. Opening an older card fetches its output, which needs a connection to the computer, and keeps it while the thread stays open. The desktop app always has all of it, and so does a phone with **Settings → Appearance → Tool calls** set to **Don't collapse**. Threads on [linked desktops](linked-devices.md) load another way, so this doesn't apply to them.
+
 ## Rolling back to an earlier turn
 
 **Roll back to here** under an earlier reply puts the thread's files and conversation back to how they were after it. The later turns stay in the timeline, marked by a line beside them, and the agent no longer knows about them. Your next message continues from that reply. Nimis puts a note about the rollback ahead of it, so a Claude Code command such as `/review` doesn't run if you send it first (`/compact` does). Send something else before it. It works with Claude Code and Codex, on this computer and from a paired phone.

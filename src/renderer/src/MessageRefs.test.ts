@@ -88,7 +88,7 @@ it("offers Reply and the menu on this computer's messages, not on a linked deskt
   const render = (extra: object) => renderToStaticMarkup(createElement(Timeline, {
     threadId: "t", title: "Work", agent: "Claude", loaded: true, running: false, settingUp: false, compacting: false, readAloud: false, collapseToolCalls: "routine",
     events: events({ kind: "user", fromUser: true, text: "Hi" }, { kind: "reply", blocks: [{ type: "text", text: "Hello" }] }), approvals: [], forks: [], forkSeqs: new Set<number>(),
-    onFork: noop, onOpenLocal: noop, onOpenThread: noop, onError: noop, openAgent: null, onOpenAgent: noop, agentPanel: null, onReply: noop, ...extra,
+    onFork: noop, onOpenLocal: noop, onOpenThread: noop, onError: noop, loadOutput: undefined, openAgent: null, onOpenAgent: noop, agentPanel: null, onReply: noop, ...extra,
   }));
   const count = (html: string) => [html.match(/ Reply<\/button>/g)?.length ?? 0, html.match(/aria-label="Message actions"/g)?.length ?? 0];
   expect(count(render({}))).toEqual([2, 2]);

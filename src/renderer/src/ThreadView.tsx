@@ -185,7 +185,7 @@ export const ThreadView = memo(function ThreadView({
   snippets: PromptTemplate[];
 }) {
   const codexModels = useCodexModels();
-  const { events, loaded, missing, retry } = useThreadEvents(thread.id, showError);
+  const { events, loaded, missing, retry, loadOutput } = useThreadEvents(thread.id, showError, settings?.collapseToolCalls);
   const silentSeq = silentReplySequence(thread, loaded && acknowledgeReply, events.at(-1));
   useEffect(() => {
     if (silentSeq !== undefined) void window.nimis.markThreadSeen(thread.id, silentSeq).catch(() => {});
@@ -547,6 +547,7 @@ export const ThreadView = memo(function ThreadView({
             missing={missing}
             onRetry={retry}
             onError={showError}
+            loadOutput={loadOutput}
             events={events}
             approvals={approvals}
             running={busy}

@@ -55,3 +55,8 @@ function browserSummary(i: Record<string, unknown>): string | undefined {
   const parts = [i.action, i.text !== undefined ? JSON.stringify(i.text) : undefined, i.key, i.expression, target].filter((p) => typeof p === "string");
   return parts.length ? parts.join(" → ") : undefined;
 }
+
+/** The tools that start a sub-agent: "Agent", called "Task" by older Claude Code versions. */
+export function isAgentTool(name: string): boolean {
+  return name === "Agent" || name === "Task";
+}
