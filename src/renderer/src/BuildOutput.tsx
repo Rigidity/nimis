@@ -87,7 +87,7 @@ export function BuildOutputCard({ threads, onOpenThread, onCleared }: { threads:
   const bytes = ready.reduce((n, t) => n + t.size.bytes, 0);
   const busy = clearing.size > 0;
   return (
-    <Card tabIndex={-1} className="@container gap-0 py-0 outline-none">
+    <Card tabIndex={-1} className="@container gap-0 py-0">
       <div className="flex items-start gap-6 px-4.5 py-4 @max-lg:flex-col @max-lg:gap-3">
         <div className="min-w-0 flex-1">
           <div className="font-medium">Build output</div>
