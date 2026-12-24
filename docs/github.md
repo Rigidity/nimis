@@ -34,6 +34,8 @@ In the thread header, open a PR’s menu, choose **Mark as reviewing**, then tur
 
 Nimis checks GitHub when you turn this on and uses the first head it sees as the starting point. When the regular GitHub refresh finds new heads, including force pushes, it asks the idle thread to review them together. This uses the thread’s normal agent and permissions and can spend plan usage. The message requests a read-only review with findings and fixes reported in the thread. To have reviews also post their findings on the PR, turn on **Settings → GitHub and Jira → Let re-reviews post on the PR**. They then post with your gh login and are told to only comment or request changes (just comment on PRs your gh account opened), never approve, merge or push. That's an instruction, not an enforced limit: the thread's permission mode decides whether its `gh` commands ask first. A thread in plan mode only reports. Threads watching for **finished** receive the opening summary.
 
+After you stop the thread, or if its turn was cut off, re-reviews wait until its next message. They also wait while a permission change is being confirmed. Pushes made meanwhile are then reviewed once, at the latest head.
+
 Turn the option off in the same menu. Removing the link or switching to implementing also turns it off. Settling suspends reviews and discards pending pushes. A closed PR can resume on reopening. Merging turns reviews off.
 
 ## Automatic base conflict resolution
