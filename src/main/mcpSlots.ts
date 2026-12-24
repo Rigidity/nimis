@@ -15,7 +15,7 @@ export function slotTools(define: DefineTool) {
   return {
     request_slot: define({
       description:
-        "Take a slot before heavy commands, including builds and tests. Write the code first and ask only with one ready to run. If none is free you keep your place: do other work until a message says it's ready, or ask again to wait. Run and release promptly. Turn end frees it unless subsequent background work continues.",
+        "Get a slot before heavy commands, including builds and tests. Write the code first and ask only with one ready to run. If none is free within 30 seconds you keep your place: do other work, then ask again. Run when granted and release promptly. Turn end frees it unless subsequent background work continues.",
       shape: {
         label: z.string().trim().min(1).max(200).describe('What you\'ll run, like "npm test" or "cargo build --release".'),
         resource: z.string().trim().min(1).max(100).optional().describe('Something only one holder may use at a time, like "ios-simulator" or "port 5173". Others needing it wait even if slots are free.'),
@@ -23,10 +23,10 @@ export function slotTools(define: DefineTool) {
       run: async ({ backend, self, call }, args) => {
         const { slotId, granted } = await backend.requestSlot(self, args.label, args.resource ?? null, call.signal);
         if (granted) return { slotId, note: "Run the command now, then release_slot." };
-        const waiting = backend.slots.state().waiting.find(w => w.slotId === slotId);
+        const { position, reason } = backend.slots.state().waiting.find(w => w.slotId === slotId) ?? {};
         return {
-          slotId, granted: false, position: waiting?.position, reason: waiting?.reason,
-          note: "Don't run the command yet. You keep your place: do other work, and a message here says when it's your turn. With nothing else to do, call request_slot again to wait. Ending your turn gives up your place.",
+          slotId, granted: false, position, reason,
+          note: "Don't run the command yet. You keep your place in line but get a slot only when you ask. Do any other work first, then call request_slot again: it waits until a slot is yours or a message arrives. Ending your turn gives up your place.",
         };
       },
     }),
@@ -50,7 +50,7 @@ export function slotTools(define: DefineTool) {
       },
     }),
     list_slots: define({
-      description: "Limit, holders and ordered wait reasons. keptAfterTurn signals ongoing background work, offered a slot its thread hasn't taken yet.",
+      description: "Limit, holders and ordered wait reasons. keptAfterTurn signals ongoing background work. away marks a thread doing other work, skipped until it asks again.",
       shape: {},
       readOnly: true,
       run: ({ backend }) => {

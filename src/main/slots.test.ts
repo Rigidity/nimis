@@ -1,17 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SLOT_AGING_MS, SLOT_OFFER_MS, SLOT_WAIT_MS, type SlotAsk, SlotQueue } from "./slots";
+import { SLOT_AGING_MS, SLOT_WAIT_MS, type SlotAsk, SlotQueue } from "./slots";
 
 function setUp(limit: number | null = 1) {
   const clock = { now: 1_000_000, limit };
-  /** The threads offered a slot, in order. One in `away` can't take any. */
-  const offered: string[] = [];
-  const away = new Set<string>();
-  const queue = new SlotQueue(() => clock.limit, () => clock.now, {
-    offer: ({ threadId }) => !away.has(threadId) && offered.push(threadId) > 0,
-  });
+  const queue = new SlotQueue(() => clock.limit, () => clock.now);
   const granted: string[] = [];
   const refused: string[] = [];
-  /** Threads whose request came back without a slot. */
+  /** Threads whose call came back without a slot. */
   const waited: string[] = [];
   /** Requests a slot for `threadId`; records the thread in `granted`, `waited` or `refused` as that happens. */
   const ask = (threadId: string, ask: Partial<SlotAsk> = {}, signal?: AbortSignal) => {
@@ -25,8 +20,7 @@ function setUp(limit: number | null = 1) {
     return [...s.held, ...s.waiting].find((e) => e.threadId === threadId)!.slotId;
   };
   const order = () => queue.state().waiting.map((w) => w.threadId);
-  const held = () => queue.state().held.map((h) => h.threadId);
-  return { clock, queue, granted, waited, refused, offered, away, ask, settle, idOf, order, held };
+  return { clock, queue, granted, waited, refused, ask, settle, idOf, order };
 }
 
 describe("SlotQueue", () => {
@@ -96,7 +90,7 @@ describe("SlotQueue", () => {
     await expect(ask("b")).rejects.toThrow(/already waits/);
   });
 
-  it("keeps the place of a request whose call is cancelled, and withdraws waiters when the turn ends", async () => {
+  it("keeps the place of a request whose call is cancelled, and withdraws requests when the turn ends", async () => {
     const { queue, granted, waited, refused, ask, settle, order } = setUp(1);
     void ask("a");
     const cancel = new AbortController();
@@ -198,15 +192,15 @@ describe("a thread that carries on while it waits", () => {
   afterEach(() => void vi.useRealTimers());
   const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
-  /** `a` holds the only slot; `b`, then `c`, wait, their calls having returned. */
+  /** `a` holds the only slot. `b` asked before `c`, and both carry on with other work. */
   async function waiting() {
     const t = setUp(1);
     void t.ask("a");
     void t.ask("b");
-    t.clock.now += 1;
+    t.clock.now += 1000;
     void t.ask("c");
     await pass(SLOT_WAIT_MS);
-    expect(t.waited).toEqual(["b", "c"]);
+    t.clock.now += 1000;
     return t;
   }
 
@@ -216,115 +210,81 @@ describe("a thread that carries on while it waits", () => {
     void t.ask("b");
     await pass(SLOT_WAIT_MS - 1);
     expect(t.waited).toEqual([]);
+    expect(t.queue.state().waiting[0].away).toBeUndefined();
     await pass(1);
     expect(t.waited).toEqual(["b"]);
-    expect(t.order()).toEqual(["b"]);
+    expect(t.queue.state().waiting).toEqual([expect.objectContaining({ threadId: "b", position: 1, away: true })]);
+    expect(t.queue.has("b")).toBe(false);
   });
 
-  it("waits as long as it takes when it asks again, at its old place, until a message interrupts it", async () => {
+  it("is back at its old place when it asks again, and then waits as long as it takes", async () => {
     const t = await waiting();
     const id = t.idOf("b");
-    void t.ask("b", { label: "other" });
+    void t.ask("c");
+    void t.ask("d");
+    t.clock.now += 1000;
+    void t.ask("b", { label: "npm test" });
+    expect(t.order()).toEqual(["b", "c", "d"]);
+    expect(t.queue.has("b")).toBe(true);
     await pass(SLOT_WAIT_MS * 10);
-    expect(t.waited).toEqual(["b", "c"]);
-    expect(t.order()).toEqual(["b", "c"]);
-    t.queue.interrupt("b");
-    await pass(0);
-    expect(t.waited).toEqual(["b", "c", "b"]);
-    expect(t.idOf("b")).toBe(id);
-
-    void t.ask("b");
+    expect(t.waited).toEqual(["b", "c", "d"]);
     t.queue.releaseThread("a");
     await pass(0);
     expect(t.granted).toEqual(["a", "b"]);
-    expect(t.offered).toEqual([]);
+    expect(t.queue.state().held).toEqual([expect.objectContaining({ slotId: id, threadId: "b", label: "npm test" })]);
   });
 
-  it("is offered its slot, and takes it by asking again", async () => {
+  it("is skipped while it does other work, so no slot sits idle", async () => {
     const t = await waiting();
-    t.queue.releaseThread("a");
-    expect(t.offered).toEqual(["b"]);
-    expect(t.queue.state().held).toEqual([expect.objectContaining({ threadId: "b", offered: true })]);
-    expect((await t.ask("b", { label: "npm test" })).granted).toBe(true);
-    expect(t.queue.state().held[0]).toMatchObject({ threadId: "b", label: "npm test" });
-    expect(t.queue.state().held[0].offered).toBeUndefined();
-    // It's the thread's now, however long it takes.
-    await pass(SLOT_OFFER_MS * 2);
-    expect(t.held()).toEqual(["b"]);
-  });
-
-  it("lets the next thread go when it doesn't take the slot, and is back at its place once it asks", async () => {
-    const t = await waiting();
-    t.queue.releaseThread("a");
-    await pass(SLOT_OFFER_MS - 1);
-    expect(t.held()).toEqual(["b"]);
-    await pass(1);
-    expect(t.offered).toEqual(["b", "c"]);
-    expect(t.held()).toEqual(["c"]);
-    expect(t.queue.state().waiting).toEqual([expect.objectContaining({ threadId: "b", reason: expect.stringMatching(/didn't take/) })]);
-    expect(t.queue.has("b")).toBe(false);
     void t.ask("c");
-    t.clock.now += 1;
-    void t.ask("d");
-    expect(t.order()).toEqual(["d", "b"]);
-    void t.ask("b");
-    expect(t.order()).toEqual(["b", "d"]);
-    expect(t.queue.has("b")).toBe(true);
-    t.queue.releaseThread("c");
+    t.queue.releaseThread("a");
     await pass(0);
-    expect(t.held()).toEqual(["b"]);
-  });
-
-  it("isn't offered a slot it can't take: the next thread gets it at once", async () => {
-    const t = await waiting();
-    t.away.add("b");
-    t.queue.releaseThread("a");
-    expect(t.offered).toEqual(["c"]);
-    expect(t.held()).toEqual(["c"]);
+    expect(t.granted).toEqual(["a", "c"]);
     expect(t.order()).toEqual(["b"]);
+    // With nobody asking, the slot stays free for the first to ask.
     t.queue.releaseThread("c");
-    expect(t.held()).toEqual([]);
-    // Moved to the front by the user, it's offered one again.
-    t.away.clear();
-    t.queue.prioritize(t.idOf("b"));
-    expect(t.offered).toEqual(["c", "b"]);
-  });
-
-  it("can give up an offered slot, or lose it with its turn", async () => {
-    const t = await waiting();
-    t.queue.releaseThread("a");
-    expect(t.queue.release("b", t.idOf("b"))).toBe(true);
-    expect(t.held()).toEqual(["c"]);
-    t.queue.withdrawWaiting("c");
-    expect(t.queue.state()).toEqual({ limit: 1, held: [], waiting: [] });
-    // Nothing is left of the offers.
-    void t.ask("d");
-    await pass(SLOT_OFFER_MS * 2);
-    expect(t.held()).toEqual(["d"]);
-  });
-
-  it("goes back through the queue when it asks for another resource than it was offered", async () => {
-    const t = setUp(2);
-    void t.ask("a", { resource: "port 5173" });
-    void t.ask("x");
+    expect(t.queue.state().held).toEqual([]);
     void t.ask("b");
-    await pass(SLOT_WAIT_MS);
-    t.queue.releaseThread("x");
-    expect(t.offered).toEqual(["b"]);
+    await pass(0);
+    expect(t.granted).toEqual(["a", "c", "b"]);
+  });
+
+  it("stops waiting for a message, still at its place", async () => {
+    const t = setUp(1);
+    void t.ask("a");
+    void t.ask("b");
+    t.clock.now += 1000;
+    void t.ask("c");
+    t.queue.interrupt("b");
+    await pass(0);
+    expect(t.waited).toEqual(["b"]);
+    void t.ask("b");
+    expect(t.order()).toEqual(["b", "c"]);
+    // The first call's short wait is over with it: this one goes on past it.
+    await pass(SLOT_WAIT_MS * 2);
+    expect(t.waited).toEqual(["b", "c"]);
+  });
+
+  it("stays at the front once moved there, and starts to rank with interactive ones from when it first asked", async () => {
+    const t = await waiting();
+    t.queue.prioritize(t.idOf("c"));
+    void t.ask("c");
+    void t.ask("b");
+    expect(t.order()).toEqual(["c", "b"]);
+    t.clock.now += SLOT_AGING_MS;
+    void t.ask("d", { interactive: true });
+    expect(t.order()).toEqual(["c", "b", "d"]);
+  });
+
+  it("can ask for another resource, give up its place, and loses it when slots are turned off", async () => {
+    const t = await waiting();
     void t.ask("b", { resource: "port 5173" });
-    await pass(0);
-    expect(t.held()).toEqual(["a"]);
-    expect(t.order()).toEqual(["b"]);
-    t.queue.releaseThread("a");
-    await pass(0);
-    expect(t.granted).toEqual(["a", "x", "b"]);
-  });
-
-  it("loses its place or offer when slots are turned off", async () => {
-    const t = await waiting();
-    t.queue.releaseThread("a");
+    expect(t.queue.state().waiting[0]).toMatchObject({ threadId: "b", resource: "port 5173" });
+    t.queue.interrupt("b");
+    expect(t.queue.release("b", t.idOf("b"))).toBe(true);
+    expect(t.order()).toEqual(["c"]);
     t.clock.limit = null;
     t.queue.limitChanged();
-    expect(t.queue.state()).toEqual({ limit: null, held: [], waiting: [] });
+    expect(t.queue.state().waiting).toEqual([]);
   });
 });

@@ -219,7 +219,7 @@ import { type ProcessSystem, type SessionRecord, SessionProcesses, type SweepRes
 import { hasSavedJobs, IdleSessions } from "./idleSessions";
 import { DevServerWatch, lsofPorts, type PortLister } from "./devServers";
 import { commandOf, coveredInputs, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
-import { type SlotAnswer, SLOT_OFFER_MS, SlotQueue, SLOTS_RESUME_NOTE } from "./slots";
+import { type SlotAnswer, SlotQueue, SLOTS_RESUME_NOTE } from "./slots";
 import { applyPlanUsage, type Calibration, calibrate, claudeReadAgainst, estimateShares, taint, turnCost, withoutReadings } from "./usage";
 
 
@@ -452,9 +452,6 @@ export interface BackendOptions extends LinkStatusOptions {
   resumeGapMs?: number;
   /** Overrides OWN_TURN_WAIT_MS; tests use a short wait. */
   ownTurnWaitMs?: number;
-  /** For tests: how long a request for a build slot waits at first, and a slot for its thread to take it (see slots.ts). */
-  slotWaitMs?: number;
-  slotOfferMs?: number;
   /** Overrides BACKGROUND_COMMAND_WAIT_MS; tests use a short wait. */
   backgroundCommandWaitMs?: number;
   /** How long a new thread's fetch may take. */
@@ -1205,7 +1202,7 @@ export class Backend {
   readonly attention: DesktopAttention;
   private readonly phoneDigest: PhoneDigest;
   /** Build and test slots threads take turns with (see slots.ts), while Settings.buildSlots is set. */
-  readonly slots: SlotQueue;
+  readonly slots = new SlotQueue(() => this.getSettings().buildSlots, () => this.now());
   /** The tasks each slot holder was already running when it got its slot (see freeSlotsIfDone). */
   private slotTasks = new Map<string, Set<string>>();
 
@@ -1218,9 +1215,6 @@ export class Backend {
     private options: BackendOptions = {},
   ) {
     this.emit = event => emit(event.type === "thread-updated" ? { ...event, thread: this.withActiveSettings(event.thread) } : event);
-    this.slots = new SlotQueue(() => this.getSettings().buildSlots, () => this.now(), {
-      offer: (slot) => this.offerSlot(slot), waitMs: options.slotWaitMs, offerMs: options.slotOfferMs,
-    });
     this.approvals = new Approvals(store, this.approvalHost());
     this.settling = new Settling(store, this.settlingHost());
     this.snoozing = new Snoozing(store, this.snoozingHost());
@@ -6338,7 +6332,7 @@ export class Backend {
     }
     this.idleSessions.used(runner);
     runner.send(input, uuid, steer ? "next" : undefined);
-    // It reaches the agent only once the tool it's in returns, and waiting for a slot can take long.
+    // Its agent reads it only once the tool it's in returns, and waiting for a slot can take long.
     this.slots.interrupt(threadId);
   }
 
@@ -6718,16 +6712,14 @@ export class Backend {
    * still runs (a build moved to the background, say), or a background sub-agent does, which may be
    * the one that asked. Tasks that were already running, like a dev server, don't keep it. A request
    * still waiting is withdrawn, unless a sub-agent that may have made it still runs or the turn was
-   * stopped: whatever the thread is told next may need it.
+   * stopped: what the thread is told next may still need it.
    */
   private freeSlotsIfDone(threadId: string): void {
     if (!this.slotKeptAfterTurn(threadId)) return;
     const active = [...(this.tasks.get(threadId) ?? [])].filter(([, task]) => task.active);
     if (active.some(([, task]) => task.subagent)) return;
-    if (this.lastTurnStopped.has(threadId)) {
-      this.slots.interrupt(threadId);
-      this.slots.passOver(threadId);
-    } else this.slots.withdrawWaiting(threadId);
+    if (this.lastTurnStopped.has(threadId)) this.slots.interrupt(threadId);
+    else this.slots.withdrawWaiting(threadId);
     const before = this.slotTasks.get(threadId);
     if (active.some(([id]) => !before?.has(id))) return;
     this.slots.releaseHeld(threadId);
@@ -6742,7 +6734,8 @@ export class Backend {
 
   /**
    * Asks for a build slot for the thread (see SlotQueue.request). Top-level threads the user drives go
-   * ahead of delegated threads without direct user input, until those have waited a while.
+   * ahead of delegated threads without direct user input, until those
+   * have waited a while.
    */
   async requestSlot(threadId: string, label: string, resource: string | null, signal?: AbortSignal): Promise<SlotAnswer> {
     const thread = this.mustThread(threadId);
@@ -6750,28 +6743,6 @@ export class Backend {
     const answer = await this.slots.request(threadId, { label, resource, interactive }, signal);
     if (answer.granted) this.slotTasks.set(threadId, new Set(this.tasks.get(threadId)?.keys()));
     return answer;
-  }
-
-  /**
-   * Tells a thread doing other work that the slot it waits for is ready. False if it can't take it: its
-   * turn is over or being stopped, and no sub-agent of its is left that may have asked and would ask again.
-   */
-  private offerSlot({ slotId, threadId, label }: { slotId: string; threadId: string; label: string }): boolean {
-    const working = () => this.inTurn(threadId) && !this.interrupted.has(threadId);
-    if (!working()) return [...(this.tasks.get(threadId)?.values() ?? [])].some((t) => t.active && t.subagent);
-    // Not while slots are being given out, which a message that can't be sent could change.
-    queueMicrotask(() => {
-      if (!working()) return;
-      try {
-        // @prompt Build slot ready
-        this.deliverMessage(threadId, `${NIMIS_NOTE} The build slot you asked for is ready (${label}). Take it with request_slot within ${SLOT_OFFER_MS / 60_000} minutes, or give it up with release_slot (${slotId}). After that the next thread gets it, and you keep your place for when you ask again.`,
-          { unsnooze: false, note: true, steer: true });
-        // @endprompt
-      } catch (err) {
-        console.warn(`[nimis] Couldn't tell thread ${threadId} that its slot is ready: ${errorMessage(err)}`);
-      }
-    });
-    return true;
   }
 
   /**

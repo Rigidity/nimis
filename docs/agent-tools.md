@@ -180,11 +180,11 @@ Scheduled prompts are sent as plain text, including the ones you write. `/compac
 Several full builds or test runs at once can slow the computer down. Turn on **Settings → Storage and maintenance → Take turns at heavy builds and tests** and choose how many may run at once. Sessions that start after that get the slot tools.
 
 - An agent asks for a slot once it has a heavy command to run, runs the command itself and gives the slot back.
-- If no slot is free within 30 seconds, the agent keeps its place and carries on with other work. Nimis sends it a message when its slot is ready. An agent with nothing else to do can ask again to wait, and a message you steer in ends that wait so it can be read.
-- An agent has 2 minutes to take a slot that's ready. After that the next thread gets it, and the agent keeps its place for when it asks again.
+- If no slot is free within 30 seconds, the agent keeps its place in line and carries on with other work. It gets a slot when it asks again, and until then others can go ahead of it, so no slot sits idle.
+- An agent that asks again waits until it gets a slot. A message you steer in ends that wait so the agent can read it.
 - A slot can name something only one thread may use at a time, such as `"ios-simulator"` or `"port 5173"`.
 - Threads you started or are talking to go first. Others move up after waiting 10 minutes.
-- Nimis frees a thread's slot when its turn ends, unless a background task it started after getting the slot, or a background sub-agent, is still running. A thread still waiting loses its place too, unless you stopped the turn: then it keeps the place for your next message.
+- Nimis frees a thread's slot when its turn ends, unless a background task it started after getting the slot, or a background sub-agent, is still running. A thread still waiting gives up its place too, unless you stopped the turn: then it keeps the place for your next message.
 - A restart frees every slot. A resumed thread is told to ask again.
 
 ## Settings and themes
