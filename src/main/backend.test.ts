@@ -4012,6 +4012,20 @@ describe("link status and auto-settle", () => {
     next.backend.shutdown();
   });
 
+  it("settles a thread whose PR was merged after a notice about its conflicts", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    await t.backend.refreshLinks();
+    const { ref, number } = t.pr(id);
+    t.github.setStatus("acme/app", number, { conflicts: true });
+    await t.backend.refreshLinks();
+    expect(t.backend.getEvents(id).at(-1)!.event).toMatchObject({ kind: "error", text: expect.stringContaining(`Paused conflict resolution for ${ref}`) });
+    t.github.setState("acme/app", number, "merged");
+    await t.backend.refreshLinks();
+    expect(t.thread(id)!.settledAt).not.toBeNull();
+    t.backend.shutdown();
+  });
+
   it("doesn't settle a stopped thread after a restart once its queued message is removed", async () => {
     const t = await ghProject();
     const id = await t.start("openpr");

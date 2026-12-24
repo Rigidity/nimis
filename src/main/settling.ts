@@ -68,6 +68,8 @@ export class Settling {
    */
   private waiting: Set<string>;
   private onWake: Set<string>;
+  /** Threads that waited in either set at startup: only their events still say how their last turn ended. */
+  private restored: Set<string>;
 
   constructor(
     private store: Pick<Store, "getThread" | "getValue" | "lastTurnSucceeded" | "listQueue" | "saveLink" | "setSetting" | "watching">,
@@ -82,6 +84,7 @@ export class Settling {
         this.onWake.add(id);
       }
     }
+    this.restored = new Set([...this.waiting, ...this.onWake]);
   }
 
   private save(): void {
@@ -144,6 +147,7 @@ export class Settling {
   clear(threadId: string): void {
     // Quitting ends every session, but the turns it cuts off can be resumed at the next start.
     if (this.host.quitting()) return;
+    this.restored.delete(threadId);
     const waited = this.waiting.delete(threadId);
     if (this.onWake.delete(threadId) || waited) this.save();
   }
@@ -337,10 +341,10 @@ export class Settling {
       return;
     }
     if (this.host.activeWork(thread)) return;
+    const restored = this.restored.has(threadId);
     this.clear(threadId);
     // A failed or stopped turn needs a look, whatever happened to the PRs meanwhile.
-    // After a restart, only its events still say so.
-    if (thread.status === "error" || this.host.turnStopped(threadId) || !this.store.lastTurnSucceeded(threadId)) return;
+    if (thread.status === "error" || this.host.turnStopped(threadId) || (restored && !this.store.lastTurnSucceeded(threadId))) return;
     this.host.appendEvent(threadId, { kind: "auto-settled", links: prs });
     this.settleQuietly(threadId);
   }
