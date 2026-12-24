@@ -308,30 +308,46 @@ describe("listWorktrees and listBranches", () => {
 
 describe("a worktree's record that another git is still writing", () => {
   /** A worktree with a record that's only half there, as git leaves it for a moment, and what completes it. */
-  function halfWritten(dir: string) {
-    const repo = makeRepo(join(dir, "repo"));
+  function halfWritten(dir: string, repo = makeRepo(join(dir, "repo")), gitDir = join(repo, ".git")) {
     sh(repo, "worktree", "add", "-q", "-b", "test/other", join(dir, "other"));
-    const record = join(repo, ".git/worktrees/other/commondir");
+    const record = join(gitDir, "worktrees/other/commondir");
     const whole = readFileSync(record, "utf8");
     writeFileSync(record, "");
     return { repo, complete: () => writeFileSync(record, whole) };
   }
 
-  it("doesn't stop another worktree from being added, or listed", async () => {
+  it("doesn't stop another worktree from being added, listed or removed", async () => {
     const dir = tempDir();
-    const { repo, complete } = halfWritten(dir);
+    const project = makeRepo(join(dir, "repo"));
+    const old = join(dir, "old");
+    sh(project, "worktree", "add", "-q", "-b", "test/old", old);
+    const { repo, complete } = halfWritten(dir, project);
     // What each would run into.
     expect(() => sh(repo, "worktree", "list")).toThrow(/commondir/);
     const path = join(dir, "wt", "thread");
     const added = addWorktree(repo, path, "test/thread", "main");
     const listed = listWorktrees(repo);
+    const removed = removeWorktree(repo, old, "test/old");
     // Git leaves the new branch behind when it dies there.
     await waitFor(() => existsSync(join(repo, ".git/refs/heads/test/thread")), "a first try");
     complete();
     await added;
+    expect(await removed).toEqual({ branchKept: false });
+    expect(existsSync(old)).toBe(false);
     expect((await listed).map((w) => w.branch)).toEqual(expect.arrayContaining(["main", "test/other"]));
     expect((await listWorktrees(repo)).find((w) => w.branch === "test/thread")).toMatchObject({ path: realpathSync(path) });
     expect(sh(path, "status", "--porcelain")).toBe("");
+  });
+
+  it("is recognized in a bare repository too", async () => {
+    const dir = tempDir();
+    const bare = join(dir, "bare");
+    sh(dir, "clone", "-q", "--bare", makeRepo(join(dir, "source")), bare);
+    const { repo, complete } = halfWritten(dir, bare, bare);
+    expect(() => sh(repo, "worktree", "list")).toThrow(/ worktrees\/other\/commondir/);
+    const listed = listWorktrees(repo);
+    setTimeout(complete, 100);
+    expect((await listed).map((w) => w.branch)).toContain("test/other");
   });
 
   it("is reported when it stays that way, and other failures are at once", async () => {

@@ -446,8 +446,11 @@ export async function hasCommit(repo: string, commit: string): Promise<boolean> 
   }
 }
 
-/** How git's error names a worktree's record in the repository that was only half there. */
-const HALF_A_RECORD = /\.git\/worktrees(\/[^/]+\/(commondir|locked)|')/;
+/**
+ * How git's error names a worktree's record in the repository that was only half there, or the folder
+ * of them all, which comes with the first and goes with the last.
+ */
+const HALF_A_RECORD = /(^|[\s'/])worktrees(\/[^/]+\/(commondir|locked)\b|')/;
 
 /**
  * Runs a git command that reads every worktree's record, again if one was only half there. Git writes
@@ -527,7 +530,7 @@ export function realPath(path: string): string {
 export async function removeWorktree(repo: string, path: string, branch: string | null, startedAt?: BranchStart): Promise<{ branchKept: boolean }> {
   // `git worktree remove` checks for untracked files the way `git status` lists them, so with
   // status.showUntrackedFiles=no in the user's config it would delete them. Override it.
-  await git(repo, "-c", "status.showUntrackedFiles=normal", "worktree", "remove", path);
+  await readingWorktrees(() => git(repo, "-c", "status.showUntrackedFiles=normal", "worktree", "remove", path));
   return deleteBranch(repo, branch, startedAt);
 }
 
