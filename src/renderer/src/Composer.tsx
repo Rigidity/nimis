@@ -14,6 +14,7 @@ import { showSendFailure } from "./attachmentFiles";
 import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, sendWithComposerFiles, useComposerSend, useOpenRef } from "./ComposerAttachments";
 import { insertAt, type PromptTemplate } from "@shared/templates";
 import { SnippetMenu, useTemplateFill } from "./Templates";
+import { insertionRange } from "./insertion";
 import { insertIntoDraft, VoiceInput } from "./VoiceInput";
 import { useInConversation, VoiceConversationControl } from "./VoiceConversation";
 import { AutoReadButton } from "./ReadAloud";
@@ -81,8 +82,7 @@ export const Composer = memo(function Composer({
   const insertSnippet = (snippet: PromptTemplate) => {
     // Read now: the fill dialog, if the snippet has blanks, takes the focus but leaves the selection.
     const el = textareaRef.current;
-    const start = el?.selectionStart ?? draft.length;
-    const end = el?.selectionEnd ?? draft.length;
+    const [start, end] = insertionRange(el, draft);
     fill(snippet, (text) => {
       const inserted = insertAt(draft, start, end, text);
       setDraft(inserted.draft, undefined, inserted.cursor);

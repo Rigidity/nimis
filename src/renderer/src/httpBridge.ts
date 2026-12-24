@@ -105,6 +105,8 @@ const UNCONFIRMED: Partial<Record<string, string>> = {
   askSideChat: "Delivery unconfirmed. Check the side chat before sending again.",
   runScheduleNow: "Couldn't confirm it ran. Check its thread before running it again.",
   createSchedule: "Couldn't confirm the schedule was created. Check the list before trying again.",
+  createTemplate: "Couldn't confirm the template was created. Check the list before trying again.",
+  editBead: "Couldn't confirm the task was saved. Check the list before trying again.",
 };
 
 /** An open page finds its device isn't paired any more: it drops the background image it kept, and asks to pair again. */

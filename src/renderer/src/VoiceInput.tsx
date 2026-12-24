@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { openMicrophone } from "./audio";
 import { drafts } from "./drafts";
 import { errorText, showError } from "./errors";
+import { insertionRange } from "./insertion";
 import { useModelState } from "./modelState";
 import { player } from "./ReadAloud";
 import { useNow } from "./time";
@@ -310,14 +311,14 @@ export function VoiceInput({
 }
 
 /**
- * What a composer gives VoiceInput: put the transcript in the draft where the caret is (in place of
- * any selection), then put the caret after it.
+ * What a composer gives VoiceInput: put the transcript in the draft where the caret is (see
+ * insertionRange), then put the caret after it.
  */
 export function insertIntoDraft(textarea: RefObject<HTMLTextAreaElement | null>, draft: string, setDraft: (value: string, picked?: number, cursor?: number) => void) {
   return (text: string) => {
     const el = textarea.current;
-    const end = el?.selectionEnd ?? draft.length;
-    const { value, caret } = insertTranscript(draft, el?.selectionStart ?? draft.length, end, text);
+    const [start, end] = insertionRange(el, draft);
+    const { value, caret } = insertTranscript(draft, start, end, text);
     // The edit includes any space inserted after the caret.
     flushSync(() => setDraft(value, undefined, end + value.length - draft.length));
     if (!el || el.disabled) return;
