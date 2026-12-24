@@ -22,7 +22,7 @@ import { NIMIS_NOTE } from "./prActivity";
 import { threadLinkFor } from "../renderer/src/linkView";
 import { MIGRATIONS, Store } from "./db";
 import { type Calibration, withoutReadings } from "./usage";
-import { fromSdk } from "../test/sdkEvents";
+import { feedSdk, fromSdk } from "../test/sdkEvents";
 
 it("records sidebar activity on input requests and completion, keeping it through reads and follow-up starts", async () => {
   const t = await makeProject();
@@ -442,6 +442,24 @@ describe("worktree threads", () => {
 });
 
 describe("turns", () => {
+  it("carries on after a tool call whose input is nested too deeply for SQLite to read", async () => {
+    const t = await makeProject();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(id) === "idle", "the first turn");
+    let deep: unknown = "z";
+    for (let i = 0; i < 1100; i++) deep = [deep];
+    const call = (toolId: string, input: unknown) => ({ type: "tool_use", id: toolId, name: "mcp__x__store", input });
+    feedSdk(t.backend, id, { type: "assistant", session_id: "s1", uuid: "deep", message: { content: [call("one", { deep }), call("two", { kept: [1] })] } });
+    const inputs = () => t.backend.getEvents(id).flatMap(({ event }) => event.kind === "reply" ? event.blocks.flatMap((b) => b.type === "tool" ? [b.input] : []) : []);
+    expect(inputs()).toEqual([{ note: expect.stringContaining("nested too deeply") }, { kept: [1] }]);
+    expect(t.store.countUserMessages(id)).toBe(1);
+    feedSdk(t.backend, id, { type: "result", subtype: "success", is_error: false, session_id: "s1", uuid: "end", result: "", total_cost_usd: 0, usage: {}, modelUsage: {} });
+    const ends = t.results(id).length;
+    t.backend.sendMessage(id, "again");
+    await waitFor(() => t.results(id).length > ends && t.statusOf(id) === "idle", "the next turn");
+    expect(t.thread(id)!.error).toBeNull();
+  });
+
   async function localThread(prompt = "hello") {
     const t = await makeProject();
     const { project } = t;

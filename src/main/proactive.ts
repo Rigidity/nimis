@@ -591,10 +591,7 @@ export class AssistantUpdater {
       }
     }
     // Repositories no longer watched are forgotten, so watching one again starts afresh.
-    if (JSON.stringify(memory) !== JSON.stringify(this.memory)) {
-      this.memory = memory;
-      this.saveMemory();
-    }
+    const changed = JSON.stringify(memory) !== JSON.stringify(this.memory);
     // Complete searches replace the corresponding membership in memory.
     // Missing/truncated searches preserve it. Drop withdrawn requests before
     // any quieted or snoozed backlog can start a paid assistant turn.
@@ -617,6 +614,11 @@ export class AssistantUpdater {
     if (verified || items.length || pending.length !== this.outbox.items.length) {
       this.outbox = addToOutbox({ ...this.outbox, items: pending }, items);
       this.saveOutbox();
+    }
+    // Only once its news is saved: if either save fails, the next check finds the same news again.
+    if (changed) {
+      this.store.setSetting(MEMORY_KEY, memory);
+      this.memory = memory;
     }
     this.flush();
   }

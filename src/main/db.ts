@@ -1594,6 +1594,24 @@ const READABLE_EVENTS = "(SELECT thread_id, seq, CASE WHEN json_valid(json) THEN
 /** What a turn is listed by: the start of the message that began it, past any message it quotes. */
 export const promptStart = (text: string) => ownWords(text.trim()).trim().split("\n", 1)[0].slice(0, 80) || "Attachment";
 
+/**
+ * How deeply a tool call's input may nest. SQLite's JSON functions refuse a row nested over 1,000
+ * levels, and one such row makes every query over its thread's events fail.
+ */
+const MAX_INPUT_DEPTH = 900;
+
+function nestsOver(value: unknown, levels: number): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  return levels === 0 || Object.values(value).some((v) => nestsOver(v, levels - 1));
+}
+
+/** `event`, with a note in place of any tool input nested too deeply to store. */
+function withoutDeepInput(event: ThreadEvent): ThreadEvent {
+  if (event.kind !== "reply" || !event.blocks.some((b) => b.type === "tool" && nestsOver(b.input, MAX_INPUT_DEPTH))) return event;
+  return { ...event, blocks: event.blocks.map((b) =>
+    b.type === "tool" && nestsOver(b.input, MAX_INPUT_DEPTH) ? { ...b, input: { note: "Nimis left this input out: it's nested too deeply to store." } } : b) };
+}
+
 export class Store {
   private db: DatabaseSync;
 
@@ -2165,7 +2183,7 @@ export class Store {
       // Numbered before every other message: search looks at the highest numbers first, as the most recent.
       const { first } = this.db.prepare("SELECT coalesce(min(id), 1) AS first FROM message_text").get() as { first: number };
       history.forEach(({ at, event: e }, i) => {
-        event.run(t.id, i + 1, at, JSON.stringify(e));
+        event.run(t.id, i + 1, at, JSON.stringify(withoutDeepInput(e)));
         const message = importedMessage(e);
         const text = message.kind === "user" ? message.text : eventReplyText(message, "\n\n");
         if (text.trim()) search.run(first - history.length + i, t.id, i + 1, text);
@@ -2872,7 +2890,8 @@ export class Store {
     }
   }
 
-  appendEvent(threadId: string, event: ThreadEvent): StoredEvent {
+  appendEvent(threadId: string, given: ThreadEvent): StoredEvent {
+    const event = withoutDeepInput(given);
     const at = Date.now();
     const next = this.db.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM events WHERE thread_id = ?").get(threadId) as Row;
     const seq = next.seq as number;

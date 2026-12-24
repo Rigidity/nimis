@@ -24,6 +24,26 @@ interface Upload {
   touched: number;
 }
 
+/**
+ * Saves `data` as `name` in `dir`, unless it's there already, and returns its path. Written beside it
+ * first, so a full disk or a crash can't leave a cut-short file that passes for the whole one. A file
+ * of another size is such a leftover from an earlier Nimis, or was changed since, and is replaced.
+ */
+function writeWhole(dir: string, name: string, data: Buffer): string {
+  const file = join(dir, name);
+  if (statSync(file, { throwIfNoEntry: false })?.size === data.length) return file;
+  mkdirSync(dir, { recursive: true });
+  const partial = join(dir, `${randomUUID()}.partial`);
+  try {
+    writeFileSync(partial, data);
+    renameSync(partial, file);
+  } catch (err) {
+    rmSync(partial, { force: true });
+    throw err;
+  }
+  return file;
+}
+
 export class ImageFiles {
   /** Uploads under way or waiting to be attached, by id. Only these can be attached. */
   private uploads = new Map<string, Upload>();
@@ -43,11 +63,7 @@ export class ImageFiles {
     const name = `${createHash("sha256").update(base64).digest("hex")}.${ext}`;
     const dir = join(this.dir, threadId);
     try {
-      const file = join(dir, name);
-      if (!existsSync(file)) {
-        mkdirSync(dir, { recursive: true });
-        writeFileSync(file, Buffer.from(base64, "base64"));
-      }
+      writeWhole(dir, name, Buffer.from(base64, "base64"));
       return name;
     } catch (err) {
       console.warn(`[nimis] Couldn't save an image for thread ${threadId}: ${err instanceof Error ? err.message : String(err)}`);
@@ -111,12 +127,7 @@ export class ImageFiles {
   saveFile(threadId: string, name: string, data: Buffer): string {
     if (!THREAD_ID.test(threadId)) throw new Error("Unknown thread.");
     const dir = join(this.dir, threadId, "files", createHash("sha256").update(data).digest("hex").slice(0, 16));
-    const file = join(dir, safeFileName(name));
-    if (!existsSync(file)) {
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(file, data);
-    }
-    return file;
+    return writeWhole(dir, safeFileName(name), data);
   }
 
   /**
