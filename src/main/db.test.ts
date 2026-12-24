@@ -1,6 +1,6 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import { withSenderNote } from "@shared/threadRefs";
@@ -728,6 +728,26 @@ describe("Store", () => {
       const db = new DatabaseSync(copy);
       expect(db.prepare("SELECT count(*) AS n FROM events WHERE json_extract(json, '$.kind') = 'sdk'").get()).toEqual({ n: 5 });
       db.close();
+    });
+
+    it("leaves nothing of a copy that fails partway, and the database as it was", () => {
+      const file = oldDatabase();
+      const before = new Store(file, MIGRATIONS.slice(0, neutral));
+      for (let i = 0; i < 50; i++) before.appendEvent("t", { kind: "user", text: "x".repeat(20_000) });
+      const db = before["db"];
+      const version = db.prepare("PRAGMA user_version").get();
+      const { page_size: size } = db.prepare("PRAGMA page_size").get() as { page_size: number };
+      db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      db.close();
+      // An unreadable stretch stops the copy after it has written much of it, as a full disk does.
+      const damaged = readFileSync(file);
+      damaged.fill(0xff, damaged.length - 20 * size, damaged.length - 10 * size);
+      writeFileSync(file, damaged);
+      expect(() => new Store(file)).toThrow(/malformed/);
+      expect(readdirSync(dirname(file)).filter((name) => name.includes("before-migration"))).toEqual([]);
+      const after = new DatabaseSync(file);
+      expect(after.prepare("PRAGMA user_version").get()).toEqual(version);
+      after.close();
     });
 
     it("makes no copy of a database with no events", () => {
