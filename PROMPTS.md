@@ -1881,7 +1881,7 @@ Search full replies and eligible user messages literally, ignoring case, on this
 
 ### send_message
 
-Send as yourself, to a thread on this or a paired desktop. Reopens settled threads. Busy threads queue by default (returns messageId and revision). Idle threads run new messages even with a paused queue, leaving it paused unless a failed turn paused it and this one succeeds. Check get_thread and get_queue. Retry confirmed failures, resume paused deliveries or report who needs to act.
+Send as yourself, to a thread on this or a paired desktop. Reopens settled threads. Busy threads queue by default (returns messageId and revision). Idle threads run new messages even with a paused queue (except after a rollback stopped partway), leaving it paused unless a failed turn paused it and this one succeeds. Check get_thread and get_queue. Retry confirmed failures, resume paused deliveries or report who needs to act.
 
 - `threadId` — The thread's id, from list_threads or current_thread.
 - `text` — The message.
@@ -2204,7 +2204,7 @@ User-selected Auto and Bypass modes, SDK support for switching modes, user setti
 
 `send_message` returns `Sent.`, a steering receipt or a queued ID and revision. Use the latest whole-queue revision from the receipt or `get_queue`. A queued steer includes a reason and has not reached the turn. Use interrupt_thread for urgent stops. On workers, get_thread shows staleQueuedMessages when any have waited at least 30 minutes. Check get_thread and get_queue before retrying a failed send. Retry only confirmed non-delivery. Report uncertain delivery to the coordinator.
 
-- Omit delivery for independent follow-ups. An idle worker runs new messages even with a paused queue. Only a pause from a failed turn or crashed session lifts by itself, once a later turn succeeds. The queue then continues in order, so withdraw stale messages first.
+- Omit delivery for independent follow-ups. An idle worker runs new messages even with a paused queue, unless a rollback stopped partway. Only a pause from a failed turn or crashed session lifts by itself, once a later turn succeeds. The queue then continues in order, so withdraw stale messages first.
 - Main agents outside plan mode can use `steer` for running corrections or `idleOnly` for immediate delivery to idle workers with both queues empty. Local cross-project delivery is supported at equal or lower permissions. No self or assistant targets. Steering may queue or start a paid turn if the worker becomes idle. It never interrupts or resumes a paused queue.
 - For urgent stops or revocations use `interrupt_thread`. It pauses the queue. Wait for idle and refresh the revision. Only the interrupter can `resume_queue` while still owning every message, unless the user asked: then `userRequested` resumes any paused queue. Interrupting a thread whose queue was already paused gives no right to resume, and keeps a failure's pause from lifting. Resuming can spend usage.
 

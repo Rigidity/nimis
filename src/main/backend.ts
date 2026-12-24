@@ -5480,7 +5480,7 @@ export class Backend {
     return {
       threadId,
       items: this.store.listQueue(threadId).map((m) => ({ ...m, editor: this.queueEditing.get(m.id) ?? null, sending: m.id === forcing })),
-      paused: this.queuePaused.get(threadId) ?? null,
+      paused: this.rollbacks.pauseReason(threadId, this.queuePaused.get(threadId) ?? null),
       holdingForHandoff: this.holdingForHandoff(threadId),
     };
   }
