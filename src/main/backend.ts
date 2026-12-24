@@ -204,7 +204,7 @@ import { THEME_IMAGES_DIR, ThemeImages } from "./themeImages";
 import { agentInput, BASE64, saveAttachments, withAttachments } from "./attachments";
 import { type ApprovalHost, Approvals, type AssistantProposal } from "./approvals";
 import { Settling, type SettlingHost } from "./settling";
-import { SNOOZED_BY_UPDATES, Snoozing, type SnoozingHost } from "./snoozing";
+import { SNOOZE_RESULT, SNOOZED_BY_UPDATES, Snoozing, type SnoozingHost } from "./snoozing";
 import { type RemoteLead, type WorkerReviewHost, WorkerReviews } from "./workerReviews";
 import { ChangeTracker } from "./changes";
 import type { AttentionReason, BranchPr, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, PresetUpdate, PrivateThreads, PrStatus, ProviderStatus, ProviderSwitch, ProviderSwitchPreview, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, TurnChanges, WorktreeSize } from "@shared/types";
@@ -11235,7 +11235,7 @@ export class Backend {
   private completed(thread: Thread, announce: boolean) {
     if (this.deleting.has(thread.id)) return;
     if (thread.snoozedUntil !== null) {
-      this.store.setSetting("snoozeAttention:" + thread.id, this.store.lastEventSequence(thread.id));
+      this.store.setSetting(SNOOZE_RESULT + thread.id, this.store.lastEventSequence(thread.id));
       return;
     }
     if (thread.settledAt === null) this.callOver(thread, thread.status === "error" ? "failed" : "finished", announce);

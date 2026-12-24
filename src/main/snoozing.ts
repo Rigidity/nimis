@@ -9,6 +9,8 @@ import { MAX_TIMER_MS } from "./schedules";
 
 /** Before a thread's id: whether the snooze it's in (or was last) came of a GitHub update (see Backend.fromUpdates). */
 export const SNOOZED_BY_UPDATES = "snoozedByUpdates:";
+/** Before a thread's id: the last event of a result that came while it was snoozed, to call the user over about when it wakes. */
+export const SNOOZE_RESULT = "snoozeAttention:";
 
 /** What snoozing needs from the rest of the backend. */
 export interface SnoozingHost {
@@ -120,6 +122,8 @@ export class Snoozing {
     this.host.holdFollowUps(threadId);
     // Snoozing isn't activity, so the thread keeps its age.
     if (fromUpdates || this.store.getValue(SNOOZED_BY_UPDATES + threadId)) this.store.setSetting(SNOOZED_BY_UPDATES + threadId, fromUpdates || null);
+    // A result from an earlier snooze that settling ended isn't this one's to tell. Changing the time keeps it.
+    if (thread.snoozedUntil === null && this.store.getValue(SNOOZE_RESULT + threadId) !== null) this.store.setSetting(SNOOZE_RESULT + threadId, null);
     this.host.update(threadId, { snoozedUntil: until, updatedAt: thread.updatedAt });
     this.host.phoneDigest().refresh();
     this.host.holdNews(threadId);
@@ -148,7 +152,7 @@ export class Snoozing {
     const id = thread.id;
     this.host.dropConflictCheck();
     this.store.moveThreadToTop(thread.id);
-    const attention = "snoozeAttention:" + id;
+    const attention = SNOOZE_RESULT + id;
     const pending = this.store.getValue<number>(attention);
     const finished = !writing && pending !== null && pending === this.store.lastEventSequence(id) && !this.host.inTurn(id);
     if (pending !== null) this.store.setSetting(attention, null);
