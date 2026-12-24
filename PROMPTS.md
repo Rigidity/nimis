@@ -762,6 +762,57 @@ export function sentNote(sentAt: number, deliveredAt: number): string {
 }
 ~~~~
 
+### Automatic denial
+
+[`src/main/approvals.ts`](src/main/approvals.ts)
+
+~~~~ts
+const message = safetyCheck === "sandbox"
+  ? "Denied by Nimis: its settings reject sandbox requests in bypass permissions mode. Don't retry it; tell the user what you needed it for."
+  : "Denied by Nimis: its settings reject the calls Claude Code's safety checks ask about in bypass permissions mode. Don't retry it; tell the user what you needed it for.";
+~~~~
+
+### Answers and denials from a watcher
+
+[`src/main/approvals.ts`](src/main/approvals.ts)
+
+~~~~ts
+  Object.entries(answered).map(([key, value]) => [key, `${WATCHER_ANSWER}${fromThread}: ${value}`]),
+) };
+const message = decision.allow ? undefined : questions ? DISMISSED_BY_THREAD : `${WATCHER_DENIAL}${fromThread})${decision.message?.trim() ? `: ${decision.message.trim()}` : "."}`;
+~~~~
+
+### User-only approval refusal
+
+[`src/main/approvals.ts`](src/main/approvals.ts)
+
+~~~~ts
+return `Only the user can allow this: ${why}. ${own ? "If the user asked you to allow it, pass userRequested; otherwise deny" : "Deny"} it, or leave it for the user, who can allow it in Nimis or from a paired phone.`;
+~~~~
+
+### User-only approval reasons
+
+[`src/main/approvals.ts`](src/main/approvals.ts)
+
+~~~~ts
+if (safetyCheck === "sandbox") return "it goes beyond the thread's sandbox";
+if (userOnly === "classifier") return "a linked account classifier asked outside bypass mode";
+if (safetyCheck === "wide-removal") return "it removes the filesystem root, the home folder or another top-level path";
+if (safetyCheck) return "it's one of Claude Code's safety checks, which the user decides";
+if (isScheduleMutation(request.toolName)) return "changing a schedule can commit future usage or remove planned work";
+if (request.toolName === RELAUNCH_TOOL) return "relaunching Nimis stops every thread and runs other code";
+if (userOnly === "rule") return "the user's own ask rules or hooks ask them about it";
+if (userOnly) return "it goes beyond the thread's sandbox, the user's or their organization's settings ask them about it, or it needs them in person";
+~~~~
+
+### User denial
+
+[`src/main/approvals.ts`](src/main/approvals.ts)
+
+~~~~ts
+message: message || "The user denied this tool call.",
+~~~~
+
 ### Former goal worker (upgrade only)
 
 [`src/main/backend.ts`](src/main/backend.ts)
@@ -819,7 +870,7 @@ throw new Error(fromThread === undefined ? why : `${why} Report the blocked work
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-if (!bypass && [...this.approvals.values()].some(a => a.assistantProposal)) throw new Error("Another assistant settings proposal is waiting for the user. Tell them they can approve or cancel it in Nimis on the computer running it or from a paired phone, then stop. Don't retry until they've decided.");
+if (!bypass && this.approvals.hasAssistantProposal()) throw new Error("Another assistant settings proposal is waiting for the user. Tell them they can approve or cancel it in Nimis on the computer running it or from a paired phone, then stop. Don't retry until they've decided.");
 ~~~~
 
 ### Assignment origin
@@ -978,57 +1029,6 @@ if (origin) input.origin = NIMIS_NOTE + " " + origin;
 const divider = this.store.getThread(fork.threadId)
   ? `The messages above are from thread ${fork.threadId}, forked here into thread ${id}. Event numbers are each thread's own.`
   : `Thread ${fork.threadId}, forked here into thread ${id}, was deleted. Its conversation is unavailable.`;
-~~~~
-
-### Automatic denial
-
-[`src/main/backend.ts`](src/main/backend.ts)
-
-~~~~ts
-const message = safetyCheck === "sandbox"
-  ? "Denied by Nimis: its settings reject sandbox requests in bypass permissions mode. Don't retry it; tell the user what you needed it for."
-  : "Denied by Nimis: its settings reject the calls Claude Code's safety checks ask about in bypass permissions mode. Don't retry it; tell the user what you needed it for.";
-~~~~
-
-### Answers and denials from a watcher
-
-[`src/main/backend.ts`](src/main/backend.ts)
-
-~~~~ts
-  Object.entries(answered).map(([key, value]) => [key, `${WATCHER_ANSWER}${fromThread}: ${value}`]),
-) };
-const message = decision.allow ? undefined : questions ? DISMISSED_BY_THREAD : `${WATCHER_DENIAL}${fromThread})${decision.message?.trim() ? `: ${decision.message.trim()}` : "."}`;
-~~~~
-
-### User-only approval refusal
-
-[`src/main/backend.ts`](src/main/backend.ts)
-
-~~~~ts
-return `Only the user can allow this: ${why}. ${own ? "If the user asked you to allow it, pass userRequested; otherwise deny" : "Deny"} it, or leave it for the user, who can allow it in Nimis or from a paired phone.`;
-~~~~
-
-### User-only approval reasons
-
-[`src/main/backend.ts`](src/main/backend.ts)
-
-~~~~ts
-if (safetyCheck === "sandbox") return "it goes beyond the thread's sandbox";
-if (userOnly === "classifier") return "a linked account classifier asked outside bypass mode";
-if (safetyCheck === "wide-removal") return "it removes the filesystem root, the home folder or another top-level path";
-if (safetyCheck) return "it's one of Claude Code's safety checks, which the user decides";
-if (isScheduleMutation(request.toolName)) return "changing a schedule can commit future usage or remove planned work";
-if (request.toolName === RELAUNCH_TOOL) return "relaunching Nimis stops every thread and runs other code";
-if (userOnly === "rule") return "the user's own ask rules or hooks ask them about it";
-if (userOnly) return "it goes beyond the thread's sandbox, the user's or their organization's settings ask them about it, or it needs them in person";
-~~~~
-
-### User denial
-
-[`src/main/backend.ts`](src/main/backend.ts)
-
-~~~~ts
-message: message || "The user denied this tool call.",
 ~~~~
 
 ### Base conflict

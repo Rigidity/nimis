@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { basename, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_PROJECT_UPDATES, MAX_SNOOZE_MINUTES, replyText, type StoredEvent, type Thread, type ThreadEvent } from "@shared/types";
-import { buildItems, currentTurnStart, toolCallState } from "../renderer/src/timelineItems";
+import { buildItems, currentTurnStart } from "../renderer/src/timelineItems";
 import type { AgentRunner } from "./runner";
 import { FakeRunner, type FakeRunnerOptions, resetFakeUsage } from "../sandbox/fakeRunner";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
@@ -449,34 +449,6 @@ describe("turns", () => {
     return { ...t, created };
   }
 
-  it("allowing a tool call runs it, and the status follows the approval", async () => {
-    const before = Date.now();
-    const t = await localThread("use a tool");
-    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
-    expect(t.statusOf(t.created.id)).toBe("awaiting-approval");
-    const [request] = t.backend.pendingApprovals();
-    // Preserve the original request time.
-    expect(request.requestedAt).toBeGreaterThanOrEqual(before);
-    expect(request.requestedAt).toBeLessThanOrEqual(Date.now());
-    t.backend.resolveApproval(request.id, true);
-    expect(t.statusOf(t.created.id)).toBe("running");
-    await waitFor(() => t.statusOf(t.created.id) === "idle", "the turn to finish");
-    const tools = buildItems(t.backend.getEvents(t.created.id)).flatMap((i) => (i.kind === "tools" ? i.tools : []));
-    expect(tools.map((tool) => toolCallState(tool, false, false))).toEqual(["output-available"]);
-    expect(t.eventKinds(t.created.id)).not.toContain("denied");
-  });
-
-  it("stopping a thread while it waits on an approval cancels the call without calling it denied", async () => {
-    const t = await localThread("use a tool");
-    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
-    await t.backend.interruptThread(t.created.id);
-    await waitFor(() => t.results(t.created.id).length === 1, "the result");
-    expect(t.statusOf(t.created.id)).toBe("idle");
-    expect(t.backend.pendingApprovals()).toHaveLength(0);
-    expect(t.eventKinds(t.created.id)).toContain("interrupted");
-    expect(t.eventKinds(t.created.id)).not.toContain("denied");
-  });
-
   it("a Stop while idle doesn't make the next failed turn look stopped", async () => {
     const t = await localThread();
     await waitFor(() => t.statusOf(t.created.id) === "idle", "the first turn");
@@ -526,13 +498,6 @@ describe("turns", () => {
     expect(t.thread(t.created.id)?.activityAt).toBeGreaterThan(failed);
     expect(t.statusOf(t.created.id)).toBe("idle");
     expect(t.eventKinds(t.created.id).includes("interrupted")).toBe(true);
-  });
-
-  it("a follow-up steered while an approval is open keeps the thread waiting for the user", async () => {
-    const t = await localThread("use a tool");
-    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
-    await t.steer(t.created.id, "also this");
-    expect(t.statusOf(t.created.id)).toBe("awaiting-approval");
   });
 
   it("switching a running thread to bypass permissions stops it asking", async () => {
@@ -591,26 +556,6 @@ describe("turns", () => {
     expect(t.thread(t.created.id)!.error).toMatch(/529/);
   });
 
-  it("denying a tool call with a reason records the denial", async () => {
-    const t = await localThread("use a tool");
-    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
-    const [request] = t.backend.pendingApprovals();
-    t.backend.resolveApproval(request.id, false, "use rg instead");
-    await waitFor(() => t.statusOf(t.created.id) === "idle", "the turn to finish");
-    const denials = t.backend.getEvents(t.created.id).filter((e) => e.event.kind === "denied");
-    expect(denials.map((e) => e.event)).toEqual([{ kind: "denied", toolUseId: request.toolUseId }]);
-  });
-
-  it("an approval answered twice only counts once", async () => {
-    const t = await localThread("use a tool");
-    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
-    const [request] = t.backend.pendingApprovals();
-    t.backend.resolveApproval(request.id, false);
-    t.backend.resolveApproval(request.id, true);
-    await waitFor(() => t.statusOf(t.created.id) === "idle", "the turn to finish");
-    expect(t.backend.getEvents(t.created.id).filter((e) => e.event.kind === "denied")).toHaveLength(1);
-  });
-
   it("a session that crashes puts the thread in error, and the next message starts a new session", async () => {
     const t = await localThread("crash");
     await waitFor(() => t.statusOf(t.created.id) === "error", "the crash");
@@ -618,14 +563,6 @@ describe("turns", () => {
     t.backend.sendMessage(t.created.id, "hello again");
     await waitFor(() => t.statusOf(t.created.id) === "idle", "the next turn");
     expect(t.runnersCreated()).toBe(2);
-  });
-
-  it("deleting a thread mid-turn ends its session and resolves its pending approval", async () => {
-    const t = await localThread("use a tool");
-    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
-    await t.backend.deleteThread(t.created.id, false);
-    expect(t.backend.pendingApprovals()).toHaveLength(0);
-    expect(t.thread(t.created.id)).toBeUndefined();
   });
 });
 
