@@ -2522,6 +2522,14 @@ export class Store {
       .map((r) => ({ id: (r as Row).id as string, snoozedUntil: (r as Row).snoozed_until as number }));
   }
 
+  /** The threads settled at `at` or earlier, less private ones, in listThreads' order, without loading the threads themselves. */
+  settledBy(at: number): string[] {
+    return this.db
+      .prepare("SELECT id FROM threads WHERE settled_at <= ? AND privacy = 'ordinary' ORDER BY project_id, position, created_at")
+      .all(at)
+      .map((r) => (r as Row).id as string);
+  }
+
   // Replace the private thread and its home together. Never expose the old notes
   // to setup after a crash between deletion and recreation.
   replaceAssistant(thread: Thread, folder: string, reset: boolean, clearMemory: () => void): Thread | undefined {
