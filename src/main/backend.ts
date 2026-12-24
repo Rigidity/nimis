@@ -1386,7 +1386,12 @@ export class Backend {
   readonly rollbacks: Rollbacks;
   readonly sideChats: SideChats;
   readonly buildOutput = new BuildOutput(this.buildOutputHost());
-  readonly space: SpaceWatch;
+  readonly space = new SpaceWatch({
+    load: () => this.store.getValue("lowDiskSpace"),
+    save: (state) => this.store.setSetting("lowDiskSpace", state),
+    read: () => readSpace(this.getSettings().worktreesDir),
+    changed: () => this.emit({ type: "disk-warning-changed" }),
+  });
   private scheduler: Scheduler;
   /** Tells the assistant what's new in the user's GitHub repositories (see proactive.ts). */
   readonly assistantUpdater: AssistantUpdater;
@@ -1442,12 +1447,6 @@ export class Backend {
     this.turns = new TurnSnapshots(store, (id) => (this.store.getThread(id)?.assistant ? null : this.changes.folder(id)), emit, () => this.now());
     this.rollbacks = new Rollbacks(store, this.turns, this.rollbackHost());
     this.sideChats = new SideChats(this.sideChatHost());
-    this.space = new SpaceWatch({
-      load: () => store.getValue("lowDiskSpace"),
-      save: (state) => store.setSetting("lowDiskSpace", state),
-      read: () => readSpace(this.getSettings().worktreesDir),
-      changed: () => this.emit({ type: "disk-warning-changed" }),
-    });
     for (const provider of PROVIDER_IDS) {
       const usage = store.getValue<PlanUsage>(usageKey(provider));
       if (usage) this.usage[provider] = usage;
@@ -4539,7 +4538,7 @@ export class Backend {
       },
       blocked: (thread, switching) => this.sessionBlocked(thread, switching),
       // Its folder can be another project's in the same checkout, and it commits all of that.
-      committing: (folder) => [...this.committing].some((path) => withinFolder(path, folder)),
+      committing: (folder) => this.committingIn(folder),
       unavailable: (provider) => this.providerUnavailable(provider),
       working: (id) => isBusy(this.mustThread(id).status) || this.inTurn(id) || this.hasActiveTasks(id) || this.handoffs.has(id),
       duringSwitch: (id, change) => this.duringSwitch(id, change),
@@ -8753,7 +8752,7 @@ export class Backend {
         return this.store.listThreads().filter((t) => t.workspace === "worktree" && t.worktreePath && !usedByOthers(t.worktreePath, t, used));
       },
       blocked: (thread) => this.buildOutputBlocked(thread),
-      session: (threadId) => this.processes.ofThread(threadId),
+      session: async (threadId) => new Set((await this.processes.snapshot(threadId)).map((row) => row.pid)),
       clearAfterHours: () => this.getSettings().clearBuildAfterHours,
       now: () => this.now(),
       cleared: ({ worktreePath }) => this.sizes.forget(folderKey(worktreePath!)),
@@ -8775,8 +8774,11 @@ export class Backend {
     if (this.devServers.get(id)?.length) return "A server it started is still running.";
     if (this.sideChats.get(id).some((e) => e.status === "running")) return "A side chat is being answered.";
     // Hooks can build.
-    const committing = [...this.committing].some((path) => withinFolder(path, thread.worktreePath!));
-    return committing ? "Commit & PR is running." : null;
+    return this.committingIn(thread.worktreePath!) ? "Commit & PR is running." : null;
+  }
+
+  private committingIn(folder: string): boolean {
+    return [...this.committing].some((path) => withinFolder(path, folder));
   }
 
   // Git prunes every missing checkout in the repository, even ones excluded from the list.

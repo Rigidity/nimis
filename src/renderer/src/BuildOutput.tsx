@@ -18,7 +18,7 @@ import { cn } from "@/lib/utils";
 import { fileSize } from "./attachmentFiles";
 import { SettledBadge } from "./DiskCleanup";
 import { errorText } from "./errors";
-import { clearable, sizeLabel, STORAGE_POLL_MS, withBuildOutput } from "./storageView";
+import { sizeLabel, STORAGE_POLL_MS, withBuildOutput } from "./storageView";
 import { timeAgoPhrase, useMinuteTick } from "./time";
 
 /**
@@ -75,13 +75,13 @@ export function BuildOutputCard({ threads, onOpenThread, onCleared }: { threads:
       setClearing((left) => new Set([...left].filter((t) => t !== id)));
     }
     if (failed.length < ids.length) toast.success(freed ? `Cleared about ${fileSize(freed)} of build output.` : "Cleared build output.");
-    if (failed.length) toast.error(`Not cleared: ${failed.join("; ")}`);
+    if (failed.length) toast.error(`Not cleared: ${failed.join(" ")}`);
     ask();
     onCleared();
   };
 
   const rows = withBuildOutput(list ?? []);
-  const ready = clearable(rows);
+  const ready = rows.filter((t) => t.blocked === null);
   const bytes = ready.reduce((n, t) => n + t.size.bytes, 0);
   const busy = clearing.size > 0;
   return (
@@ -175,7 +175,7 @@ export function useDiskWarning(open: () => void) {
       const space = await window.nimis.getDiskSpace().catch(() => null);
       if (!current || !space) return;
       if (!space.warn) return void toast.dismiss(WARNING);
-      toast.warning(`Only ${fileSize(space.free)} of disk space left`, {
+      toast.warning("Disk space is running low", {
         id: WARNING,
         duration: Infinity,
         description: "Builds can fail when it runs out.",

@@ -77,8 +77,3 @@ export function stopMeasuring(report: StorageReport): StorageReport {
 export function withBuildOutput(threads: BuildOutputThread[]): BuildOutputThread[] {
   return threads.filter((t) => t.size.bytes > 0 || (t.size.failed && !t.size.measuring)).sort((a, b) => b.size.bytes - a.size.bytes);
 }
-
-/** The ones "Clear all" clears. */
-export function clearable(threads: BuildOutputThread[]): BuildOutputThread[] {
-  return threads.filter((t) => t.blocked === null);
-}

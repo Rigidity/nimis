@@ -42,6 +42,11 @@ describe("SessionProcesses.threadProcesses", () => {
     const found = await processes.threadProcesses();
     expect(found.get("a")?.sort()).toEqual([101, 102]);
     expect(found.has("b")).toBe(false);
+    // Clearing build output needs only one thread's, the agent process included.
+    const pids = async (id: string) => (await processes.snapshot(id)).map((row) => row.pid).sort();
+    expect(await pids("a")).toEqual([100, 101, 102]);
+    expect(await pids("b")).toEqual([200]);
+    expect(await pids("none")).toEqual([]);
   });
 });
 

@@ -43,11 +43,11 @@ describe("SizeCache", () => {
     const cache = new SizeCache(() => 0, 1000, 2);
     const old = deferred<number>();
     cache.get("a", () => old.promise);
+    const waiting = cache.measure("a", async () => 7);
     cache.forget("a");
     old.resolve(5);
-    await cache.idle();
-    expect(cache.get("a", async () => 0)).toMatchObject({ value: null, measuring: true });
-    await cache.idle();
+    // Whoever waits for it gets one from after the change.
+    expect(await waiting).toBe(7);
     cache.forget("a");
     expect(cache.get("a", async () => 1)).toMatchObject({ value: null, measuring: true });
     await cache.idle();

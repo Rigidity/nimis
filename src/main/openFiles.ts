@@ -2,7 +2,8 @@
 // under one. Like lsof without root, it only sees the current user's processes.
 
 import { execFile } from "node:child_process";
-import { lsofMissing, procFileUsers } from "./procFs";
+import { promisify } from "node:util";
+import { LSOF, lsofMissing, procFileUsers } from "./procFs";
 
 /** A process and every path it has open, runs from or is working in. */
 export interface FileUser {
@@ -12,7 +13,6 @@ export interface FileUser {
   paths: string[];
 }
 
-const LSOF = process.platform === "darwin" ? "/usr/sbin/lsof" : "lsof";
 const ESCAPES: Record<string, string> = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t", "\\": "\\" };
 
 /** A name as lsof prints it in the C locale: bytes that aren't printable ASCII are escaped. */
@@ -40,15 +40,17 @@ export function parseOpenFiles(output: string): FileUser[] {
 
 /** Every process's open files. Rejects if they can't be listed, so nothing is taken to be unused by mistake. */
 export async function fileUsers(lsof = LSOF, timeout = 60_000): Promise<FileUser[]> {
-  const listed = await new Promise<FileUser[] | null>((resolve) => {
-    execFile(lsof, ["-nPw", "-F", "pRcn"], { env: { ...process.env, LC_ALL: "C" }, maxBuffer: 256 * 1024 * 1024, timeout }, (err, stdout) => {
-      if (lsofMissing(err)) return resolve(null);
+  const options = { env: { ...process.env, LC_ALL: "C" }, maxBuffer: 256 * 1024 * 1024, timeout };
+  const users = await promisify(execFile)(lsof, ["-nPw", "-F", "pRcn"], options).then(
+    ({ stdout }) => parseOpenFiles(stdout),
+    (err) => {
+      if (lsofMissing(err)) return procFileUsers();
       // lsof exits 1 when it couldn't look at something, still listing the rest.
-      if (err && err.code !== 1) console.warn(`[nimis] Couldn't list open files: ${err.message}`);
-      resolve(err && err.code !== 1 ? [] : parseOpenFiles(stdout));
-    });
-  });
-  const users = listed ?? procFileUsers();
+      if (err.code === 1) return parseOpenFiles(err.stdout);
+      console.warn(`[nimis] Couldn't list open files: ${err.message}`);
+      return [];
+    },
+  );
   // It always sees at least this process.
   if (!users.some((u) => u.pid === process.pid && u.paths.length)) throw new Error("Nimis couldn't check which folders are in use.");
   return users;

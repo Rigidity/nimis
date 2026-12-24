@@ -80,7 +80,9 @@ export class SizeCache {
    * for a measurement already on its way. Throws if the measurement fails.
    */
   async measure<T>(key: string, measure: () => Promise<T>, refresh = false): Promise<T> {
-    await this.start(key, measure, refresh, true);
+    // Again if it was forgotten while being measured.
+    do await this.start(key, measure, refresh, true);
+    while (!this.entries.has(key));
     const entry = this.entries.get(key) as Entry<T> | undefined;
     if (!entry || entry.error !== null || entry.value === null) throw new Error(entry?.error ?? "It couldn't be measured.");
     return entry.value;

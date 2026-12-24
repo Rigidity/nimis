@@ -293,12 +293,14 @@ export function StorageSettings({
   onOpenProject: (projectId: string) => void;
 }) {
   const storage = useStorage({ all: true });
+  /** How often build output was cleared, which leaves an earlier scan's sizes wrong. */
+  const [cleared, setCleared] = useState(0);
   useReloadWhenThreadsChange(threads, storage.reload);
   return (
     <>
-      <BuildOutputCard threads={threads} onOpenThread={onOpenThread} onCleared={storage.reload} />
+      <BuildOutputCard threads={threads} onOpenThread={onOpenThread} onCleared={() => (storage.reload(), setCleared((n) => n + 1))} />
       <StorageOverviewCard storage={storage} projects={projects} threads={threads} onOpenThread={onOpenThread} onOpenProject={onOpenProject} />
-      <DiskCleanupCard projects={projects} onOpenThread={onOpenThread} onRemoved={storage.reload} />
+      <DiskCleanupCard key={cleared} projects={projects} onOpenThread={onOpenThread} onRemoved={storage.reload} />
     </>
   );
 }

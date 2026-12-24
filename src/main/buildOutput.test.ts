@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Thread } from "@shared/types";
 import { commit, holdNextTurn, makeProject, makeRepo, sh, tempDir, waitFor, withhold } from "../test/helpers";
 import type { BackendOptions } from "./backend";
-import { BuildOutput, type BuildOutputHost, findTargets } from "./buildOutput";
+import { BuildOutput, type BuildOutputHost, findProfiles } from "./buildOutput";
 import { claudeEvents } from "./claude/events";
 import { type FileUser, fileUsers, parseOpenFiles } from "./openFiles";
 import { procFileUsers } from "./procFs";
@@ -22,12 +22,23 @@ function write(path: string, content = "x"): string {
 
 /** A profile folder as Cargo 1.97 leaves it, with a program that's also linked from deps. */
 function profile(folder: string): void {
-  for (const name of [".fingerprint/app-0e8884d40dd7c60d/lib-app", "build/app-12b27c39abacb709/output", "deps/app-62517cd1bd6b2a7a.o", "incremental/app-2u3mzqpknxa1d/s-hg1-0ab-9zz/dep-graph.bin"]) {
+  for (const name of [".fingerprint/app-0e8884d40dd7c60d/lib-app", "build/app-12b27c39abacb709/output", "deps/app-62517cd1bd6b2a7a.o", "incremental/app-2u3mzqpknxa1d/s-hpd4b6hi9v-06ix02z-4gwf0tgloho64bzz/dep-graph.bin"]) {
     write(join(folder, name), "o".repeat(50_000));
   }
   write(join(folder, ".cargo-lock"), "");
   write(join(folder, "deps", "app-62517cd1bd6b2a7a"), "program");
   linkSync(join(folder, "deps", "app-62517cd1bd6b2a7a"), join(folder, "app"));
+}
+
+/** The same as Cargo 1.100 leaves it: a folder for each unit, with a build script's `run` and `out` in its own. */
+function newProfile(folder: string): void {
+  for (const name of ["app/902dd6f87a2d54b8/fingerprint/bin-app", "app/902dd6f87a2d54b8/out/app.d", "app/902dd6f87a2d54b8/out/app.1td3c8g.rcgu.o", "app/1a37a658e0cdae1e/run/stdout", "app/1a37a658e0cdae1e/fingerprint/run-build-script", "app/1a37a658e0cdae1e/out/g.rs", "dy-lib/97d25d5690e122b3/fingerprint/lib-dy_lib", "dy-lib/97d25d5690e122b3/out/libdy_lib-97d25d5690e122b3.rmeta"]) {
+    write(join(folder, "build", name), "o".repeat(50_000));
+  }
+  write(join(folder, "incremental/app-0bn8losxk59xr/s-hpd4b6hi9v-06ix02z.lock"));
+  write(join(folder, ".cargo-lock"), "");
+  write(join(folder, "build/app/902dd6f87a2d54b8/out/app"), "program");
+  linkSync(join(folder, "build/app/902dd6f87a2d54b8/out/app"), join(folder, "app"));
 }
 
 function cargoTarget(path: string, ...profiles: string[]): string {
@@ -147,24 +158,25 @@ describe("clearing build output", () => {
     expect(built(join(inner, "target", "debug"))).toHaveLength(4);
   });
 
-  it("refuses a target folder git tracks files in, whatever their case", async () => {
+  it("leaves a target folder alone that git tracks files in, however their names are written, and clears the others", async () => {
     const t = setup();
     const root = t.add("one");
     const target = cargoTarget(join(root, "target"));
     sh(root, "add", "-f", "target/debug/deps/app-62517cd1bd6b2a7a.o");
-    await expect(t.output.clear("one")).rejects.toThrow(/Git tracks files in target/);
+    expect(await t.output.clear("one")).toEqual({ freedBytes: 0 });
+    expect(built(join(target, "debug"))).toHaveLength(4);
     sh(root, "rm", "-q", "--cached", "target/debug/deps/app-62517cd1bd6b2a7a.o");
     const blob = sh(root, "hash-object", "-w", "target/run.txt".replace("run.txt", "CACHEDIR.TAG"));
     sh(root, "update-index", "--add", "--cacheinfo", `100644,${blob},Target/kept.txt`);
-    await expect(t.output.clear("one")).rejects.toThrow(/Git tracks files in target/);
-    sh(root, "update-index", "--force-remove", "Target/kept.txt");
 
     // An accent can be written in two ways, which are the same folder on a Mac.
     const accented = cargoTarget(join(root, "caf\u00e9", "target"));
     sh(root, "update-index", "--add", "--cacheinfo", `100644,${blob},cafe\u0301/target/kept.txt`);
-    await expect(t.output.clear("one")).rejects.toThrow(/Git tracks files in/);
+    const other = cargoTarget(join(root, "other", "target"));
+    expect((await t.output.clear("one")).freedBytes).toBeGreaterThan(0);
     expect(built(join(target, "debug"))).toHaveLength(4);
     expect(built(join(accented, "debug"))).toHaveLength(4);
+    expect(built(join(other, "debug"))).toEqual([]);
   });
 
   it("refuses a folder that isn't a linked worktree, such as a project's own checkout", async () => {
@@ -181,6 +193,8 @@ describe("clearing build output", () => {
     const target = cargoTarget(join(root, "target"));
     t.state.users = [t.user(root, { command: "zsh" })];
     await expect(t.output.clear("one")).rejects.toThrow("zsh is using its folder.");
+    t.state.users = [t.user(root, { command: "git" })];
+    await expect(t.output.clear("one")).rejects.toThrow("git is using its folder.");
     // A terminal, or another thread's session, is no less in the way for being started by Nimis.
     t.state.users = [t.user(root, { command: "bash", ppid: process.pid })];
     await expect(t.output.clear("one")).rejects.toThrow("bash is using its folder.");
@@ -193,6 +207,8 @@ describe("clearing build output", () => {
 
     // Its session waits in the worktree, Nimis measures the folder, and another folder's name starts the same.
     t.state.users = [t.user(root, { command: "claude", pid: 600 }), t.user(target, { command: "du", ppid: process.pid }), t.user(`${root}-other`)];
+    // A git that Nimis is only just starting still has Nimis's own name.
+    t.users.mockResolvedValueOnce([t.user(root, { command: "node", ppid: process.pid })]);
     await t.output.clear("one");
     expect(built(join(target, "debug"))).toEqual([]);
   });
@@ -207,6 +223,42 @@ describe("clearing build output", () => {
     await expect(t.output.clear("one")).rejects.toThrow("The thread is working.");
     expect(built(join(target, "debug"))).toHaveLength(4);
     expect(t.host.cleared).not.toHaveBeenCalled();
+  });
+
+  it("lets nothing start between the last check of the thread and the move", async () => {
+    const t = setup();
+    const debug = join(cargoTarget(join(t.add("one"), "target")), "debug");
+    let seen: string[] | null = null;
+    vi.mocked(t.host.blocked).mockReturnValueOnce(null).mockImplementationOnce(() => {
+      queueMicrotask(() => (seen = built(debug)));
+      return null;
+    });
+    await t.output.clear("one");
+    expect(seen).toEqual([]);
+  });
+
+  it("clears one thread at a time", async () => {
+    const t = setup();
+    for (const id of ["one", "two"]) cargoTarget(join(t.add(id), "target"));
+    let release = () => {};
+    t.users.mockReturnValueOnce(new Promise((resolve) => (release = () => resolve([]))));
+    const both = [t.output.clear("one"), t.output.clear("two")];
+    await waitFor(() => t.users.mock.calls.length > 0, "the first check");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(t.users).toHaveBeenCalledTimes(1);
+    release();
+    await Promise.all(both);
+  });
+
+  it("refuses if something was saved in a folder while it was being checked", async () => {
+    const t = setup();
+    const deps = join(cargoTarget(join(t.add("one"), "target")), "debug", "deps");
+    t.users.mockImplementationOnce(async () => {
+      write(join(deps, "shot.png"));
+      return [];
+    });
+    await expect(t.output.clear("one")).rejects.toThrow(/changed while/);
+    expect(existsSync(join(deps, "shot.png"))).toBe(true);
   });
 
   it("refuses if a folder was replaced while it was being checked", async () => {
@@ -229,7 +281,7 @@ describe("clearing build output", () => {
     const before = files(root);
     t.users.mockImplementationOnce(async () => []).mockImplementationOnce(async () => {
       expect(built(join(target, "debug"))).toEqual([]);
-      return [t.user(join(aside(target)!, "deps", "app.o"))];
+      return [t.user(join(aside(target)!, "2", "app.o"))];
     });
     await expect(t.output.clear("one")).rejects.toThrow("cargo is using its folder.");
     expect(files(root)).toEqual(before);
@@ -239,37 +291,70 @@ describe("clearing build output", () => {
     const t = setup();
     const target = cargoTarget(join(t.add("one"), "target"));
     t.users.mockImplementationOnce(async () => []).mockImplementationOnce(async () => {
-      write(join(target, "debug", "deps", "new.o"), "new");
-      return [t.user(join(aside(target)!, "deps"))];
+      write(join(target, "debug", "incremental", "app-2u3mzqpknxa1d", "s-hpd4b6hi9v-06ix02z.lock"), "new");
+      return [t.user(join(aside(target)!, "2"))];
     });
     await expect(t.output.clear("one")).rejects.toThrow("is using its folder");
-    expect(readdirSync(join(target, "debug", "deps"))).toEqual(["new.o"]);
-    expect(built(join(target, "debug"))).toEqual(["deps"]);
+    expect(built(join(target, "debug"))).toEqual(["incremental"]);
 
     await t.output.clear("one");
-    // Without a fingerprint folder it isn't known to be Cargo's yet.
     expect(aside(target)).toBeUndefined();
-    expect(readdirSync(join(target, "debug", "deps"))).toEqual(["new.o"]);
+    expect(built(join(target, "debug"))).toEqual([]);
   });
 
-  it("puts back files in Cargo's folders that no build made, and never over another", async () => {
+  it("clears what Cargo 1.100 lays out by unit, next to older output, and keeps programs", async () => {
     const t = setup();
-    const debug = join(cargoTarget(join(t.add("one"), "target")), "debug");
-    // Tests write next to their own program, which is in deps. A library without a hash may be needed by a finished program.
-    const kept = ["deps/checkout.png", "deps/shots/a-1.png", "deps/libengine.dylib", "deps/engine.d", "build/notes.log", "build/report/index.html", "incremental/profile/trace.json", ".fingerprint/todo.txt"];
-    for (const name of kept) write(join(debug, name), name);
-    const made = ["deps/rustcAb12Cd/lib.rmeta", "deps/engine.engine.1a2b-cgu.0.rcgu.o", "deps/libapp-62517cd1bd6b2a7a.rlib", "build/app-12b27c39abacb709/out/gen.rs"];
-    for (const name of made) write(join(debug, name));
+    const target = cargoTarget(join(t.add("one"), "target"));
+    newProfile(join(target, "ci"));
+    // Both layouts in one profile, after an upgrade.
+    write(join(target, "debug/build/app/902dd6f87a2d54b8/fingerprint/bin-app"));
+    write(join(target, "debug/build/app/902dd6f87a2d54b8/out/libapp-902dd6f87a2d54b8.rlib"));
+    expect((await t.output.clear("one")).freedBytes).toBeGreaterThan(8 * 50_000);
+    for (const name of ["debug", "ci"]) {
+      expect(readdirSync(join(target, name)).sort()).toEqual([".cargo-lock", "app"]);
+      expect(readFileSync(join(target, name, "app"), "utf8")).toBe("program");
+    }
+  });
+
+  it("never moves files in Cargo's folders that no build made", async () => {
+    const t = setup();
+    const target = cargoTarget(join(t.add("one"), "target"));
+    const debug = join(target, "debug");
+    newProfile(join(target, "ci"));
+    // Tests write next to their own program, often under its name. A library without a hash may be needed by a finished program.
+    const kept = [
+      "deps/checkout.png", "deps/app-62517cd1bd6b2a7a.png", "deps/app-62517cd1bd6b2a7a.log", "deps/run-1.png", "deps/shot-0123456789abcdef0", "deps/shots-0123456789abcdef/a.png",
+      "deps/rustcoutput/notes.md", "deps/libengine.dylib", "deps/engine.d", "build/notes.log", "build/shot-0123456789abcdef", "build/report/index.html", "build/run-0123456789abcdef/report.md",
+      "incremental/plots/s-curve.png", "incremental/app-3vf7a1lql4dko/notes.txt", ".fingerprint/todo.txt", ".fingerprint/todo/a.txt",
+    ].map((name) => join(debug, name));
+    kept.push(...["shot.png", "app-902dd6f87a2d54b8.png", "shots/a.png", "notes"].map((name) => join(target, "ci/build/app/902dd6f87a2d54b8/out", name)));
+    kept.push(join(target, "ci/build/app/902dd6f87a2d54b8/notes.md"), join(target, "ci/build/app/todo.md"));
+    for (const path of kept) write(path, path);
+    const made = ["deps/engine.engine.1a2b-cgu.0.rcgu.o", "deps/libapp-62517cd1bd6b2a7a.rlib", "build/app-12b27c39abacb709/out/gen.rs", "build/app-12b27c39abacb709/build_script_build-12b27c39abacb709.d"].map((name) => join(debug, name));
+    for (const path of made) write(path);
+
     t.users.mockImplementationOnce(async () => []).mockImplementationOnce(async () => {
-      write(join(debug, "build", "notes.log"), "newer");
+      for (const path of kept) expect(readFileSync(path, "utf8")).toBe(path);
       return [];
     });
-
     await t.output.clear("one");
-    for (const name of kept.filter((n) => n !== "build/notes.log")) expect(readFileSync(join(debug, name), "utf8")).toBe(name);
-    for (const name of made) expect(existsSync(join(debug, name))).toBe(false);
-    expect(readFileSync(join(debug, "build", "notes.log"), "utf8")).toBe("newer");
-    expect(readFileSync(join(aside(join(debug, ".."))!, "build", "notes.log"), "utf8")).toBe("build/notes.log");
+    const left = Object.keys(files(target)).filter((path) => ![".cargo-lock", "app", "CACHEDIR.TAG"].some((name) => dirname(path) === debug || path === join(target, name) || path === join(target, "ci", name)));
+    expect(left).toEqual([...kept].sort());
+    for (const path of made) expect(existsSync(path)).toBe(false);
+  });
+
+  it("keeps what it moved out of git's sight", async () => {
+    const t = setup();
+    const root = t.add("one");
+    const target = cargoTarget(join(root, "target"));
+    commit(root, ".gitignore", ["deps", "build", "incremental", ".fingerprint", ".cargo-lock", "app", "CACHEDIR.TAG"].join("\n"));
+    t.users.mockImplementationOnce(async () => []).mockImplementationOnce(async () => {
+      expect(aside(target)).toBeDefined();
+      expect(sh(root, "status", "--short")).toBe("");
+      return [];
+    });
+    await t.output.clear("one");
+    expect(t.users).toHaveBeenCalledTimes(2);
   });
 
   it("moves everything back if one folder can't be moved", async () => {
@@ -277,7 +362,7 @@ describe("clearing build output", () => {
     const root = t.add("one");
     const target = cargoTarget(join(root, "target"), "debug", "release");
     const before = files(root);
-    chmodSync(join(target, "release"), 0o555);
+    chmodSync(join(target, "release"), 0o555); // Nothing can be made in it, or moved out of it.
     try {
       await expect(t.output.clear("one")).rejects.toThrow();
     } finally {
@@ -291,11 +376,14 @@ describe("clearing build output", () => {
     const t = setup();
     const target = cargoTarget(join(t.add("one"), "target"));
     t.users.mockImplementationOnce(async () => []).mockImplementationOnce(async () => {
-      chmodSync(join(aside(target)!, "build", "app-12b27c39abacb709"), 0o555);
+      chmodSync(join(aside(target)!, "1", "app-12b27c39abacb709"), 0o555);
       return [];
     });
-    await expect(t.output.clear("one")).rejects.toThrow(/couldn't be deleted/);
-    chmodSync(join(aside(target)!, "build", "app-12b27c39abacb709"), 0o755);
+    try {
+      await expect(t.output.clear("one")).rejects.toThrow(/couldn't be deleted/);
+    } finally {
+      chmodSync(join(aside(target)!, "1", "app-12b27c39abacb709"), 0o755);
+    }
     await t.output.clear("one");
     expect(aside(target)).toBeUndefined();
   });
@@ -336,6 +424,21 @@ describe("clearing idle threads automatically", () => {
     expect(existsSync(join(debug, "app"))).toBe(true);
   });
 
+  it("counts work in the thread and changes to it as use", async () => {
+    const t = setup();
+    const debug = join(cargoTarget(join(t.add("one"), "target")), "debug");
+    const old = { activityAt: t.host.now(), updatedAt: t.host.now(), createdAt: 0 };
+    t.advance(100 * HOUR);
+    for (const recent of [{ activityAt: t.host.now() }, { updatedAt: t.host.now() }]) {
+      Object.assign(t.threads[0]!, old, recent);
+      await t.output.sweep();
+      expect(built(debug)).toHaveLength(4);
+    }
+    Object.assign(t.threads[0]!, old);
+    await t.output.sweep();
+    expect(built(debug)).toEqual([]);
+  });
+
   it("does nothing while it's off, and skips a blocked thread without holding up the others", async () => {
     const t = setup();
     const [one, two] = ["one", "two"].map((id) => join(cargoTarget(join(t.add(id), "target")), "debug"));
@@ -363,16 +466,15 @@ describe("clearing idle threads automatically", () => {
   });
 });
 
-describe("findTargets", () => {
+describe("findProfiles", () => {
   it("knows a cross-compiled target, but not one in node_modules, or what tests and docs hold", async () => {
     const root = join(tempDir(), "w");
+    makeRepo(root);
     cargoTarget(join(root, "target"), "x86_64-unknown-linux-gnu/release");
     cargoTarget(join(root, "node_modules", "target"));
     for (const name of ["tmp", "doc", "package"]) profile(join(root, "target", name, "debug"));
-    profile(join(root, "target", "ci", "target"));
-    const found = await findTargets(realpathSync(root));
-    expect(found.map((t) => t.path)).toEqual([join(realpathSync(root), "target")]);
-    expect(found[0]!.profiles.map((p) => p.path)).toEqual([join(realpathSync(root), "target", "x86_64-unknown-linux-gnu", "release")]);
+    const target = join(realpathSync(root), "target");
+    expect(await findProfiles(realpathSync(root))).toMatchObject([{ target, path: join(target, "x86_64-unknown-linux-gnu", "release"), pieces: { length: 4 } }]);
   });
 });
 
@@ -385,6 +487,8 @@ describe("the backend's threads", () => {
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
     const path = t.thread(thread.id)!.worktreePath!;
+    // Not this computer's real processes, which are checked below.
+    Object.assign(t.backend.buildOutput, { users: async () => [] });
     return { ...t, id: thread.id, path, debug: join(cargoTarget(join(path, "target")), "debug"), advance: (ms: number) => (clock += ms) };
   }
 
@@ -427,7 +531,6 @@ describe("the backend's threads", () => {
     const inside = t.backend as unknown as Record<"hasPendingApproval" | "inTurn", () => boolean> & {
       devServers: { get(id: string): number[] | undefined };
       sideChats: { get(id: string): { status: string }[] };
-      setups: { has(id: string): boolean };
       committing: Set<string>;
       quitting: boolean;
     };
@@ -438,7 +541,12 @@ describe("the backend's threads", () => {
     await during(vi.spyOn(inside, "hasPendingApproval").mockReturnValue(true), "An approval or question is waiting.");
     await during(vi.spyOn(inside.devServers, "get").mockReturnValue([5173]), "A server it started is still running.");
     await during(vi.spyOn(inside.sideChats, "get").mockReturnValue([{ status: "running" }]), "A side chat is being answered.");
-    await during(vi.spyOn(inside.setups, "has").mockReturnValue(true), "The thread is being set up.");
+    const sets: [string, string][] = [["deleting", "The thread or its worktree is being deleted."], ["setups", "The thread is being set up."], ["setupResumes", "The thread is being set up."]];
+    for (const name of ["compacting", "resumes", "pendingStops", "forcing", "handoffs", "changingPermissions", "slots"]) sets.push([name, "The thread is working."]);
+    for (const [name, reason] of sets) {
+      const set = (t.backend as unknown as Record<string, { has(id: string): boolean }>)[name]!;
+      await during(vi.spyOn(set, "has").mockReturnValue(true), reason);
+    }
     inside.committing.add(t.path);
     await refuses("Commit & PR is running.");
     inside.committing.delete(t.path);
@@ -521,10 +629,13 @@ describe("the backend's threads", () => {
     Object.assign(t.backend.buildOutput, { users });
     const clearing = t.backend.clearBuildOutput(t.id);
     await waitFor(() => users.mock.calls.length === 2, "the folders to be moved");
-    let deleted = false;
-    const deletion = t.backend.deleteThread(t.id, true).then(() => (deleted = true));
-    await new Promise((r) => setTimeout(r, 500));
-    expect(deleted).toBe(false);
+    const settled = vi.spyOn(t.backend.buildOutput, "settled");
+    const deletion = t.backend.deleteThread(t.id, true);
+    await waitFor(() => settled.mock.calls.length > 0, "the delete to reach its worktree");
+    let waited = true;
+    void settled.mock.results[0]!.value.then(() => (waited = false));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(waited).toBe(true);
     expect(existsSync(t.path)).toBe(true);
     release();
     await Promise.all([clearing, deletion]);

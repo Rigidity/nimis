@@ -3,6 +3,8 @@
 import { readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 
+export const LSOF = process.platform === "darwin" ? "/usr/sbin/lsof" : "lsof";
+
 /** Whether an lsof call failed because lsof isn't installed, on a system with /proc to use instead. */
 export function lsofMissing(err: unknown): boolean {
   return process.platform === "linux" && (err as NodeJS.ErrnoException | null)?.code === "ENOENT";
