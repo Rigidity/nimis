@@ -1860,6 +1860,18 @@ export class Store {
     return visible.map((r) => this.readThread(r as Row, links.get((r as Row).id as string) ?? []));
   }
 
+  private polled?: { writes: number; threads: readonly Thread[] };
+
+  /**
+   * listThreads for what asks again every few seconds: the threads it last read, while nothing in the
+   * database has been written since. They're shared between callers, so copy one before changing it.
+   */
+  pollThreads(): readonly Thread[] {
+    const writes = this.db.prepare("SELECT total_changes() AS n").get()!.n as number;
+    if (this.polled?.writes !== writes) this.polled = { writes, threads: this.listThreads() };
+    return this.polled.threads;
+  }
+
   getAssistantHome(assistantId?: string): Project | undefined {
     if (assistantId !== undefined) {
       const home = this.getProject(assistantId);

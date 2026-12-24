@@ -1073,6 +1073,25 @@ it("counts the session each thread has when importing comes, and any it gets lat
   expect(store.takenSessions()).toEqual(new Set(["s1", "s2"]));
 });
 
+it("polls the threads without reading them again until something is written", () => {
+  const store = new Store(":memory:");
+  store.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });
+  for (const id of ["a", "b"]) store.insertThread({ id, projectId: "p", title: "T", titleSource: "auto", titledAtTurn: 1, status: "idle", workspace: "local", cwd: "/p", worktreePath: null, branch: null,
+    sessionId: null, provider: "claude", model: null, permissionMode: "auto", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0 } as Parameters<Store["insertThread"]>[0]);
+  const first = store.pollThreads();
+  expect(first).toEqual(store.listThreads());
+  expect(store.pollThreads()).toBe(first);
+  for (const write of [
+    () => store.updateThread("a", { title: "New" }),
+    () => store.deleteThread("b"),
+  ]) {
+    write();
+    const next = store.pollThreads();
+    expect(next).toEqual(store.listThreads());
+    expect(next).not.toEqual(first);
+  }
+});
+
 it("adds an imported thread with all its history, or nothing", () => {
   const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
