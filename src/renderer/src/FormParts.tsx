@@ -63,24 +63,27 @@ export function SettingRow({
   compact?: boolean;
 }) {
   return (
-    <div
-      className={cn(
-        "flex gap-6 px-4.5 py-3.5 not-first:border-t",
-        stacked ? "flex-col gap-2.5" : "items-center",
-        !stacked && !compact && "max-md:flex-col max-md:items-stretch max-md:gap-2.5",
-        compact && "max-md:gap-4",
-      )}
-    >
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1">
-          <Label htmlFor={id} className="font-medium">
-            {title}
-          </Label>
-          {details && <SettingDetails title={title}>{details}</SettingDetails>}
+    // The row's own width decides whether the control fits beside the text: a card can be narrow in a wide window.
+    <div className="@container not-first:border-t">
+      <div
+        className={cn(
+          "flex gap-6 px-4.5 py-3.5",
+          stacked ? "flex-col gap-2.5" : "items-center",
+          !stacked && !compact && "@max-lg:flex-col @max-lg:items-stretch @max-lg:gap-2.5",
+          compact && "@max-lg:gap-4",
+        )}
+      >
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1">
+            <Label htmlFor={id} className="font-medium">
+              {title}
+            </Label>
+            {details && <SettingDetails title={title}>{details}</SettingDetails>}
+          </div>
+          {description && <div className="mt-0.5 text-xs text-muted-foreground">{description}</div>}
         </div>
-        {description && <div className="mt-0.5 text-xs text-muted-foreground">{description}</div>}
+        <div className={stacked ? "w-full" : compact ? "shrink-0" : "w-70 shrink-0 @max-lg:w-full"}>{children}</div>
       </div>
-      <div className={stacked ? "w-full" : compact ? "shrink-0" : "w-70 shrink-0 max-md:w-full"}>{children}</div>
     </div>
   );
 }

@@ -62,6 +62,13 @@ export function ProjectIssues({ project, start }: { project: Project; start: (is
     return () => clearTimeout(timer);
   }, [text, filter.text]);
 
+  // Going back to the list gives the focus back to the issue that was open.
+  const opened = useRef<number>(undefined);
+  useEffect(() => {
+    if (selected === undefined && opened.current !== undefined) document.getElementById(`issue-${opened.current}`)?.focus();
+    opened.current = selected;
+  }, [selected]);
+
   if (selected !== undefined) return <IssueDetail key={selected} project={project} number={selected} back={() => select(undefined)} start={start} />;
   const rows = page?.issues.map(issue => ({ issue, on: issueThreads(threads, issue, project.githubRepo) })).filter(row => !unstarted || !row.on.length);
   const failure = failed && <Failure text={failed.text} retry={() => load(failed.how)} />;
@@ -85,7 +92,7 @@ export function ProjectIssues({ project, start }: { project: Project; start: (is
           {page.next && <Button size="xs" variant="outline" className="ml-auto" disabled={busy} onClick={() => load({ after: page.next! })}>Load more</Button>}
         </>}>
         {({ issue, on }) => <div key={issue.number} className="hover:bg-muted">
-          <button className="w-full p-4 text-left" onClick={() => select(issue.number)}><IssueLine issue={issue} /></button>
+          <button id={`issue-${issue.number}`} className="w-full p-4 text-left" onClick={() => select(issue.number)}><IssueLine issue={issue} /></button>
           {!!on.length && <Threads threads={on} className="px-4 pb-4 pl-10.5" />}
         </div>}
       </TaskList>}
@@ -115,7 +122,7 @@ function IssueDetail({ project, number, back, start }: { project: Project; numbe
   const on = issue ? issueThreads(threads, issue, project.githubRepo) : [];
   return <>
     <div className="flex items-center justify-between gap-2">
-      <Button size="sm" variant="ghost" onClick={back}><ChevronLeft />Back to list</Button>
+      <Button autoFocus size="sm" variant="ghost" onClick={back}><ChevronLeft />Back to list</Button>
       {issue && <Button size="sm" variant="ghost" asChild>
         <a href={issueUrl(issue.ref)} target="_blank" rel="noreferrer"><ExternalLink />Open on GitHub</a>
       </Button>}

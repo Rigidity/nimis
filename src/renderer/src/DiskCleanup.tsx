@@ -18,6 +18,7 @@ import { Card } from "@/components/ui/card";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { errorText, showError } from "./errors";
+import { useReturnFocus } from "./returnFocus";
 import { fileSize } from "./attachmentFiles";
 import { type BulkKind, bulkTargets, byProject, missingWorktrees, removable, totalSize, worktreeCount } from "./diskView";
 import { mapLimit } from "@shared/mapLimit";
@@ -133,6 +134,7 @@ export function DiskCleanupCard({
     void scan(false);
   };
 
+  const returnFocus = useReturnFocus();
   const askBulk = (kind: BulkKind) => {
     if (!list) return;
     const { items, kept } = bulkTargets(list, kind);
@@ -211,7 +213,7 @@ export function DiskCleanupCard({
       )}
 
       <AlertDialog open={confirm !== null} onOpenChange={(open) => !open && setConfirm(null)}>
-        <AlertDialogContent>
+        <AlertDialogContent {...returnFocus}>
           {confirm && <ConfirmText confirm={confirm} sizes={sizes} />}
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>

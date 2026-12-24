@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 import { fileSize } from "./attachmentFiles";
 import { SettledBadge } from "./DiskCleanup";
 import { errorText } from "./errors";
+import { useReturnFocus } from "./returnFocus";
 import { sizeLabel, STORAGE_POLL_MS, withBuildOutput } from "./storageView";
 import { timeAgoPhrase, useMinuteTick } from "./time";
 
@@ -32,6 +33,7 @@ export function BuildOutputCard({ threads, onOpenThread, onCleared }: { threads:
   /** The threads being cleared, or waiting their turn. */
   const [clearing, setClearing] = useState<ReadonlySet<string>>(new Set());
   const [confirming, setConfirming] = useState(false);
+  const returnFocus = useReturnFocus();
   const latest = useRef(0);
   const minute = useMinuteTick();
 
@@ -85,8 +87,8 @@ export function BuildOutputCard({ threads, onOpenThread, onCleared }: { threads:
   const bytes = ready.reduce((n, t) => n + t.size.bytes, 0);
   const busy = clearing.size > 0;
   return (
-    <Card className="gap-0 py-0">
-      <div className="flex items-start gap-6 px-4.5 py-4 max-md:flex-col max-md:gap-3">
+    <Card className="@container gap-0 py-0">
+      <div className="flex items-start gap-6 px-4.5 py-4 @max-lg:flex-col @max-lg:gap-3">
         <div className="min-w-0 flex-1">
           <div className="font-medium">Build output</div>
           <p className="mt-0.5 text-xs text-muted-foreground">
@@ -125,7 +127,7 @@ export function BuildOutputCard({ threads, onOpenThread, onCleared }: { threads:
                   <li key={row.threadId} className="flex items-center gap-3 px-3 py-2 text-xs">
                     <div className="min-w-0 flex-1">
                       <div className="flex min-w-0 items-center gap-2">
-                        <button type="button" className="truncate text-left hover:underline" onClick={() => onOpenThread(row.threadId)}>
+                        <button type="button" className="truncate text-left hover:underline pointer-coarse:-my-2 pointer-coarse:py-2" onClick={() => onOpenThread(row.threadId)}>
                           {title}
                         </button>
                         {thread?.settledAt != null && <SettledBadge className="shrink-0" />}
@@ -144,7 +146,7 @@ export function BuildOutputCard({ threads, onOpenThread, onCleared }: { threads:
         </div>
       )}
       <AlertDialog open={confirming} onOpenChange={setConfirming}>
-        <AlertDialogContent>
+        <AlertDialogContent {...returnFocus}>
           <AlertDialogHeader>
             <AlertDialogTitle>
               Clear build output from {ready.length} thread{ready.length === 1 ? "" : "s"}?
