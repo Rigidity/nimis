@@ -79,3 +79,30 @@ export function procListeningPorts(pids: number[], proc = "/proc"): Map<number, 
   }
   return ports;
 }
+
+/** Every process with what it has open, runs from and is working in, like `lsof` with no arguments. Deleted files keep their old path. */
+export function procFileUsers(proc = "/proc"): { pid: number; ppid: number; command: string; paths: string[] }[] {
+  const rows = [];
+  for (const name of readdirSync(proc)) {
+    if (!/^\d+$/.test(name)) continue;
+    const pid = Number(name);
+    try {
+      // "<pid> (<command>) <state> <ppid> …", where the command can hold spaces and parentheses.
+      const stat = readFileSync(join(proc, name, "stat"), "utf8");
+      const end = stat.lastIndexOf(")");
+      const links = ["cwd", "exe"].flatMap((link) => {
+        try {
+          return [readlinkSync(join(proc, name, link))];
+        } catch {
+          return []; // Another user's, or a kernel thread's.
+        }
+      });
+      const mapped = links.length ? readFileSync(join(proc, name, "maps"), "utf8").split("\n").flatMap((line) => /\s(\/.*)$/.exec(line)?.[1] ?? []) : [];
+      const paths = [...links, ...descriptorTargets(pid, proc), ...new Set(mapped)].filter((p) => p.startsWith("/")).map((p) => p.replace(/ \(deleted\)$/, ""));
+      rows.push({ pid, ppid: Number(stat.slice(end + 2).split(" ")[1]), command: stat.slice(stat.indexOf("(") + 1, end), paths });
+    } catch {
+      // Exited while listing.
+    }
+  }
+  return rows;
+}

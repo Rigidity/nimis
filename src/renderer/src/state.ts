@@ -321,6 +321,8 @@ export function useBackendState() {
           break;
         case "read-aloud-updated":
           break; // Handled by useReadAloudState (ReadAloud.tsx).
+        case "disk-warning-changed":
+          break; // Handled by useDiskWarning (BuildOutput.tsx).
         case "speech-updated":
           break; // Handled by useSpeechState (VoiceInput.tsx).
         case "open-thread":

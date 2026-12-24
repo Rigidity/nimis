@@ -101,6 +101,8 @@ import { MAX_TIMER_MS, sameRepository, scheduleDirectory, Scheduler } from "./sc
 import { type UpdateItem, updateRef, AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesActive, updatesQuiet } from "./proactive";
 import { reviewKey, type ReviewRequest, type ReviewList, turnOf } from "@shared/types";
 import { READING_TOOLS, TurnSnapshots } from "./turnSnapshots";
+import { BuildOutput, type BuildOutputHost } from "./buildOutput";
+import { readSpace, SpaceWatch } from "./diskSpace";
 import { HALF_ROLLED_BACK, type RollbackHost, Rollbacks, UNDO_FIRST } from "./rollback";
 import { liveEvents } from "@shared/rollback";
 import type { PullReview } from "./github";
@@ -651,6 +653,8 @@ export const DEFAULT_SETTINGS: Settings = {
   intermediateText: "show",
   loadRemoteImages: true,
   cleanUpAfterHours: 72,
+  // Long enough for a PR to wait over a weekend and its thread still build quickly on Monday.
+  clearBuildAfterHours: 72,
   resumeOnLaunch: true,
   jiraSite: "",
   ntfyTopic: "",
@@ -1381,6 +1385,8 @@ export class Backend {
   private turns: TurnSnapshots;
   readonly rollbacks: Rollbacks;
   readonly sideChats: SideChats;
+  readonly buildOutput = new BuildOutput(this.buildOutputHost());
+  readonly space: SpaceWatch;
   private scheduler: Scheduler;
   /** Tells the assistant what's new in the user's GitHub repositories (see proactive.ts). */
   readonly assistantUpdater: AssistantUpdater;
@@ -1436,6 +1442,12 @@ export class Backend {
     this.turns = new TurnSnapshots(store, (id) => (this.store.getThread(id)?.assistant ? null : this.changes.folder(id)), emit, () => this.now());
     this.rollbacks = new Rollbacks(store, this.turns, this.rollbackHost());
     this.sideChats = new SideChats(this.sideChatHost());
+    this.space = new SpaceWatch({
+      load: () => store.getValue("lowDiskSpace"),
+      save: (state) => store.setSetting("lowDiskSpace", state),
+      read: () => readSpace(this.getSettings().worktreesDir),
+      changed: () => this.emit({ type: "disk-warning-changed" }),
+    });
     for (const provider of PROVIDER_IDS) {
       const usage = store.getValue<PlanUsage>(usageKey(provider));
       if (usage) this.usage[provider] = usage;
@@ -2550,6 +2562,10 @@ export class Backend {
     const hours = patch.cleanUpAfterHours;
     if (hours !== undefined && hours !== null && !(typeof hours === "number" && Number.isFinite(hours) && hours > 0)) {
       throw new Error("The cleanup delay must be a positive number of hours, or never.");
+    }
+    const clearAfter = patch.clearBuildAfterHours;
+    if (clearAfter !== undefined && clearAfter !== null && !(typeof clearAfter === "number" && Number.isFinite(clearAfter) && clearAfter >= 1)) {
+      throw new Error("The delay for clearing build output must be at least an hour, or never.");
     }
     if (patch.snoozeMinutes !== undefined) patch = { ...patch, snoozeMinutes: checkSnoozeMinutes(patch.snoozeMinutes) };
     const stopAt = patch.usageStopPercent;
@@ -8267,6 +8283,8 @@ export class Backend {
       this.wakeSnoozed();
       void this.scheduler.runDue();
       this.turns.clean();
+      void this.space.check();
+      void this.buildOutput.sweep();
       void this.sweepSettled().finally(() => {
         if (!this.quitting) this.scheduleSweep(interval, interval);
       });
@@ -8366,6 +8384,7 @@ export class Backend {
     const stopped = Promise.all([this.stopRunner(thread.id), this.sideChats.close(thread.id, "Removing the thread's folder ended this side chat.")]);
     await Promise.race([stopped, new Promise((r) => setTimeout(r, STOP_TIMEOUT_MS))]);
     if (!remove) return { branch: null, branchKept: false };
+    await this.buildOutput.settled(thread.id);
     // The session may have written something between the first check and exiting.
     await refuseIfAtRisk();
     try {
@@ -8718,6 +8737,47 @@ export class Backend {
     this.update(threadId, { branch: branch ?? thread.branch, worktreePath: null, cleanupBlocked: null, updatedAt: this.store.getThread(threadId)?.updatedAt ?? thread.updatedAt });
     this.changes.forget(threadId);
     return { keptBranch: branchKept ? branch : null };
+  }
+
+  /** See NimisApi.clearBuildOutput. */
+  async clearBuildOutput(threadId: string): Promise<{ freedBytes: number }> {
+    const device = this.desktops.threadDevice(threadId);
+    if (device) throw new Error(`That thread is on ${device}, and clearing build output works only with threads on this computer.`);
+    const result = await this.buildOutput.clear(threadId);
+    void this.space.check();
+    return result;
+  }
+
+  private buildOutputHost(): BuildOutputHost {
+    return {
+      threads: () => {
+        const used = this.usedPaths();
+        return this.store.listThreads().filter((t) => t.workspace === "worktree" && t.worktreePath && !usedByOthers(t.worktreePath, t, used));
+      },
+      blocked: (thread) => this.buildOutputBlocked(thread),
+      clearAfterHours: () => this.getSettings().clearBuildAfterHours,
+      now: () => this.now(),
+      cleared: ({ worktreePath }) => void this.sizes.get(folderKey(worktreePath!), () => measureFolder(worktreePath!), { refresh: true }),
+    };
+  }
+
+  /** Why nothing may be deleted from the thread's worktree now, or null. Anything that could be building there counts. */
+  private buildOutputBlocked(thread: Thread): string | null {
+    const id = thread.id;
+    if (this.quitting) return "Nimis is closing.";
+    if (this.deleting.has(id)) return "The thread or its worktree is being deleted.";
+    if (isSettingUp(thread.status) || this.setups.has(id) || this.setupResumes.has(id)) return "The thread is being set up.";
+    if (this.hasPendingApproval(id)) return "An approval or question is waiting.";
+    if (this.store.listQueue(id).length || this.startupQueues.has(id)) return "The thread has queued messages.";
+    if (isBusy(thread.status) || this.inTurn(id) || this.ownTurnWaits.has(id) || this.compacting.has(id) || this.resumes.has(id) || this.pendingStops.has(id)
+      || this.forcing.has(id) || this.handoffs.has(id) || this.changingPermissions.has(id) || this.slots.has(id)) return "The thread is working.";
+    // Any task, even ones that don't count as activity, such as a monitor.
+    if (this.tasks.get(id)?.size) return "Background work is still running.";
+    if (this.devServers.get(id)?.length) return "A server it started is still running.";
+    if (this.sideChats.get(id).some((e) => e.status === "running")) return "A side chat is being answered.";
+    // Hooks can build.
+    const committing = [...this.committing].some((path) => withinFolder(path, thread.worktreePath!));
+    return committing ? "Commit & PR is running." : null;
   }
 
   // Git prunes every missing checkout in the repository, even ones excluded from the list.

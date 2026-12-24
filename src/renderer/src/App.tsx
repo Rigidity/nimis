@@ -131,6 +131,7 @@ import { addSnoozeLength } from "./snoozeLengths";
 import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow, SettingWarning } from "./FormParts";
 import { SchedulesView } from "./Schedules";
 import { SwitchProviderDialog } from "./SwitchProvider";
+import { useDiskWarning } from "./BuildOutput";
 import { ProjectStorageCard, StorageSettings, ThreadStorageDialog } from "./Storage";
 import { QuestionDrafts } from "./Question";
 import { PairedConversation, RunOn, sharedProject, type PeerView } from "./PairedConversation";
@@ -1406,6 +1407,7 @@ export function App() {
   const openTemplateSettings = () => setView({ kind: "settings", section: "templates" });
   // Stable: ThreadView is memoized.
   const openStorageSettings = useCallback(() => setView({ kind: "settings", section: "disk" }), []);
+  useDiskWarning(openStorageSettings);
   // Memoized, so the open thread's view only re-renders when they change.
   const threadSnippets = useMemo(() => templatesFor(templates, "snippet", currentThread?.projectId ?? null), [templates, currentThread?.projectId]);
 
@@ -3711,6 +3713,20 @@ function SettingsView({
                   options={cleanupOptions(draft.cleanUpAfterHours)}
                   value={String(draft.cleanUpAfterHours)}
                   onChange={(v) => set("cleanUpAfterHours", v === "null" ? null : Number(v))}
+                />
+              </SettingRow>
+              <SettingRow
+                id="clear-build-output"
+                title="Clear build output from idle threads"
+                description="Deletes what Cargo built in a thread's worktree once the thread has been idle for a while. The next build takes longer."
+                details="Only Cargo's own work folders in a target folder are deleted. Finished programs, docs, screenshots, logs and everything outside target are kept, as are the worktree, branch and changes. Threads that are working or have queued messages, background tasks or a process using their folder are skipped, and so are worktrees where something was built more recently than this."
+              >
+                <OptionSelect
+                  id="clear-build-output"
+                  label="Clear build output from idle threads"
+                  options={cleanupOptions(draft.clearBuildAfterHours)}
+                  value={String(draft.clearBuildAfterHours)}
+                  onChange={(v) => set("clearBuildAfterHours", v === "null" ? null : Number(v))}
                 />
               </SettingRow>
             </Card>
