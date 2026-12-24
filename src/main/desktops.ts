@@ -97,6 +97,8 @@ type Peer = Pair & {
   host?: PairedThreads;
   peerSharing?: ThreadAccess;
   directory?: DesktopDirectory;
+  /** Renewed whenever the directory is replaced, so a window that has this one isn't sent it again. */
+  directoryKey?: string;
   inputs?: { boot: string; changes: Record<string, string> };
   alerts: Map<string, string>;
   features: string[];
@@ -619,6 +621,7 @@ export class Desktops {
       upgradeRemoteView(next);
     }
     const hide = next?.hidePreviews && !p.directory?.hidePreviews;
+    if (next !== p.directory) p.directoryKey = next && randomUUID();
     p.directory = next;
     this.rememberTitles(p.device, next);
     const alerts = new Map<string, string>();
@@ -710,7 +713,8 @@ export class Desktops {
       this.schedule(p);
     }
   }
-  state(owner?: string): DesktopState {
+  /** `have`: the directories the asker already holds, by key, which are left out (see DesktopAction). */
+  state(owner?: string, have?: string[]): DesktopState {
     this.expire();
     const lan = { enabled: !!this.data.lan, discovery: !!this.data.discovery, ...this.lan.state() };
     const jobs = this.data.jobs
@@ -722,7 +726,7 @@ export class Desktops {
       const online = !!this.enabled() && p.online;
       return {
         ...(!owner && { sharing: p.sharing ?? "legacy", peerSharing: p.peerSharing,
-          directory: online ? p.directory : undefined, path: p.path, trustId: this.trustId(p),
+          directory: online && !have?.includes(p.directoryKey!) ? p.directory : undefined, directoryKey: online ? p.directoryKey : undefined, path: p.path, trustId: this.trustId(p),
           ...(!online && this.data.knownThreads?.[p.device] && { known: this.data.knownThreads[p.device] }) }),
         id: this.data.id, device: p.device, name: p.name, url: p.url || p.device, online, features: p.features,
         projects: p.projects, error: p.error, jobs: jobs.filter(j => j.device === p.device),
@@ -909,7 +913,7 @@ export class Desktops {
         return result;
       }
       case "state":
-        return { state: this.state() };
+        return { state: this.state(undefined, a.have) };
       case "invite": {
         this.expire();
         if (!a.local && !a.remote)

@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { replyText, type Thread } from "@shared/types";
-import { desktopName, type DesktopState, type DesktopView, type DesktopUpdate, type DesktopAction } from "@shared/desktop";
+import { desktopName, heldDirectories, withDirectories, type DesktopState, type DesktopView, type DesktopUpdate, type DesktopAction } from "@shared/desktop";
 import { FormPage } from "./FormParts";
 import { PendingApproval } from "./Timeline";
 import { signsBuild } from "@shared/packageSeal";
@@ -94,10 +94,11 @@ export function useDesktops(sidebar: { folded: string[]; open?: string; thread?:
       timer: ReturnType<typeof setTimeout>;
     async function poll() {
       try {
-        const response = await window.nimis.desktop({ op: "state" });
+        const had = latest.current;
+        const response = await window.nimis.desktop({ op: "state", have: heldDirectories(had) });
         if (done) return;
         // Usually nothing changed, and then nothing needs drawing again.
-        const state = keepUnchanged(latest.current, response.state);
+        const state = keepUnchanged(had, withDirectories(had, response.state));
         latest.current = state;
         set(state);
         setViews((old) => pruneLimited(old, state));

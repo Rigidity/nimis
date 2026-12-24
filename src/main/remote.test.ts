@@ -27,7 +27,7 @@ async function setup(options: { approvalThread?: (id: string) => string | undefi
     res.end("<html>app</html>");
   });
   const calls = {
-    desktop: vi.fn(() => ({ state: { online: true, localName: "desktop", checkRemovals: ["private"], lastUsed: { "private/history": "demo" }, directory: { grant: "private" }, sharing: "view", pending: { name: "private" }, peers: [{ device: "demo", directory: { grant: "private" }, known: [{ id: "x", title: "private" }], sharing: "control" }] } })),
+    desktop: vi.fn(() => ({ state: { online: true, localName: "desktop", checkRemovals: ["private"], lastUsed: { "private/history": "demo" }, directory: { grant: "private" }, sharing: "view", pending: { name: "private" }, peers: [{ device: "demo", directory: { grant: "private" }, directoryKey: "private", known: [{ id: "x", title: "private" }], sharing: "control" }] } })),
     dismissAlert: vi.fn(),
     pendingApprovals: vi.fn(() => [{ id: "q", toolName: "AskUserQuestion" }]),
     answerQuestion: vi.fn(),

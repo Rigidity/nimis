@@ -3,29 +3,29 @@
  * nothing differs. For data fetched again every few seconds: what didn't change keeps its identity, so
  * memoized components skip it. Items in a list are matched by their `id` if each has its own, so one added
  * or moved leaves the others as they were, and by position otherwise (linked Macs all carry this Mac's id).
- * Changes `next` in place, so only for a value nothing else holds.
+ * Changes neither value, so `next` can share parts with `old`.
  */
 export function keepUnchanged<T>(old: unknown, next: T): T {
   if (Object.is(old, next) || !isObject(old) || !isObject(next)) return next;
   if (Array.isArray(next)) {
     if (!Array.isArray(old)) return next;
     const byId = ownIds(next) && ownIds(old) ? new Map<unknown, unknown>(old.map((item) => [idOf(item), item])) : undefined;
-    let same = old.length === next.length;
-    next.forEach((item, i) => {
-      next[i] = keepUnchanged(byId ? byId.get(idOf(item)) : old[i], item);
-      same &&= Object.is(next[i], old[i]);
-    });
-    return same ? (old as T) : next;
+    const items = next.map((item, i) => keepUnchanged(byId ? byId.get(idOf(item)) : old[i], item));
+    return (old.length === items.length && items.every((item, i) => Object.is(item, old[i])) ? old : items) as T;
   }
   if (Array.isArray(old)) return next;
-  const fields: Record<string, unknown> = next;
-  const keys = Object.keys(fields);
-  let same = Object.keys(old).length === keys.length;
-  for (const key of keys) {
-    fields[key] = keepUnchanged(old[key], fields[key]);
-    same &&= key in old && Object.is(fields[key], old[key]);
-  }
-  return same ? (old as T) : next;
+  const keys = Object.keys(next);
+  // Copied at the first difference: most objects have none.
+  let copy: Record<string, unknown> | undefined = Object.keys(old).length === keys.length ? undefined : { ...next };
+  keys.forEach((key, i) => {
+    const kept = keepUnchanged(old[key], (next as Record<string, unknown>)[key]);
+    if (!copy && !(key in old && Object.is(kept, old[key]))) {
+      copy = { ...next };
+      for (const before of keys.slice(0, i)) copy[before] = old[before];
+    }
+    if (copy) copy[key] = kept;
+  });
+  return (copy ?? old) as T;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
