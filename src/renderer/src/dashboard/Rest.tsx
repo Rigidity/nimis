@@ -11,6 +11,7 @@ import { ThreadStatusIcon, threadIndicator } from "../ThreadStatusIcon";
 import { sinceLabel, timeAgoPhrase } from "../time";
 import { byProject, type DoneItem, type NameOf, type ProgressItem, projectSummary } from "./model";
 import { Fold, Row } from "./parts";
+import { ReadyNote } from "./ReadyNote";
 import { Report, type ReportContext } from "./Report";
 
 /** Every other open thread, by project. */
@@ -47,16 +48,19 @@ function ProjectRows({ label, children }: { label: string; children: ReactNode }
 
 function ProgressRow({ item, project, tasks, open, onToggle, context }: { item: ProgressItem; project: string | null; tasks: TaskCounts | undefined; open: boolean; onToggle: () => void; context: ReportContext }) {
   const { thread, tone, text, working, unread } = item;
+  // A report comes once it stops. A note can be read and ignored before that.
+  const opens = !working || item.notes.length > 0;
   return (
     <Row
       icon={<ThreadStatusIcon indicator={threadIndicator(thread.status, unread, tasks)} />}
       title={thread.title}
       detail={<>{project && `${project} · `}<span className={cn(tone && TONE[tone].text)}>{text}</span>{unread && " · not read yet"}</>}
-      open={open && !working}
-      onToggle={working ? undefined : onToggle}
+      open={open && opens}
+      onToggle={opens ? onToggle : undefined}
       actions={<Button size="sm" variant="ghost" className="text-muted-foreground" aria-label={`Open ${thread.title}`} onClick={() => context.onOpen(thread.id)}>Open</Button>}
     >
-      <Report thread={thread} context={context} settle />
+      {item.notes.map((note) => <ReadyNote key={note.id} note={note} pr={shortRef(note.pr!, context.repoOf(thread.projectId))} />)}
+      {!working && <Report thread={thread} context={context} settle />}
     </Row>
   );
 }

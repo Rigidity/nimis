@@ -1,5 +1,5 @@
 // What the dashboard lists, worked out from what the window already knows: threads, their approvals and
-// their PRs as GitHub last reported them. Nothing here is written by an agent, so nothing goes stale.
+// their PRs as GitHub last reported them. Agents' notes only go along with their PR, or say it isn't ready.
 // Kept free of React so it can be tested; DashboardPage.tsx draws it.
 
 import { prReady } from "@shared/dashboard";
@@ -14,6 +14,7 @@ import { count, isWorking } from "../activity";
 import { CONFLICTS_LABEL, githubState, isDone, shortRef, unresolvedLabel } from "../linkView";
 import { STATUS, type TONE } from "../status";
 import { recentActivity } from "../threadTree";
+import type { ReadyNote } from "./notes";
 
 /** Something that has stopped a thread until the user acts. */
 export type WaitingItem =
@@ -37,6 +38,7 @@ export type ReadyItem =
       holdsUp: number;
       /** The open PR this one is based on, if it's listed anywhere here. */
       basedOn?: ThreadLink;
+      note?: ReadyNote;
     }
   /**
    * Finished work with no open PR, or work that was `stopped` before it finished. `unread` turns false once
@@ -50,6 +52,8 @@ export interface ProgressItem {
   text: string;
   tone?: keyof typeof TONE;
   working: boolean;
+  /** Agents' notes that say its open PRs aren't ready. */
+  notes: ReadyNote[];
   /** It finished something the user hasn't read. */
   unread: boolean;
 }
@@ -74,6 +78,8 @@ export interface DashboardInput {
   tasks: Readonly<Record<string, TaskCounts>>;
   /** Null until loaded. Nothing counts as finished or ready until it's known how its thread's turn ended and who reports for it. */
   live: DashboardLive | null;
+  /** What agents wrote about PRs, by prIdentity (see notesByPr). Only one saying a PR isn't ready decides where it's listed. */
+  notes?: ReadonlyMap<string, ReadyNote>;
   /** The item whose report is open on the page, which stays listed though it's been read. */
   reading?: string | null;
 }
@@ -181,7 +187,7 @@ export function needsYou({ threads, approvals }: { threads: readonly Thread[]; a
 /** Settled and snoozed threads are out of the way, and withheld private ones are never listed. */
 const isListed = (t: Thread) => t.settledAt === null && t.snoozedUntil === null && isOrdinary(t);
 
-export function dashboard({ projects, threads, waiting, tasks, live, reading }: DashboardInput): DashboardModel {
+export function dashboard({ projects, threads, waiting, tasks, live, notes, reading }: DashboardInput): DashboardModel {
   const byId = new Map(threads.map((t) => [t.id, t]));
   /** The thread that tells the user what this one found, unless that's no longer so. Two that watch each other report to nobody. */
   const leadOf = (id: string) => {
@@ -192,7 +198,10 @@ export function dashboard({ projects, threads, waiting, tasks, live, reading }: 
   const open = threads.filter(isListed);
   const stopped = new Set(waiting.map((w) => w.thread.id));
 
-  const prs = openPrs(threads, tasks, live);
+  const prs = openPrs(threads, tasks, live).map((pr) => {
+    const note = notes?.get(pr.key);
+    return { ...pr, note, blocker: pr.blocker ?? (note?.body.notReady ? `not ready: ${note.body.notReady}` : null) };
+  });
   const bases = new Map(prs.map((pr) => [pr, baseOf(pr, prs)]));
   const ready: ReadyItem[] = prs.filter((pr) => !pr.blocker).map((pr) => ({
     kind: "pr",
@@ -200,6 +209,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, reading }: 
     thread: pr.thread,
     since: pr.link.createdAt,
     link: pr.link,
+    note: pr.note,
     holdsUp: prs.filter((other) => bases.get(other) === pr).length,
     ...(bases.get(pr) && { basedOn: bases.get(pr)!.link }),
   }));
@@ -212,21 +222,23 @@ export function dashboard({ projects, threads, waiting, tasks, live, reading }: 
     const finished = thread.status === "idle" && !working;
     const lead = leadOf(thread.id);
     const unread = finished && thread.attentionAt !== null;
-    // Any open PR stands for the thread, including one another thread is doing the work on. An assistant only follows PRs.
-    const toRead = finished && !lead && (thread.assistant || !thread.links.some(isOpenPr)) && (unread || reading === `report:${thread.id}`);
+    // Any open PR stands for the thread, including one another thread is doing the work on. An assistant only follows
+    // PRs, and its replies are conversation: what came of its work it shares (see Outcomes.tsx).
     const cutOff = live?.open[thread.id]?.stopped ?? null;
+    const toRead = finished && !lead && (thread.assistant ? cutOff : !thread.links.some(isOpenPr)) && (unread || reading === `report:${thread.id}`);
     // Until it's known how it ended, it's in progress, so a failed refresh hides nothing.
     if (toRead && cutOff !== null) {
       ready.push({ kind: "report", id: `report:${thread.id}`, thread, since: recentActivity(thread), unread, stopped: cutOff });
       continue;
     }
-    // An assistant is always there, so it's only listed while it's doing something, failed or has something to read.
-    if (thread.assistant && !working && thread.status !== "error" && !toRead) continue;
     const blocked = own.filter((pr) => pr.blocker);
+    const held = blocked.flatMap(({ note }) => (note?.body.notReady ? [note] : []));
+    // An assistant is always there, so it's only listed while it's doing something, failed, or has a PR that's on no other row.
+    if (thread.assistant && !working && thread.status !== "error" && !held.length) continue;
     if (own.length && !blocked.length) continue;
     const refs = blocked.map(({ link, blocker }) => `${shortRef(link.ref, repos.get(thread.projectId) ?? null)} ${blocker}`).join(", ");
     const [text, tone] = progressText(thread, working, refs, lead, !!cutOff);
-    progress.push({ id: `progress:${thread.id}`, thread, text, tone, working, unread });
+    progress.push({ id: `progress:${thread.id}`, thread, text, tone, working, unread, notes: held });
   }
   const place = new Map(projects.map((p, i) => [p.id, i]));
   progress.sort((a, b) => (place.get(a.thread.projectId) ?? projects.length) - (place.get(b.thread.projectId) ?? projects.length) || Number(b.working) - Number(a.working));

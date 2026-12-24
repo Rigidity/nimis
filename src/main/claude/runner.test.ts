@@ -7,7 +7,7 @@ import { linkedFixture } from "../../test/linkedFixture";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ASSISTANT_INSTRUCTIONS } from "../assistant";
-import { QUESTION_INSTRUCTIONS } from "../runner";
+import { ASSISTANT_RESULTS, DASHBOARD_NOTES, QUESTION_INSTRUCTIONS } from "../runner";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Thread } from "@shared/types";
 import type { NimisMcp } from "../mcp";
@@ -219,6 +219,13 @@ describe("ClaudeRunner", () => {
       const theme = (tool_input: object) => guard.hooks[0]({ ...parent, agent_id, tool_name: "mcp__nimis__change_theme", tool_input });
       expect(await theme({ action: "apply", theme: "dark", css: "body{}", userRequested: true })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
       expect(await theme({ action: "apply", theme: "dark", userRequested: true })).toEqual({});
+    }
+    // What agents put on the dashboard names no other thread.
+    for (const [name, tool_input] of [["mark_ready", { pr: "#1", notReady: "x" }], ["share_outcome", { title: "x", text: "x" }], ["suggest_work", { project: "p", title: "x", why: "x", prompt: "x" }]] as const) {
+      const tool_name = "mcp__nimis__" + name;
+      expect(matcher.test(tool_name)).toBe(true);
+      expect(await guard.hooks[0]({ ...parent, tool_name, tool_input })).toEqual({});
+      expect(await guard.hooks[0]({ ...parent, tool_name, tool_input: { ...tool_input, threadId: "t" } })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
     }
     const proposal = { primaryId: "target", change: { action: "instructions", text: "Draft" } };
     expect(await guard.hooks[0]({ ...parent, tool_name: "mcp__nimis__propose_assistant_settings",
@@ -449,12 +456,12 @@ describe("ClaudeRunner", () => {
 
     // Ordinary threads use native blocking questions.
     const plain = new ClaudeRunner(thread, hooks);
-    expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: QUESTION_INSTRUCTIONS });
+    expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: `${QUESTION_INSTRUCTIONS}\n\n${DASHBOARD_NOTES}` });
     await plain.stop();
 
     // The assistant is told how it works, every session.
     const assistant = new ClaudeRunner({ ...thread, assistant: true, sessionId: "its-session" }, hooks);
-    expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: `${QUESTION_INSTRUCTIONS}\n\n${ASSISTANT_INSTRUCTIONS}` });
+    expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: `${QUESTION_INSTRUCTIONS}\n\n${DASHBOARD_NOTES}\n\n${ASSISTANT_INSTRUCTIONS}\n\n${ASSISTANT_RESULTS}` });
     expect((session.options?.systemPrompt as { append: string }).append).not.toContain("**Your choice:**");
     expect((session.options?.systemPrompt as { append: string }).append).toContain("delegate substantial project work to a visible Nimis project thread");
     await assistant.stop();

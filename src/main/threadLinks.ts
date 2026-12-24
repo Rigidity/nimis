@@ -45,6 +45,8 @@ export interface ThreadLinksHost {
   scopeChanged(id: string): void;
   /** A PR the thread implements was seen being merged or closed. */
   prDone(id: string): void;
+  /** A link was added or changed, a PR's state included. */
+  sawLink(link: ThreadLink): void;
   appendEvent(id: string, event: ThreadEvent): void;
   emit(event: BackendEvent): void;
   /** Tells the windows the thread changed. */
@@ -214,6 +216,7 @@ export class ThreadLinks {
         }
         if (record.role !== "implementing" && this.followUps.get(threadId)?.linkId === record.id) this.followUps.removePrRoute(threadId);
         changed = true;
+        this.host.sawLink(publicLink(record));
         this.host.linkChanged(`${threadId} ${record.ref.toLowerCase()}`);
       }
       if (change === "added") this.host.appendEvent(threadId, { kind: "linked", link: publicLink(record) });

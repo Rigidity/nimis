@@ -17,6 +17,8 @@ export interface DashboardHost {
   now(): number;
   update(id: string, patch: Partial<Thread>): void;
   emit(event: BackendEvent): void;
+  /** Starts the thread an agent suggested (see DashboardNotes.start). */
+  startSuggestion(id: string): Promise<Thread>;
 }
 
 export class Dashboard {
@@ -79,6 +81,9 @@ export class Dashboard {
   keep(_input: DashboardKeepInput, _device?: string): DashboardResult[] { return unavailable(); }
   askBack(_input: DashboardAskBackInput, _device?: string): DashboardResult { return unavailable(); }
   resend(_answerId: string): DashboardItem { return unavailable(); }
-  start(_id: string): Promise<Thread> { return unavailable(); }
+  start(id: string): Promise<Thread> {
+    const item = this.store.dashboard.get(id);
+    return item?.body.kind === "question" ? unavailable() : this.host.startSuggestion(id);
+  }
   answerLater(_approvalId: string): DashboardItem[] { return unavailable(); }
 }

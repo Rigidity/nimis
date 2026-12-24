@@ -14,7 +14,9 @@ import { foldLegacyPrivateThreads } from "./privateFold";
 import { NO_PROJECT, generalTasks, importedMessage } from "@shared/types";
 import { newThreadDefaults, type NewThreadDefaults } from "@shared/projectDefaults";
 import { DEFAULT_QUESTION_MODES, QUESTION_MODES } from "@shared/dashboard";
+import { recapLine } from "./recapLine";
 import { Dashboard } from "./dashboard";
+import { DashboardNotes } from "./dashboardNotes";
 import type { AssistantTracking, ChecklistChange, ChecklistItem } from "@shared/checklist";
 import { STALE_DECISION, prIdentity, workDecision, type DecisionResponse, type PrAssignment } from "@shared/workDecision";
 import { notificationOrigin } from "../shared/notificationOrigin";
@@ -1202,6 +1204,7 @@ export class Backend {
   });
   readonly imports: SessionImports;
   readonly dashboard: Dashboard;
+  readonly notes: DashboardNotes;
   private scheduler: Scheduler;
   /** Tells the assistant what's new in the user's GitHub repositories (see proactive.ts). */
   readonly assistantUpdater: AssistantUpdater;
@@ -1228,7 +1231,9 @@ export class Backend {
     this.settling = new Settling(store, this.settlingHost());
     this.dashboard = new Dashboard(store, {
       thread: (id) => this.mustThread(id), now: () => this.now(), update: (id, patch) => this.update(id, patch), emit: (event) => this.emit(event),
+      startSuggestion: (id) => this.notes.start(id),
     });
+    this.notes = new DashboardNotes(store, this, () => this.now(), (projectId) => this.threadLinks.linkContext(projectId));
     this.snoozing = new Snoozing(store, this.snoozingHost());
     this.workerReviews = new WorkerReviews(store, this.workerReviewHost());
     this.watchDelivery = new WatchDelivery(store, this.watchDeliveryHost());
@@ -1245,7 +1250,10 @@ export class Backend {
     this.attention = new DesktopAttention(store, () => this.getSettings(), () => this.pendingApprovals(),
       this.desktops, this.emit, (id, reason) => this.quietTurn(id, reason));
     this.phoneDigest = new PhoneDigest(store, () => this.getSettings(), () => this.now(), options.fetch,
-      (id, stamp) => this.desktops.dismissed(id, stamp), () => this.pendingApprovals());
+      (id, stamp) => this.desktops.dismissed(id, stamp), () => this.pendingApprovals(), () => recapLine(store.dashboard.open(), this.pendingApprovals().filter((a) => {
+        const thread = store.getThread(a.threadId);
+        return thread && isOrdinary(thread) && thread.settledAt === null && thread.snoozedUntil === null;
+      })));
     this.issues = new IssueBrowser(github, this.githubAsker, () => this.now());
     this.processes = new SessionProcesses({
       load: () => store.getValue<SessionRecord[]>(SESSION_PROCESSES_KEY) ?? [],
@@ -3621,7 +3629,9 @@ export class Backend {
    */
   async createThread(input: CreateThreadInput & { suggestedTitle?: string; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string,
     // pairedLead: the thread on a paired desktop that asked for this one, which can't be its parent here (see Desktops.createPaired).
-    request?: { recheck?: () => void; overrideUsageStop?: boolean; pairedLead?: string; pairedDevice?: string; scheduled?: ScheduledInput; refreshSchedule?: () => Promise<() => void>; creator?: string }): Promise<Thread> {
+    request?: { recheck?: () => void; overrideUsageStop?: boolean; pairedLead?: string; pairedDevice?: string; scheduled?: ScheduledInput; refreshSchedule?: () => Promise<() => void>; creator?: string;
+      /** The user started it from a suggestion on their dashboard. */
+      suggestion?: true }): Promise<Thread> {
     const overrideUsageStop = request?.overrideUsageStop === true;
     // Who delegated it, here or on a paired desktop.
     const lead = fromThread ?? request?.pairedLead;
@@ -3756,7 +3766,8 @@ export class Backend {
     const source = paired
       ? "Assignment from the paired desktop lead."
       : recheckSchedule && !input.fromUser ? "Scheduled input."
-      : lead ? `Assignment from thread ${lead}.` : undefined;
+      : lead ? `Assignment from thread ${lead}.`
+      : request?.suggestion ? "The user started this work from their dashboard. Another agent wrote the text." : undefined;
     // @endprompt
 
     if (thread.workspace === "worktree") {
@@ -3779,7 +3790,11 @@ export class Backend {
   private startsHidden(own: boolean | undefined, from: (string | undefined)[]): boolean | null {
     const hidden = from.filter(id => id !== undefined && this.store.isHiddenFromComputers(id));
     if (!hidden.length) return own ?? null;
-    return own === true || hidden.some(id => this.store.getThread(id!)?.hideFromComputers) || null;
+    // A deleted one's own choice isn't known any more.
+    return own === true || hidden.some(id => {
+      const thread = this.store.getThread(id!);
+      return !thread || thread.hideFromComputers;
+    }) || null;
   }
 
   async wakeUser(threadId: string, requestId: string, message: string, workers: string[], spokenReason?: WakeRequest["spokenReason"]) {
@@ -9125,6 +9140,7 @@ export class Backend {
       refreshLinks: (threadId) => this.refreshLinks(threadId),
       scopeChanged: (id) => this.noteScopeChange(id, true),
       prDone: (id) => this.settling.prDone(id),
+      sawLink: (link) => this.notes.sawPr(link),
       appendEvent: (id, event) => void this.appendEvent(id, event),
       emit: (event) => this.emit(event),
       emitThread: (id) => this.emitThread(id),

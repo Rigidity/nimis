@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { DashboardLive } from "@shared/dashboardPage";
 import type { ApprovalRequest, PrStatus, Project, TaskCounts, Thread, ThreadLink } from "@shared/types";
 import { arrange, byProject, dashboard, type DashboardInput, needsYou, openQuestion, permissionText, prBlocker, projectSummary } from "./model";
+import type { ReadyNote } from "./notes";
 
 const project = (id: string, extra: Partial<Project> = {}) => ({ id, name: id, path: `/tmp/${id}`, githubRepo: `acme/${id}`, ...extra }) as Project;
 const pr = (extra: Partial<PrStatus> = {}) => ({ checks: "passing", review: null, unresolved: 0, conflicts: false, ...extra }) as PrStatus;
@@ -235,9 +236,11 @@ describe("finished work", () => {
     expect(show({ threads: [thread("a")], live }).progress[0].text).toBe("Stopped before it finished");
   });
 
-  it("lists an assistant's reply though it follows an open PR", () => {
+  it("leaves out an assistant's reply, unless it was stopped before it finished", () => {
     const assistant = thread("as", { assistant: true, attentionAt: 5, links: [link("acme/web#1", { pr: pr({ checks: "failing" }) })] } as unknown as Partial<Thread>);
-    expect(ids(show({ threads: [assistant] }).ready)).toEqual(["report:as"]);
+    const replied = show({ threads: [assistant] });
+    expect([replied.ready, replied.progress]).toEqual([[], []]);
+    expect(ids(show({ threads: [assistant], live: known([assistant], {}, ["as"]) }).ready)).toEqual(["report:as"]);
   });
 
   it("keeps its time and place once it's read", () => {
@@ -251,7 +254,7 @@ describe("finished work", () => {
     expect(show({ threads: pull, live: null }).ready).toEqual([]);
     // It finished since the last answer, which says how it was then.
     const before = known([thread("a", { status: "running" })]);
-    const unknown = [show({ threads: [thread("a", { attentionAt: 5 })], live: before }), show({ threads: [thread("a", { attentionAt: 5 })], live: null }), show({ threads: [thread("a", { assistant: true, attentionAt: 5 } as unknown as Partial<Thread>)], live: before })];
+    const unknown = [show({ threads: [thread("a", { attentionAt: 5 })], live: before }), show({ threads: [thread("a", { attentionAt: 5 })], live: null })];
     for (const { ready, progress } of unknown) expect([ready, progress.map((p) => [p.text, p.unread])]).toEqual([[], [["Finished", true]]]);
     expect(show({ threads: pull, live: before }).progress[0].text).toBe("Stopped · #1 its thread is being checked");
   });
@@ -268,6 +271,11 @@ it("lists an assistant in progress only while it works", () => {
   expect(show({ threads: [{ ...assistant, status: "running" }] }).progress).toHaveLength(1);
   // Set to be silent, a failure of its isn't waiting for the user.
   expect(show({ threads: [{ ...assistant, status: "error" }] }).progress[0].text).toBe("Failed");
+  // A PR of its own has no other row to say why it isn't ready.
+  const note = { body: { kind: "ready", notReady: "a test is missing" } } as unknown as ReadyNote;
+  const held = show({ threads: [{ ...assistant, links: [link("acme/web#1")] }], notes: new Map([["acme/web#1", note]]) });
+  expect(held.ready).toEqual([]);
+  expect(held.progress).toMatchObject([{ text: expect.stringContaining("#1 not ready: a test is missing"), notes: [note] }]);
 });
 
 it("lists what merged or settled since the last look, a merged PR once", () => {
@@ -339,4 +347,20 @@ it("says what a permission is for without what it would run", () => {
   expect(permissionText([permit("a", "t", 1, "Write"), permit("b", "t", 1)])).toBe("wants to use Write, and 1 more");
   expect(permissionText([{ ...permit("a", "t", 1), assistantProposal: {} } as unknown as ApprovalRequest])).toBe("wants to change assistant settings");
   expect(permissionText([{ ...permit("a", "t", 1), roleProposal: {} } as unknown as ApprovalRequest])).toBe("wants to save a worker role");
+});
+
+describe("a PR an agent says isn't ready", () => {
+  const threads = [thread("a", { links: [link("acme/web#1")] }), thread("b", { links: [link("acme/web#2", { pr: pr({ checks: "failing" }) })] })];
+  const note = (notReady: string | null) => ({ body: { kind: "ready", notReady } }) as ReadyNote;
+
+  it("is in progress with the reason, unless GitHub shows one first", () => {
+    const { ready, progress } = show({ threads, notes: new Map([["acme/web#1", note("the refund case is untested")], ["acme/web#2", note("it's half done")]]) });
+    expect(ready).toEqual([]);
+    expect(progress.map((p) => p.text)).toEqual(["Stopped · #1 not ready: the refund case is untested", "Stopped · #2 checks failed"]);
+  });
+
+  it("is ready without such a note, along with any other", () => {
+    expect(ids(show({ threads }).ready)).toEqual(["pr:acme/web#1"]);
+    expect(show({ threads, notes: new Map([["acme/web#1", note(null)]]) }).ready).toMatchObject([{ id: "pr:acme/web#1", note: note(null) }]);
+  });
 });

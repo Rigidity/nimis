@@ -1,31 +1,39 @@
 import { CircleCheck, CirclePause, GitPullRequest } from "lucide-react";
+import type { Thread } from "@shared/types";
 import { CHECKS_LABEL, REVIEW_LABEL } from "@shared/links";
+import { prIdentity } from "@shared/workDecision";
 import { Button } from "@/components/ui/button";
 import { count } from "../activity";
 import { shortRef } from "../linkView";
 import { timeAgoPhrase } from "../time";
 import { arrange, type NameOf, type ReadyItem } from "./model";
+import { noteLine, type Outcome } from "./notes";
+import { Outcomes } from "./Outcomes";
 import { Card, Groups, Row, Section } from "./parts";
+import { ReadyNote } from "./ReadyNote";
 import { Report, type ReportContext } from "./Report";
 
-/** Ready to look at: PRs with nothing left for their thread to do, and finished work that hasn't been read. */
-export function Ready({ items, nameOf, reading, setReading, context }: {
+/** Ready to look at: PRs with nothing left for their thread to do, finished work that hasn't been read, and results agents shared. */
+export function Ready({ items, outcomes, threads, nameOf, reading, setReading, context }: {
   items: readonly ReadyItem[];
+  outcomes: readonly Outcome[];
+  threads: readonly Thread[];
   nameOf: NameOf;
   /** The item whose report is open. */
   reading: string | null;
   setReading: (id: string | null) => void;
   context: ReportContext;
 }) {
-  if (!items.length) return null;
+  if (!items.length && !outcomes.length) return null;
   const { listed, groups } = arrange(items, nameOf);
   const show = (item: ReadyItem) => (
     <ReadyRow key={item.id} item={item} project={nameOf(item.thread.projectId)} open={reading === item.id} onToggle={() => setReading(reading === item.id ? null : item.id)} context={context} />
   );
   return (
-    <Section title="Ready to look at" count={items.length}>
+    <Section title="Ready to look at" count={items.length + outcomes.length}>
       {listed.length > 0 && <Card>{listed.map(show)}</Card>}
       <Groups id="ready" groups={groups} open={reading} summary={(group) => readySummary(group, context.repoOf)}>{show}</Groups>
+      <Outcomes items={outcomes} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
     </Section>
   );
 }
@@ -66,7 +74,7 @@ function ReadyRow({ item, project, open, onToggle, context }: { item: ReadyItem;
       </Row>
     );
   }
-  const { link } = item;
+  const { link, note } = item;
   const repo = context.repoOf(thread.projectId);
   const ref = shortRef(link.ref, repo);
   const title = link.title ?? thread.title;
@@ -75,6 +83,7 @@ function ReadyRow({ item, project, open, onToggle, context }: { item: ReadyItem;
       icon={<GitPullRequest className="text-success" />}
       title={title}
       detail={`${project} ${ref} · ${prDetail(item, repo)}`}
+      note={note && !open && noteLine(note)}
       open={open}
       onToggle={onToggle}
       actions={
@@ -83,7 +92,8 @@ function ReadyRow({ item, project, open, onToggle, context }: { item: ReadyItem;
         </Button>
       }
     >
-      <Report thread={thread} context={context} />
+      {note && <ReadyNote note={note} />}
+      <Report thread={thread} context={context} pr={thread.links.find((l) => prIdentity(l.ref) === prIdentity(link.ref))?.ref} />
     </Row>
   );
 }

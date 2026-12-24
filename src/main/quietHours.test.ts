@@ -1,8 +1,9 @@
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Mode } from "@shared/attention";
 import { tempDir } from "../test/helpers";
 import { Store } from "./db";
-import { checkHours, PhoneDigest, quietNow } from "./quietHours";
+import { checkHours, lastQuietEnd, PhoneDigest, quietNow } from "./quietHours";
 
 const overnight = { enabled: true, start: "22:00", end: "08:00" };
 const at = (hour: number, minute = 0) => new Date(2026, 0, 1, hour, minute).getTime();
@@ -311,4 +312,175 @@ it.each([true, false])("reauthorizes legacy quiet hours entries through Focus an
   start().close();
   expect(fetch).toHaveBeenCalledTimes(seen ? 0 : 1);
   if (!seen) expect(JSON.parse(String(fetch.mock.calls[0][1]?.body)).message).toBe("known");
+});
+
+describe("the dashboard's line", () => {
+  const on = (day: number, hour: number, minute = 0) => new Date(2026, 0, day, hour, minute).getTime();
+  const sent = (fetch: ReturnType<typeof setup>["fetch"]) => fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)) as { topic: string; title: string; message: string });
+
+  function withLine(line: string | null = "2 questions waiting") {
+    const db = join(tempDir(), "test.db");
+    const settings = { phoneQuietHours: { ...overnight }, ntfyTopic: "https://example.invalid/test", ntfyToken: "", attentionMode: "normal" as Mode, alertPreview: true };
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
+    const state = { line };
+    vi.useFakeTimers({ now: on(1, 21) });
+    const start = () => new PhoneDigest(withSource(db), () => settings, () => Date.now(), fetch, undefined, undefined, () => state.line);
+    return { settings, fetch, state, start };
+  }
+
+  it("finds when quiet hours last ended", () => {
+    expect(lastQuietEnd(overnight, on(2, 8))).toBe(on(2, 8));
+    expect(lastQuietEnd(overnight, on(2, 7, 59))).toBe(on(1, 8));
+    expect(lastQuietEnd(overnight, on(2, 23))).toBe(on(2, 8));
+  });
+
+  it("sends a recap by itself, once each morning, even across restarts", async () => {
+    const { start, fetch } = withLine();
+    let queue = start();
+    await vi.advanceTimersByTimeAsync(10 * 60 * 60_000);
+    expect(fetch).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(61 * 60_000);
+    expect(sent(fetch)).toMatchObject([{ title: "Nimis · Quiet hours recap", message: "2 questions waiting" }]);
+    // ntfy's default. A low one would come without a sound.
+    expect(sent(fetch)[0]).toMatchObject({ priority: 3 });
+    queue.close();
+    queue = start();
+    await vi.advanceTimersByTimeAsync(12 * 60 * 60_000);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(12 * 60 * 60_000);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    queue.close();
+  });
+
+  it("isn't sent again after a restart in the middle of sending", async () => {
+    const { start, fetch } = withLine();
+    let queue = start();
+    fetch.mockReturnValue(new Promise(() => {}));
+    vi.setSystemTime(on(2, 8));
+    await vi.advanceTimersByTimeAsync(60_000);
+    queue.close();
+    queue = start();
+    await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    queue.close();
+  });
+
+  it("isn't sent until it can be saved that it was", async () => {
+    const { start, fetch } = withLine();
+    const queue = start();
+    vi.setSystemTime(on(2, 8));
+    const save = vi.spyOn(queue["store"], "setSetting").mockImplementation((key) => { if (key === "dashboardRecap") throw new Error("disk full"); });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetch).not.toHaveBeenCalled();
+    save.mockRestore();
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    queue.close();
+  });
+
+  it("comes up to four hours late, and once more after the clock was put back", async () => {
+    const { start, fetch } = withLine();
+    const queue = start();
+    vi.setSystemTime(on(5, 11, 50));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(on(3, 9));
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    queue.close();
+  });
+
+  it("leads the recap of held updates, also when one that failed is sent again", async () => {
+    const { start, fetch } = withLine();
+    const queue = start();
+    vi.setSystemTime(on(1, 23));
+    queue.defer({ message: "Parser finished" }, "worker", true, undefined, true);
+    fetch.mockRejectedValueOnce(new Error("offline"));
+    vi.setSystemTime(on(2, 8));
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(sent(fetch).map(n => n.message)).toEqual(Array(2).fill("2 questions waiting\nParser finished"));
+    queue.close();
+  });
+
+  it("still comes after the topic changes while updates are held", async () => {
+    const { start, fetch, settings } = withLine();
+    const queue = start();
+    vi.setSystemTime(on(1, 23));
+    queue.defer({ message: "Parser finished" }, "worker", true, undefined, true);
+    settings.ntfyTopic = "https://example.invalid/another";
+    queue.refresh(settings.ntfyTopic);
+    vi.setSystemTime(on(2, 8));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sent(fetch)).toMatchObject([{ topic: "another", message: "2 questions waiting" }]);
+    queue.close();
+  });
+
+  it("says nothing when nothing waits, and doesn't send one for a question asked later", async () => {
+    const { start, fetch, state } = withLine(null);
+    const queue = start();
+    vi.setSystemTime(on(2, 8));
+    await vi.advanceTimersByTimeAsync(60_000);
+    state.line = "1 question waiting";
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(fetch).not.toHaveBeenCalled();
+    queue.close();
+  });
+
+  it("starts with the next night after quiet hours or the topic are set, and never late in the day", async () => {
+    const { start, fetch, settings } = withLine();
+    settings.phoneQuietHours.enabled = false;
+    vi.setSystemTime(on(2, 9));
+    const queue = start();
+    settings.phoneQuietHours.enabled = true;
+    queue.refresh();
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    // Moving the end to a time just past isn't a morning.
+    settings.phoneQuietHours.end = "09:30";
+    queue.refresh();
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    // Nor is turning the same hours off for the night and on again once they'd have ended.
+    settings.phoneQuietHours.enabled = false;
+    queue.refresh();
+    vi.setSystemTime(on(3, 10));
+    settings.phoneQuietHours.enabled = true;
+    queue.refresh();
+    await vi.advanceTimersByTimeAsync(60_000);
+    // Asleep until the afternoon.
+    vi.setSystemTime(on(4, 14));
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(fetch).not.toHaveBeenCalled();
+    queue.close();
+  });
+
+  it("says nothing after Focus about what came up during it", async () => {
+    const { start, fetch, settings, state } = withLine(null);
+    const queue = start();
+    settings.attentionMode = "focus";
+    vi.setSystemTime(on(2, 8));
+    await vi.advanceTimersByTimeAsync(60_000);
+    state.line = "1 question waiting";
+    settings.attentionMode = "normal";
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(fetch).not.toHaveBeenCalled();
+    queue.close();
+  });
+
+  it("waits for Focus to end, hides its text when previews are off, and retries a failure", async () => {
+    const { start, fetch, settings } = withLine();
+    const queue = start();
+    settings.attentionMode = "focus";
+    vi.setSystemTime(on(2, 8));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetch).not.toHaveBeenCalled();
+    settings.attentionMode = "normal";
+    settings.alertPreview = false;
+    fetch.mockRejectedValueOnce(new Error("offline"));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    expect(sent(fetch).map(n => n.message)).toEqual(["Open Nimis for an update.", "Open Nimis for an update."]);
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    queue.close();
+  });
 });

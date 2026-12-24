@@ -13,6 +13,7 @@ import { Waiting } from "./Waiting";
 
 const state = vi.hoisted(() => ({ live: null as unknown, failed: null as string | null, showing: undefined as boolean | undefined, report: {} as object }));
 vi.mock("./useDashboardLive", () => ({ useDashboardLive: (_key: string, showing: boolean) => ((state.showing = showing), { live: state.live, failed: state.failed, retry() {} }) }));
+vi.mock("../state", async (original) => ({ ...await original<object>(), useDashboard: () => ({ dashboard: { items: [] }, failed: null, retry() {} }) }));
 vi.mock("./useReport", () => ({ useReport: () => ({ failed: null, retry() {}, ...state.report }) }));
 
 const thread = (id: string) => ({ id, title: `Title ${id}`, projectId: "web", status: "awaiting-approval", provider: "claude", links: [] }) as unknown as Thread;
@@ -57,11 +58,10 @@ it("shows nothing for an empty part", () => {
 });
 
 it("sums up the page, naming linked computers only when something waits there", () => {
-  const some = (n: number) => Array.from({ length: n }) as never[];
-  expect(summary({ waiting: some(2), ready: some(1) }, null)).toBe("2 waiting for you · 1 ready to look at");
-  expect(summary({ waiting: [], ready: [] }, 3)).toBe("3 on linked computers, in the sidebar");
-  expect(summary({ waiting: [], ready: [] }, 0)).toBe("All caught up on this computer.");
-  expect(summary({ waiting: [], ready: [] }, null)).toBe("All caught up.");
+  expect(summary(2, 1, null)).toBe("2 waiting for you · 1 ready to look at");
+  expect(summary(0, 0, 3)).toBe("3 on linked computers, in the sidebar");
+  expect(summary(0, 0, 0)).toBe("All caught up on this computer.");
+  expect(summary(0, 0, null)).toBe("All caught up.");
 });
 
 it("says the count to a screen reader", () => {
