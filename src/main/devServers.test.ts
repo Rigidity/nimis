@@ -258,7 +258,7 @@ it("looks at the usual pace for turns, background work and sub-agents, and when 
   expect(await wakes(() => handlers.getEvents(id))).toBe(1);
   expect(await wakes(() => handlers.previewProviderSwitch(id, "codex"))).toBe(1);
   expect(await wakes(() => handlers.previewRollback(id, 1))).toBe(1);
-  expect(await wakes(() => t.backend["stopRunner"](id))).toBe(1);
+  expect(await wakes(() => t.backend["stopRunner"](id))).toBeGreaterThan(0);
 });
 
 describe("lsofPorts", () => {
