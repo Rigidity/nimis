@@ -2889,6 +2889,31 @@ describe("settling", () => {
     return t.thread(thread.id)!;
   }
 
+  it.each([false, true])("keeps a settled thread while messages wait in its queue, and cleans it up once they're gone (worktree removed: %s)", async (gone) => {
+    const t = await settlingProject();
+    const thread = await worktreeThread(t);
+    const later = holdNextTurn(t.runners.at(-1)!);
+    t.backend.sendMessage(thread.id, "now");
+    t.backend.sendMessage(thread.id, "later");
+    expect(t.queued(thread.id)).toEqual(["later"]);
+    await t.backend.settleThread(thread.id);
+    later();
+    // Also with its worktree gone already, which a thread left alone for good can look like too.
+    if (gone) await t.backend.removeDiskWorktree(thread.worktreePath!);
+    const { updatedAt } = t.thread(thread.id)!;
+
+    t.advance(3 * DAY);
+    await t.backend.sweepSettled();
+    expect(t.queued(thread.id)).toEqual(["later"]);
+    expect(t.thread(thread.id)).toMatchObject({ cleanupBlocked: "It has queued messages.", updatedAt });
+    expect(existsSync(thread.worktreePath!)).toBe(!gone);
+
+    t.backend.removeQueuedMessage(t.store.listQueue(thread.id)[0]!.id);
+    await t.backend.sweepSettled();
+    expect(t.thread(thread.id)).toBeUndefined();
+    expect(existsSync(thread.worktreePath!)).toBe(false);
+  });
+
   it("cleans up a settled thread once it's due, with its worktree and branch", async () => {
     const t = await settlingProject();
     const thread = await worktreeThread(t);

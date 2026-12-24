@@ -260,7 +260,7 @@ export class Settling {
     const settling = this.settle(id, fromThread, true);
     // Settling pauses what's left of its queue before its first await.
     const queued = this.store.listQueue(id).length;
-    if (queued) left.unshift(`${count(queued, "queued message")} kept, paused. The user can resume its queue in Nimis, which sends them and unsettles it. Automatic cleanup of settled threads deletes them with the thread.`);
+    if (queued) left.unshift(`${count(queued, "queued message")} kept, paused. The user can resume its queue in Nimis, which sends them and unsettles it. Automatic cleanup leaves the thread alone while it has them.`);
     await settling;
     return { cleared, left };
   }

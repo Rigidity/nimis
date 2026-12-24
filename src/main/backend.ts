@@ -74,6 +74,7 @@ import {
   autoSettles,
   hiddenFromComputers,
   DEFAULT_SETTLE_MERGED,
+  CLEANUP_QUEUED,
   cleanupDueAt,
   BYPASS_ASKS,
   RELAUNCH_POLICIES,
@@ -7932,7 +7933,8 @@ export class Backend {
 
   /**
    * Deletes settled threads whose cleanup is due, with their worktrees and branches, as Delete does:
-   * a thread whose worktree has work that would be lost is kept, and the reason recorded on it.
+   * a thread whose worktree has work that would be lost, or with messages in its queue, is kept, and the
+   * reason recorded on it.
    * Never rejects.
    */
   sweepSettled(): Promise<void> {
@@ -7953,12 +7955,17 @@ export class Backend {
       if (!thread || this.deleting.has(thread.id)) continue;
       // An earlier cleanup removed its worktree only partly. Retrying would delete the thread and,
       // with it, the only note of the files left behind; leave that to the user.
-      if (thread.workspace === "worktree" && !thread.worktreePath && thread.cleanupBlocked !== null) continue;
+      if (thread.workspace === "worktree" && !thread.worktreePath && thread.cleanupBlocked !== null && thread.cleanupBlocked !== CLEANUP_QUEUED) continue;
       const due = cleanupDueAt(thread, settings);
       const now = this.now();
       if (due === null || due > now) continue;
       // A schedule still writes to it: it's settled between runs, not done with.
       if (this.scheduler.needsThread(thread.id) || this.desktops.scheduleDependsOn(thread.id, "needed")) continue;
+      // The user still meant to send them, and they exist nowhere else.
+      if (this.store.listQueue(thread.id).length) {
+        if (thread.cleanupBlocked !== CLEANUP_QUEUED) this.update(thread.id, { cleanupBlocked: CLEANUP_QUEUED, updatedAt: thread.updatedAt });
+        continue;
+      }
       const tried = this.cleanupTried.get(thread.id);
       if (tried !== undefined && now - tried < CLEANUP_RETRY_MS) continue;
       this.cleanupTried.set(thread.id, now);
