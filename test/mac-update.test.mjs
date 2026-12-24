@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { findInstallation, identity, matchesPath } from "../scripts/mac-app.mjs";
-import { handoffValidator, launchEnv, publish, replace } from "../scripts/mac-update.mjs";
+import { clearStarted, exchange, handoffValidator, launchEnv, publish, releaseLock, replace, restorePrevious, takeLock } from "../scripts/mac-update.mjs";
+
+const macOnly = process.platform !== "darwin" && "requires macOS";
 
 // No macOS commands or application processes. Only the renames are real.
 function fixture(t, name = "Nimis.app") {
@@ -267,4 +270,208 @@ test("only a new version that could be replaced is told it's watched", () => {
   // A first install has no version to go back to.
   assert.deepEqual(env(false, "abc", ""), { NIMIS_RUN_DIR: "/run", NIMIS_LAUNCH_ID: "asked", NIMIS_LAUNCH_FELL_BACK: "0" });
   assert.deepEqual(env(false, ""), { NIMIS_RUN_DIR: "/run", NIMIS_LAUNCH_ID: "asked", NIMIS_LAUNCH_FELL_BACK: "0" });
+});
+
+test("swaps two apps in one step, or leaves both alone", { skip: macOnly }, t => {
+  const dir = mkdtempSync(join(tmpdir(), "update é '\" "));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const [a, b] = ["-a.app", "b.app"].map(name => join(dir, name));
+  mkdirSync(a);
+  mkdirSync(b);
+  const ids = [identity(a), identity(b)];
+  assert.equal(exchange(a, b), true);
+  assert.deepEqual([identity(b), identity(a)], ids);
+  assert.equal(exchange(a, join(dir, "missing.app")), false);
+  assert.equal(identity(a), ids[1]);
+});
+
+const swapFolders = (a, b) => {
+  renameSync(a, a + ".aside");
+  renameSync(b, a);
+  renameSync(a + ".aside", b);
+  return true;
+};
+
+test("a swap keeps the old version until readiness, and swaps back if it doesn't start", async t => {
+  for (const starts of [true, false]) {
+    const f = fixture(t);
+    const swaps = [];
+    const update = f.run({
+      swap: (a, b) => { swaps.push([a, b]); return swapFolders(a, b); },
+      ready: async () => {
+        assert.equal(identity(f.target), f.candidate);
+        assert.equal(identity(join(f.stage, "previous.app")), f.original);
+        return starts;
+      },
+    });
+    if (starts) await update;
+    else await assert.rejects(update, /did not report ready/);
+    assert.equal(identity(f.target), starts ? f.candidate : f.original);
+    assert.deepEqual(f.calls, starts ? [[false, f.candidate]] : [[false, f.candidate], "stop", [true, f.original]]);
+    assert.deepEqual(swaps, [[f.target, f.next], ...(starts ? [] : [[f.target, join(f.stage, "previous.app")]])]);
+    if (!starts) assert.equal(identity(join(f.stage, "failed.app")), f.candidate);
+  }
+});
+
+test("opens the old version again even if nothing more can be written", async t => {
+  const f = fixture(t);
+  // As a full disk does: the swaps work, and no folder can be made for the renames after them.
+  for (const name of ["previous.app", "failed.app"]) mkdirSync(join(f.stage, name));
+  await assert.rejects(f.run({ swap: swapFolders }), /EEXIST/);
+  assert.equal(identity(f.target), f.original);
+  assert.deepEqual(f.calls, ["stop", [true, f.original]]);
+});
+
+test("moves the apps one at a time where they can't be swapped", async t => {
+  const f = fixture(t);
+  await assert.rejects(f.run({ swap: () => false, ready: async () => false }), /did not report ready/);
+  assert.equal(identity(f.target), f.original);
+  assert.equal(identity(join(f.stage, "failed.app")), f.candidate);
+});
+
+const script = new URL("../scripts/mac-update.mjs", import.meta.url).href;
+// Runs an update in a process of its own that's killed at its nth change to the files.
+function killedUpdate(t, n, { swap, starts }) {
+  const dir = mkdtempSync(join(tmpdir(), "update-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const stage = join(dir, ".nimis-Ab12Cd");
+  const target = join(dir, "Nimis.app");
+  for (const [app, version] of [[target, "old"], [join(stage, "Nimis.app"), "new"]]) {
+    mkdirSync(join(app, "Contents/Resources/app/scripts"), { recursive: true });
+    writeFileSync(join(app, "Contents/Resources/app/scripts/mac-app.mjs"), "");
+    writeFileSync(join(app, version), "");
+  }
+  const { signal, status, stderr } = spawnSync(process.execPath, ["--input-type=module", "--eval", `
+    import fs from "node:fs";
+    import child from "node:child_process";
+    import { syncBuiltinESMExports } from "node:module";
+    let left = ${n};
+    const counted = (object, name) => {
+      const real = object[name];
+      object[name] = (...args) => {
+        if (!left--) process.kill(process.pid, "SIGKILL");
+        return real(...args);
+      };
+    };
+    const { exchange, replace, takeLock } = await import(${JSON.stringify(script)});
+    const { findInstallation, identity } = await import(${JSON.stringify(new URL("../scripts/mac-app.mjs", import.meta.url).href)});
+    const [dir, stage, target] = ${JSON.stringify([dir, stage, target])};
+    takeLock(dir);
+    for (const name of ["mkdirSync", "renameSync", "rmdirSync"]) counted(fs, name);
+    counted(child, "execFileSync");
+    syncBuiltinESMExports();
+    await replace({ stage, target, roots: [dir], original: identity(target), commit: "abc", ${swap ? "swap: exchange," : ""}
+      validate() {}, running: () => false, open() {}, stop: async () => {}, ready: async () => ${starts} }).catch(() => {});
+  `], { encoding: "utf8" });
+  assert.ok(signal === "SIGKILL" || status === 0, stderr);
+  return { dir, stage, target, finished: status === 0 };
+}
+const installedIn = dir => {
+  const app = findInstallation([dir]);
+  return app && readdirSync(app).find(name => ["old", "new"].includes(name));
+};
+
+for (const starts of [true, false]) {
+  test(`an update that ${starts ? "starts" : "fails"} always leaves an app, wherever it's killed`, { skip: macOnly }, t => {
+    let kills = 0;
+    for (;; kills++) {
+      const { dir, finished } = killedUpdate(t, kills, { swap: true, starts });
+      const left = installedIn(dir);
+      assert.ok(left, `no app left by a kill at ${kills}`);
+      if (finished) {
+        assert.equal(left, starts ? "new" : "old");
+        break;
+      }
+      // The repair leaves whichever is installed.
+      const held = takeLock(dir);
+      assert.equal(restorePrevious({ parent: dir, find: () => findInstallation([dir]), validate: () => assert.fail("nothing to check") }), undefined);
+      assert.equal(installedIn(dir), left);
+      releaseLock(dir, held);
+    }
+    assert.ok(kills >= (starts ? 3 : 6), `only ${kills} kills`);
+  });
+
+  test(`the repair finds an app wherever an update that ${starts ? "starts" : "fails"} is killed between two moves`, { skip: macOnly }, t => {
+    let restored = 0;
+    for (let n = 0; ; n++) {
+      const { dir, finished } = killedUpdate(t, n, { starts });
+      if (finished) break;
+      const before = installedIn(dir);
+      const held = takeLock(dir);
+      const app = restorePrevious({ parent: dir, find: () => findInstallation([dir]), validate() {} });
+      releaseLock(dir, held);
+      assert.equal(!!app, !before);
+      assert.equal(installedIn(dir), before ?? "old");
+      if (app) restored++;
+    }
+    assert.ok(restored >= (starts ? 2 : 4), `only restored ${restored}`);
+  });
+}
+
+test("never takes a lock from an owner that's alive, or an older version's", { skip: macOnly }, async t => {
+  const { dir } = fixture(t);
+  const lock = join(dir, ".nimis-update.lock");
+  // Its owner takes it, passes it on and ends, as preparing an update does. The one it's passed to stops only when killed.
+  const owner = execFileSync(process.execPath, ["--input-type=module", "--eval", `
+    import { spawn } from "node:child_process";
+    const { takeLock } = await import(${JSON.stringify(script)});
+    const held = takeLock(${JSON.stringify(dir)});
+    const updater = spawn("/bin/sleep", ["60"], { detached: true, stdio: ["ignore", "ignore", "ignore", held] });
+    console.log(updater.pid);
+    updater.unref();
+  `], { encoding: "utf8" });
+  const kill = () => { try { process.kill(+owner, "SIGKILL"); } catch { /* Already gone. */ } };
+  t.after(kill);
+  const old = new Date(0);
+  utimesSync(join(lock, "held"), old, old); // Its age says nothing.
+  assert.throws(() => takeLock(dir), /in progress$/);
+  assert.ok(existsSync(join(lock, "held")));
+  kill();
+  let held;
+  for (let i = 0; held === undefined; i++) {
+    try { held = takeLock(dir); }
+    catch (error) {
+      if (i === 100) throw error;
+      await new Promise(ok => setTimeout(ok, 50));
+    }
+  }
+  assert.throws(() => takeLock(dir), /in progress$/);
+  releaseLock(dir, held);
+  assert.equal(existsSync(lock), false);
+  mkdirSync(lock);
+  assert.throws(() => takeLock(dir), /older version of Nimis left .*nimis-update\.lock behind/);
+  assert.ok(existsSync(lock));
+});
+
+test("puts back only the newest set-aside version that passes its checks, and only with no app installed", async t => {
+  const { dir, target } = fixture(t);
+  const add = async name => {
+    const app = join(dir, name, "previous.app");
+    mkdirSync(join(app, "Contents/Resources/app/scripts"), { recursive: true });
+    writeFileSync(join(app, "Contents/Resources/app/scripts/mac-app.mjs"), "");
+    await new Promise(ok => setTimeout(ok, 20)); // Later than the next one, by the clock.
+    return identity(app);
+  };
+  const ids = [await add(".nimis-zzzzz1"), await add(".nimis-aaaaa2"), await add(".nimis-mmmmm3")];
+  await add(".nimis-notes"); // Not a staging folder's name.
+  writeFileSync(join(target, "installed"), "");
+  const restore = validate => restorePrevious({ parent: dir, find: () => findInstallation([dir]), validate });
+  assert.equal(restore(() => assert.fail("must not look")), undefined);
+  rmSync(target, { recursive: true });
+  assert.equal(restore(() => { throw Error("bad signature"); }), undefined);
+  assert.ok(!existsSync(target));
+  // An app that turns up during the checks stays.
+  assert.throws(() => restore(() => mkdirSync(target, { recursive: true })), /changed during repair/);
+  assert.equal(restore(app => { if (identity(app) === ids[2]) throw Error("bad signature"); }), target);
+  assert.equal(identity(target), ids[1]);
+  assert.equal(identity(join(dir, ".nimis-mmmmm3/previous.app")), ids[2]);
+});
+
+test("clears only what updates left before a version started", t => {
+  const { dir, target } = fixture(t);
+  for (const name of [".nimis-Ab12Cd", ".nimis-Ef34Gh", ".nimis-other-folder"]) mkdirSync(join(dir, name, "previous.app"), { recursive: true });
+  for (const name of [".nimis-Ab12Cd", ".nimis-other-folder"]) writeFileSync(join(dir, name, "started"), "");
+  clearStarted(dir);
+  assert.deepEqual(readdirSync(dir).filter(name => name.startsWith(".nimis-")).sort(), [".nimis-Ef34Gh", ".nimis-other-folder"]);
+  assert.ok(existsSync(target));
 });

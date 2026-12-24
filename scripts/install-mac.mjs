@@ -2,9 +2,9 @@
 // publishes a first install. "prepare" returns before the caller quits.
 import { bundleId, buildSeal, configuredSigner, signApproved, verifySigner } from "./mac-signing.mjs";
 import { appName, findInstallation, identity, matchesPath } from "./mac-app.mjs";
-import { launchEnv, publish, replace, handoffValidator } from "./mac-update.mjs";
+import { clearStarted, exchange, handoffValidator, launchEnv, publish, releaseLock, replace, restorePrevious, setAside, takeLock } from "./mac-update.mjs";
 import { execFileSync, spawn } from "node:child_process";
-import { accessSync, constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { accessSync, constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -12,6 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 const [mode, root, waitPid, id, commit, installed, seal, destinationAtStart, original] = process.argv.slice(2);
 if (process.platform !== "darwin") throw Error("Requires macOS");
+if (!["install", "prepare", "apply"].includes(mode)) throw Error("Expected install or prepare");
 const smoke = process.env.NIMIS_SMOKE_DIR;
 const run = (cmd, ...args) => execFileSync(cmd, args, { encoding: "utf8" }).trim();
 const resources = app => join(app, "Contents/Resources/app");
@@ -40,13 +41,40 @@ function validate(app, expected) {
   run("/usr/bin/codesign", "--verify", "--strict", "--deep", app);
 }
 
+// If an update was cut off with no app installed, puts back the version it had set aside, after the
+// same checks as an installed app gets before an update.
+function repair() {
+  const installed = findInstallation(roots);
+  if (installed && readdirSync(installed).length) return undefined;
+  for (const parent of roots) {
+    if (!setAside(parent).length && !(installed && dirname(installed) === parent)) continue;
+    const held = takeLock(parent);
+    try {
+      const app = restorePrevious({
+        parent, find: () => findInstallation(roots),
+        validate: previous => { validate(previous); verifySigner(previous, configuredSigner(), true); },
+      });
+      if (app) return app;
+    } finally {
+      releaseLock(parent, held);
+    }
+  }
+}
+
 // A restart without replacement needs no key or configuration.
 const pin = (mode === "install" || commit) ? configuredSigner() : null;
+const restored = mode === "apply" ? undefined : repair();
+if (restored) {
+  console.log(`Put back ${restored}, which an interrupted update had set aside.`);
+  if (mode === "install") {
+    console.log("Open it from Finder. To update it, use relaunch.");
+    process.exit();
+  }
+}
 const target = destination();
 if (mode === "apply" && (destinationAtStart !== target || identity(target) !== original)) throw Error("Install location changed");
 const token = "--nimis-launch=" + randomUUID();
 const parent = dirname(target);
-const lock = join(parent, ".nimis-update.lock");
 const alive = pid => {
   try { process.kill(pid, 0); return true; } catch { return false; }
 };
@@ -112,15 +140,14 @@ if (mode === "apply") {
     }
     const stage = import.meta.dirname;
     const validateHandoff = handoffValidator(validate, pin, seal);
-    await replace({ stage, target, roots, original, commit, validate: validateHandoff, running: app => pids(app).length, open, ready, stop });
+    await replace({ stage, target, roots, original, commit, swap: exchange, validate: validateHandoff, running: app => pids(app).length, open, ready, stop });
     rmSync(stage, { recursive: true });
   } finally {
-    rmSync(lock, { recursive: true });
+    releaseLock(parent);
   }
 } else {
-  if (!["prepare", "install"].includes(mode)) throw Error("Expected install or prepare");
   mkdirSync(parent, { recursive: true });
-  mkdirSync(lock);
+  const held = takeLock(parent);
   let delegated = false;
   try {
     if (destination() !== target) throw Error("Install location changed");
@@ -131,6 +158,7 @@ if (mode === "apply") {
       if (pin) verifySigner(target, pin, true);
     }
     if (installed && (!before || !matchesPath(installed, target, "Contents/Resources/app"))) throw Error("Running bundle is outside the install location");
+    if (before) clearStarted(parent);
     const stage = mkdtempSync(join(parent, ".nimis-"));
     const next = join(stage, appName);
     try {
@@ -156,8 +184,10 @@ if (mode === "apply") {
         for (const file of ["mac-app.mjs", "mac-update.mjs", "mac-signing.mjs"])
           copyFileSync(join(import.meta.dirname, file), join(stage, file));
         const signedSeal = pin ? buildSeal(next, pin) : "";
+        // Starts writing it to disk before anything is moved, so a power cut is less likely to leave it incomplete.
+        run("/bin/sync");
         const child = spawn(process.execPath, [helper, "apply", root, waitPid, id, commit, installed, signedSeal, target, before], {
-          detached: true, cwd: stage, stdio: ["ignore", "inherit", "inherit", "ipc"],
+          detached: true, cwd: stage, stdio: ["ignore", "inherit", "inherit", "ipc", held],
         });
         await new Promise((ok, fail) => {
           child.once("message", ok).once("error", fail).once("exit", () => fail(Error("Updater failed to start")));
@@ -169,6 +199,6 @@ if (mode === "apply") {
       if (!delegated) rmSync(stage, { recursive: true });
     }
   } finally {
-    if (!delegated) rmSync(lock, { recursive: true });
+    if (!delegated) releaseLock(parent, held);
   }
 }

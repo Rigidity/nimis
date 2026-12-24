@@ -562,19 +562,25 @@ export function writePidFile(root: string, app: RunningApp): void {
 }
 
 /**
- * Notes that the installed Linux app in `dir` started, so an update that was cut off after this doesn't
- * go back to the version before it (see launch.sh). Before the pid file, which the updater waits for.
+ * Notes that the installed app `dir` (on macOS the bundle) started, so what's left of an update that was
+ * cut off isn't needed: the version before it, in the staging folder beside the app (see launch.sh, and
+ * clearStarted in mac-update.mjs). Before the pid file, which the updater waits for.
  */
 export function confirmStarted(dir: string): void {
   const root = dirname(dir);
-  for (const name of readdirSync(root).filter((n) => n.startsWith(".stage-"))) {
+  // Going back later is safe; not starting because of this wouldn't be.
+  const attempt = (note: () => void) => {
     try {
-      writeFileSync(join(root, name, "started"), "");
+      note();
     } catch (err) {
-      // Going back later is safe; not starting because of this wouldn't be.
       console.warn(`[nimis] Couldn't note that this version started: ${err instanceof Error ? err.message : String(err)}`);
     }
-  }
+  };
+  attempt(() => {
+    for (const name of readdirSync(root).filter((n) => /^\.(stage-|nimis-[A-Za-z0-9]{6}$)/.test(n))) {
+      attempt(() => writeFileSync(join(root, name, "started"), ""));
+    }
+  });
 }
 
 /**
