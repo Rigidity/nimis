@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -31,6 +31,7 @@ import {
   readMigrations,
   readPidFile,
   recordLaunch,
+  recordStarted,
   processesUsing,
   relaunchFromCli,
   type LaunchOptions,
@@ -197,6 +198,15 @@ describe("building a branch", () => {
     // Released afterwards, failed builds included.
     expect(existsSync(join(root, "build.lock"))).toBe(false);
     await expect(buildBranch(options(root, source, { branch: "nope" }))).rejects.toThrow();
+    expect(existsSync(join(root, "build.lock"))).toBe(false);
+  });
+
+  it("leaves no lock behind when it can't be written", () => {
+    const root = tempDir();
+    // Files can be made but nothing written to them, as on a full disk.
+    const command = `import(${JSON.stringify(join(import.meta.dirname, "relaunch.ts"))}).then(m => { try { m.lockRunFolder(${JSON.stringify(root)}); } catch (err) { console.log(err.code); } })`;
+    const out = execFileSync("/bin/sh", ["-c", 'ulimit -f 0; "$0" --eval "$1"', join(repoRoot, "node_modules/.bin/tsx"), command], { cwd: repoRoot, encoding: "utf8" });
+    expect(out.trim()).toBe("EFBIG");
     expect(existsSync(join(root, "build.lock"))).toBe(false);
   });
 
@@ -512,6 +522,24 @@ describe("launching", () => {
     expect(readPidFile(root)).not.toBeNull();
     removePidFile(root, process.pid);
     expect(readPidFile(root)).toBeNull();
+  });
+
+  it("goes on starting when it can't record that, unless a launcher waits for the record", () => {
+    const root = tempDir();
+    const app = { pid: process.pid, dir: "/app" };
+    expect(recordStarted(root, app, true)).toBe(true);
+    expect(readPidFile(root)).toEqual(app);
+    // Nothing can be written there, as on a full disk.
+    const blocked = join(tempDir(), "app");
+    writeFileSync(blocked, "");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(recordStarted(blocked, app, false)).toBe(true);
+      expect(recordStarted(blocked, app, true)).toBe(false);
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 
@@ -937,6 +965,22 @@ describe("the app's relauncher", () => {
     await expect(t.r.relaunch(null)).rejects.toThrow(/has changed since it finished/);
     expect(t.launched).toEqual([]);
     expect(t.quits()).toBe(0);
+  });
+
+  it("still quits into the build when the launch can't be recorded, as its launcher is waiting", async () => {
+    const t = relauncher(async (o) => built(o));
+    await t.r.build("main");
+    await ready(t);
+    mkdirSync(join(t.root, "launched.json"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await t.r.relaunch(null);
+      expect(warn).toHaveBeenCalledOnce();
+    } finally {
+      warn.mockRestore();
+    }
+    expect(t.launched).toHaveLength(1);
+    expect(t.quits()).toBe(1);
   });
 
   it("neither records nor quits when the launcher can't start", async () => {

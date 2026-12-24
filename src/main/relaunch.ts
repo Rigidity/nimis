@@ -221,9 +221,14 @@ export function launchedSlot(root: string): { dir: string; branch: string; commi
   }
 }
 
+/** Its launcher is already waiting for the app to quit, so failing to record it doesn't stop the relaunch halfway. */
 export function recordLaunch(root: string, build: Pick<BuiltApp, "dir" | "branch" | "commit">): void {
-  mkdirSync(root, { recursive: true });
-  writeFileSync(join(root, "launched.json"), JSON.stringify({ dir: build.dir, branch: build.branch, commit: build.commit }));
+  try {
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, "launched.json"), JSON.stringify({ dir: build.dir, branch: build.branch, commit: build.commit }));
+  } catch (err) {
+    console.warn(`[nimis] Couldn't record the launch of ${build.dir}: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 /** The slot to build into: not the running app's, and not the last one launched, if there's a choice. */
@@ -257,7 +262,16 @@ export function lockRunFolder(root: string): () => void {
   const lock = join(root, "build.lock");
   for (;;) {
     try {
-      writeFileSync(lock, String(process.pid), { flag: "wx" });
+      const fd = openSync(lock, "wx");
+      try {
+        writeSync(fd, String(process.pid));
+      } catch (err) {
+        // On a full disk, say. Left empty, it would look taken from then on.
+        rmSync(lock, { force: true });
+        throw err;
+      } finally {
+        closeSync(fd);
+      }
       return () => rmSync(lock, { force: true });
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
@@ -538,6 +552,21 @@ export function confirmStarted(dir: string): void {
       // Going back later is safe; not starting because of this wouldn't be.
       console.warn(`[nimis] Couldn't note that this version started: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+}
+
+/**
+ * Records that `app` started (see writePidFile). Whether to go on and resume the threads: without the
+ * record (on a full disk, say) an app works all the same, except that `npm run relaunch` can't ask it
+ * to quit. Not one a launcher is `watching`, which takes it for a build that doesn't start and replaces it.
+ */
+export function recordStarted(root: string, app: RunningApp, watching: boolean): boolean {
+  try {
+    writePidFile(root, app);
+    return true;
+  } catch (err) {
+    console.warn(`[nimis] Couldn't record that Nimis started: ${err instanceof Error ? err.message : String(err)}`);
+    return !watching;
   }
 }
 
