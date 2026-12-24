@@ -2172,6 +2172,37 @@ it.each([true, false])("transfers an active assignment and stops the same remote
   expect(x.state().jobs).toHaveLength(1);
 });
 
+it("gives an agent the latest results of its paired work, and the older ones by ID", async () => {
+  const { a, b, x, y, sessions } = await setup();
+  const { lead, call } = await pairedLead(a, sessions);
+  const id = x.submit(lead.id, { action: "start", device: y.state().id, project: b.project.id, text: "work", reason: "only there", request: randomUUID() });
+  const job = x["data"].jobs[0];
+  await x.poll();
+  await waitFor(() => b.backend.listThreads().some(t => t.status === "idle"), "the paired work");
+  await x.poll();
+  expect(job.closed).toBe(true);
+  // Assigned after it, but finished before it, some of them in a version that didn't record when.
+  const earlier = Array.from({ length: 14 }, (_, i) => ({ ...job, id: randomUUID(), closedAt: i < 7 ? undefined : i, result: `Result ${i}. ${"x".repeat(2000)}` }));
+  const open = { ...job, id: randomUUID(), closed: undefined, closedAt: undefined, result: "So far." };
+  const others = { ...job, id: randomUUID(), owner: "someone else", result: "Not yours." };
+  x["data"].jobs.push(...earlier, open, others);
+  const { text } = await call("desktop_work", {});
+  const { jobs } = JSON.parse(text) as { jobs: Record<string, unknown>[] };
+  expect(jobs.map(j => j.id)).toEqual([id, ...earlier.map(j => j.id), open.id]);
+  expect(jobs.filter(j => j.result).map(j => j.id)).toEqual([id, ...earlier.slice(5).map(j => j.id), open.id]);
+  expect(jobs[1]).toEqual({ id: earlier[0].id, device: job.device, title: job.title, thread: job.thread, status: "idle", closed: true });
+  expect(JSON.stringify(jobs[1]).length).toBeLessThan(300);
+  // Any one in full, also once its computer is unlinked. That closes the open one, which has no result to show.
+  open.result = "";
+  await x.ui({ op: "revoke", trustId: x.state().trustId! });
+  const one = async (id: string) => JSON.parse((await call("desktop_work", { id })).text).jobs;
+  expect(await one(earlier[0].id)).toEqual([expect.objectContaining({ id: earlier[0].id, result: earlier[0].result, reason: job.reason })]);
+  for (const id of [randomUUID(), others.id]) expect((await call("desktop_work", { id })).text).toMatch(/No assignment of yours/);
+  expect(JSON.parse((await call("desktop_work", {})).text).jobs.filter((j: { result?: string }) => j.result)).toHaveLength(10);
+  // The window still lists everything.
+  expect(x.state().jobs.filter(j => j.result)).toHaveLength(16);
+});
+
 it("answers paired approvals only where the owning desktop takes them, never the assistant's", async () => {
   const { a, b, x, sessions, remote, hold } = await setup();
   const { lead, call } = await pairedLead(a, sessions);

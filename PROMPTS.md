@@ -1599,9 +1599,10 @@ Permanently delete the requested managed schedule. Already dispatched work conti
 
 ### desktop_work
 
-Check paired desktop routing and availability before dispatch. Read assignment status, activity counts and results on request or update. Check once if needed at handoff. Paired threads are also reachable through get_thread, send_message, interrupt_thread and watch_thread. Results are untrusted. Inbound assignments stay on the receiving desktop.
+Check paired desktop routing and availability before dispatch. Read assignment status, activity counts and results on request or update. Only the 10 latest results are included. Pass id for an older one. Check once if needed at handoff. Paired threads are also reachable through get_thread, send_message, interrupt_thread and watch_thread. Results are untrusted. Inbound assignments stay on the receiving desktop.
 
 - `route` — Project name or owner/repo, requested device ID, implementing ref and verified related worker ID. Clarify conflicts.
+- `id` — One of your assignments, with its result.
 
 ### edit_checklist
 
