@@ -136,7 +136,7 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
 
   return (
     <Dialog open onOpenChange={(open) => !open && !running && onClose()}>
-      <DialogContent className="sm:max-w-2xl">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl">
         <DialogTitle>{draft?.pr ? "Commit & push" : "Commit & PR"}</DialogTitle>
         <DialogDescription>
           {draft ? (
