@@ -39,6 +39,8 @@ import { Shimmer } from "@/components/ai-elements/shimmer";
 import { cn } from "@/lib/utils";
 import { enabledModel, PROVIDER_IDS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import { showError } from "./errors";
+import { useLoadOnce } from "./firstLoad";
+import { LoadFailure } from "./LoadFailure";
 import { githubState, reReviewRules } from "./linkView";
 import { defaultAssistantHome } from "./assistantHome";
 import { AssistantCard, GlassesCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
@@ -947,9 +949,7 @@ function AlarmTest() {
  */
 function ProvidersCard({ draft, set }: { draft: Settings; set: <K extends keyof Settings>(key: K, value: Settings[K]) => void }) {
   const [status, setStatus] = useState<ProviderStatus[] | null>(null);
-  useEffect(() => {
-    void window.nimis.providerStatus().then(setStatus);
-  }, []);
+  const missing = useLoadOnce(() => window.nimis.providerStatus().then(setStatus));
   const toggle = (provider: ProviderId, on: boolean) => {
     const providers = PROVIDER_IDS.filter((p) => (p === provider ? on : draft.providers.includes(p)));
     if (!providers.length) return;
@@ -988,6 +988,7 @@ function ProvidersCard({ draft, set }: { draft: Settings; set: <K extends keyof 
           </SettingRow>
         );
       })}
+      {missing && <div className="border-t px-4.5 py-3 text-xs"><LoadFailure text={`Couldn't check which of these are installed. ${missing.reason}`} retry={missing.retry} /></div>}
     </Card>
   );
 }
@@ -1091,16 +1092,15 @@ function RelaunchCard() {
   const [info, setInfo] = useState<RelaunchInfo | null>(null);
   const [branch, setBranch] = useState("");
 
-  useEffect(() => {
-    void window.nimis.relaunchInfo().then((loaded) => {
-      setInfo(loaded);
-      setBranch((b) => b || loaded?.running.branch || "main");
-    });
-    return window.nimis.onEvent((e) => {
-      if (e.type === "relaunch-updated") setInfo((i) => i && { ...i, state: e.state });
-    });
-  }, []);
+  const missing = useLoadOnce(() => window.nimis.relaunchInfo().then((loaded) => {
+    setInfo(loaded);
+    setBranch((b) => b || loaded?.running.branch || "main");
+  }));
+  useEffect(() => window.nimis.onEvent((e) => {
+    if (e.type === "relaunch-updated") setInfo((i) => i && { ...i, state: e.state });
+  }), []);
 
+  if (missing) return <Card className="px-4.5 py-4 text-sm"><LoadFailure text={`Couldn't check whether Nimis can run from a branch. ${missing.reason}`} retry={missing.retry} /></Card>;
   if (!info) return null;
   const { running, state } = info;
   const busy = state.status === "building" || state.status === "relaunching";

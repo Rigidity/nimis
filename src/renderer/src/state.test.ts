@@ -5,7 +5,9 @@ import { showError } from "./errors";
 import { drafts } from "./drafts";
 import { loadHostPlatform } from "./hostPlatform";
 import { localWindow } from "./localWindow";
-import { useAssistantTracking, useBackendState, useDashboard, useLiveTasks, useThreadEvents, useThreadQueue } from "./state";
+import { useBrowserPanel } from "./BrowserPanel";
+import { useSideChat } from "./SideChat";
+import { useAssistantTracking, useBackendState, useDashboard, useLiveTasks, useThreadEvents, useQueueLoad } from "./state";
 
 // Mount once and inspect state again after promise jobs drain. The actual
 // subscription, event handlers, snapshot reads and pruning run unchanged.
@@ -76,7 +78,9 @@ function mount() {
     getAssistantTracking: vi.fn(async (): Promise<unknown> => ({ checklist: [], paired: [] })),
     getEvents: vi.fn(async (): Promise<unknown> => ({ version: "a", events: [] })),
     toolOutput: vi.fn(async (): Promise<unknown> => "output"),
-    getSettings: async () => ({}),
+    getSettings: vi.fn(async (): Promise<unknown> => ({})),
+    sideChat: vi.fn(async (): Promise<unknown> => []),
+    getBrowser: vi.fn(async (): Promise<unknown> => null),
     updateProject: async () => {},
     reorderProjects: vi.fn(async () => {}),
     reorderThreads: vi.fn(async () => {}),
@@ -86,7 +90,7 @@ function mount() {
   vi.stubGlobal("window", { nimis: api });
   function render() {
     hooks.index = hooks.effect = 0;
-    const state = { ...useBackendState(), queue: useThreadQueue("t"), live: useLiveTasks("t"), assistant: useAssistantTracking("t"), dashboard: useDashboard(), timeline: useThreadEvents("t", showError, page.collapseToolCalls) };
+    const state = { ...useBackendState(), ...useQueueLoad("t"), side: useSideChat("t"), browser: useBrowserPanel("t"), live: useLiveTasks("t"), assistant: useAssistantTracking("t"), dashboard: useDashboard(), timeline: useThreadEvents("t", showError, page.collapseToolCalls) };
     hooks.mounted = true;
     return state;
   }
@@ -119,6 +123,64 @@ it("says why a thread's history is missing, and offers to try again unless it al
   expect(render().timeline).toMatchObject({ missing: "offline", retry: undefined });
   await drain();
   expect(render().timeline).toMatchObject({ events: [event], missing: null });
+  expect(showError).not.toHaveBeenCalled();
+});
+
+it("says in place why the lists or settings couldn't be loaded, tries again, and toasts only once they're there", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
+  const { api, render, emit } = mount();
+  api.listThreads.mockRejectedValue(new Error("busy"));
+  api.getSettings.mockRejectedValue(new Error("locked"));
+  render();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(render()).toMatchObject({ loaded: false, listsMissing: { reason: "busy" }, settings: null, settingsMissing: { reason: "locked" } });
+
+  // By itself, and when asked: the button waits for the answer.
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(api.listThreads).toHaveBeenCalledTimes(2);
+  api.listThreads.mockResolvedValueOnce([{ id: "t" }]);
+  render().listsMissing!.retry!();
+  expect(render().listsMissing).toEqual({ reason: "busy", retry: undefined });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(render()).toMatchObject({ loaded: true, threads: [{ id: "t" }], listsMissing: null, settingsMissing: { reason: "locked", retry: expect.any(Function) } });
+  api.getSettings.mockResolvedValueOnce({ jiraSite: "x" });
+  api.listThreads.mockResolvedValueOnce([{ id: "t" }]);
+  render().settingsMissing!.retry!();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(render()).toMatchObject({ settings: { jiraSite: "x" }, settingsMissing: null });
+  expect(showError).not.toHaveBeenCalled();
+
+  // Both are on screen now, so a failed refresh leaves them there, and isn't repeated.
+  const asked = api.listThreads.mock.calls.length;
+  emit({ type: "resync" });
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(render()).toMatchObject({ threads: [{ id: "t" }], listsMissing: null, settings: { jiraSite: "x" }, settingsMissing: null });
+  expect(api.listThreads).toHaveBeenCalledTimes(asked + 1);
+  expect(vi.mocked(showError).mock.calls.map(([err]) => (err as Error).message).sort()).toEqual(["busy", "locked"]);
+});
+
+it("says why a thread's queue, side chat and page couldn't be loaded, until they are", async () => {
+  const { api, render, emit } = mount();
+  for (const read of [api.getQueue, api.sideChat, api.getBrowser]) read.mockRejectedValueOnce(new Error("busy")).mockRejectedValueOnce(new Error("still busy"));
+  render();
+  await drain();
+  expect(render()).toMatchObject({ queue: null, missing: { reason: "busy" }, side: { exchanges: [], missing: { reason: "busy" } }, browser: { state: null, known: false, missing: { reason: "busy" } } });
+  const parts = () => { const { missing, side, browser } = render(); return [missing, side.missing, browser.missing]; };
+  for (const part of parts()) part!.retry!();
+  expect(parts()).toEqual(Array(3).fill({ reason: "busy", retry: undefined }));
+  await drain();
+  expect(parts()).toMatchObject(Array(3).fill({ reason: "still busy", retry: expect.any(Function) }));
+
+  // An update can bring them before the user tries again. Part of a side chat isn't all of it.
+  const exchange = { question: "Why?", answer: "Because.", status: "done", activity: null, error: null };
+  emit({ type: "side-chat-updated", threadId: "t", from: 1, exchanges: [exchange] });
+  expect(render().side).toMatchObject({ exchanges: [], missing: { reason: "still busy" } });
+  emit({ type: "side-chat-updated", threadId: "t", exchanges: [exchange] });
+  emit({ type: "queue-updated", queue: { threadId: "t", items: [] } });
+  emit({ type: "browser-updated", threadId: "t", state: { url: "http://localhost/" } });
+  expect(parts()).toEqual([null, null, null]);
+  expect(render()).toMatchObject({ queue: { items: [] }, side: { exchanges: [exchange] }, browser: { known: true, state: { url: "http://localhost/" } } });
   expect(showError).not.toHaveBeenCalled();
 });
 
@@ -474,18 +536,18 @@ it("confirms a successful creation when an intervening list was too early to inc
 
 it("skips pruning incomplete membership and ignores superseded failures", async () => {
   const { api, render, emit } = mount();
-  const error = new Error("offline");
-  api.listThreads.mockRejectedValueOnce(error);
+  api.listThreads.mockRejectedValueOnce(new Error("offline"));
   render();
   await drain();
-  expect(showError).toHaveBeenCalledExactlyOnceWith(error);
+  expect(render().listsMissing?.reason).toBe("offline");
   expect(drafts.prune).not.toHaveBeenCalled();
   api.listProjects.mockRejectedValueOnce(new Error("superseded"));
   emit({ type: "resync" });
   api.listProjects.mockResolvedValueOnce([{ id: "p" }]);
   emit({ type: "resync" });
   await drain();
-  expect(showError).toHaveBeenCalledTimes(1);
+  expect(render().listsMissing).toBeNull();
+  expect(showError).not.toHaveBeenCalled();
   expect(drafts.prune).toHaveBeenCalledExactlyOnceWith(new Set(), new Set(["p"]));
 });
 
@@ -506,25 +568,25 @@ it("does not invite a second send if creation succeeded but confirmation failed"
 
 it("withholds automatic speech and metadata permissions until fresh settings arrive", async () => {
   const { api, render, emit } = mount();
-  api.getSettings = async () => ({ readAloud: true, alertPreview: true });
+  api.getSettings.mockImplementation(async () => ({ readAloud: true, alertPreview: true }));
   render();
   await drain();
   expect(render().attentionSettings?.readAloud).toBe(true);
-  api.getSettings = () => delayed<object>().promise;
+  api.getSettings.mockImplementation(() => delayed<object>().promise);
   emit({ type: "settings-changed", hidePreview: true });
   await drain();
   expect(render().attentionSettings).toMatchObject({ readAloud: true, alertPreview: false });
   emit({ type: "events-disconnected" });
   expect(render().attentionSettings).toBeNull();
   const fresh = delayed<object>();
-  api.getSettings = () => fresh.promise;
+  api.getSettings.mockImplementation(() => fresh.promise);
   emit({ type: "resync" });
   await drain();
   expect(render().attentionSettings).toBeNull();
   fresh.resolve({ readAloud: true, alertPreview: false });
   await drain();
   expect(render().attentionSettings?.alertPreview).toBe(false);
-  api.getSettings = () => delayed<object>().promise;
+  api.getSettings.mockImplementation(() => delayed<object>().promise);
   emit({ type: "settings-changed", attention: { attentionMode: "normal", routineUpdates: { b: "silent" } } });
   await drain();
   const eligible = (assistantId: string) => autoReadAllowed(render().attentionSettings,

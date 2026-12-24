@@ -124,7 +124,7 @@ export function App() {
   const [editingLengths, setEditingLengths] = useState(false);
   const editLengths = useCallback(() => setEditingLengths(true), []);
   const layout = useLayout();
-  const { refreshUsage, loaded, projects: savedProjects, threads: savedThreads, approvals, titling, compacting, tasks, settings, attentionSettings, loadRemoteImages, usage, templates, templatesLoaded, retryTemplates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread } = useBackendState();
+  const { refreshUsage, loaded, listsMissing, settingsMissing, projects: savedProjects, threads: savedThreads, approvals, titling, compacting, tasks, settings, attentionSettings, loadRemoteImages, usage, templates, templatesLoaded, retryTemplates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread } = useBackendState();
   // Everything below lists the assistants in the order the user dragged them into. It's only for show:
   // the default one is marked on its home, never the first (see defaultAssistantHome).
   const assistantOrder = layout.orders[ASSISTANT_ORDER];
@@ -301,6 +301,7 @@ export function App() {
   const atDashboard = view.kind === "dashboard" || (view.kind === "empty" && !narrow);
   /** Nothing to show there yet: how to start is more use. */
   const welcome = atDashboard && loaded && threads.length === 0;
+  const listsFailure = listsMissing && <LoadFailure text={`Couldn't load your projects and threads. ${listsMissing.reason}`} retry={listsMissing.retry} />;
   const openTemplateSettings = () => setView({ kind: "settings", section: "templates" });
   // Stable: ThreadView is memoized.
   const openStorageSettings = useCallback(() => setView({ kind: "settings", section: "disk" }), []);
@@ -485,6 +486,8 @@ export function App() {
         <PrivateThreads />
         {!searching && threads.some(t => !t.assistant && !t.settledAt) && <RenameOpenThreadsButton />}
 
+        {/* Where they'd be listed, unless the dashboard beside this says so. */}
+        {!atDashboard && !searching && listsFailure && <div className="px-4 py-2 text-xs">{listsFailure}</div>}
         <nav
           ref={threadList}
           // Hidden rather than unmounted while searching, so the folds and drags in it are kept.
@@ -553,7 +556,13 @@ export function App() {
         {/* Not while a reload is about to bring back a thread: that isn't a look at the dashboard. */}
         {atDashboard && !welcome && !reopen && (
           <DashboardPage projects={allProjects} threads={threads} waiting={waiting} tasks={tasks} settings={settings} loadRemoteImages={loadRemoteImages}
-            loaded={loaded} visit={view.kind === "dashboard" ? view.visit : undefined} linked={peers.length ? linkedCount : null} onOpen={openFromDashboard} />
+            loaded={loaded} failure={listsFailure} visit={view.kind === "dashboard" ? view.visit : undefined} linked={peers.length ? linkedCount : null} onOpen={openFromDashboard} />
+        )}
+        {atDashboard && reopen && listsFailure && <div className="m-auto p-5 text-sm">{listsFailure}</div>}
+        {!settings && (view.kind === "new-thread" || view.kind === "project-settings" || view.kind === "schedules" || view.kind === "settings") && (
+          <div className="m-auto p-5 text-sm">
+            {settingsMissing ? <LoadFailure text={`Couldn't load your settings. ${settingsMissing.reason}`} retry={settingsMissing.retry} /> : <p role="status">Loading…</p>}
+          </div>
         )}
         {welcome && (
           <div className="page-card m-auto flex flex-col items-center gap-1.5 p-6 text-center">

@@ -13,6 +13,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import { showError } from "./errors";
+import { useLoadOnce } from "./firstLoad";
+import { LoadFailure } from "./LoadFailure";
 import { keepRequest, keptRequest } from "./requestedSession";
 import { timeAgoPhrase } from "./time";
 import { AssistantBrowserProfileRow } from "./AssistantBrowserProfileRow";
@@ -344,7 +346,7 @@ function phoneAddress(state: RemoteAccessState, path: string): { address: string
 /**
  * A remote access token that can only ask the assistant (the voice shortcut's or the glasses'): make,
  * replace or turn it off. The token just made is shown this once, until it's turned off or replaced
- * (from another window, say), with `setup` saying where it goes. Nothing shows without remote access here.
+ * (from another window, say), with `setup` saying where it goes. Until remote access's state has loaded, nothing shows but why it couldn't.
  */
 function RemoteTokenCard({ kind, title, intro, details, warning, tokenLabel, setup, children }: {
   kind: "voice" | "glasses";
@@ -361,13 +363,11 @@ function RemoteTokenCard({ kind, title, intro, details, warning, tokenLabel, set
   const [made, setMade] = useState<{ token: string; createdAt: number } | null>(null);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    window.nimis.getRemoteAccess().then(setState, () => {});
-    return window.nimis.onEvent((e) => {
-      if (e.type === "remote-access-updated") setState(e.state);
-    });
-  }, []);
-  if (!state) return null;
+  const missing = useLoadOnce(() => window.nimis.getRemoteAccess().then(setState));
+  useEffect(() => window.nimis.onEvent((e) => {
+    if (e.type === "remote-access-updated") setState(e.state);
+  }), []);
+  if (!state) return missing && <Card className="px-4.5 py-4 text-sm"><LoadFailure text={`Couldn't load ${kind === "voice" ? "the voice shortcut" : "the glasses connection"}. ${missing.reason}`} retry={missing.retry} /></Card>;
 
   const calls = kind === "voice"
     ? { create: () => window.nimis.createVoiceToken(), revoke: () => window.nimis.revokeVoiceToken() }

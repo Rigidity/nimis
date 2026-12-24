@@ -12,6 +12,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { parseChatBlocks } from "@/lib/markdownPlugins";
 import { drafts, sideDraftKey, useDraft } from "./drafts";
 import { showError } from "./errors";
+import { type Missing, useFirstLoad } from "./firstLoad";
+import { LoadFailure } from "./LoadFailure";
 import { RESPONSE_COMPONENTS } from "./Links";
 import { TextWithRefs } from "./MessageRefs";
 import { touchScreen } from "./narrow";
@@ -30,22 +32,42 @@ export function withUpdate(chat: SideChatState, { from, exchanges, ended }: Side
   return chat.exchanges.length < from ? chat : { exchanges: [...chat.exchanges.slice(0, from), ...exchanges] };
 }
 
-function useSideChat(threadId: string) {
+/** The chat so far, kept current. `missing` says why it couldn't be loaded, so that it isn't taken for a new one. */
+export function useSideChat(threadId: string): SideChatState & { missing: Missing | null } {
   const [chat, setChat] = useState<SideChatState>({ exchanges: [] });
+  const { missing, first } = useFirstLoad();
   useEffect(() => {
     let latest = 0;
+    let had = false;
+    const got = () => {
+      had = true;
+      first.clear();
+    };
     const load = () => {
       const mine = ++latest;
       window.nimis.sideChat(threadId).then(
-        (exchanges) => mine === latest && setChat({ exchanges }),
-        (err) => mine === latest && showError(err),
+        (exchanges) => {
+          if (mine !== latest) return;
+          setChat({ exchanges });
+          got();
+        },
+        (err) => {
+          if (mine !== latest) return;
+          if (had) showError(err);
+          else first.failed(err);
+        },
       );
     };
+    first.clear();
+    first.load = load;
     const off = window.nimis.onEvent((e) => {
       if (e.type === "resync") load();
       if (e.type !== "side-chat-updated" || e.threadId !== threadId) return;
       // A whole chat is newer than whatever is being loaded.
-      if (!e.from) latest++;
+      if (!e.from) {
+        latest++;
+        got();
+      }
       setChat((c) => withUpdate(c, e));
     });
     load();
@@ -54,7 +76,7 @@ function useSideChat(threadId: string) {
       off();
     };
   }, [threadId]);
-  return chat;
+  return { ...chat, missing };
 }
 
 export function SideChatPanel({ threadId, agent, tab, focus, onSend, onPlacement, onClose }: {
@@ -70,7 +92,7 @@ export function SideChatPanel({ threadId, agent, tab, focus, onSend, onPlacement
   /** Hides the panel and discards the chat. */
   onClose: () => void;
 }) {
-  const { exchanges, ended } = useSideChat(threadId);
+  const { exchanges, ended, missing } = useSideChat(threadId);
   const [question, setQuestion] = useDraft(sideDraftKey(threadId));
   const [asking, setAsking] = useState(false);
   const composing = useRef(false);
@@ -110,7 +132,11 @@ export function SideChatPanel({ threadId, agent, tab, focus, onSend, onPlacement
             <PlacementButtons tab={tab} name="side chat" hide="Close" onPlacement={onPlacement} onHide={onClose} />
           </span>
         </div>
-        {exchanges.length === 0 ? (
+        {missing ? (
+          <div className="flex min-h-0 flex-1 flex-col justify-center p-6 text-sm">
+            <LoadFailure text={`Couldn't load this side chat. ${missing.reason}`} retry={missing.retry} />
+          </div>
+        ) : exchanges.length === 0 ? (
           <PanelNotice icon={<MessageCircleQuestion />} title="Ask about this thread" className="min-h-0 flex-1 p-6">
             <span className="max-w-72">{ended ?? `${agent} answers from the conversation so far, even mid-turn. Nothing here is added to the thread, and closing this discards it.`}</span>
           </PanelNotice>

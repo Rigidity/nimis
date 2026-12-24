@@ -22,7 +22,9 @@ import {
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { PanelButton, PanelNotice, PlacementButtons, SidePanel } from "./SidePanel";
+import { type Missing, useFirstLoad } from "./firstLoad";
 import { viaHttp } from "./httpBridge";
+import { LoadFailure } from "./LoadFailure";
 
 /**
  * Whether the user opened (true) or hid (false) each thread's panel, kept while the app runs so
@@ -39,6 +41,7 @@ export function useBrowserPanel(threadId: string) {
   const [state, setState] = useState<BrowserState | null>(null);
   /** Whether the backend has said whether the thread has a page yet. */
   const [known, setKnown] = useState(false);
+  const { missing, first } = useFirstLoad();
   const [choice, setChoice] = useState(() => panelChoice.get(threadId));
   const setOpen = (value: boolean) => {
     panelChoice.set(threadId, value);
@@ -61,8 +64,13 @@ export function useBrowserPanel(threadId: string) {
         hadPage = s !== null;
         setState(s);
         setKnown(true);
+        first.clear();
+      }, (err) => {
+        // Once something is known, a later update brings what this missed.
+        if (mine === loads && !loaded && !live) first.failed(err);
       });
     };
+    first.load = load;
     const off = window.nimis.onEvent((e) => {
       // Events may have been missed while a paired device was disconnected.
       if (e.type === "resync") return load();
@@ -77,12 +85,13 @@ export function useBrowserPanel(threadId: string) {
       hadPage = e.state !== null;
       setState(e.state);
       setKnown(true);
+      first.clear();
     });
     load();
     return off;
   }, [threadId]);
 
-  return { state, known, open: choice ?? state !== null, setOpen };
+  return { state, known, missing, open: choice ?? state !== null, setOpen };
 }
 
 /** The viewports the panel offers; the agent can set any width. */
@@ -171,6 +180,7 @@ function ScaledFrame({
 export function BrowserPanel({
   threadId,
   state,
+  missing,
   tab,
   onPlacement,
   onHide,
@@ -178,6 +188,8 @@ export function BrowserPanel({
 }: {
   threadId: string;
   state: BrowserState | null;
+  /** Why it isn't known whether the thread has a page. */
+  missing: Missing | null;
   /** Whether it fills a tab of its own rather than sitting beside the chat. */
   tab: boolean;
   /** Moves it beside the chat or into a tab; absent where it can only be a tab (a phone). */
@@ -337,6 +349,10 @@ export function BrowserPanel({
             <Button size="sm" variant="outline" className="mt-2" onClick={() => void navigate({ kind: "reload" })}>
               Try again
             </Button>
+          </PanelNotice>
+        ) : missing ? (
+          <PanelNotice className={NOTICE} icon={<TriangleAlert className="text-warning" />} title="Couldn't load this thread's page">
+            <LoadFailure text={missing.reason} retry={missing.retry} />
           </PanelNotice>
         ) : !state || !url ? (
           <PanelNotice className={NOTICE} icon={<Globe />} title="No page open">

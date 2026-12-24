@@ -10,6 +10,7 @@ import { eventsConnected, viaHttp } from "./httpBridge";
 import { RefreshFailure } from "./settingsDraft";
 import { errorText, showError } from "./errors";
 import { drafts } from "./drafts";
+import { type Missing, useFirstLoad } from "./firstLoad";
 import { loadHostPlatform } from "./hostPlatform";
 import { localWindow } from "./localWindow";
 
@@ -120,10 +121,12 @@ export function useBackendState() {
   /** Whether the lists have all loaded once, so an empty one means there's nothing rather than nothing yet. */
   const [loaded, setLoaded] = useState(false);
   const hasLoaded = useRef(false);
+  const { missing: listsMissing, first: firstLists } = useFirstLoad();
   const checkLoaded = () => {
     if ([projectSync, threadSync, approvalSync, taskSync].every((sync) => sync.ready)) {
       hasLoaded.current = true;
       setLoaded(true);
+      firstLists.clear();
     }
   };
   // A create response can trail its deletion. Thread IDs are never reused.
@@ -151,7 +154,7 @@ export function useBackendState() {
   };
   const loadProjects = () => projectSync.load(window.nimis.listProjects(), listed);
   const loadThreads = () => threadSync.load(window.nimis.listThreads(), listed);
-  const loadProjectsAndThreads = (onError: (err: unknown) => void = showError) => {
+  const loadProjectsAndThreads = (onError: (err: unknown) => void) => {
     prunePending.current = true;
     void loadProjects().catch(onError);
     void loadThreads().catch(onError);
@@ -163,6 +166,8 @@ export function useBackendState() {
   const [approvals, approvalSync] = useSnapshot<ApprovalRequest[]>([]);
   const [privacyReady, setPrivacyReady] = useState(false);
   const [settings, setSettings] = useState<Settings | null>(null);
+  const hasSettings = useRef(false);
+  const { missing: settingsMissing, first: firstSettings } = useFirstLoad();
   // A refresh may arrive before a write returns. Keep the draft until a
   // snapshot requested after that write is actually applied.
   const revision = useRef(0);
@@ -172,7 +177,9 @@ export function useBackendState() {
     const connected = eventsConnected();
     const result = window.nimis.getSettings().then(latest => {
       if (request === revision.current) {
+        hasSettings.current = true;
         setSettings(latest);
+        firstSettings.clear();
         setPrivacyReady(connected && eventsConnected());
       }
       return latest;
@@ -228,17 +235,20 @@ export function useBackendState() {
   useEffect(() => {
     const api = window.nimis;
     let again: ReturnType<typeof setTimeout> | undefined;
-    /** The page waits for these lists, so until they've loaded once it keeps trying. */
-    const listFailed = (err: unknown) => {
-      showError(err);
+    /** Pages wait for the lists and the settings, so until each has loaded once they say why and it keeps trying. */
+    const failed = (first: typeof firstLists, had: { current: boolean }) => (err: unknown) => {
+      if (had.current) return showError(err);
+      first.failed(err);
       clearTimeout(again);
-      if (!hasLoaded.current) again = setTimeout(load, 5000);
+      again = setTimeout(load, 5000);
     };
+    const listFailed = failed(firstLists, hasLoaded);
+    const settingsFailed = failed(firstSettings, hasSettings);
     const load = () => {
       clearTimeout(again);
       loadProjectsAndThreads(listFailed);
       void approvalSync.load(api.pendingApprovals(), checkLoaded).catch(listFailed);
-      void loadSettings().catch(showError);
+      void loadSettings().catch(settingsFailed);
       void loadHostPlatform().catch(showError);
       void loadTemplates().catch(showError);
       void usageSync.load(api.getUsage()).catch(showError);
@@ -250,11 +260,12 @@ export function useBackendState() {
         return counts;
       }), checkLoaded).catch(listFailed);
     };
+    firstLists.load = firstSettings.load = load;
     load();
     const unsubscribe = api.onEvent((e) => {
       switch (e.type) {
         case "events-connected":
-          void loadSettings().catch(showError);
+          void loadSettings().catch(settingsFailed);
           break;
         case "events-disconnected":
           setPrivacyReady(false);
@@ -264,7 +275,7 @@ export function useBackendState() {
           load();
           break;
         case "projects-changed":
-          loadProjectsAndThreads();
+          loadProjectsAndThreads(listFailed);
           break;
         case "project-collapse-changed":
           projectSync.change((ps) => ps.map((p) => p.id === e.projectId ? { ...p, collapsed: e.collapsed } : p));
@@ -331,7 +342,7 @@ export function useBackendState() {
           if (e.attention || e.hidePreview) setSettings(current => current && {
             ...current, ...e.attention, ...(e.hidePreview && { alertPreview: false }),
           });
-          void loadSettings().catch(showError);
+          void loadSettings().catch(settingsFailed);
           break;
         case "themes-changed":
           break; // Handled by appearance.ts, outside React.
@@ -409,7 +420,7 @@ export function useBackendState() {
   };
 
   const refreshUsage = () => void usageSync.load(window.nimis.getUsage()).catch(showError);
-  return { refreshUsage, loaded, projects, threads, approvals, titling, compacting, tasks, settings, attentionSettings: privacyReady ? settings : null, loadRemoteImages: privacyReady && !!settings?.loadRemoteImages, usage, templates, templatesLoaded: templateStatus === "loaded", retryTemplates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread, reorderProjects, reorderThreads };
+  return { refreshUsage, loaded, listsMissing, settingsMissing, projects, threads, approvals, titling, compacting, tasks, settings, attentionSettings: privacyReady ? settings : null, loadRemoteImages: privacyReady && !!settings?.loadRemoteImages, usage, templates, templatesLoaded: templateStatus === "loaded", retryTemplates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread, reorderProjects, reorderThreads };
 }
 
 /** Fetches a tool call's output that the thread's timeline left out, and puts it there. Rejects if it can't. */
@@ -488,23 +499,40 @@ function toggled(ids: ReadonlySet<string>, id: string, on: boolean): ReadonlySet
   return next;
 }
 
-/** A thread's queued messages, loaded once and then kept current from queue-updated events. */
-export function useThreadQueue(threadId: string): ThreadQueue | null {
+/**
+ * A thread's queued messages, loaded once and then kept current from queue-updated events. `missing` says
+ * why there's none yet. QueuePanel shows that, so the thread's other parts needn't.
+ */
+export function useQueueLoad(threadId: string): { queue: ThreadQueue | null; missing: Missing | null } {
   const [queue, setQueue] = useState<ThreadQueue | null>(null);
+  const { missing, first } = useFirstLoad();
   useEffect(() => {
     setQueue(null);
+    first.clear();
+    /** Whether it has loaded, or an update brought all of it. */
+    let had = false;
+    const got = () => {
+      had = true;
+      first.clear();
+    };
     const sync = snapshot<ThreadQueue | null>(null, setQueue);
-    const load = () => void sync.load(window.nimis.getQueue(threadId)).catch(showError);
+    const load = () => void sync.load(window.nimis.getQueue(threadId), got).catch((err) => (had ? showError(err) : first.failed(err)));
+    first.load = load;
     const off = window.nimis.onEvent((e) => {
       if (e.type === "resync") return load();
       if (e.type === "thread-deleted" && e.threadId === threadId) sync.change(() => null);
-      if (e.type === "queue-updated" && e.queue.threadId === threadId) sync.change(() => e.queue);
+      if (e.type === "queue-updated" && e.queue.threadId === threadId) {
+        sync.change(() => e.queue);
+        got();
+      }
     });
     load();
     return () => { sync.cancel(); off(); };
   }, [threadId]);
-  return queue;
+  return { queue, missing };
 }
+
+export const useThreadQueue = (threadId: string): ThreadQueue | null => useQueueLoad(threadId).queue;
 
 /** An assistant's checklist and its watches on linked Macs, read again as they change. */
 export function useAssistantTracking(threadId: string): AssistantTracking | null {

@@ -653,6 +653,7 @@ export const ThreadView = memo(function ThreadView({
             <BrowserPanel
               threadId={thread.id}
               state={browser.state}
+              missing={browser.missing}
               tab={panels.shown === "browser"}
               onPlacement={narrow ? undefined : (inTab) => place("browser", inTab)}
               onHide={() => showBrowser(false)}
