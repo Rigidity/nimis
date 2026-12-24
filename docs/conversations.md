@@ -2,6 +2,28 @@
 
 Ways to start or continue a conversation beyond an ordinary project thread.
 
+## Importing a Claude Code session
+
+To carry on in Nimis with a session you started in a terminal, open **+** next to its project and choose **Import a Claude Code session…** under the message box. The list has the sessions `claude --resume` offers for the project's folder and for each of the repository's worktrees, whoever made them. Search by title or branch and pick one. It becomes a thread with the session's messages and tool calls in its timeline, and your next message continues from there. Listing and importing start no turn, so they cost nothing.
+
+**The original stays as it is.** The thread continues in a copy that Nimis makes among Claude Code's own sessions, named with “(Nimis)” at the end. Nimis never writes to, moves or deletes the original. A session that's still open in a terminal is marked and can be imported too. The terminal and the thread then go separate ways, and neither sees what the other adds. They do work in the same folder, so finish in one before you start in the other.
+
+**It works where the session did.** The thread runs in the project's folder or the worktree the session was started in, without a worktree of its own, so deleting the thread never deletes that folder. While it's there, Nimis won't remove a worktree of its own that the thread works in. If a worktree's folder is gone but Git still lists it, its sessions are shown but can't be imported until the folder is back. Once Git forgets the worktree, they aren't listed.
+
+Each session can be imported once. Delete its thread to import it again. Sessions that Nimis started aren't listed, including side chats, forks and earlier imports, and neither are ones from scripts and other apps that use the Agent SDK.
+
+**What the thread gets:**
+
+- The project's default permission mode and effort, never the session's. It keeps the model that wrote the last reply if Nimis offers it, or else gets your default.
+- The latest 5,000 messages, up to 4 million characters, with very long ones cut. The timeline says when earlier ones were left out. Claude Code still has the whole session, or its summary if it was compacted.
+- No images or subagent chats in the timeline. An image shows as “[image]” and a subagent as its report.
+
+Imported messages are history. Nimis never treats them as instructions or permission from you. It can use them to name the thread, and quotes them, marked as imported, when the thread moves to a new session. [Other threads' agents](agent-tools.md#read-only-mcp-thread-inspection) see the ones you wrote marked `imported`. You can't fork from or roll back to a reply from before the import. Sessions over 256 MB can't be imported.
+
+A session from the folder of a thread you [hid from your other computers](linked-devices.md#hide-threads-from-other-computers) starts hidden too.
+
+You can do this on this computer and from a paired phone. It isn't offered for projects on a [linked desktop](linked-devices.md): import the session there. Agents can't import sessions. Codex sessions can't be imported yet, because a resumed Codex session keeps the tools it was started with and would lack Nimis's.
+
 ## Continuing a thread on the other provider
 
 **More actions → Continue in Codex…** (or **Continue in Claude Code…**), also in the command palette, moves an idle thread to the other provider when both are on in **Settings → General → Providers**. It keeps the same folder, branch and timeline, along with its links, watches, schedules, queue and draft. It works on this computer and on a paired phone.

@@ -212,6 +212,7 @@ import { DesktopView, othersWorking } from "./desktopView";
 import { Desktops } from "./desktops";
 import type { WatchInputs } from "./pairedAgents";
 import type { RelaunchTarget, Relauncher } from "./relaunch";
+import { SessionImports } from "./sessionImport";
 import { type ProcessSystem, type SessionRecord, SessionProcesses, type SweepResult } from "./sessionProcesses";
 import { DevServerWatch, lsofPorts, type PortLister } from "./devServers";
 import { commandOf, coveredInputs, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
@@ -1381,6 +1382,7 @@ export class Backend {
   private turns: TurnSnapshots;
   readonly rollbacks: Rollbacks;
   readonly sideChats: SideChats;
+  readonly imports: SessionImports;
   private scheduler: Scheduler;
   /** Tells the assistant what's new in the user's GitHub repositories (see proactive.ts). */
   readonly assistantUpdater: AssistantUpdater;
@@ -1435,6 +1437,15 @@ export class Backend {
     this.changes = new ChangeTracker(store, emit, options.changesDelayMs);
     this.turns = new TurnSnapshots(store, (id) => (this.store.getThread(id)?.assistant ? null : this.changes.folder(id)), emit, () => this.now());
     this.rollbacks = new Rollbacks(store, this.turns, this.rollbackHost());
+    this.imports = new SessionImports(store, {
+      settings: () => this.getSettings(),
+      defaults: (projectId) => this.newThreadDefaults(projectId),
+      checkFolder: (path) => this.checkProtectedFolder(path),
+      model: (projectId, model) => threadModel({ provider: "claude", model }, this.newThreadDefaults(projectId), undefined, this.getSettings().defaultModel).model,
+      hidden: (path) => this.startsHidden(undefined, this.usedPaths().flatMap((u) => (u.threadId && u.key === diskPathKey(path) ? [u.threadId] : []))),
+      removing: (path) => this.removingFolder(path),
+      imported: (thread) => this.emit({ type: "thread-updated", thread }),
+    });
     this.sideChats = new SideChats(this.sideChatHost());
     for (const provider of PROVIDER_IDS) {
       const usage = store.getValue<PlanUsage>(usageKey(provider));
@@ -8400,8 +8411,15 @@ export class Backend {
     const thread = this.mustThread(threadId);
     const project = this.store.getProject(thread.projectId);
     // A private thread's own worktree is protected only from others.
-    if (removeWorktreeToo && thread.worktreePath && usedByOthers(thread.worktreePath, null, this.protectedPaths(thread.id))) {
-      throw new ThreadKeptError("The worktree is in use.");
+    if (removeWorktreeToo && thread.worktreePath) {
+      if (usedByOthers(thread.worktreePath, null, this.protectedPaths(thread.id))) throw new ThreadKeptError("The worktree is in use.");
+      // An imported session's thread can work in another thread's worktree (see sessionImport.ts).
+      const guests = this.usedPaths().filter((u) => u.threadId);
+      if (usedByOthers(thread.worktreePath, thread, guests)) {
+        // Linked desktops see this too, and mustn't learn of a hidden thread from it.
+        const shown = usedByOthers(thread.worktreePath, thread, guests.filter((u) => !this.store.isHiddenFromComputers(u.threadId!)));
+        throw new ThreadKeptError(shown ? "Another thread works in this worktree. Delete that thread first." : "The worktree is in use.");
+      }
     }
     const worktreePath = removeWorktreeToo && project && thread.worktreePath && existsSync(thread.worktreePath) ? thread.worktreePath : null;
     // A thread waiting to be resumed or set up again stays waiting until the delete is done (the
@@ -8558,6 +8576,13 @@ export class Backend {
     return null;
   }
 
+  /** Whether the worktree at `path`, or one it's inside, is on its way out, with its thread or on its own. */
+  private removingFolder(path: string): boolean {
+    const key = diskPathKey(path);
+    const deleting = [...this.deleting.keys()].flatMap((id) => this.store.getThread(id)?.worktreePath ?? []).map(diskPathKey);
+    return [...this.removingOrphans, ...deleting].some((gone) => key === gone || key.startsWith(gone + sep));
+  }
+
   private protectedPaths(except?: string): UsedPath[] {
     // Git lists the resolved checkout, even when the saved folder is a symlink.
     const keys = new Set(this.store.protectedFolders(except).flatMap(path => [diskPathKey(path), protectedPath(path)]));
@@ -8624,7 +8649,7 @@ export class Backend {
     /** Each worktree once, by its folderKey, for totals. */
     const worktrees = new Map<string, StorageSize>();
     const threadStorage: ThreadStorage[] = threads.map((t) => {
-      // A local thread has no worktree of its own: it runs in its project's folder, which isn't Nimis's to count.
+      // A local thread has no worktree of its own: it runs in its project's folder, or one an imported session was started in, which isn't Nimis's to count.
       const own = t.worktreePath && existsSync(t.worktreePath) ? measured(t.worktreePath) : null;
       if (own) worktrees.set(own.key, own.size);
       const worktree = own?.size ?? null;
