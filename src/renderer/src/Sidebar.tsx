@@ -126,7 +126,11 @@ export function TitleInput({ thread, onDone, className, save }: { save?: (value:
         }
       }}
       onKeyDown={(e) => {
-        if (e.key === "Enter") e.currentTarget.blur();
+        if (e.key === "Enter") {
+          // Finishing puts the focus on the sidebar row, which this same press would then open.
+          e.preventDefault();
+          e.currentTarget.blur();
+        }
         if (e.key === "Escape") {
           cancelled.current = true;
           e.currentTarget.blur();
@@ -207,9 +211,8 @@ function SidebarThreadRow(props: {
   const localTotals = useChangeTotals(thread.id);
   const totals = props.actions.linked ? props.linkedTotals : localTotals;
   const indent = nestedIndent(props.depth);
-  // The keyboard keeps its place after Escape closes the row's menu, and after renaming.
+  // The keyboard keeps its place after the row's menu closes, and after renaming.
   const row = useRef<HTMLButtonElement>(null);
-  const escaped = useRef(false);
   const wasRenaming = useRef(props.renaming);
   useEffect(() => {
     if (wasRenaming.current && !props.renaming && document.activeElement === document.body) row.current?.focus();
@@ -291,14 +294,12 @@ function SidebarThreadRow(props: {
             {props.preview && <span className="line-clamp-2 w-full pl-5.5 text-[11px] leading-snug text-sidebar-foreground/70">{props.preview}</span>}
           </button>
         </ContextMenuTrigger>
-        {/* Only Escape hands the focus back to the row: Rename replaces it with a field that needs the focus. */}
+        {/* The row takes the focus back unless something else has it: Rename replaces the row with a field that needs it. */}
         <ContextMenuContent
           className="w-60"
-          onKeyDown={(e) => void (escaped.current = e.key === "Escape")}
           onCloseAutoFocus={(e) => {
             e.preventDefault();
-            if (escaped.current) row.current?.focus();
-            escaped.current = false;
+            if (document.activeElement === document.body) row.current?.focus();
           }}
         >
           {readOnly ? <ContextMenuItem onSelect={() => props.actions.open(thread.id)}>Open thread</ContextMenuItem> : props.menu}
