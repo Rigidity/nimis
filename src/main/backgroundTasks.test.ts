@@ -631,6 +631,50 @@ describe("resuming threads whose background tasks a restart ended", () => {
     second.backend.shutdown();
   });
 
+  it("isn't resumed if it had been stopped, though Stop left its command running", async () => {
+    const first = await project();
+    const thread = await start(first, "slow work");
+    await waitFor(() => first.statusOf(thread.id) === "running", "the turn");
+    // Claude Code's interrupt spares background commands, unlike the fake agent's.
+    sendSystem(first, { subtype: "task_started", task_id: "dev", tool_use_id: "toolu_dev", description: "Run the dev server", task_type: "local_bash", is_backgrounded: true });
+    await first.backend.interruptThread(thread.id);
+    await waitFor(() => first.statusOf(thread.id) === "idle", "the stop");
+    expect(first.backend.liveTasks()[thread.id]?.taskIds).toEqual(["dev"]);
+    first.backend.shutdown();
+
+    const second = await makeBackend(first.dir);
+    await second.backend.resumeInterrupted();
+    expect(second.runnersCreated()).toBe(0);
+    expect(second.statusOf(thread.id)).toBe("idle");
+    expect(second.backend.getEvents(thread.id).at(-1)!.event).toMatchObject({ kind: "error", text: expect.stringMatching(/had been stopped/) });
+    second.backend.shutdown();
+  });
+
+  it.each([false, true])("isn't resumed if stopped at a background sub-agent's approval, unless it was sent something since (%s)", async (sentSince) => {
+    const first = await project();
+    const thread = await idleThread(first);
+    sendSystem(first, { subtype: "task_started", task_id: "dev", tool_use_id: "toolu_dev", description: "Run the dev server", task_type: "local_bash", is_backgrounded: true });
+    // No turn is running, so the timeline doesn't record the Stop.
+    const asked = new AbortController();
+    void first.backend["requestApproval"](thread.id, "Bash", {}, "toolu_x", undefined, asked.signal, "agent");
+    expect(first.statusOf(thread.id)).toBe("awaiting-approval");
+    await first.backend.interruptThread(thread.id);
+    asked.abort();
+    expect(first.statusOf(thread.id)).toBe("idle");
+    expect(first.store.stoppedSinceMessage(thread.id)).toBe(false);
+    if (sentSince) {
+      first.backend.sendMessage(thread.id, "carry on");
+      await waitFor(() => first.results(thread.id).length === 2, "the next turn");
+    }
+    first.backend.shutdown();
+
+    const second = await makeBackend(first.dir);
+    await second.backend.resumeInterrupted();
+    expect(second.runnersCreated()).toBe(sentSince ? 1 : 0);
+    if (!sentSince) expect(second.backend.getEvents(thread.id).at(-1)!.event).toMatchObject({ kind: "error", text: expect.stringMatching(/had been stopped/) });
+    second.backend.shutdown();
+  });
+
   it("isn't resumed a second time after a crash during its resumed turn", async () => {
     const { first, thread, second } = await quitWithCommandRunning();
     second.backend.sendMessage(thread.id, "a slow one");

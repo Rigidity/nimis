@@ -829,8 +829,9 @@ export type ThreadEvent =
   /**
    * Nimis moved the assistant to a fresh session between turns because its context passed `percent`
    * of its window (see Backend.tryRotation). The next message carries the handoff to the new session.
+   * `lost`: any thread, as the message before this was sent, because Claude Code had deleted its session.
    */
-  | { kind: "handoff"; percent: number }
+  | { kind: "handoff"; percent: number; lost?: true }
   /**
    * The thread continues on `provider` from here, in the same folder and branch. `from` did the work
    * before it. The next message starts a new session with a handoff, except with `resumed`: then the

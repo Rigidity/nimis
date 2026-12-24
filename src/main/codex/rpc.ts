@@ -134,10 +134,12 @@ export class CodexConnection {
   private notificationHandler: NotificationHandler = () => {};
   private closedWith: Error | null | undefined;
   private closeListeners: ((error: Error | null) => void)[] = [];
+  private failedWith: Error | undefined;
 
   constructor(private transport: CodexTransport) {
     transport.onLine((line) => this.receive(line));
-    transport.onClose((error) => {
+    transport.onClose((closed) => {
+      const error = this.failedWith ?? closed;
       this.closedWith = error;
       const reason = error ?? new Error("Codex's app server closed.");
       for (const p of this.pending.values()) p.reject(reason);
@@ -203,7 +205,14 @@ export class CodexConnection {
     return this.transport.close();
   }
 
+  /** Closes the session because Nimis couldn't handle what it sent. The close listeners get the error. */
+  fail(error: unknown): void {
+    this.failedWith ??= error instanceof Error ? error : new Error(String(error));
+    void this.transport.close();
+  }
+
   private receive(line: string): void {
+    if (this.failedWith) return;
     let message: {
       id?: number | string;
       method?: string;

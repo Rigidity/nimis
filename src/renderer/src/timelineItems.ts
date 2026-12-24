@@ -300,6 +300,10 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         ] });
         break;
       case "handoff":
+        if (event.lost) {
+          items.push({ kind: "event", key, heading: "Continued in a new session", rows: ["Claude Code no longer has this thread's session. It deletes ones left unused. The conversation carries on from recent messages."] });
+          break;
+        }
         // The fresh session gets only notes and recent messages, so it answers none of these.
         awaiting.length = 0;
         items.push({ kind: "event", key, heading: "Handed off to a fresh session", rows: [`Context passed ${event.percent}% of the window. The conversation carries on from notes and recent messages.`] });

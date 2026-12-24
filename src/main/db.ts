@@ -2255,6 +2255,21 @@ export class Store {
     }
   }
 
+  /** Moves the thread to a new session on the same provider, with `seed` ahead of its next message, as switchProvider does. */
+  replaceSession(id: string, seed: string, note?: string): StoredEvent {
+    this.db.exec("BEGIN");
+    try {
+      const event = this.appendEvent(id, { kind: "handoff", percent: 0, lost: true });
+      this.db.prepare("UPDATE threads SET session_id = NULL, cost_usd = 0, rotation_checkpoint = NULL, assistant_continuity = ? WHERE id = ?")
+        .run(JSON.stringify({ seq: event.seq, summary: note ? `${note}\n\n${seed}` : seed, pending: true, note }), id);
+      this.db.exec("COMMIT");
+      return event;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
   /** What the thread switched from, while the session it switched to hasn't got to work, and where it switched. */
   switchedFrom(id: string): { seq: number; provider: ProviderId; model: string | null } | null {
     const json = this.db.prepare("SELECT switched_from FROM threads WHERE id = ?").get(id)?.switched_from;

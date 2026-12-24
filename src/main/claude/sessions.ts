@@ -3,7 +3,7 @@
 // malformed, and nothing here writes to one.
 
 import { forkSession, listSessions } from "@anthropic-ai/claude-agent-sdk";
-import { createReadStream } from "node:fs";
+import { createReadStream, existsSync, readdirSync, statSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -38,7 +38,10 @@ export const HISTORY_LIMITS = { messages: 5000, chars: 4_000_000, text: 40_000 }
 
 const str = (v: unknown) => (typeof v === "string" && v ? v : null);
 
-const configDir = () => process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+const DEFAULT_HOME = () => join(homedir(), ".claude");
+const configDir = () => process.env.CLAUDE_CONFIG_DIR || DEFAULT_HOME();
+/** The folder Claude Code keeps its sessions under, as Nimis was started. */
+export const claudeHomeDir = configDir;
 
 /** The sessions started in exactly this folder that `claude --resume` offers there: none an SDK, such as Nimis, started. */
 export async function findClaudeSessions(folder: string, open: Set<string>): Promise<FoundSession[]> {
@@ -84,6 +87,31 @@ async function transcriptPath(id: string, folder: string): Promise<string> {
     if (await stat(path).then((s) => s.isFile(), () => false)) return path;
   }
   throw new Error("Claude Code no longer has this session.");
+}
+
+/**
+ * Whether Claude Code has deleted the session: no folder has its transcript, in any of `homes`, the
+ * ones Nimis has run sessions in (CLAUDE_CONFIG_DIR can differ from one start to the next). False when
+ * unsure, since the session is then replaced. Every folder counts: a thread's own may be named differently.
+ */
+export function claudeSessionGone(id: string, homes: Iterable<string> = []): boolean {
+  const all = new Set([...homes, configDir()]);
+  if (existsSync(join(DEFAULT_HOME(), "projects"))) all.add(DEFAULT_HOME());
+  try {
+    for (const home of all) {
+      const projects = join(home, "projects");
+      const folders = readdirSync(projects);
+      if (!folders.length) return false;
+      for (const name of folders) {
+        // Throws for one that can't be looked in, such as a link to a disk that isn't there.
+        if (!statSync(join(projects, name)).isDirectory()) continue;
+        if (readdirSync(join(projects, name)).includes(`${id}.jsonl`)) return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 interface Row {

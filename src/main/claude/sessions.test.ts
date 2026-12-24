@@ -1,12 +1,12 @@
 import { archiveSession } from "@anthropic-ai/claude-agent-sdk";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ImportedMessage } from "@shared/types";
 import { claudeHome, type SessionRows } from "../../test/claudeSessions";
 import { tempDir } from "../../test/helpers";
-import { copyClaudeSession, findClaudeSessions, HISTORY_LIMITS, openSessions, readClaudeSession } from "./sessions";
+import { claudeSessionGone, copyClaudeSession, findClaudeSessions, HISTORY_LIMITS, openSessions, readClaudeSession } from "./sessions";
 
 let claude: ReturnType<typeof claudeHome>;
 let folder: string;
@@ -60,6 +60,33 @@ describe("finding sessions", () => {
     writeFileSync(join(claude.home, "sessions", "1.json"), "{");
     expect(await found()).toMatchObject([{ id, open: false }]);
   });
+});
+
+it("says a session is gone only when no folder has it, and there are folders to look in", () => {
+  const id = randomUUID();
+  // Another Claude Code home, or none yet: nothing to go by.
+  expect(claudeSessionGone(id)).toBe(false);
+  const folder = join(process.env.CLAUDE_CONFIG_DIR!, "projects", "-some-other-folder");
+  mkdirSync(folder, { recursive: true });
+  expect(claudeSessionGone(id)).toBe(true);
+  writeFileSync(join(folder, `${id}.jsonl`), "");
+  expect(claudeSessionGone(id)).toBe(false);
+});
+
+it("doesn't call a session gone that another home Nimis has used has, or a folder it can't look in may have", () => {
+  const id = randomUUID();
+  const here = join(process.env.CLAUDE_CONFIG_DIR!, "projects");
+  mkdirSync(join(here, "-folder"), { recursive: true });
+  writeFileSync(join(here, ".DS_Store"), "");
+  const other = tempDir();
+  expect(claudeSessionGone(id, [other])).toBe(false);
+  mkdirSync(join(other, "projects", "-work"), { recursive: true });
+  expect(claudeSessionGone(id, [other])).toBe(true);
+  writeFileSync(join(other, "projects", "-work", `${id}.jsonl`), "");
+  expect(claudeSessionGone(id, [other])).toBe(false);
+  expect(claudeSessionGone(id)).toBe(true);
+  symlinkSync(join(here, "not-mounted"), join(here, "-linked"));
+  expect(claudeSessionGone(id)).toBe(false);
 });
 
 describe("reading a session", () => {

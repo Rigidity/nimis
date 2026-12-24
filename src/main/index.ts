@@ -182,7 +182,12 @@ function startBackend(): void {
     rendererDir: join(import.meta.dirname, "../renderer"),
   };
   backendReady = started.then(() => rpc.call("start", config)).then(() => sendWindowState());
-  backendReady.catch((err: unknown) => console.error(`[nimis] The backend didn't start: ${err instanceof Error ? err.message : String(err)}`));
+  backendReady.catch((err: unknown) => {
+    const why = err instanceof Error ? err.message : String(err);
+    console.error(`[nimis] The backend didn't start: ${why}`);
+    // One whose process stopped is started again below, and a watched build that doesn't start is replaced.
+    if (!quitting && backendProcess === child && !process.env[LAUNCH_ENV.watched]) dialog.showErrorBox("Nimis couldn't start", `Its backend didn't start: ${why}\n\nFix that, then quit and reopen Nimis.`);
+  });
 
   child.on("exit", (code) => {
     receive = () => {};

@@ -34,6 +34,10 @@ Neither provider can open the other's sessions. Your next message starts a new o
 
 A thread can't switch while a turn, approval, question or background task is open, or while it's settled. A paused queue stays paused. If the new session fails before doing any work, the thread returns to its old provider and session, and your message waits in the queue. Switching back restores the old session too, unless the new one has done something or you stopped it. Then it gets a handoff. Each turn's usage counts for the provider that ran it. Assistants switch in **Settings → Assistant**.
 
+## Coming back to an old thread
+
+Claude Code deletes sessions that have gone unused for a while, 30 days by default. When you send a message to a thread whose session is gone, Nimis starts a new one with a handoff of recent messages, as when [switching provider](#continuing-a-thread-on-the-other-provider). The timeline shows **Continued in a new session**, and your message goes along with it. Threads opened from a linked computer do the same on the computer they belong to.
+
 ## Rolling back to an earlier turn
 
 **Roll back to here** under an earlier reply puts the thread's files and conversation back to how they were after it. The later turns stay in the timeline, marked by a line beside them, and the agent no longer knows about them. Your next message continues from that reply. Nimis puts a note about the rollback ahead of it, so a Claude Code command such as `/review` doesn't run if you send it first (`/compact` does). Send something else before it. It works with Claude Code and Codex, on this computer and from a paired phone.

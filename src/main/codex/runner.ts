@@ -353,11 +353,15 @@ export class CodexRunner implements AgentRunner {
     request.then(
       (result) => {
         // A rejected start never delivered the instructions. Keep them for retry.
-        if (reminder.length && this.restate) {
-          this.hooks.sessionInstructions?.record(this.restate.fingerprint);
-          this.restate = null;
+        try {
+          if (reminder.length && this.restate) {
+            this.hooks.sessionInstructions?.record(this.restate.fingerprint);
+            this.restate = null;
+          }
+          if (history) this.hooks.sessionTools?.delivered(threadId);
+        } catch (err) {
+          return conn.fail(err);
         }
-        if (history) this.hooks.sessionTools?.delivered(threadId);
         const turn = isObj(result) && isObj(result.turn) ? result.turn : null;
         if (this.turnId === "" && turn && typeof turn.id === "string") this.turnStarted(turn.id);
       },
@@ -497,7 +501,14 @@ export class CodexRunner implements AgentRunner {
   }
 
   private emit(event: AgentEvent): void {
-    if (!this.exited) this.hooks.onEvent(event);
+    if (this.exited) return;
+    try {
+      this.hooks.onEvent(event);
+    } catch (err) {
+      // Its record couldn't be saved, say. Only this session ends: thrown from here, it would end the whole backend.
+      if (!this.conn) throw err;
+      this.conn.fail(err);
+    }
   }
 
   private emitAll(events: AgentEvent[]): void {
