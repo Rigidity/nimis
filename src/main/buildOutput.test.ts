@@ -22,7 +22,7 @@ function write(path: string, content = "x"): string {
 
 /** A profile folder as Cargo 1.97 leaves it, with a program that's also linked from deps. */
 function profile(folder: string): void {
-  for (const name of [".fingerprint/app-0e8884d40dd7c60d/lib-app", "build/app-12b27c39abacb709/output", "deps/app-62517cd1bd6b2a7a.1td3c8g.rcgu.o", "incremental/app-2u3mzqpknxa1d/s-hpd4b6hi9v-06ix02z-4gwf0tgloho64bzz/dep-graph.bin"]) {
+  for (const name of [".fingerprint/app-0e8884d40dd7c60d/lib-app", "build/app-12b27c39abacb709/build-script-build", "deps/app-62517cd1bd6b2a7a.1td3c8g.rcgu.o", "incremental/app-2u3mzqpknxa1d/s-hpd4b6hi9v-06ix02z-4gwf0tgloho64bzz/dep-graph.bin"]) {
     write(join(folder, name), "o".repeat(50_000));
   }
   write(join(folder, ".cargo-lock"), "");
@@ -31,9 +31,9 @@ function profile(folder: string): void {
   linkSync(join(folder, "deps", "app-62517cd1bd6b2a7a"), join(folder, "app"));
 }
 
-/** The same as Cargo 1.100 leaves it: a folder for each unit, with a build script's `run` and `out` in its own. */
+/** The same as Cargo 1.100 leaves it: a folder for each unit. */
 function newProfile(folder: string): void {
-  for (const name of ["app/902dd6f87a2d54b8/fingerprint/bin-app", "app/902dd6f87a2d54b8/out/app.d", "app/902dd6f87a2d54b8/out/app.1td3c8g.rcgu.o", "app/1a37a658e0cdae1e/run/stdout", "app/1a37a658e0cdae1e/fingerprint/run-build-script-build-script-build", "app/1a37a658e0cdae1e/out/g.rs", "dy-lib/97d25d5690e122b3/fingerprint/lib-dy_lib", "dy-lib/97d25d5690e122b3/out/libdy_lib-97d25d5690e122b3.rmeta"]) {
+  for (const name of ["app/902dd6f87a2d54b8/fingerprint/bin-app", "app/902dd6f87a2d54b8/out/app.d", "app/902dd6f87a2d54b8/out/app.1td3c8g.rcgu.o", "app/1a37a658e0cdae1e/fingerprint/build-script-build-script-build", "app/1a37a658e0cdae1e/out/build_script_build.build_script_build.1a2b-cgu.0.rcgu.o", "dy-lib/97d25d5690e122b3/fingerprint/lib-dy_lib", "dy-lib/97d25d5690e122b3/out/libdy_lib-97d25d5690e122b3.rmeta"]) {
     write(join(folder, "build", name), "o".repeat(50_000));
   }
   write(join(folder, "incremental/app-0bn8losxk59xr/s-hpd4b6hi9v-06ix02z.lock"));
@@ -385,6 +385,23 @@ describe("clearing build output", () => {
     expect(aside(debug)).toBeUndefined();
   });
 
+  it("returns files next to what has taken their folder's place, not through it", async () => {
+    const t = setup();
+    const outside = tempDir();
+    const debug = join(cargoTarget(join(t.add("one"), "target")), "debug");
+    const left = join(debug, ".nimis-clearing-0123456789ab");
+    for (const name of ["deps/a.png", "build/x/b.png", "incremental/c.png"]) write(join(left, name), name);
+    rmSync(join(debug, "deps"), { recursive: true });
+    symlinkSync(outside, join(debug, "deps"));
+    write(join(debug, "build/x"), "a file now");
+    symlinkSync("nowhere", join(debug, "incremental/c.png"));
+    mkdirSync(join(debug, ".nimis-clearing-ba9876543210"));
+    await t.output.clear("one");
+    for (const [name, text] of [["a.png", "deps/a.png"], ["b.png", "build/x/b.png"], ["incremental/c.png~", "incremental/c.png"], ["build/x", "a file now"]]) expect(readFileSync(join(debug, name!), "utf8")).toBe(text);
+    expect(readdirSync(outside)).toEqual([]);
+    expect(aside(debug)).toBeUndefined();
+  });
+
   it("finishes what was already sure to go when Nimis quit", async () => {
     const t = setup();
     const target = cargoTarget(join(t.add("one"), "target"));
@@ -421,6 +438,23 @@ describe("clearing build output", () => {
     expect(readdirSync(deps)).toEqual(["shot.png"]);
   });
 
+  it("stays in the worktree if a folder is swapped for a symlink between batches", async () => {
+    const t = setup();
+    const deps = join(cargoTarget(join(t.add("one"), "target")), "debug", "deps");
+    const outside = tempDir();
+    write(join(deps, "shot.png"));
+    for (let i = 0; i < 300; i++) for (const folder of [deps, outside]) writeFileSync(join(folder, `m-${String(i).padStart(16, "0")}.o`), "");
+    t.users.mockImplementationOnce(async () => {
+      setImmediate(() => {
+        renameSync(deps, `${deps}-moved`);
+        symlinkSync(outside, deps);
+      });
+      return [];
+    });
+    await expect(t.output.clear("one")).rejects.toThrow(/changed while it was being checked/);
+    expect(readdirSync(outside).filter((name) => name.startsWith("m-"))).toHaveLength(300);
+  });
+
   it("clears what Cargo 1.100 lays out by unit, next to older output, and keeps programs", async () => {
     const t = setup();
     const target = cargoTarget(join(t.add("one"), "target"));
@@ -449,7 +483,7 @@ describe("clearing build output", () => {
     kept.push(...["shot.png", "app-902dd6f87a2d54b8.png", "shots/a.png", "notes", "../shots/a.png", "../run/r.png"].map((name) => join(target, "ci/build/app/902dd6f87a2d54b8/out", name)));
     kept.push(join(target, "ci/build/app/902dd6f87a2d54b8/notes.md"), join(target, "ci/build/app/todo.md"));
     for (const path of kept) write(path, path);
-    const made = ["deps/engine.engine.1a2b-cgu.0.rcgu.o", "deps/libapp-62517cd1bd6b2a7a.rlib", "build/app-12b27c39abacb709/out/gen.rs", "build/app-12b27c39abacb709/build_script_build-12b27c39abacb709.d"].map((name) => join(debug, name));
+    const made = ["deps/engine.engine.1a2b-cgu.0.rcgu.o", "deps/libapp-62517cd1bd6b2a7a.rlib", "build/app-12b27c39abacb709/build_script_build-12b27c39abacb709.d"].map((name) => join(debug, name));
     for (const path of made) write(path);
 
     t.users.mockImplementationOnce(async () => []).mockImplementationOnce(async () => {
@@ -457,9 +491,37 @@ describe("clearing build output", () => {
       return [];
     });
     await t.output.clear("one");
+    // Next time it can still tell what a test saved under its program's name, so that program stays with it.
+    kept.push(join(debug, "deps/app-62517cd1bd6b2a7a"));
+    await t.output.clear("one");
     const left = Object.keys(files(target)).filter((path) => ![".cargo-lock", "app", "CACHEDIR.TAG"].some((name) => dirname(path) === debug || path === join(target, name) || path === join(target, "ci", name)));
     expect(left).toEqual([...kept].sort());
     for (const path of made) expect(existsSync(path)).toBe(false);
+  });
+
+  it("keeps what finished programs may load while they run, every time: dynamic libraries but not macros, and all that build scripts wrote", async () => {
+    const t = setup();
+    const target = cargoTarget(join(t.add("one"), "target"), "debug", "aarch64-apple-darwin/release");
+    newProfile(join(target, "ci"));
+    const macro = `\0__rustc_proc_macro_decls_0123abcd__\0`;
+    const kept = [
+      "debug/deps/libbevy_dylib-16d8fcd55b64ebb2.dylib", "aarch64-apple-darwin/release/deps/libbevy_dylib-16d8fcd55b64ebb2.so", "ci/build/dy-lib/97d25d5690e122b3/out/libdy_lib-97d25d5690e122b3.so", "ci/build/dy-lib/97d25d5690e122b3/out/libdy_lib.dylib",
+      "debug/build/sdl-16d8fcd55b64ebb2/output", "debug/build/sdl-16d8fcd55b64ebb2/out/lib/libSDL.so.2", "debug/build/sdl-16d8fcd55b64ebb2/out/SDL.framework/SDL", "debug/build/sdl-16d8fcd55b64ebb2/out/libz-0123456789abcdef.a",
+      "ci/build/sdl/16d8fcd55b64ebb2/fingerprint/run-build-script-build-script-build", "ci/build/sdl/16d8fcd55b64ebb2/run/stdout", "ci/build/sdl/16d8fcd55b64ebb2/out/libz-0123456789abcdef.a", "ci/build/sdl/16d8fcd55b64ebb2/out/data.bin",
+    ].map((name) => join(target, name));
+    for (const path of kept) write(path, path);
+    // Only like a macro: the name alone, as in a library that looks for macros.
+    write(join(target, "debug/deps/libexpand-16d8fcd55b64ebb2.dylib"), "\0__rustc_proc_macro_decls_\0");
+    kept.push(join(target, "debug/deps/libexpand-16d8fcd55b64ebb2.dylib"));
+    symlinkSync("libbevy_dylib-16d8fcd55b64ebb2.dylib", join(target, "debug/deps/liblink-16d8fcd55b64ebb2.dylib"));
+    for (const name of ["debug/deps/libserde_derive-16d8fcd55b64ebb2.dylib", "aarch64-apple-darwin/release/deps/libserde_derive-16d8fcd55b64ebb2.so", "ci/build/serde/97d25d5690e122b3/out/libserde_derive-97d25d5690e122b3.dylib"]) write(join(target, name), `__rustc_proc_macro_decls_${macro}`);
+
+    for (let times = 0; times < 2; times++) {
+      await t.output.clear("one");
+      const programs = ["debug", "ci", "aarch64-apple-darwin/release"].flatMap((name) => ["app", ".cargo-lock"].map((file) => join(target, name, file)));
+      expect(Object.keys(files(target)).sort()).toEqual([...kept, ...programs, join(target, "CACHEDIR.TAG")].sort());
+      expect(readFileSync(join(target, "debug/deps/liblink-16d8fcd55b64ebb2.dylib"), "utf8")).toBe(kept[0]);
+    }
   });
 
   it("moves everything back if one folder can't be moved", async () => {
@@ -527,6 +589,13 @@ describe("clearing idle threads automatically", () => {
     // Someone built there by hand an hour ago.
     const recent = (Date.now() + 72 * HOUR) / 1000;
     utimesSync(join(root, "target", "release", "deps"), recent, recent);
+    await t.output.sweep();
+    expect(built(debug)).toHaveLength(4);
+    // Or only linked a program again.
+    const old = Date.now() / 1000;
+    utimesSync(join(root, "target", "release", "deps"), old, old);
+    utimesSync(join(root, "target", "release"), recent, recent);
+    t.advance(1.1 * HOUR);
     await t.output.sweep();
     expect(built(debug)).toHaveLength(4);
 

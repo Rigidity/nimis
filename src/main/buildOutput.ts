@@ -2,7 +2,9 @@
 //
 // Only what Cargo and rustc made is deleted, going by the names they give things (see findPieces),
 // never by git ignoring it: ignored folders also hold reports, screenshots and design files, and tests
-// write next to their own program. Anything else is never even moved.
+// write next to their own program. Anything else is never even moved. Finished programs stay and must
+// still start, so what they may load while running does too: dynamic libraries, and all that build
+// scripts wrote.
 //
 // What's to be deleted is first moved aside, right after the last check that the thread is idle, and
 // deleted from there once nothing is found to have used or changed it meanwhile. Otherwise it's moved
@@ -12,7 +14,7 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import type { Dirent } from "node:fs";
 import { existsSync, lstatSync, mkdirSync, renameSync, utimesSync } from "node:fs";
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import { setImmediate as othersTurn, setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -287,21 +289,37 @@ async function profileAt(path: string, target: string, keptOutside: string[] = [
   const { pieces, others, seen } = await findPieces(path);
   pieces.push(...named(CLEARED));
   const builtAt = Math.max(...[...seen.values()].map(modifiedAt));
-  const found: Profile[] = pieces.length || (others.length && ASIDE.test(basename(path))) ? [{ path, target, pieces, others, seen, kept, builtAt }] : [];
+  const found: Profile[] = pieces.length || ASIDE.test(basename(path)) ? [{ path, target, pieces, others, seen, kept, builtAt }] : [];
   for (const left of named(ASIDE)) found.push(...(await profileAt(left, target, kept)));
   return found;
 }
 
 const HASHED = /.-[0-9a-f]{16}$/;
-/** What a build script's folder holds, before Cargo 1.100. The rest is named after the script. */
-const SCRIPT_FILES = new Set(["out", "output", "root-output", "stderr", "invoked.timestamp"]);
 /** A session of incremental compilation, or its lock file: s-<time>-<random>-<hash>, s-<time>-<random>.lock. */
 const SESSION = /^s-[0-9a-z]{8,13}-[0-9a-z]{4,8}(-[0-9a-z]+|\.lock)$/;
-/** A file named with the hash of what was compiled, and with a compiler's ending. */
-const COMPILED = /^(.*-[0-9a-f]{16})\.(d|o|rlib|rmeta|so|dylib|dll|a|lib|exp|exe|pdb|ilk|wasm|dwp|dwo)$/;
+/** A file named with the hash of what was compiled, and with an ending the compiler only uses next to a program. */
+const BESIDE_PROGRAM = /.-[0-9a-f]{16}\.(d|dwp)$/;
+/** The other endings of files named with that hash. */
+const ENDINGS = ["o", "rlib", "rmeta", "so", "dylib", "dll", "a", "lib", "exp", "exe", "pdb", "ilk", "wasm", "dwo"];
+const COMPILED = new RegExp(`^(.+-[0-9a-f]{16})\\.(${ENDINGS.join("|")})$`);
+const LIBRARY = /\.(so|dylib|dll)$/;
+/** What a procedural macro's library exports for the compiler. No other library has one. */
+const MACRO_SYMBOL = "__rustc_proc_macro_decls_";
+/** Macros are a few MB. Anything much larger isn't worth reading to find out. */
+const MACRO_BYTES = 64 * 1024 * 1024;
 
-/** Whether an entry of a folder is the build's: all of it, or only these paths in it. */
-type Judge = (entry: Dirent, path: string, names: Set<string>) => boolean | Promise<string[]>;
+/** Whether only the compiler loads this library, as far as can be told. */
+async function isMacro(library: string): Promise<boolean> {
+  if ((await stat(library)).size > MACRO_BYTES) return false;
+  const bytes = await readFile(library);
+  for (let at = bytes.indexOf(MACRO_SYMBOL); at >= 0; at = bytes.indexOf(MACRO_SYMBOL, at + 1)) {
+    if (/^[0-9a-f]+__/.test(bytes.toString("latin1", at + MACRO_SYMBOL.length, at + MACRO_SYMBOL.length + 40))) return true;
+  }
+  return false;
+}
+
+/** Whether an entry of a folder is the build's and can go: all of it, or only these paths in it. */
+type Judge = (entry: Dirent, path: string, names: Set<string>) => boolean | Promise<boolean | string[]>;
 
 /** What the build made in a profile's folder that Cargo makes again on the next build. */
 async function findPieces(profile: string): Promise<Pick<Profile, "pieces" | "others" | "seen">> {
@@ -326,31 +344,29 @@ async function findPieces(profile: string): Promise<Pick<Profile, "pieces" | "ot
     }
     return whole ? [folder] : pieces;
   };
-  // Tests write next to their own program, which is here and has a .d file, and finished programs may
-  // load a library from here that has no hash.
-  const compiled: Judge = (entry, _path, names) => {
+  // Programs here have a .d file, and tests write next to their own. A file with a program's name is
+  // one a test saved, and the program stays with it, to tell it from the compiler's the next time too.
+  const compiled: Judge = (entry, path, names) => {
     const { name } = entry;
     if (entry.isDirectory()) return false;
-    const [, stem, ending] = COMPILED.exec(name) ?? [];
-    // Next to a program of that name, it's one a test saved by its own program's name.
-    if (stem) return ending === "d" || !names.has(stem);
-    return /\.rcgu\.(o|dwo)$/.test(name) || (name.endsWith(".d") ? names.has(name.slice(0, -2)) : !name.includes(".") && names.has(`${name}.d`));
+    if (BESIDE_PROGRAM.test(name) || /\.rcgu\.(o|dwo)$/.test(name)) return true;
+    const [, stem] = COMPILED.exec(name) ?? [];
+    if (stem) return !names.has(stem) && (!LIBRARY.test(name) || (entry.isFile() && isMacro(path).catch(() => false)));
+    if (name.endsWith(".d")) return names.has(name.slice(0, -2));
+    return !name.includes(".") && names.has(`${name}.d`) && !ENDINGS.some((ending) => names.has(`${name}.${ending}`));
   };
-  /** build/<package>/<hash>, since Cargo 1.100: a build script's run, whose `out` holds whatever it wrote, or what was compiled. */
-  const unit = async (folder: string): Promise<string[]> => {
-    const script = (await readdir(join(folder, "fingerprint")).catch(() => [])).some((name) => name.startsWith("run-build-script-"));
-    return pick(folder, (entry, path) => {
-      if (!entry.isDirectory()) return false;
-      if (entry.name === "out") return script || pick(path, compiled);
-      return entry.name === "fingerprint" || (script && entry.name === "run");
-    });
+  /** build/<package>/<hash>, since Cargo 1.100: what was compiled, or a build script's run, which stays as it is. */
+  const unit = async (folder: string): Promise<boolean | string[]> => {
+    if ((await readdir(join(folder, "fingerprint")).catch(() => [])).some((name) => name.startsWith("run-build-script-"))) return false;
+    return pick(folder, (entry, path) => entry.isDirectory() && (entry.name === "fingerprint" || (entry.name === "out" && pick(path, compiled))));
   };
   // Without its fingerprints Cargo builds everything again, so they go first.
   const pieces = [
     ...(await pick(join(profile, ".fingerprint"), (entry) => entry.isDirectory() && HASHED.test(entry.name))),
     ...(await pick(join(profile, "build"), (entry, path) => {
       if (!entry.isDirectory()) return false;
-      if (HASHED.test(entry.name)) return pick(path, ({ name }) => SCRIPT_FILES.has(name) || /^build[-_]script[-_]/.test(name));
+      // Before Cargo 1.100, a build script and its run had a folder each.
+      if (HASHED.test(entry.name)) return pick(path, ({ name }) => /^build[-_]script[-_]/.test(name));
       return pick(path, (e, hash) => e.isDirectory() && /^[0-9a-f]{16}$/.test(e.name) && unit(hash));
     })),
     ...(await pick(join(profile, "deps"), compiled)),
@@ -441,6 +457,15 @@ async function putBack(all: Aside[]): Promise<void> {
   }
 }
 
+/** Whether there's anything at a path, a broken symlink included. */
+function isThere(path: string): boolean {
+  try {
+    return !!lstatSync(path);
+  } catch {
+    return false;
+  }
+}
+
 /** Returns what isn't the build's from where an interrupted clearing left it: something saved in a folder while that was moved. */
 function returnOthers({ path, others }: Profile): void {
   let profile = path;
@@ -448,7 +473,11 @@ function returnOthers({ path, others }: Profile): void {
   if (profile === path) return;
   for (const other of others) {
     let to = join(profile, relative(path, other));
-    while (existsSync(to)) to += "~";
+    // Not through a symlink or file that has taken a folder's place since.
+    for (let parent = dirname(to); parent !== profile; parent = dirname(parent)) {
+      if (isThere(parent) && !identity(parent)) to = join(profile, basename(other));
+    }
+    while (isThere(to)) to += "~";
     mkdirSync(dirname(to), { recursive: true });
     renameSync(other, to);
   }
