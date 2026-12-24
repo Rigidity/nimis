@@ -1368,7 +1368,7 @@ export class Backend {
       if (usage) this.usage[provider] = usage;
       this.calibrations[provider] = store.getValue<Calibration>(calibrationKey(provider)) ?? {};
     }
-    // Threads Nimis went down with soon after resuming them: resuming again could crash it again.
+    // Threads Nimis went down with before their resumed turn had worked a while: resuming again could crash it again.
     this.autoResumed = new AutoResumed(store);
     const resumedBefore = this.autoResumed.before;
     // Only when the launcher says this start is that relaunch: code that doesn't know the record leaves
@@ -2087,7 +2087,7 @@ export class Backend {
       return;
     }
     const settings = this.getSettings();
-    // Until its setup ends (and, if setup succeeds, its first turn), a crash means it isn't set up again.
+    // Until its setup ends (and, if setup succeeds, its first turn) or has worked a while, a crash means it isn't set up again.
     this.autoResumed.add(threadId);
     const since = Date.now();
     this.trackSetup(threadId, async (signal, killSignal) => {
