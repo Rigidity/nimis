@@ -2142,6 +2142,22 @@ describe("watch news delivery", () => {
     expect(rest).toMatchObject([{ id: "old", status: "Closed", pr: "acme/app#2" }]);
   });
 
+  it("adds news behind what the user left paused during a usage stop, and sends nothing once that's over", async () => {
+    const t = await fixture();
+    t.store.enqueue({ id: "user", threadId: t.self, text: "queued", attachments: [], createdAt: Date.now() });
+    t.backend["queuePaused"].set(t.self, "stopped");
+    await t.backend.updateSettings({ usageStopPercent: 1 });
+    t.tell(t.a, { kind: "failed", error: "oops" });
+    await Promise.resolve();
+    const queue = ["queued", expect.stringContaining("oops")];
+    expect(t.queued(t.self)).toEqual(queue);
+    await t.backend.updateSettings({ usageStopPercent: null });
+    vi.advanceTimersByTime(4000);
+    expect(t.queued(t.self)).toEqual(queue);
+    expect(t.backend.getQueue(t.self).paused).not.toBeNull();
+    expect(t.notes(t.self)).toEqual([]);
+  });
+
   it("keeps news out of a paused queue while the thread's folder is missing, and adds it once it's back", async () => {
     const t = await fixture();
     t.store.enqueue({ id: "user", threadId: t.self, text: "queued", attachments: [], createdAt: Date.now() });
