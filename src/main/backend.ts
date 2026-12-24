@@ -221,7 +221,7 @@ import { type ProcessSystem, type SessionRecord, SessionProcesses, type SweepRes
 import { hasSavedJobs, IdleSessions } from "./idleSessions";
 import { DevServerWatch, lsofPorts, type PortLister } from "./devServers";
 import { commandOf, coveredInputs, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
-import { SlotQueue, SLOTS_RESUME_NOTE } from "./slots";
+import { type SlotAnswer, SlotQueue, SLOTS_RESUME_NOTE } from "./slots";
 import { applyPlanUsage, type Calibration, calibrate, claudeReadAgainst, estimateShares, taint, turnCost, withoutReadings } from "./usage";
 
 
@@ -6343,6 +6343,8 @@ export class Backend {
     }
     this.idleSessions.used(runner);
     runner.send(input, uuid, steer ? "next" : undefined);
+    // The agent reads a message only once its tool call returns, so don't leave it waiting for a slot.
+    this.slots.interrupt(threadId);
   }
 
   /** Threads whose session ended without that being saved (a full disk, say), so they still show as working: how to finish. */
@@ -6720,20 +6722,18 @@ export class Backend {
    * Once the thread stops working, gives back its slot unless a task started since it got the slot
    * still runs (a build moved to the background, say), or a background sub-agent does, which may be
    * the one that asked. Tasks that were already running, like a dev server, don't keep it. A request
-   * still waiting is withdrawn, unless a sub-agent that may have made it still runs.
+   * still waiting is withdrawn, unless a sub-agent that may have made it still runs or the turn was
+   * stopped: what the thread is told next may still need it.
    */
   private freeSlotsIfDone(threadId: string): void {
-    if (!this.slots.has(threadId)) {
-      this.slotTasks.delete(threadId);
-      return;
-    }
     if (!this.slotKeptAfterTurn(threadId)) return;
     const active = [...(this.tasks.get(threadId) ?? [])].filter(([, task]) => task.active);
     if (active.some(([, task]) => task.subagent)) return;
-    this.slots.withdrawWaiting(threadId);
+    if (this.lastTurnStopped.has(threadId)) this.slots.interrupt(threadId);
+    else this.slots.withdrawWaiting(threadId);
     const before = this.slotTasks.get(threadId);
     if (active.some(([id]) => !before?.has(id))) return;
-    this.slots.releaseThread(threadId);
+    this.slots.releaseHeld(threadId);
     this.slotTasks.delete(threadId);
   }
 
@@ -6744,16 +6744,16 @@ export class Backend {
   }
 
   /**
-   * Waits for a build slot for the thread (see request_slot). Top-level threads the user drives go
+   * Asks for a build slot for the thread (see SlotQueue.request). Top-level threads the user drives go
    * ahead of delegated threads without direct user input, until those
    * have waited a while.
    */
-  async requestSlot(threadId: string, label: string, resource: string | null, signal?: AbortSignal): Promise<string> {
+  async requestSlot(threadId: string, label: string, resource: string | null, signal?: AbortSignal): Promise<SlotAnswer> {
     const thread = this.mustThread(threadId);
     const interactive = thread.parentId === null || this.userMessagesInTurn(threadId).length > 0;
-    const id = await this.slots.request(threadId, { label, resource, interactive }, signal);
-    this.slotTasks.set(threadId, new Set(this.tasks.get(threadId)?.keys()));
-    return id;
+    const answer = await this.slots.request(threadId, { label, resource, interactive }, signal);
+    if (answer.granted) this.slotTasks.set(threadId, new Set(this.tasks.get(threadId)?.keys()));
+    return answer;
   }
 
   /**

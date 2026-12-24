@@ -15,14 +15,19 @@ export function slotTools(define: DefineTool) {
   return {
     request_slot: define({
       description:
-        "Wait for one slot before heavy commands, including builds and tests. Run when granted and release promptly. Turn end frees it unless subsequent background work continues.",
+        "Get a slot before heavy commands, including builds and tests. Write the code first and ask only when you have a command to run. If none is free soon you keep your place: do other work, then ask again. Run when granted and release promptly. Turn end frees it unless subsequent background work continues.",
       shape: {
         label: z.string().trim().min(1).max(200).describe('What you\'ll run, like "npm test" or "cargo build --release".'),
         resource: z.string().trim().min(1).max(100).optional().describe('Something only one holder may use at a time, like "ios-simulator" or "port 5173". Others needing it wait even if slots are free.'),
       },
       run: async ({ backend, self, call }, args) => {
-        const id = await backend.requestSlot(self, args.label, args.resource ?? null, call.signal);
-        return { slotId: id, note: "Run the command now, then release_slot." };
+        const { slotId, granted } = await backend.requestSlot(self, args.label, args.resource ?? null, call.signal);
+        if (granted) return { slotId, note: "Run the command now, then release_slot." };
+        const { position, reason } = backend.slots.state().waiting.find(w => w.slotId === slotId) ?? {};
+        return {
+          slotId, granted: false, position, reason,
+          note: "Don't run the command yet. You keep your place in line, and any ahead of you that aren't asking are skipped. Do any other work first, then call request_slot again to wait until a slot is yours or a message arrives. Ending your turn gives up your place.",
+        };
       },
     }),
     release_slot: define({
@@ -61,7 +66,7 @@ export function slotTools(define: DefineTool) {
         if (!slot) throw new Error("No request with that id is waiting.");
         await backend.confirmSharedChange(self, "prioritize_slot", { ...slotOwner(backend, slot.threadId), ...slot }, call.signal, undefined, args.userRequested);
         if (!backend.slots.prioritize(args.slotId)) throw new Error("No request with that id is waiting. list_slots shows the queue.");
-        return "Moved to the front.";
+        return backend.slots.has(slot.threadId) ? "Moved to the front." : "Moved to the front. Its thread gets a slot when it asks again.";
       },
     }),
   };
