@@ -410,10 +410,18 @@ describe("a worktree's record that another git is still writing", () => {
     "ölümcül: .git/worktrees/other/commondir okunamadı: Success",
     "фатално: файлът „/repo/.git/worktrees/other/locked“ не може да бъде прочетен: Success",
     "致命错误:读取 worktrees/other/commondir 失败:成功",
-    "schwerwiegend: Ungültiges Objekt worktrees/other/HEAD",
+    "Schwerwiegend: bad object worktrees/other/HEAD",
   ])("is recognized in git's other languages: %s", async (stderr) => {
     const run = vi.fn().mockRejectedValueOnce(Object.assign(new Error("Command failed"), { stderr })).mockResolvedValue("done");
     expect(await readingWorktrees(run)).toBe("done");
+  });
+
+  it("isn't confused with a hook that names the new worktree's HEAD as it fails", async () => {
+    const dir = tempDir();
+    const repo = makeRepo(join(dir, "repo"));
+    writeFileSync(join(repo, ".git/hooks/post-checkout"), '#!/bin/sh\necho "refused: $(git rev-parse --git-path HEAD)" >&2\nexit 1\n', { mode: 0o755 });
+    // Another try would only say the folder is already there.
+    await expect(addWorktree(repo, join(dir, "wt"), "test/hook", "main")).rejects.toThrow(/refused: .*worktrees\/wt\/HEAD/);
   });
 
   it("isn't confused with a worktree in a folder with such a name", async () => {

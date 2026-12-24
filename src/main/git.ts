@@ -500,14 +500,17 @@ export async function hasCommit(repo: string, commit: string): Promise<boolean> 
 /**
  * The path in git's error at a worktree's record that was only half there, or that was gone (or the
  * folder of them all, with the last one) by the time git had read part of it. Only the path is looked
- * for, from its first slash: git translates the words around it. "Invalid path" it never does.
- * `HEAD` is all zeros at first with git before 2.44, which stops a fetch.
+ * for, from its first slash: git translates the words around it.
  */
-const RECORD_PATH = /(?:\/.*)?(?<![\w.-])worktrees\/[^/\n]+\/(?:commondir|locked|HEAD)(?![\w./-])/;
-const RECORD_GONE = /Invalid path '(.*\/)?worktrees(\/[^/]+)?':/;
+const RECORD_PATH = /(?:\/.*)?(?<![\w.-])worktrees\/[^/\n]+\/(?:commondir|locked)(?![\w./-])/;
+/**
+ * The others, which git doesn't translate except for "fatal". The second is a fetch's, at the `HEAD` of all
+ * zeros that git before 2.44 writes first.
+ */
+const RECORD_ERROR = /Invalid path '(.*\/)?worktrees(\/[^/]+)?':|: bad object worktrees\/[^/\n]+\/HEAD$/m;
 
 function isHalfARecord(stderr: string): boolean {
-  if (RECORD_GONE.test(stderr)) return true;
+  if (RECORD_ERROR.test(stderr)) return true;
   const path = RECORD_PATH.exec(stderr)?.[0];
   // Nimis's own worktrees are in a folder called "worktrees" too, but those are folders, and records are files.
   return path !== undefined && !existsSync(`${path}/.`);

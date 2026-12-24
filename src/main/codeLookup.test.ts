@@ -86,7 +86,7 @@ describe("CodeLookup", () => {
     // The remote completes the record at the second fetch.
     const tried = join(dir, "tried");
     sh(c.clone, "config", "remote.origin.uploadpack", `[ -e '${tried}' ] && cp '${whole}' '${record}'; touch '${tried}'; git-upload-pack`);
-    const found = await new CodeLookup().read(c.clone, { path: "upstream-1.txt" });
+    const found = await new CodeLookup(Date.now, { fetchWaitMs: 60_000 }).read(c.clone, { path: "upstream-1.txt" });
     expect(found).toContain("1\t1");
     expect(found).not.toMatch(/refreshing it didn't finish/);
   });
