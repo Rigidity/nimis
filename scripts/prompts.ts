@@ -12,6 +12,7 @@ import { ManagedAccounts } from "../src/main/managedAccounts";
 import { browserTools } from "../src/main/browserTools";
 import { restatement } from "../src/main/codex/runner";
 import type { Store } from "../src/main/db";
+import { slotGrantedNote } from "../src/main/mcpSlots";
 import { nimisMcp } from "../src/main/mcp";
 import { memoryContext } from "../src/main/memory";
 import { deliveryLines, observeRepo } from "../src/main/proactive";
@@ -19,7 +20,7 @@ import { LEFTOVER_NOTE, lostTasksNote, relaunchedNote, RESUME_NUDGE } from "../s
 import { compactionSeed, continueConversation, handoffSeed, lostSessionSeed, providerSeed, rollbackNote, toolHistory, upgradeSeed, workState } from "../src/main/rotation";
 import { sessionPrompt, type AgentTool } from "../src/main/runner";
 import { sidePrompt } from "../src/main/sideChat";
-import { SLOTS_RESUME_NOTE } from "../src/main/slots";
+import { slotFreedNote, SLOTS_RESUME_NOTE } from "../src/main/slots";
 import { renderTitlePrompt, threadSections, TITLE_PROMPT } from "../src/main/titler";
 import { COMMIT_PR_PROMPT, commitPrInput } from "../src/main/commitPr";
 import { watchLine, type WatchNews } from "../src/main/watches";
@@ -181,6 +182,8 @@ export function renderPrompts(): string {
   const lost = [{ id: "<id>", description: "<description>" }];
   sessions.push(entry("Lost background work", "main/resume", lostTasksNote(lost, true), lostTasksNote(lost, false)));
   sessions.push(entry("Build slots after restart", "main/slots", SLOTS_RESUME_NOTE));
+  sessions.push(entry("Build slot granted", "main/mcpSlots", slotGrantedNote(3, 12)));
+  sessions.push(entry("Build slot freed", "main/slots", slotFreedNote("1a2b3c4d")));
   const relaunch = { label: "<build>", log: "<log>", id: "id", threadId: "thread" };
   sessions.push(entry("Relaunch and fallback", "main/resume", relaunchedNote(relaunch, false), relaunchedNote({ ...relaunch, automatic: true, warning: "<warning>" }, false), relaunchedNote(relaunch, true)));
 

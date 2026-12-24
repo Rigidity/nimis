@@ -1,6 +1,6 @@
 // Slots for heavy builds and tests, so threads on one machine take turns rather than all compiling
-// at once. A thread asks for one with the request_slot tool before a heavy command and gives it back
-// with release_slot; nimis never runs the command itself. Opt-in: off until Settings.buildSlots is set.
+// at once. A thread asks for one with the request_slot tool before a heavy command, and nimis frees it when
+// that command ends (see slotRuns.ts); nimis never runs the command itself. Opt-in: off until Settings.buildSlots is set.
 //
 // A thread that isn't given one soon carries on with other work. It keeps its place in line, but only
 // a thread whose call is waiting gets a slot, so none sits idle: the others are skipped until they ask.
@@ -22,6 +22,16 @@ export const SLOT_AGING_MS = 10 * 60_000;
 /** How long a call that shouldn't hold its thread up waits for a slot (see Waiter.brief). */
 export const SLOT_WAIT_MS = 30_000;
 
+/** How soon after its last slot a thread must ask again to go ahead of the line. */
+export const SLOT_RETURN_MS = 10 * 60_000;
+
+/** How many given-back slots are remembered, so releasing one again says it's freed. */
+const FREED_KEPT = 100;
+
+/** Tells an agent that its slot was freed. */
+export const slotFreedNote = (slotId: string) =>
+  `Build slot ${slotId} was freed because its run ended. Request another with request_slot before the next heavy build or test.`;
+
 export interface SlotAsk {
   /** What it's for, as the agent put it ("npm test", say). */
   label: string;
@@ -38,12 +48,16 @@ interface Entry extends SlotAsk {
 
 interface Held extends Entry {
   grantedAt: number;
+  /** Whether it was granted ahead of the line (see Waiter.returning). */
+  returned: boolean;
 }
 
 interface Waiter extends Entry {
   requestedAt: number;
   /** When it was moved to the front (see prioritize), or null. */
   prioritizedAt: number | null;
+  /** Whether it goes ahead of the line, following on from the thread's last run (see mayReturn). */
+  returning: boolean;
   /** Ends the call that waits for it: whether the thread got it, or why it never will. Null while none does. */
   answer: ((result: boolean | Error) => void) | null;
   /**
@@ -75,6 +89,8 @@ export interface WaitingSlot {
   resource?: string;
   interactive: boolean;
   prioritized?: true;
+  /** It goes ahead of the line, following on from its thread's last run. */
+  returning?: true;
   waitingSince: string;
   /** Its place among the waiting, from 1. */
   position: number;
@@ -91,6 +107,8 @@ export interface SlotState {
 export class SlotQueue {
   private held = new Map<string, Held>();
   private waiting: Waiter[] = [];
+  /** The latest slots given back, by id, and whether that lets the thread go ahead of the line. */
+  private freed = new Map<string, { threadId: string; at: number; returns: boolean }>();
 
   /** `limit` is read each time: the user can change it while requests wait. Null turns slots off. */
   constructor(private readonly limit: () => number | null, private readonly now: () => number = Date.now) {}
@@ -108,7 +126,7 @@ export class SlotQueue {
     const held = [...this.held.values()].find((e) => e.threadId === threadId);
     if (held) return Promise.reject(new Error(`This thread already holds slot ${held.id} (${held.label}). Use it, or release it with release_slot first.`));
     if (place?.answer) return Promise.reject(new Error(`Another call in this thread, perhaps a sub-agent's, already waits for slot ${place.id} (${place.label}). Let it finish first.`));
-    const waiter: Waiter = place ?? { ...ask, id: randomUUID().slice(0, 8), threadId, requestedAt: this.now(), prioritizedAt: null, answer: null, brief: true };
+    const waiter: Waiter = place ?? { ...ask, id: randomUUID().slice(0, 8), threadId, requestedAt: this.now(), prioritizedAt: null, returning: this.mayReturn(threadId), answer: null, brief: true };
     if (place) Object.assign(place, ask);
     else this.waiting.push(waiter);
     return new Promise((resolve, reject) => {
@@ -140,7 +158,34 @@ export class SlotQueue {
   release(threadId: string, slotId: string): boolean {
     const entry = this.held.get(slotId) ?? this.waiting.find((w) => w.id === slotId);
     if (!entry || entry.threadId !== threadId) return false;
+    const held = this.held.get(slotId);
+    if (held) this.noteFreed(held);
     return this.drop(slotId);
+  }
+
+  /** Frees the slot the thread holds, as the run it was for has ended. Its id, or null if it holds none. */
+  runEnded(threadId: string): string | null {
+    const held = [...this.held.values()].find((e) => e.threadId === threadId);
+    return held && this.release(threadId, held.id) ? held.id : null;
+  }
+
+  /** Whether the slot was given back, by its thread or as its run ended. */
+  wasFreed(slotId: string): boolean {
+    return this.freed.has(slotId);
+  }
+
+  private noteFreed({ id, threadId, returned }: Held): void {
+    this.freed.set(id, { threadId, at: this.now(), returns: !returned });
+    if (this.freed.size > FREED_KEPT) this.freed.delete(this.freed.keys().next().value!);
+  }
+
+  /**
+   * Whether a request the thread makes now goes ahead of the line, having given back a slot within
+   * SLOT_RETURN_MS: a build that failed can be fixed and run again without a second long wait. Only once
+   * for each slot it gets in its ordinary turn, so threads can't pass slots between them ahead of the rest.
+   */
+  private mayReturn(threadId: string): boolean {
+    return [...this.freed.values()].some((f) => f.threadId === threadId && f.returns && this.now() - f.at <= SLOT_RETURN_MS);
   }
 
   /** Frees everything the thread holds or waits for: its session ended. */
@@ -208,6 +253,7 @@ export class SlotQueue {
           ...(w.resource ? { resource: w.resource } : {}),
           interactive: w.interactive,
           ...(w.prioritizedAt !== null ? { prioritized: true as const } : {}),
+          ...(w.returning ? { returning: true as const } : {}),
           waitingSince: new Date(w.requestedAt).toISOString(),
           position: i + 1,
           reason: w.answer ? why : `${why}; skipped until the thread asks again`,
@@ -218,12 +264,12 @@ export class SlotQueue {
 
   /**
    * The waiting requests in the order they're granted: those moved to the front first (latest
-   * moved first), then interactive ones and any that have waited SLOT_AGING_MS, then the rest; oldest
+   * moved first), then those following on from a run, then interactive ones and any that have waited SLOT_AGING_MS, then the rest; oldest
    * first within each. One whose thread isn't asking keeps its place but isn't granted.
    */
   private ordered(): Waiter[] {
     const now = this.now();
-    const rank = (w: Waiter) => (w.prioritizedAt !== null ? 0 : w.interactive || now - w.requestedAt >= SLOT_AGING_MS ? 1 : 2);
+    const rank = (w: Waiter) => (w.prioritizedAt !== null ? 0 : w.returning ? 1 : w.interactive || now - w.requestedAt >= SLOT_AGING_MS ? 2 : 3);
     return [...this.waiting].sort((a, b) => rank(a) - rank(b) || (b.prioritizedAt ?? 0) - (a.prioritizedAt ?? 0) || a.requestedAt - b.requestedAt);
   }
 
@@ -236,8 +282,9 @@ export class SlotQueue {
       if (this.held.size >= limit) return;
       if (!w.answer || (w.resource && busy.has(w.resource))) continue;
       this.waiting.splice(this.waiting.indexOf(w), 1);
-      const { answer, brief: _brief, requestedAt: _requested, prioritizedAt: _prioritized, ...entry } = w;
-      this.held.set(w.id, { ...entry, grantedAt: this.now() });
+      const { answer, brief: _brief, requestedAt: _requested, prioritizedAt: _prioritized, returning, ...entry } = w;
+      this.held.set(w.id, { ...entry, grantedAt: this.now(), returned: returning });
+      for (const f of this.freed.values()) if (f.threadId === w.threadId) f.returns = false;
       if (w.resource) busy.set(w.resource, w.threadId);
       answer(true);
     }

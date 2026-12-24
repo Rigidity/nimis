@@ -325,6 +325,14 @@ export class CodexRunner implements AgentRunner {
     void this.ready.then(() => this.next());
   }
 
+  /** Steered in like a denial's reason, so it's read after the current step. No message of the thread's waits on it. */
+  async note(text: string): Promise<boolean> {
+    if (!this.conn || !this.threadId || !this.turnId || this.held) return false;
+    return this.conn
+      .request("turn/steer", { threadId: this.threadId, expectedTurnId: this.turnId, input: codexInput({ text, images: [] }) })
+      .then(() => true, () => false);
+  }
+
   /** Starts a turn for the next queued message, unless one is running. */
   private next(): void {
     const conn = this.conn;

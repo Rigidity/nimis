@@ -143,6 +143,12 @@ export interface RunnerHooks {
      */
     userOnly?: UserOnly,
   ): Promise<ApprovalDecision>;
+  /**
+   * Something to tell the agent with a tool result it's about to get, if anything: the main one, or the
+   * sub-agent whose task id this is. `endedCall` is the call, if it ran a command that has ended. For
+   * runners that can add to a result; others offer AgentRunner.note.
+   */
+  note?(agentId?: string, endedCall?: string): string | undefined;
   /** The session ended, either because it was stopped or because it failed. */
   onExit(error: Error | null): void;
   /**
@@ -219,6 +225,11 @@ export interface AgentRunner {
   setEffort(effort: EffortLevel): Promise<void>;
   /** Uses this model from the session's next request. */
   setModel(model: string): Promise<void>;
+  /**
+   * Tells the agent something between the steps of its running turn; false if it couldn't. Only for a
+   * runner that can't add it to a tool result (see RunnerHooks.note).
+   */
+  note?(text: string): Promise<boolean>;
   /** Stops one task (a sub-agent, say) without ending the turn. */
   stopTask(taskId: string, recheck?: () => void): Promise<void>;
   /** Moves the foreground task the tool call started to the background; false if there was none. */
@@ -259,6 +270,7 @@ export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner,
     setPermissionMode: (mode) => real.then(r => r ? r.setPermissionMode(mode) : null),
     setEffort: (effort) => later((r) => r.setEffort(effort)),
     setModel: (model) => later((r) => r.setModel(model)),
+    note: async (text) => (await active?.note?.(text)) ?? false,
     stopTask: (taskId, recheck) => later((r) => r.stopTask(taskId, recheck)),
     backgroundTask: (toolUseId) => real.then((r) => r?.backgroundTask(toolUseId) ?? false),
     stop() {

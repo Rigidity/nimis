@@ -2018,6 +2018,25 @@ describe("a Codex thread in the backend", () => {
     await t.backend.shutdown();
   });
 
+  it("tells the agent something in its running turn, and says when it couldn't", async () => {
+    const { server, runner } = setup();
+    expect(await runner.note("early")).toBe(false);
+    server.handle("turn/start", () => ({ turn: { id: "turn-a" } }));
+    runner.send({ text: "hi", images: [] }, "m1");
+    await waitFor(() => server.count("turn/start") === 1, "the turn");
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "turn-a" } });
+    await tick();
+    expect(await runner.note("Slot freed.")).toBe(true);
+    expect(server.last("turn/steer")).toEqual({ threadId: "codex-thread", expectedTurnId: "turn-a", input: [expect.objectContaining({ text: "Slot freed." })] });
+    server.handle("turn/steer", () => { throw new Error("not steerable"); });
+    expect(await runner.note("again")).toBe(false);
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn-a", status: "completed" } });
+    await waitFor(() => runner["turnId"] === null, "the turn's end");
+    expect(await runner.note("late")).toBe(false);
+    expect(server.count("turn/steer")).toBe(2);
+    await runner.stop();
+  });
+
   it("steers only explicit user denial reasons into the requesting turn without holding up declines", async () => {
     const server = new FakeCodexServer();
     server.handle("turn/start", () => ({ turn: { id: "turn-a" } }));

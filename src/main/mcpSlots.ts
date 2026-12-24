@@ -1,8 +1,10 @@
+import { availableParallelism } from "node:os";
 import { z } from "zod";
 import type { Backend } from "./backend";
 import type { DefineTool } from "./mcp";
 
 const slotId = z.string().trim().min(1).describe("The slot's id, from request_slot or list_slots.");
+const ALREADY_FREED = "Already freed. Request another before the next heavy command.";
 const userRequested = z.boolean().optional().describe("When the user asked for this. Skips the approval.");
 
 function slotOwner(backend: Backend, threadId: string) {
@@ -10,19 +12,26 @@ function slotOwner(backend: Backend, threadId: string) {
   return { title: thread?.title, project: backend.listProjects().find(p => p.id === thread?.projectId)?.name };
 }
 
+/** What an agent is told with its slot: how to run the command, and its share of the cores. */
+export function slotGrantedNote(limit: number | null, cores = availableParallelism()) {
+  const jobs = Math.floor(cores / (limit ?? 1));
+  const share = limit && limit > 1 ? ` Limit it to ${jobs > 1 ? `about ${jobs} parallel jobs` : "one job at a time"}, as other slots share this computer.` : "";
+  return `Run the command now, in one call. Nimis frees the slot when it ends. To run it in the background use your tool's option, not & or nohup.${share}`;
+}
+
 /** Tools for taking turns at heavy builds and tests (see slots.ts). Offered only while Settings.buildSlots is set. */
 export function slotTools(define: DefineTool) {
   return {
     request_slot: define({
       description:
-        "Get a slot before heavy commands, including builds and tests. Write the code first and ask only when you have a command to run. If none is free soon you keep your place: do other work, then ask again. Run when granted and release promptly. Turn end frees it unless subsequent background work continues.",
+        "Get a slot before each heavy command, including builds and tests. One slot covers one run, which may chain commands, and is freed when the run ends. Request another for the next. Write the code first and ask only when you have a command to run. If none is free soon you keep your place: do other work, then ask again. Your next request within 10 minutes of a run goes ahead of the line, once per ordinary turn in it. Turn end frees it unless subsequent background work continues.",
       shape: {
         label: z.string().trim().min(1).max(200).describe('What you\'ll run, like "npm test" or "cargo build --release".'),
         resource: z.string().trim().min(1).max(100).optional().describe('Something only one holder may use at a time, like "ios-simulator" or "port 5173". Others needing it wait even if slots are free.'),
       },
       run: async ({ backend, self, call }, args) => {
-        const { slotId, granted } = await backend.requestSlot(self, args.label, args.resource ?? null, call.signal);
-        if (granted) return { slotId, note: "Run the command now, then release_slot." };
+        const { slotId, granted } = await backend.requestSlot(self, args.label, args.resource ?? null, call.signal, call.toolUseId);
+        if (granted) return { slotId, note: slotGrantedNote(backend.slots.state().limit) };
         const { position, reason } = backend.slots.state().waiting.find(w => w.slotId === slotId) ?? {};
         return {
           slotId, granted: false, position, reason,
@@ -31,16 +40,18 @@ export function slotTools(define: DefineTool) {
       },
     }),
     release_slot: define({
-      description: "Release or cancel a slot. Other owners require direct user approval except in bypass mode or when the user asked (userRequested).",
+      description: "Release a slot you won't use or cancel a request. A slot is freed by itself when its run ends. Other owners require direct user approval except in bypass mode or when the user asked (userRequested).",
       shape: { slotId, userRequested },
       run: async ({ backend, self, call }, args) => {
         backend.activeCaller(self);
         const state = backend.slots.state();
         const slot = [...state.held, ...state.waiting].find(s => s.slotId === args.slotId);
+        if (!slot && backend.slots.wasFreed(args.slotId)) return ALREADY_FREED;
         if (!slot) throw new Error("This thread has no slot with that id. It may already have been freed.");
         if (slot.threadId !== self) {
           const phase = "heldSince" in slot ? "held" : "waiting";
           await backend.confirmSharedChange(self, "release_slot", { phase, ...slotOwner(backend, slot.threadId), ...slot }, call.signal, undefined, args.userRequested);
+          if (backend.slots.wasFreed(args.slotId)) return ALREADY_FREED;
           if (!backend.slots.state()[phase].some(s => s.slotId === slot.slotId)) {
             throw new Error("Slot changed. Check list_slots and request approval again.");
           }
