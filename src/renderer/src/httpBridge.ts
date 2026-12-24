@@ -100,12 +100,15 @@ export function connectEvents(host: EventsHost): { leave(): void; back(): void }
   };
   connect();
   return {
+    // Without a word to the page: changing it as it's left can make Chrome discard it rather than keep it.
     leave() {
       left++;
       current.close();
-      lost();
     },
-    back: () => void check(),
+    back() {
+      lost();
+      void check();
+    },
   };
 }
 
@@ -135,7 +138,8 @@ const UNCONFIRMED: Partial<Record<string, string>> = {
 /** An open page finds its device isn't paired any more: it drops the background image it kept, and asks to pair again. */
 function pairAgain(): void {
   forgetThemeImages();
-  window.location.assign("/pair");
+  // In this page's place, or Back would return here only to be sent there again.
+  window.location.replace("/pair");
 }
 
 export function installHttpBridge(): void {

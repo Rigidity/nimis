@@ -155,8 +155,10 @@ describe("connectEvents", () => {
     const t = setup(Array(10).fill("paired"));
     t.streams[0].open();
     for (let i = 1; i <= 10; i++) {
+      const before = t.delivered.length;
       t.leave();
       expect(t.streams.every((s) => s.closed)).toBe(true);
+      expect(t.delivered).toHaveLength(before); // see leave
       t.back();
       await t.tick();
       expect(t.streams).toHaveLength(i + 1);
@@ -318,9 +320,9 @@ it("prompts for browser projects, forwards every other call by its own name and 
 });
 
 it("drops its background image and pairs again when nimis says it's unpaired", async () => {
-  const assign = vi.fn();
+  const replace = vi.fn();
   const deleteDatabase = vi.fn();
-  vi.stubGlobal("window", Object.assign(new EventTarget(), { location: { assign } }));
+  vi.stubGlobal("window", Object.assign(new EventTarget(), { location: { replace } }));
   vi.stubGlobal("indexedDB", { deleteDatabase });
   let stream!: FakeStream;
   vi.stubGlobal("EventSource", class extends FakeStream {
@@ -334,7 +336,7 @@ it("drops its background image and pairs again when nimis says it's unpaired", a
     installHttpBridge();
     await expect(window.nimis.getSettings()).rejects.toThrow("Pair this device.");
     expect(deleteDatabase).toHaveBeenCalledWith("nimis-theme-images");
-    expect(assign).toHaveBeenCalledWith("/pair");
+    expect(replace).toHaveBeenCalledWith("/pair");
     // The event stream finds out the same way.
     deleteDatabase.mockClear();
     vi.useFakeTimers();
