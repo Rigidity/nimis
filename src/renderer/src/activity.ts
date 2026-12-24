@@ -1,24 +1,16 @@
 import { isSettingUp, needsAttention, type TaskCounts, type Thread } from "@shared/types";
 
-/** What's running across every thread right now, and which threads are waiting on the user. */
+/** What's running across every thread right now. */
 export interface Activity {
   /**
    * Threads doing anything: setting up, working on a turn, or running subagents or other background
-   * tasks. One waiting for an approval isn't, unless those are: it's waiting on the user, so it's
-   * listed under `attention`.
+   * tasks. One waiting for an approval isn't, unless those are: it's waiting on the user.
    */
   running: Thread[];
   /** Threads whose own agent (the Claude Code session) is working on a turn, not waiting for an approval. */
   agents: number;
   /** Subagents running in every thread together. */
   subagents: number;
-  /** Threads waiting on the user, oldest first: the one that has waited longest is the one to open next. */
-  attention: Thread[];
-}
-
-/** When a thread started needing the user; one waiting on an approval has no stored time, so its last update stands in. */
-function attentionSince(thread: Thread): number {
-  return thread.attentionAt ?? thread.updatedAt;
 }
 
 /** How many of a thread's tasks count as activity, of any kind; 0 when it has no counts. */
@@ -40,14 +32,12 @@ export function isWorking(thread: Thread, tasks?: TaskCounts): boolean {
   return thread.status === "running" || isSettingUp(thread.status) || taskCount(tasks) > 0;
 }
 
-/** `isSeen` picks out the thread in front of the user, which doesn't wait on them whatever it last did. */
-export function activity(threads: Thread[], tasks: Readonly<Record<string, TaskCounts>>, isSeen: (t: Thread) => boolean = () => false): Activity {
+export function activity(threads: Thread[], tasks: Readonly<Record<string, TaskCounts>>): Activity {
   const running = threads.filter((t) => isWorking(t, tasks[t.id]));
   return {
     running,
     agents: threads.filter((t) => t.status === "running").length,
     subagents: threads.reduce((n, t) => n + (tasks[t.id]?.subagents ?? 0), 0),
-    attention: threads.filter((t) => waitingOnUser(t, isSeen, tasks[t.id])).sort((a, b) => attentionSince(a) - attentionSince(b)),
   };
 }
 

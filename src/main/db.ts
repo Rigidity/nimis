@@ -1382,6 +1382,7 @@ function toLink(r: Row): LinkRecord {
     ...(r.attempts != null && { conflictResolution: {
       paused: !!r.paused, attempts: Number(r.attempts), blocked: !!r.blocked,
     } }),
+    ...(!!r.escalated && { conflictGivenUp: true as const }),
     ...(typeof r.review_head === "string" && { reviewHead: r.review_head }),
     pr: r.pr_status ? (JSON.parse(r.pr_status as string) as PrStatus) : null,
     createdAt: r.created_at as number,
@@ -3098,6 +3099,18 @@ export class Store {
     // phases cannot prove completion. Claude replies have no phase.
     if (last.event.phase !== "final_answer" && (last.event.phase !== undefined || this.providerAt(id, last.seq) !== "claude")) return;
     return eventReplyText(last.event).trim() && this.onlyUsageBetween(id, last.seq, end) ? last.seq : undefined;
+  }
+
+  /**
+   * Whether the thread's last work was cut off, as when Nimis quits during it. Any other error after a turn's
+   * result is only a notice. In place of one it counts too, since cut-offs weren't always marked.
+   */
+  lastTurnCutOff(threadId: string): boolean {
+    const row = this.db.prepare(`SELECT json_extract(json, '$.kind') AS kind FROM events WHERE thread_id = ?
+      AND json_extract(json, '$.agent') IS NULL
+      AND (json_extract(json, '$.kind') IN ('user', 'turn-end') OR json_extract(json, '$.cutOff') = 1)${this.notUndone(threadId)}
+      ORDER BY seq DESC LIMIT 1`).get(threadId);
+    return row?.kind === "error" || row?.kind === "user" && this.listMessageEvents(threadId, 1)[0]?.event.kind === "error";
   }
 
   /** Whether the user stopped the thread's turn since the last message it was sent: kept across a restart. */

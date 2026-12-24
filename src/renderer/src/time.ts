@@ -61,6 +61,16 @@ export function timeOnDay(ms: number): string {
   return `${new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${timeOfDay(ms)}`;
 }
 
+/** A past moment as it reads after "since": "8:10 AM", "yesterday evening", "Monday", "Dec 3". */
+export function sinceLabel(ms: number, now = Date.now()): string {
+  const days = Math.round((startOfDay(now) - startOfDay(ms)) / 86_400_000);
+  const at = new Date(ms);
+  if (days <= 0) return timeOfDay(ms);
+  if (days === 1) return `yesterday ${at.getHours() < 12 ? "morning" : at.getHours() < 17 ? "afternoon" : "evening"}`;
+  if (days < 7) return at.toLocaleDateString(undefined, { weekday: "long" });
+  return at.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
 /** The current time, updated every `intervalMs` (a second by default) while `active`. */
 export function useNow(active: boolean, intervalMs = 1000): number {
   const [now, setNow] = useState(Date.now);

@@ -79,6 +79,12 @@ export class PrOutcomes {
       .run(pr, link.threadId, link.role, link.createdAt);
   }
 
+  /** When each PR a thread worked on was seen merged, for those at or after `since`. */
+  mergedSince(since: number): Record<string, number> {
+    const rows = this.db.prepare(`SELECT pr, merged_at FROM ${WORKED} AND merged_at >= ?`).all(since);
+    return Object.fromEntries(rows.map((r) => [String(r.pr), Number(r.merged_at)]));
+  }
+
   /** The PRs seen merged at or after `since` that a thread worked on, newest first. */
   list(since: number): PrOutcome[] {
     const outcomes = new Map<string, PrOutcome>();

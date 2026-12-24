@@ -106,6 +106,8 @@ const methods = {
   setLinkRole: true,
   setAutoReview: true,
   setConflictResolution: true,
+  dashboardLive: true,
+  latestReply: true,
   markThreadSeen: true,
   dismissAlert: true,
   pendingApprovals: true,

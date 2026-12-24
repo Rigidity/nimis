@@ -30,7 +30,7 @@ export function CommandPalette(props: {
   compacting: ReadonlySet<string>;
   /** What each thread's session is running, by thread id. */
   tasks: Readonly<Record<string, TaskCounts>>;
-  /** Threads waiting on the user, the one that has waited longest first. */
+  /** Threads stopped until the user acts, the one that has waited longest first. */
   attention: Thread[];
   isSeen: (t: Thread) => boolean;
   settings: Settings | null;
@@ -42,6 +42,7 @@ export function CommandPalette(props: {
   newThreadFromTemplate: (projectId: string, templateId: string) => void;
   /** Every template and snippet. */
   templates: readonly PromptTemplate[];
+  openDashboard: () => void;
   openSettings: () => void;
   /** Settings' Assistant section, to set one up. */
   openAssistantSettings: () => void;
@@ -87,6 +88,7 @@ export function CommandPalette(props: {
     newThread: props.newThread,
     newThreadFromTemplate: props.newThreadFromTemplate,
     templates: props.templates,
+    openDashboard: props.openDashboard,
     openSettings: props.openSettings,
     openAssistantSettings: props.openAssistantSettings,
     openUsageHistory: props.openUsageHistory,

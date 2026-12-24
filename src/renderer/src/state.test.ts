@@ -532,3 +532,34 @@ it("withholds automatic speech and metadata permissions until fresh settings arr
   expect(eligible("a")).toBe(true);
   expect(eligible("b")).toBe(false);
 });
+
+it("has loaded only once every list the dashboard reads has", async () => {
+  const { api, render } = mount();
+  const lists = [api.listProjects, api.listThreads, api.pendingApprovals, api.liveTasks];
+  const held = lists.map((list) => {
+    const answer = delayed<unknown>();
+    list.mockReturnValueOnce(answer.promise);
+    return answer;
+  });
+  expect(render().loaded).toBe(false);
+  for (const [i, answer] of held.entries()) {
+    expect(render().loaded, `before list ${i}`).toBe(false);
+    answer.resolve(i === 3 ? {} : []);
+    await drain();
+  }
+  expect(render().loaded).toBe(true);
+});
+
+it("tries again by itself until the lists have loaded once", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
+  const { api, render } = mount();
+  api.pendingApprovals.mockRejectedValueOnce(new Error("offline"));
+  render();
+  await vi.advanceTimersByTimeAsync(10);
+  expect(render().loaded).toBe(false);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(render().loaded).toBe(true);
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(api.pendingApprovals).toHaveBeenCalledTimes(2);
+});

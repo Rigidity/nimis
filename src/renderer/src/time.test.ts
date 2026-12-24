@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clockTime, dayLabel, fullDateTime, sameDay, sentLabel, timeAgo, timeAgoPhrase, timeOfDay, timeUntil } from "./time";
+import { clockTime, dayLabel, fullDateTime, sameDay, sentLabel, sinceLabel, timeAgo, timeAgoPhrase, timeOfDay, timeUntil } from "./time";
 
 const now = new Date(2026, 11, 10, 12, 0).getTime();
 const minute = 60_000;
@@ -102,4 +102,11 @@ describe("timeOfDay and fullDateTime", () => {
       expect(fullDateTime(at)).toBe(new Date(at).toLocaleString(undefined, { dateStyle: "full", timeStyle: "medium" }));
     }
   });
+});
+
+it("says when something was, to follow \"since\"", () => {
+  const today = new Date(2026, 5, 18, 12).getTime();
+  expect(sinceLabel(new Date(2026, 5, 18, 8, 10).getTime(), today)).toMatch(/8:10/);
+  expect(sinceLabel(new Date(2026, 5, 17, 20).getTime(), today)).toBe("yesterday evening");
+  expect(sinceLabel(new Date(2026, 5, 15, 9).getTime(), today)).toBe(new Date(2026, 5, 15).toLocaleDateString(undefined, { weekday: "long" }));
 });

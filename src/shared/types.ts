@@ -549,6 +549,8 @@ export interface ThreadLink {
   /** Automatic re-review: last head sent or baselined, empty until first seen, absent when off. */
   reviewHead?: string;
   conflictResolution?: { paused: boolean; attempts: number; blocked: boolean };
+  /** GitHub said it still conflicts after the last automatic attempt, so it's left to the user. */
+  conflictGivenUp?: true;
   createdAt: number;
   updatedAt: number;
 }
@@ -792,7 +794,7 @@ export type ThreadEvent =
    * `closes` lists the messages a turn that ended here without a result gave up on, so a later
    * restart doesn't send them again.
    */
-  | { kind: "error"; text: string; during?: "setup"; closes?: string[]; restoredSeqs?: number[] }
+  | { kind: "error"; text: string; during?: "setup"; closes?: string[]; restoredSeqs?: number[]; /** It cut work off, rather than being a notice. */ cutOff?: true }
   /** The user denied this tool call (with or without a reason). */
   | { kind: "denied"; toolUseId: string }
   /** The bypassAsks setting answered this tool call's safety check, without asking the user. */
@@ -2451,6 +2453,13 @@ export interface NimisApi {
   setLinkRole(threadId: string, linkId: string, role: LinkRole): Promise<void>;
   setAutoReview(threadId: string, linkId: string, on: boolean): Promise<void>;
   setConflictResolution(threadId: string, linkId: string, on: boolean): Promise<void>;
+  /**
+   * What the dashboard needs besides the projects, threads and approvals. `looking` says the user is at
+   * it now, which counts as a visit on every device (see DashboardLive.since).
+   */
+  dashboardLive(looking: boolean): Promise<import("./dashboardPage").DashboardLive>;
+  /** The last thing the thread's own agent said, or the error that cut its turn off. Null if a message came after. */
+  latestReply(threadId: string): Promise<import("./dashboardPage").LatestReply | null>;
   /** The user has looked at the thread, so it no longer needs their attention for what it last finished. */
   markThreadSeen(threadId: string, silentReplySeq?: number): Promise<void>;
   /** Dismiss only this alert, without marking a newer result seen or answering an approval. */

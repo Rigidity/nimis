@@ -172,6 +172,8 @@ import { ASSISTANT_TITLE, clip, defaultAssistantFolder, GLASSES_PUSH_TITLE, glas
 import { speakableText, speechContext } from "@shared/speakable";
 import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from "@shared/brief";
 import { parseReply } from "@shared/speakable";
+import type { DashboardLive, LatestReply } from "@shared/dashboardPage";
+import { lastLook, latestReply } from "./dashboardPage";
 import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline } from "@shared/headline";
 import { briefingContext, withoutBriefingContext } from "./briefing";
 import type { WatchEvent, WatchNews } from "./watches";
@@ -222,7 +224,7 @@ import { type ProcessSystem, type SessionRecord, SessionProcesses, type SweepRes
 import { hasSavedJobs, IdleSessions } from "./idleSessions";
 import { DevServerWatch, lsofPorts, type PortLister } from "./devServers";
 import { commandOf, coveredInputs, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
-import { SlotQueue, SLOTS_RESUME_NOTE } from "./slots";
+import { type SlotAnswer, SlotQueue, SLOTS_RESUME_NOTE } from "./slots";
 import { applyPlanUsage, type Calibration, calibrate, claudeReadAgainst, estimateShares, taint, turnCost, withoutReadings } from "./usage";
 
 
@@ -1647,7 +1649,7 @@ export class Backend {
    * timeline from treating the turn's unfinished tool calls as live during the next turn.
    */
   private cutOff(threadId: string, text: string, keep: string[] = []): void {
-    this.dashboard.cutOff(this.endTurnWithError(threadId, text, keep));
+    this.endTurnWithError(threadId, text, keep, true);
     // A turn a quit cut off, and that wasn't resumed, never finished: like a stopped one, it needs a
     // look before the thread settles on its own (see Settling.autoSettle).
     this.lastTurnStopped.add(threadId);
@@ -1663,16 +1665,16 @@ export class Backend {
   /**
    * Records that the turn in progress ended without a result. The messages it gave up on (all that
    * are unanswered, except `keep`, which are being sent again) are closed, so no later restart
-   * resumes them. Returns their ids.
+   * resumes them.
    */
-  private endTurnWithError(threadId: string, text: string, keep: string[] = []): string[] {
+  private endTurnWithError(threadId: string, text: string, keep: string[] = [], cutOff = false): void {
     this.conflicts.finishConflict(threadId, false);
     // Like a failed turn's, a cut-off turn's passing remarks aren't where the thread got to.
     this.dropTurnHeadline(threadId);
     const closes = (unansweredMessages(this.store.listEvents(threadId)) ?? []).map((m) => m.uuid).filter((uuid) => !keep.includes(uuid));
-    const stored = this.appendEvent(threadId, { kind: "error", text, ...(closes.length ? { closes } : {}) });
+    const stored = this.appendEvent(threadId, { kind: "error", text, ...(closes.length ? { closes } : {}), ...(cutOff && { cutOff }) });
     if (stored) this.turns.end(threadId, stored.seq, this.hasActiveTasks(threadId));
-    return closes;
+    if (cutOff) this.dashboard.cutOff(closes);
   }
 
   /** What a thread waiting to be resumed says it was cut off by, if it's not resumed after all. */
@@ -6372,6 +6374,8 @@ export class Backend {
     }
     this.idleSessions.used(runner);
     runner.send(input, uuid, steer ? "next" : undefined);
+    // The agent reads a message only once its tool call returns, so don't leave it waiting for a slot.
+    this.slots.interrupt(threadId);
   }
 
   /** Threads whose session ended without that being saved (a full disk, say), so they still show as working: how to finish. */
@@ -6751,20 +6755,18 @@ export class Backend {
    * Once the thread stops working, gives back its slot unless a task started since it got the slot
    * still runs (a build moved to the background, say), or a background sub-agent does, which may be
    * the one that asked. Tasks that were already running, like a dev server, don't keep it. A request
-   * still waiting is withdrawn, unless a sub-agent that may have made it still runs.
+   * still waiting is withdrawn, unless a sub-agent that may have made it still runs or the turn was
+   * stopped: what the thread is told next may still need it.
    */
   private freeSlotsIfDone(threadId: string): void {
-    if (!this.slots.has(threadId)) {
-      this.slotTasks.delete(threadId);
-      return;
-    }
     if (!this.slotKeptAfterTurn(threadId)) return;
     const active = [...(this.tasks.get(threadId) ?? [])].filter(([, task]) => task.active);
     if (active.some(([, task]) => task.subagent)) return;
-    this.slots.withdrawWaiting(threadId);
+    if (this.lastTurnStopped.has(threadId)) this.slots.interrupt(threadId);
+    else this.slots.withdrawWaiting(threadId);
     const before = this.slotTasks.get(threadId);
     if (active.some(([id]) => !before?.has(id))) return;
-    this.slots.releaseThread(threadId);
+    this.slots.releaseHeld(threadId);
     this.slotTasks.delete(threadId);
   }
 
@@ -6775,16 +6777,16 @@ export class Backend {
   }
 
   /**
-   * Waits for a build slot for the thread (see request_slot). Top-level threads the user drives go
+   * Asks for a build slot for the thread (see SlotQueue.request). Top-level threads the user drives go
    * ahead of delegated threads without direct user input, until those
    * have waited a while.
    */
-  async requestSlot(threadId: string, label: string, resource: string | null, signal?: AbortSignal): Promise<string> {
+  async requestSlot(threadId: string, label: string, resource: string | null, signal?: AbortSignal): Promise<SlotAnswer> {
     const thread = this.mustThread(threadId);
     const interactive = thread.parentId === null || this.userMessagesInTurn(threadId).length > 0;
-    const id = await this.slots.request(threadId, { label, resource, interactive }, signal);
-    this.slotTasks.set(threadId, new Set(this.tasks.get(threadId)?.keys()));
-    return id;
+    const answer = await this.slots.request(threadId, { label, resource, interactive }, signal);
+    if (answer.granted) this.slotTasks.set(threadId, new Set(this.tasks.get(threadId)?.keys()));
+    return answer;
   }
 
   /**
@@ -9671,6 +9673,35 @@ export class Backend {
     const change = this.store.editChecklist(this.checklistOwner(thread), add, remove, this.now(), update);
     this.trackingChanged(self);
     return change;
+  }
+
+  /** See NimisApi.dashboardLive. */
+  dashboardLive(looking: boolean): DashboardLive {
+    const since = lastLook(this.store, looking, this.now());
+    const open: DashboardLive["open"] = {};
+    // Withheld threads aren't among these.
+    for (const { id, status, settledAt } of this.store.pollThreads()) {
+      if (settledAt !== null) continue;
+      const coordinators = this.store.watchersOf(id, true).filter((w) => w.events.includes("finished") && !this.isLocalOnly(w.threadId)).map((w) => w.threadId);
+      open[id] = {
+        stopped: status === "idle" ? this.store.stoppedSinceMessage(id) || this.lastTurnStopped.has(id) || this.store.lastTurnCutOff(id) : null,
+        coordinators,
+        heardBy: this.directTurn(id) ? [] : coordinators.filter((watcher) => this.hearsNow(watcher)),
+      };
+    }
+    return { since, open, merged: this.store.prs.mergedSince(since) };
+  }
+
+  /** Whether news reaches a watcher now, rather than waiting for the user to resume its queue. */
+  private hearsNow(watcherId: string): boolean {
+    const watcher = this.eligibleWatcher(watcherId);
+    return !!watcher && !this.queuePaused.has(watcherId) && !this.stopped(watcher.provider);
+  }
+
+  /** See NimisApi.latestReply. */
+  latestReply(threadId: string): LatestReply | null {
+    this.mustThread(threadId);
+    return latestReply(this.store, threadId);
   }
 
   /** For the user's view of an assistant, whatever state its thread is in. Agents read their own with listChecklist. */

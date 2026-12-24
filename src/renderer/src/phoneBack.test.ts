@@ -14,6 +14,11 @@ describe("phoneBack", () => {
     expect(phoneBack({ kind: "thread" })).toEqual({ label: "Threads", to: "sidebar", swipe: true });
   });
 
+  it("goes from a thread opened from the dashboard back to it, and from there to the sidebar", () => {
+    expect(phoneBack({ kind: "thread", from: "dashboard" })).toEqual({ label: "Dashboard", to: "dashboard", swipe: true });
+    expect(phoneBack({ kind: "dashboard" })).toEqual({ label: "Threads", to: "sidebar", swipe: true });
+  });
+
   it("goes from other forms to the sidebar, by button only", () => {
     for (const kind of ["new-thread", "project-settings", "schedules", "usage-history"]) {
       expect(phoneBack({ kind })).toEqual({ label: "Threads", to: "sidebar", swipe: false });

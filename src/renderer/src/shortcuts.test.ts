@@ -10,6 +10,7 @@ describe("shortcutFor", () => {
     expect(shortcutFor(press("n", { metaKey: true }), true)).toBe("new-thread");
     expect(shortcutFor(press(",", { metaKey: true }), true)).toBe("settings");
     expect(shortcutFor(press("b", { metaKey: true }), true)).toBe("sidebar");
+    expect(shortcutFor(press("d", { metaKey: true }), true)).toBe("dashboard");
   });
 
   it("leaves Ctrl alone on a Mac, where text fields edit with it, and takes it elsewhere", () => {

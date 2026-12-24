@@ -184,11 +184,11 @@ it.each(["ordinary", "assistant"] as const)("preserves provider prompts for shar
   }
   await prompted(ask("run_schedule_now"));
   await t.backend.updateSettings({ buildSlots: 1 });
-  const slotId = await t.backend.requestSlot(args.threadId, "build", null, signal);
+  const { slotId } = await t.backend.requestSlot(args.threadId, "build", null, signal);
   await prompted(ask("release_slot", { slotId }));
   await prompted(ask("prioritize_slot", { slotId }));
   t.backend.slots.release(args.threadId, slotId);
-  const own = await t.backend.requestSlot(self, "test", null, signal);
+  const { slotId: own } = await t.backend.requestSlot(self, "test", null, signal);
   await prompted(ask("release_slot", { slotId: own }));
 
   await prompted(hooks.requestApproval("mcp__nimis__quiet_updates", { minutes: 5 }, "call", undefined, signal, "helper"));
@@ -1809,7 +1809,7 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.slots.release(self, slotId)).toBe(true);
     await decide(staleRelease, true);
     expect(backend.slots.state().held[0].slotId).toBe(slot.slotId);
-    const held = { slotId: await waiting };
+    const held = { slotId: (await waiting).slotId };
     await decide(invoke("release_slot", held, /approve/), false);
     expect(backend.slots.state().held[0].threadId).toBe(threadId);
     await decide(invoke("release_slot", held), true);

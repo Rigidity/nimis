@@ -21,6 +21,7 @@ import {
   GitBranch,
   Globe,
   HardDrive,
+  LayoutDashboard,
   type LucideIcon,
   Monitor,
   MonitorOff,
@@ -158,7 +159,7 @@ export interface PaletteInput {
   titling: ReadonlySet<string>;
   /** Threads whose session is compacting its conversation right now. */
   compacting: ReadonlySet<string>;
-  /** Threads waiting on the user, the one that has waited longest first. */
+  /** Threads stopped until the user acts, the one that has waited longest first: what the dashboard lists as waiting. */
   attention: Thread[];
   settings: Settings | null;
   /** The project ⌘N starts a thread in. */
@@ -169,6 +170,7 @@ export interface PaletteInput {
   newThreadFromTemplate: (projectId: string, templateId: string) => void;
   /** Every template and snippet. */
   templates: readonly PromptTemplate[];
+  openDashboard: () => void;
   openSettings: () => void;
   /** Settings' Assistant section, to set one up. */
   openAssistantSettings: () => void;
@@ -296,7 +298,7 @@ function threadItems(t: Thread, { view, titling, compacting, settings, codexMode
 }
 
 function goToItems(input: PaletteInput): PaletteItem[] {
-  const items: PaletteItem[] = [];
+  const items: PaletteItem[] = [{ id: "dashboard", label: "Dashboard", keywords: ["home", "waiting", "ready", "overview", "need you"], icon: LayoutDashboard, shortcut: "dashboard", focuses: true, run: input.openDashboard }];
   // Not the one on screen, which doesn't wait on the user.
   const next = input.attention.find((t) => t.id !== input.currentThread?.id);
   if (next) {
