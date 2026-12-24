@@ -253,6 +253,9 @@ it("says a send may have gone through when its answer is lost, but not when it's
     const api = window.nimis;
     await expect(api.sendMessage("t", "hello")).rejects.toThrow("Delivery unconfirmed. Check the thread before sending again.");
     await expect(api.createThread({} as never)).rejects.toThrow("Couldn't confirm the thread started.");
+    await expect(api.askSideChat("t", "why?")).rejects.toThrow("Delivery unconfirmed. Check the side chat before sending again.");
+    await expect(api.runScheduleNow("s")).rejects.toThrow("Couldn't confirm it ran.");
+    await expect(api.createSchedule({} as never)).rejects.toThrow("Couldn't confirm the schedule was created.");
     await expect(api.listProjects()).rejects.toThrow(UNREACHABLE);
     // Cut off partway through the answer.
     post.mockResolvedValueOnce(new Response("{", { status: 200 }));
