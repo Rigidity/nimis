@@ -1422,7 +1422,8 @@ export class Backend {
       add: (path) => this.addProject(path),
     }, options.clones);
     this.devServers = new DevServerWatch(this.processes, options.listPorts ?? lsofPorts, (id) => this.emitThread(id), options.devServerPollMs,
-      () => [...this.runners.keys()].some((id) => this.inTurn(id) || this.hasActiveTasks(id)));
+      // Codex's sub-agents can work on after the turn without counting as activity.
+      () => [...this.runners.keys()].some((id) => this.inTurn(id) || [...(this.tasks.get(id)?.values() ?? [])].some((t) => t.active || t.subagent)));
     this.devServers.start();
     // Before anything is resumed (see recoverWork): two sessions must never work in one thread at once.
     this.leftovers = this.processes.sweep().catch((err) => {
@@ -3721,7 +3722,7 @@ export class Backend {
 
   /** A thread's whole conversation, for a window opening it. */
   getEvents(threadId: string): StoredEvent[] {
-    this.devServers.opened(); // Its header shows its ports.
+    this.devServers.wake(); // Its header shows its ports.
     return this.store.listEvents(threadId);
   }
 
@@ -4661,12 +4662,12 @@ export class Backend {
   }
 
   previewRollback(...args: Parameters<Rollbacks["preview"]>): ReturnType<Rollbacks["preview"]> {
-    this.devServers.opened(); // It warns about running servers.
+    this.devServers.wake(); // It warns about running servers.
     return this.rollbacks.preview(...args);
   }
 
   previewProviderSwitch(threadId: string, provider: ProviderId): ProviderSwitchPreview {
-    this.devServers.opened(); // It warns about running servers.
+    this.devServers.wake(); // It warns about running servers.
     const thread = this.mustThread(threadId);
     const { model } = this.switchTarget(thread, { provider });
     return { model, blocked: this.switchBlocked(thread, provider) };
@@ -6773,7 +6774,10 @@ export class Backend {
       }
     }
     // A tool call (the thread's own or a sub-agent's) may have changed files, and so may a turn.
-    if (record.kind === "tool-results" || record.kind === "turn-end") this.changes.schedule(threadId);
+    if (record.kind === "tool-results" || record.kind === "turn-end") {
+      this.changes.schedule(threadId);
+      this.devServers.wake();
+    }
     if (record.kind === "turn-end") {
       // A turn stopped to send a message now isn't a success, though Codex can report it as ok.
       if (record.ok && lifts(this.queuePaused.get(threadId)) && !this.lastTurnStopped.has(threadId)) {
@@ -7098,6 +7102,7 @@ export class Backend {
     const now = liveTasks(tasks);
     const was = liveTasks(before ?? null);
     const changed = now.taskIds.length !== was.taskIds.length || now.taskIds.some((id) => !before?.has(id));
+    if (changed) this.devServers.wake();
     if (changed || now.subagents !== was.subagents || now.otherTasks !== was.otherTasks) this.emit({ type: "tasks-changed", threadId, ...now });
     if (anyActive(before) && !anyActive(tasks)) {
       this.backgroundWorkEnded(threadId, reported);
@@ -11382,6 +11387,7 @@ export class Backend {
     // A message being sent now stays queued; whatever ended the session says what the queue does next.
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
     this.runners.delete(threadId);
+    this.devServers.wake(); // Its servers stop with it.
     // A replacement session must not inherit the previous runner's pending change.
     if (this.changingPermissions.delete(threadId)) this.emitThread(threadId);
     // Whatever the session ran ended with it.

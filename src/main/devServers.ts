@@ -15,7 +15,7 @@ import { LSOF, lsofMissing, procListeningPorts } from "./procFs";
 export const DEV_SERVER_POLL_MS = 3_000;
 /** How often once every session has been idle for ACTIVE_FOR_MS. */
 export const IDLE_POLL_MS = 30_000;
-/** How long after the last work, or after a thread is opened, it keeps the usual pace: a server can take a while to start listening. */
+/** How long after the last work, or after `wake`, it keeps the usual pace: a server can take a while to start listening. */
 export const ACTIVE_FOR_MS = 60_000;
 
 /** Which of the given processes listen on TCP, and on what ports. Tests pass a fake. */
@@ -102,11 +102,11 @@ export class DevServerWatch {
     this.timer.unref?.();
   }
 
-  /** The user opened something that shows ports: looks now, and at the usual pace for a while. */
-  opened(): void {
+  /** Something may have started or stopped a server, or the user is about to see the ports: looks now, and at the usual pace for a while. */
+  wake(): void {
     if (!this.timer) return;
     this.activeAt = Date.now();
-    void this.poll();
+    if (Date.now() - this.lookedAt >= this.intervalMs) void this.poll();
   }
 
   /** Stops looking; a look in progress reports nothing more. */

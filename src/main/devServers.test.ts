@@ -6,6 +6,7 @@ import type { Thread } from "@shared/types";
 import { FakeProcesses, processRow } from "../test/fakeProcesses";
 import { makeProject, waitFor } from "../test/helpers";
 import { ACTIVE_FOR_MS, DEV_SERVER_POLL_MS, DevServerWatch, IDLE_POLL_MS, lsofPorts, parseLsof } from "./devServers";
+import { createHandlers } from "./api";
 import type { RunnerHooks } from "./runner";
 import { SessionProcesses } from "./sessionProcesses";
 
@@ -129,7 +130,7 @@ describe("DevServerWatch stopping", () => {
     expect(warnings).toHaveLength(1);
   });
 
-  it("looks less often while every session is idle, and at the usual pace again once one works or a thread is opened", async () => {
+  it("looks less often while every session is idle, and at the usual pace again once one works or it's woken", async () => {
     vi.useFakeTimers({ now: Date.now() });
     let looks = 0;
     let working = true;
@@ -142,7 +143,7 @@ describe("DevServerWatch stopping", () => {
     };
     const usual = 60_000 / DEV_SERVER_POLL_MS;
     try {
-      watch.opened(); // Not started yet.
+      watch.wake(); // Not started yet.
       expect(looks).toBe(0);
       watch.start();
       expect(await during(60_000)).toBe(usual);
@@ -156,7 +157,7 @@ describe("DevServerWatch stopping", () => {
       working = false;
       await during(ACTIVE_FOR_MS + IDLE_POLL_MS);
       const before = looks;
-      watch.opened();
+      watch.wake();
       expect(looks).toBe(before + 1);
       expect(await during(30_000)).toBe(30_000 / DEV_SERVER_POLL_MS);
       watch.stop();
@@ -217,25 +218,47 @@ describe("a thread's listening ports", () => {
   });
 });
 
-it("counts a turn, background work and opening a thread as reasons to look at the usual pace", async () => {
+it("looks at the usual pace for turns, background work and sub-agents, and when a server may have changed or its ports are about to be seen", async () => {
   const t = await makeProject({ fake: { timeScale: 0.1 } });
   onTestFinished(async () => {
     await t.backend.shutdown();
     await t.backend.turnsRecorded();
   });
-  const watch = t.backend["devServers"] as unknown as { working: () => boolean };
-  const opened = vi.spyOn(t.backend["devServers"], "opened");
-  expect(watch.working()).toBe(false);
+  const watch = t.backend["devServers"];
+  const working = () => (watch as unknown as { working: () => boolean }).working();
+  const wake = vi.spyOn(watch, "wake");
+  /** How often `act` wakes the watch. */
+  const wakes = async (act: () => unknown) => {
+    wake.mockClear();
+    await act();
+    return wake.mock.calls.length;
+  };
+  expect(working()).toBe(false);
   const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "background", workspace: "local", permissionMode: "bypassPermissions" });
-  await waitFor(() => watch.working(), "the turn");
+  await waitFor(working, "the turn");
   // The turn ends while its command still runs.
   await waitFor(() => !t.backend["inTurn"](id) && t.backend["hasActiveTasks"](id), "the background command");
-  expect(watch.working()).toBe(true);
-  await waitFor(() => !watch.working(), "everything to end");
-  opened.mockClear();
-  t.backend.getEvents(id);
-  t.backend.previewProviderSwitch(id, "codex");
-  expect(opened).toHaveBeenCalledTimes(2);
+  expect(working()).toBe(true);
+  await waitFor(() => !working(), "everything to end");
+
+  const event = (event: object) => t.backend["onAgentEvent"](id, { type: "record", event } as never);
+  const task = (type: string, change: object) => event({ kind: "task", taskId: type, type, ambient: true, ...change });
+  // A sub-agent Codex left working after the turn doesn't count as activity, but it can start a server.
+  expect(await wakes(() => task("agent", { change: "started" }))).toBe(1);
+  expect(working()).toBe(true);
+  expect(await wakes(() => task("agent", { change: "ended", status: "completed" }))).toBe(1);
+  // A server left running has nothing more to do. Stopping it takes its port away.
+  task("command", { change: "started" });
+  expect(working()).toBe(false);
+  expect(await wakes(() => task("command", { change: "ended", status: "stopped" }))).toBe(1);
+
+  // A turn can be over before the next look.
+  expect(await wakes(() => event({ kind: "turn-end", ok: true, durationMs: 1, turns: 1, sessionCostUsd: 0, turnCostUsd: 0, answers: [] }))).toBeGreaterThan(0);
+  const handlers = createHandlers(t.backend, {} as never);
+  expect(await wakes(() => handlers.getEvents(id))).toBe(1);
+  expect(await wakes(() => handlers.previewProviderSwitch(id, "codex"))).toBe(1);
+  expect(await wakes(() => handlers.previewRollback(id, 1))).toBe(1);
+  expect(await wakes(() => t.backend["stopRunner"](id))).toBe(1);
 });
 
 describe("lsofPorts", () => {
