@@ -416,11 +416,13 @@ export class SessionProcesses {
   }
 
   /**
-   * Whether a shell that Claude Code or Codex runs commands in is running in the thread's sessions. Not sh, which
-   * Claude Code runs a helper of its own in.
+   * Whether a shell that Claude Code or Codex runs commands in is running in the thread's session, or could
+   * be: its process wasn't recorded or found. Not sh, which Claude Code runs a helper of its own in.
    */
-  async runsShell(threadId: string): Promise<boolean> {
-    return (await this.snapshot(threadId)).some((row) => !this.live.has(row.pid) && /(^|[/-])(zsh|bash)$/.test(row.command));
+  async mayRunShell(threadId: string): Promise<boolean> {
+    const rows = await this.snapshot(threadId);
+    const found = rows.some((row) => this.live.get(row.pid)?.threadId === threadId);
+    return !found || rows.some((row) => !this.live.has(row.pid) && /(^|[/-])(zsh|bash)$/.test(row.command));
   }
 
   /**

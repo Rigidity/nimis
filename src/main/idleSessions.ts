@@ -5,6 +5,8 @@
 // Only when nothing would be lost: anything that could still be running or due in a session, or that
 // can't be told, keeps it open.
 
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { AgentRunner } from "./runner";
 
 /** How long a session must have been idle. */
@@ -16,9 +18,26 @@ export interface IdleSessionsHost {
   sessions(): Iterable<[string, AgentRunner]>;
   /** Whether anything Nimis knows of needs the session. */
   needed(threadId: string): boolean;
-  /** Whether a shell runs in the session, which could be a command nothing reported. */
-  runsShell(threadId: string): Promise<boolean>;
+  /** Whether a shell may be running in the session, which could be a command nothing reported. */
+  mayRunShell(threadId: string): Promise<boolean>;
   close(threadId: string): Promise<void>;
+}
+
+/**
+ * Whether Claude Code has jobs saved for the folder (CronCreate's `durable`), which run only while a session
+ * is open there and which it doesn't report with the session's own. It keeps them at the project's root, so
+ * every folder above counts too. True when the file can't be read.
+ */
+export function hasSavedJobs(folder: string): boolean {
+  for (let dir = folder; ; dir = dirname(dir)) {
+    try {
+      const { tasks } = JSON.parse(readFileSync(join(dir, ".claude", "scheduled_tasks.json"), "utf8")) as { tasks?: unknown };
+      if (!Array.isArray(tasks) || tasks.length) return true;
+    } catch (err) {
+      if (!["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code ?? "")) return true;
+    }
+    if (dirname(dir) === dir) return false;
+  }
 }
 
 export class IdleSessions {
@@ -51,7 +70,7 @@ export class IdleSessions {
     try {
       for (const [threadId, runner] of [...this.host.sessions()]) {
         try {
-          if (!this.closable(threadId, runner) || await this.host.runsShell(threadId)) continue;
+          if (!this.closable(threadId, runner) || await this.host.mayRunShell(threadId)) continue;
           // It can have been used, ended or replaced during that look.
           if (new Map(this.host.sessions()).get(threadId) === runner && this.closable(threadId, runner)) await this.host.close(threadId);
         } catch (err) {

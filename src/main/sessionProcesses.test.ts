@@ -255,15 +255,25 @@ describe("SessionProcesses", () => {
     expect(storage.records).toEqual([]);
   });
 
+  it("can't rule out a shell in a session it hasn't recorded or can't find", async () => {
+    const system = new FakeProcesses([row(10, 1, 10, BEFORE), row(100, 10, 100, LATER, "/opt/claude")]);
+    const processes = new SessionProcesses(memory(), system, "now");
+    expect(await processes.mayRunShell("t1")).toBe(true);
+    await processes.track(child(100), "t1", "claude");
+    expect(await processes.mayRunShell("t1")).toBe(false);
+    expect(await processes.mayRunShell("t2")).toBe(true);
+    system.rows.delete(100);
+    expect(await processes.mayRunShell("t1")).toBe(true);
+  });
+
   it("tells a shell running in a thread's session from its other processes", async () => {
     const system = new FakeProcesses([row(10, 1, 10, BEFORE), row(100, 10, 100, LATER, "/opt/claude"), row(101, 100, 100, LATER, "/usr/local/bin/node"), row(102, 100, 102, LATER, "/bin/sh")]);
     const processes = new SessionProcesses(memory(), system, "now");
     await processes.track(child(100), "t1", "claude");
-    expect(await processes.runsShell("t1")).toBe(false);
+    expect(await processes.mayRunShell("t1")).toBe(false);
     for (const command of ["/bin/zsh", "bash", "-zsh"]) {
       system.rows.set(103, row(103, 100, 103, LATER, command));
-      expect(await processes.runsShell("t1")).toBe(true);
-      expect(await processes.runsShell("t2")).toBe(false);
+      expect(await processes.mayRunShell("t1")).toBe(true);
     }
   });
 

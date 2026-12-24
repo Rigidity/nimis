@@ -1191,7 +1191,7 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
-  it.each([false, true])("defers auto-settlement and parent news until wake (restart=%s)", async restart => {
+  it.each([[false, false], [true, false], [false, true]])("defers auto-settlement and parent news until wake (restart=%s, session closed for being idle=%s)", async (restart, idle) => {
     let now = Date.now();
     const t = await assigned(false, () => now);
     await t.backend.updateSettings({ autoSettleMerged: true });
@@ -1200,6 +1200,10 @@ describe("delegated PR follow-up", () => {
     await t.refresh();
     expect(t.thread(t.worker)?.settledAt).toBeNull();
     expect(t.notes(t.parent)).toEqual([]);
+    if (idle) {
+      await t.backend["closeIdleSession"](t.worker);
+      expect(t.backend["runners"].has(t.worker)).toBe(false);
+    }
     if (restart) t.backend.shutdown();
     const u = restart ? await makeBackend(t.dir, { github: t.github, backend: { now: () => now, snoozeTimer: false } }) : t;
     if (restart) {

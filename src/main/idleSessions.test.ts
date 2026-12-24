@@ -1,7 +1,11 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { FakeRunner } from "../sandbox/fakeRunner";
-import { makeProject, waitFor } from "../test/helpers";
-import { IDLE_CLOSE_MS, IdleSessions } from "./idleSessions";
+import { makeProject, tempDir, waitFor } from "../test/helpers";
+import { FakeCodexServer } from "./codex/fakeServer";
+import { CodexRunner } from "./codex/runner";
+import { hasSavedJobs, IDLE_CLOSE_MS, IdleSessions } from "./idleSessions";
 import type { AgentRunner } from "./runner";
 
 afterEach(() => void vi.useRealTimers());
@@ -14,7 +18,7 @@ describe("closing idle sessions", () => {
     const idle = new IdleSessions({
       sessions: () => sessions,
       needed: () => state.needed,
-      runsShell: () => state.shell(),
+      mayRunShell: () => state.shell(),
       close: async (id) => {
         state.closed.push(id);
         sessions.delete(id);
@@ -54,6 +58,21 @@ describe("closing idle sessions", () => {
   });
 });
 
+it("finds the jobs Claude Code saved for a folder or one above it, and counts ones it can't read", () => {
+  const root = tempDir();
+  const folder = join(root, "packages", "app");
+  mkdirSync(folder, { recursive: true });
+  expect(hasSavedJobs(folder)).toBe(false);
+  for (const at of [root, folder]) {
+    const file = join(at, ".claude", "scheduled_tasks.json");
+    mkdirSync(join(at, ".claude"));
+    for (const [text, found] of [[`{"tasks":[{"id":"a","cron":"0 9 * * *","prompt":"check"}]}`, true], ["{", true], ["{}", true], ["null", true], [`{"tasks":[]}`, false]] as const) {
+      writeFileSync(file, text);
+      expect(hasSavedJobs(folder)).toBe(found);
+    }
+  }
+});
+
 describe("a thread whose idle session is closed", () => {
   async function thread(prompt = "remember the teapot", timeScale = 0.02) {
     const started: { session: string | null; model: string | null; effort: string; mode: string }[] = [];
@@ -71,9 +90,11 @@ describe("a thread whose idle session is closed", () => {
       backend: { idleCloseMs: 0 },
     });
     onTestFinished(() => t.backend.shutdown());
+    // The fake agent has no process of its own.
+    const shell = vi.spyOn(t.backend["processes"], "mayRunShell").mockResolvedValue(false);
     const { id } = await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local", permissionMode: "bypassPermissions" });
     const idle = () => waitFor(() => t.statusOf(id) === "idle" && !t.backend["inTurn"](id), "the turn to end");
-    return { t, id, started, idle, stops: () => stops, check: () => t.backend["idleSessions"].check() };
+    return { t, id, shell, started, idle, stops: () => stops, check: () => t.backend["idleSessions"].check() };
   }
 
   it("carries on the same conversation with the same settings, and looks no different meanwhile", async () => {
@@ -111,7 +132,7 @@ describe("a thread whose idle session is closed", () => {
   });
 
   it("isn't closed while it works, waits for something or has background work", async () => {
-    const { t, id, idle, stops, check } = await thread("background", 0.1);
+    const { t, id, shell, idle, stops, check } = await thread("background", 0.1);
     await check(); // During the turn.
     await waitFor(() => !t.backend["inTurn"](id) && t.backend["hasActiveTasks"](id), "the background command");
     await check();
@@ -146,7 +167,69 @@ describe("a thread whose idle session is closed", () => {
     expect(needed()).toBe(true);
     backend["setTasks"](id, null);
     expect(needed()).toBe(false);
+    const jobs = join(t.thread(id)!.cwd, ".claude");
+    mkdirSync(jobs, { recursive: true });
+    writeFileSync(join(jobs, "scheduled_tasks.json"), `{"tasks":[{"id":"a"}]}`);
+    expect(needed()).toBe(true);
+    writeFileSync(join(jobs, "scheduled_tasks.json"), `{"tasks":[]}`);
+    let applied!: () => void;
+    vi.spyOn(backend["runners"].get(id)!, "setEffort").mockReturnValue(new Promise((resolve) => (applied = resolve)));
+    const change = backend.setEffort(id, "low");
+    expect(needed()).toBe(true);
+    applied();
+    await change;
+    shell.mockResolvedValue(true);
+    await check();
+    // Its process wasn't recorded.
+    shell.mockRestore();
+    await check();
+    expect(stops()).toBe(0);
+    vi.spyOn(backend["processes"], "mayRunShell").mockResolvedValue(false);
     await check();
     expect(stops()).toBe(1);
+  });
+
+  it("doesn't offer its old commands once the thread switched provider", async () => {
+    const { t, id, idle, check } = await thread();
+    await idle();
+    await check();
+    expect(await t.backend.composerCommands(id)).toHaveLength(1);
+    await t.backend["duringSwitch"](id, () => {});
+    expect(await t.backend.composerCommands(id)).toEqual([]);
+  });
+
+  it("resumes a Codex session as it was, though new ones would get other tools", async () => {
+    const servers: FakeCodexServer[] = [];
+    const t = await makeProject({
+      runner: (thread, hooks) => {
+        const server = new FakeCodexServer({ "turn/start": () => ({ turn: { id: "turn", status: "inProgress" } }) });
+        servers.push(server);
+        return new CodexRunner(thread, hooks, () => server);
+      },
+      backend: { idleCloseMs: 0, findAgent: () => "/opt/codex" },
+    });
+    onTestFinished(() => t.backend.shutdown());
+    vi.spyOn(t.backend["processes"], "mayRunShell").mockResolvedValue(false);
+    await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", provider: "codex" });
+    const turn = async (n: number) => {
+      const server = () => servers.at(-1)!;
+      await waitFor(() => servers.length === n && server().count("turn/start") === 1, "the turn");
+      server().notify("turn/started", { threadId: "codex-thread", turn: { id: "turn" } });
+      server().notify("item/started", { threadId: "codex-thread", turnId: "turn", item: { type: "userMessage", id: "u", clientId: server().last("turn/start")!.clientUserMessageId } });
+      server().notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn", status: "completed" } });
+      await waitFor(() => t.results(id).length === n && t.statusOf(id) === "idle", "its end");
+      await t.backend["idleSessions"].check();
+      expect(server().closed).toBe(true);
+    };
+    await turn(1);
+    await t.backend.updateSettings({ buildSlots: 1 });
+    // Again after another close, too.
+    for (const n of [2, 3]) {
+      t.backend.sendMessage(id, "again");
+      await turn(n);
+      expect(servers.at(-1)!.count("thread/start")).toBe(0);
+      expect(servers.at(-1)!.last("thread/resume")).toMatchObject({ threadId: "codex-thread" });
+    }
   });
 });
