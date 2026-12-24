@@ -1,5 +1,6 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { Thread } from "@shared/types";
@@ -438,6 +439,26 @@ describe("clearing build output", () => {
     expect(readdirSync(deps)).toEqual(["shot.png"]);
   });
 
+  it("moves the fingerprints back last, so no build takes the rest to be there before it is", async () => {
+    const t = setup();
+    const debug = join(cargoTarget(join(t.add("one"), "target")), "debug");
+    write(join(debug, "deps/shot.png"));
+    for (let i = 0; i < 300; i++) writeFileSync(join(debug, "deps", `m-${String(i).padStart(16, "0")}.o`), "");
+    const all = readdirSync(join(debug, "deps")).length;
+    let back: number | null = null;
+    const look = () => {
+      if (existsSync(join(debug, ".fingerprint"))) back = readdirSync(join(debug, "deps")).length;
+      else setImmediate(look);
+    };
+    t.users.mockImplementationOnce(async () => []).mockImplementationOnce(async () => {
+      look();
+      return [t.user(debug)];
+    });
+    await expect(t.output.clear("one")).rejects.toThrow(/using its folder/);
+    await waitFor(() => back !== null, "the fingerprints");
+    expect(back).toBe(all);
+  });
+
   it("stays in the worktree if a folder is swapped for a symlink between batches", async () => {
     const t = setup();
     const deps = join(cargoTarget(join(t.add("one"), "target")), "debug", "deps");
@@ -572,13 +593,18 @@ describe("clearing build output", () => {
     t.output.report(true);
     await waitFor(() => !t.output.report()[0]!.size.measuring, "the size again");
     expect(Math.abs(t.output.report()[0]!.size.bytes - bytes)).toBeLessThan(50_000);
-    await t.output.clear("one");
+    const { freedBytes } = await t.output.clear("one");
+    expect(Math.abs(freedBytes - bytes)).toBeLessThan(50_000);
     await waitFor(() => t.output.report()[0]!.size.bytes < 50_000, "the new size");
   });
 });
 
 describe("clearing what a real Cargo built", () => {
-  const cargo = spawnSync("cargo", ["--version"]).status === 0 && spawnSync("cc", ["--version"]).status === 0;
+  // Cargo's launcher finds its toolchain in the home folder, and CI sets another as HOME. The user's own Cargo settings stay out.
+  const own = Object.entries(process.env).filter(([name]) => !/^(CARGO|RUSTC|RUSTFLAGS|RUSTDOC)/.test(name));
+  const rustEnv = { RUSTUP_HOME: join(userInfo().homedir, ".rustup"), ...Object.fromEntries(own) };
+  // CI has it, and must never skip this.
+  const cargo = !!process.env.CI || ["cargo", "cc"].every((name) => spawnSync(name, ["--version"], { env: rustEnv }).status === 0);
 
   it.runIf(cargo)("leaves programs that load libraries from the build's folders launching", { timeout: 180_000 }, async () => {
     const t = setup();
@@ -607,7 +633,7 @@ describe("clearing what a real Cargo built", () => {
       std::fs::write(format!("{out}/data.txt"), "data").unwrap();
       println!("cargo:rustc-link-search=native={out}\\ncargo:rustc-link-lib=dylib=native\\ncargo:rustc-link-arg=-Wl,-rpath,{out}");
     }`);
-    const env = { ...process.env, CARGO_HOME: tempDir(), CARGO_TARGET_DIR: join(root, "target"), CARGO_BUILD_JOBS: "2" };
+    const env = { ...rustEnv, CARGO_HOME: tempDir(), CARGO_TARGET_DIR: join(root, "target"), CARGO_BUILD_JOBS: "2" };
     const programs: string[] = [];
     const build = (...args: string[]) => execFileSync("cargo", ["build", "-q", ...args], { cwd: root, env, stdio: "pipe" });
     for (const name of ["debug", "custom"]) {
@@ -615,7 +641,7 @@ describe("clearing what a real Cargo built", () => {
       programs.push(join(root, "target", name, "app"));
     }
     // As `cargo run` starts them. On a Mac they know where the build's own libraries are, so only Rust's needs finding.
-    const rust = execFileSync("rustc", ["--print", "target-libdir"], { encoding: "utf8" }).trim();
+    const rust = execFileSync("rustc", ["--print", "target-libdir"], { encoding: "utf8", env }).trim();
     const found = Object.keys(files(join(root, "target"))).filter((path) => /\.(so|dylib)$/.test(path)).map((path) => dirname(path));
     const paths = mac ? { DYLD_FALLBACK_LIBRARY_PATH: rust } : { LD_LIBRARY_PATH: [rust, ...new Set(found)].join(":") };
     const launch = () => programs.map((path) => execFileSync(path, { cwd: tempDir(), encoding: "utf8", env: { ...process.env, ...paths } }).trim());
