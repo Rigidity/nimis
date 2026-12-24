@@ -316,7 +316,7 @@ it("explains offline retry without offering an ineffective refresh action", () =
 });
 
 it("uses two compact timeline selects with help for the current choices", async () => {
-  const { TimelineSettings } = await import("./App");
+  const { TimelineSettings } = await import("./Settings");
   const render = (collapseToolCalls: Settings["collapseToolCalls"], intermediateText: Settings["intermediateText"]) =>
     renderToStaticMarkup(createElement(TimelineSettings, { draft: { collapseToolCalls, intermediateText }, set: () => {} }));
   const defaults = render("routine", "show");
