@@ -105,7 +105,7 @@ describe("a withheld private thread", () => {
   it("keeps its approvals, tasks, names being written and changes out of shared lists", async () => {
     // Background tasks keep running, and names keep being written, until the test ends.
     const titler = { generate: (_context: unknown, signal: AbortSignal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("Stopped.")))) } as unknown as Titler;
-    const t = await makeProject({ titler, fake: { backgroundRuns: () => new Promise(() => {}) } });
+    const t = await makeProject({ titler, fake: { backgroundRuns: () => new Promise(() => {}) }, backend: { branchNameWaitMs: 50 } });
     const { backend, store, project } = t;
     const make = (prompt: string, workspace: "local" | "worktree" = "local") =>
       backend.createThread({ projectId: project.id, prompt, workspace, permissionMode: prompt === "question" ? "auto" : "bypassPermissions", fromUser: true });

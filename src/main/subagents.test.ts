@@ -11,8 +11,7 @@ import { claudeEvents } from "./claude/events";
 
 type T = Awaited<ReturnType<typeof makeProject>>;
 
-// Slower than the default test pace, so the turn reliably ends before the background agent does.
-const project = () => makeProject({ fake: { timeScale: 0.05 } });
+const project = () => makeProject();
 
 const start = (t: T, prompt: string, permissionMode: "auto" | "bypassPermissions" = "bypassPermissions") =>
   t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local", permissionMode });
