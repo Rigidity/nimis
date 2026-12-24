@@ -26,7 +26,7 @@ export function slotTools(define: DefineTool) {
         const { position, reason } = backend.slots.state().waiting.find(w => w.slotId === slotId) ?? {};
         return {
           slotId, granted: false, position, reason,
-          note: "Don't run the command yet. You keep your place in line. Do any other work first, then call request_slot again to wait until a slot is yours or a message arrives. Ending your turn gives up your place.",
+          note: "Don't run the command yet. You keep your place in line, and any ahead of you that aren't asking are skipped. Do any other work first, then call request_slot again to wait until a slot is yours or a message arrives. Ending your turn gives up your place.",
         };
       },
     }),
@@ -66,7 +66,7 @@ export function slotTools(define: DefineTool) {
         if (!slot) throw new Error("No request with that id is waiting.");
         await backend.confirmSharedChange(self, "prioritize_slot", { ...slotOwner(backend, slot.threadId), ...slot }, call.signal, undefined, args.userRequested);
         if (!backend.slots.prioritize(args.slotId)) throw new Error("No request with that id is waiting. list_slots shows the queue.");
-        return backend.slots.has(slot.threadId) ? "Moved to the front." : "Moved to the front. Its thread is doing other work and gets a slot when it asks again.";
+        return backend.slots.has(slot.threadId) ? "Moved to the front." : "Moved to the front. Its thread gets a slot when it asks again.";
       },
     }),
   };

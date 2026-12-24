@@ -260,9 +260,15 @@ describe("a thread that carries on while it waits", () => {
     expect(t.waited).toEqual(["b"]);
     void t.ask("b");
     expect(t.order()).toEqual(["b", "c"]);
-    // The first call's short wait is over with it: this one goes on past it.
-    await pass(SLOT_WAIT_MS * 2);
-    expect(t.waited).toEqual(["b", "c"]);
+    await pass(10_000);
+    // The first call after a message is short too, and the next isn't, nor ended by an earlier one's timer.
+    t.queue.interrupt("b");
+    void t.ask("b");
+    await pass(SLOT_WAIT_MS);
+    expect(t.waited).toEqual(["b", "b", "c", "b"]);
+    void t.ask("b");
+    await pass(SLOT_WAIT_MS * 10);
+    expect(t.waited).toEqual(["b", "b", "c", "b"]);
   });
 
   it("doesn't wait long when a message came while it did other work, which it may not have read", async () => {
@@ -289,7 +295,8 @@ describe("a thread that carries on while it waits", () => {
     void t.ask("c");
     void t.ask("b");
     expect(t.order()).toEqual(["c", "b"]);
-    t.clock.now += SLOT_AGING_MS;
+    // Two seconds have passed since b first asked, and none since it asked again.
+    t.clock.now += SLOT_AGING_MS - 1000;
     void t.ask("d", { interactive: true });
     expect(t.order()).toEqual(["c", "b", "d"]);
   });

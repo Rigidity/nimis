@@ -66,9 +66,7 @@ describe("build slot tools", () => {
 
     const { slotId } = JSON.parse(await t.call(a, "request_slot", { label: "npm run build", resource: "port 5173" }));
     let bGot: string | undefined;
-    void t.call(b, "request_slot", { label: "npm test" }).then((text) => {
-      if (JSON.parse(text).granted !== false) bGot = JSON.parse(text).slotId;
-    });
+    void t.call(b, "request_slot", { label: "npm test" }).then((text) => (bGot = JSON.parse(text).slotId));
     void t.call(child, "request_slot", { label: "cargo test" });
     await waitFor(() => t.backend.slots.state().waiting.length === 2, "both requests to wait");
 
@@ -171,20 +169,6 @@ describe("build slot tools", () => {
     await waitFor(() => t.statusOf(b) === "idle", "b's turn to end");
     expect(await waiting).toMatch(/turn ended/);
     expect(t.backend.slots.state().waiting).toEqual([]);
-  });
-
-  it("keep a waiting request's place when the tool call is cancelled", async () => {
-    const t = await setUp();
-    await t.backend.updateSettings({ buildSlots: 1 });
-    const a = await t.thread("one");
-    const b = await t.thread("two");
-    await t.call(a, "request_slot", { label: "npm run build" });
-    const cancel = new AbortController();
-    const result = t.tools(b).call("request_slot", { label: "npm test" }, { signal: cancel.signal });
-    await waitFor(() => t.backend.slots.state().waiting.length === 1, "b to wait");
-    cancel.abort();
-    expect(JSON.parse((await result).content[0].text)).toMatchObject({ granted: false, position: 1 });
-    expect(t.backend.slots.state().waiting).toEqual([expect.objectContaining({ threadId: b, reason: expect.stringMatching(/skipped until/) })]);
   });
 
   it("prioritizes a delegated worker answering a user over one answering its parent", async () => {
@@ -378,13 +362,10 @@ describe("a thread that carries on while it waits for a slot", () => {
     const t = await waiting();
     t.backend["deliverMessage"](t.b, "change of plan", { fromUser: true, unsnooze: false, steer: true });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      const answer = t.ask();
-      await vi.advanceTimersByTimeAsync(SLOT_WAIT_MS);
-      expect(await answer).toMatchObject({ slotId: t.answer.slotId, granted: false });
-    } finally {
-      vi.useRealTimers();
-    }
+    const answer = t.ask();
+    await vi.advanceTimersByTimeAsync(SLOT_WAIT_MS);
+    vi.useRealTimers();
+    expect(await answer).toMatchObject({ slotId: t.answer.slotId, granted: false });
   });
 
   it("isn't given a slot once its call is cancelled", async () => {
@@ -392,7 +373,7 @@ describe("a thread that carries on while it waits for a slot", () => {
     const cancel = new AbortController();
     const { answer } = await t.wait(cancel.signal);
     cancel.abort();
-    expect(await answer).toMatchObject({ granted: false });
+    expect(await answer).toMatchObject({ granted: false, position: 1, reason: expect.stringMatching(/skipped until/) });
     expect(await t.call(t.b, "prioritize_slot", { slotId: t.answer.slotId, userRequested: true })).toMatch(/gets a slot when it asks again/);
     await t.free();
     expect(t.held()).toEqual([]);

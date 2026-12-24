@@ -48,7 +48,7 @@ interface Waiter extends Entry {
   answer: ((result: boolean | Error) => void) | null;
   /**
    * Whether the next call waits only SLOT_WAIT_MS: the first does, since the thread may have other work,
-   * and so does one after a message its agent may not have read yet.
+   * and so does the first after a message, which its agent may not have read yet.
    */
   brief: boolean;
 }
@@ -128,11 +128,12 @@ export class SlotQueue {
     });
   }
 
-  /** Ends the thread's waiting call, or keeps its next one brief, so its agent can read a message. It keeps its place. */
+  /** Ends the thread's waiting call, if any, and keeps its next one brief, so its agent can read a message. It keeps its place. */
   interrupt(threadId: string): void {
     const waiter = this.waiting.find((w) => w.threadId === threadId);
-    if (waiter?.answer) waiter.answer(false);
-    else if (waiter) waiter.brief = true;
+    if (!waiter) return;
+    waiter.answer?.(false);
+    waiter.brief = true;
   }
 
   /** Gives back the thread's slot, or withdraws its waiting request. False if it has no such slot. */
