@@ -123,9 +123,9 @@ describe("interrupting Claude Code", () => {
     const { runner, report, calls, end } = start();
     runner.send(input, "m1");
     await runner.interrupt();
-    runner.send(input, "m2");
     await report("m1", "queued");
     await report("m1", "started");
+    runner.send(input, "m2");
     await report("m2", "queued");
     expect(calls()).toEqual([{ cancelQueued: true }, { cancelQueued: true }]);
     await end();

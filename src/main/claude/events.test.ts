@@ -213,13 +213,16 @@ describe("messages an interrupt drops from Claude Code's queue", () => {
     expect(ends([...turn, lifecycle("m2", "cancelled"), aborted("m1"), lifecycle("m1", "cancelled")])).toEqual([["m1", "m2"]]);
     // Before its first output, the turn is known only by the message it began with.
     expect(ends([lifecycle("m1", "queued"), lifecycle("m1", "started"), lifecycle("m2", "queued"), lifecycle("m2", "cancelled"), aborted("m1")])).toEqual([["m1", "m2"]]);
-    // A turn the session began by itself has no message to be known by.
+    // A turn the session began by itself has no message of Nimis's to be known by.
+    expect(ends([lifecycle("notice", "started"), lifecycle("m2", "queued"), lifecycle("m2", "cancelled"), aborted()], (uuid) => uuid !== "notice")).toEqual([["m2"]]);
     expect(ends([init, lifecycle("m2", "queued"), lifecycle("m2", "cancelled"), aborted()])).toEqual([["m2"]]);
   });
 
   it("end the turn themselves when none had begun, since no result comes", () => {
     expect(ends([lifecycle("m1", "queued"), lifecycle("m1", "cancelled")])).toEqual([["m1"]]);
     expect(ends([lifecycle("m1", "queued"), lifecycle("m2", "queued"), lifecycle("m1", "cancelled"), lifecycle("m2", "cancelled")])).toEqual([["m1", "m2"]]);
+    // One Claude Code was still holding is dropped without ever being queued.
+    expect(ends([lifecycle("m1", "cancelled")])).toEqual([["m1"]]);
     // The next turn starts afresh.
     expect(ends([lifecycle("m1", "queued"), lifecycle("m1", "cancelled"), lifecycle("m2", "queued"), init, aborted("m2")])).toEqual([["m1"], ["m2"]]);
   });

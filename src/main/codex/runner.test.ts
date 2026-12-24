@@ -1559,15 +1559,42 @@ describe("CodexRunner", () => {
     }
   });
 
-  it("closes unread steers when Stop follows an interrupt for another message", async () => {
+  it("stops what waits behind a steer sent again, rather than running it next", async () => {
+    for (const started of [true, false]) {
+      const { server, runner, records } = setup();
+      let turns = 0;
+      // Without an answer to its start, the second turn is still starting when Stop comes.
+      server.handle("turn/start", () => (++turns === 1 || started ? { turn: { id: `turn-${turns}` } } : new Promise((_, reject) => (refuse = () => reject(new Error("no"))))));
+      let refuse!: () => void;
+      const completed = (id: string) => server.notify("turn/completed", { threadId: "codex-thread", turn: { id, status: "interrupted" } });
+      runner.send({ text: "go", images: [] }, "m1");
+      await tick();
+      runner.send({ text: "also", images: [] }, "m2", "next");
+      await tick();
+      await runner.interrupt({ keepUnread: true });
+      runner.send({ text: "urgent", images: [] }, "m3");
+      completed("turn-1");
+      await tick();
+      expect(server.last("turn/start")).toMatchObject({ clientUserMessageId: "m2" });
+      await runner.interrupt();
+      if (started) completed("turn-2");
+      else refuse();
+      await tick();
+      await tick();
+      expect(server.count("turn/start"), String(started)).toBe(2);
+      expect(records().flatMap((r) => (r.kind === "turn-end" ? r.answers : [])).sort(), String(started)).toEqual(started ? ["m3"] : ["m2", "m3"]);
+      await runner.stop();
+    }
+  });
+
+  it.each([[true, false], [false, true]])("closes unread steers when Stop comes before or after an interrupt for another message (%s, %s)", async (...order) => {
     const { server, runner, records } = setup();
     runner.send({ text: "go", images: [] }, "m1");
     await tick();
     server.notify("turn/started", { threadId: "codex-thread", turn: { id: "turn-a" } });
     runner.send({ text: "also", images: [] }, "m2", "next");
     await tick();
-    await runner.interrupt({ keepUnread: true });
-    await runner.interrupt();
+    for (const keepUnread of order) await runner.interrupt({ keepUnread });
     server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn-a", status: "interrupted" } });
     await tick();
     expect(records().at(-1)).toMatchObject({ kind: "turn-end", answers: ["m2"] });

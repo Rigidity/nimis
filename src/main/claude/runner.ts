@@ -387,11 +387,11 @@ export class ClaudeRunner implements AgentRunner {
   }
 
   private noteTaken(message: unknown): void {
-    const { type, command_uuid: uuid } = message as { type?: unknown; command_uuid?: unknown };
+    const { type, command_uuid: uuid, state } = message as { type?: unknown; command_uuid?: unknown; state?: unknown };
     const sent = type === "command_lifecycle" && typeof uuid === "string" ? this.sent.get(uuid) : undefined;
     if (!sent || sent.taken) return;
     sent.taken = true;
-    if (sent.interrupted) void this.interruptSession(sent.interrupted).catch(() => {});
+    if (sent.interrupted && state !== "cancelled") void this.interruptSession(sent.interrupted).catch(() => {});
   }
 
   async setPermissionMode(mode: PermissionMode) {

@@ -136,8 +136,8 @@ export class CodexRunner implements AgentRunner {
   private interrupts = 0;
   /** turn/steer requests Codex hasn't answered yet, by message: the turn's end waits for them. */
   private steering = new Map<string, { input: AgentInput; answered: Promise<void> }>();
-  /** Messages Codex took into the running turn. */
-  private accepted: Queued[] = [];
+  /** Messages Codex took into the running turn, and how many times Stop had been pressed when they were sent. */
+  private accepted: (Queued & { interrupts: number })[] = [];
   /**
    * The running turn was interrupted for another message, not by Stop. Codex forgets what it took into
    * the turn but hadn't shown the model, so the turn's end sends those messages again.
@@ -306,7 +306,7 @@ export class CodexRunner implements AgentRunner {
       const interrupts = this.interrupts;
       const answered = (accepted: boolean) => {
         if (!this.steering.delete(uuid)) return;
-        if (accepted) this.accepted.push({ input, uuid });
+        if (accepted) this.accepted.push({ input, uuid, interrupts });
         else this.refused.push({ input, uuid, interrupts });
       };
       const steer = conn
@@ -368,7 +368,8 @@ export class CodexRunner implements AgentRunner {
         this.turnId = null;
         this.activeSettings = undefined;
         this.interruptPending = false;
-        this.endUnstarted([item.uuid], err instanceof Error ? err.message : String(err));
+        // Stop leaves it whatever waited for the turn as well.
+        this.endUnstarted([item.uuid, ...this.refused.splice(0).map((r) => r.uuid)], err instanceof Error ? err.message : String(err));
         this.next();
       },
     );
@@ -393,13 +394,17 @@ export class CodexRunner implements AgentRunner {
   }
 
   async interrupt({ keepUnread = false }: InterruptOptions = {}): Promise<void> {
-    this.keepUnread = keepUnread;
-    if (!keepUnread) this.interrupts++;
+    this.keepUnread = keepUnread && this.turnId !== null;
+    if (!keepUnread) {
+      // What waits for the running turn to end goes with it, as if the turn had turned it down before the Stop.
+      if (this.turnId !== null) this.refused.push(...this.queue.splice(0).map((q) => ({ ...q, interrupts: this.interrupts })));
+      this.interrupts++;
+    }
     this.interruptedFormTurn = this.turnId;
     for (const form of this.forms) form.abort();
     if (this.held) {
       // The turn is over, waiting on steers Codex hasn't answered: it ends now, as if it had taken them.
-      for (const [uuid, { input }] of this.steering) this.accepted.push({ input, uuid });
+      for (const [uuid, { input }] of this.steering) this.accepted.push({ input, uuid, interrupts: keepUnread ? this.interrupts : -1 });
       this.steering.clear();
       const held = this.held;
       // The provider can already be working on a later turn. Stop that turn
@@ -578,15 +583,15 @@ export class CodexRunner implements AgentRunner {
 
   /**
    * Ends the turn, once Codex has said which steers it took. A steer it turned down is sent again
-   * next, unless Stop was pressed since it was sent: then the stopped turn closes it. So is one it took
-   * but hadn't read when the turn was interrupted for another message.
+   * next, unless Stop was pressed since it was sent: then the stopped turn closes it. The same goes for
+   * one it took but hadn't read when the turn was interrupted for another message.
    */
   private turnCompleted(params: Json): void {
     if (this.stopped || this.exited) return;
     const refused = this.refused.splice(0);
     const unread: Queued[] = [];
     for (const a of this.accepted.splice(0)) {
-      if (this.keepUnread && !this.events.hasRead(a.uuid)) unread.push(a);
+      if (this.keepUnread && a.interrupts === this.interrupts && !this.events.hasRead(a.uuid)) unread.push({ input: a.input, uuid: a.uuid });
       else this.events.steered(a.uuid);
     }
     this.keepUnread = false;

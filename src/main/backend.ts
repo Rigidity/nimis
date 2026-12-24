@@ -6005,16 +6005,10 @@ export class Backend {
       this.emitQueue(threadId);
       throw err;
     }
-    // Busy with no turn: only a background sub-agent's approval was open. The interrupt ended it, and
-    // no result is coming to send the message, unless a turn has begun or taken it meanwhile.
+    // Busy with no turn: only a background sub-agent's approval was open, so no result is coming to
+    // send the message, unless a turn has begun meanwhile. A Stop meanwhile leaves it queued.
     if (inTurn || this.quitting || this.forcing.get(threadId) !== id || this.inTurn(threadId)) return;
-    this.forcing.delete(threadId);
-    const still = this.store.getQueued(id);
-    if (still && !this.queueEditing.has(id)) this.dispatchQueued(still);
-    else {
-      this.emitQueue(threadId);
-      this.drainQueue(threadId);
-    }
+    this.afterResult(threadId, false);
   }
 
   /** Takes a message off the queue and sends it (see sendNow). */
@@ -6678,7 +6672,8 @@ export class Backend {
     }
     this.ownTurns.delete(threadId);
     this.recordTurnUsage(threadId, end);
-    const wasInterrupted = !deferInterrupt && this.interrupted.delete(threadId);
+    // A Stop can land as the turn finishes well, using up the mark, and then end the messages left over.
+    const wasInterrupted = !deferInterrupt && (this.interrupted.delete(threadId) || (!end.ok && this.pendingStops.has(threadId)));
     if (wasInterrupted && !end.ok) this.appendEvent(threadId, { kind: "interrupted" });
     if (wasInterrupted) this.lastTurnStopped.add(threadId);
     else this.lastTurnStopped.delete(threadId);

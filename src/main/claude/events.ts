@@ -303,18 +303,25 @@ export function claudeEvents(message: unknown): AgentEvent[] {
 // aggregates multiple requests and modelUsage counts even auxiliary calls.
 export function liveClaudeEvents(ours: (uuid: string) => boolean = () => true) {
   let last: { model: string; tokens: number; session: string } | undefined;
-  // The messages of `ours` that Claude Code has taken and no result has answered yet, and those an
-  // interrupt dropped from its queue, which no result will ever name: the next turn-end closes them.
+  // The messages of `ours` that Claude Code has queued and no result has answered yet, those a result
+  // has, and those an interrupt dropped, which no result will ever name: the next turn-end closes them.
   const open = new Set<string>();
+  const answered = new Set<string>();
   let dropped: string[] = [];
   let working = false;
   return (message: unknown): AgentEvent[] => {
     if (isObj(message) && message.type === "command_lifecycle") {
       const uuid = id(message.command_uuid);
+      // A result follows from here on, whoever's message began the turn.
+      if (message.state === "started") working = true;
       if (!uuid || !ours(uuid)) return [];
       if (message.state === "queued") open.add(uuid);
       else if (message.state === "completed") open.delete(uuid);
-      else if (message.state === "cancelled" && open.delete(uuid)) dropped.push(uuid);
+      else if (message.state === "cancelled") {
+        // One can be dropped before it was ever queued. One whose turn was stopped is reported too, after its result.
+        open.delete(uuid);
+        if (!answered.has(uuid)) dropped.push(uuid);
+      }
       // Stopped before its turn began: with nothing else to wait for, there's no result to come.
       if (!dropped.length || open.size || working) return [];
       const answers = dropped;
@@ -344,7 +351,10 @@ export function liveClaudeEvents(ours: (uuid: string) => boolean = () => true) {
       working = false;
       for (const e of events) {
         if (e.type !== "record" || e.event.kind !== "turn-end") continue;
-        for (const uuid of e.event.answers ?? []) open.delete(uuid);
+        for (const uuid of e.event.answers ?? []) {
+          open.delete(uuid);
+          answered.add(uuid);
+        }
         if (dropped.length) e.event.answers = [...(e.event.answers ?? []), ...dropped];
         dropped = [];
       }

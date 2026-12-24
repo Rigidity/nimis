@@ -8,7 +8,7 @@ import { basename, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_PROJECT_UPDATES, replyText, type StoredEvent, type Thread, type ThreadEvent } from "@shared/types";
 import { buildItems, currentTurnStart } from "../renderer/src/timelineItems";
-import type { AgentRunner } from "./runner";
+import type { AgentRunner, RunnerHooks } from "./runner";
 import { FakeRunner, type FakeRunnerOptions, resetFakeUsage } from "../sandbox/fakeRunner";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeTitler } from "../sandbox/fakeTitler";
@@ -499,6 +499,28 @@ describe("turns", () => {
     expect(t.eventKinds(t.created.id)).not.toContain("reply");
     expect(t.queued(t.created.id)).toEqual(["later"]);
     expect(t.backend.getQueue(t.created.id).paused).toMatch(/stopped/);
+  });
+
+  it("a follow-up Stop drops just after its turn finished well reads as stopped, not failed", async () => {
+    let session!: { hooks: RunnerHooks; sent: string[] };
+    const t = await makeProject({ runner: (_thread, hooks) => {
+      session = { hooks, sent: [] };
+      return {
+        send: (_input, uuid) => void session.sent.push(uuid),
+        interrupt: async () => {}, setPermissionMode: async (mode) => mode, setEffort: async () => {}, setModel: async () => {},
+        stopTask: async () => {}, backgroundTask: async () => false, stop: async () => hooks.onExit(null),
+      };
+    } });
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "one", workspace: "local" });
+    await waitFor(() => t.statusOf(id) === "running", "the turn to start");
+    await t.steer(id, "two");
+    await t.backend.interruptThread(id);
+    const end = (ok: boolean, answers: string[]) => session.hooks.onEvent({ type: "record", event: { kind: "turn-end", ok, ...(!ok && { failure: "Interrupted." }), durationMs: 0, turns: 1, sessionCostUsd: null, answers } });
+    end(true, [session.sent[0]]);
+    expect(t.statusOf(id)).toBe("running");
+    end(false, [session.sent[1]]);
+    expect(t.thread(id)).toMatchObject({ status: "idle", error: null });
+    expect(t.eventKinds(id)).toContain("interrupted");
   });
 
   it("Send now still runs a steered follow-up the agent hadn't read", async () => {
