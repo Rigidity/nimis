@@ -283,6 +283,13 @@ export interface BackendTestOptions {
   onEvent?: (event: BackendEvent) => void;
 }
 
+/** Stops a backend but leaves the threads it was resuming listed, as a crash would: a clean quit clears them. */
+export async function crash(t: { backend: Backend; store: Store }): Promise<void> {
+  const resumed = t.store.getValue<string[]>("autoResumed");
+  await t.backend.shutdown();
+  t.store.setSetting("autoResumed", resumed);
+}
+
 /**
  * A backend on a fresh database, driven by the fake agent and the fake title model at 2% of their
  * normal delays. Pass `titler` to script the title model, and `fake` to change how the agent acts.

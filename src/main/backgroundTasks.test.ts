@@ -3,10 +3,11 @@
 // and calls the user over once it has ended and the session is done reporting it.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { WORKED_SWEEPS } from "./autoResumed";
 import type { BackendOptions } from "./backend";
 import type { RunnerHooks } from "./runner";
 import { FakeRunner } from "../sandbox/fakeRunner";
-import { makeBackend, makeProject, waitFor } from "../test/helpers";
+import { crash, makeBackend, makeProject, waitFor } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
 import { RESUME_NUDGE } from "./resume";
 import { SLOTS_RESUME_NOTE } from "./slots";
@@ -681,15 +682,28 @@ describe("resuming threads whose background tasks a restart ended", () => {
     await second.backend.resumeInterrupted();
     expect(second.statusOf(thread.id)).toBe("running");
     // A crash during the resumed turn: the list of resumed threads is still stored, as no clean quit cleared it.
-    const resumed = second.store.getValue<string[]>("autoResumed");
-    expect(resumed).toEqual([thread.id]);
-    second.backend.shutdown();
-    second.store.setSetting("autoResumed", resumed);
+    expect(second.store.getValue("autoResumed")).toEqual([thread.id]);
+    await crash(second);
     const third = await makeBackend(first.dir);
     await third.backend.resumeInterrupted();
     expect(third.runnersCreated()).toBe(0);
     expect(third.statusOf(thread.id)).toBe("idle");
     expect(third.backend.getEvents(thread.id).at(-1)!.event).toMatchObject({ kind: "error", text: expect.stringMatching(/resumed once/) });
+    third.backend.shutdown();
+  });
+
+  it("is resumed again after a crash once its resumed turn has worked a while", async () => {
+    const { first, thread, second } = await quitWithCommandRunning();
+    await second.backend.setPermissionMode(thread.id, "auto");
+    second.backend.sendMessage(thread.id, "use a tool");
+    await second.backend.resumeInterrupted();
+    await waitFor(() => second.backend.pendingApprovals().length === 1, "the resumed turn's approval");
+    for (let i = 0; i < WORKED_SWEEPS; i++) second.backend["autoResumed"].swept();
+    await crash(second);
+    const third = await makeBackend(first.dir);
+    await third.backend.resumeInterrupted();
+    expect(third.runnersCreated()).toBe(1);
+    await waitFor(() => third.backend.pendingApprovals().length === 1, "the approval to be asked again");
     third.backend.shutdown();
   });
 
