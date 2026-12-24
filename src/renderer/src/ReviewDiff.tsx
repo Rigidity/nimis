@@ -265,7 +265,7 @@ export const ReviewDiff = memo(function ReviewDiff({
         select(diffQuotes(selected, path, oldPath));
       }}
     >
-      <div className="flex items-center gap-2 px-3 py-1 text-muted-foreground">
+      <div className="flex items-center gap-2 px-3 py-1 text-muted-foreground pointer-coarse:py-2">
         {model.fallback
           ? "Large rewrite · showing all lines"
           : input.since && input.viewed !== null

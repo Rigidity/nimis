@@ -1778,8 +1778,8 @@ function ThreadTabs({ tabs, shown, onShow }: { tabs: ThreadTab[]; shown: ThreadT
       {tabs.map((t) => (
         <ToggleGroupItem key={t} value={t} className="h-7 gap-1.5 px-2.5 text-xs [&_svg]:size-3.5!" title={TAB_LABELS[t].label}>
           {TAB_LABELS[t].icon}
-          {/* Icons alone on a phone, to leave room for the buttons beside them. */}
-          <span className="max-md:sr-only">{TAB_LABELS[t].label}</span>
+          {/* Icons alone in a narrow view (see useNoRoomBeside), to leave room for the buttons beside them. */}
+          <span className="@max-[680px]:sr-only">{TAB_LABELS[t].label}</span>
         </ToggleGroupItem>
       ))}
     </ToggleGroup>
@@ -1855,7 +1855,8 @@ const ThreadView = memo(function ThreadView({
   }, [events, thread.provider, thread.assistant, thread.projectId]);
   const forkAt = useCallback((seq: number) => onFork(thread.projectId, thread.id, seq), [onFork, thread.projectId, thread.id]);
   const root = useRef<HTMLDivElement>(null);
-  const narrow = useNoRoomBeside(root);
+  const noRoomBeside = useNoRoomBeside(root);
+  const narrow = noRoomBeside ?? false;
   const browser = useBrowserPanel(thread.id);
   const [changesOpen, setChangesOpen] = usePanelOpen("changes", thread.id);
   const changeTotals = useChangeTotals(thread.id);
@@ -1951,9 +1952,11 @@ const ThreadView = memo(function ThreadView({
   const panel = panels.shown === "chat" ? panels.side : panels.shown;
   // The browser opening by itself (a page Claude opened) hides the changes beside the chat as
   // opening it would, but leaves the chat on screen and the browser free to close with its page.
+  // Not before the view is measured, when panels that belong in tabs look like they're beside the chat.
+  const measured = noRoomBeside !== null;
   useEffect(() => {
-    if (browser.open) apply({ changesOpen: showPanel(panelState, "browser", true).changesOpen });
-  }, [browser.open]);
+    if (measured && browser.open) apply({ changesOpen: showPanel(panelState, "browser", true).changesOpen });
+  }, [measured, browser.open]);
   // A tab whose panel closed by itself (the page closed, even while the thread was off screen) is
   // forgotten, so it doesn't come back on screen when the panel reopens. Not before the browser's
   // state has loaded, when it only looks closed.
@@ -2098,7 +2101,7 @@ const ThreadView = memo(function ThreadView({
               </h1>
             </div>
           )}
-          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-muted-foreground [&_svg]:size-3.25 [&_svg]:shrink-0">
+          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-muted-foreground pointer-coarse:gap-y-2.5 [&_svg]:size-3.25 [&_svg]:shrink-0">
             <span
               className={cn("flex items-center gap-1.5 font-medium", INDICATOR_TEXT[indicator])}
               title={thread.status === "error" ? (thread.error ?? undefined) : undefined}

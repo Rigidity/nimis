@@ -287,7 +287,7 @@ function AddLink({ threadId }: { threadId: string }) {
 /** The thread header's links, and the "+" to add one. */
 export function LinkChips({ threadId, links, repo }: { threadId: string; links: ThreadLink[]; repo: string | null }) {
   return (
-    <span className="flex flex-wrap items-center gap-1">
+    <span className="flex flex-wrap items-center gap-1 pointer-coarse:gap-1.5">
       {links.map((link) => (
         <LinkChip key={link.id} link={link} repo={repo} />
       ))}

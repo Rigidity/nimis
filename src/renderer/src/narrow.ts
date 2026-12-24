@@ -17,10 +17,13 @@ export function useNarrow(): boolean {
 /** What the chat (360px) and the narrowest panel beside it (320px) need: see SidePanel. */
 const BESIDE_WIDTH = 680;
 
-/** Whether the thread view has no room for a panel beside the chat: always on a phone, and next to the sidebar in a small window. */
-export function useNoRoomBeside(view: RefObject<HTMLElement | null>): boolean {
+/**
+ * Whether the thread view has no room for a panel beside the chat: always on a phone, and next to the
+ * sidebar in a small window. Null on the first render, before the view is measured.
+ */
+export function useNoRoomBeside(view: RefObject<HTMLElement | null>): boolean | null {
   const phone = useNarrow();
-  const [tight, setTight] = useState(false);
+  const [tight, setTight] = useState<boolean | null>(null);
   useLayoutEffect(() => {
     const el = view.current;
     if (!el) return;
