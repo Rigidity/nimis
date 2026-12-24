@@ -57,7 +57,7 @@ describe("the UI's colors", () => {
     const seeThrough = found(/(?<![\w-])(?:[^\s"'`:]+:)*opacity-(\d+)\b/g).filter(({ match }) => !["0", "100"].includes(match[1]) && !/disabled/.test(match[0]) && !covered(match[0]) && !whileDragged(match));
     expect(seeThrough.map((f) => f.where).sort()).toEqual([
       // Icons that only repeat what's beside them.
-      "App.tsx: opacity-50", "components/ui/command.tsx: opacity-50", "components/ui/select.tsx: opacity-50",
+      "NewThread.tsx: opacity-50", "components/ui/command.tsx: opacity-50", "components/ui/select.tsx: opacity-50",
     ]);
     const rings = found(/(?<![\w-])[^\s"'`]*focus-visible[^\s"'`]*:(?:ring|outline)-[a-z]+\/\d+/g).filter(({ match }) => !covered(match[0]));
     expect(rings.map((f) => f.where)).toEqual([]);
