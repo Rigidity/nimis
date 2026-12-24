@@ -62,6 +62,8 @@ export interface ScheduleHost {
   createThread(input: CreateThreadInput, scheduled: ScheduledInput, owner?: string, recheck?: () => void, creatorId?: string, action?: "run"): Promise<Thread>;
   /** False waits for transient work, an exception pauses for user review. */
   idleReady(thread: Thread): boolean;
+  /** Whether the thread can't work until its usage limit resets. */
+  usageStopped(thread: Thread): boolean;
   recovering(id: string): boolean;
   /** A due follow-up couldn't run because of these threads. */
   blocked(ids: string[]): void;
@@ -625,8 +627,12 @@ export class Scheduler {
   }
 
   private ready(owner: Thread | undefined, target: Thread | null, s: Schedule) {
+    // Whose usage it runs on: a worker has its owner's provider.
+    const runs = owner && s.route?.delivery !== "thread" ? owner : target;
     return (!owner || this.host.idleReady(owner)) && (!target || (this.host.idleReady(target) &&
-      (s.route?.condition !== "attention" || needsAttention(target))));
+      (s.route?.condition !== "attention" || needsAttention(target)))) &&
+      // It resets by itself, so the follow-up waits rather than pausing for the user.
+      !(runs && this.host.usageStopped(runs));
   }
 
   /** Claimed worker launches that can't have started one yet (see checkReady), and when they were claimed. */
