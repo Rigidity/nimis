@@ -350,6 +350,17 @@ describe("a worktree's record that another git is still writing", () => {
     expect((await listed).map((w) => w.branch)).toContain("test/other");
   });
 
+  it("doesn't matter either when the record goes while git reads it", async () => {
+    const dir = tempDir();
+    const { repo, complete } = halfWritten(dir);
+    // Where git finds nothing, as when the record is deleted between its two looks.
+    writeFileSync(join(repo, ".git/worktrees/other/commondir"), "../gone/../..\n");
+    expect(() => sh(repo, "worktree", "list")).toThrow(/Invalid path '.*\/worktrees\/gone'/);
+    const listed = listWorktrees(repo);
+    setTimeout(complete, 100);
+    expect((await listed).map((w) => w.branch)).toContain("test/other");
+  });
+
   it("doesn't keep a merged branch from being deleted", async () => {
     const { repo, complete } = halfWritten(tempDir());
     sh(repo, "update-ref", "refs/heads/test/merged", "main");

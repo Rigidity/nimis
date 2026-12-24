@@ -447,11 +447,11 @@ export async function hasCommit(repo: string, commit: string): Promise<boolean> 
 }
 
 /**
- * Git's error at a worktree's record in the repository that was only half there, or at the folder of
- * them all, which comes with the first and goes with the last. Not just any error with such a path:
+ * Git's error at a worktree's record in the repository that was only half there, or that was gone (or
+ * the folder of them all, with the last one) by the time git had read part of it. Not just any error with such a path:
  * nimis's own worktrees are in a folder called "worktrees" too.
  */
-const HALF_A_RECORD = /failed to read '?(.*\/)?worktrees\/[^/]+\/(commondir|locked)'?:|Invalid path '(.*\/)?worktrees':/;
+const HALF_A_RECORD = /failed to read '?(.*\/)?worktrees\/[^/]+\/(commondir|locked)'?:|Invalid path '(.*\/)?worktrees(\/[^/]+)?':/;
 
 /**
  * Runs a git command that reads every worktree's record, again if one was only half there. Git writes
