@@ -898,6 +898,39 @@ it("keeps a queue a failure paused from continuing by itself when an agent inter
   backend.shutdown();
 });
 
+it.each(["failed", "snoozed", "settled"])("resumes a %s thread's queue only when the user asked, as the app's Resume does", async (state) => {
+  const t = await fixture();
+  const { backend, threadId } = t;
+  await t.send("waiting");
+  const resume = async (userRequested?: boolean) => {
+    const { revision } = await t.call("get_queue", {});
+    const { isError, content } = await t.tools.call("resume_queue", { threadId, revision, userRequested });
+    return isError ? content[0].text : JSON.parse(content[0].text);
+  };
+  if (state === "failed") {
+    feedSdk(backend, threadId, { type: "result", subtype: "error_during_execution", is_error: true });
+    expect(t.statusOf(threadId)).toBe("error");
+  } else {
+    // Its own interrupt would let it resume an idle thread.
+    await t.tools.call("interrupt_thread", { threadId });
+    feedSdk(backend, threadId, { type: "result", subtype: "error_during_execution", is_error: true });
+    await waitFor(() => t.statusOf(threadId) === "idle", "stopped");
+    if (state === "settled") await backend.settleThread(threadId);
+    else backend.snoozeThread(threadId, 60);
+  }
+  expect(await resume()).toMatch({ failed: /did not create this pause/, snoozed: /unsnoozed/, settled: /it's settled/ }[state]!);
+  expect(t.queue()).toMatchObject({ paused: expect.any(String), items: [{}] });
+  expect(await resume(true)).toMatchObject({ paused: false });
+  expect(t.queue()).toMatchObject({ paused: null, items: [] });
+  expect(backend.getThread(threadId)).toMatchObject({ status: "running", snoozedUntil: null, settledAt: null });
+  // A busy thread's queue stays paused, whoever asked.
+  await t.send("later");
+  backend["pauseQueue"](threadId, "Paused for the test.");
+  expect(await resume(true)).toMatch(/paused queue/);
+  expect(t.queue().paused).toBe("Paused for the test.");
+  backend.shutdown();
+});
+
 it("withdraws only its own message under a user's pause, with every other check in place", async () => {
   const t = await fixture();
   const { backend, threadId, self } = t;

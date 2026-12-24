@@ -5735,8 +5735,9 @@ export class Backend {
 
   resumeAgentQueue(self: string, threadId: string, revision: string, userRequested = false, paired?: PermissionMode) {
     const { target, queue } = this.agentQueue(self, threadId, revision, userRequested, paired);
-    if (!queue.paused || target.status !== "idle" || target.snoozedUntil !== null) {
-      throw new Error("Resume requires a paused queue and an idle, unsnoozed thread.");
+    // The user's request reaches what their own Resume does, failed and snoozed threads included.
+    if (!queue.paused || (userRequested ? isBusy(target.status) : target.status !== "idle" || target.snoozedUntil !== null)) {
+      throw new Error(`Resume requires a paused queue and ${userRequested ? "a thread that isn't working" : "an idle, unsnoozed thread"}.`);
     }
     if (!queue.items.length) throw new Error("The queue is empty. Nothing to resume.");
     if (!userRequested && queue.items.some((m) => !this.ownsQueuedMessage(self, m))) {

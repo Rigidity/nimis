@@ -471,6 +471,8 @@ for (const path of ["server", "direct"] as const)
       await waitFor(() => backend.getThread(worker)!.status === "error", "failed");
       expect(await record("interrupt_thread", {})).toMatch(/stays paused until the user resumes it/);
       log.push(["kept", backend.getQueue(worker).paused]);
+      expect(await record("resume_queue", { revision: await revision() })).toMatch(/did not create this pause/);
+      expect(await record("resume_queue", { revision: await revision(), userRequested: true })).toMatchObject({ paused: false });
 
       // Another thread's background task: only at the user's request, and only a matching one.
       const stopTask = vi.spyOn((backend as unknown as { runners: Map<string, { stopTask(id: string): Promise<void> }> }).runners.get(worker)!, "stopTask").mockResolvedValue();

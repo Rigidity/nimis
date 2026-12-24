@@ -12,6 +12,7 @@ import type { BackendOptions } from "./backend";
 import { plainInput } from "./claude/runner";
 import { realPath } from "./git";
 import { githubLink } from "./links";
+import { nimisMcp } from "./mcp";
 import { KEEP_MS, LIMITS, MAX_FILE_BYTES } from "./turnSnapshots";
 import type { AgentInput, RunnerHooks } from "./runner";
 
@@ -901,8 +902,9 @@ describe("around a rollback", { timeout: 90_000 }, () => {
     expect([read(t.cwd(id), "a.txt"), t.store.brokenRollbacks()]).toEqual(["one\n", []]);
   });
 
-  it("goes on from half-restored files if the user resumes the queue", async () => {
+  it.each(["the user", "an agent the user asked"])("goes on from half-restored files if %s resumes the queue", async (who) => {
     const t = await setup();
+    const agent = await t.start(undefined, { workspace: "worktree" });
     const id = await t.start(write("a.txt", "one\n"));
     await t.turn(id, write("a.txt", "two\n"));
     write("mine.txt", "before\n")(t.cwd(id));
@@ -915,7 +917,15 @@ describe("around a rollback", { timeout: 90_000 }, () => {
     t.backend.sendMessage(id, "go on");
     t.backend.sendMessage(id, "and then this");
     expect(t.results(id)).toHaveLength(2);
-    t.backend.resumeQueue(id);
+    if (who === "the user") t.backend.resumeQueue(id);
+    else {
+      const tools = nimisMcp(t.backend, agent);
+      const { revision } = JSON.parse((await tools.call("get_queue", { threadId: id })).content[0].text);
+      const resume = (userRequested: boolean) => tools.call("resume_queue", { threadId: id, revision, userRequested });
+      expect((await resume(false)).content[0].text).toMatch(/did not create this pause/);
+      const resumed = await resume(true);
+      expect(resumed.isError, resumed.content[0].text).toBeFalsy();
+    }
     await t.idle(id, 4);
     expect(t.sent.slice(-2)).toEqual(["go on", "and then this"]);
     await expect(t.preview(id, t.rolledBack(id)[0].seq)).resolves.toMatchObject({ blocked: expect.stringMatching(/moved on/) });
