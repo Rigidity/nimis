@@ -197,11 +197,15 @@ function lookSoon(): void {
  * Resolves once `check` is true. It's checked every 20 ms and after every event a test backend emits, so
  * a state that lasts less than that (a turn between two others, say) isn't missed, however busy the
  * machine. The test carries on before any timer fires, with the state still as it was.
+ *
+ * The time limit counts those 20 ms checks rather than the clock. After a stall longer than the limit
+ * (a paused process, a starved CI runner) the first timer to fire would otherwise be the one that gives
+ * up, ahead of the work that was due meanwhile.
  */
 export async function waitFor(check: () => boolean, what: string, timeoutMs = 10_000): Promise<void> {
   if (check()) return;
   await new Promise<void>((resolve, reject) => {
-    const start = Date.now();
+    let left = timeoutMs / 20;
     const settle = (error?: unknown) => {
       clearInterval(timer);
       waiting.delete(look);
@@ -211,12 +215,14 @@ export async function waitFor(check: () => boolean, what: string, timeoutMs = 10
     const look = () => {
       try {
         if (check()) settle();
-        else if (Date.now() - start > timeoutMs) settle(new Error(`Timed out waiting for ${what}`));
       } catch (err) {
         settle(err);
       }
     };
-    const timer = setInterval(look, 20);
+    const timer = setInterval(() => {
+      look();
+      if (waiting.has(look) && --left <= 0) settle(new Error(`Timed out waiting for ${what}`));
+    }, 20);
     waiting.add(look);
   });
 }
