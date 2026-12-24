@@ -21,7 +21,7 @@ To use Nimis from a phone, pair it under **Settings → Remote access** instead.
 
 ## Linking two computers
 
-Use the same recent version of Nimis on both. Everything here is in **Settings → Remote access → Linked devices**, in the desktop app.
+Use the same recent version of Nimis on both. Everything here is in **Settings → Remote access**, mostly under **Linked devices**, in the desktop app.
 
 1. **Give them a way to connect.** Use either or both:
    - **Your own network:** turn on **Allow encrypted LAN connections on port 4781** on both. If a computer has several addresses, choose the one the other can reach under **This computer's LAN address**.
@@ -34,7 +34,7 @@ Use the same recent version of Nimis on both. Everything here is in **Settings �
 
 - **On a Mac**, allow Nimis under **System Settings → Privacy & Security → Local Network**.
 - **On Linux**, a firewall needs to let the connection in. See [the `ufw` commands](linux.md#linking-with-your-other-computers).
-- **If an address changed**, enter the new one in the computer's row and choose **Save and reconnect**. **Advertise and discover desktops with Bonjour** finds changed addresses for you. It announces a device ID and the port on your network, which gives nobody access.
+- **If its address on your network changed**, enter the new one with its port in the computer's row, such as `192.168.1.20:4781`, and choose **Save and reconnect**. **Advertise and discover desktops with Bonjour** finds changed addresses for you. It announces the computer's name and addresses, a device ID and the port on your network, which gives nobody access.
 
 Computers reconnect by themselves after sleep or a restart.
 
@@ -66,14 +66,16 @@ Some things can be done only on the thread's own computer:
 
 - changing its model, effort or permission mode from its page
 - previewing files, attaching files and seeing [images in replies](conversations.md#images-in-replies) that are files there
+- answering a form from one of Codex's MCP servers
+- forking it, and editing, moving or removing its queued messages
 - stopping one background task
 - [side chats](conversations.md#side-chats), [rolling back](conversations.md#rolling-back-to-an-earlier-turn), [importing a session](conversations.md#importing-a-claude-code-session) and [switching providers](conversations.md#continuing-a-thread-on-the-other-provider)
 
-You can ask an agent here to stop a task, or to change a thread's model, permission mode or provider.
+You can ask an agent here to do some of these: stop a task, change the queue, answer a form that doesn't ask for a secret, or change the thread's model, permission mode or provider.
 
 ### Notifications
 
-Alerts from linked computers use this computer's sound and notification settings, and can be a few seconds late. The other computer's attention rules can hold them back too, and either computer can hide previews. Dismissing an alert clears it on the others without answering the request. Closing the system's own notification counts only if the system tells Nimis.
+Alerts from linked computers use this computer's sound and notification settings, and can be a few seconds late. The other computer's attention rules can hold them back too, and either computer can hide previews. Dismissing an alert clears it on the others without answering the request. Closing the system's own notification does the same on a Mac, but not on Linux.
 
 ### On a phone
 
@@ -95,7 +97,7 @@ Each computer's row has **Versions and updates**, with the version it runs. Comp
 1. Enter a branch or a full commit from the repository that Nimis was installed from, and build it. Build scripts run as you on that computer, so only build code you trust.
 2. When it's ready, choose **Approve relaunch**. Every session on that computer stops, as with any relaunch. **Automatic relaunches** covers only agents and the command line, so this works even when it's set to **Never**.
 
-If the build fails, the running version isn't touched. If the new version doesn't start, that computer goes back to the old one. **Rebuild previous version** goes back later. A warning about the database has to be reviewed on that computer.
+If the build fails, the running version isn't touched. If the new version doesn't start, that computer goes back to the old one. To go back after an update you made here, choose **Rebuild previous version**, then **Approve relaunch**. A warning about the database has to be reviewed on that computer.
 
 **To update several,** turn on **Rolling update · remote computers first** and start with a remote one. Once it runs the new version, build the same commit on the next, or finish with this one. Offline computers can wait. **End rolling update** stops at any point.
 
@@ -119,10 +121,10 @@ An agent can use a linked computer's threads much like local ones. `list_threads
 | `add_project` with `device` | When you ask. It clones with that computer's Git or `gh` sign-in |
 | [Schedules](#schedules) | With `device`, or the thread's ID |
 
-`link`, `unlink`, `set_link_role`, `change_settings`, `wake_user` and `propose_assistant_settings` work only on this computer. New tools start out that way too.
+Tools that aren't in this table or in the next section, such as `link`, `change_settings` and `wake_user`, work only on this computer.
 
-- **Nothing falls back to this computer.** If the other one is offline or on a version without the feature, the call fails and says so.
-- **If the connection drops during a change,** Nimis doesn't try again. It tells the agent the outcome is unknown and what to check first.
+- **Nothing falls back to this computer.** If the other one is offline or on a version without the feature, the call fails and says so. The exception is [an assignment](#handing-over-work), which waits for that computer.
+- **If the connection drops during a change** that may have arrived, Nimis doesn't try again. It tells the agent the outcome is unknown and what to check first.
 - **Text is limited** to 32,000 characters per message, prompt or answer.
 
 ### Handing over work
@@ -132,7 +134,11 @@ An agent can start work on another computer in two ways:
 - **`create_thread` with `device`** starts an ordinary thread there. The agent watches it, and every tool in the table works on it.
 - **`manage_desktop_work`** starts a tracked assignment in a new worktree, listed here under **Linked devices → Desktop work** with **View worker** and **Cancel work**. The agent checks on it with `desktop_work`. The worker can't start threads or hand the work on.
 
-For an assignment, Nimis looks for one already open on the same checkout, on every computer it can reach. Two agents on computers that can't reach each other can still start the same work twice. If Nimis can't tell whether an assignment arrived, it asks the agent to check there and doesn't start it elsewhere.
+Before you leave assignments running:
+
+- **An assignment for a computer that's offline waits.** It starts, and can spend usage, when that computer is back. Choose **Cancel work** if you no longer want it.
+- **The same work can be started twice.** Nimis catches only an assignment made on this computer with the same prompt for the same repository. It doesn't compare differently worded ones, or those made on other computers.
+- **If Nimis can't tell whether an assignment arrived,** it asks the agent to check there and doesn't start it elsewhere.
 
 ### Schedules
 
@@ -155,11 +161,11 @@ Right-click a thread and check **Hide from other computers**, or use the command
 - **Assistants can't be hidden.** You can open them from linked computers, and what they say may mention hidden threads.
 - **Going back to an old version of Nimis** that doesn't have this setting shows hidden threads on linked computers again.
 
-Hiding takes effect within seconds. A computer that's offline can show the thread's last title until it reconnects. The thread keeps working, but what other computers set up for it ends:
+Hiding takes effect within seconds. A computer that's offline can show the thread's last title until it reconnects. The thread keeps working, but this happens to what other computers set up for it:
 
 - Watches end with a note that the thread can't be reached.
 - Assignments end as unavailable. Once the agent has been told, showing the thread again doesn't bring them back.
-- Runs scheduled from there are skipped, including one-time ones.
+- Runs scheduled from there are skipped while it's hidden, including one-time ones. A follow-up you asked for that waits until the thread is idle still runs.
 
 ### What others can still see
 
