@@ -787,7 +787,10 @@ export class Backend {
     if (this.resumes.has(id)) this.abandonResume(id, "Stopped by the paired desktop before resuming.");
     const working = isBusy(t.status) || this.hasActiveTasks(id);
     const stopped = this.stopRunner(id);
-    if (working) this.cutOff(id, "The paired desktop stopped this worker.");
+    if (working) {
+      this.cutOff(id, "The paired desktop stopped this worker.");
+      this.conflicts.holdTurns(id);
+    }
     await stopped;
     if (this.setups.has(id) || isSettingUp(this.mustThread(id).status) || this.runners.has(id) || this.hasActiveTasks(id) || isBusy(this.mustThread(id).status)
       || (this.store.listQueue(id).length && !this.queuePaused.has(id))) {
@@ -7107,6 +7110,7 @@ export class Backend {
       // Stopped before its session was resumed: there's nothing to interrupt, only the cut-off turn to close.
       this.pauseQueue(threadId, QUEUE_PAUSED.stopped, fromThread);
       this.abandonResume(threadId, `${this.quitNote(threadId)} It was stopped before it resumed.`);
+      this.conflicts.holdTurns(threadId);
       return;
     }
     const runner = this.runners.get(threadId);

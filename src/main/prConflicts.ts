@@ -156,7 +156,7 @@ export class PrConflicts {
    * restarts too. Holds nothing else back, unlike a stopped turn.
    */
   holdTurns(id: string): void {
-    for (const [thread, seq] of this.heldTurns) if (!this.store.noMessageSince(thread, seq)) this.heldTurns.delete(thread);
+    for (const thread of this.heldTurns.keys()) if (!this.store.getThread(thread)) this.heldTurns.delete(thread);
     this.heldTurns.set(id, this.store.lastEventSequence(id));
     this.store.setSetting("heldPrTurns", [...this.heldTurns]);
   }

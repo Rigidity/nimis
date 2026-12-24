@@ -5334,8 +5334,8 @@ describe("link status and auto-settle", () => {
   );
 
   describe("a conflict automatic resolution can't start on", () => {
-    const setUp = async (child: boolean, { watch = child, assistant = false } = {}) => {
-      const t = await ghProject({ watchBatchMs: 10 });
+    const setUp = async (child: boolean, { watch = child, assistant = false, fake = undefined as FakeRunnerOptions | undefined } = {}) => {
+      const t = await ghProject({ watchBatchMs: 10 }, fake);
       const parent = assistant ? (await t.backend.createAssistant({ permissionMode: "bypassPermissions" })).id : child ? await t.start("coordinate", "local") : undefined;
       if (assistant) await t.send(parent!, "hello"); // Only a running session can start a worker.
       const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "openpr", workspace: "worktree", permissionMode: "bypassPermissions" }, parent);
@@ -5595,6 +5595,34 @@ describe("link status and auto-settle", () => {
       await t.backend.setConflictResolution(t.id, t.link(t.id, t.ref)!.id, true);
       expect(t.attempts(t.ref)).toBe(1);
       await t.backend.shutdown();
+    });
+
+    it("waits, and is reported once, after its coordinator was stopped while waiting for a report, until that thread's next message", async () => {
+      let finish!: () => void;
+      const finished = new Promise<void>(resolve => (finish = resolve));
+      const t = await setUp(true, { watch: false, fake: { backgroundRuns: () => finished, reportsBackground: () => false } });
+      await t.backend.setPermissionMode(t.parent!, "bypassPermissions");
+      await t.send(t.parent!, "background");
+      finish();
+      await waitFor(() => t.statusOf(t.parent!) === "running", "the wait for the report");
+      await t.backend.interruptThread(t.parent!);
+      t.conflict(t.ref);
+      // The Stop paused this too; the user allows it again.
+      await t.backend.setConflictResolution(t.id, t.link(t.id, t.ref)!.id, true);
+      for (let i = 0; i < 2; i++) await t.refresh();
+      expect([t.attempts(t.ref), t.alerts()]).toEqual([0, 1]);
+      await t.backend.shutdown();
+      const next = await makeBackend(t.dir, { github: t.github });
+      await next.backend.resumeInterrupted();
+      await next.backend.refreshLinks(t.id);
+      const attempts = () => next.thread(t.id)!.links.find(link => link.ref === t.ref)?.conflictResolution?.attempts ?? 0;
+      expect([attempts(), next.events.filter(e => e.type === "thread-attention" && e.reason === "pr-conflict")]).toEqual([0, []]);
+      const turns = next.results(t.parent!).length;
+      next.backend.sendMessage(t.parent!, "carry on");
+      await waitFor(() => next.results(t.parent!).length > turns && next.statusOf(t.parent!) === "idle", "the message's turn");
+      await next.backend.refreshLinks(t.id);
+      expect(attempts()).toBe(1);
+      await next.backend.shutdown();
     });
 
     it("leaves the thread failed if its session can't start", async () => {
@@ -6075,6 +6103,47 @@ describe("link status and auto-settle", () => {
       await waitFor(() => t.results(t.id).length === 2 && t.statusOf(t.id) === "idle", "the turn's end");
       await check(t);
     });
+
+    it("before Nimis resumed it after a restart", async () => {
+      const t = await reviewProject();
+      t.push(5, "a");
+      await t.enable(5);
+      t.backend.sendMessage(t.id, "slow");
+      await waitFor(() => t.statusOf(t.id) === "running", "busy");
+      await t.backend.shutdown();
+      const { backend } = await makeBackend(t.dir, { github: t.github });
+      await backend.interruptThread(t.id);
+      await check({ ...t, backend, notes: (b = backend) => t.notes(b), refresh: () => backend.refreshLinks(t.id) });
+    });
+
+    it("from the linked desktop that started it", async () => {
+      const t = await reviewProject();
+      t.push(5, "a");
+      await t.enable(5);
+      t.backend.sendMessage(t.id, "slow");
+      await waitFor(() => t.statusOf(t.id) === "running", "busy");
+      await t.backend.stopDesktopWorker(t.id);
+      await check(t);
+    });
+  });
+
+  it("holds turns about PRs again once a rollback to before a Stop is undone, whichever threads were stopped meanwhile", async () => {
+    const t = await ghProject();
+    const [id, other] = [await t.start("hello", "local"), await t.start("hello", "local")];
+    const conflicts = t.backend["conflicts"];
+    const first = t.store.lastEventSequence(id);
+    await t.send(id, "again");
+    conflicts.holdTurns(id);
+    const back = t.store.rollBack(id, { to: first, prompt: "again" }, { provider: "claude", model: null, sessionId: "copy", from: "s", note: "" });
+    expect(conflicts.mustWait(id)).toBe(false);
+    conflicts.holdTurns(other);
+    t.store.undoRollback(id, back.seq);
+    expect(conflicts.mustWait(id)).toBe(true);
+    // Only a deleted thread's hold is forgotten.
+    await t.backend.deleteThread(id, false);
+    conflicts.holdTurns(other);
+    expect(t.store.getValue<[string, number][]>("heldPrTurns")!.map(([held]) => held)).toEqual([other]);
+    await t.backend.shutdown();
   });
 
   it("holds a re-review for a thread whose turn was cut off by a quit and not resumed, until its next message", async () => {
