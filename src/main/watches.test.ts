@@ -137,6 +137,7 @@ describe("direct turns on watched threads", () => {
     it("isn't sent once the work it's about was rolled back", async () => {
       const t = await heldReport("slow work");
       const { rollbacks } = t.backend;
+      await t.backend.turnsRecorded();
       const seq = rollbackPoints(t.backend.getEvents(t.worker), "claude")[0].seq;
       const preview = await rollbacks.preview(t.worker, seq);
       await rollbacks.run(t.worker, seq, preview.blocked === null ? preview.state : "");

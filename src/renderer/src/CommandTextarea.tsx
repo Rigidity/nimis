@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import { capabilities, modelOptions, providerLabel, providerOfModel, type ProviderId } from "@shared/providers";
 import type { ProviderCommand } from "@shared/types";
 import { useHasAttachments } from "./ComposerAttachments";
+import { boxEntered } from "./insertion";
 import { modelPickerOpen, useCodexModels } from "./codexModels";
 import { startNewSession } from "./threadActions";
 import { choiceIndex, commandChoices, commandToken, type Choice } from "./slashCommands";
@@ -125,7 +126,10 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
       value={value} disabled={disabled} readOnly={readOnly} placeholder={placeholder}
       aria-autocomplete="list" aria-controls={rows.length ? id : undefined}
       aria-activedescendant={selected >= 0 ? id + selected : undefined}
-      onFocus={e => reopen(e.currentTarget)}
+      onFocus={e => {
+        boxEntered(e.currentTarget);
+        reopen(e.currentTarget);
+      }}
       onClick={e => reopen(e.currentTarget)}
       onBlur={() => reset(null)}
       onChange={e => {

@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { drafts } from "./drafts";
-import { VoiceInput } from "./VoiceInput";
+import { boxEntered } from "./insertion";
+import { insertIntoDraft, VoiceInput } from "./VoiceInput";
 import { isMac } from "./shortcuts";
 
 const cleanup = vi.hoisted(() => [] as (() => void)[]);
@@ -89,4 +90,47 @@ it("drops a recording still going when its composer is left", async () => {
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(t.transcribe).not.toHaveBeenCalled();
   expect(drafts.get("thread:t")).toBe("");
+});
+
+/** A message box with the caret (or selection) at `start`, as it is untouched or once `entered`. */
+function box(start: number, { end = start, entered = true, readOnly = false } = {}) {
+  const el = {
+    value: "Existing draft.", selectionStart: 0, selectionEnd: 0, readOnly, disabled: false, focus: vi.fn(),
+    setSelectionRange(from: number, to: number) { Object.assign(this, { selectionStart: from, selectionEnd: to }); },
+  };
+  const current = el as unknown as HTMLTextAreaElement;
+  if (entered) boxEntered(current);
+  if (start || end) current.setSelectionRange(start, end);
+  return { current };
+}
+
+it("puts dictated text at the caret, or after a draft nobody has been in yet", () => {
+  const set = vi.fn();
+  insertIntoDraft(box(4), "send me", set)("this to");
+  expect(set.mock.lastCall![0]).toBe("send this to me");
+  insertIntoDraft(box(0, { end: 4 }), "send me", set)("Give");
+  expect(set.mock.lastCall![0]).toBe("Give me");
+  insertIntoDraft(box(0, { entered: false }), "Existing draft.", set)("And more.");
+  expect(set.mock.lastCall![0]).toBe("Existing draft. And more.");
+  // Given the focus without a click, as the new-thread page does.
+  const { current } = box(0);
+  expect(current.selectionStart).toBe("Existing draft.".length);
+  // Only the first time.
+  current.setSelectionRange(0, 0);
+  boxEntered(current);
+  expect(current.selectionStart).toBe(0);
+  // Text dragged in has its place before the focus comes.
+  const dropped = box(4, { entered: false }).current;
+  boxEntered(dropped);
+  expect(dropped.selectionStart).toBe(4);
+});
+
+it("keeps only the dictated text when it arrives while the message is being sent", () => {
+  const key = "thread:t";
+  drafts.set(key, "send me");
+  const sent = drafts.snapshot(key);
+  insertIntoDraft(box(4, { readOnly: true }), "send me", (text) => drafts.set(key, text))("One more thing.");
+  drafts.clearSent(key, sent);
+  expect(drafts.get(key)).toBe("One more thing.");
+  drafts.set(key, "");
 });
