@@ -153,7 +153,11 @@ describe("removalRisk", () => {
 
     it("is fine while everything in it is pushed", async () => {
       const { path, lib } = nested();
+      // One on no branch, which looks the same as a tag that was fetched.
+      sh(lib, "checkout", "-q", "--detach");
+      commit(lib, "release.txt", "1\n");
       sh(lib, "tag", "v1");
+      sh(lib, "switch", "-q", "main");
       expect(await hidden(path)).toBeNull();
       // Also on a commit the remote has.
       sh(lib, "checkout", "-q", "--detach");
@@ -227,7 +231,8 @@ describe("removalRisk", () => {
       chmodSync(script, 0o755);
       sh(lib, "config", "filter.x.clean", script);
       write(join(lib, ".git/info/attributes"), "* filter=x\n");
-      write(join(lib, "README.md"), "mine\n");
+      // As long as before, so git has to read it to see a change.
+      write(join(lib, "README.md"), "yo\n");
       expect(await hidden(path)).toMatch(/configuration can run commands/);
       sh(lib, "config", "--remove-section", "filter.x");
       sh(lib, "config", "core.fsmonitor", script);
@@ -256,13 +261,16 @@ describe("removalRisk", () => {
       const sub = join(lib, "sub");
       sh(sub, "config", "filter.x.clean", script);
       write(join(lib, ".git/modules/sub/info/attributes"), "* filter=x\n");
-      write(join(sub, "README.md"), "mine\n");
+      write(join(sub, "README.md"), "yo\n");
       expect(await hidden(path)).toMatch(/^there may be work in out\/lib\/sub inside it: .*configuration can run commands/);
       expect(existsSync(ran)).toBe(false);
     });
 
     it("goes by the settings of a worktree of it too, and names with odd characters", async () => {
       const { path, lib } = nested();
+      sh(lib, "config", "lfs.extension.x.clean", "/nowhere/run.sh");
+      expect(await hidden(path)).toMatch(/configuration can run commands/);
+      sh(lib, "config", "--unset", "lfs.extension.x.clean");
       sh(lib, "config", "remote.a\tb.promisor", "true");
       expect(await hidden(path)).toMatch(/configuration can run commands/);
       sh(lib, "config", "--unset", "remote.a\tb.promisor");
@@ -335,6 +343,24 @@ describe("removalRisk", () => {
       expect(await hidden(path)).toMatch(/on no branch of a remote/);
       sh(inner, "config", "core.fsmonitor", "/nowhere/run.sh");
       expect(await hidden(path)).toMatch(/configuration can run commands/);
+    });
+
+    it("goes by the project's own settings, whatever they run", async () => {
+      const { repo, path } = nested();
+      sh(repo, "config", "filter.x.clean", "cat");
+      expect(await hidden(path)).toBeNull();
+    });
+
+    it("is work with commits in a submodule, which git deletes with it", async () => {
+      const { path, inner } = nested();
+      const library = makeRepo(join(tempDir(), "library"));
+      sh(inner, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library, "sub");
+      sh(inner, "commit", "-qm", "Add a submodule");
+      expect(await hidden(path)).toBeNull();
+      sh(join(inner, "sub"), "switch", "-q", "-c", "other");
+      commit(join(inner, "sub"), "w.txt", "w\n");
+      sh(join(inner, "sub"), "switch", "-q", "main");
+      expect(await hidden(path)).toMatch(/work in \.claude\/worktrees\/agent\/sub inside it: .*on no branch of a remote/);
     });
 
     it.each<[string, RegExp, (inner: string) => void]>([

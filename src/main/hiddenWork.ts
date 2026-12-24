@@ -15,7 +15,7 @@ const MAX_FOLDERS = 100_000;
 /** How many folders are read at once. */
 const AT_ONCE = 32;
 /** Settings with which only looking at a repository could run a command, or fetch. */
-const RUNS_COMMANDS = /^(filter\..*|core\.fsmonitor|extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$/i;
+const RUNS_COMMANDS = /^(filter\..*|lfs\.extension\..*|core\.fsmonitor|extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$/;
 
 /**
  * Why deleting the worktree at `path` would lose work, or null if it wouldn't. Besides what workAtRisk
@@ -144,8 +144,9 @@ async function repositoryRisk(root: string, own: string, folder: string): Promis
   if (common !== own && (await canRunCommands(folder))) throw new Error("its configuration can run commands or fetch");
   // Its submodules are checked like other repositories.
   const risk = (await workAtRisk(folder, { inSubmodules: false })) ?? (await markedEdit(folder)) ?? hiddenFile(folder, await ignoredEntries(folder));
-  // The commits of a worktree stay with a repository that's elsewhere.
-  if (risk || !common.startsWith(root + sep)) return risk;
+  // The commits of a worktree stay with its repository, if that's elsewhere. A submodule's go with the worktree it's in.
+  const linked = realPath(await git(folder, "rev-parse", "--absolute-git-dir")) !== common;
+  if (risk || (linked && !common.startsWith(root + sep))) return risk;
   // Where a shallow clone starts was fetched, though maybe on no branch. Tags don't say whether they were.
   const shallow = join(common, "shallow");
   const fetched = existsSync(shallow) ? readFileSync(shallow, "utf8").split("\n").filter(Boolean) : [];
@@ -159,8 +160,7 @@ async function canRunCommands(folder: string): Promise<boolean> {
   const settings = (await gitOutput(folder, ["config", "--list", "--show-scope", "-z"])).split("\0");
   return settings.some((setting, i) => {
     if (i % 2 === 0 || (settings[i - 1] !== "local" && settings[i - 1] !== "worktree")) return false;
-    const [name = "", value] = setting.split("\n");
     // Swift's package manager turns fsmonitor off in what it checks out.
-    return RUNS_COMMANDS.test(name) && !(/^core\.fsmonitor$/i.test(name) && value === "false");
+    return RUNS_COMMANDS.test(setting.split("\n")[0]!) && setting !== "core.fsmonitor\nfalse";
   });
 }
