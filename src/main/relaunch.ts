@@ -102,7 +102,9 @@ export interface BuildOptions {
  * What Claude Code and Codex set for one session's commands. Not the user's own settings for them, such
  * as CLAUDE_CONFIG_DIR and CODEX_HOME.
  */
-const SESSION_ENV = /^(CLAUDECODE$|CLAUDE_(EFFORT|PID|AGENT_SDK_VERSION)$|CLAUDE_CODE_((SESSION|CHILD|MESSAGING)_|(ENTRYPOINT|EXECPATH|STARTER_READS_FOLDER_SETTINGS)$)|CODEX_(THREAD_ID|CI)$|CODEX_SANDBOX)/;
+const SESSION_ENV = /^(AI_AGENT$|CLAUDECODE$|CLAUDE_(EFFORT|PID|AGENT_SDK_VERSION)$|CLAUDE_CODE_((SESSION|CHILD|MESSAGING|STARTER)_|(ENTRYPOINT|EXECPATH)$)|CODEX_(THREAD_ID|CI)$|CODEX_SANDBOX)/;
+/** What they set under names the user may set too, so only these values go, and only in a session: they keep commands from opening an editor or a pager. */
+const SESSION_VALUES: Record<string, string> = { GIT_EDITOR: "true", COREPACK_ENABLE_AUTO_PIN: "0", TERM: "dumb", NO_COLOR: "1", PAGER: "cat", GIT_PAGER: "cat", GH_PAGER: "cat" };
 
 /**
  * The environment for anything nimis starts to build or launch itself: without what Electron and
@@ -112,7 +114,9 @@ const SESSION_ENV = /^(CLAUDECODE$|CLAUDE_(EFFORT|PID|AGENT_SDK_VERSION)$|CLAUDE
  */
 export function cleanEnv(): NodeJS.ProcessEnv {
   const env = { ...process.env };
+  const inSession = !!(env.CLAUDECODE || env.CODEX_CI || env.CODEX_THREAD_ID);
   for (const key of Object.keys(env)) {
+    if (inSession && key in SESSION_VALUES && env[key] === SESSION_VALUES[key]) delete env[key];
     if (key.startsWith("ELECTRON_") || key.startsWith("npm_") || key.startsWith("NIMIS_LAUNCH_") || SESSION_ENV.test(key)) delete env[key];
   }
   return env;
