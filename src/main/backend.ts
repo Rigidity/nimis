@@ -3609,6 +3609,11 @@ export class Backend {
     return this.store.listThreads(projectId).map(t => this.withActiveSettings(t));
   }
 
+  /** listThreads for linked desktops, which ask every few seconds. See Store.pollThreads. */
+  pollThreads(): Thread[] {
+    return this.store.pollThreads().map(t => this.withActiveSettings(t));
+  }
+
   isLocalOnly(id: string): boolean {
     return this.store.isLocalOnly(id);
   }

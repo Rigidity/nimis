@@ -105,6 +105,8 @@ type Peer = Pair & {
   refreshing?: Promise<void>;
   /** When the current directory was requested, by Desktops.ticks. */
   directoryAt?: number;
+  /** The owner's stamp for the current directory, so it can answer that it's unchanged. Older desktops give none. */
+  directoryStamp?: string;
   timer?: NodeJS.Timeout;
   boot?: string;
   scheduleSnapshot?: { boot: string; sequence: number };
@@ -552,13 +554,17 @@ export class Desktops {
   // directory request so an older response cannot overwrite a newer one.
   private refreshDirectory(p: Peer): Promise<void> {
     const requested = ++this.ticks;
-    return p.refreshing ??= this.send(p, "human", { op: "directory", device: p.device }).then(({ directory, inputs, schedules }) => {
+    const current = p.directory;
+    const have = current && p.directoryStamp;
+    return p.refreshing ??= this.send(p, "human", { op: "directory", device: p.device, have }).then(({ directory, unchanged, stamp, inputs, schedules }) => {
       this.check(p);
       this.rememberSchedules(p, schedules);
       p.inputs = inputs;
       if (p.online && (p.peerSharing === "view" || p.peerSharing === "control")) {
         p.directoryAt = requested;
-        this.setDirectory(p, directory);
+        // Even an unchanged one is gone through again: what to alert about also depends on this Mac.
+        this.setDirectory(p, unchanged ? current : directory);
+        p.directoryStamp = stamp;
       }
     }).finally(() => { delete p.refreshing; });
   }
@@ -1248,7 +1254,8 @@ export class Desktops {
               const revision = this.inputChanges.get(t.id);
               if (revision) changes[t.id] = revision;
             }
-            return { directory, ...(host.control && { schedules: this.scheduleOwners(p), inputs: { boot: this.boot, changes } }) };
+            const stamp = digest(directory);
+            return { ...(body.have === stamp ? { unchanged: true } : { directory }), stamp, ...(host.control && { schedules: this.scheduleOwners(p), inputs: { boot: this.boot, changes } }) };
           }
           const check = () => {
             this.check(p);
@@ -1271,7 +1278,7 @@ export class Desktops {
       }
       case "sync":
         return {
-          projects: this.catalog(this.backend.desktopView.threads(this.backend.listThreads())),
+          projects: this.catalog(this.backend.desktopView.threads(this.backend.pollThreads())),
           jobs: z
             .array(uuid)
             .parse(body.ids)

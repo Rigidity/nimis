@@ -1084,6 +1084,46 @@ it("keeps a paired creation valid across a sidebar reorder on the host", async (
   expect(b.thread(created!)?.projectId).toBe(b.project.id);
 });
 
+it("sends a linked desktop its thread list again only once something in it changed", async () => {
+  const { x, y, b, remote } = await setup();
+  const thread = await b.backend.createThread({ projectId: b.project.id, prompt: "hello", workspace: "local" });
+  await waitFor(() => b.statusOf(thread.id) === "idle", "the first turn");
+  await x.poll();
+  const answers: any[] = [];
+  const send = x["send"].bind(x);
+  vi.spyOn(x as unknown as { send: typeof send }, "send").mockImplementation(async (...args) => {
+    const result = await send(...args);
+    if ((args[2] as { op?: string }).op === "directory") answers.push(result);
+    return result;
+  });
+  const row = () => x.state().directory!.threads.find(t => t.id === thread.id);
+  const before = x.state().directory;
+  const list = vi.spyOn(b.store, "listThreads");
+  await x.poll();
+  await x.poll();
+  expect(answers.map(r => [r.unchanged, r.directory])).toEqual([[true, undefined], [true, undefined]]);
+  expect(x.state().directory).toBe(before);
+  // Nor does the owner read them all again meanwhile.
+  expect(list.mock.calls.length).toBeLessThanOrEqual(1);
+
+  await b.backend.renameThread(thread.id, "Renamed");
+  await x.poll();
+  expect(row()?.title).toBe("Renamed");
+  // A request to approve something is only in memory.
+  void remote.get(thread.id)!.requestApproval("Bash", { command: "ls" }, "toolu_1", undefined, new AbortController().signal);
+  await x.poll();
+  expect(x.state().directory!.approvals).toMatchObject([{ threadId: thread.id }]);
+  b.backend.setHideFromComputers(thread.id, true);
+  await x.poll();
+  expect(row()).toBeUndefined();
+
+  // With no list of its own there's nothing for it to keep.
+  x["peers"].get(y.state().id)!.directory = undefined;
+  await x.poll();
+  expect(answers.at(-1).unchanged).toBeUndefined();
+  expect(x.state().directory).toBeDefined();
+});
+
 it("maps an older host’s defaults, conversation and agent reads without changing the host revision", async () => {
   const { x, y, a, b, sessions } = await setup();
   const { call, read } = await share(y, x, "control");
@@ -1091,7 +1131,10 @@ it("maps an older host’s defaults, conversation and agent reads without changi
   let codex = false;
   const send = x["send"].bind(x);
   vi.spyOn(x as unknown as { send: typeof send }, "send").mockImplementation(async (...args) => {
+    // It would neither take nor give a directory's stamp.
+    delete (args[2] as { have?: string }).have;
     const result = await send(...args);
+    delete result.stamp;
     if (result.directory) result.directory.defaults.mode = "default";
     const view = result.directory ?? result.view;
     if (view) {

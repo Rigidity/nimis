@@ -81,7 +81,7 @@ export class PairedThreads {
   directory(): DesktopDirectory {
     const projects = this.b.listProjects();
     const view = this.b.desktopView;
-    const threads = view.threads(this.b.listThreads());
+    const threads = view.threads(this.b.pollThreads());
     const settings = this.sidebarSettings();
     const approvals = view.approvals(this.b.pendingApprovals());
     const tasks = view.byThread(this.b.liveTasks());
