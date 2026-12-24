@@ -820,7 +820,7 @@ export type ThreadEvent =
   | { kind: "auto-settled"; links: ThreadLink[] }
   /**
    * Settings' disk cleanup removed the thread's worktree, keeping the thread. `branch` is the worktree's
-   * branch, which was kept if `branchKept` (it had unmerged commits) and deleted otherwise.
+   * branch, which was kept if `branchKept` (it had unmerged commits, or was checked out elsewhere) and deleted otherwise.
    */
   | { kind: "worktree-removed"; path: string; branch: string | null; branchKept: boolean }
   /**
