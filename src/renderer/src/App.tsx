@@ -35,12 +35,15 @@ import { showError } from "./errors";
 import { LoadFailure } from "./LoadFailure";
 import { BeadSetupPanel } from "./BeadSetup";
 import { ProjectTasks, type TaskSource } from "./ProjectTasks";
-import { activity } from "./activity";
 import { CommandPalette, type ThreadCommands } from "./CommandPalette";
 import { isMac, shortcutFor, shortcutLabel } from "./shortcuts";
 import { issuePrompt } from "@shared/issues";
 import { defaultAssistantHome } from "./assistantHome";
 import { ActivitySummary } from "./ActivitySummary";
+import { afterDeletion, reopened, START } from "./startView";
+import { DashboardButton, DashboardRow } from "./dashboard/DashboardButton";
+import { DashboardPage } from "./dashboard/DashboardPage";
+import { needsYou } from "./dashboard/model";
 import { useAttentionAlerts, useWindowFocused } from "./alerts";
 import { moveId } from "./reorder";
 import { type OpenApps } from "@shared/openIn";
@@ -85,9 +88,15 @@ import { onSettleRequest, settleThreadNow } from "./threadActions";
 import logoUrl from "../../../assets/icon.png";
 
 export type View =
+  /** On a phone, the sidebar. */
   | { kind: "empty" }
-  /** `at` is a message to show, from a search result; a new object each time, so choosing it again shows it again. */
-  | { kind: "thread"; threadId: string; at?: MessageFocus }
+  /** Where Nimis opens. `visit` is a new number each time the user goes there, so the page takes the focus. */
+  | { kind: "dashboard"; visit?: number }
+  /**
+   * `at` is a message to show, from a search result; a new object each time, so choosing it again shows it again.
+   * `from` is set when it was opened from the dashboard, where a phone's back button then goes.
+   */
+  | { kind: "thread"; threadId: string; at?: MessageFocus; from?: "dashboard" }
   /**
    * `request` tells one ask for a new thread from the next, so asking again applies `workspace` again.
    * Explicit workspaces override role defaults. Without one, use the restored role or a worktree.
@@ -115,7 +124,7 @@ export function App() {
   const [editingLengths, setEditingLengths] = useState(false);
   const editLengths = useCallback(() => setEditingLengths(true), []);
   const layout = useLayout();
-  const { refreshUsage, projects: savedProjects, threads: savedThreads, approvals, titling, compacting, tasks, settings, attentionSettings, loadRemoteImages, usage, templates, templatesLoaded, retryTemplates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread } = useBackendState();
+  const { refreshUsage, loaded, projects: savedProjects, threads: savedThreads, approvals, titling, compacting, tasks, settings, attentionSettings, loadRemoteImages, usage, templates, templatesLoaded, retryTemplates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread } = useBackendState();
   // Everything below lists the assistants in the order the user dragged them into. It's only for show:
   // the default one is marked on its home, never the first (see defaultAssistantHome).
   const assistantOrder = layout.orders[ASSISTANT_ORDER];
@@ -141,7 +150,7 @@ export function App() {
       // The view still works for this window when storage is full.
     }
   }
-  const [view, setView] = useState<View>({ kind: "empty" });
+  const [view, setView] = useState<View>(START);
   const narrow = useNarrow();
   const sidebarHidden = useSidebarHidden(narrow);
   /** The sidebar thread whose name is being edited. */
@@ -170,21 +179,21 @@ export function App() {
   // again) opens it again once the threads have loaded.
   const [reopen, setReopen] = useState(() => sessionStorage.getItem(OPEN_THREAD_KEY));
   useEffect(() => {
-    if (reopen && threads.some((t) => t.id === reopen)) {
-      setView({ kind: "thread", threadId: reopen });
-      setReopen(null);
-    }
-  }, [threads, reopen]);
+    if (!reopen) return;
+    const next = reopened(view, reopen, threads, loaded);
+    setView(next.view);
+    setReopen(next.reopen);
+  }, [view, threads, reopen, loaded]);
   useEffect(() => {
     if (view.kind === "thread") sessionStorage.setItem(OPEN_THREAD_KEY, view.threadId);
-    else sessionStorage.removeItem(OPEN_THREAD_KEY);
-  }, [view]);
+    else if (!reopen) sessionStorage.removeItem(OPEN_THREAD_KEY);
+  }, [view, reopen]);
 
   // Leave views whose thread or project was deleted.
   useEffect(() => {
-    if (view.kind === "thread" && !threads.some((t) => t.id === view.threadId)) setView({ kind: "empty" });
+    if (view.kind === "thread" && !threads.some((t) => t.id === view.threadId)) setView(afterDeletion(view));
     if ((view.kind === "new-thread" || view.kind === "project-beads" || view.kind === "project-settings") && !projects.some((p) => p.id === view.projectId))
-      setView({ kind: "empty" });
+      setView(afterDeletion(view));
   }, [threads, projects, view]);
 
   const addProject = async () => {
@@ -282,6 +291,16 @@ export function App() {
   const newThreadKey = view.kind === "new-thread" ? (view.fork ? forkDraftKey(view.fork.threadId, view.fork.seq) : newThreadDraftKey(view.projectId, view.beadId ?? view.issue)) : "";
   const newThreadFromTemplate = (projectId: string, templateId: string) =>
     setView({ kind: "new-thread", projectId, request: ++newThreadRequests.current, templateId });
+  const visits = useRef(0);
+  const openDashboard = useCallback(() => setView({ kind: "dashboard", visit: ++visits.current }), []);
+  const openFromDashboard = useCallback((threadId: string) => setView({ kind: "thread", threadId, from: "dashboard" }), []);
+  const waiting = useMemo(() => needsYou({ threads, approvals }), [threads, approvals]);
+  /** The one count of what waits for the user, on the top bar's button and the sidebar's row. */
+  const needs = waiting.length;
+  // With nothing picked, a window wide enough for both shows the dashboard beside the sidebar.
+  const atDashboard = view.kind === "dashboard" || (view.kind === "empty" && !narrow);
+  /** Nothing to show there yet: how to start is more use. */
+  const welcome = atDashboard && loaded && threads.length === 0;
   const openTemplateSettings = () => setView({ kind: "settings", section: "templates" });
   // Stable: ThreadView is memoized.
   const openStorageSettings = useCallback(() => setView({ kind: "settings", section: "disk" }), []);
@@ -303,6 +322,7 @@ export function App() {
     setPaletteOpen(false);
     if (shortcut === "sidebar") sidebarHidden.toggle();
     else if (shortcut === "settings") setView({ kind: "settings" });
+    else if (shortcut === "dashboard") openDashboard();
     else if (view.kind === "peer" && directory?.control) {
       const project = view.create ? view.id : directory.threads.find(t => t.id === view.id)?.projectId;
       if (project && directory.projects.some(p => p.id === project && !p.assistant)) showPeer(project, true, view.trustId);
@@ -353,12 +373,17 @@ export function App() {
   // section of Settings to the list of them.
   const main = useRef<HTMLElement>(null);
   const back = phoneBack(view);
-  const goBack = () => setView(back.to === "settings" ? { kind: "settings" } : { kind: "empty" });
+  const goBack = () => (back.to === "dashboard" ? openDashboard() : setView({ kind: back.to === "sidebar" ? "empty" : back.to }));
   useSwipeBack(main, narrow && back.swipe, goBack);
 
+  /** What waits on linked computers, which the dashboard only counts. */
+  const linkedCount = linkedNeeds(macs, pair.limited, (trustId, id) => focused && view.kind === "peer" && view.trustId === trustId && !view.create && view.id === id);
+  const activitySummary = <ActivitySummary threads={threads} projects={allProjects} tasks={tasks} onOpen={(threadId) => setView({ kind: "thread", threadId })} />;
   const topStrip = (
     <>
-      <ActivitySummary threads={threads} projects={allProjects} tasks={tasks} isSeen={isSeen} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
+      {/* On a phone the strip is over the sidebar, whose first row is the dashboard's. */}
+      {!narrow && <DashboardButton needs={needs} current={atDashboard} onOpen={openDashboard} />}
+      {activitySummary}
       <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={(provider) => setView({ kind: "usage-history", provider })} />
     </>
   );
@@ -417,6 +442,10 @@ export function App() {
               else openResult(mac.first.threadId, resultMessage(mac.first));
             }}
           />
+        </div>
+
+        <div className="px-2 pt-2">
+          <DashboardRow needs={needs} current={atDashboard} onOpen={openDashboard} />
         </div>
 
         {searching && (
@@ -509,16 +538,24 @@ export function App() {
       <CodexModels.Provider value={codexModels}>
       <ThreadNavContext.Provider value={threadNav}>
       <Profiler id="main" onRender={onProfilerRender}>
-      <main ref={main} className={cn("relative flex min-w-0 flex-1 flex-col", view.kind !== "empty" && "page-panel", !showMain && "hidden")}>
+      <main ref={main} className={cn("relative flex min-w-0 flex-1 flex-col", !welcome && "page-panel", !showMain && "hidden")}>
         {narrow && view.kind !== "empty" && (
           // Sticky and opaque so iOS 26 shows its colour at the top rather than blurring (see the strip in the sidebar).
           <div className="sticky top-0 z-10 flex shrink-0 items-center border-b bg-background px-1.5 py-1">
             <Button variant="ghost" size="sm" onClick={goBack}>
               <ChevronLeft /> {back.label}
             </Button>
+            <span className="flex-1" />
+            {view.kind === "dashboard" ? activitySummary
+              : back.to !== "dashboard" && <DashboardButton needs={needs} current={false} onOpen={openDashboard} className="mr-1 h-8" />}
           </div>
         )}
-        {view.kind === "empty" && (
+        {/* Not while a reload is about to bring back a thread: that isn't a look at the dashboard. */}
+        {atDashboard && !welcome && !reopen && (
+          <DashboardPage projects={allProjects} threads={threads} waiting={waiting} tasks={tasks} settings={settings} loadRemoteImages={loadRemoteImages}
+            loaded={loaded} visit={view.kind === "dashboard" ? view.visit : undefined} linked={peers.length ? linkedCount : null} onOpen={openFromDashboard} />
+        )}
+        {welcome && (
           <div className="page-card m-auto flex flex-col items-center gap-1.5 p-6 text-center">
             <Logo className="-mt-3 mb-0.5 size-16" />
             <h1 className="text-lg font-semibold tracking-tight">Pick up a thread</h1>
@@ -674,7 +711,7 @@ export function App() {
           style={isMac ? undefined : { left: sidebarHidden.hidden ? 0 : sidebar.width }}
         >
           {isMac && !sidebarHidden.hidden && <span className="pointer-events-none absolute inset-y-0 left-[env(safe-area-inset-left)] -z-10 border-r bg-sidebar sidebar-strip" style={{ width: sidebar.width }} />}
-          <SidebarToggle sidebar={sidebarHidden} linkedNeeds={linkedNeeds(macs, pair.limited, (trustId, id) => focused && view.kind === "peer" && view.trustId === trustId && !view.create && view.id === id)} />
+          <SidebarToggle sidebar={sidebarHidden} linkedNeeds={linkedCount} />
           {/* Scrolls sideways when there's no room, rather than pushing the toggle over the sidebar. */}
           <div className="flex h-full min-w-0 items-center gap-2 overflow-x-auto px-1 whitespace-nowrap [scrollbar-width:none] *:shrink-0">{topStrip}</div>
         </div>
@@ -693,7 +730,8 @@ export function App() {
         titling={titling}
         compacting={compacting}
         tasks={tasks}
-        attention={paletteOpen ? activity(threads, tasks, isSeen).attention : []}
+        attention={paletteOpen ? waiting.map((w) => w.thread) : []}
+        openDashboard={openDashboard}
         isSeen={isSeen}
         settings={settings}
         defaultProjectId={view.kind === "peer" ? null : defaultProjectId}

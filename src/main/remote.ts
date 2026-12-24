@@ -195,6 +195,8 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   setLinkRole: "id",
   setAutoReview: "id",
   setConflictResolution: "id",
+  dashboardLive: true,
+  latestReply: "id",
   markThreadSeen: "id",
   dismissAlert: "id",
   pendingApprovals: true,

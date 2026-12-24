@@ -5304,9 +5304,12 @@ describe("link status and auto-settle", () => {
     const reports = () => t.backend.getEvents(id).filter(({ event }) => event.kind === "error" && event.text.includes("three attempts"));
     await t.backend.refreshLinks(id);
     expect(reports()).toHaveLength(0);
+    // Not until GitHub has said how the last attempt went.
+    expect(t.thread(id)!.links[0]).not.toHaveProperty("conflictGivenUp");
     t.backend.unsnoozeThread(id);
     await t.backend.refreshLinks(id);
     expect(reports()).toHaveLength(1);
+    expect(t.thread(id)!.links[0]).toMatchObject({ conflictGivenUp: true });
     expect(t.thread(id)?.attentionAt).not.toBeNull();
     t.backend.shutdown();
   });

@@ -525,6 +525,7 @@ export class LinkStatus {
           if (link.pr.conflicts && thread.snoozedUntil === null && revision === this.conflicts.revision
             && this.store.escalateConflict(link.ref)) {
             this.host.appendEvent(threadId, { kind: "error", text: `${link.ref} still conflicts after three attempts. Review the remaining conflict.` });
+            this.host.emitThread(threadId);
             this.delivery.tellWatchers(threadId, { kind: "pr", ref: link.ref, change: "stalled", conflictLimit: true }, undefined, false, true);
             if (thread.attentionAt === null) this.conflicts.callOverForConflict(threadId);
           }

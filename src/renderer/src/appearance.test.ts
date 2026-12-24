@@ -364,7 +364,7 @@ describe("a device's own copy of an image", () => {
 it("starts with the app, has a page in Settings, and is used by its panels, code and toasts", () => {
   const source = (file: string) => readFileSync(join(import.meta.dirname, file), "utf8");
   // With an image behind the page, whatever has text on it needs a surface of its own.
-  for (const panel of ['view.kind !== "empty" && "page-panel"', "bg-sidebar sidebar-panel text-sidebar-foreground", "page-card m-auto"]) expect(source("App.tsx")).toContain(panel);
+  for (const panel of ['!welcome && "page-panel"', "bg-sidebar sidebar-panel text-sidebar-foreground", "page-card m-auto"]) expect(source("App.tsx")).toContain(panel);
   expect(source("ErrorBoundary.tsx")).toContain('<div className="page-card ');
   // Code, changes and what floats stay solid: their colors were checked on these alone.
   for (const [file, solid] of [

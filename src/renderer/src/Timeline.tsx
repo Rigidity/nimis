@@ -1,3 +1,4 @@
+import { askedBy, externalApproval } from "./askedBy";
 import {Owner, useDecisionOwner} from "./decisionOwner";
 import { useCodexModels } from "./codexModels";
 import { AlertCircle, ArrowRightLeft, Bot, ChevronRight, CircleStop, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, LoaderCircle, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, Undo2, XCircle, type LucideIcon } from "lucide-react";
@@ -105,10 +106,6 @@ function bashCommand(name: string, input: unknown): string | undefined {
   return name === "Bash" && typeof command === "string" ? command : undefined;
 }
 
-function externalApproval(request: ApprovalRequest): boolean {
-  return request.agentId === "external" || !!request.agentId?.startsWith("codex-agent:");
-}
-
 /** Allow/Deny controls for a pending tool call. `who` makes the call: Claude, or one of its sub-agents. */
 function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?: string }) {
   const api=useDecisionOwner();
@@ -146,23 +143,9 @@ function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?:
   );
 }
 
-/** Display only. The backend determines whether this decision can be forwarded. */
-function reviewerLabel(request: ApprovalRequest): string {
-  if (request.agentId?.startsWith("codex-agent:")) return "Reviewer " + request.agentId.slice("codex-agent:".length).slice(-8);
-  try {
-    const key: unknown = JSON.parse(request.toolUseId);
-    if (Array.isArray(key) && key.length === 2 && typeof key[0] === "string" && /^[a-z0-9_-]+$/i.test(key[0])) {
-      return "Reviewer " + key[0].slice(-8);
-    }
-  } catch { /* Older and parent requests have opaque tool IDs. */ }
-  return "Request " + request.id.slice(-8);
-}
-
 /** What a pending tool call asks of the user: answers to a question, or else Allow or Deny. */
 export function PendingApproval({ request, who }: { request: ApprovalRequest; who?: string }) {
-  const generic = !who || who === "Claude" || who === "Codex" || who === "Sub-agent";
-  if (externalApproval(request)) who = `External agent · ${generic ? reviewerLabel(request) : who}`;
-  else if (request.agentId && generic) who = "Sub-agent";
+  who = askedBy(request, who);
   const questions = questionsIn(request.toolName, request.input);
   const owner = useContext(Owner);
   if (request.assistantProposal) return owner ? <p>Review assistant settings on the computer that owns this thread or a phone paired with it.</p>
