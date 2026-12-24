@@ -6440,9 +6440,7 @@ export class Backend {
     const resumed = this.store.listEvents(id).findLast(({ event }) => event.kind === "resumed" && event.uuid === uuid)?.event;
     const message = this.store.userMessage(id, (resumed?.kind === "resumed" && resumed.resends?.[0]) || uuid);
     const { recent, earlier } = this.handoffHistory(id, message ? message.seq - 1 : this.store.lastEventSequence(id));
-    // @prompt Missing history after a lost session
     const seed = lostSessionSeed(workState(thread, null, []), recent, earlier);
-    // @endprompt
     this.publishEvent(this.store.replaceSession(id, seed, this.undeliveredNote(id)));
     this.emitThread(id);
     return this.mustThread(id);

@@ -16,7 +16,7 @@ import { nimisMcp } from "../src/main/mcp";
 import { memoryContext } from "../src/main/memory";
 import { deliveryLines, observeRepo } from "../src/main/proactive";
 import { LEFTOVER_NOTE, lostTasksNote, relaunchedNote, RESUME_NUDGE } from "../src/main/resume";
-import { compactionSeed, continueConversation, handoffSeed, providerSeed, rollbackNote, toolHistory, upgradeSeed, workState } from "../src/main/rotation";
+import { compactionSeed, continueConversation, handoffSeed, lostSessionSeed, providerSeed, rollbackNote, toolHistory, upgradeSeed, workState } from "../src/main/rotation";
 import { sessionPrompt, type AgentTool } from "../src/main/runner";
 import { sidePrompt } from "../src/main/sideChat";
 import { SLOTS_RESUME_NOTE } from "../src/main/slots";
@@ -174,6 +174,7 @@ export function renderPrompts(): string {
   sessions.push(entry("Rolled back", "main/rotation", rollbackNote(["<commit>"], ["<file>"])));
   sessions.push(entry("Side chat question", "main/sideChat", sidePrompt({ cwd: "<folder>", status: "running" }, [{ question: "<earlier question>", answer: "<earlier answer>" }], "<question>"), sidePrompt({ cwd: "<folder>", status: "awaiting-approval" }, [], "<question>"), sidePrompt({ cwd: "<folder>", status: "idle" }, [], "<question>")));
   sessions.push(entry("Provider switch", "main/rotation", providerSeed("claude", "codex", workState(moved, null, ["<commit>"]), "<recent>", "<earlier>")));
+  sessions.push(entry("Lost session", "main/rotation", lostSessionSeed(workState(moved, null, []), "<recent>", "<earlier>")));
   sessions.push(entry("Codex tool handoff", "main/rotation",
     toolHistory("<recent>", "<earlier>", false), toolHistory("<recent>", "<earlier>", true)));
   sessions.push(entry("Restart and surviving process", "main/resume", RESUME_NUDGE, LEFTOVER_NOTE));
