@@ -46,6 +46,14 @@ it.skipIf(process.platform !== "darwin" || !wanted)("starts the packaged Mac app
   // -c clones the files on APFS, which takes no space and little time.
   await run("cp", ["-Rc", join(checkout, "node_modules"), source]);
   await run("npm", ["run", "build"]);
+  // The page's script is minified, for phones, and keeps the function names that the error page and the
+  // performance monitor show. The styles keep the -webkit- rules that only Safari needs.
+  const assets = join(source, "out/renderer/assets");
+  const page = readFileSync(join(source, "out/renderer/index.html"), "utf8");
+  const script = readFileSync(join(assets, /assets\/(index-[^"]+\.js)"/.exec(page)![1]), "utf8");
+  expect(script).toMatch(/\bbuildTimeline\b/);
+  expect(script).not.toContain("buildTimeline(events");
+  expect(readFileSync(join(assets, /assets\/(index-[^"]+\.css)"/.exec(page)![1]), "utf8")).toContain("-webkit-user-select");
   // A staged package is signed ad hoc. It only needs a fingerprint to name in its seal.
   writeFileSync(join(smoke, "mac-signing.sha1"), "0".repeat(40));
   await run(process.execPath, ["scripts/package-mac.mjs", "--stage", "ci"]);
