@@ -156,7 +156,7 @@ describe("Commit & PR", () => {
     writeFileSync(join(clone, "c.txt"), "c\n");
     const pidFile = join(clone, ".git", "hung.pid");
     hook(clone, "pre-commit", `sleep 60 &\necho $! > "${pidFile}"\nwait`);
-    await expect(commitAll(clone, "Add c", 1500)).rejects.toThrow(/The commit failed\.[\s\S]*Stopped after/);
+    await expect(commitAll(clone, "Add c", 5000)).rejects.toThrow(/The commit failed\.[\s\S]*Stopped after/);
     const hung = await waitForPid(pidFile);
     await waitFor(() => !isAlive(hung), "the hung hook stopped");
   });

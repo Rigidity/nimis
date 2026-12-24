@@ -71,7 +71,7 @@ type Job = DesktopJob & {
   stops?: boolean;
   humanStop?: boolean;
   uncertain?: string;
-  /** The operation the lead was last told is blocked. */
+  /** The operation the lead was last told is blocked, and why. */
   toldBlocked?: string;
   workerInstruction?: number;
 };
@@ -1919,13 +1919,14 @@ export class Desktops {
       if (stopping) this.save();
     }
   }
-  /** Tells the lead once that an operation waits for it: nothing else reports a blocked assignment. */
+  /** Tells the lead once for each reason an operation is blocked: nothing else reports a blocked assignment. */
   private tellBlocked(j: Job, c: Command): void {
-    if (j.toldBlocked === c.operation || j.humanStop) return;
+    const block = c.operation + "/" + j.error;
+    if (j.toldBlocked === block || j.humanStop) return;
     // @prompt Blocked desktop operation
     const text = "Paired desktop assignment " + j.id + " is blocked: " + j.error + " Check desktop_work.";
     // @endprompt
-    if (this.backend.desktopReport(j.owner, text)) j.toldBlocked = c.operation;
+    if (this.backend.desktopReport(j.owner, text)) j.toldBlocked = block;
   }
   /** Who sends an agent's request to `p`, if it can. */
   private sender(self: string, p: Peer) {

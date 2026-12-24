@@ -49,7 +49,7 @@ describe("worktree threads", () => {
     const { id } = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "worktree" });
     await waitFor(() => t.statusOf(id) === "idle", "the first turn");
     const lines = t.backend.getEvents(id).flatMap(({ event }) => event.kind === "setup" ? [event.text] : []);
-    expect(lines).toContainEqual(expect.stringMatching(/^Fetching from origin didn't finish/));
+    expect(lines).toContainEqual(expect.stringMatching(/^Fetching from origin didn't finish, so this starts from origin\/main as it was last fetched/));
     expect(sh(t.thread(id)!.cwd, "rev-parse", "HEAD")).toBe(sh(repo.clone, "rev-parse", "origin/main"));
   });
 

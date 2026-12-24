@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { command } from "./commands";
-import { defaultRemote, git, gitBounded, OUTPUT_GRACE_MS, remoteDefaultRef } from "./git";
+import { defaultRemote, git, gitBounded, OUTPUT_GRACE_MS, remoteDefaultRef, stopGroup } from "./git";
 import { parseGitHubRemote } from "./links";
 
 /** The longest a commit or push may take, hooks included (a pre-push hook may run the tests). */
@@ -181,13 +181,6 @@ function gitWithOutput(cwd: string, args: string[], input?: string, timeoutMs = 
   return new Promise((resolve, reject) => {
     // Never wait on a credential prompt nobody can answer. Detached, so the time limit stops what a hook started too.
     const child = spawn(command("git"), args, { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, stdio: ["pipe", "pipe", "pipe"], detached: true });
-    const signalGroup = (signal: NodeJS.Signals) => {
-      try {
-        if (child.pid) process.kill(-child.pid, signal);
-      } catch {
-        // The whole group has exited.
-      }
-    };
     let output = "";
     const add = (chunk: Buffer) => {
       output += chunk.toString();
@@ -197,8 +190,7 @@ function gitWithOutput(cwd: string, args: string[], input?: string, timeoutMs = 
     child.stderr.on("data", add);
     const timer = setTimeout(() => {
       output += `\n(Stopped after ${timeoutMs / 60_000} minutes.)`;
-      signalGroup("SIGTERM");
-      setTimeout(() => signalGroup("SIGKILL"), 3000).unref();
+      stopGroup(child);
     }, timeoutMs);
     child.on("error", (err) => {
       clearTimeout(timer);

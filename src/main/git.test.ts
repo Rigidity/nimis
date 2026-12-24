@@ -60,7 +60,7 @@ describe("resolveBaseRef", () => {
     sh(repo.clone, "config", "remote.origin.uploadpack", "sleep 60; git-upload-pack");
     const stalled = vi.fn();
     expect(await resolveBaseRef(repo.clone, undefined, stalled, 300)).toBe("origin/main");
-    expect(stalled.mock.calls).toEqual([["origin"]]);
+    expect(stalled.mock.calls).toEqual([["origin", "origin/main"]]);
     // Cancelling still cancels.
     await expect(resolveBaseRef(repo.clone, AbortSignal.timeout(300), stalled, 60_000)).rejects.toThrow();
     expect(stalled).toHaveBeenCalledTimes(1);
@@ -68,6 +68,18 @@ describe("resolveBaseRef", () => {
     sh(repo.clone, "config", "remote.origin.uploadpack", "false");
     expect(await resolveBaseRef(repo.clone, undefined, stalled)).toBe("origin/main");
     expect(stalled).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops what a hung fetch started, as ssh is, and names the local branch when nothing was ever fetched", async () => {
+    const repo = makeClone(tempDir());
+    const pidFile = join(repo.clone, ".git", "hung.pid");
+    sh(repo.clone, "config", "remote.origin.uploadpack", `echo $$ > "${pidFile}"; sleep 60; git-upload-pack`);
+    for (const ref of ["refs/remotes/origin/HEAD", "refs/remotes/origin/main"]) sh(repo.clone, "update-ref", "--no-deref", "-d", ref);
+    const stalled = vi.fn();
+    expect(await resolveBaseRef(repo.clone, undefined, stalled, 2000)).toBe("main");
+    expect(stalled.mock.calls).toEqual([["origin", "main"]]);
+    const hung = await waitForPid(pidFile);
+    await waitFor(() => !isAlive(hung), "the hung connection stopped");
   });
 });
 

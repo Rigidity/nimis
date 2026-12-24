@@ -407,9 +407,9 @@ it("delivers an assignment on a later poll when the first try never reached the 
   expect(x.state().jobs[0].pending).toBeUndefined();
   expect(report.mock.calls.filter(([, text]) => text.includes("is blocked"))).toEqual([]);
 });
-it("tells the lead once when an assignment may or may not have been delivered, and never sends it again", async () => {
+it("tells the lead once for each reason an assignment is blocked, and never repeats one that may have been delivered", async () => {
   const { a, b, x, y } = await setup();
-  const owner = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
+  const owner = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead", permissionMode: "bypassPermissions" });
   const wire = x.transport;
   let sent = 0;
   x.transport = async (...args) => {
@@ -419,10 +419,17 @@ it("tells the lead once when an assignment may or may not have been delivered, a
   };
   const report = vi.spyOn(a.backend, "desktopReport");
   x.submit(owner.id, { request: randomUUID(), action: "start", project: b.project.id, device: y.state().id, text: "one task", reason: "Only there" });
+  a.store.updateThread(owner.id, { permissionMode: "auto" });
+  for (let i = 0; i < 2; i++) await x.poll();
+  expect(sent).toBe(0);
+  a.store.updateThread(owner.id, { permissionMode: "bypassPermissions" });
   for (let i = 0; i < 4; i++) await x.poll();
   expect(sent).toBe(1);
   expect(x.state().jobs[0]).toMatchObject({ status: "blocked", pending: "start" });
-  expect(report.mock.calls).toEqual([[owner.id, expect.stringMatching(/is blocked: Delivery unconfirmed\./)]]);
+  expect(report.mock.calls).toEqual([
+    [owner.id, expect.stringMatching(/is blocked: Project or permissions changed\./)],
+    [owner.id, expect.stringMatching(/is blocked: Delivery unconfirmed\./)],
+  ]);
 });
 it("continues management when work versions diverge and never starts an incompatible assignment", async () => {
   const { a, b, x, y } = await legacy();

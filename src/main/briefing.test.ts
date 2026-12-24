@@ -239,6 +239,20 @@ describe("briefing schedules", () => {
     await t.backend.shutdown();
   });
 
+  it.each(["read it in Nimis", "send another message"])("doesn't try again once you %s", async (how) => {
+    const t = await setUp();
+    t.options.backend.briefingRetryMs.splice(0, 2, 400);
+    await t.backend.updateSettings({ ntfyTopic: "nimis-test" });
+    t.refuse.next = 1;
+    const { id } = await t.backend.runScheduleNow(t.backend.createSchedule(t.input()).id);
+    await waitFor(() => t.refuse.next === 0 && t.idle(id), "the first try");
+    if (how === "read it in Nimis") t.backend.markThreadSeen(id);
+    else t.backend.sendMessage(id, "thanks");
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(t.sent).toEqual([]);
+    await t.backend.shutdown();
+  });
+
   it("sends its reply to the phone once, and holds it for the quiet hours recap", async () => {
     const t = await setUp(new Date(2026, 0, 1, 23).getTime());
     const s = t.backend.createSchedule(t.input());
