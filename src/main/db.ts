@@ -3077,6 +3077,13 @@ export class Store {
     return row?.kind === "interrupted";
   }
 
+  /** Whether the thread has had no message since its event `seq`, which a rollback hasn't undone. */
+  noMessageSince(threadId: string, seq: number): boolean {
+    const kept = this.notUndone(threadId);
+    return !!this.db.prepare(`SELECT 1 FROM events WHERE thread_id = ? AND seq = ?${kept} AND NOT EXISTS (
+      SELECT 1 FROM events WHERE thread_id = ? AND seq > ? AND json_extract(json, '$.kind') = 'user'${kept})`).get(threadId, seq, threadId, seq);
+  }
+
   // A provider can start a new turn without any new user input.
   desktopTurnBoundary(threadId: string): number {
     const row = this.db.prepare(`SELECT seq FROM events WHERE thread_id = ?
