@@ -133,7 +133,8 @@ export const ConversationScrollButton = ({
     !isAtBottom && (
       <Button
         className={cn(
-          "absolute bottom-4 left-[50%] translate-x-[-50%] rounded-full",
+          // nimis: solid in Dark too, since the conversation shows through the outline variant's fill.
+          "absolute bottom-4 left-[50%] translate-x-[-50%] rounded-full dark:bg-card dark:hover:bg-accent",
           className
         )}
         aria-label="Jump to bottom"

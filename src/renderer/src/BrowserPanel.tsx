@@ -300,7 +300,7 @@ export function BrowserPanel({
         </PanelButton>
         <form className="mx-1 min-w-0 flex-1" onSubmit={submit}>
           <Input
-            className="h-7 rounded-full bg-muted/50 px-3 font-mono text-xs"
+            className="h-7 rounded-full bg-muted/50 px-3 font-mono text-xs placeholder-shown:text-ellipsis"
             aria-label="Address"
             placeholder="Enter a URL, like localhost:5173"
             spellCheck={false}

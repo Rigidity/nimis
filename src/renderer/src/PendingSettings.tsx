@@ -83,7 +83,7 @@ export function PairedSettings({ thread, legacyPolicyChange, control }: { thread
 export const ComposerOptions = memo(function ComposerOptions(props: ComposerSettings & { threadId: string }) {
   const pending = usePendingSettings(props);
   return (
-    <PromptInputTools className={cn("min-w-0", (pending.permission || pending.model || pending.effort) && "flex-wrap")}>
+    <PromptInputTools className="min-w-0 flex-wrap">
       <PendingStatus pending={pending} />
       <PermissionSelect provider={props.provider} pill pending={pending.permission} value={props.permissionMode} onChange={(mode) => void setPermissionMode(props.threadId, mode)} />
       <EffortSelect pill pending={pending.effort} value={props.effort} onChange={(effort) => void setEffort(props.threadId, effort)} />

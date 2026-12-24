@@ -106,7 +106,7 @@ export function SearchResults({
   const shown = liveResults(found.results, threads);
   if (!shown.length) return <div className="px-3 py-2 text-xs text-muted-foreground/70">No threads or messages match “{found.query}”.</div>;
   return (
-    <div className="flex flex-col gap-1.5">
+    <div className="flex min-w-0 flex-col gap-1.5">
       {shown.map(({ result, thread }) => (
         <ResultCard
           key={thread.id}

@@ -14,8 +14,8 @@ export function PendingTooltip({ option, children }: { option?: PendingOption; c
   );
 }
 
-/** A composer toolbar pill's trigger. */
-export const pillTrigger = "h-7! min-w-0 rounded-full px-2.5 text-xs gap-1.5 shadow-none";
+/** A composer toolbar pill's trigger. In a narrow composer it does without its arrow, leaving room for the label. */
+export const pillTrigger = "h-7! min-w-0 rounded-full px-2.5 text-xs gap-1.5 shadow-none @max-md:[&>svg:last-child]:hidden";
 
 /** A select over a fixed list. As a `pill` it shows `icon` and sits in a composer's toolbar. */
 export function OptionSelect<T extends string>(props: {

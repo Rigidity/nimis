@@ -90,7 +90,7 @@ function SettingDetails({ title, children }: { title: string; children: ReactNod
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button variant="ghost" size="icon" className="size-5 text-muted-foreground" aria-label={`More about ${title}`}>
+        <Button variant="ghost" size="icon" className="touch-target relative size-5 text-muted-foreground" aria-label={`More about ${title}`}>
           <Info className="size-3.5" />
         </Button>
       </PopoverTrigger>

@@ -240,6 +240,28 @@
   }
 }
 
+/* A small control's touch area, made at least 32px without changing how it looks. The control must be positioned. */
+@utility touch-target {
+  @media (pointer: coarse) {
+    &::after {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: max(100%, 2rem);
+      height: max(100%, 2rem);
+      transform: translate(-50%, -50%);
+    }
+  }
+}
+
+/* A context menu opens where it was pressed, which on a phone may leave too little room for its width on either side. */
+@layer base {
+  [data-slot="context-menu-content"] {
+    max-width: var(--radix-context-menu-content-available-width);
+  }
+}
+
 /* Window dragging (Electron). `drag` areas move the window; controls inside them opt out. */
 @utility drag {
   -webkit-app-region: drag;

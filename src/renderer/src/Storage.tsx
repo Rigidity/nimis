@@ -423,7 +423,7 @@ export function ThreadStorageDialog({
             <Button variant="ghost" size="sm" onClick={() => (onOpenChange(false), onOpenStorage())}>
               <HardDrive /> All storage
             </Button>
-            <div className="flex gap-2">
+            <div className="flex gap-2 max-sm:*:flex-1">
               <RefreshButton storage={storage} />
               {canRemove && (
                 <Button variant="outline" size="sm" className="text-destructive" disabled={removing} onClick={() => setConfirming(true)}>

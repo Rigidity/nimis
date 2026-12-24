@@ -516,7 +516,7 @@ function FileRow({
     <article className="border-b" hidden={only && same}>
       <div ref={ref} className="sticky top-0 z-10 flex items-center gap-1.5 border-y bg-muted px-2 py-1.5">
         <button
-          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+          className="-my-1.5 flex min-w-0 flex-1 items-center gap-1.5 py-1.5 text-left"
           aria-expanded={open}
           title={file.oldPath ? file.oldPath + " → " + file.path : file.path}
           onClick={() => toggle(!open, ref.current!.parentElement!)}

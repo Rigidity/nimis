@@ -271,7 +271,7 @@ export const ReviewDiff = memo(function ReviewDiff({
           : input.since && input.viewed !== null
             ? "Since viewed"
             : ""}
-        <button className="ml-auto shrink-0 hover:underline" onClick={() => toggle(!full)}>
+        <button className="touch-target relative ml-auto shrink-0 hover:underline" onClick={() => toggle(!full)}>
           {full ? "Show hunks" : "View full file"}
         </button>
       </div>

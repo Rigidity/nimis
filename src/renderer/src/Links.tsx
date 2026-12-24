@@ -275,7 +275,7 @@ function AddLink({ threadId }: { threadId: string }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button variant="ghost" size="icon-sm" className="no-drag size-5.5 text-muted-foreground" aria-label="Link an issue, PR or ticket" onClick={() => setOpen(true)}>
+        <Button variant="ghost" size="icon-sm" className="no-drag touch-target relative size-5.5 text-muted-foreground" aria-label="Link an issue, PR or ticket" onClick={() => setOpen(true)}>
           <Plus />
         </Button>
       </TooltipTrigger>
