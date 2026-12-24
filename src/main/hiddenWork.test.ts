@@ -64,6 +64,16 @@ describe("removalRisk", () => {
     expect(readFileSync(sh(path, "rev-parse", "--path-format=absolute", "--git-path", "index"))).toEqual(index);
   });
 
+  it("sees a folder in place of a file marked --skip-worktree", async () => {
+    const { path } = worktree();
+    sh(path, "update-index", "--skip-worktree", "config.local");
+    rmSync(join(path, "config.local"));
+    expect(await hidden(path)).toBeNull();
+    write(join(path, "config.local/notes.txt"));
+    // Git may show this one itself.
+    expect(await removalRisk(path)).not.toBeNull();
+  });
+
   it("doesn't take files a sparse checkout leaves out for deleted ones", async () => {
     const { path } = worktree();
     sh(path, "sparse-checkout", "set", "--no-cone", "/README.md");
@@ -138,6 +148,20 @@ describe("removalRisk", () => {
     sh(path, "add", "-f", "notes/.gitignore");
     sh(path, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "Ignore notes");
     expect(await hidden(path)).toBeNull();
+  });
+
+  it.each(["data", "packages"])("sees a repository in %s, where the project has files too", async (folder) => {
+    const { path } = worktree();
+    write(join(path, ".gitignore"), "data/*\n!data/.gitkeep\n");
+    write(join(path, "data/.gitkeep"), "");
+    write(join(path, "packages/a/index.js"));
+    sh(path, "add", ".");
+    sh(path, "commit", "-qm", "Add folders");
+    expect(await hidden(path)).toBeNull();
+    sh(join(path, folder), "init", "-q");
+    sh(join(path, folder), "add", "-f", ".");
+    sh(join(path, folder), "commit", "-qm", "Work");
+    expect(await hidden(path)).toMatch(new RegExp(`^there may be work in ${folder} inside it: .*on no branch of a remote`));
   });
 
   describe("another repository in an ignored folder", () => {
@@ -215,6 +239,12 @@ describe("removalRisk", () => {
         write(join(lib, "notes/.gitignore"), "*\n");
       }],
       ["a .git that leads to another folder", /leads elsewhere/, (lib) => sh(lib, "config", "core.worktree", dirname(lib))],
+      ["a commit, and a HEAD that's a link to a packed branch", /on no branch of a remote/, (lib) => {
+        commit(lib, "w.txt", "w\n");
+        rmSync(join(lib, ".git/HEAD"));
+        symlinkSync("refs/heads/main", join(lib, ".git/HEAD"));
+        sh(lib, "pack-refs", "--all");
+      }],
       ["no remote", /on no branch of a remote/, (lib) => sh(lib, "remote", "remove", "origin")],
     ])("is work with %s", async (_, why, change) => {
       const { path, lib } = nested();
@@ -271,9 +301,11 @@ describe("removalRisk", () => {
       sh(lib, "config", "lfs.extension.x.clean", "/nowhere/run.sh");
       expect(await hidden(path)).toMatch(/configuration can run commands/);
       sh(lib, "config", "--unset", "lfs.extension.x.clean");
-      sh(lib, "config", "remote.a\tb.promisor", "true");
-      expect(await hidden(path)).toMatch(/configuration can run commands/);
-      sh(lib, "config", "--unset", "remote.a\tb.promisor");
+      for (const name of ["remote.a\tb.promisor", "remote.a\u2028b.promisor", "filter.a\u2028b.clean"]) {
+        sh(lib, "config", name, "true");
+        expect(await hidden(path)).toMatch(/configuration can run commands/);
+        sh(lib, "config", "--unset", name);
+      }
       sh(lib, "config", "extensions.worktreeConfig", "true");
       expect(await hidden(path)).toBeNull();
       sh(lib, "config", "--worktree", "core.fsmonitor", "/nowhere/run.sh");
@@ -311,6 +343,12 @@ describe("removalRisk", () => {
       rmSync(join(lib, ".git"), { recursive: true });
       writeFileSync(join(lib, ".git"), "gitdir: /nowhere/at/all\n");
       expect(await hidden(path)).toMatch(/^there may be work in out\/lib inside it: Nimis couldn't check it/);
+      // Without a HEAD, git doesn't take it for a repository, but there may be commits in it.
+      rmSync(join(lib, ".git"));
+      mkdirSync(join(lib, ".git/objects"), { recursive: true });
+      expect(await hidden(path)).toMatch(/leads elsewhere/);
+      rmSync(join(lib, ".git"), { recursive: true });
+      write(join(lib, ".git"));
       // Only something called .git.
       rmSync(join(lib, ".git"));
       mkdirSync(join(lib, ".git"));
@@ -349,6 +387,14 @@ describe("removalRisk", () => {
       const { repo, path } = nested();
       sh(repo, "config", "filter.x.clean", "cat");
       expect(await hidden(path)).toBeNull();
+    });
+
+    it("doesn't go by settings for that worktree alone, which something else may have made up", async () => {
+      const { repo, path, inner } = nested();
+      sh(repo, "config", "extensions.worktreeConfig", "true");
+      expect(await hidden(path)).toBeNull();
+      sh(inner, "config", "--worktree", "core.fsmonitor", "/nowhere/run.sh");
+      expect(await hidden(path)).toMatch(/configuration can run commands/);
     });
 
     it("is work with commits in a submodule, which git deletes with it", async () => {

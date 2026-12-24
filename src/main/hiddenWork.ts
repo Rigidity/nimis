@@ -2,7 +2,7 @@
 // worktree is deleted. Files the project's own .gitignore covers are not work here: they go with it.
 
 import { existsSync, lstatSync, readFileSync } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { mapLimit } from "@shared/mapLimit";
 import { errorMessage } from "./errorMessage";
@@ -15,14 +15,15 @@ const MAX_FOLDERS = 100_000;
 /** How many folders are read at once. */
 const AT_ONCE = 32;
 /** Settings with which only looking at a repository could run a command, or fetch. */
-const RUNS_COMMANDS = /^(filter\..*|lfs\.extension\..*|core\.fsmonitor|extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$/;
+const RUNS_COMMANDS = /^(filter\.|lfs\.extension\.|core\.fsmonitor$|extensions\.partialclone$|remote\.[^]*\.(promisor|partialclonefilter)$)/;
 
 /**
  * Why deleting the worktree at `path` would lose work, or null if it wouldn't. Besides what workAtRisk
  * sees, that's:
  * - edits to files git was told not to look at (assume-unchanged, skip-worktree);
  * - files hidden only by a .gitignore that isn't in the project itself, less known caches;
- * - work in another worktree or repository inside it, where the project's .gitignore covers that.
+ * - work in another worktree or repository inside it, where the project's .gitignore covers that, or
+ *   the project has files of its own in the same folder.
  * What can't be checked counts as work, as do more than `maxFolders` ignored folders to look through.
  */
 export async function removalRisk(path: string, maxFolders = MAX_FOLDERS): Promise<string | null> {
@@ -38,8 +39,8 @@ export async function removalRisk(path: string, maxFolders = MAX_FOLDERS): Promi
 const unchecked = (err: unknown) => `Nimis couldn't check it for work (${errorMessage(err).trim().split("\n").at(-1)})`;
 
 async function hiddenWork(root: string, maxFolders: number): Promise<string | null> {
-  const entries = await ignoredEntries(root);
-  const risk = (await markedEdit(root)) ?? hiddenFile(root, entries);
+  const [entries, files] = await Promise.all([ignoredEntries(root), indexed(root)]);
+  const risk = (await markedEdit(root, files)) ?? hiddenFile(root, entries);
   if (risk) return risk;
   const within = (inner: string, why: string) => `there may be work in ${relative(root, inner)} inside it: ${why}`;
 
@@ -49,16 +50,20 @@ async function hiddenWork(root: string, maxFolders: number): Promise<string | nu
   const repositories = await repositoriesIn(root, entries.filter((entry) => entry.endsWith("/")), maxFolders);
   if (!repositories) return "it has too many ignored folders to check them for other repositories";
   const own = await commonDir(root);
-  for (const folder of new Set([...worktrees.map((w) => w.path), ...repositories])) {
+  for (const folder of new Set([...worktrees.map((w) => w.path), ...repositories, ...(await repositoriesAmong(root, files))])) {
     const why = await repositoryRisk(root, own, folder).catch(unchecked);
     if (why) return within(folder, why);
   }
   return null;
 }
 
-/** An edited file that git was told not to look at. */
-async function markedEdit(path: string): Promise<string | null> {
-  const files = (await gitOutput(path, ["ls-files", "-v", "-z"])).split("\0");
+/** The files a checkout tracks, each after a letter for its marks and a space. */
+async function indexed(path: string): Promise<string[]> {
+  return (await gitOutput(path, ["ls-files", "-v", "-z"])).split("\0").filter(Boolean);
+}
+
+/** An edited file, of those `indexed` gave, that git was told not to look at. */
+async function markedEdit(path: string, files: string[]): Promise<string | null> {
   const marked = files.filter((line) => /^[a-zS]/.test(line)).map((line) => line.slice(2));
   if (!marked.length) return null;
   const changes = await privateIndex(path, async (env) => {
@@ -66,8 +71,8 @@ async function markedEdit(path: string): Promise<string | null> {
     for (const mark of ["--no-assume-unchanged", "--no-skip-worktree"]) await gitOutput(path, ["-c", "core.hooksPath=/dev/null", "update-index", mark, "-z", "--stdin"], { env, input });
     return (await gitOutput(path, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain", "-z", "--untracked-files=no", "--ignore-submodules=dirty"], { env })).split("\0");
   });
-  // A sparse checkout marks every file it leaves out, and those look deleted.
-  const edited = changes.find((line) => line && line[1] !== "D");
+  // A sparse checkout marks every file it leaves out, and those look deleted. So does one with a folder in its place.
+  const edited = changes.find((line) => line && (line[1] !== "D" || existsSync(join(path, line.slice(3)))));
   return edited ? `it has changes to ${edited.slice(3)}, which git was told not to look at` : null;
 }
 
@@ -131,19 +136,29 @@ async function repositoriesIn(root: string, folders: string[], left: number): Pr
   return found;
 }
 
+/** The folders with files the project tracks, of those `indexed` gave, that have a repository of their own too. */
+async function repositoriesAmong(root: string, files: string[]): Promise<string[]> {
+  const folders = new Set<string>();
+  for (const file of files) {
+    for (let folder = dirname(file.slice(2)); folder !== "." && !folders.has(folder); folder = dirname(folder)) folders.add(folder);
+  }
+  const has = await mapLimit([...folders], AT_ONCE, (folder) => lstat(join(root, folder, ".git")).then(() => [join(root, folder)], () => []));
+  return has.flat();
+}
+
 /** Where a checkout's repository keeps its commits and branches. */
 const commonDir = async (path: string) => realPath(await git(path, "rev-parse", "--path-format=absolute", "--git-common-dir"));
 
 /** Why deleting the repository or worktree in `folder`, inside `root`, would lose work. `own` is root's repository. */
 async function repositoryRisk(root: string, own: string, folder: string): Promise<string | null> {
+  const has = (name: string) => lstatSync(join(folder, ".git", name), { throwIfNoEntry: false });
   // Something else called .git, which git doesn't take for a repository either.
-  if (lstatSync(join(folder, ".git")).isDirectory() && !existsSync(join(folder, ".git", "HEAD"))) return null;
+  if (lstatSync(join(folder, ".git")).isDirectory() && !has("HEAD") && !has("objects")) return null;
   if (realPath(await git(folder, "rev-parse", "--show-toplevel")) !== folder) throw new Error("its .git leads elsewhere");
   const common = await commonDir(folder);
-  // Another repository may have come from anywhere, so nothing it configures may run.
-  if (common !== own && (await canRunCommands(folder))) throw new Error("its configuration can run commands or fetch");
+  if (await canRunCommands(folder, common === own)) throw new Error("its configuration can run commands or fetch");
   // Its submodules are checked like other repositories.
-  const risk = (await workAtRisk(folder, { inSubmodules: false })) ?? (await markedEdit(folder)) ?? hiddenFile(folder, await ignoredEntries(folder));
+  const risk = (await workAtRisk(folder, { inSubmodules: false })) ?? (await markedEdit(folder, await indexed(folder))) ?? hiddenFile(folder, await ignoredEntries(folder));
   // The commits of a worktree stay with its repository, if that's elsewhere. A submodule's go with the worktree it's in.
   const linked = realPath(await git(folder, "rev-parse", "--absolute-git-dir")) !== common;
   if (risk || (linked && !common.startsWith(root + sep))) return risk;
@@ -154,12 +169,15 @@ async function repositoryRisk(root: string, own: string, folder: string): Promis
   return unpushed ? "it has stashed changes, or commits on no branch of a remote" : null;
 }
 
-/** Whether a repository's own configuration has git run something, or fetch, when it's only looked at. */
-async function canRunCommands(folder: string): Promise<boolean> {
+/**
+ * Whether a repository's own configuration has git run something, or fetch, when it's only looked at. It may have
+ * come from anywhere. The project's (`own`) is trusted, but not what's set for one worktree: its .git may be made up.
+ */
+async function canRunCommands(folder: string, own: boolean): Promise<boolean> {
   // For each setting: where it's from, then its name and value on lines of their own.
   const settings = (await gitOutput(folder, ["config", "--list", "--show-scope", "-z"])).split("\0");
   return settings.some((setting, i) => {
-    if (i % 2 === 0 || (settings[i - 1] !== "local" && settings[i - 1] !== "worktree")) return false;
+    if (i % 2 === 0 || !(settings[i - 1] === "worktree" || (settings[i - 1] === "local" && !own))) return false;
     // Swift's package manager turns fsmonitor off in what it checks out.
     return RUNS_COMMANDS.test(setting.split("\n")[0]!) && setting !== "core.fsmonitor\nfalse";
   });
