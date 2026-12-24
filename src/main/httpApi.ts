@@ -4,7 +4,8 @@
 
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { BackendEvent } from "@shared/types";
+import { gzip } from "node:zlib";
+import type { SentEvent } from "@shared/partialDelta";
 
 export class BodyTooLarge extends Error {}
 
@@ -20,9 +21,23 @@ export async function readBody(req: IncomingMessage, limit = Infinity): Promise<
   return Buffer.concat(chunks).toString();
 }
 
+/** Shorter answers than this aren't worth compressing. */
+const MIN_GZIP_CHARS = 1024;
+
+export function acceptsGzip(req: IncomingMessage): boolean {
+  return /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""));
+}
+
 export function sendJson(res: ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
-  res.end(JSON.stringify(body ?? null));
+  const headers = { "content-type": "application/json", "cache-control": "no-store" };
+  const json = JSON.stringify(body ?? null);
+  const send = (data: string | Buffer, encoding?: string) => {
+    res.writeHead(status, encoding ? { ...headers, "content-encoding": encoding } : headers);
+    res.end(data);
+  };
+  if (json.length < MIN_GZIP_CHARS || !acceptsGzip(res.req)) return send(json);
+  // Fast rather than small: a long thread is megabytes, and this computer may be busy.
+  gzip(json, { level: 1 }, (err, data) => (err ? send(json) : send(data, "gzip")));
 }
 
 /** Runs one API call: the body is its arguments as a JSON array; the answer is its result, or `{ error }`. */
@@ -59,6 +74,6 @@ export function openEventStream(req: IncomingMessage, res: ServerResponse, onClo
 }
 
 /** One event as written to an event stream. */
-export function eventData(event: BackendEvent): string {
+export function eventData(event: SentEvent): string {
   return `data: ${JSON.stringify(event)}\n\n`;
 }

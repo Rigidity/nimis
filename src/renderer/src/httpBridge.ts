@@ -1,4 +1,5 @@
 import { bindApiCalls } from "@shared/apiCalls";
+import { type SentEvent, unpackPartial } from "@shared/partialDelta";
 import type { BackendEvent, NimisApi } from "@shared/types";
 import { forgetThemeImages } from "./themeImage";
 
@@ -51,9 +52,11 @@ export function connectEvents(host: EventsHost): void {
   let missed = false;
   // The run of nimis the stream first greeted this page from (see INSTANCE in src/main/httpApi.ts).
   let instance: string | null = null;
+  // A new stream starts each thread's text whole, so what an earlier one left here is replaced.
+  const texts = new Map<string, string>();
   const connect = () => {
     const source = host.open();
-    source.onmessage = (e) => host.deliver(JSON.parse(e.data) as BackendEvent);
+    source.onmessage = (e) => host.deliver(unpackPartial(texts, JSON.parse(e.data) as SentEvent));
     // Another run answers after a relaunch or restart, maybe of another build, which this page's code may not match.
     source.addEventListener("hello", (e) => {
       if (instance !== null && e.data !== instance) host.reload();
