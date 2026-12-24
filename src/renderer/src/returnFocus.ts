@@ -12,7 +12,8 @@ export function useReturnFocus(fallback?: () => HTMLElement | null) {
   return {
     onOpenAutoFocus: () => {
       from.current = [];
-      for (let e = document.activeElement; e; e = e.parentElement) {
+      // Not the body, which has the focus when nothing does, as after the command palette closes.
+      for (let e = document.activeElement; e && e !== document.body; e = e.parentElement) {
         if (e instanceof HTMLElement && (e === document.activeElement || e.hasAttribute("tabindex"))) from.current.push(e);
       }
     },

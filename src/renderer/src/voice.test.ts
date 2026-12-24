@@ -71,7 +71,7 @@ describe("isSilent", () => {
 describe("speechProgressText", () => {
   it("says how the model is coming along, and nothing once it's ready", () => {
     expect(speechProgressText({ status: "downloading", model: "base.en", loaded: 38_500_000, total: 77_000_000 })).toBe(
-      "50% of 77 MB downloaded…",
+      "50% of 77 MB model downloaded…",
     );
     expect(speechProgressText({ status: "loading", model: "base.en" })).toBe("Loading model…");
     expect(speechProgressText({ status: "ready", model: "base.en" })).toBeNull();

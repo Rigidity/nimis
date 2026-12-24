@@ -22,7 +22,9 @@ export function ProjectBeads({ project, settings, start }: { start: (id: string)
   const enabled = hasBeads(project);
   const write = project.beads === "write";
   // The keyboard keeps its place: on Back while a task is open, then on that task in the list, or New task.
+  // If the list doesn't have the task any more, it goes to the list's tab.
   const back = useRef<HTMLButtonElement>(null);
+  const tab = useRef<HTMLButtonElement>(null);
   const opened = useRef<string>(undefined);
   useEffect(() => {
     let active = true;
@@ -38,19 +40,19 @@ export function ProjectBeads({ project, settings, start }: { start: (id: string)
   useEffect(() => {
     const from = opened.current;
     // Going back loads the list again, so its rows come later.
-    if (!selected && (!from || (from !== "new" && !tasks))) return;
+    if (!selected && (!from || (from !== "new" && !tasks && !error))) return;
     opened.current = selected;
     if (document.activeElement !== document.body) return;
     if (selected) back.current?.focus();
-    else document.getElementById(`bead-${from}`)?.focus();
-  }, [selected, detail, tasks]);
+    else (document.getElementById(`bead-${from}`) ?? tab.current)?.focus();
+  }, [selected, detail, tasks, error]);
   const rows = tasks?.filter(t => [t.title, t.id, t.assignee].join(" ").toLowerCase().includes(filter.trim().toLowerCase()));
   return <>
     <div className="flex flex-wrap items-center gap-1">
       {selected ? <Button ref={back} size="sm" variant="ghost" onClick={() => select(undefined)}><ChevronLeft />Back to list</Button> :
-        enabled && (["recent", "ready", "blocked"] as const).map(tab =>
-          <Button key={tab} size="sm" className="capitalize" aria-pressed={view === tab}
-            variant={view === tab ? "secondary" : "ghost"} onClick={() => setView(tab)}>{tab}</Button>)}
+        enabled && (["recent", "ready", "blocked"] as const).map(name =>
+          <Button key={name} ref={view === name ? tab : undefined} size="sm" className="capitalize" aria-pressed={view === name}
+            variant={view === name ? "secondary" : "ghost"} onClick={() => setView(name)}>{name}</Button>)}
       <div className="ml-auto flex gap-1">
         {!selected && write && <Button id="bead-new" size="sm" onClick={() => select("new")}><Plus />New task</Button>}
         {enabled && selected !== "new" && <Button size="icon-sm" variant="ghost" aria-label="Refresh tasks" onClick={() => reload(n => n + 1)}><RefreshCw /></Button>}

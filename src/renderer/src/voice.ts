@@ -55,7 +55,7 @@ export function speechProgressText(state: SpeechState): string | null {
   if (state.status === "downloading") {
     // The percentage first, because a phone only has room for the start.
     const percent = state.total ? Math.floor((state.loaded / state.total) * 100) : 0;
-    return `${percent}% of ${Math.round(state.total / 1_000_000)} MB downloaded…`;
+    return `${percent}% of ${Math.round(state.total / 1_000_000)} MB model downloaded…`;
   }
   if (state.status === "loading") return "Loading model…";
   // Stopping tries again, and says why in a toast if it fails again.
