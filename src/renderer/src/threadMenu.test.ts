@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import type { Settings, Thread } from "@shared/types";
 import { TooltipProvider } from "./components/ui/tooltip";
-import { ThreadMenu } from "./App";
+import { ThreadMenu } from "./ThreadView";
 
 // Render the closed portal inline and expose top-level items to the server renderer.
 vi.mock("@/components/ui/dropdown-menu", async (importOriginal) => ({
