@@ -1642,6 +1642,8 @@ export class Backend {
         linkedPrs: () => new Set(this.store.listThreads().filter((t) => t.settledAt === null).flatMap((t) => t.links.filter((l) => l.kind === "github-pr" && l.role === "implementing").map((l) => l.ref.toLowerCase()))),
         deliver: (assistantId, items) => {
           if (this.quitting) throw new Error("Nimis is quitting.");
+          // Kept and rechecked here until usage resets, rather than queued as watch news is.
+          this.checkUsageStop(this.mustThread(assistantId).provider);
           this.watchDelivery.deliverWatchNews(assistantId, items.map((github): WatchItem => ({
             github, event: "finished", source: github.key, key: github.key, line: github.line, urgent: github.urgent,
           })));
@@ -10073,11 +10075,12 @@ export class Backend {
       forgetQueuedItem: (item) => this.forgetQueuedItem(item),
       queuedAsNews: (messageId) => this.queueAuthors.get(messageId) === WATCH_AUTHOR,
       markAsNews: (messageId) => void this.queueAuthors.set(messageId, WATCH_AUTHOR),
-      checkCanSend: (id) => {
-        const thread = this.mustThread(id);
-        this.checkCanSend(thread);
-        this.checkUsageStop(thread.provider);
+      checkCanSend: (id) => this.checkCanSend(this.mustThread(id)),
+      usageStopped: (id) => {
+        const thread = this.store.getThread(id);
+        return !!thread && this.stopped(thread.provider) !== null;
       },
+      pauseForUsage: (id) => this.pauseQueue(id, usagePaused(this.mustThread(id).provider)),
       deliver: (id, text, reports) => void this.deliverMessage(id, text, { unsnooze: false, watch: reports }),
       followUp: (worker) => this.followUps.get(worker),
       approvals: () => this.approvals,

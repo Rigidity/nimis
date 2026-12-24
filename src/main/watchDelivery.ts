@@ -127,8 +127,12 @@ export interface WatchDeliveryHost {
   /** Whether nimis queued the message as watch news and nobody has edited it. */
   queuedAsNews(messageId: string): boolean;
   markAsNews(messageId: string): void;
-  /** Throws if there's no such thread, it can't be sent a message now, or usage has reached the user's stop. */
+  /** Throws if there's no such thread or it can't be sent a message now. A usage stop isn't checked (see usageStopped). */
   checkCanSend(id: string): void;
+  /** Whether the thread's provider is stopped at the user's weekly usage limit. */
+  usageStopped(id: string): boolean;
+  /** Pauses the thread's queue for that stop, until it's resumed. */
+  pauseForUsage(id: string): void;
   /** Sends the thread a note of news, or queues it. */
   deliver(id: string, text: string, reports: WatchItem[]): void;
   /** The PR follow-up on the worker, if any. */
@@ -247,6 +251,9 @@ export class WatchDelivery {
       && row.source === item.source && row.key === "stalled")) return;
     const rows = this.heldNews.filter(row => row.watcher !== watcher || row.worker !== worker || row.source !== item.source);
     this.saveHeld([...rows, { ...item, watcher, worker, ref, seq, editorRow }]);
+    // Held until after usage resets, it mustn't start a turn by itself then either (see deliverWatchNews).
+    // GitHub updates, held under the assistant's own id, go back to their outbox.
+    if (worker !== watcher && this.host.usageStopped(watcher)) this.host.pauseForUsage(watcher);
   }
 
   holdBatches(id: string): void {
@@ -712,21 +719,25 @@ export class WatchDelivery {
     const items = incoming.map(item => typeof item === "string" ? legacyReport(item) : item);
     const reports = compactReports(append ? [...previous.reports!, ...items] : items);
     const text = frameWatchNote(reports.map(item => item.line));
+    const stopped = this.host.usageStopped(watcherId);
     if (append) {
       this.store.updateQueuedMessage(last.id, text, last.attachments);
       // Sent as of its latest report, which is the news the agent reads it for.
       this.store.setQueuedOrigin(last.id, { ...last.origin, sentAt: Date.now() });
       this.recordWatchNote(last.id, text, reports);
+      if (stopped) this.host.pauseForUsage(watcherId);
       this.host.emitQueue(watcherId);
       return;
     }
     // Behind messages the user left paused, it waits with them rather than going ahead. In a turn that's
-    // to be resumed it would be taken for a message the turn was cut off on.
-    if (this.host.queuePaused(watcherId) || this.host.resuming(watcherId)) {
+    // to be resumed it would be taken for a message the turn was cut off on. At a usage stop it waits for
+    // the user to resume the queue, so that nothing starts a turn by itself once usage resets.
+    if (stopped || this.host.queuePaused(watcherId) || this.host.resuming(watcherId)) {
       this.host.checkCanSend(watcherId);
       const id = randomUUID();
       this.store.enqueue({ id, threadId: watcherId, text, attachments: [], createdAt: Date.now() });
       this.recordWatchNote(id, text, reports);
+      if (stopped) this.host.pauseForUsage(watcherId);
       this.host.emitQueue(watcherId);
       return;
     }
