@@ -52,6 +52,14 @@ describe("waiting for you", () => {
     expect(openQuestion(null, [])).toBeUndefined();
   });
 
+  it("lists a conflict Nimis gave up on until the user has seen it, once it isn't being worked on", () => {
+    const gaveUp = (attempts: number, conflicts = true) => link("acme/web#1", { pr: pr({ conflicts }), conflictResolution: { paused: false, attempts, blocked: true } });
+    const t = thread("a", { attentionAt: 5, links: [gaveUp(3)] });
+    const { waiting, progress } = show({ threads: [t] });
+    expect([ids(waiting), progress]).toEqual([["conflict:a"], []]);
+    expect(needsYou({ threads: [{ ...t, attentionAt: null }, { ...t, status: "running" }, { ...t, links: [gaveUp(2)] }, { ...t, links: [gaveUp(3, false)] }], approvals: [] })).toEqual([]);
+  });
+
   it("doesn't count finished work", () => {
     expect(needsYou({ threads: [thread("a", { attentionAt: 1 })], approvals: [] })).toEqual([]);
   });
@@ -116,6 +124,14 @@ describe("ready PRs", () => {
     expect(ready).toEqual([]);
     expect(progress.map((p) => [p.thread.id, p.text])).toEqual([["a", "Stopped · #1 waiting for Title b, which is snoozed"]]);
     expect(show({ threads: [{ ...snoozed, status: "idle" }] }).ready).toEqual([]);
+  });
+
+  it("doesn't wait for a settled or withheld thread on the same PR", () => {
+    const own = () => link("acme/web#1");
+    for (const other of [{ settledAt: 1, status: "error" }, { privacy: "private", status: "running" }] as Partial<Thread>[]) {
+      const { ready, progress } = show({ threads: [thread("a", { links: [own()] }), thread("b", { links: [own()], ...other })] });
+      expect([ready.map((r) => r.thread.id), progress], JSON.stringify(other)).toEqual([["a"], []]);
+    }
   });
 
   it("waits for the PR's own thread, though it started a helper on it", () => {
@@ -238,6 +254,11 @@ describe("finished work", () => {
   });
 });
 
+it("orders what's in progress by project, working threads first, and names one stopped for something else", () => {
+  const threads = [thread("a", { projectId: "api", status: "running" }), thread("b"), thread("c", { status: "awaiting-approval" }), thread("d", { status: "running" })];
+  expect(show({ threads }).progress.map((p) => [p.thread.id, p.text])).toEqual([["d", "Working"], ["b", "Finished"], ["c", "Needs approval"], ["a", "Working"]]);
+});
+
 it("lists an assistant in progress only while it works", () => {
   const assistant = thread("a", { assistant: { name: "Robin" } } as unknown as Partial<Thread>);
   expect(show({ threads: [assistant] }).progress).toEqual([]);
@@ -313,4 +334,6 @@ describe("a very full list", () => {
 it("says what a permission is for without what it would run", () => {
   expect(permissionText([permit("a", "t", 1)])).toBe("wants to run a command");
   expect(permissionText([permit("a", "t", 1, "Write"), permit("b", "t", 1)])).toBe("wants to use Write, and 1 more");
+  expect(permissionText([{ ...permit("a", "t", 1), assistantProposal: {} } as unknown as ApprovalRequest])).toBe("wants to change assistant settings");
+  expect(permissionText([{ ...permit("a", "t", 1), roleProposal: {} } as unknown as ApprovalRequest])).toBe("wants to save a worker role");
 });

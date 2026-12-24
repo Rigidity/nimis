@@ -792,7 +792,7 @@ export type ThreadEvent =
    * `closes` lists the messages a turn that ended here without a result gave up on, so a later
    * restart doesn't send them again.
    */
-  | { kind: "error"; text: string; during?: "setup"; closes?: string[]; restoredSeqs?: number[] }
+  | { kind: "error"; text: string; during?: "setup"; closes?: string[]; restoredSeqs?: number[]; /** It cut work off, rather than being a notice. */ cutOff?: true }
   /** The user denied this tool call (with or without a reason). */
   | { kind: "denied"; toolUseId: string }
   /** The bypassAsks setting answered this tool call's safety check, without asking the user. */

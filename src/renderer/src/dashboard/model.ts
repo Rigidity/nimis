@@ -22,7 +22,9 @@ export type WaitingItem =
   /** Tool permissions and safety checks: shown here, but answered only in the thread. */
   | { kind: "permission"; id: string; thread: Thread; since: number; requests: ApprovalRequest[] }
   /** A failure the user hasn't seen. */
-  | { kind: "failed"; id: string; thread: Thread; since: number };
+  | { kind: "failed"; id: string; thread: Thread; since: number }
+  /** A PR's conflicts that Nimis gave up on, until the user has seen it. */
+  | { kind: "conflict"; id: string; thread: Thread; since: number; link: ThreadLink };
 
 export type ReadyItem =
   | {
@@ -165,7 +167,10 @@ export function needsYou({ threads, approvals }: { threads: readonly Thread[]; a
     if (permissions.length) {
       items.push({ kind: "permission", id: `permission:${thread.id}`, thread, since: Math.min(...permissions.map((r) => r.requestedAt ?? thread.updatedAt)), requests: permissions });
     }
-    if (thread.status === "error" && thread.attentionAt !== null) items.push({ kind: "failed", id: `failed:${thread.id}`, thread, since: recentActivity(thread) });
+    if (thread.attentionAt === null) continue;
+    if (thread.status === "error") items.push({ kind: "failed", id: `failed:${thread.id}`, thread, since: recentActivity(thread) });
+    const link = thread.status === "idle" && !thread.assistant && thread.links.find((l) => isOpenPr(l) && l.pr?.conflicts && l.conflictResolution?.attempts === 3);
+    if (link) items.push({ kind: "conflict", id: `conflict:${thread.id}`, thread, since: recentActivity(thread), link });
   }
   return items.sort((a, b) => a.since - b.since);
 }

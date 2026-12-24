@@ -18,7 +18,7 @@ function reviewerLabel(request: ApprovalRequest): string {
 
 /** Who a pending request comes from, given the thread's own agent or the sub-agent `who` is known to be. */
 export function askedBy(request: ApprovalRequest, who?: string): string | undefined {
-  const generic = !who || ["Claude", "Claude Code", "Codex", "Sub-agent"].includes(who);
+  const generic = !who || ["Claude", "Codex", "Sub-agent"].includes(who);
   if (externalApproval(request)) return `External agent · ${generic ? reviewerLabel(request) : who}`;
   return request.agentId && generic ? "Sub-agent" : who;
 }

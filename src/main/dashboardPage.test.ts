@@ -91,6 +91,26 @@ describe("the dashboard's reads", () => {
     expect(t.backend.latestReply(first)?.text).toBe("You said: hello");
   });
 
+  it("remembers across a restart that work after a finished turn was cut off", async () => {
+    const t = await makeProject();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(id) === "idle", "the turn");
+    const stopped = () => t.backend.dashboardLive(false).open[id].stopped;
+    expect(stopped()).toBe(false);
+    // As when its background work, or a turn resumed for it, is lost to a quit.
+    t.backend["cutOff"](id, "Nimis quit while its background work ran.");
+    expect(stopped()).toBe(true);
+    t.backend["lastTurnStopped"].delete(id);
+    expect(stopped()).toBe(true);
+    expect(t.backend.latestReply(id)).toMatchObject({ text: "Nimis quit while its background work ran.", error: true });
+    t.backend.sendMessage(id, "carry on");
+    await waitFor(() => t.backend.latestReply(id)?.text === "You said: carry on" && t.statusOf(id) === "idle", "the next turn");
+    expect(stopped()).toBe(false);
+    // What only the running app knows counts as well.
+    t.backend["lastTurnStopped"].add(id);
+    expect(stopped()).toBe(true);
+  });
+
   it("doesn't count on a coordinator that the usage limit has stopped", async () => {
     resetFakeUsage();
     const t = await makeProject();

@@ -1,6 +1,7 @@
 import { ChevronRight, CircleAlert, CircleHelp, ShieldAlert } from "lucide-react";
-import { providerLabel } from "@shared/providers";
+import { agentName } from "@shared/providers";
 import { toolSummary } from "@shared/tools";
+import { type ReactNode, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { askedBy } from "../askedBy";
 import { QuestionForm } from "../Question";
@@ -37,14 +38,16 @@ export function Waiting({ items, nameOf, onOpen }: {
 
 function StoppedRow({ item, project, onOpen }: { item: Exclude<WaitingItem, { kind: "question" }>; project: string; onOpen: (threadId: string) => void }) {
   const { thread, since } = item;
-  const failed = item.kind === "failed";
-  const command = failed ? null : toolSummary(item.requests[0].input);
+  const command = item.kind === "permission" && toolSummary(item.requests[0].input);
+  const [what, note] = item.kind === "failed" ? ["failed", thread.error]
+    : item.kind === "conflict" ? ["couldn't resolve a conflict", `${item.link.ref} still conflicts after three attempts.`]
+    : [permissionText(item.requests), command && <span className="font-mono">{command}</span>];
   return (
     <Row
-      icon={failed ? <CircleAlert className="text-destructive" /> : <ShieldAlert className="text-warning" />}
-      title={failed ? `${thread.title} failed` : `${thread.title} ${permissionText(item.requests)}`}
-      detail={`${project} · ${failed ? "failed" : "stopped"} ${timeAgoPhrase(since)}`}
-      note={failed ? thread.error : command && <span className="font-mono">{command}</span>}
+      icon={item.kind === "permission" ? <ShieldAlert className="text-warning" /> : <CircleAlert className="text-destructive" />}
+      title={`${thread.title} ${what}`}
+      detail={`${project} · ${item.kind === "failed" ? "failed" : "stopped"} ${timeAgoPhrase(since)}`}
+      note={note}
       actions={<Button size="sm" variant="outline" aria-label={`Open ${thread.title}`} onClick={() => onOpen(thread.id)}>Open</Button>}
     />
   );
@@ -70,15 +73,23 @@ function QuestionRow({ item, project, open, onToggle, onOpen }: {
         ? <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => onOpen(thread.id)}>Open thread</Button>
         : <ChevronRight aria-hidden className="size-4 text-muted-foreground" />}
     >
-      {/* Answering one opens the next in its place, where the second click of a double click would answer it unread. */}
-      <div onClickCapture={(e) => {
-        if (e.detail > 1) {
-          e.preventDefault();
-          e.stopPropagation();
-        }
-      }}>
-        <QuestionForm request={request} questions={questions} who={askedBy(request, providerLabel(thread.provider))} />
-      </div>
+      <JustOpened>
+        <QuestionForm request={request} questions={questions} who={askedBy(request, agentName(thread.provider))} />
+      </JustOpened>
     </Row>
+  );
+}
+
+/** Answering a question opens the next in its place, where a double click or tap's second would answer or dismiss it unread. So nothing here can be clicked at first. */
+function JustOpened({ children }: { children: ReactNode }) {
+  const [opened] = useState(() => performance.now());
+  return (
+    <div onClickCapture={(e) => {
+      if (performance.now() - opened > 500) return;
+      e.preventDefault();
+      e.stopPropagation();
+    }}>
+      {children}
+    </div>
   );
 }

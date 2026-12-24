@@ -5,6 +5,7 @@ import { count } from "../activity";
 import { githubState } from "../linkView";
 import { LoadFailure } from "../LoadFailure";
 import { projectLabels } from "../threadTree";
+import { useNow } from "../time";
 import { keptScroll, SCROLLER } from "./keep";
 import { dashboard, type DashboardModel, type WaitingItem } from "./model";
 import { Card } from "./parts";
@@ -53,6 +54,8 @@ export function DashboardPage({ projects, threads, waiting, tasks, settings, loa
   const ready = loaded && (live !== null || failed !== null);
   useScrollKept(page, ready);
   useFocusKept(page);
+  // Keeps "2m ago" right in a window that's only looked at.
+  useNow(true, 60_000);
   useLayoutEffect(() => {
     if (visit) page.current?.querySelector("h1")?.focus({ preventScroll: true });
   }, [visit]);
@@ -135,10 +138,11 @@ function useFocusKept(page: RefObject<HTMLElement | null>) {
     if (!el) return;
     const onFocus = (e: FocusEvent) => (focused.current = { on: e.target as Element, part: (e.target as Element).closest("section") });
     // Leaving by clicking or tabbing elsewhere, rather than by being removed, or disabled as an answer is sent.
-    const onBlur = (e: FocusEvent) => {
+    // What's being removed is still connected during its own blur, so look once that's done.
+    const onBlur = (e: FocusEvent) => queueMicrotask(() => {
       const left = e.target as Element;
-      if (left.isConnected && !left.matches(":disabled") && document.hasFocus()) focused.current = null;
-    };
+      if (focused.current?.on === left && left.isConnected && !left.matches(":disabled") && document.hasFocus()) focused.current = null;
+    });
     el.addEventListener("focusin", onFocus);
     el.addEventListener("focusout", onBlur);
     return () => {

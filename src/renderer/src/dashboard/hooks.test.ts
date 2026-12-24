@@ -30,7 +30,7 @@ vi.mock("react", async (original) => ({
 }));
 vi.mock("../alerts", () => ({ useWindowFocused: () => hooks.focused }));
 
-const api = { latestReply: vi.fn(), markThreadSeen: vi.fn(), dashboardLive: vi.fn(), onEvent: vi.fn(() => () => {}) };
+const api = { latestReply: vi.fn(), markThreadSeen: vi.fn(), dashboardLive: vi.fn(), onEvent: vi.fn((_: (e: { type: string }) => void) => () => {}) };
 let listeners: Record<string, () => void> = {};
 beforeEach(() => {
   vi.useFakeTimers();
@@ -91,6 +91,27 @@ it("leaves news unread while the user is elsewhere, and until the new reply has 
   expect(api.markThreadSeen).toHaveBeenCalledOnce();
 });
 
+it("keeps the newest report, and loads one again on request", async () => {
+  const held: ((reply: object) => void)[] = [];
+  api.latestReply.mockImplementation(() => new Promise((done) => held.push(done)));
+  run(() => useReport(thread()));
+  run(() => useReport(thread({ activityAt: 9 })));
+  held[1]({ at: 9, text: "New." });
+  held[0]({ at: 4, text: "Old." });
+  await settle();
+  expect(run(() => useReport(thread({ activityAt: 9 }))).reply?.text).toBe("New.");
+  api.latestReply.mockRejectedValueOnce(new Error("offline"));
+  run(() => useReport(thread({ activityAt: 10 })));
+  await settle();
+  const failed = run(() => useReport(thread({ activityAt: 10 })));
+  expect(failed.failed).toBe("offline");
+  api.latestReply.mockResolvedValue({ at: 10, text: "Again." });
+  failed.retry();
+  run(() => useReport(thread({ activityAt: 10 })));
+  await settle();
+  expect(run(() => useReport(thread({ activityAt: 10 })))).toMatchObject({ failed: null, reply: { text: "Again." } });
+});
+
 const looks = () => api.dashboardLive.mock.calls.filter(([looking]) => looking).length;
 
 it("records a look only when the page is showing in a window the user is at", async () => {
@@ -134,6 +155,27 @@ it("reads again when a thread finishes, without counting that as a look", async 
   run(() => useDashboardLive("t", true));
   await vi.advanceTimersByTimeAsync(400);
   expect(api.dashboardLive.mock.calls).toEqual([[false]]);
+});
+
+it("reads again when the connection comes back", async () => {
+  run(() => useDashboardLive("", true));
+  await vi.advanceTimersByTimeAsync(400);
+  api.dashboardLive.mockClear();
+  api.onEvent.mock.calls[0][0]({ type: "threads" });
+  expect(api.dashboardLive).not.toHaveBeenCalled();
+  api.onEvent.mock.calls[0][0]({ type: "resync" });
+  expect(api.dashboardLive.mock.calls).toEqual([[false]]);
+});
+
+it("ignores the failure of a read that a newer one replaced", async () => {
+  const held: { done: (live: object) => void; fail: (err: Error) => void }[] = [];
+  api.dashboardLive.mockImplementation(() => new Promise((done, fail) => held.push({ done, fail })));
+  run(() => useDashboardLive("", true));
+  await vi.advanceTimersByTimeAsync(300);
+  held[1].done({ since: 2, open: {}, merged: {} });
+  held[0].fail(new Error("offline"));
+  await settle();
+  expect(run(() => useDashboardLive("", true)).failed).toBeNull();
 });
 
 it("keeps the newest answer when an older one comes in after it", async () => {

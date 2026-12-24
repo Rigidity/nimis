@@ -8,6 +8,7 @@ import { Groups } from "./parts";
 import { Report } from "./Report";
 import { DashboardButton } from "./DashboardButton";
 import { needsYou, type WaitingItem } from "./model";
+import { prDetail } from "./Ready";
 import { Waiting } from "./Waiting";
 
 const state = vi.hoisted(() => ({ live: null as unknown, failed: null as string | null, showing: undefined as boolean | undefined, report: {} as object }));
@@ -36,6 +37,19 @@ it("opens only the question that has waited longest", () => {
   expect(page).toContain("First one");
   expect(page).toContain("Which two?");
   expect(page).not.toContain("First two");
+});
+
+it("says which PR's conflicts are left to the user", () => {
+  const page = waiting([{ kind: "conflict", id: "conflict:c", thread: thread("c"), since: 1, link: link(7, "passing") }]);
+  expect(page).toContain("Title c couldn&#x27;t resolve a conflict");
+  expect(page).toContain("acme/web#7 still conflicts");
+});
+
+it("says what's known about a ready PR", () => {
+  const detail = (extra: object, checks: string | null = "passing", review: string | null = null) =>
+    prDetail({ kind: "pr", id: "pr", thread: thread("a"), since: 1, holdsUp: 0, link: link(1, checks as string, { pr: { checks, review } }), ...extra }, "acme/web");
+  expect(detail({}, null)).toBe("no checks");
+  expect(detail({ holdsUp: 2, basedOn: link(4, "passing") }, "passing", "approved")).toBe("checks passed · approved · goes on top of #4 · holds up 2 other PRs");
 });
 
 it("shows nothing for an empty part", () => {
@@ -108,6 +122,7 @@ it("shows a report's text, or the error that ended the thread", () => {
   state.report = { reply: { at: 1, text: "All **done**." } };
   expect(report()).toMatch(/done/);
   expect(report()).toContain("Settle thread");
+  expect(html(createElement(Report, { thread: idle("a", { assistant: true } as unknown as Partial<Thread>), context, settle: true }))).not.toContain("Settle thread");
   expect(report("Out of memory", "error")).toMatch(/Out of memory.*done/s);
   state.report = { reply: { at: 1, text: "Done.", optional: [{ title: "Tidy the tests too?", options: ["Yes", "Later"] }] } };
   expect(report()).toMatch(/Tidy the tests too\?.*Yes.*Later/s);
