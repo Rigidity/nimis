@@ -20,7 +20,7 @@ To get back to it from anywhere, use the **Dashboard** button in the top bar, th
 
 The number on the button and the sidebar row counts **Waiting for you**, and choices under **Decided for now** that are about to get harder to change. Finished work isn't in it, but keeps its dot in the sidebar until you read it.
 
-A thread that was stopped, or cut off as Nimis quit, is in Ready to look at as "stopped before it finished" until you've read it, and then in In progress.
+A thread that was stopped, or cut off as Nimis quit, is in Ready to look at as "stopped before it finished" until you've read it, and then in In progress. If an agent said whether its pull request is ready, it's in In progress from the start.
 
 If the page can't check how threads ended, it says so, and threads that just finished stay in In progress until it can.
 
@@ -30,7 +30,7 @@ A part with nothing in it isn't shown. Apart from Done, With the agent, On hold 
 
 **A pull request is ready** only once an agent marks it ready, with a note on what it changes, what was tested and what to look at closely. Green on GitHub isn't enough: GitHub calls a pull request mergeable even when it only merges into another open one. The row shows what to look at closely, and opening it shows the rest.
 
-Even then, it's held back until it's open and not a draft, its checks passed or it has none, GitHub says it merges cleanly, and nobody is waiting on changes or unresolved comments. While GitHub works out conflicts again, as it does after each merge, its last answer counts. Apart from that and the rule for stacks below, the agent's mark decides. What its thread does next doesn't matter: a marked pull request stays listed while the thread works on something else, fails or is stopped, and the thread is then in In progress too, or in Waiting for you if it needs you. An agent that goes back to work on a marked pull request can say that it isn't ready. Pull requests with others on top come first, then the oldest. One that's linked to several threads is listed once, for the thread doing the work.
+Even then, it's held back until it's open and not a draft, its checks passed or it has none, GitHub says it merges cleanly, and nobody is waiting on changes or unresolved comments. While GitHub works out conflicts again, as it does after each merge, its last answer counts. Apart from the rule for stacks below, nothing else holds it back: a marked pull request stays listed while its thread works on something else, fails or is stopped. That thread is then in In progress too, or in Waiting for you if it needs you. An agent that goes back to work on one can say it isn't ready. Pull requests with others on top come first, then the oldest. One that's linked to several threads is listed once, for the thread doing the work.
 
 **Stacked pull requests** are listed together, so you can review the whole stack at once. One that's stacked on another is ready only when every pull request below it is ready too. They're listed from the bottom up, and each says which one merges first. If one below isn't ready, or no open thread on this computer works on it, those on top wait in In progress, each naming the one directly below it. If the thread of one below is snoozed, that one isn't listed, but still counts. A pull request that merges into some other branch than the repository's default one says so.
 

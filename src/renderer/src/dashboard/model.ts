@@ -174,8 +174,7 @@ function openPrs({ threads, tasks, live, notes }: Pick<DashboardInput, "threads"
     // Once one merges, GitHub has yet to say what those on top of it merge into.
     if (!below && done.has(pr.below)) return "checking GitHub";
     if (!below) return `goes on top of #${pr.link.pr.below}, which no open thread here works on`;
-    if (above.includes(below.key) || blockerOf(below, [...above, pr.key])) return `waiting for #${pr.link.pr.below} below it to be ready`;
-    return null;
+    return above.includes(below.key) || blockerOf(below, [...above, pr.key]) ? `waiting for #${pr.link.pr.below} below it to be ready` : null;
   };
   return prs.map((pr) => ({ ...pr, blocker: blockerOf(pr) }));
 }
@@ -260,8 +259,8 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     const held = blocked.flatMap(({ note }) => (note?.body.notReady ? [note] : []));
     // An assistant is always there, so it's only listed while it's doing something, failed, or has a PR of its own that isn't ready.
     if (thread.assistant && !working && thread.status !== "error" && !blocked.length) continue;
-    // Its ready PRs stand for a thread that's done, not for what else it does, failed at or was stopped in.
-    if (own.length && !blocked.length && finished && !cutOff) continue;
+    // Its ready PRs stand for a thread that's known to be done, not for what else it does, asks, failed at or was stopped in.
+    if (own.length && !blocked.length && finished && !asked && cutOff === false) continue;
     const [text, tone] = progressText(thread, working, refsOf(blocked), leads[0], !!cutOff, asked);
     progress.push({ id: `progress:${thread.id}`, thread, text, tone, working, unread, notes: held });
   }
