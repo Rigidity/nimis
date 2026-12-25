@@ -9,6 +9,7 @@
 //   npm run sandbox -- --fake --speech-missing   voice input acts as if whisper.cpp isn't installed
 //   npm run sandbox -- --fake --read-aloud-fail   Read aloud's model fails to download (see fakeReadAloud.ts)
 //   npm run sandbox -- --port 4800 --dir .sandbox-other
+//   npm run sandbox -- --keep-alive   don't stop after 30 unused minutes (see idle.ts)
 //
 // All state (database, demo repo, worktrees) lives in the --dir folder, .sandbox by default.
 // Delete that folder to start over.
@@ -47,6 +48,7 @@ import { FakeSpeech } from "./fakeSpeech";
 import { FakeReadAloud } from "./fakeReadAloud";
 import { KokoroReadAloud } from "../main/readAloud";
 import { WhisperCppSpeech } from "../main/speech";
+import { stopWhenIdle } from "./idle";
 import { listenOnFreePort, lockFolder, portFree } from "./instance";
 
 const root = resolve(import.meta.dirname, "../..");
@@ -60,6 +62,7 @@ const { values: args } = parseArgs({
     "speech-fail": { type: "boolean", default: false },
     "speech-missing": { type: "boolean", default: false },
     "read-aloud-fail": { type: "boolean", default: false },
+    "keep-alive": { type: "boolean", default: false },
     port: { type: "string", default: process.env.NIMIS_SANDBOX_PORT },
     dir: { type: "string", default: process.env.NIMIS_SANDBOX_DIR ?? join(root, ".sandbox") },
   },
@@ -203,7 +206,15 @@ const handlers = createHandlers(backend, {
   readAloud,
   remote,
 });
-const calls = handlers as Record<string, (...a: unknown[]) => unknown>;
+// Paired devices' calls come through here too, so each counts as using the sandbox (see stopWhenIdle).
+const calls = Object.fromEntries(
+  Object.entries(handlers as Record<string, (...a: unknown[]) => unknown>).map(([name, fn]) => [name, (...a: unknown[]) => {
+    idle?.used();
+    return fn(...a);
+  }]),
+);
+
+let idle: ReturnType<typeof stopWhenIdle> | undefined;
 
 // HTTP
 
@@ -296,6 +307,7 @@ console.log(`nimis sandbox: ${url}`);
 console.log(`  agent: ${args.fake ? "fake (scripted, no tokens)" : "real Claude Code"}`);
 if (github && !args.fake) console.log("  GitHub: fake (made-up issues and PRs)");
 console.log(`  data:  ${dir}`);
+if (!args["keep-alive"]) console.log("  stops after 30 minutes unused (--keep-alive to leave it running)");
 void backend.resumeInterrupted();
 void remote.start(calls as CallTable);
 
@@ -316,3 +328,14 @@ const shutdown = () => {
 };
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
+
+if (!args["keep-alive"]) {
+  idle = stopWhenIdle(
+    // A turn waiting for an approval doesn't count: with no page open, nobody is there to answer it.
+    () => clients.size > 0 || remote.streamCount > 0 || store.listThreads(undefined, true).some((t) => t.status === "running"),
+    () => {
+      console.log("nimis sandbox: stopping after 30 minutes with no open page, API call or running turn.");
+      shutdown();
+    },
+  );
+}

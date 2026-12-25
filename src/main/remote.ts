@@ -457,7 +457,7 @@ export class RemoteAccess {
     this.tailnetAddresses = options.tailnetAddresses ?? tailnetAddresses;
   }
 
-  /** How many event streams are open (for tests). */
+  /** How many event streams are open. */
   get streamCount(): number {
     return this.streams.size;
   }
