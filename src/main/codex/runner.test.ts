@@ -1342,6 +1342,18 @@ describe("CodexRunner", () => {
     }
   });
 
+  it("asks about a Plan wake-up alarm as Nimis's own question, not a sandbox one, so sleep mode can let it ring", async () => {
+    const wake = tool("wake_user");
+    const { server, runner, approvals } = setup({ thread: { permissionMode: "plan" }, nimis: {
+      server: () => ({ name: "nimis", instructions: "", tools: [wake] }), call: async () => ({ content: [] }),
+    } });
+    await tick();
+    await server.request("item/tool/call", { threadId: "codex-thread", callId: "w", namespace: "nimis", tool: "wake_user", arguments: { threadId: "abc" } }).answer;
+    expect(approvals).toMatchObject([{ name: "mcp__nimis__wake_user", safety: null, userOnly: false }]);
+    expect(wake.run).toHaveBeenCalledOnce();
+    await runner.stop();
+  });
+
   it("defers Plan relaunches to the relaunch policy without a preliminary prompt", async () => {
     const relaunch = tool("relaunch_nimis");
     const { server, runner, approvals } = setup({ thread: { permissionMode: "plan" }, nimis: {

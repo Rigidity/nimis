@@ -154,6 +154,11 @@ export type Handlers = { [K in Exclude<keyof NimisApi, "onEvent">]: (...args: Pa
  * them over HTTP (src/sandbox/server.ts).
  */
 export function createHandlers(backend: Backend, host: HostServices): Handlers {
+  /** What only a person does in Nimis, which ends sleep mode. Their messages and new threads do too (see Backend.userActive). */
+  const byUser = <A extends unknown[], R>(run: (...args: A) => R) => (...args: A): R => {
+    backend.userActive();
+    return run(...args);
+  };
   const perf = new LoopSampler();
   const codexModels = cachedCodexModels(host.codexModels);
   backend.discoveredCodexModels = codexModels.peek;
@@ -183,10 +188,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
 
     listThreads: (projectId?: string) => backend.listThreads(projectId),
     reorderThreads: (projectId: string, ids: string[]) => backend.reorderThreads(projectId, ids),
-    createThread: (input: CreateThreadInput) => {
-      backend.userActive();
-      return backend.createThread({ ...input, fromUser: true });
-    },
+    createThread: (input: CreateThreadInput) => backend.createThread({ ...input, fromUser: true }),
     listSessions: (projectId: string) => backend.imports.list(projectId),
     importSession: (projectId: string, sessionId: string) => backend.imports.import(projectId, sessionId),
     listPrivateThreads: () => backend.listPrivateThreads(),
@@ -213,23 +215,14 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     getAssistantInstructions: id => backend.getAssistantInstructions(id),
     getAssistantTracking: id => backend.getAssistantTracking(id),
     getDashboard: () => backend.dashboard.snapshot(),
-    answerDashboardItem: (input, device) => {
-      backend.userActive();
-      return backend.dashboard.answer(input, device);
-    },
-    keepDashboardItems: (input, device) => {
-      backend.userActive();
-      return backend.dashboard.keep(input, device);
-    },
-    askBackDashboardItem: (input, device) => {
-      backend.userActive();
-      return backend.dashboard.askBack(input, device);
-    },
+    answerDashboardItem: byUser((input, device) => backend.dashboard.answer(input, device)),
+    keepDashboardItems: byUser((input, device) => backend.dashboard.keep(input, device)),
+    askBackDashboardItem: byUser((input, device) => backend.dashboard.askBack(input, device)),
     resendDashboardAnswer: (id) => backend.dashboard.resend(id),
     holdOnDashboard: (...args) => backend.dashboard.hold(...args),
     dismissDashboardItem: (id) => backend.dashboard.dismiss(id),
     reopenDashboardItem: (id) => backend.dashboard.reopen(id),
-    startDashboardItem: (id) => backend.dashboard.start(id),
+    startDashboardItem: byUser((id) => backend.dashboard.start(id)),
     answerQuestionLater: (id) => backend.dashboard.answerLater(id),
     setQuestionMode: (...args) => backend.dashboard.setMode(...args),
     getAssistantPresetUpdate: id => backend.getAssistantPresetUpdate(id),
@@ -242,7 +235,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     updateQueuedMessage: (id: string, patch: QueuedMessagePatch) => backend.updateQueuedMessage(id, patch),
     removeQueuedMessage: (id: string) => backend.removeQueuedMessage(id),
     reorderQueue: (threadId: string, ids: string[]) => backend.reorderQueue(threadId, ids),
-    sendQueuedMessage: (id: string, how: QueueSend) => backend.sendQueuedMessage(id, how),
+    sendQueuedMessage: byUser((id: string, how: QueueSend) => backend.sendQueuedMessage(id, how)),
     resumeQueue: (threadId: string) => backend.resumeQueue(threadId),
     interruptThread: (threadId: string) => backend.interruptThread(threadId),
     setPermissionMode: (threadId: string, mode: PermissionMode) => backend.setPermissionMode(threadId, mode),
@@ -359,7 +352,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     deleteSchedule: (id: string) => backend.deleteSchedule(id),
     runScheduleNow: (id: string) => backend.runScheduleNow(id),
 
-    respondDecision: (response: import("@shared/workDecision").DecisionResponse) => backend.respondDecision(response),
+    respondDecision: byUser((response: import("@shared/workDecision").DecisionResponse) => backend.respondDecision(response)),
     listPrAssignments: () => backend.listPrAssignments(),
     getSettings: () => backend.getSettings(),
     providerStatus: async (includeModels) => {
@@ -393,8 +386,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     listTemplates: () => backend.listTemplates(),
     reviewAssistantSettings: (id: string) => backend.reviewAssistantSettings(id),
     cancelAssistantSettings: (id: string) => backend.cancelAssistantSettings(id),
-    approveAssistantSettings: (id: string, text: string, creationName?: string) => backend.approveAssistantSettings(id, text, creationName),
-    approveWorkerRole: (id: string, draft: TemplateInput) => backend.approveWorkerRole(id, draft),
+    approveAssistantSettings: byUser((id: string, text: string, creationName?: string) => backend.approveAssistantSettings(id, text, creationName)),
+    approveWorkerRole: byUser((id: string, draft: TemplateInput) => backend.approveWorkerRole(id, draft)),
     createTemplate: (input: TemplateInput) => backend.createTemplate(input),
     updateTemplate: (id: string, input: Partial<TemplateInput>) => backend.updateTemplate(id, input),
     deleteTemplate: (id: string, expectedUpdatedAt?: number) => backend.deleteTemplate(id, expectedUpdatedAt),

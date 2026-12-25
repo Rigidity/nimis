@@ -1,4 +1,4 @@
-import { RELAUNCH_TOOL, strictAction } from "../mcp";
+import { RELAUNCH_TOOL, strictAction, WAKE_TOOL } from "../mcp";
 import { scheduleRequestSchema } from "../scheduleTools";
 // Runs a thread's Codex session through Codex's app server (`codex app-server`), one server process
 // per thread, signed in the way the user's Codex CLI is.
@@ -749,7 +749,8 @@ export class CodexRunner implements AgentRunner {
     // Never forward its input using the previous assignment's authority.
     const reviewer = this.held && this.deferredTraffic.length ? undefined : this.events.reviewerId(p.threadId);
     const sandbox = name === "RequestPermissions" && this.mode === "bypassPermissions";
-    const userOnly = !sandbox && name !== QUESTION_TOOL && (name === "RequestPermissions" ||
+    // Nor is a wake-up alarm a sandbox ask: Nimis itself asks about it in Plan.
+    const userOnly = !sandbox && name !== QUESTION_TOOL && name !== WAKE_TOOL && (name === "RequestPermissions" ||
       this.mode === "auto" || this.mode === "plan" || (this.turnId !== null && (this.turnMode === "auto" || this.turnMode === "plan")));
     return this.hooks
       .requestApproval(name, input, toolUseId, typeof p.reason === "string" ? p.reason : undefined, controller.signal,

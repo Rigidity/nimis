@@ -11,6 +11,8 @@ import type { ApprovalDecision, SafetyCheck, UserOnly } from "./runner";
 import { WATCH_CIRCLE, type WatchNews } from "./watches";
 
 /** What approvals need from the rest of the backend. */
+const LEFT_WAITING_KEY = "sleepLeftWaiting";
+
 export interface ApprovalHost {
   /** The thread, withheld ones included. Throws if there's none. */
   thread(id: string): Thread;
@@ -70,11 +72,13 @@ interface PendingApproval {
   userOnly: UserOnly;
 }
 
+type Asked = Pick<PendingApproval, "request" | "safetyCheck" | "userOnly">;
+
 /** The approvals, questions and server forms that wait for an answer, and who may give it. Kept in memory only: a resumed turn asks again. */
 export class Approvals {
   private pending = new Map<string, PendingApproval>();
 
-  constructor(private store: Pick<Store, "getThread" | "watching">, private host: ApprovalHost) {}
+  constructor(private store: Pick<Store, "getThread" | "watching" | "getValue" | "setSetting">, private host: ApprovalHost) {}
 
   // Share only a generic notice. Keep the schema and answers off the event stream,
   // and let the first valid watcher or desktop answer close both routes.
@@ -162,6 +166,7 @@ export class Approvals {
     userOnly: UserOnly = false,
     roleProposal?: ApprovalRequest["roleProposal"],
     assistantProposal?: AssistantProposal,
+    classified = false,
   ): Promise<ApprovalDecision> {
     // A late approval can open and close while Git is running. Even an
     // allowed call means the worker still has work after its answer.
@@ -181,7 +186,7 @@ export class Approvals {
       }
     }
     const request: ApprovalRequest = { ...(assistantProposal && { assistantProposal: true }), ...(roleProposal && { roleProposal }), id: randomUUID(), threadId, toolUseId, toolName, input, reason, ...(agentId ? { agentId } : {}), requestedAt: Date.now() };
-    const unattended = this.whileAsleep(request, safetyCheck, userOnly);
+    const unattended = this.whileAsleep({ request, safetyCheck, userOnly }, classified);
     if (unattended) return Promise.resolve(unattended);
     return new Promise((resolve) => {
       // Only the first of several approvals at once starts the thread needing the user.
@@ -210,28 +215,50 @@ export class Approvals {
   /**
    * Answers a request for the user while they sleep, or returns undefined for one that waits for them: a question
    * goes to the dashboard, and an ordinary approval in Auto is allowed, as bypass mode would. What only the user
-   * should allow (see userOnlyReason) and anything in Plan mode wait, except a wake-up alarm, which is how they get up.
+   * should allow (see userOnlyReason), what Claude's own check wants a person to see (`classified`) and anything in
+   * Plan mode wait, except a wake-up alarm, which is how they get up.
    */
-  private whileAsleep(request: ApprovalRequest, safetyCheck: SafetyCheck | null, userOnly: UserOnly): ApprovalDecision | undefined {
-    const { threadId, toolName, input, toolUseId } = request;
+  private whileAsleep(pending: Asked, classified: boolean): ApprovalDecision | undefined {
+    const { request } = pending;
+    const { threadId, toolName, input } = request;
     if (!this.host.asleep()) return undefined;
     if (questionsIn(toolName, input)) {
       const message = this.host.isLocalOnly(threadId) ? null : this.host.questionWhileAsleep(request);
       return message === null ? undefined : { allow: false, message, later: true };
     }
-    if (request.assistantProposal || request.roleProposal || this.userOnlyReason({ request, safetyCheck, userOnly })) return undefined;
-    const ordinary = this.host.thread(threadId).permissionMode === "auto" && !this.host.ledElsewhere(threadId);
+    if (request.assistantProposal || request.roleProposal || this.userOnlyReason(pending)) return undefined;
+    const ordinary = !classified && this.host.thread(threadId).permissionMode === "auto" && !this.host.ledElsewhere(threadId) && !this.leftWaiting().includes(threadId);
     if (!ordinary && toolName !== WAKE_TOOL) return undefined;
-    this.host.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed: true, asleep: true });
+    this.allowedAsleep(request);
     return { allow: true, input };
   }
 
-  /** The user goes to sleep: moves the questions already waiting to the dashboard. Approvals they left waiting stay theirs. */
+  private allowedAsleep({ threadId, toolUseId }: ApprovalRequest): void {
+    this.host.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed: true, asleep: true });
+  }
+
+  /**
+   * The user goes to sleep: moves the questions already waiting to the dashboard and lets alarms ring. The other
+   * approvals they left waiting stay theirs, also if a restart has the thread ask again.
+   */
   fellAsleep(): void {
-    for (const request of this.list()) {
+    for (const pending of [...this.pending.values()]) {
+      const { request } = pending;
+      if (pending.form) continue;
+      if (request.toolName === WAKE_TOOL && !this.userOnlyReason(pending)) {
+        this.allowedAsleep(request);
+        this.settle(request.id, true, undefined, false);
+        continue;
+      }
       const message = this.host.questionWhileAsleep(request);
       if (message !== null) this.putOff(request.id, message);
     }
+    this.store.setSetting(LEFT_WAITING_KEY, [...new Set([...this.pending.values()].filter((p) => !p.form).map((p) => p.request.threadId))]);
+  }
+
+  /** The threads that waited for an approval when the user went to sleep, and that nobody has answered since. */
+  private leftWaiting(): string[] {
+    return this.store.getValue<string[]>(LEFT_WAITING_KEY) ?? [];
   }
 
   resolve(id: string, allow: boolean, message?: string): void {
@@ -372,7 +399,7 @@ export class Approvals {
   }
 
   /** Remaining restrictions after checking the watcher’s bypass authority. */
-  private userOnlyReason({ request, safetyCheck, userOnly }: Pick<PendingApproval, "request" | "safetyCheck" | "userOnly">): string | null {
+  private userOnlyReason({ request, safetyCheck, userOnly }: Asked): string | null {
     // @prompt User-only approval reasons
     if (safetyCheck === "sandbox") return "it goes beyond the thread's sandbox";
     if (userOnly === "classifier") return "a linked account classifier asked outside bypass mode";
@@ -428,6 +455,8 @@ export class Approvals {
       pending.resolve(allow ? { allow: true, input: updatedInput! } : { allow: false, message: "Dismissed." });
       return;
     }
+    const left = by ? this.leftWaiting() : [];
+    if (left.includes(threadId)) this.store.setSetting(LEFT_WAITING_KEY, left.filter((id) => id !== threadId));
     if (typeof by === "string") this.host.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed: allow, byThread: by });
     else if (!allow && by) this.host.appendEvent(threadId, { kind: "denied", toolUseId });
     // Only text entered by the user can be sent as a user message to Codex.

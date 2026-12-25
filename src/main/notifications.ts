@@ -1,4 +1,4 @@
-import { attentionMode, hiddenPreview, includesApproval, recapPreview, replacedResult, rulesFor } from "@shared/attention";
+import { hiddenPreview, includesApproval, recapPreview, replacedResult, rulesNow } from "@shared/attention";
 import { isOrdinary } from "@shared/privacy";
 import { type AlertMembers, type ApprovalRequest, type AttentionReason, type BackendEvent, isBusy, needsAttention, type Settings, type Thread } from "@shared/types";
 import { questionsIn } from "@shared/questions";
@@ -234,7 +234,7 @@ export class Notifier {
     // Snoozed and settled threads don't call the user over.
     if (!thread || !isOrdinary(thread) || thread.assistantDisabled || !needsAttention(thread)) return;
     const settings = this.host.settings();
-    if (!recap && rulesFor(settings, thread)[attentionMode(settings)][reason === "approval" ? "decision" : "routine"] !== "immediate") return;
+    if (!recap && rulesNow(settings, thread)[reason === "approval" ? "decision" : "routine"] !== "immediate") return;
     const open = { label: "Open", run: () => this.host.openThread(threadId) };
     let subtitle = this.host.projectName(thread.projectId) ?? "";
     let body: string;

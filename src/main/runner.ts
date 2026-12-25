@@ -147,6 +147,8 @@ export interface RunnerHooks {
      * A thread watching this one can deny either, and allow a "rule" one only when the user asked it to.
      */
     userOnly?: UserOnly,
+    /** Claude's Auto mode check wants a person to look at this call, as after it blocked several in a row. */
+    classified?: boolean,
   ): Promise<ApprovalDecision>;
   /**
    * Something to tell the agent now that a tool call has returned or a task has changed, if anything: the main one, or the

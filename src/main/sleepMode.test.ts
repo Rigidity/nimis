@@ -28,9 +28,9 @@ async function setUp() {
   const sleep = () => t.backend.updateSettings({ sleepingSince: 1 });
   const wakeUp = () => t.backend.updateSettings({ sleepingSince: null });
   /** A tool call's request, as a session makes it. Settles only if Nimis answers it. */
-  const ask = (threadId: string, toolName: string, how: { input?: Record<string, unknown>; safety?: SafetyCheck; userOnly?: UserOnly; agentId?: string } = {}) => {
+  const ask = (threadId: string, toolName: string, how: { input?: Record<string, unknown>; safety?: SafetyCheck; userOnly?: UserOnly; agentId?: string; classified?: boolean } = {}) => {
     const toolUseId = randomUUID();
-    const answered = t.backend["requestApproval"](threadId, toolName, how.input ?? {}, toolUseId, undefined, new AbortController().signal, how.agentId, how.safety ?? null, how.userOnly ?? false);
+    const answered = t.backend["requestApproval"](threadId, toolName, how.input ?? {}, toolUseId, undefined, new AbortController().signal, how.agentId, how.safety ?? null, how.userOnly ?? false, undefined, undefined, how.classified);
     return { toolUseId, answered };
   };
   const waiting = () => t.backend.pendingApprovals().map((r) => r.toolName);
@@ -91,8 +91,10 @@ it("allows ordinary approvals in Auto and says so, and leaves the rest to the us
   for (const userOnly of ["rule", "classifier", true] as const) void t.ask(auto, String(userOnly), { userOnly }).answered;
   const reserved = ["mcp__nimis__create_schedule", "mcp__nimis__relaunch_nimis"];
   for (const tool of reserved) void t.ask(auto, tool).answered;
+  // What Claude's own check kept blocking isn't ordinary either.
+  void t.ask(auto, "curl", { classified: true }).answered;
   void t.ask(plan, "Edit").answered;
-  expect(t.waiting()).toEqual(["check", "sandbox", "wide-removal", "rule", "classifier", "true", ...reserved, "Edit"]);
+  expect(t.waiting()).toEqual(["check", "sandbox", "wide-removal", "rule", "classifier", "true", ...reserved, "curl", "Edit"]);
   // Awake again, everything asks.
   await t.wakeUp();
   void t.ask(auto, "Bash").answered;
@@ -164,9 +166,65 @@ it("keeps what Focus held through the night and goes back to Focus", async () =>
   await t.backend.shutdown();
 });
 
+it("keeps an urgent message for the catch-up through the thread's later turns", async () => {
+  const t = await setUp();
+  const id = await t.idle();
+  await t.sleep();
+  await t.backend.notifyUser(id, { message: "routine" }, true);
+  await t.backend.notifyUser(id, { message: "urgent", priority: "high" });
+  t.backend.sendMessage(id, "carry on");
+  await waitFor(() => t.results(id).length === 2, "a later turn");
+  await t.wakeUp();
+  await waitFor(() => t.fetch.mock.calls.length === 1, "the phone's catch-up");
+  // Routine news of an earlier turn is out of date, as in Focus.
+  expect(t.phone()).toEqual(["urgent"]);
+  await t.backend.shutdown();
+});
+
+it("leaves a call the user went to bed on to them, also when a restart has its thread ask again", async () => {
+  const t = await setUp();
+  const [id, other] = [await t.idle(), await t.idle()];
+  void t.ask(id, "Bash").answered;
+  await t.sleep();
+  await t.backend.shutdown();
+  const { backend } = await makeBackend(t.dir, t.options);
+  const ask = (thread: string) => backend["requestApproval"](thread, "Bash", {}, randomUUID(), undefined, new AbortController().signal);
+  expect(await ask(other)).toMatchObject({ allow: true });
+  void ask(id);
+  expect(backend.pendingApprovals().map((r) => r.threadId)).toEqual([id]);
+  // Once they've answered it, the thread is like any other.
+  backend.resolveApproval(backend.pendingApprovals()[0].id, true);
+  expect(backend.getSettings().sleepingSince).not.toBeNull();
+  expect(await ask(id)).toMatchObject({ allow: true });
+  await backend.shutdown();
+});
+
+it("asks again as soon as the user is back, however long linked computers take, and can be turned on again meanwhile", async () => {
+  const t = await setUp();
+  const id = await t.idle();
+  await t.sleep();
+  let reply = () => {};
+  vi.spyOn(t.backend.desktops, "prepareCatchUp").mockReturnValueOnce(new Promise((resolve) => { reply = () => resolve((() => []) as never); }));
+  const waking = t.wakeUp();
+  void t.ask(id, "Bash").answered;
+  expect(t.waiting()).toEqual(["Bash"]);
+  t.clock.now += 1000;
+  await t.sleep();
+  reply();
+  await waking;
+  expect(t.backend.getSettings().sleepingSince).toBe(BEDTIME + 1000);
+  expect(await t.ask(await t.idle(), "Bash").answered).toMatchObject({ allow: true });
+  await t.wakeUp();
+  expect(t.backend.getSettings().sleepingSince).toBeNull();
+  await t.backend.shutdown();
+});
+
 it("still rings a wake-up alarm, phone backup included, whatever mode its thread is in", async () => {
   const t = await setUp();
+  const early = t.ask(await t.idle("hello", "plan"), "mcp__nimis__wake_user");
   await t.sleep();
+  // Also one that was waiting when they went to bed.
+  expect(await early.answered).toMatchObject({ allow: true });
   for (const mode of ["auto", "plan", "bypassPermissions"] as const) {
     const id = await t.idle("hello", mode);
     // Asked about first where the mode does, which mustn't wait for the user it's meant to wake.
@@ -184,18 +242,19 @@ it("still rings a wake-up alarm, phone backup included, whatever mode its thread
 
 it("ends when the user is back: a message or answer after the first hour, or a stopped alarm at any time", async () => {
   const t = await setUp();
-  const id = await t.idle();
+  const [id, other] = [await t.idle(), await t.idle()];
   const api = createHandlers(t.backend, {} as never);
   const asleep = () => t.backend.getSettings().sleepingSince !== null;
   const ends = async (act: () => unknown) => {
     await t.sleep();
     t.clock.now += HOUR - 1;
     await (async () => act())().catch(() => {});
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    expect(asleep()).toBe(true);
+    // An agent's message isn't the user, however late.
     t.clock.now += 1;
-    // An agent's message isn't the user.
-    t.backend.sendMessage(id, "from an agent", id);
+    const { isError } = await nimisMcp(t.backend, other).call("send_message", { threadId: id, text: "from an agent" });
+    expect(isError).toBeFalsy();
+    // A change of settings that began before this one is saved by now.
+    await t.backend.updateSettings({ alertSound: false });
     expect(asleep()).toBe(true);
     try {
       await act();
@@ -204,7 +263,12 @@ it("ends when the user is back: a message or answer after the first hour, or a s
   };
   await ends(() => api.sendMessage(id, "morning"));
   await ends(() => t.backend.resolveApproval("gone", true));
+  await ends(() => t.backend.answerQuestion("gone", {}));
+  await ends(() => t.backend["deliverMessage"](id, "spoken or from a linked computer", { fromUser: true, unsnooze: true }));
   await ends(() => api.answerDashboardItem({ id: "gone", revision: 1, choice: "A" }));
+  await ends(() => api.keepDashboardItems([] as never));
+  await ends(() => api.askBackDashboardItem({ id: "gone", revision: 1, text: "Why?" } as never));
+  await ends(() => api.startDashboardItem("gone"));
   await ends(() => api.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" }));
   await t.sleep();
   t.backend.userActive(true);

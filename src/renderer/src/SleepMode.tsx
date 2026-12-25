@@ -23,7 +23,7 @@ export const sleepSetter = (save: (patch: Partial<Settings>) => Promise<unknown>
 };
 
 const WHILE_ON = "Alerts wait, questions go to the dashboard and ordinary approvals in Auto threads are allowed without you.";
-const STILL_WAITS = "Safety checks, requests to leave the sandbox, your own ask rules, schedule changes and relaunches still wait for you.";
+const STILL_WAITS = "Safety checks, requests to leave the sandbox, your own ask rules, calls Claude keeps blocking, schedule changes and relaunches still wait for you.";
 
 /** What an alarm does tonight: the one thing that gets through, unless it's off. */
 export const alarmText = (settings: Pick<Settings, "wakeAlarms">): string =>
@@ -72,8 +72,8 @@ export function SleepBanner({ settings, setSleep }: { settings: Settings; setSle
     <div role="status" className="flex items-center gap-3 rounded-lg border bg-card px-4 py-3 text-card-foreground max-md:flex-wrap">
       <Moon aria-hidden className="size-4 shrink-0 text-info" />
       <p className="min-w-0 flex-1 text-sm max-md:basis-[calc(100%-2rem)]">
-        <span className="font-medium">Sleep mode has been on since {sinceLabel(settings.sleepingSince)}.</span>{" "}
-        <span className="text-muted-foreground">{WHILE_ON} {alarmText(settings)}</span>
+        <span className="font-medium">Sleep mode has been on since {sinceLabel(settings.sleepingSince)}.</span>
+        {!settings.wakeAlarms && <span className={TONE.warning.text}> {alarmText(settings)}</span>}
       </p>
       <Button size="sm" className="max-md:w-full" onClick={() => void setSleep(false)}><Sun /> I'm awake</Button>
     </div>

@@ -41,10 +41,14 @@ export function rulesFor(settings: Pick<Settings, "routineUpdates">, thread: Thr
   return rules[(thread.assistantId && settings.routineUpdates?.[thread.assistantId]) || "alert"];
 }
 
+/** The rules in force for a thread, whichever mode is on. */
+export const rulesNow = (settings: Pick<Settings, "attentionMode" | "sleepingSince" | "routineUpdates">, thread: Thread): Record<Kind, Delivery> =>
+  rulesFor(settings, thread)[attentionMode(settings)];
+
 export function autoReadAllowed(settings: Settings | null, thread: Thread) {
   return !!settings?.readAloud && isOrdinary(thread) && !thread.assistantDisabled &&
     (!thread.assistant || !!thread.assistantId) && thread.snoozedUntil === null &&
-    rulesFor(settings, thread)[attentionMode(settings)].routine === "immediate";
+    rulesNow(settings, thread).routine === "immediate";
 }
 
 export const allowsAlert = (delivery: Delivery) => delivery === "digest" || delivery === "immediate";

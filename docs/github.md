@@ -103,13 +103,16 @@ These always wait:
 
 - safety checks and requests to leave the sandbox
 - your own ask rules
+- calls Claude's own check keeps blocking and then asks you about
 - schedule changes, relaunches, proposals and changes to shared things, such as holding GitHub updates
-- approvals in Plan mode, and those that were waiting when you turned sleep mode on
+- approvals in Plan mode, and in threads that were already waiting for one when you turned sleep mode on
 - approvals and questions in threads led from a linked computer
+
+A Codex thread in Auto asks only to leave its sandbox, so all its approvals wait. Forms from its MCP servers are declined unless a watching thread can answer them.
 
 An agent's `wake_user` call doesn't wait for approval in any mode, unless a safety check or your own ask rule stops it.
 
-Sleep mode ends when you turn it off, stop a wake-up alarm, or send a message, answer something or start a thread more than an hour after turning it on. It has no timer. Your Normal or Focus choice is still there afterwards. An agent can turn it on for you, but outside Bypass you approve that first.
+Sleep mode ends when you turn it off, stop a wake-up alarm, or send a message, answer or approve something or start a thread more than an hour after turning it on. It has no timer. Your Normal or Focus choice is still there afterwards. An agent can turn it on for you, but outside Bypass you approve that first.
 
 It covers one computer. Turn it on at each linked computer whose agents should carry on. This one holds alerts from the others while it's on.
 

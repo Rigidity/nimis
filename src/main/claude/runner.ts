@@ -354,7 +354,7 @@ export class ClaudeRunner implements AgentRunner {
           if (linked && !safety && decisionReasonType !== "safetyCheck" && decisionReasonType !== "subcommandResults" && !userOnly) {
             return Promise.resolve(toPermissionResult({ allow: true, input }));
           }
-          return hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID, safety, userOnly).then(toPermissionResult);
+          return hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID, safety, userOnly, decisionReasonType === "classifier").then(toPermissionResult);
         },
       },
     });
