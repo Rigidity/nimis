@@ -30,6 +30,10 @@ export function holdsPrWork(text: string): boolean {
 export const OPEN_STATES = new Set<string | null>(["open", "draft"]);
 export const DONE_STATES = new Set<string | null>(["merged", "closed"]);
 
+/** The PRs a thread implements that aren't known to be done. */
+export const openWork = (links: readonly ThreadLink[]): ThreadLink[] =>
+  links.filter((l) => l.kind === "github-pr" && l.role === "implementing" && !DONE_STATES.has(l.state));
+
 /** A link as found in a prompt, tool call, branch name or target typed by hand, before it's stored. */
 export interface FoundLink {
   kind: LinkKind;

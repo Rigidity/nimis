@@ -16,6 +16,7 @@ import { newThreadDefaults, type NewThreadDefaults } from "@shared/projectDefaul
 import { DEFAULT_QUESTION_MODES, QUESTION_MODES, type DashboardReply } from "@shared/dashboard";
 import { Dashboard, type DashboardHost } from "./dashboard";
 import { DashboardAgents } from "./dashboardAgents";
+import { answersSource } from "./dashboardText";
 import type { AssistantTracking, ChecklistChange, ChecklistItem } from "@shared/checklist";
 import { STALE_DECISION, prIdentity, workDecision, type DecisionResponse, type PrAssignment } from "@shared/workDecision";
 import { notificationOrigin } from "../shared/notificationOrigin";
@@ -764,8 +765,8 @@ type PendingMessage = Pick<Unanswered, "uuid" | "userMessages"> & {
   workNotice?: string | null;
   /** Answers from the dashboard that went along with it (see Dashboard.context). */
   dashboardAnswers?: string[];
-  /** Answers it brought into a turn already running, which may end before reading them. */
-  steered?: DashboardReply[];
+  /** It went into a turn already running, which may end before reading it. */
+  steered?: true;
 };
 
 export class Backend {
@@ -1674,7 +1675,7 @@ export class Backend {
     const closes = (unansweredMessages(this.store.listEvents(threadId)) ?? []).map((m) => m.uuid).filter((uuid) => !keep.includes(uuid));
     const stored = this.appendEvent(threadId, { kind: "error", text, ...(closes.length ? { closes } : {}), ...(cutOff && { cutOff }) });
     if (stored) this.turns.end(threadId, stored.seq, this.hasActiveTasks(threadId));
-    this.dashboard.cutOff(closes);
+    this.dashboard.unread(closes);
   }
 
   /** What a thread waiting to be resumed says it was cut off by, if it's not resumed after all. */
@@ -1725,6 +1726,7 @@ export class Backend {
   /** Keep follow-ups for inspection if setup never delivered the first prompt. */
   private setupCutOff(threadId: string, text: string): void {
     this.pauseQueue(threadId, "Worktree setup didn’t finish.");
+    this.dashboard.unread((unansweredMessages(this.store.listEvents(threadId)) ?? []).map((m) => m.uuid));
     this.appendEvent(threadId, { kind: "error", text, during: "setup" });
     this.update(threadId, { status: "error", error: text });
   }
@@ -3765,7 +3767,8 @@ export class Backend {
     const source = paired
       ? "Assignment from the paired desktop lead."
       : recheckSchedule && !input.fromUser ? "Scheduled input."
-      : lead ? `Assignment from thread ${lead}.` : undefined;
+      : lead ? `Assignment from thread ${lead}.`
+      : request?.dashboard ? answersSource(request.dashboard) : undefined;
     // @endprompt
 
     if (thread.workspace === "worktree") {
@@ -5982,7 +5985,7 @@ export class Backend {
     const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...(fromUpdates && { fromUpdates }), ...(author?.agentMessage && { delegatedBy: author.sender }), ...watchFields(reports), ...(item.fromUser && { fromUser: true as const }), ...(item.origin?.plainNames && { plainNames: item.origin.plainNames }), sentAt: item.origin?.sentAt ?? item.createdAt, ...(item.directEdit && { directEdit: true as const }), ...(!item.directEdit && item.origin?.scheduled && { scheduled: item.origin.scheduled }), ...(!item.directEdit && (item.origin?.fromNimis || reports) && { fromNimis: true as const }), ...(item.origin?.dashboard && { dashboardAnswers: item.origin.dashboard }), ...withAttachments(attachments) });
     // Keep live attribution only. A queue entry cannot carry immediate delivery authority.
     // @prompt Queued delivery
-    const source = author?.agentMessage ? `Queued message from thread ${author.sender}.` : reports ? "Automated input." : item.origin?.dashboard ? item.origin.dashboard.every((a) => a.kind === "chat") ? "The user's words, passed on by another thread." : "The user's answers from the dashboard." : undefined;
+    const source = author?.agentMessage ? `Queued message from thread ${author.sender}.` : reports ? "Automated input." : item.origin?.dashboard ? answersSource(item.origin.dashboard) : undefined;
     // @endprompt
     this.forgetQueuedItem(item);
     if (item.origin?.dashboard) this.dashboard.delivered(item.origin.dashboard, id, threadId);
@@ -6323,7 +6326,8 @@ export class Backend {
       this.goalNotes.set(threadId, uuid);
     }
     const workNotice = compact ? null : this.store.workNotice(threadId);
-    if (this.inTurn(threadId)) {
+    const running = this.inTurn(threadId);
+    if (running) {
       // Provider-initiated turns can have no corresponding pending input. An answer adds to the turn's work, not against it.
       if (!answers) this.deliveryLimits.set(threadId, { superseded: true, canReport: false });
     } else {
@@ -6335,7 +6339,7 @@ export class Backend {
     }
     // Nothing goes along with the user's slash commands, which have to stay plain to run.
     const dashboard = compact || (stored?.fromUser && isSlashCommand(text)) ? null : this.dashboard.context(threadId, !!stored?.fromUser);
-    const pending: PendingMessage = { uuid, userMessages, workNotice, ...(dashboard?.answers.length && { dashboardAnswers: dashboard.answers }), ...(steer && stored?.dashboardAnswers && { steered: stored.dashboardAnswers }) };
+    const pending: PendingMessage = { uuid, userMessages, workNotice, ...(dashboard?.answers.length && { dashboardAnswers: dashboard.answers }), ...(running && { steered: true as const }) };
     this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), pending]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
@@ -6610,7 +6614,7 @@ export class Backend {
       this.store.setSetting(GOAL_WORKER_NOTICE_KEY, rest.length ? rest : null);
     }
     if (own && record.kind === "turn-end" && this.pendingStops.has(threadId)) this.unreadAnswers(threadId, record.answers);
-    if (own && record.kind === "turn-end" && record.unstarted) this.dashboard.cutOff(record.answers ?? []);
+    if (own && record.kind === "turn-end" && record.unstarted) this.dashboard.unread(record.answers ?? []);
     const supplied: MemoryReceipt[] = [];
     if (own && record.kind === "turn-end" && record.ok) {
       // Stop can close unconfirmed steers as answered even on a successful Codex result.
@@ -9350,8 +9354,7 @@ export class Backend {
       autoSettle: (id) => this.settling.autoSettle(id),
       createThread: (projectId, prompt, dashboard, hidden) => this.createThread({ projectId, prompt, ...(hidden && { hideFromComputers: true }) }, undefined, [], undefined, undefined, { dashboard }),
       approval: (id) => {
-        const request = this.approvals.get(id);
-        return request && this.approvals.list().includes(request) ? request : undefined;
+        return this.approvals.list().find((r) => r.id === id);
       },
       putOff: (id, message) => this.approvals.putOff(id, message),
     };
@@ -9379,8 +9382,7 @@ export class Backend {
   /** The thread's turn was stopped, or its session ended: answers sent into it, among the messages it closed, may not have been read. */
   private unreadAnswers(threadId: string, closed?: readonly string[]): void {
     if (this.quitting) return;
-    const answers = (this.pending.get(threadId) ?? []).flatMap((m) => (m.steered && (!closed || closed.includes(m.uuid)) ? m.steered : []));
-    if (answers.length) this.dashboard.unread(answers);
+    this.dashboard.unread((this.pending.get(threadId) ?? []).filter((m) => m.steered && (!closed || closed.includes(m.uuid))).map((m) => m.uuid), true);
   }
 
   /** See DashboardHost.send. Everything goes through the queue, so that one message at most carries an answer. */

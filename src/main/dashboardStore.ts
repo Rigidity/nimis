@@ -96,6 +96,9 @@ const text = (value: unknown) => (value as string | null) ?? null;
 /** Whether the thread has yet to get the answer. */
 export const isPending = ({ delivery }: Pick<DashboardAnswer, "delivery">): boolean => delivery === "saved" || delivery === "queued";
 
+/** Whether the item's last answer was one from chat that the user says they didn't give. */
+export const tookBack = ({ state, answer }: Pick<DashboardItem, "state" | "answer">): boolean => state === "open" && answer?.kind === "chat";
+
 /** Whether `choice` is an option's label, or with `several`, the labels of some joined in the options' order as answerText does. */
 function isChoice(choice: string, labels: readonly string[], several: boolean): boolean {
   if (labels.includes(choice)) return true;
@@ -174,8 +177,14 @@ export class DashboardStore {
       .all(threadId).map((r) => this.toItem(r)).filter((i) => i.answer!.delivery === "quiet");
   }
 
-  closed(): DashboardItem[] {
-    return this.db.prepare(`${ITEMS} WHERE i.state = 'closed' ORDER BY i.closed_at DESC, i.rowid DESC LIMIT ?`).all(MAX_CLOSED_SHOWN).map((r) => this.toItem(r));
+  /** The open items a thread asked, or that are from threads it coordinates. */
+  around(threadId: string): DashboardItem[] {
+    return this.db.prepare(`${ITEMS} WHERE i.state <> 'closed' AND (i.thread_id = ? OR i.lead_id = ?) ORDER BY i.created_at, i.rowid`).all(threadId, threadId).map((r) => this.toItem(r));
+  }
+
+  closed(threadId?: string): DashboardItem[] {
+    return this.db.prepare(`${ITEMS} WHERE i.state = 'closed' ${threadId === undefined ? "" : "AND i.thread_id = ?"} ORDER BY i.closed_at DESC, i.rowid DESC LIMIT ?`)
+      .all(...(threadId === undefined ? [] : [threadId]), MAX_CLOSED_SHOWN).map((r) => this.toItem(r));
   }
 
   /** A PR as its links last had it, for an item that's just come to be about it. */
@@ -196,8 +205,9 @@ export class DashboardStore {
   }
 
   /** Throws if the agent hasn't heard the item's latest answer, which it would act against. */
-  private mustBeHeard({ answer }: DashboardItem): void {
-    if (!answer || answer.delivery === "sent") return;
+  private mustBeHeard(item: DashboardItem): void {
+    const { answer } = item;
+    if (!answer || answer.delivery === "sent" || tookBack(item)) return;
     throw new Error(isPending(answer) ? "The user has just answered this. Their answer is on its way to you." : "The user answered this, and you haven't been told yet.");
   }
 
@@ -253,9 +263,10 @@ export class DashboardStore {
 
   /**
    * Saves an answer to a question if it's still the one the user saw, before anything is sent. The first
-   * answer wins; changing it takes its id. Picking what was already chosen for now keeps it.
+   * answer wins; changing it takes its id. Picking what was already chosen for now keeps it. `told` has the
+   * answers its thread was sent, whether or not it's known to have read them.
    */
-  answer(id: string, revision: number, input: NewAnswer, now: number): DashboardResult {
+  answer(id: string, revision: number, input: NewAnswer, now: number, told: ReadonlySet<string> = new Set()): DashboardResult {
     return this.atomic(() => {
       const item = this.must(id);
       if (!isQuestion(item)) throw new Error("Only a question takes an answer.");
@@ -269,7 +280,7 @@ export class DashboardStore {
       if (input.choice === null && !input.note.trim()) throw new Error("Pick a choice or write an answer.");
       // Once the thread heard of a change, here or in chat, going back to its choice is one too. Not if the user took back what it heard in chat.
       const kept = input.choice === recommended
-        && !this.answers(id).some((a) => a.revision === revision && a.delivery === "sent" && (a.kind === "change" || (a.kind === "chat" && item.state === "closed")));
+        && !this.answers(id).some((a) => a.revision === revision && (a.delivery === "sent" || told.has(a.id)) && (a.kind === "change" || (a.kind === "chat" && item.state === "closed")));
       const kind = input.kind !== "answer" || !decided ? input.kind : kept ? "keep" : "change";
       this.db.prepare(`INSERT INTO dashboard_answers (id, item_id, revision, kind, choice, note, device, client, replaces, at, delivery) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'saved')`)
         .run(randomUUID(), id, revision, kind, input.choice, input.note, input.device, input.client, input.replaces ?? null, now);
@@ -297,6 +308,11 @@ export class DashboardStore {
 
   answersIn(...deliveries: AnswerDelivery[]): DashboardAnswer[] {
     return this.db.prepare(`SELECT * FROM dashboard_answers WHERE delivery IN (${deliveries.map(() => "?").join()}) ORDER BY rowid`).all(...deliveries).map(toAnswer);
+  }
+
+  /** The answers sent in these messages. */
+  sentIn(messageIds: readonly string[]): DashboardAnswer[] {
+    return this.db.prepare(`SELECT * FROM dashboard_answers WHERE delivery = 'sent' AND message_id IN (${messageIds.map(() => "?").join()}) ORDER BY rowid`).all(...messageIds).map(toAnswer);
   }
 
   setDelivery(ids: readonly string[], delivery: AnswerDelivery, how: { messageId?: string | null; problem?: string | null } = {}): void {

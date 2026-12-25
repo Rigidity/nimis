@@ -43,7 +43,7 @@ export type WatchNews =
   /** `commandRunning`: a command it left in the background, a server say, hasn't ended. `asked`: some of `asks` are from this turn. */
   | { kind: "finished"; lastReply: string | null; settled?: boolean; commandRunning?: true; asks?: DashboardQuestion[]; asked?: true }
   | { kind: "failed"; error: string | null; settled?: boolean }
-  | { kind: "stopped"; settled?: boolean; commandRunning?: true; asks?: DashboardQuestion[]; asked?: true }
+  | { kind: "stopped"; settled?: boolean; commandRunning?: true; asks?: DashboardQuestion[] }
   | { kind: "approval"; approvalId: string; toolName: string; input: Record<string, unknown> }
   | { kind: "question"; approvalId: string; question: string }
   | { kind: "pr-ci" | "pr-review"; ref: string; head: string }

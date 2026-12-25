@@ -3027,10 +3027,10 @@ export class Store {
     });
   }
 
-  /** How many messages took this answer from the dashboard to the thread. */
-  timesTold(threadId: string, answerId: string): number {
-    return Number(this.db.prepare(`SELECT count(*) AS n FROM events, json_each(events.json, '$.dashboardAnswers') a WHERE thread_id = ? AND json_extract(events.json, '$.kind') = 'user'
-      AND json_extract(a.value, '$.answerId') = ?`).get(threadId, answerId)!.n);
+  /** The answers from the dashboard in the thread's messages, once for each message, with the sequence it has. */
+  dashboardAnswersTold(threadId: string): { answerId: string; seq: number }[] {
+    return this.db.prepare(`SELECT events.seq AS seq, json_extract(a.value, '$.answerId') AS answer FROM events, json_each(events.json, '$.dashboardAnswers') a
+      WHERE thread_id = ? AND json_extract(events.json, '$.kind') = 'user'`).all(threadId).map((r) => ({ answerId: String(r.answer), seq: Number(r.seq) }));
   }
 
   /** The thread's messages by id, and whether each was rolled back. */

@@ -180,6 +180,7 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     await t.backend.deleteThread(gone.id, false);
     expect(t.answer(id).item.answer).toMatchObject({ delivery: "unsent", problem: "The thread was deleted." });
     expect(t.backend.dashboard.resend(t.item(id).answer!.id).answer!.delivery).toBe("unsent");
+    const source = vi.spyOn(t.backend as unknown as { startTurn: (...args: unknown[]) => void }, "startTurn");
     const starting = t.backend.dashboard.start(id);
     await expect(t.backend.dashboard.start(id)).rejects.toThrow("already starting");
     const thread = await starting;
@@ -190,9 +191,42 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     expect(t.item(id)).toMatchObject({ threadId: thread.id, answer: { delivery: "sent" } });
     await expect(t.backend.dashboard.start(id)).rejects.toThrow("has the answer");
     await waitFor(() => t.statusOf(thread.id) === "idle", "the new thread");
+    expect(source.mock.calls[0]).toContain("The user's answers from the dashboard.");
     t.answer(id, "Keep it", "", t.item(id).answer!.id);
     await t.settled(thread.id);
     expect(t.told(thread.id)[1].text).toContain("They said before: Hide it. Check what you already did on that.");
+  });
+
+  it("can start another thread when setting up the first one fails", async () => {
+    const t = await setup();
+    const gone = await t.start();
+    const { id } = t.add(gone);
+    await t.backend.deleteThread(gone.id, false);
+    t.answer(id);
+    t.backend.updateProject(t.project.id, { setupScript: "exit 1" });
+    const failed = await t.backend.dashboard.start(id);
+    await waitFor(() => t.statusOf(failed.id) === "error", "setup to fail");
+    expect(t.item(id).answer).toMatchObject({ delivery: "unsent", problem: "The thread's turn was cut off, and it may not have read it." });
+    t.backend.updateProject(t.project.id, { setupScript: "" });
+    const { id: second } = await t.backend.dashboard.start(id);
+    await waitFor(() => t.statusOf(second) === "idle", "the second");
+    expect(t.item(id)).toMatchObject({ threadId: second, answer: { delivery: "sent" } });
+    expect(t.told(second)).toHaveLength(1);
+  });
+
+  it.each(["handoff", "stop"])("waits in the queue during a %s, and is told once after it", async (during) => {
+    const t = await setup();
+    const thread = await t.start();
+    const set = during === "handoff" ? t.backend["handoffs"] as Map<string, unknown> : t.backend["pendingStops"] as Set<string>;
+    if (set instanceof Map) set.set(thread.id, {});
+    else set.add(thread.id);
+    const { id } = t.add(thread);
+    t.answer(id);
+    expect([t.item(id).answer!.delivery, t.statusOf(thread.id)]).toEqual(["queued", "idle"]);
+    set.delete(thread.id);
+    t.backend["drainQueue"](thread.id);
+    await t.settled(thread.id);
+    expect([t.item(id).answer!.delivery, t.told(thread.id).length]).toEqual(["sent", 1]);
   });
 
   it("isn't sent to a thread without its folder", async () => {
@@ -407,7 +441,9 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
   it("isn't lost or sent twice by a restart, wherever it had got to", async () => {
     const t = await setup();
     const { thread } = await busy(t, false);
-    const [queued, saved, sent] = [t.add(thread), t.add(thread, { ...waiting, question: "Saved?" }), t.add(thread, { ...waiting, question: "Sent?" })];
+    const [queued, saved, sent, unsent] = [t.add(thread), t.add(thread, { ...waiting, question: "Saved?" }), t.add(thread, { ...waiting, question: "Sent?" }), t.add(thread, { ...waiting, question: "Just saved?" })];
+    // Quit right after it was saved.
+    t.store.dashboard.answer(unsent.id, 1, { kind: "answer", choice: "Hide it", note: "", device: null, client: null }, 1);
     t.answer(queued.id);
     const { answer: lost } = t.store.dashboard.answer(saved.id, 1, { kind: "answer", choice: "Hide it", note: "", device: null, client: null }, 1).item;
     // Quit after its message was queued under an id, but before the queue had it.
@@ -418,10 +454,10 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     await crash(t);
     const again = on(await makeBackend(t.dir));
     await again.backend.resumeInterrupted();
-    await waitFor(() => [queued, saved, sent].every((i) => again.item(i.id).answer!.delivery === "sent"), "every answer");
+    await waitFor(() => [queued, saved, sent, unsent].every((i) => again.item(i.id).answer!.delivery === "sent"), "every answer");
     await again.settled(thread.id);
     const ids = again.told(thread.id).flatMap((m) => m.dashboardAnswers!.map((a) => a.itemId));
-    expect(ids.sort()).toEqual([queued.id, saved.id].sort());
+    expect(ids.sort()).toEqual([queued.id, saved.id, unsent.id].sort());
   });
 
   it.each(["codex", "claude"])("isn't taken as read after a restart that can't tell (%s)", async (provider) => {
@@ -517,6 +553,17 @@ describe("something taken for an answer in chat", () => {
     const close = () => t.mcp(lead.id).call("close_item", { itemId: id, as: "answered-in-chat", note: "Hide them" });
     return { ...t, lead, thread, release, id, close };
   };
+
+  it("isn't given to the thread as the user's answer once they took it back", async () => {
+    const t = await passed();
+    await t.close();
+    t.backend.dashboard.reopen(t.id);
+    expect(() => t.backend.dashboard.resend(t.item(t.id).answer!.id)).toThrow("You said you didn't answer this.");
+    const { content: [{ text }] } = await t.mcp(t.thread.id).call("close_item", { itemId: t.id, as: "withdrawn", note: "Not needed." });
+    expect(text).toContain("Closed.");
+    t.release();
+    await t.settled(t.thread.id);
+  });
 
   it("never reaches the thread if the user takes it back first", async () => {
     const t = await passed();
@@ -624,7 +671,7 @@ acme/harbor#1 is still open, so make the change on its branch.`);
     const note = vi.spyOn(t.backend as unknown as { sendNimisNote: (id: string) => void }, "sendNimisNote");
     t.answer(id);
     await t.settled(thread.id);
-    t.backend.dashboard.unread([{ answerId: t.item(id).answer!.id }]);
+    t.backend.dashboard.unread([t.item(id).answer!.messageId!]);
     t.backend.dashboard.resend(t.item(id).answer!.id);
     await Promise.all([thread, ...relies].map((r) => t.settled(r.id)));
     expect(t.told(thread.id)).toHaveLength(2);
@@ -645,6 +692,61 @@ acme/harbor#1 is still open, so make the change on its branch.`);
     await t.backend.interruptThread(thread.id);
     await waitFor(() => t.statusOf(thread.id) === "idle", "the stop");
     expect(t.item(id).answer!.delivery).toBe("quiet");
+  });
+
+  it("tells the thread that went ahead on a change when the user goes back to its choice, even if it died on the way", async () => {
+    const t = await setup();
+    const [thread, plain] = [await t.start("one"), await t.start("two")];
+    const [change, asked] = [t.add(thread, decided), t.add(plain)];
+    for (const [i, { id }] of [change, asked].entries()) {
+      vi.spyOn(t.runners[i], "send").mockImplementation(() => {});
+      t.answer(id);
+      t.hooks(i).onExit(new Error("It died"));
+    }
+    vi.restoreAllMocks();
+    await waitFor(() => [change, asked].every(({ id }) => t.item(id).answer!.delivery === "unsent"), "both back");
+    for (const { id } of [change, asked]) t.answer(id, "Keep it", "", t.item(id).answer!.id);
+    expect(t.item(change.id)).toMatchObject({ state: "changing", answer: { kind: "change", choice: "Keep it" } });
+    for (const { id } of [thread, plain]) {
+      await waitFor(() => t.told(id).length === 2, "the second answer");
+      expect(t.told(id)[1].text).toContain("They said before: Hide it. Check what you already did on that.");
+    }
+  });
+
+  it("stays with a thread that's still at it", async () => {
+    const t = await setup();
+    const thread = await t.start();
+    const [change, asked] = [t.add(thread, decided), t.add(thread)];
+    vi.spyOn(t.runners[0], "send").mockImplementation(() => {});
+    t.answer(change.id);
+    t.backend.dashboard.askBack({ id: asked.id, revision: 1, text: "Why?" });
+    t.backend.dashboard.stopped(thread.id);
+    expect([t.item(change.id).unconfirmed, t.item(asked.id).state]).toEqual([false, "asked-back"]);
+    // Its turn is over, but an agent it started still works.
+    t.backend["pending"].clear();
+    const agents = vi.spyOn(t.backend as unknown as { agentsWorking: () => boolean }, "agentsWorking").mockReturnValue(true);
+    t.backend.dashboard.stopped(thread.id);
+    expect([t.item(change.id).unconfirmed, t.item(asked.id).state]).toEqual([false, "asked-back"]);
+    agents.mockReturnValue(false);
+    t.backend.dashboard.stopped(thread.id);
+    expect(t.item(change.id).unconfirmed).toBe(true);
+  });
+
+  it("doesn't reopen a settled thread that relied on it", async () => {
+    const t = await setup();
+    const [thread, relies] = [await t.start("one"), await t.start("two")];
+    await t.backend.settleThread(relies.id);
+    t.answer(t.add(thread, { ...decided, decided: { ...decided.decided!, reliedOnBy: [{ label: "Filters", threadId: relies.id }] } }).id);
+    await t.settled(thread.id);
+    expect([t.thread(relies.id)!.settledAt, t.results(relies.id).length]).toEqual([expect.any(Number), 1]);
+  });
+
+  it("isn't out of date when its PR merges, as a question is", async () => {
+    const t = await setup();
+    const thread = await t.start();
+    const [choice, question] = [t.add(thread, decided, { pr: "acme/harbor#1" }), t.add(thread, waiting, { pr: "acme/harbor#1" })];
+    t.backend.dashboard.sawPr({ kind: "github-pr", ref: "acme/harbor#1", state: "merged", pr: null });
+    expect([choice, question].map(({ id }) => t.item(id).outdated)).toEqual([null, "Its PR was merged."]);
   });
 
   it("says when its PR has merged", async () => {

@@ -555,10 +555,11 @@ export class WatchDelivery {
     if (thread.status === "error") return { kind: "failed", error: thread.error, settled };
     // Otherwise it would look done.
     const asks = this.host.asks(thread.id);
+    const waiting = asks.length ? { asks: asks.map(({ id, question }) => ({ id, question })) } : {};
+    if (cutShort || this.host.turnStopped(thread.id)) return { kind: "stopped", settled, ...waiting };
     // Its coordinator knows of the others already. An automatic turn on its PR begins with a message of its own.
     const asked = asks.length > 0 && Math.max(...asks.map((a) => a.at)) >= this.store.lastMessageAt(thread.id);
-    const waits = asks.length ? { asks: asks.map(({ id, question }) => ({ id, question })), ...(asked && { asked }) } : {};
-    if (cutShort || this.host.turnStopped(thread.id)) return { kind: "stopped", settled, ...waits };
+    const waits = { ...waiting, ...(asked && { asked }) };
     // Its last message, if that's a reply: a turn that ended without one (on a tool call, say) has nothing to quote.
     const last = this.store.listMessageEvents(thread.id, 1)[0];
     // A report need not produce any text. Never quote the previous turn.

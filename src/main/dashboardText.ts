@@ -32,12 +32,18 @@ export const saidShortly = ({ choice, note }: Pick<DashboardAnswer, "choice" | "
 const STARTS = {
   // @prompt Dashboard message openings
   replied: `${NIMIS_NOTE} the user replied from the dashboard.`,
-  passedOn: `${NIMIS_NOTE} another thread says the user answered your question in a message to it.`,
+  passedOn: `${NIMIS_NOTE} another thread passed on the user's answer.`,
   reliedOn: `${NIMIS_NOTE} the user changed a choice that your work was said to rely on`,
   notAnswered: `${NIMIS_NOTE} the user says they haven't answered this`,
   // @endprompt
 };
 export const isDashboardNote = (text: string): boolean => Object.values(STARTS).some((start) => text.startsWith(start));
+
+/** What the turn on a message with these answers is told it comes from. */
+export const answersSource = (answers: readonly Pick<DashboardAnswer, "kind">[]): string =>
+  // @prompt Where dashboard answers come from
+  answers.every((a) => a.kind === "chat") ? "The user's words, passed on by another thread." : "The user's answers from the dashboard.";
+// @endprompt
 
 // @prompt Dashboard answers
 export const CARRY_ON = "Carry on with work that doesn't depend on this. If none is left, say what's held and finish your turn.";

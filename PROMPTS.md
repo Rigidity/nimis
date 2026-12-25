@@ -888,7 +888,8 @@ if (!bypass && this.approvals.hasAssistantProposal()) throw new Error("Another a
 const source = paired
   ? "Assignment from the paired desktop lead."
   : recheckSchedule && !input.fromUser ? "Scheduled input."
-  : lead ? `Assignment from thread ${lead}.` : undefined;
+  : lead ? `Assignment from thread ${lead}.`
+  : request?.dashboard ? answersSource(request.dashboard) : undefined;
 ~~~~
 
 ### Missing, suppressed or deferred phone delivery
@@ -1002,7 +1003,7 @@ return { status: "Steering requested", fallback: "Delivery may be next. Verify w
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-const source = author?.agentMessage ? `Queued message from thread ${author.sender}.` : reports ? "Automated input." : item.origin?.dashboard ? item.origin.dashboard.every((a) => a.kind === "chat") ? "The user's words, passed on by another thread." : "The user's answers from the dashboard." : undefined;
+const source = author?.agentMessage ? `Queued message from thread ${author.sender}.` : reports ? "Automated input." : item.origin?.dashboard ? answersSource(item.origin.dashboard) : undefined;
 ~~~~
 
 ### Unavailable assistant identity
@@ -1159,8 +1160,9 @@ private own(self: string, id: string): QuestionItem {
 }
 
 /** An answer the thread hasn't heard yet and won't by itself is told here first. */
-private hear({ answer }: DashboardItem): void {
-  if (!answer || (answer.delivery !== "quiet" && answer.delivery !== "unsent")) return;
+private hear(item: DashboardItem): void {
+  const { answer } = item;
+  if (!answer || tookBack(item) || (answer.delivery !== "quiet" && answer.delivery !== "unsent")) return;
   this.store.dashboard.setDelivery([answer.id], "sent", { messageId: answer.messageId });
   this.backend.dashboard.changed();
   throw new Error(`Nothing changed yet, since the user ${answer.kind === "ask-back" ? "asks something back" : "has answered this"}: ${saidShortly(answer)}. Take that into account, then call again if it's still needed.`);
@@ -1193,9 +1195,17 @@ if (!said) throw new Error("note must copy the user's own words exactly, in whol
 
 ~~~~ts
 replied: `${NIMIS_NOTE} the user replied from the dashboard.`,
-passedOn: `${NIMIS_NOTE} another thread says the user answered your question in a message to it.`,
+passedOn: `${NIMIS_NOTE} another thread passed on the user's answer.`,
 reliedOn: `${NIMIS_NOTE} the user changed a choice that your work was said to rely on`,
 notAnswered: `${NIMIS_NOTE} the user says they haven't answered this`,
+~~~~
+
+### Where dashboard answers come from
+
+[`src/main/dashboardText.ts`](src/main/dashboardText.ts)
+
+~~~~ts
+answers.every((a) => a.kind === "chat") ? "The user's words, passed on by another thread." : "The user's answers from the dashboard.";
 ~~~~
 
 ### Dashboard answers

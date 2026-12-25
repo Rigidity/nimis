@@ -12,8 +12,9 @@ import { itemAtUrl, parseGitHubRef } from "@shared/links";
 import type { Thread } from "@shared/types";
 import type { Backend } from "./backend";
 import { CARRY_ON, flat, saidShortly } from "./dashboardText";
+import { tookBack } from "./dashboardStore";
 import type { Store } from "./db";
-import { DONE_STATES } from "./links";
+import { openWork } from "./links";
 import type { DefineTool } from "./mcp";
 
 /** Most questions a thread can have waiting at once, and again as many choices made for now. */
@@ -178,7 +179,7 @@ export class DashboardAgents {
   private twin(self: string, question: string): QuestionItem | undefined {
     const { dashboard } = this.store;
     const same = (i: DashboardItem): i is QuestionItem => i.threadId === self && isQuestion(i) && normal(i.body.question) === normal(question);
-    return dashboard.open({ threadId: self }).find(same) ?? dashboard.closed().filter(same).find((i) => ["answered", "kept", "changed", "chat"].includes(i.closed!.reason));
+    return dashboard.open({ threadId: self }).find(same) ?? dashboard.closed(self).filter(same).find((i) => ["answered", "kept", "changed", "chat"].includes(i.closed!.reason));
   }
 
   // @prompt Repeated dashboard questions
@@ -208,8 +209,9 @@ export class DashboardAgents {
   }
 
   /** An answer the thread hasn't heard yet and won't by itself is told here first. */
-  private hear({ answer }: DashboardItem): void {
-    if (!answer || (answer.delivery !== "quiet" && answer.delivery !== "unsent")) return;
+  private hear(item: DashboardItem): void {
+    const { answer } = item;
+    if (!answer || tookBack(item) || (answer.delivery !== "quiet" && answer.delivery !== "unsent")) return;
     this.store.dashboard.setDelivery([answer.id], "sent", { messageId: answer.messageId });
     this.backend.dashboard.changed();
     throw new Error(`Nothing changed yet, since the user ${answer.kind === "ask-back" ? "asks something back" : "has answered this"}: ${saidShortly(answer)}. Take that into account, then call again if it's still needed.`);
@@ -231,7 +233,7 @@ export class DashboardAgents {
   }
 
   private onlyPr(thread: Thread): string | null {
-    const prs = thread.links.filter((l) => l.kind === "github-pr" && l.role === "implementing" && !DONE_STATES.has(l.state));
+    const prs = openWork(thread.links);
     return prs.length === 1 ? prs[0].ref : null;
   }
 
@@ -293,8 +295,8 @@ export class DashboardAgents {
   private answeredInChat(self: string, item: DashboardItem, quote: string) {
     const { dashboard } = this.store;
     if (!isQuestion(item) || item.state === "changing") throw new Error("Only an open question or choice can be answered in chat.");
-    // Not what they said before their last answer here, or took back since.
-    const said = this.store.userWordsSince(self, Math.max(item.createdAt, item.answer?.at ?? 0)).some((text) => says(text, quote));
+    // Not what they said before it was worded like this or their last answer here, or took back since.
+    const said = this.store.userWordsSince(self, Math.max(item.updatedAt, item.answer?.at ?? 0)).some((text) => says(text, quote));
     // @prompt Quoting the user
     if (!said) throw new Error("note must copy the user's own words exactly, in whole sentences, from a message they sent you after this was asked. If they didn't answer it, leave it open.");
     // @endprompt

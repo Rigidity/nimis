@@ -246,10 +246,19 @@ describe("close_item", () => {
     await waitFor(() => t.statusOf(lead) === "idle", "the turn");
     const stranger = await t.start("other");
     expect((await t.call(stranger, "close_item", { itemId, as: "withdrawn", note: "x" })).error).toMatch(/Only the item's own thread or the one coordinating it/);
+    // Words from before it was reworded were about something else.
+    await t.call(worker, "ask_user", { ...ask, itemId, question: "Should hosts still see it?" });
+    expect((await t.call(lead, "close_item", { itemId, as: "answered-in-chat", note: "tell it to hide them" })).error).toMatch(/after this was asked/);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    const send = vi.spyOn(t.runners[t.runnerThreads.findIndex((r) => r.id === lead)], "send");
+    t.backend.sendUserMessage(lead, "tell it to hide them");
+    // The lead is reminded of what its worker waits for.
+    expect(send.mock.calls[0][0].preferences).toContain(itemId);
+    await waitFor(() => t.statusOf(lead) === "idle", "the turn");
     expect(await t.call(lead, "close_item", { itemId, as: "answered-in-chat", note: "tell it to hide them" })).toMatchObject({ note: expect.stringContaining("its thread is told") });
     await waitFor(() => t.item(itemId).answer!.delivery === "sent", "its thread to hear");
     const heard = t.backend.getEvents(worker).flatMap(({ event }) => (event.kind === "user" && event.dashboardAnswers ? [event.text] : []));
-    expect(heard).toEqual([expect.stringMatching(/^From Nimis: another thread says the user answered your question in a message to it\.[^]*and quotes them\.[^]*> tell it to hide them/)]);
+    expect(heard).toEqual([expect.stringMatching(/^From Nimis: another thread passed on the user's answer\.[^]*and quotes them\.[^]*> tell it to hide them/)]);
   });
 
   it("withdraws, and finishes only what the user changed", async () => {
