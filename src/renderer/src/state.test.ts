@@ -6,8 +6,9 @@ import { drafts } from "./drafts";
 import { loadHostPlatform } from "./hostPlatform";
 import { localWindow } from "./localWindow";
 import { useBrowserPanel } from "./BrowserPanel";
+import { useLoadOnce } from "./firstLoad";
 import { useSideChat } from "./SideChat";
-import { useAssistantTracking, useBackendState, useDashboard, useLiveTasks, useThreadEvents, useQueueLoad } from "./state";
+import { useAssistantTracking, useBackendState, useDashboard, useLiveTasks, useThreadEvents, useQueueLoad, useThreadQueue } from "./state";
 
 // Mount once and inspect state again after promise jobs drain. The actual
 // subscription, event handlers, snapshot reads and pruning run unchanged.
@@ -73,7 +74,7 @@ function mount() {
     titlingThreads: vi.fn(async (): Promise<unknown> => []),
     compactingThreads: vi.fn(async (): Promise<unknown> => []),
     liveTasks: vi.fn(async (): Promise<unknown> => ({})),
-    getQueue: vi.fn(async (): Promise<unknown> => null),
+    getQueue: vi.fn(async (_threadId?: string): Promise<unknown> => null),
     getDashboard: vi.fn(async (): Promise<unknown> => ({ items: [] })),
     getAssistantTracking: vi.fn(async (): Promise<unknown> => ({ checklist: [], paired: [] })),
     getEvents: vi.fn(async (): Promise<unknown> => ({ version: "a", events: [] })),
@@ -81,6 +82,7 @@ function mount() {
     getSettings: vi.fn(async (): Promise<unknown> => ({})),
     sideChat: vi.fn(async (): Promise<unknown> => []),
     getBrowser: vi.fn(async (): Promise<unknown> => null),
+    once: vi.fn(async () => {}),
     updateProject: async () => {},
     reorderProjects: vi.fn(async () => {}),
     reorderThreads: vi.fn(async () => {}),
@@ -90,7 +92,7 @@ function mount() {
   vi.stubGlobal("window", { nimis: api });
   function render() {
     hooks.index = hooks.effect = 0;
-    const state = { ...useBackendState(), ...useQueueLoad("t"), side: useSideChat("t"), browser: useBrowserPanel("t"), live: useLiveTasks("t"), assistant: useAssistantTracking("t"), dashboard: useDashboard(), timeline: useThreadEvents("t", showError, page.collapseToolCalls) };
+    const state = { ...useBackendState(), ...useQueueLoad("t"), side: useSideChat("t"), browser: useBrowserPanel("t"), once: useLoadOnce(api.once), dialogQueue: useThreadQueue("dialog"), live: useLiveTasks("t"), assistant: useAssistantTracking("t"), dashboard: useDashboard(), timeline: useThreadEvents("t", showError, page.collapseToolCalls) };
     hooks.mounted = true;
     return state;
   }
@@ -145,11 +147,13 @@ it("says in place why the lists or settings couldn't be loaded, tries again, and
   await vi.advanceTimersByTimeAsync(0);
   expect(render()).toMatchObject({ loaded: true, threads: [{ id: "t" }], listsMissing: null, settingsMissing: { reason: "locked", retry: expect.any(Function) } });
   api.getSettings.mockResolvedValueOnce({ jiraSite: "x" });
-  api.listThreads.mockResolvedValueOnce([{ id: "t" }]);
   render().settingsMissing!.retry!();
   await vi.advanceTimersByTimeAsync(0);
   expect(render()).toMatchObject({ settings: { jiraSite: "x" }, settingsMissing: null });
   expect(showError).not.toHaveBeenCalled();
+
+  // The settings didn't ask for the lists again.
+  expect(api.listThreads).toHaveBeenCalledTimes(3);
 
   // Both are on screen now, so a failed refresh leaves them there, and isn't repeated.
   const asked = api.listThreads.mock.calls.length;
@@ -160,9 +164,62 @@ it("says in place why the lists or settings couldn't be loaded, tries again, and
   expect(vi.mocked(showError).mock.calls.map(([err]) => (err as Error).message).sort()).toEqual(["busy", "locked"]);
 });
 
+it("doesn't repeat the toasts of everything else while it tries the lists again, and stops with the page", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
+  const { api, render, emit } = mount();
+  for (const read of [api.listProjects, api.listThreads, api.getUsage, api.listTemplates, api.titlingThreads, api.getSettings]) read.mockRejectedValue(new Error("busy"));
+  render();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(showError).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(api.getUsage).toHaveBeenCalledTimes(3);
+  expect(showError).toHaveBeenCalledTimes(3);
+  // An event that reads the settings again takes over from a retry on its way, and still says and retries.
+  emit({ type: "read-aloud-enabled", enabled: true });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(render().settingsMissing).toEqual({ reason: "busy", retry: expect.any(Function) });
+  expect(showError).toHaveBeenCalledTimes(3);
+  const slow = delayed<unknown>();
+  api.getSettings.mockReturnValueOnce(slow.promise.then(() => { throw new Error("busy"); }));
+  render().settingsMissing!.retry!();
+  for (const { cleanup } of hooks.effects.splice(0)) cleanup?.();
+  slow.resolve(null);
+  const asked = api.getSettings.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(api.getSettings).toHaveBeenCalledTimes(asked);
+});
+
+it("runs a page's own load once, and again when asked after it failed", async () => {
+  const { api, render } = mount();
+  api.once.mockRejectedValueOnce(new Error("busy"));
+  render();
+  await drain();
+  expect(render().once).toMatchObject({ reason: "busy" });
+  render().once!.retry!();
+  expect(render().once).toEqual({ reason: "busy", retry: undefined });
+  await drain();
+  expect(render().once).toBeNull();
+  expect(api.once).toHaveBeenCalledTimes(2);
+});
+
+it("toasts a queue that fails to load where nothing else would say so", async () => {
+  const { api, render } = mount();
+  api.getQueue.mockImplementation(async (id?: string) => { if (id === "dialog") throw new Error("busy"); return null; });
+  render();
+  await drain();
+  expect(vi.mocked(showError).mock.calls).toEqual([[new Error("busy")]]);
+  expect(render().missing).toBeNull();
+});
+
 it("says why a thread's queue, side chat and page couldn't be loaded, until they are", async () => {
   const { api, render, emit } = mount();
-  for (const read of [api.getQueue, api.sideChat, api.getBrowser]) read.mockRejectedValueOnce(new Error("busy")).mockRejectedValueOnce(new Error("still busy"));
+  const answers = ["busy", "still busy"];
+  api.getQueue.mockImplementation(async (id) => {
+    if (id === "t" && answers.length) throw new Error(answers.shift());
+    return null;
+  });
+  for (const read of [api.sideChat, api.getBrowser]) read.mockRejectedValueOnce(new Error("busy")).mockRejectedValueOnce(new Error("still busy"));
   render();
   await drain();
   expect(render()).toMatchObject({ queue: null, missing: { reason: "busy" }, side: { exchanges: [], missing: { reason: "busy" } }, browser: { state: null, known: false, missing: { reason: "busy" } } });
@@ -180,8 +237,16 @@ it("says why a thread's queue, side chat and page couldn't be loaded, until they
   emit({ type: "queue-updated", queue: { threadId: "t", items: [] } });
   emit({ type: "browser-updated", threadId: "t", state: { url: "http://localhost/" } });
   expect(parts()).toEqual([null, null, null]);
-  expect(render()).toMatchObject({ queue: { items: [] }, side: { exchanges: [exchange] }, browser: { known: true, state: { url: "http://localhost/" } } });
+  const there = { queue: { items: [] }, side: { exchanges: [exchange] }, browser: { known: true, state: { url: "http://localhost/" } } };
+  expect(render()).toMatchObject(there);
   expect(showError).not.toHaveBeenCalled();
+  // So a refresh that fails later leaves them.
+  answers.push("busy again");
+  for (const read of [api.sideChat, api.getBrowser]) read.mockRejectedValueOnce(new Error("busy again"));
+  emit({ type: "resync" });
+  await drain();
+  expect(parts()).toEqual([null, null, null]);
+  expect(render()).toMatchObject(there);
 });
 
 it("leaves out old tool output over HTTP, and puts it in the timeline when it's fetched", async () => {

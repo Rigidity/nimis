@@ -51,6 +51,8 @@ export function useBrowserPanel(threadId: string) {
   useEffect(() => {
     let live = false;
     let loaded = false;
+    /** Whether it's known if there's a page, from a load or an event. */
+    let had = false;
     let hadPage = false;
     let loads = 0;
     const load = () => {
@@ -59,6 +61,7 @@ export function useBrowserPanel(threadId: string) {
       void window.nimis.getBrowser(threadId).then((s) => {
         if (mine !== loads) return;
         loaded = true;
+        had = true;
         // An event that arrived while this loaded is newer.
         if (live) return;
         hadPage = s !== null;
@@ -67,7 +70,7 @@ export function useBrowserPanel(threadId: string) {
         first.clear();
       }, (err) => {
         // Once something is known, a later update brings what this missed.
-        if (mine === loads && !loaded && !live) first.failed(err);
+        if (mine === loads && !had) first.failed(err);
       });
     };
     first.load = load;
@@ -83,12 +86,16 @@ export function useBrowserPanel(threadId: string) {
         setChoice(undefined);
       }
       hadPage = e.state !== null;
+      had = true;
       setState(e.state);
       setKnown(true);
       first.clear();
     });
     load();
-    return off;
+    return () => {
+      loads++;
+      off();
+    };
   }, [threadId]);
 
   return { state, known, missing, open: choice ?? state !== null, setOpen };

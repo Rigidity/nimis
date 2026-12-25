@@ -234,33 +234,43 @@ export function useBackendState() {
 
   useEffect(() => {
     const api = window.nimis;
-    let again: ReturnType<typeof setTimeout> | undefined;
+    let live = true;
+    const timers = new Map<unknown, ReturnType<typeof setTimeout>>();
     /** Pages wait for the lists and the settings, so until each has loaded once they say why and it keeps trying. */
     const failed = (first: typeof firstLists, had: { current: boolean }) => (err: unknown) => {
+      if (!live) return;
       if (had.current) return showError(err);
       first.failed(err);
-      clearTimeout(again);
-      again = setTimeout(load, 5000);
+      clearTimeout(timers.get(first));
+      timers.set(first, setTimeout(first.load, 5000));
     };
     const listFailed = failed(firstLists, hasLoaded);
     const settingsFailed = failed(firstSettings, hasSettings);
-    const load = () => {
-      clearTimeout(again);
+    firstSettings.load = () => {
+      clearTimeout(timers.get(firstSettings));
+      void loadSettings().catch(settingsFailed);
+    };
+    /** Everything but the settings. Trying the lists again brings the rest too, but its failures were already told. */
+    const loadRest = (onError: (err: unknown) => void) => {
+      clearTimeout(timers.get(firstLists));
       loadProjectsAndThreads(listFailed);
       void approvalSync.load(api.pendingApprovals(), checkLoaded).catch(listFailed);
-      void loadSettings().catch(settingsFailed);
-      void loadHostPlatform().catch(showError);
-      void loadTemplates().catch(showError);
-      void usageSync.load(api.getUsage()).catch(showError);
-      void titlingSync.load(api.titlingThreads().then(ids => new Set(ids))).catch(showError);
-      void compactingSync.load(api.compactingThreads().then(ids => new Set(ids))).catch(showError);
+      void loadHostPlatform().catch(onError);
+      void loadTemplates().catch(onError);
+      void usageSync.load(api.getUsage()).catch(onError);
+      void titlingSync.load(api.titlingThreads().then(ids => new Set(ids))).catch(onError);
+      void compactingSync.load(api.compactingThreads().then(ids => new Set(ids))).catch(onError);
       void taskSync.load(api.liveTasks().then(loaded => {
         const counts: Record<string, TaskCounts> = {};
         for (const [id, t] of Object.entries(loaded)) if (taskCount(t)) counts[id] = taskCounts(t);
         return counts;
       }), checkLoaded).catch(listFailed);
     };
-    firstLists.load = firstSettings.load = load;
+    firstLists.load = () => loadRest(() => {});
+    const load = () => {
+      loadRest(showError);
+      firstSettings.load();
+    };
     load();
     const unsubscribe = api.onEvent((e) => {
       switch (e.type) {
@@ -347,11 +357,11 @@ export function useBackendState() {
         case "themes-changed":
           break; // Handled by appearance.ts, outside React.
         case "remote-images-enabled":
-          void loadSettings().catch(showError);
+          void loadSettings().catch(settingsFailed);
           setSettings((current) => current && { ...current, loadRemoteImages: e.enabled });
           break;
         case "read-aloud-enabled":
-          void loadSettings().catch(showError);
+          void loadSettings().catch(settingsFailed);
           setSettings((current) => current && { ...current, readAloud: e.enabled });
           break;
         case "read-aloud-updated":
@@ -386,7 +396,8 @@ export function useBackendState() {
       for (const sync of [projectSync, threadSync, approvalSync, usageSync, titlingSync, compactingSync, taskSync]) sync.cancel();
       templateRead.current = null;
       revision.current++;
-      clearTimeout(again);
+      live = false;
+      for (const timer of timers.values()) clearTimeout(timer);
       unsubscribe();
     };
   }, []);
@@ -501,9 +512,9 @@ function toggled(ids: ReadonlySet<string>, id: string, on: boolean): ReadonlySet
 
 /**
  * A thread's queued messages, loaded once and then kept current from queue-updated events. `missing` says
- * why there's none yet. QueuePanel shows that, so the thread's other parts needn't.
+ * why there's none yet, for QueuePanel to show. `report` tells the user in a toast, where nothing shows it.
  */
-export function useQueueLoad(threadId: string): { queue: ThreadQueue | null; missing: Missing | null } {
+export function useQueueLoad(threadId: string, report = false): { queue: ThreadQueue | null; missing: Missing | null } {
   const [queue, setQueue] = useState<ThreadQueue | null>(null);
   const { missing, first } = useFirstLoad();
   useEffect(() => {
@@ -516,7 +527,10 @@ export function useQueueLoad(threadId: string): { queue: ThreadQueue | null; mis
       first.clear();
     };
     const sync = snapshot<ThreadQueue | null>(null, setQueue);
-    const load = () => void sync.load(window.nimis.getQueue(threadId), got).catch((err) => (had ? showError(err) : first.failed(err)));
+    const load = () => void sync.load(window.nimis.getQueue(threadId), got).catch((err) => {
+      if (!had) first.failed(err);
+      if (had || report) showError(err);
+    });
     first.load = load;
     const off = window.nimis.onEvent((e) => {
       if (e.type === "resync") return load();
@@ -532,7 +546,7 @@ export function useQueueLoad(threadId: string): { queue: ThreadQueue | null; mis
   return { queue, missing };
 }
 
-export const useThreadQueue = (threadId: string): ThreadQueue | null => useQueueLoad(threadId).queue;
+export const useThreadQueue = (threadId: string): ThreadQueue | null => useQueueLoad(threadId, true).queue;
 
 /** An assistant's checklist and its watches on linked Macs, read again as they change. */
 export function useAssistantTracking(threadId: string): AssistantTracking | null {

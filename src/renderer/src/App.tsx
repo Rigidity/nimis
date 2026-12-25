@@ -301,6 +301,12 @@ export function App() {
   const atDashboard = view.kind === "dashboard" || (view.kind === "empty" && !narrow);
   /** Nothing to show there yet: how to start is more use. */
   const welcome = atDashboard && loaded && threads.length === 0;
+  const needsSettings = view.kind === "new-thread" || view.kind === "project-settings" || view.kind === "schedules" || view.kind === "settings";
+  // Other pages only lack some controls without the settings, so a toast says why, once.
+  const settingsReason = needsSettings || listsMissing ? undefined : settingsMissing?.reason;
+  useEffect(() => {
+    if (settingsReason) showError(settingsReason);
+  }, [settingsReason]);
   const listsFailure = listsMissing && <LoadFailure text={`Couldn't load your projects and threads. ${listsMissing.reason}`} retry={listsMissing.retry} />;
   const openTemplateSettings = () => setView({ kind: "settings", section: "templates" });
   // Stable: ThreadView is memoized.
@@ -559,7 +565,7 @@ export function App() {
             loaded={loaded} failure={listsFailure} visit={view.kind === "dashboard" ? view.visit : undefined} linked={peers.length ? linkedCount : null} onOpen={openFromDashboard} />
         )}
         {atDashboard && reopen && listsFailure && <div className="m-auto p-5 text-sm">{listsFailure}</div>}
-        {!settings && (view.kind === "new-thread" || view.kind === "project-settings" || view.kind === "schedules" || view.kind === "settings") && (
+        {!settings && needsSettings && (
           <div className="m-auto p-5 text-sm">
             {settingsMissing ? <LoadFailure text={`Couldn't load your settings. ${settingsMissing.reason}`} retry={settingsMissing.retry} /> : <p role="status">Loading…</p>}
           </div>
