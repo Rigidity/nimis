@@ -3,7 +3,7 @@ import { withSenderNote } from "@shared/threadRefs";
 import { prActivityMessage } from "@shared/notices";
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { hasQuestion, unmountedApprovals, agentChain, buildItems, buildTimeline, compactedLabel, dayStarts, currentTurnStart, formatTokens, newlyRevealedTools, placeApprovals, resumedLabel, subagentStatus, toolCallOpen, toolCallState, toolRuns, timelineRows, progressStatus, type ToolItem } from "./timelineItems";
+import { hasQuestion, unmountedApprovals, agentChain, buildItems, buildTimeline, compactedLabel, dayStarts, currentTurnStart, formatTokens, newlyRevealedTools, placeApprovals, placeAsked, resumedLabel, subagentStatus, toolCallOpen, toolCallState, toolRuns, timelineRows, progressStatus, type ToolItem } from "./timelineItems";
 import { fromSdk } from "../../test/sdkEvents";
 
 function stored(...events: ThreadEvent[]): StoredEvent[] {
@@ -805,6 +805,40 @@ it("times derived and divider rows from the event each comes from", () => {
     ["resumed", "1", 1_000], ["error", "2", 2_000], ["event", "3", 3_000], ["result", "4", 4_000],
     ["event", "6.continued", 6_000], ["assistant-text", "6.0", 6_000],
   ]);
+});
+
+it("keeps the user's answers with the message that carried them", () => {
+  const dashboardAnswers = [{ answerId: "a", itemId: "i", kind: "answer" as const, question: "Hide it?", answer: "Yes" }];
+  const [item] = buildItems(stored({ kind: "user", text: "From Nimis: the user replied from the dashboard.", fromNimis: true, dashboardAnswers }));
+  if (item?.kind !== "user") throw new Error("missing input");
+  expect(describeInput(item)).toMatchObject({ heading: "Your answer", rows: ["Hide it? → Yes"] });
+});
+
+it("puts a recorded question under the call that asked it, and one it's told to at the end when that row isn't there", () => {
+  const timeline = buildTimeline(stored(toolUse("old", "Ask"), { kind: "user", text: "next" }, toolUse("a", "Agent"), toolUse("inside", "Ask", "a"), toolUse("ask", "Ask")));
+  const asked = [
+    { id: "1", toolUseId: "ask", state: { is: "open" } },
+    { id: "2", toolUseId: "inside", state: { is: "answered" } },
+    { id: "3", toolUseId: "old", state: { is: "open" } },
+    { id: "4", toolUseId: "old", state: { is: "answered" } },
+    { id: "5", toolUseId: null, state: { is: "open" } },
+  ];
+  const open = (one: { state: { is: string } }) => one.state.is === "open";
+  const all = placeAsked(timeline, asked, 0, open);
+  expect([...all.byCall].map(([call, items]) => [call, items.map((i) => i.id)])).toEqual([["ask", ["1"]], ["a", ["2"]], ["old", ["3", "4"]]]);
+  expect(all.rest.map((i) => i.id)).toEqual(["5"]);
+  const recent = placeAsked(timeline, asked, 1, open);
+  expect([...recent.byCall.keys()]).toEqual(["ask", "a"]);
+  expect(recent.rest.map((i) => i.id)).toEqual(["3", "5"]);
+});
+
+it("finds the call that asked by the item its result names, the latest one when it was reworded", () => {
+  const ask = "mcp__nimis__ask_user";
+  const timeline = buildTimeline(stored(
+    toolUse("first", ask), toolResult("first", JSON.stringify({ itemId: "q" })), { kind: "user", text: "Why?" },
+    toolUse("again", ask), toolResult("again", JSON.stringify({ itemId: "q" })), toolUse("other", "mcp__nimis__close_item"), toolResult("other", JSON.stringify({ itemId: "q" })),
+  ));
+  expect([...placeAsked(timeline, [{ id: "q", toolUseId: "first", state: { is: "open" } }], 0, () => false).byCall.keys()]).toEqual(["again"]);
 });
 
 describe("gaps", () => {

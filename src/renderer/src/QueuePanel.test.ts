@@ -61,6 +61,17 @@ it("offers an unsaved edit again on its own message only", () => {
   expect(render(2, null, "Something else")).not.toContain("Continue editing");
 });
 
+it("shows answers from question cards as what the user said, until the message is edited", () => {
+  render(1, null, "From Nimis: the user replied from the dashboard.");
+  const said = (question: string, answer: string) => ({ answerId: question, itemId: question, kind: "answer" as const, question, answer });
+  const show = (more: Partial<QueuedMessage>) => {
+    queue = { ...queue!, items: [{ ...queue!.items[0]!, origin: { dashboard: [said("Hide it?", "Yes"), said("Which one?", "Both")] }, ...more }] };
+    return renderToStaticMarkup(createElement(TooltipProvider, null, createElement(QueuePanel, { threadId: "t", codex: false, busy: false, canSend: true, onError: () => {} })));
+  };
+  expect(show({})).toContain("Hide it? → Yes\nWhich one? → Both");
+  expect(show({ text: "Never mind", directEdit: true })).toContain("Never mind");
+});
+
 it("says why queued messages aren't listed, and offers to try again unless it already is", () => {
   queue = null;
   expect(panel()).toBe("");

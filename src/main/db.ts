@@ -1320,7 +1320,7 @@ export interface QueuedOrigin {
 
 /** A queued message as stored, without what the backend tracks in memory. */
 /** `fromUser`: the user typed (or spoke) it into Nimis, rather than a thread, schedule or Nimis sending it. */
-export type StoredQueuedMessage = Omit<QueuedMessage, "editor" | "sending" | "origin"> & { directEdit?: boolean; origin?: QueuedOrigin };
+export type StoredQueuedMessage = Omit<QueuedMessage, "editor" | "sending" | "origin"> & { origin?: QueuedOrigin };
 
 type Row = Record<string, unknown>;
 

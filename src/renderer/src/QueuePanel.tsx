@@ -21,6 +21,7 @@ import { LoadFailure } from "./LoadFailure";
 import { splitReply } from "@shared/messageRefs";
 import { editedNames, joinMessage } from "@shared/plainNames";
 import { ReplyQuote, TextWithRefs } from "./MessageRefs";
+import { answersNotice } from "./turnTrigger";
 
 /**
  * Messages sent while the thread was busy, above the composer. Each waits its turn, and can be
@@ -215,7 +216,7 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
             ) : (
               <>
                 <div className="min-w-0 flex-1 py-0.5">
-                  <QueuedText text={m.text} />
+                  <QueuedText text={m.origin?.dashboard && !m.directEdit ? answersNotice(m.origin.dashboard).rows.join("\n") : m.text} />
                   <AttachmentList threadId={threadId} attachments={m.attachments} className={cn(m.text && "mt-1")} />
                   {m.sending && <Shimmer className="text-xs">Stopping the turn to send this…</Shimmer>}
                   {m.editor !== null && m.editor !== editor && !m.sending && (

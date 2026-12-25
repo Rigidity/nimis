@@ -976,6 +976,8 @@ export interface ApprovalRequest {
  */
 export interface QueuedMessage {
   fromUser?: boolean;
+  /** The user edited it, so its text is theirs. */
+  directEdit?: boolean;
   /** `dashboard`: the user's answers from the dashboard it carries. */
   origin?: { plainNames?: number[]; dashboard?: import("./dashboard").DashboardReply[] };
   id: string;
@@ -2317,7 +2319,7 @@ export interface NimisApi {
   resendDashboardAnswer(answerId: string): Promise<import("./dashboard").DashboardItem>;
   /** Puts an item or PR on hold, or brings it back. `target` comes from holdTarget. */
   holdOnDashboard(target: string, held: boolean, note?: string): Promise<void>;
-  /** Puts away an outcome, suggestion or ready note. */
+  /** Puts away an outcome, suggestion or ready note, an answer that wasn't sent, or a change its thread never confirmed. */
   dismissDashboardItem(id: string): Promise<void>;
   /** Undoes a close from chat, with the thread's settling, or by dismissDashboardItem. */
   reopenDashboardItem(id: string): Promise<import("./dashboard").DashboardItem>;

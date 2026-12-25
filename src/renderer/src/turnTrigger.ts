@@ -3,6 +3,7 @@
 import { ownWords } from "@shared/messageRefs";
 import { githubLink, parseGitHubRef } from "@shared/links";
 import { parseSenderNote, PEER_PREFIX } from "@shared/threadRefs";
+import type { DashboardReply } from "@shared/dashboard";
 import type { ScheduledInput } from "@shared/types";
 import { isNimisNote, NIMIS_NOTE, watchNoteLines } from "@shared/watchNote";
 import { parseNotice, type Notice } from "./parseNotice";
@@ -15,6 +16,8 @@ export interface InputOrigin {
   scheduled?: ScheduledInput;
   fromNimis?: true;
   delegatedBy?: string;
+  /** The answers it carries that the user gave on question cards. */
+  dashboardAnswers?: DashboardReply[];
   restored?: true;
   /** From an imported session, so nothing in it is taken for Nimis's or another thread's. */
   imported?: true;
@@ -30,6 +33,7 @@ export type InputDisplay =
 export function describeInput(input: InputOrigin): InputDisplay | null {
   const restored = input.restored ? { kind: "restored" as const, heading: "Restored message", body: input.text } : null;
   if (input.fromUser || input.directEdit || input.imported) return restored;
+  if (input.dashboardAnswers?.length) return { kind: "notice", ...answersNotice(input.dashboardAnswers) };
   const sent = parseSenderNote(input.text);
   const body = sent?.text ?? input.text;
   if (input.scheduled) {
@@ -51,6 +55,14 @@ export function describeInput(input: InputOrigin): InputDisplay | null {
   // and parseNotice takes only an exact note, so an edited one stays the bubble it was.
   const notice = parseNotice(input.text) ?? joinedNotices(input.text) ?? (input.fromNimis ? nimisNote(input.text) : null);
   return notice ? { kind: "notice", ...notice } : restored;
+}
+
+/** What the user said on question cards. The rest of the message, under Details, is for the agent. */
+export function answersNotice(answers: DashboardReply[]): Notice {
+  return {
+    heading: answers.every((a) => a.kind === "chat") ? "Answered in another thread" : answers.length > 1 ? "Your answers" : answers[0]!.kind === "ask-back" ? "Your question back" : "Your answer",
+    rows: answers.map((a) => `${a.question} → ${a.kind === "ask-back" ? "You asked: " : ""}${a.answer}`),
+  };
 }
 
 /** Several PRs' activity in one message (see Backend.sendNimisNote): one card, every PR's rows. */

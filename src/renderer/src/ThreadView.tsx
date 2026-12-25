@@ -2,6 +2,7 @@ import { CLEANUP_QUEUED, NO_PROJECT } from "@shared/types";
 import { useCodexModels } from "./codexModels";
 import { AlarmClock, AlarmClockOff, ArrowRightLeft, Bot, ChevronDown, CircleCheck, Cpu, Ellipsis, FileDiff, GitBranch, GitFork, GitPullRequestArrow, Globe, HardDrive, MessageCircleQuestion, MessageSquare, Pencil, Sparkles, Trash2, TriangleAlert, Undo2 } from "lucide-react";
 import { memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useAsked } from "./dashboardItems";
 import { toast } from "sonner";
 import {
   type ApprovalRequest,
@@ -340,6 +341,7 @@ export const ThreadView = memo(function ThreadView({
   const quotesKey = quotesDraftKey(thread.id);
   const [savedQuotes] = useDraft(quotesKey);
   const quotes = useMemo(() => readQuotes(savedQuotes), [savedQuotes]);
+  const asked = useAsked(thread.id);
   const addQuotes = (added: DiffQuote[]) => drafts.save(quotesKey, { text: saveQuotes([...readQuotes(drafts.get(quotesKey)), ...added]) });
   const removeQuotes = useCallback((sent: DiffQuote[]) => {
     if (sent.length) drafts.save(quotesKey, { text: saveQuotes(withoutQuotes(readQuotes(drafts.get(quotesKey)), sent)) });
@@ -575,6 +577,7 @@ export const ThreadView = memo(function ThreadView({
             onOpenAgent={onOpenAgent}
             agentPanel={panel === "agent" ? agentTargets : null}
             title={thread.title}
+            asked={asked}
             collapseToolCalls={settings?.collapseToolCalls}
             intermediateText={settings?.intermediateText}
             readAloud={!!settings?.readAloud}

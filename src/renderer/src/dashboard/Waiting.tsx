@@ -1,35 +1,41 @@
 import { ChevronRight, CircleAlert, CircleHelp, ShieldAlert } from "lucide-react";
 import { agentName } from "@shared/providers";
 import { toolSummary } from "@shared/tools";
-import { type ReactNode, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { askedBy } from "../askedBy";
+import { type CardItem, isBeingChanged } from "../cardAnswer";
+import type { CardActions } from "../QuestionCard";
 import { QuestionForm } from "../Question";
 import { timeAgoPhrase } from "../time";
-import { useKept } from "./keep";
-import { arrange, GROUP_ABOVE, type NameOf, openQuestion, permissionText, type WaitingItem } from "./model";
-import { Card, Groups, Row, Section } from "./parts";
+import { type NameOf, permissionText, type WaitingItem } from "./model";
+import { Card, Groups, JustOpened, Row, Section } from "./parts";
+import { isOpen, SavedQuestion, useOpenItem } from "./Questions";
 
 /**
- * Waiting for you: threads stopped until the user acts, the longest wait first. A question opens as a
- * card, one at a time, and is answered as it would be in its thread. Permissions and safety checks
- * can't be answered here, so a stray tap never allows anything: they open their thread.
+ * Waiting for you: threads stopped until the user acts, the longest wait first, then questions whose
+ * threads carry on with other work. A question opens as a card, one at a time, and is answered as it
+ * would be in its thread. Permissions and safety checks can't be answered here, so a stray tap never
+ * allows anything: they open their thread.
  */
-export function Waiting({ items, nameOf, onOpen }: {
+export function Waiting({ items, asked, actions, nameOf, onOpen }: {
   items: readonly WaitingItem[];
+  /** From dashboardCards, in the order to list them. */
+  asked: readonly CardItem[];
+  actions: CardActions;
   nameOf: NameOf;
   onOpen: (threadId: string) => void;
 }) {
-  const [picked, setPicked] = useKept<string | null>("waiting:open", null);
-  if (!items.length) return null;
-  const open = openQuestion(picked, items.filter((i) => i.kind === "question"));
-  const { listed, groups } = arrange(items, nameOf, GROUP_ABOVE);
-  const show = (item: WaitingItem) =>
-    item.kind === "question"
-      ? <QuestionRow key={item.id} item={item} project={nameOf(item.thread.projectId)} open={item.id === open} onToggle={() => setPicked(item.id === open ? "" : item.id)} onOpen={onOpen} />
+  const { listed, groups, open, setOpen } = useOpenItem<WaitingItem | CardItem>("waiting", [...items, ...asked], nameOf,
+    (i) => ("kind" in i ? i.kind === "question" : isOpen(i)), (i) => !("kind" in i) && isBeingChanged(i));
+  const count = items.length + asked.length;
+  if (!count) return null;
+  const show = (item: WaitingItem | CardItem) =>
+    !("kind" in item) ? <SavedQuestion key={item.id} item={item} actions={actions} open={item.id === open} onOpen={setOpen} />
+      : item.kind === "question"
+      ? <QuestionRow key={item.id} item={item} project={nameOf(item.thread.projectId)} open={item.id === open} onToggle={() => setOpen(item.id === open ? "" : item.id)} onOpen={onOpen} />
       : <StoppedRow key={item.id} item={item} project={nameOf(item.thread.projectId)} onOpen={onOpen} />;
   return (
-    <Section title="Waiting for you" count={items.length}>
+    <Section title="Waiting for you" count={count}>
       <Card>{listed.map(show)}</Card>
       <Groups id="waiting" groups={groups} open={open} more>{show}</Groups>
     </Section>
@@ -77,19 +83,5 @@ function QuestionRow({ item, project, open, onToggle, onOpen }: {
         <QuestionForm request={request} questions={questions} who={askedBy(request, agentName(thread.provider))} />
       </JustOpened>
     </Row>
-  );
-}
-
-/** Answering a question opens the next in its place, where a double click or tap's second would answer or dismiss it unread. So nothing here can be clicked at first. */
-function JustOpened({ children }: { children: ReactNode }) {
-  const [opened] = useState(() => performance.now());
-  return (
-    <div onClickCapture={(e) => {
-      if (performance.now() - opened > 500) return;
-      e.preventDefault();
-      e.stopPropagation();
-    }}>
-      {children}
-    </div>
   );
 }

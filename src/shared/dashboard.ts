@@ -120,7 +120,7 @@ export type DashboardCloseReason =
   | "chat"
   /** The agent took it back. `note` says why. */
   | "withdrawn"
-  /** The user read an outcome or put away a suggestion or note, or started the suggestion. */
+  /** The user read an outcome, put something away (see dismissDashboardItem), or started a suggestion. */
   | "dismissed" | "started"
   /** Never answered, long after its PR merged or its thread settled. The choice stands as the agent's own, not as approved. */
   | "unreviewed"

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { DashboardLive } from "@shared/dashboardPage";
 import type { ApprovalRequest, PrStatus, Project, TaskCounts, Thread, ThreadLink } from "@shared/types";
-import { arrange, byProject, dashboard, type DashboardInput, needsYou, openQuestion, permissionText, prBlocker, projectSummary } from "./model";
+import { arrange, byProject, dashboard, type DashboardInput, keepAbove, needsYou, permissionText, prBlocker, projectSummary } from "./model";
 import type { ReadyNote } from "./notes";
 
 const project = (id: string, extra: Partial<Project> = {}) => ({ id, name: id, path: `/tmp/${id}`, githubRepo: `acme/${id}`, ...extra }) as Project;
@@ -47,10 +47,23 @@ describe("waiting for you", () => {
     expect([all.waiting, all.ready, all.progress]).toEqual([[], [], []]);
   });
 
-  it("opens the longest waiting question, until the user picks one or closes it", () => {
-    const questions = [{ id: "a" }, { id: "b" }];
-    expect([null, "b", "", "gone"].map((picked) => openQuestion(picked, questions))).toEqual(["a", "b", "", "a"]);
-    expect(openQuestion(null, [])).toBeUndefined();
+  it("says a stopped thread waits for an answer, along with what its PR still needs", () => {
+    const threads = [thread("a", { attentionAt: 1 }), thread("b", { links: [link("acme/web#1", { pr: pr({ checks: "failing" }) })] }), thread("c", { status: "running" })];
+    const { ready, progress } = show({ threads, asking: new Set(["a", "b", "c"]) });
+    expect(ready).toEqual([]);
+    expect(progress.map((p) => p.text)).toEqual(expect.arrayContaining(["Waiting for your answer", expect.stringMatching(/^Waiting for your answer · .*#1 /), "Working"]));
+  });
+
+  it("keeps items above the groups when others come before them, and otherwise leaves the order", () => {
+    const items = [..."abcdefg"].map((id) => ({ id }));
+    const order = (kept: string) => ids(keepAbove(items, [...kept], 5) as never).join("");
+    expect([order("g"), order("eg"), order("e"), order("x"), order("")]).toEqual(["abcdgef", "abcegdf", "abcdefg", "abcdefg", "abcdefg"]);
+  });
+
+  it("still says an assistant was stopped while a question of its waits", () => {
+    const assistant = thread("as", { attentionAt: 1, assistant: true } as unknown as Partial<Thread>);
+    const { ready, progress } = show({ threads: [assistant], live: known([assistant], {}, ["as"]), asking: new Set(["as"]) });
+    expect([ids(ready), progress]).toEqual([["report:as"], []]);
   });
 
   it("lists a conflict Nimis gave up on until the user has seen it, once it isn't being worked on", () => {

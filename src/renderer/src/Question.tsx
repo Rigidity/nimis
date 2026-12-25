@@ -11,6 +11,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { cn } from "@/lib/utils";
+import { type DashboardItem, isQuestion } from "@shared/dashboard";
+import { saveCardDraft } from "./cardAnswer";
+import type { DraftStore } from "./drafts";
 import { showError } from "./errors";
 
 /**
@@ -147,12 +150,30 @@ export function QuestionForm({ request, questions, who = "Claude" }: { request: 
         <Button type="button" size="sm" variant="outline" disabled={sending} onClick={() => void send(() => api.resolveApproval(request.id, false, DISMISSED_MESSAGE))}>
           Dismiss
         </Button>
+        {!owner && !request.agentId && (
+          <Button type="button" size="sm" variant="outline" disabled={sending} title="Keeps this question in the chat and lets the agent carry on" onClick={() => void send(async () => keepForLater(await window.nimis.answerQuestionLater(request.id), questions, choices))}>
+            Answer later
+          </Button>
+        )}
         <Button type="submit" size="sm" disabled={sending || unanswered > 0}>
           Submit
         </Button>
       </div>
     </form>
   );
+}
+
+/** Carries what was picked and written in a form over to the cards its questions became, one for each in order. */
+export function keepForLater(items: DashboardItem[], questions: Question[], choices: ReadonlyMap<string, QuestionChoice>, store?: DraftStore): void {
+  questions.forEach((question, i) => {
+    const item = items[i];
+    const given = choices.get(question.question);
+    if (!given || !item || !isQuestion(item)) return;
+    const note = given.other.trim();
+    // As in the form: with one pick, the user's own text replaces it.
+    const picked = question.multiSelect || !note ? given.picked : [];
+    saveCardDraft(item, { revision: item.revision, picked, note, asking: false }, undefined, store);
+  });
 }
 
 /** One option as a card: its control (a radio button or a checkbox), label and description, all clickable. */

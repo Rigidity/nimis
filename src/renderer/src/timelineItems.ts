@@ -16,6 +16,8 @@ import {
   toolResultImages,
 } from "@shared/types";
 import { type ProviderId, providerLabel } from "@shared/providers";
+import { PUT_OFF } from "@shared/questions";
+import { resultItemId } from "@shared/dashboard";
 import { isAgentTool } from "@shared/tools";
 import { sameDay } from "./time";
 import { inputSummary, type InputOrigin } from "./turnTrigger";
@@ -253,7 +255,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
           items.push({ kind: "user", key, text: event.text, imported: true });
           break;
         }
-        const origin = { ...(event.delegatedBy && { delegatedBy: event.delegatedBy }), ...(event.fromUser && { fromUser: true as const }), ...(event.directEdit && { directEdit: true as const }), ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: true as const }) };
+        const origin = { ...(event.delegatedBy && { delegatedBy: event.delegatedBy }), ...(event.fromUser && { fromUser: true as const }), ...(event.directEdit && { directEdit: true as const }), ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: true as const }), ...(event.dashboardAnswers && { dashboardAnswers: event.dashboardAnswers }) };
         items.push({ kind: "user", key, text: event.text, ...origin, ...(event.sentAt !== undefined && { sentAt: event.sentAt }), ...(restored.has(seq) && { restored: true as const }), ...(event.watchUpdates && { watchUpdates: event.watchUpdates }), ...(event.attachments?.length ? { attachments: event.attachments } : {}) });
         if (event.uuid) awaiting.push({ uuid: event.uuid, input: { text: event.text, ...origin } });
         between = null;
@@ -417,7 +419,8 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         });
         for (const result of event.results) {
           const tool = tools.get(result.toolId);
-          if (tool) tool.result = { text: result.text, images: toolResultImages(result, threadId), isError: result.isError, ...(result.leftOut && { leftOut: { seq } }) };
+          // Claude can only be told that a question was put off by refusing the call.
+          if (tool) tool.result = { text: result.text, images: toolResultImages(result, threadId), isError: result.isError && !result.text.startsWith(PUT_OFF), ...(result.leftOut && { leftOut: { seq } }) };
           const started = agents.get(result.toolId);
           if (!started) continue;
           if (result.subagent?.launched) {
@@ -639,6 +642,41 @@ export function unmountedApprovals(timeline: Timeline, approvals: ApprovalReques
     const mounted = timeline.items.some((item, i) => i >= from && item.kind === "tools" && item.tools.some(t => t.id === id));
     return mounted ? [] : [{ request, who: chain.at(-1) }];
   });
+}
+
+/** The nimis tool an agent records a question with, on either provider. */
+const ASK_TOOL = "mcp__nimis__ask_user";
+
+/** The last call that asked each dashboard item, by the item's id. */
+function askingCalls(timeline: Timeline): Map<string, string> {
+  const calls = new Map<string, string>();
+  for (const { items } of [timeline, ...timeline.agents.values()]) for (const item of items) {
+    if (item.kind !== "tools") continue;
+    for (const tool of item.tools) {
+      const id = tool.name === ASK_TOOL && tool.result ? resultItemId(tool.result.text) : null;
+      if (id) calls.set(id, tool.id);
+    }
+  }
+  return calls;
+}
+
+/**
+ * Where the cards of what was asked go in a chat: under the row with the call that asked, by that call's
+ * id (the outermost sub-agent's, for one that asked). `rest` are those whose call isn't among the rows from
+ * `from` on and that `atEnd` says to show anyway.
+ */
+export function placeAsked<T extends { id: string; toolUseId: string | null }>(timeline: Timeline, asked: readonly T[], from: number, atEnd: (one: T) => boolean): { byCall: Map<string, T[]>; rest: T[] } {
+  const byCall = new Map<string, T[]>();
+  const rest: T[] = [];
+  const mounted = new Set(timeline.items.slice(from).flatMap((item) => (item.kind === "tools" ? item.tools.map((t) => t.id) : [])));
+  const calls = askingCalls(timeline);
+  for (const one of asked) {
+    const by = calls.get(one.id) ?? one.toolUseId;
+    const call = by && (agentChain(timeline, by)[0]?.toolUseId ?? by);
+    if (call && mounted.has(call)) byCall.set(call, [...(byCall.get(call) ?? []), one]);
+    else if (atEnd(one)) rest.push(one);
+  }
+  return { byCall, rest };
 }
 
 /**

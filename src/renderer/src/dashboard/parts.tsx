@@ -1,7 +1,7 @@
 // The dashboard's building blocks: a part with its heading and count, cards of rows, and folds.
 
 import { ChevronRight } from "lucide-react";
-import { type ReactNode, useId, useRef } from "react";
+import { type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { ItemGroup } from "./model";
@@ -78,7 +78,7 @@ export function Row({ icon, title, detail, note, actions, open, onToggle, toggle
   );
 }
 
-/** A line that opens to show more. Whether it's open is kept by `id` while the page is away; `startOpen` is for one never touched. */
+/** A line that opens to show more. Whether it's open is kept by `id` while the page is away; `startOpen` opens one never touched, and one it becomes true for. */
 export function Fold({ id, title, count, summary, heading = "h3", startOpen = false, children }: {
   id: string;
   title: string;
@@ -89,6 +89,11 @@ export function Fold({ id, title, count, summary, heading = "h3", startOpen = fa
   children: ReactNode;
 }) {
   const [open, setOpen] = useKept(`fold:${id}`, startOpen);
+  const before = useRef(startOpen);
+  useLayoutEffect(() => {
+    if (startOpen && !before.current) setOpen(true);
+    before.current = startOpen;
+  });
   const panel = useId();
   const Heading = heading;
   return (
@@ -112,7 +117,7 @@ export function Fold({ id, title, count, summary, heading = "h3", startOpen = fa
 export function Groups<T extends { id: string }>({ id, groups, open, more, summary, children }: {
   id: string;
   groups: readonly ItemGroup<T>[];
-  /** The item that's open: when another item makes the part group, or group anew, its group starts open. */
+  /** The item that's open. Its group opens as it becomes that, and starts open if it's formed around it. */
   open?: string | null;
   /** These follow items already listed above, so their counts say "more". */
   more?: boolean;
@@ -128,5 +133,19 @@ export function Groups<T extends { id: string }>({ id, groups, open, more, summa
         </Fold>
       ))}
     </Card>
+  );
+}
+
+/** Answering a question opens the next in its place, where a double click or tap's second would answer or dismiss it unread. So nothing here can be clicked at first. */
+export function JustOpened({ children }: { children: ReactNode }) {
+  const [opened] = useState(() => performance.now());
+  return (
+    <div onClickCapture={(e) => {
+      if (performance.now() - opened > 500) return;
+      e.preventDefault();
+      e.stopPropagation();
+    }}>
+      {children}
+    </div>
   );
 }

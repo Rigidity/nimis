@@ -1,5 +1,6 @@
 // What the dashboard lists, worked out from what the window already knows: threads, their approvals and
 // their PRs as GitHub last reported them. Agents' notes only go along with their PR, or say it isn't ready.
+// What agents asked or decided comes from dashboardItems.ts instead.
 // Kept free of React so it can be tested; DashboardPage.tsx draws it.
 
 import { prReady } from "@shared/dashboard";
@@ -78,6 +79,8 @@ export interface DashboardInput {
   tasks: Readonly<Record<string, TaskCounts>>;
   /** Null until loaded. Nothing counts as finished or ready until it's known how its thread's turn ended and who reports for it. */
   live: DashboardLive | null;
+  /** Threads with a saved question for the user. Even once their turn ends, they aren't finished. */
+  asking?: ReadonlySet<string>;
   /** What agents wrote about PRs, by prIdentity (see notesByPr). Only one saying a PR isn't ready decides where it's listed. */
   notes?: ReadonlyMap<string, ReadyNote>;
   /** The item whose report is open on the page, which stays listed though it's been read. */
@@ -187,7 +190,7 @@ export function needsYou({ threads, approvals }: { threads: readonly Thread[]; a
 /** Settled and snoozed threads are out of the way, and withheld private ones are never listed. */
 const isListed = (t: Thread) => t.settledAt === null && t.snoozedUntil === null && isOrdinary(t);
 
-export function dashboard({ projects, threads, waiting, tasks, live, notes, reading }: DashboardInput): DashboardModel {
+export function dashboard({ projects, threads, waiting, tasks, live, asking, notes, reading }: DashboardInput): DashboardModel {
   const byId = new Map(threads.map((t) => [t.id, t]));
   /** The thread that tells the user what this one found, unless that's no longer so. Two that watch each other report to nobody. */
   const leadOf = (id: string) => {
@@ -222,10 +225,11 @@ export function dashboard({ projects, threads, waiting, tasks, live, notes, read
     const finished = thread.status === "idle" && !working;
     const lead = leadOf(thread.id);
     const unread = finished && thread.attentionAt !== null;
+    const asked = finished && !thread.assistant && !!asking?.has(thread.id);
     // Any open PR stands for the thread, including one another thread is doing the work on. An assistant only follows
     // PRs, and its replies are conversation: what came of its work it shares (see Outcomes.tsx).
     const cutOff = live?.open[thread.id]?.stopped ?? null;
-    const toRead = finished && !lead && (thread.assistant ? cutOff : !thread.links.some(isOpenPr)) && (unread || reading === `report:${thread.id}`);
+    const toRead = finished && !lead && !asked && (thread.assistant ? cutOff : !thread.links.some(isOpenPr)) && (unread || reading === `report:${thread.id}`);
     // Until it's known how it ended, it's in progress, so a failed refresh hides nothing.
     if (toRead && cutOff !== null) {
       ready.push({ kind: "report", id: `report:${thread.id}`, thread, since: recentActivity(thread), unread, stopped: cutOff });
@@ -237,7 +241,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, notes, read
     if (thread.assistant && !working && thread.status !== "error" && !held.length) continue;
     if (own.length && !blocked.length) continue;
     const refs = blocked.map(({ link, blocker }) => `${shortRef(link.ref, repos.get(thread.projectId) ?? null)} ${blocker}`).join(", ");
-    const [text, tone] = progressText(thread, working, refs, lead, !!cutOff);
+    const [text, tone] = progressText(thread, working, refs, lead, !!cutOff, asked);
     progress.push({ id: `progress:${thread.id}`, thread, text, tone, working, unread, notes: held });
   }
   const place = new Map(projects.map((p, i) => [p.id, i]));
@@ -248,13 +252,14 @@ export function dashboard({ projects, threads, waiting, tasks, live, notes, read
   return { waiting: [...waiting], ready, progress, done: live ? doneItems(threads, live) : [] };
 }
 
-function progressText(thread: Thread, working: boolean, prs: string, lead: Thread | undefined, cutOff: boolean): [string, ProgressItem["tone"]?] {
+function progressText(thread: Thread, working: boolean, prs: string, lead: Thread | undefined, cutOff: boolean, asked: boolean): [string, ProgressItem["tone"]?] {
   if (working) {
     const doing = isSettingUp(thread.status) || thread.status === "running" ? STATUS[thread.status].label : "Working in the background";
     return [prs ? `${doing} · ${prs}` : doing, "info"];
   }
   if (thread.status === "error") return [prs ? `Failed · ${prs}` : "Failed", "destructive"];
   if (thread.status === "awaiting-approval") return [STATUS[thread.status].label, "warning"];
+  if (asked) return [prs ? `Waiting for your answer · ${prs}` : "Waiting for your answer", "warning"];
   if (prs) return [`Stopped · ${prs}`];
   if (cutOff) return ["Stopped before it finished"];
   return [lead ? `Finished, coordinated by ${lead.title}` : "Finished"];
@@ -284,6 +289,10 @@ export const GROUP_ABOVE = 5;
 /** A project's name, told apart from others with the same one. */
 export type NameOf = (projectId: string) => string;
 
+/** Something listed by project: it's about a thread, or a saved question, whose project may be gone. */
+export type InProject = { thread: Thread } | { projectId: string | null };
+const projectOf = (item: InProject) => ("thread" in item ? item.thread.projectId : item.projectId ?? "");
+
 export interface ItemGroup<T> {
   key: string;
   label: string;
@@ -294,10 +303,10 @@ export interface ItemGroup<T> {
  * `items` by project, in the order each project first comes up. Projects with a single item share one
  * group, unless that's all there is.
  */
-export function byProject<T extends { thread: Thread }>(items: readonly T[], nameOf: NameOf): ItemGroup<T>[] {
+export function byProject<T extends InProject>(items: readonly T[], nameOf: NameOf): ItemGroup<T>[] {
   const groups = new Map<string, ItemGroup<T>>();
   for (const item of items) {
-    const key = item.thread.projectId;
+    const key = projectOf(item);
     const group = groups.get(key) ?? { key, label: nameOf(key), items: [] };
     group.items.push(item);
     groups.set(key, group);
@@ -309,11 +318,18 @@ export function byProject<T extends { thread: Thread }>(items: readonly T[], nam
 }
 
 /** A part's items as listed and, past GROUP_ABOVE, by project. `lead` of them stay above the groups. */
-export function arrange<T extends { thread: Thread }>(items: readonly T[], nameOf: NameOf, lead = 0): { listed: readonly T[]; groups: ItemGroup<T>[] } {
+export function arrange<T extends InProject>(items: readonly T[], nameOf: NameOf, lead = 0): { listed: readonly T[]; groups: ItemGroup<T>[] } {
   if (items.length <= GROUP_ABOVE) return { listed: items, groups: [] };
   const groups = byProject(items.slice(lead), nameOf);
   // Groups of one would only hide what they hold.
   return groups.every((g) => g.items.length === 1) ? { listed: items, groups: [] } : { listed: items.slice(0, lead), groups };
+}
+
+/** `items` in their order, but with those that `ids` names among the first `lead`, however many others come before them. */
+export function keepAbove<T extends { id: string }>(items: readonly T[], ids: readonly string[], lead: number): readonly T[] {
+  let room = lead - items.filter((i) => ids.includes(i.id)).length;
+  const first = items.filter((i) => ids.includes(i.id) || room-- > 0);
+  return [...first, ...items.filter((i) => !first.includes(i))];
 }
 
 /** "web 4 · api 3 · docs 3 · 4 more in 3 projects". */
@@ -326,11 +342,6 @@ export function projectSummary(items: readonly { thread: Thread }[], nameOf: Nam
   const parts = shown.map(([id, n]) => `${nameOf(id)} ${n}`);
   if (rest.length) parts.push(`${rest.reduce((n, [, c]) => n + c, 0)} more in ${count(rest.length, "project")}`);
   return parts.join(" · ");
-}
-
-/** The question whose card is open: the user's `picked` one while it's there ("" is none), else the longest waiting, so answering one opens the next. */
-export function openQuestion(picked: string | null, questions: readonly { id: string }[]): string | undefined {
-  return picked === "" || questions.some((q) => q.id === picked) ? picked! : questions[0]?.id;
 }
 
 /** What a permission request is for, after the thread's title: "wants to run a command". */

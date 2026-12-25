@@ -135,12 +135,14 @@ export class Dashboard {
 
   /**
    * Puts away an outcome, suggestion or note. A question needs an answer, or its agent to withdraw it. One
-   * being changed can go once its thread stopped without confirming that, or can't be told.
+   * being changed can go once its thread stopped without confirming that, and an answer can if it wasn't sent.
    */
   dismiss(id: string): void {
     const item = this.store.dashboard.get(id);
-    if (!item || item.state === "closed") return;
-    if (item.body.kind === "question" && !(item.state === "changing" && (item.unconfirmed || item.answer?.delivery === "unsent"))) throw new Error("Answer this question, or put it on hold.");
+    if (!item) return;
+    const unsent = item.answer?.delivery === "unsent";
+    if (item.state === "closed" && !unsent) return;
+    if (item.body.kind === "question" && item.state !== "closed" && !(item.state === "changing" && (item.unconfirmed || unsent))) throw new Error("Answer this question, or put it on hold.");
     this.store.dashboard.close(id, "dismissed", this.host.now());
     this.changed();
   }
@@ -218,6 +220,7 @@ export class Dashboard {
     if (!item || item.answer?.id !== answerId) throw new Error("That answer no longer stands.");
     this.checkCurrent(item);
     if (answer.delivery === "unsent") {
+      this.store.dashboard.takeOut(item.id);
       this.deliver(answer);
       this.changed();
     }
@@ -242,6 +245,7 @@ export class Dashboard {
       // Its title says what was asked, which linked desktops aren't shown while any thread is hidden.
       const thread = await this.host.createThread(project, answersMessage([this.told(item, answer, "it's gone")]), item.body.question, [this.reply(item, answer)],
         this.store.hasHiddenThreads());
+      dashboard.takeOut(id);
       return thread;
     } catch (err) {
       if (dashboard.getAnswer(answer.id)?.delivery === "sent") dashboard.setDelivery([answer.id], "unsent", { problem: "The new thread couldn't start." });
