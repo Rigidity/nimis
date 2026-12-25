@@ -3,7 +3,7 @@ import type { IssueSummary } from "@shared/issues";
 import type { BranchPr } from "@shared/types";
 import { demoIssues } from "./demoIssues";
 import type { IssuesQuery } from "../main/githubIssues";
-import type { ActivityAnswer, ActivityItem, ActivityQuery, BranchStatus, GitHub, GitHubAnswer, GitHubItem, GitHubQuery, NewPr } from "../main/github";
+import type { ActivityAnswer, ActivityItem, ActivityQuery, BranchStatus, CommitChecks, GitHub, GitHubAnswer, GitHubItem, GitHubQuery, NewPr } from "../main/github";
 
 /** An issue or PR in the fake GitHub; a PR may have a head branch, and checks and reviews. */
 export interface FakeItem extends Omit<GitHubItem, "pr"> {
@@ -105,8 +105,23 @@ export class FakeGitHub implements GitHub {
     for (const head of q.heads) {
       answer.heads[head] = [...items.values()].filter((i) => i.head === head).reverse().map(plain);
     }
+    for (const expression of q.commits ?? []) (answer.commits ??= {})[expression] = structuredClone(this.checksAt(q.repo, expression));
     if (this.hold) await this.hold;
     return answer;
+  }
+
+  private commits = new Map<string, CommitChecks | null>();
+
+  /** Sets the commit a branch ("refs/heads/main") or SHA names and its checks, or null for one that's gone. */
+  setChecks(repo: string, expression: string, checks: CommitChecks | null): void {
+    this.commits.set(`${repo.toLowerCase()} ${expression}`, structuredClone(checks));
+  }
+
+  private checksAt(repo: string, expression: string): CommitChecks | null {
+    const set = this.commits.get(`${repo.toLowerCase()} ${expression}`);
+    const main = this.getBranch(repo);
+    if (set !== undefined || !main || expression !== `refs/heads/${main.branch}`) return set ?? null;
+    return { oid: main.oid, checks: main.checks, failed: main.failed.map((c) => c.name), cancelled: [], running: main.running };
   }
 
   async activity(q: ActivityQuery, signal: AbortSignal): Promise<ActivityAnswer> {

@@ -168,7 +168,7 @@ export function renderPrompts(): string {
   const sessions = section("Sessions");
   sessions.push(entry("Sender suffix", "shared/threadRefs", withSenderNote("<message>", "<sender>")));
   sessions.push(entry("Manual handoff", "shared/notices", handoffOutNote("<model>"), handoffInNote([]),
-    handoffInNote([{ id: "<id>", title: "<title>", project: "<project>", status: "<status>" }])));
+    handoffInNote([{ id: "<id>", title: "<title>", project: "<project>", status: "<status>" }], false, ["owner/repo@main"])));
   sessions.push(entry("Rotation and compaction", "main/rotation",
     continueConversation(handoffSeed(75, "<recent>", "<earlier>"), [], "<message>", true), handoffSeed(75, ""), compactionSeed("<history>")));
   const moved = { cwd: "<folder>", branch: "<branch>" };

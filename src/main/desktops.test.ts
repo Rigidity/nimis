@@ -1578,6 +1578,20 @@ for (const role of ["assistant", "ordinary"])
     await waitFor(() => b.statusOf(worker.id) === "idle", "more news done");
     await x.poll();
     await waitFor(() => news().length === 4, "news of the third turn");
+    // So is one on checks the worker asked about, which can't loop.
+    const line = "Checks failed on o/r@main at abc.";
+    b.backend["watchDelivery"].deliverWatchNews(worker.id, [{ checks: true, event: "finished", source: "checks:o/r@main", key: line, line, urgent: true }]);
+    await waitFor(() => b.backend.getEvents(worker.id).some((e) => e.event.kind === "user" && e.event.text.includes(line)), "checks");
+    await waitFor(() => b.statusOf(worker.id) === "idle", "checks turn done");
+    await x.poll();
+    await waitFor(() => news().length === 5, "news of the turn on checks");
+    // Also when other news came with it.
+    b.backend["watchDelivery"].deliverWatchNews(worker.id, [{ event: "finished", source: "x", key: "x", line: "Watched thread x on Mini finished.", urgent: false }, { checks: true, event: "finished", source: "checks:o/r@main", key: line, line, urgent: true }]);
+    await waitFor(() => b.backend.getEvents(worker.id).filter((e) => e.event.kind === "user" && e.event.text.includes(line)).length === 2, "mixed news");
+    await waitFor(() => b.statusOf(worker.id) === "idle", "mixed turn done");
+    await x.poll();
+    await waitFor(() => news().length === 6, "news of the mixed turn");
+    expect(await call("watch_thread", { threadId: worker.id, checks: "o/r@main" })).toMatchObject({ error: true, text: expect.stringMatching(/checks alone/) });
 
     // Watches survive a restart of the watching desktop.
     const restarted = new Desktops(a.backend, a.store);

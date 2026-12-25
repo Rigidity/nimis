@@ -172,7 +172,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **B40** Verify required checks live.
 
-**B41** Use these watches for CI before and after merge.
+**B41** Use these watches for CI before and after merge, with watch_thread's checks for the merged branch and never a background command.
 
 **B42** Report unavailable status.
 
@@ -316,7 +316,8 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > Recheck the threads, resume unfinished work and report progress.
 
 > From Nimis: this is a new session for you; the last one's conversation isn't carried over. Consult notes/ as needed. Current Assistant Memory restrictions override any request to read or update files. Skip the folder if memory is unavailable. Check your checklist (list_checklist) to pick up where it left off. Start in normal mode. Follow the user’s current instructions. Threads you're watching:\
-> \- "\<title\>" (\<id\>) in \<project\>: \<status\>
+> \- "\<title\>" (\<id\>) in \<project\>: \<status\>\
+> Checks you're watching: owner/repo@main.
 >
 > Recheck the threads, resume unfinished work and report progress.
 
@@ -332,7 +333,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > \<recent\>\
 > End of recent conversation.\
 > Consult notes/ as needed. Current Assistant Memory restrictions override any request to read or update files. Skip the folder if memory is unavailable.\
-> Watched threads: \[\]
+> Watching: \[\]
 >
 > Incoming message:\
 > \<message\>
@@ -1067,6 +1068,31 @@ const divider = this.store.getThread(fork.threadId)
 
 ~~~~ts
 this.store.noteAfterCompaction(id, seq, compactionSeed(history), carried);
+~~~~
+
+### Watched checks
+
+[`src/main/checkWatches.ts`](src/main/checkWatches.ts)
+
+~~~~ts
+function report(watch: CheckWatch, how: Outcome, commit?: CommitChecks | null): string {
+  const place = label(watch) + (isCommit(watch) ? "" : ` at ${watch.head}`);
+  const names = (list: string[]) => list.slice(0, MAX_NAMES).map((name) => JSON.stringify(truncate(name.replace(/\s+/g, " ").trim(), 80))).join(", ")
+    + (list.length > MAX_NAMES ? ` and ${list.length - MAX_NAMES} more` : "");
+  const failed = commit?.failed.length ? ` Failed: ${names(commit.failed)}.` : "";
+  const cancelled = commit?.cancelled.length ? ` Cancelled: ${names(commit.cancelled)}.` : "";
+  const more = commit?.more ? " Nimis read only the first 100 checks, so others may have failed or still be running." : "";
+  const moved = watch.first ? ` The branch has moved on from ${watch.first}.` : "";
+  const said = {
+    passed: `Checks passed on ${place}.`,
+    failed: `Checks failed on ${place}.${failed}${cancelled}${more}`,
+    cancelled: `Checks on ${place} were cancelled, not failed.${cancelled}${isCommit(watch) ? " A newer push often does that." : ""}`,
+    gone: `${label(watch)} is gone from GitHub, last seen at ${watch.head}.`,
+    missing: `No checks appeared on ${place} within 15 minutes.`,
+    unfinished: `Nimis didn't see the checks on ${place} finish in 3 hours of watching.${commit ? "" : " GitHub couldn't be reached at the last look."}${failed}${more}`,
+  }[how];
+  return `${said}${moved} No longer watching.`;
+}
 ~~~~
 
 ### Claude subagent delivery restriction
@@ -2067,9 +2093,10 @@ Wake one thread now, on this or a paired desktop. Requires an awake main agent o
 
 ### unwatch_thread
 
-Stops watching a thread (see watch_thread).
+Stops watching a thread or checks (see watch_thread).
 
 - `threadId` — The thread's id, from list_threads or current_thread.
+- `checks` — As given to watch_thread.
 
 ### update_schedule
 
@@ -2111,10 +2138,11 @@ Ring this computer now until acknowledged, with optional ntfy backup. Requires a
 
 ### watch_thread
 
-Replace watched events. Paired desktops' threads are checked every few seconds while online. Paid follow-up needs both desktops online. News batches after your turn. Snooze holds updates until rechecked. Settlement pauses watches until reopen for future events. No circular watches.
+Replace a thread's watched events, or watch a branch's or commit's checks. Paired desktops' threads are checked every few seconds while online. Paid follow-up needs both desktops online. News batches after your turn. Snooze holds updates until rechecked. Settlement pauses watches until reopen for future events. No circular watches.
 
 - `threadId` — The thread's id, from list_threads or current_thread.
 - `events` — Replacement events: "finished" (it finished its turn (and any background work, except a command still running minutes later), with a short preview (get_thread for the report)), "failed" (its turn failed), "stopped" (its turn was stopped partway (by the user or another thread)), "needs-input" (it waits for a tool approval or an answer to a question), "pr-ci" (CI settled on a linked PR head or its outcome changed (rollup only, never proof of required checks)), "pr-review" (a linked PR's review decision changed or unresolved thread count increased or cleared), "pr" (a PR it's implementing was merged or closed, started to conflict, or delegated follow-up stalled).
+- `checks` — Instead of a thread, a branch or commit SHA, such as main after a merge, or owner/repo@either. Sends one update when its checks settle, never appear or run past 3 hours. Follows a branch to newer heads.
 - `verbosePr` — Limit selected pr-ci and pr-review reports to one linked owner/repo#number. Preserve existing choices when replacing watches.
 - `maxTurns` — Paid turn budget for a new followPr assignment. Replacing a watch does not refill it.
 - `followPr` — Delegate up to maxTurns (default three) paid CI/review turns to your implementing child for one assigned open linked owner/repo#number. Conflicts run separately. Requires finished, failed, stopped, needs-input and pr. Omit to revoke. Survives restart with its remaining budget. New instructions cancel it. Verify each revision independently.

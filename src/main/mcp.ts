@@ -503,17 +503,25 @@ const TOOLS = {
 
   watch_thread: def({
     description:
-      "Replace watched events. Paired desktops' threads are checked every few seconds while online. Paid follow-up needs both desktops online. News batches after your turn. Snooze holds updates until rechecked. Settlement pauses watches until reopen for future events. No circular watches.",
+      "Replace a thread's watched events, or watch a branch's or commit's checks. Paired desktops' threads are checked every few seconds while online. Paid follow-up needs both desktops online. News batches after your turn. Snooze holds updates until rechecked. Settlement pauses watches until reopen for future events. No circular watches.",
     shape: {
-      threadId: threadIdArg,
-      events: watchEvents.min(1).describe(`Replacement events: ${watchKinds}.`),
+      threadId: threadIdArg.optional(),
+      events: watchEvents.min(1).optional().describe(`Replacement events: ${watchKinds}.`),
+      checks: z.string().optional().describe('Instead of a thread, a branch or commit SHA, such as main after a merge, or owner/repo@either. Sends one update when its checks settle, never appear or run past 3 hours. Follows a branch to newer heads.'),
       verbosePr: z.string().optional().describe("Limit selected pr-ci and pr-review reports to one linked owner/repo#number. Preserve existing choices when replacing watches."),
       maxTurns: z.number().int().positive().optional().describe("Paid turn budget for a new followPr assignment. Replacing a watch does not refill it."),
       followPr: z.string().optional().describe("Delegate up to maxTurns (default three) paid CI/review turns to your implementing child for one assigned open linked owner/repo#number. Conflicts run separately. Requires finished, failed, stopped, needs-input and pr. Omit to revoke. Survives restart with its remaining budget. New instructions cancel it. Verify each revision independently."),
       continueOnPass: z.boolean().optional().describe("With followPr only, wake once on passing CI when an assigned step depends on it."),
       userRequested: userAsked("With followPr, follows another thread's implementing worker, taking over any follow-up its parent had."),
     },
-    run: async ({ backend, self, call }, args) => {
+    run: async ({ backend, self, call }, { checks, ...rest }) => {
+      if (checks !== undefined) {
+        if (Object.values(rest).some((value) => value !== undefined)) throw new Error("Give checks alone.");
+        return backend.checkWatches.watch(self, checks, call.signal);
+      }
+      const { threadId, events: wanted } = rest;
+      if (!threadId || !wanted) throw new Error("Give threadId and events, or checks.");
+      const args = { ...rest, threadId, events: wanted };
       if (args.maxTurns !== undefined && !args.followPr) throw new Error("Choose followPr first.");
       const paired = backend.desktops.pairedTarget(args.threadId);
       if (paired) {
@@ -531,14 +539,16 @@ const TOOLS = {
   }),
 
   unwatch_thread: def({
-    description: "Stops watching a thread (see watch_thread).",
-    shape: { threadId: threadIdArg },
-    run: ({ backend, self }, args) => {
-      if (!backend.getThread(args.threadId)) {
-        if (backend.desktops.unwatchPaired(self, args.threadId)) return "No longer watching it.";
-        if (backend.desktops.pairedThreads().some(({ thread }) => thread.id === args.threadId)) return "You weren't watching it.";
+    description: "Stops watching a thread or checks (see watch_thread).",
+    shape: { threadId: threadIdArg.optional(), checks: z.string().optional().describe("As given to watch_thread.") },
+    run: async ({ backend, self }, { threadId, checks }) => {
+      if (checks !== undefined && !threadId) return await backend.checkWatches.unwatch(self, checks) ? "No longer watching those checks." : "You weren't watching those checks, or their update is already on its way.";
+      if (!threadId || checks !== undefined) throw new Error("Give threadId or checks.");
+      if (!backend.getThread(threadId)) {
+        if (backend.desktops.unwatchPaired(self, threadId)) return "No longer watching it.";
+        if (backend.desktops.pairedThreads().some(({ thread }) => thread.id === threadId)) return "You weren't watching it.";
       }
-      const target = mustThread(backend, args.threadId);
+      const target = mustThread(backend, threadId);
       return backend.unwatchThread(self, target.id) ? "No longer watching it." : "You weren't watching it.";
     },
   }),
@@ -1205,11 +1215,12 @@ function waitingFor(backend: Backend, threadId: string, self: string) {
   return all.length ? { waitingFor: all } : {};
 }
 
-/** The threads a thread watches and is watched by (see watch_thread), with what for, where there are any. */
+/** The threads and checks a thread watches, and the threads it is watched by (see watch_thread), where there are any. */
 function watchDetails(backend: Backend, threadId: string) {
   const { watching, watchedBy } = backend.watchesOf(threadId, true);
   const paired = backend.desktops.pairedWatching(threadId);
-  return { ...(watching.length ? { watching } : {}), ...(paired.length ? { watchingPaired: paired } : {}), ...(watchedBy.length ? { watchedBy } : {}) };
+  const checks = backend.getThread(threadId)?.settledAt === null ? backend.checkWatches.list(threadId) : [];
+  return { ...(watching.length ? { watching } : {}), ...(checks.length ? { watchingChecks: checks } : {}), ...(paired.length ? { watchingPaired: paired } : {}), ...(watchedBy.length ? { watchedBy } : {}) };
 }
 
 /**
