@@ -310,7 +310,8 @@ export class CodexRunner implements AgentRunner {
 
   async composerCommands() {
     if (!this.conn || !this.threadId) return [];
-    const result = await this.conn.request("skills/list", { cwds: [this.thread.cwd] });
+    // Closing an idle session on leaving Plan must not wait indefinitely for optional commands.
+    const result = await this.conn.request("skills/list", { cwds: [this.thread.cwd] }, undefined, 5_000);
     if (!isObj(result) || !Array.isArray(result.data)) return [];
     return result.data.flatMap(entry => {
       if (!isObj(entry) || !Array.isArray(entry.skills)) return [];

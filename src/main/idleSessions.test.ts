@@ -219,7 +219,12 @@ describe("a thread whose idle session is closed", () => {
     await waitFor(() => server.count("turn/start") === 1, "Plan turn");
     server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn", status: "completed" } });
     await waitFor(() => t.statusOf(id) === "idle", "its end");
-    await t.backend.setPermissionMode(id, "auto");
+    server.handle("skills/list", () => new Promise(() => {}));
+    vi.useFakeTimers();
+    const change = t.backend.setPermissionMode(id, "auto");
+    await vi.advanceTimersByTimeAsync(5_000);
+    await change;
+    vi.useRealTimers();
     expect(server.closed).toBe(!shell);
     expect(t.thread(id)).toMatchObject({ sessionId: "codex-thread", permissionMode: "auto" });
   });

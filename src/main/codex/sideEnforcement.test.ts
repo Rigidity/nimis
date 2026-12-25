@@ -119,7 +119,7 @@ it.skipIf(process.platform !== "darwin" || !installedCodex("plan"))("keeps saved
   vi.stubEnv("CODEX_HOME", home);
   onTestFinished(() => void vi.unstubAllEnvs());
   await t.backend.updateSettings({ providers: ["claude", "codex"] });
-  const checks = ["cat README.md", "/bin/test -w .git", "/bin/test -w .codex"];
+  const checks = ["cat README.md", "/bin/test -w .git", "/bin/test -w .codex", "/bin/test -w ."];
   commands.push(...checks);
   const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "inspect", workspace: "local", provider: "codex", model: MODEL, permissionMode: "plan" });
   for (const [turn, mode] of (["plan", "auto", "plan"] as const).entries()) {
@@ -130,10 +130,10 @@ it.skipIf(process.platform !== "darwin" || !installedCodex("plan"))("keeps saved
     }
     await waitFor(() => t.statusOf(id) === "idle", mode + " turn", 30_000);
     expect(commands).toEqual([]);
-    expect(requests).toHaveLength(4);
+    expect(requests).toHaveLength(1 + checks.length);
     const results = requests.slice(1).map(body => JSON.parse(JSON.parse(body).input.at(-1).output.at(-1).text));
     const expected = mode === "plan" ? 1 : 0;
-    expect(results).toMatchObject([{ exit_code: 0, output: "hi\n" }, { exit_code: expected }, { exit_code: expected }]);
+    expect(results).toMatchObject([{ exit_code: 0, output: "hi\n" }, { exit_code: expected }, { exit_code: expected }, { exit_code: expected }]);
     requests.length = 0;
   }
   expect(t.runnerThreads).toHaveLength(2);
