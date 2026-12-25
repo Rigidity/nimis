@@ -11,7 +11,7 @@ Commands, layout and tooling for working on Nimis itself.
 | `npm test` | Run the Vitest suite, outside CI with at most 4 workers at low priority. Add file paths to run only those, e.g. `-- src/main/db.test.ts`. `VITEST_MAX_WORKERS` overrides the limit, so leave it unset. Each run keeps its temporary files in one `nimis-run-<pid>-*` folder and deletes it at the end. If a run is killed, a later run deletes its folder after an hour. |
 | `node --test test/mac*.test.mjs` | Exercise macOS signing, replacement and rollback in temporary directories with mocked launches. |
 | `NIMIS_TEST_PACKAGE=1 npm test -- src/test/packagedMac.test.ts` | Package the last commit as a Mac app in a temporary folder, start it with its own profile and quit it. It opens a window, so it's skipped unless asked for. CI's macOS job always runs it. |
-| `node --test test/linux*.test.mjs` | Exercise the Linux package's checksum, replacement and recovery in temporary directories. CI also installs, updates and rolls back a real AppImage. |
+| `node --test test/linux*.test.mjs` | Exercise the Linux package's checksum, replacement and recovery in temporary directories. CI also installs, updates and rolls back a real AppImage on `main` and on PRs that change packaging (see [the workflow](../.github/workflows/linux-package.yml)). |
 | `npm run package:linux` | Build the AppImage and its checksum in `dist/linux/app` without installing it. |
 | `npm run package:mac` | Build and sign `dist/mac/Nimis.app` without installing it. |
 | `npm run build` | Build the desktop app into `out/`. |

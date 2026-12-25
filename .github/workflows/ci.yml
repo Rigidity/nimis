@@ -8,12 +8,15 @@ on:
 permissions:
   contents: read
 
+# A new push to a PR replaces its run. On main the run in progress finishes, as only it tests everything on
+# macOS, and the newest push waits for it.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
-    concurrency:
-      group: ci-build-${{ github.event.pull_request.number || github.ref }}
-      cancel-in-progress: true
-    name: Typecheck and production build
+    name: Typecheck, build and Electron smoke on Linux
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -24,18 +27,53 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - name: Create disposable home
+        run: echo "HOME=$(mktemp -d)" >> "$GITHUB_ENV"
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run typecheck
       - run: npm run build
+      - name: Download Electron
+        run: node node_modules/electron/install.js
+      # Ubuntu 24.04 restricts unprivileged user namespaces; set up as docs/linux.md says.
+      - name: Allow Electron's sandbox
+        run: |
+          sudo cp scripts/linux/nimis-electron.apparmor /etc/apparmor.d/nimis-electron
+          sudo apparmor_parser -r /etc/apparmor.d/nimis-electron
+      - name: Launch, relaunch through the slot launcher, and quit
+        run: xvfb-run -a node_modules/.bin/tsx test/linux-smoke.ts
 
-  test:
-    concurrency:
-      group: ci-test-${{ github.event.pull_request.number || github.ref }}
-      cancel-in-progress: true
-    # Includes the Darwin-only utility process test and all legacy DB upgrades.
-    name: Vitest and macOS smoke
+  # Every test, including all legacy DB upgrades.
+  linux:
+    name: Vitest on Linux (${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/4, 2/4, 3/4, 4/4]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Create disposable home
+        run: echo "HOME=$(mktemp -d)" >> "$GITHUB_ENV"
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test -- --shard=${{ matrix.shard }}
+
+  # GitHub runs few macOS jobs at once and they're slower, so a PR runs only the tests that depend on the
+  # platform there. main runs them all.
+  macos:
+    name: Vitest and update smoke on macOS (${{ matrix.tests }})
     runs-on: macos-15
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        tests: ${{ fromJSON(github.event_name == 'pull_request' && '["platform-specific"]' || '["1/3", "2/3", "3/3"]') }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -51,76 +89,10 @@ jobs:
         run: node --test test/mac-update.test.mjs test/mac-signing.test.mjs
       # The app postinstall signs and registers Electron on macOS.
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: npm test
-
-  linux:
-    concurrency:
-      group: ci-linux-${{ github.event.pull_request.number || github.ref }}
-      cancel-in-progress: true
-    # Advisory: not a required check yet. See docs/linux.md.
-    name: Vitest and Electron smoke on Linux
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - name: Create disposable home
-        run: echo "HOME=$(mktemp -d)" >> "$GITHUB_ENV"
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-      # The smoke below still runs when a test fails.
-      - run: npm test
-      - name: Download Electron
-        if: ${{ !cancelled() }}
-        run: node node_modules/electron/install.js
-      # Ubuntu 24.04 restricts unprivileged user namespaces; set up as docs/linux.md says.
-      - name: Allow Electron's sandbox
-        if: ${{ !cancelled() }}
-        run: |
-          sudo cp scripts/linux/nimis-electron.apparmor /etc/apparmor.d/nimis-electron
-          sudo apparmor_parser -r /etc/apparmor.d/nimis-electron
-      - name: Build
-        if: ${{ !cancelled() }}
-        run: npm run build
-      - name: Launch, relaunch through the slot launcher, and quit
-        if: ${{ !cancelled() }}
-        run: xvfb-run -a node_modules/.bin/tsx test/linux-smoke.ts
-
-  linux-package:
-    concurrency:
-      group: ci-linux-package-${{ github.event.pull_request.number || github.ref }}
-      cancel-in-progress: true
-    # Advisory, like the job above. Nothing it builds is uploaded.
-    name: Install, update and roll back the Linux package
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24
-          package-manager-cache: false
-      # What a Mint desktop already has.
-      - run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends desktop-file-utils fuse3 libglib2.0-bin x11-utils
-      - name: Test the updater
-        run: node --test test/linux-update.test.mjs
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: node node_modules/electron/install.js
-      # Updates come from a local copy of this checkout, never from GitHub.
-      - name: Use a local remote
-        run: |
-          git clone --quiet --bare . "$RUNNER_TEMP/origin.git"
-          git remote set-url origin "$RUNNER_TEMP/origin.git"
-      - run: npm run install:linux
-      - name: Start, update and roll back
-        run: xvfb-run -a node_modules/.bin/tsx test/linux-package.ts
-      - name: Launch log
-        if: ${{ failure() }}
-        run: cat ~/.nimis/app/launch.log
+      # Test files that mention the platform, and git's, which meet a case-insensitive disk.
+      - name: Run platform-specific tests
+        if: github.event_name == 'pull_request'
+        run: npm test -- src/main/git.test.ts $(grep -rlE 'process\.platform|darwin|guardsTellCaseApart|sideCodex' src --include='*.test.ts')
+      - name: Run a third of all tests
+        if: github.event_name != 'pull_request'
+        run: npm test -- --shard=${{ matrix.tests }}
