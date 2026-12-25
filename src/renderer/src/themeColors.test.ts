@@ -186,6 +186,17 @@ it.each(["light", "dark"] as const)("built-in text reads on every surface: %s", 
   expect(contrast(colors["primary-foreground"], colors["primary-fill"])).toBeGreaterThanOrEqual(TEXT_CONTRAST);
 });
 
+// Links and quieter text too, since a reply's callout holds whatever Markdown does. Themes check theirs (TINTS.notice).
+it.each(["light", "dark"] as const)("built-in text reads in a reply's callouts: %s", (mode) => {
+  const colors = builtIn(mode);
+  const drawn = [...sources.find(({ file }) => file === "Callout.tsx")!.text.matchAll(/bg-([a-z]+)\/(\d+)", title: "text-([a-z]+)"/g)];
+  expect(drawn).toHaveLength(5);
+  for (const [, tint, percent, title] of drawn) for (const text of [title, "foreground", "muted-foreground", "primary"]) {
+    const box = mix(colors[`${tint}-fill`], colors.background, Number(percent) / 100);
+    expect(contrast(colors[text], box), `${text} on ${tint}`).toBeGreaterThanOrEqual(TEXT_CONTRAST);
+  }
+});
+
 describe("the built-in Light", () => {
   const colors = builtIn("light");
   const reads = (what: string, text: Hex, under: Hex) => expect(contrast(text, under), what).toBeGreaterThanOrEqual(TEXT_CONTRAST);

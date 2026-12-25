@@ -183,6 +183,14 @@ Going back to a version that had private threads shows the unanswered ones there
 
 Select the sidebar button at the top left (by the window controls on a Mac, beside the sidebar elsewhere), or press ⌘B (Ctrl+B on Linux), to hide the sidebar and give its space to the conversation. The same button and shortcut bring it back at the width it had. Each window's device remembers this for itself. While the sidebar is hidden, the [dashboard](dashboard.md) button in the top bar still counts what waits for you on this computer, and a dot on the button means something is waiting on a linked device. On a phone the sidebar already has a screen of its own, so there's no button.
 
+## Callouts and code in replies
+
+Replies show GitHub's five callouts, `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` and `[!CAUTION]`, as colored boxes. As on GitHub, the marker starts a quote and has the line to itself. Read aloud says the callout's name.
+
+Code blocks are highlighted by the language named after the opening fence, in your theme's code colors. A block with no language or one Nimis doesn't know stays plain, as does one over 50,000 characters.
+
+Both look the same on your phone, in threads on [linked desktops](linked-devices.md) and in previewed Markdown files. Mermaid diagrams and math show as their source.
+
 ## Images in replies
 
 A reply shows an image file from this computer when the agent writes it as Markdown with its path, such as `![Before and after](/tmp/compare.png)`. Any path your account can read works, including hidden folders, `~/Library`, temporary folders and external drives. A relative path starts in the thread's own folder. In the path, write a space as `%20`, `#` as `%23` and `?` as `%3F`. One with `..` doesn't work.

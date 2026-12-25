@@ -3,6 +3,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
 import { parseFragment, type DefaultTreeAdapterTypes } from "parse5";
+import { CALLOUT_LABELS, takeCalloutMarker } from "./callouts";
 import { GITHUB_URL_TARGET } from "./links";
 
 /**
@@ -19,7 +20,19 @@ export interface SpeechContext {
 
 /** A reply's markdown as a syntax tree, GitHub's flavour (tables, autolinks), as replies render. */
 export function parseReply(markdown: string): Root {
-  return fromMarkdown(markdown, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
+  const root = fromMarkdown(markdown, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
+  labelCallouts(root);
+  return root;
+}
+
+/** Puts a callout's name above it as a heading, in place of its marker: said aloud, and skipped by headlines. */
+function labelCallouts(node: Nodes): void {
+  if (!("children" in node)) return;
+  if (node.type === "blockquote" && node.children[0]?.type === "paragraph") {
+    const kind = takeCalloutMarker(node.children[0].children);
+    if (kind) node.children.unshift({ type: "heading", depth: 6, children: [{ type: "text", value: CALLOUT_LABELS[kind] }] });
+  }
+  node.children.forEach(labelCallouts);
 }
 
 /** A reply as speech: the text (see speakableText), cut into the pieces it's spoken in (see speechPieces). */

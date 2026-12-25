@@ -11,6 +11,9 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useAppearance } from "@/appearance";
+import { codeColors } from "@/codeColors";
+import { highlightPlugins } from "@/lib/codeHighlighter";
 import { REHYPE_PLUGINS, REMARK_PLUGINS } from "@/lib/markdownPlugins";
 import { cn } from "@/lib/utils";
 import type { FileUIPart, UIMessage } from "ai";
@@ -314,6 +317,8 @@ export const MessageResponse = memo(
         "size-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
         className
       )}
+      // nimis: code in the theme shown, as in tool output and diffs.
+      plugins={highlightPlugins(codeColors(useAppearance()))}
       rehypePlugins={REHYPE_PLUGINS}
       remarkPlugins={REMARK_PLUGINS}
       {...props}
