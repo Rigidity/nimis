@@ -134,6 +134,8 @@ it("claims nothing before the saved items load, and offers to try again when the
     retries[i]();
     expect(which).toHaveBeenCalledOnce();
   }
+  // What loaded before stays, so its PRs are still listed.
+  expect(page([note({})])).toMatch(/results and suggestions\. Disconnected\..*Ready to look at/s);
   // Whether a PR was marked ready isn't known either.
   expect(page(null)).toContain("#1 couldn&#x27;t check if it&#x27;s marked ready");
   failed = null;

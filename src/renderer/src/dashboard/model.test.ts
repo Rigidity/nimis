@@ -146,6 +146,8 @@ describe("ready PRs", () => {
     expect(ready).toEqual([]);
     expect(progress.map((p) => [p.thread.id, p.text])).toEqual([["a", "Stopped · #1 waiting for Title b, which is snoozed"]]);
     expect(show({ threads: [{ ...snoozed, status: "idle" }] }).ready).toEqual([]);
+    // One that worked on it last doesn't take its place.
+    expect(show({ threads: [thread("a", { links: [link("acme/web#1")] }), { ...snoozed, status: "idle", activityAt: 99 }] }).ready.map((r) => r.thread.id)).toEqual(["a"]);
   });
 
   it("doesn't wait for a settled or withheld thread on the same PR", () => {
@@ -335,6 +337,9 @@ describe("finished work", () => {
     expect(of({ status: "running" })).toEqual([]);
     expect(of({ status: "awaiting-approval" })).toEqual([]);
     expect(of({}, new Map(), { lead: agent })).toEqual([]);
+    // Any of several.
+    const both = [thread("idle"), thread("busy", { status: "running" }), thread("w", pull())];
+    for (const heardBy of [["idle", "busy"], ["busy", "idle"]]) expect(show({ threads: both, notes: new Map(), live: known(both, { w: heardBy }) }).ready).toEqual([]);
     // The worker is out of the way, so only the coordinator can say.
     expect(of(pull(), new Map(), {}, { snoozedUntil: 9e15 })).toEqual([["report:lead", "#1 not marked ready"]]);
     // The coordinator is linked to it too, and hasn't been read either.

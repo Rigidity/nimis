@@ -224,10 +224,10 @@ const isListed = (t: Thread) => t.settledAt === null && t.snoozedUntil === null 
 
 export function dashboard({ projects, threads, waiting, tasks, live, asking, notes, reading }: DashboardInput): DashboardModel {
   const byId = new Map(threads.map((t) => [t.id, t]));
-  /** The thread that tells the user what this one found, unless that's no longer so. Two that watch each other report to nobody. */
-  const leadOf = (id: string) => {
-    const leads = (live?.open[id]?.heardBy ?? []).map((lead) => byId.get(lead));
-    return leads.find((lead) => lead && isListed(lead) && !lead.assistantDisabled && !live?.open[lead.id]?.heardBy.includes(id));
+  /** The threads that tell the user what this one found, unless that's no longer so. Two that watch each other report to nobody. */
+  const leadsOf = (id: string) => {
+    const leads = (live?.open[id]?.heardBy ?? []).flatMap((lead) => byId.get(lead) ?? []);
+    return leads.filter((lead) => isListed(lead) && !lead.assistantDisabled && !live?.open[lead.id]?.heardBy.includes(id));
   };
   const repos = new Map(projects.map((p) => [p.id, p.githubRepo ?? null]));
   const open = threads.filter(isListed);
@@ -252,7 +252,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     const working = isWorking(thread, tasks[thread.id]);
     const own = prs.filter((pr) => pr.thread.id === thread.id);
     const finished = thread.status === "idle" && !working;
-    const lead = leadOf(thread.id);
+    const leads = leadsOf(thread.id);
     const unread = finished && thread.attentionAt !== null;
     const asked = finished && !thread.assistant && !!asking?.has(thread.id);
     const blocked = own.filter((pr) => pr.blocker);
@@ -262,8 +262,8 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     // whether it's ready. Until then nothing else would say that there's something to look at. An assistant's
     // replies are conversation: what came of its work it shares (see Outcomes.tsx).
     const forgotten = all.filter((pr) => pr.forgottenBy.includes(thread));
-    // Its coordinator may still mark one, but only while it works.
-    const heard = lead && (!forgotten.length || isBusy(lead, tasks));
+    // A coordinator may still mark one, but only while it works.
+    const heard = forgotten.length ? leads.some((lead) => isBusy(lead, tasks)) : leads.length > 0;
     const cutOff = live?.open[thread.id]?.stopped ?? null;
     const toRead = finished && !heard && !asked && (forgotten.length > 0 || (thread.assistant ? cutOff : !thread.links.some(isOpenPr))) && (unread || reading === `report:${thread.id}`);
     // Until it's known how it ended, it's in progress, so a failed refresh hides nothing.
@@ -275,7 +275,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     // An assistant is always there, so it's only listed while it's doing something, failed, or has a PR of its own that isn't ready.
     if (thread.assistant && !working && thread.status !== "error" && !blocked.length) continue;
     if (own.length && !blocked.length) continue;
-    const [text, tone] = progressText(thread, working, refsOf(blocked), lead, !!cutOff, asked);
+    const [text, tone] = progressText(thread, working, refsOf(blocked), leads[0], !!cutOff, asked);
     progress.push({ id: `progress:${thread.id}`, thread, text, tone, working, unread, notes: held });
   }
   const place = new Map(projects.map((p, i) => [p.id, i]));
