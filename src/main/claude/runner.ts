@@ -22,7 +22,7 @@ import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import type { ImageMediaType } from "../attachments";
 import { outputRead } from "../processOutput";
 import type { Transcript } from "../resume";
-import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type InterruptOptions, type RunnerHooks, sessionServers, sessionPrompt, TURN_BOUND_TOOLS, needsCurrentTurn, type SafetyCheck, type ToolServer, type UserOnly } from "../runner";
+import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type InterruptOptions, type RunnerHooks, type SessionThread, sessionServers, sessionPrompt, TURN_BOUND_TOOLS, needsCurrentTurn, type SafetyCheck, type ToolServer, type UserOnly } from "../runner";
 import { settingsProposal } from "../assistantPreferences";
 import { unsupportedActionField } from "../mcp";
 import { settingsChangeRequest } from "../settingsTool";
@@ -264,7 +264,7 @@ export class ClaudeRunner implements AgentRunner {
   /** The messages sent, by uuid: whether Claude Code has taken it, and how it was interrupted before that. */
   private sent = new Map<string, { taken: boolean; steered: boolean; interrupted?: InterruptOptions }>();
 
-  constructor(thread: Thread, hooks: RunnerHooks) {
+  constructor(thread: SessionThread, hooks: RunnerHooks) {
     // A fork's first session continues its parent's, cut off after the reply it was forked from, as a
     // session of its own (whose transcript is kept under the fork's folder); later ones resume that.
     const fork = !thread.sessionId && !hooks.freshSession ? thread.forkedFrom : null;

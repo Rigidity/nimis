@@ -1,11 +1,19 @@
 import { z } from "zod";
+import type { QuestionMode } from "@shared/dashboard";
 import { questionsOf } from "@shared/questions";
 
 // Some Codex models only offer request_user_input_async. A dynamic call has
 // a response channel even on those models. It grants no access to MCP tools.
 // @prompt Codex blocking and optional questions
-export const inputInstructions = "For required input call nimis_input.ask and wait for answers. If unavailable, use blocking request_user_input. Async questions are optional only. Acceptance, dismissal and silence are not answers. If neither blocking tool works, ask in your final reply and stop dependent work until the user answers.";
+const NATIVE = "If unavailable, use blocking request_user_input. Async questions are optional only. Acceptance, dismissal and silence are not answers. If neither blocking tool works, ask in your final reply and stop dependent work until the user answers.";
+const STOP = `For required input call nimis_input.ask and wait for answers. ${NATIVE}`;
+/** Without this, Codex takes any required input to the native tool, whatever it was told about the dashboard. */
+const DASHBOARD = `nimis_input.ask is the native question. Call it only in Plan mode or when ask_user tells you to, and wait for answers. ${NATIVE} Other questions go to ask_user.`;
+const TOOL = "Native questions, which stop the thread until the user answers. Your instructions say when to use them.";
 // @endprompt
+
+/** How Codex asks natively, by the thread's step of the question setting. */
+export const inputInstructions = (step: QuestionMode = "ask"): string => (step === "ask" ? STOP : DASHBOARD);
 
 const schema = z.object({
   questions: z.array(z.object({
@@ -14,8 +22,9 @@ const schema = z.object({
   })).min(1).max(4),
 });
 
+/** The same for every step: a session whose tools changed has to start over. */
 export const inputTool = {
-  type: "namespace", name: "nimis_input", description: inputInstructions,
+  type: "namespace", name: "nimis_input", description: TOOL,
   tools: [{ type: "function", name: "ask", description: "Wait for the user to answer all questions. Never assume a default.", inputSchema: z.toJSONSchema(schema) }],
 };
 

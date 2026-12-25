@@ -95,7 +95,10 @@ export class DashboardNotes {
     const before = twin.find((i) => i.state === "open");
     if (before && before.threadId !== self) throw new Error("Another thread has already suggested this.");
     const body: SuggestionBody = { kind: "suggestion", title, why: oneLine(why), prompt };
-    if (!before && named(dashboard.open(), "suggestion").length >= MAX_SUGGESTIONS) throw new Error(`The dashboard already shows ${MAX_SUGGESTIONS} suggestions. Don't add another now.`);
+    const shown = named(dashboard.open(), "suggestion");
+    if (!before && shown.length >= MAX_SUGGESTIONS) {
+      throw new Error(`The dashboard already shows ${MAX_SUGGESTIONS} suggestions: ${shown.map((i) => `"${i.body.title}" (${i.id})`).join(", ")}. Withdraw a weaker one of yours with close_item, or don't add this.`);
+    }
     const item = before ? dashboard.reword(before.id, body, this.now())
       : dashboard.add({ body, ...this.about(caller), projectId: project.id, projectName: project.name, leadId: caller.parentId }, this.now());
     this.backend.dashboard.changed();
@@ -168,7 +171,7 @@ export function dashboardNoteTools(define: DefineTool, mustProject: (backend: Ba
     }),
     suggest_work: define({
       description:
-        `Suggest work the user can start from their dashboard with one tap. Only for something you came across that's worth doing and isn't part of your task. Don't repeat what they turned down. Up to ${MAX_SUGGESTIONS} show at once. The same title and project replaces yours.`,
+        `Suggest work the user can start from their dashboard with one tap. Only for something you came across that's worth doing and isn't part of your task. Don't repeat what they turned down. Up to ${MAX_SUGGESTIONS} show at once. The same title and project replaces yours, and close_item withdraws it.`,
       shape: suggestShape,
       run: ({ backend, self }, args) => ({ itemId: backend.notes.suggest(self, { ...args, project: mustProject(backend, args.project) }).id, note: "Suggested, not approved. Don't start it yourself." }),
     }),

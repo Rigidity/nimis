@@ -41,12 +41,28 @@ Snoozed threads aren't listed. An assistant is in In progress only while it's wo
 
 "Since you last looked" is shared by your computer and your phone. Looks less than half an hour apart count as one visit, so Done doesn't empty while you're using it.
 
+## How agents ask you things
+
+Choose in **Settings → General → Questions**, separately for the assistant and threads agents start, and for threads you start:
+
+| Choice | What the agent does |
+| --- | --- |
+| **Stop and ask** | Stops the thread until you answer. The default for threads you start |
+| **Ask on the dashboard** | Puts the question on the dashboard and carries on with what doesn't depend on it |
+| **Decide cheap ones for now** | Also makes choices that are cheap to change, carries on, and lists them for you to keep or change. The default for the assistant and threads agents start |
+
+To choose for one thread, use **When it has a question** in its menu. Scheduled threads count as started by agents. You can also ask an agent to change any of these for you.
+
+With the last two, agents are still told to wait for your answer on anything destructive, public or hard to reverse, on spending, accounts, credentials, security and privacy, and on anything you told them to ask about. In Plan mode a thread always stops and asks. Permissions and safety checks don't change.
+
+A running thread hears about a change with the next message it gets, unless that's a slash command. A thread led from a linked computer always stops and asks, because dashboard questions don't reach the thread leading it.
+
 ## The morning recap
 
-If you use [phone notifications](github.md#attention-modes) with quiet hours, one line arrives when they end, such as "3 questions waiting, 1 thread waiting for permission". It leads the recap of held messages if there are any. Nothing is sent when nothing waits. Focus holds it. Nimis skips it if it couldn't be sent within four hours, because of Focus, sleep or a failed connection.
+If you use [phone notifications](github.md#attention-modes) with quiet hours, one line arrives when they end, such as "3 questions waiting, 1 thread waiting for permission, 2 choices about to get harder to change". It leads the recap of held messages if there are any. Nothing is sent when nothing waits. Focus holds it. Nimis skips it if it couldn't be sent within four hours, because of Focus, sleep or a failed connection.
 
 ## Linked computers
 
-Agents' notes, results and suggestions stay on the computer their thread runs on.
+Agents' questions, notes, results and suggestions stay on the computer their thread runs on. How agents ask is set separately on each computer.
 
 The dashboard lists only the computer you're using, or the one your phone is paired with. Under the title is how many threads on [linked computers](linked-devices.md) need you, unread ones included. The sidebar lists them.

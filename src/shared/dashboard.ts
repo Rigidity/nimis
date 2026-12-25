@@ -16,11 +16,13 @@ export interface QuestionModes {
 }
 export const DEFAULT_QUESTION_MODES: QuestionModes = { agents: "decide", own: "ask" };
 
-/** How a thread asks: its own choice, else the setting's for who started it. In Plan mode it always stops and asks. */
-export function questionMode(thread: Pick<Thread, "questionMode" | "startedByAgent" | "permissionMode">, settings: Pick<Settings, "questionModes">): QuestionMode {
-  if (thread.permissionMode === "plan") return "ask";
-  return thread.questionMode ?? settings.questionModes[thread.startedByAgent ? "agents" : "own"];
-}
+/** How the user wants a thread to ask: its own choice, else the setting's for who started it. */
+export const chosenQuestionMode = (thread: Pick<Thread, "questionMode" | "startedByAgent">, settings: Pick<Settings, "questionModes">): QuestionMode =>
+  thread.questionMode ?? settings.questionModes[thread.startedByAgent ? "agents" : "own"];
+
+/** How a thread asks now. In Plan mode it always stops and asks. */
+export const questionMode = (thread: Pick<Thread, "questionMode" | "startedByAgent" | "permissionMode">, settings: Pick<Settings, "questionModes">): QuestionMode =>
+  thread.permissionMode === "plan" ? "ask" : chosenQuestionMode(thread, settings);
 
 /** Longest texts, in characters. */
 export const DASHBOARD_LIMITS = {

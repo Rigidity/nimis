@@ -856,6 +856,8 @@ it("creates a host worktree, reads tools and diffs, and answers a question over 
   const { events } = await call({ kind: "read", id, after: 0 });
   expect(events!.some(e => e.event.kind === "tool-results")).toBe(true);
   expect(events![0].event).toMatchObject({ fromUser: true });
+  // The user started it, so it asks as their own threads do.
+  expect(b.store.getThread(id)).toMatchObject({ startedByAgent: false, questionMode: null });
   const file = (await call({ kind: "changes", id })).changes!.uncommitted[0];
   expect(file.path).toBe("README.md");
   const diff = { kind: "diff", id, path: file.path, section: "uncommitted", untracked: false } as const;

@@ -6,6 +6,8 @@ import { dirname } from "node:path";
 import type { z } from "zod";
 import type { EffortLevel, ForkOrigin, PermissionMode, Thread, ThreadEvent, UsageWindow } from "@shared/types";
 import { shortCommit } from "@shared/types";
+import type { QuestionMode } from "@shared/dashboard";
+import { questionGuidance } from "@shared/questionGuidance";
 import type { NimisMcp, NimisToolName } from "./mcp";
 import type { SessionChild } from "./sessionProcesses";
 import type { ReturnedCall } from "./slotRuns";
@@ -240,7 +242,7 @@ export interface AgentRunner {
   stop(): Promise<void>;
 }
 
-export type RunnerFactory = (thread: Thread, hooks: RunnerHooks) => AgentRunner;
+export type RunnerFactory = (thread: SessionThread, hooks: RunnerHooks) => AgentRunner;
 
 /**
  * A runner whose session starts only once `ready` settles (when an earlier nimis's session for the
@@ -279,19 +281,23 @@ export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner,
 /** Reads what a session's transcript shows it received; nothing if the transcript can't be found. */
 export type TranscriptReader = (thread: Pick<Thread, "provider" | "sessionId" | "cwd">) => Promise<Transcript>;
 
-export const QUESTION_INSTRUCTIONS = "Use native questions for blocking input.";
+/** A thread as its session is started, with what only nimis's settings say about it. */
+export type SessionThread = Thread & { assistantInstructions?: string; questionStep?: QuestionMode };
 
 /** Every session's way to add to the user's dashboard. The tools say the rest. */
 export const DASHBOARD_NOTES = "The user's dashboard is the Nimis page listing their threads and ready PRs. When a PR is ready for them, describe it there with mark_ready. If you come across other work worth their time, use suggest_work.";
-/** The page lists a finished thread's reply, but not an assistant's, which is conversation. */
-export const ASSISTANT_RESULTS = "Your replies aren't on the dashboard. When a result is too long for a short reply, put it there with share_outcome and sum it up here.";
+/** How an assistant uses the dashboard. Its replies aren't listed there, since they're conversation. */
+export const ASSISTANT_DASHBOARD = `The user looks at the dashboard more than this chat. It already lists stopped threads, ready PRs, work in progress and merges, so add only what Nimis can't know, and don't repeat in chat what it shows. A turn with nothing to say can end quietly.
+Your replies aren't on the dashboard. When a result is too long for a short reply, put it there with share_outcome and sum it up here.
+If the user answers a worker's dashboard question in this chat, close it with close_item, quoting whole sentences of theirs. If they'd already answered before the worker asked, send the worker their words instead. Never make up an answer for them.`;
 
 /**
- * What nimis tells a session on top of its agent's own instructions: how the assistant works (see
- * ASSISTANT_INSTRUCTIONS), and where a fork works now (see forkPrompt).
+ * What nimis tells a session on top of its agent's own instructions: how to ask the user things (see
+ * questionGuidance) and add to their dashboard, how the assistant works (see ASSISTANT_INSTRUCTIONS), and where a fork works now
+ * (see forkPrompt).
  */
-export function sessionPrompt(thread: Pick<Thread, "cwd" | "branch" | "forkedFrom" | "assistant"> & { assistantInstructions?: string }): string {
-  const parts = [QUESTION_INSTRUCTIONS, DASHBOARD_NOTES, ...(thread.assistant ? [thread.assistantInstructions ?? ASSISTANT_INSTRUCTIONS, ASSISTANT_RESULTS] : []), ...(thread.forkedFrom ? [forkPrompt(thread, thread.forkedFrom)] : [])];
+export function sessionPrompt(thread: Pick<SessionThread, "cwd" | "branch" | "forkedFrom" | "assistant" | "assistantInstructions" | "questionStep">): string {
+  const parts = [questionGuidance(thread.questionStep ?? "ask", thread.assistant), DASHBOARD_NOTES, ...(thread.assistant ? [thread.assistantInstructions ?? ASSISTANT_INSTRUCTIONS, ASSISTANT_DASHBOARD] : []), ...(thread.forkedFrom ? [forkPrompt(thread, thread.forkedFrom)] : [])];
   return parts.filter(Boolean).join("\n\n");
 }
 

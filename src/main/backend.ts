@@ -13,7 +13,8 @@ import { removeIncognitoLeftovers } from "./incognitoLeftovers";
 import { foldLegacyPrivateThreads } from "./privateFold";
 import { NO_PROJECT, generalTasks, importedMessage } from "@shared/types";
 import { newThreadDefaults, type NewThreadDefaults } from "@shared/projectDefaults";
-import { DEFAULT_QUESTION_MODES, QUESTION_MODES, type DashboardReply } from "@shared/dashboard";
+import { DEFAULT_QUESTION_MODES, QUESTION_MODES, type QuestionMode, chosenQuestionMode, type DashboardReply } from "@shared/dashboard";
+import { questionsChanged } from "@shared/questionGuidance";
 import { recapLine } from "./recapLine";
 import { Dashboard, type DashboardHost } from "./dashboard";
 import { DashboardAgents } from "./dashboardAgents";
@@ -211,9 +212,10 @@ import { ThreadLinks, type ThreadLinksHost } from "./threadLinks";
 import { errorMessage } from "./errorMessage";
 import { ChangeTracker } from "./changes";
 import type { AttentionReason, BranchPr, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, EventsAnswer, EventsHeld, PresetUpdate, PrivateThreads, ProviderCommand, ProviderStatus, ProviderSwitch, ProviderSwitchPreview, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, TurnChanges, WorktreeSize } from "@shared/types";
+import { inputInstructions } from "./codex/questions";
 import { findCodex } from "./codex/rpc";
 import { watcherForm } from "@shared/elicitation";
-import { type AgentEvent, type AgentRecord, type AgentRunner, deferredRunner, type PlanUsageReport, type RunnerFactory, type RunnerHooks, type TranscriptReader } from "./runner";
+import { type AgentEvent, type AgentRecord, type AgentRunner, deferredRunner, type PlanUsageReport, type RunnerFactory, type RunnerHooks, type SessionThread, type TranscriptReader } from "./runner";
 import { claudeHomeDir, claudeSessionGone } from "./claude/sessions";
 import { askSide, createRunner as providerRunner, forkSessionAt, ProviderTitler, readTranscript } from "./providers";
 import { type SideAsker, type SideChatHost, SideChats } from "./sideChat";
@@ -778,6 +780,8 @@ type PendingMessage = Pick<Unanswered, "uuid" | "userMessages"> & {
   workNotice?: string | null;
   /** The answers that kept a choice the thread made for now, told along with it (see Dashboard.context). Heard once a turn has read it. */
   keptChoices?: string[];
+  /** The step of the question setting the message tells its agent about (see newQuestionGuidance). */
+  questionStep?: QuestionMode;
   /** It went into a turn already running, which may end before reading it. */
   steered?: true;
 };
@@ -2486,6 +2490,7 @@ export class Backend {
     if (base?.assistantUpdates && patch.assistantUpdates) {
       patch.assistantUpdates = mergeEdits(base.assistantUpdates, patch.assistantUpdates, current.assistantUpdates);
     }
+    if (base?.questionModes && patch.questionModes) patch.questionModes = mergeEdits(base.questionModes, patch.questionModes, current.questionModes);
     if (base?.phoneQuietHours && patch.phoneQuietHours) {
       patch.phoneQuietHours = mergeEdits(base.phoneQuietHours, patch.phoneQuietHours, current.phoneQuietHours);
     }
@@ -3768,9 +3773,15 @@ export class Backend {
       createdAt: now,
       updatedAt: now,
       parentId: fromThread ?? null,
+      // Nobody is usually there when a schedule runs, whoever made it.
+      startedByAgent: !!request?.scheduled,
+      // Only a native question reaches the computer that asked for it. A reserved id is for its work there (see Desktops).
+      ...((request?.pairedLead || reservedId) && { questionMode: "ask" as const }),
       // Whoever asked for it or scheduled it from another computer must be able to reach it.
       hideFromComputers: this.startsHidden(request?.pairedLead || request?.creator?.startsWith("paired:") ? false : input.hideFromComputers, [fromThread, fork?.origin.threadId, request?.creator]),
     });
+    // It carries on its parent's conversation, notes included, perhaps an older one than the last.
+    if (fork && this.store.questionNote(fork.origin.threadId)) this.store.setQuestionNote(id, "unknown");
     // Watched from the start, so no news is missed.
     if (fromThread && watch.length) this.store.setWatch(fromThread, id, watch, now);
     this.emit({ type: "thread-updated", thread });
@@ -6229,9 +6240,11 @@ export class Backend {
     }
     if (!runner) {
       currentThread = this.withSession(currentThread, uuid);
-      const thread = currentThread.assistant
-        ? { ...currentThread, assistantInstructions: this.store.assistantInstructions(currentThread.projectId) ?? undefined }
-        : currentThread;
+      const questionStep = chosenQuestionMode(currentThread, this.getSettings());
+      const thread: SessionThread = {
+        ...currentThread, questionStep,
+        ...(currentThread.assistant && { assistantInstructions: this.store.assistantInstructions(currentThread.projectId) ?? undefined }),
+      };
       // A home set up before nimis told the assistant how to work has the old briefing, which said less.
       if (thread.assistant) refreshBriefing(thread.cwd);
       const access = this.options.browser && browserAccess(this.store, thread);
@@ -6342,6 +6355,9 @@ export class Backend {
       };
       const created: AgentRunner = (runner = this.processes.awaitingSweep(threadId) ? deferredRunner(this.leftovers, create, hooks.onExit) : create());
       this.runners.set(threadId, created);
+      this.promptSteps.set(created, questionStep);
+      // The prompt can now differ from the last note, and which one its agent goes by isn't known.
+      if (this.store.questionNote(threadId) !== questionStep) this.store.forgetQuestionNote(threadId);
       this.idleClosed.delete(threadId);
     }
     // Whether the message holds PR work, from the user's own words, before Nimis adds anything to them.
@@ -6383,7 +6399,8 @@ export class Backend {
       this.blocking.delete(threadId);
     }
     // Nothing goes along with the user's slash commands, which have to stay plain to run.
-    const dashboard = compact || (stored?.fromUser && isSlashCommand(text)) ? null : this.dashboard.context(threadId, !!stored?.fromUser);
+    const command = !!stored?.fromUser && isSlashCommand(text);
+    const dashboard = compact || command ? null : this.dashboard.context(threadId, !!stored?.fromUser);
     const pending: PendingMessage = { uuid, userMessages, workNotice, ...(dashboard?.kept.length && { keptChoices: dashboard.kept }), ...(running && { steered: true as const }) };
     this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), pending]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
@@ -6419,14 +6436,36 @@ export class Backend {
       if (origin) input.origin = NIMIS_NOTE + " " + origin;
       // @endprompt
       // When it was sent, so the agent can tell when something was asked. A resent message keeps its
-      // first time. The user's slash commands stay plain text, and a recovery nudge has no message of its own.
-      if (stored && !(stored.fromUser && isSlashCommand(text))) input.sent = `${NIMIS_NOTE} ${sentNote(stored.sentAt, Date.now())}${messageRefs(stored.text).length ? ` ${QUOTES_NOTE}` : ""}`;
-      input.preferences = (withdrawal + personal + (dashboard?.text ?? "")) || undefined;
+      // first time. A recovery nudge has no message of its own.
+      if (stored && !command) input.sent = `${NIMIS_NOTE} ${sentNote(stored.sentAt, Date.now())}${messageRefs(stored.text).length ? ` ${QUOTES_NOTE}` : ""}`;
+      const questions = command ? "" : this.newQuestionGuidance(currentThread, runner, pending);
+      input.preferences = (withdrawal + questions + personal + (dashboard?.text ?? "")) || undefined;
     }
     this.idleSessions.used(runner);
     runner.send(input, uuid, steer ? "next" : undefined);
     // The agent reads a message only once its tool call returns, so don't leave it waiting for a slot.
     this.slots.interrupt(threadId);
+  }
+
+  /** The step of the question setting each session's prompt has. */
+  private promptSteps = new WeakMap<AgentRunner, QuestionMode>();
+
+  /** The last message with new guidance on questions that its agent was sent and may not have read yet. */
+  private lastNoted(id: string): PendingMessage | undefined {
+    return this.pending.get(id)?.findLast((m) => m.questionStep);
+  }
+
+  /**
+   * New guidance on asking the user things, ahead of a message, when the thread's step isn't the one its
+   * agent knows: a running session keeps the prompt it started with. It counts as told once a turn has
+   * read it, so one that was stopped or never ran gets it again.
+   */
+  private newQuestionGuidance(thread: Thread, runner: AgentRunner, message: PendingMessage): string {
+    const step = chosenQuestionMode(thread, this.getSettings());
+    if ((this.lastNoted(thread.id)?.questionStep ?? this.store.questionNote(thread.id) ?? this.promptSteps.get(runner)) === step) return "";
+    message.questionStep = step;
+    this.store.setQuestionNote(thread.id, "unknown");
+    return questionsChanged(step, thread.assistant, thread.provider === "codex" ? inputInstructions(step) : undefined);
   }
 
   /** Threads whose session ended without that being saved (a full disk, say), so they still show as working: how to finish. */
@@ -6669,6 +6708,8 @@ export class Backend {
         if (message.workNotice) this.store.acknowledgeWorkNotice(threadId, message.workNotice);
         if (!stopped && message.memory) supplied.push(message.memory);
         if (!stopped && message.keptChoices) this.dashboard.heard(message.keptChoices, message.uuid);
+        // Only the last one sent: another may have come between two with the same step.
+        if (!stopped && message.questionStep && message === this.lastNoted(threadId)) this.store.setQuestionNote(threadId, message.questionStep);
       }
     }
     const continuity = this.continuityMessage.get(threadId);
@@ -7881,24 +7922,26 @@ export class Backend {
 
   /**
    * The settings change_settings shows and, on the user's request, changes for `self`: attention mode,
-   * phone quiet hours, wake alarms, auto-settle and hiding from other computers (the default and a thread's), conflict resolution (the
+   * phone quiet hours, wake alarms, auto-settle, hiding from other computers and how agents ask questions (the default and a thread's), conflict resolution (the
    * default and a PR's), a project's Beads access and which providers are on. Never the usage stop or
    * the relaunch policy.
    */
   async changeSettingsFor(self: string, change: SettingsToolChange, userRequested = false, signal?: AbortSignal) {
-    const { attentionMode, quietHours, wakeAlarms, autoSettleMerged, hideThreadsByDefault, resolveConflicts, providers, projectId, beads, threadId, autoSettle, hideFromComputers, pr, prConflicts } = change;
+    const { attentionMode, quietHours, wakeAlarms, autoSettleMerged, hideThreadsByDefault, resolveConflicts, agentQuestions, ownQuestions, providers, projectId, beads, threadId, autoSettle, hideFromComputers, questions, pr, prConflicts } = change;
     // projectId, threadId and pr only choose what to show or change.
-    const changing = [attentionMode, quietHours, wakeAlarms, autoSettleMerged, hideThreadsByDefault, resolveConflicts, providers, beads, autoSettle, hideFromComputers, prConflicts].some(v => v !== undefined);
+    const changing = [attentionMode, quietHours, wakeAlarms, autoSettleMerged, hideThreadsByDefault, resolveConflicts, agentQuestions, ownQuestions, providers, beads, autoSettle, hideFromComputers, questions, prConflicts].some(v => v !== undefined);
     this.activeCaller(self, changing);
     if (changing && !userRequested) throw new Error("Change settings only when the user asked you to, with userRequested.");
     // In a turn and not cancelled, as for other shared changes; the user's request is the decision.
     if (changing) await this.confirmSharedChange(self, "change_settings", change, signal, undefined, true);
     if (beads !== undefined && projectId === undefined) throw new Error("Give projectId for beads.");
-    if (threadId === undefined && (autoSettle !== undefined || hideFromComputers !== undefined || pr !== undefined)) throw new Error("Give threadId for a thread's auto-settle or hiding, or a PR's conflict resolution.");
+    if (threadId === undefined && (autoSettle !== undefined || hideFromComputers !== undefined || questions !== undefined || pr !== undefined)) throw new Error("Give threadId for a thread's auto-settle, hiding or questions, or a PR's conflict resolution.");
     if (prConflicts !== undefined && pr === undefined) throw new Error("Give pr for prConflicts.");
     const target = threadId === undefined ? undefined
-      : autoSettle !== undefined || hideFromComputers !== undefined || prConflicts !== undefined ? this.controlTarget(self, threadId, true, { anyPermission: true, settledTarget: true }) : this.mustThread(threadId);
+      : autoSettle !== undefined || hideFromComputers !== undefined || questions !== undefined || prConflicts !== undefined ? this.controlTarget(self, threadId, true, { anyPermission: true, settledTarget: true }) : this.mustThread(threadId);
     if (hideFromComputers !== undefined && target?.assistant) throw new Error(ASSISTANT_NOT_HIDDEN);
+    const ownMode = questions === "default" ? null : questions;
+    if (ownMode !== undefined && target) this.dashboard.checkMode(target.id, ownMode);
     // Only PRs it implements have conflict resolution: checked here so nothing is saved before a refusal.
     const link = pr === undefined ? undefined : target?.links.find(l => l.kind === "github-pr" && l.role === "implementing" && l.ref.toLowerCase() === pr.toLowerCase());
     if (pr !== undefined && !link) throw new Error("Choose a PR that thread implements, by owner/repo#number.");
@@ -7911,20 +7954,23 @@ export class Backend {
       ...(autoSettleMerged !== undefined && { autoSettleMerged }),
       ...(hideThreadsByDefault !== undefined && { hideFromComputers: hideThreadsByDefault }),
       ...(resolveConflicts !== undefined && { resolveConflicts }),
+      ...((agentQuestions !== undefined || ownQuestions !== undefined) && { questionModes: { agents: agentQuestions ?? current.questionModes.agents, own: ownQuestions ?? current.questionModes.own } }),
       ...(providers !== undefined && { providers: PROVIDER_IDS.filter(id => providers[id] ?? current.providers.includes(id)) }),
     };
     if (Object.keys(patch).length) await this.updateSettings(patch);
     if (projectId !== undefined && beads !== undefined) this.updateProject(projectId, { beads });
     if (target && autoSettle !== undefined) this.setAutoSettle(target.id, autoSettle);
     if (target && hideFromComputers !== undefined) this.setHideFromComputers(target.id, hideFromComputers);
+    if (target && ownMode !== undefined) this.dashboard.setMode(target.id, ownMode);
     if (target && link && prConflicts !== undefined) await this.setConflictResolution(target.id, link.id, prConflicts);
     const settings = this.getSettings();
     const thread = target && this.mustThread(target.id);
     return {
       attentionMode: settings.attentionMode, quietHours: settings.phoneQuietHours, wakeAlarms: settings.wakeAlarms,
-      autoSettleMerged: settings.autoSettleMerged, hideThreadsByDefault: settings.hideFromComputers, resolveConflicts: settings.resolveConflicts, providers: settings.providers,
+      autoSettleMerged: settings.autoSettleMerged, hideThreadsByDefault: settings.hideFromComputers, resolveConflicts: settings.resolveConflicts,
+      agentQuestions: settings.questionModes.agents, ownQuestions: settings.questionModes.own, providers: settings.providers,
       ...(projectId !== undefined && { beads: this.store.getProject(projectId)?.beads ?? "off" }),
-      ...(thread && { thread: { threadId: thread.id, autoSettle: autoSettles(thread, settings), hideFromComputers: hiddenFromComputers(thread, settings),
+      ...(thread && { thread: { threadId: thread.id, autoSettle: autoSettles(thread, settings), hideFromComputers: hiddenFromComputers(thread, settings), questions: chosenQuestionMode(thread, settings),
         ...(link && prConflictState(settings.resolveConflicts, link.ref, thread.links.find(l => l.id === link.id)?.conflictResolution)) } }),
     };
   }
@@ -9339,6 +9385,8 @@ export class Backend {
 
   private dashboardHost(): DashboardHost {
     return {
+      // A fork of such a thread is up to whoever made it.
+      ledElsewhere: (id) => !!this.store.getValue("pairedLead:" + id) || (!this.store.getThread(id)?.forkedFrom && this.desktops.inbound(id)),
       thread: (id) => this.mustThread(id),
       now: () => this.now(),
       update: (id, patch) => this.update(id, patch),
@@ -9647,7 +9695,11 @@ export class Backend {
 
   /** Carry assignments and direct restrictions across compaction. */
   private afterCompaction(id: string, seq: number, before = seq): void {
-    for (const message of this.pending.get(id) ?? []) delete message.workNotice;
+    for (const message of this.pending.get(id) ?? []) {
+      delete message.workNotice;
+      delete message.questionStep;
+    }
+    this.store.forgetQuestionNote(id);
     const since = this.store.lastAssistantReset(id, 0);
     // A note or seed the compacting turn carried was summarized away with the rest: the new one replaces it,
     // and the turn's end mustn't count it as delivered.

@@ -1313,6 +1313,11 @@ for (const path of ["server", "direct"] as const) {
       .toMatchObject({ wakeAlarms: !shown.wakeAlarms, attentionMode: "focus" });
     expect(JSON.parse(await invoke("change_settings", { threadId, autoSettle: false, projectId: project, beads: "read", userRequested: true })))
       .toMatchObject({ beads: "read", thread: { threadId, autoSettle: false } });
+    // How threads ask is the user's to choose, as a default or for one thread.
+    await invoke("change_settings", { agentQuestions: "ask" }, /userRequested/);
+    expect(JSON.parse(await invoke("change_settings", { agentQuestions: "dashboard", threadId, questions: "decide", userRequested: true })))
+      .toMatchObject({ agentQuestions: "dashboard", thread: { threadId, questions: "decide" } });
+    await invoke("change_settings", { agentQuestions: "decide", threadId, questions: "default", userRequested: true });
     await invoke("change_settings", { threadId, hideFromComputers: true }, /userRequested/);
     await invoke("change_settings", { hideThreadsByDefault: true }, /userRequested/);
     expect(t.store.isHiddenFromComputers(threadId)).toBe(false);

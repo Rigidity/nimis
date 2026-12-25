@@ -69,6 +69,7 @@ import { AssistantTracking } from "./AssistantTracking";
 import { silentReplySequence } from "./alerts";
 import { INDICATOR_TEXT, indicatorLabel, ThreadStatusIcon, threadIndicator } from "./ThreadStatusIcon";
 import { OpenInMenuItems } from "./OpenIn";
+import { QuestionSubmenu } from "./QuestionMode";
 import { CommitPrDialog } from "./CommitPr";
 import { QueuePanel } from "./QueuePanel";
 import { drafts, quotesDraftKey, replyDraftKey, threadDraftKey, useDraft } from "./drafts";
@@ -855,6 +856,7 @@ export function ThreadMenu({
               <AlarmClockOff /> Unsnooze
             </DropdownMenuItem>
           ))}
+        {thread.settledAt === null && <QuestionSubmenu thread={thread} menu="dropdown" disabled={removing} />}
         <OpenInMenuItems threadId={thread.id} apps={settings} menu="dropdown" folder={thread.cwd} />
         <DropdownMenuItem onSelect={away(onStorage)}>
           <HardDrive /> Storage…

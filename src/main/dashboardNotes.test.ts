@@ -153,7 +153,7 @@ it("starts a suggestion once, as an ordinary thread with the project's defaults"
   // The page looks again once it's gone.
   expect(shown.at(-1)).toBe(0);
   expect(t.backend.listThreads()).toHaveLength(before + 1);
-  expect(first).toMatchObject({ projectId: t.project.id, title: idea.title, parentId: null, workspace: "local", effort: "low" });
+  expect(first).toMatchObject({ projectId: t.project.id, title: idea.title, parentId: null, startedByAgent: false, workspace: "local", effort: "low" });
   await waitFor(() => t.statusOf(first.id) === "idle", "first turn");
   // An agent wrote it, so it's never passed on as the user's own words.
   expect(t.backend.getEvents(first.id)[0].event).toMatchObject({ kind: "user", text: idea.prompt });
@@ -203,7 +203,7 @@ it("limits suggestions, rewords a repeat and doesn't bring back one the user put
   expect(await suggest("idea 0", { why: "users asked" })).toMatchObject({ itemId });
   expect(t.items()).toMatchObject([{ revision: 2, body: { why: "users asked" } }]);
   for (let i = 1; i < MAX_SUGGESTIONS; i++) await suggest(`Idea ${i}`);
-  await expect(suggest("One more")).rejects.toThrow(/already shows 5 suggestions/);
+  await expect(suggest("One more")).rejects.toThrow(new RegExp(`already shows ${MAX_SUGGESTIONS} suggestions: .*${itemId}.*close_item`));
   t.backend.dashboard.dismiss(itemId);
   // However much has been closed since.
   for (let i = 0; i <= MAX_CLOSED_SHOWN; i++) {
