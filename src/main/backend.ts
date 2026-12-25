@@ -1874,7 +1874,10 @@ export class Backend {
     }
     this.resumePace = null;
     // One whose queue was emptied meanwhile was never picked up, and what's queued for it later mustn't wait.
-    if (!this.quitting) this.startupQueues.clear();
+    if (this.quitting) return;
+    const emptied = [...this.startupQueues];
+    this.startupQueues.clear();
+    for (const id of emptied) this.emitThread(id);
   }
 
   /** After a second unexpected stop within an hour, leaves everything that was cut off for the user, and says so once. `uncleared`: those whose earlier session may still be running. */
