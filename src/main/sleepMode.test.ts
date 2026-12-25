@@ -489,5 +489,7 @@ it("lets an agent turn it on only with the user's own yes outside bypass, and of
   expect(await call(bypass, { sleepMode: true, userRequested: true })).toMatchObject({ sleepMode: true });
   // Already on, so nothing more to allow.
   expect(await call(auto, { sleepMode: true, wakeAlarms: true, userRequested: true })).toMatchObject({ sleepMode: true });
+  expect(await call(auto, { sleepNotifications: true, userRequested: true })).toMatchObject({ sleepMode: true, sleepNotifications: true });
+  expect(t.backend.getSettings().sleepAlerts).toBe(true);
   await t.backend.shutdown();
 });
