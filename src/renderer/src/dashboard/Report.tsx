@@ -52,6 +52,7 @@ export function ReportText({ text, at, projectId, threadId, links: linked = NO_L
 export function Report({ thread, context, settle, pr }: { thread: Thread; context: ReportContext; settle?: boolean; pr?: string }) {
   const { reply, failed, retry } = useReport(thread);
   const { onOpen } = context;
+  const busy = thread.status !== "idle" && thread.status !== "error";
   // A thread that failed part way may have said something first.
   const error = reply?.error ?? (thread.status === "error" || !reply ? thread.error : null);
   return (
@@ -60,7 +61,7 @@ export function Report({ thread, context, settle, pr }: { thread: Thread; contex
         : reply === undefined ? <p role="status" className="text-sm text-muted-foreground">Loading…</p>
         : <>
           {error && <p className="text-sm text-destructive wrap-anywhere">{error}</p>}
-          {!reply && !error && <p className="text-sm text-muted-foreground">It ended without a report. Open the thread to see what it did.</p>}
+          {!reply && !error && <p className="text-sm text-muted-foreground">{busy ? "It's working on something new. Open the thread to see it." : "It ended without a report. Open the thread to see what it did."}</p>}
           {reply?.text && (
             <ReportText text={reply.text} at={reply.at} projectId={thread.projectId} threadId={thread.id} links={thread.links} context={context}>
               {reply.optional?.map(({ title, options }, i) => (

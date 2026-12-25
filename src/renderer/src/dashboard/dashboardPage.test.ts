@@ -274,6 +274,8 @@ it("shows a report's text, or the error that ended the thread", () => {
   expect(report()).toMatch(/Nimis quit.*way/s);
   state.report = { reply: null };
   expect(report()).toContain("It ended without a report.");
+  // A ready PR's row opens while its thread works.
+  expect(report(null, "running")).toContain("It&#x27;s working on something new.");
   expect(report("Out of memory")).toContain("Out of memory");
 });
 
