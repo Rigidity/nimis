@@ -1,8 +1,9 @@
 import { nanoid } from "nanoid";
-import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { type DashboardItem, type DashboardResult, type DashboardSnapshot, holdTarget, isQuestion, type QuestionItem } from "@shared/dashboard";
 import { answerTitle, beingChanged, type CardItem, closedUnanswered, dropSent, isBeingChanged, type Started, startedBefore, toCard, type Viewer } from "./cardAnswer";
+import { outcomes, suggestions } from "./dashboard/notes";
 import { drafts, itemDraftKey } from "./drafts";
 import { errorText, showError } from "./errors";
 import { viaHttp } from "./httpBridge";
@@ -76,7 +77,6 @@ export class DashboardItems {
     } catch (error) {
       if (id !== this.request) return;
       this.ended = id;
-      if (!this.state.snapshot) showError(error);
       this.set({ ...this.state, failed: errorText(error) });
     }
   };
@@ -178,8 +178,9 @@ export function leftInPlace(cards: DashboardCards, before: DashboardCards | null
   })) as unknown as DashboardCards;
 }
 
-/** Whether any of these is still open, wherever it's listed. */
-export const anyUnfinished = (cards: DashboardCards) => cards.waiting.length + cards.decided.length + cards.withAgent.length + cards.held.length > 0;
+/** Whether nothing saved is still open and listed on the page without a thread. Not before that's known. */
+export const nothingOpen = ({ cards, snapshot }: Pick<SavedCards, "cards" | "snapshot">): boolean =>
+  !!cards && !!snapshot && ![cards.waiting, cards.decided, cards.withAgent, cards.held, outcomes(snapshot.items), suggestions(snapshot.items)].some((part) => part.length);
 
 /** How many of these need the user, for the count on the dashboard's button. */
 export const cardsNeeded = ({ waiting, decided }: Pick<DashboardCards, "waiting" | "decided">) => waiting.length + decided.filter((c) => c.stage === "soon").length;
@@ -210,6 +211,14 @@ export function useDashboardItems(): SavedCards {
     if (snapshot) dropSent([...snapshot.items, ...snapshot.closed].filter(isQuestion));
   }, [snapshot]);
   return { ...state, cards, retry: dashboardItems.load };
+}
+
+/** Says once why saved items never loaded, unless the dashboard is there to say it. */
+export function useSavedFailure({ snapshot, failed }: State, onDashboard: boolean): void {
+  useEffect(() => {
+    if (failed && !snapshot && !onDashboard) showError(failed);
+    // Going to or from the dashboard doesn't repeat it.
+  }, [failed]);
 }
 
 /** Changes when one of these drafts is started or dropped. */
@@ -265,9 +274,9 @@ export function cardActions(openThread?: (threadId: string) => void): CardAction
     },
     start: async ({ id }) => {
       const thread = await window.nimis.startDashboardItem(id);
-      // The question goes with it, so its card leaves the chat it was in.
+      // Its title is the question, which doesn't read well in a sentence. The question goes with it, so its card leaves the chat it was in.
       if (openThread) openThread(thread.id);
-      else toast.success(`Started ${thread.title}. It has your answer.`);
+      else toast.success("Started a new thread with your answer.");
     },
     dismiss: ({ id }) => window.nimis.dismissDashboardItem(id),
     reopen: async ({ id }) => dashboardItems.apply(await window.nimis.reopenDashboardItem(id)),

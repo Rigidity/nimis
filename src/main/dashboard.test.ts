@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { choiceStage, holdTarget, prReady, questionMode, resultItemId, type QuestionBody } from "@shared/dashboard";
+import { choiceStage, holdTarget, MAX_CLOSED_SHOWN, prReady, questionMode, resultItemId, type AnswerDelivery, type QuestionBody } from "@shared/dashboard";
 import type { PrStatus, ThreadLink } from "@shared/types";
 import { makeProject, tempDir, waitFor } from "../test/helpers";
 import { MIGRATIONS, Store } from "./db";
@@ -121,6 +121,24 @@ describe("answers", () => {
     items.answer(id, 1, says(null, "How long?", { kind: "ask-back" }), 200);
     items.close(id, "settled", 210);
     expect(items.answer(id, 1, says("Keep it"), 220).status).toBe("closed");
+  });
+
+  it("lists an answer its thread hasn't got however much closed since, newest first and without what needs no sending", async () => {
+    const { add, items, thread } = await dashboard();
+    const answered = (at: number, delivery: AnswerDelivery) => {
+      const { id } = add();
+      items.setDelivery([items.answer(id, 1, says("Keep it"), at).item.answer!.id], delivery);
+      return id;
+    };
+    const [unsent, saved, queued] = (["unsent", "saved", "queued"] as const).map((delivery, i) => answered(200 + i, delivery));
+    for (const delivery of ["sent", "quiet"] as const) answered(210, delivery);
+    items.close(answered(210, "unsent"), "dismissed", 211);
+    // Only the last answer counts.
+    const changed = answered(212, "unsent");
+    items.setDelivery([items.answer(changed, 1, says("Hide it", "", { replaces: items.get(changed)!.answer!.id }), 212).item.answer!.id], "sent");
+    const newest = Array.from({ length: MAX_CLOSED_SHOWN }, (_, i) => answered(300 + i, i ? "sent" : "unsent")).reverse();
+    for (const closed of [items.closed(), items.closed(thread.id), items.closed(thread.id, true)]) expect(closed.map((i) => i.id)).toEqual([...newest, queued, saved, unsent]);
+    expect(items.closed("another")).toEqual([]);
   });
 
   it("lets the agent take back or ask again only what it knows the answer to", async () => {

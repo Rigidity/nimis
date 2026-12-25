@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { DashboardSnapshot } from "@shared/dashboard";
 import type { Thread } from "@shared/types";
+import { useSavedFailure } from "../dashboardItems";
 import { useDashboardLive } from "./useDashboardLive";
 import { useReport } from "./useReport";
 
@@ -28,6 +30,8 @@ vi.mock("react", async (original) => ({
     return (hooks.values[i] ??= callback);
   },
 }));
+const errors = vi.hoisted(() => vi.fn());
+vi.mock("../errors", async (original) => ({ ...(await original<object>()), showError: errors }));
 vi.mock("../alerts", () => ({ useWindowFocused: () => hooks.focused }));
 
 const api = { latestReply: vi.fn(), markThreadSeen: vi.fn(), dashboardLive: vi.fn(), onEvent: vi.fn((_: (e: { type: string }) => void) => () => {}) };
@@ -187,4 +191,21 @@ it("keeps the newest answer when an older one comes in after it", async () => {
   held[0]({ since: 1, open: {}, merged: {} });
   await settle();
   expect(run(() => useDashboardLive("", true)).live?.since).toBe(2);
+});
+
+it("says once that saved items never loaded, and not while the dashboard says it", () => {
+  const look = (failed: string | null, onDashboard: boolean, snapshot: DashboardSnapshot | null = null) => run(() => useSavedFailure({ failed, snapshot }, onDashboard));
+  const said = () => errors.mock.calls.splice(0).flat();
+  look(null, false);
+  look("offline", true);
+  look("offline", false);
+  expect(said()).toEqual([]);
+  look(null, false);
+  look("offline", false);
+  look("offline", true);
+  look("offline", false);
+  expect(said()).toEqual(["offline"]);
+  // What loaded before is still shown.
+  look("gone", false, { items: [], closed: [], holds: [] });
+  expect(said()).toEqual([]);
 });

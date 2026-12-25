@@ -219,7 +219,7 @@ export interface DashboardHold {
 export interface DashboardSnapshot {
   /** Everything not closed, held items included, oldest first. */
   items: DashboardItem[];
-  /** Closed ones, newest first, up to MAX_CLOSED_SHOWN. */
+  /** Closed ones, newest first, up to MAX_CLOSED_SHOWN and any older ones whose answer their thread hasn't got. */
   closed: DashboardItem[];
   /** PRs on hold. */
   holds: DashboardHold[];

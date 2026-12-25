@@ -184,11 +184,19 @@ export class DashboardStore {
     return this.items("i.state <> 'closed' AND (i.thread_id = ? OR i.lead_id = ?) ORDER BY i.created_at, i.rowid", threadId, threadId);
   }
 
-  /** The newest closed items, only the thread's own if given, or with `led`, also those from threads it coordinates. */
+  /**
+   * The newest closed items, only the thread's own if given, or with `led`, also those from threads it coordinates.
+   * However old, one whose answer its thread hasn't got is among them, as the user may have to send it (see dashboardCards).
+   */
   closed(threadId?: string, led = false): DashboardItem[] {
-    const newest = `ORDER BY i.closed_at DESC, i.rowid DESC LIMIT ${MAX_CLOSED_SHOWN}`;
-    if (threadId === undefined) return this.items(`i.state = 'closed' ${newest}`);
-    return led ? this.items(`i.state = 'closed' AND ? IN (i.thread_id, i.lead_id, t.parent_id) ${newest}`, threadId) : this.items(`i.state = 'closed' AND i.thread_id = ? ${newest}`, threadId);
+    const whose = threadId === undefined ? "" : led ? "AND ? IN (i.thread_id, i.lead_id, t.parent_id)" : "AND i.thread_id = ?";
+    const closed = (which: string, limit = "") =>
+      this.items(`i.state = 'closed' ${whose} ${which} ORDER BY i.closed_at DESC, i.rowid DESC ${limit}`, ...(threadId === undefined ? [] : [threadId]));
+    const newest = closed("", `LIMIT ${MAX_CLOSED_SHOWN}`);
+    if (newest.length < MAX_CLOSED_SHOWN) return newest;
+    const listed = new Set(newest.map((i) => i.id));
+    return [...newest, ...closed(`AND i.close_reason IN ('answered', 'kept', 'chat')
+      AND (SELECT a.delivery FROM dashboard_answers a WHERE a.item_id = i.id AND a.taken_back = 0 ORDER BY a.rowid DESC LIMIT 1) IN ('unsent', 'saved', 'queued')`).filter((i) => !listed.has(i.id))];
   }
 
   /** Every suggestion ever made for the project, whatever became of it, newest first. */

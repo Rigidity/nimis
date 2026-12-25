@@ -1,8 +1,8 @@
-import type { DashboardAnswer, DashboardSnapshot, QuestionItem } from "@shared/dashboard";
+import type { DashboardAnswer, DashboardBody, DashboardItem, DashboardSnapshot, QuestionItem } from "@shared/dashboard";
 import type { BackendEvent } from "@shared/types";
 import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { anyUnfinished, askedIn, cardActions, cardsNeeded, dashboardCards, DashboardItems, dashboardItems, leftInPlace } from "./dashboardItems";
+import { askedIn, cardActions, cardsNeeded, dashboardCards, DashboardItems, dashboardItems, leftInPlace, nothingOpen } from "./dashboardItems";
 import { readCardDraft, saveCardDraft, startedBefore, toCard } from "./cardAnswer";
 import { DraftStore, itemDraftKey } from "./drafts";
 import { keepForLater } from "./Question";
@@ -52,12 +52,12 @@ it("reads once for everyone showing it, and again when it changes, ignoring a re
   expect(listening()).toBe(false);
 });
 
-it("says when the first read fails, and keeps what it had when a later one does", async () => {
+it("knows when the first read fails, and keeps what it had when a later one does", async () => {
   const { items, loaded, reads, changed } = store();
   items.subscribe(() => {});
   reads[0].fail(new Error("Couldn't reach Nimis."));
   await settle();
-  expect(errors).toHaveBeenCalledOnce();
+  expect(items.get()).toEqual({ failed: "Couldn't reach Nimis.", snapshot: null });
   expect(loaded).not.toHaveBeenCalled();
   changed();
   reads[1].done(snapshot([saved]));
@@ -67,7 +67,8 @@ it("says when the first read fails, and keeps what it had when a later one does"
   await settle();
   // Only once: a draft of an item that isn't in a later read may still be wanted.
   expect(loaded).toHaveBeenCalledOnce();
-  expect(errors).toHaveBeenCalledOnce();
+  // Where it's shown says so (see useSavedFailure).
+  expect(errors).not.toHaveBeenCalled();
   expect(items.get()).toMatchObject({ failed: "Couldn't reach Nimis.", snapshot: { items: [{ id: "a" }] } });
 });
 
@@ -196,9 +197,19 @@ it("leaves the card the user is busy with where it is, whatever becomes of it, a
   expect(ids(leftInPlace(cards(true), before, (_, part) => part === "decided"))).toEqual(["bc", "a"]);
 });
 
-it("finds something to show while any item is unfinished", () => {
-  const cards = (items: QuestionItem[], closed: QuestionItem[] = []) => anyUnfinished(dashboardCards(snapshot(items, closed), { client: "me", paired: false }, () => false));
-  expect([cards([]), cards([], [answered()]), cards([saved]), cards([{ ...saved, held: { at: 1, note: null } }])]).toEqual([false, false, true, true]);
+it("knows nothing is open only once it's loaded, results and suggestions included", () => {
+  const nothing = (items: DashboardItem[], closed: QuestionItem[] = []) => {
+    const all: DashboardSnapshot = { items, closed, holds: [] };
+    return nothingOpen({ snapshot: all, cards: dashboardCards(all, { client: "me", paired: false }, () => false) });
+  };
+  const note = (body: DashboardBody): DashboardItem => ({ ...saved, body });
+  const result = note({ kind: "outcome", title: "Compared", text: "Both work." });
+  expect([nothing([]), nothing([], [answered()])]).toEqual([true, true]);
+  expect([nothing([saved]), nothing([{ ...saved, held: { at: 1, note: null } }]), nothing([], [answered({ delivery: "unsent" })])]).toEqual([false, false, false]);
+  expect([nothing([result]), nothing([note({ kind: "suggestion", title: "Faster start", why: "", prompt: "Do it." })])]).toEqual([false, false]);
+  // A note is only shown on its pull request, which needs a thread.
+  expect(nothing([{ ...note({ kind: "ready", changed: null, tested: null, lookClosely: "The query", notReady: null }), pr: "acme/harbor#212" }])).toBe(true);
+  expect(nothingOpen({ snapshot: null, cards: null })).toBe(false);
 });
 
 it("drops an answer that wasn't sent from what waits, once it's put away", () => {
@@ -339,6 +350,6 @@ describe("what a card's controls do", () => {
     await cardActions(open).start(item);
     expect(open).toHaveBeenCalledWith("new");
     await cardActions().start(item);
-    expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("Started Emails again."));
+    expect(toast.success).toHaveBeenCalledWith("Started a new thread with your answer.");
   });
 });

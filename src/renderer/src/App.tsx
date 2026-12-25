@@ -44,7 +44,7 @@ import { afterDeletion, reopened, START } from "./startView";
 import { DashboardButton, DashboardRow } from "./dashboard/DashboardButton";
 import { DashboardPage } from "./dashboard/DashboardPage";
 import { needsYou } from "./dashboard/model";
-import { anyUnfinished, cardsNeeded, useDashboardItems } from "./dashboardItems";
+import { cardsNeeded, nothingOpen, useDashboardItems, useSavedFailure } from "./dashboardItems";
 import { useAttentionAlerts, useWindowFocused } from "./alerts";
 import { moveId } from "./reorder";
 import { type OpenApps } from "@shared/openIn";
@@ -304,7 +304,10 @@ export function App() {
   // With nothing picked, a window wide enough for both shows the dashboard beside the sidebar.
   const atDashboard = view.kind === "dashboard" || (view.kind === "empty" && !narrow);
   /** Nothing to show there yet: how to start is more use. */
-  const welcome = atDashboard && loaded && threads.length === 0 && !(saved.cards && anyUnfinished(saved.cards));
+  const welcome = atDashboard && loaded && threads.length === 0 && nothingOpen(saved);
+  /** Not while a reload is about to bring back a thread: that isn't a look at the dashboard. */
+  const onDashboard = atDashboard && !welcome && !reopen;
+  useSavedFailure(saved, onDashboard);
   const needsSettings = view.kind === "new-thread" || view.kind === "project-settings" || view.kind === "schedules" || view.kind === "settings";
   // Other pages only lack some controls without the settings, so a toast says why, once.
   const settingsReason = needsSettings || listsMissing ? undefined : settingsMissing?.reason;
@@ -564,8 +567,7 @@ export function App() {
               : back.to !== "dashboard" && <DashboardButton needs={needs} current={false} onOpen={openDashboard} className="mr-1 h-8" />}
           </div>
         )}
-        {/* Not while a reload is about to bring back a thread: that isn't a look at the dashboard. */}
-        {atDashboard && !welcome && !reopen && (
+        {onDashboard && (
           <DashboardPage projects={allProjects} threads={threads} waiting={waiting} saved={saved} tasks={tasks} settings={settings} loadRemoteImages={loadRemoteImages}
             loaded={loaded} failure={listsFailure} visit={view.kind === "dashboard" ? view.visit : undefined} linked={peers.length ? linkedCount : null} onOpen={openFromDashboard} />
         )}
