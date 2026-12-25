@@ -2166,10 +2166,7 @@ describe("plan usage", () => {
     expect(new Backend(t.store, () => {}).getUsage()).toEqual({ claude: usage });
   });
 
-  /**
-   * Runs four turns on one thread, enough for the fake's 5-hour window to be calibrated. Each waits
-   * for naming to finish too, since a title call in flight holds up counting (see usageInFlight).
-   */
+  /** Runs four turns on one thread, enough for the fake's 5-hour window to be calibrated. Each waits for naming to finish, as its cost counts too. */
   async function calibrated(fake: FakeRunnerOptions = {}) {
     const t = await makeProject({ fake });
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
@@ -2213,33 +2210,16 @@ describe("plan usage", () => {
 
   const calibrationOf = (t: { store: Store }) => t.store.getValue<Calibration>("planUsageCalibration")!;
 
-  it("doesn't learn from a count that a turn cut off without a result is part of", async () => {
+  it("keeps counting when a turn is cut off without a result, by a crash or a quit", async () => {
     const t = await calibrated();
-    expect(calibrationOf(t).five_hour.anchor).not.toBeNull();
+    const before = calibrationOf(t);
+    expect(before.five_hour.anchor).not.toBeNull();
     t.backend.sendMessage(t.thread.id, "crash");
     await waitFor(() => t.statusOf(t.thread.id) === "error", "the crash");
-    expect(calibrationOf(t).five_hour.anchor).toBeNull();
-  });
-
-  it("doesn't learn from a count that an unfinished turn in a removed project is part of", async () => {
-    const t = await calibrated();
-    const other = await t.backend.addProject(makeRepo(join(t.dir, "other")));
-    // A plan session (it has reported usage), then held at an approval mid-turn.
-    const doomed = await t.backend.createThread({ projectId: other.id, prompt: "hello", workspace: "local" });
-    await waitFor(() => t.statusOf(doomed.id) === "idle", "its first turn");
-    t.backend.sendMessage(doomed.id, "use a tool");
-    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
-    expect(calibrationOf(t).five_hour.anchor).not.toBeNull();
-    // The thread is gone before its session finishes exiting, so only stopping it can say so.
-    await t.backend.removeProject(other.id);
-    expect(calibrationOf(t).five_hour.anchor).toBeNull();
-  });
-
-  it("doesn't learn from a count that a turn cut off by quitting is part of", async () => {
-    const t = await calibrated();
+    expect(calibrationOf(t).five_hour).toMatchObject({ anchor: before.five_hour.anchor, samples: before.five_hour.samples });
     t.store.updateThread(t.thread.id, { status: "running" }); // as a quit mid-turn leaves it
     new Backend(t.store, () => {});
-    expect(calibrationOf(t).five_hour.anchor).toBeNull();
+    expect(calibrationOf(t).five_hour).toMatchObject({ anchor: before.five_hour.anchor, samples: before.five_hour.samples });
   });
 
   /** A project whose account has reported plan usage, through one finished thread. */
@@ -2295,27 +2275,27 @@ describe("plan usage", () => {
 
     it("count their cost toward calibration, since they use the same plan", async () => {
       const t = await titledOnPlan();
-      // Naming at creation overlapped the first turn, so counting started when it finished; the
-      // second naming, after the first turn, was counted.
-      expect(calibrationOf(t).five_hour).toMatchObject({ cost: 1 });
+      const before = calibrationOf(t).five_hour.cost;
+      expect(before).toBeGreaterThanOrEqual(1);
       t.backend.sendMessage(t.first.id, "quiet please");
       await t.named(t.first.id);
-      expect(calibrationOf(t).five_hour.cost).toBeCloseTo(1.01);
+      expect(calibrationOf(t).five_hour.cost - before).toBeCloseTo(0.01);
     });
 
-    it("drop the count when one fails, since its cost is never reported", async () => {
+    it("leave the count as it was when they fail", async () => {
       const t = await titledOnPlan();
       t.backend.sendMessage(t.first.id, "quiet notitle");
+      await waitFor(() => t.results(t.first.id).length === 2, "the quiet turn");
       await t.named(t.first.id);
-      expect(calibrationOf(t).five_hour.anchor).not.toBeNull();
-      await t.backend.regenerateTitle(t.first.id).catch(() => {});
-      expect(calibrationOf(t).five_hour).toMatchObject({ anchor: null, cost: 0 });
+      const before = calibrationOf(t);
+      await expect(t.backend.regenerateTitle(t.first.id)).rejects.toThrow("fake title model failed");
+      expect(calibrationOf(t)).toEqual(before);
     });
 
     describe("for headlines", () => {
       /** On a plan, with the assistant's headlines written by a model whose calls cost $1, and no titles. */
-      async function headlinesOnPlan(timeScale = 0.02) {
-        const titler = new FakeTitler({ timeScale, costUsd: 1, headlines: true });
+      async function headlinesOnPlan() {
+        const titler = new FakeTitler({ timeScale: 0.02, costUsd: 1, headlines: true });
         const t = await onPlan({ titler });
         await t.backend.updateSettings({ autoTitle: false });
         const { id } = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
@@ -2331,48 +2311,20 @@ describe("plan usage", () => {
         t.backend.sendMessage(t.assistant, "quiet please");
         await waitFor(() => t.titler.headlineRequests.length === 2 && t.thread(t.assistant)?.headline?.text === "Model: You said: quiet please", "the second headline");
         expect(calibrationOf(t).five_hour.cost - before).toBeCloseTo(1.01);
+        // One that fails leaves only what its turn cost.
+        t.backend.sendMessage(t.assistant, "quiet noheadline");
+        await waitFor(() => t.titler.headlineRequests.length === 3 && !t.backend["headlineCalls"].size && t.statusOf(t.assistant) === "idle", "the failed headline");
+        expect(calibrationOf(t).five_hour.cost - before).toBeCloseTo(1.02);
       });
 
-      it("drop the count when one fails", async () => {
+      it("count a spoken brief's cost too", async () => {
         const t = await headlinesOnPlan();
-        expect(calibrationOf(t).five_hour.anchor).not.toBeNull();
-        t.backend.sendMessage(t.assistant, "quiet noheadline");
-        await waitFor(() => calibrationOf(t).five_hour.anchor === null, "the count to drop");
-        expect(calibrationOf(t).five_hour).toMatchObject({ anchor: null, cost: 0 });
-        expect(t.thread(t.assistant)!.headline?.source).toBe("rule");
+        t.backend.sendMessage(t.assistant, "quiet long");
+        await waitFor(() => t.titler.headlineRequests.length === 2 && !t.backend["headlineCalls"].size && t.statusOf(t.assistant) === "idle", "the long reply");
+        const before = calibrationOf(t).five_hour.cost;
+        expect(await t.backend.spokenBrief(t.assistant, t.thread(t.assistant)!.headline!.seq)).not.toBeNull();
+        expect(calibrationOf(t).five_hour.cost - before).toBeCloseTo(1);
       });
-
-      it("drop the count when nimis quits with one in flight", async () => {
-        const t = await headlinesOnPlan(1);
-        expect(calibrationOf(t).five_hour.anchor).not.toBeNull();
-        t.backend.sendMessage(t.assistant, "quiet hello");
-        await waitFor(() => t.titler.headlineRequests.length === 2, "a headline call in flight");
-        t.backend.shutdown();
-        expect(calibrationOf(t).five_hour).toMatchObject({ anchor: null, cost: 0 });
-      }, 20_000);
-
-      it("don't hold up the sample of the turn whose reply they're for", async () => {
-        const t = await headlinesOnPlan(1);
-        // A failed call drops the count; the next clear turn starts it again.
-        t.backend.sendMessage(t.assistant, "quiet noheadline");
-        await waitFor(() => calibrationOf(t).five_hour.anchor === null, "the count to drop");
-        t.backend.sendMessage(t.assistant, "quiet hello");
-        await waitFor(() => t.titler.headlineRequests.length === 3, "its headline call in flight");
-        expect(calibrationOf(t).five_hour.anchor).not.toBeNull();
-      }, 20_000);
-
-      it("hold up a sample while one is in flight", async () => {
-        const t = await headlinesOnPlan(1);
-        const { anchor, samples } = calibrationOf(t).five_hour;
-        expect(anchor).not.toBeNull();
-        t.backend.sendMessage(t.assistant, "quiet hello");
-        await waitFor(() => t.titler.headlineRequests.length === 2, "a headline call in flight");
-        t.backend.sendMessage(t.first.id, "hello again");
-        await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the turn");
-        expect(t.titler.headlineRequests).toHaveLength(2);
-        expect(t.thread(t.assistant)!.headline?.source).toBe("rule");
-        expect(calibrationOf(t).five_hour).toMatchObject({ anchor, samples });
-      }, 20_000);
     });
 
     it("don't count for a thread whose session never reported usage", async () => {
@@ -2394,40 +2346,21 @@ describe("plan usage", () => {
     expect(t.usageOf(t.first.id)).toEqual([withoutReadings(t.backend.getUsage().claude!), null]);
   });
 
-  it("doesn't let a session that never reported usage hold up a sample", async () => {
-    const t = await onPlan();
-    const { samples } = calibrationOf(t).five_hour;
-    // Its first turn is held at an approval before it reports anything, as an API key session never does.
-    const keyed = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local" });
-    // Naming it is plan usage of its own, which does hold one up.
-    await waitFor(() => t.backend.pendingApprovals().length === 1 && !t.backend.titlingThreads().length, "the approval request");
-    t.backend.sendMessage(t.first.id, "hello again");
-    await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the turn");
-    expect(calibrationOf(t).five_hour.samples).toHaveLength(samples.length + 1);
-    // Nor does cutting off its turn drop the count, by a delete or a crash.
-    await t.backend.deleteThread(keyed.id, false);
-    const crashing = await t.backend.createThread({ projectId: t.project.id, prompt: "crash", workspace: "local" });
-    await waitFor(() => t.statusOf(crashing.id) === "error", "the crash");
-    expect(calibrationOf(t).five_hour.anchor).not.toBeNull();
-  });
-
-  it("takes a sample only at a result with no other plan session's turn in flight", async () => {
+  it("takes a sample while another plan session's turn is in flight, and counts that one's cost when it ends", async () => {
     const t = await onPlan();
     // A second plan session, then held at an approval so its next turn stays in flight.
     const waiting = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
     // And named, which is plan usage of its own.
     await waitFor(() => t.statusOf(waiting.id) === "idle" && !t.backend.titlingThreads().length, "its first turn");
-    const { anchor, samples } = calibrationOf(t).five_hour;
-    expect(anchor).not.toBeNull();
+    const { samples } = calibrationOf(t).five_hour;
     t.backend.sendMessage(waiting.id, "use a tool");
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
     t.backend.sendMessage(t.first.id, "hello again");
     await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the turn");
-    // Usage rose past the span, but the waiting turn's cost isn't in yet: keep counting.
-    expect(calibrationOf(t).five_hour).toMatchObject({ anchor, samples });
+    expect(calibrationOf(t).five_hour.samples).toHaveLength(samples.length + 1);
     t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false, "no");
     await waitFor(() => t.results(waiting.id).length === 2 && t.statusOf(waiting.id) === "idle", "the waiting turn");
-    expect(calibrationOf(t).five_hour.samples).toHaveLength(samples.length + 1);
+    expect(calibrationOf(t).five_hour.samples).toHaveLength(samples.length + 2);
   });
 
   describe("usage history", () => {
