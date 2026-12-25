@@ -592,7 +592,7 @@ export function SettingsView({
                 id="clear-build-output"
                 title="Clear idle build output"
                 description="Deletes what Cargo built in a thread's worktree once the thread has been idle for a while."
-                details="Finished programs and libraries, and files Cargo didn't make are kept. Threads in use are skipped, and so are worktrees where something was built more recently than this."
+                details="Finished programs and libraries, and files Cargo didn't make are kept. Threads that are working are skipped, and so are worktrees built in more recently than this. Two limits also apply, unless this is set to Never. A worktree with more than 25 GB of build output loses older builds between turns. When all worktrees together have more than 150 GB, the longest idle are cleared."
               >
                 <OptionSelect
                   id="clear-build-output"

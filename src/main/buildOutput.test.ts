@@ -1,12 +1,12 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { Thread } from "@shared/types";
 import { commit, holdNextTurn, makeProject, makeRepo, sh, tempDir, waitFor, withhold } from "../test/helpers";
 import type { BackendOptions } from "./backend";
-import { BuildOutput, type BuildOutputHost, findProfiles } from "./buildOutput";
+import { BuildOutput, type BuildOutputHost, findProfiles, LIMITS } from "./buildOutput";
 import { claudeEvents } from "./claude/events";
 import { type FileUser, fileUsers, parseOpenFiles } from "./openFiles";
 import { procFileUsers } from "./procFs";
@@ -62,7 +62,7 @@ function files(folder: string): Record<string, string> {
 }
 
 /** A clearer over real worktrees with a host and process list the test controls. */
-function setup() {
+function setup(limits?: typeof LIMITS) {
   const repo = makeRepo(join(tempDir(), "repo"));
   const threads: Thread[] = [];
   let clock = Date.now();
@@ -83,7 +83,7 @@ function setup() {
     return realpathSync(path);
   };
   const user = (path: string, more: Partial<FileUser> = {}): FileUser => ({ pid: 500, ppid: 1, command: "cargo", paths: [path], ...more });
-  return { repo, state, host, threads, add, user, users, output: new BuildOutput(host, users), advance: (ms: number) => (clock += ms) };
+  return { repo, state, host, threads, add, user, users, output: new BuildOutput(host, users, limits), advance: (ms: number) => (clock += ms) };
 }
 
 describe("clearing build output", () => {
@@ -602,13 +602,13 @@ describe("clearing build output", () => {
   });
 });
 
-describe("clearing what a real Cargo built", () => {
-  // Cargo's launcher finds its toolchain in the home folder, and CI sets another as HOME. The user's own Cargo settings stay out.
-  const own = Object.entries(process.env).filter(([name]) => !/^(CARGO|RUSTC|RUSTFLAGS|RUSTDOC)/.test(name));
-  const rustEnv = { RUSTUP_HOME: join(userInfo().homedir, ".rustup"), ...Object.fromEntries(own) };
-  // CI has it, and must never skip this.
-  const cargo = !!process.env.CI || ["cargo", "cc"].every((name) => spawnSync(name, ["--version"], { env: rustEnv }).status === 0);
+// Cargo's launcher finds its toolchain in the home folder, and CI sets another as HOME. The user's own Cargo settings stay out.
+const own = Object.entries(process.env).filter(([name]) => !/^(CARGO|RUSTC|RUSTFLAGS|RUSTDOC)/.test(name));
+const rustEnv = { RUSTUP_HOME: join(userInfo().homedir, ".rustup"), ...Object.fromEntries(own) };
+// CI has it, and must never skip this.
+const cargo = !!process.env.CI || ["cargo", "cc"].every((name) => spawnSync(name, ["--version"], { env: rustEnv }).status === 0);
 
+describe("clearing what a real Cargo built", () => {
   it.runIf(cargo)("leaves programs that load libraries from the build's folders launching", { timeout: 180_000 }, async () => {
     const t = setup();
     const root = t.add("one");
@@ -663,6 +663,41 @@ describe("clearing what a real Cargo built", () => {
 
     build();
     expect(launch()).toEqual(works);
+  });
+});
+
+describe("trimming what a real Cargo built", () => {
+  it.runIf(cargo)("leaves the newest builds usable with all they were made from, and Cargo able to make the others again", { timeout: 120_000 }, async () => {
+    const t = setup({ worktree: 0, left: 0, total: Infinity });
+    const root = t.add("one");
+    // More versions of a crate at once than the builds of one thing that are kept, each with a build script.
+    const versions = [1, 2, 3, 4, 5];
+    const deps = tempDir();
+    for (const n of versions) {
+      write(join(deps, `${n}`, "Cargo.toml"), `[package]\nname = "dep"\nversion = "${n}.0.0"\nedition = "2021"\n[features]\na = []\nb = []\nc = []\n`);
+      write(join(deps, `${n}`, "src", "lib.rs"), `pub const N: u32 = ${n};`);
+      write(join(deps, `${n}`, "build.rs"), `fn main() { println!("cargo:rustc-cfg=v${n}"); }`);
+    }
+    write(join(root, "Cargo.toml"), '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n[features]\na = ["dep1/a"]\nb = ["dep1/b"]\nc = ["dep1/c"]\n[workspace]\n[dependencies]\n' + versions.map((n) => `dep${n} = { package = "dep", path = "${deps}/${n}" }\n`).join(""));
+    write(join(root, "src", "lib.rs"), "pub fn seven() -> u32 { dep1::N + dep2::N + dep3::N + dep4::N + dep5::N - 8 }");
+    write(join(root, "src", "main.rs"), 'fn main() { println!("{}", app::seven()); }');
+    const env = { ...rustEnv, CARGO_HOME: tempDir(), CARGO_TARGET_DIR: join(root, "target"), CARGO_BUILD_JOBS: "2" };
+    const run = (...features: string[]) => {
+      const { stderr, stdout, status } = spawnSync("cargo", ["run", "-v", ...(features.length ? ["--features", features.join()] : [])], { cwd: root, env, encoding: "utf8" });
+      expect([status, stdout.trim()]).toEqual([0, "7"]);
+      return stderr.includes("Compiling") ? "built" : "fresh";
+    };
+    const all = [[], ["a"], ["b"], ["c"]];
+    expect(all.map((features) => run(...features))).toEqual(["built", "built", "built", "built"]);
+    expect(all.map((features) => run(...features))).toEqual(["fresh", "fresh", "fresh", "fresh"]);
+    const libraries = () => Object.keys(files(join(root, "target"))).filter((path) => /libdep-[^/]*\.rlib$/.test(path)).length;
+    // The first version was built for each set of features.
+    expect(libraries()).toBe(8);
+    await t.output.sweep();
+    expect(libraries()).toBe(7);
+    const compiled = () => Object.keys(files(join(root, "target"))).filter((path) => /build[-_]script[-_]build[^/]*\.d$/.test(path)).length;
+    expect(compiled()).toBe(7);
+    expect(all.toReversed().map((features) => run(...features))).toEqual(["fresh", "fresh", "fresh", "built"]);
   });
 });
 
@@ -750,6 +785,352 @@ describe("clearing idle threads automatically", () => {
     });
     await t.output.sweep();
     expect(built(debug)).toHaveLength(4);
+  });
+});
+
+describe("keeping build output within its limits", () => {
+  const KB = 1024;
+  const none = { worktree: Infinity, left: 0, total: Infinity };
+  const hash = (n: number) => n.toString(16).padStart(16, "0");
+
+  /** Cargo's fingerprint of a build, and the number that stands for it in what was made from it. */
+  const print = (n: number) => {
+    const bytes = Buffer.alloc(8);
+    bytes.writeBigUInt64BE(BigInt.asUintN(64, BigInt(n + 1) * 0x9e3779b97f4a7c15n));
+    return { hex: bytes.toString("hex"), number: bytes.readBigUInt64LE() };
+  };
+
+  /** A build of `name` as Cargo 1.97 leaves it, or 1.100 with `own` folders, made `at` minutes after the first from the builds `from`. */
+  function build(debug: string, name: string, n: number, at = n, { own = false, target = `lib-${name}`, from = [] as number[] } = {}): string[] {
+    const folder = own ? join("build", name, hash(n), "fingerprint") : join(".fingerprint", `${name}-${hash(n)}`);
+    const output = own ? join("build", name, hash(n), "out", `lib${name}.rlib`) : join("deps", `lib${name}-${hash(n)}.rlib`);
+    const paths = [join(folder, `${target}.json`), join(folder, target), own ? output.replace(".rlib", `-${hash(n)}.rlib`) : output, ...(own ? [] : [join("deps", `${name}-${hash(n)}.d`)])];
+    write(join(debug, ".cargo-lock"), "");
+    for (const path of paths) write(join(debug, path), "o".repeat(path.includes(".rlib") ? 100 * KB : 10));
+    writeFileSync(join(debug, paths[0]!), `{"rustc":1,"features":"[\\"a\\"]","deps":[${from.map((m) => `[${m},"x",false,${print(m).number}]`).join()}],"local":[{"Precalculated":"1"}]}`);
+    writeFileSync(join(debug, paths[1]!), print(n).hex);
+    const time = 1_700_000_000 + at * 60;
+    for (const path of paths.slice(0, 2)) utimesSync(join(debug, path), time, time);
+    return paths;
+  }
+
+  const target = (root: string) => {
+    write(join(root, "target", "CACHEDIR.TAG"), TAG);
+    return join(root, "target", "debug");
+  };
+  const left = (debug: string, builds: string[][]) => builds.map((paths) => paths.filter((path) => existsSync(join(debug, path))).length / paths.length);
+
+  it.each([false, true])("deletes older builds of the same thing from a thread in use, each whole (Cargo 1.100: %s)", async (own) => {
+    const t = setup({ ...none, worktree: 700 * KB, left: 500 * KB });
+    const debug = target(t.add("one"));
+    // Made out of order, and one other thing older than all of them.
+    const app = [5, 2, 4, 1, 3, 6].map((n) => build(debug, "app", n, n, { own }));
+    const serde = build(debug, "serde", 9, 0, { own });
+    write(join(debug, "app"), "program");
+    await t.output.sweep();
+    expect(left(debug, app)).toEqual([1, 0, 1, 0, 0, 1]);
+    expect(left(debug, [serde])).toEqual([1]);
+    expect(readFileSync(join(debug, "app"), "utf8")).toBe("program");
+    expect(aside(join(debug, ".."))).toBeUndefined();
+  });
+
+  it("keeps the newest three builds of each thing, however large they are", async () => {
+    const t = setup({ ...none, worktree: 0 });
+    const debug = target(t.add("one"));
+    const lib = [1, 2, 3, 4].map((n) => build(debug, "app", n));
+    // The same package's tests, and the same name in another profile, are other things.
+    const tests = [11, 12, 13].map((n) => build(debug, "app", n, n, { target: "test-lib-app" }));
+    const release = [21, 22, 23].map((n) => build(join(debug, "..", "release"), "app", n, 0));
+    const sessions = [1, 2, 3, 4].map((n) => {
+      const path = `incremental/app-${n}u3mzqpknxa1d`;
+      write(join(debug, path, "s-hpd4b6hi9v-06ix02z-4gwf0tgloho64bzz", "dep-graph.bin"), "o".repeat(100 * KB));
+      utimesSync(join(debug, path), 1_700_000_000 + n, 1_700_000_000 + n);
+      return [path];
+    });
+    // What a build script wrote stays, and so does what says it ran.
+    const script = [1, 2, 3, 4].map((n) => {
+      write(join(debug, `build/sys-${hash(30 + n)}/out/lib.a`));
+      write(join(debug, `.fingerprint/sys-${hash(30 + n)}/run-build-script-build-script-build.json`));
+      return [`build/sys-${hash(30 + n)}/out/lib.a`, `.fingerprint/sys-${hash(30 + n)}`];
+    });
+    await t.output.sweep();
+    expect(left(debug, lib)).toEqual([0, 1, 1, 1]);
+    expect(left(debug, tests)).toEqual([1, 1, 1]);
+    expect(left(join(debug, "..", "release"), release)).toEqual([1, 1, 1]);
+    expect(left(debug, sessions)).toEqual([0, 1, 1, 1]);
+    expect(left(debug, script)).toEqual([1, 1, 1, 1]);
+  });
+
+  it.each([false, true])("keeps what the newest builds were made from, however old (Cargo 1.100: %s)", async (own) => {
+    const t = setup({ ...none, worktree: 0 });
+    const debug = target(t.add("one"));
+    // Five versions of a crate, with newer builds of it that only older builds of the app used.
+    const versions = [1, 2, 3, 4, 5].map((n) => build(debug, "dep", n, n, { own, from: n === 3 ? [30] : [] }));
+    const newer = [6, 7, 8, 9].map((n) => build(debug, "dep", n));
+    // One needs what its build script wrote, and so the script, which needed a crate too.
+    const ran = join(debug, own ? `build/dep/${hash(30)}/fingerprint` : `.fingerprint/dep-${hash(30)}`);
+    write(join(ran, "run-build-script-build-script-build.json"), `{"deps":[[1,"build_script_build",false,${print(31).number}]]}`);
+    write(join(ran, "run-build-script-build-script-build"), print(30).hex);
+    const scripts = [31, 32, 33, 34, 35].map((n) => build(debug, "dep", n, n, { own, target: "build-script-build-script-build", from: n === 31 ? [41] : [40] }));
+    const cc = [40, 41, 42, 43, 44, 45].map((n) => build(debug, "cc", n));
+    // For another platform.
+    const other = join(debug, "..", "wasm32-unknown-unknown", "debug");
+    const app = [51, 52, 53, 54].map((n) => build(other, "app", n, n, { from: n === 51 ? [6] : [1, 2, 3, 4, 5] }));
+    await t.output.sweep();
+    expect(left(other, app)).toEqual([0, 1, 1, 1]);
+    expect(left(debug, versions)).toEqual([1, 1, 1, 1, 1]);
+    expect(left(debug, newer)).toEqual([0, 1, 1, 1]);
+    expect(left(debug, scripts)).toEqual([1, 0, 1, 1, 1]);
+    // The newest three scripts were made from the first.
+    expect(left(debug, cc)).toEqual([1, 1, 0, 1, 1, 1]);
+  });
+
+  it("deletes the oldest first, whatever it's a build of, and only until enough is gone", async () => {
+    const t = setup({ ...none, worktree: 1050 * KB, left: 1000 * KB });
+    const debug = target(t.add("one"));
+    const app = [1, 3, 5, 7, 9].map((n) => build(debug, "app", n));
+    const serde = [2, 4, 6, 8, 10].map((n) => build(debug, "serde", n));
+    // An interrupted clearing left this.
+    write(join(debug, ".nimis-cleared-0123456789ab", "deps", "old.o"));
+    // And moved this, with a screenshot in it.
+    const interrupted = join(debug, ".nimis-clearing-0123456789ab");
+    build(interrupted, "app", 11);
+    rmSync(join(interrupted, ".cargo-lock"));
+    write(join(interrupted, "deps", "shot.png"));
+    await t.output.sweep();
+    expect(left(debug, app)).toEqual([0, 1, 1, 1, 1]);
+    expect(left(debug, serde)).toEqual([0, 1, 1, 1, 1]);
+    expect(aside(join(debug, ".."))).toBeUndefined();
+    expect(existsSync(join(debug, "deps", "shot.png"))).toBe(true);
+  });
+
+  it("deletes nothing while a process uses the folder", async () => {
+    const t = setup({ ...none, worktree: 0 });
+    const debug = target(t.add("one"));
+    const builds = [1, 2, 3, 4].map((n) => build(debug, "app", n));
+    t.state.users = [t.user(join(debug, "deps"))];
+    await t.output.sweep();
+    expect(left(debug, builds)).toEqual([1, 1, 1, 1]);
+  });
+
+  it("clears an idle one if what's left of a trimmed one still takes the total over", async () => {
+    const t = setup({ worktree: 400 * KB, left: 0, total: 400 * KB });
+    const [idle, used] = ["idle", "used"].map((id) => target(t.add(id))) as [string, string];
+    const one = build(idle, "app", 1);
+    const five = [1, 2, 3, 4, 5].map((n) => build(used, "app", n));
+    t.threads[1]!.activityAt = t.advance(2 * HOUR);
+    await t.output.sweep();
+    expect(left(used, five)).toEqual([0, 0, 1, 1, 1]);
+    expect(left(idle, [one])).toEqual([0]);
+  });
+
+  it("clears nothing whose size it can't tell, or once its thread is gone", async () => {
+    const t = setup({ ...none, total: 300 * KB });
+    const debugs = ["a", "b", "c"].map((id) => target(t.add(id)));
+    const builds = debugs.map((debug) => build(debug, "app", 1));
+    t.advance(2 * HOUR);
+    const { sizes } = t.output as unknown as { sizes: { measure(...args: unknown[]): Promise<unknown> } };
+    const measure = vi.spyOn(sizes, "measure").mockRejectedValue(new Error("du failed"));
+    await t.output.sweep();
+    expect(debugs.map((debug, i) => left(debug, [builds[i]!])[0])).toEqual([1, 1, 1]);
+    measure.mockRestore();
+    // The last is deleted once all were measured, and the others are within the limit without it.
+    const original = sizes.measure.bind(sizes);
+    let measured = 0;
+    vi.spyOn(sizes, "measure").mockImplementation(async (...args) => {
+      const size = await original(...args);
+      if (++measured === 3) t.threads.pop();
+      return size;
+    });
+    await t.output.sweep();
+    expect(measured).toBe(3);
+    expect(debugs.map((debug, i) => left(debug, [builds[i]!])[0])).toEqual([1, 1, 1]);
+  });
+
+  it("tells packages with the same target apart, and leaves what it can't tell", async () => {
+    const t = setup({ ...none, worktree: 0 });
+    const debug = target(t.add("one"));
+    const scripts = [1, 2, 3, 4].map((n) => build(debug, `crate${n}`, n, n, { target: "build-script-build-script-build", own: n > 2 }));
+    const others = [1, 2, 3, 4].flatMap((n) => [`incremental/crate${n}-2u3mzqpknxa1d/s-hpd4b6hi9v-06ix02z-4gwf0tgloho64bzz/dep-graph.bin`, `deps/libapp-${hash(20 + n)}.rlib`, "deps/notes.txt"]);
+    for (const path of others) write(join(debug, path));
+    await t.output.sweep();
+    expect(left(debug, [...scripts, others])).toEqual([1, 1, 1, 1, 1]);
+  });
+
+  it("deletes nothing if clearing is turned off while it checks", async () => {
+    for (const limits of [{ ...none, worktree: 0 }, { ...none, total: 0 }]) {
+      const t = setup(limits);
+      const debug = target(t.add("one"));
+      const builds = [1, 2, 3, 4].map((n) => build(debug, "app", n));
+      t.advance(2 * HOUR);
+      t.users.mockImplementationOnce(async () => {
+        t.state.hours = null;
+        return [];
+      });
+      await t.output.sweep();
+      expect(t.users).toHaveBeenCalled();
+      expect(left(debug, builds)).toEqual([1, 1, 1, 1]);
+    }
+  });
+
+  it("leaves a worktree alone that's within its limit, whose thread is busy, or while clearing is off", async () => {
+    const t = setup({ ...none, worktree: 300 * KB });
+    const debug = target(t.add("one"));
+    const builds = [1, 2, 3, 4].map((n) => build(debug, "app", n));
+    t.state.blocked = "The thread is working.";
+    await t.output.sweep();
+    t.state.blocked = null;
+    t.state.hours = null;
+    await t.output.sweep();
+    expect(left(debug, builds)).toEqual([1, 1, 1, 1]);
+    // As soon as it's between turns.
+    t.state.hours = 72;
+    await t.output.sweep();
+    expect(left(debug, builds)).toEqual([0, 1, 1, 1]);
+
+    const u = setup({ ...none, worktree: 900 * KB });
+    const other = target(u.add("one"));
+    const small = [1, 2, 3, 4].map((n) => build(other, "app", n));
+    await u.output.sweep();
+    expect(left(other, small)).toEqual([1, 1, 1, 1]);
+  });
+
+  it("measures again once the thread was used, or after a while, and trims at most hourly", async () => {
+    const t = setup({ ...none, worktree: 400 * KB });
+    const debug = target(t.add("one"));
+    const builds = [1, 2, 3].map((n) => build(debug, "app", n));
+    await t.output.sweep();
+    builds.push(build(debug, "app", 4));
+    t.advance(HOUR);
+    await t.output.sweep();
+    expect(left(debug, builds)).toEqual([1, 1, 1, 1]);
+    t.threads[0]!.activityAt = t.host.now();
+    await t.output.sweep();
+    expect(left(debug, builds)).toEqual([0, 1, 1, 1]);
+    builds.push(build(debug, "app", 5));
+    t.advance(HOUR * 0.6);
+    t.threads[0]!.activityAt = t.host.now();
+    await t.output.sweep();
+    expect(left(debug, builds)).toEqual([0, 1, 1, 1, 1]);
+    t.advance(HOUR * 0.6);
+    await t.output.sweep();
+    expect(left(debug, builds)).toEqual([0, 0, 1, 1, 1]);
+    // Someone built there by hand.
+    builds.push(build(debug, "app", 6));
+    t.advance(HOUR * 6);
+    await t.output.sweep();
+    expect(left(debug, builds)).toEqual([0, 0, 0, 1, 1, 1]);
+  });
+
+  it("doesn't restart the wait for clearing an idle thread", async () => {
+    const t = setup({ ...none, worktree: 0 });
+    const debug = target(t.add("one"));
+    for (const n of [1, 2, 3, 4]) build(debug, "app", n);
+    const old = Date.now() / 1000 - 1000;
+    const folders = ["", "deps", ".fingerprint"].map((name) => join(debug, name));
+    for (const folder of folders) utimesSync(folder, old, old);
+    await t.output.sweep();
+    expect(readdirSync(join(debug, "deps"))).toHaveLength(6);
+    for (const folder of folders) expect(statSync(folder).mtimeMs / 1000).toBeCloseTo(old, 0);
+  });
+
+  it("clears the longest idle threads while all of them are over the total, but none used within the hour", async () => {
+    const t = setup({ ...none, total: 300 * KB });
+    const debugs = ["new", "older", "oldest", "busy"].map((id) => target(t.add(id)));
+    const builds = debugs.map((debug, i) => build(debug, "app", i + 1));
+    const now = t.advance(100 * HOUR);
+    t.state.hours = 1000;
+    [0.5, 2, 3, 4].forEach((hours, i) => (t.threads[i]!.activityAt = now - hours * HOUR));
+    vi.mocked(t.host.blocked).mockImplementation((thread) => (thread.id === "busy" ? "The thread is working." : null));
+    await t.output.sweep();
+    // 400 KB and a bit: two have to go.
+    expect(debugs.map((debug, i) => left(debug, [builds[i]!])[0])).toEqual([1, 0, 0, 1]);
+
+    const more = build(debugs[2]!, "app", 9);
+    build(debugs[1]!, "app", 8);
+    const later = t.advance(7 * HOUR);
+    t.threads[0]!.activityAt = later;
+    t.threads[1]!.activityAt = later;
+    t.threads[2]!.activityAt = later - HOUR / 2;
+    await t.output.sweep();
+    expect(left(debugs[2]!, [more])).toEqual([1]);
+  });
+
+  it("stops at the total, the longest idle first", async () => {
+    const t = setup({ ...none, total: 300 * KB });
+    const debugs = ["a", "b", "c"].map((id) => target(t.add(id)));
+    const builds = debugs.map((debug, i) => build(debug, "app", i + 1));
+    const now = t.advance(100 * HOUR);
+    t.state.hours = 1000;
+    [5, 9, 7].forEach((hours, i) => (t.threads[i]!.activityAt = now - hours * HOUR));
+    await t.output.sweep();
+    expect(debugs.map((debug, i) => left(debug, [builds[i]!])[0])).toEqual([1, 0, 1]);
+  });
+
+  it("leaves a worktree someone built in within the hour, though its thread is idle", async () => {
+    const t = setup({ ...none, total: 0 });
+    const debug = target(t.add("one"));
+    const app = build(debug, "app", 1);
+    const now = t.advance(10 * HOUR);
+    const at = (hours: number) => utimesSync(join(debug, "deps"), (now - hours * HOUR) / 1000, (now - hours * HOUR) / 1000);
+    at(0.5);
+    await t.output.sweep();
+    expect(left(debug, [app])).toEqual([1]);
+    at(1.5);
+    // It's tried once an hour.
+    await t.output.sweep();
+    expect(left(debug, [app])).toEqual([1]);
+    t.advance(HOUR);
+    await t.output.sweep();
+    expect(left(debug, [app])).toEqual([0]);
+  });
+
+  it("goes by what's there now, not by what was hours ago", async () => {
+    const t = setup({ ...none, worktree: 400 * KB, total: 550 * KB });
+    const [a, b, c] = ["a", "b", "c"].map((id) => target(t.add(id))) as [string, string, string];
+    const first = [build(a, "app", 1), build(a, "app", 2)];
+    build(b, "app", 3);
+    build(b, "app", 4);
+    t.advance(HOUR);
+    await t.output.sweep();
+    // Cleaned by hand, which nothing tells Nimis, while another grew.
+    rmSync(b, { recursive: true });
+    const grown = [5, 6].map((n) => build(c, "app", n));
+    t.threads[2]!.activityAt = t.advance(2 * HOUR);
+    await t.output.sweep();
+    expect(left(a, first)).toEqual([1, 1]);
+    // One that was just trimmed counts for what's left of it.
+    grown.push(...[7, 8, 9].map((n) => build(c, "app", n)));
+    rmSync(join(a, "deps", `libapp-${hash(1)}.rlib`));
+    t.threads[2]!.activityAt = t.advance(HOUR);
+    await t.output.sweep();
+    expect(left(c, grown)).toEqual([0, 0, 1, 1, 1]);
+    expect(left(a, first)[1]).toBe(1);
+  });
+
+  it("counts what a clearing that failed partway did delete", async () => {
+    const t = setup({ ...none, total: 200 * KB });
+    const [a, b] = ["a", "b"].map((id) => target(t.add(id))) as [string, string];
+    const builds = [build(a, "app", 1), build(b, "app", 2)];
+    const session = join("incremental", "app-2u3mzqpknxa1d", "s-hpd4b6hi9v-06ix02z-4gwf0tgloho64bzz");
+    write(join(a, session, "dep-graph.bin"));
+    chmodSync(join(a, session), 0o555);
+    const now = t.advance(100 * HOUR);
+    t.state.hours = 1000;
+    [9, 5].forEach((hours, i) => (t.threads[i]!.activityAt = now - hours * HOUR));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await t.output.sweep();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("Some build output couldn't be deleted"));
+      expect([left(a, [builds[0]!]), left(b, [builds[1]!])]).toEqual([[0], [1]]);
+    } finally {
+      warn.mockRestore();
+      chmodSync(join(aside(join(a, "..")) ?? a, session), 0o755);
+    }
+  });
+
+  it("sets what docs/conversations.md and Settings say (change all)", () => {
+    expect(LIMITS).toEqual({ worktree: 25 * 1024 ** 3, left: 20 * 1024 ** 3, total: 150 * 1024 ** 3 });
   });
 });
 

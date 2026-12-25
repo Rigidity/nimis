@@ -166,7 +166,14 @@ Only what Cargo made is deleted: what it put in the `deps`, `build`, `incrementa
 
 A thread is skipped while it's working or has queued messages, a pending approval, background tasks or a running server, and while any process other than its own waiting session, such as a terminal or editor, is working in its folder. Nimis checks again right before deleting. If a turn starts in the meantime, it finds a clean `target` rather than a half-deleted one.
 
-**Clear idle build output** does this automatically once neither the thread nor its build has been touched for 3 days, or the delay you choose. **Never** turns it off.
+**Clear idle build output** does this automatically once neither the thread nor its build has been touched for 3 days, or the delay you choose. **Never** turns it off, and the two limits below with it.
+
+Two limits keep threads you're still using from filling the disk. Only what Nimis can clear counts towards them, not the programs, libraries and other files it keeps:
+
+- **25 GB for one worktree.** Over that, Nimis deletes older builds between turns, the oldest first, until 20 GB is left. Cargo keeps a separate build of a crate for every version, set of features and compiler it has seen, and data for compiling faster the next time, and never deletes any. The three of each made last stay, with every build they were made from and everything listed above. Checking, Clippy and building count as the same thing, and tests as another, but the data for compiling faster goes by the crate's name alone. The next build only has to make again what it still needed of the older ones. A worktree where what stays takes more than 25 GB stays over the limit, and may have to make some of it again after each time.
+- **150 GB for all of them together.** Over that, Nimis clears all the build output of one idle worktree after another, the longest idle first, until the rest is within the limit. It leaves alone any used or built in within the last hour, so the total can stay over the limit while many are in use.
+
+Worktrees that several threads or projects use are neither cleared nor counted, and each computer goes by its own. Nimis measures a worktree every half hour while its thread is in use and every 6 hours otherwise, or more often while the total is over its limit, so one can be over its limit for a while. It tries the same worktree at most once an hour.
 
 Nimis warns once when the disk your worktrees are on has less than 60 GB free, or less than 10% on disks under 600 GB. It warns again only after space has recovered to a quarter more than that.
 

@@ -9,6 +9,11 @@
 // What's to be deleted is first moved aside, right after the last check that the thread is idle, and
 // deleted from there once nothing is found to have used or changed it meanwhile. Otherwise it's moved
 // back. So a turn that starts midway never finds a half-deleted build.
+//
+// Besides clearing idle threads, two limits keep threads in use from filling the disk. A worktree over
+// its own loses older builds of what was built again since: Cargo keeps one for every version, set of
+// features and compiler it has seen, and never deletes any. All worktrees together over theirs lose
+// whole builds, the longest idle first.
 
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -46,6 +51,22 @@ const PROFILE_DEPTH = 2;
 const HOUR_MS = 3_600_000;
 /** How long until automatic clearing tries a thread again. */
 const RETRY_MS = HOUR_MS;
+const GB = 1024 ** 3;
+/**
+ * How much build output one worktree may hold (`worktree`), what's left once it's over, so that the
+ * next build isn't over again (`left`), and how much all of them may hold (`total`).
+ */
+export const LIMITS = { worktree: 25 * GB, left: 20 * GB, total: 150 * GB };
+/** How long a thread is idle at least before its output is cleared for the total. */
+const TOTAL_IDLE_MS = HOUR_MS;
+/** How many builds of the same thing stay when a worktree is over its limit: checking, building and testing a crate can each need their own. */
+const KEEP_BUILDS = 3;
+/** How long a measurement is good for if the thread was used since, and if it wasn't: someone may build there by hand. */
+const MEASURE_USED_MS = HOUR_MS / 2;
+const MEASURE_IDLE_MS = 6 * HOUR_MS;
+
+/** How long the thread and its build must have been idle for this clearing, or null if it's turned off. */
+type MinIdle = () => number | null;
 
 /** What clearing needs of the backend. */
 export interface BuildOutputHost {
@@ -89,11 +110,15 @@ export class BuildOutput {
   /** The latest clearing asked for: they run one at a time. */
   private last: Promise<unknown> = Promise.resolve();
   private active: { threadId: string; done: Promise<unknown> } | null = null;
+  /** When clearing each thread automatically was last tried, and trimming it. */
   private tried = new Map<string, number>();
+  private trimmed = new Map<string, number>();
+  private limiting = false;
 
   constructor(
     private host: BuildOutputHost,
     private users: () => Promise<FileUser[]> = () => fileUsers(),
+    private limits = LIMITS,
   ) {
     this.sizes = new SizeCache(() => host.now());
   }
@@ -110,10 +135,15 @@ export class BuildOutput {
     }));
   }
 
-  /** Deletes the thread's build output. Rejects, saying why, if it can't be now. `automatic`: only if it's been idle for as long as the setting says. */
-  clear(threadId: string, automatic = false): Promise<{ freedBytes: number }> {
+  /** Deletes the thread's build output. Rejects, saying why, if it can't be now. */
+  clear(threadId: string): Promise<{ freedBytes: number }> {
+    return this.queue(threadId, null);
+  }
+
+  /** `minIdle`: only if it's been idle for as long, for automatic clearing. `leave`: only older builds go, until this many bytes are left. */
+  private queue(threadId: string, minIdle: MinIdle | null, leave?: number): Promise<{ freedBytes: number }> {
     const job = this.last.then(() => {
-      const done = this.clearNow(threadId, automatic);
+      const done = this.clearNow(threadId, minIdle, leave);
       this.active = { threadId, done: done.catch(() => {}) };
       return done.finally(() => (this.active = null));
     });
@@ -123,18 +153,70 @@ export class BuildOutput {
 
   /** Clears the threads that have been idle long enough, one after another. */
   async sweep(): Promise<void> {
-    for (const thread of this.host.threads()) {
-      const { id } = thread;
-      const tried = this.tried.get(id);
-      if ((tried !== undefined && this.host.now() - tried < RETRY_MS) || !this.due(thread) || this.host.blocked(thread)) continue;
-      this.tried.set(id, this.host.now());
-      try {
-        const { freedBytes } = await this.clear(id, true);
-        if (freedBytes) console.log(`[nimis] Cleared ${Math.round(freedBytes / 1024 ** 2)} MB of build output from idle thread ${id}.`);
-      } catch (err) {
-        if (!(err instanceof Refused)) console.warn(`[nimis] Couldn't clear build output from thread ${id}: ${err instanceof Error ? err.message : err}`);
-      }
+    for (const thread of this.host.threads()) await this.attempt(thread, "from idle thread", () => this.clearAfterMs());
+    await this.keepWithinLimits();
+  }
+
+  /** Whether clearing the thread automatically is worth trying now. `tries`: when each was last tried. */
+  private worthTrying(thread: Thread, minIdle: MinIdle, tries: Map<string, number>): boolean {
+    return this.host.now() - (tries.get(thread.id) ?? -Infinity) >= RETRY_MS && this.due(thread, minIdle()) && !this.host.blocked(thread);
+  }
+
+  /** Clears the thread, or with `leave` trims it, if that's worth trying now. */
+  private async attempt(thread: Thread, what: string, minIdle: MinIdle, leave?: number): Promise<void> {
+    const { id } = thread;
+    const tries = leave === undefined ? this.tried : this.trimmed;
+    if (!this.worthTrying(thread, minIdle, tries)) return;
+    tries.set(id, this.host.now());
+    try {
+      const { freedBytes } = await this.queue(id, minIdle, leave);
+      if (freedBytes) console.log(`[nimis] Cleared ${Math.round(freedBytes / 1024 ** 2)} MB of build output ${what} ${id}.`);
+    } catch (err) {
+      if (!(err instanceof Refused)) console.warn(`[nimis] Couldn't clear build output from thread ${id}: ${err instanceof Error ? err.message : err}`);
     }
+  }
+
+  /** Trims each worktree that's over its limit between turns, then clears idle ones while all of them together are over theirs. */
+  private async keepWithinLimits(): Promise<void> {
+    // Measuring can take longer than it is until the next sweep.
+    if (this.limiting || this.clearAfterMs() === null) return;
+    this.limiting = true;
+    try {
+      const unlessOff = (ms: number): MinIdle => () => (this.clearAfterMs() === null ? null : ms);
+      for (const thread of this.host.threads()) {
+        if ((await this.bytesOf(thread)) > this.limits.worktree) await this.attempt(thread, "over a worktree's limit from thread", unlessOff(0), this.limits.left);
+      }
+      const minIdle = unlessOff(TOTAL_IDLE_MS);
+      /** The threads to clear for the total, the longest idle first. None once all of them are within it. */
+      const toClear = async (maxAge?: number): Promise<Thread[]> => {
+        const sizes = new Map<string, number>();
+        for (const thread of this.host.threads()) sizes.set(thread.id, await this.bytesOf(thread, maxAge));
+        if ([...sizes.values()].reduce((sum, bytes) => sum + bytes, 0) <= this.limits.total) return [];
+        return this.host.threads().filter((t) => sizes.get(t.id) && this.worthTrying(t, minIdle, this.tried)).sort((a, b) => idleSince(a) - idleSince(b));
+      };
+      if (!(await toClear()).length) return;
+      // Some were measured hours ago, and may have been cleaned by hand since. What's cleared is measured again too.
+      for (;;) {
+        const [next] = await toClear(MEASURE_USED_MS);
+        if (!next) return;
+        await this.attempt(next, "over the total limit from thread", minIdle);
+      }
+    } finally {
+      this.limiting = false;
+    }
+  }
+
+  /** How much build output the thread's worktree holds, measured again if it may have changed or that's `maxAge` ago. The last known if that fails, or 0: better to clear too little. */
+  private async bytesOf(thread: Thread, maxAge = MEASURE_IDLE_MS): Promise<number> {
+    const path = thread.worktreePath!;
+    const read = () => measure(path);
+    const { value, measuredAt, failed } = this.sizes.get(path, read, { want: false });
+    if (value && measuredAt !== null) {
+      const age = this.host.now() - measuredAt;
+      if (age < MEASURE_USED_MS || (age < maxAge && idleSince(thread) <= measuredAt)) return value.bytes;
+    }
+    // One that failed isn't tried again at once.
+    return this.sizes.measure(path, read, !failed).then(({ bytes }) => bytes, () => value?.bytes ?? 0);
   }
 
   /** Resolves once nothing in the thread's worktree is being deleted. */
@@ -142,28 +224,34 @@ export class BuildOutput {
     if (this.active?.threadId === threadId) await this.active.done;
   }
 
-  private due(thread: Thread, builtAt = 0): boolean {
+  private clearAfterMs(): number | null {
     const hours = this.host.clearAfterHours();
-    return hours !== null && this.host.now() - Math.max(idleSince(thread), builtAt) >= hours * HOUR_MS;
+    return hours === null ? null : hours * HOUR_MS;
+  }
+
+  private due(thread: Thread, minIdle: number | null, builtAt = 0): boolean {
+    // With no wait asked for, a clock that's behind the files' times doesn't matter either.
+    return minIdle === 0 || (minIdle !== null && this.host.now() - Math.max(idleSince(thread), builtAt) >= minIdle);
   }
 
   /** The thread and its worktree's folder, if that may be cleared at this moment. `builtAt`: when its newest build was, for automatic clearing. */
-  private ready(threadId: string, automatic: boolean, builtAt = 0): { thread: Thread; root: string } {
+  private ready(threadId: string, minIdle: MinIdle | null, builtAt = 0): { thread: Thread; root: string } {
     const thread = this.host.threads().find((t) => t.id === threadId);
     if (!thread) throw new Refused("This thread has no worktree of its own on this computer.");
     const blocked = this.host.blocked(thread);
     if (blocked) throw new Refused(blocked);
-    if (automatic && !this.due(thread, builtAt)) throw new Refused("It was used too recently.");
+    if (minIdle && !this.due(thread, minIdle(), builtAt)) throw new Refused("It was used too recently.");
     const root = realPath(thread.worktreePath!);
     // A linked worktree's .git is a file. A project's own checkout is never touched.
     if (!lstatSync(join(root, ".git"), { throwIfNoEntry: false })?.isFile()) throw new Refused("Its worktree's folder is missing.");
     return { thread, root };
   }
 
-  private async clearNow(threadId: string, automatic: boolean): Promise<{ freedBytes: number }> {
-    const { thread, root } = this.ready(threadId, automatic);
+  private async clearNow(threadId: string, minIdle: MinIdle | null, leave?: number): Promise<{ freedBytes: number }> {
+    const { thread, root } = this.ready(threadId, minIdle);
     const profiles = await findProfiles(root);
-    if (!profiles.length) return { freedBytes: 0 };
+    if (leave !== undefined) await keepNewest(profiles, leave);
+    if (!profiles.some((p) => p.pieces.length || ASIDE.test(basename(p.path)))) return { freedBytes: 0 };
     const refuseIfUsed = async () => {
       for (let tries = 3; ; tries--) {
         const [users, session] = await Promise.all([this.users(), this.host.session(threadId)]);
@@ -179,7 +267,7 @@ export class BuildOutput {
     // Nothing awaits between this check and the first pieces moving, and it's repeated between the rest.
     const ready = (builtAt?: number) => {
       // A symlink could also have taken the place of a folder further up.
-      if (this.ready(threadId, automatic, builtAt).root !== root || profiles.some((p) => realPath(p.path) !== p.path)) throw new Refused(CHANGED);
+      if (this.ready(threadId, minIdle, builtAt).root !== root || profiles.some((p) => realPath(p.path) !== p.path)) throw new Refused(CHANGED);
     };
     ready(Math.max(...profiles.map((p) => p.builtAt)));
     if (profiles.some((p) => [...p.seen].some(([path, id]) => identity(path) !== id))) throw new Refused(CHANGED);
@@ -192,6 +280,9 @@ export class BuildOutput {
       await putBack(aside);
       throw err;
     }
+    /** The folders in a profile as they are now: a build that starts meanwhile changes one. */
+    const inside = ({ path: top, seen }: Profile) => [...seen.keys()].filter((path) => path !== top).map(identity).join();
+    const moved = profiles.map(inside);
     let freedBytes = 0;
     try {
       const doomed = aside.map(({ folder }) => {
@@ -205,6 +296,7 @@ export class BuildOutput {
       await run("/bin/rm", [...(process.platform === "darwin" ? ["-rfx"] : ["-rf", "--one-file-system"]), ...doomed], { maxBuffer: 64 * 1024 * 1024 });
       // Inner ones first: one can be in another after two interruptions.
       for (const { path } of profiles.toReversed()) if (ASIDE.test(basename(path))) await removeEmpty(path);
+      if (leave !== undefined) profiles.filter((p, i) => inside(p) === moved[i]).forEach(keepTimes);
     } catch (err) {
       console.warn(`[nimis] Couldn't delete all build output of thread ${threadId}: ${err instanceof Error ? err.message : err}`);
       throw new Error("Some build output couldn't be deleted. Clearing it again tries the rest.");
@@ -375,6 +467,130 @@ async function findPieces(profile: string): Promise<Pick<Profile, "pieces" | "ot
   return { pieces, others, seen };
 }
 
+/** One build of something: a crate for one version, set of features and compiler, say. */
+interface Build {
+  profile: Profile;
+  /** What it's a build of. "" if it can't be told, or it's what a build script wrote, which stays. */
+  of: string;
+  /** When it was made. */
+  at: number;
+  pieces: string[];
+  /** Cargo's fingerprints of this build, and of the ones it was made from. */
+  prints: string[];
+  from: string[];
+}
+
+/**
+ * Leaves in `profiles` only the pieces to delete for about `leave` bytes to stay: older builds, the
+ * oldest first. Never one of the newest KEEP_BUILDS of the same thing, or one those were made from,
+ * however old: a crate that's used in five versions needs a build of each. What interrupted clearings
+ * left goes too. All pieces of a build go together, as Cargo looks for the rest once it finds one.
+ */
+async function keepNewest(profiles: Profile[], leave: number): Promise<void> {
+  const builds: Build[] = [];
+  let bytes = 0;
+  const sizes = new Map<string, number>();
+  for (const profile of profiles) {
+    if (ASIDE.test(basename(profile.path))) continue;
+    const cleared = profile.pieces.filter((path) => CLEARED.test(basename(path)));
+    profile.pieces = (await Promise.all(profile.pieces.filter((path) => !cleared.includes(path)).map((path) => apart(profile.path, path)))).flat();
+    for (const [path, size] of await sizesOf(profile.pieces, profile.kept)) {
+      sizes.set(path, size);
+      bytes += size;
+    }
+    builds.push(...(await buildsIn(profile)));
+    profile.pieces = cleared;
+  }
+
+  // Across profiles, as one for another platform uses macros built for this one.
+  const printed = new Map<string, Build[]>();
+  for (const build of builds) for (const print of build.prints) printed.set(print, [...(printed.get(print) ?? []), build]);
+  const same = new Map<string, Build[]>();
+  for (const build of builds) {
+    const key = `${build.profile.path}\0${build.of}`;
+    if (build.of) same.set(key, [...(same.get(key) ?? []), build]);
+  }
+  // A set can grow while it's gone through.
+  const kept = new Set([...same.values()].flatMap((all) => all.sort((a, b) => b.at - a.at).slice(0, KEEP_BUILDS)));
+  for (const { from } of kept) for (const print of from) for (const build of printed.get(print) ?? []) kept.add(build);
+
+  const older = builds.filter((build) => build.of && !kept.has(build)).sort((a, b) => a.at - b.at);
+  for (const { profile, pieces } of older) {
+    if (bytes <= leave) break;
+    profile.pieces.push(...pieces);
+    for (const path of pieces) bytes -= sizes.get(path) ?? 0;
+  }
+}
+
+/** A piece as one for each build in it, if it's a whole folder that several share: .fingerprint, deps, incremental, build or, since Cargo 1.100, build/<package>. */
+async function apart(profile: string, piece: string): Promise<string[]> {
+  const [area, name, unit] = relative(profile, piece).split("/");
+  if (unit || (name && (area !== "build" || HASHED.test(name)))) return [piece];
+  return (await Promise.all((await readdir(piece)).map((entry) => apart(profile, join(piece, entry))))).flat();
+}
+
+/** The builds a profile's pieces belong to, by the hash in their names. A piece without one belongs to none. */
+async function buildsIn(profile: Profile): Promise<Build[]> {
+  const builds = new Map<string, Build>();
+  const add = (id: string, piece: string): Build => {
+    const build = builds.get(id) ?? { profile, of: "", at: 0, pieces: [], prints: [], from: [] };
+    builds.set(id, build);
+    build.pieces.push(piece);
+    return build;
+  };
+  /** Each build's folder of fingerprints, and its package. */
+  const fingerprints = new Map<Build, { folder: string; name: string }>();
+  for (const piece of profile.pieces) {
+    const [area, name = "", unit] = relative(profile.path, piece).split("/");
+    if (area === "incremental") {
+      const build = add(name, piece);
+      build.of = `incremental ${name.replace(/-[^-]*$/, "")}`;
+      build.at = modifiedAt(profile.seen.get(join(profile.path, area, name))!);
+      continue;
+    }
+    // Since Cargo 1.100 a build has one folder, named by its hash.
+    const own = area === "build" && !HASHED.test(name);
+    const hash = own ? unit : /-([0-9a-f]{16})(?=\.|$)/.exec(name)?.[1];
+    if (!hash) continue;
+    const build = add(hash, piece);
+    if (own) fingerprints.set(build, { folder: join(profile.path, area, name, hash, "fingerprint"), name });
+    else if (area === ".fingerprint") fingerprints.set(build, { folder: piece, name: name.slice(0, -17) });
+  }
+  // There, what a build script wrote is no piece, but it leads to what that was made from.
+  for (const other of profile.others) {
+    const [area, name, unit, more] = relative(profile.path, other).split("/");
+    if (area === "build" && name && !HASHED.test(name) && unit && !more) fingerprints.set({ profile, of: "", at: 0, pieces: [], prints: [], from: [] }, { folder: join(other, "fingerprint"), name });
+  }
+  for (const [build, { folder, name }] of fingerprints) {
+    const files = await readdir(folder).catch(() => []);
+    // Named after the target and what it was built for: lib-serde.json, test-lib-app.json.
+    const targets = files.filter((file) => file.endsWith(".json")).sort();
+    // What a build script wrote stays, so its fingerprint does too.
+    if (!files.some((file) => file.startsWith("run-build-script-"))) build.of = [name, ...targets].join(" ");
+    for (const file of files) build.at = Math.max(build.at, (await stat(join(folder, file)).catch(() => null))?.mtimeMs ?? 0);
+    for (const file of targets) {
+      const read = (path: string) => readFile(join(folder, path), "utf8").catch(() => "");
+      build.prints.push((await read(file.slice(0, -5))).trim());
+      build.from.push(...madeFrom(await read(file)));
+    }
+  }
+  return [...new Set([...builds.values(), ...fingerprints.keys()])];
+}
+
+/**
+ * The fingerprints of what a build was made from, as in the files Cargo keeps them in. A build's own
+ * JSON lists them as [package, name, public, fingerprint], with that as a number of the same bytes in
+ * reverse, too large for JSON.parse.
+ */
+function madeFrom(json: string): string[] {
+  const [, deps = ""] = /"deps":\[((?:\[[^\]]*\],?)*)\]/.exec(json) ?? [];
+  return [...deps.matchAll(/,(\d{1,20})\]/g)].map(([, print]) => {
+    const bytes = Buffer.alloc(8);
+    bytes.writeBigUInt64LE(BigInt.asUintN(64, BigInt(print!)));
+    return bytes.toString("hex");
+  });
+}
+
 /**
  * Whether a process is a reason to leave the worktree alone: it has something open, runs from or works
  * in a target folder, or anywhere in the worktree unless it's the thread's own waiting session.
@@ -400,6 +616,7 @@ async function moveAside(profiles: Profile[], check: () => void): Promise<Aside[
   let count = 0;
   try {
     for (const profile of profiles) {
+      if (!profile.pieces.length) continue;
       const aside: Aside = { profile, folder: join(profile.path, `.nimis-clearing-${randomBytes(6).toString("hex")}`), moved: [] };
       mkdirSync(aside.folder);
       all.push(aside);
@@ -450,12 +667,16 @@ async function putBack(all: Aside[]): Promise<void> {
         if (!(++count % MOVE_AT_ONCE)) await othersTurn();
       }
       await removeEmpty(aside.folder);
-      // Moving isn't building, so automatic clearing needn't wait all over again.
-      for (const [path, id] of aside.profile.seen) if (identity(path)) utimesSync(path, new Date(), modifiedAt(id) / 1000);
+      keepTimes(aside.profile);
     } catch (err) {
       console.warn(`[nimis] Couldn't move build output back from ${aside.folder}: ${err instanceof Error ? err.message : err}`);
     }
   }
+}
+
+/** Gives the profile's folders the times they had: moving isn't building, so automatic clearing needn't wait all over again. */
+function keepTimes({ seen }: Profile): void {
+  for (const [path, id] of seen) if (identity(path)) utimesSync(path, new Date(), modifiedAt(id) / 1000);
 }
 
 /** Whether there's anything at a path, a broken symlink included. */
@@ -489,13 +710,17 @@ const removeEmpty = (folder: string) => run("/usr/bin/find", [folder, "-depth", 
 
 /** How much deleting `paths` frees. `du` counts a file with several hard links once, so `kept` goes first. */
 async function sizeOf(paths: string[], kept: string[]): Promise<number> {
-  let bytes = 0;
+  return [...(await sizesOf(paths, kept)).values()].reduce((sum, size) => sum + size, 0);
+}
+
+async function sizesOf(paths: string[], kept: string[]): Promise<Map<string, number>> {
+  const all = new Map<string, number>();
   for (let i = 0; i < paths.length; i += DU_PATHS) {
     const some = paths.slice(i, i + DU_PATHS);
     const sizes = duSizes(await runDu(["-sk", ...kept, ...some]), "/");
-    for (const path of some) bytes += sizes.get(relative("/", path)) ?? 0;
+    for (const path of some) all.set(path, sizes.get(relative("/", path)) ?? 0);
   }
-  return bytes;
+  return all;
 }
 
 /** How much there is to clear in a worktree. */
