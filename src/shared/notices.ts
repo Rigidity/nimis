@@ -17,10 +17,8 @@ export interface LedgerEntry {
   status: string;
 }
 
-/** The new session's first message: where to pick up, and the threads the assistant is watching. */
-export function handoffInNote(watched: (LedgerEntry | { checks: string })[], legacy = false): string {
-  const watching = watched.filter((w): w is LedgerEntry => "id" in w);
-  const checks = watched.flatMap((w) => "checks" in w ? [w.checks] : []);
+/** The new session's first message: where to pick up, and the threads and checks the assistant is watching. */
+export function handoffInNote(watching: LedgerEntry[], legacy = false, checks: string[] = []): string {
   const ledger = (watching.length
     ? `Threads you're watching:\n${watching.map((t) => `- "${t.title}" (${t.id}) in ${t.project}: ${t.status}`).join("\n")}`
     : "You aren't watching any threads.") + (checks.length ? `\nChecks you're watching: ${checks.join(", ")}.` : "");

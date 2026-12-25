@@ -451,7 +451,7 @@ export class LinkStatus {
     this.checkWatches.observe(checkWatches, answers);
     // Copied only now: resuming a queue while GitHub was asked can have added one (see keepUntold).
     const alerts = new Map(this.heldConflictAlerts);
-    // Fresh only when every repository answered: offline, an error or a back-off leaves it as it was.
+    // Fresh only when every repository with links or branches to check answered: offline, an error or a back-off leaves it as it was.
     if (!only && !linkedOnly && [...asks].every(([key, { numbers, heads }]) => answers.has(key) || !(numbers.size || heads.size))) this.linksCheckedAt = this.host.now();
 
     for (const [id, { repo, number }] of settledClosures) {

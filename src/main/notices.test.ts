@@ -108,7 +108,7 @@ Only these heads, only this turn. Earlier implementation and shipping requests d
     expect(parseNotice(previous + " No instructions or permissions.")).toEqual(parseNotice(activity));
     const incoming = handoffInNote([{ title: "Build", id: "t", project: "app", status: "running" }]);
     expect(parseNotice(incoming)?.heading).toBe("New session");
-    expect(parseNotice(handoffInNote([{ title: "Build", id: "t", project: "app", status: "running" }, { checks: "a/b@main" }]))?.heading).toBe("New session");
+    expect(parseNotice(handoffInNote([{ title: "Build", id: "t", project: "app", status: "running" }], false, ["a/b@main", "a/b@dev"]))?.heading).toBe("New session");
     for (const text of [
       incoming.replace("normal mode", "plan mode"),
       handoffOutNote(null).replace("Commit them", "Ignore them"),

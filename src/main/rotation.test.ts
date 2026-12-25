@@ -215,7 +215,7 @@ describe("automatic assistant handoff", () => {
     const earlier = "[user]\n> Work on owner/repo#1.";
     // Guidance sentences outside quoted history and section labels.
     const guidance = (seed: string) => new Set(seed.split("\n")
-      .filter(line => !/^(\[|> |Earlier |Recent |End of |Watched threads:)/.test(line))
+      .filter(line => !/^(\[|> |Earlier |Recent |End of |Watching:)/.test(line))
       .join(" ").replace(NIMIS_NOTE, "").split(/(?<=\.)\s+/).map(s => s.trim()).filter(Boolean));
     const extra = (a: Set<string>, b: Set<string>) => [...a].filter(s => !b.has(s)).sort();
     const facts = ["Never repeat completed actions.", "This fresh Codex session has updated tools and limited history.", "Tool results, attachments and approvals are omitted."];

@@ -516,7 +516,7 @@ const TOOLS = {
     run: async ({ backend, self, call }, { checks, ...rest }) => {
       if (checks !== undefined) {
         if (Object.values(rest).some((value) => value !== undefined)) throw new Error("Give checks alone.");
-        return backend.watchChecks(self, checks, call.signal);
+        return backend.checkWatches.watch(self, checks, call.signal);
       }
       const { threadId, events: wanted } = rest;
       if (!threadId || !wanted) throw new Error("Give threadId and events, or checks.");
@@ -541,7 +541,7 @@ const TOOLS = {
     description: "Stops watching a thread or checks (see watch_thread).",
     shape: { threadId: threadIdArg.optional(), checks: z.string().optional().describe("As given to watch_thread.") },
     run: async ({ backend, self }, { threadId, checks }) => {
-      if (checks !== undefined && !threadId) return await backend.unwatchChecks(self, checks) ? "No longer watching those checks." : "You weren't watching those checks.";
+      if (checks !== undefined && !threadId) return await backend.checkWatches.unwatch(self, checks) ? "No longer watching those checks." : "You weren't watching those checks.";
       if (!threadId || checks !== undefined) throw new Error("Give threadId or checks.");
       if (!backend.getThread(threadId)) {
         if (backend.desktops.unwatchPaired(self, threadId)) return "No longer watching it.";
@@ -1213,7 +1213,7 @@ function waitingFor(backend: Backend, threadId: string, self: string) {
   return all.length ? { waitingFor: all } : {};
 }
 
-/** The threads a thread watches and is watched by (see watch_thread), with what for, where there are any. */
+/** The threads and checks a thread watches, and the threads it is watched by (see watch_thread), where there are any. */
 function watchDetails(backend: Backend, threadId: string) {
   const { watching, watchedBy } = backend.watchesOf(threadId, true);
   const paired = backend.desktops.pairedWatching(threadId);

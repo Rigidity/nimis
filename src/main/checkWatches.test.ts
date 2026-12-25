@@ -76,7 +76,7 @@ describe("watching a branch's checks", () => {
     // A workflow's next job can start only once the last one ends, so one settled look isn't enough.
     expect(s.reports()).toEqual([]);
     await s.look();
-    await s.reported(`Checks passed on acme/app@main at ${A}.`);
+    await s.reported(`Checks passed on acme/app@main at ${A}. No longer watching.`);
     await s.idle();
     s.github.queries.length = 0;
     s.checks(MAIN, FAILED);
@@ -179,7 +179,15 @@ describe("watching a branch's checks", () => {
     await s.looks(35);
     expect(s.reports()).toEqual([]);
     await s.look(5 * MINUTE);
-    await s.reported(/are unfinished after 3 hours of watching\. Failed: "lint"\./);
+    await s.reported(/are unfinished after 3 hours of watching\. Failed: "lint"\. No longer/);
+  });
+
+  it("says when there are more unfinished checks than it read", async () => {
+    const s = await setUp();
+    await s.call("watch_thread", { checks: "main" });
+    s.checks(MAIN, { checks: "failing", failed: ["lint"], running: 2, more: true });
+    await s.looks(36);
+    await s.reported(/are unfinished .*"lint"\. Nimis read only the first 100 checks/);
   });
 
   it("doesn't count time asleep, when a newer head may have just come", async () => {
@@ -398,18 +406,94 @@ describe("who hears of the checks", () => {
   });
 });
 
-describe("asking for them", () => {
-  it.each([
-    [{ checks: "nope" }, /no branch or commit/],
-    [{ checks: "main; rm" }, /branch or commit SHA/],
-    [{ checks: "main~1" }, /branch or commit SHA/],
-    [{ checks: "" }, /branch or commit SHA/],
-    [{ checks: "main", events: ["finished"] }, /checks alone/],
-    [{ events: ["finished"] }, /threadId and events, or checks/],
-    [{ threadId: "x" }, /threadId and events, or checks/],
-  ])("refuses %j", async (input, message) => {
+describe("alongside linked PRs", () => {
+  it("shares their request, and a repository it can't read doesn't make them look out of date", async () => {
     const s = await setUp();
-    expect(await s.call("watch_thread", input)).toMatchObject({ error: true, text: expect.stringMatching(message) });
+    s.github.put("acme/app", { kind: "github-pr", number: 7, title: "Seven", state: "open" });
+    expect((await s.call("link", { target: "acme/app#7" })).error).toBe(false);
+    s.checks(MAIN, {});
+    s.github.setChecks("acme/other", MAIN, { oid: B, checks: "pending", failed: [], cancelled: [], running: 1 });
+    await s.call("watch_thread", { checks: "main" });
+    s.github.queries.length = 0;
+    await s.look();
+    expect(s.github.queries).toEqual([expect.objectContaining({ numbers: [7], commits: [MAIN] })]);
+    await s.call("watch_thread", { checks: "acme/other@main" });
+    const checkedAt = () => s.t.backend["linkStatus"].checkedAt!;
+    const query = s.github.query.bind(s.github);
+    let broken = "acme/other";
+    vi.spyOn(s.github, "query").mockImplementation((q, ...rest) => q.repo === broken ? Promise.reject(new Error("offline")) : query(q, ...rest));
+    const before = checkedAt();
+    await s.look();
+    expect(checkedAt()).toBe(before + MINUTE);
+    broken = "acme/app";
+    await s.look();
+    expect(checkedAt()).toBe(before + MINUTE);
+  });
+
+  it("keeps a thread open when its PR merges while it watches, even after the report", async () => {
+    const s = await setUp();
+    s.github.put("acme/app", { kind: "github-pr", number: 7, title: "Seven", state: "open" });
+    await s.call("link", { target: "acme/app#7" });
+    await s.look();
+    await s.call("watch_thread", { checks: "main" });
+    s.github.put("acme/app", { kind: "github-pr", number: 7, title: "Seven", state: "merged" });
+    await s.look();
+    expect(s.t.thread(s.self)!.links).toMatchObject([{ state: "merged" }]);
+    s.checks(MAIN, PASSED);
+    await s.looks(2);
+    await s.reported(/Checks passed/);
+    await s.idle();
+    await s.look();
+    expect(s.t.thread(s.self)!.settledAt).toBeNull();
+    expect((await s.call("settle_thread", { threadId: s.self })).error).toBe(false);
+    await waitFor(() => s.t.thread(s.self)!.settledAt !== null, "settled");
+  });
+
+  it("is named when the thread is settled at the user's request", async () => {
+    const s = await setUp();
+    await s.call("watch_thread", { checks: "main" });
+    const { id: other } = await s.t.backend.createThread({ projectId: s.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => s.t.statusOf(other) === "idle", "idle");
+    expect((await s.call("settle_thread", { threadId: s.self, userRequested: true }, other)).text)
+      .toBe("Settled.\nLeft as is:\n- Its watch on the checks of acme/app@main is paused until it's reopened.");
+  });
+});
+
+describe("asking for them", () => {
+  it("refuses what it can't watch", async () => {
+    const s = await setUp();
+    for (const [input, message] of [
+      [{ checks: "nope" }, /no branch or commit/],
+      [{ checks: "main; rm" }, /branch or commit SHA/],
+      [{ checks: "main~1" }, /branch or commit SHA/],
+      [{ checks: "" }, /branch or commit SHA/],
+      [{ checks: "main", events: ["finished"] }, /checks alone/],
+      [{ events: ["finished"] }, /threadId and events, or checks/],
+      [{ threadId: "x" }, /threadId and events, or checks/],
+    ] as const) {
+      expect(await s.call("watch_thread", input), JSON.stringify(input)).toMatchObject({ error: true, text: expect.stringMatching(message) });
+      expect(s.watching()).toBeUndefined();
+    }
+  });
+
+  it("doesn't call a branch missing when GitHub failed to read it", async () => {
+    const s = await setUp();
+    vi.spyOn(s.github, "query").mockResolvedValueOnce({ items: {}, heads: {} });
+    expect(await s.call("watch_thread", { checks: "main" })).toEqual({ error: true, text: expect.stringMatching(/couldn't read those checks. Try again/) });
+    expect(s.watching()).toBeUndefined();
+  });
+
+  it("starts no watch once the call was abandoned", async () => {
+    const s = await setUp();
+    let release!: () => void;
+    s.github.hold = new Promise(resolve => { release = resolve; });
+    const abort = new AbortController();
+    const asked = s.github.queries.length;
+    const watching = s.t.backend.checkWatches.watch(s.self, "main", abort.signal);
+    await waitFor(() => s.github.queries.length > asked, "the lookup");
+    abort.abort();
+    release();
+    await expect(watching).rejects.toThrow();
     expect(s.watching()).toBeUndefined();
   });
 

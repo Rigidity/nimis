@@ -325,7 +325,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > \<recent\>\
 > End of recent conversation.\
 > Consult notes/ as needed. Current Assistant Memory restrictions override any request to read or update files. Skip the folder if memory is unavailable.\
-> Watched threads: \[\]
+> Watching: \[\]
 >
 > Incoming message:\
 > \<message\>
@@ -1054,7 +1054,7 @@ this.store.noteAfterCompaction(id, seq, compactionSeed(history), carried);
 [`src/main/checkWatches.ts`](src/main/checkWatches.ts)
 
 ~~~~ts
-function report(watch: CheckWatch, how: Ending | "missing" | "unfinished" | "unreachable", commit?: CommitChecks | null): string {
+function report(watch: CheckWatch, how: Outcome, commit?: CommitChecks | null): string {
   const place = label(watch) + (isCommit(watch) ? "" : ` at ${watch.head}`);
   const names = (list: string[]) => list.slice(0, MAX_NAMES).map((name) => JSON.stringify(truncate(name.replace(/\s+/g, " ").trim(), 80))).join(", ")
     + (list.length > MAX_NAMES ? ` and ${list.length - MAX_NAMES} more` : "");
@@ -1062,16 +1062,16 @@ function report(watch: CheckWatch, how: Ending | "missing" | "unfinished" | "unr
   const cancelled = commit?.cancelled.length ? ` Cancelled: ${names(commit.cancelled)}.` : "";
   const more = commit?.more ? " Nimis read only the first 100 checks, so others may have failed or still be running." : "";
   const moved = watch.first ? ` The branch has moved on from ${watch.first}.` : "";
-  const over = " No longer watching.";
-  switch (how) {
-    case "passed": return `Checks passed on ${place}.${moved}`;
-    case "failed": return `Checks failed on ${place}.${failed}${cancelled}${more}${moved}`;
-    case "cancelled": return `Checks on ${place} were cancelled, not failed.${cancelled} A newer push often does that.${moved}`;
-    case "gone": return `${label(watch)} is gone from GitHub, last seen at ${watch.head}.${over}`;
-    case "missing": return `No checks appeared on ${place} within 15 minutes.${moved}${over}`;
-    case "unfinished": return `Checks on ${place} are unfinished after 3 hours of watching.${failed}${moved}${over}`;
-    case "unreachable": return `Nimis couldn't get the checks on ${place} from GitHub after 3 hours of watching.${over}`;
-  }
+  const said = {
+    passed: `Checks passed on ${place}.`,
+    failed: `Checks failed on ${place}.${failed}${cancelled}${more}`,
+    cancelled: `Checks on ${place} were cancelled, not failed.${cancelled} A newer push often does that.`,
+    gone: `${label(watch)} is gone from GitHub, last seen at ${watch.head}.`,
+    missing: `No checks appeared on ${place} within 15 minutes.`,
+    unfinished: `Checks on ${place} are unfinished after 3 hours of watching.${failed}${more}`,
+    unreachable: `Nimis couldn't get the checks on ${place} from GitHub after 3 hours of watching.`,
+  }[how];
+  return `${said}${how === "gone" || how === "unreachable" ? "" : moved} No longer watching.`;
 }
 ~~~~
 

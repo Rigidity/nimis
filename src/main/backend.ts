@@ -898,10 +898,10 @@ export class Backend {
     }
   }
 
-  /** For watchers on paired desktops: the latest input that wasn't watch news, and whether the latest input was. */
+  /** For watchers on paired desktops: the latest input that wasn't watch news, and whether the latest input was. News of checks the thread asked about isn't, as it can't loop. */
   watchInputs(threadId: string): WatchInputs {
     const news = (e: Extract<ThreadEvent, { kind: "user" }>) => !!e.fromNimis && !e.fromUser && !e.directEdit && !e.delegatedBy
-      && !e.scheduled && !!watchNoteLines(e.text);
+      && !e.scheduled && !e.watchUpdates?.some((update) => "github" in update) && !!watchNoteLines(e.text);
     let onWatchNews: boolean | undefined;
     const latest = this.store.lastInputSeq(threadId, (e) => {
       const skip = news(e);
@@ -1249,6 +1249,7 @@ export class Backend {
     this.threadLinks = new ThreadLinks(store, this.githubAsker, this.conflicts, this.followUps, this.watchDelivery, this.threadLinksHost());
     this.checkWatches = new CheckWatches(store, {
       now: () => this.now(),
+      defaultRepo: async (id) => (await this.threadLinks.linkContext(this.mustThread(id).projectId)).repo,
       lookUp: (query, cwd) => this.githubAsker.lookUp((signal) => github.query(query, cwd, signal)),
       ready: (id) => this.eligibleWatcher(id)?.snoozedUntil === null,
       fromUpdates: (id) => this.fromUpdates(id),
@@ -4208,7 +4209,7 @@ export class Backend {
         const current = this.mustThread(threadId);
         this.checkCanSend(current);
         this.checkUsageStop(current.provider);
-        this.sendNow(threadId, handoffInNote(watching), [], { welcome: true, fromThread: threadId });
+        this.sendNow(threadId, handoffInNote(watching, false, this.checkWatches.list(threadId).map((w) => w.checks)), [], { welcome: true, fromThread: threadId });
       } catch (err) {
         this.appendEvent(threadId, { kind: "error", text: `The new session wasn't told to read its notes: ${errorMessage(err)} Tell it to when you next write to it.` });
       }
@@ -4217,11 +4218,10 @@ export class Backend {
   }
 
   private assistantWatches(threadId: string) {
-    const threads = this.store.watching(threadId, true).flatMap(({ threadId: id }) => {
+    return this.store.watching(threadId, true).flatMap(({ threadId: id }) => {
       const t = this.store.getThread(id);
       return t?.snoozedUntil === null ? [{ id, title: t.title, project: this.destinationName(t.projectId) ?? t.projectId, status: t.status }] : [];
     });
-    return [...threads, ...this.checkWatches.list(threadId)];
   }
 
   /**
@@ -6298,7 +6298,7 @@ export class Backend {
     if (!this.continuityMessage.has(threadId) && !compact) {
       const continuity = this.store.continuity(threadId);
       if (continuity?.pending) {
-        const ahead = continueConversation(continuity.summary, this.assistantWatches(threadId), "", currentThread.assistant);
+        const ahead = continueConversation(continuity.summary, [...this.assistantWatches(threadId), ...this.checkWatches.list(threadId)], "", currentThread.assistant);
         // It quotes other threads, so it stays plain text ahead of a message the user typed (see AgentInput.fromUser).
         prefix = currentThread.provider === "claude" ? withoutMentions(ahead) : ahead;
         text = prefix + text;
@@ -7674,6 +7674,7 @@ export class Backend {
       justStopped: (id) => this.attentionChecks.has(id),
       turnStopped: (id) => this.lastTurnStopped.has(id),
       hasActiveDelegation: (id) => this.scheduler.hasActiveDelegation(id),
+      watchedChecks: (id) => this.checkWatches.list(id).map((w) => w.checks),
       awaitingNews: (id) => this.checkWatches.list(id).length > 0 || this.watchDelivery.gathering(id) || this.watchDelivery.holdsFor(id),
       undelivered: (id) => this.watchDelivery.undeliveredNews(id),
       followUps: () => this.followUps.all,
@@ -9347,18 +9348,6 @@ export class Backend {
 
   watchThread(...args: Parameters<Watching["watchThread"]>) {
     return this.watching.watchThread(...args);
-  }
-
-  /** Has the thread hear once about a branch's or commit's checks (see checkWatches.ts). */
-  async watchChecks(self: string, target: string, signal?: AbortSignal) {
-    const thread = this.mustThread(self);
-    const { repo } = await this.threadLinks.linkContext(thread.projectId);
-    return this.checkWatches.watch(thread, target, repo, signal);
-  }
-
-  async unwatchChecks(self: string, target: string) {
-    const { repo } = await this.threadLinks.linkContext(this.mustThread(self).projectId);
-    return this.checkWatches.unwatch(self, target, repo);
   }
 
   unwatchThread(...args: Parameters<Watching["unwatchThread"]>) {

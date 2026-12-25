@@ -437,6 +437,9 @@ function currentChecks(nodes: Node[]): Node[] {
 const isPassed = (node: Node) =>
   node.__typename === "StatusContext" ? node.state === "SUCCESS" : ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(String(node.conclusion));
 
+/** Whether there are more than were read. */
+const hasMore = (connection: unknown) => (connection as { pageInfo?: { hasNextPage?: unknown } } | undefined)?.pageInfo?.hasNextPage === true;
+
 /** A commit's checks, from the CHECK_ROLLUP_FIELDS of a GraphQL answer. */
 function checksFrom(commit: Node | null): Pick<PrStatus, "checks" | "failed" | "running"> {
   const rollup = (commit?.statusCheckRollup ?? null) as Node | null;
@@ -448,9 +451,8 @@ function checksFrom(commit: Node | null): Pick<PrStatus, "checks" | "failed" | "
   // GitHub's state counts replaced runs too, so work it out again without them. If there are more
   // checks than were read, one of those may have failed: then only GitHub's state can be trusted to not pass.
   if (current.length < all.length) {
-    const more = (rollup?.contexts as { pageInfo?: { hasNextPage?: unknown } }).pageInfo?.hasNextPage === true;
     const state = running ? "pending" : failed.length ? "failing" : current.every(isPassed) ? "passing" : "pending";
-    if (state !== "passing" || !more) checks = state;
+    if (state !== "passing" || !hasMore(rollup?.contexts)) checks = state;
   }
   return { checks, failed, running };
 }
@@ -459,10 +461,10 @@ function commitChecks(node: Node): CommitChecks | null {
   const oid = text(node.oid);
   if (!oid) return null;
   const { checks, running } = checksFrom(node);
-  const contexts = (node.statusCheckRollup as Node | null)?.contexts as { pageInfo?: { hasNextPage?: unknown } } | undefined;
+  const contexts = (node.statusCheckRollup as Node | null)?.contexts;
   const current = currentChecks(nodesOf(contexts));
   const names = (cancelled: boolean) => current.flatMap((c) => ((c.conclusion === "CANCELLED") === cancelled && failedCheck(c)?.name) || []);
-  return { oid, checks, failed: names(false), cancelled: names(true), running, ...(contexts?.pageInfo?.hasNextPage === true && { more: true }) };
+  return { oid, checks, failed: names(false), cancelled: names(true), running, ...(hasMore(contexts) && { more: true }) };
 }
 
 /** A PR's checks and reviews from the PR_STATUS_FIELDS of a GraphQL answer. */

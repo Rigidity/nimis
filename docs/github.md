@@ -72,9 +72,9 @@ An agent can also call `watch_thread` with `checks` to hear once when the checks
 
 - **The branch moves on:** Nimis follows it to the new head and says so. A run cancelled by a newer push is reported as cancelled, not failed.
 - **Nothing to report:** it stops and tells the agent if no checks appear within 15 minutes, they're unfinished after 3 hours, the branch is deleted, or GitHub stays out of reach.
-- **While it waits:** it isn't background work, so it doesn't hold up an assistant's handoff, and it survives restarts. It pauses, with its time limits, while the thread is snoozed or settled. A thread that's waiting when its PRs merge won't settle by itself, even after the update. `unwatch_thread` with the same `checks` cancels it.
+- **While it waits:** it isn't background work, so it doesn't hold up an assistant's handoff, and it survives restarts. It pauses, with its time limits, while the thread is snoozed or settled. Settling drops an update that already came but was still waiting for the thread. A thread that's waiting when its PRs merge won't settle by itself, even after the update. `unwatch_thread` with the same `checks` cancels it.
 
-Nimis reads these together with linked PRs, about once a minute, and reports once two looks in a row agree. A thread can watch 10 at a time. They cover the first 100 checks GitHub lists, not just required ones, and the update says when there are more. The watch runs on the computer hosting the thread. Agents see theirs in `current_thread`, but the assistant's **Watching** count doesn't include them.
+Nimis reads these together with linked PRs, about once a minute, and reports once two looks in a row agree. A thread can watch 10 at a time. They cover every check, not just required ones. Names come from the first 100 GitHub lists, and an update about failed or unfinished checks says when there are more. The watch runs on the computer hosting the thread. Agents see theirs in `current_thread`, but the assistant's **Watching** count doesn't include them.
 
 ### Attention modes
 

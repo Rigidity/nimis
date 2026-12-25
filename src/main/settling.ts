@@ -29,7 +29,9 @@ export interface SettlingHost {
   turnStopped(id: string): boolean;
   /** Whether a delegated schedule the thread owns or is the target of is running or still due to. */
   hasActiveDelegation(id: string): boolean;
-  /** Whether updates on the threads it watches wait for it. */
+  /** The branches and commits whose checks it watches, as "owner/repo@name". */
+  watchedChecks(id: string): string[];
+  /** Whether it watches checks, or updates on the threads it watches wait for it. */
   awaitingNews(id: string): boolean;
   /** How many updates on the threads it watches settling would drop. */
   undelivered(id: string): number;
@@ -244,6 +246,7 @@ export class Settling {
       const t = this.store.getThread(child);
       if (t?.parentId === id && (this.host.activeWork(t) || this.host.justStopped(child))) left.push(`Its worker ${named(t.id)} keeps working.`);
     }
+    for (const checks of this.host.watchedChecks(id)) left.push(`Its watch on the checks of ${checks} is paused until it's reopened.`);
     for (const s of schedules) {
       if (s.nextRunAt === null && !s.paused) continue;
       // Readiness checks pause these when their target or owner is settled; timed runs are skipped or, undelegated, reopen it.

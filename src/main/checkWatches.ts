@@ -2,7 +2,6 @@
 // how they ended, or that they didn't. They're read along with linked PRs (see LinkStatus.refreshNow), so
 // there's no timer here, and kept in the store, so they outlive restarts and sessions.
 
-import type { Thread } from "@shared/types";
 import type { Store } from "./db";
 import type { CommitChecks, GitHubAnswer, GitHubQuery } from "./github";
 import type { WatchItem } from "./watchDelivery";
@@ -42,9 +41,12 @@ interface CheckWatch {
 }
 
 type Ending = "passed" | "failed" | "cancelled" | "gone";
+type Outcome = Ending | "missing" | "unfinished" | "unreachable";
 
 export interface CheckWatchesHost {
   now(): number;
+  /** The GitHub repository of the thread's project, if it has one. */
+  defaultRepo(id: string): Promise<string | null>;
   /** Asks GitHub now, or rejects with why it can't. */
   lookUp(query: GitHubQuery, cwd: string): Promise<GitHubAnswer>;
   /** Whether the thread takes news now: it's neither settled nor snoozed. */
@@ -59,7 +61,7 @@ const isCommit = (watch: CheckWatch) => !watch.expression.startsWith(BRANCH);
 const label = (watch: CheckWatch) => `${watch.repo}@${watch.expression.replace(BRANCH, "")}`;
 
 // @prompt Watched checks
-function report(watch: CheckWatch, how: Ending | "missing" | "unfinished" | "unreachable", commit?: CommitChecks | null): string {
+function report(watch: CheckWatch, how: Outcome, commit?: CommitChecks | null): string {
   const place = label(watch) + (isCommit(watch) ? "" : ` at ${watch.head}`);
   const names = (list: string[]) => list.slice(0, MAX_NAMES).map((name) => JSON.stringify(truncate(name.replace(/\s+/g, " ").trim(), 80))).join(", ")
     + (list.length > MAX_NAMES ? ` and ${list.length - MAX_NAMES} more` : "");
@@ -67,16 +69,16 @@ function report(watch: CheckWatch, how: Ending | "missing" | "unfinished" | "unr
   const cancelled = commit?.cancelled.length ? ` Cancelled: ${names(commit.cancelled)}.` : "";
   const more = commit?.more ? " Nimis read only the first 100 checks, so others may have failed or still be running." : "";
   const moved = watch.first ? ` The branch has moved on from ${watch.first}.` : "";
-  const over = " No longer watching.";
-  switch (how) {
-    case "passed": return `Checks passed on ${place}.${moved}`;
-    case "failed": return `Checks failed on ${place}.${failed}${cancelled}${more}${moved}`;
-    case "cancelled": return `Checks on ${place} were cancelled, not failed.${cancelled} A newer push often does that.${moved}`;
-    case "gone": return `${label(watch)} is gone from GitHub, last seen at ${watch.head}.${over}`;
-    case "missing": return `No checks appeared on ${place} within 15 minutes.${moved}${over}`;
-    case "unfinished": return `Checks on ${place} are unfinished after 3 hours of watching.${failed}${moved}${over}`;
-    case "unreachable": return `Nimis couldn't get the checks on ${place} from GitHub after 3 hours of watching.${over}`;
-  }
+  const said = {
+    passed: `Checks passed on ${place}.`,
+    failed: `Checks failed on ${place}.${failed}${cancelled}${more}`,
+    cancelled: `Checks on ${place} were cancelled, not failed.${cancelled} A newer push often does that.`,
+    gone: `${label(watch)} is gone from GitHub, last seen at ${watch.head}.`,
+    missing: `No checks appeared on ${place} within 15 minutes.`,
+    unfinished: `Checks on ${place} are unfinished after 3 hours of watching.${failed}${more}`,
+    unreachable: `Nimis couldn't get the checks on ${place} from GitHub after 3 hours of watching.`,
+  }[how];
+  return `${said}${how === "gone" || how === "unreachable" ? "" : moved} No longer watching.`;
 }
 // @endprompt
 
@@ -119,14 +121,14 @@ export class CheckWatches {
   }
 
   /** Watches `target`'s checks for the thread, in place of an earlier watch of the same, and returns what to tell its agent. */
-  async watch({ id: owner, cwd }: Thread, target: string, defaultRepo: string | null, signal?: AbortSignal): Promise<string> {
-    const { repo, ref } = parseTarget(target, defaultRepo);
+  async watch(owner: string, target: string, signal?: AbortSignal): Promise<string> {
+    const { repo, ref } = parseTarget(target, await this.host.defaultRepo(owner));
     // A branch's name can look like a SHA.
     const expressions = /^[0-9a-f]{7,40}$/i.test(ref) ? [BRANCH + ref, ref] : [BRANCH + ref];
     const fromUpdates = this.host.fromUpdates(owner);
     let commits: GitHubAnswer["commits"];
     try {
-      ({ commits } = await this.host.lookUp({ repo, numbers: [], heads: [], commits: expressions }, cwd));
+      ({ commits } = await this.host.lookUp({ repo, numbers: [], heads: [], commits: expressions }, this.store.getThread(owner)?.cwd ?? ""));
     } catch (err) {
       throw new Error(`Couldn't check GitHub: ${errorMessage(err)}`);
     }
@@ -148,8 +150,8 @@ export class CheckWatches {
   }
 
   /** Stops the thread watching `target`'s checks; whether it was. */
-  unwatch(owner: string, target: string, defaultRepo: string | null): boolean {
-    const { repo, ref } = parseTarget(target, defaultRepo);
+  async unwatch(owner: string, target: string): Promise<boolean> {
+    const { repo, ref } = parseTarget(target, await this.host.defaultRepo(owner));
     const kept = this.watches.filter((w) => w.owner !== owner || w.repo.toLowerCase() !== repo.toLowerCase()
       || !(isCommit(w) ? ref.length >= 7 && w.head.startsWith(ref.toLowerCase()) : w.expression === BRANCH + ref));
     if (kept.length === this.watches.length) return false;
@@ -177,7 +179,7 @@ export class CheckWatches {
   }
 
   /** Updates the watch from a commit, null for one that's gone or undefined if GitHub didn't say. Returns how it went once it's over. */
-  private look(watch: CheckWatch, commit: CommitChecks | null | undefined): Parameters<typeof report>[1] | undefined {
+  private look(watch: CheckWatch, commit: CommitChecks | null | undefined): Outcome | undefined {
     const now = this.host.now();
     watch.waited += Math.max(0, Math.min(now - watch.lookedAt, MAX_LOOK_MS));
     watch.lookedAt = now;
@@ -199,7 +201,7 @@ export class CheckWatches {
     return late ? "unfinished" : undefined;
   }
 
-  private tell(watch: CheckWatch, how: Parameters<typeof report>[1], commit: CommitChecks | null | undefined): boolean {
+  private tell(watch: CheckWatch, how: Outcome, commit: CommitChecks | null | undefined): boolean {
     const line = report(watch, how, commit);
     try {
       this.host.deliver(watch.owner, { checks: true, event: "finished", source: `checks:${label(watch)}`, key: line, line, urgent: how !== "passed",

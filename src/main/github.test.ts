@@ -414,6 +414,7 @@ describe("GitHubAsker", () => {
         return {
           items: Object.fromEntries(q.numbers.map((n) => [n, { kind: "github-pr", number: n, title: `#${n}`, state: "open" }])),
           heads: Object.fromEntries(q.heads.map((h) => [h, []])),
+          ...(q.commits && { commits: Object.fromEntries(q.commits.map((c) => [c, null])) }),
           ...(rateLimit ? { rateLimit } : {}),
         };
       },
@@ -468,6 +469,10 @@ describe("GitHubAsker", () => {
     ]);
     expect(Object.keys(answer!.items)).toHaveLength(120);
     expect(Object.keys(answer!.heads)).toHaveLength(45);
+    t.calls.length = 0;
+    const watched = await t.asker.ask("acme/app", "/", [1], [], heads.slice(0, 21));
+    expect(t.calls.map((c) => [c.numbers.length, c.commits?.length])).toEqual([[1, 20], [0, 1]]);
+    expect(Object.keys(watched!.commits!)).toHaveLength(21);
   });
 
   it("backs a repository off after a failure, doubling, and starts over after a success, logging each run of failures once", async () => {

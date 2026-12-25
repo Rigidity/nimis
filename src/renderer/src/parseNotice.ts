@@ -1,5 +1,5 @@
 import { githubLink } from "@shared/links";
-import { handoffInNote, handoffOutNote, historicalReviewPushMessages, parsePrReport, reviewPushMessage } from "@shared/notices";
+import { handoffInNote, handoffOutNote, historicalReviewPushMessages, parsePrReport, reviewPushMessage, type LedgerEntry } from "@shared/notices";
 import { isNimisNote, NIMIS_NOTE } from "@shared/watchNote";
 
 export interface Notice {
@@ -20,11 +20,12 @@ export function parseNotice(text: string): Notice | null {
     return { heading: "Preparing new session", rows: provider ? [provider] : [] };
   }
   if (body.startsWith("this is a new session")) {
-    const watching: Parameters<typeof handoffInNote>[0] = [];
+    const watching: LedgerEntry[] = [];
+    let checks: string[] = [];
     for (const line of body.split("\n\n")[0].split("\n").slice(1)) {
-      const checks = /^Checks you're watching: (.+)\.$/.exec(line)?.[1].split(", ");
-      if (checks) {
-        watching.push(...checks.map((c) => ({ checks: c })));
+      const watched = /^Checks you're watching: (.+)\.$/.exec(line);
+      if (watched) {
+        checks = watched[1].split(", ");
         continue;
       }
       const match = /^- "(.+)" \(([^()\s]+)\) in (.+): ([a-z-]+)$/.exec(line);
@@ -32,7 +33,7 @@ export function parseNotice(text: string): Notice | null {
       const [, title, id, project, status] = match;
       watching.push({ title, id, project, status });
     }
-    if (note !== handoffInNote(watching) && note !== handoffInNote(watching, true)) return null;
+    if (note !== handoffInNote(watching, false, checks) && note !== handoffInNote(watching, true)) return null;
     return { heading: "New session", rows: ["Normal mode"] };
   }
   const posting = body.startsWith("Re-review to post");
