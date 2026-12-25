@@ -109,7 +109,7 @@ export interface FakeRunnerOptions {
  *              play CI, a reviewer or the base branch on the thread's open PR in the fake GitHub (no
  *              tool call): a new push fails checks `test` and `lint`, or passes them all; a reviewer
  *              requests changes with two comments, or approves; the base moves on and conflicts with
- *              it, or a new push resolves that. nimis shows it on the PR's link after its next look
+ *              it, or a new push resolves that; or it's stacked on the PR opened before it. nimis shows it on the PR's link after its next look
  *              at GitHub, calls the user over to a new conflict, and with Settings.notifyPrActivity
  *              on, tells the thread about failures and comments
  * - "browse"   drives the thread's browser with nimis's real browser tools: navigate to the demo
@@ -1349,7 +1349,7 @@ const CI_TRIGGERS: Record<"redci" | "greenci" | "changesreq" | "approvepr" | "co
   approvepr: { say: "a reviewer approved, resolving every comment", change: () => ({ review: "approved", unresolved: 0 }) },
   conflictpr: { say: "the base branch moved on and now conflicts with it", change: () => ({ conflicts: true }) },
   resolvepr: { say: "a new push resolved its conflicts with the base branch", change: (s) => ({ head: nextCommit(s.head), conflicts: false }) },
-  stackpr: { say: "the PR opened just before it is now the one below it", change: (_, number) => ({ below: number - 1 }) },
+  stackpr: { say: "the PR opened just before it is now the one below it", change: (_, number) => ({ below: number - 1, into: "lower" }) },
 };
 
 /**

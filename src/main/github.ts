@@ -315,7 +315,7 @@ const PRS_PER_HEAD = 5;
 /** How long one gh call may take. */
 const GH_TIMEOUT_MS = 30_000;
 
-/** How many checks and review threads per PR to look at. */
+/** How many checks, review threads and PRs from its base branch to look at per PR. */
 const PER_PR = 100;
 
 /**
@@ -327,7 +327,7 @@ const CHECK_ROLLUP_FIELDS =
   `... on CheckRun { databaseId name status conclusion title summary detailsUrl checkSuite { databaseId app { slug } workflowRun { event workflow { databaseId } } } } ` +
   `... on StatusContext { context state description targetUrl createdAt } } } }`;
 const PR_STATUS_FIELDS =
-  `headRefOid headRefName headRepository { nameWithOwner } baseRefName baseRefOid baseRepository { nameWithOwner defaultBranchRef { name } } baseRef { associatedPullRequests(first: 10, states: OPEN) { nodes { number repository { nameWithOwner } } } } mergeable reviewDecision reviewThreads(last: ${PER_PR}) { nodes { isResolved } } ` +
+  `headRefOid headRefName headRepository { nameWithOwner } baseRefName baseRefOid baseRepository { nameWithOwner defaultBranchRef { name } } baseRef { associatedPullRequests(first: ${PER_PR}, states: OPEN) { nodes { number repository { nameWithOwner } } } } mergeable reviewDecision reviewThreads(last: ${PER_PR}) { nodes { isResolved } } ` +
   `commits(last: 1) { nodes { commit { ${CHECK_ROLLUP_FIELDS} } } }`;
 const ITEM_FIELDS = `__typename ... on Issue { number title state } ... on PullRequest { number title state isDraft ${PR_STATUS_FIELDS} }`;
 const PR_FIELDS = `number title state isDraft headRepositoryOwner { login } ${PR_STATUS_FIELDS}`;

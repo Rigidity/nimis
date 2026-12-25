@@ -34,7 +34,7 @@ describe("buildQuery", () => {
     expect(query).toContain("n12: issueOrPullRequest(number: 12)");
     expect(query).toContain("n3: issueOrPullRequest(number: 3)");
     expect(query).toContain("h1: pullRequests(headRefName: $h1,");
-    expect(query).toContain("headRefOid headRefName headRepository { nameWithOwner } baseRefName baseRefOid baseRepository { nameWithOwner defaultBranchRef { name } } baseRef { associatedPullRequests(first: 10, states: OPEN) { nodes { number repository { nameWithOwner } } } } mergeable");
+    expect(query).toContain("headRefOid headRefName headRepository { nameWithOwner } baseRefName baseRefOid baseRepository { nameWithOwner defaultBranchRef { name } } baseRef { associatedPullRequests(first: 100, states: OPEN) { nodes { number repository { nameWithOwner } } } } mergeable");
     // Without these, checks a newer run replaced count again (see currentChecks).
     // The newest threads: a PR can have more than one page, and the first ones are usually resolved.
     expect(query).toMatch(/reviewThreads\(last: \d+\)/);

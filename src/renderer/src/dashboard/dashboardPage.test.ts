@@ -72,7 +72,7 @@ it("says what's known about a ready PR", () => {
   const detail = (extra: object, checks: string | null = "passing", review: string | null = null) =>
     prDetail({ kind: "pr", id: "pr", thread: thread("a"), since: 1, note: marked("acme/web#1") as ReadyNote, holdsUp: 0, link: link(1, checks as string, { pr: { checks, review } }), ...extra }, "acme/web");
   expect(detail({}, null)).toBe("no checks");
-  expect(detail({ holdsUp: 2, basedOn: "acme/web#4" }, "passing", "approved")).toBe("checks passed · approved · goes on top of #4, which merges first · holds up 2 other PRs");
+  expect(detail({ holdsUp: 2, basedOn: "acme/web#4", link: link(1, "passing", { pr: { checks: "passing", review: "approved", into: "lower" } }) })).toBe("checks passed · approved · goes on top of #4, which merges first · holds up 2 other PRs");
   expect(detail({ link: link(1, "passing", { pr: { checks: "passing", into: "old-stack" } }) })).toBe("checks passed · merges into old-stack");
 });
 
