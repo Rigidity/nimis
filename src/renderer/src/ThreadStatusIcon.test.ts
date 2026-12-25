@@ -1,3 +1,4 @@
+import { resumeWaitText } from "./status";
 import { describe, expect, it } from "vitest";
 import { tasksText } from "./activity";
 import { indicatorLabel, threadIndicator } from "./ThreadStatusIcon";
@@ -36,6 +37,15 @@ describe("indicatorLabel", () => {
     expect(indicatorLabel({ status: "idle" }, "pending", agents(2))).toBe("Waiting on 2 sub-agents");
     expect(indicatorLabel({ status: "idle" }, "pending", commands(1))).toBe("Waiting on 1 background task");
     expect(indicatorLabel({ status: "idle" }, "pending", { subagents: 1, otherTasks: 2 })).toBe("Waiting on 1 sub-agent and 2 background tasks");
+  });
+});
+
+describe("a thread waiting to be resumed", () => {
+  it("says why instead of what it was doing", () => {
+    expect(indicatorLabel({ status: "running", resumeWait: "busy" }, "working")).toBe("Waiting to resume: this computer is busy");
+    expect(indicatorLabel({ status: "idle", resumeWait: "turn" }, "seen")).toBe("Waiting to resume: threads go one at a time");
+    expect(indicatorLabel({ status: "setting-up", resumeWait: "crash" }, "working")).toBe("Waiting to resume: Nimis stopped unexpectedly");
+    expect(resumeWaitText("busy", "Studio Mac")).toBe("Waiting to resume: Studio Mac is busy");
   });
 });
 

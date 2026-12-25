@@ -66,7 +66,8 @@ describe("the pace threads are resumed at", () => {
     t.pace.resumed();
     t.busy = 30_000;
     expect(await t.wait()).toBe(30_000 + CRASH_GAP_MS);
-    expect(t.changes).toEqual(["turn"]);
+    // Past the two minutes, it's the computer they wait for.
+    expect(t.changes).toEqual(["busy", "turn"]);
     t.pace.resumed();
     expect(await t.wait()).toBe(RESUME_GAP_MS);
   });
@@ -90,7 +91,7 @@ describe("the pace threads are resumed at", () => {
     expect(done).toBe(true);
   });
 
-  it("is what the docs say", () => {
+  it("keeps the times docs/conversations.md gives (change both)", () => {
     expect([RESUME_GAP_MS, CRASH_GAP_MS, CPU_PATIENCE_MS]).toEqual([20_000, 120_000, 600_000]);
   });
 });

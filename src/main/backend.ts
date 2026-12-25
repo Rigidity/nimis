@@ -396,6 +396,8 @@ const QUIT_MID_COMPACT = "Nimis quit while the conversation was being compacted.
 const MAX_LOST_TASK_RESUMES = 3;
 /** Why nothing was resumed (see stoppedAgain). */
 const STOPPED_TWICE = "Nimis stopped unexpectedly twice within an hour";
+/** Set once a quit begins, and taken back at the next start: whatever its end left behind, Nimis didn't stop unexpectedly. */
+const QUITTING_KEY = "quitting";
 const QUIT_MID_SETUP = "Nimis quit while this thread was being set up.";
 const START_OVER = " Delete the thread and start a new one.";
 
@@ -1108,6 +1110,8 @@ export class Backend {
   private resumeSoon = new Set<string>();
   /** While leaveCutOff ends what was cut off, which it tells the user of itself. */
   private leavingCutOff = false;
+  /** Whether Nimis was asked to quit before this start. */
+  private quitBefore: boolean;
   private recovery?: Promise<void>;
   /** Threads whose session an earlier nimis left running until this start stopped it, for the resume note. */
   private stillRunning = new Set<string>();
@@ -1405,6 +1409,8 @@ export class Backend {
     }
     for (const row of this.watchDelivery.held) if (!this.watchDelivery.sleeping(row)) this.snoozing.rejoin(row.worker);
     this.startupQueues = new Set(store.threadsWithQueue());
+    this.quitBefore = store.getValue<boolean>(QUITTING_KEY) === true;
+    store.setSetting(QUITTING_KEY, false);
     for (const id of new Set([...this.startupQueues, ...this.watchDelivery.held.map(r => r.watcher)])) {
       const thread = store.getThread(id);
       if (!thread) continue;
@@ -1802,9 +1808,15 @@ export class Backend {
 
   private async recoverWork(): Promise<void> {
     if (this.quitting) return;
-    const { crashed, stopped, uncleared } = await this.leftovers;
+    const { crashed: leftSessions, stopped, uncleared } = await this.leftovers;
     this.stillRunning = stopped;
     if (this.quitting) return;
+    const crashed = leftSessions && !this.quitBefore;
+    if (crashed && stoppedAgain(this.store, this.now())) {
+      this.leaveCutOff(uncleared);
+      this.dashboard.redeliver();
+      return;
+    }
     // Its earlier session may still be working: resuming would put a second one in the thread.
     for (const threadId of uncleared) {
       if (!this.resumes.has(threadId)) continue;
@@ -1812,17 +1824,16 @@ export class Backend {
       this.abandonResume(threadId, `${this.quitNote(threadId)} ${UNCLEARED_NOTE}`, false);
     }
     this.store.setSetting(RELAUNCH_KEY, null);
-    // Idle queues share the launch delay with interrupted turns. Paused queues need
-    // no slot, and an explicit Resume can release them at any time.
+    // Paused queues aren't waiting for their turn: Resume can release them at any time.
     for (const id of this.queuePaused.keys()) this.startupQueues.delete(id);
-    if (crashed && stoppedAgain(this.store, this.now())) this.leaveCutOff();
-    else await this.resumeInTurn(crashed);
+    await this.resumeInTurn(crashed);
     if (!this.quitting) this.dashboard.redeliver();
   }
 
   /** Whether the thread's cut-off turn or setup, or its queue, hasn't been picked up yet since the start. */
   private awaitsResume(id: string): boolean {
-    return id !== this.resumingNow && (this.resumes.has(id) || this.setupResumes.has(id) || this.startupQueues.has(id));
+    return id !== this.resumingNow && (this.resumes.has(id) || this.setupResumes.has(id)
+      || (this.startupQueues.has(id) && (this.store.listQueue(id).length > 0 || this.watchDelivery.holdsFor(id))));
   }
 
   /** The threads still to be picked up, setups and turns alike: those the user wrote to, then the assistants, then those the user started, then the rest. In sidebar order within each. */
@@ -1843,9 +1854,13 @@ export class Backend {
     const pace = new ResumePace(this.machine, crashed, () => this.toResume().forEach((id) => this.emitThread(id)), this.options.resumeGapMs);
     this.resumePace = pace;
     for (const id of this.toResume().slice(1)) this.emitThread(id);
+    const ready = () => {
+      const [next] = this.toResume();
+      return this.quitting || !next || this.resumeSoon.has(next);
+    };
     for (let started = false; ; ) {
       // What didn't start anything takes nothing to wait for.
-      if (started) await pace.next(() => this.quitting || !this.toResume().length || this.resumeSoon.has(this.toResume()[0]!));
+      if (started) await pace.next(ready);
       const [threadId] = this.toResume();
       if (this.quitting || !threadId) break;
       this.resumingNow = threadId;
@@ -1859,39 +1874,50 @@ export class Backend {
     this.resumePace = null;
   }
 
-  /** After a second unexpected stop within an hour, leaves everything that was cut off for the user, and says so once. */
-  private leaveCutOff(): void {
+  /** After a second unexpected stop within an hour, leaves everything that was cut off for the user, and says so once. `uncleared`: those whose earlier session may still be running. */
+  private leaveCutOff(uncleared: ReadonlySet<string>): void {
+    for (const id of this.queuePaused.keys()) this.startupQueues.delete(id);
     const left: string[] = [];
     this.leavingCutOff = true;
-    for (const id of this.toResume()) {
-      const { settledAt, snoozedUntil } = this.mustThread(id);
-      const [head] = this.store.listQueue(id);
-      const working = this.resumes.has(id) || this.setupResumes.has(id);
-      // A queue that wouldn't have sent anything yet goes on waiting for what it waits for.
-      const queued = this.startupQueues.delete(id) && settledAt === null && !(snoozedUntil !== null && head?.origin?.waitForWake);
-      if (queued) this.pauseQueue(id, STOPPED_TWICE);
-      if (this.setupResumes.delete(id)) this.setupCutOff(id, `${QUIT_MID_SETUP} ${STOPPED_TWICE}, so it wasn't set up again.${START_OVER}`);
-      else if (this.resumes.has(id)) {
-        this.abandonResume(id, `${this.quitNote(id)} ${STOPPED_TWICE}, so it wasn't resumed. Send a message to carry on.`, false);
-        this.recordLeftTurn(id);
-      }
-      // Not one that goes on with what the user wrote to it since.
-      if ((!working && !queued) || this.inTurn(id)) continue;
-      left.push(id);
-      this.completed(this.mustThread(id), false);
+    try {
+      for (const id of this.toResume()) if (this.leave(id, uncleared.has(id))) left.push(id);
+    } finally {
+      this.leavingCutOff = false;
     }
-    this.leavingCutOff = false;
-    const settings = this.getSettings();
-    const told = left.map((id) => this.mustThread(id)).find(needsAttention);
-    if (!told) return;
-    const text = `${STOPPED_TWICE}, so it left ${left.length === 1 ? "a thread" : `${left.length} threads`} for you to carry on.`;
-    if (rulesFor(settings, told)[settings.attentionMode].decision === "immediate") {
-      this.emit({ type: "thread-attention", threadId: told.id, reason: "failed", recap: settings.alertPreview ? text : hiddenPreview });
-    }
-    if (settings.ntfyTopic) {
-      void this.phoneUpdate(told.id, { title: "Threads not resumed", message: text }, false)
+    if (!left.length) return;
+    const { alertPreview, ntfyTopic } = this.getSettings();
+    const text = `${STOPPED_TWICE}, so it left ${left.length === 1 ? "a thread" : `${left.length} threads`} for you to look at.`;
+    // The notification goes once its thread doesn't need the user.
+    const shown = left.find((id) => needsAttention(this.mustThread(id)));
+    if (shown) this.emit({ type: "thread-attention", threadId: shown, reason: "failed", recap: alertPreview ? text : hiddenPreview });
+    if (ntfyTopic) {
+      void this.phoneUpdate(left[0]!, { title: "Threads not resumed", message: text }, false)
         .catch((err: unknown) => console.warn(`[nimis] Couldn't tell the user's phone that threads weren't resumed: ${errorMessage(err)}`));
     }
+  }
+
+  /** Closes the thread's cut-off turn or setup, or pauses its queue. Whether that leaves something for the user to pick up. */
+  private leave(id: string, uncleared: boolean): boolean {
+    const { settledAt, snoozedUntil } = this.mustThread(id);
+    const working = this.resumes.has(id) || this.setupResumes.has(id);
+    // A queue that wouldn't have sent anything yet goes on waiting for what it waits for.
+    const queued = this.startupQueues.delete(id) && settledAt === null && !(snoozedUntil !== null && this.store.listQueue(id)[0]?.origin?.waitForWake);
+    if (queued) this.pauseQueue(id, STOPPED_TWICE);
+    if (this.setupResumes.delete(id)) this.setupCutOff(id, `${QUIT_MID_SETUP} ${STOPPED_TWICE}, so it wasn't set up again.${START_OVER}`);
+    else if (this.resumes.has(id)) {
+      const why = `${this.quitNote(id)} ${uncleared ? UNCLEARED_NOTE : `${STOPPED_TWICE}, so it wasn't resumed. Send a message to carry on.`}`;
+      try {
+        this.abandonResume(id, why, false);
+      } catch (err) {
+        // What was written to it since couldn't be sent.
+        this.cutOff(id, errorMessage(err));
+      }
+      this.recordLeftTurn(id);
+    }
+    // Not one that goes on with what was written to it since.
+    if ((!working && !queued) || this.inTurn(id)) return false;
+    this.completed(this.mustThread(id), false);
+    return true;
   }
 
   /** Picks the thread up where the last quit left it: its setup, its cut-off turn, or else its queue. */
@@ -3613,7 +3639,9 @@ export class Backend {
   private withActiveSettings(thread: Thread): Thread {
     // Threads can be emitted while the constructor is still setting up.
     const ports = this.devServers?.get(thread.id);
-    const resumeWait = (isBusy(thread.status) || isSettingUp(thread.status)) && this.resumePace && this.awaitsResume(thread.id) ? this.resumePace.why : undefined;
+    const idle = !isBusy(thread.status) && !isSettingUp(thread.status);
+    // A settled or snoozed thread's queue waits for more than its turn.
+    const resumeWait = this.resumePace && !(idle && (thread.settledAt !== null || thread.snoozedUntil !== null)) && this.awaitsResume(thread.id) ? this.resumePace.why : undefined;
     const live = ports || resumeWait ? { ...thread, ...(ports && { listeningPorts: [...ports] }), ...(resumeWait && { resumeWait }) } : thread;
     const runner = this.runners.get(thread.id);
     const permissionChange = this.changingPermissions.get(thread.id)?.pending;
@@ -5914,6 +5942,8 @@ export class Backend {
     if (queue.items.length) this.queueRevisions.set(threadId, randomUUID());
     else this.queueRevisions.delete(threadId);
     this.emit({ type: "queue-updated", queue });
+    // Whether it waits to be resumed depends on it (see awaitsResume).
+    if (this.startupQueues.has(threadId)) this.emitThread(threadId);
   }
 
   private mustQueued(id: string): StoredQueuedMessage {
@@ -6083,6 +6113,7 @@ export class Backend {
     const runner = this.runners.get(threadId);
     const status = this.store.getThread(threadId)!.status;
     if (how === "steer" || !runner || !isBusy(status)) {
+      this.resumeAtOnce(threadId);
       this.sendQueued(item, how === "steer");
       return;
     }
@@ -6296,6 +6327,8 @@ export class Backend {
    * `userMessages` is how many of the user's messages it stands for (see `pending`).
    */
   private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], recovered?: ReturnType<typeof coveredInputs>, source?: string, overrideUsageStop = false): void {
+    // Its queue goes on after this turn, not once the thread's turn to be resumed comes.
+    this.startupQueues.delete(threadId);
     // A steer can be folded into an outstanding turn. A later delegated
     // steer cannot make a mixed reply or question safe to forward.
     const mixed = this.inTurn(threadId) && this.turnOrigin(threadId).directAt;
@@ -9245,6 +9278,7 @@ export class Backend {
    * nimis resumes.
    */
   shutdown(): Promise<void> {
+    this.store.setSetting(QUITTING_KEY, true);
     this.desktops.shutdown();
     this.phoneDigest.close();
     this.attention.close();
@@ -10137,7 +10171,7 @@ export class Backend {
    */
   private checkAttention(threadId: string): void {
     this.dashboard.stopped(threadId);
-    // Nor are its watchers told: that would set them to work.
+    // leaveCutOff tells the user itself, and telling the thread's watchers would set them to work.
     if (this.leavingCutOff || this.attentionChecks.has(threadId)) return;
     this.attentionChecks.add(threadId);
     if (!this.fromUpdates(threadId)) this.owedAlerts.add(threadId);

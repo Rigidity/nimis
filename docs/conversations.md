@@ -116,13 +116,13 @@ While you edit a queued message, it's held. If you leave the thread or close Nim
 
 ## Picking up after a restart
 
-Threads that were working when Nimis closed carry on by themselves once it's open again, unless you turn off **Settings → General → Resume interrupted threads**. So do worktree setups, and queues that were waiting to send.
+Threads that were working when Nimis closed carry on by themselves once it's open again, unless you turn off **Settings → General → Resume interrupted threads**. So do worktree setups. Queues that were waiting to send go on either way.
 
-They go one at a time, so that a computer that was struggling isn't given everything back at once. The assistant goes first, then threads you started, then threads other threads started. The next one goes once at least 20 seconds have passed and the computer has been calm for that long: the system hasn't said memory is short, and the processors have had time to spare. Busy processors alone hold it up for at most 10 minutes. A thread still waiting says why. Stop works on it, and a message from you resumes it right away.
+They go one at a time, so that a computer that was struggling isn't given everything back at once. The assistant goes first, then threads you started, then threads other threads started. The next one goes once at least 20 seconds have passed and the computer has been calm for that long: the system hasn't said memory is short, and the processors have had time to spare. Busy processors alone hold it up for at most 10 minutes. A thread still waiting says why. Stop works on one that was working, and a message from you resumes it right away.
 
-If Nimis stopped unexpectedly, because it crashed or the computer went down while threads had sessions open, the second thread waits until the computer has been calm for 2 minutes. If that happens twice within an hour, nothing resumes by itself. Nimis notifies you, and each thread waits for a message from you, or **Resume** for its queue.
+If Nimis stopped unexpectedly (it crashed, say, or the computer went down) while threads had sessions open, the second thread waits until the computer has been calm for 2 minutes. If that happens twice within an hour, nothing resumes by itself. Nimis notifies you once. Each thread waits for a message from you, or **Resume** for its queue, and one that was still being set up has to be deleted and started again.
 
-A linked desktop does the same for its own threads.
+A linked desktop does the same for its own threads, and says so when you open one from here. Until such a thread has resumed, stop it or write to it on that computer.
 
 ## Questions that don't stop the thread
 

@@ -181,7 +181,7 @@ export class MachineMonitor {
     this.timer = null;
   }
 
-  /** Reads memory once, or waits for the reading in progress. */
+  /** Reads memory and how busy the processors are once, or waits for the reading in progress. */
   read(): Promise<void> {
     if (this.reading) return this.reading;
     this.readCpu();
@@ -208,7 +208,7 @@ export class MachineMonitor {
       }));
   }
 
-  /** Whether the processors have been busy since the last look, if that was long enough ago to tell. */
+  /** Notes whether the processors have been busy since the last look, if that was long enough ago to tell. */
   private readCpu(): void {
     const at = this.clock();
     if (this.cpu && at - this.cpu.at < 1_000) return;

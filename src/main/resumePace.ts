@@ -52,9 +52,9 @@ export class ResumePace {
     this.lastAt = this.clock();
   }
 
-  /** Waits until the next thread may be resumed, or `now` says not to. It's asked again after wake(). */
-  async next(now: () => boolean): Promise<void> {
-    while (!now()) {
+  /** Waits until the next thread may be resumed, or `ready` says not to wait. It's asked again after wake(). */
+  async next(ready: () => boolean): Promise<void> {
+    while (!ready()) {
       await this.machine.read();
       const gap = this.crashed ? CRASH_GAP_MS : this.gapMs;
       const waited = this.clock() - this.lastAt;
@@ -64,8 +64,8 @@ export class ResumePace {
         this.say("turn");
         return;
       }
-      this.say(this.crashed ? "crash" : calm ? "turn" : "busy");
-      if (now()) return;
+      this.say(this.crashed && waited < gap ? "crash" : calm ? "turn" : "busy");
+      if (ready()) return;
       await this.sleep(waited < gap ? Math.min(gap - waited, SAMPLE_MS) : SAMPLE_MS);
     }
   }

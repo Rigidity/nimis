@@ -28,7 +28,7 @@ import { answersNotice } from "./turnTrigger";
  * reordered, edited, removed, steered into the running turn or sent now (stopping the turn).
  * `busy`: waiting on setup or a turn. `canSend`: individual messages can be sent now.
  */
-export function QueuePanel({ threadId, codex, busy, canSend, onError }: { threadId: string; codex: boolean; busy: boolean; canSend: boolean; onError: (err: unknown) => void }) {
+export function QueuePanel({ threadId, codex, busy, waiting, canSend, onError }: { threadId: string; codex: boolean; busy: boolean; waiting?: string; canSend: boolean; onError: (err: unknown) => void }) {
   const { queue, missing } = useQueueLoad(threadId);
   /** Names this panel's editor to the backend, so only it can let go of a message it holds. */
   const [editor] = useState(() => crypto.randomUUID());
@@ -147,7 +147,7 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
   };
 
   const anySending = items.some((m) => m.sending);
-  const hint = queueHint(queue, busy, canSend);
+  const hint = queueHint(queue, busy, canSend, waiting);
   // Shrinks when space is short, but not with an editor open or a long hint, which would leave the list no room.
   const shrinks = !editing && !queue.paused && !queue.holdingForHandoff && !items[0]?.editor;
   return (

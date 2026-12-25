@@ -400,6 +400,8 @@ describe("SessionProcesses", () => {
     expect(system.rows.has(400)).toBe(true);
     // Its record is kept, in case that nimis is gone by the next start.
     expect(storage.records).toEqual([session(400, T0, { owner: { pid: 300, started: T0 } })]);
+    // With only that one's left, nothing here stopped unexpectedly.
+    expect(await new SessionProcesses(storage, system, "later").sweep()).toMatchObject({ crashed: false });
   });
 
   it("records which nimis started a session", async () => {
