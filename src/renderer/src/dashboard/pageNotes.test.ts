@@ -106,7 +106,7 @@ it("shows the whole note in the opened row, with a way to put it away, also whil
   const { ready } = model({});
   renderToStaticMarkup(createElement(Ready, { ...shared, items: ready, outcomes: [], threads, reading: ready[0].id }));
   buttons.get("Take off this list")!();
-  await vi.waitFor(() => expect(toast).toHaveBeenLastCalledWith("Pull request put away.", expect.anything()));
+  await vi.waitFor(() => expect(toast).toHaveBeenLastCalledWith("Taken off the list.", expect.anything()));
   for (const status of ["idle", "running"]) {
     const { progress } = model({ notReady: "a test is missing" }, status);
     const row = renderToStaticMarkup(createElement(InProgress, { ...shared, items: progress, tasks: {}, reading: progress[0].id }));
@@ -127,7 +127,7 @@ it("claims nothing before the saved items load, and offers to try again when the
   expect(page(null)).toContain("Loading…");
   failed = "Disconnected.";
   const without = page(null, []);
-  expect(without).toContain("Couldn&#x27;t load agents&#x27; latest questions, notes, results and suggestions. Disconnected.");
+  expect(without).toContain("Couldn&#x27;t load agents&#x27; latest questions, notes, results and suggestions. Pull requests marked ready are in In progress. Disconnected.");
   expect(without).toContain("Couldn&#x27;t check for finished work.");
   expect(without).not.toMatch(/caught up|Nothing needs you/);
   for (const [i, which] of [retry.live, retry.saved].entries()) {
@@ -135,7 +135,7 @@ it("claims nothing before the saved items load, and offers to try again when the
     expect(which).toHaveBeenCalledOnce();
   }
   // Whether a PR was marked ready isn't known either.
-  expect(page(null)).toContain("#1 agent&#x27;s note not loaded");
+  expect(page(null)).toContain("#1 couldn&#x27;t check if it&#x27;s marked ready");
   failed = null;
 });
 

@@ -375,7 +375,8 @@ describe("a PR is ready only when an agent marked it", () => {
     const none = show({ threads: [green], notes: new Map() });
     expect(none.ready).toEqual([]);
     expect(none.progress).toMatchObject([{ text: "Stopped · #1 not marked ready", unread: true, notes: [] }]);
-    const done = show({ threads: [green], notes: one(note()) });
+    // GitHub's own capitals don't matter.
+    const done = show({ threads: [{ ...green, links: [link("Acme/Web#1")] }], notes: one(note()) });
     expect(done.ready).toMatchObject([{ id: "pr:acme/web#1", note: note() }]);
     expect(done.progress).toEqual([]);
   });
@@ -403,6 +404,14 @@ describe("a PR is ready only when an agent marked it", () => {
     const { ready, progress } = show({ threads: [own()], notes: new Map() });
     expect([ready, progress.map((p) => p.text)]).toEqual([[], ["Stopped · #1 not marked ready"]]);
     expect(show({ threads: [own({ checks: "failing" })], notes: new Map() }).progress).toEqual([]);
+    expect(show({ threads: [own()], live: known([own()], {}, ["as"]) }).progress.map((p) => p.text)).toEqual(["Stopped · #1 its thread was stopped"]);
+  });
+
+  it("says a thread was cut off rather than that it didn't mark its PR", () => {
+    const texts = (threads: Thread[], stopped: string[] = []) => show({ threads, notes: new Map(), live: known(threads, {}, stopped) }).progress.map((p) => p.text);
+    expect(texts([{ ...green, attentionAt: null }], ["a"])).toEqual(["Stopped · #1 its thread was stopped"]);
+    const failed = thread("b", { status: "error", links: green.links });
+    expect(texts([{ ...green, activityAt: 9 }, failed])).toContain("Stopped · #1 Title b failed");
   });
 
   it("gives an agent's reason why one isn't, unless GitHub shows one first", () => {
@@ -420,6 +429,6 @@ describe("a PR is ready only when an agent marked it", () => {
 
   it("doesn't claim one is unmarked when notes couldn't be loaded", () => {
     const { ready, progress } = show({ threads: [green], notes: null });
-    expect([ready, progress.map((p) => p.text)]).toEqual([[], ["Stopped · #1 agent's note not loaded"]]);
+    expect([ready, progress.map((p) => p.text)]).toEqual([[], ["Stopped · #1 couldn't check if it's marked ready"]]);
   });
 });

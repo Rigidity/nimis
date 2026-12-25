@@ -170,7 +170,7 @@ export interface DashboardReply {
   answer: string;
 }
 
-/** How hard a choice made for now is to change: still cheap, about to get harder (its PR is ready to merge), or harder already. */
+/** How hard a choice made for now is to change: still cheap, about to get harder (GitHub shows its PR can merge), or harder already. */
 export type ChoiceStage = "cheap" | "soon" | "hard";
 
 export interface DashboardItem<B extends DashboardBody = DashboardBody> {

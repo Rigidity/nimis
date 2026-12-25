@@ -119,7 +119,7 @@ interface OpenPr {
 
 /** Why no agent's word makes a PR ready to look at; null when one marked it ready. */
 function unmarked(notes: DashboardInput["notes"], note: ReadyNote | undefined): string | null {
-  if (!notes) return "agent's note not loaded";
+  if (!notes) return "couldn't check if it's marked ready";
   if (!note) return "not marked ready";
   return note.body.notReady ? `not ready: ${note.body.notReady}` : null;
 }
@@ -133,10 +133,12 @@ function openPrs({ threads, tasks, live, notes }: Pick<DashboardInput, "threads"
   /** What a thread still has to do for its PR. */
   const unfinished = ({ thread: t }: { thread: Thread }, shown: Thread) => {
     const stopped = live?.open[t.id]?.stopped ?? null;
-    const state = t.status === "awaiting-approval" || isWorking(t, tasks[t.id]) ? "busy" : t.status === "error" ? "failed" : stopped === null ? "is being checked" : stopped ? "was stopped" : null;
-    if (!state) return null;
-    if (state !== "busy") return `${t === shown ? "its thread" : t.title} ${state}`;
-    return t === shown ? "ready once the thread stops" : `waiting for ${t.title}${t.snoozedUntil === null ? "" : ", which is snoozed"}`;
+    const name = t === shown ? "its thread" : t.title;
+    if (t.status === "awaiting-approval" || isWorking(t, tasks[t.id])) {
+      return { waits: t === shown ? "ready once the thread stops" : `waiting for ${name}${t.snoozedUntil === null ? "" : ", which is snoozed"}` };
+    }
+    if (t.status === "error") return { cutOff: `${name} failed` };
+    return stopped === null ? { waits: `${name} is being checked` } : stopped ? { cutOff: `${name} was stopped` } : {};
   };
   const byPr = new Map<string, { thread: Thread; link: ThreadLink }[]>();
   for (const thread of threads) {
@@ -156,10 +158,11 @@ function openPrs({ threads, tasks, live, notes }: Pick<DashboardInput, "threads"
     const { thread } = shown.reduce((a, b) => (recentActivity(b.thread) > recentActivity(a.thread) ? b : a));
     // Each thread keeps its own copy: the newest is what GitHub said last.
     const { link } = linked.reduce((a, b) => (b.link.updatedAt > a.link.updatedAt ? b : a));
-    const undone = workers.map((w) => unfinished(w, thread)).find(Boolean);
+    const undone = workers.map((w) => unfinished(w, thread));
     const note = notes?.get(key);
-    // Its threads come last: only a marked PR is ready once they stop.
-    return [{ key, thread, link, note, blocker: prBlocker(link) ?? unmarked(notes, note) ?? undone ?? null }];
+    // A thread that was cut off may never have got to marking it. One that still works comes last: only a marked PR is ready once it stops.
+    const blocker = prBlocker(link) ?? undone.find((u) => u.cutOff)?.cutOff ?? unmarked(notes, note) ?? undone.find((u) => u.waits)?.waits ?? null;
+    return [{ key, thread, link, note, blocker }];
   });
 }
 
@@ -215,16 +218,16 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
 
   const prs = openPrs({ threads, tasks, live, notes });
   const bases = new Map(prs.map((pr) => [pr, baseOf(pr, prs)]));
-  const ready: ReadyItem[] = prs.flatMap((pr) => (pr.blocker || !pr.note ? [] : [{
-    kind: "pr" as const,
+  const ready: ReadyItem[] = prs.filter((pr) => !pr.blocker).map((pr) => ({
+    kind: "pr",
     id: `pr:${pr.key}`,
     thread: pr.thread,
     since: pr.link.createdAt,
     link: pr.link,
-    note: pr.note,
+    note: pr.note!,
     holdsUp: prs.filter((other) => bases.get(other) === pr).length,
     ...(bases.get(pr) && { basedOn: bases.get(pr)!.link }),
-  }]));
+  }));
 
   const progress: ProgressItem[] = [];
   for (const thread of open) {
@@ -246,8 +249,8 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     }
     const blocked = own.filter((pr) => pr.blocker);
     const held = blocked.flatMap(({ note }) => (note?.body.notReady ? [note] : []));
-    // An assistant is always there, so it's only listed while it's doing something, failed, or has a PR that
-    // GitHub shows nothing wrong with, or that it says isn't ready, since that's on no other row.
+    // An assistant is always there, so it's only listed while it's doing something, failed, or has a PR that's
+    // on no other row, and that GitHub shows nothing wrong with or it says isn't ready.
     if (thread.assistant && !working && thread.status !== "error" && !held.length && blocked.every(({ link }) => prBlocker(link))) continue;
     if (own.length && !blocked.length) continue;
     const refs = blocked.map(({ link, blocker }) => `${shortRef(link.ref, repos.get(thread.projectId) ?? null)} ${blocker}`).join(", ");

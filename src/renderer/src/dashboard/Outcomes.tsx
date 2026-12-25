@@ -45,7 +45,7 @@ function OutcomeRow({ item, project, thread, open, onToggle, context }: { item: 
       <div className="flex flex-col gap-3 border-t px-3.5 py-3">
         <ReportText text={text} at={item.updatedAt} projectId={item.projectId} threadId={thread?.id ?? null} links={thread?.links} context={context} />
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" variant="outline" onClick={() => void putAway(item.id, "Result")}>Put away</Button>
+          <Button size="sm" variant="outline" onClick={() => void putAway(item.id, "Result put away.")}>Put away</Button>
           {thread && <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => context.onOpen(thread.id)}>Open thread</Button>}
         </div>
       </div>
