@@ -289,6 +289,25 @@ describe("continuing a thread on another provider", { timeout: 60_000 }, () => {
     expect(last(t.backend.getEvents(id).filter((e) => e.event.kind === "user")).event).toMatchObject({ dashboardAnswers: [{ itemId: item.id }] });
   });
 
+  it("keeps an answer the user denied from being quoted again when its message goes back", async () => {
+    const t = await setup();
+    const [lead, id] = [await t.start(), await t.start()];
+    const body = { kind: "question" as const, question: "Which?", context: "", options: [], recommended: null, why: null, held: "x", carryingOn: null, decided: null };
+    const { id: itemId } = t.store.dashboard.add({ body, ...t.backend.dashboard.about(t.thread(id)!), leadId: lead }, Date.now());
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    t.backend.sendUserMessage(lead, "Hide it.");
+    await t.done(lead, 2);
+    t.state.broken = "codex";
+    await t.backend.switchProvider(id, { provider: "codex", model: CODEX, effort: "max" });
+    const quote = () => t.backend.dashboardAgents.close(lead, { itemId, as: "answered-in-chat", note: "Hide it." });
+    quote();
+    t.backend.dashboard.reopen(itemId);
+    await waitFor(() => t.thread(id)!.provider === "claude", "the return");
+    expect(t.store.dashboard.answers(itemId)).toMatchObject([{ takenBack: "denied", delivery: "queued", messageId: expect.any(String) }]);
+    expect(quote).toThrow("must copy the user's own words exactly");
+    expect(t.store.dashboard.get(itemId)).toMatchObject({ state: "open", answer: null });
+  });
+
   it.each(["fail", "apierror"])("goes back when the new session's first turn ends in an error (%s)", async (failure) => {
     const t = await setup();
     const id = await t.start();
