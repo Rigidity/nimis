@@ -8,6 +8,8 @@ import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { crash, holdNextTurn, makeBackend, makeProject, waitFor, type BackendTestOptions } from "../test/helpers";
 import type { NewItem } from "./dashboardStore";
 import { nimisMcp } from "./mcp";
+import { FakeCodexServer } from "./codex/fakeServer";
+import { CodexRunner } from "./codex/runner";
 import type { RunnerHooks } from "./runner";
 import { recentMessages, userMessagesSince } from "./rotation";
 
@@ -481,6 +483,37 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     await t.backend.interruptThread(thread.id);
     await waitFor(() => t.statusOf(thread.id) === "idle", "the stop");
     expect(t.item(first.id).answer!.delivery).toBe("sent");
+  });
+
+  it.each(["failed", "interrupted"])("keeps an unconfirmed starting dashboard answer retryable when Codex reports %s", async status => {
+    for (const read of [true, false]) {
+      const server = new FakeCodexServer();
+      const threadId = "codex-thread";
+      const t = await setup({
+        runner: (th, hooks) => new CodexRunner(th, hooks, () => server, async () => []),
+        backend: { findAgent: () => "/opt/codex" },
+      });
+      await t.backend.updateSettings({ providers: ["claude", "codex"] });
+      const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", provider: "codex" });
+      const start = async (id: string, n: number, echo: boolean) => {
+        await waitFor(() => server.count("turn/start") === n, "starting");
+        server.notify("turn/started", { threadId, turn: { id } });
+        const clientId = server.last("turn/start")!.clientUserMessageId;
+        if (echo) server.notify("item/started", { threadId, turnId: id, item: { type: "userMessage", id: "u" + id, clientId, content: [] } });
+      };
+      await start("first", 1, true);
+      server.notify("turn/completed", { threadId, turn: { id: "first", status: "completed" } });
+      await t.settled(thread.id);
+      const { id } = t.add(thread);
+      t.answer(id);
+      await start("answer", 2, read);
+      if (status === "interrupted") await t.backend.interruptThread(thread.id);
+      server.notify("turn/completed", { threadId, turn: { id: "answer", status } });
+      await waitFor(() => t.statusOf(thread.id) === (status === "failed" ? "error" : "idle"), "answer turn ended");
+      expect(t.item(id).answer!.delivery).toBe(read ? "sent" : "unsent");
+      expect(server.count("turn/start")).toBe(2);
+      t.backend.shutdown();
+    }
   });
 
   it.each(["fails to start", "dies before it could read it", "isn't given its turn"])("can be sent again when the session %s", async (how) => {

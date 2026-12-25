@@ -1605,7 +1605,8 @@ describe("thread watches", () => {
     expect((await t.call("interrupt_thread", { threadId, pauseQueue: true }, owner)).error).toBe(false);
     await waitFor(() => t.statusOf(threadId) === "idle", "stopped");
     expect(t.backend.getQueue(threadId)).toMatchObject({ heldUpdates: true, items: [] });
-    const { revision } = JSON.parse((await t.call("get_queue", { threadId }, owner)).text);
+    const { revision, pauseNotice } = JSON.parse((await t.call("get_queue", { threadId }, owner)).text);
+    expect(pauseNotice).toContain("Watch updates are waiting.");
     expect(revision).toEqual(expect.any(String));
     expect((await t.call("resume_queue", { threadId, revision }, worker)).error).toBe(true);
     expect((await t.call("resume_queue", { threadId, revision }, owner)).error).toBe(false);

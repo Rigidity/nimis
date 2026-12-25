@@ -295,7 +295,12 @@ export function claudeEvents(message: unknown): AgentEvent[] {
   // Claude Code reports "compacting" when it starts summarizing the conversation, and another status once it's done.
   if (m.type === "system" && m.subtype === "status") events.push({ type: "compacting", active: m.status === "compacting" });
   const record = claudeRecord(m);
-  if (record) events.push({ type: "record", event: record });
+  if (record) {
+    // Claude also reports cancellation as error_during_execution. Only a
+    // definite provider failure (API error or explicit limit) overrides Stop.
+    const providerFailed = record.kind === "turn-end" && !record.ok && m.subtype !== "error_during_execution";
+    events.push({ type: "record", event: record, ...(providerFailed && { providerFailed: true }) });
+  }
   return events;
 }
 

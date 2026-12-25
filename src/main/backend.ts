@@ -5652,9 +5652,11 @@ export class Backend {
     if (reason === undefined) return undefined;
     if (reason === QUEUE_PAUSED.stopped && this.pendingStops.has(threadId) && !this.queueWaiting(threadId))
       return "Messages queued while stopping will wait for Resume.";
-    return lifts(reason)
+    const notice = lifts(reason)
       ? "The queue is paused until a turn succeeds or the queue is resumed."
       : "The queue is paused. A successful turn won't resume it. Resuming the queue can start paid work.";
+    return this.watchDelivery.holdsFor(threadId) || this.watchDelivery.gathering(threadId)
+      ? notice + " Watch updates are waiting." : notice;
   }
 
   interruptResult(target: Thread | undefined): string {
@@ -6893,6 +6895,7 @@ export class Backend {
         this.setCompacting(threadId, event.active);
         return;
       case "record":
+        if (event.unreadInput) this.dashboard.unread([event.unreadInput], this.pendingStops.has(threadId));
         this.onRecord(threadId, event.event, event);
         return;
       default: {
@@ -7087,7 +7090,7 @@ export class Backend {
     this.ownTurns.delete(threadId);
     this.recordTurnUsage(threadId, end);
     // A Stop can land as the turn finishes well, using up the mark, and then end the messages left over.
-    // Codex distinguishes a failed turn from an interruption, even when Stop
+    // A provider can distinguish a failure from an interruption even when Stop
     // races its final status or the check for surviving background commands.
     const wasInterrupted = !deferInterrupt && (this.interrupted.delete(threadId) || (!end.ok && this.pendingStops.has(threadId))) && !providerFailed;
     if (wasInterrupted && !end.ok) this.appendEvent(threadId, { kind: "interrupted" });

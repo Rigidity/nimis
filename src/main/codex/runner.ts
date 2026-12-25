@@ -634,9 +634,9 @@ export class CodexRunner implements AgentRunner {
     if (this.stopped || this.exited) return;
     // A turn can stop or fail before Codex echoes its initial user item. Close it
     // with its turn too, or the backend waits forever before draining the queue.
-    if (this.startingInput && isObj(params.turn) && (params.turn.status !== "completed" || params.turn.id === this.interruptedFormTurn)) {
-      this.events.closeWithTurn(this.startingInput);
-    }
+    const unreadInput = this.startingInput && !this.events.hasRead(this.startingInput) && isObj(params.turn)
+      && (params.turn.status !== "completed" || params.turn.id === this.interruptedFormTurn) ? this.startingInput : undefined;
+    if (unreadInput) this.events.closeWithTurn(unreadInput);
     this.startingInput = undefined;
     const refused = this.refused.splice(0);
     const unread: Queued[] = [];
@@ -657,6 +657,7 @@ export class CodexRunner implements AgentRunner {
     this.activeSettings = undefined;
     for (const e of events) {
       if (e.type !== "record" || e.event.kind !== "turn-end") continue;
+      if (unreadInput) e.unreadInput = unreadInput;
       if (unverified) e.event.commandsUnverified = true;
       if (isObj(params.turn) && params.turn.status === "failed") e.providerFailed = true;
       if (this.stoppedDeferredTurn) e.deferInterrupt = true;

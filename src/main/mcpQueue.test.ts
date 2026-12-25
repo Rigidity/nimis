@@ -1105,6 +1105,33 @@ it.each([true, false])("honors the queue choice even when the first send arrives
   expect(t.queue()).toMatchObject({ paused: null, items: [] });
 });
 
+it.each(["success", "error_max_turns", "error_max_budget_usd", "error_max_structured_output_retries"])(
+  "a definite Claude error (%s) holds queued work on either side of a Stop refusal", async subtype => {
+    for (const late of [true, false]) {
+      const t = await fixture();
+      const { threadId, backend } = t;
+      const runner = t.runners.get(threadId)!;
+      const sent = vi.spyOn(runner, "send");
+      const { messageId } = await t.send("waiting");
+      let refuse!: () => void;
+      vi.spyOn(runner, "interrupt").mockImplementationOnce(() => new Promise<void>((_, reject) => { refuse = () => reject(new Error("refused")); }));
+      const stopping = backend.interruptThread(threadId);
+      const fail = () => feedSdk(backend, threadId, { type: "result", subtype, is_error: true, result: "API Error: overloaded" });
+      if (late) fail();
+      refuse();
+      await expect(stopping).rejects.toThrow("refused");
+      if (!late) fail();
+      expect(t.statusOf(threadId)).toBe("error");
+      expect(sent).not.toHaveBeenCalled();
+      expect(t.queue()).toMatchObject({ paused: expect.stringMatching(/continues/), items: [{ id: messageId }] });
+      backend.sendUserMessage(threadId, "recover");
+      feedSdk(backend, threadId, { type: "result", subtype: "success", is_error: false });
+      expect(sent.mock.calls.map(call => call[1]).filter(id => id === messageId)).toHaveLength(1);
+      backend.shutdown();
+    }
+  },
+);
+
 it("a rejected Stop cannot turn a real failure into permission to run queued work", async () => {
   const t = await fixture();
   const { backend, threadId } = t;
