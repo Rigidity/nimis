@@ -346,6 +346,14 @@ it("keeps what Nimis writes about the dashboard in visible threads out of linked
   const started = await b.backend.dashboard.start(item);
   await Promise.all([idle(started.id), idle(relies)]);
   expect(b.backend.getEvents(relies).some((e) => e.event.kind === "user" && e.event.text.includes("Heron nest"))).toBe(true);
+  // Even one that wasn't about it: its title would say what was asked.
+  const unrelated = await start("hello", "Gone");
+  await idle(unrelated);
+  const other = add(unrelated, body);
+  await b.backend.deleteThread(unrelated, false);
+  b.backend.dashboard.answer({ id: other, revision: 1, choice: "Hide heron" });
+  const { id: titled } = await b.backend.dashboard.start(other);
+  await idle(titled);
   // One the user took back.
   const chat = add(relies, body);
   b.store.dashboard.setDelivery([b.store.dashboard.answer(chat, 1, { kind: "chat", choice: null, note: "heron", device: null, client: null }, 1).item.answer!.id], "sent");
@@ -356,7 +364,7 @@ it("keeps what Nimis writes about the dashboard in visible threads out of linked
   // Not the replies, where the fake agent repeats all it's told: those are the visible threads' own words.
   const told: string[] = [];
   for (const id of [lead, relies, worker]) told.push(...(await ask({ kind: "read", id, after: 0 })).events!.flatMap(({ event }) => event.kind === "user" ? [event.text, JSON.stringify(event.watchUpdates ?? [])] : []));
-  expect(await ask({ kind: "read", id: started.id, after: 0 })).toEqual({ missingThread: true });
+  for (const id of [started.id, titled]) expect(await ask({ kind: "read", id, after: 0 })).toEqual({ missingThread: true });
   expect(told.join()).toContain("It waits for the user's answer on the dashboard.");
   expect(told.filter((text) => text.startsWith("From Nimis: this is about the user's dashboard."))).toHaveLength(2);
   expect(told.join()).not.toMatch(/heron/i);

@@ -242,6 +242,14 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     // The agent has read it, however that turn ends.
     t.backend.dashboard.unread([messageId!]);
     expect(t.item(id).answer!.delivery).toBe("sent");
+    // What they asked back, too, though it's on them again.
+    const { id: asked } = t.add(thread, { ...waiting, question: "Should hosts?" });
+    t.store.dashboard.answer(asked, 1, { kind: "ask-back", choice: null, note: "Which hosts?", device: null, client: null }, 1);
+    t.store.dashboard.setDelivery([t.item(asked).answer!.id], "unsent");
+    t.store.dashboard.returnToUser(asked);
+    const again = await t.mcp(thread.id).call("ask_user", { question: "Should hosts?", context: "x", options: waiting.options, recommended: "Keep it", why: "x", held: "x", userRequested: true });
+    expect(again.content[0].text).toContain("The user asked something back: Which hosts?");
+    expect(t.item(asked).answer!.delivery).toBe("sent");
   });
 
   it("waits in the queue during a stop, and is told once after it", async () => {

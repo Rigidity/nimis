@@ -205,6 +205,27 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     expect(item(quoted)).toMatchObject({ closed: { reason: "chat", note: "Hide it." }, answer: { note: "Hide it." } });
     // The user said that one wasn't an answer.
     expect(item(retracted)).toMatchObject({ state: "open", answer: null });
+    const close = async (itemId: string) => JSON.parse((await nimisMcp(t.backend, id).call("close_item", { itemId, as: "answered-in-chat", note: "Hide it." })).content[0].text!.replace(/^note.*/s, "null"));
+    expect(await close(retracted)).toBeNull();
+    // What they said before the turn that quoted it still stands without that turn.
+    const [later, passedOn] = [add("Which last?"), add("Which now?")];
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    t.edits.push(() => write("b.txt", "b\n")(t.cwd(id)));
+    t.backend.sendUserMessage(id, "Hide it.");
+    await t.idle(id, 3);
+    // Another thread's quote isn't taken back with this one's turn.
+    t.store.dashboard.setDelivery([t.store.dashboard.answer(passedOn, 1, { kind: "chat", choice: null, note: "Its lead's.", device: null, client: null }, Date.now()).item.answer!.id], "unsent");
+    t.edits.push(async () => {
+      write("c.txt", "c\n")(t.cwd(id));
+      await close(later);
+      t.backend.dashboard.read(item(passedOn).answer!, id);
+    });
+    t.backend.sendMessage(id, "go on");
+    await t.idle(id, 4);
+    expect([item(later).state, item(passedOn).answer!.delivery]).toEqual(["closed", "sent"]);
+    await t.rollBack(id, t.points(id).at(-1)!.seq);
+    expect([item(later).state, item(passedOn).state]).toEqual(["open", "closed"]);
+    expect(await close(later)).toMatchObject({ itemId: later });
   });
 
   it("leaves an answer read that a later turn heard from ask_user, unless that one is rolled back too", async () => {

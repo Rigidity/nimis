@@ -187,12 +187,13 @@ export class DashboardAgents {
 
   // @prompt Repeated dashboard questions
   private repeated(item: QuestionItem) {
-    if (item.answer?.delivery === "unsent" || item.answer?.delivery === "quiet") this.backend.dashboard.read(item.answer, item.threadId!);
+    const unheard = item.answer?.delivery === "unsent" || item.answer?.delivery === "quiet";
+    if (unheard) this.backend.dashboard.read(item.answer!, item.threadId!);
     if (item.state === "closed") {
       return { itemId: item.id, note: `The user already answered this: ${saidShortly(item.answer!)}. To ask what's still open, pass this itemId.` };
     }
     if (item.state === "changing") return { itemId: item.id, note: `The user already changed this. They want: ${saidShortly(item.answer!)}. Redo that part, then call close_item with as: done.` };
-    if (item.state === "asked-back") return { itemId: item.id, note: `The user asked something back: ${saidShortly(item.answer!)}. Pass this itemId with your answer as reply.` };
+    if (item.state === "asked-back" || (unheard && item.answer!.kind === "ask-back")) return { itemId: item.id, note: `The user asked something back: ${saidShortly(item.answer!)}. Pass this itemId with your answer as reply.` };
     return { itemId: item.id, note: "This is already on the dashboard and unanswered. Nothing was changed. Pass this itemId to update it." };
   }
 
@@ -298,8 +299,9 @@ export class DashboardAgents {
   private answeredInChat(self: string, item: DashboardItem, quote: string) {
     const { dashboard } = this.store;
     if (!isQuestion(item) || item.state === "changing") throw new Error("Only an open question or choice can be answered in chat.");
-    // Not what they said before it was worded like this or their last answer here, or took back since.
-    const said = this.store.userWordsSince(self, Math.max(item.updatedAt, dashboard.answers(item.id).at(-1)?.at ?? 0)).some((text) => says(text, quote));
+    // Not what they said before it was worded like this or their last answer here, or took back since. What a rollback undid can be quoted again if they still say it.
+    const last = dashboard.answers(item.id).findLast((a) => !a.takenBack || !a.messageId);
+    const said = this.store.userWordsSince(self, Math.max(item.updatedAt, last?.at ?? 0)).some((text) => says(text, quote));
     // @prompt Quoting the user
     if (!said) throw new Error("note must copy the user's own words exactly, in whole sentences, from a message they sent you after this was asked. If they didn't answer it, leave it open.");
     // @endprompt

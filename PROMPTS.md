@@ -1184,12 +1184,13 @@ if (args.decidedForNow && mode !== "decide" && !asked && !before?.body.decided) 
 
 ~~~~ts
 private repeated(item: QuestionItem) {
-  if (item.answer?.delivery === "unsent" || item.answer?.delivery === "quiet") this.backend.dashboard.read(item.answer, item.threadId!);
+  const unheard = item.answer?.delivery === "unsent" || item.answer?.delivery === "quiet";
+  if (unheard) this.backend.dashboard.read(item.answer!, item.threadId!);
   if (item.state === "closed") {
     return { itemId: item.id, note: `The user already answered this: ${saidShortly(item.answer!)}. To ask what's still open, pass this itemId.` };
   }
   if (item.state === "changing") return { itemId: item.id, note: `The user already changed this. They want: ${saidShortly(item.answer!)}. Redo that part, then call close_item with as: done.` };
-  if (item.state === "asked-back") return { itemId: item.id, note: `The user asked something back: ${saidShortly(item.answer!)}. Pass this itemId with your answer as reply.` };
+  if (item.state === "asked-back" || (unheard && item.answer!.kind === "ask-back")) return { itemId: item.id, note: `The user asked something back: ${saidShortly(item.answer!)}. Pass this itemId with your answer as reply.` };
   return { itemId: item.id, note: "This is already on the dashboard and unanswered. Nothing was changed. Pass this itemId to update it." };
 }
 

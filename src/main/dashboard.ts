@@ -56,7 +56,7 @@ export interface DashboardHost {
   note(threadId: string, text: string, keep?: boolean): void;
   /** Settles the thread if only its question kept it from settling. */
   autoSettle(threadId: string): void;
-  /** Starts a thread on this message, `hidden` from linked desktops if what it's about was. Reports it through `delivered`. */
+  /** Starts a thread on this message, which can be `hidden` from linked desktops. Reports it through `delivered`. */
   createThread(projectId: string, text: string, title: string, answers: DashboardReply[], hidden: boolean): Promise<Thread>;
   approval(id: string): ApprovalRequest | undefined;
   /** Ends a native question unanswered, with this message to its agent. */
@@ -239,8 +239,9 @@ export class Dashboard {
     try {
       // An assistant's project holds only the assistant.
       const project = this.store.getProject(item.projectId)?.assistant ? NO_PROJECT : item.projectId;
+      // Its title says what was asked, which linked desktops aren't shown while any thread is hidden.
       const thread = await this.host.createThread(project, answersMessage([this.told(item, answer, "it's gone")]), item.body.question, [this.reply(item, answer)],
-        this.store.isHiddenFromComputers(dashboard.author(id)));
+        this.store.hasHiddenThreads());
       return thread;
     } catch (err) {
       if (dashboard.getAnswer(answer.id)?.delivery === "sent") dashboard.setDelivery([answer.id], "unsent", { problem: "The new thread couldn't start." });
@@ -480,7 +481,8 @@ export class Dashboard {
 
   /** The thread's agent was told the answer by a tool. */
   read(answer: DashboardAnswer, threadId: string): void {
-    this.store.dashboard.setDelivery([answer.id], "sent", { messageId: this.host.turnMessage(threadId) });
+    // One from chat that has its thread's message is a quote from that thread's own (see rolledBack), and another thread passed this one on.
+    this.store.dashboard.setDelivery([answer.id], "sent", { messageId: answer.kind === "chat" ? null : this.host.turnMessage(threadId) });
     this.changed();
   }
 
