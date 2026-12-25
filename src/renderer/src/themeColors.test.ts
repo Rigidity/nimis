@@ -256,6 +256,10 @@ it("lets an image through panels only as far as its theme allows", () => {
     const rule = css.slice(css.indexOf(` .${name} {`), css.indexOf("}", css.indexOf(` .${name} {`)));
     expect(rule, name).toContain(`color-mix(in srgb, var(--${color}) var(--${panel}), transparent)`);
   }
+  // Continue the phone panel's tint below its bottom edge without changing layout.
+  const page = css.slice(css.indexOf(" .page-panel {"), css.indexOf(" .sidebar-panel {"));
+  expect(page).toContain("background-color: var(--page-tint)");
+  expect(page).toMatch(/@media \(width < 48rem\) \{\s*box-shadow: 0 env\(safe-area-inset-bottom\) var\(--page-tint\);/);
   // Only once an image is there: a built-in, or a theme without one, is left alone.
   for (const name of ["page-panel", "sidebar-panel", "page-strip", "sidebar-strip", "page-card", "see-through"]) {
     const blocks = [...css.matchAll(new RegExp(`\\.${name} \\{\\s*([^{;]*[{;])`, "g"))].map((m) => m[1]);
