@@ -1108,6 +1108,7 @@ export class Backend {
   private devServers: DevServerWatch;
   /** Suspends or ends a command that takes too much memory. */
   private commandMemory: CommandMemory;
+  /** Whether memory has room for another slot's run. */
   private machine: MachineMonitor;
   private idleSessions: IdleSessions;
   /**
@@ -1248,7 +1249,7 @@ export class Backend {
   readonly attention: DesktopAttention;
   private readonly phoneDigest: PhoneDigest;
   /** Build and test slots threads take turns with (see slots.ts), while Settings.buildSlots is set. */
-  readonly slots = new SlotQueue(() => this.getSettings().buildSlots, () => this.now(), (holders) => this.machine.room(holders.map((h) => this.commandMemory.usedBy(h.threadId, h.grantedAt))));
+  readonly slots = new SlotQueue(() => this.getSettings().buildSlots, () => this.now(), (holders) => this.machine.room(holders));
   /** The run each slot is for, whose end frees it. */
   private slotRuns = new SlotRuns(() => this.now(), (threadId) => this.tasksOf(threadId), (threadId, slotId) => this.slots.release(threadId, slotId));
 
@@ -1310,9 +1311,10 @@ export class Backend {
     this.devServers = new DevServerWatch(this.processes, options.listPorts ?? lsofPorts, (id) => this.emitThread(id), options.devServerPollMs,
       () => [...this.runners.keys()].some((id) => this.inTurn(id) || this.agentsWorking(id)));
     this.devServers.start();
-    this.commandMemory = new CommandMemory(this.processes, options.processSystem ?? realProcessSystem, options.memorySystem ?? realMemorySystem, (notice) => this.tellOfMemory(notice),
+    const memorySystem = options.memorySystem ?? realMemorySystem;
+    this.commandMemory = new CommandMemory(this.processes, options.processSystem ?? realProcessSystem, memorySystem, (notice) => this.tellOfMemory(notice),
       () => [...this.runners.keys()].some((id) => this.inTurn(id) || this.agentsWorking(id) || this.hasActiveTasks(id)), options.memoryLimits);
-    this.machine = new MachineMonitor(options.memorySystem ?? realMemorySystem, () => this.slots.pump(), () => this.runners.size > 0 && this.getSettings().buildSlots !== null);
+    this.machine = new MachineMonitor(memorySystem, () => this.commandMemory.used, () => this.slots.pump(), () => this.runners.size > 0 && this.getSettings().buildSlots !== null);
     if (options.memoryTimer !== false) {
       this.commandMemory.start();
       this.machine.start();

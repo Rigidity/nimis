@@ -15,7 +15,7 @@
 
 import { totalmem } from "node:os";
 import { NIMIS_NOTE } from "@shared/watchNote";
-import type { MemoryPressure, MemorySystem, ProcessUse } from "./machine";
+import type { CommandUse, MemoryPressure, MemorySystem, ProcessUse } from "./machine";
 import { ProcessIndex, processName, type ProcessRef, type ProcessRow, type ProcessSystem, type SessionCommand, terminate } from "./sessionProcesses";
 import { errorMessage } from "./errorMessage";
 import type { ReturnedCall } from "./slotRuns";
@@ -127,8 +127,8 @@ export class CommandMemory {
   /** When it last read the exact figure, and what was resident then, by command. */
   private exact = { at: -Infinity, resident: new Map<string, number>() };
   private lookedAt = -Infinity;
-  /** What each command used at the last look, and when it started. */
-  private used: { threadId: string; startedAt: number; bytes: number }[] = [];
+  /** What each command used at the last look. */
+  used: readonly CommandUse[] = [];
   private pausedAt = -Infinity;
   private resumedAt = -Infinity;
   /** Since when memory has been free, or null while it's short. */
@@ -278,12 +278,6 @@ export class CommandMemory {
     if (uses && resident) this.exact = { at: this.clock(), resident };
     // With memory short there's no time to see whether one that's halfway is growing.
     return { commands, exact: !!uses, growing: resident ? growing : halfway(commands).some((c) => !c.held) };
-  }
-
-  /** What the commands the thread started since the time given used at the last look, in bytes. */
-  usedBy(threadId: string, since: number): number {
-    // Start times are given in whole seconds.
-    return this.used.reduce((sum, c) => (c.threadId === threadId && c.startedAt > since - 1_000 ? sum + c.bytes : sum), 0);
   }
 
   private report(c: Measured, action: MemoryNotice["action"]): MemoryNotice {

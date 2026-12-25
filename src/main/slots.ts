@@ -109,8 +109,8 @@ export class SlotQueue {
 
   /**
    * `limit` is read each time: the user can change it while requests wait. Null turns slots off.
-   * `room` says whether there's memory for another run beside those of the threads that hold slots,
-   * since when they do. Whoever passes it calls pump() when that changes.
+   * `room` says whether there's memory for another run, given which threads hold slots and since when.
+   * Whoever passes it calls pump() when that changes.
    */
   constructor(
     private readonly limit: () => number | null,
@@ -225,6 +225,7 @@ export class SlotQueue {
   state(): SlotState {
     const limit = this.limit();
     const busy = this.resourceHolders();
+    const short = limit !== null && this.held.size < limit && !this.hasRoom();
     return {
       limit,
       held: [...this.held.values()].map((e) => ({
@@ -239,7 +240,7 @@ export class SlotQueue {
         const holder = w.resource ? busy.get(w.resource) : undefined;
         const why = holder !== undefined
           ? `"${w.resource}" is in use by thread ${holder}`
-          : limit !== null && this.held.size < limit && !this.hasRoom()
+          : short
             ? "waiting for memory"
             : `${this.held.size} of ${limit} slot${limit === 1 ? "" : "s"} in use`;
         return {

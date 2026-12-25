@@ -628,19 +628,22 @@ describe("looking", () => {
     }
   });
 
-  it("knows what the commands a thread started since a time use, also while it looks again", async () => {
+  it("knows what each command uses and when it started, also while it looks again", async () => {
     const t = await setup([...machine(), row(400, 100, 400, "make", "Thu Dec 24 22:00:30 2026")]);
     Object.assign(t.memory.sizes, { 202: 2, 301: 1, 400: 3, 601: 5 });
-    const [first, later] = [Date.parse(`${T0} UTC`), Date.parse("Thu Dec 24 22:00:30 2026 UTC")];
+    const at = (time: string) => Date.parse(`Thu Dec 24 ${time} 2026 UTC`);
+    const used = [["t1", "22:00:00", 0], ["t1", "22:00:00", 2], ["t1", "22:00:00", 1], ["t1", "22:00:30", 3], ["t2", "22:00:00", 5]]
+      .map(([threadId, time, gb]) => ({ threadId, startedAt: at(String(time)), bytes: Number(gb) * GB }));
     await t.lookAfter();
     await t.lookAfter();
-    expect([t.watch.usedBy("t1", first), t.watch.usedBy("t1", later), t.watch.usedBy("t2", first), t.watch.usedBy("t3", first)]).toEqual([6 * GB, 3 * GB, 5 * GB, 0]);
+    expect(t.watch.used).toHaveLength(used.length);
+    expect(t.watch.used).toEqual(expect.arrayContaining(used));
     const looking = t.lookAfter();
-    expect(t.watch.usedBy("t2", first)).toBe(5 * GB);
+    expect(t.watch.used).toHaveLength(used.length);
     await looking;
     for (const pid of [103, 200, 201, 202, 300, 301, 400, 600, 601]) t.system.rows.delete(pid);
     await t.lookAfter();
-    expect(t.watch.usedBy("t1", first)).toBe(0);
+    expect(t.watch.used).toEqual([]);
   });
 
   it("says once that it can't look, and carries on", async () => {

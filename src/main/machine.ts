@@ -1,4 +1,5 @@
-// How this computer is coping, as its system reports it: whether memory is short, and what each process uses.
+// How this computer is coping, as its system reports it: whether memory is short, what each process uses,
+// and from that, whether there's room for another heavy run.
 
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
@@ -68,8 +69,7 @@ const field = (text: string, name: string) => Number(new RegExp(`^${name}:\\s+(\
  */
 export function parseVmStat(output: string, total: number): number {
   const page = Number(/page size of (\d+) bytes/.exec(output)?.[1]);
-  const pages = (name: string) => field(output, name);
-  const used = pages("Anonymous pages") - pages("Pages purgeable") + pages("Pages wired down") + pages("Pages occupied by compressor");
+  const used = field(output, "Anonymous pages") - field(output, "Pages purgeable") + field(output, "Pages wired down") + field(output, "Pages occupied by compressor");
   if (Number.isNaN(page * used)) throw new Error("Unexpected vm_stat output.");
   return Math.max(0, total - used * page);
 }
@@ -107,16 +107,28 @@ const linuxMemory: MemorySystem = {
 
 export const realMemorySystem: MemorySystem = process.platform === "darwin" ? macMemory : linuxMemory;
 
-/** How often the monitor reads memory. A reading is good for twice that. */
+/** How often the monitor reads memory. If it hasn't tried for twice that long, `room` has it read first. */
 export const SAMPLE_MS = 5_000;
-/** How long memory counts as short after it last was, so work doesn't start in every short lull. */
+/**
+ * How long memory counts as short after it last was, so work doesn't start in every short lull. Also how
+ * long the last reading holds while newer ones fail.
+ */
 export const EASE_MS = 30_000;
 /** What a heavy run is taken to need until it uses more. */
 export const RUN_BYTES = 4 * 1024 ** 3;
 
+/** What a thread's command uses, and when it started. */
+export interface CommandUse {
+  threadId: string;
+  startedAt: number;
+  bytes: number;
+}
+
 /** Follows how much memory is left, for deciding whether another heavy run may start. */
 export class MachineMonitor {
   private available = Infinity;
+  /** What the threads' commands used as that was read. What they took since hasn't come off it yet. */
+  private uses: readonly CommandUse[] = [];
   /** When memory was last short at all, and when critically. */
   private raisedAt = -Infinity;
   private criticalAt = -Infinity;
@@ -129,6 +141,8 @@ export class MachineMonitor {
 
   constructor(
     private readonly memory: Pick<MemorySystem, "pressure" | "available">,
+    /** What the threads' commands use now. Resident sizes will do, though they make some look a little larger. */
+    private readonly commands: () => readonly CommandUse[],
     /** Called after each reading. */
     private readonly changed: () => void,
     /** Whether anyone needs readings. */
@@ -151,10 +165,13 @@ export class MachineMonitor {
 
   /** Reads memory once, or waits for the reading in progress. */
   read(): Promise<void> {
-    return (this.reading ??= Promise.all([this.memory.pressure(), this.memory.available()])
+    if (this.reading) return this.reading;
+    const uses = this.commands();
+    return (this.reading = Promise.all([this.memory.pressure(), this.memory.available()])
       .then(([level, available]) => {
         this.failed = false;
         this.available = available;
+        this.uses = uses;
         this.readAt = this.clock();
         if (level !== "normal") this.raisedAt = this.readAt;
         if (level === "critical") this.criticalAt = this.readAt;
@@ -177,18 +194,20 @@ export class MachineMonitor {
   }
 
   /**
-   * Whether another heavy run may start beside those that use `running` bytes each. Each is taken to
-   * need RUN_BYTES in the end. With none running, one may start unless memory is critical, however
-   * little is left, so that something always gets done. With no recent reading it says no, and reads:
-   * `changed` follows within moments.
+   * Whether another heavy run may start beside those of the threads given, each since the time given.
+   * Each is taken to need RUN_BYTES in the end. With none running, one may start unless memory is
+   * critical, however little is left, so that something always gets done. If it hasn't tried to read
+   * memory lately, it says no and reads: `changed` follows within moments.
    */
-  room(running: number[]): boolean {
+  room(running: { threadId: string; grantedAt: number }[]): boolean {
     if (this.clock() - this.triedAt > 2 * SAMPLE_MS) {
       void this.read();
       return false;
     }
     if (!running.length) return !this.lately(this.criticalAt);
-    const promised = running.reduce((sum, bytes) => sum + Math.max(0, RUN_BYTES - bytes), 0);
+    // Start times are given in whole seconds.
+    const used = running.map((run) => this.uses.reduce((sum, c) => (c.threadId === run.threadId && c.startedAt > run.grantedAt - 1_000 ? sum + c.bytes : sum), 0));
+    const promised = used.reduce((sum, bytes) => sum + Math.max(0, RUN_BYTES - bytes), 0);
     return !this.lately(this.raisedAt) && this.available - promised >= RUN_BYTES;
   }
 }

@@ -4,7 +4,7 @@ import { totalmem } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { tempDir } from "../test/helpers";
-import { EASE_MS, MachineMonitor, type MemoryPressure, parseMeminfo, parsePressureLevel, parseResident, parseTop, parseVmStat, realMemorySystem, RUN_BYTES, SAMPLE_MS } from "./machine";
+import { type CommandUse, EASE_MS, MachineMonitor, type MemoryPressure, parseMeminfo, parsePressureLevel, parseResident, parseTop, parseVmStat, realMemorySystem, RUN_BYTES, SAMPLE_MS } from "./machine";
 import { procMemory } from "./procFs";
 
 const MB = 1024 ** 2;
@@ -94,8 +94,10 @@ Pages occupied by compressor:             90557.
 });
 
 describe("room for another heavy run", () => {
+  const holders = (n: number) => Array.from({ length: n }, (_, i) => ({ threadId: `t${i}`, grantedAt: 0 }));
+
   function setup() {
-    const t = { now: 0, level: "normal" as MemoryPressure, free: 20, needed: true, fails: false, changes: 0 };
+    const t = { now: 0, level: "normal" as MemoryPressure, free: 20, needed: true, fails: false, changes: 0, uses: [] as CommandUse[] };
     const reads = vi.fn();
     const monitor = new MachineMonitor({
       pressure: async () => {
@@ -104,56 +106,85 @@ describe("room for another heavy run", () => {
         return t.level;
       },
       available: async () => t.free * 1024 * MB,
-    }, () => void t.changes++, () => t.needed, () => t.now);
+    }, () => t.uses, () => void t.changes++, () => t.needed, () => t.now);
     const after = async (ms: number) => {
       t.now += ms;
       await monitor.read();
     };
-    return Object.assign(t, { monitor, reads, after });
+    /** Whether there's room beside runs that used so much as memory was last read. */
+    const room = async (running: number[]) => {
+      t.uses = running.map((bytes, i) => ({ threadId: `t${i}`, startedAt: 0, bytes }));
+      await monitor.read();
+      return monitor.room(holders(running.length));
+    };
+    return Object.assign(t, { monitor, reads, after, room });
   }
 
   it("keeps what each run may still need, and takes off what it already uses", async () => {
     const t = setup();
     t.free = 7.9;
-    await t.after(0);
-    expect(t.monitor.room([])).toBe(true);
-    expect(t.monitor.room([0])).toBe(false);
-    expect(t.monitor.room([RUN_BYTES / 2])).toBe(true);
-    expect(t.monitor.room([RUN_BYTES / 2, 0])).toBe(false);
+    expect(await t.room([])).toBe(true);
+    expect(await t.room([0])).toBe(false);
+    expect(await t.room([RUN_BYTES / 2])).toBe(true);
+    expect(await t.room([RUN_BYTES / 2, 0])).toBe(false);
     // One that uses more than expected doesn't make up for another.
-    expect(t.monitor.room([3 * RUN_BYTES, 0])).toBe(false);
-    expect(t.monitor.room([3 * RUN_BYTES, RUN_BYTES])).toBe(true);
+    expect(await t.room([3 * RUN_BYTES, 0])).toBe(false);
+    expect(await t.room([3 * RUN_BYTES, RUN_BYTES])).toBe(true);
     t.free = 8;
-    await t.after(0);
-    expect(t.monitor.room([0])).toBe(true);
+    expect(await t.room([0])).toBe(true);
   });
 
-  it("lets only one run while memory is short, however little is free, and none while it's critical", async () => {
+  it("counts only what the thread started since it got its slot", async () => {
     const t = setup();
-    Object.assign(t, { level: "raised", free: 0.5 });
-    await t.after(0);
-    expect([t.monitor.room([]), t.monitor.room([RUN_BYTES])]).toEqual([true, false]);
+    t.free = 4;
+    const from = async (grantedAt: number, threadId = "t0") => {
+      await t.room([RUN_BYTES]);
+      return t.monitor.room([{ threadId, grantedAt }]);
+    };
+    // The start is given in whole seconds, so it can seem a little earlier.
+    expect([await from(0), await from(999), await from(1_000), await from(0, "other")]).toEqual([true, true, false, false]);
+  });
+
+  it("doesn't take off what a run took since memory was read, which that doesn't show yet", async () => {
+    const t = setup();
+    t.free = 6;
+    expect(await t.room([0])).toBe(false);
+    t.uses = [{ threadId: "t0", startedAt: 0, bytes: 3 * 1024 * MB }];
+    t.free = 3;
+    expect(t.monitor.room(holders(1))).toBe(false);
+    await t.after(SAMPLE_MS);
+    expect(t.monitor.room(holders(1))).toBe(false);
+  });
+
+  it("lets only one run while memory is short, however little or much is free, and none while it's critical", async () => {
+    const t = setup();
+    for (const free of [0.5, 20]) {
+      Object.assign(t, { level: "raised", free });
+      expect([await t.room([]), await t.room([RUN_BYTES])]).toEqual([true, false]);
+    }
     t.level = "critical";
-    await t.after(0);
-    expect([t.monitor.room([]), t.monitor.room([RUN_BYTES])]).toEqual([false, false]);
+    expect([await t.room([]), await t.room([RUN_BYTES])]).toEqual([false, false]);
   });
 
   it("sees memory run short at once, and free only once it has been for a while", async () => {
-    const t = setup();
-    t.level = "critical";
-    await t.after(0);
-    t.level = "normal";
-    for (let ms = SAMPLE_MS; ms < EASE_MS; ms += SAMPLE_MS) {
+    for (const [level, first] of [["critical", false], ["raised", true]] as const) {
+      const t = setup();
+      t.level = level;
+      await t.after(0);
+      t.level = "normal";
+      for (let ms = SAMPLE_MS; ms < EASE_MS; ms += SAMPLE_MS) {
+        await t.after(SAMPLE_MS);
+        expect([t.monitor.room([]), t.monitor.room(holders(1))]).toEqual([first, false]);
+      }
       await t.after(SAMPLE_MS);
-      expect(t.monitor.room([])).toBe(false);
+      expect([t.monitor.room([]), t.monitor.room(holders(1))]).toEqual([true, true]);
     }
-    await t.after(SAMPLE_MS);
-    expect([t.monitor.room([]), t.monitor.room([0])]).toEqual([true, true]);
   });
 
   it("goes by a recent reading only, and says when it has one", async () => {
     const t = setup();
-    expect(t.monitor.room([])).toBe(false);
+    expect([t.monitor.room([]), t.monitor.room([])]).toEqual([false, false]);
+    expect(t.reads).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => expect(t.changes).toBe(1));
     expect(t.monitor.room([])).toBe(true);
     t.now += 2 * SAMPLE_MS + 1;
@@ -166,10 +197,11 @@ describe("room for another heavy run", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     onTestFinished(() => warn.mockRestore());
     const t = setup();
-    // Never read at all.
+    // Never read at all, which whoever waits hears too.
     t.fails = true;
-    await t.after(SAMPLE_MS);
-    expect([t.monitor.room([]), t.monitor.room([0])]).toEqual([true, true]);
+    expect(t.monitor.room([])).toBe(false);
+    await vi.waitFor(() => expect(t.changes).toBe(1));
+    expect([t.monitor.room([]), t.monitor.room(holders(1))]).toEqual([true, true]);
     t.fails = false;
     Object.assign(t, { level: "critical", free: 1 });
     await t.after(SAMPLE_MS);
@@ -178,10 +210,10 @@ describe("room for another heavy run", () => {
     t.fails = true;
     for (let ms = SAMPLE_MS; ms < EASE_MS; ms += SAMPLE_MS) {
       await t.after(SAMPLE_MS);
-      expect([t.monitor.room([]), t.monitor.room([0])]).toEqual([false, false]);
+      expect([t.monitor.room([]), t.monitor.room(holders(1))]).toEqual([false, false]);
     }
     await t.after(SAMPLE_MS);
-    expect([t.monitor.room([]), t.monitor.room([0])]).toEqual([true, true]);
+    expect([t.monitor.room([]), t.monitor.room(holders(1))]).toEqual([true, true]);
     expect(warn).toHaveBeenCalledTimes(2);
   });
 
@@ -199,4 +231,8 @@ describe("room for another heavy run", () => {
     await vi.advanceTimersByTimeAsync(3 * SAMPLE_MS);
     expect(t.reads).toHaveBeenCalledTimes(3);
   });
+});
+
+it("reads as often as the docs say", () => {
+  expect([SAMPLE_MS, EASE_MS, RUN_BYTES]).toEqual([5_000, 30_000, 4 * 1024 * MB]);
 });
