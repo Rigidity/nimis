@@ -1161,6 +1161,8 @@ describe("CodexRunner", () => {
   it("says which asks in Auto are certainly to leave the sandbox, not one a rule of the user's may have caused", async () => {
     const { server, runner, approvals } = setup({ thread: { permissionMode: "auto" } });
     await tick();
+    runner.send({ text: "work", images: [] }, "m1");
+    await tick();
     const ask = (kind: string, details: object) => server.request(`item/${kind}/requestApproval`, { threadId: "codex-thread", itemId: "x", ...details }).answer;
     await ask("commandExecution", { command: "ls", reason: "Leave the sandbox?" });
     await ask("commandExecution", { command: "ls", proposedExecpolicyAmendment: null, networkApprovalContext: null });
@@ -1366,7 +1368,7 @@ describe("CodexRunner", () => {
       await tick();
       await server.request("item/tool/call", { threadId: "codex-thread", callId: "d1", namespace: "nimis", tool: "send_message", arguments: { threadId: "abc" } }).answer;
       expect(approvals.map((a) => a.name), permissionMode).toEqual(permissionMode === "plan" ? ["mcp__nimis__send_message"] : []);
-      // Sleep mode counts on this shape to let a Plan alarm ring (Approvals.planAlarm).
+      // Sleep mode counts on this shape to let a Plan alarm ring (Approvals.alarmAnyway).
       expect(approvals.every((a) => a.safety === null && a.userOnly === true)).toBe(true);
       await runner.stop();
     }

@@ -108,7 +108,7 @@ These always wait:
 - your own ask rules, and limits your organization set
 - calls Claude's own check keeps blocking, or can't look at, and then asks you about
 - schedule changes, relaunches, proposals and changes to shared things, such as holding GitHub updates
-- approvals in Plan mode, and in threads that were already waiting for one when you turned sleep mode on
+- approvals in Plan mode, and in threads that were already waiting for one when you turned sleep mode on, until you've answered it yourself. If Nimis restarts first, they wait until sleep mode is off
 - approvals and questions in threads led from a linked computer
 
 For a Codex thread in Auto, requests to change files outside its folder, for more permissions or for network access count as sandbox checks. So does a command Codex offers to always allow. Any other command waits, as one of your own Codex rules may have asked about it. Forms from Codex's MCP servers don't open. A watching thread can answer one within five minutes, else it's declined.

@@ -134,9 +134,17 @@ export function forUserOnly(toolName: string, options: AskDetails, input: Record
   return mayHideCheck(toolName, input) ? true : "rule";
 }
 
-/** What Auto mode's own check has to do with an ask. Its asks also count as needing the user in person. */
+// The reasons with a code of their own that aren't about Auto mode's check.
+const OTHER_CODES = new Set(["outside_reads_blocked", "wide_removal", "org_ask_ceiling"]);
+
+/**
+ * What Auto mode's own check has to do with an ask. Its asks also count as needing the user in person. Some say so
+ * only by their code, like one over a conversation too long to check (classifier_transcript_too_long), and Claude
+ * Code adds codes. So one Nimis doesn't know counts too.
+ */
 function classifiedAsk(toolName: string, options: AskDetails, input: Record<string, unknown>): Classified {
-  if (options.decisionReasonType !== "classifier" && !options.autoModeUnchecked) return false;
+  const code = options.decisionReasonCode;
+  if (options.decisionReasonType !== "classifier" && !options.autoModeUnchecked && (code === undefined || OTHER_CODES.has(code))) return false;
   const own = { ...options, requiresUserInteraction: false };
   const reserved = safetyCheckOf(own) || own.planFloorAskOnly || own.serverPolicyAskOnly || forUserOnly(toolName, own, input);
   return reserved ? true : "only";

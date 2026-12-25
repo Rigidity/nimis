@@ -31,7 +31,7 @@ const CHECKS: Record<BypassAsks, string> = {
 };
 
 /** What an alarm does: it gets through even while notifications don't, unless it's off. */
-export const alarmText = (settings: Pick<Settings, "wakeAlarms">): string =>
+const alarmText = (settings: Pick<Settings, "wakeAlarms">): string =>
   settings.wakeAlarms ? "Wake-up alarms still ring." : "Wake-up alarms are off in Settings → Notifications, so nothing will wake you.";
 
 /** The moon in the top bar, which says so while sleep mode is on. Its card turns it on or off. */

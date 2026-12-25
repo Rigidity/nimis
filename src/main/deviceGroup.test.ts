@@ -680,8 +680,11 @@ it("holds a linked computer's results and requests while the user sleeps, here o
   await waitFor(() => !!a.thread(done.id)?.attentionAt, "result");
   await sync(b, c);
   expect([alerts(b).length, alerts(c).length]).toEqual([0, 2]);
-  await b.backend.updateSettings({ sleepingSince: null });
+  // Letting notifications through sends them like turning it off does.
+  await b.backend.updateSettings({ sleepAlerts: true });
   expect(alerts(b)).toMatchObject([{ recap: true, members: [{}, {}] }]);
+  await b.backend.updateSettings({ sleepingSince: null, sleepAlerts: false });
+  expect(alerts(b)).toHaveLength(1);
   // Asleep on the computer that runs the thread, its alerts wait on every one.
   await a.backend.updateSettings({ sleepingSince: 1 });
   const later = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "second" });

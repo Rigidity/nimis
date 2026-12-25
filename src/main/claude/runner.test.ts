@@ -626,6 +626,8 @@ describe("ClaudeRunner", () => {
     // It also says when nothing else keeps the call for the user, which lets an alarm ring.
     for (const [options, userOnly, classified] of [
       [{ decisionReasonType: "classifier", requiresUserInteraction: true }, true, "only"], [{ autoModeUnchecked: true }, false, "only"],
+      // A code says so where the type doesn't, and one Nimis doesn't know may.
+      ...["classifier_transcript_too_long", "save_held_by_check", "no_check_on_route", "a_new_code"].map(decisionReasonCode => [{ decisionReasonType: "other", decisionReasonCode }, false, "only"] as const),
       [{ decisionReasonType: "classifier", requiresUserInteraction: true, matchedAskRule: { source: "userSettings", toolName: "mcp__nimis__wake_user" } }, true, true],
       [{ decisionReasonType: "classifier", decisionReasonCode: "org_ask_ceiling" }, true, true],
       [{ decisionReasonType: "classifier", requiresUserInteraction: true, serverPolicyAskOnly: true }, true, true],

@@ -1,4 +1,4 @@
-// Sleep mode: until the user is back nothing blocks on them or alerts them, except a wake-up alarm.
+// Sleep mode: until it's turned off, agents carry on without the user and alerts wait, except wake-up alarms.
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import type { BackendEvent, PermissionMode } from "@shared/types";
@@ -266,8 +266,16 @@ it("leaves a call the user went to bed on to them, also when a restart has its t
   expect(await ask(other)).toMatchObject({ allow: true });
   void ask(id);
   expect(backend.pendingApprovals().map((r) => r.threadId)).toEqual([id]);
-  // Once they've answered it, the thread is like any other.
+  // It may have waited on more than the one they answer, which nothing says any more.
   backend.resolveApproval(backend.pendingApprovals()[0].id, true);
+  void ask(id);
+  expect(backend.pendingApprovals().map((r) => r.threadId)).toEqual([id]);
+  // Until they turn it off.
+  await backend.updateSettings({ sleepingSince: null });
+  backend.resolveApproval(backend.pendingApprovals()[0].id, true);
+  await backend.updateSettings({ sleepingSince: 1 });
+  expect(await ask(id)).toMatchObject({ allow: true });
+  await backend.shutdown();
   expect(backend.getSettings().sleepingSince).not.toBeNull();
   expect(await ask(id)).toMatchObject({ allow: true });
   await backend.shutdown();
@@ -360,12 +368,16 @@ it("lets notifications through if the user chose to, also while it's on, and sti
   const t = await setUp();
   const id = await t.idle();
   await t.sleep();
+  t.events.length = 0;
+  await t.idle();
   await t.backend.notifyUser(id, { message: "held", priority: "high" });
   expect(t.phone()).toEqual([]);
+  expect(alerts(t.events)).toEqual([]);
   await expect(t.backend.updateSettings({ sleepAlerts: "yes" as never })).rejects.toThrow(/on or off/);
   await t.backend.updateSettings({ sleepAlerts: true });
   expect(t.events.findLast((e) => e.type === "settings-changed")?.attention).toMatchObject({ sleepingSince: BEDTIME, sleepAlerts: true });
   await waitFor(() => t.phone().length === 1, "what was held");
+  expect(alerts(t.events)).toMatchObject([{ recap: expect.stringContaining("ready for review") }]);
   expect(await t.backend.notifyUser(id, { message: "asked for" }, false, true)).toBe("Sent.");
   expect(t.phone()).toEqual([expect.stringContaining("held"), "asked for"]);
   t.events.length = 0;
@@ -380,6 +392,36 @@ it("lets notifications through if the user chose to, also while it's on, and sti
   await t.backend.updateSettings({ sleepAlerts: false });
   expect(await t.backend.notifyUser(id, { message: "later" }, false, true)).toMatch(/Sleep mode is on/);
   expect(t.phone()).toHaveLength(2);
+  await t.backend.shutdown();
+});
+
+it("leaves what waited to the user, and moves their questions, also with notifications let through", async () => {
+  const t = await setUp();
+  const id = await t.idle();
+  await t.backend.updateSettings({ sleepAlerts: true });
+  void t.ask(id, "One").answered;
+  const own = t.questions().length;
+  await t.start("ask me a question");
+  await waitFor(() => t.waiting().length === 2, "the question");
+  await t.sleep();
+  expect(t.waiting()).toEqual(["One"]);
+  expect(t.questions().length).toBe(own + 2);
+  void t.ask(id, "Two").answered;
+  expect(t.waiting()).toEqual(["One", "Two"]);
+  await t.backend.shutdown();
+});
+
+it("leaves a thread the user went to bed on to them when another thread's agent answers it", async () => {
+  const t = await setUp();
+  const [lead, id] = [await t.idle(), await t.idle()];
+  t.backend.watchThread(lead, id, ["needs-input"]);
+  await t.backend.updateSettings({ bypassAsks: "approve" });
+  void t.ask(id, "check", { safety: "check" }).answered;
+  await t.sleep();
+  t.backend.answerForThread(lead, id, t.backend.pendingApprovals()[0].id, { allow: false });
+  void t.ask(id, "check", { safety: "check" }).answered;
+  void t.ask(id, "Bash").answered;
+  expect(t.waiting()).toEqual(["check", "Bash"]);
   await t.backend.shutdown();
 });
 
@@ -410,6 +452,7 @@ it("answers safety and sandbox checks in Auto as the setting for bypass says, an
   wait(auto, "ruled", { safety: "sandbox", userOnly: true });
   wait(auto, "rule", { userOnly: "rule" });
   wait(auto, "blocked", { classified: true });
+  wait(auto, "blocked check", { safety: "check", classified: true });
   wait(auto, "mcp__nimis__relaunch_nimis", { safety: "check" });
   wait(auto, "mcp__nimis__create_schedule", { safety: "check" });
   wait(codex, "command", { userOnly: true });
@@ -476,7 +519,7 @@ it("lets an agent turn it on only with the user's own yes outside bypass, and of
     if (isError) throw new Error(text);
     return JSON.parse(text) as { sleepMode: boolean };
   };
-  await expect(call(auto, { sleepMode: true })).rejects.toThrow(/userRequested/);
+  for (const change of [{ sleepMode: true }, { sleepNotifications: true }]) await expect(call(auto, change)).rejects.toThrow(/userRequested/);
   for (const allow of [false, true]) {
     const asked = call(auto, { sleepMode: true, userRequested: true });
     await waitFor(() => t.waiting().length === 1, "the user's yes");

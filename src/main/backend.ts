@@ -8910,7 +8910,6 @@ export class Backend {
     return !!this.store.getValue("pairedLead:" + id) || (!this.store.getThread(id)?.forkedFrom && this.desktops.inbound(id));
   }
 
-  /** The user's own answer. An agent's goes through answerForThread. */
   resolveApproval(...args: Parameters<Approvals["resolve"]>): void {
     this.approvals.resolve(...args);
   }
