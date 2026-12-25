@@ -430,7 +430,7 @@ export class SessionProcesses {
       const rows = index.processesOf(record);
       found.set(record, rows);
       if (rows.length) {
-        const names = [...new Set(rows.map((row) => row.command.split("/").at(-1)))].join(", ");
+        const names = [...new Set(rows.map(processName))].join(", ");
         console.warn(`[nimis] Stopping ${rows.length} process(es) (${names}) left running by thread ${record.threadId}'s ${record.provider} session from an earlier Nimis.`);
       }
       for (const row of rows) targets.set(row.pid, row);
@@ -477,7 +477,7 @@ export class SessionProcesses {
   setHeld(session: number, refs: ProcessRef[]): boolean {
     const record = this.live.get(session);
     if (!record) return false;
-    if (refs.length) record.held = refs.map(({ pid, started }) => ({ pid, started }));
+    if (refs.length) record.held = refs;
     else delete record.held;
     // Its process has exited, and only the held ones kept it.
     if (!refs.length && record.left?.length === 0) this.live.delete(session);

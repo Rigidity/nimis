@@ -2,6 +2,7 @@
 // Like lsof run without root, they only see the current user's processes.
 import { readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import type { ProcessUse } from "./machine";
 import type { FileUser } from "./openFiles";
 
 export const LSOF = process.platform === "darwin" ? "/usr/sbin/lsof" : "lsof";
@@ -84,8 +85,8 @@ export function procListeningPorts(pids: number[], proc = "/proc"): Map<number, 
 }
 
 /** What each process keeps to itself, in memory or swapped out, and whether it's suspended. Shared memory isn't counted, as each process sharing it would add it again. */
-export function procMemory(proc = "/proc"): Map<number, { bytes: number; stopped: boolean }> {
-  const uses = new Map<number, { bytes: number; stopped: boolean }>();
+export function procMemory(proc = "/proc"): Map<number, ProcessUse> {
+  const uses = new Map<number, ProcessUse>();
   for (const name of readdirSync(proc)) {
     if (!/^\d+$/.test(name)) continue;
     try {

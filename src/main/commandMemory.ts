@@ -32,11 +32,13 @@ export interface MemoryLimits {
 /** A quarter of memory, and two fifths: 9 and 14.4 GB of 36. */
 export const defaultLimits = (total = totalmem()): MemoryLimits => ({ soft: total * 0.25, hard: total * 0.4 });
 
-/** How often it looks while a thread has something running, and once a command nears a limit. */
+/** How often it looks while a thread has something running, and once a command is past the soft limit or growing towards it. */
 export const LOOK_MS = 2_000;
 export const NEAR_LOOK_MS = 1_000;
 /** How often it looks while none has, as far as nimis knows. */
 export const IDLE_LOOK_MS = 30_000;
+/** How long the exact figure for commands that aren't growing does, while memory is free. */
+export const STEADY_MS = 10_000;
 /** How long an ended command gets to exit by itself. Short, as it may be growing by gigabytes a second. */
 const END_GRACE_MS = 1_000;
 /** How long suspending one command gets to help before the next is suspended. */
@@ -46,7 +48,7 @@ export const CALM_MS = 10_000;
 export const RESUME_GAP_MS = 15_000;
 /** How long the sub-agent whose command was ended can still be told so. */
 const SUBAGENT_NOTE_MS = 10_000;
-/** How much sooner than its command's first process a call can seem to have started: that's known only to the second. */
+/** How long after its command's first process a call can seem to have started: when that did is known only to the second. */
 const START_SLACK_MS = 2_000;
 
 /** What happened to a thread's command. */
@@ -59,6 +61,11 @@ export interface MemoryNotice {
   /** Its largest process, and what that used. */
   largest: { name: string; pid: number; bytes: number };
 }
+
+/** What it says it couldn't do. */
+const CHECK = "check how much memory the threads' commands use";
+const READ_EXACTLY = "read exactly what the threads' commands use";
+const READ_PRESSURE = "read whether memory is short";
 
 const gb = (bytes: number) => `${(bytes / GB).toFixed(1)} GB`;
 
@@ -111,8 +118,10 @@ export class CommandMemory {
   private stopped = false;
   /** What it couldn't do and has said so, until it can again. */
   private warned = new Set<string>();
-  /** Whether a command is near a limit or being ended, so the next look comes sooner. */
+  /** Whether a command is past the soft limit, growing towards it or being ended, so the next look comes sooner. */
   private near = false;
+  /** When it last read the exact figure, and what was resident then, by command. */
+  private exact = { at: -Infinity, resident: new Map<string, number>() };
   private lookedAt = -Infinity;
   private pausedAt = -Infinity;
   private resumedAt = -Infinity;
@@ -133,7 +142,7 @@ export class CommandMemory {
 
   start(): void {
     this.timer ??= setInterval(() => {
-      const every = this.near ? NEAR_LOOK_MS : this.busy() ? LOOK_MS : IDLE_LOOK_MS;
+      const every = this.near ? NEAR_LOOK_MS : this.held.length || this.busy() ? LOOK_MS : IDLE_LOOK_MS;
       // Timers can come a little early.
       if (this.clock() - this.lookedAt >= every - 100) void this.look();
     }, NEAR_LOOK_MS);
@@ -150,8 +159,8 @@ export class CommandMemory {
   /** Looks once, or waits for the look in progress. */
   look(): Promise<void> {
     return (this.looking ??= this.lookOnce()
-      .then(() => void this.warned.delete("check how much memory the threads' commands use"))
-      .catch((err) => this.warn("check how much memory the threads' commands use", err))
+      .then(() => void this.warned.delete(CHECK))
+      .catch((err) => this.warn(CHECK, err))
       .finally(() => (this.looking = null)));
   }
 
@@ -178,13 +187,19 @@ export class CommandMemory {
     this.near = false;
     this.dropGone(found);
     if (!found.length) return;
-    const pressure = await this.memory.pressure().catch(() => null);
-    const { commands, exact } = await this.measure(found, pressure);
+    const pressure = await this.memory.pressure().then((level) => {
+      this.warned.delete(READ_PRESSURE);
+      return level;
+    }, (err) => {
+      this.warn(READ_PRESSURE, err);
+      return null;
+    });
+    const { commands, exact, growing } = await this.measure(found, pressure);
     if (this.stopped) return;
     const now = this.clock();
     if (pressure !== "normal") this.calmSince = null;
     else this.calmSince ??= now;
-    this.near = commands.some((c) => (c.held ? c.held.ending : c.bytes >= this.limits.soft / 2));
+    this.near = commands.some((c) => (c.held ? c.held.ending : growing || c.bytes >= this.limits.soft));
 
     // Resident memory counts files a process has mapped, so alone it's only a reason to end a command when memory may be short.
     const over = commands.filter((c) => c.held?.ending || (c.bytes >= this.limits.hard && (exact || pressure !== "normal"))
@@ -193,13 +208,13 @@ export class CommandMemory {
     await Promise.all(over.map((c) => this.end(c)));
     const rest = commands.filter((c) => !over.includes(c));
     // What a suspended command started just before it was.
-    for (const c of rest) if (c.held) await this.suspend(c, c.held);
+    for (const c of rest) if (c.held) await this.suspend(c);
 
     if (pressure === "raised" || pressure === "critical") {
       if (now - this.pausedAt < PAUSE_GAP_MS) return;
       const [largest] = rest
         // Git may hold a lock others wait for, and is soon done.
-        .filter((c) => !c.held && c.bytes >= this.limits.soft && c.active.length && !c.rows.some((row) => processName(row) === "git"))
+        .filter((c) => !c.held && !c.orphaned && c.bytes >= this.limits.soft && c.active.length && !c.rows.some((row) => processName(row) === "git"))
         .sort((a, b) => b.bytes - a.bytes);
       if (largest) await this.pause(largest, now);
     } else if (this.calmSince !== null && now - this.calmSince >= CALM_MS && now - this.resumedAt >= RESUME_GAP_MS) {
@@ -212,7 +227,7 @@ export class CommandMemory {
   private dropGone(found: SessionCommand[]): void {
     const running = new Set(found.flatMap((c) => c.rows.map(key)));
     for (const command of this.told) if (!running.has(command)) this.told.delete(command);
-    for (const held of [...this.held]) {
+    for (const held of this.held) {
       const gone = [...held.refs.values()].filter((ref) => !running.has(key(ref)));
       if (!gone.length) continue;
       for (const { pid } of gone) held.refs.delete(pid);
@@ -221,8 +236,11 @@ export class CommandMemory {
     }
   }
 
-  /** What each command uses. The exact figure costs more to read, so only when one could be near a limit. */
-  private async measure(found: SessionCommand[], pressure: MemoryPressure | null): Promise<{ commands: Measured[]; exact: boolean }> {
+  /**
+   * What each command uses, and whether one of them is growing towards a limit. The exact figure costs a
+   * lot more to read, so while memory is free, only when one could be near a limit and has grown.
+   */
+  private async measure(found: SessionCommand[], pressure: MemoryPressure | null): Promise<{ commands: Measured[]; exact: boolean; growing: boolean }> {
     const measured = (uses: Map<number, ProcessUse>) => found.map((c): Measured => {
       const sizes = c.rows.map((row) => ({ name: processName(row).slice(0, 80), pid: row.pid, bytes: uses.get(row.pid)?.bytes ?? 0 }));
       return {
@@ -233,18 +251,22 @@ export class CommandMemory {
         held: this.held.find((h) => h.session === c.session && c.rows.some((row) => h.refs.get(row.pid)?.started === row.started)),
       };
     });
+    let growing = false;
     if (pressure === "normal" && !this.held.length) {
       // With memory free, little of it is compressed, which is what this leaves out.
       const commands = measured(await this.memory.resident());
-      if (commands.every((c) => c.bytes < this.limits.soft / 2)) return { commands, exact: true };
+      const near = commands.filter((c) => c.bytes >= this.limits.soft / 2);
+      growing = near.some((c) => c.bytes > (this.exact.resident.get(key(c.rows[0])) ?? 0) + this.limits.soft / 8);
+      if (!near.length || (!growing && this.clock() - this.exact.at < STEADY_MS)) return { commands, exact: false, growing };
+      this.exact = { at: this.clock(), resident: new Map(near.map((c) => [key(c.rows[0]), c.bytes])) };
     }
     try {
       const commands = measured(await this.memory.footprint());
-      this.warned.delete("read what commands use exactly");
-      return { commands, exact: true };
+      this.warned.delete(READ_EXACTLY);
+      return { commands, exact: true, growing };
     } catch (err) {
-      this.warn("read what commands use exactly", err);
-      return { commands: measured(await this.memory.resident()), exact: false };
+      this.warn(READ_EXACTLY, err);
+      return { commands: measured(await this.memory.resident()), exact: false, growing };
     }
   }
 
@@ -275,7 +297,7 @@ export class CommandMemory {
   }
 
   private async pause(c: Measured, now: number): Promise<void> {
-    if (!(await this.suspend(c, this.hold(c.session)))) return;
+    if (!(await this.suspend(c))) return;
     this.pausedAt = now;
     const command = key(c.rows[0]);
     if (this.told.has(command)) return;
@@ -284,15 +306,19 @@ export class CommandMemory {
   }
 
   /** Suspends the command's processes that aren't yet, the first one first so it doesn't see the others stop. False if none was. */
-  private async suspend(c: Measured, held: Held): Promise<boolean> {
-    const wanted = c.active.filter((row) => !held.refs.has(row.pid));
+  private async suspend(c: Measured): Promise<boolean> {
+    const wanted = c.active.filter((row) => !c.held?.refs.has(row.pid));
     // Measuring took a while, so they may have exited since, along with their session.
     const rows = wanted.length ? await this.running(wanted) : [];
+    if (!rows.length || this.stopped) return false;
+    const held = c.held ?? this.hold(c.session);
     // Saved first, so that nothing is ever suspended that a quit or the next start wouldn't find.
-    const saved = rows.length > 0 && !this.stopped && this.add(held, rows);
-    if (saved) for (const { pid } of rows) this.signal(pid, "SIGSTOP");
-    else if (!held.refs.size || rows.length) this.drop(held);
-    return saved;
+    if (!this.add(held, rows)) {
+      this.drop(held);
+      return false;
+    }
+    for (const { pid } of rows) this.signal(pid, "SIGSTOP");
+    return true;
   }
 
   /** Lets a suspended command go on. */

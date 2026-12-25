@@ -4,12 +4,13 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { BackendOptions } from "./backend";
 import type { RunnerHooks } from "./runner";
+import type { FakeRunnerOptions } from "../sandbox/fakeRunner";
 import { FakeProcesses, processRow } from "../test/fakeProcesses";
 import { isAlive, makeProject, tempDir, waitFor } from "../test/helpers";
-import { CALM_MS, CommandMemory, defaultLimits, IDLE_LOOK_MS, LOOK_MS, memoryNote, type MemoryNotice, NEAR_LOOK_MS, PAUSE_GAP_MS, RESUME_GAP_MS } from "./commandMemory";
+import { CALM_MS, CommandMemory, defaultLimits, IDLE_LOOK_MS, LOOK_MS, memoryNote, type MemoryNotice, NEAR_LOOK_MS, PAUSE_GAP_MS, RESUME_GAP_MS, STEADY_MS } from "./commandMemory";
 import type { MemoryPressure, MemorySystem } from "./machine";
 import { realMemorySystem } from "./machine";
-import { type ProcessRow, realProcessSystem, SessionProcesses, type SessionRecord } from "./sessionProcesses";
+import { ProcessIndex, type ProcessRow, realProcessSystem, SessionProcesses, type SessionRecord } from "./sessionProcesses";
 
 const GB = 1024 ** 3;
 const T0 = "Thu Dec 24 22:00:00 2026";
@@ -101,12 +102,27 @@ describe("a command's processes", () => {
       ...machine(),
       row(203, 1, 200, "node"),
       row(104, 1, 100, "helper"),
+      // A helper of Claude Code's own, and a Nimis one of its commands started, which looks after its own.
+      row(105, 100, 105, "/Applications/Nimis.app/claude"),
+      row(106, 105, 106, "/bin/zsh"),
       row(510, 500, 510, "/opt/codex-exec-server"),
       row(511, 510, 511, "/bin/zsh"),
       row(512, 510, 512, "/bin/zsh"),
     ]);
     const commands = (await sessions.commands()).map((c) => c.rows.map((r) => r.pid).sort((a, b) => a - b));
-    expect(commands).toEqual([[103], [200, 201, 202, 203], [300, 301], [104], [600, 601], [511], [512]]);
+    expect(commands).toEqual([[103], [200, 201, 202, 203], [300, 301], [104], [106], [600, 601], [511], [512]]);
+  });
+
+  it("never include this Nimis or what it started, even in the agent's group or recorded as a session", async () => {
+    // A session's shell started this Nimis (10), which started 11.
+    const table = [row(1, 0, 1, "launchd"), row(100, 1, 100, "claude"), row(200, 100, 100, "zsh"), row(10, 200, 100, "nimis"), row(11, 10, 100, "node"), row(12, 1, 100, "helper")];
+    const index = new ProcessIndex(table, 10);
+    const record = (pid: number): SessionRecord => ({ launch: "now", pid, started: T0, threadId: "t1", provider: "claude" });
+    // Its ancestors aren't touched either.
+    expect(index.commandsOf(record(100))).toEqual([]);
+    expect(index.commandsOf(record(10))).toEqual([]);
+    const beside = new ProcessIndex([row(1, 0, 1, "launchd"), row(10, 1, 10, "nimis"), row(100, 10, 100, "claude"), row(11, 10, 100, "node"), row(12, 1, 100, "helper")], 10);
+    expect(beside.commandsOf(record(100)).map((rows) => rows.map((r) => r.pid))).toEqual([[12]]);
   });
 
   it("leave out a server every thread shares, but not its client or one of their own", async () => {
@@ -313,6 +329,45 @@ describe("a command over the soft limit", () => {
       await t.lookAfter(CALM_MS - 1);
     }
     expect(t.paused()).toEqual([200, 201, 202]);
+    expect(t.system.signalled("SIGCONT")).toEqual([]);
+  });
+
+  it("goes on when it should even if no thread has anything running", async () => {
+    const t = await setup();
+    t.idle();
+    t.memory.level = "raised";
+    t.memory.sizes[202] = 10;
+    vi.useFakeTimers();
+    try {
+      const over = async (ms: number) => {
+        for (let at = 0; at < ms; at += NEAR_LOOK_MS) {
+          t.system.clock += NEAR_LOOK_MS;
+          await vi.advanceTimersByTimeAsync(NEAR_LOOK_MS);
+        }
+      };
+      t.watch.start();
+      await over(LOOK_MS);
+      expect(t.paused()).toEqual([200, 201, 202]);
+      t.memory.level = "normal";
+      await over(CALM_MS + 2 * LOOK_MS);
+      expect(t.paused()).toEqual([]);
+    } finally {
+      t.watch.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("isn't suspended once its session has gone, as nothing would come of telling the thread", async () => {
+    const t = await setup();
+    t.system.rows.delete(100);
+    t.system.rows.get(103)!.ppid = 1;
+    t.claude.exit();
+    await vi.waitFor(() => expect(t.storage.records.find((r) => r.pid === 100)?.left).toHaveLength(1));
+    t.memory.level = "raised";
+    t.memory.sizes[103] = 10;
+    await t.lookAfter();
+    expect(t.system.signals).toEqual([]);
+    expect(t.told).toEqual([]);
   });
 
   it("has what it had just started suspended too", async () => {
@@ -347,6 +402,15 @@ describe("a command over the soft limit", () => {
     await t.lookAfter();
     await t.lookAfter(CALM_MS);
     expect(t.paused()).toEqual([202]);
+  });
+
+  it("is suspended even beside a larger one that someone else suspended", async () => {
+    const t = await setup();
+    t.memory.level = "raised";
+    Object.assign(t.memory.sizes, { 202: 10, 301: 12 });
+    t.system.suspended = new Set([300, 301]);
+    await t.lookAfter();
+    expect(t.system.signalled("SIGSTOP")).toEqual([200, 201, 202]);
   });
 
   it("is still ended over the hard limit, or once its session has gone", async () => {
@@ -431,6 +495,19 @@ describe("a suspended command", () => {
       await quitting.lookAfter();
       expect(quitting.system.signals).toEqual([]);
     }
+    // As it makes sure of what it's about to suspend.
+    const last = await setup();
+    last.memory.level = "raised";
+    last.memory.sizes[202] = 10;
+    const list = last.system.list.bind(last.system);
+    let lists = 0;
+    last.system.list = () => {
+      if (++lists === 2) last.watch.stop();
+      return list();
+    };
+    await last.lookAfter();
+    expect(lists).toBe(2);
+    expect(last.system.signals).toEqual([]);
   });
 });
 
@@ -449,6 +526,30 @@ describe("looking", () => {
     expect(t.system.rows.has(202)).toBe(false);
   });
 
+  it("reads the exact figure less often for a command that stays the same size, until it grows", async () => {
+    const t = await setup();
+    t.memory.sizes[202] = 6;
+    for (let i = 0; i < 8; i++) await t.lookAfter(1_000);
+    expect(t.memory.footprints).toBe(1);
+    await t.lookAfter(STEADY_MS);
+    expect(t.memory.footprints).toBe(2);
+    t.memory.sizes[202] = 8;
+    await t.lookAfter(1_000);
+    expect(t.memory.footprints).toBe(3);
+    t.memory.sizes[202] = 14;
+    await t.lookAfter(1_000);
+    expect(t.system.rows.has(202)).toBe(false);
+  });
+
+  it("doesn't end a command for files it has mapped, between exact figures either", async () => {
+    const t = await setup();
+    t.memory.sizes[202] = 1;
+    t.memory.residents[202] = 20;
+    for (let i = 0; i < 5; i++) await t.lookAfter(1_000);
+    expect(t.memory.footprints).toBe(1);
+    expect(t.system.signals).toEqual([]);
+  });
+
   it("goes by resident memory when the exact figure can't be read only while memory may be short, and says so once", async () => {
     const t = await setup();
     t.memory.footprint = () => Promise.reject(new Error("no top"));
@@ -460,7 +561,7 @@ describe("looking", () => {
     t.memory.level = "raised";
     await t.lookAfter();
     expect(t.system.rows.has(202)).toBe(false);
-    expect(vi.mocked(console.warn).mock.calls.filter(([m]) => String(m).includes("exactly"))).toHaveLength(1);
+    expect(vi.mocked(console.warn).mock.calls.filter(([m]) => String(m).includes("read exactly"))).toHaveLength(1);
   });
 
   it("comes sooner while a command is near a limit, and seldom while no thread works", async () => {
@@ -479,7 +580,11 @@ describe("looking", () => {
       t.watch.start();
       await over(LOOK_MS);
       expect(await over(10 * LOOK_MS)).toBe(10);
+      // Halfway there, but no larger than it was.
       t.memory.sizes[202] = 5;
+      await over(2 * LOOK_MS);
+      expect(await over(10 * LOOK_MS)).toBe(10);
+      t.memory.sizes[202] = 9;
       await over(LOOK_MS);
       expect(await over(10 * NEAR_LOOK_MS)).toBe(10);
       t.memory.sizes[202] = 1;
@@ -517,10 +622,10 @@ describe("looking", () => {
 
 describe("telling the thread", () => {
   /** A thread whose session (100) runs a build (200, 201). */
-  async function thread(prompt: string, options: BackendOptions = {}, timeScale = 1) {
+  async function thread(prompt: string, options: BackendOptions = {}, fake: FakeRunnerOptions = { timeScale: 1 }) {
     const system = new FakeProcesses([row(1, 0, 1, "launchd"), row(10, 1, 10, "nimis"), row(100, 10, 100, "claude"), row(200, 100, 200, "zsh"), row(201, 200, 200, "cargo")]);
     const memory = new FakeMemory(system);
-    const t = await makeProject({ backend: { processSystem: system, memorySystem: memory, memoryLimits: LIMITS, ...options }, fake: { timeScale } });
+    const t = await makeProject({ backend: { processSystem: system, memorySystem: memory, memoryLimits: LIMITS, ...options }, fake });
     onTestFinished(() => t.backend.shutdown());
     const { id } = await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local", permissionMode: "bypassPermissions" });
     await waitFor(() => t.runners.length === 1, "the session");
@@ -540,7 +645,9 @@ describe("telling the thread", () => {
     expect(t.backend.getQueue(t.id).items).toEqual([]);
     // It changes nothing about what the turn is for, which other threads are only messaged under.
     expect(() => t.backend["checkIdleSender"](t.id, "worker")).not.toThrow();
-    t.backend.sendMessage(t.id, "Stop. Do this instead.");
+    // Unlike news of another thread.
+    t.backend["deliverMessage"](t.id, "news", { unsnooze: false, steer: true, watch: [{ event: "finished", source: "other", key: "k", line: "news", urgent: true, checks: true }] });
+    expect(() => t.backend["checkIdleSender"](t.id, "worker")).toThrow(/Instructions changed/);
   });
 
   it("starts a turn in an idle thread, without waking a snoozed one or reopening a settled one", async () => {
@@ -559,13 +666,14 @@ describe("telling the thread", () => {
   });
 
   it("happens by itself, every two seconds while a turn or a command left in the background runs, until a quit", async () => {
-    const t = await thread("background", { memoryTimer: true }, 0.3);
+    const t = await thread("background", { memoryTimer: true }, { timeScale: 0.1, backgroundRuns: () => new Promise(() => {}) });
     const watch = t.backend["commandMemory"] as unknown as { timer: unknown; busy: () => boolean };
     expect(watch.timer).not.toBeNull();
     expect(watch.busy()).toBe(true);
     await waitFor(() => !t.backend["inTurn"](t.id) && t.backend["hasActiveTasks"](t.id), "the background command");
     expect(watch.busy()).toBe(true);
-    t.memory.sizes[201] = 20;
+    // Over the limit it was given, though not this computer's.
+    t.memory.sizes[201] = LIMITS.hard / GB;
     await waitFor(() => !t.system.rows.has(201), "the command to be ended");
     await t.backend.shutdown();
     expect(watch.timer).toBeNull();
@@ -600,12 +708,13 @@ describe("with real processes", () => {
   it("suspends, resumes and ends a command that takes too much, and leaves its session and other commands be", async () => {
     const dir = tempDir();
     const command = (name: string, mb: number) =>
-      `require("fs").writeFileSync(${JSON.stringify(join(dir, name))}, process.pid + " " + process.ppid); const b = Buffer.alloc(${mb} * 1024 ** 2, 1); setInterval(() => b.fill(1), 200);`;
+      `require("fs").writeFileSync(${JSON.stringify(join(dir, name))}, process.pid + " " + process.ppid); const b = Buffer.alloc(${mb} * 1024 ** 2, 1); setInterval(() => b.fill(1), 200); setTimeout(() => process.exit(), 60_000);`;
     // A session that runs each command through a shell in a group of its own, as the agents do.
     const session = spawn(process.execPath, ["-e", `
       for (const code of ${JSON.stringify([command("big", 300), command("small", 1)])})
         require("child_process").spawn("/bin/sh", ["-c", '"$0" -e "$1"; true', process.execPath, code], { detached: true, stdio: "ignore" });
       setInterval(() => {}, 1000);`], { detached: true, stdio: "ignore" });
+    // The commands exit by themselves if this never gets to end them.
     children.push(session);
     const started = async (name: string) => {
       const [pid, shell] = await vi.waitFor(() => {
@@ -631,19 +740,19 @@ describe("with real processes", () => {
       await watch.look();
       expect(told).toHaveLength(1);
     }, 20_000);
-    await vi.waitFor(async () => expect(await isStopped(big)).toBe(true));
+    await vi.waitFor(async () => expect(await isStopped(big)).toBe(true), 10_000);
     expect([await isStopped(small), await isStopped(session.pid!)]).toEqual([false, false]);
     level = "normal";
     await watch.look();
     now += CALM_MS;
     await watch.look();
-    await vi.waitFor(async () => expect(await isStopped(big)).toBe(false));
+    await vi.waitFor(async () => expect(await isStopped(big)).toBe(false), 10_000);
 
     // Suspended again, it can still be ended.
     level = "raised";
     now += CALM_MS;
     await watch.look();
-    await vi.waitFor(async () => expect(await isStopped(big)).toBe(true));
+    await vi.waitFor(async () => expect(await isStopped(big)).toBe(true), 10_000);
     limits.hard = 200 * 1024 ** 2;
     await watch.look();
     await waitFor(() => !isAlive(big), "the command to end");
