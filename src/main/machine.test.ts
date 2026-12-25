@@ -128,9 +128,9 @@ describe("room for another heavy run", () => {
     expect(t.monitor.room([0])).toBe(true);
   });
 
-  it("lets only one run while memory is short, and none while it's critical", async () => {
+  it("lets only one run while memory is short, however little is free, and none while it's critical", async () => {
     const t = setup();
-    t.level = "raised";
+    Object.assign(t, { level: "raised", free: 0.5 });
     await t.after(0);
     expect([t.monitor.room([]), t.monitor.room([RUN_BYTES])]).toEqual([true, false]);
     t.level = "critical";
@@ -162,17 +162,27 @@ describe("room for another heavy run", () => {
     expect(t.monitor.room([])).toBe(true);
   });
 
-  it("holds nothing back when memory can't be read, and says so once", async () => {
+  it("holds nothing back once memory can't be read for a while, and says so once", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     onTestFinished(() => warn.mockRestore());
     const t = setup();
-    t.level = "critical";
-    await t.after(0);
+    // Never read at all.
     t.fails = true;
     await t.after(SAMPLE_MS);
+    expect([t.monitor.room([]), t.monitor.room([0])]).toEqual([true, true]);
+    t.fails = false;
+    Object.assign(t, { level: "critical", free: 1 });
+    await t.after(SAMPLE_MS);
+    expect(warn).toHaveBeenCalledTimes(1);
+    // A few missed readings while it struggles don't make room.
+    t.fails = true;
+    for (let ms = SAMPLE_MS; ms < EASE_MS; ms += SAMPLE_MS) {
+      await t.after(SAMPLE_MS);
+      expect([t.monitor.room([]), t.monitor.room([0])]).toEqual([false, false]);
+    }
     await t.after(SAMPLE_MS);
     expect([t.monitor.room([]), t.monitor.room([0])]).toEqual([true, true]);
-    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledTimes(2);
   });
 
   it("reads by itself only while that's needed, until it's stopped", async () => {

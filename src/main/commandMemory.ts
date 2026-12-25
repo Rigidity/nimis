@@ -105,6 +105,9 @@ interface Measured extends SessionCommand {
   held?: Held;
 }
 
+/** When its first process started, to the second. */
+const startedAt = (c: SessionCommand) => Date.parse(`${c.rows[0].started} UTC`);
+
 const key = ({ pid, started }: ProcessRef) => `${pid} ${started}`;
 
 export class CommandMemory {
@@ -124,8 +127,8 @@ export class CommandMemory {
   /** When it last read the exact figure, and what was resident then, by command. */
   private exact = { at: -Infinity, resident: new Map<string, number>() };
   private lookedAt = -Infinity;
-  /** What each thread's commands used at the last look. */
-  private used = new Map<string, number>();
+  /** What each command used at the last look, and when it started. */
+  private used: { threadId: string; startedAt: number; bytes: number }[] = [];
   private pausedAt = -Infinity;
   private resumedAt = -Infinity;
   /** Since when memory has been free, or null while it's short. */
@@ -194,13 +197,15 @@ export class CommandMemory {
     const found = await this.source.commands();
     if (this.stopped) return;
     this.near = false;
-    this.used.clear();
     this.dropGone(found);
-    if (!found.length) return;
+    if (!found.length) {
+      this.used = [];
+      return;
+    }
     const pressure = await this.attempt(READ_PRESSURE, () => this.memory.pressure());
     const { commands, exact, growing } = await this.measure(found, pressure);
     if (this.stopped) return;
-    for (const c of commands) this.used.set(c.threadId, (this.used.get(c.threadId) ?? 0) + c.bytes);
+    this.used = commands.map((c) => ({ threadId: c.threadId, startedAt: startedAt(c), bytes: c.bytes }));
     const now = this.clock();
     if (pressure !== "normal") this.calmSince = null;
     else this.calmSince ??= now;
@@ -275,9 +280,10 @@ export class CommandMemory {
     return { commands, exact: !!uses, growing: resident ? growing : halfway(commands).some((c) => !c.held) };
   }
 
-  /** What the thread's commands used at the last look, in bytes. */
-  usedBy(threadId: string): number {
-    return this.used.get(threadId) ?? 0;
+  /** What the commands the thread started since the time given used at the last look, in bytes. */
+  usedBy(threadId: string, since: number): number {
+    // Start times are given in whole seconds.
+    return this.used.reduce((sum, c) => (c.threadId === threadId && c.startedAt > since - 1_000 ? sum + c.bytes : sum), 0);
   }
 
   private report(c: Measured, action: MemoryNotice["action"]): MemoryNotice {
@@ -292,7 +298,7 @@ export class CommandMemory {
     // Told first, so its agent knows why by the time it sees the command fail.
     if (!c.held?.ending && c.bytes >= this.limits.hard) {
       const text = memoryNote(this.report(c, "ended"), true);
-      this.notes.push({ threadId: c.threadId, text, ranMs: this.processes.now() - Date.parse(`${c.rows[0].started} UTC`), until: this.clock() + SUBAGENT_NOTE_MS });
+      this.notes.push({ threadId: c.threadId, text, ranMs: this.processes.now() - startedAt(c), until: this.clock() + SUBAGENT_NOTE_MS });
     }
     const held = c.held ?? this.hold(c.session);
     held.ending = true;

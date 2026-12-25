@@ -628,6 +628,21 @@ describe("looking", () => {
     }
   });
 
+  it("knows what the commands a thread started since a time use, also while it looks again", async () => {
+    const t = await setup([...machine(), row(400, 100, 400, "make", "Thu Dec 24 22:00:30 2026")]);
+    Object.assign(t.memory.sizes, { 202: 2, 301: 1, 400: 3, 601: 5 });
+    const [first, later] = [Date.parse(`${T0} UTC`), Date.parse("Thu Dec 24 22:00:30 2026 UTC")];
+    await t.lookAfter();
+    await t.lookAfter();
+    expect([t.watch.usedBy("t1", first), t.watch.usedBy("t1", later), t.watch.usedBy("t2", first), t.watch.usedBy("t3", first)]).toEqual([6 * GB, 3 * GB, 5 * GB, 0]);
+    const looking = t.lookAfter();
+    expect(t.watch.usedBy("t2", first)).toBe(5 * GB);
+    await looking;
+    for (const pid of [103, 200, 201, 202, 300, 301, 400, 600, 601]) t.system.rows.delete(pid);
+    await t.lookAfter();
+    expect(t.watch.usedBy("t1", first)).toBe(0);
+  });
+
   it("says once that it can't look, and carries on", async () => {
     const t = await setup();
     const list = t.system.list.bind(t.system);
@@ -695,21 +710,54 @@ describe("telling the thread", () => {
     }
   });
 
-  it("takes what its command already uses off what its slot may still need", async () => {
-    const t = await thread("slow", {}, { timeScale: 1 });
+  /** A second thread, both with slots to take turns with. */
+  async function second(t: Awaited<ReturnType<typeof thread>>) {
     await t.backend.updateSettings({ buildSlots: 2 });
     const other = await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local", permissionMode: "bypassPermissions" });
     expect(await t.backend.requestSlot(t.id, "npm test", null)).toMatchObject({ granted: true });
+    return other.id;
+  }
+  const holders = (t: Awaited<ReturnType<typeof thread>>) => t.backend.slots.state().held.map((h) => h.threadId);
+
+  it("takes what its run already uses off what its slot may still need", async () => {
+    const t = await thread("slow", {}, { timeScale: 4 });
+    const other = await second(t);
     // Enough for one more run, but not also for what the first may yet take.
     t.memory.free = 5;
     await t.backend["machine"].read();
-    const cancel = new AbortController();
-    const waiting = t.backend.requestSlot(other.id, "npm test", null, cancel.signal);
+    const waiting = t.backend.requestSlot(other, "npm test", null);
     expect(t.backend.slots.state().waiting).toMatchObject([{ reason: "waiting for memory" }]);
+    // What ran before it got the slot isn't its run.
     t.memory.sizes[201] = 3.5;
     await t.look();
     await t.backend["machine"].read();
+    expect(holders(t)).toEqual([t.id]);
+    const started = new Date(Date.now()).toUTCString().replace(" GMT", "");
+    for (const r of [row(210, 100, 210, "zsh", started), row(211, 210, 210, "cargo", started)]) t.system.rows.set(r.pid, r);
+    t.memory.sizes[211] = 3.5;
+    await t.look();
+    await t.backend["machine"].read();
     expect(await waiting).toMatchObject({ granted: true });
+    expect(holders(t)).toEqual([t.id, other]);
+  });
+
+  it("gives a waiting thread its slot by itself once there's memory, and reads that only for slots", async () => {
+    const t = await thread("slow", { memoryTimer: true }, { timeScale: 4 });
+    const machine = t.backend["machine"] as unknown as { timer: unknown; needed: () => boolean };
+    expect(machine.needed()).toBe(false);
+    const other = await second(t);
+    expect(machine.needed()).toBe(true);
+    t.memory.free = 1;
+    await t.backend["machine"].read();
+    const waiting = t.backend.requestSlot(other, "npm test", null);
+    expect(holders(t)).toEqual([t.id]);
+    t.memory.free = 20;
+    expect(await waiting).toMatchObject({ granted: true });
+    expect(holders(t)).toEqual([t.id, other]);
+    expect(machine.timer).not.toBeNull();
+    await t.backend.shutdown();
+    expect(machine.timer).toBeNull();
+    expect(machine.needed()).toBe(false);
   });
 
   it("happens by itself, every two seconds while a turn or a command left in the background runs, until a quit", async () => {

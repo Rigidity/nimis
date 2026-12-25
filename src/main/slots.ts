@@ -109,13 +109,13 @@ export class SlotQueue {
 
   /**
    * `limit` is read each time: the user can change it while requests wait. Null turns slots off.
-   * `room` says whether there's memory for another run beside those of the threads given, which hold
-   * slots. Whoever passes it calls pump() when that changes.
+   * `room` says whether there's memory for another run beside those of the threads that hold slots,
+   * since when they do. Whoever passes it calls pump() when that changes.
    */
   constructor(
     private readonly limit: () => number | null,
     private readonly now: () => number = Date.now,
-    private readonly room: (holders: string[]) => boolean = () => true,
+    private readonly room: (holders: { threadId: string; grantedAt: number }[]) => boolean = () => true,
   ) {}
 
   /**
@@ -269,7 +269,7 @@ export class SlotQueue {
   }
 
   private hasRoom(): boolean {
-    return this.room([...this.held.values()].map((e) => e.threadId));
+    return this.room([...this.held.values()]);
   }
 
   /** Grants slots in order while there's room. One waiting on a busy resource lets the next go. */

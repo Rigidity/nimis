@@ -1248,7 +1248,7 @@ export class Backend {
   readonly attention: DesktopAttention;
   private readonly phoneDigest: PhoneDigest;
   /** Build and test slots threads take turns with (see slots.ts), while Settings.buildSlots is set. */
-  readonly slots = new SlotQueue(() => this.getSettings().buildSlots, () => this.now(), (holders) => this.machine.room(holders.map((id) => this.commandMemory.usedBy(id))));
+  readonly slots = new SlotQueue(() => this.getSettings().buildSlots, () => this.now(), (holders) => this.machine.room(holders.map((h) => this.commandMemory.usedBy(h.threadId, h.grantedAt))));
   /** The run each slot is for, whose end frees it. */
   private slotRuns = new SlotRuns(() => this.now(), (threadId) => this.tasksOf(threadId), (threadId, slotId) => this.slots.release(threadId, slotId));
 
