@@ -1901,10 +1901,11 @@ export class Backend {
       this.startupQueues.clear();
     }
     if (!left.length) return;
-    const { alertPreview, ntfyTopic } = this.getSettings();
+    const settings = this.getSettings();
+    const { alertPreview, ntfyTopic } = settings;
     const text = `${STOPPED_TWICE}, so it left ${left.length === 1 ? "a thread" : `${left.length} threads`} for you to look at.`;
-    // The notification goes once its thread doesn't need the user.
-    const shown = left.find((id) => needsAttention(this.mustThread(id)));
+    // The notification goes once its thread doesn't need the user. In sleep mode the catch-up names the threads instead.
+    const shown = attentionMode(settings) === "sleep" ? undefined : left.find((id) => needsAttention(this.mustThread(id)));
     if (shown) this.emit({ type: "thread-attention", threadId: shown, reason: "failed", recap: alertPreview ? text : hiddenPreview });
     if (ntfyTopic) {
       void this.phoneUpdate(left[0]!, { title: "Threads not resumed", message: text }, false)

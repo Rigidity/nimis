@@ -32,7 +32,7 @@ Claude Code or Codex may still ask before a tool runs, whatever Nimis allows.
 These rules hold in every mode:
 
 - **A thread can't hand out more than it has.** Threads it starts and schedules it makes run at its own permission mode or lower.
-- **Your request is the decision.** When you ask an agent for something Nimis otherwise leaves to you, it passes `userRequested` and Nimis doesn't ask again. Nimis takes the agent's word that you asked. The tables below say where that applies.
+- **Your request is the decision.** When you ask an agent for something Nimis otherwise leaves to you, it passes `userRequested` and Nimis doesn't ask again. Nimis takes the agent's word that you asked. Turning on [sleep mode](github.md#sleep-mode) outside Bypass is an exception: you approve that too. The tables below say where that applies.
 - **A message from another thread isn't your permission.** Nimis marks who sent each message, and a claim in its text changes nothing.
 - **Handed-over work includes its last steps.** A thread asked for a PR also pushes the branch and opens the PR.
 - **The assistant stays yours.** Other threads can message it, rename it and propose changes to its settings. They can also stop its current turn, which pauses its queue. They can't watch it, steer it, use `manage_thread` on it, answer its approvals or change what's in its queue.

@@ -50,8 +50,8 @@ export function SleepButton({ settings, setSleep, setAlerts }: { settings: Setti
       trigger={<><Moon className="size-3.5" />{on && "Sleep mode"}</>}
     >
       <div className="flex flex-col gap-2 text-xs">
-        <p className="text-sm font-medium">{on ? `Sleep mode, on since ${sinceLabel(since)}` : "Sleep mode, for when you're asleep or out"}</p>
-        <p className="text-muted-foreground">{WHILE_ON} <span className={cn(settings.bypassAsks === "approve" && TONE.warning.text)}>{CHECKS[settings.bypassAsks]}</span></p>
+        <p className="text-sm font-medium">{on ? `Sleep mode, on since ${sinceLabel(since)}` : "Sleep mode"}</p>
+        <p className="text-muted-foreground">{!on && "For when you're asleep or out. "}{WHILE_ON} <span className={cn(settings.bypassAsks === "approve" && TONE.warning.text)}>{CHECKS[settings.bypassAsks]}</span></p>
         <p className={settings.wakeAlarms ? "text-muted-foreground" : TONE.warning.text}>{alarmText(settings)}</p>
         <label htmlFor={alerts} className="flex items-center gap-2 py-1">
           <Checkbox id={alerts} checked={settings.sleepAlerts} onCheckedChange={(checked) => void setAlerts(checked === true)} />
