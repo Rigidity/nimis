@@ -1810,6 +1810,33 @@ for (const path of ["server", "direct"] as const) {
     expect(t.thread(threadId)?.snoozedUntil).toBeNull();
     expect(JSON.parse(await invoke("unsnooze_thread", target)).changed).toBe(false);
 
+    // Sleep mode widens what Auto threads may do, so the user's request isn't enough: they confirm turning it on.
+    await invoke("change_settings", { sleepMode: true }, /userRequested/);
+    await decide(invoke("change_settings", { sleepMode: true, userRequested: true }, /not approved/), false);
+    expect(JSON.parse(await decide(invoke("change_settings", { sleepMode: true, userRequested: true }), true))).toMatchObject({ sleepMode: true });
+    // Asleep, an assistant and an ordinary thread get the same answers.
+    const mode = t.thread(self)!.permissionMode;
+    t.store.updateThread(self, { permissionMode: "auto" });
+    const asks = (toolName: string, safety: "check" | null, signal: AbortSignal) =>
+      t.sessions.get(self)!.requestApproval(toolName, {}, toolName, undefined, signal, undefined, safety);
+    expect(await asks("Bash", null, new AbortController().signal)).toMatchObject({ allow: true });
+    expect(await asks("mcp__nimis__wake_user", null, new AbortController().signal)).toMatchObject({ allow: true });
+    const kept = new AbortController();
+    const risky = asks("Bash", "check", kept.signal);
+    expect(backend.pendingApprovals()).toMatchObject([{ threadId: self, toolName: "Bash" }]);
+    kept.abort();
+    expect(await risky).toMatchObject({ allow: false });
+    // Its checks follow the setting for bypass.
+    await backend.updateSettings({ bypassAsks: "approve" });
+    expect(await asks("Bash", "check", new AbortController().signal)).toMatchObject({ allow: true });
+    await backend.updateSettings({ bypassAsks: "ask" });
+    await invoke("change_settings", { sleepNotifications: true }, /userRequested/);
+    for (const sleepNotifications of [true, false]) {
+      expect(JSON.parse(await invoke("change_settings", { sleepNotifications, userRequested: true }))).toMatchObject({ sleepMode: true, sleepNotifications });
+    }
+    t.store.updateThread(self, { permissionMode: mode });
+    expect(JSON.parse(await invoke("change_settings", { sleepMode: false, userRequested: true }))).toMatchObject({ sleepMode: false });
+
     await decide(invoke("quiet_updates", { minutes: 1 }, /approve/), false);
     expect(backend.getSettings().assistantUpdatesQuietUntil).toBeNull();
     expect(await decide(invoke("quiet_updates", { minutes: 1 }), true)).toMatch(/held until/);

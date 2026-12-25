@@ -79,7 +79,7 @@ Enable **Settings → Notifications → Allow wake-up alarms** to let the assist
 - “Wake me when this build passes.”
 - “Watch both reviews. Wake me once, only after both fixes are merged. Have the workers report back to you.”
 
-The agent calls the tool when it verifies your condition. For a batch the coordinator watches the workers, checks each result and supplies all their thread IDs. Nimis rejects busy, missing or failed workers in that list. The agent is responsible for understanding your request, including every worker and verifying success. Enabling alarms trusts agents to follow those instructions. Normal tool approvals still apply and could leave a call waiting for you.
+The agent calls the tool when it verifies your condition. For a batch the coordinator watches the workers, checks each result and supplies all their thread IDs. Nimis rejects busy, missing or failed workers in that list. The agent is responsible for understanding your request, including every worker and verifying success. Enabling alarms trusts agents to follow those instructions. Normal tool approvals still apply and could leave a call waiting for you. In [sleep mode](github.md#sleep-mode), only a safety check, your own ask rule or your organization's limit can still hold up an alarm.
 
 Before relying on an alarm, use **Test Alarm** in Notifications on the computer. Remove headphones and check the output level before confirming. The test plays locally for up to 35 seconds, without sending a phone notification or enabling agent alarms. A real request takes priority over a test.
 

@@ -667,6 +667,48 @@ it("batches the owning Mac's focus updates once per authorized peer through reco
   for (const m of [b, c]) expect(alerts(m)).toMatchObject([{ recap: true, hidden: true }]);
 });
 
+it("holds a linked computer's results and requests while the user sleeps, here or there", async () => {
+  const [a, b, c] = await Promise.all(["owner", "asleep", "awake"].map(mac));
+  connect(a, b, c);
+  await link(a, b);
+  await link(a, c);
+  await b.backend.updateSettings({ sleepingSince: 1 });
+  const alerts = (m: Mac) => m.events.filter(e => e.type === "paired-attention");
+  await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "question" });
+  await waitFor(() => !!a.backend.pendingApprovals().length, "question");
+  const done = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "first" });
+  await waitFor(() => !!a.thread(done.id)?.attentionAt, "result");
+  await sync(b, c);
+  expect([alerts(b).length, alerts(c).length]).toEqual([0, 2]);
+  // Letting notifications through sends them like turning it off does.
+  await b.backend.updateSettings({ sleepAlerts: true });
+  expect(alerts(b)).toMatchObject([{ recap: true, members: [{}, {}] }]);
+  await b.backend.updateSettings({ sleepingSince: null, sleepAlerts: false });
+  expect(alerts(b)).toHaveLength(1);
+  // Asleep on the computer that runs the thread, its alerts wait on every one.
+  await a.backend.updateSettings({ sleepingSince: 1 });
+  const later = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "second" });
+  await waitFor(() => !!a.thread(later.id)?.attentionAt, "held result");
+  await sync(b, c);
+  expect([alerts(b).length, alerts(c).length]).toEqual([1, 2]);
+});
+
+it("keeps holding a linked computer's results when the user wakes into Focus", async () => {
+  const [a, b] = await Promise.all(["owner", "asleep"].map(mac));
+  connect(a, b);
+  await link(a, b);
+  await b.backend.updateSettings({ attentionMode: "focus", sleepingSince: 1 });
+  const alerts = () => b.events.filter(e => e.type === "paired-attention");
+  const done = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "first" });
+  await waitFor(() => !!a.thread(done.id)?.attentionAt, "result");
+  await sync(b);
+  await b.backend.updateSettings({ sleepingSince: null });
+  await sync(b);
+  expect(alerts()).toEqual([]);
+  await b.backend.updateSettings({ attentionMode: "normal" });
+  expect(alerts()).toMatchObject([{ recap: true }]);
+});
+
 it("withdraws paired previews without replaying consumed results after temporary suppression", async () => {
   const a = await mac("owner"), b = await mac("peer");
   connect(a, b);

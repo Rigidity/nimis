@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { allowsAlert, hiddenPreview, ROUTINE_UPDATES, rulesFor, type Mode, type RoutineUpdates } from "@shared/attention";
+import { allowsAlert, attentionMode, hiddenPreview, ROUTINE_UPDATES, rulesFor, rulesNow, type Mode, type RoutineUpdates } from "@shared/attention";
 import { isOrdinary } from "@shared/privacy";
 import { needsAttention, type AlertMembers, type ApprovalRequest, type AttentionReason, type BackendEvent, type Settings, type Thread } from "@shared/types";
 import { AttentionQueue, type UpdateRef } from "./attentionPolicy";
@@ -126,7 +126,7 @@ export class DesktopAttention {
     const t = this.store.getThread(id);
     if (!t || !eligible(this.store, t) || t.snoozedUntil !== null) return;
     const settings = this.settings();
-    const mode = settings.attentionMode;
+    const mode = attentionMode(settings);
     const kind = reason === "approval" ? "decision" : "routine";
     const delivery = rulesFor(settings, t)[mode][kind];
     const quiet = allowsAlert(delivery) && this.quiet(id, reason);
@@ -171,8 +171,7 @@ export class DesktopAttention {
     if (!eligible(this.store, t)) return false;
     const entry = this.entries[t.id];
     const kind = t.status === "awaiting-approval" ? "decision" : "routine";
-    const rules = rulesFor(settings, t);
-    const now = rules[settings.attentionMode][kind];
+    const now = rulesNow(settings, t)[kind];
     if (entry?.eventId !== stamp) return now === "immediate";
     if (entry.assistantId !== (t.assistantId ?? null)) return false;
     const disposition = stillPending(t, entry) ? entry.disposition : entry.prior;
@@ -180,7 +179,7 @@ export class DesktopAttention {
     return disposition === "released" && allowsAlert(now) && "recap";
   }
 
-  /** Whether Focus holds what the thread last finished. */
+  /** Whether Focus or sleep mode holds what the thread last finished. */
   holdsResult(id: string) {
     const entry = this.entries[id];
     return entry?.disposition === "held" && entry.kind === "routine";
@@ -204,7 +203,8 @@ export class DesktopAttention {
 
   end(mode: Mode, paired: AlertMembers = []) {
     const settings = this.settings();
-    if (mode === settings.attentionMode) return;
+    const next = attentionMode(settings);
+    if (mode === next) return;
     const approvals = this.approvals();
     const current = new Map(Object.keys(this.entries).map(id => [id, this.store.getThread(id)]));
     const queue = new AttentionQueue(mode, ref => {
@@ -220,11 +220,19 @@ export class DesktopAttention {
         summary: t.title + " — " + labels[reason] + (conflict ? " · PR conflict" : ""),
       };
     });
-    const held = Object.values(this.entries).filter(item =>
-      item.disposition === "held" && item.mode === mode && current.get(item.threadId)?.snoozedUntil === null);
-    for (const item of held) item.disposition = "muted";
+    const held: Held[] = [];
+    for (const item of Object.values(this.entries)) {
+      const t = current.get(item.threadId);
+      if (item.disposition !== "held" || item.mode !== mode || t?.snoozedUntil !== null) continue;
+      // Going from Focus to sleep, or back, what the next mode holds as well isn't due yet.
+      if (rulesFor(settings, t)[next][item.kind] === "digest") item.mode = next;
+      else {
+        item.disposition = "muted";
+        held.push(item);
+      }
+    }
     const included: UpdateRef[] = [];
-    const recap = queue.end(settings.attentionMode, held, ref => {
+    const recap = queue.end(next, held, ref => {
       const item = this.entries[ref.threadId];
       item.disposition = "released";
       included.push(ref);

@@ -1,4 +1,4 @@
-import { rulesFor } from "@shared/attention";
+import { rulesNow } from "@shared/attention";
 import { MAX_SNOOZE_MINUTES, type AttentionReason, type Settings, type Thread } from "@shared/types";
 import { wakeTimes } from "./agentTime";
 import type { DesktopAttention } from "./attentionDelivery";
@@ -158,7 +158,7 @@ export class Snoozing {
     if (pending !== null) this.store.setSetting(attention, null);
     const approval = this.host.hasPendingApproval(id);
     const settings = this.host.settings();
-    const routine = rulesFor(settings, thread)[settings.attentionMode].routine;
+    const routine = rulesNow(settings, thread).routine;
     let attentionAt: number | null | undefined;
     if (!approval) {
       if (finished) attentionAt = routine === "silent" ? null : this.host.resultTime(thread);

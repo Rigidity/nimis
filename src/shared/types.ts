@@ -811,12 +811,11 @@ export type ThreadEvent =
   | { kind: "error"; text: string; during?: "setup"; closes?: string[]; restoredSeqs?: number[]; /** It cut work off, rather than being a notice. */ cutOff?: true }
   /** The user denied this tool call (with or without a reason). */
   | { kind: "denied"; toolUseId: string }
-  /** The bypassAsks setting answered this tool call's safety check, without asking the user. */
   /**
    * An approval or question answered without the user: by the "Safety and sandbox checks in bypass mode" setting,
-   * or, with `byThread`, by the agent of a thread watching this one (see answer_approval).
+   * with `asleep` by sleep mode, or with `byThread` by the agent of a thread watching this one (see answer_approval).
    */
-  | { kind: "auto-answered"; toolUseId: string; allowed: boolean; byThread?: string }
+  | { kind: "auto-answered"; toolUseId: string; allowed: boolean; byThread?: string; asleep?: true }
   /** The user stopped the turn; the turn's result that follows is not a failure. */
   | { kind: "interrupted" }
   /**
@@ -1117,7 +1116,15 @@ export interface ProviderStatus {
 }
 
 export interface Settings {
-  attentionMode: import("./attention").Mode;
+  attentionMode: import("./attention").ChosenMode;
+  /**
+   * When the user turned on sleep mode (ms since the epoch), or null while it's off. While it's on, alerts wait,
+   * questions go to the dashboard and approvals in Auto are answered for them. Wake-up alarms still ring. Only
+   * turning it off ends it, as it's for when they're out too.
+   */
+  sleepingSince: number | null;
+  /** Whether alerts and phone messages come through during sleep mode. */
+  sleepAlerts: boolean;
   /** What each assistant's finished work does, by its home. Absent is "alert". */
   routineUpdates: Record<string, import("./attention").RoutineUpdates>;
   alertPreview: boolean;
@@ -2106,7 +2113,7 @@ export type BackendEvent =
   | { type: "themes-changed" }
   /** The warning about low disk space came or went (see DiskSpace.warn). */
   | { type: "disk-warning-changed" }
-  | { type: "settings-changed"; attention?: Pick<Settings, "attentionMode" | "routineUpdates">; hidePreview?: boolean }
+  | { type: "settings-changed"; attention?: Pick<Settings, "attentionMode" | "sleepingSince" | "sleepAlerts" | "routineUpdates">; hidePreview?: boolean }
   /** Automatic loading of HTTPS images in chat changed on this or another device. */
   | { type: "remote-images-enabled"; enabled: boolean }
   /** The shared switch changed. Auto-read itself is per device. */

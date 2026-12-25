@@ -49,6 +49,7 @@ function input(patch: Partial<PaletteInput> = {}): PaletteInput {
     newThreadFromTemplate: vi.fn(),
     templates: [],
     openDashboard: vi.fn(),
+    setSleep: vi.fn(),
     openSettings: vi.fn(),
     openAssistantSettings: vi.fn(),
     openUsageHistory: vi.fn(),
@@ -69,6 +70,15 @@ describe("places to go", () => {
     item(i, "usage-history")!.run?.();
     expect(i.openUsageHistory).toHaveBeenCalled();
     expect(i.openSettings).not.toHaveBeenCalled();
+  });
+
+  it("turn sleep mode on, or off while it's on", () => {
+    for (const sleepingSince of [null, 1]) {
+      const i = input({ settings: { sleepingSince } as Settings });
+      expect(item(i, "sleep")?.label).toBe(sleepingSince ? "Turn off sleep mode" : "Turn on sleep mode");
+      item(i, "sleep")!.run?.();
+      expect(i.setSleep).toHaveBeenCalledWith(!sleepingSince);
+    }
   });
 
   it("include the dashboard, first", () => {

@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Mode } from "@shared/attention";
+import type { ChosenMode } from "@shared/attention";
 import { tempDir } from "../test/helpers";
 import { Store } from "./db";
 import { checkHours, lastQuietEnd, PhoneDigest, quietNow } from "./quietHours";
@@ -320,7 +320,7 @@ describe("the dashboard's line", () => {
 
   function withLine(line: string | null = "2 questions waiting") {
     const db = join(tempDir(), "test.db");
-    const settings = { phoneQuietHours: { ...overnight }, ntfyTopic: "https://example.invalid/test", ntfyToken: "", attentionMode: "normal" as Mode, alertPreview: true };
+    const settings = { phoneQuietHours: { ...overnight }, ntfyTopic: "https://example.invalid/test", ntfyToken: "", attentionMode: "normal" as ChosenMode, sleepingSince: null as number | null, alertPreview: true };
     const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
     const state = { line };
     vi.useFakeTimers({ now: on(1, 21) });
@@ -412,6 +412,20 @@ describe("the dashboard's line", () => {
     vi.setSystemTime(on(2, 8));
     await vi.advanceTimersByTimeAsync(60_000);
     expect(sent(fetch)).toMatchObject([{ topic: "another", message: "2 questions waiting" }]);
+    queue.close();
+  });
+
+  it("waits for the user to get up when they sleep past quiet hours", async () => {
+    const { start, fetch, settings } = withLine();
+    settings.sleepingSince = on(1, 21);
+    const queue = start();
+    vi.setSystemTime(on(2, 9));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetch).not.toHaveBeenCalled();
+    settings.sleepingSince = null;
+    queue.refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent(fetch)).toMatchObject([{ message: "2 questions waiting" }]);
     queue.close();
   });
 

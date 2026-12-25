@@ -583,32 +583,32 @@ describe("ClaudeRunner", () => {
     const signal = new AbortController().signal;
     // nimis's decision goes back to Claude Code as a permission result.
     expect(await canUseTool("Bash", { command: "ls" }, { signal, toolUseID: "toolu_1", agentID: "task_1", decisionReason: "asks" })).toEqual({ behavior: "allow", updatedInput: { command: "ls -a" } });
-    expect(requestApproval).toHaveBeenCalledWith("Bash", { command: "ls" }, "toolu_1", "asks", signal, "task_1", null, false);
+    expect(requestApproval).toHaveBeenCalledWith("Bash", { command: "ls" }, "toolu_1", "asks", signal, "task_1", null, false, false);
     await canUseTool("Bash", { command: "rm -rf x" }, { signal, toolUseID: "toolu_3", decisionReason: "dangerous rm", decisionReasonType: "safetyCheck" });
-    expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "rm -rf x" }, "toolu_3", "dangerous rm", signal, undefined, "check", false);
+    expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "rm -rf x" }, "toolu_3", "dangerous rm", signal, undefined, "check", false, false);
     // One that matched an ask rule the user set is theirs to allow, or a watcher's on their request.
     await canUseTool("Bash", { command: "git push" }, { signal, toolUseID: "toolu_5", matchedAskRule: "Bash(git push:*)" });
-    expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "git push" }, "toolu_5", undefined, signal, undefined, null, "rule");
+    expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "git push" }, "toolu_5", undefined, signal, undefined, null, "rule", false);
     // The usual shape of an ask rule, and the user's own hook asking.
     for (const decisionReasonType of ["rule", "hook"]) {
       await canUseTool("Bash", { command: "git push" }, { signal, toolUseID: "toolu_6", decisionReasonType });
-      expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "git push" }, "toolu_6", undefined, signal, undefined, null, "rule");
+      expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "git push" }, "toolu_6", undefined, signal, undefined, null, "rule", false);
     }
     // A rule ask hides any safety check it stood in for, so a call that could have been one stays the user's.
     for (const [tool, input] of [["Bash", { command: "rm -rf ~" }], ["Bash", { command: "cd x && git clean -fdx" }], ["PowerShell", { command: "Remove-Item -Recurse C:\\" }],
       ["Bash", { command: "echo x >> ~/.zshrc" }], ["Monitor", { command: "find . -delete" }], ["Write", { file_path: "/repo/.claude/settings.json" }],
       ["Edit", { file_path: "/repo/.git/hooks/pre-commit" }], ["NotebookEdit", {}]] as const) {
       await canUseTool(tool, input, { signal, toolUseID: "toolu_10", decisionReasonType: "rule" });
-      expect(requestApproval).toHaveBeenLastCalledWith(tool, input, "toolu_10", undefined, signal, undefined, null, true);
+      expect(requestApproval).toHaveBeenLastCalledWith(tool, input, "toolu_10", undefined, signal, undefined, null, true, false);
     }
     for (const [tool, input] of [["Bash", { command: "gh pr merge 3 --delete-branch" }], ["Write", { file_path: "/repo/.github/workflows/ci.yml" }], ["WebFetch", { url: "https://example.com/rm" }]] as const) {
       await canUseTool(tool, input, { signal, toolUseID: "toolu_11", matchedAskRule: "x" });
-      expect(requestApproval).toHaveBeenLastCalledWith(tool, input, "toolu_11", undefined, signal, undefined, null, "rule");
+      expect(requestApproval).toHaveBeenLastCalledWith(tool, input, "toolu_11", undefined, signal, undefined, null, "rule", false);
     }
     // Leaving the sandbox, the user's own block on reads outside the folder, and an organization's limit or ask rule.
     for (const options of [{ decisionReasonType: "workingDir" }, { decisionReasonType: "sandboxOverride" }, { decisionReasonType: "safetyCheck", decisionReasonCode: "outside_reads_blocked" }]) {
       await canUseTool("Read", {}, { signal, toolUseID: "outside", ...options });
-      expect(requestApproval).toHaveBeenLastCalledWith("Read", {}, "outside", undefined, signal, undefined, "sandbox", false);
+      expect(requestApproval).toHaveBeenLastCalledWith("Read", {}, "outside", undefined, signal, undefined, "sandbox", false, false);
     }
     for (const options of [{ decisionReasonType: "sandboxOverride", requiresUserInteraction: true },
       { decisionReasonType: "sandboxOverride", askRuleSource: "policySettings" },
@@ -618,13 +618,30 @@ describe("ClaudeRunner", () => {
       { decisionReasonType: "safetyCheck", decisionReasonCode: "wide_removal", matchedAskRule: { source: "userSettings", toolName: "Bash" } },
       { decisionReasonType: "safetyCheck", askRuleSource: "userSettings" }, { decisionReasonType: "subcommandResults", decisionReason: "writes a git hook", matchedAskRule: "Bash(rm:*)" }]) {
       await canUseTool("Bash", { command: "cat ~/.ssh/config" }, { signal, toolUseID: "toolu_9", ...options });
-      expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "cat ~/.ssh/config" }, "toolu_9", "decisionReason" in options ? options.decisionReason : undefined, signal, undefined, null, true);
+      expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "cat ~/.ssh/config" }, "toolu_9", "decisionReason" in options ? options.decisionReason : undefined, signal, undefined, null, true, false);
+    }
+    // What Auto mode's own check hands to a person is still a watching thread's to answer, but not sleep mode's.
+    await canUseTool("Bash", { command: "curl x" }, { signal, toolUseID: "toolu_12", decisionReasonType: "classifier" });
+    expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "curl x" }, "toolu_12", undefined, signal, undefined, null, false, "only");
+    // It also says when nothing else keeps the call for the user, which lets an alarm ring.
+    for (const [options, userOnly, classified] of [
+      [{ decisionReasonType: "classifier", requiresUserInteraction: true }, true, "only"], [{ autoModeUnchecked: true }, false, "only"],
+      // A code says so where the type doesn't, and one Nimis doesn't know may.
+      ...["classifier_transcript_too_long", "save_held_by_check", "no_check_on_route", "a_new_code"].map(decisionReasonCode => [{ decisionReasonType: "other", decisionReasonCode }, false, "only"] as const),
+      [{ decisionReasonType: "classifier", requiresUserInteraction: true, matchedAskRule: { source: "userSettings", toolName: "mcp__nimis__wake_user" } }, true, true],
+      [{ decisionReasonType: "classifier", decisionReasonCode: "org_ask_ceiling" }, true, true],
+      [{ decisionReasonType: "classifier", requiresUserInteraction: true, serverPolicyAskOnly: true }, true, true],
+      [{ decisionReasonType: "safetyCheck", requiresUserInteraction: true, autoModeUnchecked: true }, true, true],
+      [{ requiresUserInteraction: true }, true, false],
+    ] as const) {
+      await canUseTool("mcp__nimis__wake_user", {}, { signal, toolUseID: "toolu_13", ...options });
+      expect(requestApproval).toHaveBeenLastCalledWith("mcp__nimis__wake_user", {}, "toolu_13", undefined, signal, undefined, null, userOnly, classified);
     }
     // A question always needs the user's interaction, but is a watching thread's to answer; another such tool isn't.
     await canUseTool("AskUserQuestion", { questions: [] }, { signal, toolUseID: "toolu_7", requiresUserInteraction: true });
-    expect(requestApproval).toHaveBeenLastCalledWith("AskUserQuestion", { questions: [] }, "toolu_7", undefined, signal, undefined, null, false);
+    expect(requestApproval).toHaveBeenLastCalledWith("AskUserQuestion", { questions: [] }, "toolu_7", undefined, signal, undefined, null, false, false);
     await canUseTool("ExitPlanMode", { plan: "x" }, { signal, toolUseID: "toolu_8", requiresUserInteraction: true });
-    expect(requestApproval).toHaveBeenLastCalledWith("ExitPlanMode", { plan: "x" }, "toolu_8", undefined, signal, undefined, null, true);
+    expect(requestApproval).toHaveBeenLastCalledWith("ExitPlanMode", { plan: "x" }, "toolu_8", undefined, signal, undefined, null, true, false);
     // A denial goes back with its reason, so the tool doesn't run and Claude is told why.
     requestApproval.mockResolvedValueOnce({ allow: false, message: "The user said no." });
     expect(await canUseTool("Bash", { command: "rm -rf y" }, { signal, toolUseID: "toolu_4" })).toEqual({ behavior: "deny", message: "The user said no." });

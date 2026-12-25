@@ -7,10 +7,10 @@ import {
   type DashboardAnswer, type DashboardAnswerInput, type DashboardAskBackInput, type DashboardItem, type DashboardKeepInput, type DashboardReply,
   type DashboardResult, type DashboardSnapshot, type QuestionBody, type QuestionItem, type QuestionMode,
 } from "@shared/dashboard";
-import { questionsIn } from "@shared/questions";
+import { type Question, questionsIn } from "@shared/questions";
 import { isUndone } from "@shared/rollback";
 import { NO_PROJECT, type ApprovalRequest, type BackendEvent, type Thread, type ThreadLink } from "@shared/types";
-import { answeredLater, answersMessage, dashboardContext, notAnsweredNote, reliedOnNote, saidShortly, type Told } from "./dashboardText";
+import { answeredLater, answersMessage, dashboardContext, notAnsweredNote, reliedOnNote, saidShortly, SUBAGENT_WHILE_ASLEEP, type Told } from "./dashboardText";
 import { isPending, type NewAnswer } from "./dashboardStore";
 import { prIdentity } from "@shared/workDecision";
 import type { Store } from "./db";
@@ -271,8 +271,27 @@ export class Dashboard {
     const questions = questionsIn(request.toolName, request.input);
     if (!questions) throw new Error("Only a question can be answered later.");
     if (request.agentId) throw new Error("A sub-agent asks this and can't wait for the answer. Answer it in its thread.");
-    const thread = this.host.thread(request.threadId);
-    const about = this.about(thread);
+    const message = this.takeQuestions(request, questions);
+    this.host.putOff(approvalId, message.text);
+    this.changed();
+    return message.items;
+  }
+
+  /**
+   * A native question asked while the user sleeps: moves it here, so its thread carries on, and returns what its
+   * agent is told. Null for one that has to wait where it is, since an agent on a linked computer answers it there.
+   */
+  whileAsleep(request: ApprovalRequest): string | null {
+    const questions = questionsIn(request.toolName, request.input);
+    if (!questions || this.host.ledElsewhere(request.threadId)) return null;
+    if (request.agentId) return SUBAGENT_WHILE_ASLEEP;
+    const { text } = this.takeQuestions(request, questions);
+    this.changed();
+    return text;
+  }
+
+  private takeQuestions(request: ApprovalRequest, questions: Question[]) {
+    const about = this.about(this.host.thread(request.threadId));
     const items = questions.map(({ question, header, options, multiSelect }) => {
       const body: QuestionBody = {
         kind: "question", question, context: header, options: options.map(({ label, description }) => ({ label, consequence: description })), ...(multiSelect && { multiSelect }),
@@ -280,9 +299,7 @@ export class Dashboard {
       };
       return this.store.dashboard.add({ body, ...about, toolUseId: request.toolUseId }, this.host.now());
     });
-    this.host.putOff(approvalId, answeredLater(items.map((i) => i.id)));
-    this.changed();
-    return items;
+    return { items, text: answeredLater(items.map((i) => i.id)) };
   }
 
   /** What an item keeps of the thread it's from. */

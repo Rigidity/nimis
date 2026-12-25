@@ -70,9 +70,11 @@ With the last two, agents are still told to wait for your answer on anything des
 
 A running thread hears about a change with the next message it gets, unless that's a slash command. A thread led from a linked computer always stops and asks, because dashboard questions don't reach the thread leading it.
 
+In [sleep mode](github.md#sleep-mode), every other thread's questions go to the dashboard, whatever you chose here.
+
 ## The morning recap
 
-If you use [phone notifications](github.md#attention-modes) with quiet hours, one line arrives when they end, such as "3 questions waiting, 1 thread waiting for permission, 2 choices about to get harder to change". It leads the recap of held messages if there are any. Nothing is sent when nothing waits. Focus holds it. Nimis skips it if it couldn't be sent within four hours, because of Focus, sleep or a failed connection.
+If you use [phone notifications](github.md#attention-modes) with quiet hours, one line arrives when they end, such as "3 questions waiting, 1 thread waiting for permission, 2 choices about to get harder to change". It leads the recap of held messages if there are any. Nothing is sent when nothing waits. Focus and sleep mode hold it. Nimis skips it if it couldn't be sent within four hours, because of either, the computer being asleep or a failed connection.
 
 ## Linked computers
 
