@@ -1045,7 +1045,7 @@ if (!settings.alertPreview) n = { message: hiddenPreview, priority: n.priority }
 if (!ntfyTopic) throw new Error("The user hasn't set up phone notifications (an ntfy topic in Settings → Notifications), so this can't reach them. Say it in your reply instead.");
 const unfinished = this.inTurn(fromThread) || this.hasActiveTasks(fromThread);
 if (!immediate && this.phoneDigest.defer(n, fromThread, routine, delivery === "digest" ? mode : undefined, unfinished,
-  !userRequested && this.fromUpdates(fromThread) ? hold : undefined, userRequested)) {
+  !userRequested && this.fromUpdates(fromThread) ? hold : undefined, userRequested, hold === "request")) {
   if (mode === "sleep" && delivery === "digest") return "The user is asleep. Queued until they're back. Do not resend.";
   if (delivery === "digest") return "Queued for the mode catch-up. Do not resend.";
   return thread.snoozedUntil === null ? "Queued for the quiet hours recap. Do not resend." : "Queued until unsnoozed. Do not resend.";
