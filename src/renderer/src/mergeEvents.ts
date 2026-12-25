@@ -35,7 +35,12 @@ export interface TimelineHost {
   loaded(): void;
   /** Why the history isn't shown, when no load has been answered yet; null once one is. */
   missing(err: unknown): void;
-  /** A later load failed, which leaves the history that's shown. */
+  /**
+   * Events may be missing after each of these seqs, since the page lost touch there and hasn't caught
+   * up: `err` is why. None once it has.
+   */
+  gaps(after: number[], err: unknown): void;
+  /** Another load failed, which leaves the history that's shown. */
   onError(err: unknown): void;
 }
 
@@ -44,7 +49,7 @@ export interface TimelineHost {
  * may have been missed), and `onEvent` adds live events, holding them while a load is in flight so
  * the snapshot can't lose them. Loading again says what the page has, so nimis can answer with only the
  * rest. A load that fails keeps what the page has (with what arrived live), so approvals stay
- * answerable. `cancel` stops a load in flight from changing anything.
+ * answerable, and says where events may be missing. `cancel` stops a load in flight from changing anything.
  */
 export function timelineSync(threadId: string, host: TimelineHost) {
   let pending = 0;
@@ -56,6 +61,13 @@ export function timelineSync(threadId: string, host: TimelineHost) {
   /** Loads asked for, and the latest that was answered. */
   let asked = 0;
   let answered = 0;
+  /**
+   * Where the page lost touch: the last event it had, and the first load asked for since. Only that load
+   * or a later one is sure to bring what it missed. It shows once that load fails.
+   */
+  let gaps: { after: number; ask: number; failed: boolean }[] = [];
+  let gapError: unknown = null;
+  const showGaps = () => host.gaps([...new Set(gaps.filter((gap) => gap.failed).map((gap) => gap.after))], gapError);
   let { leaveOutOldOutput } = host;
   /** The load that brings all output, while it's under way: why it failed, or null. */
   let all: Promise<unknown> | null = null;
@@ -88,14 +100,21 @@ export function timelineSync(threadId: string, host: TimelineHost) {
       answered = mine;
       // An older nimis always answers with the whole list.
       const sent = Array.isArray(answer) ? { version: null, events: answer } : answer;
+      // One asked for before the page lost touch may still bring some of what followed.
+      const last = sent.events.at(-1)?.seq ?? 0;
+      gaps = gaps.filter((gap) => gap.ask > mine).map((gap) => ({ ...gap, after: Math.max(gap.after, last) }));
+      showGaps();
       // With the version asked with, this may be only the rest of a copy that an earlier load's answer has since replaced.
       version = sent.version === had && version !== had ? null : sent.version;
       finish(sent.events);
       return null;
     }, (err: unknown) => {
       if (cancelled) return null;
-      if (shown) host.onError(err);
-      else host.missing(err);
+      gaps = gaps.map((gap) => (gap.ask === mine ? { ...gap, failed: true } : gap));
+      if (gaps.some((gap) => gap.failed)) gapError = err;
+      if (!shown) host.missing(err);
+      else if (gaps.some((gap) => gap.failed)) showGaps();
+      else host.onError(err);
       finish([]);
       return err;
     });
@@ -103,7 +122,13 @@ export function timelineSync(threadId: string, host: TimelineHost) {
   return {
     load,
     onEvent(e: BackendEvent): void {
-      if (e.type === "resync") return void load();
+      if (e.type === "resync") {
+        const after = Math.max(events.at(-1)?.seq ?? 0, held.at(-1)?.seq ?? 0);
+        const same = gaps.find((gap) => gap.after === after);
+        if (same) same.ask = asked + 1;
+        else gaps.push({ after, ask: asked + 1, failed: false });
+        return void load();
+      }
       if (e.type !== "thread-event" || e.event.threadId !== threadId) return;
       if (pending > 0) held.push(e.event);
       else show(mergeEvents(events, [e.event]));
