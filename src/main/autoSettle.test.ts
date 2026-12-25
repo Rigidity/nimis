@@ -1,5 +1,3 @@
-import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { buildItems } from "../renderer/src/timelineItems";
 import type { RunnerHooks } from "./runner";

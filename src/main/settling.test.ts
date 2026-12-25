@@ -4,7 +4,6 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { holdNextTurn, makeBackend, makeProject, sh, tempDir, waitFor } from "../test/helpers";
 import { MIGRATIONS, Store } from "./db";
-import type { RunnerHooks } from "./runner";
 
 describe("settling", () => {
   const DAY = 86_400_000;
