@@ -135,9 +135,10 @@ export function forUserOnly(toolName: string, options: AskDetails, input: Record
 }
 
 /** What Auto mode's own check has to do with an ask. Its asks also count as needing the user in person. */
-function classifiedAsk(toolName: string, options: AskDetails, input: Record<string, unknown>, safety: SafetyCheck | null): Classified {
+function classifiedAsk(toolName: string, options: AskDetails, input: Record<string, unknown>): Classified {
   if (options.decisionReasonType !== "classifier" && !options.autoModeUnchecked) return false;
-  const reserved = safety || options.planFloorAskOnly || options.serverPolicyAskOnly || forUserOnly(toolName, { ...options, requiresUserInteraction: false }, input, safety);
+  const own = { ...options, requiresUserInteraction: false };
+  const reserved = safetyCheckOf(own) || own.planFloorAskOnly || own.serverPolicyAskOnly || forUserOnly(toolName, own, input);
   return reserved ? true : "only";
 }
 
@@ -362,7 +363,7 @@ export class ClaudeRunner implements AgentRunner {
           if (linked && !safety && decisionReasonType !== "safetyCheck" && decisionReasonType !== "subcommandResults" && !userOnly) {
             return Promise.resolve(toPermissionResult({ allow: true, input }));
           }
-          return hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID, safety, userOnly, classifiedAsk(toolName, options, input, safety)).then(toPermissionResult);
+          return hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID, safety, userOnly, classifiedAsk(toolName, options, input)).then(toPermissionResult);
         },
       },
     });

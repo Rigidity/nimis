@@ -205,6 +205,42 @@ it("keeps an urgent message whatever happens to the request its thread waits on,
   await t.backend.shutdown();
 });
 
+it("drops a proposal's phone message once it's decided, and one read in quiet hours after waking", async () => {
+  const t = await setUp();
+  const [proposing, read] = [await t.idle(), await t.idle()];
+  await t.sleep();
+  void t.backend["requestApproval"](proposing, "mcp__nimis__propose_worker_role", {}, randomUUID(), undefined, new AbortController().signal, undefined, null, true, { draft: {} } as never);
+  t.backend["announceProposal"](proposing, "Worker role proposal");
+  await t.backend.notifyUser(read, { message: "read", priority: "high" });
+  await t.backend.updateSettings({ phoneQuietHours: { enabled: true, start: "22:00", end: "08:00" } });
+  const held = () => t.store.getValue<{ entries: { line: string }[] }>("deferredPhoneUpdates")?.entries.length ?? 0;
+  expect(held()).toBe(2);
+  await t.wakeUp();
+  t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
+  t.backend.markThreadSeen(read);
+  t.backend["phoneDigest"].refresh();
+  expect(held()).toBe(0);
+  expect(t.phone()).toEqual([]);
+  await t.backend.shutdown();
+});
+
+it("carries on once the calls the user went to bed on are answered or gone", async () => {
+  const t = await setUp();
+  const id = await t.idle();
+  const two = new AbortController();
+  void t.ask(id, "One").answered;
+  void t.backend["requestApproval"](id, "Two", {}, randomUUID(), undefined, two.signal);
+  await t.sleep();
+  // One asked since doesn't count.
+  void t.ask(id, "Later", { safety: "sandbox" }).answered;
+  t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+  void t.ask(id, "Bash").answered;
+  expect(t.waiting()).toEqual(["Two", "Later", "Bash"]);
+  two.abort();
+  expect(await t.ask(id, "Bash").answered).toMatchObject({ allow: true });
+  await t.backend.shutdown();
+});
+
 it("leaves the rest to the user when they answer one of several calls they went to bed on", async () => {
   const t = await setUp();
   const id = await t.idle();

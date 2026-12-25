@@ -613,6 +613,7 @@ describe("ClaudeRunner", () => {
       [{ decisionReasonType: "classifier", requiresUserInteraction: true, matchedAskRule: { source: "userSettings", toolName: "mcp__nimis__wake_user" } }, true, true],
       [{ decisionReasonType: "classifier", decisionReasonCode: "org_ask_ceiling" }, true, true],
       [{ decisionReasonType: "classifier", requiresUserInteraction: true, serverPolicyAskOnly: true }, true, true],
+      [{ decisionReasonType: "safetyCheck", requiresUserInteraction: true, autoModeUnchecked: true }, true, true],
       [{ requiresUserInteraction: true }, true, false],
     ] as const) {
       await canUseTool("mcp__nimis__wake_user", {}, { signal, toolUseID: "toolu_13", ...options });

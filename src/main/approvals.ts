@@ -80,6 +80,8 @@ type Asked = Pick<PendingApproval, "request" | "safetyCheck" | "userOnly" | "cla
 /** The approvals, questions and server forms that wait for an answer, and who may give it. Kept in memory only: a resumed turn asks again. */
 export class Approvals {
   private pending = new Map<string, PendingApproval>();
+  /** The approvals that waited when the user went to sleep, and the threads where they've answered one since. */
+  private bedtime = { asked: new Set<string>(), answered: new Set<string>() };
 
   constructor(private store: Pick<Store, "getThread" | "watching" | "getValue" | "setSetting">, private host: ApprovalHost) {}
 
@@ -259,12 +261,17 @@ export class Approvals {
       else if (decision.allow) this.settle(id, true, undefined, false);
       else this.putOff(id, decision.message);
     }
+    this.bedtime = { asked: new Set(this.pending.keys()), answered: new Set() };
     this.store.setSetting(LEFT_WAITING_KEY, [...left]);
   }
 
-  /** Those of LEFT_WAITING_KEY that nobody has answered since. */
+  /**
+   * Those of LEFT_WAITING_KEY whose approvals the user hasn't dealt with: answered one, with none of the others
+   * still open. One that was cancelled only counts as long as Nimis runs, as a restart can have it asked again.
+   */
   private leftWaiting(): string[] {
-    return this.store.getValue<string[]>(LEFT_WAITING_KEY) ?? [];
+    const open = new Set([...this.pending.values()].flatMap(({ request }) => (this.bedtime.asked.has(request.id) ? [request.threadId] : [])));
+    return (this.store.getValue<string[]>(LEFT_WAITING_KEY) ?? []).filter((id) => open.has(id) || !this.bedtime.answered.has(id));
   }
 
   resolve(id: string, allow: boolean, message?: string): void {
@@ -461,9 +468,11 @@ export class Approvals {
       pending.resolve(allow ? { allow: true, input: updatedInput! } : { allow: false, message: "Dismissed." });
       return;
     }
-    // Until they've answered all of them: a restart can have the thread ask the others again.
-    const left = by && !this.waiting(threadId) ? this.leftWaiting() : [];
-    if (left.includes(threadId)) this.store.setSetting(LEFT_WAITING_KEY, left.filter((id) => id !== threadId));
+    if (by) {
+      this.bedtime.answered.add(threadId);
+      const left = this.leftWaiting();
+      if (this.store.getValue<string[]>(LEFT_WAITING_KEY)?.includes(threadId) && !left.includes(threadId)) this.store.setSetting(LEFT_WAITING_KEY, left);
+    }
     if (typeof by === "string") this.host.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed: allow, byThread: by });
     else if (!allow && by) this.host.appendEvent(threadId, { kind: "denied", toolUseId });
     // Only text entered by the user can be sent as a user message to Codex.

@@ -123,7 +123,7 @@ export class PhoneDigest {
     this.refresh();
   }
 
-  defer(n: Notification, thread: string, routine = true, held?: Mode, unfinished = false, updates?: QuietHold, asked = false): boolean {
+  defer(n: Notification, thread: string, routine = true, held?: Mode, unfinished = false, updates?: QuietHold, asked = false, request = false): boolean {
     const { phoneQuietHours, ntfyTopic } = this.settings();
     const night = quietNow(phoneQuietHours, this.now());
     const quiet = !!updates && night;
@@ -135,8 +135,8 @@ export class PhoneDigest {
     // Nor is one from an update about that request.
     const approval = urgent && source?.status === "awaiting-approval" && updates !== "message";
     const result = !unfinished && !quiet && (source?.status === "idle" || source?.status === "error") && source.attentionAt !== null;
-    // Nobody is there to see it, or what it's about.
-    const slept = held === "sleep" && urgent;
+    // Nobody is there to see it, or what it's about, unless it only says that a request waits.
+    const slept = held === "sleep" && urgent && !request;
     const own = asked || slept;
     const origin = { thread, held, assistantId: source?.assistantId ?? null,
       stamp: source && !own && (approval || result) ? attentionStamp(source, this.approvals()) : undefined,
@@ -221,7 +221,8 @@ export class PhoneDigest {
   seen(thread: string): void {
     const batch = this.batch;
     if (!batch) return;
-    const entries = batch.entries.filter(e => e.origin.thread !== thread || e.origin.stamp || (e.origin.held === "sleep" && e.origin.asked));
+    const asleep = attentionMode(this.settings()) === "sleep";
+    const entries = batch.entries.filter(e => e.origin.thread !== thread || e.origin.stamp || (asleep && e.origin.asked));
     if (entries.length === batch.entries.length) return;
     batch.entries = entries;
     if (!entries.length) this.batch = null;
