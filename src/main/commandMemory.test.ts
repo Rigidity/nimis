@@ -139,7 +139,7 @@ describe("a command over the hard limit", () => {
     expect(t.system.signalled("SIGTERM")).toEqual([200, 201, 202]);
     expect([...t.system.rows.keys()]).toEqual([1, 10, 100, 103, 300, 301, 500, 600, 601, 900]);
     await t.lookAfter();
-    expect(t.told).toEqual([{ threadId: "t1", action: "ended", bytes: 14.1 * GB, limits: LIMITS, largest: { name: "sage_wallet-6533", pid: 202, bytes: 13.5 * GB } }]);
+    expect(t.told).toEqual([{ threadId: "t1", action: "ended", bytes: 14.1 * GB, limit: LIMITS.hard, largest: { name: "sage_wallet-6533", pid: 202, bytes: 13.5 * GB } }]);
     expect(t.storage.records.some((r) => r.held)).toBe(false);
   });
 
@@ -564,6 +564,18 @@ describe("looking", () => {
     expect(vi.mocked(console.warn).mock.calls.filter(([m]) => String(m).includes("read exactly"))).toHaveLength(1);
   });
 
+  it("reads the exact figure again on the next look when that failed", async () => {
+    const t = await setup();
+    const footprint = t.memory.footprint.bind(t.memory);
+    t.memory.footprint = () => Promise.reject(new Error("no top"));
+    t.memory.sizes[202] = 14;
+    await t.lookAfter(1_000);
+    expect(t.system.rows.has(202)).toBe(true);
+    t.memory.footprint = footprint;
+    await t.lookAfter(1_000);
+    expect(t.system.rows.has(202)).toBe(false);
+  });
+
   it("comes sooner while a command is near a limit, and seldom while no thread works", async () => {
     const t = await setup();
     vi.useFakeTimers();
@@ -584,6 +596,20 @@ describe("looking", () => {
       t.memory.sizes[202] = 5;
       await over(2 * LOOK_MS);
       expect(await over(10 * LOOK_MS)).toBe(10);
+      // Growing, though it's still under the soft limit.
+      while (!(await over(NEAR_LOOK_MS)));
+      const looked: number[] = [];
+      for (const size of [6.2, 7.4, 8.6]) {
+        t.memory.sizes[202] = size;
+        looked.push(await over(NEAR_LOOK_MS));
+      }
+      // Seen at the usual pace, and followed a second later.
+      expect(looked).toEqual([0, 1, 1]);
+      // Halfway while memory is short is close enough.
+      Object.assign(t.memory, { level: "raised", sizes: { 202: 5 } });
+      await over(LOOK_MS);
+      expect(await over(10 * NEAR_LOOK_MS)).toBe(10);
+      t.memory.level = "normal";
       t.memory.sizes[202] = 9;
       await over(LOOK_MS);
       expect(await over(10 * NEAR_LOOK_MS)).toBe(10);
@@ -679,7 +705,16 @@ describe("telling the thread", () => {
     expect(watch.timer).toBeNull();
   });
 
-  it("holds it for the user when they stopped the thread", async () => {
+  it("holds it for the user when they stopped the thread, even before the turn has ended", async () => {
+    const stopping = await thread("slow");
+    vi.spyOn(stopping.runners[0], "interrupt").mockResolvedValue(undefined);
+    await stopping.backend.interruptThread(stopping.id);
+    expect(stopping.backend["inTurn"](stopping.id)).toBe(true);
+    stopping.memory.sizes[201] = 20;
+    await stopping.look();
+    expect(stopping.notes()).toEqual([]);
+    expect(stopping.backend.getQueue(stopping.id).items).toHaveLength(1);
+
     const t = await thread("slow");
     await t.backend.interruptThread(t.id);
     await waitFor(() => t.backend.getThread(t.id)!.status === "idle", "the turn to stop");
@@ -708,13 +743,16 @@ describe("with real processes", () => {
   it("suspends, resumes and ends a command that takes too much, and leaves its session and other commands be", async () => {
     const dir = tempDir();
     const command = (name: string, mb: number) =>
-      `require("fs").writeFileSync(${JSON.stringify(join(dir, name))}, process.pid + " " + process.ppid); const b = Buffer.alloc(${mb} * 1024 ** 2, 1); setInterval(() => b.fill(1), 200); setTimeout(() => process.exit(), 60_000);`;
+      `require("fs").writeFileSync(${JSON.stringify(join(dir, name))}, process.pid + " " + process.ppid); const b = Buffer.alloc(${mb} * 1024 ** 2, 1); setInterval(() => b.fill(1), 200)`;
     // A session that runs each command through a shell in a group of its own, as the agents do.
     const session = spawn(process.execPath, ["-e", `
-      for (const code of ${JSON.stringify([command("big", 300), command("small", 1)])})
-        require("child_process").spawn("/bin/sh", ["-c", '"$0" -e "$1"; true', process.execPath, code], { detached: true, stdio: "ignore" });
-      setInterval(() => {}, 1000);`], { detached: true, stdio: "ignore" });
-    // The commands exit by themselves if this never gets to end them.
+      const run = (code) => require("child_process").spawn("/bin/sh", ["-c", '"$0" -e "$1"; true', process.execPath, code], { detached: true, stdio: "ignore" });
+      const commands = ${JSON.stringify([command("big", 300), command("small", 1)])}.map(run);
+      // In case this test never gets to end them. A suspended one can't exit by itself.
+      setTimeout(() => {
+        for (const { pid } of commands) try { process.kill(-pid, "SIGKILL"); } catch {}
+        process.exit();
+      }, 90_000);`], { detached: true, stdio: "ignore" });
     children.push(session);
     const started = async (name: string) => {
       const [pid, shell] = await vi.waitFor(() => {
@@ -762,7 +800,7 @@ describe("with real processes", () => {
 });
 
 it("says what to do about it", () => {
-  const notice = { threadId: "t1", bytes: 15 * GB, limits: LIMITS, largest: { name: "cargo", pid: 7, bytes: 14 * GB } };
+  const notice = { threadId: "t1", bytes: 15 * GB, limit: LIMITS.hard, largest: { name: "cargo", pid: 7, bytes: 14 * GB } };
   expect(memoryNote({ ...notice, action: "ended" })).toContain("One command may use up to 14.0 GB, so that this computer");
   expect(memoryNote({ ...notice, action: "paused" })).toContain("goes on by itself once there's enough memory");
 });

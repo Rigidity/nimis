@@ -202,12 +202,12 @@ Several full builds or test runs at once can slow the computer down. Turn on **S
 One runaway build or test can use up a computer's memory and restart it. Nimis watches what each command its threads run uses, along with everything that command started, and steps in only for the one that takes too much:
 
 - **Over 40% of the computer's memory** (14.4 GB of 36), Nimis ends that command without asking.
-- **Over 25%** (9 GB of 36), Nimis pauses it while the system says memory is short, the largest first. It goes on by itself once memory has been free for 10 seconds, and any others 15 seconds apart. It can stay paused for as long as memory is short, and a timeout on it keeps counting.
+- **Over 25%** (9 GB of 36), Nimis pauses it while the system says memory is short, the largest first, but not while git runs in it. It goes on by itself once memory has been free for 10 seconds, and any others 15 seconds apart. It can stay paused for as long as memory is short, and a timeout on it keeps counting. If its session ends first, the command is ended.
 
 A message in the thread says which process took the memory and how much, so its agent can run less at once. An idle thread starts a turn for it. If you had stopped the thread, the message waits in its queue, and a settled thread gets none. The agent itself, the thread's other commands and everything Nimis didn't start are left alone, and nothing's priority is changed.
 
 - MCP servers and dev servers a thread runs count as commands. Servers all threads share, such as sccache's, don't, and nor do the compilers sccache's server runs.
-- Nimis looks every 2 seconds while a thread works or has a command running in the background, and every second while a command is over 25% or growing towards it, so one that grows very fast can go past a limit for a moment. Otherwise it looks every 30 seconds.
+- Nimis looks every 2 seconds while a thread works, has a command running in the background or has one paused, and every second while a command is over 25% or getting close to it, so one that grows very fast can go past a limit for a moment. Otherwise it looks every 30 seconds.
 - It can't see a command detached with `&` or `nohup` once the shell that started it has exited.
 - The limits apply to the sessions running on this computer, whichever device you use them from. A linked desktop running this version watches its own.
 

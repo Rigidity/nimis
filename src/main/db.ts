@@ -3560,7 +3560,7 @@ export class Store {
       AND json_extract(json, '$.uuid') = ?`).get(threadId, uuid) as Row | undefined;
     if (!row) return undefined;
     const event = JSON.parse(row.json as string) as Extract<ThreadEvent, { kind: "user" }>;
-    return { seq: row.seq as number, sentAt: eventSentAt({ at: row.at as number, event }), text: event.text, ...(event.plainNames && { plainNames: event.plainNames }), fromUser: event.fromUser === true, directEdit: event.directEdit, welcome: event.welcome === true, note: !!event.fromNimis && !event.welcome && !event.watchUpdates, ...(event.dashboardAnswers && { dashboardAnswers: event.dashboardAnswers }) };
+    return { seq: row.seq as number, sentAt: eventSentAt({ at: row.at as number, event }), text: event.text, ...(event.plainNames && { plainNames: event.plainNames }), fromUser: event.fromUser === true, directEdit: event.directEdit, welcome: event.welcome === true, note: !!event.fromNimis && !event.watchUpdates, ...(event.dashboardAnswers && { dashboardAnswers: event.dashboardAnswers }) };
   }
 
   /** Soonest next run first; paused and finished ones (no next run) last, newest first. */

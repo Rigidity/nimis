@@ -5,7 +5,7 @@
 // with everything that command started in turn. It only ever acts on the one command that's over a limit:
 // - Over the hard limit, it ends that command. Suspending it wouldn't give the memory back.
 // - Over the soft limit while the system says memory is short, it suspends it, largest first, one at a
-//   time, and lets it go on once memory has been free for a while.
+//   time, and lets it go on once memory has been free for a while. If its session ends first, it's ended.
 // The agent itself is never touched, nor anything Nimis didn't start, nor what someone else suspended, and
 // no process's priority is changed. The thread is told, so its agent can run the command another way.
 //
@@ -37,7 +37,7 @@ export const LOOK_MS = 2_000;
 export const NEAR_LOOK_MS = 1_000;
 /** How often it looks while none has, as far as nimis knows. */
 export const IDLE_LOOK_MS = 30_000;
-/** How long the exact figure for commands that aren't growing does, while memory is free. */
+/** How long an exact figure stays good while memory is free and no command is growing. */
 export const STEADY_MS = 10_000;
 /** How long an ended command gets to exit by itself. Short, as it may be growing by gigabytes a second. */
 const END_GRACE_MS = 1_000;
@@ -48,7 +48,7 @@ export const CALM_MS = 10_000;
 export const RESUME_GAP_MS = 15_000;
 /** How long the sub-agent whose command was ended can still be told so. */
 const SUBAGENT_NOTE_MS = 10_000;
-/** How long after its command's first process a call can seem to have started: when that did is known only to the second. */
+/** Slack when comparing how long a call took with its command's age, as ps gives start times only to the second. */
 const START_SLACK_MS = 2_000;
 
 /** What happened to a thread's command. */
@@ -57,7 +57,8 @@ export interface MemoryNotice {
   action: "ended" | "paused";
   /** What it used, with everything it started. */
   bytes: number;
-  limits: MemoryLimits;
+  /** The most one command may use. */
+  limit: number;
   /** Its largest process, and what that used. */
   largest: { name: string; pid: number; bytes: number };
 }
@@ -70,14 +71,14 @@ const READ_PRESSURE = "read whether memory is short";
 const gb = (bytes: number) => `${(bytes / GB).toFixed(1)} GB`;
 
 /** Tells the thread's agent, or the sub-agent that seems to have run it, what happened to its command and what to do about it. */
-export function memoryNote({ action, bytes, limits, largest }: MemoryNotice, subagent = false): string {
+export function memoryNote({ action, bytes, limit, largest }: MemoryNotice, subagent = false): string {
   const used = `It was using ${gb(bytes)} of memory, most of it in ${largest.name} (pid ${largest.pid}, ${gb(largest.bytes)}).`;
   // The main agent doesn't see its sub-agents' commands, nor they its messages.
   const passOn = " If a sub-agent ran it, make sure it knows.";
   if (action === "paused") {
     return `${NIMIS_NOTE} Paused one of this thread's commands because this computer was low on memory. ${used} It goes on by itself once there's enough memory. Don't start another copy while it's paused. Any timeout on it keeps counting. If you no longer need it, stop it, with SIGKILL if it doesn't stop otherwise.${passOn}`;
   }
-  return `${NIMIS_NOTE} Ended one of this thread's commands${subagent ? ", probably the one you just ran" : ""}. ${used} One command may use up to ${gb(limits.hard)}, so that this computer doesn't run out of memory and restart. Everything else keeps running. You can run it again, but first find out why it needs so much, or have it do less at once: fewer tests, test threads or jobs.${subagent ? "" : passOn}`;
+  return `${NIMIS_NOTE} Ended one of this thread's commands${subagent ? ", probably the one you just ran" : ""}. ${used} One command may use up to ${gb(limit)}, so that this computer doesn't run out of memory and restart. Everything else keeps running. You can run it again, but first find out why it needs so much, or have it do less at once: fewer tests, test threads or jobs.${subagent ? "" : passOn}`;
 }
 
 /** What it needs of SessionProcesses. */
@@ -158,20 +159,26 @@ export class CommandMemory {
 
   /** Looks once, or waits for the look in progress. */
   look(): Promise<void> {
-    return (this.looking ??= this.lookOnce()
-      .then(() => void this.warned.delete(CHECK))
-      .catch((err) => this.warn(CHECK, err))
-      .finally(() => (this.looking = null)));
+    return (this.looking ??= this.attempt(CHECK, () => this.lookOnce()).then(() => void (this.looking = null)));
   }
 
-  private warn(what: string, err: unknown): void {
-    if (!this.warned.has(what)) console.warn(`[nimis] Couldn't ${what}: ${errorMessage(err)}`);
-    this.warned.add(what);
+  /** What it gives, or null when it fails, which is said once until it works again. */
+  private async attempt<T>(what: string, run: () => Promise<T>): Promise<T | null> {
+    try {
+      const result = await run();
+      this.warned.delete(what);
+      return result;
+    } catch (err) {
+      if (!this.warned.has(what)) console.warn(`[nimis] Couldn't ${what}: ${errorMessage(err)}`);
+      this.warned.add(what);
+      return null;
+    }
   }
 
   /**
    * What to tell a sub-agent whose call returned, once: that its command was ended. The thread is told
-   * too, but its main agent may be waiting for this one. A call shorter than that command ran another.
+   * too, but its main agent may be waiting for this one. A call that took less time than the command had been
+   * running ran a different one.
    */
   takeNote(threadId: string, agentId?: string, returned?: ReturnedCall): string | undefined {
     if (!agentId || !returned || returned.background) return undefined;
@@ -187,13 +194,7 @@ export class CommandMemory {
     this.near = false;
     this.dropGone(found);
     if (!found.length) return;
-    const pressure = await this.memory.pressure().then((level) => {
-      this.warned.delete(READ_PRESSURE);
-      return level;
-    }, (err) => {
-      this.warn(READ_PRESSURE, err);
-      return null;
-    });
+    const pressure = await this.attempt(READ_PRESSURE, () => this.memory.pressure());
     const { commands, exact, growing } = await this.measure(found, pressure);
     if (this.stopped) return;
     const now = this.clock();
@@ -238,7 +239,8 @@ export class CommandMemory {
 
   /**
    * What each command uses, and whether one of them is growing towards a limit. The exact figure costs a
-   * lot more to read, so while memory is free, only when one could be near a limit and has grown.
+   * lot more to read, so while memory is free, only when one could be near a limit, and then once it has
+   * grown or every STEADY_MS. While it's short, every look reads it: compressed memory isn't resident.
    */
   private async measure(found: SessionCommand[], pressure: MemoryPressure | null): Promise<{ commands: Measured[]; exact: boolean; growing: boolean }> {
     const measured = (uses: Map<number, ProcessUse>) => found.map((c): Measured => {
@@ -251,27 +253,26 @@ export class CommandMemory {
         held: this.held.find((h) => h.session === c.session && c.rows.some((row) => h.refs.get(row.pid)?.started === row.started)),
       };
     });
+    const halfway = (commands: Measured[]) => commands.filter((c) => c.bytes >= this.limits.soft / 2);
     let growing = false;
+    let resident: Map<string, number> | undefined;
     if (pressure === "normal" && !this.held.length) {
       // With memory free, little of it is compressed, which is what this leaves out.
       const commands = measured(await this.memory.resident());
-      const near = commands.filter((c) => c.bytes >= this.limits.soft / 2);
+      const near = halfway(commands);
       growing = near.some((c) => c.bytes > (this.exact.resident.get(key(c.rows[0])) ?? 0) + this.limits.soft / 8);
       if (!near.length || (!growing && this.clock() - this.exact.at < STEADY_MS)) return { commands, exact: false, growing };
-      this.exact = { at: this.clock(), resident: new Map(near.map((c) => [key(c.rows[0]), c.bytes])) };
+      resident = new Map(near.map((c) => [key(c.rows[0]), c.bytes]));
     }
-    try {
-      const commands = measured(await this.memory.footprint());
-      this.warned.delete(READ_EXACTLY);
-      return { commands, exact: true, growing };
-    } catch (err) {
-      this.warn(READ_EXACTLY, err);
-      return { commands: measured(await this.memory.resident()), exact: false, growing };
-    }
+    const uses = await this.attempt(READ_EXACTLY, () => this.memory.footprint());
+    const commands = measured(uses ?? (await this.memory.resident()));
+    if (uses && resident) this.exact = { at: this.clock(), resident };
+    // With memory short there's no time to see whether one that's halfway is growing.
+    return { commands, exact: !!uses, growing: resident ? growing : halfway(commands).some((c) => !c.held) };
   }
 
   private report(c: Measured, action: MemoryNotice["action"]): MemoryNotice {
-    const notice: MemoryNotice = { threadId: c.threadId, action, bytes: c.bytes, limits: this.limits, largest: c.largest };
+    const notice: MemoryNotice = { threadId: c.threadId, action, bytes: c.bytes, limit: this.limits.hard, largest: c.largest };
     console.warn(`[nimis] Thread ${c.threadId}: ${action} a command using ${gb(c.bytes)}, mostly ${c.largest.name} (pid ${c.largest.pid}, ${gb(c.largest.bytes)}).`);
     this.tell(notice);
     return notice;

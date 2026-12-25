@@ -6905,7 +6905,9 @@ export class Backend {
     const thread = this.store.getThread(threadId);
     if (!thread || thread.settledAt !== null || this.quitting) return;
     const inTurn = this.inTurn(threadId);
-    this.sendNimisNote(threadId, memoryNote(notice), "its command's memory", true, { steer: inTurn, enqueue: !inTurn && this.lastTurnStopped.has(threadId) });
+    // Steered into a turn that's stopping, it would start another.
+    const stopped = this.interrupted.has(threadId) || (!inTurn && this.lastTurnStopped.has(threadId));
+    this.sendNimisNote(threadId, memoryNote(notice), "its command's memory", true, { steer: inTurn && !stopped, enqueue: stopped });
   }
 
   /**
