@@ -591,7 +591,7 @@ export const ThreadView = memo(function ThreadView({
             The top padding is room for the text box's focus ring, which this would clip. The bottom's is on the
             text box itself, so it's kept when there's more here than fits. */}
         <div className="flex min-h-0 flex-col overflow-y-auto px-6 pt-1 max-md:px-3">
-          <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-col">
+          <div className="see-through mx-auto flex min-h-0 w-full max-w-3xl flex-col">
             {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
             {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
             {thread.assistantDisabled && <p className="mb-2 text-sm text-muted-foreground">Assistant disabled. Turn it on in Settings → Assistant to continue.</p>}

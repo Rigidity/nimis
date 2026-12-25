@@ -59,6 +59,15 @@ function failures({ vars, code, codeSurface }: DerivedPalette, pixels: Hex[] = [
       for (const tint of [TINTS.row, TINTS.notice]) check(`${text} on ${fill} tint over ${surface}`, v(text), mix(v(`${fill}-fill`), v(surface), tint), TEXT_CONTRAST);
     }
   }
+  // Over an image, rows and cards are half-strength themselves (styles.css), with hovered rows, chips and tables on them.
+  for (const pixel of pixels) for (const [panel, tops, layers] of [
+    ["sidebar", ["sidebar-accent"], ["sidebar-accent"]],
+    ["background", ["card", "secondary", "sidebar"], ["accent", "muted", "background"]],
+  ] as const) for (const top of tops) for (const layer of layers) {
+    const under = mix(v(layer), mix(v(top), v(`${panel} over ${pixel}`), 0.5), 0.5);
+    for (const text of TEXTS) check(`${text} on ${layer}/50 over ${top}/50 over ${panel} over ${pixel}`, v(text), under, TEXT_CONTRAST);
+    for (const fill of FILLS) check(`${fill} badge on ${layer}/50 over ${top}/50 over ${panel} over ${pixel}`, v(fill), mix(v(`${fill}-fill`), under, TINTS.notice), TEXT_CONTRAST);
+  }
   for (const fill of FILLS) {
     for (const surface of SURFACES) check(`${fill} on its own tint over ${surface} under the pointer`, v(fill), mix(v(`${fill}-fill`), v(surface), TINTS.hover), TEXT_CONTRAST);
     for (const surface of PLAIN) check(`${fill} bar on ${surface}`, v(`${fill}-fill`), v(surface), GRAPHIC_CONTRAST);

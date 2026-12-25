@@ -383,8 +383,8 @@
 }
 
 /* A theme's background image, behind everything. The page and the sidebar let some of it through (how much
-   is worked out in src/shared/theme.ts, so text on them reads over any image); everything drawn with a plain
-   bg- class stays solid. Until the image is here they're solid too. */
+   is worked out in src/shared/theme.ts, so text on them reads over any image), and so do rows and cards on
+   them (below); everything else drawn with a plain bg- class stays solid. Until the image is here they're solid too. */
 :root[data-theme-image] body::before {
   content: "";
   position: fixed;
@@ -407,6 +407,45 @@
   .sidebar-panel {
     :root[data-theme-image] & {
       background-color: color-mix(in srgb, var(--sidebar) var(--sidebar-panel), transparent);
+    }
+  }
+  /* What sits on those panels lets them through at half strength: the sidebar's rows, and the messages and
+     cards in a thread. Text is checked against such layers too (theme.ts). The color changes for everything
+     inside, so mark only what nothing scrolls under. */
+  .sidebar-panel {
+    :root[data-theme-image] & {
+      --row: color-mix(in srgb, var(--sidebar-accent) 50%, transparent);
+    }
+    :root[data-theme-image] & > * {
+      --sidebar-accent: var(--row);
+    }
+    /* Half a tint is faint over a busy image, so the open thread's row is outlined too. */
+    :root[data-theme-image] & [aria-current] {
+      box-shadow: inset 0 0 0 1px var(--input-border);
+    }
+  }
+  .see-through {
+    :root[data-theme-image] & {
+      --see-through-card: color-mix(in srgb, var(--card) 50%, transparent);
+      --see-through-secondary: color-mix(in srgb, var(--secondary) 50%, transparent);
+    }
+    :root[data-theme-image] & > * {
+      --card: var(--see-through-card);
+      --secondary: var(--see-through-secondary);
+    }
+    /* A light theme's message bubble would barely show without an edge. */
+    :root[data-theme-image] & .is-user > [class*="bg-secondary"] {
+      box-shadow: inset 0 0 0 1px var(--border);
+    }
+    /* Streamdown's tables, named one by one because the menus inside them have to stay solid. */
+    :root[data-theme-image] & [data-streamdown="table-wrapper"] {
+      background-color: color-mix(in srgb, var(--sidebar) 50%, transparent);
+      & > .bg-background {
+        background-color: color-mix(in srgb, var(--background) 50%, transparent);
+      }
+      & thead {
+        background-color: color-mix(in srgb, var(--muted) 50%, transparent);
+      }
     }
   }
   /* The strip across the window's top, which pages scroll under: the same panel and the same part of the

@@ -657,7 +657,7 @@ export const Timeline = memo(function Timeline({
         <div className="min-h-0 flex-1" />
       ) : (
         <Conversation className="min-h-0">
-          <ConversationContent className="mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8 max-md:px-3 max-md:pt-4">
+          <ConversationContent className="see-through mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8 max-md:px-3 max-md:pt-4">
             {missing && <LoadFailure text={`Couldn't load this thread's messages. ${missing}`} retry={onRetry} />}
             {from > 0 && <EarlierRows from={from} onMore={showEarlier} />}
             <ItemList items={timeline.items} from={from} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} cards={cards?.byCall} />

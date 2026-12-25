@@ -291,7 +291,7 @@ export function NewThread({
   return (
     // Files dropped anywhere on the page, not only on the composer, are attached.
     <div ref={page} className="relative flex min-h-0 flex-1 flex-col">
-      <div className="m-auto flex w-full max-w-180 flex-col gap-4.5 px-6 py-10">
+      <div className="see-through m-auto flex w-full max-w-180 flex-col gap-4.5 px-6 py-10">
         {fork ? (
           <div className="flex flex-col items-center gap-2 text-center">
             <h1 className="text-[22px] font-semibold tracking-tight">
