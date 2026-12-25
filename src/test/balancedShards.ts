@@ -7,14 +7,12 @@ import { BaseSequencer, type TestSpecification } from "vitest/node";
 
 /** Roughly how many seconds the slowest files take on CI's Linux machines. Out of date, it only makes the split less even. */
 export const SLOW: Record<string, number> = {
-  "src/main/watches.test.ts": 110,
-  "src/main/restarts.test.ts": 105,
-  "src/main/mcpParityPaired.test.ts": 105,
-  "src/main/backend.test.ts": 95,
-  "src/main/rollback.test.ts": 80,
-  "src/main/mcpParity.test.ts": 80,
-  "src/main/prConflicts.test.ts": 80,
-  "src/main/prFollowUp.test.ts": 70,
+  "src/main/watches.test.ts": 100,
+  "src/main/mcpParityPaired.test.ts": 90,
+  "src/main/rollback.test.ts": 70,
+  "src/main/mcpParity.test.ts": 70,
+  "src/main/prFollowUp.test.ts": 55,
+  "src/main/prConflicts.test.ts": 50,
 };
 /** The other files' average. */
 const BYTES_PER_SECOND = 4000;
