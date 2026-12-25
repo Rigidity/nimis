@@ -168,6 +168,17 @@ describe("resuming after a restart", () => {
     await waitFor(() => t.backend.getQueue("a").items.length === 0, "the rest of the queue");
   });
 
+  it("sends what's queued later for a thread whose queue was emptied while it waited", async () => {
+    const t = await start([{ id: "lead", assistant: true }, { id: "idle", status: "idle", parentId: "lead" }], { resumeGapMs: 300 },
+      (store) => store.enqueue({ id: "q", threadId: "idle", text: "first", attachments: [], createdAt: 0 }));
+    const resuming = t.backend.resumeInterrupted();
+    await waitFor(() => t.started().length === 1, "the first resume");
+    t.backend.removeQueuedMessage("q");
+    await resuming;
+    t.backend.sendAgentMessage("idle", "news", "lead", { enqueue: true });
+    await waitFor(() => t.started().includes("idle"), "the queued message's turn");
+  });
+
   it("counts a worktree setup", async () => {
     const t = await start([{ id: "a", status: "creating", workspace: "worktree" }, { id: "b", status: "creating", workspace: "worktree" }], { resumeGapMs: 60_000 });
     void t.backend.resumeInterrupted();

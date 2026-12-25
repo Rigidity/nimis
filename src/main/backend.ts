@@ -1873,6 +1873,8 @@ export class Backend {
       pace.resumed();
     }
     this.resumePace = null;
+    // One whose queue was emptied meanwhile was never picked up, and what's queued for it later mustn't wait.
+    if (!this.quitting) this.startupQueues.clear();
   }
 
   /** After a second unexpected stop within an hour, leaves everything that was cut off for the user, and says so once. `uncleared`: those whose earlier session may still be running. */
@@ -1883,6 +1885,7 @@ export class Backend {
       for (const id of this.toResume()) if (this.leave(id, uncleared.has(id))) left.push(id);
     } finally {
       this.leavingCutOff = false;
+      this.startupQueues.clear();
     }
     if (!left.length) return;
     const { alertPreview, ntfyTopic } = this.getSettings();
