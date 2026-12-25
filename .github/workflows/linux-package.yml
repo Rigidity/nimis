@@ -1,6 +1,7 @@
 name: Linux package
 
-# On PRs, only for what goes into the package, installs it or updates it. Always on main.
+# On PRs, only for what packages, installs, starts or updates the app. Other source changes, though they go
+# into the package too, wait for main, where it always runs.
 on:
   pull_request:
     paths:
@@ -11,7 +12,6 @@ on:
       - package.json
       - package-lock.json
       - scripts/**
-      - "!scripts/efficiency.ts"
       - "!scripts/prompts.ts"
       - src/main/commands.ts
       - src/main/confirmCliRelaunch.ts

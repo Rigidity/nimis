@@ -92,7 +92,7 @@ jobs:
       # Test files that mention the platform, and git's, which meet a case-insensitive disk.
       - name: Run platform-specific tests
         if: github.event_name == 'pull_request'
-        run: npm test -- src/main/git.test.ts $(grep -rlE 'process\.platform|darwin|guardsTellCaseApart|sideCodex' src --include='*.test.ts')
+        run: npm test -- src/main/git.test.ts $(grep -rlE 'process\.platform|darwin|guardsTellCaseApart' src --include='*.test.ts')
       - name: Run a third of all tests
         if: github.event_name != 'pull_request'
         run: npm test -- --shard=${{ matrix.tests }}
