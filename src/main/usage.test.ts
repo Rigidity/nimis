@@ -187,19 +187,25 @@ describe("calibrate and estimateShares", () => {
   });
 
   it("learns a new rate from samples and a dropped count saved by an older version", () => {
-    let c = { five_hour: { anchor: null, resetsAt: 1_000_000, cost: 0, samples: Array(10).fill(0.8) } } as ReturnType<typeof calibrate>;
-    expect(estimateShares(c, 1).five_hour).toBeCloseTo(0.8);
+    // 3 points each, for $0.02 and $0.10.
+    let c = { five_hour: { anchor: null, resetsAt: 1_000_000, cost: 0, samples: [1.5, 0.3] } } as ReturnType<typeof calibrate>;
+    expect(estimateShares(c, 1).five_hour).toBeCloseTo(0.06 / 0.12, 6);
     c = calibrate(c, report(0), 0.1);
     expect(c.five_hour).toMatchObject({ anchor: 0, cost: 0 });
+    expect(estimateShares(calibrate(c, report(0.1), 0.18), 1).five_hour).toBeCloseTo(0.16 / 0.3, 6);
     // A dollar now uses half as much.
     for (let i = 1; i <= 10; i++) c = calibrate(c, report(0.04 * i), 0.1);
     expect(estimateShares(c, 1).five_hour).toBeCloseTo(0.4);
   });
 
-  it("takes no sample from a rise that cost nothing", () => {
+  it("keeps what it learned, and takes no sample, at a reset or a rise that cost nothing", () => {
     let c = calibrate({}, report(0.1), 0);
-    c = calibrate(c, report(0.14), 0);
-    expect(c.five_hour).toMatchObject({ anchor: 0.14, samples: [] });
+    c = calibrate(c, report(0.15), 0.1);
+    c = calibrate(c, report(0.22), 0.2);
+    const { samples, sampleCosts } = c.five_hour;
+    expect(sampleCosts).toEqual([0.1, 0.2]);
+    expect(calibrate(c, report(0.3), 0).five_hour).toEqual({ anchor: 0.3, resetsAt: 1_000_000, cost: 0, samples, sampleCosts });
+    expect(calibrate(c, report(0), 0.5).five_hour).toEqual({ anchor: 0, resetsAt: 1_000_000, cost: 0, samples, sampleCosts });
   });
 
   it("keeps counting when the reset time moves a little between reports", () => {
@@ -220,7 +226,7 @@ describe("calibrate and estimateShares", () => {
     for (let i = 1; i <= 12; i++) c = calibrate(c, report(0.03 * i), i);
     expect(c.five_hour.sampleCosts).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
     expect(c.five_hour.samples).toHaveLength(10);
-    expect(estimateShares(c, 1).five_hour).toBeCloseTo(0.3 / 75);
+    expect(estimateShares(c, 1).five_hour).toBeCloseTo(0.3 / 75, 6);
   });
 
   it("gets over a burst of usage from outside nimis once ten more samples are in", () => {

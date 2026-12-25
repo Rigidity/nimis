@@ -135,7 +135,10 @@ export interface WindowCalibration {
   resetsAt: number | null;
   cost: number;
   samples: number[];
-  /** What was spent over each of `samples`. Missing when an older version took them, over about SAMPLE_SPAN each. */
+  /**
+   * What was spent over each of `samples`, kept beside them so older versions can still read this.
+   * Missing after one of those takes a sample; each is then taken to be over SAMPLE_SPAN.
+   */
   sampleCosts?: number[];
 }
 
@@ -151,6 +154,7 @@ const SAMPLE_SPAN = 0.03;
 const MAX_SAMPLES = 10;
 /** Samples needed before estimating; fewer give too much weight to usage from outside nimis. */
 const MIN_SAMPLES = 2;
+/** What each of a window's samples cost. */
 const sampleCosts = (c: WindowCalibration | undefined): number[] => c?.sampleCosts ?? (c?.samples ?? []).map((perDollar) => SAMPLE_SPAN / perDollar);
 
 /**
@@ -160,9 +164,11 @@ const sampleCosts = (c: WindowCalibration | undefined): number[] => c?.sampleCos
  *
  * Usage rises as a turn's requests are made, but its cost only arrives with its result, so a turn
  * running across either end of a count is only partly in its rise. Those at the start and those at the
- * end about cancel out over several samples. Waiting for a moment with nothing running instead can
- * mean never learning. A turn whose cost is never known is left out for the same reason: starting
- * again at each would leave mostly the counts that rose fastest, which overstates every turn.
+ * end about cancel out over several samples, except for a costly turn that outlasts them all. Waiting
+ * for a moment with nothing running instead can mean never learning.
+ *
+ * A turn whose cost is never known (cut off, say) still adds to the rise, so estimates come out a little
+ * high. Starting again at each would be worse: mostly the counts that rose fastest would be left.
  */
 export function calibrate(previous: Calibration, usage: PlanUsage, cost: number): Calibration {
   const next: Calibration = { ...previous };

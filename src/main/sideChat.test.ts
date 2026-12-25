@@ -429,6 +429,36 @@ describe("side chats", () => {
     t.asks[1]!.finish();
   });
 
+  it("learns each provider's rate apart, and nothing from an answer that isn't on a plan", async () => {
+    const t = await setup();
+    const claude = await t.start();
+    const codex = (await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", provider: "codex", model: MODELS.codex })).id;
+    await waitFor(() => t.results(codex).length === 1 && t.statusOf(codex) === "idle", "the Codex thread");
+    const answer = async (id: string, cost: number, utilization?: number) => {
+      await t.side.ask(id, "How much?");
+      const ask = t.asks.at(-1)!;
+      if (utilization !== undefined) ask.hooks.onEvent({ type: "plan-usage", windows: [{ id: "seven_day", utilization, resetsAt: Date.now() + 3_600_000, status: "allowed" }], complete: false });
+      ask.finish("This much.", cost);
+      await waitFor(() => t.last(id)?.status === "done", "an answer");
+    };
+    const saved = (key: string) => t.store.getValue<Record<string, unknown>>(key)?.seven_day;
+    const shareOf = (id: string) => t.store.listTurnUsage(0).findLast((u) => u.threadId === id)!.shares;
+    // The same cost uses 5 points of one plan and 10 of the other, turn about.
+    for (const n of [0, 1, 2]) {
+      await answer(claude, 0.1, 0.5 + 0.05 * n);
+      const before = saved("planUsageCalibration");
+      await answer(codex, 0.1, 0.5 + 0.1 * n);
+      expect(saved("planUsageCalibration")).toEqual(before);
+    }
+    expect(shareOf(claude)!.seven_day).toBeCloseTo(0.05, 4);
+    expect(shareOf(codex)!.seven_day).toBeCloseTo(0.1, 4);
+    const both = [saved("planUsageCalibration"), saved("planUsageCalibration.codex")];
+    // An API key's answers never report plan usage.
+    await answer(claude, 5);
+    expect(shareOf(claude)).toBeNull();
+    expect([saved("planUsageCalibration"), saved("planUsageCalibration.codex")]).toEqual(both);
+  });
+
   it("learns what an answer uses of a limit, with or without others beside it", async () => {
     const t = await setup();
     const id = await t.start();

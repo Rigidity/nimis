@@ -2166,7 +2166,7 @@ describe("plan usage", () => {
     expect(new Backend(t.store, () => {}).getUsage()).toEqual({ claude: usage });
   });
 
-  /** Runs four turns on one thread, enough for the fake's 5-hour window to be calibrated. Each waits for naming to finish too. */
+  /** Runs four turns on one thread, enough for the fake's 5-hour window to be calibrated. Each waits for naming to finish, as its cost counts too. */
   async function calibrated(fake: FakeRunnerOptions = {}) {
     const t = await makeProject({ fake });
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
@@ -2284,8 +2284,8 @@ describe("plan usage", () => {
 
     describe("for headlines", () => {
       /** On a plan, with the assistant's headlines written by a model whose calls cost $1, and no titles. */
-      async function headlinesOnPlan(timeScale = 0.02) {
-        const titler = new FakeTitler({ timeScale, costUsd: 1, headlines: true });
+      async function headlinesOnPlan() {
+        const titler = new FakeTitler({ timeScale: 0.02, costUsd: 1, headlines: true });
         const t = await onPlan({ titler });
         await t.backend.updateSettings({ autoTitle: false });
         const { id } = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
@@ -2302,7 +2302,6 @@ describe("plan usage", () => {
         await waitFor(() => t.titler.headlineRequests.length === 2 && t.thread(t.assistant)?.headline?.text === "Model: You said: quiet please", "the second headline");
         expect(calibrationOf(t).five_hour.cost - before).toBeCloseTo(1.01);
       });
-
     });
 
     it("don't count for a thread whose session never reported usage", async () => {

@@ -4491,7 +4491,7 @@ export class Backend {
         else if (this.store.insertCodexRequest(id, { ...event, model }, Date.now())) this.emit({ type: "codex-tokens-updated" });
       },
       spent: ({ id, provider, model }, cost, onPlan, startedAt) => {
-        // Shutdown already dropped the count for these; the store may be closed by now.
+        // The store may be closed once quitting.
         if (this.quitting) return;
         const thread = this.store.getThread(id);
         const usage = this.usage[provider];
@@ -6825,7 +6825,7 @@ export class Backend {
     this.store.insertTurnUsage({ threadId, projectId: thread.projectId, threadTitle: thread.title, provider: thread.provider, at, costUsd: cost, shares, startedAt: at - end.durationMs });
   }
 
-  /** Counts a finished turn's cost toward calibration, and estimates its share of each limit. */
+  /** Counts what a finished turn, side chat answer or utility model call cost toward calibration, and estimates its share of each limit. */
   private countCost(provider: ProviderId, usage: PlanUsage, cost: number): Record<string, number> {
     const calibration = calibrate(this.calibrations[provider] ?? {}, usage, cost);
     this.calibrations[provider] = calibration;
@@ -7581,17 +7581,15 @@ export class Backend {
     const abort = new AbortController();
     this.briefCall = { provider: utility.provider, abort };
     const timer = setTimeout(() => abort.abort(), BRIEF_WAIT_MS);
-    let cost: number | null = null;
     try {
       const answer = await this.titler.complete(SPOKEN_BRIEF_PROMPT, spokenBriefInput(spoken), abort.signal, utility);
-      cost = answer.costUsd;
+      this.countTitleCost(threadId, utility.provider, answer.costUsd);
       return abort.signal.aborted ? null : answer.text;
     } catch {
       return null;
     } finally {
       clearTimeout(timer);
       if (this.briefCall?.abort === abort) this.briefCall = undefined;
-      this.countTitleCost(threadId, utility.provider, cost);
     }
   }
 
@@ -8716,10 +8714,9 @@ export class Backend {
     this.commitPrCalls.add(abort);
     // The user is waiting on this: past the limit, they start from the title instead.
     const timer = setTimeout(() => abort.abort(new Error("it took too long")), COMMIT_PR_WAIT_MS);
-    let cost: number | null = null;
     try {
       const reply = await this.titler.complete(COMMIT_PR_PROMPT, input, abort.signal, utility);
-      cost = reply.costUsd;
+      this.countTitleCost(threadId, utility.provider, reply.costUsd);
       const written = parseCommitPrReply(reply.text);
       const note = !written.commitMessage || !written.title ? "The utility model left part of this out, so that part starts from the thread's title." : null;
       return { ...draft, commitMessage: written.commitMessage || fallback.commitMessage, title: written.title || fallback.title, body: written.body, note };
@@ -8728,7 +8725,6 @@ export class Backend {
     } finally {
       clearTimeout(timer);
       this.commitPrCalls.delete(abort);
-      this.countTitleCost(threadId, utility.provider, cost);
     }
   }
 
