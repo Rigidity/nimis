@@ -424,6 +424,7 @@ function TemplateEditor({ slot, id, initial, missing, projects, providers, onClo
               <p className="whitespace-pre-wrap">{review.previous.text}</p>
             </details>}
           </div>}
+          <fieldset disabled={kept.saving} className="contents">
           <div className="grid grid-cols-2 gap-3">
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="template-name" className="text-xs text-muted-foreground">
@@ -472,6 +473,7 @@ function TemplateEditor({ slot, id, initial, missing, projects, providers, onClo
             <p className="break-words">{roleSummary(draft)}</p>
             <p>{ROLE_CONTEXT}</p>
           </div>}
+          </fieldset>
           <DialogFooter>
             {review ? <>
               <Button type="button" variant="outline" disabled={saving} onClick={review.cancel}>Cancel proposal</Button>

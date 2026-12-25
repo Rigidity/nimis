@@ -8746,11 +8746,11 @@ export class Backend {
   async draftCommitPr(threadId: string, write = true): Promise<CommitPrDraft> {
     const { thread, cwd } = this.commitPrCwd(threadId);
     const state = await branchState(cwd);
-    const pr = await this.openBranchPr(cwd, state);
+    const [pr, changes] = await Promise.all([this.openBranchPr(cwd, state), changesId(cwd)]);
     if (!state.uncommitted && !(pr ? state.unpushed : state.ahead)) {
       throw new CommitPrError(pr ? `Nothing to commit or push: ${state.branch} is up to date with its PR.` : `Nothing to commit or open a PR with: ${state.branch} has no changes since ${state.base}.`);
     }
-    const draft = { branch: state.branch, base: state.base, uncommitted: state.uncommitted, files: state.files, unpushed: state.unpushed, pr, changes: await changesId(cwd) };
+    const draft = { branch: state.branch, base: state.base, uncommitted: state.uncommitted, files: state.files, unpushed: state.unpushed, pr, changes };
     const fallback = { commitMessage: thread.title, title: thread.title, body: "" };
     const utility = this.utilityModel();
     // A push to an open PR has nothing to write.

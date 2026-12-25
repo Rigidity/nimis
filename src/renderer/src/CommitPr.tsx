@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { changedSince, type CommitPrEdit, type CommitPrText, forgetCommitPr, keepCommitPr, keptCommitPr, openCommitPr, sameText, submitCommitPr } from "./commitPrEdits";
+import { changedSince, type CommitPrEdit, type CommitPrText, dropCommitMessage, forgetCommitPr, keepCommitPr, keepTyped, keptCommitPr, openCommitPr, sameText, submitCommitPr } from "./commitPrEdits";
 import { errorText } from "./errors";
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -71,12 +71,10 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
   const edit = (change: Partial<CommitPrEdit>) => {
     if (!draft) return;
     const next = { ...text, ...change };
-    const typed = !sameText(next, text);
     // The checkbox says nothing about whether the text still fits the files.
-    if (typed) next.changes = draft.changes;
+    if (!sameText(next, text)) next.changes = draft.changes;
     setText(next);
-    // Nor is it worth keeping by itself, or dropping what's kept while a stand-in shows (see writeAgain).
-    if (typed || !written || !sameText(text, written)) keepCommitPr(thread.id, next, written);
+    keepTyped(thread.id, text, next, written, draft.note ? replaced : null);
   };
 
   const writeAgain = async () => {
@@ -99,8 +97,9 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
 
   const undo = () => {
     if (!draft || !replaced) return;
-    keepCommitPr(thread.id, replaced, null);
-    showKept(replaced, draft);
+    const back = { ...replaced, asDraft: text.asDraft };
+    keepCommitPr(thread.id, back, null);
+    showKept(back, draft);
     setDraft({ ...draft, note: null });
     // What they've typed since can be undone to in turn.
     setReplaced(written && sameText(text, written) ? null : text);
@@ -122,6 +121,11 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
       window.nimis.draftCommitPr(thread.id, false).then(
         (now) => {
           setDraft((old) => old && { ...old, uncommitted: now.uncommitted, files: now.files, unpushed: now.unpushed, pr: now.pr, changes: now.changes });
+          if (draft.uncommitted && !now.uncommitted) {
+            dropCommitMessage(thread.id);
+            setText((old) => ({ ...old, commitMessage: "" }));
+            setWritten((old) => old && { ...old, commitMessage: "" });
+          }
           setStale((!written || !sameText(text, written)) && changedSince(text, now));
         },
         () => {},
@@ -164,8 +168,8 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
             reopened ? "Checking the branch…" : "Writing the commit message and PR with the utility model…"
           )}
         </DialogDescription>
-        {draft?.note && <p className="text-xs text-muted-foreground">{draft.note}</p>}
-        {stale && hasText && <p className="text-xs text-muted-foreground">The files have changed since you wrote this.</p>}
+        {draft?.note && <p role="status" className="text-xs text-muted-foreground">{draft.note}</p>}
+        {stale && hasText && <p role="status" className="text-xs text-muted-foreground">The files have changed since you wrote this.</p>}
         {draft && (
           <div className="flex min-h-0 flex-col gap-3">
             {needsMessage && (

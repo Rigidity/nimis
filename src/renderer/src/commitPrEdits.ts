@@ -27,6 +27,23 @@ export function keepCommitPr(threadId: string, edit: CommitPrEdit, written: Comm
   store.save(commitPrDraftKey(threadId), { text: written && sameText(edit, written) ? "" : JSON.stringify(edit) });
 }
 
+/**
+ * Keeps the text after an edit made it `next`. `over`: the user's own text that a stand-in is shown over
+ * (see writeAgain in CommitPr.tsx), kept until they change the stand-in.
+ */
+export function keepTyped(threadId: string, before: CommitPrEdit, next: CommitPrEdit, written: CommitPrText | null, over: CommitPrEdit | null, store: DraftStore = drafts): void {
+  // The draft checkbox isn't worth keeping by itself.
+  if (written && sameText(before, written) && sameText(next, before)) return;
+  if (over && written && sameText(next, written)) keepCommitPr(threadId, over, null, store);
+  else keepCommitPr(threadId, next, written, store);
+}
+
+/** After a commit whose push or PR then failed: its message is used, so it isn't kept for the next one. */
+export function dropCommitMessage(threadId: string, store: DraftStore = drafts): void {
+  const kept = keptCommitPr(threadId, store);
+  if (kept) keepCommitPr(threadId, { ...kept, commitMessage: "" }, null, store);
+}
+
 export function forgetCommitPr(threadId: string, store: DraftStore = drafts): void {
   store.save(commitPrDraftKey(threadId), { text: "" });
 }

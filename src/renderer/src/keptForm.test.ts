@@ -17,6 +17,15 @@ it("leaves a group of settings alone when it was changed elsewhere since", () =>
   expect(readForm(now, kept)).toEqual({ ...now, prompt: "Check the notes." });
 });
 
+it("keeps fields that make one choice together, so a time offered then doesn't move", () => {
+  const cron = { name: "Release", repeat: "daily", onceAt: "16:20", time: "09:00" };
+  const together = ["repeat", "onceAt", "time"] as const;
+  const kept = writeForm(cron, { ...cron, repeat: "once" }, together);
+  expect(readForm({ ...cron, onceAt: "18:20", name: "Notes" }, kept)).toEqual({ ...cron, repeat: "once", onceAt: "16:20", name: "Notes" });
+  expect(JSON.parse(writeForm(cron, { ...cron, name: "Notes" }, together)).fields).toEqual({ name: "Notes" });
+  expect(writeForm(cron, { ...cron }, together)).toBe("");
+});
+
 it("keeps a whole new form once something in it has changed", () => {
   const kept = writeForm(saved, { ...saved, name: "" }, true);
   expect(readForm({ ...saved, time: "10:00" }, kept)).toEqual({ ...saved, name: "" });

@@ -1,6 +1,6 @@
 import type { CommitPrDraft, CommitPrResult } from "@shared/types";
 import { expect, it, vi } from "vitest";
-import { changedSince, forgetCommitPr, keepCommitPr, keptCommitPr, openCommitPr, submitCommitPr } from "./commitPrEdits";
+import { changedSince, dropCommitMessage, forgetCommitPr, keepCommitPr, keepTyped, keptCommitPr, openCommitPr, submitCommitPr } from "./commitPrEdits";
 import { commitPrDraftKey, DraftStore } from "./drafts";
 
 const store = () => new DraftStore(() => undefined);
@@ -80,4 +80,37 @@ it("forgets the text once it's committed and the PR is open, and not when that f
   expect(await submitCommitPr("t", later, api, s)).toBe(result);
   expect(api.commitAndPr).toHaveBeenLastCalledWith("t", { commitMessage: "Add a", title: edit.title, body: "More.", draft: true });
   expect(keptCommitPr("t", s)).toBeNull();
+});
+
+it("keeps the user's text under a stand-in until they change that, and again once it's changed back", () => {
+  const s = store();
+  const standIn = { ...edit, ...written };
+  keepCommitPr("t", edit, null, s);
+  keepTyped("t", standIn, { ...standIn, asDraft: false }, written, edit, s);
+  expect(keptCommitPr("t", s)).toEqual(edit);
+  const typed = { ...standIn, title: "Add a!" };
+  keepTyped("t", standIn, typed, written, edit, s);
+  expect(keptCommitPr("t", s)).toEqual(typed);
+  keepTyped("t", typed, standIn, written, edit, s);
+  expect(keptCommitPr("t", s)).toEqual(edit);
+});
+
+it("keeps the draft checkbox with text the user changed, and not by itself", () => {
+  const s = store();
+  const shown = { ...edit, ...written };
+  keepTyped("t", shown, { ...shown, asDraft: false }, written, null, s);
+  expect(keptCommitPr("t", s)).toBeNull();
+  keepTyped("t", edit, { ...edit, asDraft: false }, written, null, s);
+  expect(keptCommitPr("t", s)).toEqual({ ...edit, asDraft: false });
+  keepTyped("t", edit, shown, written, null, s);
+  expect(keptCommitPr("t", s)).toBeNull();
+});
+
+it("doesn't keep a message that was committed, only the PR's text", () => {
+  const s = store();
+  dropCommitMessage("t", s);
+  expect(keptCommitPr("t", s)).toBeNull();
+  keepCommitPr("t", edit, written, s);
+  dropCommitMessage("t", s);
+  expect(keptCommitPr("t", s)).toEqual({ ...edit, commitMessage: "" });
 });

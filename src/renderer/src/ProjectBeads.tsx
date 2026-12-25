@@ -1,5 +1,6 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import { ChevronLeft, Plus, RefreshCw, SlidersHorizontal } from "lucide-react";
+import { toast } from "sonner";
 import { type Bead, type BeadEdit, type BeadList, hasBeads, type Project } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -8,7 +9,7 @@ import { OptionSelect } from "./OptionSelect";
 import { TaskList } from "./TaskList";
 import { ThreadChip, ThreadNavContext } from "./ThreadRefs";
 import { drafts, newBeadDraftKey, openDraftKey } from "./drafts";
-import { errorText } from "./errors";
+import { errorText, showError } from "./errors";
 import { useKeptForm } from "./keptForm";
 
 import { BeadSummary } from "./Beads";
@@ -108,14 +109,18 @@ function Task({ project, task, saved, start }: { start: (id: string) => void; pr
     setBusy(true);
     setError("");
     try { await operation(); }
-    catch (err) { setError(errorText(err)); }
+    // Someone who has left the page is told in a toast.
+    catch (err) { if (active.current) setError(errorText(err)); else showError(err); }
     finally { setBusy(false); }
   }
   const save = (edit: BeadEdit) => run(async () => {
     const send = () => window.nimis.editBead(project.id, edit);
-    const done = ({ id }: Bead) => { if (active.current) saved(id); };
-    if (edit.action === "create") await kept.save(send, done);
-    else done(await send());
+    if (edit.action === "create") {
+      await kept.save(send, ({ id }) => { if (active.current) saved(id); else toast.success(`Created ${id}.`); });
+    } else {
+      const { id } = await send();
+      if (active.current) saved(id);
+    }
   });
   return <Card className="gap-4 p-4">
     {task ? <>

@@ -75,6 +75,7 @@ function whenText(s: Schedule): string {
 const NEW_SLOT = "new";
 const briefingSlot = (name: string) => `${NEW_SLOT}:${name}`;
 const OPEN_KEY = openDraftKey("schedules");
+const WHEN_FIELDS = ["repeat", "onceAt", "time", "minute", "weekday", "cron"] as const;
 
 /** Forgets the open editor if nothing was changed in it, so the page starts from the list again. */
 const closeUntouched = () => {
@@ -352,8 +353,8 @@ function ScheduleEditor({
   settings: Settings;
   onDone: () => void;
 }) {
-  // Of a saved schedule only what the user changed is kept; the rest follows the schedule.
-  const { form: kept, change: setDraft, forget, save: saveKept, saving } = useKeptForm(scheduleDraftKey(slot), initial, scheduleId === null);
+  // Of a saved schedule only what the user changed is kept; the rest follows the schedule. When it runs is one choice.
+  const { form: kept, change: setDraft, forget, save: saveKept, saving } = useKeptForm(scheduleDraftKey(slot), initial, scheduleId === null || WHEN_FIELDS);
   // The project can be removed while the form is kept.
   const homeless = projects.some(p => p.id !== NO_PROJECT) && kept.projectId !== NO_PROJECT && !projects.some(p => p.id === kept.projectId);
   const draft = homeless ? { ...kept, projectId: initial.projectId, target: initial.target, briefing: kept.briefing && initial.projectId !== NO_PROJECT } : kept;
@@ -389,6 +390,7 @@ function ScheduleEditor({
 
   return (
     <Card className="gap-0 py-0">
+      <fieldset disabled={saving} className="contents">
       <SettingRow id="schedule-prompt" stacked title="Prompt" description="Sent as you'd send it: the first message of a new thread, or a message to the thread you pick.">
         <Textarea id="schedule-prompt" rows={4} autoFocus placeholder={draft.projectId === NO_PROJECT ? "What should this task do?" : "Check my open PRs for review comments and address them."} value={draft.prompt} onChange={(e) => set("prompt", e.target.value)} />
       </SettingRow>
@@ -512,6 +514,7 @@ function ScheduleEditor({
           </p>
         </div>
       </SettingRow>
+      </fieldset>
       {current?.creatorId && <p className="px-4.5 pb-3 text-xs text-muted-foreground">Saving here puts future edits under your control. The creating thread can no longer manage this schedule.</p>}
       <div className="flex justify-end gap-2 border-t px-4.5 py-3">
         <Button variant="ghost" size="sm" onClick={() => { forget(); onDone(); }}>
