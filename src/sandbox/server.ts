@@ -106,6 +106,8 @@ function emit(event: BackendEvent): void {
 }
 
 const store = new Store(join(dir, "nimis.db"));
+/** Set once the sandbox is listening, unless --keep-alive. */
+let idle: ReturnType<typeof stopWhenIdle> | undefined;
 // Remote access, as in the app (off until turned on in Settings), serving this sandbox's UI through Vite.
 // It keeps its settings in the sandbox's database, so it's tried out without touching the app's.
 const remote = new RemoteAccess({
@@ -113,7 +115,10 @@ const remote = new RemoteAccess({
   peer: (...args): Promise<unknown> => backend.desktops.receive(...args),
   serveApp: (req, res) => vite.middlewares(req, res),
   onChange: (state) => emit({ type: "remote-access-updated", state }),
-  voice: (text, signal, from) => backend.askAssistant(text, { signal, from }),
+  voice: (text, signal, from) => {
+    idle?.used();
+    return backend.askAssistant(text, { signal, from });
+  },
   proposal: (id) => backend.remoteProposal(id),
   approvalThread: (id) => backend.approvalThread(id),
 });
@@ -213,8 +218,6 @@ const calls = Object.fromEntries(
     return fn(...a);
   }]),
 );
-
-let idle: ReturnType<typeof stopWhenIdle> | undefined;
 
 // HTTP
 
@@ -334,6 +337,8 @@ if (!args["keep-alive"]) {
     // A turn waiting for an approval doesn't count: with no page open, nobody is there to answer it.
     () => clients.size > 0 || remote.streamCount > 0 || store.listThreads(undefined, true).some((t) => t.status === "running"),
     () => {
+      // Whatever read a detached sandbox's output may be gone, and failing to write there would end it before it cleans up.
+      for (const out of [process.stdout, process.stderr]) out.on("error", () => {});
       console.log("nimis sandbox: stopping after 30 minutes with no open page, API call or running turn.");
       shutdown();
     },
