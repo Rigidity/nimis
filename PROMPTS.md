@@ -559,6 +559,20 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 > Build slot 1a2b3c4d was freed because its run ended. Request another with request_slot before the next heavy build or test.
 
+### Command ended for its memory
+
+[`src/main/commandMemory.ts`](src/main/commandMemory.ts)
+
+> From Nimis: Ended one of this thread's commands. It was using 15.2 GB of memory, most of it in \<process\> (pid 1234, 14.8 GB). One command may use up to 14.4 GB, so that this computer doesn't run out of memory and restart. Everything else keeps running. You can run it again, but first find out why it needs so much, or have it do less at once: fewer tests, test threads or jobs. If a sub-agent ran it, make sure it knows.
+
+> From Nimis: Ended one of this thread's commands, probably the one you just ran. It was using 15.2 GB of memory, most of it in \<process\> (pid 1234, 14.8 GB). One command may use up to 14.4 GB, so that this computer doesn't run out of memory and restart. Everything else keeps running. You can run it again, but first find out why it needs so much, or have it do less at once: fewer tests, test threads or jobs.
+
+### Command paused while memory is short
+
+[`src/main/commandMemory.ts`](src/main/commandMemory.ts)
+
+> From Nimis: Paused one of this thread's commands because this computer was low on memory. It was using 10.1 GB of memory, most of it in \<process\> (pid 1234, 9.8 GB). It goes on by itself once there's enough memory. Don't start another copy while it's paused. Any timeout on it keeps counting. If you no longer need it, stop it, with SIGKILL if it doesn't stop otherwise. If a sub-agent ran it, make sure it knows.
+
 ### Relaunch and fallback
 
 [`src/main/resume.ts`](src/main/resume.ts)

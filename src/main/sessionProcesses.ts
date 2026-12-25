@@ -36,11 +36,24 @@ export interface SessionRecord extends ProcessRef {
   provider: ProviderId;
   /** Set once the session process has exited: the members of its process group still running then. */
   left?: ProcessRef[];
+  /** The processes of its commands that nimis has suspended or is ending (see commandMemory.ts), to find them even once their shell or session has gone. */
+  held?: ProcessRef[];
   /**
    * The nimis process that started it. While that's still running, the session is another live
    * nimis's (one using a copy of this data folder, say), not a leftover.
    */
   owner?: ProcessRef;
+}
+
+/** A command a session runs: everything started from one process the agent started. */
+export interface SessionCommand {
+  threadId: string;
+  /** The session process's pid. */
+  session: number;
+  /** Whether the session process has exited, leaving this behind. */
+  orphaned: boolean;
+  /** Its processes, the one the agent started first. */
+  rows: ProcessRow[];
 }
 
 /** What a session's process is to the registry: a child process, which says when it exits. */
@@ -121,6 +134,14 @@ export const realProcessSystem: ProcessSystem = {
 
 const same = (row: ProcessRow | undefined, ref: ProcessRef) => row?.started === ref.started;
 
+/** The process's executable, without its folder. */
+export const processName = (row: ProcessRow) => row.command.split("/").at(-1)!;
+
+/** Processes that are the agent itself rather than its commands: its helpers, Codex's sandbox and exec server. */
+const AGENT = /^(claude|codex)/;
+/** Tools that leave a server running for every thread to use. A command that starts one is its parent only for a moment. */
+const LEAVES_SERVER = /^(sccache|watchman)$/;
+
 /** A snapshot of the process table, indexed to find what a session process runs. */
 export class ProcessIndex {
   private byPid = new Map<number, ProcessRow>();
@@ -149,22 +170,53 @@ export class ProcessIndex {
    *   its descendants leads.
    * - It has exited: what was recorded as left in its group then (see SessionProcesses.release), if
    *   still running, and theirs in the same way.
+   * - Either way, those of its commands' processes that are held (see SessionRecord.held).
    * Never this process, its ancestors, or anything found only through them.
    */
   processesOf(record: SessionRecord): ProcessRow[] {
     if (this.protectedPids.has(record.pid)) return [];
     const starts = this.running(record) ? [record] : this.byPid.has(record.pid) ? [] : (record.left ?? []);
+    return this.startedFrom(this.rowsOf([...starts, ...(record.held ?? [])]), new Map());
+  }
+
+  /** The processes still running, as they are now. */
+  rowsOf(refs: ProcessRef[]): ProcessRow[] {
+    return refs.flatMap((ref) => (this.running(ref) ? [this.byPid.get(ref.pid)!] : []));
+  }
+
+  /**
+   * What a recorded session process runs, by command: each process the agent started, with what that
+   * started in turn. Not the agent's own processes, nor servers every thread shares.
+   */
+  commandsOf(record: SessionRecord): ProcessRow[][] {
+    if (this.protectedPids.has(record.pid)) return [];
     const found = new Map<number, ProcessRow>();
+    const agents = this.rowsOf([record]);
+    const roots: ProcessRow[] = [];
+    for (const agent of agents) {
+      found.set(agent.pid, agent);
+      for (const child of this.children.get(agent.pid) ?? []) (AGENT.test(processName(child)) ? agents : roots).push(child);
+      // What was handed to another parent but is still in its group.
+      if (agent.pgid !== agent.pid) continue;
+      const members = this.members.get(agent.pid)!;
+      roots.push(...members.filter((row) => !members.some((m) => m.pid === row.ppid) && !this.underProtected(row, found)));
+    }
+    roots.push(...this.rowsOf([...(agents.length ? [] : (record.left ?? [])), ...(record.held ?? [])]));
+    // The server has left the command's group; the client that started it, which can run compilers of its own, hasn't.
+    return roots.map((root) => this.startedFrom([root], found, (row) => row.pgid !== root.pgid && LEAVES_SERVER.test(processName(row)))).filter((rows) => rows.length);
+  }
+
+  /** The given processes, their descendants and the groups they lead, except what's in `found` already, which they're added to. */
+  private startedFrom(starts: ProcessRow[], found: Map<number, ProcessRow>, skip?: (row: ProcessRow) => boolean): ProcessRow[] {
+    const added: ProcessRow[] = [];
     const pending: ProcessRow[] = [];
     const add = (row: ProcessRow) => {
-      if (found.has(row.pid) || this.protectedPids.has(row.pid)) return;
+      if (found.has(row.pid) || this.protectedPids.has(row.pid) || skip?.(row)) return;
       found.set(row.pid, row);
+      added.push(row);
       pending.push(row);
     };
-    for (const ref of starts) {
-      const row = this.byPid.get(ref.pid);
-      if (row && same(row, ref)) add(row);
-    }
+    for (const row of starts) add(row);
     while (pending.length) {
       const row = pending.pop()!;
       for (const child of this.children.get(row.pid) ?? []) add(child);
@@ -172,7 +224,7 @@ export class ProcessIndex {
       // but not what this nimis started there (a nimis that a session's shell started, say).
       if (row.pgid === row.pid) for (const member of this.members.get(row.pid) ?? []) if (!this.underProtected(member, found)) add(member);
     }
-    return [...found.values()];
+    return added;
   }
 
   /** Whether the process descends from this process or an ancestor of it, short of anything already found. */
@@ -187,13 +239,11 @@ export class ProcessIndex {
   }
 
   /** The members of the process group a session process led, after it exited, that started no earlier than it. */
-  leftInGroup(record: ProcessRef): ProcessRef[] {
+  leftInGroup(record: ProcessRef): ProcessRow[] {
     // Its pid is already another process's: the group, if any, is that one's.
     if (this.byPid.has(record.pid)) return [];
     const since = Date.parse(record.started);
-    return (this.members.get(record.pid) ?? [])
-      .filter((row) => !this.protectedPids.has(row.pid) && Date.parse(row.started) >= since)
-      .map(({ pid, started }) => ({ pid, started }));
+    return (this.members.get(record.pid) ?? []).filter((row) => !this.protectedPids.has(row.pid) && Date.parse(row.started) >= since);
   }
 
   /** Every process found for the records, by pid. */
@@ -322,12 +372,12 @@ export class SessionProcesses {
     if (!record) return;
     let left: ProcessRef[];
     try {
-      left = new ProcessIndex(await this.system.list(), this.system.self).leftInGroup(record);
+      left = new ProcessIndex(await this.system.list(), this.system.self).leftInGroup(record).map(({ pid, started }) => ({ pid, started }));
     } catch {
       return;
     }
     if (this.live.get(pid) !== record) return;
-    if (left.length) this.live.set(pid, { ...record, left });
+    if (left.length || record.held) this.live.set(pid, { ...record, left });
     else this.live.delete(pid);
     this.save();
   }
@@ -380,7 +430,7 @@ export class SessionProcesses {
       const rows = index.processesOf(record);
       found.set(record, rows);
       if (rows.length) {
-        const names = [...new Set(rows.map((row) => row.command.split("/").at(-1)))].join(", ");
+        const names = [...new Set(rows.map(processName))].join(", ");
         console.warn(`[nimis] Stopping ${rows.length} process(es) (${names}) left running by thread ${record.threadId}'s ${record.provider} session from an earlier Nimis.`);
       }
       for (const row of rows) targets.set(row.pid, row);
@@ -413,6 +463,26 @@ export class SessionProcesses {
       if (pids.length) byThread.set(record.threadId, [...(byThread.get(record.threadId) ?? []), ...pids]);
     }
     return byThread;
+  }
+
+  /** The commands each thread's sessions run now. Without a look at the process table while no session is recorded. */
+  async commands(): Promise<SessionCommand[]> {
+    if (!this.live.size) return [];
+    const index = new ProcessIndex(await this.system.list(), this.system.self);
+    return [...this.live.values()].flatMap((record) =>
+      index.commandsOf(record).map((rows) => ({ threadId: record.threadId, session: record.pid, orphaned: !index.running(record), rows })));
+  }
+
+  /** Records which processes of a session's commands are held now (see SessionRecord.held). False if the session has been forgotten, so they wouldn't be found again. */
+  setHeld(session: number, refs: ProcessRef[]): boolean {
+    const record = this.live.get(session);
+    if (!record) return false;
+    if (refs.length) record.held = refs;
+    else delete record.held;
+    // Its process has exited, and only the held ones kept it.
+    if (!refs.length && record.left?.length === 0) this.live.delete(session);
+    this.save();
+    return true;
   }
 
   /**
