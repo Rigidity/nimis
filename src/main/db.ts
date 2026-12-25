@@ -1082,7 +1082,7 @@ export const MIGRATIONS = [
      INSERT OR IGNORE INTO own_sessions VALUES (NEW.session_id);
    END;`,
   DASHBOARD_TABLES,
-  // An answer quoted from chat that the user says they didn't give.
+  // An answer quoted from chat that the user says they didn't give (1), or whose quote a rollback undid (2).
   `ALTER TABLE dashboard_answers ADD COLUMN taken_back INTEGER NOT NULL DEFAULT 0;`,
 ];
 
