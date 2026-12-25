@@ -50,7 +50,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 > \#\# Questions for the user
 >
-> The user answers questions on their dashboard, often much later. When you need their input, record it with ask_user, not a native question. It returns at once without an answer. Carry on with everything that doesn't depend on it. When nothing is left, say in one line what's held and end your turn. The answer arrives as a message.\
+> The user answers questions on their dashboard, often much later. When you need their input, record it with ask_user, not a native question. A question left only in your reply or a report never gets there, even if another thread reads it. ask_user returns at once without an answer. Carry on with everything that doesn't depend on it. When nothing is left, say in one line what's held and end your turn. The answer arrives as a message.\
 > Don't wait, poll, or repeat the question or its choices in chat. No answer is never a yes. Check list_dashboard before asking, and use close_item when a question no longer matters or the user answered it in chat.\
 > In Plan mode, use native questions instead.
 >
@@ -76,7 +76,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 > \#\# Questions for the user
 >
-> The user answers questions on their dashboard, often much later. When you need their input, record it with ask_user, not a native question. It returns at once without an answer. Carry on with everything that doesn't depend on it. When nothing is left, say in one line what's held and end your turn. The answer arrives as a message.\
+> The user answers questions on their dashboard, often much later. When you need their input, record it with ask_user, not a native question. A question left only in your reply or a report never gets there, even if another thread reads it. ask_user returns at once without an answer. Carry on with everything that doesn't depend on it. When nothing is left, say in one line what's held and end your turn. The answer arrives as a message.\
 > Don't wait, poll, or repeat the question or its choices in chat. No answer is never a yes. Check list_dashboard before asking, and use close_item when a question no longer matters or the user answered it in chat.\
 > In Plan mode, use native questions instead.
 >
@@ -347,7 +347,9 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 [`src/shared/questionGuidance.ts`](src/shared/questionGuidance.ts)
 
-> Put what the user needs to decide on the dashboard and keep chat for conversation. Don't ask again what a worker already has there.
+> Put what the user needs to decide on the dashboard and keep chat for conversation.\
+> Before you end a turn on a worker's report, look for decisions in it that are the user's. If their instructions settle one, tell the worker. Otherwise check list_dashboard, closed items too, and record it with ask_user, unless it's already there or the worker is stopped on it. Never leave one only in the report.\
+> Keeping the dashboard current is your job, not the user's, for your items and your workers'. Close what the user answered in chat and withdraw what no longer matters, telling the worker if it's theirs. When a release or step that a choice made for now names is near or has happened, update the item with ask_user, or have the worker that made it do so. If changing it later would be expensive, hold that step until the user chooses.
 
 ### New assistant home
 
