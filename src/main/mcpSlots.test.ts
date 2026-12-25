@@ -445,7 +445,17 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     onTestFinished(() => void vi.useRealTimers());
     const { hooks } = t.runners[0] as unknown as { hooks: RunnerHooks };
-    const s = session(t.backend, a, (command) => void hooks.note!(undefined, command));
+    const told = new Map<string | undefined, string>();
+    const s = session(t.backend, a, (command, agent) => {
+      const text = hooks.note!(agent, command);
+      if (text) told.set(agent, text);
+    });
+    /** What the main agent, or the sub-agent, is told: with its command's result if its provider could, or else with its next. */
+    const note = (agent?: string) => {
+      const text = told.get(agent) ?? hooks.note!(agent);
+      told.delete(agent);
+      return text;
+    };
     before?.(s);
     const request = async (agent = asker) => {
       const toolUseId = s.asks(agent);
@@ -454,11 +464,11 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     const { slotId } = await request();
     void t.call(b, "request_slot", { label: "cargo test" }).catch(() => {});
     await pass(0);
-    return { ...t, ...s, a, b, slotId, request, hooks };
+    return { ...t, ...s, a, b, slotId, request, hooks, note };
   }
 
   /** What `threadId`'s session reports, through its provider's own conversion. */
-  function session(backend: unknown, threadId: string, returned: (command: ReturnedCommand) => void) {
+  function session(backend: unknown, threadId: string, returned: (command: ReturnedCommand, agent?: string) => void) {
     const emit = (events: AgentEvent[]) => {
       for (const event of events) (backend as { onAgentEvent(id: string, event: AgentEvent): void }).onAgentEvent(threadId, event);
     };
@@ -470,28 +480,37 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
       threadId: agent ?? "root", item: { type: "commandExecution", id, command: "npm test", status, ...(status !== "inProgress" && { exitCode: 0, aggregatedOutput: "" }) },
     });
     if (provider === "codex") emit(codex.notification("turn/started", { threadId: "root", turn: { id: "turn" } }));
+    const started = new Map<string, number>();
+    const claudeResult = (id: string, agent?: string) => claude({ type: "user", ...parent(agent), message: { content: [{ type: "tool_result", tool_use_id: id, content: "" }] } });
     let asked = 0;
     return {
-      command: (id: string, agent?: string) => provider === "codex"
-        ? emit(codex.notification("item/started", item(id, "inProgress", agent)))
-        : claude({ type: "assistant", ...parent(agent), message: { content: [{ type: "tool_use", id, name: "Bash", input: { command: "npm test" } }] } }),
-      result: (id: string, agent?: string) => provider === "codex"
-        ? emit(codex.notification("item/completed", item(id, "completed", agent)))
-        : claude({ type: "user", ...parent(agent), message: { content: [{ type: "tool_result", tool_use_id: id, content: "" }] } }),
+      command(id: string, agent?: string) {
+        started.set(id, Date.now());
+        if (provider === "codex") return emit(codex.notification("item/started", item(id, "inProgress", agent)));
+        claude({ type: "assistant", ...parent(agent), message: { content: [{ type: "tool_use", id, name: "Bash", input: { command: "npm test" } }] } });
+      },
+      /** The command ended. Claude Code's hook says so first, with how long it ran: `ms`, or since it was called. */
+      result(id: string, agent?: string, ms = Date.now() - started.get(id)!) {
+        if (provider === "codex") return emit(codex.notification("item/completed", item(id, "completed", agent)));
+        returned({ id, background: false, ms }, agent);
+        claudeResult(id, agent);
+      },
+      /** The command was denied, which Claude Code's hook doesn't tell of. */
+      denied: (id: string) => provider === "codex" ? emit(codex.notification("item/completed", item(id, "declined"))) : claudeResult(id),
       /**
        * The command goes on in the background: Claude Code's call returns, after its hook, and Codex's stays
        * open. Codex lists any command still running, as its terminals do (see BackgroundTerminals).
        */
-      background(id: string) {
+      background(id: string, agent?: string) {
         if (provider === "codex") return emit([{ type: "record", event: { kind: "task", change: "started", type: "command", taskId: `codex-${id}`, toolId: id, commandCwd: "/", background: true, ambient: false, description: "npm test" } }]);
         system({ subtype: "task_started", task_id: `task-${id}`, tool_use_id: id, description: "npm test", task_type: "local_bash", is_backgrounded: true });
-        returned({ id, background: true });
-        this.result(id);
+        returned({ id, background: true }, agent);
+        claudeResult(id, agent);
       },
       /** The command's process ends. Codex says so in its result, before its terminals notice. */
-      backgroundEnds(id: string) {
+      backgroundEnds(id: string, status = "completed") {
         if (provider === "codex") return this.result(id);
-        system({ subtype: "task_updated", task_id: `task-${id}`, patch: { status: "completed", end_time: Date.now() } });
+        system({ subtype: "task_updated", task_id: `task-${id}`, patch: { status, end_time: Date.now() } });
       },
       backgroundEndReported(id: string) {
         if (provider === "codex") return emit([{ type: "record", event: { kind: "task", change: "ended", type: "command", taskId: `codex-${id}`, toolId: id, commandCwd: "/", reason: "terminal_closed" } }]);
@@ -572,7 +591,7 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     t.backgroundEnds("build");
     expect(t.held()).toEqual([t.b]);
     t.backgroundEndReported("build");
-    expect(t.hooks.note!()).toMatch(/was freed because its run ended/);
+    expect(t.note()).toMatch(/was freed because its run ended/);
     expect(t.backend.slots.wasFreed(t.a, t.slotId)).toBe(true);
     expect(t.held()).toEqual([t.b]);
   });
@@ -615,8 +634,31 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, allow);
     await asked;
     await pass(0);
-    t.result("status");
+    if (allow) t.result("status", undefined, 40);
+    else t.denied("status");
     expect(t.held()).toEqual([t.a]);
+  });
+
+  it("isn't over while a server started after getting the slot goes on", async () => {
+    const t = await holding();
+    t.command("server");
+    t.background("server");
+    t.command("build");
+    await pass(SLOT_RUN_MS);
+    t.result("build");
+    expect(t.held()).toEqual([t.a]);
+    expect(await t.call(t.a, "release_slot", { slotId: t.slotId })).toBe("Released.");
+    expect(t.held()).toEqual([t.b]);
+  });
+
+  it.each(["failed", "killed", undefined])("is over when it ends in the background, however that's reported (%s)", async (status) => {
+    const t = await holding();
+    t.command("build");
+    t.background("build");
+    await pass(SLOT_RUN_MS);
+    if (status) t.backgroundEnds("build", status);
+    else t.backgroundEndReported("build");
+    expect(t.held()).toEqual([t.b]);
   });
 
   it("isn't over when another server's tool returns quickly, or one of nimis's own takes long", async () => {
@@ -630,6 +672,21 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     }
   });
 
+  it.each(["Monitor", "mcp__xcode__build"])("goes on as a task after its call returned (%s)", async (name) => {
+    const t = await holding();
+    const record = (event: Extract<AgentEvent, { type: "record" }>["event"]) => t.backend["onAgentEvent"](t.a, { type: "record", event });
+    record({ kind: "reply", blocks: [{ type: "tool", id: "call", name, input: {} }] });
+    const type = name === "Monitor" ? "command" : undefined;
+    record({ kind: "task", change: "started", type, taskId: "task", toolId: "call", background: true, ambient: false, description: name });
+    record({ kind: "tool-results", results: [{ toolId: "call", text: "", isError: false }] });
+    t.command("other");
+    await pass(SLOT_RUN_MS);
+    t.result("other");
+    expect(t.held()).toEqual([t.a]);
+    record({ kind: "task", change: "ended", type, taskId: "task", toolId: "call", reason: "completed" });
+    expect(t.held()).toEqual([t.b]);
+  });
+
   it("is over when the turn is stopped", async () => {
     const t = await holding();
     t.command("build");
@@ -637,18 +694,20 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     await t.backend.interruptThread(t.a);
     await pass(0);
     expect(t.held()).toEqual([t.b]);
-    expect(t.hooks.note!()).toBeUndefined();
+    expect(t.note()).toBeUndefined();
   });
 
   it("leaves nothing to tell the next session", async () => {
     const t = await holding();
+    // In the background, as Claude is told of any other with its result.
     t.command("build");
+    t.background("build");
     await pass(SLOT_RUN_MS);
-    t.result("build");
+    t.backgroundEnds("build");
     vi.useRealTimers();
     await t.backend.interruptThread(t.a);
     await t.backend.settleThread(t.a);
-    expect(t.hooks.note!()).toBeUndefined();
+    expect(t.note()).toBeUndefined();
   });
 
   it("has its agent told once, and not after it got another slot", async () => {
@@ -658,17 +717,21 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
       await pass(SLOT_RUN_MS);
       t.result(id);
     };
-    expect(t.hooks.note!()).toBeUndefined();
+    expect(t.note()).toBeUndefined();
     await run("build");
-    expect(t.hooks.note!("sub")).toBeUndefined();
-    expect(t.hooks.note!()).toBe(`From Nimis: Build slot ${t.slotId} was freed because its run ended. Request another with request_slot before the next heavy build or test.`);
-    expect(t.hooks.note!()).toBeUndefined();
+    expect(t.note("sub")).toBeUndefined();
+    expect(t.note()).toBe(`From Nimis: Build slot ${t.slotId} was freed because its run ended. Request another with request_slot before the next heavy build or test.`);
+    expect(t.note()).toBeUndefined();
 
     t.backend.slots.releaseHeld(t.b);
     await t.request();
-    await run("again");
+    t.command("again");
+    t.background("again");
+    await pass(SLOT_RUN_MS);
+    t.backgroundEnds("again");
+    expect(t.held()).toEqual([]);
     await t.request();
-    expect(t.hooks.note!()).toBeUndefined();
+    expect(t.note()).toBeUndefined();
   });
 
   it("has the sub-agent that asked told if its provider can, or else the main agent", async () => {
@@ -676,8 +739,20 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     t.command("build", "sub");
     await pass(SLOT_RUN_MS);
     t.result("build", "sub");
-    const told = [t.hooks.note!("other"), t.hooks.note!(), t.hooks.note!("sub")].map(Boolean);
+    const told = [t.note("other"), t.note(), t.note("sub")].map(Boolean);
     expect(told).toEqual(provider === "codex" ? [false, true, false] : [false, false, true]);
+  });
+
+  it("has the main agent told once the sub-agent that asked is done", async () => {
+    const t = await holding({ before: (s) => s.agent("sub"), asker: "sub" });
+    t.command("build", "sub");
+    if (provider === "claude") t.background("build", "sub");
+    await pass(SLOT_RUN_MS);
+    if (provider === "claude") t.backgroundEnds("build");
+    else t.result("build", "sub");
+    const task = [...t.backend["tasksOf"](t.a)].find(([, { subagent }]) => subagent)![0];
+    t.backend["onAgentEvent"](t.a, { type: "record", event: { kind: "task", change: "ended", taskId: task, reason: "completed" } });
+    expect(t.note()).toMatch(/was freed because its run ended/);
   });
 });
 
@@ -711,8 +786,21 @@ describe("telling an agent about its slot", () => {
     expect(t.held()).toEqual([a]);
   });
 
+  it("doesn't count a command that was denied without asking, however long it was queued", async () => {
+    let now = Date.now();
+    const t = await setUp({ now: () => now });
+    await t.backend.updateSettings({ buildSlots: 2 });
+    const a = await t.thread("one");
+    expect(JSON.parse(await t.call(a, "request_slot", { label: "npm test" })).note).toBe(slotGrantedNote(2));
+    feedSdk(t.backend, a, { type: "assistant", uuid: "u", session_id: "s", message: { content: [{ type: "tool_use", id: "denied", name: "Bash", input: { command: "rm -r x" } }] } });
+    now += SLOT_RUN_MS * 2;
+    feedSdk(t.backend, a, { type: "user", uuid: "r", session_id: "s", message: { content: [{ type: "tool_result", tool_use_id: "denied", content: "", is_error: true }] } });
+    expect(t.held()).toEqual([a]);
+  });
+
   it("keeps the slot while a command moved to the background midway may run, whatever Claude Code reports", async () => {
-    // Claude Code 0.3.354 sent no task events for one moved seven seconds in, only the hook's word for it.
+    // Claude Code 0.3.354 sent no task events for one the user moved seven seconds in, only the hook's word
+    // for it. It did for one that reached its timeout.
     for (const reported of [false, true]) {
       let now = Date.now();
       const t = await setUp({ now: () => now });

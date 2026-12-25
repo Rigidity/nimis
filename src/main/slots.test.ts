@@ -366,6 +366,19 @@ describe("a thread whose run ended", () => {
     expect(t.order()).toEqual(["d", "c"]);
   });
 
+  it("goes ahead once, even if its turn ended before the run did", async () => {
+    const t = await ended();
+    void t.ask("a", { interactive: true });
+    t.queue.releaseHeld("b");
+    await t.settle();
+    expect(t.granted).toEqual(["a", "b", "a"]);
+    void t.ask("d", { interactive: true });
+    t.queue.releaseHeld("a");
+    void t.ask("a", { interactive: true });
+    t.clock.now += 1;
+    expect(t.order()).toEqual(["d", "a"]);
+  });
+
   it("can't keep passing slots to another ahead of the rest", async () => {
     const t = setUp();
     for (const id of ["a", "b", "c"]) void t.ask(id, { interactive: true });

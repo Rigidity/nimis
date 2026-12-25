@@ -6771,7 +6771,7 @@ export class Backend {
     const thread = this.mustThread(threadId);
     const interactive = thread.parentId === null || this.userMessagesInTurn(threadId).length > 0;
     const answer = await this.slots.request(threadId, { label, resource, interactive }, signal);
-    if (answer.granted) this.slotRuns.granted(threadId, this.tasksOf(threadId), toolUseId);
+    if (answer.granted) this.slotRuns.granted(threadId, this.tasksOf(threadId), thread.provider === "claude", toolUseId);
     return answer;
   }
 

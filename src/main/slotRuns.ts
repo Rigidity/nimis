@@ -4,12 +4,12 @@
 // is. So the run is any command the slot's agent starts once it has it that lasts SLOT_RUN_MS: shorter ones,
 // such as git status, don't use it up.
 //
-// What it can't see keeps the slot until it's released or the turn ends: a command detached with & or
-// nohup, one a sub-agent runs on its parent's slot, and one moved to the background that Claude Code never
-// says has ended.
+// It can't see a command detached with & or nohup, or one a sub-agent runs on its parent's slot. The slot
+// then lasts until it's released, the turn ends, or another command of its agent's lasts that long, which may
+// be while the unseen one still runs. Nor does Claude Code say when a command the user moved to the
+// background has ended, which keeps the slot until it's released or the turn ends.
 
 import { NIMIS_NOTE } from "@shared/watchNote";
-import type { TaskType } from "@shared/types";
 import type { AgentRecord } from "./runner";
 import { slotFreedNote } from "./slots";
 
@@ -21,10 +21,12 @@ export const SLOT_RUN_MS = 5_000;
 
 /** The tools that run commands, or may: another server's could be building. */
 const RUNS_COMMANDS = /^(Bash|PowerShell|Monitor)$|^mcp__(?!nimis(-browser)?__)/;
+/** Of those, the ones whose result, or Claude Code's hook, says whether the command goes on. Codex's are named Bash too. */
+export const SHELL = /^(Bash|PowerShell)$/;
 const REQUEST_SLOT = "mcp__nimis__request_slot";
 
 /** What it needs of the backend's tasks: those running, by id. */
-type Tasks = ReadonlyMap<string, { subagent: boolean; type?: TaskType; toolUseId?: string; backgrounded: boolean }>;
+type Tasks = ReadonlyMap<string, { subagent: boolean; toolUseId?: string; backgrounded: boolean }>;
 
 /** A command's call that returned, as Claude Code's hook tells it. */
 export interface ReturnedCommand {
@@ -38,10 +40,12 @@ export interface ReturnedCommand {
 interface Holder {
   /** The sub-agent that asked for the slot (its own call's id), or undefined for the main agent. */
   agent: string | undefined;
+  /** Whether its session tells `returned` of each shell command that ran, as Claude Code's does. */
+  hooked: boolean;
   /** The tasks already running when it got the slot. */
   before: ReadonlySet<string>;
   /** The commands it started since that still run, by call. */
-  running: Map<string, { since: number; background: boolean }>;
+  running: Map<string, { since: number; shell: boolean; background: boolean }>;
   /** Whether one that ended lasted long enough to be what the slot was for. */
   used: boolean;
 }
@@ -56,8 +60,8 @@ export class SlotRuns {
   constructor(private readonly now: () => number) {}
 
   /** The thread got a slot, which the tool call `toolUseId` asked for. */
-  granted(threadId: string, tasks: Tasks, toolUseId?: string): void {
-    this.holders.set(threadId, { agent: this.asking.get(toolUseId ?? ""), before: new Set(tasks.keys()), running: new Map(), used: false });
+  granted(threadId: string, tasks: Tasks, hooked: boolean, toolUseId?: string): void {
+    this.holders.set(threadId, { agent: this.asking.get(toolUseId ?? ""), hooked, before: new Set(tasks.keys()), running: new Map(), used: false });
     this.notes.delete(threadId);
   }
 
@@ -77,11 +81,17 @@ export class SlotRuns {
     const holder = this.holders.get(threadId);
     if (!holder) return false;
     if (record.kind === "reply" && record.agent === holder.agent) {
-      for (const b of record.blocks) if (b.type === "tool" && RUNS_COMMANDS.test(b.name)) holder.running.set(b.id, { since: this.now(), background: false });
+      for (const b of record.blocks) if (b.type === "tool" && RUNS_COMMANDS.test(b.name)) holder.running.set(b.id, { since: this.now(), shell: SHELL.test(b.name), background: false });
     } else if (record.kind === "tool-results") {
-      // Another server's call goes on as a task. A command doesn't, unless the hook said so (see returned).
-      const tasked = new Set([...tasks.values()].flatMap((t) => (t.backgrounded && t.type !== "command" && t.toolUseId ? [t.toolUseId] : [])));
-      for (const { toolId } of record.results) if (!holder.running.get(toolId)?.background && !tasked.has(toolId)) this.end(holder, toolId);
+      // A Monitor's or another server's call may go on as a task. For a shell command the tasks don't tell:
+      // Codex still lists one there when its result says it ended. Claude Code's hook does (see returned).
+      const tasked = new Set([...tasks.values()].flatMap((t) => (t.backgrounded && t.toolUseId ? [t.toolUseId] : [])));
+      for (const { toolId } of record.results) {
+        const command = holder.running.get(toolId);
+        if (!command || (command.shell ? command.background : tasked.has(toolId))) continue;
+        // One the hook didn't tell of never ran: it was denied, say.
+        this.end(holder, toolId, command.shell && holder.hooked ? 0 : undefined);
+      }
     } else if (record.kind === "task" && (record.change === "ended" || (record.change === "updated" && ["completed", "failed", "stopped"].includes(record.status ?? "")))) {
       // Claude Code's update doesn't name the call.
       this.end(holder, record.toolId ?? tasks.get(record.taskId)?.toolUseId);

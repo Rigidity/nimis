@@ -1,6 +1,7 @@
 // Slots for heavy builds and tests, so threads on one machine take turns rather than all compiling
 // at once. A thread asks for one with the request_slot tool before a heavy command, and nimis frees it when
-// that command ends (see slotRuns.ts); nimis never runs the command itself. Opt-in: off until Settings.buildSlots is set.
+// that command ends (see slotRuns.ts); nimis never runs the command itself. Opt-in: off until
+// Settings.buildSlots is set.
 //
 // A thread that isn't given one soon carries on with other work. It keeps its place in line, but only
 // a thread whose call is waiting gets a slot, so none sits idle: the others are skipped until they ask.
@@ -254,8 +255,8 @@ export class SlotQueue {
 
   /**
    * The waiting requests in the order they're granted: those moved to the front first (latest
-   * moved first), then those returning, then interactive ones and any that have waited SLOT_AGING_MS, then the rest; oldest
-   * first within each. One whose thread isn't asking keeps its place but isn't granted.
+   * moved first), then those returning, then interactive ones and any that have waited SLOT_AGING_MS,
+   * then the rest; oldest first within each. One whose thread isn't asking keeps its place but isn't granted.
    */
   private ordered(): Waiter[] {
     const now = this.now();

@@ -2050,6 +2050,23 @@ describe("a Codex thread in the backend", () => {
     await runner.stop();
   });
 
+  it("asks what to tell the agent only once nimis has the command's end", async () => {
+    let ended = false;
+    const { server, runner, events } = setup({ note: () => (ended = events.some((e) => e.type === "record" && e.event.kind === "tool-results")) ? "Slot freed." : undefined });
+    server.handle("turn/start", () => ({ turn: { id: "turn-a" } }));
+    runner.send({ text: "hi", images: [] }, "m1");
+    await waitFor(() => server.count("turn/start") === 1, "the turn");
+    const threadId = "codex-thread";
+    server.notify("turn/started", { threadId, turn: { id: "turn-a" } });
+    for (const [method, status] of [["item/started", "inProgress"], ["item/completed", "completed"]]) {
+      server.notify(method, { threadId, turnId: "turn-a", item: { type: "commandExecution", id: "c1", command: "npm test", status, exitCode: 0 } });
+    }
+    await tick();
+    expect(ended).toBe(true);
+    expect(server.count("thread/inject_items")).toBe(1);
+    await runner.stop();
+  });
+
   it("steers only explicit user denial reasons into the requesting turn without holding up declines", async () => {
     const server = new FakeCodexServer();
     server.handle("turn/start", () => ({ turn: { id: "turn-a" } }));
