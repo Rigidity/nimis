@@ -49,6 +49,7 @@ import {
   timelineRows,
   type AgentApproval,
   agentChain,
+  type Gaps,
   buildTimeline,
   dayStarts,
   compactedLabel,
@@ -387,6 +388,7 @@ export const Timeline = memo(function Timeline({
   agent,
   loaded,
   missing,
+  gaps,
   onRetry,
   events,
   approvals,
@@ -433,6 +435,8 @@ export const Timeline = memo(function Timeline({
   loaded: boolean;
   /** Why its earlier messages couldn't be loaded, and how to try again (undefined while it does). */
   missing?: string | null;
+  /** Where messages may be missing further on, which onRetry gets too. */
+  gaps?: Gaps | null;
   onRetry?: () => void;
   /** Shows an error from a sub-agent control. */
   onError: (err: unknown) => void;
@@ -478,7 +482,7 @@ export const Timeline = memo(function Timeline({
   const assistantId = useLocalMemoryOwner(remote ? undefined : homeId);
   // Derived once per change of events or approvals, not on every streamed chunk.
   const { timeline, lastSetupKey, turnStart, turnStartSeq } = useMemo(() => {
-    const timeline = buildTimeline(events, liveTasks);
+    const timeline = buildTimeline(events, liveTasks, gaps?.after);
     const turnStart = currentTurnStart(timeline.items);
     return {
       timeline,
@@ -486,7 +490,7 @@ export const Timeline = memo(function Timeline({
       turnStart,
       turnStartSeq: turnStart < 0 ? -1 : Number.parseInt(timeline.items[turnStart].key, 10),
     };
-  }, [events, liveTasks]);
+  }, [events, liveTasks, gaps]);
   // Each reply a fork can start from shows Fork under its last block.
   const forkAnchors = useMemo(() => anchorsFor(timeline.items, forkSeqs), [timeline, forkSeqs]);
   const rollbackAnchors = useMemo(() => anchorsFor(timeline.items, rollbackSeqs), [timeline, rollbackSeqs]);
@@ -533,6 +537,8 @@ export const Timeline = memo(function Timeline({
       agent,
       onError,
       loadOutput,
+      gapReason: gaps?.reason ?? "",
+      onRetry,
       timeline,
       collapseToolCalls,
       intermediateText,
@@ -565,7 +571,7 @@ export const Timeline = memo(function Timeline({
       onOpenThread,
       onOpenLocal,
     };
-  }, [events, assistantId, remote, collapseToolCalls, intermediateText, toolOverrides, revealed, threadId, agent, onError, loadOutput, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, rollbackAnchors, undone, undoSeq, onRollBack, turns, onOpenTurn, onDraftReply, onReply, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
+  }, [events, gaps, onRetry, assistantId, remote, collapseToolCalls, intermediateText, toolOverrides, revealed, threadId, agent, onError, loadOutput, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, rollbackAnchors, undone, undoSeq, onRollBack, turns, onOpenTurn, onDraftReply, onReply, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
 
   // The first row mounted. Opening a long thread used to build every message and tool call in it at
   // once, freezing the window for a second or more; only the latest rows go in at first, and the
@@ -771,6 +777,9 @@ type Ctx = {
   agent: string;
   onError: (err: unknown) => void;
   loadOutput: LoadOutput | undefined;
+  /** Why messages may be missing where a "gap" row says so, and how to try again (undefined while it does). */
+  gapReason: string;
+  onRetry?: () => void;
   timeline: TimelineData;
   collapseToolCalls: Settings["collapseToolCalls"];
   intermediateText: Settings["intermediateText"];
@@ -992,6 +1001,8 @@ const ItemList = memo(function ItemList({
         return <div key={item.key} className="text-sm whitespace-pre-wrap text-muted-foreground wrap-anywhere">
           {item.text}
         </div>;
+      case "gap":
+        return <LoadFailure key={item.key} text={`Some messages may be missing here. ${ctx.gapReason}`} retry={ctx.onRetry} />;
       case "setup":
         return <SetupCard key={item.key} at={item.at} lines={item.lines} failed={item.failed} active={settingUp && item.key === lastSetupKey} />;
       case "linked":

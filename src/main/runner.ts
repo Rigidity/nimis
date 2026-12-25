@@ -281,13 +281,18 @@ export type TranscriptReader = (thread: Pick<Thread, "provider" | "sessionId" | 
 
 export const QUESTION_INSTRUCTIONS = "Use native questions for blocking input.";
 
+/** Every session's way to add to the user's dashboard. The tools say the rest. */
+export const DASHBOARD_NOTES = "The user's dashboard is the Nimis page listing their threads and ready PRs. When a PR is ready for them, describe it there with mark_ready. If you come across other work worth their time, use suggest_work.";
+/** The page lists a finished thread's reply, but not an assistant's, which is conversation. */
+export const ASSISTANT_RESULTS = "Your replies aren't on the dashboard. When a result is too long for a short reply, put it there with share_outcome and sum it up here.";
+
 /**
  * What nimis tells a session on top of its agent's own instructions: how the assistant works (see
  * ASSISTANT_INSTRUCTIONS), and where a fork works now (see forkPrompt).
  */
 export function sessionPrompt(thread: Pick<Thread, "cwd" | "branch" | "forkedFrom" | "assistant"> & { assistantInstructions?: string }): string {
-  const parts = [QUESTION_INSTRUCTIONS, ...(thread.assistant ? [thread.assistantInstructions ?? ASSISTANT_INSTRUCTIONS] : []), ...(thread.forkedFrom ? [forkPrompt(thread, thread.forkedFrom)] : [])];
-  return parts.join("\n\n");
+  const parts = [QUESTION_INSTRUCTIONS, DASHBOARD_NOTES, ...(thread.assistant ? [thread.assistantInstructions ?? ASSISTANT_INSTRUCTIONS, ASSISTANT_RESULTS] : []), ...(thread.forkedFrom ? [forkPrompt(thread, thread.forkedFrom)] : [])];
+  return parts.filter(Boolean).join("\n\n");
 }
 
 export function forkPrompt(thread: Pick<Thread, "cwd" | "branch">, origin: ForkOrigin): string {

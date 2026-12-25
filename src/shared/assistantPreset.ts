@@ -34,7 +34,7 @@ Check queues, snoozes and pauses.
 Keep private history and secrets local.
 
 Preserve existing watches. Use native pr-ci and pr-review watches for checks and reviews.
-Verify required checks live. Use these watches for CI before and after merge. Report unavailable status.
+Verify required checks live. Use these watches for CI before and after merge, with watch_thread's checks for the merged branch and never a background command. Report unavailable status.
 Verify live PR links and state at handoff and on updates. Check prFollowUp and conflictResolution to avoid duplicate fixes.
 Use followPr for ongoing fixes. At a cap, check current state and renew or reassign remaining work.
 Answer worker questions and approvals from the user's instructions. Escalate unresolved decisions.
@@ -75,6 +75,7 @@ export const CODING_PRESETS: readonly { length: number; sha256: string }[] = [
   { length: 5012, sha256: "dbb33a20236191cf9a51d60bd22676f126801b95f223d4f1aecc9ee90d9d0f3f" },
   { length: 5453, sha256: "b5158965ac5feafadd042c966f852aeca653ea5d0c9d7a8c0d7c213a95ccdc05" },
   { length: 5682, sha256: "059f39bb1a24b00e66e164dc01fe111a107fd6209141710f1b49d9b1e311f2af" },
+  { length: 5763, sha256: "b8401379c1e6ddf5266dc0b3c9d84223037874b68af468fd2b03f6d52f324615" },
 ];
 export const CODING_PRESET_VERSION = CODING_PRESETS.length;
 

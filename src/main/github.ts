@@ -33,6 +33,20 @@ export interface GitHubQuery {
   numbers: number[];
   /** Branches whose PRs to find. */
   heads: string[];
+  /** Commits whose checks to read, as git names them: "refs/heads/main" or a SHA. */
+  commits?: string[];
+}
+
+/** A commit's checks, without runs a newer one replaced. */
+export interface CommitChecks {
+  oid: string;
+  checks: ChecksState | null;
+  /** The names of the checks that failed, and of those that were cancelled, which GitHub counts as failed too. */
+  failed: string[];
+  cancelled: string[];
+  running: number;
+  /** Set when GitHub lists more checks than were read. */
+  more?: true;
 }
 
 export interface GitHubAnswer {
@@ -47,6 +61,8 @@ export interface GitHubAnswer {
   missing?: number[];
   /** The PRs opened from each branch in `heads`, newest first: only ones from the repository itself or the gh user's fork. */
   heads: Record<string, GitHubItem[]>;
+  /** By the name asked for: null when there's no such commit, and left out when GitHub failed to read it. */
+  commits?: Record<string, CommitChecks | null>;
 }
 
 import type { FileChange, ReviewList, ReviewFile } from "@shared/types";
@@ -199,18 +215,19 @@ export class GitHubAsker {
   }
 
   /** What GitHub says about a repository, or null if it couldn't be asked (or was left alone). Never rejects. */
-  async ask(repo: string, cwd: string, numbers: number[], heads: string[]): Promise<GitHubAnswer | null> {
+  async ask(repo: string, cwd: string, numbers: number[], heads: string[], commits: string[] = []): Promise<GitHubAnswer | null> {
     const key = repo.toLowerCase();
     const retry = this.retry.get(key);
     if (this.unavailable || this.abort.signal.aborted || (retry && this.now() < retry.until)) return null;
     try {
       const answer: GitHubAnswer = { items: {}, heads: {} };
-      const [n, h] = [[...numbers], [...heads]];
-      while (n.length || h.length) {
-        const part = await this.github.query({ repo, numbers: n.splice(0, MAX_NUMBERS), heads: h.splice(0, MAX_HEADS) }, cwd, this.abort.signal);
+      const [n, h, c] = [[...numbers], [...heads], [...commits]];
+      while (n.length || h.length || c.length) {
+        const part = await this.github.query({ repo, numbers: n.splice(0, MAX_NUMBERS), heads: h.splice(0, MAX_HEADS), ...(c.length && { commits: c.splice(0, MAX_HEADS) }) }, cwd, this.abort.signal);
         Object.assign(answer.items, part.items);
         if (part.missing) answer.missing = [...(answer.missing ?? []), ...part.missing];
         Object.assign(answer.heads, part.heads);
+        if (part.commits) answer.commits = { ...answer.commits, ...part.commits };
         if (part.rateLimit) this.noteQuota(part.rateLimit);
       }
       this.retry.delete(key);
@@ -333,6 +350,11 @@ export function buildQuery(q: GitHubQuery): { query: string; variables: Record<s
     params.push(`$h${i}: String!`);
     fields.push(`h${i}: pullRequests(headRefName: $h${i}, first: ${PRS_PER_HEAD}, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { ${PR_FIELDS} } }`);
   });
+  q.commits?.forEach((commit, i) => {
+    variables[`c${i}`] = commit;
+    params.push(`$c${i}: String!`);
+    fields.push(`c${i}: object(expression: $c${i}) { ... on Commit { oid ${CHECK_ROLLUP_FIELDS} } }`);
+  });
   // rateLimit costs nothing extra; it says how much of the hourly limit is left (see GitHubAsker.lowOnQuota).
   return { query: `query(${params.join(", ")}) { rateLimit { remaining resetAt } viewer { login } repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`, variables };
 }
@@ -415,6 +437,9 @@ function currentChecks(nodes: Node[]): Node[] {
 const isPassed = (node: Node) =>
   node.__typename === "StatusContext" ? node.state === "SUCCESS" : ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(String(node.conclusion));
 
+/** Whether there are more than were read. */
+const hasMore = (connection: unknown) => (connection as { pageInfo?: { hasNextPage?: unknown } } | undefined)?.pageInfo?.hasNextPage === true;
+
 /** A commit's checks, from the CHECK_ROLLUP_FIELDS of a GraphQL answer. */
 function checksFrom(commit: Node | null): Pick<PrStatus, "checks" | "failed" | "running"> {
   const rollup = (commit?.statusCheckRollup ?? null) as Node | null;
@@ -426,11 +451,20 @@ function checksFrom(commit: Node | null): Pick<PrStatus, "checks" | "failed" | "
   // GitHub's state counts replaced runs too, so work it out again without them. If there are more
   // checks than were read, one of those may have failed: then only GitHub's state can be trusted to not pass.
   if (current.length < all.length) {
-    const more = (rollup?.contexts as { pageInfo?: { hasNextPage?: unknown } }).pageInfo?.hasNextPage === true;
     const state = running ? "pending" : failed.length ? "failing" : current.every(isPassed) ? "passing" : "pending";
-    if (state !== "passing" || !more) checks = state;
+    if (state !== "passing" || !hasMore(rollup?.contexts)) checks = state;
   }
   return { checks, failed, running };
+}
+
+function commitChecks(node: Node): CommitChecks | null {
+  const oid = text(node.oid);
+  if (!oid) return null;
+  const { checks, running } = checksFrom(node);
+  const contexts = (node.statusCheckRollup as Node | null)?.contexts;
+  const current = currentChecks(nodesOf(contexts));
+  const names = (cancelled: boolean) => current.flatMap((c) => ((c.conclusion === "CANCELLED") === cancelled && failedCheck(c)?.name) || []);
+  return { oid, checks, failed: names(false), cancelled: names(true), running, ...(hasMore(contexts) && { more: true }) };
 }
 
 /** A PR's checks and reviews from the PR_STATUS_FIELDS of a GraphQL answer. */
@@ -502,6 +536,11 @@ export function parseAnswer(q: GitHubQuery, output: string): GitHubAnswer {
       const item = typeof owner === "string" && owners.has(owner.toLowerCase()) ? itemFrom({ ...node, __typename: "PullRequest" }) : null;
       return item ? [item] : [];
     });
+  });
+  q.commits?.forEach((commit, i) => {
+    if (body.errors?.some((e) => Array.isArray(e.path) && e.path[1] === `c${i}`)) return;
+    const node = repository[`c${i}`];
+    (answer.commits ??= {})[commit] = node ? commitChecks(node) : null;
   });
   return answer;
 }

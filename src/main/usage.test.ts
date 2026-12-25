@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { PlanUsage } from "@shared/types";
+import { type PlanUsage, usageStopFor } from "@shared/types";
 import { claudeRecord, rateLimitWindows } from "./claude/events";
 import { applyPlanUsage, calibrate, claudeReadAgainst, estimateShares, turnCost as neutralTurnCost, withoutReadings } from "./usage";
 
@@ -68,20 +68,124 @@ describe("applyRateLimitInfo", () => {
       ]);
     });
 
-    it("keeps the past two hours of them", () => {
+    it("keeps them for as long as the window, and only the ends of a steady stretch", () => {
       let usage = report(null, 0.2, start);
-      usage = report(usage, 0.21, start + hour);
-      usage = report(usage, 0.22, start + 2 * hour + 1);
-      expect(readingsOf(usage)).toEqual([
-        { at: start + hour, utilization: 0.21 },
-        { at: start + 2 * hour + 1, utilization: 0.22 },
-      ]);
+      for (let m = 5; m <= 300; m += 5) usage = report(usage, 0.2, start + m * minute);
+      expect(readingsOf(usage)).toEqual([{ at: start, utilization: 0.2 }, { at: start + 5 * hour, utilization: 0.2 }]);
+      usage = report(usage, 0.3, start + 6 * hour);
+      const week = 7 * 24 * hour;
+      usage = report(usage, 0.4, start + week + hour, resetsAt + 30 * 24 * 3600);
+      expect(readingsOf(usage)).not.toContainEqual({ at: start, utilization: 0.2 });
+      expect(readingsOf(usage)).toContainEqual({ at: start + 5 * hour, utilization: 0.2 });
+      let short: PlanUsage | null = null;
+      for (let h = 0; h <= 6; h++) short = applyRateLimitInfo(short, { unifiedWindows: { five_hour: { utilization: 0.1 + h / 100, resetsAt } } }, start + h * hour);
+      expect(readingsOf(short!)![0]).toEqual({ at: start + hour, utilization: 0.11 });
     });
 
-    it("starts again when the window resets or its usage falls", () => {
-      const usage = report(report(null, 0.2, start), 0.25, start + 10 * minute);
-      expect(readingsOf(report(usage, 0.01, start + 20 * minute, resetsAt + 7 * 24 * 3600))).toEqual([{ at: start + 20 * minute, utilization: 0.01 }]);
-      expect(readingsOf(report(usage, 0.1, start + 20 * minute))).toEqual([{ at: start + 20 * minute, utilization: 0.1 }]);
+    it("keeps them through reports that differ by a point", () => {
+      let usage = report(null, 0.2, start);
+      const reports = [0.21, 0.2, 0.21, 0.2, 0.22, 0.21];
+      reports.forEach((u, i) => (usage = report(usage, u, start + (i + 1) * minute)));
+      expect(readingsOf(usage)).toEqual([
+        { at: start, utilization: 0.2 },
+        { at: start + minute, utilization: 0.21 },
+        { at: start + 4 * minute, utilization: 0.21 },
+        { at: start + 5 * minute, utilization: 0.22 },
+        { at: start + 6 * minute, utilization: 0.22 },
+      ]);
+      // What's shown, and the usage stop, still go by the report itself.
+      expect(usage.windows[0]).toMatchObject({ utilization: 0.21 });
+      expect(usage.windows[0]).not.toHaveProperty("startedAt");
+    });
+
+    it("notes an early reset, when usage goes back to nothing with the same reset time, and keeps what came before", () => {
+      const at = start + 10 * minute;
+      let usage = report(report(null, 0.7, start), 0, at);
+      expect(usage.windows[0]).toMatchObject({ startedAt: at, readings: [{ at: start, utilization: 0.7 }, { at, utilization: 0 }] });
+      // It lasts for the rest of the period, wobbles and all, then goes at the scheduled reset.
+      for (const [i, u] of [0.02, 0.01, 0.03].entries()) usage = report(usage, u, at + (i + 1) * hour);
+      expect(usage.windows[0].startedAt).toBe(at);
+      const next = report(usage, 0.01, resetsAt * 1000 + hour, resetsAt + 7 * 24 * 3600);
+      expect(next.windows[0]).not.toHaveProperty("startedAt");
+      expect(readingsOf(next)!.slice(-3)).toEqual([{ at: at + 3 * hour, utilization: 0.03 }, { at: resetsAt * 1000, utilization: 0 }, { at: resetsAt * 1000 + hour, utilization: 0.01 }]);
+      // Usage already creeping up when the reset is first seen.
+      expect(readingsOf(report(report(null, 0.7, start), 0.02, at))).toEqual([{ at: start, utilization: 0.7 }, { at, utilization: 0 }, { at, utilization: 0.02 }]);
+    });
+
+    it("marks a scheduled reset even when more is used by the next report than before it", () => {
+      const usage = report(report(null, 0.1, start), 0.3, resetsAt * 1000 + 24 * hour, resetsAt + 7 * 24 * 3600);
+      expect(readingsOf(usage)).toEqual([{ at: start, utilization: 0.1 }, { at: resetsAt * 1000, utilization: 0 }, { at: resetsAt * 1000 + 24 * hour, utilization: 0.3 }]);
+    });
+
+    it("marks a reset that comes early with a new reset time, without an early start", () => {
+      const at = start + 10 * minute;
+      const usage = report(report(null, 0.2, start), 0, at, resetsAt + 3 * 24 * 3600);
+      expect(readingsOf(usage)).toEqual([{ at: start, utilization: 0.2 }, { at, utilization: 0 }]);
+      expect(usage.windows[0]).not.toHaveProperty("startedAt");
+    });
+
+    it("starts again when the limit itself changes, as with a plan upgrade", () => {
+      for (const after of [0.58, 0.15, 0.03]) {
+        const usage = report(report(null, 0.6, start), after, start + 20 * minute);
+        expect(readingsOf(usage)).toEqual([{ at: start + 20 * minute, utilization: after }]);
+        expect(usage.windows[0]).not.toHaveProperty("startedAt");
+      }
+    });
+
+    it("starts again for another account, whose week began before the last reading", () => {
+      const at = start + 20 * minute;
+      for (const after of [0.2, 0.7]) {
+        const usage = report(report(report(null, 0.6, start), 0, start + minute), after, at, resetsAt + 24 * 3600);
+        expect(readingsOf(usage)).toEqual([{ at, utilization: after }]);
+        expect(usage.windows[0]).not.toHaveProperty("startedAt");
+      }
+    });
+
+    it("forgets an old copy from before an early reset that a read brought back after it", () => {
+      const at = start + hour;
+      const copied = report(report(report(null, 0.6, start), 0.01, at), 0.6, at + 20 * minute);
+      for (const next of [0.02, 0.04]) {
+        const usage = report(copied, next, at + 25 * minute);
+        expect(usage.windows[0].startedAt).toBe(at);
+        expect(readingsOf(usage)).toEqual([{ at: start, utilization: 0.6 }, { at, utilization: 0 }, { at, utilization: 0.01 }, { at: at + 25 * minute, utilization: next }]);
+      }
+      // Once a copy can't be that old, another early reset is one.
+      expect(report(report(copied, 0.7, at + 2 * hour), 0, at + 3 * hour).windows[0].startedAt).toBe(at + 3 * hour);
+    });
+
+    it("isn't taken for reset by a report that still has the old reset time or none", () => {
+      const after = resetsAt * 1000 + hour;
+      expect(readingsOf(report(report(null, 0.2, start), 0.2, after))).toEqual([{ at: start, utilization: 0.2 }, { at: after, utilization: 0.2 }]);
+      const windows = [{ id: "seven_day", utilization: 0, resetsAt: null, status: "allowed" }];
+      const idle = applyPlanUsage(report(null, 0.2, start), { windows, complete: true }, after)!;
+      expect(readingsOf(idle)).toEqual([{ at: start, utilization: 0.2 }, { at: resetsAt * 1000, utilization: 0 }, { at: after, utilization: 0 }]);
+      const early = applyPlanUsage(report(report(null, 0.2, start), 0, start + hour), { windows, complete: true }, after)!;
+      expect(early.windows[0]).not.toHaveProperty("startedAt");
+      // Before the reset, a missing reset time says nothing.
+      const missing = applyPlanUsage(report(null, 0.2, start), { windows: [{ ...windows[0], utilization: 0.21 }], complete: true }, start + hour)!;
+      expect(readingsOf(missing)).toEqual([{ at: start, utilization: 0.2 }, { at: start + hour, utilization: 0.21 }]);
+    });
+
+    it("leaves the usage stop to the reports themselves", () => {
+      let usage = report(null, 0.8, start);
+      for (const [i, u] of [0.79, 0.8, 0.79, 0].entries()) {
+        usage = report(usage, u, start + (i + 1) * minute);
+        expect(usageStopFor("claude", usage, 80, start + (i + 1) * minute) !== null).toBe(u >= 0.8);
+      }
+    });
+
+    it("notes an early reset of a Codex limit the same way", () => {
+      const codex = (previous: PlanUsage | null, utilization: number, at: number) =>
+        applyPlanUsage(previous, { windows: [{ id: "seven_day", utilization, resetsAt: resetsAt * 1000, status: "allowed" }], complete: false, codex: {} }, at)!;
+      const usage = codex(codex(codex(null, 0.5, start), 0, start + hour), 0.04, start + 2 * hour);
+      expect(usage.windows[0]).toMatchObject({ startedAt: start + hour, utilization: 0.04 });
+      expect(readingsOf(usage)).toHaveLength(3);
+    });
+
+    it("carries on from usage saved without readings", () => {
+      const saved: PlanUsage = { windows: [{ id: "seven_day", utilization: 0.5, resetsAt: resetsAt * 1000, status: "allowed" }], at: start };
+      expect(readingsOf(report(saved, 0.51, start + hour))).toEqual([{ at: start + hour, utilization: 0.51 }]);
+      expect(report(saved, 0, start + hour).windows[0].startedAt).toBe(start + hour);
     });
 
     it("carries over the readings of a window an older CLI didn't report this time", () => {
@@ -186,6 +290,14 @@ describe("calibrate and estimateShares", () => {
     }
   });
 
+  it("keeps counting through a report a point lower", () => {
+    let c = calibrate({}, report(0.3), 0);
+    c = calibrate(c, report(0.29), 0.05);
+    expect(c.five_hour).toMatchObject({ anchor: 0.3, cost: 0.05 });
+    c = calibrate(c, report(0.34), 0.05);
+    expect(c.five_hour.samples.map((x) => x.toFixed(2))).toEqual(["0.40"]);
+  });
+
   it("learns a new rate from samples and a dropped count saved by an older version", () => {
     // 3 points each, for $0.02 and $0.10.
     let c = { five_hour: { anchor: null, resetsAt: 1_000_000, cost: 0, samples: [1.5, 0.3] } } as ReturnType<typeof calibrate>;
@@ -271,6 +383,8 @@ describe("claudeReadAgainst", () => {
     const known = usage([w("seven_day", 0.95, 9_000_000), w("five_hour", 0.2, 5_000_000)]);
     const read = { windows: [w("seven_day", 0.4, 9_000_000), w("five_hour", 0.5, 500)], complete: false };
     expect(claudeReadAgainst(known, read, now).windows).toEqual([]);
+    // By a single point too, so it can't lift a usage stop.
+    expect(claudeReadAgainst(known, { windows: [w("seven_day", 0.94, 9_000_000)], complete: false }, now).windows).toEqual([]);
     // In a new period usage can be lower.
     expect(claudeReadAgainst(known, { windows: [w("seven_day", 0.1, 99_000_000)], complete: false }, now).windows).toHaveLength(1);
     // Once what's known is older than any copy Claude Code keeps, a lower reading is real.

@@ -48,6 +48,8 @@ export type Item = { at?: number } & (
   | { kind: "reasoning"; key: string; text: string }
   | { kind: "assistant-text"; key: string; text: string; phase?: string; optionalQuestions?: Extract<ReplyBlock, { type: "text" }>["optionalQuestions"] }
   | { kind: "tools"; key: string; tools: ToolItem[] }
+  /** Events may be missing here (see Gaps). */
+  | { kind: "gap"; key: string }
   | { kind: "setup"; key: string; lines: { stream: string; text: string }[]; failed: boolean }
   /** An issue, PR or ticket was linked to the thread here; `link` is how it was then. */
   | { kind: "linked"; key: string; link: ThreadLink }
@@ -161,7 +163,11 @@ function addAgentUserText(agent: Subagent, key: string, text: string): void {
   if (text.trim() && (agent.codex || text.trim() !== agent.prompt.trim())) agent.items.push({ kind: "user", key, text });
 }
 
-export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<string>): Timeline {
+/** The seqs events may be missing after, because catching up on them failed, and why it did. */
+export type Gaps = { after: number[]; reason: string };
+
+/** `gaps`: the seqs to say events may be missing after, in order. */
+export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<string>, gaps: readonly number[] = []): Timeline {
   const items: Item[] = [];
   const agents = new Map<string, Subagent>();
   const byTask = new Map<string, Subagent>();
@@ -232,7 +238,13 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
   for (const { event } of events) {
     if (event.kind === "error" && event.restoredSeqs) for (const seq of event.restoredSeqs) restored.add(seq);
   }
+  let gap = 0;
+  /** Adds the gaps that come before an event. */
+  const addGaps = (before: number) => {
+    for (; gap < gaps.length && gaps[gap] < before; gap++) items.push({ kind: "gap", key: `${gaps[gap]}.gap` });
+  };
   for (const { seq, at, threadId, event: stored } of events) {
+    addGaps(seq);
     const key = String(seq);
     const event = importedMessage(stored);
     switch (event.kind) {
@@ -505,6 +517,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
       }
     }
   }
+  addGaps(Infinity);
   const times = new Map(events.map(({ seq, at }) => [seq, at]));
   stampTimes(items, times);
   for (const agent of agents.values()) stampTimes(agent.items, times);

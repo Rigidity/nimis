@@ -1,0 +1,594 @@
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { FakeGitHub } from "../sandbox/fakeGitHub";
+import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
+import { buildItems } from "../renderer/src/timelineItems";
+import { type CommitChecks, GitHubUnavailable } from "./github";
+import { nimisMcp, type NimisToolName } from "./mcp";
+
+const MINUTE = 60_000;
+const [A, B, C] = ["a", "b", "c"].map((c) => c.repeat(40));
+const MAIN = "refs/heads/main";
+
+/** An idle thread in a project whose repository is acme/app, whose main is at A with one check running. */
+async function setUp() {
+  const github = new FakeGitHub({ repo: "acme/app" });
+  const dir = tempDir();
+  const { clone } = makeClone(dir);
+  sh(clone, "config", "remote.origin.gh-resolved", "acme/app");
+  let clock = Date.now();
+  const options = { github, backend: { now: () => clock } };
+  let t = await makeBackend(dir, options);
+  onTestFinished(() => t.backend.shutdown());
+  const project = await t.backend.addProject(clone);
+  const { id: self } = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
+  const idle = () => waitFor(() => t.statusOf(self) === "idle" && !t.backend.getQueue(self).items.length, "idle");
+  await idle();
+  const checks = (expression: string, change: Partial<CommitChecks>) =>
+    github.setChecks("acme/app", expression, { oid: A, checks: "pending", failed: [], cancelled: [], running: 1, ...change });
+  checks(MAIN, {});
+  const call = async (name: NimisToolName, input: Record<string, unknown>, from = self) => {
+    const result = await nimisMcp(t.backend, from).call(name, input);
+    return { text: result.content[0].text, error: result.isError === true };
+  };
+  /** The next regular look at GitHub, `later` from the last. */
+  const look = async (later = MINUTE) => {
+    clock += later;
+    await t.backend.refreshLinks();
+  };
+  const looks = async (n: number, each = 5 * MINUTE) => {
+    for (let i = 0; i < n; i++) await look(each);
+  };
+  const reports = (id = self) => t.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" && event.fromNimis && event.text.startsWith("From Nimis: Updates") ? [event.text] : []);
+  const reported = async (text: string | RegExp, id = self) => {
+    await waitFor(() => reports(id).length > 0, "the report");
+    expect(reports(id)).toHaveLength(1);
+    expect(reports(id)[0]).toMatch(text);
+    expect(watching(id)).toBeUndefined();
+  };
+  const watching = (id = self) => t.backend.checkWatches.list(id).length ? t.backend.checkWatches.list(id) : undefined;
+  return {
+    get t() { return t; }, github, project, self, idle, checks, call, look, looks, reports, reported, watching,
+    restart: async () => {
+      t.backend.shutdown();
+      t = await makeBackend(dir, options);
+    },
+  };
+}
+
+const PASSED = { checks: "passing", running: 0 } as const;
+const FAILED = { checks: "failing", running: 0 } as const;
+
+describe("watching a branch's checks", () => {
+  it("reports once when they pass, without background work, and asks GitHub only with the regular look", async () => {
+    const s = await setUp();
+    expect(await s.call("watch_thread", { checks: "main" })).toEqual({ error: false, text: expect.stringContaining(`acme/app@main, now at ${A}`) });
+    expect(JSON.parse((await s.call("current_thread", {})).text).watchingChecks).toEqual([{ checks: "acme/app@main", head: A }]);
+    expect(s.t.backend["hasActiveTasks"](s.self)).toBe(false);
+    s.github.queries.length = 0;
+    // A look at one thread's PRs, as after its turn, leaves them alone.
+    await s.t.backend.refreshLinks(s.self);
+    expect(s.github.queries.some(q => q.commits)).toBe(false);
+    s.github.queries.length = 0;
+    await s.look();
+    expect(s.github.queries).toEqual([expect.objectContaining({ repo: "acme/app", commits: [MAIN] })]);
+    s.checks(MAIN, PASSED);
+    await s.look();
+    // A workflow's next job can start only once the last one ends, so one settled look isn't enough.
+    expect(s.reports()).toEqual([]);
+    await s.look();
+    await s.reported(`Checks passed on acme/app@main at ${A}. No longer watching.`);
+    expect(buildItems(s.t.backend.getEvents(s.self)).find(item => item.kind === "user" && item.watchUpdates)).toMatchObject({ watchUpdates: [{ warning: false }] });
+    await s.idle();
+    s.github.queries.length = 0;
+    s.checks(MAIN, FAILED);
+    await s.look();
+    await s.look();
+    expect(s.github.queries).toEqual([]);
+    expect(s.reports()).toHaveLength(1);
+  });
+
+  it("waits out a gap between jobs", async () => {
+    const s = await setUp();
+    await s.call("watch_thread", { checks: "main" });
+    s.checks(MAIN, PASSED);
+    await s.look();
+    s.checks(MAIN, { running: 1 });
+    await s.look();
+    s.checks(MAIN, PASSED);
+    await s.look();
+    expect(s.watching()).toHaveLength(1);
+    s.checks(MAIN, { running: 1 });
+    await s.look();
+    s.checks(MAIN, { ...FAILED, failed: ["deploy"] });
+    await s.look();
+    expect(s.reports()).toEqual([]);
+    await s.look();
+    await s.reported(/Checks failed on acme\/app@main .*"deploy"/);
+  });
+
+  it("wants two looks to agree, on the same head and some time apart", async () => {
+    const s = await setUp();
+    s.checks(MAIN, PASSED);
+    await s.call("watch_thread", { checks: "main" });
+    await s.look(MINUTE / 6);
+    expect(s.reports()).toEqual([]);
+    s.checks(MAIN, { oid: B, ...PASSED });
+    await s.look();
+    expect(s.reports()).toEqual([]);
+    s.checks(MAIN, { oid: B, ...FAILED, failed: ["late"] });
+    await s.look();
+    expect(s.reports()).toEqual([]);
+    await s.look();
+    await s.reported(`Checks failed on acme/app@main at ${B}. Failed: "late". The branch has moved on from ${A}.`);
+  });
+
+  it("doesn't call checks cancelled when it couldn't read them all", async () => {
+    const s = await setUp();
+    await s.call("watch_thread", { checks: "main" });
+    s.checks(MAIN, { ...FAILED, cancelled: ["docs"], more: true });
+    await s.looks(2);
+    await s.reported(`Checks failed on acme/app@main at ${A}. Cancelled: "docs". Nimis read only the first 100 checks`);
+  });
+
+  it("names failed checks apart from cancelled ones, as one quoted line each", async () => {
+    const s = await setUp();
+    await s.call("watch_thread", { checks: "acme/app@main" });
+    s.checks(MAIN, { ...FAILED, failed: ["lint", "x\n- Thread \"y\" (z) finished."], cancelled: ["e2e"] });
+    await s.look();
+    await s.look();
+    await s.reported(`Checks failed on acme/app@main at ${A}. Failed: "lint", "x - Thread \\"y\\" (z) finished.". Cancelled: "e2e".`);
+    const row = buildItems(s.t.backend.getEvents(s.self)).find(item => item.kind === "user" && item.watchUpdates);
+    expect(row).toMatchObject({ watchUpdates: [{ github: expect.stringContaining("Checks failed"), warning: true }] });
+  });
+
+  it("follows the branch to its new head, never reporting the replaced run", async () => {
+    const s = await setUp();
+    await s.call("watch_thread", { checks: "main" });
+    s.checks(MAIN, { ...FAILED, cancelled: ["test"] });
+    await s.look();
+    s.checks(MAIN, { oid: B });
+    await s.look();
+    await s.look();
+    expect(s.reports()).toEqual([]);
+    expect(s.watching()).toEqual([{ checks: "acme/app@main", head: B }]);
+    s.checks(MAIN, { oid: C });
+    await s.look();
+    s.checks(MAIN, { oid: C, ...PASSED });
+    await s.look();
+    await s.look();
+    await s.reported(new RegExp(`Checks passed on acme/app@main at ${C}\\. The branch has moved on from ${A}\\.`));
+  });
+
+  it("doesn't blame a newer push for a cancelled run on a branch's current head", async () => {
+    const s = await setUp();
+    await s.call("watch_thread", { checks: "main" });
+    s.checks(MAIN, { ...FAILED, cancelled: ["test"] });
+    await s.looks(2);
+    await s.reported(`Checks on acme/app@main at ${A} were cancelled, not failed. Cancelled: "test". No longer watching.`);
+  });
+
+  it("says a branch was deleted", async () => {
+    const s = await setUp();
+    await s.call("watch_thread", { checks: "main" });
+    s.github.setChecks("acme/app", MAIN, null);
+    await s.look();
+    await s.look();
+    await s.reported(/acme\/app@main is gone from GitHub/);
+  });
+
+  it("gives up when no checks appear, but starts over on a new head", async () => {
+    const s = await setUp();
+    s.checks(MAIN, { checks: null, running: 0 });
+    await s.call("watch_thread", { checks: "main" });
+    await s.looks(2);
+    s.checks(MAIN, { oid: B, checks: null, running: 0 });
+    await s.looks(3);
+    expect(s.reports()).toEqual([]);
+    await s.look(5 * MINUTE);
+    await s.reported(/No checks appeared on acme\/app@main .*15 minutes/);
+  });
+
+  it("gives up when checks never finish, naming those that failed so far", async () => {
+    const s = await setUp();
+    await s.call("watch_thread", { checks: "main" });
+    s.checks(MAIN, { checks: "failing", failed: ["lint"], running: 2 });
+    await s.looks(35);
+    expect(s.reports()).toEqual([]);
+    await s.look(5 * MINUTE);
+    await s.reported(/didn't see the checks on acme\/app@main at a+ finish in 3 hours of watching\. Failed: "lint"\. No longer/);
+  });
+
+  it("says when there are more unfinished checks than it read", async () => {
+    const s = await setUp();
+    await s.call("watch_thread", { checks: "main" });
+    s.checks(MAIN, { checks: "failing", failed: ["lint"], running: 2, more: true });
+    await s.looks(36);
+    await s.reported(/didn't see .*"lint"\. Nimis read only the first 100 checks/);
+  });
+
+  it("doesn't count time asleep, when a newer head may have just come", async () => {
+    const s = await setUp();
+    await s.call("watch_thread", { checks: "main" });
+    s.github.failWith = new Error("offline");
+    await s.look(600 * MINUTE);
+    s.github.failWith = null;
+    s.checks(MAIN, { oid: B, checks: null, running: 0 });
+    await s.look(10 * MINUTE);
+    s.checks(MAIN, { oid: B });
+    await s.look(600 * MINUTE);
+    expect(s.reports()).toEqual([]);
+    s.checks(MAIN, { oid: B, ...PASSED });
+    await s.looks(2);
+    await s.reported(new RegExp(`Checks passed on acme/app@main at ${B}`));
+  });
+
+  it("tells the agent when GitHub stays out of reach", async () => {
+    const s = await setUp();
+    await s.call("watch_thread", { checks: "main" });
+    s.github.failWith = new GitHubUnavailable("logged out");
+    await s.looks(35);
+    expect(s.reports()).toEqual([]);
+    await s.look(5 * MINUTE);
+    await s.reported(/didn't see the checks on acme\/app@main at a+ finish in 3 hours of watching\. GitHub couldn't be reached at the last look\./);
+  });
+
+  it("survives a restart", async () => {
+    const s = await setUp();
+    await s.call("watch_thread", { checks: "main" });
+    s.checks(MAIN, PASSED);
+    await s.look();
+    await s.restart();
+    expect(s.watching()).toEqual([{ checks: "acme/app@main", head: A }]);
+    await s.look();
+    await s.reported(/Checks passed/);
+  });
+
+  it("can be cancelled, and replaced without a second report", async () => {
+    const s = await setUp();
+    await s.call("watch_thread", { checks: "main" });
+    await s.call("watch_thread", { checks: "ACME/app@refs/heads/main" });
+    expect(s.watching()).toHaveLength(1);
+    expect(await s.call("unwatch_thread", { checks: "main" })).toEqual({ error: false, text: "No longer watching those checks." });
+    expect(await s.call("unwatch_thread", { checks: "main" })).toEqual({ error: false, text: expect.stringMatching(/weren't watching those checks, or their update/) });
+    s.checks(MAIN, PASSED);
+    await s.look();
+    await s.look();
+    expect(s.reports()).toEqual([]);
+  });
+
+  it("says nothing once cancelled while GitHub is being asked", async () => {
+    const s = await setUp();
+    s.checks(MAIN, PASSED);
+    await s.call("watch_thread", { checks: "main" });
+    let release!: () => void;
+    s.github.hold = new Promise(resolve => { release = resolve; });
+    const asked = s.github.queries.length;
+    const look = s.look();
+    await waitFor(() => s.github.queries.length > asked, "the look");
+    await s.call("unwatch_thread", { checks: "main" });
+    release();
+    await look;
+    expect(s.reports()).toEqual([]);
+    expect(s.watching()).toBeUndefined();
+  });
+
+  it.each(["snoozed", "settled"])("keeps the watch of a thread %s while GitHub is being asked", async (how) => {
+    const s = await setUp();
+    s.checks(MAIN, PASSED);
+    await s.call("watch_thread", { checks: "main" });
+    let release!: () => void;
+    s.github.hold = new Promise(resolve => { release = resolve; });
+    const asked = s.github.queries.length;
+    const look = s.look();
+    await waitFor(() => s.github.queries.length > asked, "the look");
+    if (how === "snoozed") s.t.backend.snoozeThread(s.self, 60);
+    else await s.t.backend.settleThread(s.self);
+    release();
+    await look;
+    expect(s.reports()).toEqual([]);
+    expect(s.watching()).toHaveLength(1);
+    expect(s.t.thread(s.self)!.settledAt !== null).toBe(how === "settled");
+  });
+
+  it("isn't misled by an answer asked for before it started", async () => {
+    const s = await setUp();
+    await s.call("watch_thread", { checks: "main" });
+    let release!: () => void;
+    s.github.hold = new Promise(resolve => { release = resolve; });
+    const asked = s.github.queries.length;
+    const old = s.look();
+    await waitFor(() => s.github.queries.length > asked, "the look");
+    s.github.hold = null;
+    s.checks(MAIN, { oid: B });
+    await s.call("watch_thread", { checks: "main" });
+    release();
+    await old;
+    s.checks(MAIN, { oid: B, ...PASSED });
+    await s.look();
+    await s.look();
+    await s.reported(new RegExp(`at ${B}\\.(?!.*moved)`));
+  });
+});
+
+describe("watching a commit's checks", () => {
+  it("doesn't call a cancelled run a failure", async () => {
+    const s = await setUp();
+    s.checks(A, {});
+    expect(await s.call("watch_thread", { checks: A })).toMatchObject({ error: false });
+    s.checks(A, { ...FAILED, cancelled: ["test"] });
+    await s.look();
+    await s.look();
+    await s.reported(`Checks on acme/app@${A} were cancelled, not failed. Cancelled: "test".`);
+    expect(s.reports()[0]).not.toMatch(/moved|Checks failed/);
+  });
+
+  it("takes a short SHA, and prefers a branch of that name", async () => {
+    const s = await setUp();
+    s.checks("aaaaaaa", {});
+    await s.call("watch_thread", { checks: "aaaaaaa" });
+    expect(s.watching()).toEqual([{ checks: `acme/app@${A}`, head: A }]);
+    // A branch can be named like the start of a SHA.
+    await s.call("unwatch_thread", { checks: "a" });
+    expect(s.watching()).toHaveLength(1);
+    expect((await s.call("unwatch_thread", { checks: "aaaaaaa" })).text).toBe("No longer watching those checks.");
+    s.checks("refs/heads/aaaaaaa", { oid: B });
+    await s.call("watch_thread", { checks: "aaaaaaa" });
+    expect(s.watching()).toEqual([{ checks: "acme/app@aaaaaaa", head: B }]);
+  });
+});
+
+describe("who hears of the checks", () => {
+  it("waits while the thread is snoozed, and asks GitHub nothing for it", async () => {
+    const s = await setUp();
+    await s.call("watch_thread", { checks: "main" });
+    s.checks(MAIN, PASSED);
+    s.t.backend.snoozeThread(s.self, 60);
+    s.github.queries.length = 0;
+    await s.look();
+    await s.look();
+    expect(s.github.queries).toEqual([]);
+    expect(s.reports()).toEqual([]);
+    s.t.backend.unsnoozeThread(s.self);
+    await s.look();
+    await s.look();
+    await s.reported(/Checks passed/);
+  });
+
+  it("keeps a report queued behind a turn through a snooze", async () => {
+    const s = await setUp();
+    await s.call("watch_thread", { checks: "main" });
+    s.checks(MAIN, PASSED);
+    await s.look();
+    s.t.backend.sendMessage(s.self, "slow work");
+    await waitFor(() => s.t.statusOf(s.self) === "running", "busy");
+    await s.look();
+    expect(s.t.backend.getQueue(s.self).items).toHaveLength(1);
+    s.t.backend.snoozeThread(s.self, 60);
+    await waitFor(() => s.t.statusOf(s.self) === "idle", "the turn's end");
+    // Held now, which a restart must not take for the assistant's GitHub updates.
+    await s.restart();
+    s.t.backend.snoozeThread(s.self, 90);
+    expect(s.reports()).toEqual([]);
+    s.t.backend.unsnoozeThread(s.self);
+    await s.reported(/Checks passed/);
+    expect(s.t.backend.getEvents(s.self).findLast(({ event }) => event.kind === "user")!.event)
+      .toMatchObject({ watchUpdates: [{ github: expect.stringContaining("Checks passed") }] });
+  });
+
+  it.each([false, true])("drops a report still waiting when the thread is settled (snoozed: %s)", async (snoozed) => {
+    const s = await setUp();
+    const { id: other } = await s.t.backend.createThread({ projectId: s.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
+    await s.call("watch_thread", { checks: "main" });
+    s.checks(MAIN, PASSED);
+    await s.look();
+    s.t.backend.sendMessage(s.self, "slow work");
+    await waitFor(() => s.t.statusOf(s.self) === "running", "busy");
+    await s.look();
+    expect(s.t.backend.getQueue(s.self).items).toHaveLength(1);
+    // Queued, or held while it's snoozed. Stopping its turn leaves the queue paused.
+    if (snoozed) s.t.backend.snoozeThread(s.self, 60);
+    await s.t.backend.interruptThread(s.self);
+    await waitFor(() => s.t.statusOf(s.self) === "idle", "stopped");
+    expect((await s.call("settle_thread", { threadId: s.self, userRequested: true }, other)).text).toBe("Settled.\nCleared:\n- 1 undelivered watch update dropped.");
+    expect(s.t.backend.getQueue(s.self).items).toEqual([]);
+    s.t.backend.unsettleThread(s.self);
+    await s.looks(2);
+    expect(s.reports()).toEqual([]);
+  });
+
+  it("keeps each thread's watch its own, and tells one of several at once", async () => {
+    const s = await setUp();
+    const start = async () => (await s.t.backend.createThread({ projectId: s.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" })).id;
+    const [unwatched, deleted] = [await start(), await start()];
+    await waitFor(() => [unwatched, deleted].every((id) => s.t.statusOf(id) === "idle"), "idle");
+    for (let i = 0; i < 9; i++) {
+      s.checks("refs/heads/b" + i, {});
+      await s.call("watch_thread", { checks: "b" + i });
+    }
+    for (const id of [s.self, unwatched, deleted]) expect((await s.call("watch_thread", { checks: "main" }, id)).error).toBe(false);
+    await s.call("unwatch_thread", { checks: "main" }, unwatched);
+    await s.t.backend.deleteThread(deleted, false);
+    expect(s.watching()).toHaveLength(10);
+    s.checks("refs/heads/b0", PASSED);
+    s.checks(MAIN, PASSED);
+    await s.looks(2);
+    await waitFor(() => s.reports().length > 0, "the report");
+    expect(s.reports()).toEqual([expect.stringMatching(/^- Checks passed on acme\/app@b0 .*\n- Checks passed on acme\/app@main /m)]);
+    expect(s.watching()).toHaveLength(8);
+    expect(s.reports(unwatched)).toEqual([]);
+  });
+
+  it("pauses while settled, and goes with a deleted thread", async () => {
+    const s = await setUp();
+    await s.call("watch_thread", { checks: "main" });
+    s.checks(MAIN, PASSED);
+    expect((await s.call("settle_thread", { threadId: s.self })).text).toMatch(/Pending work/);
+    await s.t.backend.settleThread(s.self);
+    await s.look();
+    await s.look();
+    expect(s.reports()).toEqual([]);
+    expect(s.t.thread(s.self)?.settledAt).not.toBeNull();
+    expect(JSON.parse((await s.call("current_thread", {})).text)).not.toHaveProperty("watchingChecks");
+    s.t.backend.unsettleThread(s.self);
+    await s.look();
+    await s.look();
+    await s.reported(/Checks passed/);
+    await s.call("watch_thread", { checks: "main" });
+    await s.t.backend.deleteThread(s.self, false);
+    expect(s.t.store.getValue("checkWatches.v1")).toEqual([]);
+  });
+
+  it("tries again when the report can't be sent", async () => {
+    const s = await setUp();
+    await s.call("watch_thread", { checks: "main" });
+    s.checks(MAIN, PASSED);
+    await s.look();
+    const blocked = vi.spyOn(s.t.backend["watchDelivery"], "deliverWatchNews").mockImplementationOnce(() => { throw new Error("not now"); });
+    await s.look();
+    expect(blocked).toHaveBeenCalled();
+    expect(s.watching()).toHaveLength(1);
+    await s.look();
+    await s.reported(/Checks passed/);
+    // But not for ever.
+    await s.call("watch_thread", { checks: "main" });
+    blocked.mockImplementation(() => { throw new Error("never"); });
+    await s.looks(71);
+    expect(s.watching()).toHaveLength(1);
+    await s.look(5 * MINUTE);
+    expect(s.watching()).toBeUndefined();
+  });
+
+  it("stays as quiet as the GitHub update that led to it", async () => {
+    const s = await setUp();
+    const quiet = vi.spyOn(s.t.backend as unknown as { fromUpdates(id: string): boolean }, "fromUpdates").mockReturnValue(true);
+    await s.call("watch_thread", { checks: "main" });
+    quiet.mockRestore();
+    s.checks(MAIN, PASSED);
+    await s.looks(2);
+    await s.reported(/Checks passed/);
+    expect(s.t.backend.getEvents(s.self).findLast(({ event }) => event.kind === "user")!.event).toMatchObject({ fromUpdates: true });
+  });
+
+  it("reaches the assistant's fresh session, which hears of the watch, and needs a repository there", async () => {
+    const s = await setUp();
+    const { id } = await s.t.backend.createAssistant({ permissionMode: "auto" });
+    expect(await s.call("watch_thread", { checks: "main" }, id)).toMatchObject({ error: true, text: expect.stringMatching(/owner\/repo@main/) });
+    expect((await s.call("watch_thread", { checks: "acme/app@main" }, id)).error).toBe(false);
+    s.t.backend.sendMessage(id, "hello");
+    await waitFor(() => s.t.results(id).length > 0 && s.t.statusOf(id) === "idle", "the first turn");
+    const session = s.t.thread(id)!.sessionId;
+    await s.t.backend.startNewSession(id);
+    const told = () => s.t.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" && event.text.includes("this is a new session") ? [event.text] : []);
+    await waitFor(() => told().length === 1 && s.t.statusOf(id) === "idle" && s.t.thread(id)!.sessionId !== session, "the fresh session");
+    expect(told()[0]).toContain("Checks you're watching: acme/app@main.");
+    s.checks(MAIN, PASSED);
+    await s.look();
+    await s.look();
+    await s.reported(/Checks passed/, id);
+  });
+});
+
+describe("alongside linked PRs", () => {
+  it("shares their request, and a repository it can't read doesn't make them look out of date", async () => {
+    const s = await setUp();
+    s.github.put("acme/app", { kind: "github-pr", number: 7, title: "Seven", state: "open" });
+    expect((await s.call("link", { target: "acme/app#7" })).error).toBe(false);
+    s.checks(MAIN, {});
+    s.github.setChecks("acme/other", MAIN, { oid: B, checks: "pending", failed: [], cancelled: [], running: 1 });
+    await s.call("watch_thread", { checks: "main" });
+    s.github.queries.length = 0;
+    await s.look();
+    expect(s.github.queries).toEqual([expect.objectContaining({ numbers: [7], commits: [MAIN] })]);
+    await s.call("watch_thread", { checks: "acme/other@main" });
+    const checkedAt = () => s.t.backend["linkStatus"].checkedAt!;
+    const query = s.github.query.bind(s.github);
+    let broken = "acme/other";
+    vi.spyOn(s.github, "query").mockImplementation((q, ...rest) => q.repo === broken ? Promise.reject(new Error("offline")) : query(q, ...rest));
+    const before = checkedAt();
+    await s.look();
+    expect(checkedAt()).toBe(before + MINUTE);
+    broken = "acme/app";
+    await s.look();
+    expect(checkedAt()).toBe(before + MINUTE);
+  });
+
+  it("keeps a thread open when its PR merges while it watches, even after the report", async () => {
+    const s = await setUp();
+    s.github.put("acme/app", { kind: "github-pr", number: 7, title: "Seven", state: "open" });
+    await s.call("link", { target: "acme/app#7" });
+    await s.look();
+    await s.call("watch_thread", { checks: "main" });
+    s.github.put("acme/app", { kind: "github-pr", number: 7, title: "Seven", state: "merged" });
+    await s.look();
+    expect(s.t.thread(s.self)!.links).toMatchObject([{ state: "merged" }]);
+    s.checks(MAIN, PASSED);
+    await s.looks(2);
+    await s.reported(/Checks passed/);
+    await s.idle();
+    await s.look();
+    expect(s.t.thread(s.self)!.settledAt).toBeNull();
+    expect((await s.call("settle_thread", { threadId: s.self })).error).toBe(false);
+    await waitFor(() => s.t.thread(s.self)!.settledAt !== null, "settled");
+  });
+
+  it("is named when the thread is settled at the user's request", async () => {
+    const s = await setUp();
+    await s.call("watch_thread", { checks: "main" });
+    const { id: other } = await s.t.backend.createThread({ projectId: s.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => s.t.statusOf(other) === "idle", "idle");
+    expect((await s.call("settle_thread", { threadId: s.self, userRequested: true }, other)).text)
+      .toBe("Settled.\nLeft as is:\n- Its watch on the checks of acme/app@main is paused until it's reopened.");
+  });
+});
+
+describe("asking for them", () => {
+  it("refuses what it can't watch", async () => {
+    const s = await setUp();
+    for (const [input, message] of [
+      [{ checks: "nope" }, /no branch or commit/],
+      [{ checks: "main; rm" }, /branch or commit SHA/],
+      [{ checks: "main~1" }, /branch or commit SHA/],
+      [{ checks: "" }, /branch or commit SHA/],
+      [{ checks: "main", events: ["finished"] }, /checks alone/],
+      [{ events: ["finished"] }, /threadId and events, or checks/],
+      [{ threadId: "x" }, /threadId and events, or checks/],
+    ] as const) {
+      expect(await s.call("watch_thread", input), JSON.stringify(input)).toMatchObject({ error: true, text: expect.stringMatching(message) });
+      expect(s.watching()).toBeUndefined();
+    }
+  });
+
+  it("doesn't call a branch missing when GitHub failed to read it", async () => {
+    const s = await setUp();
+    vi.spyOn(s.github, "query").mockResolvedValueOnce({ items: {}, heads: {} });
+    expect(await s.call("watch_thread", { checks: "main" })).toEqual({ error: true, text: expect.stringMatching(/couldn't read those checks. Try again/) });
+    expect(s.watching()).toBeUndefined();
+  });
+
+  it("starts no watch once the call was abandoned", async () => {
+    const s = await setUp();
+    let release!: () => void;
+    s.github.hold = new Promise(resolve => { release = resolve; });
+    const abort = new AbortController();
+    const asked = s.github.queries.length;
+    const watching = s.t.backend.checkWatches.watch(s.self, "main", abort.signal);
+    await waitFor(() => s.github.queries.length > asked, "the lookup");
+    abort.abort();
+    release();
+    await expect(watching).rejects.toThrow();
+    expect(s.watching()).toBeUndefined();
+  });
+
+  it("says why GitHub couldn't be asked, and limits how many run at once", async () => {
+    const s = await setUp();
+    s.github.failWith = new Error("offline");
+    expect(await s.call("watch_thread", { checks: "main" })).toMatchObject({ error: true, text: expect.stringMatching(/offline/) });
+    s.github.failWith = null;
+    for (let i = 0; i < 10; i++) {
+      s.checks("refs/heads/b" + i, {});
+      expect((await s.call("watch_thread", { checks: "b" + i })).error).toBe(false);
+    }
+    expect(await s.call("watch_thread", { checks: "main" })).toMatchObject({ error: true, text: expect.stringMatching(/at most 10/) });
+    expect((await s.call("watch_thread", { checks: "b1" })).error).toBe(false);
+  });
+});

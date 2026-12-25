@@ -42,10 +42,10 @@ const STARTS = {
 };
 /** The agents' tools for it, without their prefix. */
 export const DASHBOARD_TOOL_NAMES = Object.keys({ ask_user: true, list_dashboard: true, close_item: true } satisfies Record<keyof ReturnType<typeof dashboardAgentTools>, true>);
-const CALLS = new RegExp(`Nimis · (?:${DASHBOARD_TOOL_NAMES.join("|")})|"from":\\s*"dashboard"`);
-/** Whether another tool's answer quotes one, or a call about the dashboard that waits for approval (see approvalSummary and inputOrigin). */
+const FROM_DASHBOARD = /"from":\s*"dashboard"/;
+/** Whether another tool's answer quotes what Nimis says about the dashboard, or an answer from it (see inputOrigin). */
 export const quotesDashboard = (text: string): boolean =>
-  [...Object.values(STARTS), WAITS_ON_DASHBOARD].some((said) => text.includes(said)) || CALLS.test(text);
+  [...Object.values(STARTS), WAITS_ON_DASHBOARD].some((said) => text.includes(said)) || FROM_DASHBOARD.test(text);
 export const isDashboardNote = (text: string): boolean => Object.values(STARTS).some((start) => text.startsWith(start));
 
 /** What the turn on a message with these answers is told it comes from. */

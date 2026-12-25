@@ -21,13 +21,19 @@ export function parseNotice(text: string): Notice | null {
   }
   if (body.startsWith("this is a new session")) {
     const watching: LedgerEntry[] = [];
+    let checks: string[] = [];
     for (const line of body.split("\n\n")[0].split("\n").slice(1)) {
+      const watched = /^Checks you're watching: (.+)\.$/.exec(line);
+      if (watched) {
+        checks = watched[1].split(", ");
+        continue;
+      }
       const match = /^- "(.+)" \(([^()\s]+)\) in (.+): ([a-z-]+)$/.exec(line);
       if (!match) return null;
       const [, title, id, project, status] = match;
       watching.push({ title, id, project, status });
     }
-    if (note !== handoffInNote(watching) && note !== handoffInNote(watching, true)) return null;
+    if (note !== handoffInNote(watching, false, checks) && note !== handoffInNote(watching, true)) return null;
     return { heading: "New session", rows: ["Normal mode"] };
   }
   const posting = body.startsWith("Re-review to post");

@@ -27,15 +27,11 @@ const HIDDEN_QUOTE = "[Quoted a message from a thread hidden from this computer]
 const HIDDEN_UPDATE = `From Nimis: ${HIDDEN_NOTE}`;
 const HIDDEN_BRIEFING = "From Nimis: its record of this project for the briefing includes a thread hidden from this computer, so it isn't shown here.";
 const NIMIS_TOOL = "mcp__nimis__";
-/** Names a PR, which a hidden thread can be the one working on. */
-const PR_OUTCOME = NIMIS_TOOL + "record_pr_outcome";
-/** The dashboard is this computer's own, and its calls name items by id, so one about a hidden thread couldn't be told from the rest. */
-const DASHBOARD_TOOLS = new Set(DASHBOARD_TOOL_NAMES.map((name) => NIMIS_TOOL + name));
+/** Their input and answers can be about a hidden thread without naming it: a PR, result or suggestion can come from its work, and the dashboard's calls name items by id. */
+const ABOUT_THREADS = ["record_pr_outcome", "mark_ready", "share_outcome", "suggest_work", ...DASHBOARD_TOOL_NAMES];
 const HIDDEN_ANSWERS = "From Nimis: this is about the user's dashboard. The text isn't shown on linked computers while a thread is hidden.";
 /** What a watch update says a thread asks there (see watchReport). */
 const ASKS = new RegExp(String.raw`( ${WAITS_ON_DASHBOARD}): "(?:[^"\\]|\\.)*" \(item [\w-]+\)(?:; "(?:[^"\\]|\\.)*" \(item [\w-]+\))*`, "g");
-/** How another tool's answer quotes such a call while it waits for approval (see approvalSummary). */
-const WAITING_OUTCOME = "Nimis · record_pr_outcome";
 const literal = (s: string) => s.replace(/[(]/g, "\\$&");
 const FOLLOW_UP = new RegExp(`(\\n\\n${FOLLOW_UP_FOR})thread ([0-9a-f-]{36})(?=\\.)`, "g");
 const WATCHER = new RegExp(`(${literal(WATCHER_ANSWER)}|${literal(WATCHER_DENIAL)})([0-9a-f-]{36})`, "g");
@@ -248,7 +244,8 @@ export class DesktopView {
   }
 
   private hidesOutcome(name: string, answer = ""): boolean {
-    return (name === PR_OUTCOME || DASHBOARD_TOOLS.has(name) || answer.includes(WAITING_OUTCOME) || quotesDashboard(answer)) && this.store.hasHiddenThreads();
+    // Another tool's answer can quote such a call while it waits for approval (see approvalSummary).
+    return (ABOUT_THREADS.some((tool) => name === NIMIS_TOOL + tool || answer.includes("Nimis · " + tool)) || quotesDashboard(answer)) && this.store.hasHiddenThreads();
   }
 
   /** A Nimis tool's answer, when it names a hidden thread or the call asked about one (whose answer may not repeat its id). */

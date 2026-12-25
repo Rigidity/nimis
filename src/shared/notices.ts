@@ -17,11 +17,11 @@ export interface LedgerEntry {
   status: string;
 }
 
-/** The new session's first message: where to pick up, and the threads the assistant is watching. */
-export function handoffInNote(watching: LedgerEntry[], legacy = false): string {
-  const ledger = watching.length
+/** The new session's first message: where to pick up, and the threads and checks the assistant is watching. */
+export function handoffInNote(watching: LedgerEntry[], legacy = false, checks: string[] = []): string {
+  const ledger = (watching.length
     ? `Threads you're watching:\n${watching.map((t) => `- "${t.title}" (${t.id}) in ${t.project}: ${t.status}`).join("\n")}`
-    : "You aren't watching any threads.";
+    : "You aren't watching any threads.") + (checks.length ? `\nChecks you're watching: ${checks.join(", ")}.` : "");
   return `${NIMIS_NOTE} this is a new session for you; the last one's conversation isn't carried over. ${HANDOFF_NOTES} Check your checklist (list_checklist) to pick up where it left off. Start in normal mode. Follow the user’s current instructions. ${ledger}\n\n${legacy ? "Once you're up to speed, wait for the user: a line saying you're ready is enough." :
     "Recheck the threads, resume unfinished work and report progress."}`;
 }

@@ -233,3 +233,26 @@ it("takes a hidden thread out of an imported session's history too", async () =>
   const plain: ThreadEvent = { kind: "imported", message: { kind: "user", text: "Water the ferns" } };
   expect(seen(plain)).toEqual(plain);
 });
+
+it("takes notes and suggestions out while a thread is hidden, since they needn't name theirs", async () => {
+  const { backend, view, seen, open, secret } = await fixture();
+  const shown = () => JSON.stringify(["mark_ready", "share_outcome", "suggest_work"].map((name) => {
+    const input = name === "mark_ready" ? { pr: "#12", changed: TITLE, tested: "All" } : name === "share_outcome" ? { title: TITLE, text: "Go" } : { project: "app", title: TITLE, why: "It", prompt: "Go" };
+    return [
+      view.approvals([{ id: "r", threadId: open.id, toolName: `mcp__nimis__${name}`, input }] as never),
+      seen({ kind: "reply", blocks: [{ type: "tool", id: name, name: `mcp__nimis__${name}`, input }] }),
+      seen({ kind: "tool-results", results: [{ toolId: name, text: `{"thread":"${TITLE}"}`, isError: false }] }),
+    ];
+  }));
+  expect(shown().split(HIDDEN_NOTE)).toHaveLength(10);
+  backend.setHideFromComputers(secret.id, false);
+  const plain = { kind: "tool-results", results: [{ toolId: "mark_ready", text: '{"itemId":"n"}', isError: false }] } as const;
+  expect(seen(plain as never)).toEqual(plain);
+});
+
+it.each(["mark_ready", "share_outcome", "suggest_work"])("takes a waiting %s call out of another tool's answer while a thread is hidden", async (name) => {
+  const { seen, open } = await fixture();
+  seen({ kind: "reply", blocks: [{ type: "tool", id: "w", name: "mcp__nimis__get_thread", input: { threadId: open.id } }] });
+  const text = JSON.stringify({ waitingFor: [{ tool: `Nimis · ${name}`, call: TITLE }] });
+  expect(seen({ kind: "tool-results", results: [{ toolId: "w", text, isError: false }] })).toMatchObject({ results: [{ text: HIDDEN_NOTE }] });
+});

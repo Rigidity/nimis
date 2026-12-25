@@ -191,6 +191,16 @@ export class DashboardStore {
     return led ? this.items(`i.state = 'closed' AND ? IN (i.thread_id, i.lead_id, t.parent_id) ${newest}`, threadId) : this.items(`i.state = 'closed' AND i.thread_id = ? ${newest}`, threadId);
   }
 
+  /** Every suggestion ever made for the project, whatever became of it, newest first. */
+  suggestions(projectId: string): DashboardItem[] {
+    return this.db.prepare(`${ITEMS} WHERE i.project_id = ? AND json_extract(i.body, '$.kind') = 'suggestion' ORDER BY i.rowid DESC`).all(projectId).map((r) => this.toItem(r));
+  }
+
+  /** The thread an item came from, or was passed on to since, even if it's been deleted. */
+  author(id: string): string {
+    return String(this.db.prepare("SELECT thread_id FROM dashboard_items WHERE id = ?").get(id)!.thread_id);
+  }
+
   /** A PR as its links last had it, for an item that's just come to be about it. */
   private lastSeen(pr: string | null): SeenPr | null {
     const row = pr && this.db.prepare(`SELECT state, pr_status FROM thread_links WHERE kind = 'github-pr' AND state IS NOT NULL AND pr_key(ref) = pr_key(?)
@@ -344,11 +354,6 @@ export class DashboardStore {
     const set = this.db.prepare("UPDATE dashboard_items SET pr_seen = ? WHERE id = ?");
     for (const item of about) set.run(seen, item.id);
     return about.some((i) => i.stage !== this.must(i.id).stage);
-  }
-
-  /** Whose item it was at first or since it was passed on, even if that thread is deleted. */
-  lastThread(id: string): string {
-    return String(this.db.prepare("SELECT thread_id FROM dashboard_items WHERE id = ?").get(id)!.thread_id);
   }
 
   /** An assistant's thread is replaced by a new one, which its items belong to from here on. */

@@ -1,4 +1,5 @@
 import type { PrActivity } from "@shared/notices";
+import type { CheckWatches } from "./checkWatches";
 import { prIdentity } from "@shared/workDecision";
 import { isBusy, type PrStatus, type Settings, type Thread, type ThreadEvent, type ThreadLink } from "@shared/types";
 import type { Store } from "./db";
@@ -141,6 +142,7 @@ export class LinkStatus {
     private followUps: Pick<PrFollowUps, "get" | "pauseAll" | "routePrUpdate">,
     private delivery: Pick<WatchDelivery, "gathers" | "held" | "releaseNews" | "sleeping" | "tellWatchers">,
     private settling: Pick<Settling, "aboutToSettle" | "confirmOnWake" | "settleWaiting" | "settlingOnWake">,
+    private checkWatches: Pick<CheckWatches, "due" | "observe">,
     private options: LinkStatusOptions,
     private host: LinkStatusHost,
   ) {}
@@ -377,16 +379,19 @@ export class LinkStatus {
       if (latest?.worktreePath !== thread.worktreePath || this.host.deleting(thread.id)) continue;
       this.host.setBranch(thread.id, branch, latest.updatedAt);
     }
+    // Only with a look at everything, so they add no requests between those.
+    const checkWatches = only || linkedOnly ? [] : this.checkWatches.due();
     if (this.github.unavailable) {
       this.followUps.pauseAll(only);
+      this.checkWatches.observe(checkWatches, new Map());
       return;
     }
     const autoLink = !linkedOnly && this.host.settings().autoLink;
     // What to ask about each repository, by lowercase "owner/repo".
-    const asks = new Map<string, { repo: string; cwd: string; numbers: Set<number>; heads: Set<string> }>();
+    const asks = new Map<string, { repo: string; cwd: string; numbers: Set<number>; heads: Set<string>; commits: Set<string> }>();
     const ask = (repo: string, cwd: string) => {
       const key = repo.toLowerCase();
-      if (!asks.has(key)) asks.set(key, { repo, cwd, numbers: new Set(), heads: new Set() });
+      if (!asks.has(key)) asks.set(key, { repo, cwd, numbers: new Set(), heads: new Set(), commits: new Set() });
       return asks.get(key)!;
     };
     /** The threads asked about, with the repository their branch's PRs are in. */
@@ -407,6 +412,8 @@ export class LinkStatus {
       asked.set(thread.id, { branchRepo });
     }
 
+    for (const { owner, repo, expression } of checkWatches) ask(repo, this.store.getThread(owner)?.cwd ?? "").commits.add(expression);
+
     // A worker may already have settled while its watcher slept. Verify
     // the closure without reopening, polling branches or changing the worker.
     const settledClosures = new Map<string, { repo: string; number: number }>();
@@ -423,7 +430,7 @@ export class LinkStatus {
     }
 
     // A PR an agent named there can be mistyped, which says nothing about the threads'.
-    const threadRepos = [...asks.keys()];
+    const threadRepos = [...asks].flatMap(([key, { numbers, heads }]) => (numbers.size || heads.size ? [key] : []));
     const dashboardPrs = only || linkedOnly ? [] : this.host.dashboardPrs();
     for (const { ref, cwd } of dashboardPrs) {
       const pr = parseGitHubRef(ref);
@@ -444,18 +451,19 @@ export class LinkStatus {
     const answers = new Map<string, GitHubAnswer>();
     const changed = (this.changedDuringCheck = new Set());
     try {
-      for (const [key, { repo, cwd, numbers, heads }] of asks) {
+      for (const [key, { repo, cwd, numbers, heads, commits }] of asks) {
         if (this.host.quitting()) return;
-        const answer = await this.github.ask(repo, cwd, [...numbers], [...heads]);
+        const answer = await this.github.ask(repo, cwd, [...numbers], [...heads], [...commits]);
         if (answer) answers.set(key, answer);
       }
     } finally {
       this.changedDuringCheck = null;
     }
     if (this.host.quitting()) return;
+    this.checkWatches.observe(checkWatches, answers);
     // Copied only now: resuming a queue while GitHub was asked can have added one (see keepUntold).
     const alerts = new Map(this.heldConflictAlerts);
-    // Fresh only when every repository of a thread answered: offline, an error or a back-off leaves it as it was.
+    // Fresh only when every repository with links or branches to check answered: offline, an error or a back-off leaves it as it was.
     if (!only && !linkedOnly && threadRepos.every((repo) => answers.has(repo))) this.linksCheckedAt = this.host.now();
 
     for (const [id, { repo, number }] of settledClosures) {

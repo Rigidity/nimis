@@ -1556,11 +1556,30 @@ for (const path of ["server", "direct"] as const) {
       options: [{ label: "Keep them", consequence: "The list stays long." }, { label: "Hide them", consequence: "They're a click away." }],
     };
     if (role === "ordinary") await invoke("ask_user", asked, /wants this thread to stop and ask/);
-    const { itemId } = JSON.parse(await invoke("ask_user", { ...asked, userRequested: true }));
+    const { itemId: askedId } = JSON.parse(await invoke("ask_user", { ...asked, userRequested: true }));
     await invoke("ask_user", { ...asked, userRequested: true, recommended: "Neither" }, /recommended must be/);
-    expect(JSON.parse(await invoke("list_dashboard")).items).toEqual([expect.objectContaining({ itemId, yours: true, state: "open" })]);
-    await invoke("close_item", { itemId, as: "answered-in-chat", note: "Never said" }, /copy the user's own words exactly/);
-    await invoke("close_item", { itemId, as: "withdrawn", note: "Not needed" });
+    expect(JSON.parse(await invoke("list_dashboard")).items).toEqual([expect.objectContaining({ itemId: askedId, yours: true, state: "open" })]);
+    await invoke("close_item", { itemId: askedId, as: "answered-in-chat", note: "Never said" }, /copy the user's own words exactly/);
+    await invoke("close_item", { itemId: askedId, as: "withdrawn", note: "Not needed" });
+    // Either role describes its own PRs and suggests work. Neither approves or starts anything.
+    const note = { pr: "acme/app#7", changed: "The tax line.", tested: "Unit tests." };
+    await invoke("mark_ready", note, /No thread of yours/);
+    await backend.addLink(self, "https://github.com/acme/app/pull/7", "implementing");
+    await invoke("mark_ready", { pr: note.pr }, /changed and tested/);
+    const { itemId } = JSON.parse(await invoke("mark_ready", note));
+    expect(JSON.parse(await invoke("mark_ready", { pr: note.pr, notReady: "a test is missing" }))).toMatchObject({ itemId });
+    const idea = { project, title: "Cache the index", why: "it's read twice", prompt: "Cache it." };
+    await invoke("suggest_work", { ...idea, project: "missing" }, /No project is/);
+    const suggested = JSON.parse(await invoke("suggest_work", idea));
+    const shared = JSON.parse(await invoke("share_outcome", { title: "Compared exports", text: "CSV." }));
+    expect(backend.dashboard.snapshot().items.map(({ id, threadId }) => [id, threadId])).toEqual([[itemId, self], [suggested.itemId, self], [shared.itemId, self]]);
+    for (const { id } of backend.dashboard.snapshot().items) backend.dashboard.dismiss(id);
+    t.store.updateThread(self, { permissionMode: "plan" });
+    await invoke("mark_ready", note, /plan mode/);
+    await invoke("suggest_work", { ...idea, title: "Another" }, /plan mode/);
+    await invoke("share_outcome", { title: "Another", text: "CSV." }, /plan mode/);
+    t.store.updateThread(self, { permissionMode: "auto" });
+    await backend.removeLink(self, t.store.findLink(self, "acme/app#7")!.id);
 
     const send = async (text: string) => JSON.parse(await invoke("send_message", { threadId, text }));
     const first = await send("first");
@@ -1951,6 +1970,20 @@ for (const path of ["server", "direct"] as const) {
     expect(await response).toMatchObject({ allow: true, input: { answers: { [question.question]: `Answer from watching thread ${self}: Blue` } } });
     expect(t.eventKinds(threadId)).not.toContain("user-answer");
     await invoke("unwatch_thread", target);
+    // The same for both, whatever repository their project has. Neither reaches the other's.
+    const checks = { checks: "octo/demo@main" };
+    t.github.setChecks("octo/demo", "refs/heads/main", { oid: "c1", checks: "pending", failed: [], cancelled: [], running: 1 });
+    expect(await invoke("watch_thread", checks)).toMatch(/^Watching the checks on octo\/demo@main, now at c1\./);
+    expect(JSON.parse(await invoke("current_thread")).watchingChecks).toEqual([{ checks: "octo/demo@main", head: "c1" }]);
+    expect(backend.checkWatches.list(other)).toEqual([]);
+    await backend.checkWatches.watch(other, checks.checks);
+    await invoke("watch_thread", { checks: "octo/demo@gone" }, /no branch or commit/);
+    await invoke("watch_thread", { ...checks, threadId }, /checks alone/);
+    await invoke("unwatch_thread", { ...checks, threadId }, /threadId or checks/);
+    expect(await invoke("unwatch_thread", checks)).toBe("No longer watching those checks.");
+    expect(backend.checkWatches.list(self)).toEqual([]);
+    expect(backend.checkWatches.list(other)).toHaveLength(1);
+    backend.checkWatches.forgetThread(other);
 
     const correction = { delivery: "steer", text: "fix docs" };
     expect(await invoke("send_message", { ...correction, threadId: child.id })).toContain("Steering requested");

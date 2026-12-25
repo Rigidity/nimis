@@ -18,6 +18,7 @@ export function timelinePage(id: string, from: Nimis, { leaveOutOldOutput = fals
   let down = false;
   const errors: unknown[] = [];
   let missing: unknown = null;
+  let gaps: number[] = [];
   /** What each load was answered with, latest last. */
   const answers: (StoredEvent[] | EventsAnswer)[] = [];
   const json = <T>(value: T): T => JSON.parse(JSON.stringify(value));
@@ -38,6 +39,7 @@ export function timelinePage(id: string, from: Nimis, { leaveOutOldOutput = fals
     setEvents: (events) => void (shown = events),
     loaded() {},
     missing: (err) => void (missing = err),
+    gaps: (after) => void (gaps = after),
     onError: (err) => void errors.push(err),
   });
   const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -46,6 +48,8 @@ export function timelinePage(id: string, from: Nimis, { leaveOutOldOutput = fals
     errors,
     /** Why it says its history couldn't be loaded, or null. */
     missing: () => missing,
+    /** The seqs it says events may be missing after. */
+    gaps: () => gaps,
     answers,
     /** Opens a tool card whose output was left out. */
     fetchOutput: sync.loadOutput,

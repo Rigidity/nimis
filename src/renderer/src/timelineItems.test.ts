@@ -806,3 +806,22 @@ it("times derived and divider rows from the event each comes from", () => {
     ["event", "6.continued", 6_000], ["assistant-text", "6.0", 6_000],
   ]);
 });
+
+describe("gaps", () => {
+  const stored = (seq: number, event: ThreadEvent): StoredEvent => ({ seq, threadId: "t", at: seq, event });
+  const text = (seq: number) => stored(seq, { kind: "user", text: String(seq) });
+  const call = (seq: number) => stored(seq, { kind: "reply", id: String(seq), blocks: [{ type: "tool", id: `c${seq}`, name: "Bash", input: { command: "ls" } }] });
+
+  it("shows each after the last event before it, also at the end", () => {
+    const keys = (gaps: number[]) => buildTimeline([text(1), text(2), text(5)], undefined, gaps).items.map((item) => item.key);
+    expect(keys([])).toEqual(["1", "2", "5"]);
+    expect(keys([2, 5])).toEqual(["1", "2", "2.gap", "5", "5.gap"]);
+    expect(keys([0])).toEqual(["0.gap", "1", "2", "5"]);
+    expect(buildTimeline([], undefined, [0]).items).toMatchObject([{ kind: "gap" }]);
+  });
+
+  it("splits a run of tool calls, so it's not hidden in the group", () => {
+    const { items } = buildTimeline([call(1), call(4)], undefined, [1]);
+    expect(timelineRows(items, 0, null, "hide", new Set()).map((row) => row.kind)).toEqual(["activity", "gap", "activity"]);
+  });
+});

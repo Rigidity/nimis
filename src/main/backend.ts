@@ -14,8 +14,10 @@ import { foldLegacyPrivateThreads } from "./privateFold";
 import { NO_PROJECT, generalTasks, importedMessage } from "@shared/types";
 import { newThreadDefaults, type NewThreadDefaults } from "@shared/projectDefaults";
 import { DEFAULT_QUESTION_MODES, QUESTION_MODES, type DashboardReply } from "@shared/dashboard";
+import { recapLine } from "./recapLine";
 import { Dashboard, type DashboardHost } from "./dashboard";
 import { DashboardAgents } from "./dashboardAgents";
+import { DashboardNotes } from "./dashboardNotes";
 import { answersSource } from "./dashboardText";
 import type { AssistantTracking, ChecklistChange, ChecklistItem } from "@shared/checklist";
 import { STALE_DECISION, prIdentity, workDecision, type DecisionResponse, type PrAssignment } from "@shared/workDecision";
@@ -200,6 +202,7 @@ import { Settling, type SettlingHost } from "./settling";
 import { SNOOZE_RESULT, SNOOZED_BY_UPDATES, Snoozing, type SnoozingHost } from "./snoozing";
 import { type WorkerReviewHost, WorkerReviews } from "./workerReviews";
 import { PrFollowUps, type PrFollowUpsHost, routinePrReply } from "./prFollowUps";
+import { CheckWatches } from "./checkWatches";
 import { WatchDelivery, type WatchDeliveryHost, watchFields, type WatchItem } from "./watchDelivery";
 import { Watching, type WatchingHost } from "./watching";
 import { LinkStatus, type LinkStatusHost, type LinkStatusOptions } from "./linkStatus";
@@ -908,10 +911,10 @@ export class Backend {
     }
   }
 
-  /** For watchers on paired desktops: the latest input that wasn't watch news, and whether the latest input was. */
+  /** For watchers on paired desktops: the latest input that wasn't watch news, and whether the latest input was. News of checks the thread asked about isn't, as it can't loop. In an ordinary thread, that's any with a `github` row. */
   watchInputs(threadId: string): WatchInputs {
     const news = (e: Extract<ThreadEvent, { kind: "user" }>) => !!e.fromNimis && !e.fromUser && !e.directEdit && !e.delegatedBy
-      && !e.scheduled && !!watchNoteLines(e.text);
+      && !e.scheduled && !e.watchUpdates?.some((update) => "github" in update) && !!watchNoteLines(e.text);
     let onWatchNews: boolean | undefined;
     const latest = this.store.lastInputSeq(threadId, (e) => {
       const skip = news(e);
@@ -1162,6 +1165,8 @@ export class Backend {
   /** Threads' links and projects' GitHub repositories (see threadLinks.ts), and what GitHub says about them (see linkStatus.ts). */
   private threadLinks: ThreadLinks;
   private linkStatus: LinkStatus;
+  /** The checks on branches and commits that threads watch. */
+  readonly checkWatches: CheckWatches;
   /** Resolving PRs' conflicts (see prConflicts.ts). */
   private conflicts: PrConflicts;
   private issues: IssueBrowser;
@@ -1221,6 +1226,7 @@ export class Backend {
   readonly imports: SessionImports;
   readonly dashboard: Dashboard;
   readonly dashboardAgents: DashboardAgents;
+  readonly notes: DashboardNotes;
   private scheduler: Scheduler;
   /** Tells the assistant what's new in the user's GitHub repositories (see proactive.ts). */
   readonly assistantUpdater: AssistantUpdater;
@@ -1247,6 +1253,7 @@ export class Backend {
     this.settling = new Settling(store, this.settlingHost());
     this.dashboard = new Dashboard(store, this.dashboardHost());
     this.dashboardAgents = new DashboardAgents(store, this, () => this.now());
+    this.notes = new DashboardNotes(store, this, () => this.now(), (projectId) => this.threadLinks.linkContext(projectId));
     this.snoozing = new Snoozing(store, this.snoozingHost());
     this.workerReviews = new WorkerReviews(store, this.workerReviewHost());
     this.watchDelivery = new WatchDelivery(store, this.watchDeliveryHost());
@@ -1255,7 +1262,15 @@ export class Backend {
     this.githubAsker = new GitHubAsker(github, () => this.now());
     this.conflicts = new PrConflicts(store, this.watchDelivery, this.prConflictsHost());
     this.threadLinks = new ThreadLinks(store, this.githubAsker, this.conflicts, this.followUps, this.watchDelivery, this.threadLinksHost());
-    this.linkStatus = new LinkStatus(store, this.githubAsker, this.threadLinks, this.conflicts, this.followUps, this.watchDelivery, this.settling, options, this.linkStatusHost());
+    this.checkWatches = new CheckWatches(store, {
+      now: () => this.now(),
+      defaultRepo: async (id) => (await this.threadLinks.linkContext(this.mustThread(id).projectId)).repo,
+      lookUp: (query, cwd) => this.githubAsker.lookUp((signal) => github.query(query, cwd, signal)),
+      ready: (id) => this.eligibleWatcher(id)?.snoozedUntil === null,
+      fromUpdates: (id) => this.fromUpdates(id),
+      deliver: (id, items) => this.watchDelivery.deliverWatchNews(id, items),
+    });
+    this.linkStatus = new LinkStatus(store, this.githubAsker, this.threadLinks, this.conflicts, this.followUps, this.watchDelivery, this.settling, this.checkWatches, options, this.linkStatusHost());
     this.desktopView = new DesktopView(store);
     this.desktops = new Desktops(this, store, options.desktopUpdates, options.desktopLoopback, this.emit);
     this.integrations = new AssistantIntegrations(store, this, id =>
@@ -1263,7 +1278,10 @@ export class Backend {
     this.attention = new DesktopAttention(store, () => this.getSettings(), () => this.pendingApprovals(),
       this.desktops, this.emit, (id, reason) => this.quietTurn(id, reason));
     this.phoneDigest = new PhoneDigest(store, () => this.getSettings(), () => this.now(), options.fetch,
-      (id, stamp) => this.desktops.dismissed(id, stamp), () => this.pendingApprovals());
+      (id, stamp) => this.desktops.dismissed(id, stamp), () => this.pendingApprovals(), () => recapLine(store.dashboard.open(), this.pendingApprovals().filter((a) => {
+        const thread = store.getThread(a.threadId);
+        return thread && isOrdinary(thread) && thread.settledAt === null && thread.snoozedUntil === null;
+      })));
     this.issues = new IssueBrowser(github, this.githubAsker, () => this.now());
     this.processes = new SessionProcesses({
       load: () => store.getValue<SessionRecord[]>(SESSION_PROCESSES_KEY) ?? [],
@@ -3642,7 +3660,11 @@ export class Backend {
    */
   async createThread(input: CreateThreadInput & { suggestedTitle?: string; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string,
     // pairedLead: the thread on a paired desktop that asked for this one, which can't be its parent here (see Desktops.createPaired).
-    request?: { recheck?: () => void; overrideUsageStop?: boolean; pairedLead?: string; pairedDevice?: string; scheduled?: ScheduledInput; refreshSchedule?: () => Promise<() => void>; creator?: string; dashboard?: DashboardReply[] }): Promise<Thread> {
+    request?: { recheck?: () => void; overrideUsageStop?: boolean; pairedLead?: string; pairedDevice?: string; scheduled?: ScheduledInput; refreshSchedule?: () => Promise<() => void>; creator?: string;
+      /** The user's answers from their dashboard that it starts on. */
+      dashboard?: DashboardReply[];
+      /** The user started it from a suggestion on their dashboard. */
+      suggestion?: true }): Promise<Thread> {
     const overrideUsageStop = request?.overrideUsageStop === true;
     // Who delegated it, here or on a paired desktop.
     const lead = fromThread ?? request?.pairedLead;
@@ -3779,7 +3801,8 @@ export class Backend {
       ? "Assignment from the paired desktop lead."
       : recheckSchedule && !input.fromUser ? "Scheduled input."
       : lead ? `Assignment from thread ${lead}.`
-      : request?.dashboard ? answersSource(request.dashboard) : undefined;
+      : request?.dashboard ? answersSource(request.dashboard)
+      : request?.suggestion ? "The user started this work from their dashboard. Another agent wrote the text." : undefined;
     // @endprompt
 
     if (thread.workspace === "worktree") {
@@ -3802,7 +3825,11 @@ export class Backend {
   private startsHidden(own: boolean | undefined, from: (string | undefined)[]): boolean | null {
     const hidden = from.filter(id => id !== undefined && this.store.isHiddenFromComputers(id));
     if (!hidden.length) return own ?? null;
-    return own === true || hidden.some(id => this.store.getThread(id!)?.hideFromComputers) || null;
+    // A deleted one's own choice isn't known any more.
+    return own === true || hidden.some(id => {
+      const thread = this.store.getThread(id!);
+      return !thread || thread.hideFromComputers;
+    }) || null;
   }
 
   async wakeUser(threadId: string, requestId: string, message: string, workers: string[], spokenReason?: WakeRequest["spokenReason"]) {
@@ -4217,7 +4244,7 @@ export class Backend {
         const current = this.mustThread(threadId);
         this.checkCanSend(current);
         this.checkUsageStop(current.provider);
-        this.sendNow(threadId, handoffInNote(watching), [], { welcome: true, fromThread: threadId });
+        this.sendNow(threadId, handoffInNote(watching, false, this.checkWatches.list(threadId).map((w) => w.checks)), [], { welcome: true, fromThread: threadId });
       } catch (err) {
         this.appendEvent(threadId, { kind: "error", text: `The new session wasn't told to read its notes: ${errorMessage(err)} Tell it to when you next write to it.` });
       }
@@ -6329,7 +6356,7 @@ export class Backend {
     if (!this.continuityMessage.has(threadId) && !compact) {
       const continuity = this.store.continuity(threadId);
       if (continuity?.pending) {
-        const ahead = continueConversation(continuity.summary, this.assistantWatches(threadId), "", currentThread.assistant);
+        const ahead = continueConversation(continuity.summary, [...this.assistantWatches(threadId), ...this.checkWatches.list(threadId)], "", currentThread.assistant);
         // It quotes other threads, so it stays plain text ahead of a message the user typed (see AgentInput.fromUser).
         prefix = currentThread.provider === "claude" ? withoutMentions(ahead) : ahead;
         text = prefix + text;
@@ -7716,6 +7743,7 @@ export class Backend {
       justStopped: (id) => this.attentionChecks.has(id),
       turnStopped: (id) => this.lastTurnStopped.has(id),
       hasActiveDelegation: (id) => this.scheduler.hasActiveDelegation(id),
+      watchedChecks: (id) => this.checkWatches.list(id).map((w) => w.checks),
       awaitingNews: (id) => this.watchDelivery.gathering(id) || this.watchDelivery.holdsFor(id),
       undelivered: (id) => this.watchDelivery.undeliveredNews(id),
       followUps: () => this.followUps.all,
@@ -8199,6 +8227,7 @@ export class Backend {
     this.settling.clear(threadId);
     this.queuesAwaitingReport.delete(threadId);
     this.linkStatus.forgetThread(threadId);
+    this.checkWatches.forgetThread(threadId);
     this.lastTurnStopped.delete(threadId);
     this.reportOrigins.delete(threadId);
     clearTimeout(this.commandWaits.get(threadId)?.timer);
@@ -9147,7 +9176,7 @@ export class Backend {
       clearUntold: (linkId) => this.linkStatus.clearUntold(linkId),
       refreshLinks: (threadId) => this.refreshLinks(threadId),
       scopeChanged: (id) => this.noteScopeChange(id, true),
-      sawLink: (link) => this.dashboard.sawPr(link),
+      sawLink: (link) => this.sawPr(link),
       tookOn: (link) => this.dashboard.tookOn(link),
       prDone: (id) => this.settling.prDone(id),
       appendEvent: (id, event) => void this.appendEvent(id, event),
@@ -9178,7 +9207,7 @@ export class Backend {
       emitThread: (id) => this.emitThread(id),
       wakeUpdater: () => this.assistantUpdater.wake(),
       dashboardPrs: () => this.dashboard.prs(),
-      sawPr: (link) => this.dashboard.sawPr(link),
+      sawPr: (link) => this.sawPr(link),
       desktops: () => this.desktops,
     };
   }
@@ -9302,6 +9331,12 @@ export class Backend {
 
   // The dashboard (see dashboard.ts and dashboardAgents.ts)
 
+  /** A PR was seen, for a thread's link or an item on the dashboard. */
+  private sawPr(link: Parameters<Dashboard["sawPr"]>[0]): void {
+    this.dashboard.sawPr(link);
+    this.notes.sawPr(link);
+  }
+
   private dashboardHost(): DashboardHost {
     return {
       thread: (id) => this.mustThread(id),
@@ -9332,6 +9367,7 @@ export class Backend {
       },
       autoSettle: (id) => this.settling.autoSettle(id),
       createThread: (projectId, prompt, suggestedTitle, dashboard, hidden) => this.createThread({ projectId, prompt, suggestedTitle, ...(hidden && { hideFromComputers: true }) }, undefined, [], undefined, undefined, { dashboard }),
+      startSuggestion: (id) => this.notes.start(id),
       // Not get(), which has withheld threads' too.
       approval: (id) => this.approvals.list().find((r) => r.id === id),
       putOff: (id, message) => this.approvals.putOff(id, message),

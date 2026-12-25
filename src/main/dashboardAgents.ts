@@ -261,7 +261,7 @@ export class DashboardAgents {
       question: body.question, options: body.options.map((o) => o.label), recommended: body.recommended,
       ...(body.held && { waitsForIt: body.held }),
       ...(body.decided && { decidedForNow: { costNow: body.decided.costNow, costLater: body.decided.costLater, until: body.decided.step ?? body.decided.until, toChange: stage } }),
-    } : { title: "title" in body ? body.title : body.action };
+    } : body.kind === "ready" ? { ...(body.changed && { changed: body.changed }), ...(body.notReady && { notReady: body.notReady }) } : { title: body.title };
     return {
       itemId: id, kind: body.kind, state, ...about, ...(pr && { pr }), project: projectName,
       ...(threadId === self ? { yours: true } : { thread: threadTitle, threadId }),

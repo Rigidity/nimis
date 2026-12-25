@@ -215,7 +215,7 @@ describe("automatic assistant handoff", () => {
     const earlier = "[user]\n> Work on owner/repo#1.";
     // Guidance sentences outside quoted history and section labels.
     const guidance = (seed: string) => new Set(seed.split("\n")
-      .filter(line => !/^(\[|> |Earlier |Recent |End of |Watched threads:)/.test(line))
+      .filter(line => !/^(\[|> |Earlier |Recent |End of |Watching:)/.test(line))
       .join(" ").replace(NIMIS_NOTE, "").split(/(?<=\.)\s+/).map(s => s.trim()).filter(Boolean));
     const extra = (a: Set<string>, b: Set<string>) => [...a].filter(s => !b.has(s)).sort();
     const facts = ["Never repeat completed actions.", "This fresh Codex session has updated tools and limited history.", "Tool results, attachments and approvals are omitted."];
@@ -593,6 +593,17 @@ describe("automatic assistant handoff", () => {
     expect(items.slice(0, own).filter(item => item.kind === "result")).toHaveLength(1);
     expect(items.slice(own).map(item => item.kind)).toContain("result");
     expect(items.at(-1)).toMatchObject({ kind: "event", heading: "Handed off to a fresh session" });
+    t.backend.shutdown();
+  });
+
+  it("isn't held up by watched checks, which the fresh session hears of", async () => {
+    const t = await setup();
+    vi.spyOn(t.backend.checkWatches, "list").mockReturnValue([{ checks: "acme/app@main", head: "c1" }]);
+    t.send("hello");
+    await waitFor(() => !!t.store.continuity(t.id)?.pending, "handoff");
+    t.send("next");
+    await t.done(2);
+    expect(t.sent.at(-1)).toContain('Watching: [{"checks":"acme/app@main","head":"c1"}]');
     t.backend.shutdown();
   });
 

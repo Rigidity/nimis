@@ -21,6 +21,14 @@ export function quietNow({ enabled, start, end }: Hours, now: number): boolean {
   return enabled && (start < end ? time >= start && time < end : time >= start || time < end);
 }
 
+/** When quiet hours last ended, by the clock on the wall. */
+export function lastQuietEnd({ end }: Hours, now: number): number {
+  const [hour, minute] = end.split(":").map(Number);
+  const today = new Date(now);
+  const at = (daysAgo: number) => new Date(today.getFullYear(), today.getMonth(), today.getDate() - daysAgo, hour, minute).getTime();
+  return at(0) > now ? at(1) : at(0);
+}
+
 /**
  * How quiet hours hold what came only from GitHub updates, which even an urgent message can't get
  * past: a "message" until the user opens its thread, a "request" for as long as it's waiting.
@@ -29,6 +37,15 @@ export type QuietHold = "message" | "request";
 
 const KEY = "deferredPhoneUpdates";
 const MAX_RETRY_MS = 60 * 60_000;
+/** The quiet hours whose recap last had its dashboard line, or needed none: `end` is when they ended. */
+const SUMMARY_KEY = "dashboardRecap";
+/** How long after quiet hours the line is still worth sending, such as when the computer was asleep. */
+const SUMMARY_MS = 4 * 60 * 60_000;
+interface SummaryDone {
+  hours: string;
+  end: number;
+}
+
 interface Origin {
   thread: string;
   turn?: number;
@@ -63,8 +80,8 @@ interface Batch {
 const ownNews = ({ origin }: Entry) => !!(origin.quiet || origin.asked) && !origin.stamp;
 
 // Leave room for the count and stay below ntfy's 4 KiB message limit even for Unicode.
-function digest(entries: Entry[]): Notification {
-  const lines = entries.map(e => e.line);
+function digest(entries: Entry[], summary?: string): Notification {
+  const lines = [...(summary ? [summary] : []), ...entries.map(e => e.line)];
   const shown: string[] = [];
   for (const line of lines) {
     if (Buffer.byteLength([...shown, line].join("\n")) > 3900) break;
@@ -75,7 +92,7 @@ function digest(entries: Entry[]): Notification {
   return { title: "Nimis · Quiet hours recap", message: shown.join("\n") };
 }
 
-/** Only runs while updates are pending. Recheck local wall time after sleep and clock changes. */
+/** Only runs while updates are pending, or a dashboard line can be due. Recheck local wall time after sleep and clock changes. */
 export class PhoneDigest {
   private batch: Batch | null;
   private timer?: NodeJS.Timeout;
@@ -90,6 +107,8 @@ export class PhoneDigest {
     private fetch?: typeof globalThis.fetch,
     private dismissed: (id: string, stamp: string) => boolean = () => false,
     private approvals: () => ApprovalRequest[] = () => [],
+    /** What the dashboard has waiting, for one line in the recap, or null for nothing. */
+    private summary?: () => string | null,
   ) {
     // Older queues could store untraceable lines or an overflow count. Neither
     // can be checked against the current recipient, so discard them on upgrade.
@@ -233,16 +252,14 @@ export class PhoneDigest {
   refresh(savedTopic?: string): void {
     clearTimeout(this.timer);
     if (this.closed) return;
-    const batch = this.batch;
-    if (!batch) {
-      if (this.dirty) this.persist();
-      return;
-    }
     // A saved topic change invalidates pending text even if the next settings
     // read fails and the original topic is restored before the next tick.
-    if (savedTopic !== undefined && batch.topic !== savedTopic) {
+    if (savedTopic !== undefined && this.batch && this.batch.topic !== savedTopic) {
       this.batch = null;
       this.persist();
+    }
+    if (!this.batch && !this.summary) {
+      if (this.dirty) this.persist();
       return;
     }
     let phone: Phone;
@@ -256,13 +273,14 @@ export class PhoneDigest {
     }
     const { ntfyTopic, ntfyToken, phoneQuietHours } = phone;
     // Never forward a previous topic's backlog to a new recipient.
-    if (batch.topic !== ntfyTopic) {
+    if (this.batch && this.batch.topic !== ntfyTopic) {
       this.batch = null;
       this.persist();
-      return;
     }
     if (this.sending || (this.dirty && !this.persist())) return;
     const now = this.now();
+    // The dashboard's line can be due with no updates pending.
+    const batch = this.batch ?? { topic: ntfyTopic, entries: [], attempts: 0, retryAt: 0 };
     // A clock correction can put a saved deadline days ahead. Save the corrected
     // deadline once so subsequent restarts cannot move it forward again.
     if (batch.retryAt > now + MAX_RETRY_MS) {
@@ -345,20 +363,29 @@ export class PhoneDigest {
       return;
     }
     if (this.dirty && !this.persist()) return;
-    if (!ready.size || now < batch.retryAt) {
-      this.schedule();
+    const waiting = now < batch.retryAt;
+    const summary = waiting ? null : this.dueSummary(phone, now);
+    if (waiting || (!ready.size && !summary)) {
+      if (!waiting && !batch.entries.length && this.batch) {
+        this.batch = null;
+        this.persist();
+      }
+      // Without quiet hours or a topic no line can come due. Changing either refreshes this.
+      if (batch.entries.length || (this.summary && phoneQuietHours.enabled && ntfyTopic)) this.schedule();
       return;
     }
+    this.batch = batch;
     // Persist backoff before publishing so a restart can't immediately repeat an in-flight POST.
     batch.retryAt = now + Math.min(MAX_RETRY_MS, 2 ** batch.attempts * 60_000);
     batch.attempts++;
     if (!this.persist()) return;
+    if (summary && !this.markSummary(summary.done)) return;
     this.sending = true;
-    const recap = digest([...ready]);
+    const recap = digest([...ready], summary?.text);
     if ([...ready].some(e => e.origin.held || e.origin.deferred)) recap.title = "Nimis · Updates";
     if (phone.alertPreview === false) recap.message = hiddenPreview;
     if ([...ready].some(e => e.origin.priority === "high")) recap.priority = "high";
-    else if ([...ready].every(e => e.origin.priority === "low")) recap.priority = "low";
+    else if (ready.size && [...ready].every(e => e.origin.priority === "low")) recap.priority = "low";
     void sendNtfy(ntfyTopic, ntfyToken, recap, this.fetch, "error").then(() => {
       if (this.batch !== batch) return;
       // A settings or clock change may have started another quiet period during the request.
@@ -366,10 +393,54 @@ export class PhoneDigest {
       batch.attempts = batch.retryAt = 0;
       this.persist();
     }, () => {
+      if (summary) this.markSummary(summary.before);
       console.warn("[nimis] Phone recap failed. Will retry outside quiet hours.");
     }).finally(() => {
       this.sending = false;
       this.refresh();
     });
+  }
+
+  /**
+   * The dashboard's line, once after each night's quiet hours. It counts as said when there was nothing
+   * to say, so a question asked later that morning doesn't send one.
+   */
+  private dueSummary(phone: Phone, now: number): { text: string; done: SummaryDone; before: SummaryDone } | null {
+    if (!this.summary) return null;
+    const { phoneQuietHours, ntfyTopic } = phone;
+    try {
+      const before = this.store.getValue<SummaryDone>(SUMMARY_KEY);
+      if (!phoneQuietHours.enabled || !ntfyTopic) {
+        if (before) this.store.setSetting(SUMMARY_KEY, null);
+        return null;
+      }
+      const done = { hours: `${phoneQuietHours.start}-${phoneQuietHours.end}`, end: lastQuietEnd(phoneQuietHours, now) };
+      // Hours just set, or a clock put back: begin with the next time they end.
+      if (!before || before.hours !== done.hours || before.end > now) {
+        this.store.setSetting(SUMMARY_KEY, done);
+        return null;
+      }
+      if (before.end >= done.end || quietNow(phoneQuietHours, now)) return null;
+      const late = now - done.end > SUMMARY_MS;
+      const text = late ? null : this.summary();
+      // Focus holds routine updates, and this is one. With nothing waiting it's done, whatever comes up before Focus ends.
+      if (text) return (phone.attentionMode ?? "normal") === "focus" ? null : { text, done, before };
+      this.store.setSetting(SUMMARY_KEY, done);
+    } catch {
+      console.warn("[nimis] Could not check the dashboard recap. Will retry.");
+    }
+    return null;
+  }
+
+  /** Saved before sending, so a restart can't send it twice, and put back if that fails. */
+  private markSummary(done: SummaryDone): boolean {
+    try {
+      this.store.setSetting(SUMMARY_KEY, done);
+      return true;
+    } catch {
+      console.warn("[nimis] Could not save dashboard recap state.");
+      this.schedule();
+      return false;
+    }
   }
 }

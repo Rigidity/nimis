@@ -61,6 +61,8 @@ export interface DashboardHost {
   approval(id: string): ApprovalRequest | undefined;
   /** Ends a native question unanswered, with this message to its agent. */
   putOff(approvalId: string, message: string): void;
+  /** Starts the thread an agent suggested (see DashboardNotes.start). */
+  startSuggestion(id: string): Promise<Thread>;
 }
 
 const REPLACED = "You replaced it before it was sent.";
@@ -222,8 +224,9 @@ export class Dashboard {
     return this.shown(this.question(item.id));
   }
 
-  /** Starts a thread on an answer no thread can take, which has the question from then on. */
+  /** Starts a thread on work an agent suggested, or on an answer no thread can take, which has the question from then on. */
   async start(id: string): Promise<Thread> {
+    if (this.store.dashboard.get(id)?.body.kind === "suggestion") return this.host.startSuggestion(id);
     const item = this.question(id);
     const { answer } = item;
     if (this.starting.has(id)) throw new Error("A thread is already starting for this.");
@@ -237,7 +240,7 @@ export class Dashboard {
       // An assistant's project holds only the assistant.
       const project = this.store.getProject(item.projectId)?.assistant ? NO_PROJECT : item.projectId;
       const thread = await this.host.createThread(project, answersMessage([this.told(item, answer, "it's gone")]), item.body.question, [this.reply(item, answer)],
-        this.store.isHiddenFromComputers(dashboard.lastThread(id)));
+        this.store.isHiddenFromComputers(dashboard.author(id)));
       return thread;
     } catch (err) {
       if (dashboard.getAnswer(answer.id)?.delivery === "sent") dashboard.setDelivery([answer.id], "unsent", { problem: "The new thread couldn't start." });

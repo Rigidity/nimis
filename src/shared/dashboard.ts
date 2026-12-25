@@ -78,8 +78,6 @@ export interface QuestionBody {
 /** An agent's note on a PR it thinks is ready, or (`notReady`) says isn't, whatever its live state. */
 export interface ReadyBody {
   kind: "ready";
-  /** What the user should do. */
-  action: string;
   changed: string | null;
   tested: string | null;
   lookClosely: string | null;

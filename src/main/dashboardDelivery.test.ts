@@ -1404,6 +1404,25 @@ describe("a thread with a question open", () => {
   });
 });
 
+it("takes away the note on a PR that merged after its thread settled, and starts suggested work", async () => {
+  const hub = new FakeGitHub();
+  hub.put("acme/harbor", { kind: "github-pr", number: 1, title: "Photos", state: "merged" } as never);
+  const t = await setup({ github: hub });
+  const thread = await t.start();
+  const add = (body: NewItem["body"], pr: string | null = null) => t.store.dashboard.add({ body, ...t.backend.dashboard.about(thread), pr }, 1).id;
+  const note = add({ kind: "ready", changed: "The photos.", tested: "By hand.", lookClosely: null, notReady: null }, "acme/harbor#1");
+  const idea = add({ kind: "suggestion", title: "Sort the photos", why: "They're mixed up.", prompt: "hello" });
+  const { content: [{ text }] } = await t.mcp(thread.id).call("list_dashboard", {});
+  expect(JSON.parse(text!).items).toMatchObject([{ itemId: note, kind: "ready", changed: "The photos." }, { itemId: idea, title: "Sort the photos" }]);
+  await t.backend.settleThread(thread.id);
+  await t.backend.refreshLinks();
+  expect(t.store.dashboard.get(note)!.closed).toMatchObject({ reason: "withdrawn", note: "Its PR was merged." });
+  const { id } = await t.backend.dashboard.start(idea);
+  await t.settled(id);
+  expect(t.thread(id)!.title).toBe("Sort the photos");
+  expect(t.store.dashboard.get(idea)!.closed!.reason).toBe("started");
+});
+
 it("takes GitHub's word for threads' PRs as fresh when a choice names one it can't find", async () => {
   const hub = new FakeGitHub();
   const t = await setup({ github: hub });
