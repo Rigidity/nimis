@@ -1137,6 +1137,7 @@ if (args.decidedForNow && mode !== "decide" && !asked && !before?.body.decided) 
 
 ~~~~ts
 private repeated(item: QuestionItem) {
+  if (item.answer?.delivery === "unsent" || item.answer?.delivery === "quiet") this.backend.dashboard.read(item.answer, item.threadId!);
   if (item.state === "closed") {
     return { itemId: item.id, note: `The user already answered this: ${saidShortly(item.answer!)}. To ask what's still open, pass this itemId.` };
   }

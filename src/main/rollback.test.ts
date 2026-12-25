@@ -183,6 +183,30 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     expect(delivery()).toEqual(["sent", "sent"]);
   });
 
+  it("opens a question again whose answer was in the chat it takes back, until that's undone", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    const body = { kind: "question" as const, question: "Which?", context: "", options: [], recommended: null, why: null, held: "x", carryingOn: null, decided: null };
+    const add = (question: string) => t.store.dashboard.add({ body: { ...body, question }, ...t.backend.dashboard.about(t.thread(id)!) }, Date.now()).id;
+    const [quoted, retracted] = [add("Which?"), add("Which first?")];
+    const item = (which: string) => t.store.dashboard.get(which)!;
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    t.edits.push(async () => {
+      write("a.txt", "two\n")(t.cwd(id));
+      for (const itemId of [quoted, retracted]) await nimisMcp(t.backend, id).call("close_item", { itemId, as: "answered-in-chat", note: "Hide it." });
+    });
+    t.backend.sendUserMessage(id, "Hide it.");
+    await t.idle(id, 2);
+    expect(item(quoted)).toMatchObject({ closed: { reason: "chat" }, answer: { note: "Hide it.", delivery: "sent" } });
+    t.store.dashboard.reopen(retracted);
+    await t.rollBack(id, t.points(id)[0].seq);
+    expect(item(quoted)).toMatchObject({ state: "open", closed: null, answer: null });
+    await t.undo(id);
+    expect(item(quoted)).toMatchObject({ closed: { reason: "chat", note: "Hide it." }, answer: { note: "Hide it." } });
+    // The user said that one wasn't an answer.
+    expect(item(retracted)).toMatchObject({ state: "open", answer: null });
+  });
+
   it("leaves an answer read that a later turn heard from ask_user, unless that one is rolled back too", async () => {
     const t = await setup();
     const id = await t.start(write("a.txt", "one\n"));

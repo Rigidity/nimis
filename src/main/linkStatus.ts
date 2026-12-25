@@ -422,6 +422,8 @@ export class LinkStatus {
       settledClosures.set(link.id, item);
     }
 
+    // A PR an agent named there can be mistyped, which says nothing about the threads'.
+    const threadRepos = [...asks.keys()];
     const dashboardPrs = only || linkedOnly ? [] : this.host.dashboardPrs();
     for (const { ref, cwd } of dashboardPrs) {
       const pr = parseGitHubRef(ref);
@@ -453,8 +455,8 @@ export class LinkStatus {
     if (this.host.quitting()) return;
     // Copied only now: resuming a queue while GitHub was asked can have added one (see keepUntold).
     const alerts = new Map(this.heldConflictAlerts);
-    // Fresh only when every repository answered: offline, an error or a back-off leaves it as it was.
-    if (!only && !linkedOnly && answers.size === asks.size) this.linksCheckedAt = this.host.now();
+    // Fresh only when every repository of a thread answered: offline, an error or a back-off leaves it as it was.
+    if (!only && !linkedOnly && threadRepos.every((repo) => answers.has(repo))) this.linksCheckedAt = this.host.now();
 
     for (const [id, { repo, number }] of settledClosures) {
       const item = answers.get(repo.toLowerCase())?.items[number];

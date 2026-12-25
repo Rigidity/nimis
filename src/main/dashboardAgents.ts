@@ -138,8 +138,10 @@ export class DashboardAgents {
 
   ask(self: string, args: AskArgs, toolUseId?: string) {
     const { dashboard } = this.store;
-    if (this.backend.getThread(self)?.permissionMode === "plan") throw new Error("In Plan mode, ask with your native question tool.");
-    const caller = this.backend.activeCaller(self, true);
+    // Plan mode can still reply about a question that's already there.
+    const adds = args.itemId === undefined;
+    if (adds && this.backend.getThread(self)?.permissionMode === "plan") throw new Error("In Plan mode, ask with your native question tool.");
+    const caller = this.backend.activeCaller(self, adds);
     const before = args.itemId === undefined ? null : this.own(self, args.itemId);
     if (args.reply && !before) throw new Error("reply goes with the itemId of the question it's about.");
     const mode = questionMode(caller, this.backend.getSettings());
@@ -185,6 +187,7 @@ export class DashboardAgents {
 
   // @prompt Repeated dashboard questions
   private repeated(item: QuestionItem) {
+    if (item.answer?.delivery === "unsent" || item.answer?.delivery === "quiet") this.backend.dashboard.read(item.answer, item.threadId!);
     if (item.state === "closed") {
       return { itemId: item.id, note: `The user already answered this: ${saidShortly(item.answer!)}. To ask what's still open, pass this itemId.` };
     }

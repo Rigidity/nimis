@@ -11,7 +11,7 @@ import type { ThreadLink } from "@shared/types";
 import { prIdentity } from "@shared/workDecision";
 
 /**
- * Appended once, for the whole feature. Thread ids have no foreign keys: a deleted thread's is still
+ * Released, so don't change it: later columns, such as dashboard_answers.taken_back, are added in db.ts. Thread ids have no foreign keys: a deleted thread's is still
  * needed to tell whether it was hidden, and the queries see that it's gone.
  */
 export const DASHBOARD_TABLES = `CREATE TABLE dashboard_items (
@@ -258,13 +258,23 @@ export class DashboardStore {
   /** Brings an item back as it was worded: on the user, or on the agent if what the user last said is still to be dealt with. */
   reopen(id: string): DashboardItem {
     const before = this.must(id);
-    if (before.closed?.reason === "chat") this.db.prepare("UPDATE dashboard_answers SET taken_back = 1 WHERE id = ?").run(before.answer!.id);
+    if (before.closed?.reason === "chat") this.db.prepare("UPDATE dashboard_answers SET taken_back = 1, message_id = NULL WHERE id = ?").run(before.answer!.id);
     const { answer, revision } = this.must(id);
     const last = answer?.revision === revision ? answer : null;
     this.setState(id, last?.kind === "change" ? "changing" : last?.kind === "ask-back" && last.delivery !== "sent" ? "asked-back" : "open");
     // Its thread knows, and nobody is at it any more.
     if (last?.kind === "change" && last.delivery === "sent") this.setUnconfirmed(id);
     return this.must(id);
+  }
+
+  /** Opens an item again whose answer an agent took from a chat that's now `undone`, or closes it on that answer again. Returns whether it did. */
+  unquote({ id, itemId, at, note }: DashboardAnswer, undone: boolean): boolean {
+    const { state, closed } = this.must(itemId);
+    const last = this.answers(itemId).at(-1)!;
+    if (last.id !== id || last.takenBack === undone || (undone ? closed?.reason !== "chat" : state !== "open")) return false;
+    this.db.prepare("UPDATE dashboard_answers SET taken_back = ? WHERE id = ?").run(undone ? 1 : 0, id);
+    this.setState(itemId, undone ? "open" : "closed", undone ? undefined : { at, reason: "chat", note });
+    return true;
   }
 
   /**

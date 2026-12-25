@@ -29,6 +29,8 @@ const lines = (...all: (string | false | null | undefined)[]) => all.filter(Bool
 export const saidShortly = ({ choice, note }: Pick<DashboardAnswer, "choice" | "note">): string =>
   [choice, note.trim()].filter(Boolean).join(" — ");
 
+/** How a watch update starts to say what a thread asks there (see watchReport). */
+export const WAITS_ON_DASHBOARD = "It waits for the user's answer on the dashboard";
 /** How each message about the dashboard starts, which is how linked desktops tell them (see DesktopView.messageText). */
 const STARTS = {
   // @prompt Dashboard message openings
@@ -43,7 +45,7 @@ export const DASHBOARD_TOOL_NAMES = Object.keys({ ask_user: true, list_dashboard
 const CALLS = new RegExp(`Nimis · (?:${DASHBOARD_TOOL_NAMES.join("|")})|"from":\\s*"dashboard"`);
 /** Whether another tool's answer quotes one, or a call about the dashboard that waits for approval (see approvalSummary and inputOrigin). */
 export const quotesDashboard = (text: string): boolean =>
-  Object.values(STARTS).some((start) => text.includes(start)) || CALLS.test(text);
+  [...Object.values(STARTS), WAITS_ON_DASHBOARD].some((said) => text.includes(said)) || CALLS.test(text);
 export const isDashboardNote = (text: string): boolean => Object.values(STARTS).some((start) => text.startsWith(start));
 
 /** What the turn on a message with these answers is told it comes from. */

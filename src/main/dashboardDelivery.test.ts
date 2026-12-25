@@ -215,6 +215,35 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     expect(t.told(second)).toHaveLength(1);
   });
 
+  it("is the first one given, whatever another device sends later, or to an older wording", async () => {
+    const t = await setup();
+    const thread = await t.start();
+    const [{ id }, reworded] = [t.add(thread), t.add(thread)];
+    t.answer(id, "Hide it");
+    await t.settled(thread.id);
+    expect(t.backend.dashboard.answer({ id, revision: 1, choice: "Keep it" }, "phone")).toMatchObject({ status: "answered", item: { answer: { choice: "Hide it" } } });
+    t.store.dashboard.reword(reworded.id, { ...waiting, question: "Should hosts?" }, Date.now());
+    expect(t.backend.dashboard.answer({ id: reworded.id, revision: 1, choice: "Keep it" }, "phone")).toMatchObject({ status: "reworded", item: { answer: null } });
+    await t.settled(thread.id);
+    expect(t.told(thread.id)).toHaveLength(1);
+  });
+
+  it("isn't offered to be sent again once the agent heard it by asking again", async () => {
+    const t = await setup();
+    const { thread } = await busy(t, true);
+    const { id } = t.add(thread);
+    t.store.dashboard.answer(id, 1, { kind: "answer", choice: "Hide it", note: "", device: null, client: null }, 1);
+    t.store.dashboard.setDelivery([t.item(id).answer!.id], "unsent");
+    const { content: [{ text }] } = await t.mcp(thread.id).call("ask_user", { question: waiting.question, context: "x", options: waiting.options, recommended: "Keep it", why: "x", held: "x", userRequested: true });
+    expect(text).toContain("The user already answered this: Hide it.");
+    // It's with the message that turn is on.
+    const messageId = t.backend.getEvents(thread.id).flatMap(({ event }) => (event.kind === "user" ? [event.uuid] : [])).at(-1);
+    expect(t.item(id).answer).toMatchObject({ delivery: "sent", messageId });
+    // The agent has read it, however that turn ends.
+    t.backend.dashboard.unread([messageId!]);
+    expect(t.item(id).answer!.delivery).toBe("sent");
+  });
+
   it("waits in the queue during a stop, and is told once after it", async () => {
     const t = await setup();
     const thread = await t.start();
@@ -232,7 +261,7 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     go();
     await stopping;
     await waitFor(() => t.statusOf(thread.id) === "idle", "the stop");
-    if (t.queued(thread.id).length) t.backend.resumeQueue(thread.id);
+    // By itself: the user gave it after they stopped the turn.
     await t.settled(thread.id);
     expect([t.item(id).answer!.delivery, t.told(thread.id).length]).toEqual(["sent", 1]);
   });
@@ -476,6 +505,9 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     t.answer(id);
     expect([t.queued(thread.id).length, t.statusOf(thread.id), t.backend.dashboard.snapshot().closed[0].answer!.delivery]).toEqual([1, "idle", "saved"]);
     stuck.mockRestore();
+    t.backend.resumeQueue(thread.id);
+    await t.settled(thread.id);
+    expect([t.item(id).answer!.delivery, t.told(thread.id).length]).toEqual(["sent", 1]);
   });
 
   it("goes to an idle thread once its permissions have changed", async () => {
@@ -1152,6 +1184,16 @@ describe("asking back", () => {
     expect(t.item(id)).toMatchObject({ state: "open", revision: 2, body: { reply: "For as long as the guest has an account." } });
   });
 
+  it("can't be followed by an answer while the user has it edited in the queue", async () => {
+    const t = await setup();
+    const { thread } = await busy(t, false);
+    const { id } = t.add(thread);
+    t.backend.dashboard.askBack({ id, revision: 1, text: "Why?" });
+    t.backend.updateQueuedMessage(t.backend.getQueue(thread.id).items[0].id, { text: "Why, though?", editor: "me" });
+    expect(() => t.answer(id)).toThrow("in a message you edited");
+    expect(t.item(id).state).toBe("asked-back");
+  });
+
   it("works with the coordinating thread when the one that asked is gone", async () => {
     const t = await setup();
     const lead = await t.start("lead");
@@ -1294,6 +1336,14 @@ describe("a thread with a question open", () => {
     await expect(t.backend.settleWhenTurnEnds(worker.id)).rejects.toThrow(held);
     await expect(t.backend.settleThread(worker.id, lead.id)).rejects.toThrow(held);
     expect(t.backend["workerReviewHost"]().pendingWork(t.thread(worker.id)!)).toBe(true);
+    // Nor while the user puts it off, or waits for a reply.
+    const waits = () => t.backend["workerReviewHost"]().pendingWork(t.thread(worker.id)!);
+    t.backend.dashboard.hold(`item:${id}`, true);
+    expect(waits()).toBe(true);
+    t.backend.dashboard.hold(`item:${id}`, false);
+    t.store["db"].prepare("UPDATE dashboard_items SET state = 'asked-back' WHERE id = ?").run(id);
+    expect(waits()).toBe(true);
+    t.store.dashboard.returnToUser(id);
     const { cleared } = await t.backend.settleAtUserRequest(worker.id, lead.id);
     expect(cleared).toEqual(["Its question was taken off the dashboard. The user can bring it back."]);
     expect(t.item(id)).toMatchObject({ state: "closed", closed: { reason: "settled" } });
@@ -1352,6 +1402,17 @@ describe("a thread with a question open", () => {
     t.backend.sendUserMessage(thread.id, "and now?");
     expect(send.mock.calls[2][0].preferences).toMatch(/; and 2 more in list_dashboard\. If this/);
   });
+});
+
+it("takes GitHub's word for threads' PRs as fresh when a choice names one it can't find", async () => {
+  const hub = new FakeGitHub();
+  const t = await setup({ github: hub });
+  t.add(await t.start(), decided, { pr: "acme/mistyped#1" });
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const query = vi.spyOn(hub, "query").mockRejectedValue(new Error("Could not resolve to a Repository."));
+  await t.backend.refreshLinks();
+  expect(query.mock.calls.map(([q]) => q.repo)).toEqual(["acme/mistyped"]);
+  expect(t.backend["linkStatus"].checkedAt).not.toBeNull();
 });
 
 it("asks GitHub about PRs of open items whose threads are settled or gone", async () => {

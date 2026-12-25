@@ -11,6 +11,7 @@ import type { WorkerUpdate } from "@shared/watchUpdate";
 import type { Thread, ThreadLink } from "@shared/types";
 import { toolLabel, toolSummary } from "@shared/tools";
 export { addToWatchNote, watchNote } from "@shared/watchNote";
+import { WAITS_ON_DASHBOARD } from "./dashboardText";
 import { truncate } from "./titler";
 
 export const ASSISTANT_UNWATCHED = "Other threads can't watch the assistant.";
@@ -112,7 +113,7 @@ export function watchReport(thread: WatchThread, news: WatchNews, project?: stri
     (own.length > 3 ? `, plus ${own.length - 3} more` : "");
   const pr = own.length ? labels(true) : undefined;
   const asks = "asks" in news && news.asks?.length
-    ? ` It waits for the user's answer on the dashboard: ${news.asks.map((a) => `${quote(a.question, 160)} (item ${a.id})`).join("; ")}.` : "";
+    ? ` ${WAITS_ON_DASHBOARD}: ${news.asks.map((a) => `${quote(a.question, 160)} (item ${a.id})`).join("; ")}.` : "";
   const suffix = asks + ("commandRunning" in news && news.commandRunning ? " A background command is still running." : "") + ("settled" in news && news.settled ? " Settled." : "") + (pr ? ` Linked PRs: ${labels(false)}.` : "");
   switch (news.kind) {
     case "finished": {

@@ -57,7 +57,7 @@ export interface DashboardHost {
   /** Settles the thread if only its question kept it from settling. */
   autoSettle(threadId: string): void;
   /** Starts a thread on this message, `hidden` from linked desktops if what it's about was. Reports it through `delivered`. */
-  createThread(projectId: string, text: string, answers: DashboardReply[], hidden: boolean): Promise<Thread>;
+  createThread(projectId: string, text: string, title: string, answers: DashboardReply[], hidden: boolean): Promise<Thread>;
   approval(id: string): ApprovalRequest | undefined;
   /** Ends a native question unanswered, with this message to its agent. */
   putOff(approvalId: string, message: string): void;
@@ -65,6 +65,7 @@ export interface DashboardHost {
 
 const REPLACED = "You replaced it before it was sent.";
 const undecided = ({ body }: DashboardItem): boolean => body.kind === "question" && !body.decided;
+const onAgent = ({ state, unconfirmed }: DashboardItem): boolean => state === "asked-back" || (state === "changing" && !unconfirmed);
 const onUser = ({ state }: DashboardItem): boolean => state === "open" || state === "asked-back";
 const asText = (value: unknown, max: number, what: string): string => {
   if (value !== undefined && typeof value !== "string") throw new Error(`${what} must be text.`);
@@ -235,7 +236,7 @@ export class Dashboard {
     try {
       // An assistant's project holds only the assistant.
       const project = this.store.getProject(item.projectId)?.assistant ? NO_PROJECT : item.projectId;
-      const thread = await this.host.createThread(project, answersMessage([this.told(item, answer, "it's gone")]), [this.reply(item, answer)],
+      const thread = await this.host.createThread(project, answersMessage([this.told(item, answer, "it's gone")]), item.body.question, [this.reply(item, answer)],
         this.store.isHiddenFromComputers(dashboard.lastThread(id)));
       return thread;
     } catch (err) {
@@ -285,7 +286,7 @@ export class Dashboard {
     if (to && to === from) {
       this.takeBack(item.id, answer.id);
       dashboard.assign(item.id, to);
-      return dashboard.setDelivery([answer.id], "sent");
+      return dashboard.setDelivery([answer.id], "sent", { messageId: this.host.turnMessage(to) });
     }
     this.takeBack(item.id, answer.id, to && this.host.waiting(to)?.id);
     if (!to) return dashboard.setDelivery([answer.id], "unsent", { problem: asker });
@@ -405,10 +406,17 @@ export class Dashboard {
   /** The agent may not have read these messages: the user stopped the turn they were sent into, or it never ran or was cut off. */
   unread(messageIds: readonly string[], stopped = false): void {
     const { dashboard } = this.store;
-    const sent = messageIds.length ? dashboard.sentIn(messageIds) : [];
+    // Not what a tool told the agent, or it told a tool, while it was at one of them.
+    const sent = messageIds.length ? dashboard.sentIn(messageIds).filter((a) => this.carried(a)) : [];
     if (!sent.length) return;
     dashboard.setDelivery(sent.map((a) => a.id), "unsent", { problem: stopped ? "The thread was stopped, and may not have read it." : "The thread's turn was cut off, and it may not have read it." });
     this.changed();
+  }
+
+  /** Whether the answer went to its thread in a message, rather than through a tool. */
+  private carried({ id, itemId, messageId }: DashboardAnswer): boolean {
+    const threadId = this.store.dashboard.get(itemId)?.threadId;
+    return !threadId || !!this.store.userMessage(threadId, messageId!)?.dashboardAnswers?.some((a) => a.answerId === id);
   }
 
   /** The thread was rolled back, or that was undone: what its agent has read changes with it. */
@@ -416,11 +424,20 @@ export class Dashboard {
     const { dashboard } = this.store;
     const messages = this.store.messagesUndone(threadId);
     let any = false;
-    for (const { id, itemId, revision, kind, note, delivery, messageId } of dashboard.answersIn("sent", "unsent", "quiet")) {
+    for (const answer of dashboard.answersIn("sent", "unsent", "quiet")) {
+      const { id, itemId, revision, kind, note, delivery, messageId } = answer;
       // One that isn't sent keeps its message only from a rollback.
       const undone = messageId ? messages.get(messageId) : undefined;
       // The user answers the wording there is now, not one from before.
-      if (undone === undefined || dashboard.get(itemId)!.revision !== revision || undone === (delivery !== "sent")) continue;
+      if (undone === undefined || dashboard.get(itemId)!.revision !== revision) continue;
+      // What the agent took from the chat goes with the chat.
+      if (kind === "chat" && !this.carried(answer)) {
+        if (!dashboard.unquote(answer, undone)) continue;
+        this.checkReview(this.question(itemId));
+        any = true;
+        continue;
+      }
+      if (undone === (delivery !== "sent")) continue;
       dashboard.setDelivery([id], !undone ? "sent" : kind === "keep" && !note ? "quiet" : "unsent", { messageId, problem: undone ? "The turn that had it was rolled back." : null });
       any = true;
     }
@@ -451,7 +468,7 @@ export class Dashboard {
   /** What the user changed or asked back goes back to them if a quit, or its thread's end, left nobody at it. */
   private returnLost(): void {
     const { dashboard } = this.store;
-    const lost = dashboard.open().filter((i) => (i.state === "changing" && !i.unconfirmed) || i.state === "asked-back");
+    const lost = dashboard.open().filter(onAgent);
     const gone = lost.filter((i) => !i.threadId && i.answer?.delivery === "sent");
     dashboard.setDelivery(gone.map((i) => i.answer!.id), "unsent", { problem: "The thread was deleted." });
     if (gone.length) this.changed();
@@ -465,13 +482,13 @@ export class Dashboard {
   }
 
   /** What goes along with the thread's next message, and the kept choices in it to pass to `heard` once a turn has read it. */
-  context(threadId: string, fromUser: boolean): { text: string; answers: string[] } {
+  context(threadId: string, fromUser: boolean): { text: string; kept: string[] } {
     const { dashboard } = this.store;
     const kept = dashboard.quiet(threadId).filter(isQuestion);
     const waiting = fromUser ? dashboard.around(threadId).filter(isQuestion).filter((i) => i.state === "open") : [];
     // Its own first: a coordinator can have many more of its workers'.
     waiting.sort((a, b) => Number(b.threadId === threadId) - Number(a.threadId === threadId));
-    return { text: dashboardContext(threadId, kept, waiting.slice(0, MAX_REMINDED), Math.max(0, waiting.length - MAX_REMINDED)), answers: kept.map((k) => k.answer!.id) };
+    return { text: dashboardContext(threadId, kept, waiting.slice(0, MAX_REMINDED), Math.max(0, waiting.length - MAX_REMINDED)), kept: kept.map((k) => k.answer!.id) };
   }
 
   /** The thread has read that the user kept these choices. */
@@ -498,8 +515,8 @@ export class Dashboard {
   stopped(threadId: string): void {
     const { dashboard } = this.store;
     let any = false;
-    for (const { id, state, unconfirmed, answer } of dashboard.open({ threadId })) {
-      if (answer?.delivery !== "sent" || (state !== "asked-back" && (state !== "changing" || unconfirmed))) continue;
+    for (const { id, state, answer } of dashboard.open({ threadId }).filter(onAgent)) {
+      if (answer?.delivery !== "sent") continue;
       if (this.host.working(threadId, answer.messageId)) continue;
       if (state === "changing") dashboard.setUnconfirmed(id);
       else {

@@ -772,8 +772,8 @@ const agentsIn = (tasks: ReadonlyMap<string, Task> | null | undefined): boolean 
 type PendingMessage = Pick<Unanswered, "uuid" | "userMessages"> & {
   memory?: MemoryReceipt;
   workNotice?: string | null;
-  /** Answers from the dashboard that went along with it (see Dashboard.context). */
-  dashboardAnswers?: string[];
+  /** The answers that kept a choice the thread made for now, told along with it (see Dashboard.context). Heard once a turn has read it. */
+  keptChoices?: string[];
   /** It went into a turn already running, which may end before reading it. */
   steered?: true;
 };
@@ -6351,7 +6351,7 @@ export class Backend {
     }
     // Nothing goes along with the user's slash commands, which have to stay plain to run.
     const dashboard = compact || (stored?.fromUser && isSlashCommand(text)) ? null : this.dashboard.context(threadId, !!stored?.fromUser);
-    const pending: PendingMessage = { uuid, userMessages, workNotice, ...(dashboard?.answers.length && { dashboardAnswers: dashboard.answers }), ...(running && { steered: true as const }) };
+    const pending: PendingMessage = { uuid, userMessages, workNotice, ...(dashboard?.kept.length && { keptChoices: dashboard.kept }), ...(running && { steered: true as const }) };
     this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), pending]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
@@ -6635,7 +6635,7 @@ export class Backend {
         if (!record.answers?.includes(message.uuid)) continue;
         if (message.workNotice) this.store.acknowledgeWorkNotice(threadId, message.workNotice);
         if (!stopped && message.memory) supplied.push(message.memory);
-        if (!stopped && message.dashboardAnswers) this.dashboard.heard(message.dashboardAnswers, message.uuid);
+        if (!stopped && message.keptChoices) this.dashboard.heard(message.keptChoices, message.uuid);
       }
     }
     const continuity = this.continuityMessage.get(threadId);
@@ -9321,7 +9321,7 @@ export class Backend {
         this.pauseQueue(id, usagePaused(thread.provider));
       },
       autoSettle: (id) => this.settling.autoSettle(id),
-      createThread: (projectId, prompt, dashboard, hidden) => this.createThread({ projectId, prompt, ...(hidden && { hideFromComputers: true }) }, undefined, [], undefined, undefined, { dashboard }),
+      createThread: (projectId, prompt, suggestedTitle, dashboard, hidden) => this.createThread({ projectId, prompt, suggestedTitle, ...(hidden && { hideFromComputers: true }) }, undefined, [], undefined, undefined, { dashboard }),
       // Not get(), which has withheld threads' too.
       approval: (id) => this.approvals.list().find((r) => r.id === id),
       putOff: (id, message) => this.approvals.putOff(id, message),

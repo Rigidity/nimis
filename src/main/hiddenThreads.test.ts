@@ -298,6 +298,12 @@ it("keeps the dashboard's calls and answers in visible threads out of linked des
   void hooks.requestApproval("mcp__nimis__ask_user", { question: "May the heron wait?" }, "waiting", undefined, new AbortController().signal, "helper");
   await waitFor(() => b.backend.pendingApprovals().length === 1, "the call's approval");
   expect(await quote("asking")).toContain("May the heron wait?");
+  // An edited answer that was sent, and an update about a thread that asks.
+  append({ kind: "user", text: "Keep the sent heron", directEdit: true, dashboardAnswers });
+  expect(await quote("sent")).toContain("Keep the sent heron");
+  for (let i = 0; i < 12; i++) append({ kind: "reply", blocks: [{ type: "text", text: "Working." }] });
+  append({ kind: "user", text: `From Nimis: Updates\n- "Worker" finished. It waits for the user's answer on the dashboard: "May a heron nest?" (item i).`, fromNimis: true });
+  expect(await quote("update")).toContain("May a heron nest?");
   const shown = async () => {
     await x.poll();
     return JSON.stringify(await ask({ kind: "read", id: visible, after: 0 }));

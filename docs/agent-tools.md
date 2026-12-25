@@ -226,7 +226,7 @@ Threads you start yourself stop and ask as usual, unless you tell the agent to p
 - **A thread with an unanswered question isn't finished.** It doesn't settle by itself, and other agents can't settle it unless you ask. Choices made for now don't hold it. One leaves your dashboard a week after its PR merges or closes or, if it has no PR, after its thread is settled.
 - **Limits.** A thread can have three questions and three choices made for now open at once. An assistant can have twelve of each.
 
-`ask_user` and `close_item` don't ask for permission first, because they only save text in Nimis and send messages between your threads. They still ask from a subagent, in Plan mode, and when a rule of yours or a safety check says so. In Plan mode, `ask_user` is always refused, and the agent asks you directly instead.
+`ask_user` and `close_item` don't ask for permission first, because they only save text in Nimis and send messages between your threads. They still ask from a subagent, in Plan mode, and when a rule of yours or a safety check says so. In Plan mode, `ask_user` can only update a question that's already on the dashboard, such as to reply when you ask something back. The agent asks you anything new directly.
 
 The dashboard covers threads on this computer. Agents can't ask through it for threads on [linked computers](linked-devices.md), which have dashboards of their own.
 

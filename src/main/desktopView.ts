@@ -15,7 +15,7 @@ import { FOLLOW_UP_FOR, FORKED_FROM, parseSenderNote, WATCHER_ANSWER, WATCHER_DE
 import { BRIEFING_CONTEXT_START } from "./briefing";
 import { promptStart, type Store } from "./db";
 import { frameWatchNote, isNimisNote, watchNoteLines } from "@shared/watchNote";
-import { DASHBOARD_TOOL_NAMES, isDashboardNote, quotesDashboard } from "./dashboardText";
+import { DASHBOARD_TOOL_NAMES, isDashboardNote, quotesDashboard, WAITS_ON_DASHBOARD } from "./dashboardText";
 
 type DesktopStore = Pick<Store, "isHiddenFromComputers" | "isPrivateHome" | "hasHiddenThreads" | "getThread" | "getSchedule" | "getValue" | "toolCallInput" | "toolCallResult" | "turnMessage" | "getEvent">;
 type EventContent = Pick<StoredEvent, "threadId" | "seq" | "event">;
@@ -33,7 +33,7 @@ const PR_OUTCOME = NIMIS_TOOL + "record_pr_outcome";
 const DASHBOARD_TOOLS = new Set(DASHBOARD_TOOL_NAMES.map((name) => NIMIS_TOOL + name));
 const HIDDEN_ANSWERS = "From Nimis: this is about the user's dashboard. The text isn't shown on linked computers while a thread is hidden.";
 /** What a watch update says a thread asks there (see watchReport). */
-const ASKS = /( It waits for the user's answer on the dashboard): "(?:[^"\\]|\\.)*" \(item [\w-]+\)(?:; "(?:[^"\\]|\\.)*" \(item [\w-]+\))*/g;
+const ASKS = new RegExp(String.raw`( ${WAITS_ON_DASHBOARD}): "(?:[^"\\]|\\.)*" \(item [\w-]+\)(?:; "(?:[^"\\]|\\.)*" \(item [\w-]+\))*`, "g");
 /** How another tool's answer quotes such a call while it waits for approval (see approvalSummary). */
 const WAITING_OUTCOME = "Nimis · record_pr_outcome";
 const literal = (s: string) => s.replace(/[(]/g, "\\$&");

@@ -45,8 +45,8 @@ function hidden(sent: string, from: string, cutFromHidden: (quote: MessageRef) =
 
 export function inputOrigin(event: Extract<ThreadEvent, { kind: "user" }>) {
   if (event.fromUser) return "user";
-  if (event.directEdit) return "edited";
   if (event.dashboardAnswers) return "dashboard";
+  if (event.directEdit) return "edited";
   return event.delegatedBy ? "thread" : "unattributed";
 }
 

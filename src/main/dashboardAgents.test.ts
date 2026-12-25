@@ -70,6 +70,8 @@ describe("ask_user", () => {
     expect(await t.call(id, "ask_user", { ...choice, question: "Which first?" })).toMatchObject({ note: expect.stringContaining("your choice for now") });
     t.store.updateThread(id, { permissionMode: "plan" });
     expect((await t.call(id, "ask_user", { ...ask, question: "Third?", userRequested: true })).error).toMatch(/In Plan mode/);
+    // It can still reply to what the user asks back.
+    expect(await t.call(id, "ask_user", { ...ask, itemId, reply: "Guests asked for it." })).toMatchObject({ itemId });
   });
 
   it("is about the one PR the thread implements unless it says otherwise", async () => {
