@@ -50,9 +50,9 @@ export function queueTools(define: DefineTool) {
       },
     }),
     resume_queue: define({
-      description: "Resume your interrupt_thread pause, on this or a paired desktop, only when idle and all messages are yours, or any paused queue when the user asked (userRequested). Refresh get_queue first. Otherwise after restart, lost ownership or a user pause, the user can resume in Nimis. May start paid work.",
+      description: "Resume a queue your interrupt_thread paused, on this or a paired desktop, or any paused queue when the user asked (userRequested). If the thread is working, the queue goes on when its turn ends. Refresh get_queue first. A later pause or Stop leaves it to the user. May start paid work.",
       destructive: true,
-      shape: { ...queue, userRequested: userRequested("Resumes any paused queue of another idle or failed thread, whoever paused it or queued its messages, whatever its permissions. Reopens a settled thread and wakes a snoozed one.") },
+      shape: { ...queue, userRequested: userRequested("Resumes any paused queue of another thread, whoever paused it or queued its messages, whatever its permissions. Reopens a settled thread and wakes a snoozed one.") },
       run: ({ backend, self, call }, { threadId, revision, userRequested }) => {
         call.signal?.throwIfAborted();
         const paired = pairedQueue(backend, self, threadId);

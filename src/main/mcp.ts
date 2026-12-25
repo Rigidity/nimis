@@ -655,7 +655,7 @@ const TOOLS = {
   }),
 
   interrupt_thread: def({
-    description: "Stop another thread’s turn, on this or a paired desktop, and pause its queue. Once idle, refresh get_queue before resume_queue.",
+    description: "Stop another thread’s turn, on this or a paired desktop, and pause its queue. Once it stops, refresh get_queue before resume_queue.",
     shape: { threadId: threadIdArg },
     destructive: true,
     run: async ({ backend, self }, args) => {

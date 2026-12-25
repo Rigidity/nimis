@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { providerLabel, type ProviderId } from "@shared/providers";
 import { permissionModeLabel, type EffortLevel, type ProviderSwitchPreview, type Settings, type Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
 import { accessDescription } from "./accessDescription";
 import { errorText } from "./errors";
+import { type Missing, useFirstLoad } from "./firstLoad";
+import { LoadFailure } from "./LoadFailure";
 import { EffortSelect, ModelSelect, SettingWarning } from "./FormParts";
 import { useThreadQueue } from "./state";
 
@@ -15,18 +17,27 @@ export function SwitchProviderDialog({ thread, to, settings, onClose }: { thread
   const [effort, setEffort] = useState<EffortLevel>();
   const [error, setError] = useState<string | null>(null);
   const [switching, setSwitching] = useState(false);
+  const { missing, first } = useFirstLoad();
+  const had = useRef(false);
 
   // Again whenever the thread changes, since a turn can start or end under the dialog.
   useEffect(() => {
     let live = true;
-    window.nimis.previewProviderSwitch(thread.id, to).then(
+    first.load = () => void window.nimis.previewProviderSwitch(thread.id, to).then(
       (p) => {
         if (!live) return;
+        had.current = true;
         setPreview(p);
         setError(null);
+        first.clear();
       },
-      (err) => live && setError(errorText(err)),
+      (err) => {
+        if (!live) return;
+        if (had.current) setError(errorText(err));
+        else first.failed(err);
+      },
     );
+    first.load();
     return () => {
       live = false;
     };
@@ -46,13 +57,15 @@ export function SwitchProviderDialog({ thread, to, settings, onClose }: { thread
   };
 
   return (
-    <SwitchProviderView thread={thread} to={to} settings={settings} preview={preview} model={model} effort={effort} onModel={setModel} onEffort={setEffort}
+    <SwitchProviderView thread={thread} to={to} settings={settings} preview={preview} missing={missing} model={model} effort={effort} onModel={setModel} onEffort={setEffort}
       queued={useThreadQueue(thread.id)?.items.length ?? 0} error={error} switching={switching} onSubmit={() => void submit()} onClose={onClose} />
   );
 }
 
-export function SwitchProviderView({ thread, to, settings, preview, model, effort, onModel, onEffort, queued, error, switching, onSubmit, onClose }: {
+export function SwitchProviderView({ thread, to, settings, preview, missing, model, effort, onModel, onEffort, queued, error, switching, onSubmit, onClose }: {
   thread: Thread; to: ProviderId; settings: Settings; preview: ProviderSwitchPreview | null;
+  /** Why there is no preview, if it failed to load. */
+  missing: Missing | null;
   model?: string; effort?: EffortLevel; onModel: (model: string) => void; onEffort: (effort: EffortLevel) => void;
   queued: number; error: string | null; switching: boolean; onSubmit: () => void; onClose: () => void;
 }) {
@@ -66,6 +79,9 @@ export function SwitchProviderView({ thread, to, settings, preview, model, effor
         <DialogDescription>
           Same folder, branch and timeline. Your next message starts a new {name} session with your instructions, recent messages and the state of the branch. Earlier tool output and attachments stay in the timeline only.
         </DialogDescription>
+        {!preview && (missing
+          ? <div className="text-sm"><LoadFailure text={`Couldn't check what this thread would run with. ${missing.reason}`} retry={missing.retry} /></div>
+          : <p role="status" className="text-sm text-muted-foreground">Loading…</p>)}
         {preview && (
           <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-3 text-sm">
             <span className="text-muted-foreground">Model</span>

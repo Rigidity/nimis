@@ -183,6 +183,28 @@ describe("continuing a thread on another provider", { timeout: 60_000 }, () => {
     expect(second.text).toBe("second");
   });
 
+  it("leaves a queue an agent paused to the user after a switch, there or back", async () => {
+    const t = await setup();
+    const id = await t.start();
+    const { mcp, release } = await t.lead();
+    const agents = () => t.store.getValue<{ agents: object }>("queuePauses")!.agents;
+    t.backend.sendMessage(id, "slow report");
+    t.backend.sendUserMessage(id, "for Claude");
+    for (const [provider, model, to] of [["codex", CODEX, "Codex"], ["claude", CLAUDE, "Claude Code"]] as const) {
+      // Going back, as if the agent had paused the new provider's queue.
+      if (provider === "claude") t.backend["queuePausedBy"].set(id, "agent");
+      else await mcp.call("interrupt_thread", { threadId: id });
+      await waitFor(() => t.statusOf(id) === "idle", "the stop");
+      await t.backend.switchProvider(id, { provider, model });
+      expect(agents()).toEqual({});
+      expect(t.backend.getQueue(id).paused).toBe(`The thread moved to ${to}. Resume to send these.`);
+      const { revision } = JSON.parse((await mcp.call("get_queue", { threadId: id })).content[0].text);
+      expect((await mcp.call("resume_queue", { threadId: id, revision })).content[0].text).toMatch(/did not create this pause/);
+      expect(t.queued(id)).toEqual(["for Claude"]);
+    }
+    release();
+  });
+
   it("waits for a resume before sending the new session what a failure left queued", async () => {
     const t = await setup();
     const id = await t.start();

@@ -444,15 +444,14 @@ for (const path of ["server", "direct"] as const)
       await record("remove_queued", { messageId: first, revision: await revision() });
       store.updateThread(worker, { permissionMode: "auto" });
 
-      // Resuming: only after the caller's own pause, and only its own messages unless asked.
+      // Resuming: only after the caller's own pause, unless asked.
       await record("resume_queue", { revision: await revision() });
       expect((await record("interrupt_thread", {}))).toBeDefined();
       // The held session ends its turn as a stopped one, as a real session does once interrupted.
       feedSdk(backend, worker, { type: "result", subtype: "error_during_execution", is_error: true });
       await waitFor(() => backend.getThread(worker)!.status === "idle", "stopped");
       // The user's message is in it.
-      expect(await record("resume_queue", { revision: await revision() })).toMatch(/only a queue of your own/);
-      expect(await record("resume_queue", { revision: await revision(), userRequested: true })).toMatchObject({ paused: false });
+      expect(await record("resume_queue", { revision: await revision() })).toMatchObject({ paused: false });
       await waitFor(() => backend.getQueue(worker).items.length < 2, "resumed");
       log.push(["queue", backend.getQueue(worker).items.map((m) => m.text)]);
       // Under the user's own Stop it can only withdraw what it sent.

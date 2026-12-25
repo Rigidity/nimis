@@ -76,8 +76,8 @@ const link = (n: number, checks: string, extra: object = {}) => ({ kind: "github
   pr: { checks, review: null, unresolved: 0, conflicts: false }, ...extra }) as unknown as Thread["links"][number];
 const live = (threads: Thread[] = [], stopped: string[] = []): DashboardLive =>
   ({ since: 1, merged: {}, open: Object.fromEntries(threads.map((t) => [t.id, { stopped: t.status === "idle" ? stopped.includes(t.id) : null, coordinators: [], heardBy: [] }])) });
-const page = (threads: Thread[], loaded = true) => html(createElement(DashboardPage, {
-  projects: [{ id: "web", name: "web", githubRepo: "acme/web" } as never], threads, waiting: needsYou({ threads, approvals: [] }), tasks: {}, settings: null, loadRemoteImages: false, loaded, linked: null, onOpen: vi.fn(),
+const page = (threads: Thread[], loaded = true, failure?: string) => html(createElement(DashboardPage, {
+  projects: [{ id: "web", name: "web", githubRepo: "acme/web" } as never], threads, waiting: needsYou({ threads, approvals: [] }), tasks: {}, settings: null, loadRemoteImages: false, loaded, failure, linked: null, onOpen: vi.fn(),
 }));
 
 it("claims nothing before it knows, and records no look until then", () => {
@@ -85,6 +85,10 @@ it("claims nothing before it knows, and records no look until then", () => {
   const loading = page([], false);
   expect(loading).toContain("Loading…");
   expect(loading).not.toMatch(/caught up|Nothing needs you/);
+  expect(state.showing).toBe(false);
+  const failed = page([], false, "Couldn't load your projects and threads.");
+  expect(failed).toContain("load your projects and threads.");
+  expect(failed).not.toMatch(/Loading…|caught up|Nothing needs you/);
   expect(state.showing).toBe(false);
   page([]);
   expect(state.showing).toBe(true);

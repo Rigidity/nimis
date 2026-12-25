@@ -22,7 +22,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { PromptInputButton } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
+import { drafts, templateDraftKey } from "./drafts";
 import { showError } from "./errors";
+import { useKeptForm } from "./keptForm";
 import { OptionSelect } from "./OptionSelect";
 
 /**
@@ -212,7 +214,7 @@ export function SnippetMenu(props: { snippets: PromptTemplate[]; onPick: (t: Pro
 type SyncTemplate = (id: string, patch: Partial<TemplateInput>) => Promise<void>;
 
 export function TemplatesSettings({ templates, projects, providers, syncTemplate }: { syncTemplate: SyncTemplate; templates: PromptTemplate[]; projects: Project[]; providers: readonly ProviderId[] }) {
-  const [editing, setEditing] = useState<{ id: string | null; input: TemplateInput } | null>(null);
+  const [editing, setEditing] = useState<{ id: string | null; input: TemplateInput; slot?: string } | null>(null);
   const [confirmation, setDeleting] = useState<PromptTemplate | null>(null);
   const deleting = templates.find(t => t.id === confirmation?.id && t.updatedAt === confirmation.updatedAt);
   const live = templates.find(t => t.id === editing?.id);
@@ -240,7 +242,7 @@ export function TemplatesSettings({ templates, projects, providers, syncTemplate
               Write <code className="rounded border bg-muted px-1 font-mono text-[11px]">{"{{pr}}"}</code> for something to fill in each time.</>}
             </p>
           </div>
-          <Button variant="outline" size="sm" onClick={() => setEditing({ id: null, input: blank(kind) })}>
+          <Button variant="outline" size="sm" onClick={() => setEditing({ id: null, input: blank(kind), slot: kind })}>
             <Plus /> New {kind}
           </Button>
         </div>
@@ -253,7 +255,7 @@ export function TemplatesSettings({ templates, projects, providers, syncTemplate
                   <div className="truncate text-xs text-muted-foreground">{[projectName(t.projectId), presetSummary(t)].filter(Boolean).join(" · ")}</div>
                 </div>
                 {kind === "role" && <>
-                  <Button variant="ghost" size="sm" onClick={() => setEditing({ id: null, input: duplicateRole(t) })}>Duplicate</Button>
+                  <Button variant="ghost" size="sm" onClick={() => setEditing({ id: null, input: duplicateRole(t), slot: copySlot(t) })}>Duplicate</Button>
                   <Button variant="ghost" size="sm" onClick={async () => {
                     try {
                       await navigator.clipboard.writeText(exportRoleSettings(t));
@@ -282,7 +284,7 @@ export function TemplatesSettings({ templates, projects, providers, syncTemplate
         {section("snippet")}
         {section("role")}
       </Card>
-      {editing && <TemplateEditor syncTemplate={syncTemplate} key={editing.id ?? "new"} id={editing.id} initial={live ?? editing.input} missing={!!editing.id && !live} projects={projects} providers={providers} onClose={() => setEditing(null)} />}
+      {editing && <TemplateEditor syncTemplate={syncTemplate} slot={editing.slot} key={editing.id ?? "new"} id={editing.id} initial={live ?? editing.input} missing={!!editing.id && !live} projects={projects} providers={providers} onClose={() => setEditing(null)} />}
       <AlertDialog open={!!deleting} onOpenChange={(open) => !open && setDeleting(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -291,7 +293,7 @@ export function TemplatesSettings({ templates, projects, providers, syncTemplate
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => deleting && window.nimis.deleteTemplate(deleting.id, deleting.updatedAt).catch(showError)}>
+            <AlertDialogAction variant="destructive" onClick={() => deleting && window.nimis.deleteTemplate(deleting.id, deleting.updatedAt).then(() => void drafts.save(templateDraftKey(copySlot(deleting)), { text: "" }), showError)}>
               Delete
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -304,6 +306,9 @@ export function TemplatesSettings({ templates, projects, providers, syncTemplate
 /** Select values for "keep the page's choice" and "every project" (Radix selects can't use ""). */
 const KEEP = "__keep";
 const ALL_PROJECTS = "__all";
+
+/** Where an unsaved copy of a template is kept. */
+const copySlot = (of: PromptTemplate) => `copy:${of.id}`;
 
 const templateEdits = new Map<string, Autosave<TemplateInput>>();
 
@@ -337,10 +342,12 @@ export function RoleReview({ id, proposal }: RoleReviewProps) {
   );
 }
 
-function TemplateEditor({ id, initial, missing, projects, providers, onClose, syncTemplate, review }: {
-  review?: { id: string; previous?: PromptTemplate; cancel: () => void }; missing: boolean; syncTemplate?: SyncTemplate; id: string | null; initial: TemplateInput; projects: Project[]; providers: readonly ProviderId[]; onClose: () => void }) {
+function TemplateEditor({ slot, id, initial, missing, projects, providers, onClose, syncTemplate, review }: {
+  /** Where a new template is kept until it's created or cancelled. */
+  slot?: string; review?: { id: string; previous?: PromptTemplate; cancel: () => void }; missing: boolean; syncTemplate?: SyncTemplate; id: string | null; initial: TemplateInput; projects: Project[]; providers: readonly ProviderId[]; onClose: () => void }) {
   const codexModels = useCodexModels();
   const [created, setCreated] = useState(() => review ? { ...initial, plainNames: plainNames(initial.text) } : initial);
+  const kept = useKeptForm(templateDraftKey(slot ?? "none"), initial);
   // The backend trims names. Keep the space between words during typing pauses.
   const [typedName, setTypedName] = useState<string>();
   const [saving, setSaving] = useState(false);
@@ -352,9 +359,10 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
   const { patch, pending, errors } = useEdits(queue);
   const last = useRef(initial);
   if (!missing) last.current = initial;
-  const draft = id ? { ...(missing ? last.current : initial), ...patch } : created;
+  const draft = id ? { ...(missing ? last.current : initial), ...patch } : slot ? kept.form : created;
   const set = <K extends keyof TemplateInput>(key: K, value: TemplateInput[K]) => {
     if (id && syncTemplate) queue.edit(initial, key, value, change => syncTemplate(id, change), key === "plainNames" ? "text" : key);
+    else if (slot) kept.change({ [key]: value });
     else setCreated(d => ({ ...d, [key]: value }));
   };
   const isRole = draft.kind === "role";
@@ -368,6 +376,7 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
     e.preventDefault();
     e.stopPropagation();
     if ((id && !missing) || saving) return;
+    if (slot) return kept.save(() => window.nimis.createTemplate(draft), onClose).catch(showError);
     setSaving(true);
     try {
       if (review) await window.nimis.approveWorkerRole(review.id, draft);
@@ -415,6 +424,7 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
               <p className="whitespace-pre-wrap">{review.previous.text}</p>
             </details>}
           </div>}
+          <fieldset disabled={kept.saving} className="contents disabled:pointer-events-none">
           <div className="grid grid-cols-2 gap-3">
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="template-name" className="text-xs text-muted-foreground">
@@ -463,6 +473,7 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
             <p className="break-words">{roleSummary(draft)}</p>
             <p>{ROLE_CONTEXT}</p>
           </div>}
+          </fieldset>
           <DialogFooter>
             {review ? <>
               <Button type="button" variant="outline" disabled={saving} onClick={review.cancel}>Cancel proposal</Button>
@@ -471,9 +482,9 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
               <AutosaveStatus queue={queue} />
               <Button type="button" disabled={pending || !!errors.length} onClick={onClose}>Done</Button>
             </> : <>
-              <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
+              <Button type="button" variant="outline" onClick={() => { if (slot) kept.forget(); onClose(); }}>Cancel</Button>
               {missing && <p role="alert">Deleted on another device. Create a copy to keep these edits.</p>}
-              <Button type="submit" disabled={saving || pending}>Create {draft.kind}</Button>
+              <Button type="submit" disabled={saving || kept.saving || pending}>Create {draft.kind}</Button>
             </>}
           </DialogFooter>
         </form>

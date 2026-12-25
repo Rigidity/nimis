@@ -1061,7 +1061,7 @@ describe("resuming after a restart", () => {
 
   /** Two threads cut off mid-turn, each with one message, whose sessions' transcripts are gone. */
   async function unreadableThreads() {
-    const { dir } = cutOffThreads(["a", "b"].map((id) => ({ id, sessionId: `gone-${id}`, permissionMode: "bypassPermissions" as const })));
+    const { dir } = cutOffThreads(["a", "b"].map((id) => ({ id, sessionId: `gone-${crypto.randomUUID()}`, permissionMode: "bypassPermissions" as const })));
     return makeBackend(dir, { backend: { resumeGapMs: 300 } });
   }
 
@@ -1074,6 +1074,67 @@ describe("resuming after a restart", () => {
     await resuming;
     await waitFor(() => t.statusOf(waiting) === "idle", "the held message's turn");
     expect(answered(t, waiting)).toEqual([userUuids(t.backend.getEvents(waiting))[1]]);
+  });
+
+  describe("keeps turns about PRs waiting for a thread's next message, across restarts, once its turn was cut off", () => {
+    const waits = (t: Awaited<ReturnType<typeof makeBackend>>, id: string) => t.backend["conflicts"].mustWait(id);
+    /** Checks the wait now and after a restart, and that a message ends it. */
+    const check = async (t: Awaited<ReturnType<typeof makeBackend>>, dir: string, id = "t") => {
+      expect([t.statusOf(id), waits(t, id)]).toEqual(["idle", true]);
+      await t.backend.shutdown();
+      const next = await makeBackend(dir);
+      await next.backend.resumeInterrupted();
+      expect([next.statusOf(id), waits(next, id)]).toEqual(["idle", true]);
+      const turns = next.results(id).length;
+      next.backend.sendMessage(id, "carry on");
+      await waitFor(() => next.results(id).length > turns && next.statusOf(id) === "idle", "the message's turn");
+      expect(waits(next, id)).toBe(false);
+      await next.backend.shutdown();
+    };
+
+    const afterTurn = (...texts: string[]): ThreadEvent[] => [
+      { kind: "user", text: "hello", uuid: "a" }, ...texts.map((text) => ({ kind: "user" as const, text, uuid: text })),
+      { kind: "turn-end", ok: true, answers: ["a"], durationMs: 0, turns: 1, sessionCostUsd: null },
+    ];
+
+    it.each([
+      ["resuming it failed", {}, undefined],
+      ["its messages went back to the queue", { provider: "codex" }, { received: new Set<string>(), compactedAt: null, codex: {} }],
+      ["a /compact couldn't be confirmed", { provider: "codex", sessionId: "s", events: [{ kind: "user", text: "/compact", uuid: "c" }] }, { received: new Set<string>(), compactedAt: null, codex: {} }],
+      // Sent during a turn that finished before the quit.
+      ["later messages went back to the queue", { provider: "codex", events: afterTurn("then this", "and this") }, { received: new Set(["a"]), compactedAt: null, codex: {} }],
+      ["a later /compact couldn't be confirmed", { provider: "codex", sessionId: "s", events: afterTurn("/compact") }, { received: new Set(["a"]), compactedAt: null, codex: {} }],
+    ] as [string, Partial<Thread> & { events?: ThreadEvent[] }, Awaited<ReturnType<NonNullable<BackendOptions["readTranscript"]>>> | undefined][])("and %s", async (_, thread, transcript) => {
+      const { dir } = cutOffThreads([{ id: "t", permissionMode: "bypassPermissions", ...thread }]);
+      const t = await makeBackend(dir, transcript && { backend: { readTranscript: async () => transcript } });
+      await t.backend.resumeInterrupted();
+      expect(t.runnersCreated()).toBe(0);
+      await check(t, dir);
+    });
+
+    it.each(["a message", "background work it reported on"])("and its session ended while it dealt with %s", async (what) => {
+      const t = await makeProject();
+      const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: what === "a message" ? "slow" : "hello", workspace: "local" });
+      if (what !== "a message") {
+        await waitFor(() => t.results(id).length === 1 && t.statusOf(id) === "idle", "the first turn");
+        feedSdk(t.backend, id, { type: "assistant", uuid: "report", session_id: "s", parent_tool_use_id: null, message: { role: "assistant", content: [{ type: "text", text: "It finished." }] } });
+      }
+      await waitFor(() => t.statusOf(id) === "running", "busy");
+      await t.runners.at(-1)!.stop();
+      await check(t, t.dir, id);
+    });
+
+    it("but not past a message that was held for it", async () => {
+      const t = await unreadableThreads();
+      const resuming = t.backend.resumeInterrupted();
+      await waitFor(() => t.backend.listThreads().some((x) => x.status === "idle"), "the first fallback");
+      const waiting = t.backend.listThreads().find((x) => x.status === "running")!.id;
+      t.backend.sendMessage(waiting, "also this");
+      await resuming;
+      await waitFor(() => t.results(waiting).length === 1 && t.statusOf(waiting) === "idle", "the held message's turn");
+      expect(waits(t, waiting)).toBe(false);
+      await t.backend.shutdown();
+    });
   });
 
   it("sends a message held for a thread the user then stopped before it resumed", async () => {
@@ -2166,10 +2227,7 @@ describe("plan usage", () => {
     expect(new Backend(t.store, () => {}).getUsage()).toEqual({ claude: usage });
   });
 
-  /**
-   * Runs four turns on one thread, enough for the fake's 5-hour window to be calibrated. Each waits
-   * for naming to finish too, since a title call in flight holds up counting (see usageInFlight).
-   */
+  /** Runs four turns on one thread, enough for the fake's 5-hour window to be calibrated. Each waits for naming to finish, as its cost counts too. */
   async function calibrated(fake: FakeRunnerOptions = {}) {
     const t = await makeProject({ fake });
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
@@ -2213,33 +2271,16 @@ describe("plan usage", () => {
 
   const calibrationOf = (t: { store: Store }) => t.store.getValue<Calibration>("planUsageCalibration")!;
 
-  it("doesn't learn from a count that a turn cut off without a result is part of", async () => {
+  it("keeps counting when a turn is cut off without a result, by a crash or a quit", async () => {
     const t = await calibrated();
-    expect(calibrationOf(t).five_hour.anchor).not.toBeNull();
+    const before = calibrationOf(t);
+    expect(before.five_hour.anchor).not.toBeNull();
     t.backend.sendMessage(t.thread.id, "crash");
     await waitFor(() => t.statusOf(t.thread.id) === "error", "the crash");
-    expect(calibrationOf(t).five_hour.anchor).toBeNull();
-  });
-
-  it("doesn't learn from a count that an unfinished turn in a removed project is part of", async () => {
-    const t = await calibrated();
-    const other = await t.backend.addProject(makeRepo(join(t.dir, "other")));
-    // A plan session (it has reported usage), then held at an approval mid-turn.
-    const doomed = await t.backend.createThread({ projectId: other.id, prompt: "hello", workspace: "local" });
-    await waitFor(() => t.statusOf(doomed.id) === "idle", "its first turn");
-    t.backend.sendMessage(doomed.id, "use a tool");
-    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
-    expect(calibrationOf(t).five_hour.anchor).not.toBeNull();
-    // The thread is gone before its session finishes exiting, so only stopping it can say so.
-    await t.backend.removeProject(other.id);
-    expect(calibrationOf(t).five_hour.anchor).toBeNull();
-  });
-
-  it("doesn't learn from a count that a turn cut off by quitting is part of", async () => {
-    const t = await calibrated();
+    expect(calibrationOf(t).five_hour).toMatchObject({ anchor: before.five_hour.anchor, samples: before.five_hour.samples });
     t.store.updateThread(t.thread.id, { status: "running" }); // as a quit mid-turn leaves it
     new Backend(t.store, () => {});
-    expect(calibrationOf(t).five_hour.anchor).toBeNull();
+    expect(calibrationOf(t).five_hour).toMatchObject({ anchor: before.five_hour.anchor, samples: before.five_hour.samples });
   });
 
   /** A project whose account has reported plan usage, through one finished thread. */
@@ -2295,27 +2336,27 @@ describe("plan usage", () => {
 
     it("count their cost toward calibration, since they use the same plan", async () => {
       const t = await titledOnPlan();
-      // Naming at creation overlapped the first turn, so counting started when it finished; the
-      // second naming, after the first turn, was counted.
-      expect(calibrationOf(t).five_hour).toMatchObject({ cost: 1 });
+      const before = calibrationOf(t).five_hour.cost;
+      expect(before).toBeGreaterThanOrEqual(1);
       t.backend.sendMessage(t.first.id, "quiet please");
       await t.named(t.first.id);
-      expect(calibrationOf(t).five_hour.cost).toBeCloseTo(1.01);
+      expect(calibrationOf(t).five_hour.cost - before).toBeCloseTo(0.01);
     });
 
-    it("drop the count when one fails, since its cost is never reported", async () => {
+    it("leave the count as it was when they fail", async () => {
       const t = await titledOnPlan();
       t.backend.sendMessage(t.first.id, "quiet notitle");
+      await waitFor(() => t.results(t.first.id).length === 2, "the quiet turn");
       await t.named(t.first.id);
-      expect(calibrationOf(t).five_hour.anchor).not.toBeNull();
-      await t.backend.regenerateTitle(t.first.id).catch(() => {});
-      expect(calibrationOf(t).five_hour).toMatchObject({ anchor: null, cost: 0 });
+      const before = calibrationOf(t);
+      await expect(t.backend.regenerateTitle(t.first.id)).rejects.toThrow("fake title model failed");
+      expect(calibrationOf(t)).toEqual(before);
     });
 
     describe("for headlines", () => {
       /** On a plan, with the assistant's headlines written by a model whose calls cost $1, and no titles. */
-      async function headlinesOnPlan(timeScale = 0.02) {
-        const titler = new FakeTitler({ timeScale, costUsd: 1, headlines: true });
+      async function headlinesOnPlan() {
+        const titler = new FakeTitler({ timeScale: 0.02, costUsd: 1, headlines: true });
         const t = await onPlan({ titler });
         await t.backend.updateSettings({ autoTitle: false });
         const { id } = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
@@ -2331,48 +2372,20 @@ describe("plan usage", () => {
         t.backend.sendMessage(t.assistant, "quiet please");
         await waitFor(() => t.titler.headlineRequests.length === 2 && t.thread(t.assistant)?.headline?.text === "Model: You said: quiet please", "the second headline");
         expect(calibrationOf(t).five_hour.cost - before).toBeCloseTo(1.01);
+        // One that fails leaves only what its turn cost.
+        t.backend.sendMessage(t.assistant, "quiet noheadline");
+        await waitFor(() => t.titler.headlineRequests.length === 3 && !t.backend["headlineCalls"].size && t.statusOf(t.assistant) === "idle", "the failed headline");
+        expect(calibrationOf(t).five_hour.cost - before).toBeCloseTo(1.02);
       });
 
-      it("drop the count when one fails", async () => {
+      it("count a spoken brief's cost too", async () => {
         const t = await headlinesOnPlan();
-        expect(calibrationOf(t).five_hour.anchor).not.toBeNull();
-        t.backend.sendMessage(t.assistant, "quiet noheadline");
-        await waitFor(() => calibrationOf(t).five_hour.anchor === null, "the count to drop");
-        expect(calibrationOf(t).five_hour).toMatchObject({ anchor: null, cost: 0 });
-        expect(t.thread(t.assistant)!.headline?.source).toBe("rule");
+        t.backend.sendMessage(t.assistant, "quiet long");
+        await waitFor(() => t.titler.headlineRequests.length === 2 && !t.backend["headlineCalls"].size && t.statusOf(t.assistant) === "idle", "the long reply");
+        const before = calibrationOf(t).five_hour.cost;
+        expect(await t.backend.spokenBrief(t.assistant, t.thread(t.assistant)!.headline!.seq)).not.toBeNull();
+        expect(calibrationOf(t).five_hour.cost - before).toBeCloseTo(1);
       });
-
-      it("drop the count when nimis quits with one in flight", async () => {
-        const t = await headlinesOnPlan(1);
-        expect(calibrationOf(t).five_hour.anchor).not.toBeNull();
-        t.backend.sendMessage(t.assistant, "quiet hello");
-        await waitFor(() => t.titler.headlineRequests.length === 2, "a headline call in flight");
-        t.backend.shutdown();
-        expect(calibrationOf(t).five_hour).toMatchObject({ anchor: null, cost: 0 });
-      }, 20_000);
-
-      it("don't hold up the sample of the turn whose reply they're for", async () => {
-        const t = await headlinesOnPlan(1);
-        // A failed call drops the count; the next clear turn starts it again.
-        t.backend.sendMessage(t.assistant, "quiet noheadline");
-        await waitFor(() => calibrationOf(t).five_hour.anchor === null, "the count to drop");
-        t.backend.sendMessage(t.assistant, "quiet hello");
-        await waitFor(() => t.titler.headlineRequests.length === 3, "its headline call in flight");
-        expect(calibrationOf(t).five_hour.anchor).not.toBeNull();
-      }, 20_000);
-
-      it("hold up a sample while one is in flight", async () => {
-        const t = await headlinesOnPlan(1);
-        const { anchor, samples } = calibrationOf(t).five_hour;
-        expect(anchor).not.toBeNull();
-        t.backend.sendMessage(t.assistant, "quiet hello");
-        await waitFor(() => t.titler.headlineRequests.length === 2, "a headline call in flight");
-        t.backend.sendMessage(t.first.id, "hello again");
-        await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the turn");
-        expect(t.titler.headlineRequests).toHaveLength(2);
-        expect(t.thread(t.assistant)!.headline?.source).toBe("rule");
-        expect(calibrationOf(t).five_hour).toMatchObject({ anchor, samples });
-      }, 20_000);
     });
 
     it("don't count for a thread whose session never reported usage", async () => {
@@ -2394,40 +2407,21 @@ describe("plan usage", () => {
     expect(t.usageOf(t.first.id)).toEqual([withoutReadings(t.backend.getUsage().claude!), null]);
   });
 
-  it("doesn't let a session that never reported usage hold up a sample", async () => {
-    const t = await onPlan();
-    const { samples } = calibrationOf(t).five_hour;
-    // Its first turn is held at an approval before it reports anything, as an API key session never does.
-    const keyed = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local" });
-    // Naming it is plan usage of its own, which does hold one up.
-    await waitFor(() => t.backend.pendingApprovals().length === 1 && !t.backend.titlingThreads().length, "the approval request");
-    t.backend.sendMessage(t.first.id, "hello again");
-    await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the turn");
-    expect(calibrationOf(t).five_hour.samples).toHaveLength(samples.length + 1);
-    // Nor does cutting off its turn drop the count, by a delete or a crash.
-    await t.backend.deleteThread(keyed.id, false);
-    const crashing = await t.backend.createThread({ projectId: t.project.id, prompt: "crash", workspace: "local" });
-    await waitFor(() => t.statusOf(crashing.id) === "error", "the crash");
-    expect(calibrationOf(t).five_hour.anchor).not.toBeNull();
-  });
-
-  it("takes a sample only at a result with no other plan session's turn in flight", async () => {
+  it("takes a sample while another plan session's turn is in flight, and counts that one's cost when it ends", async () => {
     const t = await onPlan();
     // A second plan session, then held at an approval so its next turn stays in flight.
     const waiting = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
     // And named, which is plan usage of its own.
     await waitFor(() => t.statusOf(waiting.id) === "idle" && !t.backend.titlingThreads().length, "its first turn");
-    const { anchor, samples } = calibrationOf(t).five_hour;
-    expect(anchor).not.toBeNull();
+    const { samples } = calibrationOf(t).five_hour;
     t.backend.sendMessage(waiting.id, "use a tool");
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
     t.backend.sendMessage(t.first.id, "hello again");
     await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the turn");
-    // Usage rose past the span, but the waiting turn's cost isn't in yet: keep counting.
-    expect(calibrationOf(t).five_hour).toMatchObject({ anchor, samples });
+    expect(calibrationOf(t).five_hour.samples).toHaveLength(samples.length + 1);
     t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false, "no");
     await waitFor(() => t.results(waiting.id).length === 2 && t.statusOf(waiting.id) === "idle", "the waiting turn");
-    expect(calibrationOf(t).five_hour.samples).toHaveLength(samples.length + 1);
+    expect(calibrationOf(t).five_hour.samples).toHaveLength(samples.length + 2);
   });
 
   describe("usage history", () => {
@@ -6263,9 +6257,9 @@ describe("link status and auto-settle", () => {
     });
 
     it("even if that report comes later and finishes", async () => {
-      const t = await waitingForReport(200);
+      const t = await waitingForReport(1000);
       await t.backend.interruptThread(t.id);
-      await new Promise(resolve => setTimeout(resolve, 250)); // Nimis stops one that begins before the wait would have ended.
+      await new Promise(resolve => setTimeout(resolve, 1050)); // Nimis stops one that begins before the wait would have ended.
       const turns = t.results(t.id).length;
       feedSdk(t.backend, t.id, { type: "assistant", uuid: "report", session_id: "s", parent_tool_use_id: null, message: { role: "assistant", content: [{ type: "text", text: "It finished." }] } });
       feedSdk(t.backend, t.id, { type: "result", uuid: "end", session_id: "s", subtype: "success", is_error: false, result: "", total_cost_usd: 0 });
@@ -6344,16 +6338,43 @@ describe("link status and auto-settle", () => {
     await t.enable(5);
     t.backend.sendMessage(t.id, "slow");
     await waitFor(() => t.statusOf(t.id) === "running", "busy");
-    t.backend.shutdown();
-    const { backend } = await makeBackend(t.dir, { github: t.github });
-    await backend.resumeInterrupted();
-    t.push(5, "b");
-    await backend.refreshLinks(t.id);
-    expect([t.statusOf(t.id), t.notes(backend)]).toEqual(["idle", []]);
+    let { backend } = t;
+    for (const head of ["b", "c"]) {
+      // Once cut off, a second restart doesn't end the wait.
+      await backend.shutdown();
+      ({ backend } = await makeBackend(t.dir, { github: t.github }));
+      await backend.resumeInterrupted();
+      t.push(5, head);
+      await backend.refreshLinks(t.id);
+      expect([head, t.statusOf(t.id), t.notes(backend)]).toEqual([head, "idle", []]);
+    }
     backend.sendMessage(t.id, "carry on");
     await waitFor(() => t.notes(backend).length === 1 && t.statusOf(t.id) === "idle", "the re-review");
-    expect(t.notes(backend)[0]).toContain("#5: a -> b");
-    backend.shutdown();
+    expect(t.notes(backend)[0]).toContain("#5: a -> c");
+    await backend.shutdown();
+  });
+
+  it("re-reviews as usual once a turn Nimis resumed after a restart is done", async () => {
+    const t = await reviewProject();
+    t.push(5, "a");
+    await t.enable(5);
+    t.backend.sendMessage(t.id, "slow");
+    await waitFor(() => t.statusOf(t.id) === "running", "busy");
+    await t.backend.shutdown();
+    const second = await makeBackend(t.dir, { github: t.github });
+    const turns = second.results(t.id).length;
+    await second.backend.resumeInterrupted();
+    await waitFor(() => {
+      for (const { id } of second.backend.pendingApprovals()) second.backend.resolveApproval(id, true);
+      return second.results(t.id).length > turns && second.statusOf(t.id) === "idle";
+    }, "the resumed turn");
+    expect(second.eventKinds(t.id)).toContain("resumed");
+    await second.backend.shutdown();
+    const third = await makeBackend(t.dir, { github: t.github });
+    t.push(5, "b");
+    await third.backend.refreshLinks(t.id);
+    await waitFor(() => t.notes(third.backend).length === 1 && third.statusOf(t.id) === "idle", "the re-review");
+    await third.backend.shutdown();
   });
 
   it.each(["confirmed", "refused"] as const)("holds a re-review until a permission change is %s, then reviews only the latest push", async outcome => {

@@ -6,7 +6,7 @@ import { insertTranscript } from "./voice";
 import { useCallback, useSyncExternalStore } from "react";
 
 /**
- * Unsent text in the composers, so nothing typed is lost: kept in memory, so it survives switching
+ * Unsent text in the composers and unsaved forms, so nothing typed is lost: kept in memory, so it survives switching
  * threads even when storage fails, and in the renderer's localStorage, so it survives a restart.
  * Attachments aren't kept; they're files, not text.
  */
@@ -31,11 +31,22 @@ export const newThreadDraftKey = (projectId: string, task?: string) => `new:${pr
 /** The draft key for the prompt of a fork of `threadId` after the reply at `seq`. */
 export const forkDraftKey = (threadId: string, seq: number) => `fork:${threadId}:${seq}`;
 
+/** The draft key for a thread's edited commit message and PR (see commitPrEdits.ts). */
+export const commitPrDraftKey = (threadId: string) => `commit-pr:${threadId}`;
+/** The draft key for a project's new Beads task (see keptForm.ts). */
+export const newBeadDraftKey = (projectId: string) => `bead:${projectId}`;
+/** The draft key for a template not created yet: its kind, or what it's a copy of (see keptForm.ts). */
+export const templateDraftKey = (slot: string) => `template:${slot}`;
+/** The draft key for the schedule editor: a schedule's id, or one starting with "new" (see keptForm.ts). */
+export const scheduleDraftKey = (slot: string) => `schedule:${slot}`;
+/** The draft key for which form was open on a page, so it's open again when the user comes back. */
+export const openDraftKey = (page: string) => `open:${page}`;
+
 /** The thread or project a draft belongs to. */
 function draftOwner(key: string): { thread: string } | { project: string } | null {
-  const [kind, id] = key.replace(/^(?:role|reply|quotes):/, "").split(":");
-  if (kind === "thread" || kind === "side" || kind === "fork" || kind === "queued" || kind === "assistant") return { thread: id };
-  if (kind === "new" && id !== NO_PROJECT) return { project: id };
+  const [kind, id] = key.replace(/^(?:role|reply|quotes|open):/, "").split(":");
+  if (kind === "thread" || kind === "side" || kind === "fork" || kind === "queued" || kind === "assistant" || kind === "commit-pr") return { thread: id };
+  if ((kind === "new" && id !== NO_PROJECT) || kind === "bead") return { project: id };
   return null;
 }
 
@@ -214,6 +225,12 @@ export class DraftStore {
     this.discard((key) => key.startsWith(queueEditKey(threadId, "")) && !kept.has(key));
   }
 
+  /** Drops the unsaved edits of schedules that no longer exist. */
+  pruneSchedules(ids: readonly string[]): void {
+    const kept = new Set(ids.map(scheduleDraftKey));
+    this.discard((key) => key.startsWith(scheduleDraftKey("")) && !key.startsWith(scheduleDraftKey("new")) && !kept.has(key));
+  }
+
   private discard(stale: (key: string) => boolean): void {
     for (const key of [...this.memory.keys()]) if (stale(key)) this.memory.delete(key);
     try {
@@ -241,7 +258,8 @@ export const drafts = new DraftStore(() => globalThis.localStorage);
  */
 export function useDraft(key: string, store = drafts): [string, (text: string, picked?: number, cursor?: number) => void, string] {
   const subscribe = useCallback((listener: () => void) => store.subscribe(key, listener), [key, store]);
-  const snapshot = useSyncExternalStore(subscribe, () => store.snapshot(key));
+  const current = () => store.snapshot(key);
+  const snapshot = useSyncExternalStore(subscribe, current, current);
   const set = useCallback((next: string, picked?: number, cursor?: number) => store.set(key, next, picked, cursor, snapshot), [key, store, snapshot]);
   return [readDraft(snapshot).text, set, snapshot];
 }
