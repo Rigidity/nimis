@@ -268,7 +268,7 @@ export class DashboardStore {
   /** Brings an item back as it was worded: on the user, or on the agent if what the user last said is still to be dealt with. */
   reopen(id: string): DashboardItem {
     const before = this.must(id);
-    if (before.closed?.reason === "chat") this.db.prepare("UPDATE dashboard_answers SET taken_back = 1, message_id = NULL WHERE id = ?").run(before.answer!.id);
+    if (before.closed?.reason === "chat") this.db.prepare("UPDATE dashboard_answers SET taken_back = 1 WHERE id = ?").run(before.answer!.id);
     const { answer, revision } = this.must(id);
     const last = answer?.revision === revision ? answer : null;
     this.setState(id, last?.kind === "change" ? "changing" : last?.kind === "ask-back" && last.delivery !== "sent" ? "asked-back" : "open");
@@ -281,8 +281,8 @@ export class DashboardStore {
   unquote({ id, itemId, at, note }: DashboardAnswer, undone: boolean): boolean {
     const { state, closed } = this.must(itemId);
     const last = this.answers(itemId).at(-1)!;
-    if (last.id !== id || last.takenBack === undone || (undone ? closed?.reason !== "chat" : state !== "open")) return false;
-    this.db.prepare("UPDATE dashboard_answers SET taken_back = ? WHERE id = ?").run(undone ? 1 : 0, id);
+    if (last.id !== id || last.takenBack !== (undone ? null : "undone") || (undone ? closed?.reason !== "chat" : state !== "open")) return false;
+    this.db.prepare("UPDATE dashboard_answers SET taken_back = ? WHERE id = ?").run(undone ? 2 : 0, id);
     this.setState(itemId, undone ? "open" : "closed", undone ? undefined : { at, reason: "chat", note });
     return true;
   }
@@ -322,9 +322,9 @@ export class DashboardStore {
     return !!this.db.prepare("SELECT 1 FROM dashboard_items LIMIT 1").get();
   }
 
-  /** Every answer to the item, oldest first, and whether the user says they didn't give it. */
-  answers(itemId: string): (DashboardAnswer & { takenBack: boolean })[] {
-    return this.db.prepare("SELECT * FROM dashboard_answers WHERE item_id = ? ORDER BY rowid").all(itemId).map((r) => ({ ...toAnswer(r), takenBack: r.taken_back === 1 }));
+  /** Every answer to the item, oldest first, and whether the user says they didn't give it (`denied`) or a rollback undid the quote it was (`undone`). */
+  answers(itemId: string): (DashboardAnswer & { takenBack: "denied" | "undone" | null })[] {
+    return this.db.prepare("SELECT * FROM dashboard_answers WHERE item_id = ? ORDER BY rowid").all(itemId).map((r) => ({ ...toAnswer(r), takenBack: r.taken_back === 1 ? "denied" as const : r.taken_back === 2 ? "undone" as const : null }));
   }
 
   getAnswer(id: string): DashboardAnswer | undefined {

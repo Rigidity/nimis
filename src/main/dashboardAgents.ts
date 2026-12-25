@@ -300,7 +300,7 @@ export class DashboardAgents {
     const { dashboard } = this.store;
     if (!isQuestion(item) || item.state === "changing") throw new Error("Only an open question or choice can be answered in chat.");
     // Not what they said before it was worded like this or their last answer here, or took back since. What a rollback undid can be quoted again if they still say it.
-    const last = dashboard.answers(item.id).findLast((a) => !a.takenBack || !a.messageId);
+    const last = dashboard.answers(item.id).findLast((a) => a.takenBack !== "undone");
     const said = this.store.userWordsSince(self, Math.max(item.updatedAt, last?.at ?? 0)).some((text) => says(text, quote));
     // @prompt Quoting the user
     if (!said) throw new Error("note must copy the user's own words exactly, in whole sentences, from a message they sent you after this was asked. If they didn't answer it, leave it open.");
