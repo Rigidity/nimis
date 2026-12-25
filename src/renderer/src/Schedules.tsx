@@ -23,7 +23,9 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { drafts, openDraftKey, scheduleDraftKey, useDraft } from "./drafts";
 import { errorText, showError } from "./errors";
+import { useKeptForm } from "./keptForm";
 import { LoadFailure } from "./LoadFailure";
 import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
 import { OptionSelect } from "./OptionSelect";
@@ -69,6 +71,17 @@ function whenText(s: Schedule): string {
   return s.when.kind === "once" ? `Once, ${clockTime(s.when.at)}` : describeCron(s.when.cron);
 }
 
+/** Which editor is open: a schedule's by its id, a new one's, or a new briefing's. Each keeps its own unsaved form. */
+const NEW_SLOT = "new";
+const briefingSlot = (name: string) => `${NEW_SLOT}:${name}`;
+const OPEN_KEY = openDraftKey("schedules");
+const WHEN_FIELDS = ["repeat", "onceAt", "time", "minute", "weekday", "cron"] as const;
+
+/** Forgets the open editor if nothing was changed in it, so the page starts from the list again. */
+const closeUntouched = () => {
+  if (!drafts.get(scheduleDraftKey(drafts.get(OPEN_KEY)))) drafts.save(OPEN_KEY, { text: "" });
+};
+
 /** The Schedules page: the list, with an editor for a new or existing schedule above it. */
 export function SchedulesView({
   templates,
@@ -99,7 +112,30 @@ export function SchedulesView({
   };
   // Keeps "in 45m" and "5m ago" current, here and in the editor.
   useMinuteTick();
-  const [editing, setEditing] = useState<{ id: string | null; initial: ScheduleDraft } | null>(null);
+  // Kept with the drafts, so an editor left with something typed in it is open again when the user comes back.
+  const [open, setOpen] = useDraft(OPEN_KEY);
+  const [editing, setEditing] = useState<{ slot: string; id: string | null; initial: ScheduleDraft } | null>(null);
+  const begin = (slot: string) => {
+    const project = projects.find(p => p.id === defaultProjectId);
+    if (slot === NEW_SLOT) return { slot, id: null, initial: newDraft(defaultProjectId, settings, Date.now(), project) };
+    const briefing = BRIEFINGS.find(b => slot === briefingSlot(b.name));
+    if (briefing) return { slot, id: null, initial: briefingDraft(defaultProjectId, settings, briefing, project) };
+    // Not until the schedules have loaded.
+    const saved = schedules?.find(s => s.id === slot);
+    return saved ? { slot, id: slot, initial: draftFrom(saved) } : null;
+  };
+  if (open !== (editing?.slot ?? "")) {
+    const next = open ? begin(open) : null;
+    if (next || editing) setEditing(next);
+  }
+  useEffect(() => {
+    closeUntouched();
+    return closeUntouched;
+  }, []);
+  // One deleted while its editor is open keeps what's typed there.
+  useEffect(() => {
+    if (schedules) drafts.pruneSchedules([...schedules.map(s => s.id), ...(editing?.id ? [editing.id] : [])]);
+  }, [schedules, editing?.id]);
 
   return (
     <FormPage
@@ -109,7 +145,7 @@ export function SchedulesView({
       {editing === null ? (
         <div>
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" onClick={() => setEditing({ id: null, initial: newDraft(defaultProjectId, settings, Date.now(), projects.find(p => p.id === defaultProjectId)) })}>
+            <Button size="sm" onClick={() => setOpen(NEW_SLOT)}>
               <Plus /> New schedule
             </Button>
             {defaultProjectId !== NO_PROJECT && BRIEFINGS.map((briefing) => (
@@ -117,7 +153,7 @@ export function SchedulesView({
                 key={briefing.name}
                 variant="outline"
                 size="sm"
-                onClick={() => setEditing({ id: null, initial: briefingDraft(defaultProjectId, settings, briefing, projects.find(p => p.id === defaultProjectId)) })}
+                onClick={() => setOpen(briefingSlot(briefing.name))}
               >
                 {briefing.name}…
               </Button>
@@ -129,7 +165,8 @@ export function SchedulesView({
           templates={templates}
           templatesLoaded={templatesLoaded}
           retryTemplates={retryTemplates}
-          key={editing.id}
+          key={editing.slot}
+          slot={editing.slot}
           initial={editing.initial}
           scheduleId={editing.id}
           current={schedules?.find(s => s.id === editing.id)}
@@ -137,7 +174,7 @@ export function SchedulesView({
           threads={threads}
           providers={settings.providers}
           settings={settings}
-          onDone={() => setEditing(null)}
+          onDone={() => drafts.get(OPEN_KEY) === editing.slot && setOpen("")}
         />
       )}
 
@@ -152,7 +189,7 @@ export function SchedulesView({
       {schedules?.map(
         (s) =>
           s.id !== editing?.id && (
-            <ScheduleCard roleLabel={roleLabel(s)} key={s.id} schedule={s} projects={projects} threads={threads} onEdit={() => setEditing({ id: s.id, initial: draftFrom(s) })} openThread={openThread} />
+            <ScheduleCard roleLabel={roleLabel(s)} key={s.id} schedule={s} projects={projects} threads={threads} onEdit={() => setOpen(s.id)} openThread={openThread} />
           ),
       )}
     </FormPage>
@@ -293,6 +330,7 @@ function ScheduleEditor({
   templates,
   templatesLoaded,
   retryTemplates,
+  slot,
   initial,
   scheduleId,
   current,
@@ -305,6 +343,7 @@ function ScheduleEditor({
   templates: PromptTemplate[];
   templatesLoaded: boolean;
   retryTemplates?: () => void;
+  slot: string;
   initial: ScheduleDraft;
   scheduleId: string | null;
   current?: Schedule;
@@ -314,8 +353,11 @@ function ScheduleEditor({
   settings: Settings;
   onDone: () => void;
 }) {
-  const [draft, setDraft] = useState(initial);
-  const [saving, setSaving] = useState(false);
+  // Of a saved schedule only what the user changed is kept; the rest follows the schedule. When it runs is one choice.
+  const { form: kept, change: setDraft, forget, save: saveKept, saving } = useKeptForm(scheduleDraftKey(slot), initial, scheduleId === null || WHEN_FIELDS);
+  // The project can be removed while the form is kept.
+  const homeless = projects.some(p => p.id !== NO_PROJECT) && kept.projectId !== NO_PROJECT && !projects.some(p => p.id === kept.projectId);
+  const draft = homeless ? { ...kept, projectId: initial.projectId, target: initial.target, briefing: kept.briefing && initial.projectId !== NO_PROJECT } : kept;
   const set = <K extends keyof ScheduleDraft>(key: K, value: ScheduleDraft[K]) => setDraft((d) => ({ ...d, [key]: value }));
   const assistants = threads.filter(t => t.assistant && t.assistantId && !t.assistantDisabled && t.settledAt === null);
   const route = draft.route;
@@ -342,20 +384,13 @@ function ScheduleEditor({
 
   const save = async () => {
     if (!input || routeError) return;
-    setSaving(true);
-    try {
-      if (scheduleId) await window.nimis.updateSchedule(scheduleId, input);
-      else await window.nimis.createSchedule(input);
-      onDone();
-    } catch (err) {
-      showError(err);
-    } finally {
-      setSaving(false);
-    }
+    // Sent from here even if the page is left meanwhile.
+    await saveKept(() => (scheduleId ? window.nimis.updateSchedule(scheduleId, input) : window.nimis.createSchedule(input)), onDone).catch(showError);
   };
 
   return (
     <Card className="gap-0 py-0">
+      <fieldset disabled={saving} className="contents disabled:pointer-events-none">
       <SettingRow id="schedule-prompt" stacked title="Prompt" description="Sent as you'd send it: the first message of a new thread, or a message to the thread you pick.">
         <Textarea id="schedule-prompt" rows={4} autoFocus placeholder={draft.projectId === NO_PROJECT ? "What should this task do?" : "Check my open PRs for review comments and address them."} value={draft.prompt} onChange={(e) => set("prompt", e.target.value)} />
       </SettingRow>
@@ -479,9 +514,10 @@ function ScheduleEditor({
           </p>
         </div>
       </SettingRow>
+      </fieldset>
       {current?.creatorId && <p className="px-4.5 pb-3 text-xs text-muted-foreground">Saving here puts future edits under your control. The creating thread can no longer manage this schedule.</p>}
       <div className="flex justify-end gap-2 border-t px-4.5 py-3">
-        <Button variant="ghost" size="sm" onClick={onDone}>
+        <Button variant="ghost" size="sm" onClick={() => { forget(); onDone(); }}>
           Cancel
         </Button>
         <Button size="sm" disabled={!input || !!routeError || (idle && !target) || "error" in next || saving} onClick={() => void save()}>

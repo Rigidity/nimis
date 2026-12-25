@@ -20,7 +20,7 @@ vi.mock("./FormParts", async (importOriginal) => ({
 
 const view = (over: Partial<Parameters<typeof SwitchProviderView>[0]> = {}) => renderToStaticMarkup(createElement(SwitchProviderView, {
   thread: { permissionMode: "auto", effort: "high", listeningPorts: [3000] } as unknown as Thread, to: "codex", settings: { bypassAsks: "ask" } as unknown as Settings,
-  preview: { model: "gpt-6-luna", blocked: null }, onModel: vi.fn(), onEffort: vi.fn(), queued: 2, error: null, switching: false, onSubmit: vi.fn(), onClose: vi.fn(), ...over,
+  preview: { model: "gpt-6-luna", blocked: null }, missing: null, onModel: vi.fn(), onEffort: vi.fn(), queued: 2, error: null, switching: false, onSubmit: vi.fn(), onClose: vi.fn(), ...over,
 }));
 const confirm = (html: string) => /<button[^>]*>Continue in Codex<\/button>/.exec(html)![0];
 const decoded = (html: string) => html.replaceAll("&#x27;", "'").replaceAll("&quot;", '"').replaceAll("&amp;", "&");
@@ -44,4 +44,15 @@ it("says why it can't switch, and doesn't let it", () => {
   expect(confirm(html)).toContain('disabled=""');
   expect(confirm(view({ preview: null }))).toContain('disabled=""');
   expect(confirm(view({ switching: true }))).toContain('disabled=""');
+});
+
+it("says that it's loading, or why it couldn't, and can't switch until it has", () => {
+  const loading = view({ preview: null });
+  expect(loading).toContain("Loading…");
+  expect(confirm(loading)).toContain('disabled=""');
+  const failed = decoded(view({ preview: null, missing: { reason: "The database is busy.", retry: vi.fn() } }));
+  expect(failed).not.toContain("Loading…");
+  expect(failed).toContain("Couldn't check what this thread would run with. The database is busy.");
+  expect(failed).toMatch(/<button(?![^>]*disabled="")[^>]*>Try again<\/button>/);
+  expect(confirm(failed)).toContain('disabled=""');
 });
