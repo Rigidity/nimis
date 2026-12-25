@@ -257,10 +257,9 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
       continue;
     }
     const held = blocked.flatMap(({ note }) => (note?.body.notReady ? [note] : []));
-    // An assistant is always there, so it's only listed while it's doing something, failed, or has a PR of its own that isn't ready.
-    if (thread.assistant && !working && thread.status !== "error" && !blocked.length) continue;
-    // Its ready PRs stand for a thread that's known to be done, not for what else it does, asks, failed at or was stopped in.
-    if (own.length && !blocked.length && finished && !asked && cutOff === false) continue;
+    // Ready PRs stand for a thread that's known to be done, not for what else it does, asks, failed at or was stopped in.
+    // An assistant is always there, so without a PR of its own it's only listed while it's doing something, waits or failed.
+    if (finished && !blocked.length && (own.length ? !asked && cutOff === false : thread.assistant)) continue;
     const [text, tone] = progressText(thread, working, refsOf(blocked), leads[0], !!cutOff, asked);
     progress.push({ id: `progress:${thread.id}`, thread, text, tone, working, unread, notes: held });
   }

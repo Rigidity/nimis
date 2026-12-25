@@ -40,7 +40,7 @@ Other open pull requests are in In progress with the reason, such as "checks fai
 
 **A thread that another thread coordinates** isn't otherwise in Ready to look at when it finishes, because its coordinator hears about it and reports to you. It's in In progress as "Finished, coordinated by" that thread. It's in Ready to look at after all if you wrote to it yourself, or if the coordinator can't hear about it now: it's snoozed, turned off, over the usage stop or has a paused queue.
 
-Snoozed threads aren't listed. An assistant is in In progress only while it's working, after it failed, or for a pull request of its own that isn't ready. Its replies aren't listed, unless it was stopped before it finished or left such a pull request without a word, but the results it shares are. Done leaves out threads that cleanup has deleted. A form from a Codex MCP server isn't in Waiting for you: its thread is in In progress as needing approval.
+Snoozed threads aren't listed. An assistant is in In progress only while it's working or needs approval, after it failed, for a pull request of its own that isn't ready, or if it was stopped with one that is. Its replies aren't listed, unless it was stopped before it finished or left such a pull request without a word, but the results it shares are. Done leaves out threads that cleanup has deleted. A form from a Codex MCP server isn't in Waiting for you: its thread is in In progress as needing approval.
 
 ## What you can do there
 

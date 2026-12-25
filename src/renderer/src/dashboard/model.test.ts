@@ -540,7 +540,17 @@ describe("a PR is ready only when an agent marked it", () => {
     const own = (extra: Partial<PrStatus> = {}) => thread("as", { assistant: true, links: [link("acme/web#1", { pr: pr(extra) })] } as unknown as Partial<Thread>);
     const { ready, progress } = show({ threads: [own()], notes: new Map() });
     expect([ready, progress.map((p) => p.text)]).toEqual([[], ["Stopped · #1 not marked ready"]]);
-    expect(ids(show({ threads: [own()], notes: one(note()) }).ready)).toEqual(["pr:acme/web#1"]);
+    // Once it's ready, only what else the assistant does is listed.
+    const texts = (extra: Partial<Thread>, live?: DashboardLive) => {
+      const { ready, progress } = show({ threads: [{ ...own(), ...extra }], notes: one(note()), ...(live && { live }) });
+      expect(ids(ready)).toEqual(["pr:acme/web#1"]);
+      return progress.map((p) => p.text);
+    };
+    expect(texts({})).toEqual([]);
+    expect(texts({ status: "running" })).toEqual(["Working"]);
+    expect(texts({ status: "awaiting-approval" })).toEqual(["Needs approval"]);
+    expect(texts({}, known([own()], {}, ["as"]))).toEqual(["Stopped before it finished"]);
+    expect(texts({}, known())).toEqual(["Finished"]);
     expect(show({ threads: [own({ checks: "failing" })], notes: one(note("it's half done")) }).progress).toMatchObject([{ text: "Stopped · #1 checks failed", notes: [note("it's half done")] }]);
   });
 
