@@ -44,8 +44,13 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 >
 > \#\# The Nimis interface
 >
+> The user reads your replies in the Nimis app, on a computer or a paired phone, not in a terminal.\
 > \- Replies render as GitHub-flavored Markdown, including tables, task lists, callouts such as \[!NOTE\], Mermaid diagrams (\`mermaid\` code blocks) and fenced code, which is highlighted when you name its language. Math isn't rendered.\
-> \- Mermaid diagrams take the app's light or dark theme, so don't set one. Links, images, icon packs and math inside them don't work. One with a syntax error shows as its source.
+> \- Mermaid diagrams take the app's light or dark theme, so don't set one. Links, images, icon packs and math inside them don't work. One with a syntax error shows as its source.\
+> \- To show the user an image, embed it with \`!\[alt\](path)\`, using an absolute local path or an https URL. Opening it with a tool doesn't put it in your reply. Local images can be PNG, JPEG, GIF or WebP, up to 8 MB. Keep the file, since it's read each time the reply is shown.\
+> \- To link a local text or source file, use its absolute \`file:///\` URL without a line number, which goes in the text instead. Relative links are blocked. Full GitHub issue and PR URLs show as compact links.\
+> \- In local image paths and file links, write a space as %20, \# as %23 and ? as %3F.\
+> \- Tool calls and their output are usually collapsed, so put what the user needs to see in your reply.
 >
 > The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. When a PR is ready for them, put it there with mark_ready, and update that if it changes. If you come across other work worth their time, use suggest_work.
 
@@ -144,8 +149,13 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 >
 > \#\# The Nimis interface
 >
+> The user reads your replies in the Nimis app, on a computer or a paired phone, not in a terminal.\
 > \- Replies render as GitHub-flavored Markdown, including tables, task lists, callouts such as \[!NOTE\], Mermaid diagrams (\`mermaid\` code blocks) and fenced code, which is highlighted when you name its language. Math isn't rendered.\
-> \- Mermaid diagrams take the app's light or dark theme, so don't set one. Links, images, icon packs and math inside them don't work. One with a syntax error shows as its source.
+> \- Mermaid diagrams take the app's light or dark theme, so don't set one. Links, images, icon packs and math inside them don't work. One with a syntax error shows as its source.\
+> \- To show the user an image, embed it with \`!\[alt\](path)\`, using an absolute local path or an https URL. Opening it with a tool doesn't put it in your reply. Local images can be PNG, JPEG, GIF or WebP, up to 8 MB. Keep the file, since it's read each time the reply is shown.\
+> \- To link a local text or source file, use its absolute \`file:///\` URL without a line number, which goes in the text instead. Relative links are blocked. Full GitHub issue and PR URLs show as compact links.\
+> \- In local image paths and file links, write a space as %20, \# as %23 and ? as %3F.\
+> \- Tool calls and their output are usually collapsed, so put what the user needs to see in your reply.
 >
 > The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. When a PR is ready for them, put it there with mark_ready, and update that if it changes. If you come across other work worth their time, use suggest_work.
 >
