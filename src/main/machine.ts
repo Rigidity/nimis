@@ -2,6 +2,8 @@
 
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { totalmem } from "node:os";
+import { errorMessage } from "./errorMessage";
 import { procMemory } from "./procFs";
 
 /** How short of memory the computer is. The system starts ending processes some way past "critical". */
@@ -17,6 +19,8 @@ export interface ProcessUse {
 /** How nimis sees memory; tests pass a fake. */
 export interface MemorySystem {
   pressure(): Promise<MemoryPressure>;
+  /** How many bytes programs could still get without anything being compressed or swapped out. */
+  available(): Promise<number>;
   /** What each process has in memory now, which is quick to read but leaves out what's compressed or swapped. */
   resident(): Promise<Map<number, ProcessUse>>;
   /** What each process takes in all, wherever it's kept. On macOS this costs about a third of a second of processor time. */
@@ -54,18 +58,32 @@ export function parsePressureLevel(output: string): MemoryPressure {
   return level >= 4 ? "critical" : level >= 2 ? "raised" : "normal";
 }
 
-/** Linux has no such level, so it goes by how much memory programs can still get. */
-export function parseMeminfo(meminfo: string): MemoryPressure {
+/**
+ * What `vm_stat` leaves for programs, counted as Activity Monitor does: all memory but what programs
+ * keep, what's wired and what's compressed. kern.memorystatus_level isn't this: it also counts what
+ * programs are using but the system could compress, 87% on a computer with half its memory in use.
+ */
+export function parseVmStat(output: string, total: number): number {
+  const page = Number(/page size of (\d+) bytes/.exec(output)?.[1]);
+  const pages = (name: string) => Number(new RegExp(`^${name}:\\s+(\\d+)`, "m").exec(output)?.[1]);
+  const used = pages("Anonymous pages") - pages("Pages purgeable") + pages("Pages wired down") + pages("Pages occupied by compressor");
+  if (Number.isNaN(page * used)) throw new Error("Couldn't read how much memory is available.");
+  return Math.max(0, total - used * page);
+}
+
+/** Linux has no level of its own, so it goes by how much memory programs can still get. */
+export function parseMeminfo(meminfo: string): { pressure: MemoryPressure; available: number } {
   const kb = (name: string) => Number(new RegExp(`^${name}:\\s+(\\d+)`, "m").exec(meminfo)?.[1]);
   const share = kb("MemAvailable") / kb("MemTotal");
   if (Number.isNaN(share)) throw new Error("Couldn't read how much memory is available.");
-  return share < 0.05 ? "critical" : share < 0.1 ? "raised" : "normal";
+  return { pressure: share < 0.05 ? "critical" : share < 0.1 ? "raised" : "normal", available: kb("MemAvailable") * 1024 };
 }
 
 const psResident = async () => parseResident(await run("ps", ["-A", "-o", "pid=,rss=,state="]));
 
 const macMemory: MemorySystem = {
   pressure: async () => parsePressureLevel(await run("/usr/sbin/sysctl", ["-n", "kern.memorystatus_vm_pressure_level"])),
+  available: async () => parseVmStat(await run("/usr/bin/vm_stat", []), totalmem()),
   resident: psResident,
   // top calls a suspended process "sleeping", so that comes from ps.
   footprint: async () => {
@@ -75,10 +93,96 @@ const macMemory: MemorySystem = {
   },
 };
 
+const meminfo = async () => parseMeminfo(await readFile("/proc/meminfo", "utf8"));
+
 const linuxMemory: MemorySystem = {
-  pressure: async () => parseMeminfo(await readFile("/proc/meminfo", "utf8")),
+  pressure: async () => (await meminfo()).pressure,
+  available: async () => (await meminfo()).available,
   resident: async () => procMemory(),
   footprint: async () => procMemory(),
 };
 
 export const realMemorySystem: MemorySystem = process.platform === "darwin" ? macMemory : linuxMemory;
+
+/** How often the monitor reads memory, and how long a reading is good for. */
+export const SAMPLE_MS = 5_000;
+/** How long memory counts as short after it last was, so work doesn't start in every short lull. */
+export const EASE_MS = 30_000;
+/** What a heavy run is taken to need until it uses more. */
+export const RUN_BYTES = 4 * 1024 ** 3;
+
+const LEVELS: MemoryPressure[] = ["normal", "raised", "critical"];
+
+/** Follows how much memory is left, for deciding whether another heavy run may start. */
+export class MachineMonitor {
+  private available = Infinity;
+  /** The levels read within EASE_MS. */
+  private levels: { at: number; level: MemoryPressure }[] = [];
+  private readAt = -Infinity;
+  private reading: Promise<void> | null = null;
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private failed = false;
+
+  constructor(
+    private readonly memory: Pick<MemorySystem, "pressure" | "available">,
+    /** Called after each reading. */
+    private readonly changed: () => void,
+    /** Whether anyone needs readings. */
+    private readonly needed: () => boolean,
+    /** Unlike the time of day, setting the computer's clock doesn't change it. */
+    private readonly clock: () => number = () => performance.now(),
+  ) {}
+
+  start(): void {
+    this.timer ??= setInterval(() => {
+      if (this.needed()) void this.read();
+    }, SAMPLE_MS);
+    this.timer.unref?.();
+  }
+
+  stop(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  /** Reads memory once, or waits for the reading in progress. If it can't be read, nothing is held back for it. */
+  read(): Promise<void> {
+    return (this.reading ??= Promise.all([this.memory.pressure(), this.memory.available()])
+      .then(([level, available]) => {
+        this.failed = false;
+        this.available = available;
+        this.levels.push({ at: this.clock(), level });
+      }, (err) => {
+        if (!this.failed) console.warn(`[nimis] Couldn't read how much memory is left: ${errorMessage(err)}`);
+        this.failed = true;
+        this.available = Infinity;
+        this.levels = [];
+      })
+      .then(() => {
+        this.readAt = this.clock();
+        this.reading = null;
+        this.changed();
+      }));
+  }
+
+  /** The highest level read lately: it rises at once and falls after EASE_MS. */
+  private level(): MemoryPressure {
+    this.levels = this.levels.filter(({ at }) => this.clock() - at < EASE_MS);
+    return LEVELS[Math.max(0, ...this.levels.map(({ level }) => LEVELS.indexOf(level)))];
+  }
+
+  /**
+   * Whether another heavy run may start beside those that use `running` bytes each. Each is taken to
+   * need RUN_BYTES in the end. The only one may start unless memory is critical, so runs never all wait.
+   * With no recent reading it says no, and reads: `changed` follows within moments.
+   */
+  room(running: number[]): boolean {
+    if (this.clock() - this.readAt > 2 * SAMPLE_MS) {
+      void this.read();
+      return false;
+    }
+    if (!running.length) return this.level() !== "critical";
+    const promised = running.reduce((sum, bytes) => sum + Math.max(0, RUN_BYTES - bytes), 0);
+    return this.level() === "normal" && this.available - promised >= RUN_BYTES;
+  }
+}

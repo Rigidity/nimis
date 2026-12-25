@@ -1,7 +1,8 @@
 // Slots for heavy builds and tests, so threads on one machine take turns rather than all compiling
 // at once. A thread asks for one with the request_slot tool before a heavy command, and nimis frees it when
 // that command ends (see slotRuns.ts); nimis never runs the command itself. Opt-in: off until
-// Settings.buildSlots is set.
+// Settings.buildSlots is set. While memory is short, fewer are given out than the user allows (see
+// MachineMonitor.room).
 //
 // A thread that isn't given one soon carries on with other work. It keeps its place in line, but only
 // a thread whose call is waiting gets a slot, so none sits idle: the others are skipped until they ask.
@@ -106,8 +107,16 @@ export class SlotQueue {
   /** Each thread's last slot given back, and until when it may ask again to go ahead of the line. */
   private freed = new Map<string, { slotId: string; returnBy: number }>();
 
-  /** `limit` is read each time: the user can change it while requests wait. Null turns slots off. */
-  constructor(private readonly limit: () => number | null, private readonly now: () => number = Date.now) {}
+  /**
+   * `limit` is read each time: the user can change it while requests wait. Null turns slots off.
+   * `room` says whether there's memory for another run beside those of the threads given, which hold
+   * slots. Whoever passes it calls pump() when that changes.
+   */
+  constructor(
+    private readonly limit: () => number | null,
+    private readonly now: () => number = Date.now,
+    private readonly room: (holders: string[]) => boolean = () => true,
+  ) {}
 
   /**
    * Asks for a slot, at the thread's old place if it asked before. Resolves once the thread holds it.
@@ -230,7 +239,9 @@ export class SlotQueue {
         const holder = w.resource ? busy.get(w.resource) : undefined;
         const why = holder !== undefined
           ? `"${w.resource}" is in use by thread ${holder}`
-          : `${this.held.size} of ${limit} slot${limit === 1 ? "" : "s"} in use`;
+          : limit !== null && this.held.size < limit && !this.hasRoom()
+            ? "waiting for memory"
+            : `${this.held.size} of ${limit} slot${limit === 1 ? "" : "s"} in use`;
         return {
           slotId: w.id,
           threadId: w.threadId,
@@ -257,14 +268,19 @@ export class SlotQueue {
     return [...this.waiting].sort((a, b) => rank(a) - rank(b) || (b.prioritizedAt ?? 0) - (a.prioritizedAt ?? 0) || a.requestedAt - b.requestedAt);
   }
 
+  private hasRoom(): boolean {
+    return this.room([...this.held.values()].map((e) => e.threadId));
+  }
+
   /** Grants slots in order while there's room. One waiting on a busy resource lets the next go. */
-  private pump(): void {
+  pump(): void {
     const limit = this.limit();
     if (limit === null) return;
     const busy = this.resourceHolders();
     for (const w of this.ordered()) {
       if (this.held.size >= limit) return;
       if (!w.answer || (w.resource && busy.has(w.resource))) continue;
+      if (!this.hasRoom()) return;
       this.waiting.splice(this.waiting.indexOf(w), 1);
       const { answer, brief: _brief, requestedAt: _requested, prioritizedAt: _prioritized, returning, ...entry } = w;
       this.held.set(w.id, { ...entry, grantedAt: this.now(), returned: returning });

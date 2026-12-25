@@ -49,10 +49,14 @@ class FakeMemory implements MemorySystem {
   /** Where resident sizes differ. */
   residents: Record<number, number> = {};
   footprints = 0;
+  free = 20;
   constructor(private system: FakeProcesses) {}
   async pressure() {
     if (!this.level) throw new Error("no sysctl");
     return this.level;
+  }
+  async available() {
+    return this.free * GB;
   }
   private read(sizes: Record<number, number>) {
     return new Map([...this.system.rows.keys()].map((pid) => [pid, { bytes: (sizes[pid] ?? 0) * GB, stopped: this.system.suspended.has(pid) }]));
@@ -689,6 +693,23 @@ describe("telling the thread", () => {
       const { snoozedUntil, settledAt } = t.backend.getThread(t.id)!;
       expect([snoozedUntil !== null, settledAt !== null]).toEqual([state === "snoozed", state === "settled"]);
     }
+  });
+
+  it("takes what its command already uses off what its slot may still need", async () => {
+    const t = await thread("slow", {}, { timeScale: 1 });
+    await t.backend.updateSettings({ buildSlots: 2 });
+    const other = await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local", permissionMode: "bypassPermissions" });
+    expect(await t.backend.requestSlot(t.id, "npm test", null)).toMatchObject({ granted: true });
+    // Enough for one more run, but not also for what the first may yet take.
+    t.memory.free = 5;
+    await t.backend["machine"].read();
+    const cancel = new AbortController();
+    const waiting = t.backend.requestSlot(other.id, "npm test", null, cancel.signal);
+    expect(t.backend.slots.state().waiting).toMatchObject([{ reason: "waiting for memory" }]);
+    t.memory.sizes[201] = 3.5;
+    await t.look();
+    await t.backend["machine"].read();
+    expect(await waiting).toMatchObject({ granted: true });
   });
 
   it("happens by itself, every two seconds while a turn or a command left in the background runs, until a quit", async () => {

@@ -16,6 +16,7 @@ import { fakeAskSide } from "../sandbox/fakeSideChat";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import type { Titler } from "../main/titler";
 import type { AgentRunner, RunnerHooks } from "../main/runner";
+import type { MemorySystem } from "../main/machine";
 
 /** Keep the backend in its running turn until the test lets the fake agent answer. */
 export function holdNextTurn(runner: FakeRunner): () => void {
@@ -262,6 +263,9 @@ export function rerunPermissionUpgrade(store: Store): void {
   store["db"].exec(`PRAGMA user_version=${MIGRATIONS.length}`);
 }
 
+/** So that slots don't wait for this computer's own memory. */
+const PLENTY: MemorySystem = { pressure: async () => "normal", available: async () => 1024 ** 4, resident: async () => new Map(), footprint: async () => new Map() };
+
 /** A fresh backend (see makeBackend) with one project: a repository with one commit. */
 export async function makeProject(options: BackendTestOptions = {}) {
   const dir = tempDir();
@@ -321,7 +325,7 @@ export async function makeBackend(dir: string, options: BackendTestOptions = {})
     const runner = new FakeRunner(thread, hooks, { timeScale: 0.02, github, ...options.fake });
     runners.push(runner);
     return runner;
-  }, titler, github, { readTranscript: readFakeTranscript, sessionGone: () => false, forkSession: forkFakeSession, askSide: fakeAskSide(0.02), resumeGapMs: 10, githubPollIntervalMs: 0, devServerPollMs: 0, memoryTimer: false, countChangesOnStart: false, changesDelayMs: 20, watchBatchMs: 20, imagesDir: join(dir, "images"), clones: { env: githubRemotes(dir).env }, ...options.backend });
+  }, titler, github, { readTranscript: readFakeTranscript, sessionGone: () => false, forkSession: forkFakeSession, askSide: fakeAskSide(0.02), resumeGapMs: 10, githubPollIntervalMs: 0, devServerPollMs: 0, memoryTimer: false, memorySystem: PLENTY, countChangesOnStart: false, changesDelayMs: 20, watchBatchMs: 20, imagesDir: join(dir, "images"), clones: { env: githubRemotes(dir).env }, ...options.backend });
   backends.push(backend);
   await backend.updateSettings({ worktreesDir: join(dir, "worktrees"), branchPrefix: "test/" });
   return {

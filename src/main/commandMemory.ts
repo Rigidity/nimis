@@ -124,6 +124,8 @@ export class CommandMemory {
   /** When it last read the exact figure, and what was resident then, by command. */
   private exact = { at: -Infinity, resident: new Map<string, number>() };
   private lookedAt = -Infinity;
+  /** What each thread's commands used at the last look. */
+  private used = new Map<string, number>();
   private pausedAt = -Infinity;
   private resumedAt = -Infinity;
   /** Since when memory has been free, or null while it's short. */
@@ -192,11 +194,13 @@ export class CommandMemory {
     const found = await this.source.commands();
     if (this.stopped) return;
     this.near = false;
+    this.used.clear();
     this.dropGone(found);
     if (!found.length) return;
     const pressure = await this.attempt(READ_PRESSURE, () => this.memory.pressure());
     const { commands, exact, growing } = await this.measure(found, pressure);
     if (this.stopped) return;
+    for (const c of commands) this.used.set(c.threadId, (this.used.get(c.threadId) ?? 0) + c.bytes);
     const now = this.clock();
     if (pressure !== "normal") this.calmSince = null;
     else this.calmSince ??= now;
@@ -269,6 +273,11 @@ export class CommandMemory {
     if (uses && resident) this.exact = { at: this.clock(), resident };
     // With memory short there's no time to see whether one that's halfway is growing.
     return { commands, exact: !!uses, growing: resident ? growing : halfway(commands).some((c) => !c.held) };
+  }
+
+  /** What the thread's commands used at the last look, in bytes. */
+  usedBy(threadId: string): number {
+    return this.used.get(threadId) ?? 0;
   }
 
   private report(c: Measured, action: MemoryNotice["action"]): MemoryNotice {

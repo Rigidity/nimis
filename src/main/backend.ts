@@ -228,7 +228,7 @@ import type { RelaunchTarget, Relauncher } from "./relaunch";
 import { SessionImports } from "./sessionImport";
 import { type ProcessSystem, realProcessSystem, type SessionRecord, SessionProcesses, type SweepResult } from "./sessionProcesses";
 import { CommandMemory, type MemoryLimits, memoryNote, type MemoryNotice } from "./commandMemory";
-import { type MemorySystem, realMemorySystem } from "./machine";
+import { MachineMonitor, type MemorySystem, realMemorySystem } from "./machine";
 import { hasSavedJobs, IdleSessions } from "./idleSessions";
 import { DevServerWatch, lsofPorts, type PortLister } from "./devServers";
 import { commandOf, coveredInputs, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
@@ -517,7 +517,7 @@ export interface BackendOptions extends LinkStatusOptions {
   memoryLimits?: MemoryLimits;
   /** How memory is read; tests pass a fake. */
   memorySystem?: MemorySystem;
-  /** False never looks at what commands use by itself; tests call commandMemory.look(). */
+  /** False never looks at memory or what commands use by itself; tests call commandMemory.look(). */
   memoryTimer?: boolean;
   /** Which processes listen on what TCP ports, for the threads' dev servers; tests pass a fake. */
   listPorts?: PortLister;
@@ -1108,6 +1108,7 @@ export class Backend {
   private devServers: DevServerWatch;
   /** Suspends or ends a command that takes too much memory. */
   private commandMemory: CommandMemory;
+  private machine: MachineMonitor;
   private idleSessions: IdleSessions;
   /**
    * Threads whose session was closed for being idle, until the next one starts: its commands, for the
@@ -1247,7 +1248,7 @@ export class Backend {
   readonly attention: DesktopAttention;
   private readonly phoneDigest: PhoneDigest;
   /** Build and test slots threads take turns with (see slots.ts), while Settings.buildSlots is set. */
-  readonly slots = new SlotQueue(() => this.getSettings().buildSlots, () => this.now());
+  readonly slots = new SlotQueue(() => this.getSettings().buildSlots, () => this.now(), (holders) => this.machine.room(holders.map((id) => this.commandMemory.usedBy(id))));
   /** The run each slot is for, whose end frees it. */
   private slotRuns = new SlotRuns(() => this.now(), (threadId) => this.tasksOf(threadId), (threadId, slotId) => this.slots.release(threadId, slotId));
 
@@ -1311,7 +1312,11 @@ export class Backend {
     this.devServers.start();
     this.commandMemory = new CommandMemory(this.processes, options.processSystem ?? realProcessSystem, options.memorySystem ?? realMemorySystem, (notice) => this.tellOfMemory(notice),
       () => [...this.runners.keys()].some((id) => this.inTurn(id) || this.agentsWorking(id) || this.hasActiveTasks(id)), options.memoryLimits);
-    if (options.memoryTimer !== false) this.commandMemory.start();
+    this.machine = new MachineMonitor(options.memorySystem ?? realMemorySystem, () => this.slots.pump(), () => this.runners.size > 0 && this.getSettings().buildSlots !== null);
+    if (options.memoryTimer !== false) {
+      this.commandMemory.start();
+      this.machine.start();
+    }
     this.idleSessions = new IdleSessions({
       sessions: () => this.runners,
       needed: (id) => this.sessionNeeded(id),
@@ -9189,6 +9194,7 @@ export class Backend {
     if (this.sweepTimer) clearTimeout(this.sweepTimer);
     this.devServers.stop();
     this.commandMemory.stop();
+    this.machine.stop();
     this.idleSessions.stop();
     this.clones.stop();
     this.snoozing.stop();
