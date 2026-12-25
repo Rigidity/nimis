@@ -1826,6 +1826,14 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.pendingApprovals()).toMatchObject([{ threadId: self, toolName: "Bash" }]);
     kept.abort();
     expect(await risky).toMatchObject({ allow: false });
+    // Its checks follow the setting for bypass.
+    await backend.updateSettings({ bypassAsks: "approve" });
+    expect(await asks("Bash", "check", new AbortController().signal)).toMatchObject({ allow: true });
+    await backend.updateSettings({ bypassAsks: "ask" });
+    await invoke("change_settings", { sleepNotifications: true }, /userRequested/);
+    for (const sleepNotifications of [true, false]) {
+      expect(JSON.parse(await invoke("change_settings", { sleepNotifications, userRequested: true }))).toMatchObject({ sleepMode: true, sleepNotifications });
+    }
     t.store.updateThread(self, { permissionMode: mode });
     expect(JSON.parse(await invoke("change_settings", { sleepMode: false, userRequested: true }))).toMatchObject({ sleepMode: false });
 

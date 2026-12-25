@@ -314,6 +314,19 @@ it("still ends when another change that would end it fails meanwhile", async () 
   await t.backend.shutdown();
 });
 
+it("keeps the latest choice about notifications, however long linked computers take", async () => {
+  const t = await setUp();
+  await t.sleep();
+  let reply = () => {};
+  vi.spyOn(t.backend.desktops, "prepareCatchUp").mockReturnValueOnce(new Promise((resolve) => { reply = () => resolve((() => []) as never); }));
+  const letting = t.backend.updateSettings({ sleepAlerts: true });
+  await t.backend.updateSettings({ sleepAlerts: false });
+  reply();
+  await letting;
+  expect(t.backend.getSettings()).toMatchObject({ sleepingSince: BEDTIME, sleepAlerts: false });
+  await t.backend.shutdown();
+});
+
 it("still rings a wake-up alarm, phone backup included, whatever mode its thread is in", async () => {
   const t = await setUp();
   const early = t.ask(await t.idle("hello", "plan"), "mcp__nimis__wake_user");
@@ -341,9 +354,10 @@ it("still rings a wake-up alarm, phone backup included, whatever mode its thread
   const codex = (await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "plan", provider: "codex" })).id;
   expect(await t.ask(codex, "mcp__nimis__wake_user", { userOnly: true }).answered).toMatchObject({ allow: true });
   void t.ask(codex, "Bash", { userOnly: true }).answered;
-  // Not past the user's own rule about it.
+  // Not past the user's own rule about it, or a safety check.
   void t.ask(await t.idle(), "mcp__nimis__wake_user", { userOnly: "rule" }).answered;
-  expect(t.waiting()).toEqual(["mcp__nimis__wake_user", "mcp__nimis__wake_user", "Bash", "mcp__nimis__wake_user"]);
+  void t.ask(await t.idle(), "mcp__nimis__wake_user", { safety: "check" }).answered;
+  expect(t.waiting()).toEqual(["mcp__nimis__wake_user", "mcp__nimis__wake_user", "Bash", "mcp__nimis__wake_user", "mcp__nimis__wake_user"]);
   await t.backend.shutdown();
 });
 
@@ -465,10 +479,14 @@ it("answers safety and sandbox checks in Auto as the setting for bypass says, an
 
 it("starts by this computer's clock, once, and takes only on or off", async () => {
   const t = await setUp();
+  const id = await t.idle();
   await t.sleep();
   t.clock.now += HOUR;
+  void t.ask(id, "check", { safety: "check" }).answered;
   await t.sleep();
   expect(t.backend.getSettings().sleepingSince).toBe(BEDTIME);
+  // What waits by then isn't what waited when it was turned on.
+  expect(await t.ask(id, "Bash").answered).toMatchObject({ allow: true });
   expect(t.events.findLast((e) => e.type === "settings-changed")?.attention).toMatchObject({ sleepingSince: BEDTIME });
   await expect(t.backend.updateSettings({ sleepingSince: "yes" as never })).rejects.toThrow(/on or off/);
   await t.backend.shutdown();

@@ -1179,6 +1179,16 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
+  it("leaves a running Plan turn's asks to the user, though the next turn is in Auto", async () => {
+    const { server, runner, approvals } = setup({ thread: { permissionMode: "plan" } });
+    runner.send({ text: "work", images: [] }, "m1");
+    await tick();
+    await runner.setPermissionMode("auto");
+    await server.request("item/fileChange/requestApproval", { threadId: "codex-thread", itemId: "x" }).answer;
+    expect(approvals).toMatchObject([{ name: "ApplyPatch", safety: null, userOnly: true }]);
+    await runner.stop();
+  });
+
   it("withdraws an approval Codex settled by itself, and those left open when the turn ends", async () => {
     const pending: AbortSignal[] = [];
     const { server, runner } = setup({

@@ -1025,6 +1025,8 @@ export class Backend {
   private woke: number | null = null;
   /** How many saves are ending sleep mode. */
   private waking = 0;
+  /** How many times Settings.sleepAlerts was saved, so one that waited doesn't undo a later one. */
+  private alertsSaved = 0;
   /**
    * Deletes in progress. These threads take no new messages, so no session can start in a vanishing
    * worktree, and a second delete of the same thread shares the first one's outcome.
@@ -2627,6 +2629,7 @@ export class Backend {
     const next = attentionMode({ ...held, ...patch });
     // At once: linked computers can take a while to say what they held.
     if (patch.sleepingSince === null) this.woke = held.sleepingSince;
+    const { alertsSaved } = this;
     const collect = attentionMode(held) !== "normal" && next !== attentionMode(held) && next !== "sleep"
       ? await this.desktops.prepareCatchUp() : undefined;
     const current = this.getSettings();
@@ -2636,6 +2639,7 @@ export class Backend {
       this.woke = null;
     // Turned on again meanwhile.
     } else if (patch.sleepingSince === null && this.asleep()) patch = { ...patch, sleepingSince: current.sleepingSince };
+    if (patch.sleepAlerts !== undefined && alertsSaved !== this.alertsSaved) patch = { ...patch, sleepAlerts: current.sleepAlerts };
     const providers = patch.providers ?? current.providers;
     for (const key of ["defaultModel", "utilityModel"] as const) {
       const model = patch[key];
@@ -2717,6 +2721,7 @@ export class Backend {
       patch = { ...patch, jiraSite };
     }
     if (patch.resolveConflicts !== undefined) this.conflicts.dropCheck();
+    if (patch.sleepAlerts !== undefined) this.alertsSaved++;
     for (const [key, value] of Object.entries(patch)) {
       if (key in DEFAULT_SETTINGS) this.store.setSetting(key, value);
     }

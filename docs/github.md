@@ -94,14 +94,14 @@ Turn it on when you go to bed or out, so agents don't stop for you or disturb yo
 
 | While it's on | What happens |
 | --- | --- |
-| Alerts and phone messages, urgent ones included | Held, then one catch-up when you turn it off. **Silent** and **Highlight only** assistants keep their rule |
+| Alerts and phone messages, urgent ones included | Held, then one catch-up when you turn it off, or when phone quiet hours end if that's later. A routine phone message is dropped if its thread has moved on, as in Focus. **Silent** and **Highlight only** assistants keep their rule |
 | [Wake-up alarms](assistant.md#wake-up-alarms) | Ring, with their phone backup, if you allow them in Settings |
 | Agents' questions | Go to [the dashboard](dashboard.md), and the agent carries on with what doesn't depend on the answer. Ones already open move there too |
 | Ordinary approvals in Auto threads | Allowed. The call is marked **Auto-approved** |
 | Safety and sandbox checks in Auto threads | Follow **Settings → Usage and limits → [Safety and sandbox checks in bypass mode](agent-tools.md#who-can-approve-what)**: they wait (**Ask**, the default), are allowed (**Approve**, even deleting your home folder) or are denied (**Reject**) |
 | Everything else that needs you | Waits |
 
-**Let notifications through** sends alerts and phone messages as usual, by your Normal or Focus choice and quiet hours. Use it when you're out but want to hear what happens. It's in the moon's card and under **Settings → Notifications**, and you can change it at any time. Turning it on also sends what was held.
+**Let notifications through** sends alerts and phone messages as usual, by your Normal or Focus choice and quiet hours. Use it when you're out but want to hear what happens. It's in the moon's card and under **Settings → Notifications**, and you can change it at any time. Turning it on also sends what was held, once any quiet hours end.
 
 These always wait:
 
@@ -110,6 +110,8 @@ These always wait:
 - schedule changes, relaunches, proposals and changes to shared things, such as holding GitHub updates
 - approvals in Plan mode, and in threads that were already waiting for one when you turned sleep mode on, until you've answered it yourself. If Nimis restarts first, they wait until sleep mode is off
 - approvals and questions in threads led from a linked computer
+
+Nimis goes by what Claude Code says about a request, which doesn't always name everything behind it. If one of your hooks, or Claude's own check, stopped a call that also needed approval for another reason, Nimis may see only the other reason and answer it by that. Use a deny rule for what must never run.
 
 For a Codex thread in Auto, requests to change files outside its folder, for more permissions or for network access count as sandbox checks. So does a command Codex offers to always allow. Any other command waits, as one of your own Codex rules may have asked about it. Forms from Codex's MCP servers don't open. A watching thread can answer one within five minutes, else it's declined.
 
