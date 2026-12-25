@@ -606,7 +606,18 @@ describe("ClaudeRunner", () => {
     }
     // What Auto mode's own check hands to a person is still a watching thread's to answer, but not sleep mode's.
     await canUseTool("Bash", { command: "curl x" }, { signal, toolUseID: "toolu_12", decisionReasonType: "classifier" });
-    expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "curl x" }, "toolu_12", undefined, signal, undefined, null, false, true);
+    expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "curl x" }, "toolu_12", undefined, signal, undefined, null, false, "only");
+    // It also says when nothing else keeps the call for the user, which lets an alarm ring.
+    for (const [options, userOnly, classified] of [
+      [{ decisionReasonType: "classifier", requiresUserInteraction: true }, true, "only"], [{ autoModeUnchecked: true }, false, "only"],
+      [{ decisionReasonType: "classifier", requiresUserInteraction: true, matchedAskRule: { source: "userSettings", toolName: "mcp__nimis__wake_user" } }, true, true],
+      [{ decisionReasonType: "classifier", decisionReasonCode: "org_ask_ceiling" }, true, true],
+      [{ decisionReasonType: "classifier", requiresUserInteraction: true, serverPolicyAskOnly: true }, true, true],
+      [{ requiresUserInteraction: true }, true, false],
+    ] as const) {
+      await canUseTool("mcp__nimis__wake_user", {}, { signal, toolUseID: "toolu_13", ...options });
+      expect(requestApproval).toHaveBeenLastCalledWith("mcp__nimis__wake_user", {}, "toolu_13", undefined, signal, undefined, null, userOnly, classified);
+    }
     // A question always needs the user's interaction, but is a watching thread's to answer; another such tool isn't.
     await canUseTool("AskUserQuestion", { questions: [] }, { signal, toolUseID: "toolu_7", requiresUserInteraction: true });
     expect(requestApproval).toHaveBeenLastCalledWith("AskUserQuestion", { questions: [] }, "toolu_7", undefined, signal, undefined, null, false, false);

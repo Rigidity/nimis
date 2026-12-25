@@ -7,7 +7,7 @@ import type { ApprovalRequest, BackendEvent, PermissionMode, Settings, Thread, T
 import type { DesktopAttention } from "./attentionDelivery";
 import type { Store, ThreadWatch } from "./db";
 import { isScheduleMutation, RELAUNCH_TOOL, WAKE_TOOL } from "./mcp";
-import type { ApprovalDecision, SafetyCheck, UserOnly } from "./runner";
+import type { ApprovalDecision, Classified, SafetyCheck, UserOnly } from "./runner";
 import { WATCH_CIRCLE, type WatchNews } from "./watches";
 
 /** What approvals need from the rest of the backend. */
@@ -68,12 +68,14 @@ interface PendingApproval {
   safetyCheck: SafetyCheck | null;
   /** Only the user should allow it, or only on their request (see RunnerHooks.requestApproval). */
   userOnly: UserOnly;
+  /** What Claude's own Auto check has to do with it (see RunnerHooks.requestApproval). */
+  classified?: Classified;
 }
 
 /** The threads that waited for an approval when the user went to sleep. */
 const LEFT_WAITING_KEY = "sleepLeftWaiting";
 
-type Asked = Pick<PendingApproval, "request" | "safetyCheck" | "userOnly">;
+type Asked = Pick<PendingApproval, "request" | "safetyCheck" | "userOnly" | "classified">;
 
 /** The approvals, questions and server forms that wait for an answer, and who may give it. Kept in memory only: a resumed turn asks again. */
 export class Approvals {
@@ -167,7 +169,7 @@ export class Approvals {
     userOnly: UserOnly = false,
     roleProposal?: ApprovalRequest["roleProposal"],
     assistantProposal?: AssistantProposal,
-    classified = false,
+    classified: Classified = false,
   ): Promise<ApprovalDecision> {
     // A late approval can open and close while Git is running. Even an
     // allowed call means the worker still has work after its answer.
@@ -187,12 +189,12 @@ export class Approvals {
       }
     }
     const request: ApprovalRequest = { ...(assistantProposal && { assistantProposal: true }), ...(roleProposal && { roleProposal }), id: randomUUID(), threadId, toolUseId, toolName, input, reason, ...(agentId ? { agentId } : {}), requestedAt: Date.now() };
-    const unattended = this.whileAsleep({ request, safetyCheck, userOnly }, classified);
+    const unattended = this.whileAsleep({ request, safetyCheck, userOnly, classified }, !!classified);
     if (unattended) return Promise.resolve(unattended);
     return new Promise((resolve) => {
       // Only the first of several approvals at once starts the thread needing the user.
       const alreadyWaiting = this.waiting(threadId);
-      this.pending.set(request.id, { request, resolve, safetyCheck, userOnly, assistantProposal });
+      this.pending.set(request.id, { request, resolve, safetyCheck, userOnly, classified, assistantProposal });
       signal.addEventListener("abort", () => {
         try {
           this.settle(request.id, false, "Cancelled.", false);
@@ -228,16 +230,19 @@ export class Approvals {
       return message === null ? undefined : { allow: false, message, later: true };
     }
     if (toolName === WAKE_TOOL) {
-      if (this.userOnlyReason(asked) && !this.planAlarm(asked)) return undefined;
+      if (this.userOnlyReason(asked) && !this.alarmAnyway(asked)) return undefined;
     } else if (holdOrdinary || request.assistantProposal || request.roleProposal || this.userOnlyReason(asked)
       || this.host.thread(threadId).permissionMode !== "auto" || this.host.ledElsewhere(threadId) || this.leftWaiting().includes(threadId)) return undefined;
     this.host.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed: true, asleep: true });
     return { allow: true, input };
   }
 
-  /** Codex leaves every Plan request to the user. For an alarm that's only Nimis's own question, with no rule or check behind it. */
-  private planAlarm({ request, safetyCheck, userOnly }: Asked): boolean {
-    return !safetyCheck && userOnly === true && this.host.thread(request.threadId).provider === "codex";
+  /**
+   * Whether an alarm reserved for the user has no rule, limit or safety check of theirs behind it: Codex leaves
+   * every Plan request to them, and Claude what its own Auto check blocked or couldn't look at.
+   */
+  private alarmAnyway({ request, safetyCheck, userOnly, classified }: Asked): boolean {
+    return !safetyCheck && userOnly === true && (classified === "only" || this.host.thread(request.threadId).provider === "codex");
   }
 
   /**
@@ -456,7 +461,8 @@ export class Approvals {
       pending.resolve(allow ? { allow: true, input: updatedInput! } : { allow: false, message: "Dismissed." });
       return;
     }
-    const left = by ? this.leftWaiting() : [];
+    // Until they've answered all of them: a restart can have the thread ask the others again.
+    const left = by && !this.waiting(threadId) ? this.leftWaiting() : [];
     if (left.includes(threadId)) this.store.setSetting(LEFT_WAITING_KEY, left.filter((id) => id !== threadId));
     if (typeof by === "string") this.host.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed: allow, byThread: by });
     else if (!allow && by) this.host.appendEvent(threadId, { kind: "denied", toolUseId });

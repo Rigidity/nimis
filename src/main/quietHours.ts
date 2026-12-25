@@ -135,10 +135,12 @@ export class PhoneDigest {
     // Nor is one from an update about that request.
     const approval = urgent && source?.status === "awaiting-approval" && updates !== "message";
     const result = !unfinished && !quiet && (source?.status === "idle" || source?.status === "error") && source.attentionAt !== null;
+    // Nobody is there to see it, or what it's about.
     const slept = held === "sleep" && urgent;
+    const own = asked || slept;
     const origin = { thread, held, assistantId: source?.assistantId ?? null,
-      stamp: source && !asked && (approval || result) ? attentionStamp(source, this.approvals()) : undefined,
-      turn: asked || slept ? undefined : this.store.lastInputSequence(thread), urgent, deferred, priority: n.priority ?? "default", ...(quiet && { quiet: true as const }), ...(updates && { updates }), ...((asked || slept) && { asked: true as const }) };
+      stamp: source && !own && (approval || result) ? attentionStamp(source, this.approvals()) : undefined,
+      turn: own ? undefined : this.store.lastInputSequence(thread), urgent, deferred, priority: n.priority ?? "default", ...(quiet && { quiet: true as const }), ...(updates && { updates }), ...(own && { asked: true as const }) };
     const line = n.title ? `${n.title} — ${n.message}` : n.message;
     // A previous settings refresh may have failed during a topic change.
     const batch: Batch = this.batch?.topic === ntfyTopic ? this.batch : { topic: ntfyTopic, entries: [], attempts: 0, retryAt: 0 };
@@ -148,7 +150,7 @@ export class PhoneDigest {
       // acknowledgement removes exactly the objects included in that POST.
       const entries = deferred && !quiet ? batch.entries.filter(e => ownNews(e) || e.origin.thread !== thread || e.origin.urgent !== urgent || e.origin.priority !== origin.priority || e.origin.updates !== origin.updates) : batch.entries;
       // A count alone cannot be reauthorized. Keep mode updates tied to their source.
-      const full = (!deferred || quiet || asked) && entries.filter(e => !e.origin.deferred || ownNews(e)).length >= 100;
+      const full = (!deferred || quiet || own) && entries.filter(e => !e.origin.deferred || ownNews(e)).length >= 100;
       if (full) throw new Error("Phone recap full. Keep the update in Nimis.");
       const next = { ...batch, entries: [...entries, { line, origin }] };
       this.store.setSetting(KEY, next);
@@ -214,11 +216,12 @@ export class PhoneDigest {
     return origin.quiet = true;
   }
 
-  // A silent result has no sidebar timestamp to invalidate when it is read.
+  // A silent result has no sidebar timestamp to invalidate when it is read. A window left open while
+  // the user sleeps counts as reading, so what sleep mode kept as news of its own stays.
   seen(thread: string): void {
     const batch = this.batch;
     if (!batch) return;
-    const entries = batch.entries.filter(e => e.origin.thread !== thread || e.origin.stamp);
+    const entries = batch.entries.filter(e => e.origin.thread !== thread || e.origin.stamp || (e.origin.held === "sleep" && e.origin.asked));
     if (entries.length === batch.entries.length) return;
     batch.entries = entries;
     if (!entries.length) this.batch = null;

@@ -5,7 +5,7 @@ import type { BackendEvent, PermissionMode } from "@shared/types";
 import { makeBackend, makeProject, waitFor, withhold } from "../test/helpers";
 import { createHandlers } from "./api";
 import { nimisMcp } from "./mcp";
-import type { SafetyCheck, UserOnly } from "./runner";
+import type { Classified, SafetyCheck, UserOnly } from "./runner";
 import type { WakeRequest } from "./wake";
 
 const HOUR = 60 * 60_000;
@@ -28,7 +28,7 @@ async function setUp() {
   const sleep = () => t.backend.updateSettings({ sleepingSince: 1 });
   const wakeUp = () => t.backend.updateSettings({ sleepingSince: null });
   /** A tool call's request, as a session makes it. Settles only if Nimis answers it. */
-  const ask = (threadId: string, toolName: string, how: { input?: Record<string, unknown>; safety?: SafetyCheck; userOnly?: UserOnly; agentId?: string; classified?: boolean } = {}) => {
+  const ask = (threadId: string, toolName: string, how: { input?: Record<string, unknown>; safety?: SafetyCheck; userOnly?: UserOnly; agentId?: string; classified?: Classified } = {}) => {
     const toolUseId = randomUUID();
     const answered = t.backend["requestApproval"](threadId, toolName, how.input ?? {}, toolUseId, undefined, new AbortController().signal, how.agentId, how.safety ?? null, how.userOnly ?? false, undefined, undefined, how.classified);
     return { toolUseId, answered };
@@ -188,6 +188,37 @@ it("keeps an urgent message for the catch-up through the thread's later turns", 
   await t.backend.shutdown();
 });
 
+it("keeps an urgent message whatever happens to the request its thread waits on, or if its window is left open", async () => {
+  const t = await setUp();
+  const [cancelled, answered, open] = [await t.idle(), await t.idle(), await t.idle()];
+  await t.sleep();
+  const controller = new AbortController();
+  void t.backend["requestApproval"](cancelled, "Bash", {}, randomUUID(), undefined, controller.signal, undefined, "sandbox");
+  void t.ask(answered, "Bash", { safety: "sandbox" }).answered;
+  for (const id of [cancelled, answered, open]) await t.backend.notifyUser(id, { message: id, priority: "high" });
+  controller.abort();
+  t.backend.markThreadSeen(open);
+  t.clock.now += 2 * HOUR;
+  t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+  await waitFor(() => t.fetch.mock.calls.length === 1, "the phone's catch-up");
+  for (const id of [cancelled, answered, open]) expect(t.phone()[0]).toContain(id);
+  await t.backend.shutdown();
+});
+
+it("leaves the rest to the user when they answer one of several calls they went to bed on", async () => {
+  const t = await setUp();
+  const id = await t.idle();
+  void t.ask(id, "One").answered;
+  void t.ask(id, "Two").answered;
+  await t.sleep();
+  t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+  await t.backend.shutdown();
+  const { backend } = await makeBackend(t.dir, t.options);
+  void backend["requestApproval"](id, "Two", {}, randomUUID(), undefined, new AbortController().signal);
+  expect(backend.pendingApprovals().map((r) => r.toolName)).toEqual(["Two"]);
+  await backend.shutdown();
+});
+
 it("leaves a call the user went to bed on to them, also when a restart has its thread ask again", async () => {
   const t = await setUp();
   const [id, other] = [await t.idle(), await t.idle()];
@@ -237,6 +268,19 @@ it("can still be ended by what the user does after a change that would have ende
   await t.backend.shutdown();
 });
 
+it("still ends when another change that would end it fails meanwhile", async () => {
+  const t = await setUp();
+  await t.sleep();
+  let reply = () => {};
+  vi.spyOn(t.backend.desktops, "prepareCatchUp").mockReturnValueOnce(new Promise((resolve) => { reply = () => resolve((() => []) as never); }));
+  const waking = t.wakeUp();
+  await expect(t.backend.updateSettings({ sleepingSince: null, commitInstructions: 1 as never })).rejects.toThrow(/characters/);
+  reply();
+  await waking;
+  expect(t.backend.getSettings().sleepingSince).toBeNull();
+  await t.backend.shutdown();
+});
+
 it("still rings a wake-up alarm, phone backup included, whatever mode its thread is in", async () => {
   const t = await setUp();
   const early = t.ask(await t.idle("hello", "plan"), "mcp__nimis__wake_user");
@@ -256,13 +300,17 @@ it("still rings a wake-up alarm, phone backup included, whatever mode its thread
   const plan = await t.idle("hello", "plan");
   void t.ask(plan, "mcp__nimis__wake_user", { userOnly: true }).answered;
   expect(t.waiting()).toEqual(["mcp__nimis__wake_user"]);
+  // Claude's own check hands what it blocked to a person, which also counts as needing them, unless a rule does too.
+  expect(await t.ask(await t.idle(), "mcp__nimis__wake_user", { userOnly: true, classified: "only" }).answered).toMatchObject({ allow: true });
+  void t.ask(plan, "mcp__nimis__wake_user", { userOnly: true, classified: true }).answered;
+  expect(t.waiting()).toHaveLength(2);
   await t.backend.updateSettings({ providers: ["claude", "codex"] });
   const codex = (await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "plan", provider: "codex" })).id;
   expect(await t.ask(codex, "mcp__nimis__wake_user", { userOnly: true }).answered).toMatchObject({ allow: true });
   void t.ask(codex, "Bash", { userOnly: true }).answered;
   // Not past the user's own rule about it.
   void t.ask(await t.idle(), "mcp__nimis__wake_user", { userOnly: "rule" }).answered;
-  expect(t.waiting()).toEqual(["mcp__nimis__wake_user", "Bash", "mcp__nimis__wake_user"]);
+  expect(t.waiting()).toEqual(["mcp__nimis__wake_user", "mcp__nimis__wake_user", "Bash", "mcp__nimis__wake_user"]);
   await t.backend.shutdown();
 });
 

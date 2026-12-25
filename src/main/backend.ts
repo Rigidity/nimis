@@ -1018,6 +1018,8 @@ export class Backend {
   private quitting = false;
   /** The Settings.sleepingSince the user is waking from, while that's being saved. */
   private woke: number | null = null;
+  /** How many saves are ending sleep mode. */
+  private waking = 0;
   /**
    * Deletes in progress. These threads take no new messages, so no session can start in a vanishing
    * worktree, and a second delete of the same thread shares the first one's outcome.
@@ -2449,12 +2451,13 @@ export class Backend {
   }
 
   async updateSettings(patch: Partial<Settings>, base?: Partial<Settings>): Promise<Settings> {
+    if (patch.sleepingSince !== null) return this.saveSettings(patch, base);
+    this.waking++;
     try {
       return await this.saveSettings(patch, base);
-    } catch (err) {
-      // Still asleep, so what the user does next can end it.
-      if (patch.sleepingSince === null) this.woke = null;
-      throw err;
+    } finally {
+      // If it failed they're still asleep, so what they do next can end it.
+      if (!--this.waking) this.woke = null;
     }
   }
 

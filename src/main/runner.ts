@@ -117,6 +117,12 @@ export function sessionServers(hooks: RunnerHooks): ToolServer[] {
   return [hooks.nimis.server(), ...(hooks.browser ? [hooks.browser] : []), ...(hooks.linked ? [hooks.linked] : [])];
 }
 
+/**
+ * Claude's Auto mode check wants a person to look at a call, as after it blocked several in a row, or couldn't run.
+ * "only" when nothing else keeps the call for the user, such as a rule or limit of theirs.
+ */
+export type Classified = boolean | "only";
+
 export interface RunnerHooks {
   elicit?: (form: import("@shared/elicitation").Form, signal: AbortSignal) => Promise<import("@shared/elicitation").Reply>;
   /**
@@ -147,8 +153,7 @@ export interface RunnerHooks {
      * A thread watching this one can deny either, and allow a "rule" one only when the user asked it to.
      */
     userOnly?: UserOnly,
-    /** Claude's Auto mode check wants a person to look at this call, as after it blocked several in a row. */
-    classified?: boolean,
+    classified?: Classified,
   ): Promise<ApprovalDecision>;
   /**
    * Something to tell the agent now that a tool call has returned or a task has changed, if anything: the main one, or the
