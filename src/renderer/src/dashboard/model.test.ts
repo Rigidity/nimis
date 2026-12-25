@@ -404,14 +404,17 @@ describe("a PR is ready only when an agent marked it", () => {
     const { ready, progress } = show({ threads: [own()], notes: new Map() });
     expect([ready, progress.map((p) => p.text)]).toEqual([[], ["Stopped · #1 not marked ready"]]);
     expect(show({ threads: [own({ checks: "failing" })], notes: new Map() }).progress).toEqual([]);
+    expect(show({ threads: [own({ checks: "failing" })], notes: one(note("it's half done")) }).progress).toMatchObject([{ text: "Stopped · #1 checks failed", notes: [note("it's half done")] }]);
     expect(show({ threads: [own()], live: known([own()], {}, ["as"]) }).progress.map((p) => p.text)).toEqual(["Stopped · #1 its thread was stopped"]);
   });
 
-  it("says a thread was cut off rather than that it didn't mark its PR", () => {
+  it("says a thread was cut off, or another still works, rather than that the PR isn't marked", () => {
     const texts = (threads: Thread[], stopped: string[] = []) => show({ threads, notes: new Map(), live: known(threads, {}, stopped) }).progress.map((p) => p.text);
     expect(texts([{ ...green, attentionAt: null }], ["a"])).toEqual(["Stopped · #1 its thread was stopped"]);
     const failed = thread("b", { status: "error", links: green.links });
     expect(texts([{ ...green, activityAt: 9 }, failed])).toContain("Stopped · #1 Title b failed");
+    // Nor while another one still works on it, which may be on no other row.
+    expect(texts([green, thread("b", { status: "running", snoozedUntil: 9e15, links: green.links })])).toEqual(["Stopped · #1 waiting for Title b, which is snoozed"]);
   });
 
   it("gives an agent's reason why one isn't, unless GitHub shows one first", () => {

@@ -130,15 +130,15 @@ function unmarked(notes: DashboardInput["notes"], note: ReadyNote | undefined): 
  * listed, but may still be working.
  */
 function openPrs({ threads, tasks, live, notes }: Pick<DashboardInput, "threads" | "tasks" | "live" | "notes">): OpenPr[] {
-  /** What a thread still has to do for its PR. */
-  const unfinished = ({ thread: t }: { thread: Thread }, shown: Thread) => {
+  /** What a thread still has to do for its PR: `known` whether or not it's marked ready, `then` only worth saying of a marked one. */
+  const unfinished = ({ thread: t }: { thread: Thread }, shown: Thread): { known?: string; then?: string } => {
     const stopped = live?.open[t.id]?.stopped ?? null;
     const name = t === shown ? "its thread" : t.title;
     if (t.status === "awaiting-approval" || isWorking(t, tasks[t.id])) {
-      return { waits: t === shown ? "ready once the thread stops" : `waiting for ${name}${t.snoozedUntil === null ? "" : ", which is snoozed"}` };
+      return t === shown ? { then: "ready once the thread stops" } : { known: `waiting for ${name}${t.snoozedUntil === null ? "" : ", which is snoozed"}` };
     }
-    if (t.status === "error") return { cutOff: `${name} failed` };
-    return stopped === null ? { waits: `${name} is being checked` } : stopped ? { cutOff: `${name} was stopped` } : {};
+    if (t.status === "error") return { known: `${name} failed` };
+    return stopped === null ? { then: `${name} is being checked` } : stopped ? { known: `${name} was stopped` } : {};
   };
   const byPr = new Map<string, { thread: Thread; link: ThreadLink }[]>();
   for (const thread of threads) {
@@ -160,8 +160,7 @@ function openPrs({ threads, tasks, live, notes }: Pick<DashboardInput, "threads"
     const { link } = linked.reduce((a, b) => (b.link.updatedAt > a.link.updatedAt ? b : a));
     const undone = workers.map((w) => unfinished(w, thread));
     const note = notes?.get(key);
-    // A thread that was cut off may never have got to marking it. One that still works comes last: only a marked PR is ready once it stops.
-    const blocker = prBlocker(link) ?? undone.find((u) => u.cutOff)?.cutOff ?? unmarked(notes, note) ?? undone.find((u) => u.waits)?.waits ?? null;
+    const blocker = prBlocker(link) ?? undone.find((u) => u.known)?.known ?? unmarked(notes, note) ?? undone.find((u) => u.then)?.then ?? null;
     return [{ key, thread, link, note, blocker }];
   });
 }
