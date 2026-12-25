@@ -124,6 +124,8 @@ export interface RunnerHooks {
    * when that's a Claude model. Runners that can't run it as a sub-agent ignore it.
    */
   lookupModel?: string;
+  /** Added to the session's environment, which its commands inherit (see buildJobsEnv). */
+  env?: Record<string, string>;
   /** Starts a new session even for a fork without one: the thread moved here from another provider, with a handoff. */
   freshSession?: boolean;
   onEvent(event: AgentEvent): void;

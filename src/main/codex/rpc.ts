@@ -28,8 +28,8 @@ export interface CodexLaunch {
   args: string[];
 }
 
-/** `track` records the app server's process (see RunnerHooks.track). */
-export type TransportFactory = (cwd: string, track?: (child: SessionChild) => void, launch?: CodexLaunch) => CodexTransport;
+/** `track` records the app server's process, and `env` is added to its environment (see RunnerHooks). */
+export type TransportFactory = (cwd: string, track?: (child: SessionChild) => void, launch?: CodexLaunch, env?: Record<string, string>) => CodexTransport;
 
 /** An error the server answered a request with. */
 export class CodexRpcError extends Error {
@@ -78,11 +78,12 @@ export function processTransport(
   cwd: string,
   track?: (child: SessionChild) => void,
   launch?: CodexLaunch,
+  env?: Record<string, string>,
 ): CodexTransport {
   const binary = launch?.binary ?? findCodex();
   if (!binary) throw new Error("Codex isn't installed: Nimis looks for the Codex app, or the codex command.");
   // In a process group of its own, so what it starts can be told from nimis's own processes and stopped with it.
-  const child: ChildProcessByStdio<Writable, Readable, Readable> = spawn(binary, ["app-server", ...(launch?.args ?? [])], { cwd, stdio: ["pipe", "pipe", "pipe"], detached: true });
+  const child: ChildProcessByStdio<Writable, Readable, Readable> = spawn(binary, ["app-server", ...(launch?.args ?? [])], { cwd, env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"], detached: true });
   track?.(child);
   let stderr = "";
   child.stderr.on("data", (chunk: Buffer) => {

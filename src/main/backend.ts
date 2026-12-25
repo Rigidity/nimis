@@ -228,6 +228,7 @@ import type { WatchInputs } from "./pairedAgents";
 import type { RelaunchTarget, Relauncher } from "./relaunch";
 import { SessionImports } from "./sessionImport";
 import { type ProcessSystem, realProcessSystem, type SessionRecord, SessionProcesses, type SweepResult } from "./sessionProcesses";
+import { buildJobsEnv } from "./buildJobs";
 import { CommandMemory, type MemoryLimits, memoryNote, type MemoryNotice } from "./commandMemory";
 import { type CpuTimes, MachineMonitor, type MemorySystem, realMemorySystem } from "./machine";
 import { ResumePace, stoppedAgain } from "./resumePace";
@@ -6400,6 +6401,7 @@ export class Backend {
           return [this.commandMemory.takeNote(threadId, agentId, returned), this.slotRuns.takeNote(threadId, agentId)].filter(Boolean).join("\n\n") || undefined;
         },
         lookupModel: thread.assistant ? this.lookupModel() : undefined,
+        env: buildJobsEnv(thread.cwd, this.getSettings().buildSlots),
         elicit: async (form, signal) => {
           const current = () => {
             const owner = this.store.getThread(threadId);
