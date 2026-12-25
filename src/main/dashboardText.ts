@@ -2,6 +2,7 @@
 // words, so only what's quoted after "> ", and the choice they picked, is the user's.
 
 import type { DashboardAnswer, QuestionItem } from "@shared/dashboard";
+import { NOBODY_UP } from "@shared/questions";
 import { NIMIS_NOTE } from "@shared/watchNote";
 import type { dashboardAgentTools } from "./dashboardAgents";
 
@@ -137,6 +138,9 @@ export function dashboardContext(threadId: string, kept: QuestionItem[], waiting
 export function notAnsweredNote(item: QuestionItem): string {
   return `${STARTS.notAnswered}, which you closed as answered in chat: "${flat(item.body.question)}" (item ${item.id}). It's back on their dashboard. Stop acting on that answer until they give one.`;
 }
+
+/** What a sub-agent's native question is answered with while the user sleeps: it can't wait for them, nor use the dashboard. */
+export const SUBAGENT_WHILE_ASLEEP = `${NOBODY_UP} Don't ask again. Do what doesn't depend on the answer, then end with the question and its choices, so the agent that started you can put it on the user's dashboard.`;
 
 /** What a native question the user put off is answered with. */
 export function answeredLater(ids: string[]): string {

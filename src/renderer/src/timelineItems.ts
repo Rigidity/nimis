@@ -16,11 +16,14 @@ import {
   toolResultImages,
 } from "@shared/types";
 import { type ProviderId, providerLabel } from "@shared/providers";
-import { PUT_OFF } from "@shared/questions";
+import { isPutOff } from "@shared/questions";
 import { resultItemId } from "@shared/dashboard";
 import { isAgentTool } from "@shared/tools";
 import { sameDay } from "./time";
 import { inputSummary, type InputOrigin } from "./turnTrigger";
+
+/** `asleep`: sleep mode allowed it. Else what the bypassAsks setting did. */
+export type AutoAnswer = "approved" | "rejected" | "asleep";
 
 export type ToolItem = {
   /** When the call was made (see stampTimes). */
@@ -34,8 +37,8 @@ export type ToolItem = {
   result?: { text: string; images: ToolImage[]; isError: boolean; leftOut?: { seq: number } };
   /** The user, or the bypassAsks setting, denied this call. */
   denied: boolean;
-  /** The bypassAsks setting answered this call's safety check without asking the user. */
-  auto?: "approved" | "rejected";
+  /** What answered this call without asking the user: the bypassAsks setting, or sleep mode. */
+  auto?: AutoAnswer;
   /** The thread whose agent answered this call's approval or question, as a watcher of this one may. */
   answeredBy?: string;
 };
@@ -177,7 +180,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
   const commands: TaskEvent[] = [];
   const tools = new Map<string, ToolItem>();
   const denied = new Set<string>();
-  const autoAnswered = new Map<string, "approved" | "rejected">();
+  const autoAnswered = new Map<string, AutoAnswer>();
   /** The thread that answered each tool call, by tool-use id (see ToolItem.answeredBy). */
   const answeredBy = new Map<string, string>();
   let stopped = false;
@@ -326,7 +329,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         break;
       }
       case "auto-answered": {
-        const auto = event.allowed ? "approved" : "rejected";
+        const auto = event.asleep ? "asleep" : event.allowed ? "approved" : "rejected";
         if (event.byThread) answeredBy.set(event.toolUseId, event.byThread);
         else autoAnswered.set(event.toolUseId, auto);
         if (!event.allowed) denied.add(event.toolUseId);
@@ -420,7 +423,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         for (const result of event.results) {
           const tool = tools.get(result.toolId);
           // Claude can only be told that a question was put off by refusing the call.
-          if (tool) tool.result = { text: result.text, images: toolResultImages(result, threadId), isError: result.isError && !result.text.startsWith(PUT_OFF), ...(result.leftOut && { leftOut: { seq } }) };
+          if (tool) tool.result = { text: result.text, images: toolResultImages(result, threadId), isError: result.isError && !isPutOff(result.text), ...(result.leftOut && { leftOut: { seq } }) };
           const started = agents.get(result.toolId);
           if (!started) continue;
           if (result.subagent?.launched) {

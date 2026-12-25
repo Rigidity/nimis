@@ -1,4 +1,5 @@
 import { attentionStamp } from "./attentionDelivery";
+import { attentionMode } from "@shared/attention";
 import { isOrdinary } from "@shared/privacy";
 import { STALE_DECISION } from "@shared/workDecision";
 import { createHash, randomBytes, randomUUID, createHmac, timingSafeEqual } from "node:crypto";
@@ -636,6 +637,7 @@ export class Desktops {
     const previous = this.data.announced?.[trust] ?? {};
     const announced: Record<string, string> = {};
     const settings = this.backend.getSettings();
+    const mode = attentionMode(settings);
     const events: BackendEvent[] = [];
     for (const t of next?.threads ?? []) {
       if (!isOrdinary(t)) continue;
@@ -653,7 +655,7 @@ export class Desktops {
         alerts.set(id, stamp);
         continue;
       }
-      if (settings.attentionMode === "focus" && (routine || group)) {
+      if (mode === "sleep" || (mode === "focus" && (routine || group))) {
         announced[t.id] = "held/" + stamp;
         continue;
       }

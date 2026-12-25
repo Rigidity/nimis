@@ -1,11 +1,11 @@
-import { allowsAlert, hiddenPreview, rulesFor, type Mode } from "@shared/attention";
+import { allowsAlert, attentionMode, hiddenPreview, rulesFor, type Mode } from "@shared/attention";
 import { attentionStamp, eligible } from "./attentionDelivery";
 import type { ApprovalRequest, Settings, Thread } from "@shared/types";
 import type { Store } from "./db";
 import { sendNtfy, type Notification } from "./ntfy";
 
 type Hours = Settings["phoneQuietHours"];
-type Phone = Pick<Settings, "phoneQuietHours" | "ntfyTopic" | "ntfyToken"> & Partial<Pick<Settings, "attentionMode" | "routineUpdates" | "alertPreview">>;
+type Phone = Pick<Settings, "phoneQuietHours" | "ntfyTopic" | "ntfyToken"> & Partial<Pick<Settings, "attentionMode" | "sleepingSince" | "routineUpdates" | "alertPreview">>;
 
 export function checkHours(hours: Hours): Hours {
   const valid = (time: string) => typeof time === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
@@ -292,7 +292,7 @@ export class PhoneDigest {
     const stale = new Set<Entry>();
     const latest = new Map<string, Entry>();
     const states = new Map<string, { t: Thread; asleep: boolean; seq: number } | null>();
-    const mode = phone.attentionMode ?? "normal";
+    const mode = attentionMode(phone);
     const approvals = this.approvals();
     for (const entry of batch.entries) {
       const { origin } = entry;
@@ -423,8 +423,8 @@ export class PhoneDigest {
       if (before.end >= done.end || quietNow(phoneQuietHours, now)) return null;
       const late = now - done.end > SUMMARY_MS;
       const text = late ? null : this.summary();
-      // Focus holds routine updates, and this is one. With nothing waiting it's done, whatever comes up before Focus ends.
-      if (text) return (phone.attentionMode ?? "normal") === "focus" ? null : { text, done, before };
+      // Focus and sleep mode hold routine updates, and this is one. With nothing waiting it's done, whatever comes up before they end.
+      if (text) return attentionMode(phone) !== "normal" ? null : { text, done, before };
       this.store.setSetting(SUMMARY_KEY, done);
     } catch {
       console.warn("[nimis] Could not check the dashboard recap. Will retry.");

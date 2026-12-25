@@ -56,6 +56,7 @@ import { EffortSelect, ModelSelect, PermissionSelect, SettingRow, SettingWarning
 import { StorageSettings } from "./Storage";
 import { DesktopSettings, type DesktopPoll } from "./Desktops";
 import { OptionSelect, withCurrent } from "./OptionSelect";
+import { SleepSetting, sleepSetter } from "./SleepMode";
 import { QuestionSettings } from "./QuestionMode";
 import { useBackendState } from "./state";
 import { useNarrow } from "./narrow";
@@ -374,6 +375,7 @@ export function SettingsView({
         return (
           <>
             <Card className="gap-0 py-0">
+              <SleepSetting settings={settings} setSleep={sleepSetter(syncSettings)} />
               <SettingRow title="Attention mode" description="Focus batches routine updates until you switch modes. Decisions alert immediately."
                 details="Change routine updates for each assistant in Settings → Assistant. Phone quiet hours and thread snoozes still apply. Wake alarms are separate.">
                 <OptionSelect label="Attention mode" value={draft.attentionMode} onChange={mode => set("attentionMode", mode)}

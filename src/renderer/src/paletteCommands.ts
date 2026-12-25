@@ -25,6 +25,7 @@ import {
   type LucideIcon,
   Monitor,
   MonitorOff,
+  Moon,
   PanelLeft,
   Pencil,
   RotateCcw,
@@ -32,6 +33,7 @@ import {
   Shield,
   Sparkles,
   Square,
+  Sun,
   Undo2,
 } from "lucide-react";
 import {
@@ -171,6 +173,7 @@ export interface PaletteInput {
   /** Every template and snippet. */
   templates: readonly PromptTemplate[];
   openDashboard: () => void;
+  setSleep: (on: boolean) => void;
   openSettings: () => void;
   /** Settings' Assistant section, to set one up. */
   openAssistantSettings: () => void;
@@ -319,6 +322,10 @@ function goToItems(input: PaletteInput): PaletteItem[] {
   }
   if (!assistants.length) {
     items.push({ id: "assistant-setup", label: "Set up the assistant", keywords: ["jarvis", "talk", "delegate"], icon: Sparkles, focuses: true, run: input.openAssistantSettings });
+  }
+  if (input.settings) {
+    const asleep = input.settings.sleepingSince !== null;
+    items.push({ id: "sleep", label: asleep ? "I'm awake: turn off sleep mode" : "Turn on sleep mode", keywords: ["do not disturb", "dnd", "night", "bed", "quiet", "mute"], icon: asleep ? Sun : Moon, run: () => input.setSleep(!asleep) });
   }
   items.push({ id: "settings", label: "Settings", keywords: ["preferences", "options"], icon: SettingsIcon, shortcut: "settings", focuses: true, run: input.openSettings });
   items.push({ id: "usage-history", label: "Usage history", keywords: ["cost", "spend", "limit", "plan"], icon: ChartColumn, focuses: true, run: input.openUsageHistory });

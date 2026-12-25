@@ -15,7 +15,7 @@ import { ReplyMemoryButton, useLocalMemoryOwner } from "./ReplyMemory";
 import { RoleReview } from "./Templates";
 import { showError } from "./errors";
 import { LoadFailure } from "./LoadFailure";
-import { PUT_OFF, QUESTION_TOOL, questionsIn } from "@shared/questions";
+import { isPutOff, QUESTION_TOOL, questionsIn } from "@shared/questions";
 import { isAgentTool, PATCH_TOOL, patchText, toolLabel, toolSummary } from "@shared/tools";
 import type { MessageRef } from "@shared/messageRefs";
 import { toolThreadId } from "@shared/threadRefs";
@@ -58,6 +58,7 @@ import {
   hasQuestion,
   lastLine,
   unmountedApprovals,
+  type AutoAnswer,
   type Item,
   newlyRevealedTools,
   placeApprovals,
@@ -195,7 +196,7 @@ function ToolCall({ item, approval, live, ctx, grouped = false }: { grouped?: bo
         summary={questions ? questions[0]!.question : toolSummary(item.input)}
         state={state}
         icon={toolIcon(item.name)}
-        badge={<><HoverTime at={item.at} />{item.auto === "approved" && <AutoAnsweredBadge auto="approved" />}</>}
+        badge={<><HoverTime at={item.at} />{item.auto && item.auto !== "rejected" && <AutoAnsweredBadge auto={item.auto} />}</>}
         // An auto-rejected call is denied; its badge says so, and by what.
         status={(item.auto === "rejected" && <AutoAnsweredBadge auto="rejected" />) || (questions && questionStatus(state, item.result?.text))}
       />
@@ -232,15 +233,15 @@ function answeredLabel(question: boolean, denied: boolean): string {
 function questionStatus(state: ToolState, result = "") {
   if (state === "approval-requested") return <StatusBadge label="Needs answer" icon={<MessageCircleQuestion className="size-3.5 text-warning" />} />;
   if (state === "output-denied") return <StatusBadge label="Dismissed" icon={<XCircle className="size-3.5 text-muted-foreground" />} />;
-  if (result.startsWith(PUT_OFF)) return <StatusBadge label="Put off" icon={<Clock className="size-3.5 text-muted-foreground" />} />;
+  if (isPutOff(result)) return <StatusBadge label="Put off" icon={<Clock className="size-3.5 text-muted-foreground" />} />;
   return null;
 }
 
-/** Marks a call whose safety check the "Safety and sandbox checks in bypass mode" setting answered, so it ran (or didn't) unseen. */
-function AutoAnsweredBadge({ auto }: { auto: "approved" | "rejected" }) {
-  const approved = auto === "approved";
+/** Marks a call that sleep mode, or the "Safety and sandbox checks in bypass mode" setting, answered, so it ran (or didn't) unseen. */
+function AutoAnsweredBadge({ auto }: { auto: AutoAnswer }) {
+  const approved = auto !== "rejected";
   return (
-    <span title={`A safety or sandbox check asked about this call, and the "Safety and sandbox checks in bypass mode" setting ${approved ? "approved" : "rejected"} it without asking you.`}>
+    <span title={auto === "asleep" ? "This call needed your approval, and sleep mode allowed it while you were away." : `A safety or sandbox check asked about this call, and the "Safety and sandbox checks in bypass mode" setting ${approved ? "approved" : "rejected"} it without asking you.`}>
       <StatusBadge
         label={approved ? "Auto-approved" : "Auto-rejected"}
         icon={approved ? <ShieldCheck className="size-3.5 text-warning" /> : <ShieldX className="size-3.5 text-warning" />}

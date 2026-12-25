@@ -296,6 +296,8 @@ describe("buildItems", () => {
     const rejected = tools(buildItems(stored({ kind: "auto-answered", toolUseId: "b", allowed: false }, toolUse("b"))));
     expect(rejected[0]).toMatchObject({ auto: "rejected", denied: true });
     expect(toolCallState(rejected[0]!, false, false)).toBe("output-denied");
+    const asleep = tools(buildItems(stored(toolUse("d"), { kind: "auto-answered", toolUseId: "d", allowed: true, asleep: true })));
+    expect(asleep[0]).toMatchObject({ auto: "asleep", denied: false });
     expect(tools(buildItems(stored(toolUse("c"))))[0]?.auto).toBeUndefined();
   });
 

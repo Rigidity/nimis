@@ -1810,6 +1810,12 @@ for (const path of ["server", "direct"] as const) {
     expect(t.thread(threadId)?.snoozedUntil).toBeNull();
     expect(JSON.parse(await invoke("unsnooze_thread", target)).changed).toBe(false);
 
+    // Sleep mode widens what Auto threads may do, so the user's request isn't enough: they confirm turning it on.
+    await invoke("change_settings", { sleepMode: true }, /userRequested/);
+    await decide(invoke("change_settings", { sleepMode: true, userRequested: true }, /not approved/), false);
+    expect(JSON.parse(await decide(invoke("change_settings", { sleepMode: true, userRequested: true }), true))).toMatchObject({ sleepMode: true });
+    expect(JSON.parse(await invoke("change_settings", { sleepMode: false, userRequested: true }))).toMatchObject({ sleepMode: false });
+
     await decide(invoke("quiet_updates", { minutes: 1 }, /approve/), false);
     expect(backend.getSettings().assistantUpdatesQuietUntil).toBeNull();
     expect(await decide(invoke("quiet_updates", { minutes: 1 }), true)).toMatch(/held until/);

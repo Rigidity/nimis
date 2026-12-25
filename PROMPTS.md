@@ -1044,8 +1044,9 @@ if (delivery === "silent" || delivery === "inbox") return "Phone alert suppresse
 if (!settings.alertPreview) n = { message: hiddenPreview, priority: n.priority };
 if (!ntfyTopic) throw new Error("The user hasn't set up phone notifications (an ntfy topic in Settings → Notifications), so this can't reach them. Say it in your reply instead.");
 const unfinished = this.inTurn(fromThread) || this.hasActiveTasks(fromThread);
-if (!immediate && this.phoneDigest.defer(n, fromThread, routine, delivery === "digest" ? attentionMode : undefined, unfinished,
+if (!immediate && this.phoneDigest.defer(n, fromThread, routine, delivery === "digest" ? mode : undefined, unfinished,
   !userRequested && this.fromUpdates(fromThread) ? hold : undefined, userRequested)) {
+  if (mode === "sleep" && delivery === "digest") return "The user is asleep. Queued until they're back. Do not resend.";
   if (delivery === "digest") return "Queued for the mode catch-up. Do not resend.";
   return thread.snoozedUntil === null ? "Queued for the quiet hours recap. Do not resend." : "Queued until unsnoozed. Do not resend.";
 }
@@ -1469,6 +1470,9 @@ export function notAnsweredNote(item: QuestionItem): string {
   return `${STARTS.notAnswered}, which you closed as answered in chat: "${flat(item.body.question)}" (item ${item.id}). It's back on their dashboard. Stop acting on that answer until they give one.`;
 }
 
+/** What a sub-agent's native question is answered with while the user sleeps: it can't wait for them, nor use the dashboard. */
+export const SUBAGENT_WHILE_ASLEEP = `${NOBODY_UP} Don't ask again. Do what doesn't depend on the answer, then end with the question and its choices, so the agent that started you can put it on the user's dashboard.`;
+
 /** What a native question the user put off is answered with. */
 export function answeredLater(ids: string[]): string {
   return `The user will answer this later, from the dashboard. Recorded, not answered (${ids.length === 1 ? "item" : "items"} ${ids.join(", ")}). ${CARRY_ON}`;
@@ -1876,9 +1880,10 @@ Edit project Beads by full ID. Claim starts work and links atomically. id waits 
 
 ### change_settings
 
-Show Nimis settings, or change them when the user asked (userRequested): attention mode, phone quiet hours, wake alarms, auto-settle and hiding from other computers (the default or a thread's), conflict resolution (the default or a PR's), how agents ask the user things (the defaults or a thread's), a project's Beads access and which providers are on. Call with no changes to read them. The usage stop and relaunch policy stay in Settings.
+Show Nimis settings, or change them when the user asked (userRequested): sleep mode, attention mode, phone quiet hours, wake alarms, auto-settle and hiding from other computers (the default or a thread's), conflict resolution (the default or a PR's), how agents ask the user things (the defaults or a thread's), a project's Beads access and which providers are on. Call with no changes to read them. The usage stop and relaunch policy stay in Settings.
 
 - `attentionMode` — Attention mode: focus holds routine updates that would alert, for one catch-up.
+- `sleepMode` — For when the user goes to sleep: until they're back, alerts wait, questions go to their dashboard and ordinary approvals in Auto threads are allowed. wake_user still rings. Outside bypass the user confirms turning it on.
 - `quietHours` — Phone quiet hours. Omitted fields keep their values.
 - `quietHours.start` — HH:MM, the computer's local time.
 - `quietHours.end` — HH:MM, the computer's local time.
@@ -2196,7 +2201,7 @@ Notify an away user by phone about decisions, blockers or requested results.
 
 - `message` — Make the message understandable aloud without its title. Include project, task and outcome or decision.
 - `title` — The project and task in a few words.
-- `userRequested` — When the user asked for this. Send now despite focus or quiet hours. Snooze still applies.
+- `userRequested` — When the user asked for this. Send now despite focus or quiet hours. Snooze and sleep mode still apply.
 - `routine` — Routine news waits during quiet hours. Leave false for blockers, questions, replies and urgent alerts. High priority is never routine. In a turn only GitHub updates led to, everything waits during quiet hours. News held by focus mode waits for quiet hours to end too. Snooze holds all priorities.
 - `priority` — "high" for something that needs them soon, "low" for news that can wait. Default "default".
 

@@ -58,7 +58,7 @@ You can answer any request in Nimis, and nearly all of them from a paired phone.
 | A proposed worker role | No |
 | A proposed assistant change, or anything the assistant itself asks | No, and it can't deny it either |
 
-A watching thread can deny everything else in the table, except a form that asks for a secret. No thread can answer its own requests.
+A watching thread can deny everything else in the table, except a form that asks for a secret. No thread can answer its own requests. In [sleep mode](github.md#sleep-mode), Nimis allows ordinary tool calls in Auto threads itself.
 
 - **Ask rules and hooks** are ones you set up in Claude Code to be asked about certain calls.
 - **Safety checks** are Claude Code's own, for calls such as deleting your home folder or editing protected files.
@@ -216,7 +216,7 @@ A message in the thread says which process took the memory and how much, so its 
 
 `change_settings` covers:
 
-- attention mode, phone quiet hours and wake-up alarms
+- attention mode, [sleep mode](github.md#sleep-mode), phone quiet hours and wake-up alarms. Outside Bypass, turning sleep mode on asks you even if you asked for it
 - auto-settle and [hiding from other computers](linked-devices.md#hide-threads-from-other-computers), as the default or for one thread
 - conflict resolution, as the default or for one PR
 - how agents [ask you things](dashboard.md#how-agents-ask-you-things), as the defaults or for one thread

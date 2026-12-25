@@ -93,6 +93,9 @@ export const DISMISSED_BY_THREAD = "The thread watching yours dismissed your que
 
 /** How answeredLater starts, which an agent gets when the user puts its questions off. */
 export const PUT_OFF = "The user will answer this later, from the dashboard.";
+/** The same for a sub-agent's question while the user sleeps, which nobody will answer. */
+export const NOBODY_UP = "The user is asleep and can't answer.";
+export const isPutOff = (result: string): boolean => result.startsWith(PUT_OFF) || result.startsWith(NOBODY_UP);
 
 /** The message Claude gets when the user dismisses its questions without answering them. */
 export const DISMISSED_MESSAGE = "The user dismissed your questions without answering them. Don't ask them again unless they want you to; carry on, or ask them in your reply.";

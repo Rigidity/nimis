@@ -9,8 +9,9 @@ const linux = process.platform === "linux";
 /** Whether this computer can ring. */
 export const canRing = linux || process.platform === "darwin";
 
-/** `speak` speaks a phrase as a WAV file, where the system has no voice of its own. */
-export const createWakeAlarm = (speak: (phrase: string) => Promise<Uint8Array>) => new WakeAlarm({
+/** `speak` speaks a phrase as a WAV file, where the system has no voice of its own. `acknowledged` hears that the user stopped an alarm. */
+export const createWakeAlarm = (speak: (phrase: string) => Promise<Uint8Array>, acknowledged?: () => void) => new WakeAlarm({
+  acknowledged,
   audio: (signal) => linux ? linuxAlarmAudio(signal, promisify(execFile), speak) : macAlarmAudio(signal, promisify(execFile)),
   async open(stop, failed, signal, test) {
     const win = new BrowserWindow({

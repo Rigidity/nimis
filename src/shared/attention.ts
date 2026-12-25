@@ -1,7 +1,9 @@
 import type { AlertMembers, Settings, Thread } from "./types";
 import { isOrdinary } from "./privacy";
 
-export type Mode = "normal" | "focus";
+/** What decides alerts now. Sleep mode is a setting of its own, so the user's choice of the others is still there after it. */
+export type Mode = "normal" | "focus" | "sleep";
+export type ChosenMode = Exclude<Mode, "sleep">;
 export type Kind = "routine" | "decision";
 export type Delivery = "silent" | "inbox" | "digest" | "immediate";
 export type AttentionRules = Record<Mode, Record<Kind, Delivery>>;
@@ -9,6 +11,7 @@ export type AttentionRules = Record<Mode, Record<Kind, Delivery>>;
 export const defaultAttentionRules: AttentionRules = {
   normal: { routine: "immediate", decision: "immediate" },
   focus: { routine: "digest", decision: "immediate" },
+  sleep: { routine: "digest", decision: "digest" },
 };
 
 /** The choices for an assistant's routine updates. Its decisions always alert. */
@@ -22,12 +25,17 @@ export type RoutineUpdates = typeof ROUTINE_UPDATES[number]["value"];
 const routineRules = (routine: Delivery): AttentionRules => ({
   normal: { routine, decision: "immediate" },
   focus: { routine, decision: "immediate" },
+  sleep: { routine, decision: "digest" },
 });
 const rules: Record<RoutineUpdates, AttentionRules> = {
   alert: defaultAttentionRules,
   highlight: routineRules("inbox"),
   silent: routineRules("silent"),
 };
+
+/** The mode in force: sleep mode, else the one the user chose. */
+export const attentionMode = (settings: Partial<Pick<Settings, "attentionMode" | "sleepingSince">>): Mode =>
+  settings.sleepingSince != null ? "sleep" : settings.attentionMode ?? "normal";
 
 export function rulesFor(settings: Pick<Settings, "routineUpdates">, thread: Thread): AttentionRules {
   return rules[(thread.assistantId && settings.routineUpdates?.[thread.assistantId]) || "alert"];
@@ -36,7 +44,7 @@ export function rulesFor(settings: Pick<Settings, "routineUpdates">, thread: Thr
 export function autoReadAllowed(settings: Settings | null, thread: Thread) {
   return !!settings?.readAloud && isOrdinary(thread) && !thread.assistantDisabled &&
     (!thread.assistant || !!thread.assistantId) && thread.snoozedUntil === null &&
-    rulesFor(settings, thread)[settings.attentionMode].routine === "immediate";
+    rulesFor(settings, thread)[attentionMode(settings)].routine === "immediate";
 }
 
 export const allowsAlert = (delivery: Delivery) => delivery === "digest" || delivery === "immediate";

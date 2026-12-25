@@ -5,7 +5,7 @@ import { eligiblePrimary } from "./managedAccounts";
 import { insideFolder, withinFolder } from "./insideFolder";
 import { ASSISTANT_INSTRUCTIONS, CODING_PRESET_VERSION } from "@shared/assistantPreset";
 import { DesktopAttention, checkRoutineUpdates, eligible } from "./attentionDelivery";
-import { completedAssistant, hiddenPreview, rulesFor } from "@shared/attention";
+import { attentionMode, completedAssistant, hiddenPreview, rulesFor } from "@shared/attention";
 import { AssistantIntegrations } from "./assistantIntegrations";
 import { asPlainText, withoutMentions } from "@shared/mentions";
 import { isOrdinary } from "@shared/privacy";
@@ -548,6 +548,9 @@ function checkSnoozeMinutes(value: unknown): number[] {
 const COMMIT_PR_WAIT_MS = 90_000;
 /** The longest an alert about the assistant's reply waits for its written headline, before showing the one by rule. */
 const HEADLINE_WAIT_MS = 3_000;
+/** How long after turning on sleep mode what the user sends doesn't end it: they're still winding down. */
+const WINDING_DOWN_MS = 60 * 60_000;
+const SLEEP_REASON = "Only the user can turn on sleep mode. Until they're back, ordinary approvals in Auto threads are allowed without asking them.";
 /** The longest Settings.commitInstructions may be, so they stay a small part of the utility model's input. */
 const MAX_COMMIT_INSTRUCTIONS = 4000;
 
@@ -587,6 +590,7 @@ export const DEFAULT_SETTINGS: Settings = {
   postReReviews: false,
   snoozeMinutes: [...DEFAULT_SNOOZE_MINUTES],
   attentionMode: "normal",
+  sleepingSince: null,
   routineUpdates: {},
   alertPreview: true,
   alertSound: true,
@@ -874,6 +878,7 @@ export class Backend {
 
   steerDesktopUser(t: Thread, text: string, plainNames?: number[]) {
     if (!this.desktopStream(t).canSteer || isCompactCommand(text)) throw new Error("This turn cannot take steering now.");
+    this.userActive();
     this.prInput(t.id, text, { direct: true });
     this.deliverMessage(t.id, text, { direct: true, fromUser: true, plainNames, unsnooze: true, steer: true });
   }
@@ -2420,6 +2425,7 @@ export class Backend {
       assistantUpdates,
       workerModels: checkWorkerModels(settings.workerModels, false),
       assistantUpdatesQuietUntil: Number.isFinite(settings.assistantUpdatesQuietUntil) ? settings.assistantUpdatesQuietUntil : null,
+      sleepingSince: Number.isFinite(settings.sleepingSince) ? settings.sleepingSince : null,
     };
   }
 
@@ -2490,9 +2496,14 @@ export class Backend {
     // Resolve the local remotes before merging edits, including immediately after restart.
     if (patch.assistantUpdates) await this.threadLinks.lookedUp();
     if (patch.clonesDir !== undefined) patch = { ...patch, clonesDir: this.checkClonesFolder(patch.clonesDir) };
-    const collect = patch.attentionMode === "normal" && this.getSettings().attentionMode === "focus"
+    if (patch.sleepingSince !== undefined && patch.sleepingSince !== null && typeof patch.sleepingSince !== "number") throw new Error("Choose on or off.");
+    const held = this.getSettings();
+    const next = attentionMode({ ...held, ...patch });
+    const collect = attentionMode(held) !== "normal" && next !== attentionMode(held) && next !== "sleep"
       ? await this.desktops.prepareCatchUp() : undefined;
     const current = this.getSettings();
+    // By this computer's clock, whichever device asks. Turning it on again doesn't start it over.
+    if (patch.sleepingSince != null) patch = { ...patch, sleepingSince: current.sleepingSince ?? this.now() };
     const providers = patch.providers ?? current.providers;
     for (const key of ["defaultModel", "utilityModel"] as const) {
       const model = patch[key];
@@ -2577,7 +2588,7 @@ export class Backend {
     for (const [key, value] of Object.entries(patch)) {
       if (key in DEFAULT_SETTINGS) this.store.setSetting(key, value);
     }
-    if (patch.attentionMode || patch.routineUpdates || patch.alertPreview !== undefined ||
+    if (patch.attentionMode || patch.sleepingSince !== undefined || patch.routineUpdates || patch.alertPreview !== undefined ||
         patch.phoneQuietHours || patch.ntfyTopic !== undefined || patch.ntfyToken !== undefined) this.phoneDigest.refresh(patch.ntfyTopic);
     if (patch.phoneQuietHours) this.attention.releaseQuiet();
     if (patch.assistantUpdates) {
@@ -2595,20 +2606,23 @@ export class Backend {
       // A due handoff checks again against the new setting, and lets news it held go if it's off.
       this.pokeRotation();
     }
-    const attentionChanged = patch.attentionMode !== undefined || patch.routineUpdates !== undefined;
+    const attentionChanged = patch.attentionMode !== undefined || patch.sleepingSince !== undefined || patch.routineUpdates !== undefined;
     const timelineChanged = patch.collapseToolCalls !== undefined || patch.intermediateText !== undefined;
     if (attentionChanged || timelineChanged || patch.alertPreview !== undefined || patch.alertNotify !== undefined || (patch.loadRemoteImages === undefined && patch.readAloud === undefined)) {
       // Apply the verified policy immediately so a slow settings reload cannot
       // interrupt playback on unrelated homes or leave old permissions active.
       const attention = attentionChanged && {
         attentionMode: patch.attentionMode ?? current.attentionMode,
+        sleepingSince: patch.sleepingSince === undefined ? current.sleepingSince : patch.sleepingSince,
         routineUpdates: patch.routineUpdates ?? current.routineUpdates,
       };
       this.emit({ type: "settings-changed", ...(attention && { attention }), ...(patch.alertPreview === false && { hidePreview: true }) });
     }
     if (typeof patch.loadRemoteImages === "boolean") this.emit({ type: "remote-images-enabled", enabled: patch.loadRemoteImages });
     if (typeof patch.readAloud === "boolean") this.emit({ type: "read-aloud-enabled", enabled: patch.readAloud });
-    if (patch.attentionMode && current.attentionMode !== patch.attentionMode) this.attention.end(current.attentionMode, collect?.());
+    const mode = attentionMode(current);
+    if (mode !== attentionMode(this.getSettings())) this.attention.end(mode, collect?.());
+    if (patch.sleepingSince != null && current.sleepingSince === null) this.approvals.fellAsleep();
     if (jiraSite) this.threadLinks.fillJiraUrls(jiraSite);
     if (stopAt !== undefined) this.updateUsageStop();
     // Turning a provider off or on changes whether its usage is read between turns (PlanUsage.notRefreshed).
@@ -2632,6 +2646,16 @@ export class Backend {
       for (const [id, call] of this.titling) if (!call.force) this.cancelTitling(id, true);
     }
     return this.getSettings();
+  }
+
+  /**
+   * The user did something in Nimis themselves, or stopped a wake-up alarm (`up`), so sleep mode ends. What they
+   * send within an hour of turning it on is still from before they slept.
+   */
+  userActive(up = false): void {
+    const { sleepingSince } = this.getSettings();
+    if (sleepingSince === null || (!up && this.now() - sleepingSince < WINDING_DOWN_MS)) return;
+    void this.updateSettings({ sleepingSince: null }).catch((err: unknown) => console.warn(`[nimis] Couldn't end sleep mode: ${errorMessage(err)}`));
   }
 
   /** A time to hold the assistant's updates until: null for none, else within MAX_QUIET_MS from now. */
@@ -3908,20 +3932,23 @@ export class Backend {
   /** With `hold`, quiet hours hold even an urgent one that only GitHub updates led to: a "request" only while it's still waiting for the user. */
   private async phoneUpdate(fromThread: string, n: Notification, routine: boolean, { userRequested = false, hold }: { userRequested?: boolean; hold?: QuietHold } = {}): Promise<string> {
     const settings = this.getSettings();
-    const { ntfyTopic, ntfyToken, attentionMode } = settings;
+    const { ntfyTopic, ntfyToken } = settings;
+    const mode = attentionMode(settings);
     const thread = this.store.getThread(fromThread);
     if (!thread || !eligible(this.store, thread) || this.deleting.has(fromThread) || this.managingAssistant === fromThread) throw new Error("Thread unavailable.");
     const kind = routine && n.priority !== "high" ? "routine" : "decision";
-    const immediate = userRequested && thread.snoozedUntil === null;
-    const rule = rulesFor(settings, thread)[attentionMode][kind];
-    const delivery = immediate && attentionMode === "focus" ? "immediate" : rule;
+    // Only an alarm gets past sleep mode.
+    const immediate = userRequested && thread.snoozedUntil === null && mode !== "sleep";
+    const rule = rulesFor(settings, thread)[mode][kind];
+    const delivery = immediate && mode === "focus" ? "immediate" : rule;
     // @prompt Missing, suppressed or deferred phone delivery
     if (delivery === "silent" || delivery === "inbox") return "Phone alert suppressed by attention settings. Do not resend.";
     if (!settings.alertPreview) n = { message: hiddenPreview, priority: n.priority };
     if (!ntfyTopic) throw new Error("The user hasn't set up phone notifications (an ntfy topic in Settings → Notifications), so this can't reach them. Say it in your reply instead.");
     const unfinished = this.inTurn(fromThread) || this.hasActiveTasks(fromThread);
-    if (!immediate && this.phoneDigest.defer(n, fromThread, routine, delivery === "digest" ? attentionMode : undefined, unfinished,
+    if (!immediate && this.phoneDigest.defer(n, fromThread, routine, delivery === "digest" ? mode : undefined, unfinished,
       !userRequested && this.fromUpdates(fromThread) ? hold : undefined, userRequested)) {
+      if (mode === "sleep" && delivery === "digest") return "The user is asleep. Queued until they're back. Do not resend.";
       if (delivery === "digest") return "Queued for the mode catch-up. Do not resend.";
       return thread.snoozedUntil === null ? "Queued for the quiet hours recap. Do not resend." : "Queued until unsnoozed. Do not resend.";
     }
@@ -4044,6 +4071,7 @@ export class Backend {
     if (!assistant) throw new Error("The assistant isn't set up yet. Set it up in Nimis first.");
     const said = typeof text === "string" ? text.trim() : "";
     if (!said) throw new Error("Nothing was said.");
+    this.userActive();
     // The message's turn: once the message is sent (now, or from the queue), the last thing said in it.
     let sent = false;
     let uuid = "";
@@ -4113,7 +4141,7 @@ export class Backend {
         console.warn(`[nimis] Couldn't send the assistant's reply to the phone: ${errorMessage(err)}`),
       );
     });
-    return push && settings.alertPreview ? "Working on it. I'll send the answer to your phone." : "Working on it. The answer will be in Nimis.";
+    return push && settings.alertPreview && settings.sleepingSince === null ? "Working on it. I'll send the answer to your phone." : "Working on it. The answer will be in Nimis.";
   }
 
   /**
@@ -5254,6 +5282,7 @@ export class Backend {
         throw new Error("Follow-up not sent. Check the thread before trying again.");
       }
     }
+    this.userActive();
     this.prInput(threadId, text, { direct: true });
     this.deliverMessage(threadId, text, { uploads, unsnooze: true, direct: true, fromUser: true, plainNames });
   }
@@ -6289,7 +6318,8 @@ export class Backend {
           const owner = current();
           if (!owner) return { action: "cancel" };
           const shared = !owner.assistant && watcherForm(form);
-          const desktop = (signal: AbortSignal) => this.options.elicit?.({
+          // While the user sleeps no form opens. An agent watching the thread can still answer one it may.
+          const desktop = (signal: AbortSignal) => this.getSettings().sleepingSince !== null ? undefined : this.options.elicit?.({
             ...form, thread: threadId, title: owner.title, delegated: !!owner.parentId, watchable: !!shared,
           }, signal);
           if (!shared) {
@@ -7953,19 +7983,21 @@ export class Backend {
   }
 
   /**
-   * The settings change_settings shows and, on the user's request, changes for `self`: attention mode,
+   * The settings change_settings shows and, on the user's request, changes for `self`: attention mode, sleep mode,
    * phone quiet hours, wake alarms, auto-settle, hiding from other computers and how agents ask questions (the default and a thread's), conflict resolution (the
    * default and a PR's), a project's Beads access and which providers are on. Never the usage stop or
    * the relaunch policy.
    */
   async changeSettingsFor(self: string, change: SettingsToolChange, userRequested = false, signal?: AbortSignal) {
-    const { attentionMode, quietHours, wakeAlarms, autoSettleMerged, hideThreadsByDefault, resolveConflicts, agentQuestions, ownQuestions, providers, projectId, beads, threadId, autoSettle, hideFromComputers, questions, pr, prConflicts } = change;
+    const { attentionMode, sleepMode, quietHours, wakeAlarms, autoSettleMerged, hideThreadsByDefault, resolveConflicts, agentQuestions, ownQuestions, providers, projectId, beads, threadId, autoSettle, hideFromComputers, questions, pr, prConflicts } = change;
     // projectId, threadId and pr only choose what to show or change.
-    const changing = [attentionMode, quietHours, wakeAlarms, autoSettleMerged, hideThreadsByDefault, resolveConflicts, agentQuestions, ownQuestions, providers, beads, autoSettle, hideFromComputers, questions, prConflicts].some(v => v !== undefined);
+    const changing = [attentionMode, sleepMode, quietHours, wakeAlarms, autoSettleMerged, hideThreadsByDefault, resolveConflicts, agentQuestions, ownQuestions, providers, beads, autoSettle, hideFromComputers, questions, prConflicts].some(v => v !== undefined);
     this.activeCaller(self, changing);
     if (changing && !userRequested) throw new Error("Change settings only when the user asked you to, with userRequested.");
+    // Sleep mode lets Auto threads do more than their mode does, so an agent in one can't turn it on by saying the user asked.
+    const widens = sleepMode === true && this.getSettings().sleepingSince === null;
     // In a turn and not cancelled, as for other shared changes; the user's request is the decision.
-    if (changing) await this.confirmSharedChange(self, "change_settings", change, signal, undefined, true);
+    if (changing) await this.confirmSharedChange(self, "change_settings", change, signal, widens ? SLEEP_REASON : undefined, !widens);
     if (beads !== undefined && projectId === undefined) throw new Error("Give projectId for beads.");
     if (threadId === undefined && (autoSettle !== undefined || hideFromComputers !== undefined || questions !== undefined || pr !== undefined)) throw new Error("Give threadId for a thread's auto-settle, hiding or questions, or a PR's conflict resolution.");
     if (prConflicts !== undefined && pr === undefined) throw new Error("Give pr for prConflicts.");
@@ -7981,6 +8013,7 @@ export class Backend {
     if (prConflicts === true && !(resolveConflicts ?? current.resolveConflicts)) throw new Error("Turn on resolveConflicts first: a PR's prConflicts only pauses or resumes it.");
     const patch: Partial<Settings> = {
       ...(attentionMode !== undefined && { attentionMode }),
+      ...(sleepMode !== undefined && { sleepingSince: sleepMode ? this.now() : null }),
       ...(quietHours !== undefined && { phoneQuietHours: { ...current.phoneQuietHours, ...quietHours } }),
       ...(wakeAlarms !== undefined && { wakeAlarms }),
       ...(autoSettleMerged !== undefined && { autoSettleMerged }),
@@ -7998,7 +8031,7 @@ export class Backend {
     const settings = this.getSettings();
     const thread = target && this.mustThread(target.id);
     return {
-      attentionMode: settings.attentionMode, quietHours: settings.phoneQuietHours, wakeAlarms: settings.wakeAlarms,
+      attentionMode: settings.attentionMode, sleepMode: settings.sleepingSince !== null, quietHours: settings.phoneQuietHours, wakeAlarms: settings.wakeAlarms,
       autoSettleMerged: settings.autoSettleMerged, hideThreadsByDefault: settings.hideFromComputers, resolveConflicts: settings.resolveConflicts,
       agentQuestions: settings.questionModes.agents, ownQuestions: settings.questionModes.own, providers: settings.providers,
       ...(projectId !== undefined && { beads: this.store.getProject(projectId)?.beads ?? "off" }),
@@ -8680,6 +8713,9 @@ export class Backend {
       thread: (id) => this.mustThread(id),
       isLocalOnly: (id) => this.isLocalOnly(id),
       bypassAsks: () => this.getSettings().bypassAsks,
+      asleep: () => this.getSettings().sleepingSince !== null,
+      questionWhileAsleep: (request) => this.dashboard.whileAsleep(request),
+      ledElsewhere: (id) => this.ledElsewhere(id),
       inTurn: (id) => this.inTurn(id),
       hasSession: (id) => !this.quitting && this.runners.has(id),
       update: (id, patch) => this.update(id, patch),
@@ -8731,7 +8767,13 @@ export class Backend {
     return this.approvals.request(...args);
   }
 
+  private ledElsewhere(id: string): boolean {
+    return !!this.store.getValue("pairedLead:" + id) || (!this.store.getThread(id)?.forkedFrom && this.desktops.inbound(id));
+  }
+
+  /** The user's own answer. An agent's goes through answerForThread. */
   resolveApproval(...args: Parameters<Approvals["resolve"]>): void {
+    this.userActive();
     this.approvals.resolve(...args);
   }
 
@@ -8756,6 +8798,7 @@ export class Backend {
   }
 
   answerQuestion(...args: Parameters<Approvals["answerQuestion"]>): void {
+    this.userActive();
     this.approvals.answerQuestion(...args);
   }
 
@@ -9420,7 +9463,7 @@ export class Backend {
   private dashboardHost(): DashboardHost {
     return {
       // A fork of such a thread is up to whoever made it.
-      ledElsewhere: (id) => !!this.store.getValue("pairedLead:" + id) || (!this.store.getThread(id)?.forkedFrom && this.desktops.inbound(id)),
+      ledElsewhere: (id) => this.ledElsewhere(id),
       thread: (id) => this.mustThread(id),
       now: () => this.now(),
       update: (id, patch) => this.update(id, patch),
@@ -10126,7 +10169,7 @@ export class Backend {
 
   private callOver(thread: Thread, reason: AttentionReason, announce = true): void {
     const settings = this.getSettings();
-    if (rulesFor(settings, thread)[settings.attentionMode].routine === "silent") {
+    if (rulesFor(settings, thread)[attentionMode(settings)].routine === "silent") {
       if (reason !== "pr-conflict" && thread.attentionAt != null) {
         this.update(thread.id, { attentionAt: null, updatedAt: thread.updatedAt });
       }

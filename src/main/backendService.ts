@@ -89,6 +89,8 @@ export interface BackendService {
   notificationAction(id: string, index: number): void;
   /** The wake-up alarm's phrase as a WAV file, in Read aloud's voice. Rejects if that's off or its model was never downloaded. */
   speakAlarm(phrase: string): Promise<Uint8Array>;
+  /** The user stopped a wake-up alarm. */
+  alarmStopped(): void;
   /** A thread's browser page changed (or closed, with null). */
   browserUpdated(threadId: string, state: BrowserState | null): void;
   /**
@@ -235,6 +237,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
     notificationDismissed: (id) => shown.get(id)?.dismiss(),
     notificationClicked: (id) => shown.get(id)?.click(),
     notificationAction: (id, index) => shown.get(id)?.action(index),
+    alarmStopped: () => running.userActive(true),
     speakAlarm: async (phrase) => {
       if (!running.getSettings().readAloud || !readAloud.installed()) throw new Error("Read aloud is off, or its model isn't downloaded.");
       return readAloud.speak(phrase, DEFAULT_READ_ALOUD_VOICE, "alarm");

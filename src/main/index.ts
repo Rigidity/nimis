@@ -112,7 +112,7 @@ let backendReady: Promise<void> = new Promise(() => {});
 /** When the backend process last stopped without being asked to, to give up on one that keeps crashing. */
 const crashes: number[] = [];
 
-const wakeAlarm = createWakeAlarm((phrase) => backend ? backend.call("speakAlarm", phrase) : Promise.reject(new Error("The backend isn't running.")));
+const wakeAlarm = createWakeAlarm((phrase) => backend ? backend.call("speakAlarm", phrase) : Promise.reject(new Error("The backend isn't running.")), () => tellBackend("alarmStopped"));
 
 const notifications = new SystemNotifications(tellBackend);
 

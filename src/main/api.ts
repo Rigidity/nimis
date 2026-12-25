@@ -183,7 +183,10 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
 
     listThreads: (projectId?: string) => backend.listThreads(projectId),
     reorderThreads: (projectId: string, ids: string[]) => backend.reorderThreads(projectId, ids),
-    createThread: (input: CreateThreadInput) => backend.createThread({ ...input, fromUser: true }),
+    createThread: (input: CreateThreadInput) => {
+      backend.userActive();
+      return backend.createThread({ ...input, fromUser: true });
+    },
     listSessions: (projectId: string) => backend.imports.list(projectId),
     importSession: (projectId: string, sessionId: string) => backend.imports.import(projectId, sessionId),
     listPrivateThreads: () => backend.listPrivateThreads(),
@@ -210,9 +213,18 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     getAssistantInstructions: id => backend.getAssistantInstructions(id),
     getAssistantTracking: id => backend.getAssistantTracking(id),
     getDashboard: () => backend.dashboard.snapshot(),
-    answerDashboardItem: (input, device) => backend.dashboard.answer(input, device),
-    keepDashboardItems: (input, device) => backend.dashboard.keep(input, device),
-    askBackDashboardItem: (input, device) => backend.dashboard.askBack(input, device),
+    answerDashboardItem: (input, device) => {
+      backend.userActive();
+      return backend.dashboard.answer(input, device);
+    },
+    keepDashboardItems: (input, device) => {
+      backend.userActive();
+      return backend.dashboard.keep(input, device);
+    },
+    askBackDashboardItem: (input, device) => {
+      backend.userActive();
+      return backend.dashboard.askBack(input, device);
+    },
     resendDashboardAnswer: (id) => backend.dashboard.resend(id),
     holdOnDashboard: (...args) => backend.dashboard.hold(...args),
     dismissDashboardItem: (id) => backend.dashboard.dismiss(id),

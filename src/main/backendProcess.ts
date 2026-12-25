@@ -56,6 +56,7 @@ const main = new Rpc(toMain, {
   notificationClicked: (id: string) => started().notificationClicked(id),
   notificationAction: (id: string, index: number) => started().notificationAction(id, index),
   speakAlarm: (phrase: string) => started().speakAlarm(phrase),
+  alarmStopped: () => started().alarmStopped(),
   browserUpdated: (threadId: string, state: Parameters<BackendService["browserUpdated"]>[1]) => started().browserUpdated(threadId, state),
   started: () => started().started(),
   shutdown: () => service?.shutdown(),

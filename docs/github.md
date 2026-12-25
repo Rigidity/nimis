@@ -84,9 +84,34 @@ Choose **Normal** or **Focus** in **Settings → Notifications** on the computer
 - **Highlight only** marks unread results in the sidebar.
 - **Silent** leaves results in the conversation.
 
-Requests still need an answer. A mode change never approves one or authorizes a wake alarm. Turn off **Show alert previews** to hide notification details and lock screen playback metadata. The in-app player still shows the text being read. This does not mute speech. Catch-ups are never read automatically.
+Requests still need an answer. Switching between Normal and Focus never approves one, and no mode authorizes a wake alarm. [Sleep mode](#sleep-mode) is separate and does approve some. Turn off **Show alert previews** to hide notification details and lock screen playback metadata. The in-app player still shows the text being read. This does not mute speech. Catch-ups are never read automatically.
 
 Held desktop references and phone recaps survive restart. Phone messages sent as routine updates follow the routine rule. Other phone messages and high priority updates count as decisions. A catch-up waits for both the mode and phone quiet hours to end. Changing phone topics discards the old backlog. Linked computers check again on sync and use their own alert settings. Focus on the receiving computer can delay an alert further.
+
+### Sleep mode
+
+Turn it on before bed, so agents don't stop for you or disturb you. Use the moon in the top bar, **Settings → Notifications**, the command palette, or ask an agent. While it's on, the moon says **Asleep** and the dashboard says since when. **[Wake-up alarms](assistant.md#wake-up-alarms) still ring**, with their phone backup, if you allow them in Settings.
+
+| While you sleep | What happens |
+| --- | --- |
+| Alerts and phone messages, urgent ones included | Held, then one catch-up when you're back. **Silent** and **Highlight only** assistants keep their rule |
+| Agents' questions | Go to [the dashboard](dashboard.md), and the agent carries on with what doesn't depend on the answer. Ones already open move there too |
+| Ordinary approvals in Auto threads | Allowed. The call is marked **Auto-approved** |
+| Everything else that needs you | Waits |
+
+These always wait:
+
+- safety checks and requests to leave the sandbox
+- your own ask rules
+- schedule changes, relaunches, proposals and changes to shared things, such as holding GitHub updates
+- approvals in Plan mode, and those that were waiting when you turned sleep mode on
+- approvals and questions in threads led from a linked computer
+
+An agent's `wake_user` call doesn't wait for approval in any mode, unless a safety check or your own ask rule stops it.
+
+Sleep mode ends when you turn it off, stop a wake-up alarm, or send a message, answer something or start a thread more than an hour after turning it on. It has no timer. Your Normal or Focus choice is still there afterwards. An agent can turn it on for you, but outside Bypass you approve that first.
+
+It covers one computer. Turn it on at each linked computer whose agents should carry on. This one holds alerts from the others while it's on.
 
 ### Snoozing a thread
 

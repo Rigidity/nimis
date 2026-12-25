@@ -10,6 +10,7 @@ const onOff = (what: string) => z.boolean().optional().describe(what);
  */
 export const settingsChangeShape = {
   attentionMode: z.enum(["normal", "focus"]).optional().describe("Attention mode: focus holds routine updates that would alert, for one catch-up."),
+  sleepMode: onOff("For when the user goes to sleep: until they're back, alerts wait, questions go to their dashboard and ordinary approvals in Auto threads are allowed. wake_user still rings. Outside bypass the user confirms turning it on."),
   quietHours: z.strictObject({
     enabled: z.boolean().optional(),
     start: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional().describe("HH:MM, the computer's local time."),
