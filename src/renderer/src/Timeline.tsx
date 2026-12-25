@@ -27,6 +27,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
+import { endsInDiagram } from "@/lib/mermaid";
 import { cn } from "@/lib/utils";
 import { parseChatBlocks } from "@/lib/markdownPlugins";
 import { localUrls } from "@shared/localUrls";
@@ -774,7 +775,7 @@ function StreamingReply({ remotePartial, threadId, working, compacting, compact,
     return (
       <Message from="assistant" className="max-w-full">
         <MessageContent className="w-full">
-          <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{partial}</MessageResponse>
+          <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS} isAnimating={endsInDiagram(partial)}>{partial}</MessageResponse>
         </MessageContent>
       </Message>
     );

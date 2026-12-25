@@ -1,6 +1,7 @@
-import { createElement, isValidElement } from "react";
+import { createElement, isValidElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
+import { MessageResponse } from "@/components/ai-elements/message";
 import { referenceText } from "@shared/messageRefs";
 import type { SideExchange } from "@shared/sideChat";
 import { answerToSend, Exchange, withUpdate } from "./SideChat";
@@ -51,4 +52,17 @@ it("says what it's doing, and how it ended", () => {
   expect(render({ activity: "Reading a.ts" })).toContain("Reading a.ts…");
   expect(render({ status: "stopped", error: "The thread was settled." })).toContain("Stopped. The thread was settled.");
   expect(render({ status: "failed", error: "It broke." })).toMatch(/role="alert"[^>]*>It broke\./);
+});
+
+it("renders a finished answer anew, so a diagram that fails at its end shows its source", () => {
+  const answerKey = (status: SideExchange["status"]) => {
+    const find = (node: unknown): ReactElement | undefined => {
+      if (Array.isArray(node)) return node.map(find).find(Boolean);
+      if (!isValidElement<{ children?: unknown }>(node)) return undefined;
+      return node.type === MessageResponse ? node : find(node.props.children);
+    };
+    return find(Exchange({ exchange: { question: "Why?", answer: "Because.", status } }))!.key;
+  };
+  expect(answerKey("running")).not.toBe(answerKey("done"));
+  expect(answerKey("stopped")).toBe(answerKey("done"));
 });

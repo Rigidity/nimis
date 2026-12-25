@@ -15,6 +15,7 @@ import { useAppearance } from "@/appearance";
 import { codeColors } from "@/codeColors";
 import { highlightPlugins } from "@/lib/codeHighlighter";
 import { REHYPE_PLUGINS, REMARK_PLUGINS } from "@/lib/markdownPlugins";
+import { MERMAID_OPTIONS, MERMAID_PLUGIN } from "@/lib/mermaid";
 import { cn } from "@/lib/utils";
 import type { FileUIPart, UIMessage } from "ai";
 import {
@@ -313,14 +314,16 @@ export type MessageResponseProps = ComponentProps<typeof Streamdown>;
 export const MessageResponse = memo(
   ({ className, ...props }: MessageResponseProps) => {
     // nimis: code in the theme shown, as in tool output and diffs.
-    const colors = codeColors(useAppearance());
-    const plugins = useMemo(() => highlightPlugins(colors), [colors]);
+    const appearance = useAppearance();
+    const colors = codeColors(appearance);
+    const plugins = useMemo(() => ({ ...highlightPlugins(colors), mermaid: MERMAID_PLUGIN }), [colors]);
     return (
       <Streamdown
         className={cn(
           "size-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
           className
         )}
+        mermaid={MERMAID_OPTIONS[appearance.mode]}
         plugins={plugins}
         rehypePlugins={REHYPE_PLUGINS}
         remarkPlugins={REMARK_PLUGINS}

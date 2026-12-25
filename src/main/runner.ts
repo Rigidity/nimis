@@ -287,7 +287,8 @@ export type SessionThread = Thread & { assistantInstructions?: string; questionS
 /** What every session should know about where its replies are read. Keep it to what the chat renders (see MessageResponse in the renderer). */
 export const INTERFACE_NOTES = `## The Nimis interface
 
-- Replies render as GitHub-flavored Markdown, including tables, task lists, callouts such as [!NOTE] and fenced code, which is highlighted when you name its language. Mermaid diagrams and math aren't rendered.`;
+- Replies render as GitHub-flavored Markdown, including tables, task lists, callouts such as [!NOTE], Mermaid diagrams (\`mermaid\` code blocks) and fenced code, which is highlighted when you name its language. Math isn't rendered.
+- Mermaid diagrams take the app's light or dark theme, so don't set one. Links, images, icon packs and math inside them don't work. One with a syntax error shows as its source.`;
 
 /** Every session's way to add to the user's dashboard. The tools say the rest. */
 export const DASHBOARD_NOTES = "The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. When a PR is ready for them, put it there with mark_ready, and update that if it changes. If you come across other work worth their time, use suggest_work.";
