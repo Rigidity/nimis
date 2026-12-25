@@ -1029,6 +1029,9 @@ it("resumes its own pause while the thread works, for its turn to end first", as
   await t.tools.call("send_message", { threadId, text: "new work" });
   const second = await t.send("second");
   expect([t.statusOf(threadId), sent.mock.calls.length]).toEqual(["running", 1]);
+  t.store.updateThread(threadId, { snoozedUntil: Date.now() + 60_000 });
+  expect((await t.tools.call("resume_queue", { threadId, revision: second.revision })).content[0].text).toMatch(/isn't snoozed/);
+  t.store.updateThread(threadId, { snoozedUntil: null });
   expect(await t.call("resume_queue", { revision: second.revision })).toMatchObject({ paused: false });
   // Only the pause is lifted: nothing goes into the turn, and no other starts.
   expect([t.statusOf(threadId), sent.mock.calls.length]).toEqual(["running", 1]);
@@ -1094,7 +1097,10 @@ it.each([
       await work();
       break;
     case "a resumed turn cut off again": await work(); break;
-    case "settling": await backend.settleThread(threadId); break;
+    case "settling":
+      await backend.settleThread(threadId);
+      backend.unsettleThread(threadId);
+      break;
   }
   await backend.interruptThread(caller.id);
   await waitFor(() => t.statusOf(caller.id) === "idle", "caller idle");
@@ -1109,7 +1115,7 @@ it.each([
   const tools = nimisMcp(next.backend, caller.id);
   const { revision, paused } = JSON.parse((await tools.call("get_queue", { threadId })).content[0].text);
   expect(paused).toBe(true);
-  expect((await tools.call("resume_queue", { threadId, revision })).content[0].text).toMatch(why === "settling" ? /it's settled/ : /did not create this pause/);
+  expect((await tools.call("resume_queue", { threadId, revision })).content[0].text).toMatch(/did not create this pause/);
   expect(next.backend.getQueue(threadId).paused).toBeTruthy();
   await next.backend.shutdown();
 });
