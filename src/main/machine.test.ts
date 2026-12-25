@@ -149,7 +149,12 @@ describe("room for another heavy run", () => {
     const t = setup();
     t.free = 6;
     expect(await t.room([0])).toBe(false);
-    t.uses = [{ threadId: "t0", startedAt: 0, bytes: 3 * 1024 * MB }];
+    const grown = [{ threadId: "t0", startedAt: 0, bytes: 3 * 1024 * MB }];
+    // Nor what it takes while that's read.
+    const reading = t.monitor.read();
+    t.uses = grown;
+    await reading;
+    expect(t.monitor.room(holders(1))).toBe(false);
     t.free = 3;
     expect(t.monitor.room(holders(1))).toBe(false);
     await t.after(SAMPLE_MS);
@@ -187,7 +192,9 @@ describe("room for another heavy run", () => {
     expect(t.reads).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => expect(t.changes).toBe(1));
     expect(t.monitor.room([])).toBe(true);
-    t.now += 2 * SAMPLE_MS + 1;
+    t.now += 2 * SAMPLE_MS;
+    expect(t.monitor.room([])).toBe(true);
+    t.now += 1;
     expect(t.monitor.room([])).toBe(false);
     await vi.waitFor(() => expect(t.changes).toBe(2));
     expect(t.monitor.room([])).toBe(true);
@@ -206,15 +213,21 @@ describe("room for another heavy run", () => {
     Object.assign(t, { level: "critical", free: 1 });
     await t.after(SAMPLE_MS);
     expect(warn).toHaveBeenCalledTimes(1);
-    // A few missed readings while it struggles don't make room.
-    t.fails = true;
-    for (let ms = SAMPLE_MS; ms < EASE_MS; ms += SAMPLE_MS) {
+    // A few missed readings while it struggles don't make room, nor for a second run if little was free.
+    const missed = async (first: boolean) => {
+      t.fails = true;
+      for (let ms = SAMPLE_MS; ms < EASE_MS; ms += SAMPLE_MS) {
+        await t.after(SAMPLE_MS);
+        expect([t.monitor.room([]), t.monitor.room(holders(1))]).toEqual([first, false]);
+      }
       await t.after(SAMPLE_MS);
-      expect([t.monitor.room([]), t.monitor.room(holders(1))]).toEqual([false, false]);
-    }
+      expect([t.monitor.room([]), t.monitor.room(holders(1))]).toEqual([true, true]);
+    };
+    await missed(false);
+    Object.assign(t, { fails: false, level: "normal" });
     await t.after(SAMPLE_MS);
-    expect([t.monitor.room([]), t.monitor.room(holders(1))]).toEqual([true, true]);
-    expect(warn).toHaveBeenCalledTimes(2);
+    await missed(true);
+    expect(warn).toHaveBeenCalledTimes(3);
   });
 
   it("reads by itself only while that's needed, until it's stopped", async () => {
@@ -233,6 +246,6 @@ describe("room for another heavy run", () => {
   });
 });
 
-it("reads as often as the docs say", () => {
-  expect([SAMPLE_MS, EASE_MS, RUN_BYTES]).toEqual([5_000, 30_000, 4 * 1024 * MB]);
+it("waits as long and keeps as much as the docs say", () => {
+  expect([EASE_MS, RUN_BYTES]).toEqual([30_000, 4 * 1024 * MB]);
 });

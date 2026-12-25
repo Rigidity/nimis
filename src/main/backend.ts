@@ -517,7 +517,7 @@ export interface BackendOptions extends LinkStatusOptions {
   memoryLimits?: MemoryLimits;
   /** How memory is read; tests pass a fake. */
   memorySystem?: MemorySystem;
-  /** False never looks at memory or what commands use by itself; tests call commandMemory.look(). */
+  /** False runs no timer for memory or what commands use, though a slot request may still read memory; tests call commandMemory.look(). */
   memoryTimer?: boolean;
   /** Which processes listen on what TCP ports, for the threads' dev servers; tests pass a fake. */
   listPorts?: PortLister;

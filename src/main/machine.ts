@@ -206,8 +206,9 @@ export class MachineMonitor {
     }
     if (!running.length) return !this.lately(this.criticalAt);
     // Start times are given in whole seconds.
-    const used = running.map((run) => this.uses.reduce((sum, c) => (c.threadId === run.threadId && c.startedAt > run.grantedAt - 1_000 ? sum + c.bytes : sum), 0));
-    const promised = used.reduce((sum, bytes) => sum + Math.max(0, RUN_BYTES - bytes), 0);
+    const used = (run: { threadId: string; grantedAt: number }) =>
+      this.uses.reduce((sum, c) => (c.threadId === run.threadId && c.startedAt > run.grantedAt - 1_000 ? sum + c.bytes : sum), 0);
+    const promised = running.reduce((sum, run) => sum + Math.max(0, RUN_BYTES - used(run)), 0);
     return !this.lately(this.raisedAt) && this.available - promised >= RUN_BYTES;
   }
 }
