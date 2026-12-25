@@ -207,8 +207,14 @@ describe("a thread whose idle session is closed", () => {
     expect(await t.backend.composerCommands(id)).toEqual([]);
   });
 
+  function completeTurn(server: FakeCodexServer) {
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "turn" } });
+    server.notify("item/started", { threadId: "codex-thread", turnId: "turn", item: { type: "userMessage", id: "u", clientId: server.last("turn/start")!.clientUserMessageId } });
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn", status: "completed" } });
+  }
+
   it.each([true, false])("leaving Plan only closes an idle Codex server when safe (shell running: %s)", async shell => {
-    const server = new FakeCodexServer();
+    const server = new FakeCodexServer({ "turn/start": () => ({ turn: { id: "turn", status: "inProgress" } }) });
     const t = await makeProject({
       runner: (thread, hooks) => new CodexRunner(thread, hooks, () => server),
       backend: { findAgent: () => "/opt/codex" },
@@ -217,8 +223,8 @@ describe("a thread whose idle session is closed", () => {
     await t.backend.updateSettings({ providers: ["claude", "codex"] });
     const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", provider: "codex", permissionMode: "plan" });
     await waitFor(() => server.count("turn/start") === 1, "Plan turn");
-    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn", status: "completed" } });
-    await waitFor(() => t.statusOf(id) === "idle", "its end");
+    completeTurn(server);
+    await waitFor(() => t.results(id).length === 1 && t.statusOf(id) === "idle", "its end");
     server.handle("skills/list", () => new Promise(() => {}));
     vi.useFakeTimers();
     const change = t.backend.setPermissionMode(id, "auto");
@@ -246,9 +252,7 @@ describe("a thread whose idle session is closed", () => {
     const turn = async (n: number, refreshDue = false) => {
       const server = () => servers.at(-1)!;
       await waitFor(() => servers.length === n && server().count("turn/start") === 1, "the turn");
-      server().notify("turn/started", { threadId: "codex-thread", turn: { id: "turn" } });
-      server().notify("item/started", { threadId: "codex-thread", turnId: "turn", item: { type: "userMessage", id: "u", clientId: server().last("turn/start")!.clientUserMessageId } });
-      server().notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn", status: "completed" } });
+      completeTurn(server());
       await waitFor(() => t.results(id).length === n && t.statusOf(id) === "idle", "its end");
       if (refreshDue) t.backend["deferredCatalogs"].add(t.backend["runners"].get(id)!);
       await t.backend["idleSessions"].check();
