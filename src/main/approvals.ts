@@ -11,8 +11,6 @@ import type { ApprovalDecision, SafetyCheck, UserOnly } from "./runner";
 import { WATCH_CIRCLE, type WatchNews } from "./watches";
 
 /** What approvals need from the rest of the backend. */
-const LEFT_WAITING_KEY = "sleepLeftWaiting";
-
 export interface ApprovalHost {
   /** The thread, withheld ones included. Throws if there's none. */
   thread(id: string): Thread;
@@ -71,6 +69,9 @@ interface PendingApproval {
   /** Only the user should allow it, or only on their request (see RunnerHooks.requestApproval). */
   userOnly: UserOnly;
 }
+
+/** The threads that waited for an approval when the user went to sleep. */
+const LEFT_WAITING_KEY = "sleepLeftWaiting";
 
 type Asked = Pick<PendingApproval, "request" | "safetyCheck" | "userOnly">;
 
@@ -215,26 +216,28 @@ export class Approvals {
   /**
    * Answers a request for the user while they sleep, or returns undefined for one that waits for them: a question
    * goes to the dashboard, and an ordinary approval in Auto is allowed, as bypass mode would. What only the user
-   * should allow (see userOnlyReason), what Claude's own check wants a person to see (`classified`) and anything in
-   * Plan mode wait, except a wake-up alarm, which is how they get up.
+   * should allow (see userOnlyReason) and anything in Plan mode wait, except a wake-up alarm, which is how they get
+   * up. With `holdOrdinary`, ordinary approvals wait too.
    */
-  private whileAsleep(pending: Asked, classified: boolean): ApprovalDecision | undefined {
-    const { request } = pending;
-    const { threadId, toolName, input } = request;
+  private whileAsleep(asked: Asked, holdOrdinary: boolean): ApprovalDecision | undefined {
+    const { request } = asked;
+    const { threadId, toolName, input, toolUseId } = request;
     if (!this.host.asleep()) return undefined;
-    if (questionsIn(toolName, input)) {
-      const message = this.host.isLocalOnly(threadId) ? null : this.host.questionWhileAsleep(request);
+    if (toolName === QUESTION_TOOL) {
+      const message = questionsIn(toolName, input) && !this.host.isLocalOnly(threadId) ? this.host.questionWhileAsleep(request) : null;
       return message === null ? undefined : { allow: false, message, later: true };
     }
-    if (request.assistantProposal || request.roleProposal || this.userOnlyReason(pending)) return undefined;
-    const ordinary = !classified && this.host.thread(threadId).permissionMode === "auto" && !this.host.ledElsewhere(threadId) && !this.leftWaiting().includes(threadId);
-    if (!ordinary && toolName !== WAKE_TOOL) return undefined;
-    this.allowedAsleep(request);
+    if (toolName === WAKE_TOOL) {
+      if (this.userOnlyReason(asked) && !this.planAlarm(asked)) return undefined;
+    } else if (holdOrdinary || request.assistantProposal || request.roleProposal || this.userOnlyReason(asked)
+      || this.host.thread(threadId).permissionMode !== "auto" || this.host.ledElsewhere(threadId) || this.leftWaiting().includes(threadId)) return undefined;
+    this.host.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed: true, asleep: true });
     return { allow: true, input };
   }
 
-  private allowedAsleep({ threadId, toolUseId }: ApprovalRequest): void {
-    this.host.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed: true, asleep: true });
+  /** Codex leaves every Plan request to the user. For an alarm that's only Nimis's own question, with no rule or check behind it. */
+  private planAlarm({ request, safetyCheck, userOnly }: Asked): boolean {
+    return !safetyCheck && userOnly === true && this.host.thread(request.threadId).provider === "codex";
   }
 
   /**
@@ -242,21 +245,19 @@ export class Approvals {
    * approvals they left waiting stay theirs, also if a restart has the thread ask again.
    */
   fellAsleep(): void {
+    const left = new Set<string>();
     for (const pending of [...this.pending.values()]) {
-      const { request } = pending;
       if (pending.form) continue;
-      if (request.toolName === WAKE_TOOL && !this.userOnlyReason(pending)) {
-        this.allowedAsleep(request);
-        this.settle(request.id, true, undefined, false);
-        continue;
-      }
-      const message = this.host.questionWhileAsleep(request);
-      if (message !== null) this.putOff(request.id, message);
+      const { id, threadId } = pending.request;
+      const decision = this.whileAsleep(pending, true);
+      if (!decision) left.add(threadId);
+      else if (decision.allow) this.settle(id, true, undefined, false);
+      else this.putOff(id, decision.message);
     }
-    this.store.setSetting(LEFT_WAITING_KEY, [...new Set([...this.pending.values()].filter((p) => !p.form).map((p) => p.request.threadId))]);
+    this.store.setSetting(LEFT_WAITING_KEY, [...left]);
   }
 
-  /** The threads that waited for an approval when the user went to sleep, and that nobody has answered since. */
+  /** Those of LEFT_WAITING_KEY that nobody has answered since. */
   private leftWaiting(): string[] {
     return this.store.getValue<string[]>(LEFT_WAITING_KEY) ?? [];
   }

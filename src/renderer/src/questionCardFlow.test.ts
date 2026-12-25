@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Textarea } from "@/components/ui/textarea";
 import { beingChanged, type CardItem, toCard, versionsRead } from "./cardAnswer";
 import { Owner } from "./decisionOwner";
-import { answeredLater } from "../../main/dashboardText";
+import { answeredLater, SUBAGENT_WHILE_ASLEEP } from "../../main/dashboardText";
 import { drafts, itemDraftKey } from "./drafts";
 import { foldedCards, useOpenItem } from "./dashboard/Questions";
 import { Fold } from "./dashboard/parts";
@@ -547,10 +547,10 @@ it("shows a thread's cards under the call that asked, or at the end when that is
   expect(chat([{ ...answered({ delivery: "unsent" }), ...elsewhere }])).toContain("Not sent.");
 });
 
-it("says a question was put off, not that it failed", () => {
+it.each([answeredLater(["q"]), SUBAGENT_WHILE_ASLEEP])("says a question was put off, not that it failed: %s", (text) => {
   const events: ThreadEvent[] = [
     { kind: "reply", blocks: [{ type: "tool", id: "ask", name: "AskUserQuestion", input: { questions: [{ question: "Hide it?", header: "Hide", options: [{ label: "Yes", description: "" }, { label: "No", description: "" }], multiSelect: false }] } }] },
-    { kind: "tool-results", results: [{ toolId: "ask", text: answeredLater(["q"]), isError: true }] },
+    { kind: "tool-results", results: [{ toolId: "ask", text, isError: true }] },
   ];
   const noop = () => {};
   const html = renderToStaticMarkup(createElement(Timeline, {

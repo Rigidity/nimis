@@ -817,6 +817,10 @@ Personal preferences belong in Settings → Assistant. Never record grants here.
       expect(await t.backend.askAssistant("slow fail", { waitMs: 100 })).toBe("Working on it. I'll send the answer to your phone.");
       await waitFor(() => t.sent.length === 2, "the failure on the phone");
       expect(t.sent[1]!.body.title).toBe("Assistant");
+
+      // Sleep mode holds the phone's messages.
+      await t.backend.updateSettings({ sleepingSince: 1 });
+      expect(await t.backend.askAssistant("slow once more", { waitMs: 100 })).toBe("Working on it. The answer will be in Nimis.");
       t.backend.shutdown();
     }, 30_000);
   });

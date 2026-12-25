@@ -216,7 +216,7 @@ A message in the thread says which process took the memory and how much, so its 
 
 `change_settings` covers:
 
-- attention mode, [sleep mode](github.md#sleep-mode), phone quiet hours and wake-up alarms. Outside Bypass, turning sleep mode on asks you even if you asked for it
+- attention mode, [sleep mode](github.md#sleep-mode), phone quiet hours and wake-up alarms
 - auto-settle and [hiding from other computers](linked-devices.md#hide-threads-from-other-computers), as the default or for one thread
 - conflict resolution, as the default or for one PR
 - how agents [ask you things](dashboard.md#how-agents-ask-you-things), as the defaults or for one thread

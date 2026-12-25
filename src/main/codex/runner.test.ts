@@ -1338,20 +1338,10 @@ describe("CodexRunner", () => {
       await tick();
       await server.request("item/tool/call", { threadId: "codex-thread", callId: "d1", namespace: "nimis", tool: "send_message", arguments: { threadId: "abc" } }).answer;
       expect(approvals.map((a) => a.name), permissionMode).toEqual(permissionMode === "plan" ? ["mcp__nimis__send_message"] : []);
+      // Sleep mode counts on this shape to let a Plan alarm ring (Approvals.planAlarm).
+      expect(approvals.every((a) => a.safety === null && a.userOnly === true)).toBe(true);
       await runner.stop();
     }
-  });
-
-  it("asks about a Plan wake-up alarm as Nimis's own question, not a sandbox one, so sleep mode can let it ring", async () => {
-    const wake = tool("wake_user");
-    const { server, runner, approvals } = setup({ thread: { permissionMode: "plan" }, nimis: {
-      server: () => ({ name: "nimis", instructions: "", tools: [wake] }), call: async () => ({ content: [] }),
-    } });
-    await tick();
-    await server.request("item/tool/call", { threadId: "codex-thread", callId: "w", namespace: "nimis", tool: "wake_user", arguments: { threadId: "abc" } }).answer;
-    expect(approvals).toMatchObject([{ name: "mcp__nimis__wake_user", safety: null, userOnly: false }]);
-    expect(wake.run).toHaveBeenCalledOnce();
-    await runner.stop();
   });
 
   it("defers Plan relaunches to the relaunch policy without a preliminary prompt", async () => {

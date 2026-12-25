@@ -153,6 +153,10 @@ export type Handlers = { [K in Exclude<keyof NimisApi, "onEvent">]: (...args: Pa
  * from its backend process over a MessagePort to the window (backendProcess.ts); the sandbox serves
  * them over HTTP (src/sandbox/server.ts).
  */
+/** Whether the user sends, starts or answers something in a linked computer's thread, rather than reads it. */
+const actsElsewhere = (action: import("@shared/desktop").DesktopAction): boolean =>
+  (action.op === "human" && action.method !== "getEvents") || (action.op === "thread" && ["create", "send", "queue", "steer"].includes(action.request.kind));
+
 export function createHandlers(backend: Backend, host: HostServices): Handlers {
   /** What only a person does in Nimis, which ends sleep mode. Their messages and new threads do too (see Backend.userActive). */
   const byUser = <A extends unknown[], R>(run: (...args: A) => R) => (...args: A): R => {
@@ -235,7 +239,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     updateQueuedMessage: (id: string, patch: QueuedMessagePatch) => backend.updateQueuedMessage(id, patch),
     removeQueuedMessage: (id: string) => backend.removeQueuedMessage(id),
     reorderQueue: (threadId: string, ids: string[]) => backend.reorderQueue(threadId, ids),
-    sendQueuedMessage: byUser((id: string, how: QueueSend) => backend.sendQueuedMessage(id, how)),
+    sendQueuedMessage: (id: string, how: QueueSend) => backend.sendQueuedMessage(id, how),
     resumeQueue: (threadId: string) => backend.resumeQueue(threadId),
     interruptThread: (threadId: string) => backend.interruptThread(threadId),
     setPermissionMode: (threadId: string, mode: PermissionMode) => backend.setPermissionMode(threadId, mode),
@@ -352,7 +356,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     deleteSchedule: (id: string) => backend.deleteSchedule(id),
     runScheduleNow: (id: string) => backend.runScheduleNow(id),
 
-    respondDecision: byUser((response: import("@shared/workDecision").DecisionResponse) => backend.respondDecision(response)),
+    respondDecision: (response: import("@shared/workDecision").DecisionResponse) => backend.respondDecision(response),
     listPrAssignments: () => backend.listPrAssignments(),
     getSettings: () => backend.getSettings(),
     providerStatus: async (includeModels) => {
@@ -411,7 +415,10 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       if (typeof text !== "string" || typeof reading !== "string") throw new Error("Read aloud needs the text to speak.");
       return (await readAloudEngine(backend, host).speak(text, voice, reading)).toString("base64");
     },
-    desktop: (action: import("@shared/desktop").DesktopAction) => backend.desktops.ui(action),
+    desktop: (action: import("@shared/desktop").DesktopAction) => {
+      if (actsElsewhere(action)) backend.userActive();
+      return backend.desktops.ui(action);
+    },
     getRemoteAccess: () => (host.remote ?? noRemote()).state(),
     updateRemoteAccess: (patch: RemoteAccessPatch) => (host.remote ?? noRemote()).update(patch),
     startRemotePairing: () => (host.remote ?? noRemote()).startPairing(),

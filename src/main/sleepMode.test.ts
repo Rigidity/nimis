@@ -70,6 +70,13 @@ it("sends a sub-agent's question back to the agent that started it, and holds a 
   void t.ask(hidden.id, "AskUserQuestion", { input }).answered;
   expect(t.questions()).toEqual([]);
   expect(t.backend["hasPendingApproval"](hidden.id)).toBe(true);
+  // Also one that was already open when they went to bed.
+  await t.wakeUp();
+  await t.sleep();
+  expect(t.questions()).toEqual([]);
+  // One Nimis can't show isn't run without an answer.
+  void t.ask(id, "AskUserQuestion", { input: { questions: [] } }).answered;
+  expect(t.waiting()).toEqual(["AskUserQuestion"]);
   await t.backend.shutdown();
 });
 
@@ -219,6 +226,17 @@ it("asks again as soon as the user is back, however long linked computers take, 
   await t.backend.shutdown();
 });
 
+it("can still be ended by what the user does after a change that would have ended it fails", async () => {
+  const t = await setUp();
+  await t.sleep();
+  t.clock.now += 2 * HOUR;
+  await expect(t.backend.updateSettings({ sleepingSince: null, attentionMode: "nap" as never })).rejects.toThrow(/attention mode/);
+  expect(t.backend.getSettings().sleepingSince).toBe(BEDTIME);
+  t.backend.userActive();
+  await waitFor(() => t.backend.getSettings().sleepingSince === null, "sleep mode to end");
+  await t.backend.shutdown();
+});
+
 it("still rings a wake-up alarm, phone backup included, whatever mode its thread is in", async () => {
   const t = await setUp();
   const early = t.ask(await t.idle("hello", "plan"), "mcp__nimis__wake_user");
@@ -234,9 +252,17 @@ it("still rings a wake-up alarm, phone backup included, whatever mode its thread
   }
   expect(t.wake).toHaveBeenCalledTimes(3);
   expect(t.phone()).toEqual(Array(3).fill("Time to wake up. Open Nimis on your computer for details."));
+  // Codex leaves whatever it asks in Plan to the user, which for Claude means a rule or limit of theirs.
+  const plan = await t.idle("hello", "plan");
+  void t.ask(plan, "mcp__nimis__wake_user", { userOnly: true }).answered;
+  expect(t.waiting()).toEqual(["mcp__nimis__wake_user"]);
+  await t.backend.updateSettings({ providers: ["claude", "codex"] });
+  const codex = (await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "plan", provider: "codex" })).id;
+  expect(await t.ask(codex, "mcp__nimis__wake_user", { userOnly: true }).answered).toMatchObject({ allow: true });
+  void t.ask(codex, "Bash", { userOnly: true }).answered;
   // Not past the user's own rule about it.
   void t.ask(await t.idle(), "mcp__nimis__wake_user", { userOnly: "rule" }).answered;
-  expect(t.waiting()).toEqual(["mcp__nimis__wake_user"]);
+  expect(t.waiting()).toEqual(["mcp__nimis__wake_user", "Bash", "mcp__nimis__wake_user"]);
   await t.backend.shutdown();
 });
 
@@ -269,7 +295,23 @@ it("ends when the user is back: a message or answer after the first hour, or a s
   await ends(() => api.keepDashboardItems([] as never));
   await ends(() => api.askBackDashboardItem({ id: "gone", revision: 1, text: "Why?" } as never));
   await ends(() => api.startDashboardItem("gone"));
+  await ends(() => api.sendQueuedMessage("gone", "next" as never));
+  await ends(() => t.backend.respondDecision({ kind: "gone" } as never));
+  await ends(() => api.approveAssistantSettings("gone", "text"));
+  await ends(() => api.approveWorkerRole("gone", {} as never));
+  // In a linked computer's thread, from here.
+  const linked = { device: "gone", trustId: "gone", grant: "gone" };
+  for (const kind of ["create", "send", "queue", "steer"]) await ends(() => api.desktop({ op: "thread", ...linked, request: { kind } } as never));
+  await ends(() => api.desktop({ op: "human", ...linked, method: "resolveApproval", args: ["gone", true] }));
   await ends(() => api.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" }));
+  await t.sleep();
+  t.clock.now += 2 * HOUR;
+  // Reading isn't being up: a window left open does it all night.
+  const reading = [{ op: "human", ...linked, method: "getEvents", args: ["gone", null] }, { op: "thread", ...linked, request: { kind: "read", id: "gone", after: 0 } }] as const;
+  for (const action of reading) await expect((async () => api.desktop(action as never))()).rejects.toThrow();
+  await t.backend.updateSettings({ alertSound: true });
+  expect(asleep()).toBe(true);
+  await t.wakeUp();
   await t.sleep();
   t.backend.userActive(true);
   await waitFor(() => !asleep(), "the alarm to end it");
@@ -287,7 +329,7 @@ it("starts by this computer's clock, once, and takes only on or off", async () =
   await t.backend.shutdown();
 });
 
-it("opens no server form while the user sleeps", async () => {
+it("opens no server form while the user sleeps, and holds what a session says Claude's own check asks about", async () => {
   const elicit = vi.fn(async () => undefined);
   let hooks!: import("./runner").RunnerHooks;
   const { FakeRunner } = await import("../sandbox/fakeRunner");
@@ -295,7 +337,19 @@ it("opens no server form while the user sleeps", async () => {
   const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
   await waitFor(() => t.statusOf(id) === "idle", "idle");
   const form = { server: "s", message: "m", fields: [{ name: "token", label: "Token", type: "string", required: true, sensitive: true }] } as never;
+  // One an agent could answer stays open to it.
+  const early = new AbortController();
+  const open = hooks.elicit!({ server: "s", message: "m", fields: [{ name: "why", label: "Why", type: "string", required: true }] } as never, early.signal);
   await t.backend.updateSettings({ sleepingSince: 1 });
+  expect(Object.values(t.backend["approvals"].pendingFormIds()).flat()).toHaveLength(1);
+  early.abort();
+  await open;
+  // A session says when Claude's own check wants a person, and that waits.
+  const ask = (classified: boolean) => hooks.requestApproval("Bash", {}, randomUUID(), undefined, new AbortController().signal, undefined, null, false, classified);
+  expect(await ask(false)).toMatchObject({ allow: true });
+  void ask(true);
+  expect(t.backend.pendingApprovals().map((r) => r.toolName)).toEqual(["Bash"]);
+  elicit.mockClear();
   const controller = new AbortController();
   const reply = hooks.elicit!(form, controller.signal);
   controller.abort();

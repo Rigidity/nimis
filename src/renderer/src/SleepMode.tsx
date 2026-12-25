@@ -23,7 +23,6 @@ export const sleepSetter = (save: (patch: Partial<Settings>) => Promise<unknown>
 };
 
 const WHILE_ON = "Alerts wait, questions go to the dashboard and ordinary approvals in Auto threads are allowed without you.";
-const STILL_WAITS = "Safety checks, requests to leave the sandbox, your own ask rules, calls Claude keeps blocking, schedule changes and relaunches still wait for you.";
 
 /** What an alarm does tonight: the one thing that gets through, unless it's off. */
 export const alarmText = (settings: Pick<Settings, "wakeAlarms">): string =>
@@ -46,7 +45,7 @@ export function SleepButton({ settings, setSleep }: { settings: Settings; setSle
     >
       <div className="flex flex-col gap-2 text-xs">
         <p className="text-sm font-medium">{asleep ? `Asleep since ${sinceLabel(since)}` : "Going to sleep?"}</p>
-        <p className="text-muted-foreground">{WHILE_ON} {STILL_WAITS}</p>
+        <p className="text-muted-foreground">{WHILE_ON} Anything riskier still waits for you.</p>
         <p className={settings.wakeAlarms ? "text-muted-foreground" : TONE.warning.text}>{alarmText(settings)}</p>
         <Button size="sm" className="mt-1" onClick={() => { setOpen(false); void setSleep(!asleep); }}>
           {asleep ? <><Sun /> I'm awake</> : <><Moon /> Turn on sleep mode</>}
@@ -89,7 +88,7 @@ export function SleepSetting({ settings, setSleep }: { settings: Settings; setSl
       description={`${WHILE_ON} ${alarmText(settings)}`}
       details={
         <>
-          <p>{STILL_WAITS} So does everything in Plan mode, and what was already waiting when you turned this on.</p>
+          <p>Safety checks, requests to leave the sandbox, your own ask rules, calls Claude keeps blocking, schedule changes and relaunches still wait for you. So does everything in Plan mode, and what was already waiting when you turned this on.</p>
           <p>It ends when you turn it off, stop a wake-up alarm, or send a message or an answer more than an hour after turning it on. What was held then arrives as one catch-up.</p>
         </>
       }

@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { Settings, Thread, ThreadEvent } from "@shared/types";
 import { autoReadAllowed, rulesNow } from "@shared/attention";
-import { SleepBanner, SleepButton, SleepSetting } from "./SleepMode";
+import { SleepBanner, SleepButton, SleepSetting, sleepSetter } from "./SleepMode";
 import { Timeline } from "./Timeline";
 
 const settings = (patch: Partial<Settings> = {}) =>
@@ -24,6 +24,13 @@ it("shows when sleep mode is on, and warns when no alarm can get through", () =>
   expect(shown(SleepSetting)).toContain("Wake-up alarms still ring.");
   expect(shown(SleepSetting)).toContain('aria-checked="false"');
   expect(shown(SleepSetting, { sleepingSince: 1 })).toContain('aria-checked="true"');
+});
+
+it("saves sleep mode on and off", async () => {
+  const save = vi.fn(async (_patch: Partial<Settings>) => {});
+  await sleepSetter(save)(true);
+  await sleepSetter(save)(false);
+  expect(save.mock.calls).toEqual([[{ sleepingSince: expect.any(Number) }], [{ sleepingSince: null }]]);
 });
 
 it("marks a call sleep mode allowed, and says that's why", () => {

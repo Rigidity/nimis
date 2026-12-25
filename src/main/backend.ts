@@ -2449,6 +2449,16 @@ export class Backend {
   }
 
   async updateSettings(patch: Partial<Settings>, base?: Partial<Settings>): Promise<Settings> {
+    try {
+      return await this.saveSettings(patch, base);
+    } catch (err) {
+      // Still asleep, so what the user does next can end it.
+      if (patch.sleepingSince === null) this.woke = null;
+      throw err;
+    }
+  }
+
+  private async saveSettings(patch: Partial<Settings>, base?: Partial<Settings>): Promise<Settings> {
     if (patch.defaultPermissionMode !== undefined) patch = { ...patch, defaultPermissionMode: parsePermissionMode(patch.defaultPermissionMode) };
     const rotation = patch.assistantRotationPercent;
     if (rotation !== undefined && rotation !== null && !(Number.isInteger(rotation) && rotation >= 1 && rotation <= MAX_HANDOFF_PERCENT)) {
@@ -5246,6 +5256,7 @@ export class Backend {
   }
 
   respondDecision(response: DecisionResponse): void {
+    this.userActive();
     const stale = new Error(STALE_DECISION);
     if (response.kind !== "changes") throw stale;
     const text = response.text.trim();
@@ -6017,6 +6028,7 @@ export class Backend {
    * interrupts the turn (and whatever tool it's running) and sends it as soon as the turn has stopped.
    */
   async sendQueuedMessage(id: string, how: QueueSend): Promise<void> {
+    this.userActive();
     const item = this.mustQueued(id);
     if (this.handoffs.has(item.threadId)) throw new Error("Wait for the session switch to finish.");
     if (this.queueEditing.has(id)) throw new Error("Finish editing this message first.");
@@ -8780,6 +8792,7 @@ export class Backend {
     return this.approvals.request(...args);
   }
 
+  /** Whether a thread on a linked computer leads this one. A fork of such a thread is up to whoever made it. */
   private ledElsewhere(id: string): boolean {
     return !!this.store.getValue("pairedLead:" + id) || (!this.store.getThread(id)?.forkedFrom && this.desktops.inbound(id));
   }
@@ -9475,7 +9488,6 @@ export class Backend {
 
   private dashboardHost(): DashboardHost {
     return {
-      // A fork of such a thread is up to whoever made it.
       ledElsewhere: (id) => this.ledElsewhere(id),
       thread: (id) => this.mustThread(id),
       now: () => this.now(),

@@ -59,10 +59,8 @@ interface Origin {
   quiet?: true;
   /** Only GitHub updates led to it, so quiet hours hold it as this, also once a snooze ends during them. */
   updates?: QuietHold;
-  /** The user asked for it, so later turns neither replace it nor make it stale. */
+  /** The user asked for it, or sleep mode held it though it's urgent, so later turns neither replace it nor make it stale. */
   asked?: true;
-  /** Sleep mode held an urgent one, whose agent was told not to send it again. */
-  slept?: true;
 }
 
 interface Entry {
@@ -79,7 +77,7 @@ interface Batch {
 }
 
 /** A message that quiet hours or sleep mode held, or the user asked for: news of its own, whatever its thread has done since. */
-const ownNews = ({ origin }: Entry) => !!(origin.quiet || origin.asked || origin.slept) && !origin.stamp;
+const ownNews = ({ origin }: Entry) => !!(origin.quiet || origin.asked) && !origin.stamp;
 
 // Leave room for the count and stay below ntfy's 4 KiB message limit even for Unicode.
 function digest(entries: Entry[], summary?: string): Notification {
@@ -140,7 +138,7 @@ export class PhoneDigest {
     const slept = held === "sleep" && urgent;
     const origin = { thread, held, assistantId: source?.assistantId ?? null,
       stamp: source && !asked && (approval || result) ? attentionStamp(source, this.approvals()) : undefined,
-      turn: asked || slept ? undefined : this.store.lastInputSequence(thread), urgent, deferred, priority: n.priority ?? "default", ...(quiet && { quiet: true as const }), ...(updates && { updates }), ...(asked && { asked: true as const }), ...(slept && { slept: true as const }) };
+      turn: asked || slept ? undefined : this.store.lastInputSequence(thread), urgent, deferred, priority: n.priority ?? "default", ...(quiet && { quiet: true as const }), ...(updates && { updates }), ...((asked || slept) && { asked: true as const }) };
     const line = n.title ? `${n.title} — ${n.message}` : n.message;
     // A previous settings refresh may have failed during a topic change.
     const batch: Batch = this.batch?.topic === ntfyTopic ? this.batch : { topic: ntfyTopic, entries: [], attempts: 0, retryAt: 0 };
