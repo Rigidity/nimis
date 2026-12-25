@@ -189,6 +189,17 @@ it.each(["there", "deleted"])("starts one from a hidden thread hidden, with that
   expect(t.store.isHiddenFromComputers((await t.backend.dashboard.start(itemId)).id)).toBe(true);
 });
 
+it("starts a visible thread's suggestion hidden only while some thread is, as its title says what was suggested", async () => {
+  const t = await setUp();
+  const begin = async (title: string) => {
+    const { itemId } = await t.call(t.worker, "suggest_work", { ...idea, title, project: t.project.id });
+    return t.store.isHiddenFromComputers((await t.backend.dashboard.start(itemId)).id);
+  };
+  expect(await begin("Before")).toBe(false);
+  t.backend.setHideFromComputers(t.lead, true);
+  expect(await begin("After")).toBe(true);
+});
+
 it("doesn't let one thread reword another's suggestion, which would carry its text under the other's name", async () => {
   const t = await setUp();
   await t.call(t.lead, "suggest_work", { ...idea, project: t.project.id });
