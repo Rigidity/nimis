@@ -105,7 +105,9 @@ describe("resuming after a restart", () => {
   });
 
   it("can be stopped while it waits, and doesn't hold up a quit", async () => {
-    const t = await start([{ id: "a" }, { id: "b" }, { id: "c" }], { resumeGapMs: 60_000 });
+    const t = await start([{ id: "a" }, { id: "b" }, { id: "c" }], { resumeGapMs: 60_000 }, (store) => {
+      for (const id of ["a", "b", "c"]) store.enqueue({ id: `q-${id}`, threadId: id, text: "next", attachments: [], createdAt: 0 });
+    });
     const resuming = t.backend.resumeInterrupted();
     await waitFor(() => t.started().length === 1, "the first resume");
     const [stopped, left] = ["a", "b", "c"].filter((id) => !t.started().includes(id));
@@ -123,7 +125,7 @@ describe("resuming after a restart", () => {
   });
 
   it("leaves the same gap after every thread", async () => {
-    const t = await start([{ id: "a" }, { id: "b" }, { id: "c" }], { resumeGapMs: 1_000 });
+    const t = await start([{ id: "a" }, { id: "b" }, { id: "c" }], { resumeGapMs: 3_000 });
     void t.backend.resumeInterrupted();
     await waitFor(() => t.started().length === 2, "the second resume");
     await new Promise((r) => setTimeout(r, 300));
@@ -132,7 +134,7 @@ describe("resuming after a restart", () => {
 
   it("waits while the processors are busy", async () => {
     let total = 0;
-    const t = await start([{ id: "a" }, { id: "b" }], { resumeGapMs: 1_100, cpuTimes: () => ({ idle: 0, total: (total += 100) }) });
+    const t = await start([{ id: "a" }, { id: "b" }], { resumeGapMs: 2_000, cpuTimes: () => ({ idle: 0, total: (total += 100) }) });
     void t.backend.resumeInterrupted();
     await waitFor(() => t.started().length === 1, "the first resume");
     await waitFor(() => ["a", "b"].some((id) => t.wait(id) === "busy"), "the reason");
@@ -164,6 +166,36 @@ describe("resuming after a restart", () => {
     await t.backend.sendQueuedMessage("one", "now");
     expect(t.wait("a")).toBeUndefined();
     await waitFor(() => t.backend.getQueue("a").items.length === 0, "the rest of the queue");
+  });
+
+  it("counts a worktree setup", async () => {
+    const t = await start([{ id: "a", status: "creating", workspace: "worktree" }, { id: "b", status: "creating", workspace: "worktree" }], { resumeGapMs: 60_000 });
+    void t.backend.resumeInterrupted();
+    await waitFor(() => ["a", "b"].filter((id) => t.wait(id) === undefined).length === 1, "the first setup");
+    await new Promise((r) => setTimeout(r, 200));
+    expect(["a", "b"].filter((id) => t.wait(id) === "turn")).toHaveLength(1);
+  });
+
+  it("still paces the rest after a thread that jumped the line had nothing to send", async () => {
+    const t = await start([{ id: "lead", assistant: true }, { id: "idle", status: "idle", parentId: "lead" }, { id: "c", parentId: "lead" }], { resumeGapMs: 60_000 },
+      (store) => store.enqueue({ id: "q", threadId: "idle", text: "first", attachments: [], createdAt: 0 }));
+    void t.backend.resumeInterrupted();
+    await waitFor(() => t.started().length === 1, "the first resume");
+    // Its first message is open in an editor, so nothing in its queue can go.
+    t.backend.updateQueuedMessage("q", { editing: true, editor: "window" });
+    t.backend.sendUserMessage("idle", "second");
+    await new Promise((r) => setTimeout(r, 200));
+    expect(t.started()).toEqual(["lead"]);
+    expect(t.wait("c")).toBe("turn");
+  });
+
+  it("doesn't say a snoozed thread waits its turn", async () => {
+    const t = await start([{ id: "a" }, { id: "snoozed", status: "idle", snoozedUntil: Date.now() + 3_600_000 }], { resumeGapMs: 60_000 },
+      (store) => store.enqueue({ id: "q", threadId: "snoozed", text: "later", attachments: [], createdAt: 0, origin: { waitForWake: true } }));
+    expect(t.wait("snoozed")).toBeUndefined();
+    void t.backend.resumeInterrupted();
+    await waitFor(() => t.started().length === 1, "the first resume");
+    expect(t.wait("snoozed")).toBeUndefined();
   });
 
   it("doesn't wait after a queue that had nothing to send", async () => {
@@ -212,6 +244,17 @@ describe("after Nimis stopped unexpectedly", () => {
     // Each goes on with a message.
     t.backend.sendUserMessage("a", "carry on");
     await waitFor(() => t.started().length === 1, "the message's turn");
+    // Threads call the user over again from here on.
+    await waitFor(() => t.events.some((e) => e.type === "thread-attention" && e.threadId === "a" && !e.recap), "its alert", 15_000);
+  });
+
+  it("doesn't tell the user to write to a thread whose earlier session may still run", async () => {
+    const processSystem = Object.assign(new FakeProcesses([]), { list: () => Promise.reject(new Error("no ps")) });
+    const t = await start([{ id: "a" }], { crashed: true, before: [30], processSystem },
+      (store) => store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "a", provider: "claude" }]));
+    await t.backend.resumeInterrupted();
+    expect([t.started(), t.statusOf("a")]).toEqual([[], "idle"]);
+    expect(t.last("a")).toContain("Check for it before sending a message");
   });
 
   it("doesn't count a quit that left sessions behind", async () => {

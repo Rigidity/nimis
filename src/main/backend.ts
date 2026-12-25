@@ -1811,6 +1811,8 @@ export class Backend {
     const { crashed: leftSessions, stopped, uncleared } = await this.leftovers;
     this.stillRunning = stopped;
     if (this.quitting) return;
+    // Paused queues aren't waiting for their turn: Resume can release them at any time.
+    for (const id of this.queuePaused.keys()) this.startupQueues.delete(id);
     const crashed = leftSessions && !this.quitBefore;
     if (crashed && stoppedAgain(this.store, this.now())) {
       this.leaveCutOff(uncleared);
@@ -1824,8 +1826,6 @@ export class Backend {
       this.abandonResume(threadId, `${this.quitNote(threadId)} ${UNCLEARED_NOTE}`, false);
     }
     this.store.setSetting(RELAUNCH_KEY, null);
-    // Paused queues aren't waiting for their turn: Resume can release them at any time.
-    for (const id of this.queuePaused.keys()) this.startupQueues.delete(id);
     await this.resumeInTurn(crashed);
     if (!this.quitting) this.dashboard.redeliver();
   }
@@ -1833,7 +1833,7 @@ export class Backend {
   /** Whether the thread's cut-off turn or setup, or its queue, hasn't been picked up yet since the start. */
   private awaitsResume(id: string): boolean {
     return id !== this.resumingNow && (this.resumes.has(id) || this.setupResumes.has(id)
-      || (this.startupQueues.has(id) && (this.store.listQueue(id).length > 0 || this.watchDelivery.holdsFor(id))));
+      || (this.startupQueues.has(id) && !this.queuePaused.has(id) && (this.store.listQueue(id).length > 0 || this.watchDelivery.holdsFor(id))));
   }
 
   /** The threads still to be picked up, setups and turns alike: those the user wrote to, then the assistants, then those the user started, then the rest. In sidebar order within each. */
@@ -1859,7 +1859,7 @@ export class Backend {
       return this.quitting || !next || this.resumeSoon.has(next);
     };
     for (let started = false; ; ) {
-      // What didn't start anything takes nothing to wait for.
+      // Until something started there's nothing to wait for.
       if (started) await pace.next(ready);
       const [threadId] = this.toResume();
       if (this.quitting || !threadId) break;
@@ -1868,15 +1868,15 @@ export class Backend {
       await this.pickUp(threadId);
       this.resumingNow = null;
       const status = this.store.getThread(threadId)?.status;
-      started = status !== undefined && (isBusy(status) || isSettingUp(status));
-      if (started) pace.resumed();
+      if (status === undefined || !(isBusy(status) || isSettingUp(status))) continue;
+      started = true;
+      pace.resumed();
     }
     this.resumePace = null;
   }
 
   /** After a second unexpected stop within an hour, leaves everything that was cut off for the user, and says so once. `uncleared`: those whose earlier session may still be running. */
   private leaveCutOff(uncleared: ReadonlySet<string>): void {
-    for (const id of this.queuePaused.keys()) this.startupQueues.delete(id);
     const left: string[] = [];
     this.leavingCutOff = true;
     try {
