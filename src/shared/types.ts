@@ -746,7 +746,7 @@ export type ThreadEvent =
    * timeline may summarize it. Unset on history from before it was recorded.
    * `fromUpdates`: only updates from GitHub led to it, however indirectly (see Backend.fromUpdates).
    */
-  | { kind: "user"; text: string; plainNames?: number[]; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; requeued?: true; fromUser?: true; sentAt?: number; directEdit?: true; delegatedBy?: string; scheduled?: ScheduledInput; fromNimis?: true; fromUpdates?: true }
+  | { kind: "user"; text: string; plainNames?: number[]; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; requeued?: true; fromUser?: true; sentAt?: number; directEdit?: true; delegatedBy?: string; scheduled?: ScheduledInput; fromNimis?: true; fromUpdates?: true; dashboardAnswers?: import("./dashboard").DashboardReply[] }
   /** The session started (or resumed): its id, to resume it later, and the model it reported. */
   | { kind: "session"; sessionId: string; model: string | null; toolsRefreshed?: boolean }
   /**
@@ -774,6 +774,8 @@ export type ThreadEvent =
    */
   | {
       kind: "turn-end";
+      /** The turn never began, so the agent hasn't seen what it `answers`. */
+      unstarted?: true;
       codexTurnId?: string;
       commandsUnverified?: true;
       ok: boolean;
@@ -974,7 +976,8 @@ export interface ApprovalRequest {
  */
 export interface QueuedMessage {
   fromUser?: boolean;
-  origin?: { plainNames?: number[] };
+  /** `dashboard`: the user's answers from the dashboard it carries. */
+  origin?: { plainNames?: number[]; dashboard?: import("./dashboard").DashboardReply[] };
   id: string;
   threadId: string;
   /** Can be empty when it has attachments. */

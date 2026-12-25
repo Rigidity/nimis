@@ -1305,10 +1305,10 @@ const LINKED = [
 ] as const satisfies readonly NimisToolName[];
 /**
  * Tools thisDesktopOnly can't cover, each with its reason. The device change_theme takes is a paired phone
- * or browser. The other two name threads in other arguments and refuse a linked desktop's as unknown. A new
+ * or browser. The others name threads in other arguments and refuse a linked desktop's as unknown. A new
  * tool belongs here only if it takes no linked desktop's thread as `threadId`, and must refuse one clearly itself.
  */
-const EXEMPT = ["change_theme", "wake_user", "propose_assistant_settings"] as const satisfies readonly NimisToolName[];
+const EXEMPT = ["ask_user", "change_theme", "wake_user", "propose_assistant_settings"] as const satisfies readonly NimisToolName[];
 
 it("has every tool that names a thread or device support linked desktops or refuse them", async () => {
   const { a, sessions } = await setup();
@@ -1330,6 +1330,22 @@ it("has every tool that names a thread or device support linked desktops or refu
     expect(Object.keys(tools.find(t => t.name === name)!.shape), name).toContain("threadId");
   }
 });
+
+for (const path of ["server", "direct"] as const)
+  it.each(["ordinary", "assistant"] as const)(`${path}: keeps a %s lead's dashboard to this desktop`, async role => {
+    const { a, b, call, sides: [local, paired] } = await pairedFixture(role, path);
+    const ask = (threadId: string) => call("ask_user", {
+      question: "Which list comes first?", context: "There are two.", recommended: "Bookings", why: "It's used most.", userRequested: true,
+      options: [{ label: "Bookings", consequence: "Receipts are below." }, { label: "Receipts", consequence: "Bookings are below." }],
+      decidedForNow: { costNow: "One turn", until: "never", reliedOnBy: [{ label: "The menu", threadId }] },
+    });
+    const device = a.backend.desktops.pairedTarget(paired.idle)!.device;
+    expect((await ask(paired.idle)).text).toContain(`that thread is on ${device}, and the dashboard covers only threads on this computer`);
+    expect((await ask(local.idle)).text).toContain("your choice for now");
+    // Its workers there have dashboards of their own.
+    b.store.dashboard.add({ body: { kind: "question" } as never, ...b.backend.dashboard.about(b.backend.getThread(paired.idle)!) }, 1);
+    expect((JSON.parse((await call("list_dashboard", { scope: "all" })).text) as { items: unknown[] }).items).toHaveLength(1);
+  });
 
 for (const path of ["server", "direct"] as const)
   it.each(["ordinary", "assistant"] as const)(`${path}: refuses a %s lead's tools that work only on this desktop for a paired thread`, async role => {

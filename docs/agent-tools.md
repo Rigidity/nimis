@@ -99,6 +99,7 @@ The other requests in the table ignore this setting.
 | [Beads tasks](beads.md) | `list_beads`, `show_bead`, `link_bead`, `change_bead` | Offered only where the project's Beads access allows |
 | [Add to the dashboard](dashboard.md) | `mark_ready`, `share_outcome`, `suggest_work` | Notes on its own and its workers' PRs, and its results. Up to five suggestions at once. This computer only |
 | Reach you | `notify_user`, [`wake_user`](assistant.md#wake-up-alarms) | Needs phone notifications or wake-up alarms set up |
+| [Ask on your dashboard](#asking-on-your-dashboard) | `ask_user`, `list_dashboard`, `close_item` | Its own items, and closing those of threads it coordinates. This computer only |
 | Hold GitHub updates | `quiet_updates` | Outside Bypass, asks you, unless you asked for it |
 | [Settings and themes](#settings-and-themes) | `change_settings`, `get_themes`, `change_theme` | Changes: when you ask |
 | [Propose assistant changes and worker roles](assistant.md#proposals) | `propose_assistant_settings`, `propose_worker_role` | Outside Bypass, you review them first |
@@ -218,6 +219,24 @@ Each linked computer keeps its own settings and themes, so these tools change on
 **Settling** archives a thread. An agent can't settle one with work pending, an open PR or an active schedule, unless you ask it to settle another thread. Even then, running work has to be stopped first. PRs, issues and schedules stay as they are.
 
 `complete_worker` is for a worker's finished assignment that the lead has reviewed. Nimis checks it again after the lead's report, then settles the worker if nothing is left.
+
+## Asking on your dashboard
+
+Agents can ask you something without stopping. `ask_user` puts a question on your dashboard with two to four choices, what each means for you, and the one they recommend. It returns at once, and the agent gets on with whatever doesn't depend on your answer. What does depend on it waits for as long as you need. No answer never counts as a yes.
+
+With `decidedForNow`, an agent records a choice it made itself and carries on with it, saying what changing it costs now and later. You can keep it, or change it and have the work redone.
+
+Threads you start yourself stop and ask as usual, unless you tell the agent to put something on the dashboard. Your assistant, and threads that agents start, use the dashboard.
+
+- **Your answer reaches the agent as a message**, with your words marked as yours. If the agent is working, it gets it during the turn when its provider allows, or next in its queue. If its thread is gone, the thread that coordinates it gets the answer. If there's none, you can start a new thread with it.
+- **An answer isn't permission.** It approves no tool or permission request, and lifts no pause, usage limit or snooze on other work.
+- **Agents can't answer for you.** With `close_item`, an agent can withdraw its question, close a choice it has redone as you asked, or record what you told it in chat. For that it has to quote whole sentences from your own messages, and you can bring the question back.
+- **A thread with an unanswered question isn't finished.** It doesn't settle by itself, and other agents can't settle it unless you ask. Choices made for now don't hold it. One leaves your dashboard a week after its PR merges or closes or, if it has no PR, after its thread is settled.
+- **Limits.** A thread can have three questions and three choices made for now open at once. An assistant can have twelve of each.
+
+`ask_user` and `close_item` don't ask for permission first, because they only save text in Nimis and send messages between your threads. They still ask from a subagent, in Plan mode, and when a rule of yours or a safety check says so. In Plan mode, `ask_user` can only update a question that's already on the dashboard, such as to reply when you ask something back. The agent asks you anything new directly.
+
+The dashboard covers threads on this computer. Agents can't ask through it for threads on [linked computers](linked-devices.md), which have dashboards of their own. While any thread is hidden from them, a thread you start with an answer is hidden too, because its title says what was asked.
 
 ## The browser
 

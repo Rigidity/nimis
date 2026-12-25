@@ -34,7 +34,7 @@ export function passingHead(status: PrStatus): string | undefined {
 export const ROUTINE_PR_REPLY = "PR_FOLLOWING";
 // @endprompt
 export function routinePrReply(news: WatchNews): boolean {
-  return news.kind === "finished" && !news.settled && news.lastReply?.trim() === ROUTINE_PR_REPLY;
+  return news.kind === "finished" && !news.settled && !news.asked && news.lastReply?.trim() === ROUTINE_PR_REPLY;
 }
 
 /** What following up on PRs needs from the rest of the backend. */

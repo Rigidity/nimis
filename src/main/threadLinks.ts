@@ -43,10 +43,12 @@ export interface ThreadLinksHost {
   refreshLinks(threadId: string): Promise<void>;
   /** The thread took on new work, which it may be about now. */
   scopeChanged(id: string): void;
+  /** A link was saved as GitHub, the user or an agent has it now. */
+  sawLink(link: ThreadLink): void;
+  /** The thread now implements a PR that it didn't before. */
+  tookOn(link: ThreadLink): void;
   /** A PR the thread implements was seen being merged or closed. */
   prDone(id: string): void;
-  /** A link was added or changed, a PR's state included. */
-  sawLink(link: ThreadLink): void;
   appendEvent(id: string, event: ThreadEvent): void;
   emit(event: BackendEvent): void;
   /** Tells the windows the thread changed. */
@@ -213,6 +215,7 @@ export class ThreadLinks {
         if (record.kind === "github-pr" && record.role === "implementing" &&
             (existing?.kind !== "github-pr" || existing.dismissed || existing.role !== "implementing")) {
           this.store.inheritConflictHold(threadId, record.ref);
+          this.host.tookOn(publicLink(record));
         }
         if (record.role !== "implementing" && this.followUps.get(threadId)?.linkId === record.id) this.followUps.removePrRoute(threadId);
         changed = true;

@@ -93,6 +93,9 @@ export interface FakeRunnerOptions {
  *              `mcp__nimis__send_message`), each needing approval in Auto
  * - "recordpr <pr> [rounds] [fixes <pr>]"  reports a PR's review rounds and the PR it fixes
  *              (`mcp__nimis__record_pr_outcome`)
+ * - "askuser" or "decidefornow"  puts a question on the dashboard and carries on, or a choice it made
+ *              for now (`mcp__nimis__ask_user`). It answers what you ask back there, and closes a choice
+ *              you change as done (`mcp__nimis__close_item`)
  * - "markready <pr>" or "notready <pr>"  adds a note about a PR to the dashboard, or says it isn't
  *              ready (`mcp__nimis__mark_ready`)
  * - "suggest <title>"  suggests that work in the thread's project (`mcp__nimis__suggest_work`)
@@ -830,6 +833,32 @@ export class FakeRunner implements AgentRunner {
         await callTool(id, `mcp__nimis__${name}`, input, async () => {
           const result = await this.hooks.nimis.call(name, input);
           reply = result.content[0].text;
+          return result;
+        });
+        await wait(300);
+        this.assistant([{ type: "text", text: reply }]);
+      } else if (/\b(askuser|decidefornow)\b/.test(lower) || (isNimisNote(incoming) && /ask_user with this itemId|as: done/.test(incoming))) {
+        steps++;
+        const asks = {
+          question: "Should guests still see a booking after they cancel it?",
+          context: "The cancellation email links to the booking page, so the page has to show something.",
+          options: [
+            { label: "Keep it, marked Cancelled", consequence: "Guests can look up old bookings. Their list gets longer." },
+            { label: "Hide it after 30 days", consequence: "The list stays short. The email link stops working after a month." },
+          ],
+          recommended: "Keep it, marked Cancelled", why: "The link keeps working, and it's how the receipts page already behaves.",
+        };
+        const [, itemId] = /\(item ([\w-]+)\)/.exec(incoming) ?? [];
+        const [name, input] = incoming.includes("as: done") ? ["close_item", { itemId, as: "done", note: "Changed it. Nothing was left to undo." }] as const
+          : ["ask_user", { ...asks, ...(lower.includes("decidefornow")
+            ? { userRequested: true, decidedForNow: { costNow: "One short turn", costLater: "Moving bookings that were already hidden", until: "merge" } }
+            : { userRequested: true, held: "The cancellation email", carryingOn: "The receipts page" }), ...(itemId && { itemId, reply: "For as long as the guest has an account." }) }] as const;
+        const id = `toolu_${randomUUID().slice(0, 8)}`;
+        this.assistant([{ type: "tool_use", id, name: `mcp__nimis__${name}`, input }]);
+        let reply = "Not recorded.";
+        await callTool(id, `mcp__nimis__${name}`, input, async () => {
+          const result = await this.hooks.nimis.call(name, input, { toolUseId: id });
+          reply = result.isError ? result.content[0].text : JSON.parse(result.content[0].text).note;
           return result;
         });
         await wait(300);

@@ -326,7 +326,7 @@ export function liveClaudeEvents(ours: (uuid: string) => boolean = () => true) {
       if (!dropped.length || open.size || working) return [];
       const answers = dropped;
       dropped = [];
-      return [{ type: "record", event: { kind: "turn-end", ok: false, failure: "Interrupted.", durationMs: 0, turns: 0, sessionCostUsd: null, answers } }];
+      return [{ type: "record", event: { kind: "turn-end", ok: false, unstarted: true, failure: "Interrupted.", durationMs: 0, turns: 0, sessionCostUsd: null, answers } }];
     }
     const events = claudeEvents(message);
     if (!isObj(message) || id(message.parent_tool_use_id)) return events;

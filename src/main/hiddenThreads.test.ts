@@ -273,6 +273,103 @@ it("keeps what a hidden thread's PRs took out of usage and reports in visible th
   await check();
 });
 
+it("keeps the dashboard's calls and answers in visible threads out of linked desktops while a thread is hidden", async () => {
+  const { b, x, ask, start, idle } = await linked();
+  const visible = await start("hello", "Visible work");
+  await idle(visible);
+  const question = "Should the heron list stay?";
+  const append = (event: StoredEvent["event"]) => b.store.appendEvent(visible, event);
+  const dashboardAnswers = [{ answerId: "a", itemId: "i", kind: "answer" as const, question, answer: "Yes, the heron one" }];
+  append({ kind: "reply", blocks: [{ type: "tool", id: "asked", name: "mcp__nimis__ask_user", input: { question } }, { type: "tool", id: "listed", name: "mcp__nimis__list_dashboard", input: {} },
+    { type: "tool", id: "closed", name: "mcp__nimis__close_item", input: { itemId: "i", as: "answered-in-chat", note: "Keep the heron" } }] });
+  append({ kind: "tool-results", results: [{ toolId: "asked", text: "Recorded heron", isError: false }, { toolId: "listed", text: "A heron list", isError: false }, { toolId: "closed", text: "Closed heron", isError: false }] });
+  append({ kind: "user", text: `From Nimis: the user replied from the dashboard.\n\nQuestion: ${question}`, dashboardAnswers });
+  b.store.enqueue({ id: "queued", threadId: visible, text: `From Nimis: the user replied from the dashboard.\n\n${question} again`, attachments: [], createdAt: 1, fromUser: false, origin: { dashboard: dashboardAnswers } });
+  // One the user edited there doesn't say what it is any more.
+  b.store.enqueue({ id: "edited", threadId: visible, text: "Keep the edited heron", attachments: [], createdAt: 2, fromUser: false, origin: { dashboard: dashboardAnswers } });
+  // Other tools quote both, as get_thread really shows them.
+  const { hooks } = b.runners[0] as unknown as { hooks: RunnerHooks };
+  const quote = async (id: string) => {
+    const { content: [{ text }] } = await nimisMcp(b.backend, visible).call("get_thread", { threadId: visible });
+    append({ kind: "reply", blocks: [{ type: "tool", id, name: "mcp__nimis__get_thread", input: {} }] });
+    append({ kind: "tool-results", results: [{ toolId: id, text: text!, isError: false }] });
+    return text;
+  };
+  expect(await quote("answered")).toContain(`Question: ${question}`);
+  for (let i = 0; i < 12; i++) append({ kind: "reply", blocks: [{ type: "text", text: "Working." }] });
+  void hooks.requestApproval("mcp__nimis__ask_user", { question: "May the heron wait?" }, "waiting", undefined, new AbortController().signal, "helper");
+  await waitFor(() => b.backend.pendingApprovals().length === 1, "the call's approval");
+  expect(await quote("asking")).toContain("May the heron wait?");
+  // An edited answer that was sent, and an update about a thread that asks.
+  append({ kind: "user", text: "Keep the sent heron", directEdit: true, dashboardAnswers });
+  expect(await quote("sent")).toContain("Keep the sent heron");
+  for (let i = 0; i < 12; i++) append({ kind: "reply", blocks: [{ type: "text", text: "Working." }] });
+  append({ kind: "user", text: `From Nimis: Updates\n- "Worker" finished. It waits for the user's answer on the dashboard: "May a heron nest?" (item i).`, fromNimis: true });
+  expect(await quote("update")).toContain("May a heron nest?");
+  const shown = async () => {
+    await x.poll();
+    return JSON.stringify(await ask({ kind: "read", id: visible, after: 0 }));
+  };
+  const before = await shown();
+  for (const part of ["Recorded heron", "A heron list", "Keep the heron", "Closed heron", "Keep the edited heron", "May the heron wait?", `Question: ${question}`, `${question} again`]) expect(before).toContain(part);
+  // Linked desktops have no dashboard, so they're never given the answers' parts.
+  expect(before).not.toContain("dashboardAnswers");
+  const secret = await start("hello", TITLE, undefined, { hideFromComputers: true });
+  await idle(secret);
+  expect(await shown()).not.toContain("heron");
+  expect(await shown()).toContain("The text isn't shown on linked computers while a thread is hidden.");
+  await b.backend.deleteThread(secret, false);
+  expect(await shown()).not.toContain("heron");
+});
+
+it("keeps what Nimis writes about the dashboard in visible threads out of linked desktops too", async () => {
+  const { b, x, ask, start, idle, wire } = await linked();
+  const [lead, relies] = [await start("hello", "Lead"), await start("hello", "Relies")];
+  await Promise.all([idle(lead), idle(relies)]);
+  const secret = await start("hello", TITLE, undefined, { hideFromComputers: true });
+  await idle(secret);
+  const body = {
+    kind: "question" as const, question: "Should the heron list stay?", context: "The heron plan.", options: ["Keep heron", "Hide heron"].map((label) => ({ label, consequence: "" })),
+    recommended: "Keep heron", why: "Herons.", held: "Heron work", carryingOn: null, decided: null,
+  };
+  const decided = { ...body, held: null, decided: { costNow: "x", costLater: null, until: "never" as const, reached: null, step: null, reliedOnBy: [{ label: "Heron nest", threadId: relies }], instructed: false } };
+  const add = (threadId: string, what: typeof body | typeof decided) => b.store.dashboard.add({ body: what, ...b.backend.dashboard.about(b.thread(threadId)!) }, Date.now()).id;
+  // A lead hears that its worker waits.
+  const { id: worker } = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "slow", title: "Worker", permissionMode: "auto" }, lead, ["finished"]);
+  add(worker, body);
+  await waitFor(() => b.backend.getEvents(lead).some((e) => e.event.kind === "user" && e.event.text.includes("heron")), "the news");
+  await idle(lead);
+  // A thread is started for a hidden one that's gone, and another hears that its choice changed.
+  const item = add(secret, decided);
+  await b.backend.deleteThread(secret, false);
+  b.backend.dashboard.answer({ id: item, revision: 1, choice: "Hide heron" });
+  const started = await b.backend.dashboard.start(item);
+  await Promise.all([idle(started.id), idle(relies)]);
+  expect(b.backend.getEvents(relies).some((e) => e.event.kind === "user" && e.event.text.includes("Heron nest"))).toBe(true);
+  // Even one that wasn't about it: its title would say what was asked.
+  const unrelated = await start("hello", "Gone");
+  await idle(unrelated);
+  const other = add(unrelated, body);
+  await b.backend.deleteThread(unrelated, false);
+  b.backend.dashboard.answer({ id: other, revision: 1, choice: "Hide heron" });
+  const { id: titled } = await b.backend.dashboard.start(other);
+  await idle(titled);
+  // One the user took back.
+  const chat = add(relies, body);
+  b.store.dashboard.setDelivery([b.store.dashboard.answer(chat, 1, { kind: "chat", choice: null, note: "heron", device: null, client: null }, 1).item.answer!.id], "sent");
+  b.backend.dashboard.reopen(chat);
+  await idle(relies);
+  wire.length = 0;
+  await x.poll();
+  // Not the replies, where the fake agent repeats all it's told: those are the visible threads' own words.
+  const told: string[] = [];
+  for (const id of [lead, relies, worker]) told.push(...(await ask({ kind: "read", id, after: 0 })).events!.flatMap(({ event }) => event.kind === "user" ? [event.text, JSON.stringify(event.watchUpdates ?? [])] : []));
+  for (const id of [started.id, titled]) expect(await ask({ kind: "read", id, after: 0 })).toEqual({ missingThread: true });
+  expect(told.join()).toContain("It waits for the user's answer on the dashboard.");
+  expect(told.filter((text) => text.startsWith("From Nimis: this is about the user's dashboard."))).toHaveLength(2);
+  expect(told.join()).not.toMatch(/heron/i);
+});
+
 it("takes a thread off a linked desktop when hidden, ends its watches and brings it back when shown", async () => {
   const { a, b, x, y, tool, ask, start, idle, lead } = await linked();
   const id = await start("hello", TITLE);

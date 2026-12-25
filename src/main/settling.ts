@@ -23,6 +23,8 @@ export interface SettlingHost {
   activeWork(thread: Thread, self?: boolean): boolean;
   /** Whether the thread is in a turn, waits for an approval or has background tasks. Unlike activeWork, no more than that. */
   atWork(thread: Thread): boolean;
+  /** How many questions the thread has on the dashboard that wait for the user. */
+  asksUser(id: string): number;
   /** Whether the thread just stopped working and hasn't been checked for attention yet. */
   justStopped(id: string): boolean;
   /** Whether the thread's last turn was stopped or cut off. */
@@ -145,6 +147,11 @@ export class Settling {
     return true;
   }
 
+  /** The user answered the thread's question, or wrote to it with one open: it isn't done yet, though it still settles for its merged PRs once it is. */
+  answered(threadId: string): void {
+    this.afterTurn.delete(threadId);
+  }
+
   /** Forgets that the thread was to settle for its merged PRs, now or once it wakes. */
   clear(threadId: string): void {
     // Quitting ends every session, but the turns it cuts off can be resumed at the next start.
@@ -169,7 +176,11 @@ export class Settling {
 
   /** Whether the thread has work running, or work it still waits for. `self`: its own turn asks, so that doesn't count. */
   pendingWork(thread: Thread, self = false): boolean {
-    return this.host.activeWork(thread, self) || this.outstanding(thread);
+    return this.host.activeWork(thread, self) || this.host.asksUser(thread.id) > 0 || this.outstanding(thread);
+  }
+
+  private asking(threadId: string): string {
+    return this.host.asksUser(threadId) ? " A question waits for the user on the dashboard." : "";
   }
 
   /** Settles a thread, logging a failure rather than rejecting. */
@@ -188,7 +199,7 @@ export class Settling {
     if (thread.assistant) throw new Error("The assistant doesn't settle: it's there for good.");
     if (isSettingUp(thread.status)) throw new Error("This thread is still being set up.");
     if (this.host.deleting(threadId)) throw new Error("This thread is being deleted.");
-    if (fromThread && !userRequested && this.pendingWork(thread)) throw new Error("Pending work. Finish it, pass userRequested if the user asked you to settle it, or let the user settle this thread in Nimis.");
+    if (fromThread && !userRequested && this.pendingWork(thread)) throw new Error(`Pending work.${this.asking(threadId)} Finish it, pass userRequested if the user asked you to settle it, or let the user settle this thread in Nimis.`);
     this.host.ending(thread, fromThread);
     this.clear(threadId);
     this.host.cutOffResume(threadId);
@@ -224,7 +235,8 @@ export class Settling {
     const schedules = this.host.schedules().filter(s => s.threadId === id || s.creatorId === id);
     if (schedules.some(s => s.launching)) throw new Error("A schedule is starting work for it. Try again once that run has started.");
 
-    const cleared: string[] = [];
+    const asks = this.host.asksUser(id);
+    const cleared: string[] = asks ? [`${asks === 1 ? "Its question was" : `Its ${asks} questions were`} taken off the dashboard. The user can bring ${asks === 1 ? "it" : "them"} back.`] : [];
     const left: string[] = [];
     // Every line about another thread names its id, which DesktopView goes by.
     const named = (other: string) => `${this.store.getThread(other)?.title || "Thread"} (${other})`;
@@ -278,7 +290,7 @@ export class Settling {
   settleWhenTurnEnds(threadId: string): Promise<void> {
     const thread = this.host.thread(threadId);
     if (thread.assistant) return this.settle(threadId);
-    if (this.pendingWork(thread, true)) return Promise.reject(new Error("Pending work. Finish it or let the user settle this thread in Nimis."));
+    if (this.pendingWork(thread, true)) return Promise.reject(new Error(`Pending work.${this.asking(threadId)} Finish it or let the user settle this thread in Nimis.`));
     if (!isBusy(thread.status) || !this.host.hasRunner(threadId)) return this.settle(threadId);
     this.afterTurn.add(threadId);
     return Promise.resolve();
@@ -338,6 +350,8 @@ export class Settling {
       this.save();
       return;
     }
+    // Cleanup could delete it before the user answers. It's looked at again once they have.
+    if (this.host.asksUser(threadId)) return;
     // Queued messages are work the user still wants done, even while the queue waits (paused, or held in an editor).
     // So is work still running in the background: settling would stop it.
     if (this.outstanding(thread)) {

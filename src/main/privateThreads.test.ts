@@ -118,6 +118,27 @@ describe("a withheld private thread", () => {
     await backend.shutdown();
   });
 
+  it("can't put anything on the dashboard, which phones read as a whole", async () => {
+    const t = await makeProject();
+    const { backend, store, project } = t;
+    const { id } = await backend.createThread({ projectId: project.id, prompt: "question", workspace: "local", permissionMode: "auto", fromUser: true });
+    await waitFor(() => backend.pendingApprovals().some((a) => a.threadId === id), "its question");
+    const [question] = backend.pendingApprovals();
+    withhold(store, id);
+    const option = (label: string) => ({ label, consequence: `${label} it.` });
+    const args = { question: "Which list?", context: "The guest list is long.", options: [option("Hide"), option("Show")], recommended: "Hide", why: "It's shorter.", held: "The list" };
+    const ask = (threadId: string) => nimisMcp(backend, threadId).call("ask_user", { ...args, userRequested: true });
+    expect(await ask(id)).toMatchObject({ isError: true, content: [{ text: "Thread unavailable." }] });
+    expect(() => backend.dashboard.answerLater(question.id)).toThrow("already answered or cancelled");
+    expect(backend.dashboard.snapshot().items).toEqual([]);
+    // The same call works for a thread that isn't private.
+    const ordinary = await backend.createThread({ projectId: project.id, prompt: "question", workspace: "local", permissionMode: "auto", fromUser: true });
+    await waitFor(() => backend.pendingApprovals().some((a) => a.threadId === ordinary.id), "the other question");
+    expect(await ask(ordinary.id)).not.toHaveProperty("isError");
+    expect(backend.dashboard.snapshot().items).toMatchObject([{ threadId: ordinary.id }]);
+    await backend.shutdown();
+  });
+
   it("sends nothing to the phone and stays out of other threads' recaps", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
     const t = await makeProject({ backend: { fetch } });

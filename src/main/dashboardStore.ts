@@ -11,7 +11,7 @@ import type { ThreadLink } from "@shared/types";
 import { prIdentity } from "@shared/workDecision";
 
 /**
- * Appended once, for the whole feature. Thread ids have no foreign keys: a deleted thread's is still
+ * Released, so don't change it: later columns, such as dashboard_answers.taken_back, are added in db.ts. Thread ids have no foreign keys: a deleted thread's is still
  * needed to tell whether it was hidden, and the queries see that it's gone.
  */
 export const DASHBOARD_TABLES = `CREATE TABLE dashboard_items (
@@ -122,8 +122,8 @@ export class DashboardStore {
     const id = String(r.id);
     const body = JSON.parse(String(r.body)) as DashboardBody;
     const seen = r.pr_seen ? JSON.parse(String(r.pr_seen)) as SeenPr : null;
-    // rowid settles two answers in one millisecond.
-    const answer = this.db.prepare("SELECT * FROM dashboard_answers WHERE item_id = ? ORDER BY rowid DESC LIMIT 1").get(id);
+    // rowid settles two answers in one millisecond. One the user says they didn't give is none of theirs.
+    const answer = this.db.prepare("SELECT * FROM dashboard_answers WHERE item_id = ? AND taken_back = 0 ORDER BY rowid DESC LIMIT 1").get(id);
     return {
       id, body, state: r.state as DashboardState, revision: Number(r.revision),
       threadId: text(r.live_id), threadTitle: String(r.live_title ?? r.thread_title),
@@ -162,13 +162,33 @@ export class DashboardStore {
     return item;
   }
 
-  /** Everything not closed, oldest first. */
-  open(): DashboardItem[] {
-    return this.db.prepare(`${ITEMS} WHERE i.state <> 'closed' ORDER BY i.created_at, i.rowid`).all().map((r) => this.toItem(r));
+  private items(where: string, ...values: (string | number)[]): DashboardItem[] {
+    return this.db.prepare(`${ITEMS} WHERE ${where}`).all(...values).map((r) => this.toItem(r));
   }
 
-  closed(): DashboardItem[] {
-    return this.db.prepare(`${ITEMS} WHERE i.state = 'closed' ORDER BY i.closed_at DESC, i.rowid DESC LIMIT ?`).all(MAX_CLOSED_SHOWN).map((r) => this.toItem(r));
+  /** Everything not closed, oldest first, or only what's a thread's or about a PR. */
+  open({ threadId, pr }: { threadId?: string; pr?: string } = {}): DashboardItem[] {
+    const order = "ORDER BY i.created_at, i.rowid";
+    if (threadId !== undefined) return this.items(`i.state <> 'closed' AND i.thread_id = ? ${order}`, threadId);
+    if (pr !== undefined) return this.items(`i.state <> 'closed' AND i.pr IS NOT NULL AND pr_key(i.pr) = pr_key(?) ${order}`, pr);
+    return this.items(`i.state <> 'closed' ${order}`);
+  }
+
+  /** The thread's items whose latest answer it gets with its next message. */
+  quiet(threadId: string): DashboardItem[] {
+    return this.items("i.thread_id = ? AND EXISTS (SELECT 1 FROM dashboard_answers a WHERE a.item_id = i.id AND a.delivery = 'quiet') ORDER BY i.rowid", threadId).filter((i) => i.answer!.delivery === "quiet");
+  }
+
+  /** The open items a thread asked, or that are from threads it coordinates. */
+  around(threadId: string): DashboardItem[] {
+    return this.items("i.state <> 'closed' AND (i.thread_id = ? OR i.lead_id = ?) ORDER BY i.created_at, i.rowid", threadId, threadId);
+  }
+
+  /** The newest closed items, only the thread's own if given, or with `led`, also those from threads it coordinates. */
+  closed(threadId?: string, led = false): DashboardItem[] {
+    const newest = `ORDER BY i.closed_at DESC, i.rowid DESC LIMIT ${MAX_CLOSED_SHOWN}`;
+    if (threadId === undefined) return this.items(`i.state = 'closed' ${newest}`);
+    return led ? this.items(`i.state = 'closed' AND ? IN (i.thread_id, i.lead_id, t.parent_id) ${newest}`, threadId) : this.items(`i.state = 'closed' AND i.thread_id = ? ${newest}`, threadId);
   }
 
   /** Every suggestion ever made for the project, whatever became of it, newest first. */
@@ -176,9 +196,9 @@ export class DashboardStore {
     return this.db.prepare(`${ITEMS} WHERE i.project_id = ? AND json_extract(i.body, '$.kind') = 'suggestion' ORDER BY i.rowid DESC`).all(projectId).map((r) => this.toItem(r));
   }
 
-  /** The thread an item came from, though it's been deleted since. */
-  author(id: string): string | undefined {
-    return text(this.db.prepare("SELECT thread_id FROM dashboard_items WHERE id = ?").get(id)?.thread_id) ?? undefined;
+  /** The thread an item came from, or was passed on to since, even if it's been deleted. */
+  author(id: string): string {
+    return String(this.db.prepare("SELECT thread_id FROM dashboard_items WHERE id = ?").get(id)!.thread_id);
   }
 
   /** A PR as its links last had it, for an item that's just come to be about it. */
@@ -199,7 +219,8 @@ export class DashboardStore {
   }
 
   /** Throws if the agent hasn't heard the item's latest answer, which it would act against. */
-  private mustBeHeard({ answer }: DashboardItem): void {
+  private mustBeHeard(item: DashboardItem): void {
+    const { answer } = item;
     if (!answer || answer.delivery === "sent") return;
     throw new Error(isPending(answer) ? "The user has just answered this. Their answer is on its way to you." : "The user answered this, and you haven't been told yet.");
   }
@@ -239,19 +260,39 @@ export class DashboardStore {
     return this.must(id);
   }
 
+  /** Puts a question back on the user, whose question back the agent didn't answer. */
+  returnToUser(id: string): void {
+    this.setState(id, "open");
+  }
+
   /** Brings an item back as it was worded: on the user, or on the agent if what the user last said is still to be dealt with. */
   reopen(id: string): DashboardItem {
+    const before = this.must(id);
+    if (before.closed?.reason === "chat") this.db.prepare("UPDATE dashboard_answers SET taken_back = 1, message_id = NULL WHERE id = ?").run(before.answer!.id);
     const { answer, revision } = this.must(id);
-    const last = answer?.revision === revision ? answer.kind : null;
-    this.setState(id, last === "change" ? "changing" : last === "ask-back" ? "asked-back" : "open");
+    const last = answer?.revision === revision ? answer : null;
+    this.setState(id, last?.kind === "change" ? "changing" : last?.kind === "ask-back" && last.delivery !== "sent" ? "asked-back" : "open");
+    // Its thread knows, and nobody is at it any more.
+    if (last?.kind === "change" && last.delivery === "sent") this.setUnconfirmed(id);
     return this.must(id);
+  }
+
+  /** Opens an item again whose answer an agent took from a chat that's now `undone`, or closes it on that answer again. Returns whether it did. */
+  unquote({ id, itemId, at, note }: DashboardAnswer, undone: boolean): boolean {
+    const { state, closed } = this.must(itemId);
+    const last = this.answers(itemId).at(-1)!;
+    if (last.id !== id || last.takenBack === undone || (undone ? closed?.reason !== "chat" : state !== "open")) return false;
+    this.db.prepare("UPDATE dashboard_answers SET taken_back = ? WHERE id = ?").run(undone ? 1 : 0, id);
+    this.setState(itemId, undone ? "open" : "closed", undone ? undefined : { at, reason: "chat", note });
+    return true;
   }
 
   /**
    * Saves an answer to a question if it's still the one the user saw, before anything is sent. The first
-   * answer wins; changing it takes its id. Picking what was already chosen for now keeps it.
+   * answer wins; changing it takes its id. Picking what was already chosen for now keeps it. `told` has the
+   * answers its thread was sent, whether or not it's known to have read them.
    */
-  answer(id: string, revision: number, input: NewAnswer, now: number): DashboardResult {
+  answer(id: string, revision: number, input: NewAnswer, now: number, told: ReadonlySet<string> = new Set()): DashboardResult {
     return this.atomic(() => {
       const item = this.must(id);
       if (!isQuestion(item)) throw new Error("Only a question takes an answer.");
@@ -263,9 +304,9 @@ export class DashboardStore {
       if (item.revision !== revision) return { status: "reworded", item };
       if (input.choice !== null && !isChoice(input.choice, options.map((o) => o.label), !!multiSelect)) throw new Error("That isn't one of the question's choices.");
       if (input.choice === null && !input.note.trim()) throw new Error("Pick a choice or write an answer.");
-      // Once it was changed, here or in chat, going back to the agent's choice is a change too.
+      // Once the thread heard of a change, here or in chat, going back to its choice is one too. Not if the user took back what it heard in chat.
       const kept = input.choice === recommended
-        && !this.answers(id).some((a) => a.revision === revision && (a.kind === "change" || (a.kind === "chat" && a.choice !== recommended)));
+        && !this.answers(id).some((a) => a.revision === revision && (a.delivery === "sent" || told.has(a.id)) && (a.kind === "change" || (a.kind === "chat" && !a.takenBack)));
       const kind = input.kind !== "answer" || !decided ? input.kind : kept ? "keep" : "change";
       this.db.prepare(`INSERT INTO dashboard_answers (id, item_id, revision, kind, choice, note, device, client, replaces, at, delivery) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'saved')`)
         .run(randomUUID(), id, revision, kind, input.choice, input.note, input.device, input.client, input.replaces ?? null, now);
@@ -281,9 +322,9 @@ export class DashboardStore {
     return !!this.db.prepare("SELECT 1 FROM dashboard_items LIMIT 1").get();
   }
 
-  /** Every answer to the item, oldest first. */
-  answers(itemId: string): DashboardAnswer[] {
-    return this.db.prepare("SELECT * FROM dashboard_answers WHERE item_id = ? ORDER BY rowid").all(itemId).map(toAnswer);
+  /** Every answer to the item, oldest first, and whether the user says they didn't give it. */
+  answers(itemId: string): (DashboardAnswer & { takenBack: boolean })[] {
+    return this.db.prepare("SELECT * FROM dashboard_answers WHERE item_id = ? ORDER BY rowid").all(itemId).map((r) => ({ ...toAnswer(r), takenBack: r.taken_back === 1 }));
   }
 
   getAnswer(id: string): DashboardAnswer | undefined {
@@ -295,6 +336,12 @@ export class DashboardStore {
     return this.db.prepare(`SELECT * FROM dashboard_answers WHERE delivery IN (${deliveries.map(() => "?").join()}) ORDER BY rowid`).all(...deliveries).map(toAnswer);
   }
 
+  /** The answers sent in these messages, less those to an earlier wording: an agent can only reword what it has the answer to. */
+  sentIn(messageIds: readonly string[]): DashboardAnswer[] {
+    return this.db.prepare(`SELECT a.* FROM dashboard_answers a JOIN dashboard_items i ON i.id = a.item_id AND i.revision = a.revision
+      WHERE a.delivery = 'sent' AND a.message_id IN (${messageIds.map(() => "?").join()}) ORDER BY a.rowid`).all(...messageIds).map(toAnswer);
+  }
+
   setDelivery(ids: readonly string[], delivery: AnswerDelivery, how: { messageId?: string | null; problem?: string | null } = {}): void {
     const set = this.db.prepare("UPDATE dashboard_answers SET delivery = ?, message_id = ?, problem = ? WHERE id = ?");
     this.atomic(() => ids.forEach((id) => set.run(delivery, how.messageId ?? null, how.problem ?? null, id)));
@@ -302,9 +349,8 @@ export class DashboardStore {
 
   /** Notes how a PR stands for every item about it, closed ones too since they can come back. Returns whether any now shows a different stage. */
   sawPr(link: Pick<ThreadLink, "kind" | "ref" | "state" | "pr">): boolean {
-    if (link.kind !== "github-pr" || link.state === null) return false;
     const seen = JSON.stringify({ kind: link.kind, state: link.state, pr: link.pr } satisfies SeenPr);
-    const about = this.db.prepare(`${ITEMS} WHERE i.pr IS NOT NULL AND pr_key(i.pr) = pr_key(?) AND i.pr_seen IS NOT ?`).all(link.ref, seen).map((r) => this.toItem(r));
+    const about = this.items("i.pr IS NOT NULL AND pr_key(i.pr) = pr_key(?) AND i.pr_seen IS NOT ?", link.ref, seen);
     const set = this.db.prepare("UPDATE dashboard_items SET pr_seen = ? WHERE id = ?");
     for (const item of about) set.run(seen, item.id);
     return about.some((i) => i.stage !== this.must(i.id).stage);
@@ -316,12 +362,39 @@ export class DashboardStore {
     this.db.prepare("UPDATE dashboard_items SET lead_id = ? WHERE lead_id = ?").run(to, from);
   }
 
+  /** Hands an item to the thread that takes over its question. */
+  assign(id: string, threadId: string): void {
+    this.db.prepare("UPDATE dashboard_items SET thread_id = ? WHERE id = ?").run(threadId, id);
+  }
+
+  /** Gives the thread's choices that a merge makes expensive the PR it opened since. Whether there were any. */
+  attachPr(threadId: string, ref: string): boolean {
+    return this.db.prepare(`UPDATE dashboard_items SET pr = ? WHERE thread_id = ? AND pr IS NULL AND state <> 'closed'
+      AND json_extract(body, '$.decided.until') = 'merge'`).run(ref, threadId).changes > 0;
+  }
+
+  /** The item's PR state as last seen. */
+  prState(id: string): string | null {
+    return text(this.db.prepare("SELECT json_extract(pr_seen, '$.state') AS state FROM dashboard_items WHERE id = ?").get(id)?.state);
+  }
+
+  /** When an unanswered choice stops waiting for the user, or null while it does. One already set stands. */
+  setFold(id: string, at: number | null): void {
+    this.db.prepare("UPDATE dashboard_items SET fold_at = CASE WHEN ? IS NULL THEN NULL ELSE coalesce(fold_at, ?) END WHERE id = ?").run(at, at, id);
+  }
+
+  /** Closes the choices whose time is up as not reviewed, unless they're on hold. */
+  fold(now: number): void {
+    for (const { id } of this.db.prepare("SELECT id FROM dashboard_items i WHERE state = 'open' AND fold_at <= ? AND NOT EXISTS (SELECT 1 FROM dashboard_holds WHERE target = 'item:' || i.id)").all(now)) this.close(String(id), "unreviewed", now);
+  }
+
   setOutdated(id: string, why: string | null): void {
     this.db.prepare("UPDATE dashboard_items SET outdated = ? WHERE id = ?").run(why, id);
   }
 
-  setUnconfirmed(id: string, unconfirmed: boolean): void {
-    this.db.prepare("UPDATE dashboard_items SET unconfirmed = ? WHERE id = ?").run(unconfirmed ? 1 : 0, id);
+  /** Until its state changes. */
+  setUnconfirmed(id: string): void {
+    this.db.prepare("UPDATE dashboard_items SET unconfirmed = 1 WHERE id = ?").run(id);
   }
 
   /** The PRs on hold. Items carry theirs. */

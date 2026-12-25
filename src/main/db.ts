@@ -43,11 +43,11 @@ import type {
   TitleSource,
   Workspace,
 } from "@shared/types";
-import { undoneRanges } from "@shared/rollback";
+import { isUndone, undoneRanges } from "@shared/rollback";
 import { byName, type PromptTemplate, type TemplateKind } from "@shared/templates";
 import { CODING_PRESET_VERSION } from "@shared/assistantPreset";
 import { followCodingPreset, fromCodingPreset, textHash } from "./codingPreset";
-import type { QuestionMode } from "@shared/dashboard";
+import type { DashboardReply, QuestionMode } from "@shared/dashboard";
 import { DASHBOARD_TABLES, DashboardStore } from "./dashboardStore";
 import { MAX_CHECKLIST, type ChecklistChange, type ChecklistItem } from "@shared/checklist";
 import { threadMatched } from "@shared/types";
@@ -1082,6 +1082,8 @@ export const MIGRATIONS = [
      INSERT OR IGNORE INTO own_sessions VALUES (NEW.session_id);
    END;`,
   DASHBOARD_TABLES,
+  // An answer quoted from chat that the user says they didn't give.
+  `ALTER TABLE dashboard_answers ADD COLUMN taken_back INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 /**
@@ -1307,6 +1309,8 @@ export interface QueuedOrigin {
   scheduled?: ScheduledInput;
   fromNimis?: true;
   fromUpdates?: true;
+  /** The user's answers from the dashboard it carries. */
+  dashboard?: DashboardReply[];
   /**
    * When it was sent, if not when it was queued: first sent, for one put back after a restart (see
    * holdInterrupted), or its latest report, for a watch note. Kept through edits.
@@ -2383,7 +2387,7 @@ export class Store {
         const { seq, event } = storedEvent(id, row);
         return event.kind === "user" ? [{ ...event, seq, report: !!event.watchUpdates?.length,
           origin: { ...(event.plainNames && { plainNames: event.plainNames }), ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: true as const }),
-            ...(event.fromUpdates && { fromUpdates: true as const }) } }] : [];
+            ...(event.fromUpdates && { fromUpdates: true as const }), ...(event.dashboardAnswers && { dashboard: event.dashboardAnswers }) } }] : [];
       });
       const restored = this.requeue(id, sent);
       this.db.prepare(`UPDATE threads SET provider = switched_from ->> '$.provider', model = COALESCE(?1, switched_from ->> '$.model'),
@@ -2994,6 +2998,7 @@ export class Store {
       "json_extract(json,'$.delegatedBy') IS NOT NULL",
       "json_extract(json,'$.directEdit') = 1",
       "json_extract(json,'$.kind') = 'user-answer'",
+      "json_extract(json,'$.dashboardAnswers') IS NOT NULL",
     ]) {
       for (const order of ["ASC", "DESC"]) {
         const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? AND seq < ?
@@ -3009,10 +3014,39 @@ export class Store {
   *userMessagesBetween(threadId: string, after: number, before: number, includeDelegated = false): IterableIterator<StoredEvent> {
     const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? AND seq < ?
       AND ((json_extract(json,'$.kind') = 'user' AND (json_extract(json,'$.fromUser') = 1 OR json_extract(json,'$.directEdit') = 1
-        OR (? AND json_extract(json,'$.delegatedBy') IS NOT NULL)))
+        OR json_extract(json,'$.dashboardAnswers') IS NOT NULL OR (? AND json_extract(json,'$.delegatedBy') IS NOT NULL)))
         OR json_extract(json,'$.kind') = 'user-answer')${this.notUndone(threadId, before)}
       ORDER BY seq DESC`).iterate(threadId, after, before, Number(includeDelegated));
     for (const row of rows) yield storedEvent(threadId, row as Row);
+  }
+
+  /** What the user wrote to the thread or answered its questions with since `at`, without what their messages quote. */
+  userWordsSince(threadId: string, at: number): string[] {
+    // A message can have waited in the queue since before that.
+    return this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND at >= ? AND coalesce(json_extract(json,'$.sentAt'), at) >= ? AND (json_extract(json,'$.kind') = 'user-answer'
+      OR (json_extract(json,'$.kind') = 'user' AND json_extract(json,'$.fromUser') = 1))${this.notUndone(threadId)}`).all(threadId, at, at).flatMap((row) => {
+      const event = JSON.parse(String(row.json)) as ThreadEvent;
+      return event.kind === "user" ? [ownWords(event.text)] : event.kind === "user-answer" ? event.choices.map((c) => c.answer) : [];
+    });
+  }
+
+  /** The answers from the dashboard in the thread's messages, once for each message, with the sequence it has. */
+  dashboardAnswersTold(threadId: string): { answerId: string; seq: number }[] {
+    return this.db.prepare(`SELECT events.seq AS seq, json_extract(a.value, '$.answerId') AS answer FROM events, json_each(events.json, '$.dashboardAnswers') a
+      WHERE thread_id = ? AND json_extract(events.json, '$.kind') = 'user'`).all(threadId).map((r) => ({ answerId: String(r.answer), seq: Number(r.seq) }));
+  }
+
+  /** The thread's messages by id, and whether each was rolled back. */
+  messagesUndone(threadId: string): Map<string, boolean> {
+    const undone = this.undone(threadId);
+    return new Map(this.db.prepare("SELECT seq, json_extract(json, '$.uuid') AS uuid FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'").all(threadId)
+      .map(({ seq, uuid }) => [String(uuid), isUndone(undone, Number(seq))]));
+  }
+
+  /** When the thread was last sent anything, or 0. */
+  lastMessageAt(threadId: string): number {
+    const row = this.db.prepare("SELECT at FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user' ORDER BY seq DESC LIMIT 1").get(threadId);
+    return Number(row?.at ?? 0);
   }
 
   /** Only locally recorded launches belong to this session. Provider history can include a fork's ancestors. */
@@ -3270,7 +3304,7 @@ export class Store {
   holdInterrupted(threadId: string, text: string, closes: string[], messages: { seq: number; direct: boolean; report: boolean; text: string; attachments?: MessageAttachment[]; origin?: QueuedOrigin }[]): StoredEvent {
     this.db.exec("BEGIN");
     try {
-      const restored = this.requeue(threadId, messages.map(m => ({ ...m, directEdit: m.direct, origin: m.direct ? { plainNames: m.origin?.plainNames } : m.origin })));
+      const restored = this.requeue(threadId, messages.map(m => ({ ...m, directEdit: m.direct, origin: m.direct ? { plainNames: m.origin?.plainNames, dashboard: m.origin?.dashboard } : m.origin })));
       const restoredSeqs = restored.map(m => m.seq);
       const event = this.appendEvent(threadId, { kind: "error", text, closes, restoredSeqs, cutOff: true });
       this.db.exec("COMMIT");
@@ -3458,7 +3492,7 @@ export class Store {
 
   /** What the thread was sent after `seq`, less what a rollback undid, or null if one undid `seq` itself. */
   inputsSince(threadId: string, seq: number): Extract<ThreadEvent, { kind: "user" }>[] | null {
-    if (this.undone(threadId).some((r) => seq > r.after && seq < r.before)) return null;
+    if (isUndone(this.undone(threadId), seq)) return null;
     return this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND seq > ? AND json_extract(json, '$.kind') = 'user'${this.notUndone(threadId)}
       ORDER BY seq`).all(threadId, seq).map((row) => JSON.parse(String(row.json)));
   }
@@ -3494,12 +3528,12 @@ export class Store {
   }
 
   /** A message in the thread's log by its uuid: the user's own when `fromUser`. */
-  userMessage(threadId: string, uuid: string): { seq: number; sentAt: number; text: string; plainNames?: number[]; fromUser: boolean; welcome: boolean; directEdit?: boolean } | undefined {
+  userMessage(threadId: string, uuid: string): { seq: number; sentAt: number; text: string; plainNames?: number[]; fromUser: boolean; welcome: boolean; directEdit?: boolean; dashboardAnswers?: DashboardReply[] } | undefined {
     const row = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'
       AND json_extract(json, '$.uuid') = ?`).get(threadId, uuid) as Row | undefined;
     if (!row) return undefined;
     const event = JSON.parse(row.json as string) as Extract<ThreadEvent, { kind: "user" }>;
-    return { seq: row.seq as number, sentAt: eventSentAt({ at: row.at as number, event }), text: event.text, ...(event.plainNames && { plainNames: event.plainNames }), fromUser: event.fromUser === true, directEdit: event.directEdit, welcome: event.welcome === true };
+    return { seq: row.seq as number, sentAt: eventSentAt({ at: row.at as number, event }), text: event.text, ...(event.plainNames && { plainNames: event.plainNames }), fromUser: event.fromUser === true, directEdit: event.directEdit, welcome: event.welcome === true, ...(event.dashboardAnswers && { dashboardAnswers: event.dashboardAnswers }) };
   }
 
   /** Soonest next run first; paused and finished ones (no next run) last, newest first. */

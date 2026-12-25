@@ -85,6 +85,10 @@ export interface LinkStatusHost {
   appendEvent(id: string, event: ThreadEvent): void;
   /** Tells the windows the thread changed. */
   emitThread(id: string): void;
+  /** PRs to ask about for the dashboard, whose threads may be settled or gone, each with a folder to ask from. */
+  dashboardPrs(): { ref: string; cwd: string }[];
+  /** How GitHub has one of them. */
+  sawPr(link: Pick<ThreadLink, "kind" | "ref" | "state" | "pr">): void;
   /** Has the assistant's GitHub updates look again at what they were holding. */
   wakeUpdater(): void;
   desktops(): Pick<Desktops, "reopenPrWatches">;
@@ -425,6 +429,14 @@ export class LinkStatus {
       settledClosures.set(link.id, item);
     }
 
+    // A PR an agent named there can be mistyped, which says nothing about the threads'.
+    const threadRepos = [...asks].flatMap(([key, { numbers, heads }]) => (numbers.size || heads.size ? [key] : []));
+    const dashboardPrs = only || linkedOnly ? [] : this.host.dashboardPrs();
+    for (const { ref, cwd } of dashboardPrs) {
+      const pr = parseGitHubRef(ref);
+      if (pr && isIssueNumber(pr.number)) ask(pr.repo, cwd).numbers.add(pr.number);
+    }
+
     // Looked at again now: in flux only if GitHub still says so.
     for (const id of only ?? [...this.inFlux]) this.inFlux.delete(id);
     const revision = this.conflicts.revision;
@@ -452,11 +464,16 @@ export class LinkStatus {
     // Copied only now: resuming a queue while GitHub was asked can have added one (see keepUntold).
     const alerts = new Map(this.heldConflictAlerts);
     // Fresh only when every repository with links or branches to check answered: offline, an error or a back-off leaves it as it was.
-    if (!only && !linkedOnly && [...asks].every(([key, { numbers, heads }]) => answers.has(key) || !(numbers.size || heads.size))) this.linksCheckedAt = this.host.now();
+    if (!only && !linkedOnly && threadRepos.every((repo) => answers.has(repo))) this.linksCheckedAt = this.host.now();
 
     for (const [id, { repo, number }] of settledClosures) {
       const item = answers.get(repo.toLowerCase())?.items[number];
       if (item?.kind === "github-pr") refreshed.add((item.state === "closed" ? "closed:" : "obsolete:") + id);
+    }
+    for (const { ref } of dashboardPrs) {
+      const pr = parseGitHubRef(ref);
+      const item = pr && answers.get(pr.repo.toLowerCase())?.items[pr.number];
+      if (item?.kind === "github-pr") this.host.sawPr({ kind: "github-pr", ref, state: item.state, pr: item.pr ?? null });
     }
     let clearedBaseline = false;
     for (const [threadId, { branchRepo }] of asked) {

@@ -1095,7 +1095,7 @@ describe("CodexRunner", () => {
     runner.send({ text: "hi", images: [] }, "m1");
     await tick();
     await tick();
-    expect(records().at(-1)).toEqual({ kind: "turn-end", ok: false, failure: "The model gpt-9 doesn't exist.", durationMs: 0, turns: 0, sessionCostUsd: null, answers: ["m1"] });
+    expect(records().at(-1)).toEqual({ kind: "turn-end", ok: false, unstarted: true, failure: "The model gpt-9 doesn't exist.", durationMs: 0, turns: 0, sessionCostUsd: null, answers: ["m1"] });
     await runner.stop();
   });
 
@@ -1429,6 +1429,20 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
+  it("tells the agent that a question will be answered later, and to carry on", async () => {
+    const message = "The user will answer this later, from the dashboard.";
+    const { server, runner, records } = setup({ approve: async () => ({ allow: false, message, later: true }) });
+    server.handle("turn/start", () => ({ turn: { id: "active" } }));
+    runner.send({ text: "hi", images: [] }, "msg");
+    await tick();
+    const questions = [{ id: "db", header: "Database", question: "Which database?", isOther: false, isSecret: false, options: [{ label: "SQLite", description: "" }] }];
+    expect((await server.request("item/tool/requestUserInput", { threadId: "codex-thread", itemId: "q1", questions }).answer).result).toEqual({ answers: { db: { answers: [message] } } });
+    expect(records()).toContainEqual(expect.objectContaining({ kind: "tool-results", results: [expect.objectContaining({ text: message, isError: false })] }));
+    const call = { threadId: "codex-thread", turnId: "active", namespace: "nimis_input", tool: "ask", callId: "q", arguments: { questions: [{ question: "Why?", options: [] }] } };
+    expect((await server.request("item/tool/call", call).answer).result).toMatchObject({ success: true, contentItems: [{ text: message }] });
+    await runner.stop();
+  });
+
   it("withdraws open approvals when the session stops or its server goes away", async () => {
     for (const end of ["stop", "crash"] as const) {
       const signals: AbortSignal[] = [];
@@ -1454,7 +1468,7 @@ describe("CodexRunner", () => {
     await tick();
     await tick();
     expect(server.count("turn/start")).toBe(0);
-    expect(records().find((r) => r.kind === "turn-end")).toEqual({ kind: "turn-end", ok: false, failure: "Interrupted.", durationMs: 0, turns: 0, sessionCostUsd: null, answers: ["m1"] });
+    expect(records().find((r) => r.kind === "turn-end")).toEqual({ kind: "turn-end", ok: false, unstarted: true, failure: "Interrupted.", durationMs: 0, turns: 0, sessionCostUsd: null, answers: ["m1"] });
     await runner.stop();
   });
 

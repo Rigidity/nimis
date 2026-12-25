@@ -157,6 +157,105 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     expect(t.sent.at(-1)).toBe("fourth");
   });
 
+  it("takes back what the agent read of the user's answers on the dashboard, and gives it back when undone", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    const body = { kind: "question" as const, question: "Which?", context: "", options: ["A", "B"].map((label) => ({ label, consequence: "" })), recommended: "A", why: null, held: "x", carryingOn: null, decided: null };
+    const decided = { ...body, held: null, decided: { costNow: "x", costLater: null, until: "never" as const, reached: null, step: null, reliedOnBy: [], instructed: false } };
+    const add = (what: typeof body | typeof decided) => t.store.dashboard.add({ body: what, ...t.backend.dashboard.about(t.thread(id)!) }, Date.now()).id;
+    const [asked, kept] = [add(body), add(decided)];
+    const delivery = () => [asked, kept].map((item) => t.store.dashboard.get(item)!.answer!.delivery);
+    t.backend.dashboard.keep({ items: [{ id: kept, revision: 1 }] });
+    t.edits.push(() => write("a.txt", "two\n")(t.cwd(id)));
+    t.backend.dashboard.answer({ id: asked, revision: 1, choice: "A" });
+    await t.idle(id, 2);
+    expect(delivery()).toEqual(["sent", "sent"]);
+    const [chat] = [add({ ...body, question: "Which first?" })];
+    t.store.appendEvent(id, { kind: "user", text: "The second one.", fromUser: true } as never);
+    await t.rollBack(id, t.points(id)[0].seq);
+    // Nor can it quote what the user said in that turn.
+    const quoted = await nimisMcp(t.backend, id).call("close_item", { itemId: chat, as: "answered-in-chat", note: "The second one." });
+    expect(quoted).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("must copy the user's own words exactly") }] });
+    // A choice that was kept is told again with its next message. The answer is for the user to send again.
+    expect(delivery()).toEqual(["unsent", "quiet"]);
+    expect(t.store.dashboard.get(asked)!.answer!.problem).toBe("The turn that had it was rolled back.");
+    await t.undo(id);
+    expect(delivery()).toEqual(["sent", "sent"]);
+  });
+
+  it("opens a question again whose answer was in the chat it takes back, until that's undone", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    const body = { kind: "question" as const, question: "Which?", context: "", options: [], recommended: null, why: null, held: "x", carryingOn: null, decided: null };
+    const add = (question: string) => t.store.dashboard.add({ body: { ...body, question }, ...t.backend.dashboard.about(t.thread(id)!) }, Date.now()).id;
+    const [quoted, retracted] = [add("Which?"), add("Which first?")];
+    const item = (which: string) => t.store.dashboard.get(which)!;
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    t.edits.push(async () => {
+      write("a.txt", "two\n")(t.cwd(id));
+      for (const itemId of [quoted, retracted]) await nimisMcp(t.backend, id).call("close_item", { itemId, as: "answered-in-chat", note: "Hide it." });
+    });
+    t.backend.sendUserMessage(id, "Hide it.");
+    await t.idle(id, 2);
+    expect(item(quoted)).toMatchObject({ closed: { reason: "chat" }, answer: { note: "Hide it.", delivery: "sent" } });
+    t.store.dashboard.reopen(retracted);
+    await t.rollBack(id, t.points(id)[0].seq);
+    expect(item(quoted)).toMatchObject({ state: "open", closed: null, answer: null });
+    await t.undo(id);
+    expect(item(quoted)).toMatchObject({ closed: { reason: "chat", note: "Hide it." }, answer: { note: "Hide it." } });
+    // The user said that one wasn't an answer.
+    expect(item(retracted)).toMatchObject({ state: "open", answer: null });
+    const close = async (itemId: string) => JSON.parse((await nimisMcp(t.backend, id).call("close_item", { itemId, as: "answered-in-chat", note: "Hide it." })).content[0].text!.replace(/^note.*/s, "null"));
+    expect(await close(retracted)).toBeNull();
+    // What they said before the turn that quoted it still stands without that turn.
+    const [later, passedOn] = [add("Which last?"), add("Which now?")];
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    t.edits.push(() => write("b.txt", "b\n")(t.cwd(id)));
+    t.backend.sendUserMessage(id, "Hide it.");
+    await t.idle(id, 3);
+    // Another thread's quote isn't taken back with this one's turn.
+    t.store.dashboard.setDelivery([t.store.dashboard.answer(passedOn, 1, { kind: "chat", choice: null, note: "Its lead's.", device: null, client: null }, Date.now()).item.answer!.id], "unsent");
+    t.edits.push(async () => {
+      write("c.txt", "c\n")(t.cwd(id));
+      await close(later);
+      t.backend.dashboard.read(item(passedOn).answer!, id);
+    });
+    t.backend.sendMessage(id, "go on");
+    await t.idle(id, 4);
+    expect([item(later).state, item(passedOn).answer!.delivery]).toEqual(["closed", "sent"]);
+    await t.rollBack(id, t.points(id).at(-1)!.seq);
+    expect([item(later).state, item(passedOn).state]).toEqual(["open", "closed"]);
+    expect(await close(later)).toMatchObject({ itemId: later });
+  });
+
+  it("leaves an answer read that a later turn heard from ask_user, unless that one is rolled back too", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    const body = { kind: "question" as const, question: "Which?", context: "", options: ["A", "B"].map((label) => ({ label, consequence: "" })), recommended: "A", why: null, held: "x", carryingOn: null, decided: null };
+    const { id: itemId } = t.store.dashboard.add({ body, ...t.backend.dashboard.about(t.thread(id)!) }, Date.now());
+    const answer = () => t.store.dashboard.get(itemId)!.answer!;
+    t.edits.push(() => write("a.txt", "two\n")(t.cwd(id)));
+    const { id: replaces } = t.backend.dashboard.answer({ id: itemId, revision: 1, choice: "A" }).item.answer!;
+    await t.idle(id, 2);
+    await t.rollBack(id, t.points(id)[0].seq);
+    expect(answer().delivery).toBe("unsent");
+    // A new answer doesn't bring up one the agent no longer has.
+    t.edits.push(() => write("b.txt", "b\n")(t.cwd(id)));
+    t.backend.dashboard.answer({ id: itemId, revision: 1, choice: "B", replaces });
+    await t.idle(id, 3);
+    expect(t.sent.at(-1)).toMatch(/Answer: B/);
+    expect(t.sent.at(-1)).not.toContain("They said before");
+    await t.rollBack(id, t.points(id)[0].seq);
+    expect(answer().delivery).toBe("unsent");
+    const [heard, later] = ["heard", "later"].map((uuid) => () => t.store.appendEvent(id, { kind: "user", text: uuid, uuid } as never));
+    heard();
+    vi.spyOn(t.backend["dashboard"]["host"], "turnMessage").mockReturnValue("heard");
+    t.backend.dashboard.read(answer(), id);
+    later();
+    t.backend.dashboard.rolledBack(id);
+    expect(answer()).toMatchObject({ delivery: "sent", messageId: "heard" });
+  });
+
   it("reaches a page that was disconnected, there and back", async () => {
     const t = await setup();
     const id = await t.start(write("a.txt", "one\n"));
