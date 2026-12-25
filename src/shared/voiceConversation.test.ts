@@ -426,9 +426,10 @@ describe("VoiceConversation", () => {
     conversation.onEvent(reply("The worker is done. It passed."));
     conversation.onEvent(end("news"));
     expect(await said()).toEqual([]);
-    // The user's next message can be taken before the turn it waited for is told to have ended.
+    // The user's next message can be taken before the turn it waited for is told to have ended, which names no
+    // messages if the agent started it itself.
     conversation.onEvent(own("u1"));
-    conversation.onEvent(end("news"));
+    conversation.onEvent(turnEnd);
     conversation.onEvent(reply("Hello there."));
     expect(await said()).toEqual(["Hello there."]);
     conversation.onEvent(end("u1"));
@@ -444,6 +445,32 @@ describe("VoiceConversation", () => {
     conversation.onEvent(reply("All done."));
     expect((await said()).slice(1).join(" ")).toMatch(/merge it.*All done\.$/);
     expect((await said()).join(" ")).not.toMatch(/Merged/);
+  });
+
+  it("counts the turn under way as the user's in sleep mode when it starts or missed something, and what answers the dashboard", async () => {
+    const { conversation, spoken } = setup();
+    conversation.setAnswersOnly(true);
+    conversation.setBusy(true);
+    await conversation.start();
+    const said = async () => { await flush(); return spoken.map((s) => s.text).join(" "); };
+    conversation.onEvent(reply("One."));
+    conversation.onEvent(turnEnd);
+    conversation.onEvent(reply("Two."));
+    expect(await said()).toBe("One.");
+    conversation.onEvent({ kind: "user", text: "Yes", uuid: "d1", fromNimis: true, dashboardAnswers: [] });
+    conversation.onEvent(reply("Three."));
+    expect(await said()).toBe("One. Three.");
+    // A restart resumes that turn under another message.
+    conversation.onEvent({ kind: "resumed", uuid: "r1", covers: ["d1"] });
+    conversation.onEvent({ ...turnEnd, answers: ["r1"] } as ThreadEvent);
+    conversation.onEvent(reply("Later."));
+    expect(await said()).toBe("One. Three.");
+    // Its end was lost with the connection.
+    conversation.onEvent({ kind: "user", text: "Hi", uuid: "u2", fromUser: true });
+    conversation.setBusy(false);
+    conversation.missed();
+    conversation.onEvent(reply("Four."));
+    expect(await said()).toBe("One. Three.");
   });
 
   it("says that the user's next message needs an answer after a reply quiet hours hold", async () => {
