@@ -252,10 +252,14 @@ assert.equal(digest(app), readFileSync(join(app, "seal"), "utf8"));
 
 step("Rolls back when the new version never finishes starting");
 process.env.NIMIS_TEST_HANG = "1";
+process.env.NIMIS_TEST_READY_SECONDS = "10";
 await update();
+delete process.env.NIMIS_TEST_READY_SECONDS;
 process.kill(pid, "SIGTERM");
 await until("the new version to be tried", () => commitIn(app) === broken, 30);
-pid = await started(built, pid, 150);
+const tried = Date.now();
+pid = await started(built, pid);
+assert(Date.now() - tried > 8_000, "it gave up before the new version had its time to start");
 await settled();
 assert.match(newLog(), /did not report ready/);
 

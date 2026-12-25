@@ -1,0 +1,65 @@
+name: Linux package
+
+# On PRs, only for what packages, installs, starts or updates the app. Other source changes, though they go
+# into the package too, wait for main, where it always runs.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/linux-package.yml
+      - assets/**
+      - electron.vite.config.ts
+      - renderer.vite.ts
+      - package.json
+      - package-lock.json
+      - scripts/**
+      - "!scripts/prompts.ts"
+      - src/main/commands.ts
+      - src/main/confirmCliRelaunch.ts
+      - src/main/index.ts
+      - src/main/procFs.ts
+      - src/main/relaunch.ts
+      - src/shared/packageSeal.ts
+      - src/test/devtools.ts
+      - test/linux*
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-package-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux-package:
+    # Nothing it builds is uploaded.
+    name: Install, update and roll back the Linux package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      # What a Mint desktop already has.
+      - run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends desktop-file-utils fuse3 libglib2.0-bin x11-utils
+      - name: Test the updater
+        run: node --test test/linux-update.test.mjs
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node node_modules/electron/install.js
+      # Updates come from a local copy of this checkout, never from GitHub.
+      - name: Use a local remote
+        run: |
+          git clone --quiet --bare . "$RUNNER_TEMP/origin.git"
+          git remote set-url origin "$RUNNER_TEMP/origin.git"
+      - run: npm run install:linux
+      - name: Start, update and roll back
+        run: xvfb-run -a node_modules/.bin/tsx test/linux-package.ts
+      - name: Launch log
+        if: ${{ failure() }}
+        run: cat ~/.nimis/app/launch.log

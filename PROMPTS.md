@@ -2536,7 +2536,7 @@ Follow [shared project rules](AGENTS.md). See [README](README.md) for setup and 
 
 ## Checks
 
-Run `npm run typecheck`, `npm run build` and only the tests for what you touched, e.g. `npm test -- src/main/db.test.ts`. CI runs the full suite on every PR. Run all of `npm test` locally only after changing shared test helpers or wide-reaching backend code, as other agents share this computer.
+Run `npm run typecheck`, `npm run build` and only the tests for what you touched, e.g. `npm test -- src/main/db.test.ts`. CI runs the full suite on Linux for every PR, and on macOS only the tests that mention the platform until the PR is merged. Run all of `npm test` locally only after changing shared test helpers or wide-reaching backend code, as other agents share this computer.
 
 Run servers, sandboxes and other long commands with your tool's background option, never `&` or `nohup`, so they are tracked and cleaned up.
 

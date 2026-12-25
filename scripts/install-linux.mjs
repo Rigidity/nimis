@@ -79,8 +79,10 @@ function open(fallback, dir) {
   child.unref();
 }
 const exited = () => !child.pid || child.exitCode !== null || child.signalCode !== null;
+// CI's package test shortens the wait for a version that hangs.
+const readySeconds = Number(process.env.NIMIS_TEST_READY_SECONDS) || 90;
 async function ready(dir) {
-  for (let i = 0; i < 450 && !exited(); i++) {
+  for (let i = 0; i < readySeconds * 5 && !exited(); i++) {
     await sleep(200);
     try {
       const record = JSON.parse(readFileSync(join(runRoot, "nimis.pid"), "utf8"));
