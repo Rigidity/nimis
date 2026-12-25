@@ -1,9 +1,9 @@
 // How this computer is coping, as its system reports it: whether memory is short, what each process uses,
-// and from that, whether there's room for another heavy run.
+// and from that, whether there's room for another heavy run and whether it's calm.
 
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { totalmem } from "node:os";
+import { cpus, totalmem } from "node:os";
 import { errorMessage } from "./errorMessage";
 import { procMemory } from "./procFs";
 
@@ -117,6 +117,20 @@ export const EASE_MS = 30_000;
 /** What a heavy run is taken to need until it uses more. */
 export const RUN_BYTES = 4 * 1024 ** 3;
 
+/** The share of the processors' time that's idle below which the computer is busy. */
+const BUSY_IDLE = 0.15;
+
+/** How long the processors have been idle and running in all, since the computer started. */
+export interface CpuTimes {
+  idle: number;
+  total: number;
+}
+
+export function realCpuTimes(): CpuTimes {
+  const times = cpus().map((cpu) => cpu.times);
+  return { idle: times.reduce((sum, t) => sum + t.idle, 0), total: times.reduce((sum, t) => sum + t.user + t.nice + t.sys + t.idle + t.irq, 0) };
+}
+
 /** What a thread's command uses, and when it started. */
 export interface CommandUse {
   threadId: string;
@@ -124,7 +138,7 @@ export interface CommandUse {
   bytes: number;
 }
 
-/** Follows how much memory is left, for deciding whether another heavy run may start. */
+/** Follows how much memory is left and how busy the processors are, for deciding whether more work may start. */
 export class MachineMonitor {
   private available = Infinity;
   /** What the threads' commands used as that was read. What they took since hasn't come off it yet. */
@@ -132,6 +146,9 @@ export class MachineMonitor {
   /** When memory was last short at all, and when critically. */
   private raisedAt = -Infinity;
   private criticalAt = -Infinity;
+  /** When the processors were last busy, and what they had done by the last look. */
+  private busyAt = -Infinity;
+  private cpu: (CpuTimes & { at: number }) | null = null;
   /** When it last read memory, and when it last tried to. */
   private readAt = -Infinity;
   private triedAt = -Infinity;
@@ -149,6 +166,7 @@ export class MachineMonitor {
     private readonly needed: () => boolean,
     /** Unlike the time of day, setting the computer's clock doesn't change it. */
     private readonly clock: () => number = () => performance.now(),
+    private readonly cpuTimes: () => CpuTimes = realCpuTimes,
   ) {}
 
   start(): void {
@@ -163,9 +181,10 @@ export class MachineMonitor {
     this.timer = null;
   }
 
-  /** Reads memory once, or waits for the reading in progress. */
+  /** Reads memory and how busy the processors are once, or waits for the reading in progress. */
   read(): Promise<void> {
     if (this.reading) return this.reading;
+    this.readCpu();
     const uses = this.commands();
     return (this.reading = Promise.all([this.memory.pressure(), this.memory.available()])
       .then(([level, available]) => {
@@ -189,8 +208,22 @@ export class MachineMonitor {
       }));
   }
 
-  private lately(at: number): boolean {
-    return this.clock() - at < EASE_MS;
+  /** Notes whether the processors have been busy since the last look, if that was long enough ago to tell. */
+  private readCpu(): void {
+    const at = this.clock();
+    if (this.cpu && at - this.cpu.at < 1_000) return;
+    const now = this.cpuTimes();
+    if (this.cpu && now.total > this.cpu.total && (now.idle - this.cpu.idle) / (now.total - this.cpu.total) < BUSY_IDLE) this.busyAt = at;
+    this.cpu = { ...now, at };
+  }
+
+  private lately(at: number, ms = EASE_MS): boolean {
+    return this.clock() - at < ms;
+  }
+
+  /** Whether no reading in the last `ms` found memory short, nor the processors busy if `cpu`. */
+  quietFor(ms: number, cpu: boolean): boolean {
+    return !this.lately(this.raisedAt, ms) && !(cpu && this.lately(this.busyAt, ms));
   }
 
   /**

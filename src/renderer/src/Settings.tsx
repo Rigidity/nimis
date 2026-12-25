@@ -316,7 +316,7 @@ export function SettingsView({
                 title="Resume interrupted threads"
                 description="Continue active threads when Nimis reopens. Resumed turns use your plan or API credit."
                 details={
-                  <p>This includes threads waiting on background tasks that stopped when Nimis quit. They resume without a new message.</p>
+                  <p>This includes threads waiting on background tasks that stopped when Nimis quit. They resume one at a time without a new message, and wait while this computer is busy. If Nimis stops unexpectedly twice within an hour, they wait for you instead.</p>
                 }
                 compact
               >
@@ -594,7 +594,7 @@ export function SettingsView({
                 id="clear-build-output"
                 title="Clear idle build output"
                 description="Deletes what Cargo built in a thread's worktree once the thread has been idle for a while."
-                details="Finished programs and libraries, and files Cargo didn't make are kept. Threads in use are skipped, and so are worktrees where something was built more recently than this."
+                details="Finished programs and libraries, and files Cargo didn't make are kept. Threads that are working are skipped, and so are worktrees built in more recently than this. Two limits also apply, unless this is set to Never. A worktree with more than 25 GB of build output loses older builds between turns. When all worktrees together have more than 150 GB, the longest idle are cleared."
               >
                 <OptionSelect
                   id="clear-build-output"

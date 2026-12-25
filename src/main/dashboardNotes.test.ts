@@ -1,8 +1,8 @@
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { makeProject, makeRepo, waitFor } from "../test/helpers";
+import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
 import type { LinkRecord } from "./links";
-import { type DashboardBody, MAX_CLOSED_SHOWN } from "@shared/dashboard";
+import { type DashboardBody, MAX_CLOSED_SHOWN, prReady } from "@shared/dashboard";
 import { NO_PROJECT, type Thread } from "@shared/types";
 import { createHandlers } from "./api";
 import { MAX_SUGGESTIONS } from "./dashboardNotes";
@@ -51,6 +51,45 @@ it("keeps one note per PR, under the thread that did the work whoever writes it"
   expect(t.items()).toHaveLength(1);
   saw("merged", "Tax line");
   expect(t.items()).toEqual([]);
+});
+
+it("keeps a marked PR ready across a restart, before GitHub answers again and while it works out conflicts", async () => {
+  const t = await setUp();
+  const put = (conflicts: boolean | null) => t.github.put("acme/app", { kind: "github-pr", number: 12, title: "Tax line", state: "open",
+    status: { head: "first", checks: "passing", failed: [], running: 0, review: null, unresolved: 0, conflicts, below: null } });
+  t.link(t.worker, "acme/app#12");
+  put(false);
+  await t.backend.refreshLinks();
+  const { itemId } = await t.call(t.worker, "mark_ready", { ...note, pr: "acme/app#12" });
+  await t.backend.shutdown();
+
+  t.github.failWith = new Error("offline");
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  let now = Date.now();
+  const again = await makeBackend(t.dir, { github: t.github, backend: { now: () => now } });
+  /** What the page reads about it: the mark, GitHub's last word on it and the PR below it, and how its thread ended. */
+  const seen = () => {
+    const link = again.thread(t.worker)!.links[0];
+    return { marks: again.backend.dashboard.snapshot().items.map((i) => [i.id, i.revision, i.state]), ready: prReady(link), below: link.pr?.below, stopped: again.backend.dashboardLive(false).open[t.worker].stopped };
+  };
+  const listed = { marks: [[itemId, 1, "open"]], ready: true, below: null, stopped: false };
+  expect(seen()).toEqual(listed);
+  /** What the page has after GitHub is asked once more, past any wait after a failure. */
+  const look = async () => {
+    now += 5 * 60_000;
+    const asked = t.github.queries.length;
+    await again.backend.refreshLinks();
+    expect(t.github.queries.length).toBeGreaterThan(asked);
+    return seen();
+  };
+  expect(await look()).toEqual(listed);
+  t.github.failWith = null;
+  put(null);
+  expect(await look()).toEqual(listed);
+  // What it does find still counts.
+  put(true);
+  expect(await look()).toEqual({ ...listed, ready: false });
+  warn.mockRestore();
 });
 
 it("credits the worker though its lead writes first, and drops only the note whose PR closed", async () => {

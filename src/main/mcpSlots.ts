@@ -1,6 +1,6 @@
-import { availableParallelism } from "node:os";
 import { z } from "zod";
 import type { Backend } from "./backend";
+import { jobsPerSlot } from "./buildJobs";
 import type { DefineTool } from "./mcp";
 import { SLOT_RUN_MS } from "./slotRuns";
 import { SLOT_RETURN_MS } from "./slots";
@@ -14,8 +14,8 @@ function slotOwner(backend: Backend, threadId: string) {
 }
 
 /** What an agent is told with its slot: how to run the command, and its share of the cores. */
-export function slotGrantedNote(limit: number, cores = availableParallelism()) {
-  const jobs = Math.floor(cores / limit);
+export function slotGrantedNote(limit: number, cores?: number) {
+  const jobs = jobsPerSlot(limit, cores);
   const share = limit > 1 ? ` Limit the run to ${jobs > 1 ? `about ${jobs} parallel jobs` : "one job at a time"}, as other slots share this computer.` : "";
   return `Run the command now, yourself, in one call. To run it in the background, use your tool's option, not & or nohup. Nimis frees the slot when a run of ${SLOT_RUN_MS / 1000} seconds or longer ends and nothing else you started since is still running. Otherwise release it yourself once the run ends: it was shorter, the user moved it to the background, or something like a dev server is still going.${share}`;
 }

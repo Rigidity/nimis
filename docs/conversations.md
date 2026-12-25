@@ -114,6 +114,16 @@ Removing the last queued message also ends a pause. Pauses survive a restart. Fa
 
 While you edit a queued message, it's held. If you leave the thread or close Nimis before saving, it can go as it was. The text you were typing is kept on that device until the message goes or is changed some other way: **Continue editing** on the message brings it back. Files you added or removed aren't kept. The view of a linked desktop's thread has no queue editor.
 
+## Picking up after a restart
+
+Threads that were working when Nimis closed carry on by themselves once it's open again, unless you turn off **Settings → General → Resume interrupted threads**. So do worktree setups. Queues that were waiting to send go on either way.
+
+They go one at a time, so that a computer that was struggling isn't given everything back at once. The assistant goes first, then threads you started, then threads other threads started. The next one goes once at least 20 seconds have passed and the computer has been calm for that long: the system hasn't said memory is short, and the processors have had time to spare. Busy processors alone hold it up for at most 10 minutes. A thread still waiting says why. Stop works on one that was working, and a message from you resumes it right away. The exception is a Codex thread that was working: it stops instead, and its messages go back in its queue for you to check.
+
+If Nimis stopped unexpectedly (it crashed, say, or the computer went down) while threads had sessions open, the second thread waits until the computer has been calm for 2 minutes. If that happens twice within an hour, nothing resumes by itself. Nimis notifies you once. Each thread waits for a message from you, or **Resume** for its queue, and one that was still being set up has to be deleted and started again.
+
+A linked desktop does the same for its own threads, and says so when you open one from here. Until such a thread has resumed, stop it or write to it on that computer.
+
 ## Questions that don't stop the thread
 
 An agent can ask you something and carry on with work that doesn't depend on the answer. The question shows on [the dashboard](dashboard.md), and as a card under the call that asked it. If that's further up than the chat has loaded, the card is at the end instead, until it's dealt with and you open the chat again. It says why it came up, what each choice means, what the agent recommends and what's held until you answer.
@@ -156,7 +166,14 @@ Only what Cargo made is deleted: what it put in the `deps`, `build`, `incrementa
 
 A thread is skipped while it's working or has queued messages, a pending approval, background tasks or a running server, and while any process other than its own waiting session, such as a terminal or editor, is working in its folder. Nimis checks again right before deleting. If a turn starts in the meantime, it finds a clean `target` rather than a half-deleted one.
 
-**Clear idle build output** does this automatically once neither the thread nor its build has been touched for 3 days, or the delay you choose. **Never** turns it off.
+**Clear idle build output** does this automatically once neither the thread nor its build has been touched for 3 days, or the delay you choose. **Never** turns it off, and the two limits below with it.
+
+Two limits keep threads you're still using from filling the disk. Only what Nimis can clear counts towards them, not the programs, libraries and other files it keeps:
+
+- **25 GB for one worktree.** Over that, Nimis deletes older builds between turns, the oldest first, until 20 GB is left. Cargo keeps a separate build of a crate for every version, set of features and compiler it has seen, and data for compiling faster the next time, and never deletes any. The three of each made last stay, with every build they were made from and everything listed above. Checking, Clippy and building count as the same thing, and tests as another, but the data for compiling faster goes by the crate's name alone. The next build only has to make again what it still needed of the older ones. A worktree where what stays takes more than 25 GB stays over the limit, and may have to make some of it again after each time.
+- **150 GB for all of them together.** Over that, Nimis clears all the build output of one idle worktree after another, the longest idle first, until the rest is within the limit. It leaves alone any used or built in within the last hour, so the total can stay over the limit while many are in use.
+
+Worktrees that several threads or projects use are neither cleared nor counted, and each computer goes by its own. Nimis measures a worktree every half hour while its thread is in use and every 6 hours otherwise, or more often while the total is over its limit, so one can be over its limit for a while. It tries the same worktree at most once an hour.
 
 Nimis warns once when the disk your worktrees are on has less than 60 GB free, or less than 10% on disks under 600 GB. It warns again only after space has recovered to a quarter more than that.
 

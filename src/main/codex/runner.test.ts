@@ -15,6 +15,7 @@ import { type AgentEvent, type AgentTool, type ApprovalDecision, ASSISTANT_DASHB
 import { FakeCodexServer } from "./fakeServer";
 import { codexInput } from "./events";
 import { CodexRunner, forkCodexSession, NAMESPACE_DESCRIPTION_LIMIT, codexPolicy, dynamicTools, gitDirs, readCodexTranscript } from "./runner";
+import type { TransportFactory } from "./rpc";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { makeBackend, makeProject, makeRepo, sh, tempDir, waitFor } from "../../test/helpers";
@@ -71,6 +72,7 @@ function setup(
     elicit?: RunnerHooks["elicit"];
     freshSession?: boolean;
     note?: RunnerHooks["note"];
+    env?: RunnerHooks["env"];
   } = {},
 ) {
   const server = new FakeCodexServer();
@@ -93,12 +95,19 @@ function setup(
     nimis: options.nimis ?? nimis,
     sessionInstructions: options.instructions,
     sessionTools: options.sessionTools,
+    env: options.env,
   };
+  const launches: Parameters<TransportFactory>[] = [];
   // No git to ask by default, so a test's ticks don't race a git process.
-  const runner = new CodexRunner({ ...thread, ...options.thread }, hooks, () => server, options.gitDirs ?? (async () => []));
+  const runner = new CodexRunner({ ...thread, ...options.thread }, hooks, (...args) => (launches.push(args), server), options.gitDirs ?? (async () => []));
   const records = () => events.flatMap((e) => (e.type === "record" ? [e.event] : []));
-  return { server, runner, events, records, exits, approvals, tools };
+  return { server, runner, events, records, exits, approvals, tools, launches };
 }
+
+it("starts the app server with what the session's environment should add", () => {
+  const env = { CARGO_BUILD_JOBS: "3" };
+  expect(setup({ env }).launches).toEqual([[thread.cwd, undefined, undefined, env]]);
+});
 
 describe("provider MCP elicitation", () => {
   const method = "mcpServer/elicitation/request";

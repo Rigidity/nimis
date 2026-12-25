@@ -76,6 +76,8 @@ export interface ProcessSystem {
 
 /** What a sweep did: threads whose earlier session it stopped, and threads it couldn't be sure of. */
 export interface SweepResult {
+  /** Whether an earlier Nimis stopped without ending its sessions, as it does when it quits: it crashed, or the computer went down. */
+  crashed: boolean;
   stopped: Set<string>;
   uncleared: Set<string>;
 }
@@ -407,8 +409,9 @@ export class SessionProcesses {
   }
 
   private async sweepOnce(): Promise<SweepResult> {
-    const result: SweepResult = { stopped: new Set(), uncleared: new Set() };
+    const result: SweepResult = { crashed: false, stopped: new Set(), uncleared: new Set() };
     if (!this.inherited.length) return result;
+    result.crashed = true;
     const unknown = (err: unknown) => {
       console.warn(`[nimis] Couldn't make sure the sessions an earlier Nimis left running have stopped: ${errorText(err)}`);
       for (const record of this.inherited) result.uncleared.add(record.threadId);
@@ -422,6 +425,7 @@ export class SessionProcesses {
     }
     // Another nimis that's still running (on a copy of this data folder) owns its sessions: they aren't leftovers.
     const owned = this.inherited.filter((record) => record.owner && index.running(record.owner));
+    result.crashed = owned.length < this.inherited.length;
     for (const record of owned) console.warn(`[nimis] Leaving thread ${record.threadId}'s session (pid ${record.pid}) alone: the Nimis that started it (pid ${record.owner!.pid}) is still running.`);
     const targets = new Map<number, ProcessRow>();
     const found = new Map<SessionRecord, ProcessRow[]>();

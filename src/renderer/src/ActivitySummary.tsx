@@ -2,13 +2,13 @@ import { type ReactNode, useState } from "react";
 import type { Project, TaskCounts, Thread } from "@shared/types";
 import { cn } from "@/lib/utils";
 import { activity, count, plural, tasksText } from "./activity";
-import { STATUS } from "./status";
+import { statusLabel } from "./status";
 import { TopBarHoverCard } from "./TopBarHoverCard";
 
 /** What a running thread is doing, in a few words. */
 function runningText(thread: Thread, tasks: TaskCounts | undefined): string {
   // Idle or waiting for an approval, it's only running for its subagents and background tasks.
-  const doing = thread.status === "idle" || thread.status === "awaiting-approval" ? "In the background" : STATUS[thread.status].label;
+  const doing = thread.status === "idle" || thread.status === "awaiting-approval" ? "In the background" : statusLabel(thread);
   const what = tasksText(tasks, "subagent");
   return what ? `${doing} · ${what}` : doing;
 }

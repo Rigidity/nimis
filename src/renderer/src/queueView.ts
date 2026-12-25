@@ -2,8 +2,8 @@ import { splitReply } from "@shared/messageRefs";
 import { plainNames } from "@shared/plainNames";
 import type { QueuedMessage, ThreadQueue } from "@shared/types";
 
-/** What the queue's header says it will do next. `busy`: waiting on setup or a turn. */
-export function queueHint(queue: ThreadQueue, busy: boolean, canSend = true): { text: string; tone: "muted" | "warning" } {
+/** What the queue's header says it will do next. `busy`: waiting on setup or a turn. `waiting`: why it's waiting to go on after a restart. */
+export function queueHint(queue: ThreadQueue, busy: boolean, canSend = true, waiting?: string): { text: string; tone: "muted" | "warning" } {
   if (queue.paused) return { text: `Paused: ${queue.paused} Automatic delivery is paused.${canSend ? " You can still send individual messages." : ""}`, tone: "warning" };
   if (queue.items.some((m) => m.sending)) return { text: "Stopping the current turn to send a message…", tone: "muted" };
   if (queue.items[0]?.editor) {
@@ -11,7 +11,7 @@ export function queueHint(queue: ThreadQueue, busy: boolean, canSend = true): { 
   }
   if (busy) return { text: "Sent one at a time, each once the turn before it ends.", tone: "muted" };
   if (queue.holdingForHandoff) return { text: "Waiting up to 10 minutes for background work before moving to a fresh session. Your messages still send right away.", tone: "muted" };
-  return { text: "Sending…", tone: "muted" };
+  return { text: waiting ? `${waiting}.` : "Sending…", tone: "muted" };
 }
 
 /** A message open in a queue panel's editor, as far as deciding whether it's still this editor's. */

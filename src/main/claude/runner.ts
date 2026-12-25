@@ -350,7 +350,7 @@ export class ClaudeRunner implements AgentRunner {
         },
         // Started by nimis rather than the SDK, in a process group of its own and recorded, so it and
         // what it runs are stopped with nimis (see sessionProcesses.ts).
-        spawnClaudeCodeProcess: (options) => spawnClaudeCode(options, this.stderr, hooks.track),
+        spawnClaudeCodeProcess: (options) => spawnClaudeCode({ ...options, env: { ...options.env, ...hooks.env } }, this.stderr, hooks.track),
         canUseTool: (toolName, input, options) => {
           const { signal, decisionReason, toolUseID, agentID } = options;
           const { decisionReasonType, planFloorAskOnly, serverPolicyAskOnly }: AskDetails = options;

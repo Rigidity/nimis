@@ -352,6 +352,22 @@ describe("ClaudeRunner", () => {
     expect((await input.next()).done).toBe(true);
   });
 
+  it("starts Claude Code with what the session's environment should add", async () => {
+    const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
+    let out = "";
+    session.run = async (options) => {
+      const child = (options.spawnClaudeCodeProcess as (o: unknown) => ChildProcess)({ command: process.execPath, args: ["-p", "[process.env.CARGO_BUILD_JOBS, process.env.KEPT].join()"], env: { ...process.env, KEPT: "yes" }, cwd: process.cwd(), signal: new AbortController().signal });
+      child.stdout!.on("data", (data: Buffer) => (out += data));
+      await new Promise<void>((resolve) => child.once("close", () => resolve()));
+    };
+    try {
+      new ClaudeRunner(thread, { onEvent: () => {}, requestApproval: vi.fn(), onExit: () => {}, nimis, env: { CARGO_BUILD_JOBS: "3" } });
+      await vi.waitFor(() => expect(out.trim()).toBe("3,yes"), 10_000);
+    } finally {
+      session.run = undefined;
+    }
+  });
+
   it("adds the end of Claude Code's stderr to the error it exits with", async () => {
     const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
     const exits: (Error | null)[] = [];

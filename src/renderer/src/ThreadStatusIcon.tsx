@@ -1,7 +1,7 @@
-import type { TaskCounts, ThreadStatus } from "@shared/types";
+import type { TaskCounts, Thread, ThreadStatus } from "@shared/types";
 import { cn } from "@/lib/utils";
 import { taskCount, tasksText } from "./activity";
-import { STATUS } from "./status";
+import { statusLabel } from "./status";
 
 /**
  * What a thread's status icon shows. The glyph fills up as the thread becomes the user's to act on:
@@ -32,10 +32,10 @@ export function threadIndicator(status: ThreadStatus, waiting: boolean, tasks?: 
 }
 
 /** A few words for the thread's state, for tooltips and the thread header. */
-export function indicatorLabel(status: ThreadStatus, indicator: Indicator, tasks?: TaskCounts): string {
+export function indicatorLabel(thread: Pick<Thread, "status" | "resumeWait">, indicator: Indicator, tasks?: TaskCounts): string {
   if (indicator === "pending") return `Waiting on ${tasksText(tasks)}`;
   if (indicator === "ready") return "Ready for you";
-  return STATUS[status].label;
+  return statusLabel(thread);
 }
 
 /** Each state's color, for the icon and the label next to it: neutral unless the state wants the user. */

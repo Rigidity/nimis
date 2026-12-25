@@ -34,6 +34,7 @@ describe("queueHint", () => {
 
   it("says an idle thread's queue is being sent", () => {
     expect(queueHint(queue([item()]), false)).toEqual({ text: "Sending…", tone: "muted" });
+    expect(queueHint(queue([item()]), false, true, "Waiting to resume: this computer is busy").text).toBe("Waiting to resume: this computer is busy.");
   });
 
   it("otherwise says messages go one turn at a time", () => {

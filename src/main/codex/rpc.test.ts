@@ -35,6 +35,18 @@ describe("processTransport", () => {
     await transport.close();
   });
 
+  it("adds to the app server's environment", async () => {
+    const dir = tempDir();
+    const codex = join(dir, "codex");
+    writeFileSync(codex, `#!/bin/sh\necho "$CARGO_BUILD_JOBS $KEPT" > "${join(dir, "env")}"\ncat > /dev/null\n`);
+    chmodSync(codex, 0o755);
+    vi.stubEnv("NIMIS_CODEX", codex);
+    vi.stubEnv("KEPT", "yes");
+    const transport = processTransport(dir, undefined, undefined, { CARGO_BUILD_JOBS: "3" });
+    await vi.waitFor(() => expect(readFileSync(join(dir, "env"), "utf8")).toBe("3 yes\n"));
+    await transport.close();
+  });
+
   describe("when something the app server started keeps its output open", () => {
     /** A stand-in for the Codex CLI that runs `script`; what it leaves running is stopped after the test. */
     function start(script: string, hold: (child: ChildProcess) => void = () => {}) {
