@@ -6,22 +6,26 @@ import { codeLanguage } from "@/codeLanguage";
 /** The longest code that's highlighted, in characters. Coloring more would hold up the window. */
 const MAX_HIGHLIGHTED = 50_000;
 
+/** The languages loaded so far. */
+const loaded = new Set<BundledLanguage>();
+
 /** Code as Streamdown draws it: on the block's own background, in its own text color where a token has none. */
 const drawn = (tokens: ThemedToken[][]) => ({ bg: "transparent", fg: "inherit", tokens });
+const plain = (code: string) => drawn(code.split("\n").map((content) => [{ content, offset: 0 }]));
+
 /** The language of a fence's hint, or null for none or one Shiki doesn't know. */
 function hinted(hint: string): BundledLanguage | null {
   const language: string = codeLanguage(hint);
   return language === "text" ? null : (language as BundledLanguage);
 }
-const plain = (code: string) => drawn(code.split("\n").map((content) => [{ content, offset: 0 }]));
 
-function createPlugins(colors: CodeColors): PluginConfig {
+/** Streamdown's plugins to highlight one reply's code in `colors`. Keep them between renders: new ones highlight everything again. */
+export function highlightPlugins(colors: CodeColors): PluginConfig {
   /**
    * The whole lines of the code highlighted last. A reply being written asks again for each update, 20
-   * times a second, so only the lines added since are read. Reading all of a few hundred takes longer than that.
+   * times a second, so only the lines added since are read. Reading all of it each time takes up to 25 ms for 300 lines and 150 for 1,000.
    */
   let last: { language: BundledLanguage; text: string; rows: ThemedToken[][]; state?: GrammarState } | null = null;
-  const loaded = new Set<BundledLanguage>();
 
   async function highlight(code: string, language: BundledLanguage) {
     const shiki = await getSingletonHighlighter({ langs: [language], themes: [colors.theme] });
@@ -52,13 +56,4 @@ function createPlugins(colors: CodeColors): PluginConfig {
       },
     },
   };
-}
-
-const cache = new WeakMap<CodeColors, PluginConfig>();
-
-/** Streamdown's plugins to highlight code in `colors`. The same object for the same colors, since a new one highlights everything again. */
-export function highlightPlugins(colors: CodeColors): PluginConfig {
-  let plugins = cache.get(colors);
-  if (!plugins) cache.set(colors, (plugins = createPlugins(colors)));
-  return plugins;
 }

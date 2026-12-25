@@ -185,11 +185,11 @@ Select the sidebar button at the top left (by the window controls on a Mac, besi
 
 ## Callouts and code in replies
 
-Replies show GitHub's five callouts, `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` and `[!CAUTION]`, as colored boxes. As on GitHub, the marker starts a quote and has the line to itself. Read aloud says the callout's name.
+Replies show GitHub's five callouts, `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` and `[!CAUTION]`, as colored boxes. As on GitHub, the marker starts a quote and has the line to itself. Read aloud and headlines say the callout's name instead of the marker.
 
 Code blocks are highlighted by the language named after the opening fence, in your theme's code colors. A block with no language or one Nimis doesn't know stays plain, as does one over 50,000 characters.
 
-Both look the same on your phone, in threads on [linked desktops](linked-devices.md) and in previewed Markdown files. Mermaid diagrams and math show as their source.
+Both look the same on your phone, in threads on [linked desktops](linked-devices.md) and in previewed Markdown files. Mermaid diagrams and math aren't rendered.
 
 ## Images in replies
 

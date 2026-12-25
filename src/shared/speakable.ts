@@ -25,12 +25,15 @@ export function parseReply(markdown: string): Root {
   return root;
 }
 
-/** Puts a callout's name above it as a heading, in place of its marker: said aloud, and skipped by headlines. */
+/** Starts a callout with its name in place of its marker, in the same sentence, so a brief or headline of it keeps both. */
 function labelCallouts(node: Nodes): void {
   if (!("children" in node)) return;
   if (node.type === "blockquote" && node.children[0]?.type === "paragraph") {
     const kind = takeCalloutMarker(node.children[0].children);
-    if (kind) node.children.unshift({ type: "heading", depth: 6, children: [{ type: "text", value: CALLOUT_LABELS[kind] }] });
+    if (kind) {
+      if (!node.children[0].children.length && node.children[1]?.type === "paragraph") node.children.shift();
+      (node.children[0] as Paragraph).children.unshift({ type: "text", value: `${CALLOUT_LABELS[kind]}: ` });
+    }
   }
   node.children.forEach(labelCallouts);
 }

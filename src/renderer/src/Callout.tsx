@@ -16,7 +16,7 @@ const LOOK: Record<CalloutKind, { icon: LucideIcon; box: string; title: string }
 export function Callout({ kind = "note", children }: { kind?: CalloutKind; children?: ReactNode }) {
   const { icon: Icon, box, title } = LOOK[kind];
   return (
-    <div data-callout={kind} className={cn("my-4 flex flex-col gap-2 rounded-md border border-s-4 px-3 py-2.5 *:my-0", box)}>
+    <div role="note" data-callout={kind} className={cn("my-4 flex flex-col gap-2 rounded-md border border-s-4 px-3 py-2.5 *:my-0", box)}>
       <p className={cn("flex items-center gap-1.5 font-medium", title)}>
         <Icon className="size-4 shrink-0" aria-hidden />
         {CALLOUT_LABELS[kind]}

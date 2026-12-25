@@ -1,11 +1,11 @@
 /**
  * GitHub's callouts (alerts): a quote whose first line is only a marker like `[!NOTE]`. The chat draws
- * them as boxes, and speech and headlines read them without the marker.
+ * them as boxes, and speech and headlines say its name instead of the marker.
  */
 export const CALLOUT_LABELS = { note: "Note", tip: "Tip", important: "Important", warning: "Warning", caution: "Caution" };
 export type CalloutKind = keyof typeof CALLOUT_LABELS;
 
-const MARKER = new RegExp(`^\\[!(${Object.keys(CALLOUT_LABELS).join("|")})\\][ \\t]*(\\n|$)`, "i");
+const MARKER = new RegExp(`^\\[!(${Object.keys(CALLOUT_LABELS).join("|")})\\][ \\t]*(\\r?\\n|$)`, "i");
 
 /**
  * Takes the marker off a quote's first paragraph, given what's in it (as Markdown or HTML nodes), and says
