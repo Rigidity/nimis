@@ -81,6 +81,8 @@ it.skipIf(!chrome && process.env.GITHUB_ACTIONS !== "true")("keeps the window an
     const name = await evaluate<string>(`(() => { const button = ${sections}[${i}]; button.click(); return button.textContent; })()`);
     expect(await layout(), name).toEqual(still);
   }
-  await click("Schedules");
-  expect(await layout(), "Schedules").toEqual(still);
+  for (const name of ["Schedules", "Dashboard"]) {
+    await click(name);
+    expect(await layout(), name).toEqual(still);
+  }
 });
