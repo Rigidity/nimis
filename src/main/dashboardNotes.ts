@@ -1,6 +1,6 @@
 // What agents add to the dashboard besides questions: notes that mark PRs ready (or say why they aren't), results
-// and suggested work. A PR is listed as ready only with a note, and only while nothing on GitHub, in its thread or below it in
-// its stack holds it up.
+// and suggested work. A PR is listed as ready only with a note, and only while nothing on GitHub or below it in its stack
+// holds it up.
 
 import { z } from "zod";
 import { DASHBOARD_LIMITS, type DashboardItem, type OutcomeBody, type ReadyBody, type SuggestionBody } from "@shared/dashboard";
@@ -160,8 +160,8 @@ export function dashboardNoteTools(define: DefineTool, mustProject: (backend: Ba
         "List a PR as ready on the user's dashboard once they can review or merge it, with a plain note. None counts as ready without this, even if it's green on GitHub. " +
         "Mark every PR of a stack that can be reviewed: one is listed only while those below it are ready too, each linked to an open thread here. " +
         "GitHub calls a stacked PR mergeable even if it conflicts with the default branch, so check that yourself. " +
-        "Nimis holds a marked PR back while GitHub shows something left to do, like a failing check or an unresolved comment, or its thread works. " +
-        "If it stops being ready, call this again with notReady and it's back in progress. It approves nothing.",
+        "A marked PR stays listed whatever its thread does next, unless GitHub shows something left to do, like a failing check or an unresolved comment. " +
+        "So if you go back to work on it or it stops being ready, call this again with notReady and it's back in progress. It approves nothing.",
       shape: readyShape,
       run: async ({ backend, self }, args) => {
         const { id, pr } = await backend.notes.markReady(self, args);

@@ -20,7 +20,7 @@ To get back to it from anywhere, use the **Dashboard** button in the top bar, th
 
 The number on the button and the sidebar row counts **Waiting for you**, and choices under **Decided for now** that are about to get harder to change. Finished work isn't in it, but keeps its dot in the sidebar until you read it.
 
-A thread that was stopped, or cut off as Nimis quit, is in Ready to look at as "stopped before it finished" until you've read it, and then in In progress.
+A thread that was stopped, or cut off as Nimis quit, is in Ready to look at as "stopped before it finished" until you've read it, and then in In progress. If an agent said whether its pull request is ready, it's in In progress from the start.
 
 If the page can't check how threads ended, it says so, and threads that just finished stay in In progress until it can.
 
@@ -30,7 +30,7 @@ A part with nothing in it isn't shown. Apart from Done, With the agent, On hold 
 
 **A pull request is ready** only once an agent marks it ready, with a note on what it changes, what was tested and what to look at closely. Green on GitHub isn't enough: GitHub calls a pull request mergeable even when it only merges into another open one. The row shows what to look at closely, and opening it shows the rest.
 
-Even then, it's held back until it's open and not a draft, its checks passed or it has none, GitHub says it merges cleanly, nobody is waiting on changes or unresolved comments, and every thread working on it has stopped. While GitHub works out conflicts again, as it does after each merge, its last answer counts. If its thread failed or was stopped, the pull request is held back too. Pull requests with others on top come first, then the oldest. One that's linked to several threads is listed once, for the thread doing the work.
+Even then, it's held back until it's open and not a draft, its checks passed or it has none, GitHub says it merges cleanly, and nobody is waiting on changes or unresolved comments. While GitHub works out conflicts again, as it does after each merge, its last answer counts. Apart from the rule for stacks below, nothing else holds it back: a marked pull request stays listed while its thread works on something else, fails or is stopped. That thread is then in In progress too, or in Waiting for you if it needs you. An agent that goes back to work on one can say it isn't ready. Pull requests with others on top come first, then the oldest. One that's linked to several threads is listed once, for the thread doing the work.
 
 **Stacked pull requests** are listed together, so you can review the whole stack at once. One that's stacked on another is ready only when every pull request below it is ready too. They're listed from the bottom up, and each says which one merges first. If one below isn't ready, or no open thread on this computer works on it, those on top wait in In progress, each naming the one directly below it. If the thread of one below is snoozed, that one isn't listed, but still counts. A pull request that merges into some other branch than the repository's default one says so.
 
@@ -40,7 +40,7 @@ Other open pull requests are in In progress with the reason, such as "checks fai
 
 **A thread that another thread coordinates** isn't otherwise in Ready to look at when it finishes, because its coordinator hears about it and reports to you. It's in In progress as "Finished, coordinated by" that thread. It's in Ready to look at after all if you wrote to it yourself, or if the coordinator can't hear about it now: it's snoozed, turned off, over the usage stop or has a paused queue.
 
-Snoozed threads aren't listed. An assistant is in In progress only while it's working, after it failed, or for a pull request of its own that isn't ready. Its replies aren't listed, unless it was stopped before it finished or left such a pull request without a word, but the results it shares are. Done leaves out threads that cleanup has deleted. A form from a Codex MCP server isn't in Waiting for you: its thread is in In progress as needing approval.
+Snoozed threads aren't listed. An assistant is in In progress only while it's working or needs approval, after it failed, for a pull request of its own that isn't ready, or if it was stopped with one that is. Its replies aren't listed, unless it was stopped before it finished or left such a pull request without a word, but the results it shares are. Done leaves out threads that cleanup has deleted. A form from a Codex MCP server isn't in Waiting for you: its thread is in In progress as needing approval.
 
 ## What you can do there
 

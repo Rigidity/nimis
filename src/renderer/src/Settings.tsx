@@ -796,7 +796,7 @@ export function SettingsView({
               <SettingRow
                 title="Automatic handoff"
                 description="Start a fresh session between turns at this context limit. Worker threads keep their sessions."
-                details={<p>The fresh session picks up from the assistant’s notes, watches and checklist and the latest messages, quoted as they were. Earlier instructions provide context and restrictions. They cannot authorize a merge. It goes after any of the assistant’s turns, once that turn and its background work are done; messages and news waiting for it go to the fresh session. Compaction stays as the fallback if context fills during a long turn. For Claude the percentage is of the 200k tokens Claude Code compacts at, whatever the model’s window. New session clears temporary defaults. Holds and review requirements still apply.</p>}
+                details={<p>The fresh session picks up from the assistant’s notes, watches and checklist and the latest messages, quoted as they were. Work you already asked for carries on, including PRs you told it to ship. It goes after any of the assistant’s turns, once that turn and its background work are done; messages and news waiting for it go to the fresh session. Compaction stays as the fallback if context fills during a long turn. For Claude the percentage is of the 200k tokens Claude Code compacts at, whatever the model’s window. New session clears temporary defaults. Holds and review requirements still apply.</p>}
               >
                 <OptionSelect
                   label="Automatic handoff"

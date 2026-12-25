@@ -79,7 +79,7 @@ export interface DashboardInput {
   /** From needsYou, which the window counts too. */
   waiting: readonly WaitingItem[];
   tasks: Readonly<Record<string, TaskCounts>>;
-  /** Null until loaded. Nothing counts as finished or ready until it's known how its thread's turn ended and who reports for it. */
+  /** Null until loaded. No thread counts as finished until it's known how its turn ended and who reports for it. */
   live: DashboardLive | null;
   /** Threads with a saved question for the user. Even once their turn ends, they aren't finished. */
   asking?: ReadonlySet<string>;
@@ -117,8 +117,6 @@ interface OpenPr {
   blocker: string | null;
   /** The threads to report once they finish, as no agent marked it ready or said why it isn't. None while one still works on it. */
   forgottenBy: readonly Thread[];
-  /** What a thread on it still does, only worth saying of a marked one. */
-  then?: string;
   /** The open PR it's stacked on, by prIdentity. */
   below?: string;
 }
@@ -136,19 +134,9 @@ const isBusy = (t: Thread, tasks: DashboardInput["tasks"]) => t.status === "awai
 /**
  * Each open PR once, with the thread that's doing the work. A thread that coordinates another one on the
  * same PR, or an assistant, only follows it, unless the PR is from its own branch. A snoozed thread isn't
- * listed, but may still be working, and its PR may have others on top.
+ * listed, but its PR may have others on top. What a thread is doing never holds back a PR that's marked ready.
  */
 function openPrs({ threads, tasks, live, notes }: Pick<DashboardInput, "threads" | "tasks" | "live" | "notes">): OpenPr[] {
-  /** What a thread still has to do for its PR: `known` whether or not it's marked ready, `then` only worth saying of a marked one. */
-  const unfinished = ({ thread: t }: { thread: Thread }, shown: Thread): { known?: string; then?: string } => {
-    const stopped = live?.open[t.id]?.stopped ?? null;
-    const name = t === shown ? "its thread" : t.title;
-    if (isBusy(t, tasks)) {
-      return t === shown ? { then: "ready once the thread stops" } : { known: `waiting for ${name}${t.snoozedUntil === null ? "" : ", which is snoozed"}` };
-    }
-    if (t.status === "error") return { known: `${name} failed` };
-    return stopped === null ? { then: `${name} is being checked` } : stopped ? { known: `${name} was stopped` } : {};
-  };
   const byPr = new Map<string, { thread: Thread; link: ThreadLink }[]>();
   for (const thread of threads) {
     if (thread.settledAt !== null || !isOrdinary(thread)) continue;
@@ -166,14 +154,12 @@ function openPrs({ threads, tasks, live, notes }: Pick<DashboardInput, "threads"
     const { thread } = (shown.length ? shown : workers).reduce((a, b) => (recentActivity(b.thread) > recentActivity(a.thread) ? b : a));
     // Each thread keeps its own copy: the newest is what GitHub said last.
     const { link } = linked.reduce((a, b) => (b.link.updatedAt > a.link.updatedAt ? b : a));
-    const undone = workers.map((w) => unfinished(w, thread));
     const note = notes?.get(key);
     return {
       key, thread, link, note,
-      blocker: prBlocker(link) ?? undone.find((u) => u.known)?.known ?? unmarked(notes, note),
+      blocker: prBlocker(link) ?? unmarked(notes, note),
       // An assistant only follows PRs that aren't its own.
       forgottenBy: !notes || note || workers.some((w) => isBusy(w.thread, tasks)) ? [] : linked.map((l) => l.thread).filter((t) => t === thread || !t.assistant),
-      then: undone.find((u) => u.then)?.then,
       below: link.pr?.below ? key.replace(/\d+$/, String(link.pr.below)) : undefined,
     };
   });
@@ -183,13 +169,12 @@ function openPrs({ threads, tasks, live, notes }: Pick<DashboardInput, "threads"
   const blockerOf = (pr: OpenPr, above: readonly string[] = []): string | null => {
     if (pr.blocker) return pr.blocker;
     if (pr.link.pr?.below === undefined) return "checking GitHub";
-    if (!pr.below) return pr.then ?? null;
+    if (!pr.below) return null;
     const below = all.get(pr.below);
     // Once one merges, GitHub has yet to say what those on top of it merge into.
     if (!below && done.has(pr.below)) return "checking GitHub";
     if (!below) return `goes on top of #${pr.link.pr.below}, which no open thread here works on`;
-    if (above.includes(below.key) || blockerOf(below, [...above, pr.key])) return `waiting for #${pr.link.pr.below} below it to be ready`;
-    return pr.then ?? null;
+    return above.includes(below.key) || blockerOf(below, [...above, pr.key]) ? `waiting for #${pr.link.pr.below} below it to be ready` : null;
   };
   return prs.map((pr) => ({ ...pr, blocker: blockerOf(pr) }));
 }
@@ -272,9 +257,9 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
       continue;
     }
     const held = blocked.flatMap(({ note }) => (note?.body.notReady ? [note] : []));
-    // An assistant is always there, so it's only listed while it's doing something, failed, or has a PR of its own that isn't ready.
-    if (thread.assistant && !working && thread.status !== "error" && !blocked.length) continue;
-    if (own.length && !blocked.length) continue;
+    // Ready PRs stand for a thread that's known to be done, not for what else it does, asks, failed at or was stopped in.
+    // An assistant is always there, so without a PR of its own it's only listed while it's doing something, waits or failed.
+    if (finished && !blocked.length && (own.length ? !asked && cutOff === false : thread.assistant)) continue;
     const [text, tone] = progressText(thread, working, refsOf(blocked), leads[0], !!cutOff, asked);
     progress.push({ id: `progress:${thread.id}`, thread, text, tone, working, unread, notes: held });
   }
