@@ -415,7 +415,12 @@
 @layer utilities {
   .page-panel {
     :root[data-theme-image] & {
-      background-color: color-mix(in srgb, var(--background) var(--page-panel), transparent);
+      --page-tint: color-mix(in srgb, var(--background) var(--page-panel), transparent);
+      background-color: var(--page-tint);
+      /* Paint the home indicator padding below the panel without moving the composer. */
+      @media (width < 48rem) {
+        box-shadow: 0 env(safe-area-inset-bottom) var(--page-tint);
+      }
     }
   }
   .sidebar-panel {
