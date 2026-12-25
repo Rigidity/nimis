@@ -532,17 +532,27 @@ it("reads the dashboard again as it changes, keeping the newest good read", asyn
   const { api, render, emit } = mount();
   const stale = delayed<unknown>();
   api.getDashboard.mockReturnValueOnce(stale.promise).mockResolvedValueOnce({ items: ["new"] });
-  expect(render().dashboard).toBeNull();
+  render();
   emit({ type: "dashboard-changed" });
   await drain();
   stale.resolve({ items: ["old"] });
   await drain();
-  expect(render().dashboard).toEqual({ items: ["new"] });
+  expect(render().dashboard).toMatchObject({ dashboard: { items: ["new"] }, failed: null });
   api.getDashboard.mockRejectedValueOnce(new Error("offline"));
   emit({ type: "resync" });
   await drain();
-  expect(showError).toHaveBeenCalledOnce();
-  expect(render().dashboard).toEqual({ items: ["new"] });
+  const { dashboard: { dashboard, failed, retry } } = render();
+  expect([dashboard, failed]).toEqual([{ items: ["new"] }, "offline"]);
+  retry();
+  await drain();
+  expect(render().dashboard.failed).toBeNull();
+  // Coming back to the page shows the last ones at once.
+  api.getDashboard.mockResolvedValueOnce({ items: ["last"] });
+  render().dashboard.retry();
+  await drain();
+  hooks.mounted = false;
+  hooks.values.length = 0;
+  expect(render().dashboard.dashboard).toEqual({ items: ["last"] });
 });
 
 it("ignores obsolete project rollback and preserves thread deletion during reorder recovery", async () => {

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { NO_PROJECT } from "@shared/types";
 import { ASSISTANT_INSTRUCTIONS } from "../assistant";
 import { inputInstructions } from "./questions";
-import { QUESTION_INSTRUCTIONS } from "../runner";
+import { ASSISTANT_RESULTS, DASHBOARD_NOTES, QUESTION_INSTRUCTIONS } from "../runner";
 import { HISTORY_RULE } from "../rotation";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -843,7 +843,7 @@ describe("CodexRunner", () => {
     const { server } = setup({ thread: { assistant: true } });
     await tick();
     const instructions = server.last("thread/start")!.developerInstructions;
-    expect(instructions).toBe(`Use nimis's tools.\n\n${QUESTION_INSTRUCTIONS}\n\n${ASSISTANT_INSTRUCTIONS}\n\n${inputInstructions}`);
+    expect(instructions).toBe(`Use nimis's tools.\n\n${QUESTION_INSTRUCTIONS}\n\n${DASHBOARD_NOTES}\n\n${ASSISTANT_INSTRUCTIONS}\n\n${ASSISTANT_RESULTS}\n\n${inputInstructions}`);
     expect(instructions).not.toContain("**Your choice:**");
   });
 
@@ -861,7 +861,7 @@ describe("CodexRunner", () => {
     expect(server.notifications).toEqual(["initialized"]);
     const start = server.last("thread/start")!;
     expect(start).toMatchObject({ cwd: "/work/tree", model: "gpt-6.3-astra", approvalPolicy: "on-request", sandbox: "workspace-write" });
-    expect(start.developerInstructions).toBe(`Use nimis's tools.\n\n${QUESTION_INSTRUCTIONS}\n\n${inputInstructions}`);
+    expect(start.developerInstructions).toBe(`Use nimis's tools.\n\n${QUESTION_INSTRUCTIONS}\n\n${DASHBOARD_NOTES}\n\n${inputInstructions}`);
     expect(start.developerInstructions).not.toContain(ASSISTANT_INSTRUCTIONS);
     expect(start.developerInstructions).not.toContain("**Your choice:**");
     expect(start.config).toEqual({ "features.default_mode_request_user_input": true });

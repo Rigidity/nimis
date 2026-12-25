@@ -1,0 +1,176 @@
+// What agents add to the dashboard besides questions: notes on PRs that are ready (or aren't), results
+// and suggested work. Nimis works out from live state which PRs are ready; a note only adds what it can't know.
+
+import { z } from "zod";
+import { DASHBOARD_LIMITS, type DashboardItem, type OutcomeBody, type ReadyBody, type SuggestionBody } from "@shared/dashboard";
+import type { Project, Thread, ThreadLink } from "@shared/types";
+import { prIdentity } from "@shared/workDecision";
+import type { Backend } from "./backend";
+import type { Store } from "./db";
+import { type FoundLink, type LinkContext, mustLinkTarget } from "./links";
+import type { DefineTool } from "./mcp";
+
+/** Most suggestions on the page at once. */
+export const MAX_SUGGESTIONS = 5;
+
+const text = (max: number) => z.string().trim().min(1).max(max);
+/** For a field that's one line, which the schema can't turn it into. */
+const oneLine = (text: string) => text.replace(/\s+/g, " ");
+const note = text(DASHBOARD_LIMITS.note);
+
+const readyShape = {
+  pr: z.string().trim().min(1).describe("The pull request: a URL, owner/repo#12, or #12 in your project."),
+  changed: note.optional().describe("What the whole PR changes, for a user who has seen none of it yet, in a sentence or two. Not what your latest step did."),
+  tested: note.optional().describe("What was tested, and what wasn't. A PR that's ready needs this and changed."),
+  lookClosely: note.optional().describe('What you\'re unsure about or want checked, and where, in a few words, like "rounding on refunds".'),
+  notReady: text(DASHBOARD_LIMITS.why).optional().describe("Why it isn't ready although GitHub shows it ready, instead of the fields above, like \"the refund case is untested\"."),
+};
+const suggestShape = {
+  project: z.string().min(1).describe("The project's id or name, from list_projects."),
+  title: text(DASHBOARD_LIMITS.title).describe('The work as the user would ask for it, like "Let guests change a booking\'s dates themselves".'),
+  why: text(DASHBOARD_LIMITS.why).describe('What makes it worth doing, from what you found, in words that need no knowledge of the code, like "four of the last ten support notes asked for it".'),
+  prompt: text(DASHBOARD_LIMITS.prompt).describe("The first message of the thread that would do it: outcome, target and what you already know. It hasn't seen this conversation."),
+};
+
+const outcomeShape = {
+  title: text(DASHBOARD_LIMITS.title).describe('What came of it, in one line, like "CSV is the best export format for us".'),
+  text: text(DASHBOARD_LIMITS.outcome).describe("The result in Markdown, complete without this conversation: what was done or found, then what's left."),
+};
+
+type ReadyArgs = z.infer<z.ZodObject<typeof readyShape>>;
+type SuggestArgs = z.infer<z.ZodObject<typeof suggestShape>>;
+type OutcomeArgs = z.infer<z.ZodObject<typeof outcomeShape>>;
+
+const named = <K extends DashboardItem["body"]["kind"]>(items: DashboardItem[], kind: K) =>
+  items.filter((i): i is DashboardItem<Extract<DashboardItem["body"], { kind: K }>> => i.body.kind === kind);
+const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+export class DashboardNotes {
+  /** Suggestions being started, so a second tap doesn't start another thread. */
+  private starting = new Map<string, Promise<Thread>>();
+
+  constructor(private readonly store: Store, private readonly backend: Backend, private readonly now: () => number,
+    private readonly linkContext: (projectId: string) => LinkContext | Promise<LinkContext>) {}
+
+  /** Writes the one note a PR has, for the thread doing the work, whether that's `self` or a thread it looks after. */
+  async markReady(self: string, args: ReadyArgs): Promise<DashboardItem> {
+    const links = await this.linkContext(this.backend.activeCaller(self, true).projectId);
+    const caller = this.backend.activeCaller(self, true);
+    const { thread, link } = this.implementer(caller, mustLinkTarget(args.pr, links));
+    const missing = (["changed", "tested"] as const).filter((field) => args[field] === undefined);
+    if (args.notReady === undefined && missing.length) throw new Error(`Give ${missing.join(" and ")} for a PR that's ready, or notReady for one that isn't.`);
+    const body: ReadyBody = {
+      kind: "ready", changed: args.changed ?? null, tested: args.tested ?? null, lookClosely: args.lookClosely ?? null, notReady: args.notReady ? oneLine(args.notReady) : null,
+    };
+    const { dashboard } = this.store;
+    // Bringing back a note the user put away can leave two. The page shows the newest.
+    const before = named(dashboard.open(), "ready").findLast((i) => i.pr && prIdentity(i.pr) === prIdentity(link.ref));
+    const item = before ? dashboard.reword(before.id, body, this.now()) : dashboard.add({ body, ...this.about(thread), leadId: thread.id === self ? thread.parentId : self, pr: link.ref }, this.now());
+    this.backend.dashboard.changed();
+    return item;
+  }
+
+  /** The open thread here that's doing the PR's work, and its link to it. */
+  private implementer(caller: Thread, { kind, ref }: FoundLink): { thread: Thread; link: ThreadLink } {
+    if (kind === "jira") throw new Error("That isn't a GitHub pull request. Give its URL or owner/repo#12.");
+    const watched = new Set(this.store.watching(caller.id).map((w) => w.threadId));
+    const near = [caller, ...this.backend.listThreads().filter((t) => t.id !== caller.id && t.settledAt === null && (t.parentId === caller.id || watched.has(t.id)))];
+    const found = near.flatMap((thread) => thread.links
+      .filter((l) => l.kind === "github-pr" && l.role === "implementing" && prIdentity(l.ref) === prIdentity(ref))
+      .map((link) => ({ thread, link })));
+    // A worker's PR is linked to its lead too, but the worker is who did it.
+    const own = found.find(({ thread }) => thread.id !== caller.id) ?? found[0];
+    if (!own) throw new Error(`No thread of yours on this computer has ${ref} linked as a PR it's implementing. Use link first if it's your work.`);
+    if (own.link.state === "merged" || own.link.state === "closed") throw new Error(`That PR is already ${own.link.state}.`);
+    return own;
+  }
+
+  suggest(self: string, { project, title: rawTitle, why, prompt }: Omit<SuggestArgs, "project"> & { project: Project }): DashboardItem {
+    const title = oneLine(rawTitle);
+    const caller = this.backend.activeCaller(self, true);
+    const { dashboard } = this.store;
+    const twin = named(dashboard.suggestions(project.id), "suggestion").filter((i) => same(i.body.title, title));
+    if (twin.some((i) => i.closed?.reason === "started")) throw new Error("The user already started this.");
+    if (twin.some((i) => i.closed?.reason === "dismissed")) throw new Error("The user put this suggestion away. Don't suggest it again unless they ask.");
+    const before = twin.find((i) => i.state === "open");
+    if (before && before.threadId !== self) throw new Error("Another thread has already suggested this.");
+    const body: SuggestionBody = { kind: "suggestion", title, why: oneLine(why), prompt };
+    if (!before && named(dashboard.open(), "suggestion").length >= MAX_SUGGESTIONS) throw new Error(`The dashboard already shows ${MAX_SUGGESTIONS} suggestions. Don't add another now.`);
+    const item = before ? dashboard.reword(before.id, body, this.now())
+      : dashboard.add({ body, ...this.about(caller), projectId: project.id, projectName: project.name, leadId: caller.parentId }, this.now());
+    this.backend.dashboard.changed();
+    return item;
+  }
+
+  shareOutcome(self: string, { title: rawTitle, text }: OutcomeArgs): DashboardItem {
+    const caller = this.backend.activeCaller(self, true);
+    const body: OutcomeBody = { kind: "outcome", title: oneLine(rawTitle), text };
+    const { dashboard } = this.store;
+    const before = named(dashboard.open(), "outcome").find((i) => i.threadId === self && same(i.body.title, body.title));
+    const item = before ? dashboard.reword(before.id, body, this.now()) : dashboard.add({ body, ...this.about(caller), leadId: caller.parentId }, this.now());
+    this.backend.dashboard.changed();
+    return item;
+  }
+
+  /** Starts a suggestion's thread as New thread would, with the project's defaults. */
+  start(id: string): Promise<Thread> {
+    const going = this.starting.get(id);
+    if (going) return going;
+    const start = this.startThread(id).finally(() => this.starting.delete(id));
+    this.starting.set(id, start);
+    return start;
+  }
+
+  private async startThread(id: string): Promise<Thread> {
+    const item = this.store.dashboard.get(id);
+    if (item?.body.kind !== "suggestion" || item.state !== "open") throw new Error("That suggestion is no longer on the dashboard.");
+    if (!item.projectId) throw new Error("Its project was removed from Nimis.");
+    const { title, prompt } = item.body;
+    // An agent wrote it, so it isn't sent as the user's own words. A hidden thread's suggestion starts hidden.
+    const thread = await this.backend.createThread({ projectId: item.projectId, prompt, suggestedTitle: title }, undefined, [], undefined, undefined, { suggestion: true, creator: this.store.dashboard.author(id) });
+    this.store.dashboard.close(id, "started", this.now());
+    this.backend.dashboard.changed();
+    return thread;
+  }
+
+  /** A PR that's merged or closed needs no note. */
+  sawPr(link: Pick<ThreadLink, "kind" | "ref" | "state">): void {
+    if (link.kind !== "github-pr" || (link.state !== "merged" && link.state !== "closed")) return;
+    const done = named(this.store.dashboard.open(), "ready").filter((i) => i.pr && prIdentity(i.pr) === prIdentity(link.ref));
+    for (const item of done) this.store.dashboard.close(item.id, "withdrawn", this.now(), `Its PR was ${link.state}.`);
+    if (done.length) this.backend.dashboard.changed();
+  }
+
+  private about(thread: Thread) {
+    const project = this.store.getProject(thread.projectId);
+    return { threadId: thread.id, threadTitle: thread.title, projectId: project?.id ?? null, projectName: project?.name ?? "No project" };
+  }
+}
+
+export function dashboardNoteTools(define: DefineTool, mustProject: (backend: Backend, idOrName: string) => Project) {
+  return {
+    mark_ready: define({
+      description:
+        "Add or replace the note on a PR on the user's dashboard once it's ready for them. Nimis already lists PRs that are open, passing and unblocked, so add only what it can't know, plainly. " +
+        "If one looks ready but isn't, give notReady and Nimis lists it as in progress. It approves nothing.",
+      shape: readyShape,
+      run: async ({ backend, self }, args) => {
+        const { id, pr } = await backend.notes.markReady(self, args);
+        return { itemId: id, pr };
+      },
+    }),
+    share_outcome: define({
+      description:
+        "Put a finished result or answer on the user's dashboard when it's too long for a short reply. Mostly for an assistant or a thread that coordinates others. " +
+        "Nimis already lists merged PRs and a finished thread's final reply, so don't repeat those. The same title replaces yours.",
+      shape: outcomeShape,
+      run: ({ backend, self }, args) => ({ itemId: backend.notes.shareOutcome(self, args).id }),
+    }),
+    suggest_work: define({
+      description:
+        `Suggest work the user can start from their dashboard with one tap. Only for something you came across that's worth doing and isn't part of your task. Don't repeat what they turned down. Up to ${MAX_SUGGESTIONS} show at once. The same title and project replaces yours.`,
+      shape: suggestShape,
+      run: ({ backend, self }, args) => ({ itemId: backend.notes.suggest(self, { ...args, project: mustProject(backend, args.project) }).id, note: "Suggested, not approved. Don't start it yourself." }),
+    }),
+  };
+}

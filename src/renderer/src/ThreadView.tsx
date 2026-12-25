@@ -61,6 +61,7 @@ import { ChangeCounts } from "./ChangeCounts";
 import { ChangesPanel } from "./ChangesPanel";
 import { SideChatPanel } from "./SideChat";
 import { useTurnChanges } from "./turnChanges";
+import { useOpenChanges } from "./openChanges";
 import { browserOpenedItself, fitPanels, type PanelChange, type PanelId, panelActionLabel, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelOpen, usePanelPlacement, useThreadTab } from "./panelLayout";
 import { useChangeTotals } from "./changeTotals";
 import { AssistantMemory } from "./AssistantMemory";
@@ -304,6 +305,12 @@ export const ThreadView = memo(function ThreadView({
   useEffect(() => {
     if (browser.known && panels.shown !== tab) setTab(panels.shown);
   }, [browser.known, panels.shown, tab]);
+  const showPicked = (picked: string) => {
+    pickChanges(picked);
+    showChanges(true);
+  };
+  // After the effects above, which would hide them again for a page that's open, or that closed off screen.
+  useOpenChanges(browser.known ? thread.id : null, showPicked);
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [storageOpen, setStorageOpen] = useState(false);
@@ -468,10 +475,7 @@ export const ThreadView = memo(function ThreadView({
               <button
                 className="no-drag touch-target relative flex items-center gap-1.5 hover:text-foreground"
                 title={`${changeTotals.files} ${changeTotals.files === 1 ? "file" : "files"} changed since the branch started. Click to see the changes.`}
-                onClick={() => {
-                  pickChanges("");
-                  showChanges(true);
-                }}
+                onClick={() => showPicked("")}
               >
                 <FileDiff />
                 <ChangeCounts totals={changeTotals} />

@@ -23,6 +23,7 @@ import { questionsIn } from "@shared/questions";
 import { messageRefs, ownWords, shortQuotes } from "@shared/messageRefs";
 import { withSenderNote } from "@shared/threadRefs";
 import { toolLabel, toolSummary } from "@shared/tools";
+import { dashboardNoteTools } from "./dashboardNotes";
 import { queueTools } from "./mcpQueue";
 import { outcomeSummary, outcomeTools } from "./prOutcomes";
 import { slotTools } from "./mcpSlots";
@@ -596,6 +597,7 @@ const TOOLS = {
       return backend.editChecklist(self, add ?? [], remove ?? [], update ?? []);
     },
   }),
+  ...dashboardNoteTools(def, mustProject),
   notify_user: def({
     description:
       "Notify an away user by phone about decisions, blockers or requested results.",
@@ -891,7 +893,7 @@ const TOOLS = {
 } satisfies Record<string, ToolDef<z.ZodRawShape>>;
 
 // Check these before provider adapters can strip an unsupported constraint.
-const strictActions = ["manage_desktop_work", "complete_worker", "notify_user", "manage_thread", "manage_project", "add_project", "create_thread", "send_message", "watch_thread", "change_theme"] as const satisfies readonly NimisToolName[];
+const strictActions = ["manage_desktop_work", "complete_worker", "notify_user", "manage_thread", "manage_project", "add_project", "create_thread", "send_message", "watch_thread", "change_theme", "mark_ready", "share_outcome", "suggest_work"] as const satisfies readonly NimisToolName[];
 export const strictAction = (name: string) => strictActions.some(action => action === name);
 
 export function unsupportedActionField(name: string, input: unknown) {

@@ -93,6 +93,10 @@ export interface FakeRunnerOptions {
  *              `mcp__nimis__send_message`), each needing approval in Auto
  * - "recordpr <pr> [rounds] [fixes <pr>]"  reports a PR's review rounds and the PR it fixes
  *              (`mcp__nimis__record_pr_outcome`)
+ * - "markready <pr>" or "notready <pr>"  adds a note about a PR to the dashboard, or says it isn't
+ *              ready (`mcp__nimis__mark_ready`)
+ * - "suggest <title>"  suggests that work in the thread's project (`mcp__nimis__suggest_work`)
+ * - "shareresult <title>"  puts a result on the dashboard (`mcp__nimis__share_outcome`)
  * - "openpr"   opens a PR from the thread's branch with `gh pr create`, in the fake GitHub
  * - "mergepr"  merges the thread's open PR with `gh pr merge` (no number: the branch's PR), in the
  *              fake GitHub, then reads it back with `gh pr view <n>`, which shows nimis it's merged;
@@ -806,16 +810,25 @@ export class FakeRunner implements AgentRunner {
         });
         await wait(300);
         this.assistant([{ type: "text", text: result ? `The relaunch tool said: ${result}` : "OK, I won't." }]);
-      } else if (/\brecordpr\b/.test(lower)) {
+      } else if (/\b(recordpr|markready|notready|suggest|shareresult)\b/.test(lower)) {
         steps++;
+        const [, word, rest] = /\b(recordpr|markready|notready|suggest|shareresult)\b\s*(.*)/i.exec(text)!;
+        const pr = rest.split(/\s/)[0];
         // "recordpr octo/demo#30 3 fixes octo/demo#12": its review rounds and the PR whose bug it fixes, either left out.
-        const [, pr = "", rounds, fixes] = /recordpr (\S+)(?: (\d+))?(?: fixes (\S+))?/.exec(lower) ?? [];
-        const input = { pr, ...(rounds && { reviewRounds: Number(rounds) }), ...(fixes && { fixes: [fixes] }) };
+        const [, rounds, fixes] = /^\S+(?: (\d+))?(?: fixes (\S+))?/i.exec(rest) ?? [];
+        const calls: Record<string, [NimisToolName, Record<string, unknown>]> = {
+          recordpr: ["record_pr_outcome", { pr, ...(rounds && { reviewRounds: Number(rounds) }), ...(fixes && { fixes: [fixes] }) }],
+          markready: ["mark_ready", { pr, changed: "Adds a line to the README.", tested: "The unit tests. Nothing in a browser.", lookClosely: "the new line's wording" }],
+          notready: ["mark_ready", { pr, notReady: "the last test is still missing" }],
+          suggest: ["suggest_work", { project: "demo", title: rest || "Speed up the first run", why: "it reads every file twice", prompt: "Read each file once on the first run, then measure it." }],
+          shareresult: ["share_outcome", { title: rest || "Export formats compared", text: "Use **CSV**. Every tool we tried reads it, and JSON files came out three times larger." }],
+        };
+        const [name, input] = calls[word.toLowerCase()];
         const id = `toolu_${randomUUID().slice(0, 8)}`;
-        this.assistant([{ type: "tool_use", id, name: "mcp__nimis__record_pr_outcome", input }]);
+        this.assistant([{ type: "tool_use", id, name: `mcp__nimis__${name}`, input }]);
         let reply = "Not recorded.";
-        await callTool(id, "mcp__nimis__record_pr_outcome", input, async () => {
-          const result = await this.hooks.nimis.call("record_pr_outcome", input);
+        await callTool(id, `mcp__nimis__${name}`, input, async () => {
+          const result = await this.hooks.nimis.call(name, input);
           reply = result.content[0].text;
           return result;
         });

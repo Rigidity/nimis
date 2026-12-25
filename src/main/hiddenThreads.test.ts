@@ -247,9 +247,11 @@ it("keeps what a hidden thread's PRs took out of usage and reports in visible th
   // Another thread's report that waits for approval, as get_thread really shows it.
   const { hooks } = b.runners[0] as unknown as { hooks: RunnerHooks };
   void hooks.requestApproval("mcp__nimis__record_pr_outcome", { pr: "acme/heron#2", reviewRounds: 9 }, "waiting", undefined, new AbortController().signal);
-  await waitFor(() => b.backend.pendingApprovals().length === 1, "the report's approval");
+  void hooks.requestApproval("mcp__nimis__mark_ready", { pr: "acme/heron#3", changed: "It", tested: "All" }, "note", undefined, new AbortController().signal);
+  await waitFor(() => b.backend.pendingApprovals().length === 2, "the approvals");
   const waiting = await nimisMcp(b.backend, visible).call("get_thread", { threadId: visible });
   expect(waiting.content[0].text).toContain("acme/heron#2");
+  expect(waiting.content[0].text).toContain("Nimis · mark_ready");
   append({ kind: "tool-results", results: [{ toolId: "usage", text: JSON.stringify({ plans: "limits", mergedPrs: { models: [{ prs: PRS }] } }), isError: false },
     { toolId: "cut", text: `{"mergedPrs":{"models":[{"prs":${PRS}`, isError: false }, // can't be read, so none of it shows
     { toolId: "report", text: "Recorded for acme/heron#1.", isError: false },

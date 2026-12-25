@@ -171,6 +171,16 @@ export class DashboardStore {
     return this.db.prepare(`${ITEMS} WHERE i.state = 'closed' ORDER BY i.closed_at DESC, i.rowid DESC LIMIT ?`).all(MAX_CLOSED_SHOWN).map((r) => this.toItem(r));
   }
 
+  /** Every suggestion ever made for the project, whatever became of it, newest first. */
+  suggestions(projectId: string): DashboardItem[] {
+    return this.db.prepare(`${ITEMS} WHERE i.project_id = ? AND json_extract(i.body, '$.kind') = 'suggestion' ORDER BY i.rowid DESC`).all(projectId).map((r) => this.toItem(r));
+  }
+
+  /** The thread an item came from, though it's been deleted since. */
+  author(id: string): string | undefined {
+    return text(this.db.prepare("SELECT thread_id FROM dashboard_items WHERE id = ?").get(id)?.thread_id) ?? undefined;
+  }
+
   /** A PR as its links last had it, for an item that's just come to be about it. */
   private lastSeen(pr: string | null): SeenPr | null {
     const row = pr && this.db.prepare(`SELECT state, pr_status FROM thread_links WHERE kind = 'github-pr' AND state IS NOT NULL AND pr_key(ref) = pr_key(?)

@@ -1550,6 +1550,25 @@ for (const path of ["server", "direct"] as const) {
     await invoke("record_pr_outcome", { pr: "acme/app#7", reviewRounds: 2, fixes: ["acme/app#3"] });
     expect(t.store["db"].prepare("SELECT review_rounds, fixes FROM prs WHERE pr = 'acme/app#7'").get()).toEqual({ review_rounds: 2, fixes: '["acme/app#3"]' });
     await backend.removeLink(threadId, t.store.findLink(threadId, "acme/app#7")!.id);
+    // Either role describes its own PRs and suggests work. Neither approves or starts anything.
+    const note = { pr: "acme/app#7", changed: "The tax line.", tested: "Unit tests." };
+    await invoke("mark_ready", note, /No thread of yours/);
+    await backend.addLink(self, "https://github.com/acme/app/pull/7", "implementing");
+    await invoke("mark_ready", { pr: note.pr }, /changed and tested/);
+    const { itemId } = JSON.parse(await invoke("mark_ready", note));
+    expect(JSON.parse(await invoke("mark_ready", { pr: note.pr, notReady: "a test is missing" }))).toMatchObject({ itemId });
+    const idea = { project, title: "Cache the index", why: "it's read twice", prompt: "Cache it." };
+    await invoke("suggest_work", { ...idea, project: "missing" }, /No project is/);
+    const suggested = JSON.parse(await invoke("suggest_work", idea));
+    const shared = JSON.parse(await invoke("share_outcome", { title: "Compared exports", text: "CSV." }));
+    expect(backend.dashboard.snapshot().items.map(({ id, threadId }) => [id, threadId])).toEqual([[itemId, self], [suggested.itemId, self], [shared.itemId, self]]);
+    for (const { id } of backend.dashboard.snapshot().items) backend.dashboard.dismiss(id);
+    t.store.updateThread(self, { permissionMode: "plan" });
+    await invoke("mark_ready", note, /plan mode/);
+    await invoke("suggest_work", { ...idea, title: "Another" }, /plan mode/);
+    await invoke("share_outcome", { title: "Another", text: "CSV." }, /plan mode/);
+    t.store.updateThread(self, { permissionMode: "auto" });
+    await backend.removeLink(self, t.store.findLink(self, "acme/app#7")!.id);
 
     const send = async (text: string) => JSON.parse(await invoke("send_message", { threadId, text }));
     const first = await send("first");
