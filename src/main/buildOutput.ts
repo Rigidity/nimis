@@ -162,11 +162,11 @@ export class BuildOutput {
     return this.host.now() - (tries.get(thread.id) ?? -Infinity) >= RETRY_MS && this.due(thread, minIdle()) && !this.host.blocked(thread);
   }
 
-  /** Clears the thread, or with `leave` trims it, if that's worth trying now. Whether it was tried. */
-  private async attempt(thread: Thread, what: string, minIdle: MinIdle, leave?: number): Promise<boolean> {
+  /** Clears the thread, or with `leave` trims it, if that's worth trying now. */
+  private async attempt(thread: Thread, what: string, minIdle: MinIdle, leave?: number): Promise<void> {
     const { id } = thread;
     const tries = leave === undefined ? this.tried : this.trimmed;
-    if (!this.worthTrying(thread, minIdle, tries)) return false;
+    if (!this.worthTrying(thread, minIdle, tries)) return;
     tries.set(id, this.host.now());
     try {
       const { freedBytes } = await this.queue(id, minIdle, leave);
@@ -174,7 +174,6 @@ export class BuildOutput {
     } catch (err) {
       if (!(err instanceof Refused)) console.warn(`[nimis] Couldn't clear build output from thread ${id}: ${err instanceof Error ? err.message : err}`);
     }
-    return true;
   }
 
   /** Trims each worktree that's over its limit between turns, then clears idle ones while all of them together are over theirs. */
@@ -184,33 +183,31 @@ export class BuildOutput {
     this.limiting = true;
     try {
       const unlessOff = (ms: number): MinIdle => () => (this.clearAfterMs() === null ? null : ms);
-      const sizes = new Map<string, number>();
       for (const thread of this.host.threads()) {
-        let bytes = await this.bytesOf(thread);
-        if (bytes !== null && bytes > this.limits.worktree && (await this.attempt(thread, "over a worktree's limit from thread", unlessOff(0), this.limits.left))) bytes = await this.bytesOf(thread);
-        sizes.set(thread.id, bytes ?? 0);
+        if ((await this.bytesOf(thread)) > this.limits.worktree) await this.attempt(thread, "over a worktree's limit from thread", unlessOff(0), this.limits.left);
       }
-      const over = () => [...sizes.values()].reduce((sum, bytes) => sum + bytes, 0) > this.limits.total;
       const minIdle = unlessOff(TOTAL_IDLE_MS);
-      const idle = () => this.host.threads().filter((t) => sizes.get(t.id) && this.worthTrying(t, minIdle, this.tried)).sort((a, b) => idleSince(a) - idleSince(b));
-      if (!over() || !idle().length) return;
-      // Some were measured hours ago, and may have been cleaned by hand since.
-      for (const thread of this.host.threads()) sizes.set(thread.id, (await this.bytesOf(thread, MEASURE_USED_MS)) ?? 0);
-      for (const thread of idle()) {
-        if (!over()) return;
-        if (!(await this.attempt(thread, "over the total limit from thread", minIdle))) continue;
-        const bytes = await this.bytesOf(thread);
-        // Without knowing what that freed, there's no telling whether another has to go.
-        if (bytes === null) return;
-        sizes.set(thread.id, bytes);
+      /** The threads to clear for the total, the longest idle first. None once all of them are within it. */
+      const toClear = async (maxAge?: number): Promise<Thread[]> => {
+        const sizes = new Map<string, number>();
+        for (const thread of this.host.threads()) sizes.set(thread.id, await this.bytesOf(thread, maxAge));
+        if ([...sizes.values()].reduce((sum, bytes) => sum + bytes, 0) <= this.limits.total) return [];
+        return this.host.threads().filter((t) => sizes.get(t.id) && this.worthTrying(t, minIdle, this.tried)).sort((a, b) => idleSince(a) - idleSince(b));
+      };
+      if (!(await toClear()).length) return;
+      // Some were measured hours ago, and may have been cleaned by hand since. What's cleared is measured again too.
+      for (;;) {
+        const [next] = await toClear(MEASURE_USED_MS);
+        if (!next) return;
+        await this.attempt(next, "over the total limit from thread", minIdle);
       }
     } finally {
       this.limiting = false;
     }
   }
 
-  /** How much build output the thread's worktree holds, measured again if it may have changed or that's `maxAge` ago. The last known if that fails, or null. */
-  private async bytesOf(thread: Thread, maxAge = MEASURE_IDLE_MS): Promise<number | null> {
+  /** How much build output the thread's worktree holds, measured again if it may have changed or that's `maxAge` ago. The last known if that fails, or 0: better to clear too little. */
+  private async bytesOf(thread: Thread, maxAge = MEASURE_IDLE_MS): Promise<number> {
     const path = thread.worktreePath!;
     const read = () => measure(path);
     const { value, measuredAt, failed } = this.sizes.get(path, read, { want: false });
@@ -219,7 +216,7 @@ export class BuildOutput {
       if (age < MEASURE_USED_MS || (age < maxAge && idleSince(thread) <= measuredAt)) return value.bytes;
     }
     // One that failed isn't tried again at once.
-    return this.sizes.measure(path, read, !failed).then(({ bytes }) => bytes, () => value?.bytes ?? null);
+    return this.sizes.measure(path, read, !failed).then(({ bytes }) => bytes, () => value?.bytes ?? 0);
   }
 
   /** Resolves once nothing in the thread's worktree is being deleted. */
@@ -283,6 +280,9 @@ export class BuildOutput {
       await putBack(aside);
       throw err;
     }
+    /** The folders in a profile as they are now: a build that starts meanwhile changes one. */
+    const inside = ({ path: top, seen }: Profile) => [...seen.keys()].filter((path) => path !== top).map(identity).join();
+    const moved = profiles.map(inside);
     let freedBytes = 0;
     try {
       const doomed = aside.map(({ folder }) => {
@@ -296,7 +296,7 @@ export class BuildOutput {
       await run("/bin/rm", [...(process.platform === "darwin" ? ["-rfx"] : ["-rf", "--one-file-system"]), ...doomed], { maxBuffer: 64 * 1024 * 1024 });
       // Inner ones first: one can be in another after two interruptions.
       for (const { path } of profiles.toReversed()) if (ASIDE.test(basename(path))) await removeEmpty(path);
-      if (leave !== undefined) profiles.forEach(keepTimes);
+      if (leave !== undefined) profiles.filter((p, i) => inside(p) === moved[i]).forEach(keepTimes);
     } catch (err) {
       console.warn(`[nimis] Couldn't delete all build output of thread ${threadId}: ${err instanceof Error ? err.message : err}`);
       throw new Error("Some build output couldn't be deleted. Clearing it again tries the rest.");
@@ -556,6 +556,11 @@ async function buildsIn(profile: Profile): Promise<Build[]> {
     if (own) fingerprints.set(build, { folder: join(profile.path, area, name, hash, "fingerprint"), name });
     else if (area === ".fingerprint") fingerprints.set(build, { folder: piece, name: name.slice(0, -17) });
   }
+  // There, what a build script wrote is no piece, but it leads to what that was made from.
+  for (const other of profile.others) {
+    const [area, name, unit, more] = relative(profile.path, other).split("/");
+    if (area === "build" && name && !HASHED.test(name) && unit && !more) fingerprints.set({ profile, of: "", at: 0, pieces: [], prints: [], from: [] }, { folder: join(other, "fingerprint"), name });
+  }
   for (const [build, { folder, name }] of fingerprints) {
     const files = await readdir(folder).catch(() => []);
     // Named after the target and what it was built for: lib-serde.json, test-lib-app.json.
@@ -569,7 +574,7 @@ async function buildsIn(profile: Profile): Promise<Build[]> {
       build.from.push(...madeFrom(await read(file)));
     }
   }
-  return [...builds.values()];
+  return [...new Set([...builds.values(), ...fingerprints.keys()])];
 }
 
 /**
