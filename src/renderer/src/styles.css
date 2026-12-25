@@ -213,6 +213,13 @@
   #root {
     @apply h-full;
   }
+  /* What hangs out of the app, like the hidden native select Radix puts behind each menu, is cut off here.
+     It would make the page itself scroll: the whole app moves up, and the page's scrollbar narrows the
+     background image. `clip`, unlike `hidden`, can't be scrolled by code or focus either. */
+  #root {
+    position: relative;
+    overflow: clip;
+  }
   /* Clear of the status bar, home indicator and notch on a phone (viewport-fit=cover in index.html). */
   #root {
     padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);

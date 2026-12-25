@@ -41,6 +41,7 @@ import { enabledModel, PROVIDER_IDS, type ProviderId, providerLabel, providerOfM
 import { showError } from "./errors";
 import { useLoadOnce } from "./firstLoad";
 import { LoadFailure } from "./LoadFailure";
+import { scrollToStart } from "./scrollToStart";
 import { githubState, reReviewRules } from "./linkView";
 import { defaultAssistantHome } from "./assistantHome";
 import { AssistantCard, GlassesCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
@@ -271,8 +272,11 @@ export function SettingsView({
   const invalidHours = hours.enabled && (!hours.start || !hours.end || hours.start === hours.end);
   const active = section === "disk" ? "storage" : section ?? (narrow ? null : "general");
   useEffect(() => {
-    scroller.current?.scrollTo({ top: 0 });
-    if (section) scroller.current?.querySelector('#section-' + section)?.scrollIntoView();
+    const list = scroller.current;
+    if (!list) return;
+    list.scrollTo({ top: 0 });
+    const heading = section && list.querySelector('#section-' + section);
+    if (heading) scrollToStart(list, heading);
   }, [section, active]);
   useEffect(() => { void syncSettings().catch(showError); }, []);
   useEffect(() => preferences.flush, [active]);

@@ -18,6 +18,7 @@ import { reviewKey, type ReviewRequest, type ReviewList, type ReviewFile } from 
 import { quoteBlock, quoteLabel, reviewComments, type DiffQuote } from "./diffQuotes";
 import { viaHttp } from "./httpBridge";
 import { useNearby } from "./useNearby";
+import { scrollToStart } from "./scrollToStart";
 import { useAppearance } from "./appearance";
 import { codeColors } from "./codeColors";
 import { ReviewDiff, type Display } from "./ReviewDiff";
@@ -214,7 +215,7 @@ export function ChangesPanel({
     const next = (direction > 0 ? targets : targets.reverse()).find(
       (t) => t.getClientRects().length && (t.getBoundingClientRect().top - top) * direction > 3,
     );
-    next?.scrollIntoView({ block: "start" });
+    if (next) scrollToStart(root, next);
   }
   const sections = source
     ? remote
