@@ -223,7 +223,8 @@ export class SlotQueue {
 
   /** Reading the queue for display mustn't ask the scheduler to check memory. */
   waitingThreads(): string[] {
-    return this.ordered().map(w => w.threadId);
+    // A thread keeping its place between requests can be doing other work.
+    return this.ordered().filter(w => w.answer).map(w => w.threadId);
   }
 
   /** Who holds slots and who waits, in the order they'll be granted, with why each waits. */

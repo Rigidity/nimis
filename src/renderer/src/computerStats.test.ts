@@ -39,8 +39,11 @@ it("expands to real units, uses only currently visible titles and never substitu
   expect(show(stats, false)).not.toContain("Run tests");
   const page = show(stats, true);
   expect(page.match(/Run tests/g)).toHaveLength(2);
-  for (const text of ["aria-expanded=\"true\"", "256.0 GB", "16.0 GB", "1 KB/s read", "0 B/s written", "slot · 1", "&lt;1%"]) expect(page).toContain(text);
+  for (const text of ["aria-expanded=\"true\"", "256.0 GB", "16.0 GB", "1 KB/s read", "0 B/s written", "slot · Updating…", "&lt;1%"]) expect(page).toContain(text);
   expect(page).not.toMatch(/gone|42 B|33%/);
+  const pending = show({ ...stats, details: { io: null, busiest: [{ id: "gone", cpu: 1, ram: 7 }], waiting: ["gone"] } }, true);
+  expect(pending).toContain("Updating thread list");
+  expect(pending).not.toMatch(/slot · 0|No tracked processes|gone/);
   const missing = show({ cpu: null, ram: null, disk: null, details: { io: null, busiest: null, waiting: [] } }, true);
   expect(missing).toContain("Unavailable");
   expect(missing).not.toMatch(/0%|0 B|NaN/);

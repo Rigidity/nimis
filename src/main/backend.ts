@@ -1260,7 +1260,8 @@ export class Backend {
   private readonly monitor = new ComputerMonitor(() => this.processes.monitoredSessions());
 
   computerStats(details: boolean, linked: boolean) {
-    return this.monitor.sample(this.getSettings().worktreesDir, details,
+    const path = this.store.getValue<string>("worktreesDir") ?? DEFAULT_SETTINGS.worktreesDir;
+    return this.monitor.sample(path, details,
       id => this.store.hasThread(id) && !this.isLocalOnly(id) && (!linked || !this.desktopView.hidden(id)),
       () => this.slots.waitingThreads());
   }

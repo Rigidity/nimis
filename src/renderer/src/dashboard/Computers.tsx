@@ -80,6 +80,7 @@ function ThreadLoad({ details, threads, open }: {
   const titles = new Map(threads.map(t => [t.id, t.title]));
   const busy = details.busiest?.filter(t => titles.has(t.id));
   const waiting = details.waiting.filter(id => titles.has(id));
+  const updating = busy?.length !== details.busiest?.length;
   const link = (id: string, load?: string) => (
     <button key={id} type="button" onClick={() => open(id)}
       className="flex min-h-8 w-full flex-wrap items-center justify-between gap-x-2 rounded-sm px-1 py-1 text-left hover:bg-muted pointer-coarse:min-h-11">
@@ -94,10 +95,10 @@ function ThreadLoad({ details, threads, open }: {
         {busy?.length ? <>
           <p className="mt-1 text-muted-foreground">Estimates for tracked processes. RAM can include shared memory.</p>
           {busy.map(t => link(t.id, "CPU " + percent(t.cpu) + " · RAM " + fileSize(t.ram)))}
-        </> : <p className="mt-1 text-muted-foreground">{busy ? "No tracked processes in visible threads." : "Process readings unavailable."}</p>}
+        </> : <p className="mt-1 text-muted-foreground">{!busy ? "Process readings unavailable." : updating ? "Updating thread list…" : "No tracked processes in visible threads."}</p>}
       </div>
       <div>
-        <h3 className="font-medium">Waiting for a build slot · {waiting.length}</h3>
+        <h3 className="font-medium">Waiting for a build slot · {waiting.length === details.waiting.length ? waiting.length : "Updating…"}</h3>
         {waiting.map(id => link(id))}
       </div>
     </>

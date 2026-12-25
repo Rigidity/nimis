@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { ComputerMonitor, diskCounters, processUsage, threadUsage } from "./computerStats";
 import type { SessionRecord } from "./sessionProcesses";
-import { SlotQueue } from "./slots";
+import { SLOT_WAIT_MS, SlotQueue } from "./slots";
 
 afterEach(() => vi.useRealTimers());
 
@@ -37,6 +37,15 @@ it("uses PID and start, skips shared servers and ambiguous subtrees and normaliz
   expect(threadUsage(shared, start, 5, 4)).toEqual([{ id: "a", cpu: 12.5, ram: 1088 * 1024 }]);
   expect(processUsage(table(true), [{ ...roots[0], started: "old" }], 9).size).toBe(0);
   expect(() => processUsage("bad", roots, 9)).toThrow();
+});
+
+it("attributes a cache client and its compiler but excludes the separate server group", () => {
+  const output = [
+    "100 9 100 codex", "200 100 200 cargo", "204 200 200 sccache", "205 204 200 rustc",
+    "206 204 206 sccache", "207 206 206 sccache", "208 207 206 rustc",
+  ].map(line => line.replace(/ ([a-z]+)$/, " " + started + " 00:01.00 10 $1")).join("\n");
+  const usage = processUsage(output, [session(100, "build")], 9);
+  expect([...usage.keys()].map(key => Number(key.split("/")[0])).sort()).toEqual([100, 200, 204, 205]);
 });
 
 function readings() {
@@ -98,4 +107,15 @@ it("never pumps slots or checks memory to read waiting threads", async () => {
   expect(room).not.toHaveBeenCalled();
   queue.pump();
   expect(await ask).toMatchObject({ granted: true });
+});
+
+it("omits saved places after a build stops actively waiting", async () => {
+  vi.useFakeTimers();
+  const queue = new SlotQueue(() => 1, Date.now, () => false);
+  const request = queue.request("t", { interactive: false, label: "check", resource: null });
+  expect(queue.waitingThreads()).toEqual(["t"]);
+  await vi.advanceTimersByTimeAsync(SLOT_WAIT_MS);
+  expect((await request).granted).toBe(false);
+  expect(queue.waitingThreads()).toEqual([]);
+  expect(queue.state().waiting).toHaveLength(1);
 });

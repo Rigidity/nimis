@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import type { ComputerStats } from "@shared/desktop";
 import { readSpace } from "./diskSpace";
 import { type CpuTimes, realCpuTimes, realMemorySystem } from "./machine";
-import { parsePs, ProcessIndex, type SessionRecord, sharedServer } from "./sessionProcesses";
+import { parsePs, ProcessIndex, type SessionRecord } from "./sessionProcesses";
 
 type Details = NonNullable<ComputerStats["details"]>;
 type Counters = NonNullable<Details["io"]> & { devices: string };
@@ -61,7 +61,7 @@ export function processUsage(output: string, sessions: SessionRecord[], self: nu
   const owners = new Map<string, string | null>();
   const result: Processes = new Map();
   for (const session of sessions) {
-    for (const row of index.processesOf(session, sharedServer)) {
+    for (const row of index.usageOf(session)) {
       const use = usage.get(row.pid);
       if (!use) continue;
       const key = row.pid + "/" + row.started;
