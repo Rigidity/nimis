@@ -1,6 +1,6 @@
 // What agents can do on the dashboard: ask, decide for now, look and close, and what they can't.
 import { describe, expect, it, vi } from "vitest";
-import { holdTarget, type QuestionItem } from "@shared/dashboard";
+import { holdTarget, MAX_CLOSED_SHOWN, type QuestionItem } from "@shared/dashboard";
 import type { PermissionMode, Settings, ThreadEvent } from "@shared/types";
 import { joinReply, referenceText, replyBlock } from "@shared/messageRefs";
 import { holdNextTurn, makeProject, waitFor } from "../test/helpers";
@@ -96,6 +96,12 @@ describe("ask_user", () => {
     t.answer(itemId, "Hide it", "for guests");
     await waitFor(() => t.statusOf(id) === "idle", "the answer's turn");
     expect(await t.call(id, "ask_user", ask)).toEqual({ itemId, note: "The user already answered this: Hide it — for guests. To ask what's still open, pass this itemId." });
+    // With other choices, or about another PR, it's another question.
+    const others = await t.call(id, "ask_user", { ...ask, pr: "acme/harbor#1", options: [...ask.options, { label: "Grey it out", consequence: "Both work." }] });
+    expect(others.itemId).not.toBe(itemId);
+    t.answer(others.itemId, "Keep it");
+    await waitFor(() => t.statusOf(id) === "idle", "that answer's turn");
+    expect((await t.call(id, "ask_user", { ...ask, pr: "acme/harbor#2", options: [...ask.options, { label: "Grey it out", consequence: "Both work." }] })).itemId).not.toBe(others.itemId);
     expect(await t.call(id, "ask_user", { ...ask, itemId, question: "And hosts?" })).toMatchObject({ itemId });
     expect(t.item(itemId)).toMatchObject({ state: "open", revision: 2, body: { question: "And hosts?" } });
     // Another thread's own question is another question.
@@ -344,6 +350,12 @@ it("lists its own and its workers' items, or all, saying what the user really sa
   t.answer(elsewhere, "Hide it", "for guests");
   expect(await ids(other)).toEqual([]);
   expect((await t.call(other, "list_dashboard", { closed: true })).items).toEqual([expect.objectContaining({ itemId: elsewhere, yours: true, userSaid: "Hide it — for guests", closed: "answered" })]);
+  // However many of other threads were closed since.
+  const later = Date.now() + 1000;
+  for (let i = 0; i < MAX_CLOSED_SHOWN; i++) t.store.dashboard.close(t.store.dashboard.add({ body: t.item(elsewhere).body, ...t.backend.dashboard.about(t.thread(lead)!) }, later + i).id, "withdrawn", later + i);
+  expect((await t.call(other, "list_dashboard", { closed: true })).items).toHaveLength(1);
+  t.store.dashboard.close(itemId, "withdrawn", later + 1000);
+  expect((await t.call(lead, "list_dashboard", { closed: true })).items[0]).toMatchObject({ itemId, threadId: worker });
 });
 
 it("asks without a permission prompt only from the thread's own agent, outside Plan", async () => {

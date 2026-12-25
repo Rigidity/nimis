@@ -5825,7 +5825,7 @@ export class Backend {
           }
           this.store.updateQueuedMessage(id, text, attachments, changed, origin);
           // Apply only changed instructions.
-          if (text !== item.text && !item.origin?.dashboard) this.prInput(item.threadId, text, { direct: true });
+          if (text !== item.text && !this.onlyAnswers(item.origin, text)) this.prInput(item.threadId, text, { direct: true });
           this.queueAuthors.delete(id);
           this.watchDelivery.forgetWatchNote(id);
           this.watchDelivery.finishHeldEdit(id, false);
@@ -5971,8 +5971,7 @@ export class Backend {
   /** Takes a message off the queue and sends it (see sendNow). */
   private dispatchQueued(item: StoredQueuedMessage, steer = false): void {
     const { threadId, text, attachments, id } = item;
-    // Answering a question isn't a new instruction, so the thread goes on following its PR.
-    if (this.queueAuthors.get(id) !== WATCH_AUTHOR && !item.origin?.dashboard) this.prInput(threadId, text, { dispatch: true, direct: !!item.fromUser });
+    if (this.queueAuthors.get(id) !== WATCH_AUTHOR && !this.onlyAnswers(item.origin, text)) this.prInput(threadId, text, { dispatch: true, direct: !!item.fromUser });
     // checkAttention normally coalesces consecutive turns. Before a direct
     // follow-up takes over, preserve the assistant's preceding handoff.
     if ((item.fromUser || item.directEdit) && this.attentionChecks.has(threadId) && !this.hasDelegatedTasks(threadId)) {
@@ -6308,7 +6307,7 @@ export class Backend {
     const inputs = recovered?.length ? recovered.map(m => m.text) : [text];
     const stored = this.store.userMessage(threadId, uuid);
     const answers = !!stored?.dashboardAnswers;
-    const superseded = !answers && (steer || inputs.some(holdsPrWork));
+    const superseded = (steer && !answers) || inputs.some(holdsPrWork);
     let prefix = "";
     // Keep the handoff pending through startup errors, /compact and a
     // restart between receiving the new session id and sending its input.
@@ -9348,6 +9347,8 @@ export class Backend {
       },
       // A command it left running, a server say, does nothing about its items.
       working: (id, message) => this.resumes.has(id) || this.agentsWorking(id) || !!this.pending.get(id)?.some((m) => m.uuid === message),
+      idle: (id) => !this.inTurn(id) && !isBusy(this.mustThread(id).status) && !isSettingUp(this.mustThread(id).status),
+      turnMessage: (id) => this.pending.get(id)?.at(-1)?.uuid ?? null,
       note: (id, text, keep) => {
         const thread = this.store.getThread(id);
         if (!thread || thread.settledAt !== null) return;
@@ -9357,9 +9358,8 @@ export class Backend {
       },
       autoSettle: (id) => this.settling.autoSettle(id),
       createThread: (projectId, prompt, dashboard, hidden) => this.createThread({ projectId, prompt, ...(hidden && { hideFromComputers: true }) }, undefined, [], undefined, undefined, { dashboard }),
-      approval: (id) => {
-        return this.approvals.list().find((r) => r.id === id);
-      },
+      // Not get(), which has withheld threads' too.
+      approval: (id) => this.approvals.list().find((r) => r.id === id),
       putOff: (id, message) => this.approvals.putOff(id, message),
     };
   }
@@ -9429,7 +9429,7 @@ export class Backend {
       quitting: () => this.quitting,
       batchMs: () => this.options.watchBatchMs ?? 4000,
       eligibleWatcher: (id) => this.eligibleWatcher(id),
-      asks: (id) => this.dashboard.waitingOn(id).map((i) => ({ id: i.id, question: i.body.question, at: i.createdAt })),
+      asks: (id) => this.dashboard.waitingOn(id).map((i) => ({ id: i.id, question: i.body.question, at: i.updatedAt })),
       inTurn: (id) => this.inTurn(id),
       turnStopped: (id) => this.lastTurnStopped.has(id),
       directTurn: (id, news) => this.directTurn(id, news),
@@ -9554,6 +9554,11 @@ export class Backend {
 
   reconcileFollows(...args: Parameters<PrFollowUps["reconcileFollows"]>) {
     return this.followUps.reconcileFollows(...args);
+  }
+
+  /** Whether a message just answers questions, which isn't a new instruction, so the thread goes on following its PR. The user can have written one over it. */
+  private onlyAnswers(origin: StoredQueuedMessage["origin"], text: string): boolean {
+    return !!origin?.dashboard && !holdsPrWork(text) && !scopedConflictPause(text);
   }
 
   private prInput(threadId: string, text: string, { dispatch = false, direct = false }: { dispatch?: boolean; direct?: boolean } = {}): void {

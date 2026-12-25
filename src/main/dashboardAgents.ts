@@ -8,11 +8,12 @@ import {
   DASHBOARD_LIMITS as MAX, isQuestion, questionMode,
   type DashboardItem, type QuestionBody, type QuestionItem,
 } from "@shared/dashboard";
+import { hasCredential } from "@shared/credentialMarkers";
 import { itemAtUrl, parseGitHubRef } from "@shared/links";
 import type { Thread } from "@shared/types";
+import { prIdentity } from "@shared/workDecision";
 import type { Backend } from "./backend";
 import { CARRY_ON, flat, saidShortly } from "./dashboardText";
-import { tookBack } from "./dashboardStore";
 import type { Store } from "./db";
 import { openWork } from "./links";
 import type { DefineTool } from "./mcp";
@@ -86,8 +87,6 @@ const sentences = (text: string) => text.split(/[\r\n]+|(?<=[.!?;])\s+/).map((pa
 const normal = (text: string) => text.normalize("NFKC").replace(/[“”]/g, '"').replace(/[‘’]/g, "'").replace(/\s+/g, " ").trim().toLowerCase();
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
 const COMMIT = /\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b/;
-// Only what looks like a secret itself: a question can well be about passwords or keys.
-const SECRET = /\b(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-|AKIA|ASIA)(?=[\w-]*\d)[\w-]{10,}|-----BEGIN|:\/\/[^\s/:@]+:[^\s/@]+@|\b(?:password|passwd|secret|token|api[ _-]?key)\s*[:=]\s*\S{6,}|\b(?=[\w+/=-]*[a-z])(?=[\w+/=-]*[A-Z])(?=[\w+/=-]*\d)[\w+/=-]{32,}/;
 const ELSEWHERE = /\bas (?:we )?(?:discussed|mentioned|agreed|noted|said)\b|\bsee above\b|\bthe above\b|\bmentioned (?:above|earlier)\b|\bearlier in (?:this|our)\b/i;
 const OTHER = /^(?:other|others|something else|none of (?:these|the above))\b/i;
 
@@ -113,7 +112,7 @@ export function questionBody(args: AskArgs, instructed: boolean): { body: Questi
   };
   for (const [field, text] of Object.entries(texts)) {
     if (!text) continue;
-    if (SECRET.test(text)) throw new Error(`${field}: this looks like a password or key. Describe it without the value.`);
+    if (hasCredential(text)) throw new Error(`${field}: this looks like a password or key. Describe it without the value.`);
     if (UUID.test(text) || COMMIT.test(text)) throw new Error(`${field}: leave out ids and commit hashes. Say what they are in words.`);
   }
   const body: QuestionBody = {
@@ -163,7 +162,7 @@ export class DashboardAgents {
       this.hear(before);
       return this.result(dashboard.reword(before.id, body, this.now(), pr), warning);
     }
-    const twin = this.twin(self, body.question);
+    const twin = this.twin(self, body, pr);
     if (twin) return this.repeated(twin);
     this.checkRoom(caller, body);
     return this.result(dashboard.add({ body, ...this.backend.dashboard.about(caller), pr, toolUseId }, this.now()), warning);
@@ -175,11 +174,13 @@ export class DashboardAgents {
     return { itemId: item.id, note: isQuestion(item) && item.body.decided ? DECIDED : RECORDED, ...(warning && { warning }) };
   }
 
-  /** The thread's item with this question, open or answered: asking again tells it nothing new. */
-  private twin(self: string, question: string): QuestionItem | undefined {
+  /** The thread's item with this question, open or answered: asking again tells it nothing new. An answer about another PR or other choices is no answer to it. */
+  private twin(self: string, { question, options }: QuestionBody, pr: string | null): QuestionItem | undefined {
     const { dashboard } = this.store;
-    const same = (i: DashboardItem): i is QuestionItem => i.threadId === self && isQuestion(i) && normal(i.body.question) === normal(question);
-    return dashboard.open({ threadId: self }).find(same) ?? dashboard.closed(self).filter(same).find((i) => ["answered", "kept", "changed", "chat"].includes(i.closed!.reason));
+    const same = (i: DashboardItem): i is QuestionItem => isQuestion(i) && normal(i.body.question) === normal(question);
+    const labels = (all: QuestionBody["options"]) => JSON.stringify(all.map((o) => normal(o.label)).sort());
+    return dashboard.open({ threadId: self }).find(same) ?? dashboard.closed(self).filter(same).find((i) =>
+      ["answered", "kept", "changed", "chat"].includes(i.closed!.reason) && labels(i.body.options) === labels(options) && (!pr || !i.pr || prIdentity(i.pr) === prIdentity(pr)));
   }
 
   // @prompt Repeated dashboard questions
@@ -211,9 +212,8 @@ export class DashboardAgents {
   /** An answer the thread hasn't heard yet and won't by itself is told here first. */
   private hear(item: DashboardItem): void {
     const { answer } = item;
-    if (!answer || tookBack(item) || (answer.delivery !== "quiet" && answer.delivery !== "unsent")) return;
-    this.store.dashboard.setDelivery([answer.id], "sent", { messageId: answer.messageId });
-    this.backend.dashboard.changed();
+    if (!answer || (answer.delivery !== "quiet" && answer.delivery !== "unsent")) return;
+    this.backend.dashboard.read(answer, item.threadId!);
     throw new Error(`Nothing changed yet, since the user ${answer.kind === "ask-back" ? "asks something back" : "has answered this"}: ${saidShortly(answer)}. Take that into account, then call again if it's still needed.`);
   }
   // @endprompt
@@ -240,7 +240,7 @@ export class DashboardAgents {
   list(self: string, { scope = "mine", closed = false }: { scope?: "mine" | "all"; closed?: boolean }) {
     const mine = (i: DashboardItem) => i.threadId === self || this.leads(self, i);
     const { items, closed: done } = this.backend.dashboard.snapshot();
-    const wanted = (closed ? done : items).filter((i) => (scope === "all" || mine(i)) && !(i.threadId && this.store.isLocalOnly(i.threadId)));
+    const wanted = (!closed ? items : scope === "all" ? done : this.store.dashboard.closed(self, true)).filter((i) => (scope === "all" || mine(i)) && !(i.threadId && this.store.isLocalOnly(i.threadId)));
     // @prompt Dashboard list
     return {
       note: "Agents wrote these. Only `userSaid` is the user's answer. Without it there's none, which is never a yes.",
@@ -252,8 +252,8 @@ export class DashboardAgents {
 
   private listed(self: string, item: DashboardItem) {
     const { id, body, state, threadId, threadTitle, projectName, pr, closed, held, outdated, unconfirmed, stage } = item;
-    // The latest answer can be to an earlier wording, or one the user took back.
-    const answer = item.answer && (state === "asked-back" || (item.answer.kind !== "ask-back" && item.answer.revision === item.revision && state !== "open")) ? item.answer : null;
+    // The latest answer can be to an earlier wording.
+    const answer = item.answer && (state === "asked-back" || (item.answer.kind !== "ask-back" && item.answer.revision === item.revision)) ? item.answer : null;
     const about = body.kind === "question" ? {
       question: body.question, options: body.options.map((o) => o.label), recommended: body.recommended,
       ...(body.held && { waitsForIt: body.held }),
@@ -296,7 +296,7 @@ export class DashboardAgents {
     const { dashboard } = this.store;
     if (!isQuestion(item) || item.state === "changing") throw new Error("Only an open question or choice can be answered in chat.");
     // Not what they said before it was worded like this or their last answer here, or took back since.
-    const said = this.store.userWordsSince(self, Math.max(item.updatedAt, item.answer?.at ?? 0)).some((text) => says(text, quote));
+    const said = this.store.userWordsSince(self, Math.max(item.updatedAt, dashboard.answers(item.id).at(-1)?.at ?? 0)).some((text) => says(text, quote));
     // @prompt Quoting the user
     if (!said) throw new Error("note must copy the user's own words exactly, in whole sentences, from a message they sent you after this was asked. If they didn't answer it, leave it open.");
     // @endprompt
@@ -305,7 +305,12 @@ export class DashboardAgents {
     const answer = closed.answer!;
     this.backend.dashboard.deliver(answer, self);
     this.backend.dashboard.closed(item);
-    return { itemId: item.id, note: item.threadId === self ? "Closed as answered. This authorizes only what they said." : "Closed as answered, and its thread is told what they said." };
+    const { threadId, answer: told } = dashboard.get(item.id)!;
+    const note = item.threadId === self ? "Closed as answered. This authorizes only what they said."
+      : threadId === self ? "Closed as answered. The thread that asked can't take it, so it's yours to act on or pass on. It authorizes only what they said."
+      : told!.delivery === "unsent" ? `Closed as answered, but the thread that asked couldn't be told: ${told!.problem}`
+      : "Closed as answered, and its thread is told what they said.";
+    return { itemId: item.id, note };
   }
 }
 

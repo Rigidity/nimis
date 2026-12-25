@@ -183,6 +183,34 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     expect(delivery()).toEqual(["sent", "sent"]);
   });
 
+  it("leaves an answer read that a later turn heard from ask_user, unless that one is rolled back too", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    const body = { kind: "question" as const, question: "Which?", context: "", options: ["A", "B"].map((label) => ({ label, consequence: "" })), recommended: "A", why: null, held: "x", carryingOn: null, decided: null };
+    const { id: itemId } = t.store.dashboard.add({ body, ...t.backend.dashboard.about(t.thread(id)!) }, Date.now());
+    const answer = () => t.store.dashboard.get(itemId)!.answer!;
+    t.edits.push(() => write("a.txt", "two\n")(t.cwd(id)));
+    const { id: replaces } = t.backend.dashboard.answer({ id: itemId, revision: 1, choice: "A" }).item.answer!;
+    await t.idle(id, 2);
+    await t.rollBack(id, t.points(id)[0].seq);
+    expect(answer().delivery).toBe("unsent");
+    // A new answer doesn't bring up one the agent no longer has.
+    t.edits.push(() => write("b.txt", "b\n")(t.cwd(id)));
+    t.backend.dashboard.answer({ id: itemId, revision: 1, choice: "B", replaces });
+    await t.idle(id, 3);
+    expect(t.sent.at(-1)).toMatch(/Answer: B/);
+    expect(t.sent.at(-1)).not.toContain("They said before");
+    await t.rollBack(id, t.points(id)[0].seq);
+    expect(answer().delivery).toBe("unsent");
+    const [heard, later] = ["heard", "later"].map((uuid) => () => t.store.appendEvent(id, { kind: "user", text: uuid, uuid } as never));
+    heard();
+    vi.spyOn(t.backend["dashboard"]["host"], "turnMessage").mockReturnValue("heard");
+    t.backend.dashboard.read(answer(), id);
+    later();
+    t.backend.dashboard.rolledBack(id);
+    expect(answer()).toMatchObject({ delivery: "sent", messageId: "heard" });
+  });
+
   it("reaches a page that was disconnected, there and back", async () => {
     const t = await setup();
     const id = await t.start(write("a.txt", "one\n"));

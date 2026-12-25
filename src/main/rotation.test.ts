@@ -1212,10 +1212,12 @@ describe("automatic assistant handoff", () => {
     await waitFor(() => t.backend.pendingApprovals().some(a => a.threadId === t.id), "turn waiting");
     t.backend.sendMessage(t.id, "a thread says hello");
     t.backend.dashboard.answer({ id: itemId, revision: 1, choice: null, note: "The second one" });
+    // It counts as the user's own, which go in the order they came.
+    t.backend.sendUserMessage(t.id, "and then this");
     t.backend.resolveApproval(t.backend.pendingApprovals().find(a => a.threadId === t.id)!.id, true);
-    await waitFor(() => t.heard.length === 3 && t.statusOf(t.id) === "idle" && !t.backend.getQueue(t.id).items.length, "all delivered");
+    await waitFor(() => t.heard.length === 4 && t.statusOf(t.id) === "idle" && !t.backend.getQueue(t.id).items.length, "all delivered");
     expect(t.heard[1]).toMatch(/Automatic handoff[\s\S]*the user replied from the dashboard[\s\S]*The second one/);
-    expect(t.heard[2]).toBe("a thread says hello");
+    expect(t.heard.slice(2)).toEqual([expect.stringContaining("and then this"), "a thread says hello"]);
     t.backend.shutdown();
   });
 

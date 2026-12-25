@@ -11,7 +11,7 @@ import { questionsIn } from "@shared/questions";
 import { isUndone } from "@shared/rollback";
 import { NO_PROJECT, type ApprovalRequest, type BackendEvent, type Thread, type ThreadLink } from "@shared/types";
 import { answeredLater, answersMessage, dashboardContext, notAnsweredNote, reliedOnNote, saidShortly, type Told } from "./dashboardText";
-import { isPending, tookBack, type NewAnswer } from "./dashboardStore";
+import { isPending, type NewAnswer } from "./dashboardStore";
 import { prIdentity } from "@shared/workDecision";
 import type { Store } from "./db";
 import { DONE_STATES, OPEN_STATES, openWork } from "./links";
@@ -46,8 +46,12 @@ export interface DashboardHost {
   unqueue(messageId: string): void;
   /** Where the message waits, the answers in it, and whether it's out of reach: edited by the user, being edited, or being sent. */
   queued(messageId: string): { threadId: string; paused: boolean; answers: DashboardReply[]; touched: boolean } | undefined;
-  /** Whether the thread still has work running, or a message (this one, if given) to answer. */
+  /** Whether the thread still has work running, or this message to answer. */
   working(threadId: string, messageId: string | null): boolean;
+  /** Whether the thread is in no turn, nor about to be in one. */
+  idle(threadId: string): boolean;
+  /** The last message the thread's turn got, or null if it began by itself. */
+  turnMessage(threadId: string): string | null;
   /** Tells a thread something as Nimis if it can be told now, or with `keep`, once a usage stop is over. */
   note(threadId: string, text: string, keep?: boolean): void;
   /** Settles the thread if only its question kept it from settling. */
@@ -60,7 +64,6 @@ export interface DashboardHost {
 }
 
 const REPLACED = "You replaced it before it was sent.";
-const UNDONE = "The turn that had it was rolled back.";
 const undecided = ({ body }: DashboardItem): boolean => body.kind === "question" && !body.decided;
 const onUser = ({ state }: DashboardItem): boolean => state === "open" || state === "asked-back";
 const asText = (value: unknown, max: number, what: string): string => {
@@ -197,21 +200,19 @@ export class Dashboard {
       this.store.dashboard.setDelivery([answer.id], "quiet");
       this.takeBack(id, answer.id);
     } else this.deliver(answer);
-    this.changed();
-    if (item.threadId) this.host.autoSettle(item.threadId);
+    this.closed(item);
     return { status, item: this.shown(this.store.dashboard.get(id)!) };
   }
 
   /** Throws if the last answer isn't one to what the item asks now. */
   private checkCurrent(item: QuestionItem): void {
-    if (tookBack(item)) throw new Error("You said you didn't answer this.");
     if (item.answer?.revision !== item.revision) throw new Error("The question has changed since you answered it.");
   }
 
   resend(answerId: string): DashboardItem {
     const answer = this.store.dashboard.getAnswer(answerId);
     const item = answer && this.question(answer.itemId);
-    if (!item || item.answer?.id !== answerId) throw new Error("That answer was replaced.");
+    if (!item || item.answer?.id !== answerId) throw new Error("That answer no longer stands.");
     this.checkCurrent(item);
     if (answer.delivery === "unsent") {
       this.deliver(answer);
@@ -225,7 +226,8 @@ export class Dashboard {
     const item = this.question(id);
     const { answer } = item;
     if (this.starting.has(id)) throw new Error("A thread is already starting for this.");
-    if (answer?.delivery !== "unsent") throw new Error("Its thread has the answer.");
+    if (!answer) throw new Error("You haven't answered this.");
+    if (answer.delivery !== "unsent") throw new Error("Its thread has the answer.");
     this.checkCurrent(item);
     if (!item.projectId) throw new Error("Its project was removed from Nimis.");
     const { dashboard } = this.store;
@@ -349,7 +351,7 @@ export class Dashboard {
   }
 
   private told(item: QuestionItem, answer: DashboardAnswer, passedOn: string | null): Told {
-    const others = this.store.dashboard.answers(item.id).filter((a) => a.id !== answer.id && a.revision === answer.revision && a.kind !== "ask-back");
+    const others = this.store.dashboard.answers(item.id).filter((a) => a.id !== answer.id && a.revision === answer.revision && a.kind !== "ask-back" && !a.takenBack);
     const sent = others.length ? this.toldOf(item.id) : new Set();
     const earlier = others.filter((a) => sent.has(a.id));
     const state = this.store.dashboard.prState(item.id);
@@ -414,11 +416,12 @@ export class Dashboard {
     const { dashboard } = this.store;
     const messages = this.store.messagesUndone(threadId);
     let any = false;
-    for (const { id, itemId, revision, kind, note, delivery, problem, messageId } of dashboard.answersIn("sent", "unsent", "quiet")) {
-      const undone = messageId && (delivery === "sent" || problem === UNDONE) ? messages.get(messageId) : undefined;
+    for (const { id, itemId, revision, kind, note, delivery, messageId } of dashboard.answersIn("sent", "unsent", "quiet")) {
+      // One that isn't sent keeps its message only from a rollback.
+      const undone = messageId ? messages.get(messageId) : undefined;
       // The user answers the wording there is now, not one from before.
       if (undone === undefined || dashboard.get(itemId)!.revision !== revision || undone === (delivery !== "sent")) continue;
-      dashboard.setDelivery([id], !undone ? "sent" : kind === "keep" && !note ? "quiet" : "unsent", { messageId, problem: undone ? UNDONE : null });
+      dashboard.setDelivery([id], !undone ? "sent" : kind === "keep" && !note ? "quiet" : "unsent", { messageId, problem: undone ? "The turn that had it was rolled back." : null });
       any = true;
     }
     if (any) this.changed();
@@ -442,6 +445,23 @@ export class Dashboard {
       else this.deliver(answer);
     }
     if (any) this.changed();
+    this.returnLost();
+  }
+
+  /** What the user changed or asked back goes back to them if a quit, or its thread's end, left nobody at it. */
+  private returnLost(): void {
+    const { dashboard } = this.store;
+    const lost = dashboard.open().filter((i) => (i.state === "changing" && !i.unconfirmed) || i.state === "asked-back");
+    const gone = lost.filter((i) => !i.threadId && i.answer?.delivery === "sent");
+    dashboard.setDelivery(gone.map((i) => i.answer!.id), "unsent", { problem: "The thread was deleted." });
+    if (gone.length) this.changed();
+    for (const id of new Set(lost.flatMap((i) => i.threadId ?? []))) if (this.host.idle(id)) this.stopped(id);
+  }
+
+  /** The thread's agent was told the answer by a tool. */
+  read(answer: DashboardAnswer, threadId: string): void {
+    this.store.dashboard.setDelivery([answer.id], "sent", { messageId: this.host.turnMessage(threadId) });
+    this.changed();
   }
 
   /** What goes along with the thread's next message, and the kept choices in it to pass to `heard` once a turn has read it. */
@@ -491,7 +511,7 @@ export class Dashboard {
     if (any) this.changed();
   }
 
-  /** An agent closed the item, which can have been all its thread waited for. */
+  /** The item was answered or closed, which can have been all its thread waited for. */
   closed({ threadId }: DashboardItem): void {
     this.changed();
     if (threadId) this.host.autoSettle(threadId);

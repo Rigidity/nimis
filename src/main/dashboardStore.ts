@@ -96,9 +96,6 @@ const text = (value: unknown) => (value as string | null) ?? null;
 /** Whether the thread has yet to get the answer. */
 export const isPending = ({ delivery }: Pick<DashboardAnswer, "delivery">): boolean => delivery === "saved" || delivery === "queued";
 
-/** Whether the item's last answer was one from chat that the user says they didn't give. */
-export const tookBack = ({ state, answer }: Pick<DashboardItem, "state" | "answer">): boolean => state === "open" && answer?.kind === "chat";
-
 /** Whether `choice` is an option's label, or with `several`, the labels of some joined in the options' order as answerText does. */
 function isChoice(choice: string, labels: readonly string[], several: boolean): boolean {
   if (labels.includes(choice)) return true;
@@ -125,8 +122,8 @@ export class DashboardStore {
     const id = String(r.id);
     const body = JSON.parse(String(r.body)) as DashboardBody;
     const seen = r.pr_seen ? JSON.parse(String(r.pr_seen)) as SeenPr : null;
-    // rowid settles two answers in one millisecond.
-    const answer = this.db.prepare("SELECT * FROM dashboard_answers WHERE item_id = ? ORDER BY rowid DESC LIMIT 1").get(id);
+    // rowid settles two answers in one millisecond. One the user says they didn't give is none of theirs.
+    const answer = this.db.prepare("SELECT * FROM dashboard_answers WHERE item_id = ? AND taken_back = 0 ORDER BY rowid DESC LIMIT 1").get(id);
     return {
       id, body, state: r.state as DashboardState, revision: Number(r.revision),
       threadId: text(r.live_id), threadTitle: String(r.live_title ?? r.thread_title),
@@ -187,9 +184,11 @@ export class DashboardStore {
     return this.items("i.state <> 'closed' AND (i.thread_id = ? OR i.lead_id = ?) ORDER BY i.created_at, i.rowid", threadId, threadId);
   }
 
-  closed(threadId?: string): DashboardItem[] {
+  /** The newest closed items, only the thread's own if given, or with `led`, also those from threads it coordinates. */
+  closed(threadId?: string, led = false): DashboardItem[] {
     const newest = `ORDER BY i.closed_at DESC, i.rowid DESC LIMIT ${MAX_CLOSED_SHOWN}`;
-    return threadId === undefined ? this.items(`i.state = 'closed' ${newest}`) : this.items(`i.state = 'closed' AND i.thread_id = ? ${newest}`, threadId);
+    if (threadId === undefined) return this.items(`i.state = 'closed' ${newest}`);
+    return led ? this.items(`i.state = 'closed' AND ? IN (i.thread_id, i.lead_id, t.parent_id) ${newest}`, threadId) : this.items(`i.state = 'closed' AND i.thread_id = ? ${newest}`, threadId);
   }
 
   /** A PR as its links last had it, for an item that's just come to be about it. */
@@ -212,7 +211,7 @@ export class DashboardStore {
   /** Throws if the agent hasn't heard the item's latest answer, which it would act against. */
   private mustBeHeard(item: DashboardItem): void {
     const { answer } = item;
-    if (!answer || answer.delivery === "sent" || tookBack(item)) return;
+    if (!answer || answer.delivery === "sent") return;
     throw new Error(isPending(answer) ? "The user has just answered this. Their answer is on its way to you." : "The user answered this, and you haven't been told yet.");
   }
 
@@ -258,6 +257,8 @@ export class DashboardStore {
 
   /** Brings an item back as it was worded: on the user, or on the agent if what the user last said is still to be dealt with. */
   reopen(id: string): DashboardItem {
+    const before = this.must(id);
+    if (before.closed?.reason === "chat") this.db.prepare("UPDATE dashboard_answers SET taken_back = 1 WHERE id = ?").run(before.answer!.id);
     const { answer, revision } = this.must(id);
     const last = answer?.revision === revision ? answer : null;
     this.setState(id, last?.kind === "change" ? "changing" : last?.kind === "ask-back" && last.delivery !== "sent" ? "asked-back" : "open");
@@ -285,7 +286,7 @@ export class DashboardStore {
       if (input.choice === null && !input.note.trim()) throw new Error("Pick a choice or write an answer.");
       // Once the thread heard of a change, here or in chat, going back to its choice is one too. Not if the user took back what it heard in chat.
       const kept = input.choice === recommended
-        && !this.answers(id).some((a) => a.revision === revision && (a.delivery === "sent" || told.has(a.id)) && (a.kind === "change" || (a.kind === "chat" && item.state === "closed")));
+        && !this.answers(id).some((a) => a.revision === revision && (a.delivery === "sent" || told.has(a.id)) && (a.kind === "change" || (a.kind === "chat" && !a.takenBack)));
       const kind = input.kind !== "answer" || !decided ? input.kind : kept ? "keep" : "change";
       this.db.prepare(`INSERT INTO dashboard_answers (id, item_id, revision, kind, choice, note, device, client, replaces, at, delivery) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'saved')`)
         .run(randomUUID(), id, revision, kind, input.choice, input.note, input.device, input.client, input.replaces ?? null, now);
@@ -301,9 +302,9 @@ export class DashboardStore {
     return !!this.db.prepare("SELECT 1 FROM dashboard_items LIMIT 1").get();
   }
 
-  /** Every answer to the item, oldest first. */
-  answers(itemId: string): DashboardAnswer[] {
-    return this.db.prepare("SELECT * FROM dashboard_answers WHERE item_id = ? ORDER BY rowid").all(itemId).map(toAnswer);
+  /** Every answer to the item, oldest first, and whether the user says they didn't give it. */
+  answers(itemId: string): (DashboardAnswer & { takenBack: boolean })[] {
+    return this.db.prepare("SELECT * FROM dashboard_answers WHERE item_id = ? ORDER BY rowid").all(itemId).map((r) => ({ ...toAnswer(r), takenBack: r.taken_back === 1 }));
   }
 
   getAnswer(id: string): DashboardAnswer | undefined {

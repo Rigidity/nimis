@@ -1,8 +1,9 @@
 // What threads are told about the user's answers on the dashboard. Questions and choices are an agent's
-// words, so only what's quoted after "> " is the user's.
+// words, so only what's quoted after "> ", and the choice they picked, is the user's.
 
 import type { DashboardAnswer, QuestionItem } from "@shared/dashboard";
 import { NIMIS_NOTE } from "@shared/watchNote";
+import type { dashboardAgentTools } from "./dashboardAgents";
 
 /** One answer as its message tells it. */
 export interface Told {
@@ -38,7 +39,7 @@ const STARTS = {
   // @endprompt
 };
 /** The agents' tools for it, without their prefix. */
-export const DASHBOARD_TOOL_NAMES = ["ask_user", "list_dashboard", "close_item"];
+export const DASHBOARD_TOOL_NAMES = Object.keys({ ask_user: true, list_dashboard: true, close_item: true } satisfies Record<keyof ReturnType<typeof dashboardAgentTools>, true>);
 const CALLS = new RegExp(`Nimis · (?:${DASHBOARD_TOOL_NAMES.join("|")})|"from":\\s*"dashboard"`);
 /** Whether another tool's answer quotes one, or a call about the dashboard that waits for approval (see approvalSummary and inputOrigin). */
 export const quotesDashboard = (text: string): boolean =>
@@ -73,7 +74,7 @@ function told({ item, answer, before, passedOn, pr, stacked }: Told): string {
       options.length > 0 && `Choices: ${options.map((o) => (o.consequence ? `${o.label} (${o.consequence})` : o.label)).join("; ")}`,
     ),
   );
-  const earlier = before && `They said before: ${flat(saidShortly(before))}. Check what you already did on that.`;
+  const earlier = before && `They said before: ${sentence(flat(saidShortly(before)))} Check what you already did on that.`;
   switch (answer.kind) {
     case "ask-back":
       return lines("The user asks something back before answering.", about, words,
@@ -117,7 +118,7 @@ export function answersMessage(all: Told[]): string {
 export function reliedOnNote({ item, answer }: Pick<Told, "item" | "answer">, relied: string): string {
   return `${STARTS.reliedOn} (${flat(relied)}).
 Question: ${flat(item.body.question)}
-It was: ${flat(item.body.recommended ?? "")}. They want: ${flat(saidShortly(answer))}.
+It was: ${flat(item.body.recommended ?? "")}. They want: ${sentence(flat(saidShortly(answer)))}
 The thread "${flat(item.threadTitle)}"${item.threadId ? ` (${item.threadId})` : ""} is changing its part. Check whether yours depends on it, and change only what does.`;
 }
 

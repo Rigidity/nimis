@@ -1164,9 +1164,8 @@ private own(self: string, id: string): QuestionItem {
 /** An answer the thread hasn't heard yet and won't by itself is told here first. */
 private hear(item: DashboardItem): void {
   const { answer } = item;
-  if (!answer || tookBack(item) || (answer.delivery !== "quiet" && answer.delivery !== "unsent")) return;
-  this.store.dashboard.setDelivery([answer.id], "sent", { messageId: answer.messageId });
-  this.backend.dashboard.changed();
+  if (!answer || (answer.delivery !== "quiet" && answer.delivery !== "unsent")) return;
+  this.backend.dashboard.read(answer, item.threadId!);
   throw new Error(`Nothing changed yet, since the user ${answer.kind === "ask-back" ? "asks something back" : "has answered this"}: ${saidShortly(answer)}. Take that into account, then call again if it's still needed.`);
 }
 ~~~~
@@ -1236,7 +1235,7 @@ function told({ item, answer, before, passedOn, pr, stacked }: Told): string {
       options.length > 0 && `Choices: ${options.map((o) => (o.consequence ? `${o.label} (${o.consequence})` : o.label)).join("; ")}`,
     ),
   );
-  const earlier = before && `They said before: ${flat(saidShortly(before))}. Check what you already did on that.`;
+  const earlier = before && `They said before: ${sentence(flat(saidShortly(before)))} Check what you already did on that.`;
   switch (answer.kind) {
     case "ask-back":
       return lines("The user asks something back before answering.", about, words,
@@ -1280,7 +1279,7 @@ export function answersMessage(all: Told[]): string {
 export function reliedOnNote({ item, answer }: Pick<Told, "item" | "answer">, relied: string): string {
   return `${STARTS.reliedOn} (${flat(relied)}).
 Question: ${flat(item.body.question)}
-It was: ${flat(item.body.recommended ?? "")}. They want: ${flat(saidShortly(answer))}.
+It was: ${flat(item.body.recommended ?? "")}. They want: ${sentence(flat(saidShortly(answer)))}
 The thread "${flat(item.threadTitle)}"${item.threadId ? ` (${item.threadId})` : ""} is changing its part. Check whether yours depends on it, and change only what does.`;
 }
 
