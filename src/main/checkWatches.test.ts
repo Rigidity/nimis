@@ -6,7 +6,7 @@ import { type CommitChecks, GitHubUnavailable } from "./github";
 import { nimisMcp, type NimisToolName } from "./mcp";
 
 const MINUTE = 60_000;
-const [A, B] = ["a".repeat(40), "b".repeat(40)];
+const [A, B, C] = ["a", "b", "c"].map((c) => c.repeat(40));
 const MAIN = "refs/heads/main";
 
 /** An idle thread in a project whose repository is acme/app, whose main is at A with one check running. */
@@ -145,10 +145,12 @@ describe("watching a branch's checks", () => {
     await s.look();
     expect(s.reports()).toEqual([]);
     expect(s.watching()).toEqual([{ checks: "acme/app@main", head: B }]);
-    s.checks(MAIN, { oid: B, ...PASSED });
+    s.checks(MAIN, { oid: C });
+    await s.look();
+    s.checks(MAIN, { oid: C, ...PASSED });
     await s.look();
     await s.look();
-    await s.reported(new RegExp(`Checks passed on acme/app@main at ${B}\\. The branch has moved on from ${A}\\.`));
+    await s.reported(new RegExp(`Checks passed on acme/app@main at ${C}\\. The branch has moved on from ${A}\\.`));
   });
 
   it("says a branch was deleted", async () => {
@@ -179,7 +181,7 @@ describe("watching a branch's checks", () => {
     await s.looks(35);
     expect(s.reports()).toEqual([]);
     await s.look(5 * MINUTE);
-    await s.reported(/are unfinished after 3 hours of watching\. Failed: "lint"\. No longer/);
+    await s.reported(/didn't see the checks on acme\/app@main at a+ finish in 3 hours of watching\. Failed: "lint"\. No longer/);
   });
 
   it("says when there are more unfinished checks than it read", async () => {
@@ -187,7 +189,7 @@ describe("watching a branch's checks", () => {
     await s.call("watch_thread", { checks: "main" });
     s.checks(MAIN, { checks: "failing", failed: ["lint"], running: 2, more: true });
     await s.looks(36);
-    await s.reported(/are unfinished .*"lint"\. Nimis read only the first 100 checks/);
+    await s.reported(/didn't see .*"lint"\. Nimis read only the first 100 checks/);
   });
 
   it("doesn't count time asleep, when a newer head may have just come", async () => {
@@ -213,7 +215,7 @@ describe("watching a branch's checks", () => {
     await s.looks(35);
     expect(s.reports()).toEqual([]);
     await s.look(5 * MINUTE);
-    await s.reported(/couldn't get the checks on acme\/app@main .* from GitHub/);
+    await s.reported(/didn't see the checks on acme\/app@main at a+ finish in 3 hours of watching\. GitHub couldn't be reached at the last look\./);
   });
 
   it("survives a restart", async () => {
@@ -233,7 +235,7 @@ describe("watching a branch's checks", () => {
     await s.call("watch_thread", { checks: "ACME/app@refs/heads/main" });
     expect(s.watching()).toHaveLength(1);
     expect(await s.call("unwatch_thread", { checks: "main" })).toEqual({ error: false, text: "No longer watching those checks." });
-    expect(await s.call("unwatch_thread", { checks: "main" })).toEqual({ error: false, text: "You weren't watching those checks." });
+    expect(await s.call("unwatch_thread", { checks: "main" })).toEqual({ error: false, text: expect.stringMatching(/weren't watching those checks, or their update/) });
     s.checks(MAIN, PASSED);
     await s.look();
     await s.look();
@@ -254,6 +256,24 @@ describe("watching a branch's checks", () => {
     await look;
     expect(s.reports()).toEqual([]);
     expect(s.watching()).toBeUndefined();
+  });
+
+  it.each(["snoozed", "settled"])("keeps the watch of a thread %s while GitHub is being asked", async (how) => {
+    const s = await setUp();
+    s.checks(MAIN, PASSED);
+    await s.call("watch_thread", { checks: "main" });
+    let release!: () => void;
+    s.github.hold = new Promise(resolve => { release = resolve; });
+    const asked = s.github.queries.length;
+    const look = s.look();
+    await waitFor(() => s.github.queries.length > asked, "the look");
+    if (how === "snoozed") s.t.backend.snoozeThread(s.self, 60);
+    else await s.t.backend.settleThread(s.self);
+    release();
+    await look;
+    expect(s.reports()).toEqual([]);
+    expect(s.watching()).toHaveLength(1);
+    expect(s.t.thread(s.self)!.settledAt !== null).toBe(how === "settled");
   });
 
   it("isn't misled by an answer asked for before it started", async () => {
@@ -293,6 +313,9 @@ describe("watching a commit's checks", () => {
     s.checks("aaaaaaa", {});
     await s.call("watch_thread", { checks: "aaaaaaa" });
     expect(s.watching()).toEqual([{ checks: `acme/app@${A}`, head: A }]);
+    // A branch can be named like the start of a SHA.
+    await s.call("unwatch_thread", { checks: "a" });
+    expect(s.watching()).toHaveLength(1);
     expect((await s.call("unwatch_thread", { checks: "aaaaaaa" })).text).toBe("No longer watching those checks.");
     s.checks("refs/heads/aaaaaaa", { oid: B });
     await s.call("watch_thread", { checks: "aaaaaaa" });
@@ -334,6 +357,51 @@ describe("who hears of the checks", () => {
     expect(s.reports()).toEqual([]);
     s.t.backend.unsnoozeThread(s.self);
     await s.reported(/Checks passed/);
+    expect(s.t.backend.getEvents(s.self).findLast(({ event }) => event.kind === "user")!.event)
+      .toMatchObject({ watchUpdates: [{ github: expect.stringContaining("Checks passed") }] });
+  });
+
+  it.each([false, true])("drops a report still waiting when the thread is settled (snoozed: %s)", async (snoozed) => {
+    const s = await setUp();
+    const { id: other } = await s.t.backend.createThread({ projectId: s.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
+    await s.call("watch_thread", { checks: "main" });
+    s.checks(MAIN, PASSED);
+    await s.look();
+    s.t.backend.sendMessage(s.self, "slow work");
+    await waitFor(() => s.t.statusOf(s.self) === "running", "busy");
+    await s.look();
+    expect(s.t.backend.getQueue(s.self).items).toHaveLength(1);
+    // Queued, or held while it's snoozed. Stopping its turn leaves the queue paused.
+    if (snoozed) s.t.backend.snoozeThread(s.self, 60);
+    await s.t.backend.interruptThread(s.self);
+    await waitFor(() => s.t.statusOf(s.self) === "idle", "stopped");
+    expect((await s.call("settle_thread", { threadId: s.self, userRequested: true }, other)).text).toBe("Settled.\nCleared:\n- 1 undelivered watch update dropped.");
+    expect(s.t.backend.getQueue(s.self).items).toEqual([]);
+    s.t.backend.unsettleThread(s.self);
+    await s.looks(2);
+    expect(s.reports()).toEqual([]);
+  });
+
+  it("keeps each thread's watch its own, and tells one of several at once", async () => {
+    const s = await setUp();
+    const start = async () => (await s.t.backend.createThread({ projectId: s.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" })).id;
+    const [unwatched, deleted] = [await start(), await start()];
+    await waitFor(() => [unwatched, deleted].every((id) => s.t.statusOf(id) === "idle"), "idle");
+    for (let i = 0; i < 9; i++) {
+      s.checks("refs/heads/b" + i, {});
+      await s.call("watch_thread", { checks: "b" + i });
+    }
+    for (const id of [s.self, unwatched, deleted]) expect((await s.call("watch_thread", { checks: "main" }, id)).error).toBe(false);
+    await s.call("unwatch_thread", { checks: "main" }, unwatched);
+    await s.t.backend.deleteThread(deleted, false);
+    expect(s.watching()).toHaveLength(10);
+    s.checks("refs/heads/b0", PASSED);
+    s.checks(MAIN, PASSED);
+    await s.looks(2);
+    await waitFor(() => s.reports().length > 0, "the report");
+    expect(s.reports()).toEqual([expect.stringMatching(/^- Checks passed on acme\/app@b0 .*\n- Checks passed on acme\/app@main /m)]);
+    expect(s.watching()).toHaveLength(8);
+    expect(s.reports(unwatched)).toEqual([]);
   });
 
   it("pauses while settled, and goes with a deleted thread", async () => {

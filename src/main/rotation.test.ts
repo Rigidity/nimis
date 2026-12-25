@@ -596,6 +596,17 @@ describe("automatic assistant handoff", () => {
     t.backend.shutdown();
   });
 
+  it("isn't held up by watched checks, which the fresh session hears of", async () => {
+    const t = await setup();
+    vi.spyOn(t.backend.checkWatches, "list").mockReturnValue([{ checks: "acme/app@main", head: "c1" }]);
+    t.send("hello");
+    await waitFor(() => !!t.store.continuity(t.id)?.pending, "handoff");
+    t.send("next");
+    await t.done(2);
+    expect(t.sent.at(-1)).toContain('Watching: [{"checks":"acme/app@main","head":"c1"}]');
+    t.backend.shutdown();
+  });
+
   it("keeps the handoff through a compact command before the first real message", async () => {
     const t = await setup();
     t.send("hello");

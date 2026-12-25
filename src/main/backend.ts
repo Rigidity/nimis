@@ -1253,7 +1253,7 @@ export class Backend {
       lookUp: (query, cwd) => this.githubAsker.lookUp((signal) => github.query(query, cwd, signal)),
       ready: (id) => this.eligibleWatcher(id)?.snoozedUntil === null,
       fromUpdates: (id) => this.fromUpdates(id),
-      deliver: (id, item) => this.watchDelivery.deliverWatchNews(id, [item]),
+      deliver: (id, items) => this.watchDelivery.deliverWatchNews(id, items),
     });
     this.linkStatus = new LinkStatus(store, this.githubAsker, this.threadLinks, this.conflicts, this.followUps, this.watchDelivery, this.settling, this.checkWatches, options, this.linkStatusHost());
     this.desktopView = new DesktopView(store);
@@ -7675,7 +7675,7 @@ export class Backend {
       turnStopped: (id) => this.lastTurnStopped.has(id),
       hasActiveDelegation: (id) => this.scheduler.hasActiveDelegation(id),
       watchedChecks: (id) => this.checkWatches.list(id).map((w) => w.checks),
-      awaitingNews: (id) => this.checkWatches.list(id).length > 0 || this.watchDelivery.gathering(id) || this.watchDelivery.holdsFor(id),
+      awaitingNews: (id) => this.watchDelivery.gathering(id) || this.watchDelivery.holdsFor(id),
       undelivered: (id) => this.watchDelivery.undeliveredNews(id),
       followUps: () => this.followUps.all,
       desktops: () => this.desktops,

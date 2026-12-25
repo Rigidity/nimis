@@ -79,7 +79,7 @@ function legacyReport(line: string, sequences?: QueuedWatch["sequences"]): Watch
 }
 
 export function watchFields(reports?: WatchItem[]) {
-  if (!reports?.length || !reports.every(item => item.update || item.github || item.checks)) return {};
+  if (!reports?.length || !(reports.every(item => item.update || item.github) || reports.some(item => item.checks))) return {};
   return { watchUpdates: reports.map(item => item.update ?? { github: item.line, warning: item.urgent }) };
 }
 
@@ -487,8 +487,8 @@ export class WatchDelivery {
       const note = this.queuedWatches.get(item.id);
       if (!note || item.attachments.length || this.host.sending(watcher) === item.id) continue;
       const omit = new Set(note.omit);
-      note.reports?.forEach(({ update, source, event, key }, index) => {
-        if (!update || (worker && update.id !== worker)) return;
+      note.reports?.forEach(({ update, checks, source, event, key }, index) => {
+        if (!(update || checks) || (worker && update?.id !== worker)) return;
         if (worker && keepFinal && (source === "turn" || (event === "pr" && (key === "merged" || key === "closed")))) return;
         omit.add(index);
       });
@@ -524,7 +524,7 @@ export class WatchDelivery {
       const note = this.queuedWatches.get(item.id);
       if (!note || item.attachments.length || this.host.sending(id) === item.id) continue;
       const omit = new Set(note.omit);
-      dropped += note.reports?.filter((report, index) => report.update && !omit.has(index)).length ?? 0;
+      dropped += note.reports?.filter((report, index) => (report.update || report.checks) && !omit.has(index)).length ?? 0;
     }
     return dropped;
   }

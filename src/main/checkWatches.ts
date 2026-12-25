@@ -41,7 +41,7 @@ interface CheckWatch {
 }
 
 type Ending = "passed" | "failed" | "cancelled" | "gone";
-type Outcome = Ending | "missing" | "unfinished" | "unreachable";
+type Outcome = Ending | "missing" | "unfinished";
 
 export interface CheckWatchesHost {
   now(): number;
@@ -54,7 +54,7 @@ export interface CheckWatchesHost {
   /** Whether only GitHub updates led to the thread's turn, so what it asks for stays as quiet. */
   fromUpdates(id: string): boolean;
   /** Throws if the thread can't be told now. */
-  deliver(id: string, item: WatchItem): void;
+  deliver(id: string, items: WatchItem[]): void;
 }
 
 const isCommit = (watch: CheckWatch) => !watch.expression.startsWith(BRANCH);
@@ -75,10 +75,9 @@ function report(watch: CheckWatch, how: Outcome, commit?: CommitChecks | null): 
     cancelled: `Checks on ${place} were cancelled, not failed.${cancelled} A newer push often does that.`,
     gone: `${label(watch)} is gone from GitHub, last seen at ${watch.head}.`,
     missing: `No checks appeared on ${place} within 15 minutes.`,
-    unfinished: `Checks on ${place} are unfinished after 3 hours of watching.${failed}${more}`,
-    unreachable: `Nimis couldn't get the checks on ${place} from GitHub after 3 hours of watching.`,
+    unfinished: `Nimis didn't see the checks on ${place} finish in 3 hours of watching.${commit ? "" : " GitHub couldn't be reached at the last look."}${failed}${more}`,
   }[how];
-  return `${said}${how === "gone" || how === "unreachable" ? "" : moved} No longer watching.`;
+  return `${said}${moved} No longer watching.`;
 }
 // @endprompt
 
@@ -167,13 +166,22 @@ export class CheckWatches {
   /** Takes in what GitHub answered (by lowercase repository) about the watches that were `due` when it was asked. */
   observe(due: readonly CheckWatch[], answers: ReadonlyMap<string, GitHubAnswer>): void {
     if (!due.length) return;
+    // By thread, as each hears of all of its own at once.
+    const over = new Map<string, { watch: CheckWatch; item: WatchItem }[]>();
     // One cancelled or replaced meanwhile isn't there any more.
     for (const watch of due) {
       if (!this.watches.includes(watch) || !this.host.ready(watch.owner)) continue;
       const commit = answers.get(watch.repo.toLowerCase())?.commits?.[watch.expression];
       const how = this.look(watch, commit);
+      if (!how) continue;
+      const line = report(watch, how, commit);
+      const item: WatchItem = { checks: true, event: "finished", source: `checks:${label(watch)}`, key: line, line, urgent: how !== "passed", ...(watch.fromUpdates && { fromUpdates: true }) };
+      over.set(watch.owner, [...(over.get(watch.owner) ?? []), { watch, item }]);
+    }
+    for (const [owner, ended] of over) {
+      const told = this.tell(owner, ended.map(({ item }) => item));
       // One that can't be told (its thread's folder is gone, say) isn't tried for ever.
-      if (how && (this.tell(watch, how, commit) || watch.waited >= 2 * FINISH_MS)) this.watches = this.watches.filter((w) => w !== watch);
+      this.watches = this.watches.filter((w) => !ended.some(({ watch }) => watch === w && (told || w.waited >= 2 * FINISH_MS)));
     }
     this.save();
   }
@@ -184,7 +192,7 @@ export class CheckWatches {
     watch.waited += Math.max(0, Math.min(now - watch.lookedAt, MAX_LOOK_MS));
     watch.lookedAt = now;
     const late = watch.waited >= FINISH_MS;
-    if (commit === undefined) return late ? "unreachable" : undefined;
+    if (commit === undefined) return late ? "unfinished" : undefined;
     if (commit && commit.oid !== watch.head) {
       watch.first ??= watch.head;
       watch.head = commit.oid;
@@ -201,14 +209,12 @@ export class CheckWatches {
     return late ? "unfinished" : undefined;
   }
 
-  private tell(watch: CheckWatch, how: Outcome, commit: CommitChecks | null | undefined): boolean {
-    const line = report(watch, how, commit);
+  private tell(owner: string, items: WatchItem[]): boolean {
     try {
-      this.host.deliver(watch.owner, { checks: true, event: "finished", source: `checks:${label(watch)}`, key: line, line, urgent: how !== "passed",
-        ...(watch.fromUpdates && { fromUpdates: true }) });
+      this.host.deliver(owner, items);
       return true;
     } catch (err) {
-      console.warn(`[nimis] Couldn't tell thread ${watch.owner} about the checks it watches: ${errorMessage(err)}`);
+      console.warn(`[nimis] Couldn't tell thread ${owner} about the checks it watches: ${errorMessage(err)}`);
       return false;
     }
   }

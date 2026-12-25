@@ -31,7 +31,7 @@ export interface SettlingHost {
   hasActiveDelegation(id: string): boolean;
   /** The branches and commits whose checks it watches, as "owner/repo@name". */
   watchedChecks(id: string): string[];
-  /** Whether it watches checks, or updates on the threads it watches wait for it. */
+  /** Whether updates on what it watches wait for it. */
   awaitingNews(id: string): boolean;
   /** How many updates on the threads it watches settling would drop. */
   undelivered(id: string): number;
@@ -157,6 +157,7 @@ export class Settling {
   private outstanding(thread: Thread): boolean {
     const id = thread.id;
     return thread.links.some(l => l.kind === "github-pr" && OPEN_STATES.has(l.state))
+      || this.host.watchedChecks(id).length > 0
       || this.host.awaitingNews(id)
       || this.store.watching(id, true).some(({ threadId }) => {
         const child = this.store.getThread(threadId);

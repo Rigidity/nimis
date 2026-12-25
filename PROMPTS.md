@@ -1068,10 +1068,9 @@ function report(watch: CheckWatch, how: Outcome, commit?: CommitChecks | null): 
     cancelled: `Checks on ${place} were cancelled, not failed.${cancelled} A newer push often does that.`,
     gone: `${label(watch)} is gone from GitHub, last seen at ${watch.head}.`,
     missing: `No checks appeared on ${place} within 15 minutes.`,
-    unfinished: `Checks on ${place} are unfinished after 3 hours of watching.${failed}${more}`,
-    unreachable: `Nimis couldn't get the checks on ${place} from GitHub after 3 hours of watching.`,
+    unfinished: `Nimis didn't see the checks on ${place} finish in 3 hours of watching.${commit ? "" : " GitHub couldn't be reached at the last look."}${failed}${more}`,
   }[how];
-  return `${said}${how === "gone" || how === "unreachable" ? "" : moved} No longer watching.`;
+  return `${said}${moved} No longer watching.`;
 }
 ~~~~
 
