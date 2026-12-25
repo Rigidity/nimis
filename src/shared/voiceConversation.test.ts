@@ -465,12 +465,31 @@ describe("VoiceConversation", () => {
     conversation.onEvent({ ...turnEnd, answers: ["r1"] } as ThreadEvent);
     conversation.onEvent(reply("Later."));
     expect(await said()).toBe("One. Three.");
-    // Its end was lost with the connection.
+    // One that's sent again has a turn of its own after it.
     conversation.onEvent({ kind: "user", text: "Hi", uuid: "u2", fromUser: true });
-    conversation.setBusy(false);
-    conversation.missed();
+    conversation.onEvent({ kind: "resumed", uuid: "r2", covers: [], resends: ["u2"] });
+    conversation.onEvent({ ...turnEnd, answers: ["r2"] } as ThreadEvent);
     conversation.onEvent(reply("Four."));
-    expect(await said()).toBe("One. Three.");
+    expect(await said()).toBe("One. Three. Four.");
+    // Its end was lost with the connection, which the thread's status tells after.
+    conversation.missed();
+    conversation.setBusy(false);
+    conversation.onEvent(reply("Five."));
+    expect(await said()).toBe("One. Three. Four.");
+  });
+
+  it("speaks the reply in sleep mode to what was said as the connection dropped", async () => {
+    const { conversation, input, sent, spoken } = setup();
+    conversation.setAnswersOnly(true);
+    await conversation.start();
+    input.talk();
+    await flush();
+    expect(sent).toHaveLength(1);
+    conversation.missed();
+    conversation.setBusy(true);
+    conversation.onEvent(reply("Hello."));
+    await flush();
+    expect(spoken.map((s) => s.text)).toEqual(["Hello."]);
   });
 
   it("says that the user's next message needs an answer after a reply quiet hours hold", async () => {

@@ -294,7 +294,7 @@ export class VoiceConversation {
 
   /** What the thread was sent isn't known, as the conversation just started or the connection dropped. A turn under way counts as the user's. */
   missed(): void {
-    this.owed = this.busy ? [THIS_TURN] : [];
+    this.owed = this.busy || this.awaiting ? [THIS_TURN] : [];
   }
 
   /** Whether what the thread is saying isn't for now, as the user didn't ask for it. */
@@ -324,6 +324,8 @@ export class VoiceConversation {
   setBusy(busy: boolean, waiting = false): void {
     this.awaiting = 0;
     this.busy = busy;
+    // Its end may have been lost with the connection.
+    if (!busy) this.owed = this.owed.filter((id) => id !== THIS_TURN);
     // Announce waiting once. Reply events supply any spoken questions.
     if (waiting && !this.waiting && !this.held) this.announce(WAITING);
     this.waiting = waiting;
@@ -389,8 +391,8 @@ export class VoiceConversation {
       case "error":
       // Picked up again after a restart: what follows is a new message, not more of the last.
       case "resumed":
-        // Its end names the message that resumed it, not those it answers.
-        this.owed = event.kind === "resumed" && this.owed.length ? [THIS_TURN] : [];
+        // A resumed turn's end names the message that resumed it, not those it answers. Those sent again it does name.
+        this.owed = event.kind === "resumed" && this.owed.length ? [THIS_TURN, ...this.owed.filter((id) => event.resends?.includes(id))] : [];
         this.remember("");
         this.muted = false;
         this.awaiting = 0;
