@@ -2395,7 +2395,7 @@ export interface NimisApi {
   sendQueuedMessage(id: string, how: QueueSend): Promise<void>;
   /** Lets a paused queue send by itself again, starting now if the thread is free. */
   resumeQueue(threadId: string): Promise<void>;
-  interruptThread(threadId: string, pauseQueue: boolean): Promise<void>;
+  interruptThread(threadId: string, pauseQueue: boolean, seenThrough?: number): Promise<void>;
   setPermissionMode(threadId: string, mode: PermissionMode): Promise<void>;
   /** Takes effect from the session's next request, including mid-turn. */
   setEffort(threadId: string, effort: EffortLevel): Promise<void>;

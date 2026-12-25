@@ -121,7 +121,7 @@ export interface WatchDeliveryHost {
   /** Whether the user has the queued message open in the editor. */
   editing(messageId: string): boolean;
   queuePaused(id: string): boolean;
-  clearQueuePause(id: string): void;
+  clearEmptyPause(id: string): void;
   /** The queued message being sent to the thread right now. */
   sending(id: string): string | undefined;
   /** Whether the thread waits to be resumed after a restart. */
@@ -241,7 +241,7 @@ export class WatchDelivery {
     const previous = new Set(this.heldNews.map(row => row.watcher));
     this.heldNews = rows;
     for (const id of previous) {
-      if (this.host.queuePaused(id) && !rows.some(row => row.watcher === id) && !this.store.listQueue(id).length) this.host.clearQueuePause(id);
+      this.host.clearEmptyPause(id);
     }
   }
 
@@ -506,7 +506,7 @@ export class WatchDelivery {
   }
 
   suspendWatches(id: string): ThreadWatch[] {
-    this.takeWatchBatch(id);
+    if (this.takeWatchBatch(id)) this.host.clearEmptyPause(id);
     if (this.heldNews.length) this.saveHeld(this.heldNews.filter(row => row.watcher !== id));
     this.pruneQueuedNews(id);
     const watchers = this.store.watchersOf(id);
@@ -591,7 +591,10 @@ export class WatchDelivery {
     const remaining = items.filter(keep);
     if (remaining.length) batch.threads.set(threadId, remaining);
     else batch.threads.delete(threadId);
-    if (!batch.threads.size) this.takeWatchBatch(watcherId);
+    if (!batch.threads.size) {
+      this.takeWatchBatch(watcherId);
+      this.host.clearEmptyPause(watcherId);
+    }
   }
 
   /**
@@ -702,7 +705,17 @@ export class WatchDelivery {
 
   private sendWatchNews(watcherId: string): void {
     const batch = this.takeWatchBatch(watcherId);
-    if (!batch || this.host.quitting() || !this.host.eligibleWatcher(watcherId)) return;
+    if (!batch || this.host.quitting()) return;
+    try {
+      this.deliverBatch(watcherId, batch);
+    } finally {
+      // A filtered or withdrawn batch may have been the last thing paused.
+      this.host.clearEmptyPause(watcherId);
+    }
+  }
+
+  private deliverBatch(watcherId: string, batch: WatchBatch): void {
+    if (!this.host.eligibleWatcher(watcherId)) return;
     // Watches may have changed during the window or while delivery was blocked.
     const watching = new Map(this.store.watching(watcherId).map((watch) => [watch.threadId, watch.events]));
     const seen = new Set<string>();

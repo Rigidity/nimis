@@ -18,7 +18,7 @@ function StopButton({ onClick, label }: { onClick: () => void; label: string }) 
 }
 
 /** Keep Stop beside Send if the current sandbox is still in effect. */
-export function ComposerSend({ keepStop, threadId, busy, sending, canSend, hasText }: { keepStop: boolean; threadId: string; busy: boolean; sending: boolean; canSend: boolean; hasText: boolean }) {
+export function ComposerSend({ turnBoundary, keepStop, threadId, busy, sending, canSend, hasText }: { turnBoundary?: number; keepStop: boolean; threadId: string; busy: boolean; sending: boolean; canSend: boolean; hasText: boolean }) {
   const hasAttachments = useHasAttachments();
   const hasDraft = hasText || hasAttachments;
   const showSend = !busy || (hasDraft && !sending);
@@ -27,7 +27,7 @@ export function ComposerSend({ keepStop, threadId, busy, sending, canSend, hasTe
       {busy && (
         <div className="flex items-center">
           {(!showSend || keepStop) && (
-            <StopButton label={sending ? "Stop the current turn (files keep copying)" : "Stop"} onClick={() => void interruptThread(threadId)} />
+            <StopButton label={sending ? "Stop the current turn (files keep copying)" : "Stop"} onClick={() => void interruptThread(threadId, false, turnBoundary)} />
           )}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -36,14 +36,14 @@ export function ComposerSend({ keepStop, threadId, busy, sending, canSend, hasTe
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-72">
-              <DropdownMenuItem className="items-start" onSelect={() => void interruptThread(threadId)}>
+              <DropdownMenuItem className="items-start" onSelect={() => void interruptThread(threadId, false, turnBoundary)}>
                 <Square className="mt-0.5" />
                 <div>
                   <div className="font-medium">Stop</div>
                   <div className="text-xs text-muted-foreground">End this turn. Waiting messages can run immediately unless already paused.</div>
                 </div>
               </DropdownMenuItem>
-              <DropdownMenuItem className="items-start" onSelect={() => void interruptThread(threadId, true)}>
+              <DropdownMenuItem className="items-start" onSelect={() => void interruptThread(threadId, true, turnBoundary)}>
                 <Pause className="mt-0.5" />
                 <div>
                   <div className="font-medium">Stop and pause</div>

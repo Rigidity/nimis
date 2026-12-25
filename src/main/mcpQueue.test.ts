@@ -844,6 +844,17 @@ it("keeps an assistant's queue private in stop and send receipts", async () => {
   expect((await t.tools.call("get_queue", { threadId })).isError).toBe(true);
 });
 
+it("keeps an idle assistant's failed queue private when making its pause permanent", async () => {
+  const t = await fixture("slow", "assistant");
+  const threadId = t.senderId;
+  t.backend.sendUserMessage(threadId, "private");
+  feedSdk(t.backend, threadId, { type: "result", subtype: "error_during_execution", is_error: true });
+  expect(t.backend.getQueue(threadId).paused).toMatch(/continues/);
+  const result = await t.tools.call("interrupt_thread", { threadId, pauseQueue: true });
+  expect(result.content[0].text).toBe("Nothing to stop: the thread is error.");
+  expect(t.backend.getQueue(threadId).paused).toBe("A turn failed.");
+});
+
 it("never forwards the stored pause error in a receipt or queue inspection", async () => {
   const t = await fixture();
   const first = await t.send("one");
@@ -1091,6 +1102,51 @@ it.each([true, false])("honors the queue choice even when the first send arrives
   }
   expect(sent).toHaveBeenCalledOnce();
   expect(sent.mock.calls[0][1]).toBe(queued.messageId);
+  expect(t.queue()).toMatchObject({ paused: null, items: [] });
+});
+
+it("a rejected Stop cannot turn a real failure into permission to run queued work", async () => {
+  const t = await fixture();
+  const { backend, threadId } = t;
+  await t.send("waiting");
+  vi.spyOn(t.runners.get(threadId)!, "interrupt").mockRejectedValueOnce(new Error("refused"));
+  await expect(backend.interruptThread(threadId)).rejects.toThrow("refused");
+  feedSdk(backend, threadId, { type: "result", subtype: "error_during_execution", is_error: true });
+  expect(t.statusOf(threadId)).toBe("error");
+  expect(t.queue()).toMatchObject({ paused: expect.stringMatching(/failed.*continues/), items: [{}] });
+});
+
+it("a late rejection cannot cancel the next turn's stop", async () => {
+  const t = await fixture();
+  const { backend, threadId } = t;
+  await t.send("next");
+  let fail!: () => void;
+  const interrupt = vi.spyOn(t.runners.get(threadId)!, "interrupt").mockImplementationOnce(() =>
+    new Promise<void>((_, reject) => { fail = () => reject(new Error("late")); }));
+  const old = backend.interruptThread(threadId);
+  const end = () => feedSdk(backend, threadId, { type: "result", subtype: "error_during_execution", is_error: true });
+  end();
+  await t.send("last");
+  await Promise.all([backend.interruptThread(threadId), backend.interruptThread(threadId, { pauseQueue: true })]);
+  expect(interrupt).toHaveBeenCalledTimes(2);
+  fail();
+  await expect(old).rejects.toThrow("late");
+  end();
+  expect(t.statusOf(threadId)).toBe("idle");
+  expect(t.queue()).toMatchObject({ paused: expect.stringMatching(/stopped/), items: [{}] });
+});
+
+it("clears a previous failure hold emptied while stopping", async () => {
+  const t = await fixture();
+  const { backend, threadId } = t;
+  const { messageId } = await t.send("waiting");
+  const end = () => feedSdk(backend, threadId, { type: "result", subtype: "error_during_execution", is_error: true });
+  end();
+  backend.interruptIdle(threadId, true);
+  backend.sendUserMessage(threadId, "new");
+  await backend.interruptThread(threadId);
+  backend.removeQueuedMessage(messageId);
+  end();
   expect(t.queue()).toMatchObject({ paused: null, items: [] });
 });
 

@@ -2533,6 +2533,27 @@ describe("a Codex thread in the backend", () => {
     t.backend.shutdown();
   });
 
+  it("a failed start before the user item leaves the queue waiting for successful recovery", async () => {
+    const server = new FakeCodexServer();
+    server.handle("turn/start", () => ({ turn: { id: "a" } }));
+    const t = await steeringPeers(server);
+    const { id, backend } = t;
+    backend.sendMessage(id, "waiting");
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "a" } });
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "a", status: "failed" } });
+    await waitFor(() => t.statusOf(id) === "error", "failure");
+    expect(backend.getQueue(id)).toMatchObject({ paused: expect.stringMatching(/continues/), items: [{ text: "waiting" }] });
+    backend.sendMessage(id, "recover");
+    await waitFor(() => server.count("turn/start") === 2, "recovery");
+    const clientId = server.last("turn/start")!.clientUserMessageId;
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "b" } });
+    server.notify("item/started", { threadId: "codex-thread", item: { type: "userMessage", id: "u", clientId, content: [] } });
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "b", status: "completed" } });
+    await waitFor(() => server.count("turn/start") === 3, "queued turn");
+    expect(backend.getQueue(id)).toMatchObject({ paused: null, items: [] });
+    backend.shutdown();
+  });
+
   it.each([true, false])("honors the queue choice when stopped during startup (pause %s)", async pauseQueue => {
     const server = new FakeCodexServer();
     let respond!: () => void;

@@ -87,6 +87,28 @@ async function finishedThread(t: ReturnType<typeof start>) {
 }
 
 describe("the backend service", () => {
+  it.each([true, false, undefined])("honors phone Stop and rejects a stale request (pause %s)", async pause => {
+    const t = start();
+    const { id } = await finishedThread(t);
+    const { request } = await pairPhone(t);
+    const h = t.service.handlers;
+    const before = t.db.desktopTurnBoundary(id);
+    await h.sendMessage(id, "slow one");
+    await h.sendMessage(id, "slow next");
+    expect((await request("interruptThread", id, true, before)).ok).toBe(false);
+    expect(t.db.listQueue(id)).toHaveLength(1);
+    const current = t.db.desktopTurnBoundary(id);
+    expect((await request("interruptThread", id, ...pause === undefined ? [] : [pause, current])).ok).toBe(true);
+    await waitFor(() => t.db.desktopTurnBoundary(id) > current, "stop acknowledged");
+    if (pause !== false) {
+      expect(t.db.listQueue(id)).toHaveLength(1);
+      expect((await request("resumeQueue", id)).ok).toBe(true);
+    }
+    await waitFor(() => t.db.listQueue(id).length === 0, "next turn");
+    expect((await request("interruptThread", id, true, current)).ok).toBe(false);
+    expect(t.db.listEvents(id).filter(({ event }) => event.kind === "user" && event.text === "slow next")).toHaveLength(1);
+  });
+
   it("speaks the alarm in Read aloud's voice, only while that's on and downloaded", async () => {
     const t = start();
     const fetched = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("no network"));

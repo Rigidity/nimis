@@ -1111,7 +1111,7 @@ export class Backend {
    * the user resumes it, the queue empties or a turn succeeds after a failure (see lifts).
    */
   private queuePaused = new Map<string, string>();
-  private pendingStops = new Set<string>();
+  private pendingStops = new Map<string, { request?: Promise<void> }>();
   /** Schedules and PR checks can add messages before the host confirms this launch. */
   private startupQueues = new Set<string>();
   /** Sets the pace while threads are resumed after a start, the one being resumed at the moment, and those the user has written to. */
@@ -5648,7 +5648,7 @@ export class Backend {
   private pauseNotice(threadId: string) {
     const reason = this.queuePaused.get(threadId);
     if (reason === undefined) return undefined;
-    if (reason === QUEUE_PAUSED.stopped && this.pendingStops.has(threadId) && !this.store.listQueue(threadId).length && !this.watchDelivery.holdsFor(threadId))
+    if (reason === QUEUE_PAUSED.stopped && this.pendingStops.has(threadId) && !this.queueWaiting(threadId))
       return "Messages queued while stopping will wait for Resume.";
     return lifts(reason)
       ? "The queue is paused until a turn succeeds or the queue is resumed."
@@ -6135,7 +6135,7 @@ export class Backend {
     this.queueAuthors.delete(item.id);
     this.watchDelivery.forgetWatchNote(item.id);
     this.queueEditing.delete(item.id);
-    if (!this.pendingStops.has(item.threadId) && !this.store.listQueue(item.threadId).length && !this.watchDelivery.holdsFor(item.threadId)) this.clearQueuePause(item.threadId);
+    this.clearEmptyPause(item.threadId);
   }
 
   reorderQueue(threadId: string, ids: string[]): void {
@@ -6198,7 +6198,7 @@ export class Backend {
     if (forcing) throw new Error("Another message is already being sent now.");
     // Leave the original queue entry (and its attachments and owner) intact until Codex can take it.
     if (thread.provider === "codex" && how === "steer" && isBusy(thread.status)
-      && (!this.canSteerTurn(thread) || this.pendingStops.has(threadId) || this.changingPermissions.has(threadId) || isCompactCommand(item.text))) {
+      && (!this.canSteerTurn(thread) || this.changingPermissions.has(threadId) || isCompactCommand(item.text))) {
       throw new Error("Codex can't take this message mid-turn. It stays queued.");
     }
     if (thread.settledAt !== null) this.unsettleThread(threadId);
@@ -6346,7 +6346,7 @@ export class Backend {
     // Hold even an empty queue while Stop and pause is landing. Messages may arrive
     // before the provider acknowledges the stop, including just before a restart.
     const stopping = reason === QUEUE_PAUSED.stopped && this.markStopping(threadId, fromThread);
-    if (!stopping && !this.resumes.get(threadId)?.held.length && !this.store.listQueue(threadId).length && !this.watchDelivery.holdsFor(threadId)) return;
+    if (!stopping && !this.resumes.get(threadId)?.held.length && !this.queueWaiting(threadId)) return;
     // Only the original interrupt can grant control. A subsequent Stop or system pause
     // revokes it even though the first reason remains visible.
     const current = this.queuePaused.get(threadId);
@@ -6366,7 +6366,7 @@ export class Backend {
   /** Neither kind of Stop should let a restart pick up the interrupted turn. */
   private markStopping(threadId: string, fromThread?: string): boolean {
     if (!this.inTurn(threadId) || this.onlyAwaitingOwnTurn(threadId)) return false;
-    this.pendingStops.add(threadId);
+    if (!this.pendingStops.has(threadId)) this.pendingStops.set(threadId, {});
     if (!fromThread) this.userStops.add(threadId);
     return true;
   }
@@ -6375,16 +6375,25 @@ export class Backend {
     if (this.quitting) return;
     this.userStops.delete(threadId);
     if (!this.pendingStops.delete(threadId)) return;
-    if (this.queuePaused.get(threadId) === QUEUE_PAUSED.stopped && !this.store.listQueue(threadId).length && !this.watchDelivery.holdsFor(threadId)) {
-      this.clearQueuePause(threadId);
-      this.emitQueue(threadId);
-    } else this.saveQueuePauses();
+    if (this.clearEmptyPause(threadId)) this.emitQueue(threadId);
+    else this.saveQueuePauses();
+  }
+
+  private queueWaiting(id: string): boolean {
+    return !!this.store.listQueue(id).length || this.watchDelivery.holdsFor(id) || this.watchDelivery.gathering(id);
+  }
+
+  /** A batch timer or a message arriving before the stop lands can still fill an empty queue. */
+  private clearEmptyPause(id: string): boolean {
+    if (!this.queuePaused.has(id) || this.pendingStops.has(id) || this.queueWaiting(id)) return false;
+    this.clearQueuePause(id);
+    return true;
   }
 
   private saveQueuePauses(): void {
     this.store.setSetting(QUEUE_PAUSES_KEY, {
       reasons: Object.fromEntries(this.queuePaused),
-      stopping: [...this.pendingStops],
+      stopping: [...this.pendingStops.keys()],
       failuresLift: true,
       agents: Object.fromEntries(this.queuePausedBy),
     } satisfies QueuePauses);
@@ -7524,12 +7533,17 @@ export class Backend {
 
   /** What interrupt_thread does to a thread with no turn to stop, and says. */
   interruptIdle(threadId: string, pauseQueue: boolean): string {
+    const thread = this.mustThread(threadId);
     const kept = pauseQueue && this.keepPaused(threadId);
-    return `Nothing to stop: the thread is ${this.mustThread(threadId).status}.${kept ? " Its queue now stays paused until the user resumes it." : ""}`;
+    return `Nothing to stop: the thread is ${thread.status}.${kept && !thread.assistant ? " Its queue now stays paused until the user resumes it." : ""}`;
   }
 
   /** `fromThread` is the thread whose agent stops it, if one does. */
-  async interruptThread(threadId: string, { pauseQueue = false, fromThread }: { pauseQueue?: boolean; fromThread?: string } = {}): Promise<void> {
+  async interruptThread(threadId: string, { pauseQueue = false, fromThread, seenThrough }: { pauseQueue?: boolean; fromThread?: string; seenThrough?: number } = {}): Promise<void> {
+    // The phone may still be showing the preceding turn after the queue advanced.
+    if (seenThrough != null && this.store.desktopTurnBoundary(threadId) > seenThrough) {
+      throw new Error("The turn changed. Check the thread before stopping it.");
+    }
     this.unfinishedExits.get(threadId)?.();
     this.conflicts.holdConflicts(threadId, !fromThread);
     this.cancelPrRoutes(threadId);
@@ -7580,8 +7594,22 @@ export class Backend {
     // A turn of the user's, or one the session started by itself, ends with a result the mark labels.
     // Busy with neither: a background sub-agent waits for an approval. Stopping ends it, and there's
     // no result to come.
-    if (this.inTurn(threadId)) this.interrupted.add(threadId);
-    await runner.interrupt();
+    const stop = this.pendingStops.get(threadId);
+    if (!stop) return runner.interrupt();
+    // Concurrent Stop and Stop and pause share a provider request. A rejection
+    // only unwinds this turn, even if the next turn has already begun.
+    if (stop.request) return stop.request;
+    this.interrupted.add(threadId);
+    try {
+      stop.request = runner.interrupt();
+      await stop.request;
+    } catch (err) {
+      if (this.pendingStops.get(threadId) === stop) {
+        if (!this.forcing.has(threadId)) this.interrupted.delete(threadId);
+        this.endPendingStop(threadId);
+      }
+      throw err;
+    }
   }
 
   private changingPermissions = new Map<string, { pending: Thread["permissionChange"] }>();
@@ -9778,7 +9806,7 @@ export class Backend {
       projectName: (projectId) => this.destinationName(projectId),
       editing: (messageId) => this.queueEditing.has(messageId),
       queuePaused: (id) => this.queuePaused.has(id),
-      clearQueuePause: (id) => this.clearQueuePause(id),
+      clearEmptyPause: (id) => { if (this.clearEmptyPause(id)) this.emitQueue(id); },
       sending: (id) => this.forcing.get(id),
       resuming: (id) => this.resumes.has(id),
       emitQueue: (id) => this.emitQueue(id),

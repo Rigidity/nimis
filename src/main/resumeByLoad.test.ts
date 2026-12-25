@@ -113,7 +113,7 @@ describe("resuming after a restart", () => {
     const [stopped, left] = ["a", "b", "c"].filter((id) => !t.started().includes(id));
     // The pace is asleep by now.
     await new Promise((r) => setTimeout(r, 200));
-    await t.backend.interruptThread(stopped);
+    await t.backend.interruptThread(stopped, { pauseQueue: true });
     expect([t.statusOf(stopped), t.wait(stopped), t.last(stopped)]).toEqual(["idle", undefined, expect.stringContaining("It was stopped before it resumed.")]);
     const quitting = Date.now();
     await t.backend.shutdown();

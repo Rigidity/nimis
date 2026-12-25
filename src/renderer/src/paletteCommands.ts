@@ -84,6 +84,7 @@ import {
 /** What the open thread's view lets the palette do to it; ThreadView fills it in. */
 export interface ThreadCommands {
   threadId: string;
+  turnBoundary?: number;
   rename: () => void;
   /** Asks to continue the thread on another provider. */
   switchProvider: (to: ProviderId) => void;
@@ -242,8 +243,8 @@ function threadItems(t: Thread, { view, titling, compacting, settings, codexMode
   if (view) items.push({ id: "rename", label: "Rename thread", icon: Pencil, focuses: true, run: view.rename });
   if (!t.assistant) items.push({ id: "regenerate", label: "Regenerate name", icon: Sparkles, disabled: titling.has(t.id), run: () => void regenerateTitle(t.id) });
   if (isBusy(t.status)) items.push(
-    { id: "stop", label: "Stop current turn", keywords: ["interrupt", "cancel"], icon: Square, run: () => void interruptThread(t.id) },
-    { id: "stop-pause", label: "Stop and pause queue", keywords: ["interrupt", "cancel"], icon: Pause, run: () => void interruptThread(t.id, true) },
+    { id: "stop", label: "Stop current turn", keywords: ["interrupt", "cancel"], icon: Square, run: () => void interruptThread(t.id, false, view?.turnBoundary) },
+    { id: "stop-pause", label: "Stop and pause queue", keywords: ["interrupt", "cancel"], icon: Pause, run: () => void interruptThread(t.id, true, view?.turnBoundary) },
   );
   // Only a conversation that has started has anything to compact; one running would take /compact as its next message.
   else if (capabilities(t.provider).compact && t.sessionId && t.settledAt === null && !isSettingUp(t.status) && !compacting.has(t.id)) {
