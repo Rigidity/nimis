@@ -1,10 +1,10 @@
-import type { DashboardAnswer, DashboardSnapshot, QuestionItem } from "@shared/dashboard";
+import type { DashboardAnswer, DashboardBody, DashboardItem, DashboardSnapshot, QuestionItem } from "@shared/dashboard";
 import type { BackendEvent } from "@shared/types";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { anyUnfinished, askedIn, cardActions, cardsNeeded, dashboardCards, DashboardItems, dashboardItems, leftInPlace } from "./dashboardItems";
+import { askedIn, cardActions, cardsNeeded, dashboardCards, DashboardItems, dashboardItems, leftInPlace, nothingOpen } from "./dashboardItems";
 import { readCardDraft, saveCardDraft, startedBefore, toCard } from "./cardAnswer";
 import { DraftStore, itemDraftKey } from "./drafts";
 import { keepForLater } from "./Question";
@@ -220,9 +220,19 @@ it("leaves the card the user is busy with where it is, whatever becomes of it, a
   expect(ids(leftInPlace(cards(true), before, (_, part) => part === "decided"))).toEqual(["bc", "a"]);
 });
 
-it("finds something to show while any item is unfinished", () => {
-  const cards = (items: QuestionItem[], closed: QuestionItem[] = []) => anyUnfinished(dashboardCards(snapshot(items, closed), { client: "me", paired: false }, () => false));
-  expect([cards([]), cards([], [answered()]), cards([saved]), cards([{ ...saved, held: { at: 1, note: null } }])]).toEqual([false, false, true, true]);
+it("knows nothing is open only once it's loaded, results and suggestions included", () => {
+  const nothing = (items: DashboardItem[], closed: QuestionItem[] = []) => {
+    const all: DashboardSnapshot = { items, closed, holds: [] };
+    return nothingOpen({ snapshot: all, cards: dashboardCards(all, { client: "me", paired: false }, () => false) });
+  };
+  const note = (body: DashboardBody): DashboardItem => ({ ...saved, body });
+  const result = note({ kind: "outcome", title: "Compared", text: "Both work." });
+  expect([nothing([]), nothing([], [answered()])]).toEqual([true, true]);
+  expect([nothing([saved]), nothing([{ ...saved, held: { at: 1, note: null } }]), nothing([], [answered({ delivery: "unsent" })])]).toEqual([false, false, false]);
+  expect([nothing([result]), nothing([note({ kind: "suggestion", title: "Faster start", why: "", prompt: "Do it." })])]).toEqual([false, false]);
+  // A note is only shown on its pull request, which needs a thread.
+  expect(nothing([{ ...note({ kind: "ready", changed: null, tested: null, lookClosely: "The query", notReady: null }), pr: "acme/harbor#212" }])).toBe(true);
+  expect(nothingOpen({ snapshot: null, cards: null })).toBe(false);
 });
 
 it("drops an answer that wasn't sent from what waits, once it's put away", () => {
