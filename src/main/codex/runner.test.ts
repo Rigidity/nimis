@@ -77,6 +77,7 @@ function tool(name: string, extras: Partial<AgentTool> = {}): AgentTool {
 function setup(
   options: {
     thread?: Partial<SessionThread>;
+    initialize?: () => unknown;
     linked?: RunnerHooks["linked"];
     nimis?: NimisMcp;
     approve?: (name: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<ApprovalDecision>;
@@ -89,7 +90,7 @@ function setup(
     env?: RunnerHooks["env"];
   } = {},
 ) {
-  const server = new FakeCodexServer();
+  const server = new FakeCodexServer(options.initialize ? { initialize: options.initialize } : {});
   const events: AgentEvent[] = [];
   const exits: (Error | null)[] = [];
   const tools = [tool("get_thread", { readOnly: true }), tool("send_message")];
@@ -1436,8 +1437,7 @@ describe("CodexRunner", () => {
   });
 
   it("refuses to start Plan on an unrecognized server", async () => {
-    const { server, runner, exits } = setup({ thread: { permissionMode: "plan" } });
-    server.handle("initialize", () => ({}));
+    const { server, runner, exits } = setup({ thread: { permissionMode: "plan" }, initialize: () => ({}) });
     runner.send({ text: "look", images: [] }, "m");
     await tick();
     expect(server.count("thread/start")).toBe(0);
@@ -1446,8 +1446,7 @@ describe("CodexRunner", () => {
   });
 
   it("keeps older servers usable in Auto but refuses a switch to Plan", async () => {
-    const { server, runner } = setup();
-    server.handle("initialize", () => ({ userAgent: "nimis/0.179.9" }));
+    const { server, runner } = setup({ initialize: () => ({ userAgent: "nimis/0.179.9" }) });
     await tick();
     expect(server.last("thread/start")?.config).toEqual({ "features.default_mode_request_user_input": true });
     await expect(runner.setPermissionMode("plan")).rejects.toThrow(/read-only Plan/);
