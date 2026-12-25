@@ -1,3 +1,4 @@
+import { withoutCalloutName } from "./callouts";
 import { clipHeadline, replyHeadline, SENTENCE_END } from "./headline";
 import { parseReply, type SpeechContext, speakableText, spokenBlocks } from "./speakable";
 
@@ -23,8 +24,8 @@ export function replyBrief(full: string, context?: SpeechContext) {
   for (let i = 0; i < parts.length; i++) {
     const { line, depth } = parts[i]!;
     const hasOptions = (parts[i + 1]?.depth ?? 0) > depth;
-    const label = /^(?:blockers?|urgent|action required|blocking issue|decision (?:needed|required))[.:]?$/i.test(line);
-    const followsDecision = i > 0 && parts[i - 1]!.depth === depth && /^decision (?:needed|required)[.:]?$/i.test(parts[i - 1]!.line);
+    const label = /^(?:blockers?|urgent|action required|blocking issue|decision (?:needed|required))[.:]?$/i.test(withoutCalloutName(line));
+    const followsDecision = i > 0 && parts[i - 1]!.depth === depth && /^decision (?:needed|required)[.:]?$/i.test(withoutCalloutName(parts[i - 1]!.line));
     const action = followsDecision || (PRIORITY.test(line) && (!label || hasOptions) && !/\b(?:no blockers?|not blocked)\b/i.test(line));
     if (!action && !/[?？؟]/.test(line)) {
       lines.push(line);

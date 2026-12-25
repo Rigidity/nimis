@@ -22,3 +22,7 @@ export function takeCalloutMarker(children: { type: string; value?: string; tagN
   if (!first.value) children.splice(0, !match[2] && hardBreak ? 2 : 1);
   return match[1].toLowerCase() as CalloutKind;
 }
+
+const NAME = new RegExp(`^(?:${Object.values(CALLOUT_LABELS).join("|")}): `);
+/** A callout's first sentence as speech has it ("Important: Decision needed."), without the callout's name. */
+export const withoutCalloutName = (sentence: string) => sentence.replace(NAME, "");

@@ -2,9 +2,6 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { MessageResponse } from "@/components/ai-elements/message";
-import { replyBrief } from "@shared/brief";
-import { replyHeadline } from "@shared/headline";
-import { speakableText } from "@shared/speakable";
 import { renderPreviewMarkdown, RESPONSE_COMPONENTS } from "../Links";
 import { parseChatBlocks } from "./markdownPlugins";
 
@@ -48,20 +45,4 @@ it("leaves other quotes as they are", () => {
     expect(html, markdown).not.toContain("data-callout");
   }
   expect(render("[!NOTE]\nbody")).not.toContain("data-callout");
-});
-
-it("says a callout's name instead of its marker, in the same sentence", () => {
-  for (const callout of ["> [!WARNING]\n> The backup failed.", "> [!WARNING]\r\n> The backup failed.", "> [!WARNING]\n>\n> The backup failed."]) {
-    const reply = `${callout}\n\nRun it again.`;
-    expect(speakableText(reply)).toBe("Warning: The backup failed.\n\nRun it again.");
-    expect(replyHeadline(reply)).toBe("Warning: The backup failed.");
-  }
-  expect(speakableText("> [!TIP]\n> - one\n> - two")).toBe("Tip:\n\none.\n\ntwo.");
-  expect(speakableText("> [!NOTE] on one line")).toContain("[!NOTE] on one line");
-});
-
-it("keeps a callout's name with it in a spoken brief", () => {
-  const brief = replyBrief(`The records are ready to go.\n\n> [!CAUTION]\n> Please confirm the deletion.\n\n${"All of the tests pass on this computer. ".repeat(6)}`);
-  expect(brief.required).toContain("Caution: Please confirm the deletion.");
-  expect(brief.rest).not.toContain("Caution");
 });

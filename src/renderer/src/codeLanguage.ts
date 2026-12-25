@@ -16,6 +16,8 @@ export function codeLanguage(path: string): BundledLanguage {
     kt: "kotlin",
     cs: "csharp",
     md: "markdown",
+    golang: "go",
+    patch: "diff",
   };
   const id = aliases[extension] ?? extension;
   return (bundledLanguagesInfo.find((l) => l.id === id || l.aliases?.includes(id))?.id ?? "text") as BundledLanguage;

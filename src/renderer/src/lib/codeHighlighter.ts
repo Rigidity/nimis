@@ -13,9 +13,9 @@ const loaded = new Set<BundledLanguage>();
 const drawn = (tokens: ThemedToken[][]) => ({ bg: "transparent", fg: "inherit", tokens });
 const plain = (code: string) => drawn(code.split("\n").map((content) => [{ content, offset: 0 }]));
 
-/** The language of a fence's hint, or null for none or one Shiki doesn't know. */
+/** The language of a fence's hint, without options like those in `rust,no_run`, or null for none or one Shiki doesn't know. */
 function hinted(hint: string): BundledLanguage | null {
-  const language: string = codeLanguage(hint);
+  const language: string = codeLanguage(hint.split(",")[0]);
   return language === "text" ? null : (language as BundledLanguage);
 }
 

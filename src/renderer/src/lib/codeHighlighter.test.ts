@@ -27,7 +27,7 @@ describe("highlighted code in a reply", () => {
       expect(colored(last).get("// note"), hint).toBe(SHIKI_COLORS.light.comment[0]);
     }
     expect(colored((await draw(code(LIGHT), "# note", "py")).last).get("# note")).toBe(SHIKI_COLORS.light.comment[0]);
-    expect(["c++", "sh", "console", "diff", "jsonc"].filter((hint) => !code(LIGHT).supportsLanguage(hint))).toEqual([]);
+    expect(["c++", "sh", "console", "diff", "patch", "golang", "jsonc", "rust,no_run"].filter((hint) => !code(LIGHT).supportsLanguage(hint))).toEqual([]);
   });
 
   it("is in the theme's own colors", async () => {
@@ -45,7 +45,10 @@ describe("highlighted code in a reply", () => {
       expect(text(result)).toBe(body);
       expect(result.tokens.flat().some((t) => t.color)).toBe(false);
     }
+    // Nor later: by when other code is done, so would these be.
+    await draw(plugin, "let b;", "ts");
     expect(late).not.toHaveBeenCalled();
+    expect(colored((await draw(plugin, `let a;${"\n".repeat(49_000)}`, "ts")).last).get("let")).toBe(SHIKI_COLORS.light.keyword[0]);
   });
 
   it("shows new lines while its language loads, then keeps the colors until the next are ready", async () => {
@@ -73,7 +76,8 @@ describe("highlighted code in a reply", () => {
       const part = whole.slice(0, end);
       expect(flat((await draw(growing, part, "ts")).last), JSON.stringify(part)).toEqual(flat((await draw(code(LIGHT), part, "ts")).last));
     }
-    // Other code after it doesn't pick up where that left off.
-    expect(flat((await draw(growing, "a * b\n* c", "ts")).last)).toEqual(flat((await draw(code(LIGHT), "a * b\n* c", "ts")).last));
+    // Other code after it doesn't pick up where that left off, whatever its length or language.
+    for (const [other, language] of [["a * b\n* c", "ts"], [`let other;\n${"let more;\n".repeat(20)}`, "ts"], ["# a\nb", "python"], ["# a\nb\nc", "ts"]])
+      expect(flat((await draw(growing, other, language)).last), other).toEqual(flat((await draw(code(LIGHT), other, language)).last));
   });
 });

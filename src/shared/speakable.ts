@@ -18,7 +18,7 @@ export interface SpeechContext {
   prTitle?: (number: number, repo?: string) => string | undefined;
 }
 
-/** A reply's markdown as a syntax tree, GitHub's flavour (tables, autolinks), as replies render. */
+/** A reply's markdown as a syntax tree, GitHub's flavour (tables, autolinks), with callouts named rather than marked, for speech and headlines. */
 export function parseReply(markdown: string): Root {
   const root = fromMarkdown(markdown, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
   labelCallouts(root);

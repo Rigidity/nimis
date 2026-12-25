@@ -1,4 +1,5 @@
 import type { Nodes, Root } from "mdast";
+import { withoutCalloutName } from "./callouts";
 import { parseReply } from "./speakable";
 
 /**
@@ -52,7 +53,7 @@ function sentencesOf(markdown: string | Root) {
 
 export function replyHeadline(markdown: string | Root): string {
   const sentences = sentencesOf(markdown);
-  const said = sentences.find((s) => !s.heading && !FILLER.test(s.text) && !/:$/.test(s.text) && /\p{L}/u.test(s.text));
+  const said = sentences.find((s) => !s.heading && !FILLER.test(withoutCalloutName(s.text)) && !/:$/.test(s.text) && /\p{L}/u.test(s.text));
   return clipHeadline(said?.text ?? sentences.find((s) => !s.heading)?.text ?? sentences[0]?.text ?? "");
 }
 
