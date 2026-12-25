@@ -4,9 +4,9 @@ import type { QuestionMode } from "@shared/dashboard";
 import { questionGuidance, questionsChanged } from "@shared/questionGuidance";
 import type { Thread } from "@shared/types";
 import { makeProject, waitFor } from "../test/helpers";
-import { NIMIS_TOOL_NAMES, nimisMcp } from "./mcp";
+import { nimisMcp } from "./mcp";
 import { inputInstructions } from "./codex/questions";
-import { type AgentInput, ASSISTANT_DASHBOARD, type RunnerHooks, sessionPrompt } from "./runner";
+import { type AgentInput, ASSISTANT_DASHBOARD, DASHBOARD_NOTES, type RunnerHooks, sessionPrompt } from "./runner";
 import { setup as pairedDesktops } from "../test/pairedDesktops";
 
 async function setUp() {
@@ -35,8 +35,12 @@ it("starts sessions with the step for who started the thread, or the thread's ow
   const t = await setUp();
   const own = await t.start();
   expect(t.promptOf(own)).toContain(questionGuidance("ask", false));
+  const note = vi.spyOn(t.backend as unknown as { newQuestionGuidance(...args: unknown[]): string }, "newQuestionGuidance");
   const worker = await t.start("work", own);
   expect(t.promptOf(worker)).toContain(questionGuidance("decide", false));
+  // Its first message doesn't repeat that as a change.
+  expect(note.mock.results.map((r) => r.value)).toEqual([""]);
+  note.mockRestore();
   const assistant = await t.backend.createAssistant({ permissionMode: "auto" });
   t.backend.sendMessage(assistant.id, "hello");
   await t.ready(assistant.id);
@@ -123,12 +127,19 @@ it("merges a change to one group with one made elsewhere to the other", async ()
   expect(t.backend.getSettings().questionModes).toEqual({ agents: "ask", own: "dashboard" });
 });
 
-it("never points agents at a tool they don't have", () => {
-  expect(NIMIS_TOOL_NAMES).toEqual(expect.arrayContaining(ASSISTANT_DASHBOARD.match(/\b(?:[a-z]+_)+[a-z]+\b/g)!));
-  for (const step of ["ask", "dashboard", "decide"] satisfies QuestionMode[]) for (const assistant of [false, true]) {
-    const named = questionGuidance(step, assistant).match(/\b(?:[a-z]+_)+[a-z]+\b/g) ?? [];
-    expect(NIMIS_TOOL_NAMES).toEqual(expect.arrayContaining(named));
+it("never points agents at a tool they don't have", async () => {
+  const t = await setUp();
+  const id = await t.start();
+  // What a session gets with build slots and Beads off.
+  const tools = nimisMcp(t.backend, id).server().tools.map((tool) => tool.name);
+  const texts = [ASSISTANT_DASHBOARD, DASHBOARD_NOTES];
+  for (const step of ["ask", "dashboard", "decide"] satisfies QuestionMode[]) {
+    // Codex's native questions aren't among these tools.
+    texts.push(questionGuidance(step, false), questionGuidance(step, true), inputInstructions(step).replace(/nimis_input|request_user_input/g, ""));
   }
+  const named = texts.flatMap((text) => text.match(/\b(?:[a-z]+_)+[a-z]+\b/g) ?? []);
+  expect(named).toEqual(expect.arrayContaining(["ask_user", "mark_ready"]));
+  expect(tools).toEqual(expect.arrayContaining(named));
 });
 
 it("tells an agent again until a turn has read it", async () => {
@@ -242,6 +253,52 @@ it("counts only the last note sent as the one its agent goes by", async () => {
   end(true, sent[0]);
   end(true, sent[1]);
   end(false, sent[2]);
+  expect(t.store.questionNote(id)).toBe("unknown");
+});
+
+it("tells a running assistant its own part along with the change", async () => {
+  const t = await setUp();
+  const { id } = await t.backend.createAssistant({ permissionMode: "auto" });
+  t.backend.sendMessage(id, "hello");
+  await t.ready(id);
+  t.backend.dashboard.setMode(id, "dashboard");
+  expect(await t.ahead(id, "more")).toContain(questionGuidance("dashboard", true));
+});
+
+it("tells a running turn once per change, and counts it only once the newest was read", async () => {
+  const t = await setUp();
+  const id = await t.start();
+  const { onEvent } = (t.runners.at(-1) as unknown as { hooks: RunnerHooks }).hooks;
+  const sent: { ahead: string | undefined; uuid: string }[] = [];
+  vi.spyOn(t.runners.at(-1)!, "send").mockImplementation((input, uuid) => void sent.push({ ahead: (input as AgentInput).preferences, uuid: uuid! }));
+  const steer = (text: string) => (t.backend as unknown as { sendNow(...args: unknown[]): unknown }).sendNow(id, text, [], { fromUser: true, steer: true });
+  t.backend.sendUserMessage(id, "work");
+  t.backend.dashboard.setMode(id, "decide");
+  steer("one");
+  steer("two");
+  t.backend.dashboard.setMode(id, "ask");
+  steer("three");
+  expect(sent.map(({ ahead }) => ahead)).toEqual([undefined, expect.stringContaining(questionGuidance("decide", false)), undefined, expect.stringContaining(questionGuidance("ask", false))]);
+  // The turn read the first note, and the second is still to come.
+  onEvent({ type: "record", event: { kind: "turn-end", ok: true, durationMs: 0, turns: 1, sessionCostUsd: null, answers: sent.slice(0, 3).map(({ uuid }) => uuid) } });
+  expect(t.store.questionNote(id)).toBe("unknown");
+  onEvent({ type: "record", event: { kind: "turn-end", ok: true, durationMs: 0, turns: 1, sessionCostUsd: null, answers: [sent[3].uuid] } });
+  expect(t.store.questionNote(id)).toBe("ask");
+});
+
+it("doesn't count a note as read when the user stopped its turn", async () => {
+  const t = await setUp();
+  const id = await t.start();
+  const runner = t.runners.at(-1)!;
+  const { onEvent } = (runner as unknown as { hooks: RunnerHooks }).hooks;
+  let sent = "";
+  vi.spyOn(runner, "send").mockImplementation((_input, uuid) => void (sent = uuid!));
+  // A stopped turn can still end without an error.
+  const interrupt = vi.spyOn(runner, "interrupt").mockImplementation(async () => onEvent({ type: "record", event: { kind: "turn-end", ok: true, durationMs: 0, turns: 1, sessionCostUsd: null, answers: [sent] } }));
+  t.backend.dashboard.setMode(id, "decide");
+  t.backend.sendUserMessage(id, "work");
+  await t.backend.interruptThread(id);
+  expect(interrupt).toHaveBeenCalled();
   expect(t.store.questionNote(id)).toBe("unknown");
 });
 
