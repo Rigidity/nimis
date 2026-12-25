@@ -1,10 +1,13 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { BackendOptions } from "./backend";
-import type { RunnerHooks } from "./runner";
+import type { AgentEvent, RunnerHooks } from "./runner";
 import { claudeEvents } from "./claude/events";
+import { CodexEvents } from "./codex/events";
 import { makeProject, waitFor } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
 import { nimisMcp, type NimisToolName } from "./mcp";
+import { slotGrantedNote } from "./mcpSlots";
+import { type ReturnedCall, SLOT_RUN_MS } from "./slotRuns";
 import { SLOT_WAIT_MS } from "./slots";
 
 async function setUp(backend: BackendOptions = {}) {
@@ -216,7 +219,7 @@ describe("build slot tools", () => {
     expect(order().map(([thread]) => thread)).toEqual([assistant.id, worker, mine]);
   });
 
-  it("keep a slot and a waiting request for a background sub-agent that may have asked", async () => {
+  it.each([false, true])("keep a slot and a waiting request for a background sub-agent that may have asked (as Codex's, not counted as activity: %s)", async (ambient) => {
     const t = await setUp({ ownTurnWaitMs: 50 });
     await t.backend.updateSettings({ buildSlots: 1 });
     const a = await t.thread("one");
@@ -224,8 +227,8 @@ describe("build slot tools", () => {
     t.backend.sendMessage(a, "slow");
     t.backend.sendMessage(b, "slow");
     await waitFor(() => t.statusOf(a) === "running" && t.statusOf(b) === "running", "both turns");
-    t.taskStarted(0, "sub-a", { task_type: "local_agent" });
-    t.taskStarted(1, "sub-b", { task_type: "local_agent" });
+    t.taskStarted(0, "sub-a", { task_type: "local_agent", ambient });
+    t.taskStarted(1, "sub-b", { task_type: "local_agent", ambient });
     await t.call(a, "request_slot", { label: "npm test" });
     const waiting = t.call(b, "request_slot", { label: "cargo test" });
     await waitFor(() => t.backend.slots.state().waiting.length === 1, "b to wait");
@@ -426,5 +429,580 @@ describe("a thread that carries on while it waits for a slot", () => {
     await t.backend.sendQueuedMessage(t.backend.getQueue(t.b).items[0].id, "now");
     await waitFor(() => sent.mock.calls.some(([input]) => /another way/.test(input.text)), "the message");
     expect(t.waits()).toEqual([t.b]);
+  });
+});
+
+describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
+  /** `a` is in a turn that lasts until the test ends it, and got the only slot; `b` waits for one. */
+  async function holding({ before, asker }: { before?: (s: ReturnType<typeof session>) => void; asker?: string } = {}) {
+    const t = await setUp();
+    await t.backend.updateSettings({ buildSlots: 1, providers: ["claude", "codex"] });
+    const a = await t.thread("one", undefined, provider === "codex" ? "codex" : undefined);
+    const b = await t.thread("two");
+    t.runners[0]["timeScale"] = 100_000;
+    t.backend.sendMessage(a, "slow");
+    await waitFor(() => t.statusOf(a) === "running", "a's turn");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const { hooks } = t.runners[0] as unknown as { hooks: RunnerHooks };
+    const told = new Map<string | undefined, string>();
+    const s = session(t.backend, a, (command, agent) => {
+      const text = hooks.note!(agent, command);
+      if (text) told.set(agent, text);
+    });
+    /** What the main agent, or the sub-agent, is told: with its command's result if its provider could, or else with its next. */
+    const note = (agent?: string) => {
+      const text = told.get(agent) ?? hooks.note!(agent);
+      told.delete(agent);
+      return text;
+    };
+    before?.(s);
+    const request = async (agent?: string) => {
+      const toolUseId = s.asks(agent);
+      return JSON.parse((await t.tools(a).call("request_slot", { label: "npm test" }, { toolUseId })).content[0].text) as { slotId: string; note: string };
+    };
+    const { slotId } = await request(asker);
+    void t.call(b, "request_slot", { label: "cargo test" }).catch(() => {});
+    await pass(0);
+    return { ...t, ...s, a, b, slotId, request, hooks, note };
+  }
+
+  /** What `threadId`'s session reports, through its provider's own conversion. */
+  function session(backend: unknown, threadId: string, returned: (command: ReturnedCall, agent?: string) => void) {
+    const emit = (events: AgentEvent[]) => {
+      for (const event of events) (backend as { onAgentEvent(id: string, event: AgentEvent): void }).onAgentEvent(threadId, event);
+    };
+    const codex = new CodexEvents("root");
+    const claude = (message: Record<string, unknown>) => emit(claudeEvents({ uuid: crypto.randomUUID(), session_id: "s", ...message }));
+    const system = (m: Record<string, unknown>) => claude({ type: "system", ...m });
+    const parent = (agent?: string) => ({ parent_tool_use_id: agent && `toolu_${agent}` });
+    const item = (id: string, status: string, agent?: string) => ({
+      threadId: agent ?? "root", item: { type: "commandExecution", id, command: "npm test", status, ...(status !== "inProgress" && { exitCode: 0, aggregatedOutput: "" }) },
+    });
+    if (provider === "codex") emit(codex.notification("turn/started", { threadId: "root", turn: { id: "turn" } }));
+    const started = new Map<string, number>();
+    const claudeResult = (id: string, agent?: string) => claude({ type: "user", ...parent(agent), message: { content: [{ type: "tool_result", tool_use_id: id, content: "" }] } });
+    let asked = 0;
+    return {
+      command(id: string, agent?: string) {
+        started.set(id, Date.now());
+        if (provider === "codex") return emit(codex.notification("item/started", item(id, "inProgress", agent)));
+        claude({ type: "assistant", ...parent(agent), message: { content: [{ type: "tool_use", id, name: "Bash", input: { command: "npm test" } }] } });
+      },
+      /** The command ended. Claude Code's hook says so first, with how long it ran: `ms`, or since it was called. */
+      result(id: string, agent?: string, ms = Date.now() - started.get(id)!) {
+        if (provider === "codex") return emit(codex.notification("item/completed", item(id, "completed", agent)));
+        returned({ id, background: false, ms }, agent);
+        claudeResult(id, agent);
+      },
+      /** The command was denied, which Claude Code's hook doesn't tell of. */
+      denied: (id: string) => provider === "codex" ? emit(codex.notification("item/completed", item(id, "declined"))) : claudeResult(id),
+      /**
+       * The command goes on in the background: Claude Code's call returns, after its hook, and Codex's stays
+       * open. Codex lists any command still running, as its terminals do (see BackgroundTerminals).
+       */
+      background(id: string, agent?: string) {
+        if (provider === "codex") return emit([{ type: "record", event: { kind: "task", change: "started", type: "command", taskId: `codex-${id}`, toolId: id, commandCwd: "/", background: true, ambient: false, description: "npm test" } }]);
+        system({ subtype: "task_started", task_id: `task-${id}`, tool_use_id: id, description: "npm test", task_type: "local_bash", is_backgrounded: true });
+        returned({ id, background: true }, agent);
+        claudeResult(id, agent);
+      },
+      /** The command's process ends. Codex says so in its result, before its terminals notice. */
+      backgroundEnds(id: string, status = "completed") {
+        if (provider === "codex") return this.result(id);
+        system({ subtype: "task_updated", task_id: `task-${id}`, patch: { status, end_time: Date.now() } });
+      },
+      backgroundEndReported(id: string) {
+        if (provider === "codex") return emit([{ type: "record", event: { kind: "task", change: "ended", type: "command", taskId: `codex-${id}`, toolId: id, commandCwd: "/", reason: "terminal_closed" } }]);
+        system({ subtype: "task_notification", task_id: `task-${id}`, tool_use_id: id, status: "completed", output_file: "", summary: "" });
+      },
+      agent: (id: string) => provider === "codex"
+        ? emit(codex.notification("item/started", { threadId: "root", item: { type: "subAgentActivity", id: `start-${id}`, kind: "started", agentThreadId: id, agentPath: "reviewer" } }))
+        : system({ subtype: "task_started", task_id: id, tool_use_id: `toolu_${id}`, description: "review", task_type: "local_agent", is_backgrounded: true }),
+      /** A request_slot call begins; its id, as the call gives it. */
+      asks(agent?: string): string {
+        const id = `ask-${++asked}`;
+        if (provider === "codex") {
+          emit(codex.notification("item/started", { threadId: agent ?? "root", item: { type: "dynamicToolCall", id, namespace: "nimis", tool: "request_slot", arguments: {} } }));
+          return codex.toolId(agent ?? "root", id);
+        }
+        claude({ type: "assistant", ...parent(agent), message: { content: [{ type: "tool_use", id, name: "mcp__nimis__request_slot", input: {} }] } });
+        return id;
+      },
+    };
+  }
+  const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+  const agentEnds = (t: Awaited<ReturnType<typeof holding>>) => {
+    const [taskId] = [...t.backend["tasksOf"](t.a)].find(([, { subagent }]) => subagent)!;
+    t.backend["onAgentEvent"](t.a, { type: "record", event: { kind: "task", change: "ended", taskId, status: "completed" } });
+  };
+  const turnEnds = (t: Awaited<ReturnType<typeof holding>>) => {
+    const answers = t.backend.getEvents(t.a).flatMap(({ event }) => (event.kind === "user" && event.uuid ? [event.uuid] : []));
+    t.backend["onAgentEvent"](t.a, { type: "record", event: { kind: "turn-end", ok: true, durationMs: 0, turns: 1, sessionCostUsd: 0, answers } });
+  };
+
+  it("frees it when it ends, however long it took, and not before", async () => {
+    const t = await holding();
+    await pass(60_000);
+    t.command("build");
+    await pass(3 * 60 * 60_000);
+    // b's first call was brief; it asks again.
+    void t.call(t.b, "request_slot", { label: "cargo test" }).catch(() => {});
+    expect(t.held()).toEqual([t.a]);
+    t.result("build");
+    expect(t.held()).toEqual([t.b]);
+    expect(await t.call(t.a, "release_slot", { slotId: t.slotId })).toMatch(/^Already freed\. Request another/);
+    expect(t.held()).toEqual([t.b]);
+  });
+
+  it("isn't a quick command, before or during it", async () => {
+    const t = await holding();
+    const quick = async (id: string) => {
+      t.command(id);
+      await pass(SLOT_RUN_MS - 1);
+      t.result(id);
+    };
+    await quick("status");
+    await quick("grep");
+    expect(t.held()).toEqual([t.a]);
+    t.command("build");
+    await quick("log");
+    await quick("diff");
+    expect(t.held()).toEqual([t.a]);
+    t.result("build");
+    expect(t.held()).toEqual([t.b]);
+  });
+
+  it("goes on in the background until it ends", async () => {
+    const t = await holding();
+    t.command("build");
+    t.background("build");
+    await pass(SLOT_RUN_MS);
+    t.command("wait");
+    await pass(SLOT_RUN_MS);
+    t.result("wait");
+    expect(t.held()).toEqual([t.a]);
+    t.backgroundEnds("build");
+    expect(t.held()).toEqual([t.b]);
+  });
+
+  it.each([false, true])("goes on past the turn, and its agent is told and may go ahead (a server from before: %s)", async (server) => {
+    const t = await holding({ before: (s) => { if (server) { s.command("server"); s.background("server"); } } });
+    t.command("build");
+    t.background("build");
+    await pass(60_000);
+    turnEnds(t);
+    expect(t.statusOf(t.a)).toBe("idle");
+    void t.call(t.b, "request_slot", { label: "cargo test" }).catch(() => {});
+    expect(t.held()).toEqual([t.a]);
+    t.backgroundEnds("build");
+    expect(t.held()).toEqual([t.b]);
+    t.backgroundEndReported("build");
+    expect(t.note()).toMatch(/was freed because its run ended/);
+    expect(t.backend.slots.wasFreed(t.a, t.slotId)).toBe(true);
+    expect(t.held()).toEqual([t.b]);
+  });
+
+  it("isn't over while another command started with the slot runs, but one from before doesn't count", async () => {
+    const t = await holding({ before: (s) => { s.command("server"); s.background("server"); } });
+    t.command("build");
+    t.command("other");
+    await pass(SLOT_RUN_MS);
+    t.result("build");
+    expect(t.held()).toEqual([t.a]);
+    t.result("other");
+    expect(t.held()).toEqual([t.b]);
+  });
+
+  it("is only what the agent that asked runs", async () => {
+    const main = await holding({ before: (s) => s.agent("sub") });
+    main.command("review", "sub");
+    await pass(SLOT_RUN_MS);
+    main.result("review", "sub");
+    expect(main.held()).toEqual([main.a]);
+    vi.useRealTimers();
+
+    const sub = await holding({ before: (s) => s.agent("sub"), asker: "sub" });
+    sub.command("other");
+    sub.command("build", "sub");
+    await pass(SLOT_RUN_MS);
+    sub.result("other");
+    expect(sub.held()).toEqual([sub.a]);
+    sub.result("build", "sub");
+    expect(sub.held()).toEqual([sub.b]);
+  });
+
+  it.each([true, false])("doesn't count a wait for approval (allowed: %s)", async (allow) => {
+    const t = await holding();
+    await t.backend.setPermissionMode(t.a, "auto");
+    t.command("status");
+    const asked = t.hooks.requestApproval("Bash", { command: "git status" }, "status", undefined, new AbortController().signal);
+    await pass(60_000);
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, allow);
+    await asked;
+    await pass(0);
+    if (allow) t.result("status", undefined, 40);
+    else t.denied("status");
+    expect(t.held()).toEqual([t.a]);
+  });
+
+  it("goes on past the turn when it's a background sub-agent's", async () => {
+    const t = await holding({ before: (s) => s.agent("sub"), asker: "sub" });
+    t.command("build", "sub");
+    await pass(60_000);
+    turnEnds(t);
+    expect(t.statusOf(t.a)).toBe("idle");
+    void t.call(t.b, "request_slot", { label: "cargo test" }).catch(() => {});
+    expect(t.held()).toEqual([t.a]);
+    t.result("build", "sub");
+    expect(t.held()).toEqual([t.b]);
+  });
+
+  it("may still start once the turn is over, by a background sub-agent", async () => {
+    const t = await holding({ before: (s) => s.agent("sub"), asker: "sub" });
+    turnEnds(t);
+    expect(t.statusOf(t.a)).toBe("idle");
+    expect(t.held()).toEqual([t.a]);
+  });
+
+  it("goes on past the turn and the sub-agent that left it running", async () => {
+    const t = await holding({ before: (s) => s.agent("sub"), asker: "sub" });
+    t.command("build", "sub");
+    if (provider === "claude") t.background("build", "sub");
+    await pass(SLOT_RUN_MS);
+    agentEnds(t);
+    turnEnds(t);
+    void t.call(t.b, "request_slot", { label: "cargo test" }).catch(() => {});
+    expect(t.held()).toEqual([t.a]);
+    if (provider === "claude") t.backgroundEnds("build");
+    else t.result("build", "sub");
+    expect(t.held()).toEqual([t.b]);
+  });
+
+  it("is over once the sub-agent that asked is, though a call to another server never returned", async () => {
+    const t = await holding({ before: (s) => s.agent("sub"), asker: "sub" });
+    const agent = provider === "codex" ? "codex-agent:sub" : "toolu_sub";
+    t.backend["onAgentEvent"](t.a, { type: "record", event: { kind: "reply", agent, blocks: [{ type: "tool", id: "call", name: "mcp__xcode__build", input: {} }] } });
+    await pass(1000);
+    expect(t.held()).toEqual([t.a]);
+    agentEnds(t);
+    expect(t.held()).toEqual([t.b]);
+  });
+
+  it("is over once the sub-agent that asked is, if it left nothing running", async () => {
+    const t = await holding({ before: (s) => s.agent("sub"), asker: "sub" });
+    t.command("fails", "sub");
+    await pass(1000);
+    t.result("fails", "sub");
+    expect(t.held()).toEqual([t.a]);
+    agentEnds(t);
+    expect(t.held()).toEqual([t.b]);
+    expect(t.note()).toMatch(/was freed/);
+  });
+
+  it("isn't over while a server started after getting the slot goes on", async () => {
+    const t = await holding();
+    t.command("server");
+    t.background("server");
+    t.command("build");
+    await pass(SLOT_RUN_MS);
+    t.result("build");
+    expect(t.held()).toEqual([t.a]);
+    expect(await t.call(t.a, "release_slot", { slotId: t.slotId })).toBe("Released.");
+    expect(t.held()).toEqual([t.b]);
+    // It knows, having released it.
+    t.backgroundEnds("server");
+    expect(t.note()).toBeUndefined();
+  });
+
+  it.each(provider === "claude" ? ["failed", "killed", undefined] : ["completed", undefined])("is over when it ends in the background, however that's reported (%s)", async (status) => {
+    const t = await holding();
+    t.command("build");
+    t.background("build");
+    await pass(SLOT_RUN_MS);
+    if (status) t.backgroundEnds("build", status);
+    else t.backgroundEndReported("build");
+    expect(t.held()).toEqual([t.b]);
+  });
+
+  it("isn't over when another server's tool returns quickly, or one of nimis's own takes long", async () => {
+    const t = await holding();
+    for (const [name, ms, holds] of [["mcp__docs__search", 1000, true], ["mcp__nimis__get_thread", 60_000, true], ["mcp__nimis-browser__wait_for", 60_000, true], ["mcp__xcode__build", SLOT_RUN_MS, false]] as const) {
+      const record = (event: Extract<AgentEvent, { type: "record" }>["event"]) => t.backend["onAgentEvent"](t.a, { type: "record", event });
+      record({ kind: "reply", blocks: [{ type: "tool", id: name, name, input: {} }] });
+      await pass(ms);
+      record({ kind: "tool-results", results: [{ toolId: name, text: "", isError: false }] });
+      expect([name, t.held()[0] === t.a]).toEqual([name, holds]);
+    }
+  });
+
+  it("is over when the turn is stopped", async () => {
+    const t = await holding();
+    t.command("build");
+    await pass(SLOT_RUN_MS);
+    await t.backend.interruptThread(t.a);
+    await pass(0);
+    expect(t.held()).toEqual([t.b]);
+    expect(t.note()).toBeUndefined();
+  });
+
+  it("goes on in the background when the turn is stopped", async () => {
+    const t = await holding();
+    t.command("build");
+    t.background("build");
+    await pass(SLOT_RUN_MS);
+    await t.backend.interruptThread(t.a);
+    await pass(0);
+    expect(t.statusOf(t.a)).toBe("idle");
+    void t.call(t.b, "request_slot", { label: "cargo test" }).catch(() => {});
+    expect(t.held()).toEqual([t.a]);
+    t.backgroundEnds("build");
+    expect(t.held()).toEqual([t.b]);
+  });
+
+  it("leaves nothing to tell the next session", async () => {
+    const t = await holding();
+    // In the background, as Claude is told of any other with its result.
+    t.command("build");
+    t.background("build");
+    await pass(SLOT_RUN_MS);
+    t.backgroundEnds("build");
+    vi.useRealTimers();
+    await t.backend.interruptThread(t.a);
+    await t.backend.settleThread(t.a);
+    expect(t.note()).toBeUndefined();
+  });
+
+  it("has its agent told once, and not after it got another slot", async () => {
+    const t = await holding();
+    const run = async (id: string) => {
+      t.command(id);
+      await pass(SLOT_RUN_MS);
+      t.result(id);
+    };
+    expect(t.note()).toBeUndefined();
+    await run("build");
+    expect(t.note("sub")).toBeUndefined();
+    expect(t.note()).toBe(`From Nimis: Build slot ${t.slotId} was freed because its run ended. Request another with request_slot before the next heavy build or test.`);
+    expect(t.note()).toBeUndefined();
+
+    t.backend.slots.releaseHeld(t.b);
+    await t.request();
+    t.command("again");
+    t.background("again");
+    await pass(SLOT_RUN_MS);
+    t.backgroundEnds("again");
+    expect(t.held()).toEqual([]);
+    await t.request();
+    expect(t.note()).toBeUndefined();
+  });
+
+  it("has the sub-agent that asked told if its provider can, or else the main agent", async () => {
+    const t = await holding({ before: (s) => s.agent("sub"), asker: "sub" });
+    t.command("build", "sub");
+    await pass(SLOT_RUN_MS);
+    t.result("build", "sub");
+    const told = [t.note("other"), t.note(), t.note("sub")].map(Boolean);
+    expect(told).toEqual(provider === "codex" ? [false, true, false] : [false, false, true]);
+  });
+
+  it("has the agent that asked told, even if another got a slot since", async () => {
+    const t = await holding({ before: (s) => s.agent("sub"), asker: "sub" });
+    t.command("build", "sub");
+    if (provider === "claude") t.background("build", "sub");
+    await pass(SLOT_RUN_MS);
+    if (provider === "claude") t.backgroundEnds("build");
+    else t.result("build", "sub");
+    t.backend.slots.releaseHeld(t.b);
+    await t.request(undefined);
+    // Codex's main agent, told for the sub-agent, has a new slot.
+    expect([t.note(), t.note("sub")].map(Boolean)).toEqual(provider === "codex" ? [false, false] : [false, true]);
+  });
+
+  it("has the main agent told once the sub-agent that asked is done", async () => {
+    const t = await holding({ before: (s) => s.agent("sub"), asker: "sub" });
+    t.command("build", "sub");
+    if (provider === "claude") t.background("build", "sub");
+    await pass(SLOT_RUN_MS);
+    if (provider === "claude") t.backgroundEnds("build");
+    else t.result("build", "sub");
+    agentEnds(t);
+    expect(t.note()).toMatch(/was freed because its run ended/);
+  });
+});
+
+describe("telling an agent about its slot", () => {
+  it("frees it and says so with the run's own result, when the session says it ended", async () => {
+    let now = Date.now();
+    const t = await setUp({ now: () => now });
+    await t.backend.updateSettings({ buildSlots: 1 });
+    const a = await t.thread("one");
+    const { hooks } = t.runners[0] as unknown as { hooks: RunnerHooks };
+    await t.call(a, "request_slot", { label: "npm test" });
+    feedSdk(t.backend, a, { type: "assistant", uuid: "u", session_id: "s", message: { content: [{ type: "tool_use", id: "build", name: "Bash", input: { command: "npm test" } }] } });
+    now += SLOT_RUN_MS;
+    expect(hooks.note!(undefined, { id: "another", background: false, ms: SLOT_RUN_MS })).toBeUndefined();
+    expect(t.held()).toEqual([a]);
+    expect(hooks.note!(undefined, { id: "build", background: false, ms: SLOT_RUN_MS })).toMatch(/was freed because its run ended/);
+    expect(t.held()).toEqual([]);
+  });
+
+  it("frees one its thread waited for", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ buildSlots: 1 });
+    const [a, b] = [await t.thread("one"), await t.thread("two")];
+    const { slotId } = JSON.parse(await t.call(a, "request_slot", { label: "npm test" }));
+    const waiting = t.call(b, "request_slot", { label: "cargo test" });
+    await t.settle();
+    t.backend.slots.release(a, slotId);
+    await waiting;
+    feedSdk(t.backend, b, { type: "assistant", uuid: "u", session_id: "s", message: { content: [{ type: "tool_use", id: "build", name: "Bash", input: { command: "cargo test" } }] } });
+    expect(t.held()).toEqual([b]);
+    const { hooks } = t.runners[1] as unknown as { hooks: RunnerHooks };
+    expect(hooks.note!(undefined, { id: "build", background: false, ms: SLOT_RUN_MS })).toMatch(/was freed because its run ended/);
+    expect(t.held()).toEqual([]);
+  });
+
+  it("goes by how long the session says a command ran, not how long it waited for others", async () => {
+    let now = Date.now();
+    const t = await setUp({ now: () => now });
+    await t.backend.updateSettings({ buildSlots: 1 });
+    const a = await t.thread("one");
+    const { hooks } = t.runners[0] as unknown as { hooks: RunnerHooks };
+    await t.call(a, "request_slot", { label: "npm test" });
+    feedSdk(t.backend, a, { type: "assistant", uuid: "u", session_id: "s", message: { content: [{ type: "tool_use", id: "status", name: "Bash", input: { command: "git status" } }] } });
+    now += SLOT_RUN_MS * 2;
+    expect(hooks.note!(undefined, { id: "status", background: false, ms: 40 })).toBeUndefined();
+    feedSdk(t.backend, a, { type: "user", uuid: "r", session_id: "s", message: { content: [{ type: "tool_result", tool_use_id: "status", content: "" }] } });
+    expect(t.held()).toEqual([a]);
+  });
+
+  it("doesn't count the time another server's call spent queued", async () => {
+    let now = Date.now();
+    const t = await setUp({ now: () => now });
+    await t.backend.updateSettings({ buildSlots: 1 });
+    const a = await t.thread("one");
+    const { hooks } = t.runners[0] as unknown as { hooks: RunnerHooks };
+    await t.call(a, "request_slot", { label: "npm test" });
+    for (const [id, ms, held] of [["quick", 100, [a]], ["build", SLOT_RUN_MS, []]] as const) {
+      feedSdk(t.backend, a, { type: "assistant", uuid: id, session_id: "s", message: { content: [{ type: "tool_use", id, name: "mcp__xcode__build", input: {} }] } });
+      now += SLOT_RUN_MS * 2;
+      hooks.note!(undefined, { id, background: false, ms });
+      feedSdk(t.backend, a, { type: "user", uuid: `${id}-r`, session_id: "s", message: { content: [{ type: "tool_result", tool_use_id: id, content: "" }] } });
+      expect(t.held()).toEqual(held);
+    }
+  });
+
+  it.each(["Monitor", "mcp__xcode__build"])("keeps a sub-agent's slot while its call goes on as a task after it (%s)", async (name) => {
+    const t = await setUp();
+    await t.backend.updateSettings({ buildSlots: 1 });
+    const a = await t.thread("one");
+    t.taskStarted(0, "sub", { task_type: "local_agent" });
+    const block = (type: "assistant" | "user", id: string, content: Record<string, unknown>) =>
+      feedSdk(t.backend, a, { type, uuid: `${id}-${type}`, session_id: "s", parent_tool_use_id: "toolu_sub", message: { content: [content] } });
+    block("assistant", "ask", { type: "tool_use", id: "ask", name: "mcp__nimis__request_slot", input: {} });
+    await t.tools(a).call("request_slot", { label: "npm test" }, { toolUseId: "ask" });
+    block("assistant", "toolu_watch", { type: "tool_use", id: "toolu_watch", name, input: {} });
+    t.taskStarted(0, "watch");
+    block("user", "toolu_watch", { type: "tool_result", tool_use_id: "toolu_watch", content: "" });
+    t.taskEnded(0, "sub");
+    expect(t.held()).toEqual([a]);
+    t.taskEnded(0, "watch");
+    expect(t.held()).toEqual([]);
+  });
+
+  it("frees it when the sub-agent that asked is stopped during its run", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ buildSlots: 1 });
+    const a = await t.thread("one");
+    t.backend.sendMessage(a, "slow");
+    await waitFor(() => t.statusOf(a) === "running", "the turn");
+    t.taskStarted(0, "sub", { task_type: "local_agent" });
+    const use = (id: string, name: string) => feedSdk(t.backend, a, { type: "assistant", uuid: id, session_id: "s", parent_tool_use_id: "toolu_sub", message: { content: [{ type: "tool_use", id, name, input: {} }] } });
+    use("ask", "mcp__nimis__request_slot");
+    await t.tools(a).call("request_slot", { label: "npm test" }, { toolUseId: "ask" });
+    use("build", "Bash");
+    expect(t.held()).toEqual([a]);
+    t.taskEnded(0, "sub");
+    expect(t.held()).toEqual([]);
+  });
+
+  it("doesn't count a command that was denied without asking, however long it was queued", async () => {
+    let now = Date.now();
+    const t = await setUp({ now: () => now });
+    await t.backend.updateSettings({ buildSlots: 2 });
+    const a = await t.thread("one");
+    expect(JSON.parse(await t.call(a, "request_slot", { label: "npm test" })).note).toBe(slotGrantedNote(2));
+    feedSdk(t.backend, a, { type: "assistant", uuid: "u", session_id: "s", message: { content: [{ type: "tool_use", id: "denied", name: "Bash", input: { command: "rm -r x" } }] } });
+    now += SLOT_RUN_MS * 2;
+    feedSdk(t.backend, a, { type: "user", uuid: "r", session_id: "s", message: { content: [{ type: "tool_result", tool_use_id: "denied", content: "", is_error: true }] } });
+    expect(t.held()).toEqual([a]);
+  });
+
+  it("keeps the slot while a command moved to the background midway may run, whatever Claude Code reports", async () => {
+    // Claude Code 0.3.354 sent no task events for one the user moved seven seconds in, only the hook's word
+    // for it. It did for one that reached its timeout.
+    for (const reported of [false, true]) {
+      let now = Date.now();
+      const t = await setUp({ now: () => now });
+      await t.backend.updateSettings({ buildSlots: 1 });
+      const a = await t.thread("one");
+      const { hooks } = t.runners[0] as unknown as { hooks: RunnerHooks };
+      await t.call(a, "request_slot", { label: "npm test" });
+      feedSdk(t.backend, a, { type: "assistant", uuid: "u", session_id: "s", message: { content: [{ type: "tool_use", id: "toolu_build", name: "Bash", input: { command: "npm test" } }] } });
+      if (reported) t.taskStarted(0, "build", { is_backgrounded: false });
+      now += SLOT_RUN_MS * 2;
+      expect(hooks.note!(undefined, { id: "toolu_build", background: true, ms: SLOT_RUN_MS * 2 })).toBeUndefined();
+      feedSdk(t.backend, a, { type: "user", uuid: "r", session_id: "s", message: { content: [{ type: "tool_result", tool_use_id: "toolu_build", content: "" }] } });
+      expect(t.held()).toEqual([a]);
+      if (reported) t.taskEnded(0, "build");
+      else t.turnEnds(a);
+      expect(t.held()).toEqual([]);
+    }
+  });
+
+  it.each(["Monitor", "mcp__xcode__build"])("keeps the slot while a call that returned goes on as a task (%s)", async (name) => {
+    let now = Date.now();
+    const t = await setUp({ now: () => now });
+    await t.backend.updateSettings({ buildSlots: 1 });
+    const a = await t.thread("one");
+    const { hooks } = t.runners[0] as unknown as { hooks: RunnerHooks };
+    await t.call(a, "request_slot", { label: "npm test" });
+    const use = (id: string, tool: string) => feedSdk(t.backend, a, { type: "assistant", uuid: id, session_id: "s", message: { content: [{ type: "tool_use", id, name: tool, input: {} }] } });
+    const result = (id: string, ms: number) => {
+      hooks.note!(undefined, { id, background: false, ms });
+      feedSdk(t.backend, a, { type: "user", uuid: `${id}-r`, session_id: "s", message: { content: [{ type: "tool_result", tool_use_id: id, content: "" }] } });
+    };
+    use("toolu_watch", name);
+    t.taskStarted(0, "watch");
+    result("toolu_watch", 10);
+    use("toolu_other", "PowerShell");
+    now += SLOT_RUN_MS;
+    result("toolu_other", SLOT_RUN_MS);
+    expect(t.held()).toEqual([a]);
+    t.taskEnded(0, "watch");
+    expect(t.held()).toEqual([]);
+  });
+
+  it("frees it after a run Claude Code calls a task from a few seconds in", async () => {
+    let now = Date.now();
+    const t = await setUp({ now: () => now });
+    await t.backend.updateSettings({ buildSlots: 1 });
+    const a = await t.thread("one");
+    const { hooks } = t.runners[0] as unknown as { hooks: RunnerHooks };
+    await t.call(a, "request_slot", { label: "npm test" });
+    feedSdk(t.backend, a, { type: "assistant", uuid: "u", session_id: "s", message: { content: [{ type: "tool_use", id: "toolu_build", name: "Bash", input: { command: "npm test" } }] } });
+    now += SLOT_RUN_MS * 2;
+    t.taskStarted(0, "build", { is_backgrounded: false });
+    expect(t.held()).toEqual([a]);
+    t.taskEnded(0, "build");
+    expect(t.held()).toEqual([]);
+    expect(hooks.note!(undefined, { id: "toolu_build", background: false, ms: SLOT_RUN_MS * 2 })).toMatch(/was freed because its run ended/);
+  });
+
+  it("gives each slot its share of the cores, when there's more than one", () => {
+    expect(slotGrantedNote(3, 14)).toMatch(/about 4 parallel jobs/);
+    expect(slotGrantedNote(8, 4)).toMatch(/one job at a time/);
+    expect(slotGrantedNote(1, 14)).not.toMatch(/parallel/);
   });
 });

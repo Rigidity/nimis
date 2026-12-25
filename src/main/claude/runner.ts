@@ -4,6 +4,7 @@ import { scheduleRequestSchema } from "../scheduleTools";
 import {
   createSdkMcpServer,
   getSessionMessages,
+  type HookInput,
   type McpSdkServerConfigWithInstance,
   type PermissionResult,
   query,
@@ -268,6 +269,15 @@ export class ClaudeRunner implements AgentRunner {
     // session of its own (whose transcript is kept under the fork's folder); later ones resume that.
     const fork = !thread.sessionId && !hooks.freshSession ? thread.forkedFrom : null;
     const prompt = sessionPrompt(thread);
+    const addNote = {
+      hooks: [async (input: HookInput) => {
+        if (input.hook_event_name !== "PostToolUse" && input.hook_event_name !== "PostToolUseFailure") return {};
+        // Claude Code may say nowhere else that a command went on in the background.
+        const response = input.hook_event_name === "PostToolUse" ? (input.tool_response as { backgroundTaskId?: unknown } | null) : null;
+        const additionalContext = hooks.note?.(input.agent_id, { id: input.tool_use_id, background: !!response?.backgroundTaskId, ms: input.duration_ms });
+        return additionalContext ? { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext } } : {};
+      }],
+    };
     const q = query({
       prompt: this.queue,
       options: {
@@ -300,6 +310,8 @@ export class ClaudeRunner implements AgentRunner {
               return {};
             }],
           }],
+          PostToolUse: [addNote],
+          PostToolUseFailure: [addNote],
           PreToolUse: [{
             matcher: `^mcp__nimis__(${TURN_BOUND_TOOLS.join("|")}|create_schedule|update_schedule|change_settings|change_theme)$`,
             hooks: [async input => {

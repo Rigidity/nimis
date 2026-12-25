@@ -515,6 +515,19 @@ export class CodexRunner implements AgentRunner {
       if (!this.conn) throw err;
       this.conn.fail(err);
     }
+    // A command that ends is a result, or in the background a task's end.
+    if (event.type === "record" && (event.event.kind === "tool-results" || event.event.kind === "task")) this.addNote();
+  }
+
+  /**
+   * Adds what nimis has to tell the agent to the conversation, for the model's next request to include. A
+   * steer would cost a request of its own when it comes as the turn is ending.
+   */
+  private addNote(): void {
+    const text = this.hooks.note?.();
+    if (!text) return;
+    const items = [{ type: "message", role: "user", content: [{ type: "input_text", text }] }];
+    void this.conn?.request("thread/inject_items", { threadId: this.threadId, items }).catch(() => {});
   }
 
   private emitAll(events: AgentEvent[]): void {

@@ -70,6 +70,7 @@ function setup(
     sessionTools?: RunnerHooks["sessionTools"];
     elicit?: RunnerHooks["elicit"];
     freshSession?: boolean;
+    note?: RunnerHooks["note"];
   } = {},
 ) {
   const server = new FakeCodexServer();
@@ -81,6 +82,7 @@ function setup(
   const hooks: RunnerHooks = {
     elicit: options.elicit,
     freshSession: options.freshSession,
+    note: options.note,
     onEvent: (e) => events.push(e),
     onExit: (e) => exits.push(e),
     requestApproval: (name, input, toolUseId, _reason, signal, _agentId, _safetyCheck, userOnly) => {
@@ -2016,6 +2018,81 @@ describe("a Codex thread in the backend", () => {
     expect((await deny("older")).result).toEqual({ permissions: {}, scope: "turn" });
     expect(server.count("turn/steer")).toBe(1);
     await t.backend.shutdown();
+  });
+
+  it("adds what nimis has to tell the agent to the conversation once a command ends, without a steer", async () => {
+    const note = vi.fn((): string | undefined => undefined);
+    const { server, runner } = setup({ note });
+    server.handle("turn/start", () => ({ turn: { id: "turn-a" } }));
+    runner.send({ text: "hi", images: [] }, "m1");
+    await waitFor(() => server.count("turn/start") === 1, "the turn");
+    const threadId = "codex-thread";
+    server.notify("turn/started", { threadId, turn: { id: "turn-a" } });
+    const command = (method: string, id: string) => server.notify(method, { threadId, turnId: "turn-a", item: { type: "commandExecution", id, command: "npm test", status: method === "item/started" ? "inProgress" : "completed", exitCode: 0 } });
+    command("item/started", "c1");
+    command("item/completed", "c1");
+    await tick();
+    expect(note).toHaveBeenCalledExactlyOnceWith();
+    expect(server.count("thread/inject_items")).toBe(0);
+    note.mockReturnValueOnce("Slot freed.");
+    // An app server without it answers with an error, which ends nothing.
+    server.handle("thread/inject_items", () => { throw new Error("unknown variant"); });
+    command("item/started", "c2");
+    command("item/completed", "c2");
+    await tick();
+    expect(server.last("thread/inject_items")).toEqual({ threadId, items: [{ type: "message", role: "user", content: [{ type: "input_text", text: "Slot freed." }] }] });
+    command("item/started", "c3");
+    command("item/completed", "c3");
+    await tick();
+    expect(note).toHaveBeenCalledTimes(3);
+    expect(server.count("thread/inject_items")).toBe(1);
+    // A task's news may be a background command's end.
+    server.notify("item/started", { threadId, item: { type: "subAgentActivity", id: "s1", kind: "started", agentThreadId: "sub", agentPath: "reviewer" } });
+    await tick();
+    const before = note.mock.calls.length;
+    expect(before).toBeGreaterThan(3);
+    // So may a sub-agent's command.
+    for (const [method, status] of [["item/started", "inProgress"], ["item/completed", "completed"]]) {
+      server.notify(method, { threadId: "sub", turnId: "sub-turn", item: { type: "commandExecution", id: "c4", command: "npm test", status, exitCode: 0 } });
+    }
+    await tick();
+    expect(note.mock.calls.length).toBeGreaterThan(before);
+    expect(server.count("turn/steer")).toBe(0);
+    await runner.stop();
+  });
+
+  it("gives a sub-agent's tool call the id its thread event has", async () => {
+    const { server, runner, events, tools } = setup();
+    const ask = tool("list_threads", { shape: {} });
+    tools.push(ask);
+    server.handle("turn/start", () => ({ turn: { id: "turn-a" } }));
+    runner.send({ text: "hi", images: [] }, "m1");
+    await waitFor(() => server.count("turn/start") === 1, "the turn");
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "turn-a" } });
+    server.notify("item/started", { threadId: "codex-thread", item: { type: "subAgentActivity", id: "s1", kind: "started", agentThreadId: "sub", agentPath: "reviewer" } });
+    server.notify("item/started", { threadId: "sub", turnId: "sub-turn", item: { type: "dynamicToolCall", id: "call-1", namespace: "nimis", tool: ask.name, arguments: {} } });
+    await server.request("item/tool/call", { threadId: "sub", turnId: "sub-turn", namespace: "nimis", tool: ask.name, callId: "call-1", arguments: {} }).answer;
+    const ids = events.flatMap((e) => (e.type === "record" && e.event.kind === "reply" && e.event.agent ? e.event.blocks.flatMap((b) => (b.type === "tool" ? [b.id] : [])) : []));
+    expect(ids).toHaveLength(1);
+    expect(vi.mocked(ask.run).mock.calls[0][1]).toMatchObject({ toolUseId: ids[0] });
+    await runner.stop();
+  });
+
+  it("asks what to tell the agent only once nimis has the command's end", async () => {
+    let ended = false;
+    const { server, runner, events } = setup({ note: () => (ended = events.some((e) => e.type === "record" && e.event.kind === "tool-results")) ? "Slot freed." : undefined });
+    server.handle("turn/start", () => ({ turn: { id: "turn-a" } }));
+    runner.send({ text: "hi", images: [] }, "m1");
+    await waitFor(() => server.count("turn/start") === 1, "the turn");
+    const threadId = "codex-thread";
+    server.notify("turn/started", { threadId, turn: { id: "turn-a" } });
+    for (const [method, status] of [["item/started", "inProgress"], ["item/completed", "completed"]]) {
+      server.notify(method, { threadId, turnId: "turn-a", item: { type: "commandExecution", id: "c1", command: "npm test", status, exitCode: 0 } });
+    }
+    await tick();
+    expect(ended).toBe(true);
+    expect(server.count("thread/inject_items")).toBe(1);
+    await runner.stop();
   });
 
   it("steers only explicit user denial reasons into the requesting turn without holding up declines", async () => {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SLOT_AGING_MS, SLOT_WAIT_MS, type SlotAsk, SlotQueue } from "./slots";
+import { SLOT_AGING_MS, SLOT_RETURN_MS, SLOT_WAIT_MS, type SlotAsk, SlotQueue } from "./slots";
 
 function setUp(limit: number | null = 1) {
   const clock = { now: 1_000_000, limit };
@@ -311,5 +311,94 @@ describe("a thread that carries on while it waits", () => {
     t.clock.limit = null;
     t.queue.limitChanged();
     expect(t.queue.state().waiting).toEqual([]);
+  });
+});
+
+describe("a thread whose run ended", () => {
+  /** `a` had the only slot, whose run ended; `b` got it, and `c` waits. */
+  async function ended() {
+    const t = setUp();
+    void t.ask("a", { interactive: true });
+    void t.ask("b", { interactive: true });
+    void t.ask("c", { interactive: true });
+    const first = t.idOf("a");
+    expect(t.queue.release("a", first)).toBe(true);
+    await t.settle();
+    expect(t.granted).toEqual(["a", "b"]);
+    return { ...t, first };
+  }
+
+  it("gives back its slot, once", async () => {
+    const t = await ended();
+    expect(t.queue.wasFreed("a", t.first)).toBe(true);
+    expect(t.queue.wasFreed("b", t.idOf("b"))).toBe(false);
+    expect(t.queue.release("a", t.first)).toBe(false);
+    expect(t.order()).toEqual(["c"]);
+  });
+
+  it("goes ahead of the line if it asks again within ten minutes, behind requests moved to the front", async () => {
+    const t = await ended();
+    void t.ask("d", { interactive: true });
+    t.queue.prioritize(t.idOf("d"));
+    t.clock.now += SLOT_RETURN_MS;
+    void t.ask("a");
+    expect(t.order()).toEqual(["d", "a", "c"]);
+    // It may give up its place and ask again, but not later than that.
+    t.queue.withdrawWaiting("a");
+    void t.ask("a");
+    expect(t.order()).toEqual(["d", "a", "c"]);
+    t.queue.withdrawWaiting("a");
+    t.clock.now += 1;
+    void t.ask("a");
+    expect(t.order()).toEqual(["d", "c", "a"]);
+  });
+
+  it("goes ahead after releasing a slot itself, not after its turn ended", async () => {
+    const t = await ended();
+    t.queue.release("b", t.idOf("b"));
+    void t.ask("d", { interactive: true });
+    void t.ask("b");
+    expect(t.order()).toEqual(["b", "d"]);
+    t.queue.releaseHeld("c");
+    void t.ask("c", { interactive: true });
+    expect(t.order()).toEqual(["d", "c"]);
+  });
+
+  it("doesn't go ahead for giving up its place", async () => {
+    const t = setUp();
+    for (const id of ["a", "b", "c"]) void t.ask(id, { interactive: true }).catch(() => {});
+    t.queue.release("c", t.idOf("c"));
+    void t.ask("c", { interactive: true });
+    expect(t.order()).toEqual(["b", "c"]);
+  });
+
+  it("goes ahead once, even if its turn ended before the run did", async () => {
+    const t = await ended();
+    void t.ask("a", { interactive: true });
+    t.queue.releaseHeld("b");
+    await t.settle();
+    expect(t.granted).toEqual(["a", "b", "a"]);
+    void t.ask("d", { interactive: true });
+    t.queue.releaseHeld("a");
+    void t.ask("a", { interactive: true });
+    t.clock.now += 1;
+    expect(t.order()).toEqual(["d", "a"]);
+  });
+
+  it("can't keep passing slots to another ahead of the rest", async () => {
+    const t = setUp();
+    for (const id of ["a", "b", "c"]) void t.ask(id, { interactive: true });
+    for (let i = 0; i < 7; i++) {
+      const [{ threadId, slotId }] = t.queue.state().held;
+      t.clock.now += 1000;
+      // The run ends, and its thread asks again at once.
+      const queued = t.queue.state().waiting.length;
+      t.queue.release(threadId, slotId);
+      expect(t.queue.state().waiting).toHaveLength(queued - 1);
+      if (threadId !== "c") void t.ask(threadId, { interactive: true });
+      await t.settle();
+    }
+    // a and b each go ahead of c once, then wait behind it.
+    expect(t.granted.slice(0, 6)).toEqual(["a", "b", "a", "b", "c", "a"]);
   });
 });

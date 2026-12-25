@@ -1,6 +1,9 @@
+import { availableParallelism } from "node:os";
 import { z } from "zod";
 import type { Backend } from "./backend";
 import type { DefineTool } from "./mcp";
+import { SLOT_RUN_MS } from "./slotRuns";
+import { SLOT_RETURN_MS } from "./slots";
 
 const slotId = z.string().trim().min(1).describe("The slot's id, from request_slot or list_slots.");
 const userRequested = z.boolean().optional().describe("When the user asked for this. Skips the approval.");
@@ -10,19 +13,26 @@ function slotOwner(backend: Backend, threadId: string) {
   return { title: thread?.title, project: backend.listProjects().find(p => p.id === thread?.projectId)?.name };
 }
 
+/** What an agent is told with its slot: how to run the command, and its share of the cores. */
+export function slotGrantedNote(limit: number, cores = availableParallelism()) {
+  const jobs = Math.floor(cores / limit);
+  const share = limit > 1 ? ` Limit the run to ${jobs > 1 ? `about ${jobs} parallel jobs` : "one job at a time"}, as other slots share this computer.` : "";
+  return `Run the command now, yourself, in one call. To run it in the background, use your tool's option, not & or nohup. Nimis frees the slot when a run of ${SLOT_RUN_MS / 1000} seconds or longer ends and nothing else you started since is still running. Otherwise release it yourself once the run ends: it was shorter, the user moved it to the background, or something like a dev server is still going.${share}`;
+}
+
 /** Tools for taking turns at heavy builds and tests (see slots.ts). Offered only while Settings.buildSlots is set. */
 export function slotTools(define: DefineTool) {
   return {
     request_slot: define({
       description:
-        "Get a slot before heavy commands, including builds and tests. Write the code first and ask only when you have a command to run. If none is free soon you keep your place: do other work, then ask again. Run when granted and release promptly. Turn end frees it unless subsequent background work continues.",
+        `Get a slot before each heavy command, including builds and tests. One slot covers one run, which may chain commands, and is freed when that ends. Request another for the next. Write the code first and ask only when you have a command to run. Wait for the answer before running it. If none is free soon you keep your place: do other work, then ask again. Ask again within ${SLOT_RETURN_MS / 60_000} minutes of your run ending or of releasing the slot and you go ahead of the line, once. A slot is also freed when your turn ends, unless background work you started with it is still running.`,
       shape: {
         label: z.string().trim().min(1).max(200).describe('What you\'ll run, like "npm test" or "cargo build --release".'),
         resource: z.string().trim().min(1).max(100).optional().describe('Something only one holder may use at a time, like "ios-simulator" or "port 5173". Others needing it wait even if slots are free.'),
       },
       run: async ({ backend, self, call }, args) => {
-        const { slotId, granted } = await backend.requestSlot(self, args.label, args.resource ?? null, call.signal);
-        if (granted) return { slotId, note: "Run the command now, then release_slot." };
+        const { slotId, granted } = await backend.requestSlot(self, args.label, args.resource ?? null, call.signal, call.toolUseId);
+        if (granted) return { slotId, note: slotGrantedNote(backend.slots.state().limit ?? 1) };
         const { position, reason } = backend.slots.state().waiting.find(w => w.slotId === slotId) ?? {};
         return {
           slotId, granted: false, position, reason,
@@ -31,12 +41,13 @@ export function slotTools(define: DefineTool) {
       },
     }),
     release_slot: define({
-      description: "Release or cancel a slot. Other owners require direct user approval except in bypass mode or when the user asked (userRequested).",
+      description: "Release a slot you won't use, or cancel a request. Nimis frees a slot when its run ends. request_slot's answer says when you must release it yourself. Other owners require direct user approval except in bypass mode or when the user asked (userRequested).",
       shape: { slotId, userRequested },
       run: async ({ backend, self, call }, args) => {
         backend.activeCaller(self);
         const state = backend.slots.state();
         const slot = [...state.held, ...state.waiting].find(s => s.slotId === args.slotId);
+        if (!slot && backend.slots.wasFreed(self, args.slotId)) return "Already freed. Request another before the next heavy command.";
         if (!slot) throw new Error("This thread has no slot with that id. It may already have been freed.");
         if (slot.threadId !== self) {
           const phase = "heldSince" in slot ? "held" : "waiting";

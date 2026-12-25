@@ -8,6 +8,7 @@ import type { EffortLevel, ForkOrigin, PermissionMode, Thread, ThreadEvent, Usag
 import { shortCommit } from "@shared/types";
 import type { NimisMcp, NimisToolName } from "./mcp";
 import type { SessionChild } from "./sessionProcesses";
+import type { ReturnedCall } from "./slotRuns";
 import type { Transcript } from "./resume";
 import { ASSISTANT_INSTRUCTIONS } from "./assistant";
 
@@ -143,6 +144,11 @@ export interface RunnerHooks {
      */
     userOnly?: UserOnly,
   ): Promise<ApprovalDecision>;
+  /**
+   * Something to tell the agent now that a tool call has returned or a task has changed, if anything: the main one, or the
+   * sub-agent whose task id this is. `returned` is the call, if the runner knows how it went.
+   */
+  note?(agentId?: string, returned?: ReturnedCall): string | undefined;
   /** The session ended, either because it was stopped or because it failed. */
   onExit(error: Error | null): void;
   /**
