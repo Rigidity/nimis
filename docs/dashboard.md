@@ -28,7 +28,7 @@ A thread that asked you something and then ended its turn isn't finished, so it'
 
 A part with nothing in it isn't shown. Apart from Done, With the agent, On hold and the closed questions, one with more than five items groups them by project, except results and suggestions. **Waiting for you** and **Decided for now** keep their first five above the groups.
 
-**A pull request is ready** only once an agent marks it ready, with a note on what it changes, what was tested and what to look at closely. Nimis never lists one because GitHub shows it green: GitHub calls a pull request mergeable even when it only merges into another open one. The row shows what to look at closely, and opening it shows the rest.
+**A pull request is ready** only once an agent marks it ready, with a note on what it changes, what was tested and what to look at closely. Green on GitHub isn't enough: GitHub calls a pull request mergeable even when it only merges into another open one. The row shows what to look at closely, and opening it shows the rest.
 
 Even then, it's held back until it's open and not a draft, its checks passed or it has none, GitHub says it merges cleanly, nobody is waiting on changes or unresolved comments, and every thread working on it has stopped. While GitHub works out conflicts again, as it does after each merge, its last answer counts. If its thread failed or was stopped, the pull request is held back too. Pull requests that others are based on come first, then the oldest. One that's linked to several threads is listed once, for the thread doing the work.
 
@@ -36,7 +36,7 @@ Every other open pull request is in In progress with its thread and the reason, 
 
 **A thread that another thread coordinates** isn't in Ready to look at when it finishes, because its coordinator hears about it and reports to you. It's in In progress as "Finished, coordinated by" that thread. It's in Ready to look at after all if you wrote to it yourself, or if the coordinator can't hear about it now: it's snoozed, turned off, over the usage stop or has a paused queue.
 
-Snoozed threads aren't listed. An assistant is in In progress only while it's working, after it failed, or for a pull request of its own that it says isn't ready. Its replies aren't listed, unless it was stopped before it finished, but the results it shares are. Done leaves out threads that cleanup has deleted. A form from a Codex MCP server isn't in Waiting for you: its thread is in In progress as needing approval.
+Snoozed threads aren't listed. An assistant is in In progress only while it's working, after it failed, or for a pull request of its own that it says isn't ready, or that's green on GitHub but not marked. Its replies aren't listed, unless it was stopped before it finished, but the results it shares are. Done leaves out threads that cleanup has deleted. A form from a Codex MCP server isn't in Waiting for you: its thread is in In progress as needing approval.
 
 ## What you can do there
 

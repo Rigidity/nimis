@@ -371,7 +371,7 @@ describe("a PR is ready only when an agent marked it", () => {
   const green = thread("a", { attentionAt: 5, links: [link("acme/web#1")] });
   const one = (n: ReadyNote) => new Map([["acme/web#1", n]]);
 
-  it("keeps one GitHub shows green in progress until it's marked, and again once that's put away", () => {
+  it("keeps one GitHub shows green in progress until it's marked", () => {
     const none = show({ threads: [green], notes: new Map() });
     expect(none.ready).toEqual([]);
     expect(none.progress).toMatchObject([{ text: "Stopped · #1 not marked ready", unread: true, notes: [] }]);
@@ -389,6 +389,20 @@ describe("a PR is ready only when an agent marked it", () => {
     expect(progress.map((p) => p.text)).toEqual(["Stopped · #1 checks failed", "Stopped · #2 not marked ready"]);
     // An agent that marks it anyway decides, and its row says what it goes on top of.
     expect(show({ threads: [base, stacked], notes: new Map([["acme/web#2", note()]]) }).ready).toMatchObject([{ id: "pr:acme/web#2", basedOn: { ref: "acme/web#1" } }]);
+  });
+
+  it("doesn't promise one is ready once its thread stops unless it's marked", () => {
+    const text = (notes: DashboardInput["notes"]) => show({ threads: [{ ...green, status: "running" }], notes }).progress.map((p) => p.text);
+    expect(text(new Map())).toEqual(["Working · #1 not marked ready"]);
+    expect(text(one(note("a test is missing")))).toEqual(["Working · #1 not ready: a test is missing"]);
+    expect(text(one(note()))).toEqual(["Working · #1 ready once the thread stops"]);
+  });
+
+  it("keeps an idle assistant's own PR on the page while only the mark is missing", () => {
+    const own = (extra: Partial<PrStatus> = {}) => thread("as", { assistant: true, links: [link("acme/web#1", { pr: pr(extra) })] } as unknown as Partial<Thread>);
+    const { ready, progress } = show({ threads: [own()], notes: new Map() });
+    expect([ready, progress.map((p) => p.text)]).toEqual([[], ["Stopped · #1 not marked ready"]]);
+    expect(show({ threads: [own({ checks: "failing" })], notes: new Map() }).progress).toEqual([]);
   });
 
   it("gives an agent's reason why one isn't, unless GitHub shows one first", () => {

@@ -96,8 +96,8 @@ export interface FakeRunnerOptions {
  * - "askuser" or "decidefornow"  puts a question on the dashboard and carries on, or a choice it made
  *              for now (`mcp__nimis__ask_user`). It answers what you ask back there, and closes a choice
  *              you change as done (`mcp__nimis__close_item`)
- * - "markready <pr>" or "notready <pr>"  adds a note about a PR to the dashboard, or says it isn't
- *              ready (`mcp__nimis__mark_ready`)
+ * - "markready <pr>" or "notready <pr>"  lists a PR as ready on the dashboard, or says why it isn't
+ *              (`mcp__nimis__mark_ready`)
  * - "suggest <title>"  suggests that work in the thread's project (`mcp__nimis__suggest_work`)
  * - "shareresult <title>"  puts a result on the dashboard (`mcp__nimis__share_outcome`)
  * - "openpr"   opens a PR from the thread's branch with `gh pr create`, in the fake GitHub

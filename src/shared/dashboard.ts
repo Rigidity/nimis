@@ -1,5 +1,6 @@
 // The dashboard: what agents ask or tell the user without stopping their thread, and what the user
-// answers. Nimis derives the rest of the page (stopped threads, progress, merges) from live state. An item is never permission for anything, and one without an answer never counts as a yes.
+// answers. Nimis derives the rest of the page (stopped threads, progress, merges) from live state. An item
+// is never permission for anything, and one without an answer never counts as a yes.
 
 import type { Settings, Thread, ThreadLink } from "./types";
 import { prIdentity } from "./workDecision";

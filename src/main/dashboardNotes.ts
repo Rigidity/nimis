@@ -23,7 +23,7 @@ const readyShape = {
   changed: note.optional().describe("What the whole PR changes, for a user who has seen none of it yet, in a sentence or two. Not what your latest step did."),
   tested: note.optional().describe("What was tested, and what wasn't. A PR that's ready needs this and changed."),
   lookClosely: note.optional().describe('What you\'re unsure about or want checked, and where, in a few words, like "rounding on refunds".'),
-  notReady: text(DASHBOARD_LIMITS.why).optional().describe("Why it isn't ready, instead of the fields above, like \"the refund case is untested\" or \"#12 has to merge first\"."),
+  notReady: text(DASHBOARD_LIMITS.why).optional().describe("Why it isn't ready, instead of the fields above, like \"the refund case is untested\" or \"it conflicts with main\"."),
 };
 const suggestShape = {
   project: z.string().min(1).describe("The project's id or name, from list_projects."),
@@ -157,7 +157,8 @@ export function dashboardNoteTools(define: DefineTool, mustProject: (backend: Ba
     mark_ready: define({
       description:
         "List a PR as ready on the user's dashboard once they can review or merge it, with a plain note. No PR is listed without this, however green GitHub shows it. " +
-        "GitHub's mergeable covers only the PR's own base, so check a stacked PR yourself. Nimis holds it back while its checks fail, it conflicts or its thread works. " +
+        "GitHub calls a PR stacked on another open one mergeable even if it conflicts with the default branch, so check that yourself. " +
+        "Nimis holds a marked PR back while it's a draft, its checks haven't passed, it conflicts, changes are asked for or its thread works. " +
         "If it stops being ready, call this again with notReady and it's back in progress. It approves nothing.",
       shape: readyShape,
       run: async ({ backend, self }, args) => {
