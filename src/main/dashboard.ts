@@ -161,7 +161,7 @@ export class Dashboard {
       this.checkReplaceable(id);
       this.takeBack(id);
     }
-    const open = this.store.dashboard.reopen(id);
+    const open = this.store.dashboard.reopen(id, this.host.now());
     if (isQuestion(open)) this.checkReview(open);
     // Its thread went ahead on an answer the user says they didn't give.
     if (chat && item.answer?.delivery === "sent" && isQuestion(open) && open.threadId) this.host.note(open.threadId, notAnsweredNote(open), true);

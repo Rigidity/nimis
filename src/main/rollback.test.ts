@@ -198,7 +198,7 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     t.backend.sendUserMessage(id, "Hide it.");
     await t.idle(id, 2);
     expect(item(quoted)).toMatchObject({ closed: { reason: "chat" }, answer: { note: "Hide it.", delivery: "sent" } });
-    t.store.dashboard.reopen(retracted);
+    t.store.dashboard.reopen(retracted, Date.now());
     await t.rollBack(id, t.points(id)[0].seq);
     expect(item(quoted)).toMatchObject({ state: "open", closed: null, answer: null });
     await t.undo(id);

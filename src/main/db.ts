@@ -1091,6 +1091,8 @@ export const MIGRATIONS = [
      UNION SELECT CASE WHEN r.type = 'object' THEN json_extract(r.value, '$.thread') END FROM settings s,
        json_each(CASE WHEN json_valid(s.value) THEN s.value ELSE '{}' END, '$.receipts') r
        WHERE s.key = 'pairedDesktops.v1');`,
+  // When the user said they didn't give an answer (taken_back 1). NULL if that was before this was kept.
+  `ALTER TABLE dashboard_answers ADD COLUMN denied_at INTEGER;`,
 ];
 
 /**

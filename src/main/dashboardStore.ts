@@ -279,9 +279,9 @@ export class DashboardStore {
   }
 
   /** Brings an item back as it was worded: on the user, or on the agent if what the user last said is still to be dealt with. */
-  reopen(id: string): DashboardItem {
+  reopen(id: string, now: number): DashboardItem {
     const before = this.must(id);
-    if (before.closed?.reason === "chat") this.db.prepare("UPDATE dashboard_answers SET taken_back = 1 WHERE id = ?").run(before.answer!.id);
+    if (before.closed?.reason === "chat") this.db.prepare("UPDATE dashboard_answers SET taken_back = 1, denied_at = ? WHERE id = ?").run(now, before.answer!.id);
     const { answer, revision } = this.must(id);
     const last = answer?.revision === revision ? answer : null;
     this.setState(id, last?.kind === "change" ? "changing" : last?.kind === "ask-back" && last.delivery !== "sent" ? "asked-back" : "open");
@@ -333,9 +333,11 @@ export class DashboardStore {
     return !!this.db.prepare("SELECT 1 FROM dashboard_items LIMIT 1").get();
   }
 
-  /** Every answer to the item, oldest first, and whether the user says they didn't give it (`denied`) or a rollback undid the quote it was (`undone`). */
-  answers(itemId: string): (DashboardAnswer & { takenBack: "denied" | "undone" | null })[] {
-    return this.db.prepare("SELECT * FROM dashboard_answers WHERE item_id = ? ORDER BY rowid").all(itemId).map((r) => ({ ...toAnswer(r), takenBack: r.taken_back === 1 ? "denied" as const : r.taken_back === 2 ? "undone" as const : null }));
+  /** Every answer to the item, oldest first, and whether the user says they didn't give it (`denied`, at `deniedAt`) or a rollback undid the quote it was (`undone`). */
+  answers(itemId: string): (DashboardAnswer & { takenBack: "denied" | "undone" | null; deniedAt: number | null })[] {
+    return this.db.prepare("SELECT * FROM dashboard_answers WHERE item_id = ? ORDER BY rowid").all(itemId).map((r) => ({
+      ...toAnswer(r), takenBack: r.taken_back === 1 ? "denied" as const : r.taken_back === 2 ? "undone" as const : null, deniedAt: r.denied_at === null ? null : Number(r.denied_at),
+    }));
   }
 
   getAnswer(id: string): DashboardAnswer | undefined {

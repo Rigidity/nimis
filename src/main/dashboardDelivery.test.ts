@@ -341,7 +341,7 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     const { id } = t.add(thread);
     await t.backend.settleThread(thread.id);
     rmSync(t.thread(thread.id)!.cwd, { recursive: true });
-    t.store.dashboard.reopen(id);
+    t.store.dashboard.reopen(id, Date.now());
     expect(t.answer(id).item.answer).toMatchObject({ delivery: "unsent", problem: expect.stringContaining("no longer exists") });
   });
 
