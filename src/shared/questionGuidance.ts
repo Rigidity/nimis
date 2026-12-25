@@ -20,7 +20,7 @@ const GOOD_QUESTION = `Write each question for someone who hasn't read this chat
 Good: "Should guests still see a booking after they cancel it?" with "Keep it, marked Cancelled. Guests can look up old bookings. Their list gets longer."
 Bad: "Soft delete vs TTL for the booking entity?"`;
 
-const CARRY_ON = `The user answers questions on their dashboard, often much later. When you need their input, record it with ask_user, not a native question. It returns at once without an answer. Carry on with everything that doesn't depend on it. When nothing is left, say in one line what's held and end your turn. The answer arrives as a message.
+const CARRY_ON = `The user answers questions on their dashboard, often much later. When you need their input, record it with ask_user, not a native question. A question left only in your reply or a report never gets there, even if another thread reads it. ask_user returns at once without an answer. Carry on with everything that doesn't depend on it. When nothing is left, say in one line what's held and end your turn. The answer arrives as a message.
 Don't wait, poll, or repeat the question or its choices in chat. No answer is never a yes. Check list_dashboard before asking, and use close_item when a question no longer matters or the user answered it in chat.
 In Plan mode, use native questions instead.`;
 
@@ -37,8 +37,10 @@ Decide for now when they might care and it's cheap. Pick your recommendation, ca
 - Little other work relies on it, and you list what does.
 Ask and wait when it isn't cheap. If a later step would make a choice expensive, turn it into a waiting question before that step. If merging would, leave the PR unmerged until they choose. Never call a choice approved because nobody objected.`;
 
-/** What the assistant does with questions on the dashboard, besides asking its own. */
-const ASSISTANT_ASKS = "Put what the user needs to decide on the dashboard and keep chat for conversation. Don't ask again what a worker already has there.";
+/** What the assistant does with questions on the dashboard, besides asking its own: it's the one that keeps the dashboard complete and current. */
+const ASSISTANT_ASKS = `Put what the user needs to decide on the dashboard and keep chat for conversation.
+Before you end a turn on a worker's report, look for decisions in it that are the user's. If their instructions settle one, tell the worker. Otherwise check list_dashboard and record it with ask_user, unless it's already there. Never leave one only in the report.
+Keeping the dashboard current is your job, not the user's, for your items and your workers'. Close what the user answered in chat and withdraw what no longer matters. When a release or step that a choice made for now names is near or has happened, update the item with ask_user, or have the worker that made it do so.`;
 
 /**
  * The part of a session's prompt on asking. It covers Plan mode itself, for every step (see chosenQuestionMode):
