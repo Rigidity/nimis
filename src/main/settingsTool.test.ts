@@ -54,7 +54,7 @@ it("changes a PR's conflict resolution and a thread's auto-settle, even above th
   await expect(t.call({ threadId: worker, pr: "acme/app#7", prConflicts: true, userRequested: true })).rejects.toThrow(/resolveConflicts first/);
   expect((await t.call({ threadId: worker, pr: "acme/app#7" })).thread).toMatchObject({ prConflicts: false });
   expect((await t.call({ threadId: worker, pr: "ACME/app#7", prConflicts: false, autoSettle: false, resolveConflicts: true, userRequested: true })).thread)
-    .toEqual({ threadId: worker, autoSettle: false, hideFromComputers: false, pr: "acme/app#7", prConflicts: false });
+    .toEqual({ threadId: worker, autoSettle: false, hideFromComputers: false, questions: "ask", pr: "acme/app#7", prConflicts: false });
   expect(t.thread(worker)!.autoSettle).toBe(false);
   expect((await t.call({ threadId: worker, pr: "acme/app#7", prConflicts: true, userRequested: true })).thread).toMatchObject({ prConflicts: true });
   // An attempt interrupted by a restart blocks it until resumed, and the tool says so.

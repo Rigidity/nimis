@@ -28,6 +28,8 @@ import { BRIEFINGS } from "../src/renderer/src/scheduleDraft";
 import { SPOKEN_BRIEF_PROMPT } from "../src/shared/brief";
 import { HEADLINE_PROMPT } from "../src/shared/headline";
 import { handoffInNote, handoffOutNote, historicalReviewPushMessages, prActivityMessage, reviewPushMessage } from "../src/shared/notices";
+import { inputInstructions } from "../src/main/codex/questions";
+import { questionGuidance, questionsChanged } from "../src/shared/questionGuidance";
 import { DISMISSED_BY_THREAD, DISMISSED_MESSAGE } from "../src/shared/questions";
 import { withSenderNote } from "../src/shared/threadRefs";
 import type { Thread, ThreadLink } from "../src/shared/types";
@@ -138,6 +140,9 @@ export function renderPrompts(): string {
   const worker = { assistant: false, cwd: "<worktree>", branch: "<branch>", forkedFrom: null };
   shared.push("### Nimis tools", link("src/main/mcp.ts"), ...[...instructions].map(text => numbered("A", text)));
   shared.push(entry("Ordinary session", "main/runner", sessionPrompt(worker)));
+  shared.push(entry("Asking on the dashboard (Settings → General → Questions)", "shared/questionGuidance", questionGuidance("dashboard", false)));
+  shared.push(entry("Deciding cheap ones for now", "shared/questionGuidance", questionGuidance("decide", false)));
+  shared.push(entry("Asking setting changed", "shared/questionGuidance", questionsChanged("ask", false), questionsChanged("ask", false, inputInstructions("ask"))));
   shared.push(entry("Linked MCP", "main/managedAccounts", linked.instructions));
   shared.push(entry("Browser", "main/browserTools", browser.instructions));
   shared.push(entry("Fork", "main/runner", sessionPrompt({ ...worker, forkedFrom: {
@@ -150,6 +155,7 @@ export function renderPrompts(): string {
   const instructionsForAssistant = sessionPrompt({ ...worker, assistant: true });
   assistant.push("### Coordination", link("src/main/assistant.ts"), numbered("B",
     instructionsForAssistant.replace(sessionPrompt(worker) + "\n\n", "").replaceAll(",\n", ", ")));
+  assistant.push(entry("Asking on the dashboard, as assistants do by default", "shared/questionGuidance", questionGuidance("decide", true).replace(questionGuidance("decide", false) + "\n\n", "")));
   assistant.push(entry("New assistant home", "main/assistant", ASSISTANT_BRIEFING));
   const lookup = lookupAgent("model");
   assistant.push(entry("Claude lookup agent", "main/assistant", lookup.description, lookup.prompt));

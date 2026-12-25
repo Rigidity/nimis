@@ -637,7 +637,7 @@ const TOOLS = {
   }),
   change_settings: def({
     description:
-      "Show Nimis settings, or change them when the user asked (userRequested): attention mode, phone quiet hours, wake alarms, auto-settle and hiding from other computers (the default or a thread's), conflict resolution (the default or a PR's), a project's Beads access and which providers are on. Call with no changes to read them. The usage stop and relaunch policy stay in Settings.",
+      "Show Nimis settings, or change them when the user asked (userRequested): attention mode, phone quiet hours, wake alarms, auto-settle and hiding from other computers (the default or a thread's), conflict resolution (the default or a PR's), how agents ask the user things (the defaults or a thread's), a project's Beads access and which providers are on. Call with no changes to read them. The usage stop and relaunch policy stay in Settings.",
     shape: {
       ...settingsChangeShape,
       userRequested: userAsked("Required to change anything."),

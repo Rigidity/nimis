@@ -17,7 +17,7 @@ import { QUESTION_TOOL } from "@shared/questions";
 import { git } from "../git";
 import { NIMIS_NOTE } from "../prActivity";
 import type { Transcript } from "../resume";
-import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResult, type ApprovalDecision, type InterruptOptions, type RunnerHooks, sessionServers, type ToolServer, sessionPrompt, needsCurrentTurn } from "../runner";
+import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResult, type ApprovalDecision, type InterruptOptions, type RunnerHooks, type SessionThread, sessionServers, type ToolServer, sessionPrompt, needsCurrentTurn } from "../runner";
 import { CodexEvents, codexItemKey, codexInput, codexText, isObj, type Json, mcpName, initialLimitReport, shellCommand, toolBlock } from "./events";
 import { CodexConnection, CodexRpcError, processTransport, type TransportFactory } from "./rpc";
 
@@ -84,8 +84,8 @@ export function dynamicTools(servers: ToolServer[]): Json[] {
 }
 
 /** What the session is told on top of Codex's own instructions: how to use nimis's tools, then nimis's own (see sessionPrompt). */
-function developerInstructions(servers: ToolServer[], prompt: string): string {
-  return [...servers.map((s) => s.instructions), prompt, inputInstructions].join("\n\n");
+function developerInstructions(servers: ToolServer[], thread: SessionThread): string {
+  return [...servers.map((s) => s.instructions), sessionPrompt(thread), inputInstructions(thread.questionStep)].join("\n\n");
 }
 
 /** Changed instructions, told to a session that was started with others. */
@@ -208,8 +208,7 @@ export class CodexRunner implements AgentRunner {
     await conn.initialize();
     this.writableRoots = this.thread.projectId === NO_PROJECT ? [this.thread.cwd] : [this.thread.cwd, ...(await this.findGitDirs(this.thread.cwd))];
     const policy = codexPolicy(this.mode, this.writableRoots);
-    const prompt = sessionPrompt(this.thread);
-    const instructions = developerInstructions(this.servers, prompt);
+    const instructions = developerInstructions(this.servers, this.thread);
     const fingerprint = createHash("sha256").update(instructions).digest("hex").slice(0, 16);
     const known = this.hooks.sessionInstructions;
     const common = {

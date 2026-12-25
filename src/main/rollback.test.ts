@@ -256,6 +256,21 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     expect(answer()).toMatchObject({ delivery: "sent", messageId: "heard" });
   });
 
+  it("tells the agent again how to ask the user things, since the copy may lack the note about it", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    t.backend.dashboard.setMode(id, "decide");
+    t.edits.push(() => write("a.txt", "two\n")(t.cwd(id)));
+    t.backend.sendUserMessage(id, "more");
+    await t.idle(id, 2);
+    expect(t.store.questionNote(id)).toBe("decide");
+    await t.rollBack(id, t.points(id)[0].seq);
+    expect(t.store.questionNote(id)).toBe("unknown");
+    t.store.setQuestionNote(id, "ask");
+    await t.undo(id);
+    expect(t.store.questionNote(id)).toBe("unknown");
+  });
+
   it("reaches a page that was disconnected, there and back", async () => {
     const t = await setup();
     const id = await t.start(write("a.txt", "one\n"));

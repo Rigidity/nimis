@@ -44,6 +44,81 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 >
 > The user's dashboard is the Nimis page listing their threads and ready PRs. When a PR is ready for them, describe it there with mark_ready. If you come across other work worth their time, use suggest_work.
 
+### Asking on the dashboard (Settings → General → Questions)
+
+[`src/shared/questionGuidance.ts`](src/shared/questionGuidance.ts)
+
+> \#\# Questions for the user
+>
+> The user answers questions on their dashboard, often much later. When you need their input, record it with ask_user, not a native question. It returns at once without an answer. Carry on with everything that doesn't depend on it. When nothing is left, say in one line what's held and end your turn. The answer arrives as a message.\
+> Don't wait, poll, or repeat the question or its choices in chat. No answer is never a yes. Check list_dashboard before asking, and use close_item when a question no longer matters or the user answered it in chat.\
+> In Plan mode, use native questions instead.
+>
+> Just decide, without recording anything, when the user wouldn't care or when the code, their instructions or an earlier answer settles it. Helper names and file layout are yours.\
+> Ask about everything else they might care about. Don't choose for them, even when it's cheap to change.
+>
+> Always wait for a real answer on:\
+> \- anything destructive, public or hard to reverse\
+> \- spending money, accounts, credentials, security or privacy\
+> \- anything the user told you to ask about\
+> Tool permissions and safety checks are never dashboard questions. Request them as usual.
+>
+> Write each question for someone who hasn't read this chat and is looking at a phone:\
+> \- Ask one plain question about what they'd notice, without code names, thread IDs or "as discussed".\
+> \- Say why it came up. Give two to four choices that really differ, each with what it means for them.\
+> \- Recommend one and say why. Name only the work that's held, and what carries on.\
+> Good: "Should guests still see a booking after they cancel it?" with "Keep it, marked Cancelled. Guests can look up old bookings. Their list gets longer."\
+> Bad: "Soft delete vs TTL for the booking entity?"
+
+### Deciding cheap ones for now
+
+[`src/shared/questionGuidance.ts`](src/shared/questionGuidance.ts)
+
+> \#\# Questions for the user
+>
+> The user answers questions on their dashboard, often much later. When you need their input, record it with ask_user, not a native question. It returns at once without an answer. Carry on with everything that doesn't depend on it. When nothing is left, say in one line what's held and end your turn. The answer arrives as a message.\
+> Don't wait, poll, or repeat the question or its choices in chat. No answer is never a yes. Check list_dashboard before asking, and use close_item when a question no longer matters or the user answered it in chat.\
+> In Plan mode, use native questions instead.
+>
+> Just decide, without recording anything, when the user wouldn't care or when the code, their instructions or an earlier answer settles it. Helper names and file layout are yours.\
+> Decide for now when they might care and it's cheap. Pick your recommendation, carry on and record it with ask_user and decidedForNow. It's cheap only if all of these are true:\
+> \- Changing it takes about one short turn, in work that hasn't merged.\
+> \- Nothing leaves this computer because of it, such as a release, message, purchase or public post. A branch or PR they asked for is fine.\
+> \- No data is deleted or converted.\
+> \- Little other work relies on it, and you list what does.\
+> Ask and wait when it isn't cheap. If a later step would make a choice expensive, turn it into a waiting question before that step. If merging would, leave the PR unmerged until they choose. Never call a choice approved because nobody objected.
+>
+> Always wait for a real answer on:\
+> \- anything destructive, public or hard to reverse\
+> \- spending money, accounts, credentials, security or privacy\
+> \- anything the user told you to ask about\
+> Tool permissions and safety checks are never dashboard questions. Request them as usual.
+>
+> Write each question for someone who hasn't read this chat and is looking at a phone:\
+> \- Ask one plain question about what they'd notice, without code names, thread IDs or "as discussed".\
+> \- Say why it came up. Give two to four choices that really differ, each with what it means for them.\
+> \- Recommend one and say why. Name only the work that's held, and what carries on.\
+> Good: "Should guests still see a booking after they cancel it?" with "Keep it, marked Cancelled. Guests can look up old bookings. Their list gets longer."\
+> Bad: "Soft delete vs TTL for the booking entity?"
+
+### Asking setting changed
+
+[`src/shared/questionGuidance.ts`](src/shared/questionGuidance.ts)
+
+> From Nimis: How to ask the user things from now on. This replaces any earlier guidance on it.
+>
+> Use native questions for blocking input.
+>
+> End of guidance. Original message follows.
+
+> From Nimis: How to ask the user things from now on. This replaces any earlier guidance on it.
+>
+> Use native questions for blocking input.
+>
+> For required input call nimis_input.ask and wait for answers. If unavailable, use blocking request_user_input. Async questions are optional only. Acceptance, dismissal and silence are not answers. If neither blocking tool works, ask in your final reply and stop dependent work until the user answers.
+>
+> End of guidance. Original message follows.
+
 ### Linked MCP
 
 [`src/main/managedAccounts.ts`](src/main/managedAccounts.ts)
@@ -252,9 +327,27 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **B77** On each update check desktop_work for status, errors and results, finish pending work and report each outcome once.
 
-**B78** Your replies aren't on the dashboard.
+**B78** The user looks at the dashboard more than this chat.
 
-**B79** When a result is too long for a short reply, put it there with share_outcome and sum it up here.
+**B79** It already lists stopped threads, ready PRs, work in progress and merges, so add only what Nimis can't know, and don't repeat in chat what it shows.
+
+**B80** A turn with nothing to say can end quietly.
+
+**B81** Your replies aren't on the dashboard.
+
+**B82** When a result is too long for a short reply, put it there with share_outcome and sum it up here.
+
+**B83** If the user answers a worker's dashboard question in this chat, close it with close_item, quoting whole sentences of theirs.
+
+**B84** If they'd already answered before the worker asked, send the worker their words instead.
+
+**B85** Never make up an answer for them.
+
+### Asking on the dashboard, as assistants do by default
+
+[`src/shared/questionGuidance.ts`](src/shared/questionGuidance.ts)
+
+> Put what the user needs to decide on the dashboard and keep chat for conversation. Don't ask again what a worker already has there.
 
 ### New assistant home
 
@@ -1129,7 +1222,11 @@ return `[${snap.ref} at ${snap.commit.slice(0, 10)}, ${age}${stale}. Repository 
 [`src/main/codex/questions.ts`](src/main/codex/questions.ts)
 
 ~~~~ts
-export const inputInstructions = "For required input call nimis_input.ask and wait for answers. If unavailable, use blocking request_user_input. Async questions are optional only. Acceptance, dismissal and silence are not answers. If neither blocking tool works, ask in your final reply and stop dependent work until the user answers.";
+const NATIVE = "If unavailable, use blocking request_user_input. Async questions are optional only. Acceptance, dismissal and silence are not answers. If neither blocking tool works, ask in your final reply and stop dependent work until the user answers.";
+const STOP = `For required input call nimis_input.ask and wait for answers. ${NATIVE}`;
+/** Without this, Codex takes any required input to the native tool, whatever it was told about the dashboard. */
+const DASHBOARD = `nimis_input.ask is the native question. Call it only in Plan mode or when ask_user tells you to, and wait for answers. ${NATIVE} Other questions go to ask_user.`;
+const TOOL = "Native questions, which stop the thread until the user answers. Your instructions say when to use them.";
 ~~~~
 
 ### Codex denial with a reason
@@ -1753,7 +1850,7 @@ Edit project Beads by full ID. Claim starts work and links atomically. id waits 
 
 ### change_settings
 
-Show Nimis settings, or change them when the user asked (userRequested): attention mode, phone quiet hours, wake alarms, auto-settle and hiding from other computers (the default or a thread's), conflict resolution (the default or a PR's), a project's Beads access and which providers are on. Call with no changes to read them. The usage stop and relaunch policy stay in Settings.
+Show Nimis settings, or change them when the user asked (userRequested): attention mode, phone quiet hours, wake alarms, auto-settle and hiding from other computers (the default or a thread's), conflict resolution (the default or a PR's), how agents ask the user things (the defaults or a thread's), a project's Beads access and which providers are on. Call with no changes to read them. The usage stop and relaunch policy stay in Settings.
 
 - `attentionMode` — Attention mode: focus holds routine updates that would alert, for one catch-up.
 - `quietHours` — Phone quiet hours. Omitted fields keep their values.
@@ -1763,12 +1860,15 @@ Show Nimis settings, or change them when the user asked (userRequested): attenti
 - `autoSettleMerged` — The default: settle a thread once every PR it implements is merged or closed.
 - `hideThreadsByDefault` — The default: hide threads from the user's other computers (paired desktops). Their phone still sees them.
 - `resolveConflicts` — The default: resolve merge conflicts on implemented PRs automatically.
+- `agentQuestions` — How the assistant, and threads agents or schedules start, ask the user things: ask stops the thread until the user answers, dashboard asks there and carries on, decide also makes cheap choices for now.
+- `ownQuestions` — The same for threads the user starts.
 - `providers` — Turn providers on or off. At least one stays on. Running threads keep their provider.
 - `projectId` — The project for beads, by id or name from list_projects.
 - `beads` — The project's Beads access for agents.
-- `threadId` — The thread for autoSettle, hideFromComputers or pr.
+- `threadId` — The thread for autoSettle, hideFromComputers, questions or pr.
 - `autoSettle` — This thread's auto-settle, overriding the default.
 - `hideFromComputers` — Hide this thread from the user's other computers (true) or show it there (false), overriding the default. Threads a hidden thread starts begin hidden too.
+- `questions` — How this thread asks, overriding the setting. default follows it again.
 - `pr` — A PR the thread implements, as owner/repo#number, for prConflicts.
 - `prConflicts` — Pause (false) or resume (true) resolving this PR's merge conflicts; resuming also clears a block. Only applies while resolveConflicts is on.
 - `userRequested` — When the user asked for this. Required to change anything.
@@ -2292,7 +2392,7 @@ Request a stop for your own top-level background command or Claude agent, or ano
 
 ### suggest_work
 
-Suggest work the user can start from their dashboard with one tap. Only for something you came across that's worth doing and isn't part of your task. Don't repeat what they turned down. Up to 5 show at once. The same title and project replaces yours.
+Suggest work the user can start from their dashboard with one tap. Only for something you came across that's worth doing and isn't part of your task. Don't repeat what they turned down. Up to 5 show at once. The same title and project replaces yours, and close_item withdraws it.
 
 - `project` — The project's id or name, from list_projects.
 - `title` — The work as the user would ask for it, like "Let guests change a booking's dates themselves".

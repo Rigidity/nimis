@@ -56,6 +56,7 @@ import { EffortSelect, ModelSelect, PermissionSelect, SettingRow, SettingWarning
 import { StorageSettings } from "./Storage";
 import { DesktopSettings, type DesktopPoll } from "./Desktops";
 import { OptionSelect, withCurrent } from "./OptionSelect";
+import { QuestionSettings } from "./QuestionMode";
 import { useBackendState } from "./state";
 import { useNarrow } from "./narrow";
 import { AppearanceSettings } from "./AppearanceSettings";
@@ -101,7 +102,7 @@ export function LengthsDialog({ settings, syncSettings, close }: { settings: Set
 
 /** The parts of the Settings page, in the order its side menu lists them. */
 const SETTINGS_SECTIONS = [
-  { id: "general", label: "General", icon: SlidersHorizontal, description: "Providers, new threads, apps, startup, names and folders." },
+  { id: "general", label: "General", icon: SlidersHorizontal, description: "Providers, new threads, questions, apps, startup, names and folders." },
   { id: "appearance", label: "Appearance", icon: Palette, description: "Themes, tool calls, progress messages and web images." },
   { id: "notifications", label: "Notifications", icon: Bell, description: "Desktop alerts, phone notifications, quiet hours and alarms." },
   { id: "assistant", label: "Assistant", icon: Sparkles, description: "Preferences, memory, updates and handoffs." },
@@ -303,6 +304,8 @@ export function SettingsView({
                 <PermissionSelect provider={draft.providers.length === 1 ? draft.providers[0] : undefined} value={draft.defaultPermissionMode} onChange={(v) => set("defaultPermissionMode", v)} />
               </SettingRow>
             </Card>
+            <Heading>Questions</Heading>
+            <QuestionSettings value={draft.questionModes} onChange={(v) => set("questionModes", v)} />
             <Heading>Apps and startup</Heading>
             <Card className="gap-0 py-0">
               <OpenAppSetting target="editor" draft={draft} set={set} />

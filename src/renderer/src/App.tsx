@@ -63,6 +63,8 @@ import { PairedConversation, RunOn, sharedProject, type PeerView } from "./Paire
 import { LimitedThread, MacStatus, peerRoute, useDesktops } from "./Desktops";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { SIDEBAR_ID, sidebarShortcutApplies, SidebarToggle, useSidebarHidden } from "./SidebarToggle";
+import { DEFAULT_QUESTION_MODES } from "@shared/dashboard";
+import { QuestionDefaults } from "./QuestionMode";
 import { dropPlace, EditLengths, HideDefault, MacRows, RenameOpenThreadsButton } from "./Sidebar";
 import { OptionSelect } from "./OptionSelect";
 import { ProjectThreadDefaults } from "./ProjectThreadDefaults";
@@ -401,6 +403,7 @@ export function App() {
     <div className="flex h-full">
       <EditLengths.Provider value={editLengths}>
       <HideDefault.Provider value={settings?.hideFromComputers ?? false}>
+      <QuestionDefaults.Provider value={settings?.questionModes ?? DEFAULT_QUESTION_MODES}>
       {editingLengths && settings && <LengthsDialog settings={settings} syncSettings={syncSettings} close={() => setEditingLengths(false)} />}
       <Profiler id="sidebar" onRender={onProfilerRender}>
       <aside
@@ -763,6 +766,7 @@ export function App() {
       />
       </Profiler>
       </CodexModels.Provider>
+      </QuestionDefaults.Provider>
       </HideDefault.Provider>
       </EditLengths.Provider>
     </div>

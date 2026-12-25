@@ -15,10 +15,10 @@ import { CodexTitler } from "./codex/titler";
 import { readCodexUsage } from "./codex/usageReader";
 import type { Transcript } from "./resume";
 import type { SideAsker } from "./sideChat";
-import type { AgentRunner, PlanUsageReport, RunnerHooks } from "./runner";
+import type { AgentRunner, PlanUsageReport, RunnerHooks, SessionThread } from "./runner";
 import type { TitleContext, TitleReply, Titler } from "./titler";
 
-export function createRunner(thread: Thread, hooks: RunnerHooks): AgentRunner {
+export function createRunner(thread: SessionThread, hooks: RunnerHooks): AgentRunner {
   switch (thread.provider) {
     case "claude":
       return new ClaudeRunner(thread, hooks);

@@ -33,6 +33,8 @@ export interface DashboardHost {
   now(): number;
   update(id: string, patch: Partial<Thread>): void;
   emit(event: BackendEvent): void;
+  /** Whether a thread on a linked computer leads this one. */
+  ledElsewhere(id: string): boolean;
   /** Why the thread can't be sent anything, now or once it's free, or null. */
   unreachable(id: string): string | null;
   /** The message with answers that waits in the thread's queue, untouched, if there is one. */
@@ -167,8 +169,14 @@ export class Dashboard {
     return open;
   }
 
+  /** Throws if the thread can't ask that way. */
+  checkMode(threadId: string, mode: QuestionMode | null): void {
+    if (mode !== "ask" && this.host.ledElsewhere(threadId)) throw new Error("A thread on a linked computer leads this one, so it always stops and asks. Its questions only get there that way.");
+  }
+
   setMode(threadId: string, mode: QuestionMode | null): void {
     if (mode !== null && !QUESTION_MODES.includes(mode)) throw new Error("Choose how the thread asks questions.");
+    this.checkMode(threadId, mode);
     const thread = this.host.thread(threadId);
     if ((thread.questionMode ?? null) !== mode) this.host.update(threadId, { questionMode: mode, updatedAt: thread.updatedAt });
   }

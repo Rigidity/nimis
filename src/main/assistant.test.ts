@@ -8,7 +8,8 @@ import { speakableText } from "@shared/speakable";
 import { replyHeadline } from "@shared/headline";
 import { replyText } from "@shared/types";
 import { ASSISTANT_BRIEFING, ASSISTANT_INSTRUCTIONS, FIRST_BRIEFING, GLASSES_PUSH_TITLE, glassesReply, refreshBriefing } from "./assistant";
-import { ASSISTANT_RESULTS, DASHBOARD_NOTES, sessionPrompt, QUESTION_INSTRUCTIONS } from "./runner";
+import { questionGuidance } from "@shared/questionGuidance";
+import { ASSISTANT_DASHBOARD, DASHBOARD_NOTES, sessionPrompt } from "./runner";
 import { nimisMcp } from "./mcp";
 import { ASSISTANT_MESSAGES_ONLY } from "./mcpInspection";
 
@@ -278,7 +279,7 @@ describe("the assistant", () => {
     expect(t.backend.getAssistantPreferences().items).toEqual([]);
     t.backend.sendMessage(blank.id, "plan the garden");
     await waitFor(() => t.results(blank.id).length === 1 && t.idle(blank.id), "first message");
-    expect(sessionPrompt(t.runnerThreads.at(-1)!).trim()).toBe(`${QUESTION_INSTRUCTIONS}\n\n${DASHBOARD_NOTES}\n\n${ASSISTANT_RESULTS}`);
+    expect(sessionPrompt(t.runnerThreads.at(-1)!).trim()).toBe(`${questionGuidance("decide", true)}\n\n${DASHBOARD_NOTES}\n\n${ASSISTANT_DASHBOARD}`);
     const view = await t.call(first.id, "get_thread", { threadId: blank.id });
     expect(JSON.parse(view.text).recentMessages[0]).toMatchObject({ from: "unattributed", text: "plan the garden" });
     t.store.appendEvent(blank.id, { kind: "reply", blocks: [{ type: "text", text: "Garden report. ".repeat(700) }] });
@@ -318,7 +319,7 @@ describe("the assistant", () => {
     expect(next.results(blank.id)).toHaveLength(4);
     await next.backend.startNewSession(blank.id, undefined, "");
     await waitFor(() => next.results(blank.id).length === 6, "restore blank");
-    expect(sessionPrompt(next.runnerThreads.at(-1)!).trim()).toBe(`${QUESTION_INSTRUCTIONS}\n\n${DASHBOARD_NOTES}\n\n${ASSISTANT_RESULTS}`);
+    expect(sessionPrompt(next.runnerThreads.at(-1)!).trim()).toBe(`${questionGuidance("decide", true)}\n\n${DASHBOARD_NOTES}\n\n${ASSISTANT_DASHBOARD}`);
     await next.backend.shutdown();
   });
 

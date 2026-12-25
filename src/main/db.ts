@@ -1084,6 +1084,13 @@ export const MIGRATIONS = [
   DASHBOARD_TABLES,
   // An answer quoted from chat that the user says they didn't give (1), or whose quote a rollback undid (2).
   `ALTER TABLE dashboard_answers ADD COLUMN taken_back INTEGER NOT NULL DEFAULT 0;`,
+  // The last note about the question setting in a thread's history (see Store.questionNote). A question from
+  // a thread led from a linked computer only gets there if it stops and asks.
+  `ALTER TABLE threads ADD COLUMN question_note TEXT;
+   UPDATE threads SET question_mode = 'ask' WHERE id IN (SELECT substr(key, 12) FROM settings WHERE key GLOB 'pairedLead:*'
+     UNION SELECT CASE WHEN r.type = 'object' THEN json_extract(r.value, '$.thread') END FROM settings s,
+       json_each(CASE WHEN json_valid(s.value) THEN s.value ELSE '{}' END, '$.receipts') r
+       WHERE s.key = 'pairedDesktops.v1');`,
 ];
 
 /**
@@ -2164,7 +2171,10 @@ export class Store {
   }
 
   /** Adds the thread above its project's other threads, not settled. Returns it as stored. */
-  insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked" | "snoozedUntil" | "links" | "attentionAt" | "forkedFrom" | "parentId" | "autoSettle" | "hideFromComputers" | "assistant" | "headline"> & {
+  insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked" | "snoozedUntil" | "links" | "attentionAt" | "forkedFrom" | "parentId" | "autoSettle" | "hideFromComputers" | "questionMode" | "startedByAgent" | "assistant" | "headline"> & {
+    /** Also true for any thread with a parent, and an assistant. */
+    startedByAgent?: boolean;
+    questionMode?: QuestionMode | null;
     hideFromComputers?: boolean | null;
     forkedFrom?: ForkOrigin | null;
     parentId?: string | null;
@@ -2195,6 +2205,8 @@ export class Store {
         t.id, t.projectId, t.title, t.titleSource, t.titledAtTurn, t.status, t.workspace, t.cwd, t.worktreePath, t.branch, t.sessionId, t.model,
         t.permissionMode, t.effort, t.costUsd, t.error, ...fork.params, ...parent.params, ...provider.params, t.projectId, t.createdAt, t.updatedAt,
       );
+    if (t.questionMode) this.db.prepare("UPDATE threads SET question_mode = ? WHERE id = ?").run(t.questionMode, t.id);
+    if (t.startedByAgent) this.db.prepare("UPDATE threads SET started_by_agent = 1 WHERE id = ?").run(t.id);
     this.hiddenIds = undefined;
     return this.getThread(t.id)!;
   }
@@ -2420,6 +2432,7 @@ export class Store {
         provider = ?2, model = ?3, session_id = ?4, cost_usd = 0, assistant_continuity = ?5, switched_from = NULL, session_instructions = NULL, headline = NULL,
         codex_tools = ?6, updated_at = ?7 WHERE id = ?8`)
         .run(event.seq, to.provider, to.model, to.sessionId, JSON.stringify({ seq: event.seq, summary: to.note, pending: true }), this.copiedCodexTools(id, to.from, to.sessionId), Date.now(), id);
+      this.forgetQuestionNote(id);
       this.db.exec("COMMIT");
       this.invalidateProposals(id);
       return event;
@@ -2449,6 +2462,7 @@ export class Store {
       if (!changes || !was || !now) throw new Error("The thread changed meanwhile.");
       const event = this.appendEvent(id, { kind: "rolled-back", to: seq - 1, prompt: null, undo: true,
         ...(was.provider !== now.provider && { from: { provider: was.provider, model: was.model }, provider: now.provider, model: now.model }) });
+      this.forgetQuestionNote(id);
       this.db.exec("COMMIT");
       this.invalidateProposals(id);
       return event;
@@ -2495,6 +2509,20 @@ export class Store {
   sessionInstructions(id: string): string | null {
     const row = this.db.prepare("SELECT session_instructions FROM threads WHERE id = ?").get(id) as { session_instructions: string | null } | undefined;
     return row?.session_instructions ?? null;
+  }
+
+  /** The step in the last note about the question setting its history has, "unknown" if that's unclear, or null without one. */
+  questionNote(id: string): QuestionMode | "unknown" | null {
+    return (this.db.prepare("SELECT question_note FROM threads WHERE id = ?").get(id)?.question_note as QuestionMode | "unknown" | null | undefined) ?? null;
+  }
+
+  setQuestionNote(id: string, step: QuestionMode | "unknown"): void {
+    this.db.prepare("UPDATE threads SET question_note = ? WHERE id = ?").run(step, id);
+  }
+
+  /** Its history changed, so it may have lost the last note about the setting, or have an older one. */
+  forgetQuestionNote(id: string): void {
+    this.db.prepare("UPDATE threads SET question_note = 'unknown' WHERE id = ? AND question_note IS NOT NULL").run(id);
   }
 
   codexTools(id: string): CodexTools | null {
@@ -2622,13 +2650,12 @@ export class Store {
       this.db.prepare("UPDATE projects SET path = ?, name = ? WHERE id = ? AND assistant = 1").run(folder, thread.title, thread.projectId);
       if (!reset) this.setSetting(this.assistantKey("assistantDisabled", thread.projectId), false);
       const now = Date.now();
-      let next = reset ? this.insertThread({
+      const next = reset ? this.insertThread({
         ...thread, id: randomUUID(), cwd: folder, sessionId: null, title: thread.title, titleSource: "user",
         status: "idle", error: null, costUsd: 0, createdAt: now, updatedAt: now,
       }) : undefined;
       if (next) {
         this.dashboard.moveThread(thread.id, next.id);
-        if (thread.questionMode) next = this.updateThread(next.id, { questionMode: thread.questionMode });
       }
       this.db.exec("COMMIT");
       return next;

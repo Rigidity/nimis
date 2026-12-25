@@ -41,6 +41,7 @@ import { indicatorLabel, ThreadStatusIcon, threadIndicator } from "./ThreadStatu
 import { type DropPlace, moveId } from "./reorder";
 import { type OpenApps } from "@shared/openIn";
 import { OpenInMenuItems } from "./OpenIn";
+import { QuestionSubmenu } from "./QuestionMode";
 import { SettleChildrenDialog } from "./ThreadRefs";
 import { ancestorIds, descendants, projectLabels, recentActivity, rollUp, type ThreadNode, unsettledDescendants } from "./threadTree";
 import { IconButton } from "./FormParts";
@@ -557,6 +558,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
               {!actions.linked && <HideMenuItem thread={t} />}
             </>
           )}
+          {!actions.linked && <QuestionSubmenu thread={t} />}
           {!actions.linked && <OpenInMenuItems threadId={t.id} apps={openApps} />}
         </>
       }
@@ -639,6 +641,7 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
             <AutoSettleMenuItem actions={actions} thread={t} fallback={autoSettle} />
             {!actions.linked && <HideMenuItem thread={t} />}
           </>}
+          {!actions.linked && <QuestionSubmenu thread={t} />}
           {!actions.linked && <OpenInMenuItems threadId={t.id} apps={openApps} />}
         </>
       }

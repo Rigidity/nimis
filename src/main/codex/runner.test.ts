@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { NO_PROJECT } from "@shared/types";
 import { ASSISTANT_INSTRUCTIONS } from "../assistant";
 import { inputInstructions } from "./questions";
-import { ASSISTANT_RESULTS, DASHBOARD_NOTES, QUESTION_INSTRUCTIONS } from "../runner";
+import { questionGuidance } from "@shared/questionGuidance";
 import { HISTORY_RULE } from "../rotation";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -11,7 +11,7 @@ import type { Thread } from "@shared/types";
 import { buildItems, toolCallState } from "../../renderer/src/timelineItems";
 import { FakeRunner } from "../../sandbox/fakeRunner";
 import { nimisMcp, type NimisMcp } from "../mcp";
-import type { AgentEvent, AgentTool, ApprovalDecision, RunnerHooks } from "../runner";
+import { type AgentEvent, type AgentTool, type ApprovalDecision, ASSISTANT_DASHBOARD, DASHBOARD_NOTES, type RunnerHooks, type SessionThread } from "../runner";
 import { FakeCodexServer } from "./fakeServer";
 import { codexInput } from "./events";
 import { CodexRunner, forkCodexSession, NAMESPACE_DESCRIPTION_LIMIT, codexPolicy, dynamicTools, gitDirs, readCodexTranscript } from "./runner";
@@ -61,7 +61,7 @@ function tool(name: string, extras: Partial<AgentTool> = {}): AgentTool {
 
 function setup(
   options: {
-    thread?: Partial<Thread> & { assistantInstructions?: string };
+    thread?: Partial<SessionThread>;
     linked?: RunnerHooks["linked"];
     nimis?: NimisMcp;
     approve?: (name: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<ApprovalDecision>;
@@ -843,7 +843,7 @@ describe("CodexRunner", () => {
     const { server } = setup({ thread: { assistant: true } });
     await tick();
     const instructions = server.last("thread/start")!.developerInstructions;
-    expect(instructions).toBe(`Use nimis's tools.\n\n${QUESTION_INSTRUCTIONS}\n\n${DASHBOARD_NOTES}\n\n${ASSISTANT_INSTRUCTIONS}\n\n${ASSISTANT_RESULTS}\n\n${inputInstructions}`);
+    expect(instructions).toBe(`Use nimis's tools.\n\n${questionGuidance("ask", true)}\n\n${DASHBOARD_NOTES}\n\n${ASSISTANT_INSTRUCTIONS}\n\n${ASSISTANT_DASHBOARD}\n\n${inputInstructions()}`);
     expect(instructions).not.toContain("**Your choice:**");
   });
 
@@ -854,6 +854,25 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
+  it("keeps Codex's native questions for Plan mode when the thread asks on the dashboard", async () => {
+    const tools: unknown[] = [];
+    for (const questions of ["dashboard", "decide", "ask"] as const) {
+      const { server, runner } = setup({ thread: { questionStep: questions } });
+      await tick();
+      const { developerInstructions, dynamicTools } = server.last("thread/start") as { developerInstructions: string; dynamicTools: unknown };
+      expect(developerInstructions).toContain(questionGuidance(questions, false));
+      // It comes last, so it can't tell Codex to ask natively for everything.
+      expect(developerInstructions.endsWith(inputInstructions(questions))).toBe(true);
+      if (questions === "ask") expect(developerInstructions).toContain("For required input call nimis_input.ask");
+      else expect(developerInstructions).not.toContain("For required input");
+      tools.push(dynamicTools);
+      await runner.stop();
+    }
+    // Other tools would make a running session start over.
+    expect(tools[1]).toEqual(tools[0]);
+    expect(tools[2]).toEqual(tools[0]);
+  });
+
   it("starts a Codex thread with nimis's tools and the thread's model, and records its id", async () => {
     const { server, records, runner, events } = setup();
     await tick();
@@ -861,7 +880,7 @@ describe("CodexRunner", () => {
     expect(server.notifications).toEqual(["initialized"]);
     const start = server.last("thread/start")!;
     expect(start).toMatchObject({ cwd: "/work/tree", model: "gpt-6.3-astra", approvalPolicy: "on-request", sandbox: "workspace-write" });
-    expect(start.developerInstructions).toBe(`Use nimis's tools.\n\n${QUESTION_INSTRUCTIONS}\n\n${DASHBOARD_NOTES}\n\n${inputInstructions}`);
+    expect(start.developerInstructions).toBe(`Use nimis's tools.\n\n${questionGuidance("ask", false)}\n\n${DASHBOARD_NOTES}\n\n${inputInstructions()}`);
     expect(start.developerInstructions).not.toContain(ASSISTANT_INSTRUCTIONS);
     expect(start.developerInstructions).not.toContain("**Your choice:**");
     expect(start.config).toEqual({ "features.default_mode_request_user_input": true });
@@ -948,7 +967,7 @@ describe("CodexRunner", () => {
       expect(firstInput(ordinary.server)).toContain("stop dependent work");
       expect(ordinary.server.last("thread/resume")?.config).toEqual({ "features.default_mode_request_user_input": true });
       expect(firstInput(ordinary.server)).not.toContain("**Your choice:**");
-      expect(ordinary.server.last("turn/start")!.input).toMatchObject([{ text: expect.stringContaining(QUESTION_INSTRUCTIONS) }, { text: "hi" }]);
+      expect(ordinary.server.last("turn/start")!.input).toMatchObject([{ text: expect.stringContaining(questionGuidance("ask", false)) }, { text: "hi" }]);
       expect(plain.recorded).toHaveLength(1);
       await ordinary.runner.stop();
 
@@ -2278,7 +2297,9 @@ describe("a Codex thread in the backend", () => {
     }));
     for (const { name, description } of namespaces) {
       expect(description.length, name).toBeLessThanOrEqual(1024);
-      expect(start.developerInstructions).toContain(description);
+      // The question tool's says less, since its rules follow the thread's setting.
+      if (name === "nimis_input") expect(description).toMatch(/stop the thread until the user answers/);
+      else expect(start.developerInstructions).toContain(description);
     }
     t.backend.shutdown();
   });

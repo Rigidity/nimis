@@ -203,6 +203,7 @@ Several full builds or test runs at once can slow the computer down. Turn on **S
 - attention mode, phone quiet hours and wake-up alarms
 - auto-settle and [hiding from other computers](linked-devices.md#hide-threads-from-other-computers), as the default or for one thread
 - conflict resolution, as the default or for one PR
+- how agents [ask you things](dashboard.md#how-agents-ask-you-things), as the defaults or for one thread
 - a project's Beads access
 - which providers are on (at least one stays on)
 
@@ -226,7 +227,7 @@ Agents can ask you something without stopping. `ask_user` puts a question on you
 
 With `decidedForNow`, an agent records a choice it made itself and carries on with it, saying what changing it costs now and later. You can keep it, or change it and have the work redone.
 
-Threads you start yourself stop and ask as usual, unless you tell the agent to put something on the dashboard. Your assistant, and threads that agents start, use the dashboard.
+Whether an agent stops, asks here or decides cheap things itself is [your choice](dashboard.md#how-agents-ask-you-things). By default, threads you start stop and ask, and your assistant and threads that agents start use the dashboard. You can also tell an agent to put something there.
 
 - **Your answer reaches the agent as a message**, with your words marked as yours. If the agent is working, it gets it during the turn when its provider allows, or next in its queue. If its thread is gone, the thread that coordinates it gets the answer. If there's none, you can start a new thread with it.
 - **An answer isn't permission.** It approves no tool or permission request, and lifts no pause, usage limit or snooze on other work.

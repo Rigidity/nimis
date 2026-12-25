@@ -338,10 +338,14 @@ describe("how a thread asks", () => {
     for (const [id, parent] of [["mine", null], ["lead", null], ["worker", "mine"], ["orphan", "lead"]] as const) old.insertThread(row(id, parent));
     old.insertThread({ ...(row("home", null) as object), assistant: true } as never);
     old.deleteThread("lead");
+    old.setSetting("pairedLead:orphan", { device: "other", owner: "lead" });
+    old.insertThread(row("assigned", null));
+    old.setSetting("pairedDesktops.v1", { receipts: { one: { thread: "assigned" } } });
     old["db"].close();
     const store = new Store(file);
     expect(["mine", "worker", "orphan", "home"].map((id) => store.getThread(id)!.startedByAgent)).toEqual([false, true, true, true]);
-    expect(store.getThread("mine")!.questionMode).toBeNull();
+    // Only a native question gets from one led on a linked computer to its lead.
+    expect(["mine", "orphan", "assigned"].map((id) => store.getThread(id)!.questionMode)).toEqual([null, "ask", "ask"]);
     expect(store.dashboard.open()).toEqual([]);
   });
 });
