@@ -143,6 +143,7 @@ export const processName = (row: ProcessRow) => row.command.split("/").at(-1)!;
 const AGENT = /^(claude|codex)/;
 /** Tools that leave a server running for every thread to use. A command that starts one is its parent only for a moment. */
 const LEAVES_SERVER = /^(sccache|watchman)$/;
+export const sharedServer = (row: ProcessRow) => LEAVES_SERVER.test(processName(row));
 
 /** A snapshot of the process table, indexed to find what a session process runs. */
 export class ProcessIndex {
@@ -175,10 +176,10 @@ export class ProcessIndex {
    * - Either way, those of its commands' processes that are held (see SessionRecord.held).
    * Never this process, its ancestors, or anything found only through them.
    */
-  processesOf(record: SessionRecord): ProcessRow[] {
+  processesOf(record: SessionRecord, skip?: (row: ProcessRow) => boolean): ProcessRow[] {
     if (this.protectedPids.has(record.pid)) return [];
     const starts = this.running(record) ? [record] : this.byPid.has(record.pid) ? [] : (record.left ?? []);
-    return this.startedFrom(this.rowsOf([...starts, ...(record.held ?? [])]), new Map());
+    return this.startedFrom(this.rowsOf([...starts, ...(record.held ?? [])]), new Map(), skip);
   }
 
   /** The processes still running, as they are now. */
@@ -205,7 +206,7 @@ export class ProcessIndex {
     }
     roots.push(...this.rowsOf([...(agents.length ? [] : (record.left ?? [])), ...(record.held ?? [])]));
     // The server has left the command's group; the client that started it, which can run compilers of its own, hasn't.
-    return roots.map((root) => this.startedFrom([root], found, (row) => row.pgid !== root.pgid && LEAVES_SERVER.test(processName(row)))).filter((rows) => rows.length);
+    return roots.map((root) => this.startedFrom([root], found, (row) => row.pgid !== root.pgid && sharedServer(row))).filter((rows) => rows.length);
   }
 
   /** The given processes, their descendants and the groups they lead, except what's in `found` already, which they're added to. */
@@ -467,6 +468,11 @@ export class SessionProcesses {
       if (pids.length) byThread.set(record.threadId, [...(byThread.get(record.threadId) ?? []), ...pids]);
     }
     return byThread;
+  }
+
+  /** Roots for the on-demand load display, excluding other launches and their leftovers. */
+  monitoredSessions(): SessionRecord[] {
+    return [...this.live.values()];
   }
 
   /** The commands each thread's sessions run now. Without a look at the process table while no session is recorded. */

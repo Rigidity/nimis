@@ -4,6 +4,16 @@ The dashboard is the page Nimis opens on, on a Mac, on Linux and on a paired pho
 
 To get back to it from anywhere, use the **Dashboard** button in the top bar, the first row of the sidebar, ⌘D (Ctrl+D on Linux) or **Dashboard** in the command palette. On a phone, the back button of a thread you opened from the dashboard returns to it. Reloading a window that has a thread open stays on that thread.
 
+## Computer load
+
+Each computer has a row showing CPU use, RAM use and free space on the drive that holds the configured worktrees folder. When you start a thread, **Run on** also shows CPU and RAM beside each destination.
+
+Open a row for used and total RAM, free and total drive space, and disk read and write speeds where available. CPU and RAM include every app. Disk activity covers the computer's drives together, even when a project lives elsewhere. Readings refresh about every five seconds while the page is visible. Capacity refreshes about every 30 seconds. Rates need two readings. A dash means there isn't a reading yet or the system couldn't provide one.
+
+The open row also lists up to five busy visible threads and threads waiting for build slots. Tap a thread to open it. CPU estimates use the share of all processors taken by tracked session processes and their children, with RAM estimated from resident memory. Short-lived processes can be missed and processes can share memory. These estimates don't control when builds run.
+
+A paired phone sees the same threads as the computer it connects to. For a linked computer, both desktop and phone see only threads that computer shares. Hidden work still contributes to whole-computer totals. Older versions and offline computers show a status until readings are available.
+
 ## What it lists
 
 | Part | What's in it |
@@ -80,4 +90,4 @@ If you use [phone notifications](github.md#attention-modes) with quiet hours, on
 
 Agents' questions, notes, results and suggestions stay on the computer their thread runs on. How agents ask is set separately on each computer.
 
-The dashboard lists only the computer you're using, or the one your phone is paired with. Under the title is how many threads on [linked computers](linked-devices.md) need you, unread ones included. The sidebar lists them.
+Outside the computer rows, the dashboard lists only the computer you're using, or the one your phone is paired with. Under the title is how many threads on [linked computers](linked-devices.md) need you, unread ones included. The sidebar lists them.

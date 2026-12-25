@@ -42,6 +42,7 @@ import { defaultAssistantHome } from "./assistantHome";
 import { ActivitySummary } from "./ActivitySummary";
 import { afterDeletion, reopened, START } from "./startView";
 import { DashboardButton, DashboardRow } from "./dashboard/DashboardButton";
+import { Computers } from "./dashboard/Computers";
 import { DashboardPage } from "./dashboard/DashboardPage";
 import { needsYou } from "./dashboard/model";
 import { cardsNeeded, nothingOpen, useDashboardItems, useSavedFailure } from "./dashboardItems";
@@ -394,6 +395,15 @@ export function App() {
   const setSleep = sleepSetter(syncSettings);
   /** What waits on linked computers, which the dashboard only counts. */
   const linkedCount = linkedNeeds(macs, pair.limited, (trustId, id) => focused && view.kind === "peer" && view.trustId === trustId && !view.create && view.id === id);
+  const computers = <Computers computers={macs.map(({ id, name, remote }) => {
+    const basic = pair.limited[id];
+    return {
+      id, name: !remote && remoteApp ? "Paired computer" : name, remote,
+      failed: !!remote && !!pair.error,
+      threads: remote ? remote.directory?.threads ?? (basic?.stale ? undefined : basic?.view?.threads) : threads,
+      open: remote ? thread => setView({ kind: "peer", trustId: id, id: thread, from: "dashboard" }) : openFromDashboard,
+    };
+  })} />;
   const activitySummary = <ActivitySummary threads={threads} projects={allProjects} tasks={tasks} onOpen={(threadId) => setView({ kind: "thread", threadId })} />;
   const topStrip = (
     <>
@@ -571,7 +581,7 @@ export function App() {
           </div>
         )}
         {onDashboard && (
-          <DashboardPage projects={allProjects} threads={threads} waiting={waiting} saved={saved} tasks={tasks} settings={settings} setSleep={setSleep} loadRemoteImages={loadRemoteImages}
+          <DashboardPage computers={computers} projects={allProjects} threads={threads} waiting={waiting} saved={saved} tasks={tasks} settings={settings} setSleep={setSleep} loadRemoteImages={loadRemoteImages}
             loaded={loaded} failure={listsFailure} visit={view.kind === "dashboard" ? view.visit : undefined} linked={peers.length ? linkedCount : null} onOpen={openFromDashboard} />
         )}
         {atDashboard && reopen && listsFailure && <div className="m-auto p-5 text-sm">{listsFailure}</div>}
@@ -581,14 +591,17 @@ export function App() {
           </div>
         )}
         {welcome && (
-          <div className="page-card m-auto flex flex-col items-center gap-1.5 p-6 text-center">
-            <Logo className="-mt-3 mb-0.5 size-16" />
-            <h1 className="text-lg font-semibold tracking-tight">Pick up a thread</h1>
-            <p className="mb-3 max-w-85 text-muted-foreground">{sidebarHidden.hidden ? "Show the sidebar to choose a thread, or start a new one." : "Choose a thread in the sidebar or start a new one."}</p>
-            {projects[0].id !== NO_PROJECT && (
-              <Button onClick={() => newHere(projects[0].id)}><Plus /> New thread in {projects[0].name}</Button>
-            )}
-            <Button variant="outline" onClick={() => newThread(NO_PROJECT)}><Plus /> New thread without a project</Button>
+          <div className="mx-auto flex w-full max-w-190 flex-1 flex-col gap-7 overflow-y-auto px-6 pt-13 pb-10 max-md:px-4 max-md:pt-4">
+            {computers}
+            <div className="page-card m-auto flex flex-col items-center gap-1.5 p-6 text-center">
+              <Logo className="-mt-3 mb-0.5 size-16" />
+              <h1 className="text-lg font-semibold tracking-tight">Pick up a thread</h1>
+              <p className="mb-3 max-w-85 text-muted-foreground">{sidebarHidden.hidden ? "Show the sidebar to choose a thread, or start a new one." : "Choose a thread in the sidebar or start a new one."}</p>
+              {projects[0].id !== NO_PROJECT && (
+                <Button onClick={() => newHere(projects[0].id)}><Plus /> New thread in {projects[0].name}</Button>
+              )}
+              <Button variant="outline" onClick={() => newThread(NO_PROJECT)}><Plus /> New thread without a project</Button>
+            </div>
           </div>
         )}
         {view.kind === "thread" && currentThread && (

@@ -75,7 +75,22 @@ export interface DesktopUpdate {
   expected?: string;
   failed?: string;
 }
+export const STATS_FEATURE = "stats/1";
+
+/** Percent of all processors, bytes and bytes per second. No process identifiers, paths or command lines. */
+export interface ComputerStats {
+  cpu: number | null;
+  ram: { used: number; total: number } | null;
+  disk: { free: number; total: number } | null;
+  details?: {
+    io: { read: number; write: number } | null;
+    busiest: { id: string; cpu: number | null; ram: number }[] | null;
+    waiting: string[];
+  };
+}
+
 export interface DesktopResponse {
+  stats?: ComputerStats;
   missingThread?: true;
   directory?: DesktopDirectory;
   conversation?: DesktopConversation;
@@ -98,6 +113,7 @@ export type DesktopAction =
   | { op: "revoke"; trustId: string }
   /** `have` lists the directoryKeys of the directories the asker holds, which come back without the directory. */
   | { op: "state"; have?: string[] }
+  | { op: "stats"; details: boolean; peer?: { device: string; trustId: string } }
   | { op: "view"; device: string; trustId: string }
   | { op: "endRolling"; id: string }
   | { op: "lan"; enabled: boolean; discovery: boolean; manual?: string }

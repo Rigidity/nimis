@@ -16,6 +16,7 @@ describe("phoneBack", () => {
 
   it("goes from a thread opened from the dashboard back to it, and from there to the sidebar", () => {
     expect(phoneBack({ kind: "thread", from: "dashboard" })).toEqual({ label: "Dashboard", to: "dashboard", swipe: true });
+    expect(phoneBack({ kind: "peer", from: "dashboard" })).toEqual({ label: "Dashboard", to: "dashboard", swipe: true });
     expect(phoneBack({ kind: "dashboard" })).toEqual({ label: "Threads", to: "sidebar", swipe: true });
   });
 

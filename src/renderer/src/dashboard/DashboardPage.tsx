@@ -22,6 +22,7 @@ import { useDashboardLive } from "./useDashboardLive";
 import { Waiting } from "./Waiting";
 
 export interface DashboardProps {
+  computers?: ReactNode;
   /** In the sidebar's order, the assistants' homes and "no project" included. */
   projects: readonly Project[];
   threads: readonly Thread[];
@@ -48,7 +49,7 @@ export interface DashboardProps {
  * The page to come back to: what waits for the user, what's ready to look at and, folded, the rest.
  * Each part is its own component, and shows nothing while it's empty.
  */
-export function DashboardPage({ projects, threads, waiting, saved, tasks, settings, setSleep, loadRemoteImages, loaded, failure, linked, visit, onOpen }: DashboardProps) {
+export function DashboardPage({ computers, projects, threads, waiting, saved, tasks, settings, setSleep, loadRemoteImages, loaded, failure, linked, visit, onOpen }: DashboardProps) {
   const { live, failed, retry } = useDashboardLive(useMemo(() => liveKey(threads), [threads]), loaded);
   const [reading, setReading] = useState<string | null>(null);
   const { cards, snapshot } = saved;
@@ -91,6 +92,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
           <p role="status" className="mt-1 text-muted-foreground">{!loaded && failure ? "" : !ready ? "Loading…" : !(unknown && nothing) && summary(counts, linked)}</p>
         </header>
         {settings && <SleepBanner settings={settings} setSleep={setSleep} />}
+        {computers}
         {!loaded && failure}
         {ready && (
           <>

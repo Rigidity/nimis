@@ -223,6 +223,7 @@ import { type SideAsker, type SideChatHost, SideChats } from "./sideChat";
 import { type UsageReader, UsageRefresher } from "./usageRefresh";
 import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProviders, isProviderId, modelFits, modelLabel, modelOptions, type ModelChoice, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import { DesktopView, othersWorking } from "./desktopView";
+import { ComputerMonitor } from "./computerStats";
 import { Desktops } from "./desktops";
 import type { WatchInputs } from "./pairedAgents";
 import type { RelaunchTarget, Relauncher } from "./relaunch";
@@ -1256,6 +1257,14 @@ export class Backend {
   readonly rollbacks: Rollbacks;
   readonly sideChats: SideChats;
   readonly buildOutput = new BuildOutput(this.buildOutputHost());
+  private readonly monitor = new ComputerMonitor(() => this.processes.monitoredSessions());
+
+  computerStats(details: boolean, linked: boolean) {
+    return this.monitor.sample(this.getSettings().worktreesDir, details,
+      id => this.store.hasThread(id) && !this.isLocalOnly(id) && (!linked || !this.desktopView.hidden(id)),
+      () => this.slots.waitingThreads());
+  }
+
   readonly space = new SpaceWatch({
     load: () => this.store.getValue("lowDiskSpace"),
     save: (state) => this.store.setSetting("lowDiskSpace", state),
