@@ -23,27 +23,6 @@ function setup() {
   return { alarm, panel, open, audio, play, prepare };
 }
 
-it("says the user is up when they stop an alarm, not for a test or when Nimis stops it", async () => {
-  const { alarm, open, audio, panel } = setup();
-  const acknowledged = vi.fn();
-  const heard = new WakeAlarm({ audio, open, acknowledged });
-  const stopLast = () => open.mock.lastCall![0]();
-  await heard.ring(request);
-  stopLast();
-  // The window closing after that is no second time.
-  stopLast();
-  expect(acknowledged).toHaveBeenCalledOnce();
-  void heard.test();
-  stopLast();
-  await heard.ring({ ...request, requestId: "quit" });
-  heard.stop();
-  stopLast();
-  expect(acknowledged).toHaveBeenCalledOnce();
-  expect(panel.close).toHaveBeenCalled();
-  await alarm.ring(request);
-  expect(stopLast).not.toThrow();
-});
-
 it("alternates notes with smooth edges, headroom and a 30 second ramp", () => {
   const samples = alarmTones();
   const beat = RATE * 0.36;

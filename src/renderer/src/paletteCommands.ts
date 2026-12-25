@@ -33,7 +33,6 @@ import {
   Shield,
   Sparkles,
   Square,
-  Sun,
   Undo2,
 } from "lucide-react";
 import {
@@ -325,7 +324,7 @@ function goToItems(input: PaletteInput): PaletteItem[] {
   }
   if (input.settings) {
     const asleep = input.settings.sleepingSince !== null;
-    items.push({ id: "sleep", label: asleep ? "I'm awake: turn off sleep mode" : "Turn on sleep mode", keywords: ["do not disturb", "dnd", "night", "bed", "quiet", "mute"], icon: asleep ? Sun : Moon, run: () => input.setSleep(!asleep) });
+    items.push({ id: "sleep", label: asleep ? "Turn off sleep mode" : "Turn on sleep mode", keywords: ["do not disturb", "dnd", "away", "out", "night", "bed", "quiet", "mute"], icon: Moon, run: () => input.setSleep(!asleep) });
   }
   items.push({ id: "settings", label: "Settings", keywords: ["preferences", "options"], icon: SettingsIcon, shortcut: "settings", focuses: true, run: input.openSettings });
   items.push({ id: "usage-history", label: "Usage history", keywords: ["cost", "spend", "limit", "plan"], icon: ChartColumn, focuses: true, run: input.openUsageHistory });

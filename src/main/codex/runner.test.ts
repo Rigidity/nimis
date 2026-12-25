@@ -1158,6 +1158,25 @@ describe("CodexRunner", () => {
     }
   });
 
+  it("says which asks in Auto are certainly to leave the sandbox, not one a rule of the user's may have caused", async () => {
+    const { server, runner, approvals } = setup({ thread: { permissionMode: "auto" } });
+    await tick();
+    const ask = (kind: string, details: object) => server.request(`item/${kind}/requestApproval`, { threadId: "codex-thread", itemId: "x", ...details }).answer;
+    await ask("commandExecution", { command: "ls", reason: "Leave the sandbox?" });
+    await ask("commandExecution", { command: "ls", proposedExecpolicyAmendment: null, networkApprovalContext: null });
+    await ask("commandExecution", { command: "ls", proposedExecpolicyAmendment: ["ls"] });
+    await ask("commandExecution", { command: "ls", networkApprovalContext: { host: "example.com", protocol: "https" } });
+    await ask("fileChange", {});
+    await ask("permissions", { permissions: {} });
+    const sandbox = ["Bash", "Bash", "ApplyPatch", "RequestPermissions"].map((name) => [name, "sandbox", true]);
+    expect(approvals.map((a) => [a.name, a.safety, a.userOnly])).toEqual([["Bash", null, true], ["Bash", null, true], ...sandbox]);
+    // Plan's are the user's.
+    await runner.setPermissionMode("plan");
+    await ask("fileChange", {});
+    expect(approvals.at(-1)).toMatchObject({ safety: null, userOnly: true });
+    await runner.stop();
+  });
+
   it("withdraws an approval Codex settled by itself, and those left open when the turn ends", async () => {
     const pending: AbortSignal[] = [];
     const { server, runner } = setup({

@@ -1,16 +1,12 @@
 import { EventEmitter } from "node:events";
 import { afterEach, expect, it, vi } from "vitest";
 
-const { execFile, scripts, windows } = vi.hoisted(() => ({ execFile: vi.fn(), scripts: [] as string[], windows: [] as EventEmitter[] }));
+const { execFile, scripts } = vi.hoisted(() => ({ execFile: vi.fn(), scripts: [] as string[] }));
 // Never the real players: these tests would sound an alarm.
 vi.mock("node:child_process", () => ({ execFile }));
 vi.mock("electron", () => ({
   dialog: { showErrorBox: vi.fn() },
   BrowserWindow: class extends EventEmitter {
-    constructor() {
-      super();
-      windows.push(this);
-    }
     webContents = Object.assign(new EventEmitter(), { executeJavaScript: vi.fn(async (script: string) => void scripts.push(script)) });
     loadURL = vi.fn(async () => {});
     setVisibleOnAllWorkspaces = vi.fn();
@@ -49,21 +45,6 @@ it.each([
   execFile.mockImplementation((_file: string, _args: string[], _options: object, done: Done) => done(null, { stdout: "" }));
   expect(await ring(platform)).toEqual({ canRing: true, result: "started", spoken });
   expect(execFile.mock.calls.slice(0, 2).map(([file]) => file)).toEqual(files);
-});
-
-it("hears once that the user closed the alarm, and not when Nimis stops it", async () => {
-  execFile.mockImplementation((_file: string, _args: string[], _options: object, done: Done) => done(null, { stdout: "" }));
-  const { createWakeAlarm } = await load("darwin");
-  const acknowledged = vi.fn();
-  const alarm = createWakeAlarm(vi.fn(), acknowledged);
-  const request = { thread: "Thread", message: "Message", spokenReason: "The build passed." as const };
-  await alarm.ring({ ...request, requestId: "quit" });
-  alarm.stop();
-  windows.at(-1)!.emit("closed");
-  expect(acknowledged).not.toHaveBeenCalled();
-  await alarm.ring({ ...request, requestId: "heard" });
-  windows.at(-1)!.emit("closed");
-  expect(acknowledged).toHaveBeenCalledOnce();
 });
 
 it("can't ring elsewhere", async () => {

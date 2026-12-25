@@ -75,7 +75,7 @@ describe("places to go", () => {
   it("turn sleep mode on, or off while it's on", () => {
     for (const sleepingSince of [null, 1]) {
       const i = input({ settings: { sleepingSince } as Settings });
-      expect(item(i, "sleep")?.label).toBe(sleepingSince ? "I'm awake: turn off sleep mode" : "Turn on sleep mode");
+      expect(item(i, "sleep")?.label).toBe(sleepingSince ? "Turn off sleep mode" : "Turn on sleep mode");
       item(i, "sleep")!.run?.();
       expect(i.setSleep).toHaveBeenCalledWith(!sleepingSince);
     }

@@ -22,6 +22,13 @@ import { CodexEvents, codexItemKey, codexInput, codexText, isObj, type Json, mcp
 import { CodexConnection, CodexRpcError, processTransport, type TransportFactory } from "./rpc";
 
 /**
+ * Whether a request in Auto is certainly to go beyond the sandbox. A command that matches one of the user's own Codex
+ * rules can ask too. Codex then proposes no rule that would allow it, so one without a proposal may be theirs.
+ */
+const leavesSandbox = (name: string, p: Json): boolean => name === "RequestPermissions" || name === "ApplyPatch"
+  || (name === "Bash" && (isObj(p.networkApprovalContext) || Array.isArray(p.proposedExecpolicyAmendment)));
+
+/**
  * How Codex is told to ask and sandbox in each of nimis's permission modes. `writableRoots` are the
  * folders its commands may write outside a read-only mode: the thread's folder, and the git folders it
  * commits to (see gitDirs).
@@ -749,11 +756,12 @@ export class CodexRunner implements AgentRunner {
     // Never forward its input using the previous assignment's authority.
     const reviewer = this.held && this.deferredTraffic.length ? undefined : this.events.reviewerId(p.threadId);
     const sandbox = name === "RequestPermissions" && this.mode === "bypassPermissions";
+    const auto = this.mode === "auto" && (this.turnId === null || this.turnMode === "auto");
     const userOnly = !sandbox && name !== QUESTION_TOOL && (name === "RequestPermissions" ||
       this.mode === "auto" || this.mode === "plan" || (this.turnId !== null && (this.turnMode === "auto" || this.turnMode === "plan")));
     return this.hooks
       .requestApproval(name, input, toolUseId, typeof p.reason === "string" ? p.reason : undefined, controller.signal,
-        external ? reviewer ?? "external" : undefined, sandbox ? "sandbox" : null, userOnly)
+        external ? reviewer ?? "external" : undefined, sandbox || (auto && leavesSandbox(name, p)) ? "sandbox" : null, userOnly)
       .then((decision) => {
         if (typeof p.threadId === "string" && p.threadId !== this.threadId) {
           // Standalone permission requests have no item completion. A withdrawn

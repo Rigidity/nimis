@@ -33,16 +33,16 @@ const rules: Record<RoutineUpdates, AttentionRules> = {
   silent: routineRules("silent"),
 };
 
-/** The mode in force: sleep mode, else the one the user chose. */
-export const attentionMode = (settings: Partial<Pick<Settings, "attentionMode" | "sleepingSince">>): Mode =>
-  settings.sleepingSince != null ? "sleep" : settings.attentionMode ?? "normal";
+/** The mode in force: sleep mode, unless the user lets alerts through it, else the one they chose. */
+export const attentionMode = (settings: Partial<Pick<Settings, "attentionMode" | "sleepingSince" | "sleepAlerts">>): Mode =>
+  settings.sleepingSince != null && !settings.sleepAlerts ? "sleep" : settings.attentionMode ?? "normal";
 
 export function rulesFor(settings: Pick<Settings, "routineUpdates">, thread: Thread): AttentionRules {
   return rules[(thread.assistantId && settings.routineUpdates?.[thread.assistantId]) || "alert"];
 }
 
 /** The rules in force for a thread, whichever mode is on. */
-export const rulesNow = (settings: Pick<Settings, "attentionMode" | "sleepingSince" | "routineUpdates">, thread: Thread): Record<Kind, Delivery> =>
+export const rulesNow = (settings: Pick<Settings, "attentionMode" | "sleepingSince" | "sleepAlerts" | "routineUpdates">, thread: Thread): Record<Kind, Delivery> =>
   rulesFor(settings, thread)[attentionMode(settings)];
 
 export function autoReadAllowed(settings: Settings | null, thread: Thread) {

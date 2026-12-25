@@ -3,22 +3,23 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { Settings, Thread, ThreadEvent } from "@shared/types";
 import { autoReadAllowed, rulesNow } from "@shared/attention";
-import { SleepBanner, SleepButton, SleepSetting, sleepSetter } from "./SleepMode";
+import { sleepAlertsSetter, SleepBanner, SleepButton, SleepSetting, sleepSetter } from "./SleepMode";
 import { Timeline } from "./Timeline";
 
 const settings = (patch: Partial<Settings> = {}) =>
-  ({ sleepingSince: null, wakeAlarms: true, readAloud: true, attentionMode: "normal", routineUpdates: {}, ...patch }) as Settings;
+  ({ sleepingSince: null, sleepAlerts: false, bypassAsks: "ask", wakeAlarms: true, readAloud: true, attentionMode: "normal", routineUpdates: {}, ...patch }) as Settings;
 const setSleep = vi.fn();
-const shown = (part: typeof SleepButton | typeof SleepBanner, patch?: Partial<Settings>) => renderToStaticMarkup(createElement(part, { settings: settings(patch), setSleep }));
+const shown = (part: typeof SleepButton | typeof SleepBanner, patch?: Partial<Settings>) => renderToStaticMarkup(createElement(part, { settings: settings(patch), setSleep, setAlerts: setSleep }));
 
 it("shows when sleep mode is on, and warns when no alarm can get through", () => {
   vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
   onTestFinished(() => void vi.unstubAllGlobals());
-  expect(shown(SleepButton)).not.toContain("Asleep");
-  expect(shown(SleepButton, { sleepingSince: 1 })).toMatch(/aria-label="Sleep mode is on"[\s\S]*Asleep/);
+  expect(shown(SleepButton)).not.toContain("Sleep mode is on");
+  expect(shown(SleepButton, { sleepingSince: 1 })).toMatch(/aria-label="Sleep mode is on"[\s\S]*Sleep mode<\/button>/);
   expect(shown(SleepBanner)).toBe("");
   const banner = shown(SleepBanner, { sleepingSince: 1 });
-  expect(banner).toContain("Sleep mode has been on since");
+  expect(banner).toMatch(/Sleep mode has been on since[\s\S]*Notifications wait until you turn it off/);
+  expect(shown(SleepBanner, { sleepingSince: 1, sleepAlerts: true })).not.toContain("Notifications wait");
   expect(banner).not.toContain("nothing will wake you");
   expect(shown(SleepBanner, { sleepingSince: 1, wakeAlarms: false })).toContain("nothing will wake you");
   expect(shown(SleepSetting)).toContain("Wake-up alarms still ring.");
@@ -31,6 +32,8 @@ it("saves sleep mode on and off", async () => {
   await sleepSetter(save)(true);
   await sleepSetter(save)(false);
   expect(save.mock.calls).toEqual([[{ sleepingSince: expect.any(Number) }], [{ sleepingSince: null }]]);
+  await sleepAlertsSetter(save)(true);
+  expect(save).toHaveBeenLastCalledWith({ sleepAlerts: true });
 });
 
 it("marks a call sleep mode allowed, and says that's why", () => {
@@ -56,6 +59,8 @@ it("holds every alert while asleep, keeps quieter assistants quiet and reads not
   expect(rulesNow(asleep("silent"), thread)).toEqual({ routine: "silent", decision: "digest" });
   expect(autoReadAllowed(settings(), thread)).toBe(true);
   expect(autoReadAllowed(asleep(), thread)).toBe(false);
-  // The mode chosen for the day is back afterwards.
+  // Unless they're let through, by the mode chosen for the day, which is also back afterwards.
+  expect(autoReadAllowed(settings({ sleepingSince: 1, sleepAlerts: true }), thread)).toBe(true);
+  expect(rulesNow(settings({ sleepingSince: 1, sleepAlerts: true, attentionMode: "focus" }), thread)).toEqual({ routine: "digest", decision: "immediate" });
   expect(rulesNow(settings({ attentionMode: "focus" }), thread)).toEqual({ routine: "digest", decision: "immediate" });
 });

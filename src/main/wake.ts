@@ -30,8 +30,6 @@ export interface WakePanel {
 interface WakeHost {
   open(stop: () => void, failed: () => void, signal: AbortSignal, test: boolean): Promise<WakePanel>;
   audio(signal: AbortSignal): AlarmAudio;
-  /** The user stopped a real alarm, so they're up. Not when Nimis stops one as it quits. */
-  acknowledged?(): void;
 }
 
 interface Session {
@@ -116,11 +114,7 @@ export class WakeAlarm {
     this.active = session;
     const limit = test ? setTimeout(stop, 35000) : undefined;
     const openTimeout = setTimeout(failed, 10000);
-    const acknowledge = () => {
-      if (!signal.aborted && !test) this.host.acknowledged?.();
-      stop();
-    };
-    void this.host.open(acknowledge, failed, signal, test).then((opened) => {
+    void this.host.open(stop, failed, signal, test).then((opened) => {
       panel = opened;
       if (signal.aborted) return panel.close();
       clearTimeout(openTimeout);

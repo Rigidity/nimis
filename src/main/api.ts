@@ -148,21 +148,12 @@ const noRemote = () => {
 
 export type Handlers = { [K in Exclude<keyof NimisApi, "onEvent">]: (...args: Parameters<NimisApi[K]>) => unknown };
 
-/** Whether the user sends, starts or answers something in a linked computer's thread, rather than reads it. */
-const actsElsewhere = (action: import("@shared/desktop").DesktopAction): boolean =>
-  (action.op === "human" && action.method !== "getEvents") || (action.op === "thread" && ["create", "send", "queue", "steer"].includes(action.request.kind));
-
 /**
  * The request handlers behind `window.nimis`, independent of transport. Electron serves them
  * from its backend process over a MessagePort to the window (backendProcess.ts); the sandbox serves
  * them over HTTP (src/sandbox/server.ts).
  */
 export function createHandlers(backend: Backend, host: HostServices): Handlers {
-  /** What only a person does in Nimis, which ends sleep mode. Their messages and new threads do too (see Backend.userActive). */
-  const byUser = <A extends unknown[], R>(run: (...args: A) => R) => (...args: A): R => {
-    backend.userActive();
-    return run(...args);
-  };
   const perf = new LoopSampler();
   const codexModels = cachedCodexModels(host.codexModels);
   backend.discoveredCodexModels = codexModels.peek;
@@ -219,14 +210,14 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     getAssistantInstructions: id => backend.getAssistantInstructions(id),
     getAssistantTracking: id => backend.getAssistantTracking(id),
     getDashboard: () => backend.dashboard.snapshot(),
-    answerDashboardItem: byUser((input, device) => backend.dashboard.answer(input, device)),
-    keepDashboardItems: byUser((input, device) => backend.dashboard.keep(input, device)),
-    askBackDashboardItem: byUser((input, device) => backend.dashboard.askBack(input, device)),
+    answerDashboardItem: (input, device) => backend.dashboard.answer(input, device),
+    keepDashboardItems: (input, device) => backend.dashboard.keep(input, device),
+    askBackDashboardItem: (input, device) => backend.dashboard.askBack(input, device),
     resendDashboardAnswer: (id) => backend.dashboard.resend(id),
     holdOnDashboard: (...args) => backend.dashboard.hold(...args),
     dismissDashboardItem: (id) => backend.dashboard.dismiss(id),
     reopenDashboardItem: (id) => backend.dashboard.reopen(id),
-    startDashboardItem: byUser((id) => backend.dashboard.start(id)),
+    startDashboardItem: (id) => backend.dashboard.start(id),
     answerQuestionLater: (id) => backend.dashboard.answerLater(id),
     setQuestionMode: (...args) => backend.dashboard.setMode(...args),
     getAssistantPresetUpdate: id => backend.getAssistantPresetUpdate(id),
@@ -390,8 +381,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     listTemplates: () => backend.listTemplates(),
     reviewAssistantSettings: (id: string) => backend.reviewAssistantSettings(id),
     cancelAssistantSettings: (id: string) => backend.cancelAssistantSettings(id),
-    approveAssistantSettings: byUser((id: string, text: string, creationName?: string) => backend.approveAssistantSettings(id, text, creationName)),
-    approveWorkerRole: byUser((id: string, draft: TemplateInput) => backend.approveWorkerRole(id, draft)),
+    approveAssistantSettings: (id: string, text: string, creationName?: string) => backend.approveAssistantSettings(id, text, creationName),
+    approveWorkerRole: (id: string, draft: TemplateInput) => backend.approveWorkerRole(id, draft),
     createTemplate: (input: TemplateInput) => backend.createTemplate(input),
     updateTemplate: (id: string, input: Partial<TemplateInput>) => backend.updateTemplate(id, input),
     deleteTemplate: (id: string, expectedUpdatedAt?: number) => backend.deleteTemplate(id, expectedUpdatedAt),
@@ -415,10 +406,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       if (typeof text !== "string" || typeof reading !== "string") throw new Error("Read aloud needs the text to speak.");
       return (await readAloudEngine(backend, host).speak(text, voice, reading)).toString("base64");
     },
-    desktop: (action: import("@shared/desktop").DesktopAction) => {
-      if (actsElsewhere(action)) backend.userActive();
-      return backend.desktops.ui(action);
-    },
+    desktop: (action: import("@shared/desktop").DesktopAction) => backend.desktops.ui(action),
     getRemoteAccess: () => (host.remote ?? noRemote()).state(),
     updateRemoteAccess: (patch: RemoteAccessPatch) => (host.remote ?? noRemote()).update(patch),
     startRemotePairing: () => (host.remote ?? noRemote()).startPairing(),

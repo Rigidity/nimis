@@ -106,14 +106,6 @@ describe("the backend service", () => {
     }
   });
 
-  it("ends sleep mode when the main process says an alarm was stopped, even just after it began", async () => {
-    const t = start();
-    await t.service.handlers.updateSettings({ sleepingSince: 1 });
-    expect(t.db.getValue("sleepingSince")).toEqual(expect.any(Number));
-    t.service.alarmStopped();
-    await vi.waitFor(() => expect(t.db.getValue("sleepingSince")).toBeNull());
-  });
-
   it("tells a window that Nimis is running because an update failed", async () => {
     const t = start();
     makeRepo(t.dir);

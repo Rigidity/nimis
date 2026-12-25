@@ -5,7 +5,7 @@ import type { Store } from "./db";
 import { sendNtfy, type Notification } from "./ntfy";
 
 type Hours = Settings["phoneQuietHours"];
-type Phone = Pick<Settings, "phoneQuietHours" | "ntfyTopic" | "ntfyToken"> & Partial<Pick<Settings, "attentionMode" | "sleepingSince" | "routineUpdates" | "alertPreview">>;
+type Phone = Pick<Settings, "phoneQuietHours" | "ntfyTopic" | "ntfyToken"> & Partial<Pick<Settings, "attentionMode" | "sleepingSince" | "sleepAlerts" | "routineUpdates" | "alertPreview">>;
 
 export function checkHours(hours: Hours): Hours {
   const valid = (time: string) => typeof time === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(time);

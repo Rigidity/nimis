@@ -67,7 +67,7 @@ import { DEFAULT_QUESTION_MODES } from "@shared/dashboard";
 import { QuestionDefaults } from "./QuestionMode";
 import { dropPlace, EditLengths, HideDefault, MacRows, RenameOpenThreadsButton } from "./Sidebar";
 import { OptionSelect } from "./OptionSelect";
-import { SleepButton, sleepSetter } from "./SleepMode";
+import { sleepAlertsSetter, SleepButton, sleepSetter } from "./SleepMode";
 import { ProjectThreadDefaults } from "./ProjectThreadDefaults";
 import { useBackendState } from "./state";
 import { useNarrow } from "./narrow";
@@ -399,7 +399,7 @@ export function App() {
     <>
       {/* On a phone the strip is over the sidebar, whose first row is the dashboard's. */}
       {!narrow && <DashboardButton needs={needs} current={atDashboard} onOpen={openDashboard} />}
-      {settings && <SleepButton settings={settings} setSleep={setSleep} />}
+      {settings && <SleepButton settings={settings} setSleep={setSleep} setAlerts={sleepAlertsSetter(syncSettings)} />}
       {activitySummary}
       <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={(provider) => setView({ kind: "usage-history", provider })} />
     </>

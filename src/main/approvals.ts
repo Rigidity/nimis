@@ -18,9 +18,9 @@ export interface ApprovalHost {
   isLocalOnly(id: string): boolean;
   /** What answers Claude Code's safety checks in bypass permissions mode. */
   bypassAsks(): Settings["bypassAsks"];
-  /** Whether the user turned on sleep mode and isn't back yet. */
+  /** Whether sleep mode is on. */
   asleep(): boolean;
-  /** Puts a question on the dashboard while the user sleeps and returns what its agent is told, or null if it must wait. */
+  /** Puts a question on the dashboard in sleep mode and returns what its agent is told, or null if it must wait. */
   questionWhileAsleep(request: ApprovalRequest): string | null;
   /** Whether a thread on a linked computer leads this one. */
   ledElsewhere(threadId: string): boolean;
@@ -176,16 +176,18 @@ export class Approvals {
     // A late approval can open and close while Git is running. Even an
     // allowed call means the worker still has work after its answer.
     this.host.stillWorking(threadId);
-    if (safetyCheck && !userOnly && this.host.thread(threadId).permissionMode === "bypassPermissions") {
+    const bypassed = !!safetyCheck && !userOnly && this.host.thread(threadId).permissionMode === "bypassPermissions";
+    if (bypassed || (!assistantProposal && !roleProposal && this.checkWhileAsleep(threadId, toolName, safetyCheck, userOnly))) {
       const policy = this.host.bypassAsks();
       if (policy === "approve" || policy === "reject") {
         const allowed = policy === "approve";
         this.host.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed });
         if (allowed) return Promise.resolve({ allow: true, input });
         // @prompt Automatic denial
+        const when = bypassed ? "in bypass permissions mode" : "while the user is away";
         const message = safetyCheck === "sandbox"
-          ? "Denied by Nimis: its settings reject sandbox requests in bypass permissions mode. Don't retry it; tell the user what you needed it for."
-          : "Denied by Nimis: its settings reject the calls Claude Code's safety checks ask about in bypass permissions mode. Don't retry it; tell the user what you needed it for.";
+          ? `Denied by Nimis: its settings reject sandbox requests ${when}. Don't retry it; tell the user what you needed it for.`
+          : `Denied by Nimis: its settings reject the calls Claude Code's safety checks ask about ${when}. Don't retry it; tell the user what you needed it for.`;
         // @endprompt
         return Promise.resolve({ allow: false, bypassDenied: true, message });
       }
@@ -218,10 +220,10 @@ export class Approvals {
   }
 
   /**
-   * Answers a request for the user while they sleep, or returns undefined for one that waits for them: a question
+   * Answers a request for the user in sleep mode, or returns undefined for one that waits for them: a question
    * goes to the dashboard, and an ordinary approval in Auto is allowed, as bypass mode would. What only the user
-   * should allow (see userOnlyReason) and anything in Plan mode wait, except a wake-up alarm, which is how they get
-   * up. With `holdOrdinary`, ordinary approvals wait too.
+   * should allow (see userOnlyReason) and anything in Plan mode wait, except a wake-up alarm, which must get
+   * through. With `holdOrdinary`, ordinary approvals wait too.
    */
   private whileAsleep(asked: Asked, holdOrdinary: boolean): ApprovalDecision | undefined {
     const { request } = asked;
@@ -237,6 +239,18 @@ export class Approvals {
       || this.host.thread(threadId).permissionMode !== "auto" || this.host.ledElsewhere(threadId) || this.leftWaiting().includes(threadId)) return undefined;
     this.host.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed: true, asleep: true });
     return { allow: true, input };
+  }
+
+  /**
+   * Whether the bypassAsks setting answers this call's safety or sandbox check in Auto, as it does in bypass mode,
+   * because sleep mode is on. Not where a rule, limit or tool of the user's keeps the call for them too. Codex
+   * leaves every request in Auto to them, so for its sandbox requests that alone doesn't count.
+   */
+  private checkWhileAsleep(threadId: string, toolName: string, safetyCheck: SafetyCheck | null, userOnly: UserOnly): boolean {
+    if (!safetyCheck || !this.host.asleep()) return false;
+    const { permissionMode, provider } = this.host.thread(threadId);
+    return permissionMode === "auto" && (!userOnly || (provider === "codex" && safetyCheck === "sandbox" && userOnly === true))
+      && !isScheduleMutation(toolName) && toolName !== RELAUNCH_TOOL && !this.host.ledElsewhere(threadId) && !this.leftWaiting().includes(threadId);
   }
 
   /**

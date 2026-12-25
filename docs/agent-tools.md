@@ -58,7 +58,7 @@ You can answer any request in Nimis, and nearly all of them from a paired phone.
 | A proposed worker role | No |
 | A proposed assistant change, or anything the assistant itself asks | No, and it can't deny it either |
 
-A watching thread can deny everything else in the table, except a form that asks for a secret. No thread can answer its own requests. In [sleep mode](github.md#sleep-mode), Nimis allows ordinary tool calls in Auto threads itself.
+A watching thread can deny everything else in the table, except a form that asks for a secret. No thread can answer its own requests. In [sleep mode](github.md#sleep-mode), Nimis answers ordinary tool calls and safety and sandbox checks in Auto threads itself.
 
 - **Ask rules and hooks** are ones you set up in Claude Code to be asked about certain calls.
 - **Safety checks** are Claude Code's own, for calls such as deleting your home folder or editing protected files.
@@ -70,6 +70,8 @@ In Bypass, **Settings → Usage and limits → Safety and sandbox checks in bypa
 - **Ask** (the default) waits for you or a watching thread in Bypass.
 - **Approve** allows them all, even deleting your home folder.
 - **Reject** denies them all. The thread has to work around it or stop.
+
+Auto threads follow it too while [sleep mode](github.md#sleep-mode) is on.
 
 The other requests in the table ignore this setting.
 

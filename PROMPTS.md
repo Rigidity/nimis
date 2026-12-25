@@ -924,9 +924,10 @@ export function sentNote(sentAt: number, deliveredAt: number): string {
 [`src/main/approvals.ts`](src/main/approvals.ts)
 
 ~~~~ts
+const when = bypassed ? "in bypass permissions mode" : "while the user is away";
 const message = safetyCheck === "sandbox"
-  ? "Denied by Nimis: its settings reject sandbox requests in bypass permissions mode. Don't retry it; tell the user what you needed it for."
-  : "Denied by Nimis: its settings reject the calls Claude Code's safety checks ask about in bypass permissions mode. Don't retry it; tell the user what you needed it for.";
+  ? `Denied by Nimis: its settings reject sandbox requests ${when}. Don't retry it; tell the user what you needed it for.`
+  : `Denied by Nimis: its settings reject the calls Claude Code's safety checks ask about ${when}. Don't retry it; tell the user what you needed it for.`;
 ~~~~
 
 ### Answers and denials from a watcher
@@ -1046,7 +1047,7 @@ if (!ntfyTopic) throw new Error("The user hasn't set up phone notifications (an 
 const unfinished = this.inTurn(fromThread) || this.hasActiveTasks(fromThread);
 if (!immediate && this.phoneDigest.defer(n, fromThread, routine, delivery === "digest" ? mode : undefined, unfinished,
   !userRequested && this.fromUpdates(fromThread) ? hold : undefined, userRequested, hold === "request")) {
-  if (mode === "sleep" && delivery === "digest") return "The user is asleep. Queued until they're back. Do not resend.";
+  if (mode === "sleep" && delivery === "digest") return "Sleep mode is on. Queued until the user turns it off. Do not resend.";
   if (delivery === "digest") return "Queued for the mode catch-up. Do not resend.";
   return thread.snoozedUntil === null ? "Queued for the quiet hours recap. Do not resend." : "Queued until unsnoozed. Do not resend.";
 }
@@ -1883,7 +1884,8 @@ Edit project Beads by full ID. Claim starts work and links atomically. id waits 
 Show Nimis settings, or change them when the user asked (userRequested): sleep mode, attention mode, phone quiet hours, wake alarms, auto-settle and hiding from other computers (the default or a thread's), conflict resolution (the default or a PR's), how agents ask the user things (the defaults or a thread's), a project's Beads access and which providers are on. Call with no changes to read them. The usage stop and relaunch policy stay in Settings.
 
 - `attentionMode` — Attention mode: focus holds routine updates that would alert, for one catch-up.
-- `sleepMode` — For when the user goes to sleep: until they're back, alerts wait, questions go to their dashboard and ordinary approvals in Auto threads are allowed. wake_user still rings. Outside bypass the user confirms turning it on.
+- `sleepMode` — For when the user is asleep or away: until it's turned off, alerts wait, questions go to their dashboard and ordinary approvals in Auto threads are allowed. wake_user still rings. Outside bypass the user confirms turning it on.
+- `sleepNotifications` — Let alerts and phone messages through during sleep mode.
 - `quietHours` — Phone quiet hours. Omitted fields keep their values.
 - `quietHours.start` — HH:MM, the computer's local time.
 - `quietHours.end` — HH:MM, the computer's local time.

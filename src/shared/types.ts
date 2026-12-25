@@ -1118,10 +1118,13 @@ export interface ProviderStatus {
 export interface Settings {
   attentionMode: import("./attention").ChosenMode;
   /**
-   * When the user turned on sleep mode (ms since the epoch), or null while it's off. Until they're back, alerts wait,
-   * questions go to the dashboard and ordinary approvals are answered for them. Wake-up alarms still ring.
+   * When the user turned on sleep mode (ms since the epoch), or null while it's off. While it's on, alerts wait,
+   * questions go to the dashboard and approvals in Auto are answered for them. Wake-up alarms still ring. Only
+   * turning it off ends it, as it's for when they're out too.
    */
   sleepingSince: number | null;
+  /** Whether alerts and phone messages come through during sleep mode. */
+  sleepAlerts: boolean;
   /** What each assistant's finished work does, by its home. Absent is "alert". */
   routineUpdates: Record<string, import("./attention").RoutineUpdates>;
   alertPreview: boolean;
@@ -2110,7 +2113,7 @@ export type BackendEvent =
   | { type: "themes-changed" }
   /** The warning about low disk space came or went (see DiskSpace.warn). */
   | { type: "disk-warning-changed" }
-  | { type: "settings-changed"; attention?: Pick<Settings, "attentionMode" | "sleepingSince" | "routineUpdates">; hidePreview?: boolean }
+  | { type: "settings-changed"; attention?: Pick<Settings, "attentionMode" | "sleepingSince" | "sleepAlerts" | "routineUpdates">; hidePreview?: boolean }
   /** Automatic loading of HTTPS images in chat changed on this or another device. */
   | { type: "remote-images-enabled"; enabled: boolean }
   /** The shared switch changed. Auto-read itself is per device. */

@@ -64,7 +64,7 @@ it("sends a sub-agent's question back to the agent that started it, and holds a 
   const id = await t.idle();
   await t.sleep();
   const input = { questions: [{ question: "Which one?", header: "Pick", options: [{ label: "A", description: "a" }, { label: "B", description: "b" }] }] };
-  expect(await t.ask(id, "AskUserQuestion", { input, agentId: "sub" }).answered).toMatchObject({ allow: false, later: true, message: expect.stringMatching(/asleep/) });
+  expect(await t.ask(id, "AskUserQuestion", { input, agentId: "sub" }).answered).toMatchObject({ allow: false, later: true, message: expect.stringMatching(/away/) });
   expect(t.questions()).toEqual([]);
   const hidden = withhold(t.store, await t.idle());
   void t.ask(hidden.id, "AskUserQuestion", { input }).answered;
@@ -127,7 +127,7 @@ it("holds results, requests and phone messages for one catch-up, across a restar
   const done = await t.idle();
   await t.backend.notifyUser(done, { message: "routine" }, true);
   await t.backend.notifyUser(done, { message: "urgent", priority: "high" });
-  expect(await t.backend.notifyUser(done, { message: "asked for" }, false, true)).toMatch(/asleep/);
+  expect(await t.backend.notifyUser(done, { message: "asked for" }, false, true)).toMatch(/Sleep mode is on/);
   expect(alerts(t.events)).toEqual([]);
   expect(t.fetch).not.toHaveBeenCalled();
   // Linked computers are told the same.
@@ -198,8 +198,8 @@ it("keeps an urgent message whatever happens to the request its thread waits on,
   for (const id of [cancelled, answered, open]) await t.backend.notifyUser(id, { message: id, priority: "high" });
   controller.abort();
   t.backend.markThreadSeen(open);
-  t.clock.now += 2 * HOUR;
   t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+  await t.wakeUp();
   await waitFor(() => t.fetch.mock.calls.length === 1, "the phone's catch-up");
   for (const id of [cancelled, answered, open]) expect(t.phone()[0]).toContain(id);
   await t.backend.shutdown();
@@ -293,17 +293,6 @@ it("asks again as soon as the user is back, however long linked computers take, 
   await t.backend.shutdown();
 });
 
-it("can still be ended by what the user does after a change that would have ended it fails", async () => {
-  const t = await setUp();
-  await t.sleep();
-  t.clock.now += 2 * HOUR;
-  await expect(t.backend.updateSettings({ sleepingSince: null, attentionMode: "nap" as never })).rejects.toThrow(/attention mode/);
-  expect(t.backend.getSettings().sleepingSince).toBe(BEDTIME);
-  t.backend.userActive();
-  await waitFor(() => t.backend.getSettings().sleepingSince === null, "sleep mode to end");
-  await t.backend.shutdown();
-});
-
 it("still ends when another change that would end it fails meanwhile", async () => {
   const t = await setUp();
   await t.sleep();
@@ -350,55 +339,84 @@ it("still rings a wake-up alarm, phone backup included, whatever mode its thread
   await t.backend.shutdown();
 });
 
-it("ends when the user is back: a message or answer after the first hour, or a stopped alarm at any time", async () => {
+it("stays on whatever the user does, until they turn it off", async () => {
   const t = await setUp();
-  const [id, other] = [await t.idle(), await t.idle()];
   const api = createHandlers(t.backend, {} as never);
-  const asleep = () => t.backend.getSettings().sleepingSince !== null;
-  const ends = async (act: () => unknown) => {
-    await t.sleep();
-    t.clock.now += HOUR - 1;
-    await (async () => act())().catch(() => {});
-    // An agent's message isn't the user, however late.
-    t.clock.now += 1;
-    const { isError } = await nimisMcp(t.backend, other).call("send_message", { threadId: id, text: "from an agent" });
-    expect(isError).toBeFalsy();
-    // A change of settings that began before this one is saved by now.
-    await t.backend.updateSettings({ alertSound: false });
-    expect(asleep()).toBe(true);
-    try {
-      await act();
-    } catch { /* Refused, but the user is up all the same. */ }
-    await waitFor(() => !asleep(), "sleep mode to end");
-  };
-  await ends(() => api.sendMessage(id, "morning"));
-  await ends(() => t.backend.resolveApproval("gone", true));
-  await ends(() => t.backend.answerQuestion("gone", {}));
-  await ends(() => t.backend["deliverMessage"](id, "spoken or from a linked computer", { fromUser: true, unsnooze: true }));
-  await ends(() => api.answerDashboardItem({ id: "gone", revision: 1, choice: "A" }));
-  await ends(() => api.keepDashboardItems([] as never));
-  await ends(() => api.askBackDashboardItem({ id: "gone", revision: 1, text: "Why?" } as never));
-  await ends(() => api.startDashboardItem("gone"));
-  await ends(() => api.sendQueuedMessage("gone", "next" as never));
-  await ends(() => t.backend.respondDecision({ kind: "gone" } as never));
-  await ends(() => api.approveAssistantSettings("gone", "text"));
-  await ends(() => api.approveWorkerRole("gone", {} as never));
-  // In a linked computer's thread, from here.
-  const linked = { device: "gone", trustId: "gone", grant: "gone" };
-  for (const kind of ["create", "send", "queue", "steer"]) await ends(() => api.desktop({ op: "thread", ...linked, request: { kind } } as never));
-  await ends(() => api.desktop({ op: "human", ...linked, method: "resolveApproval", args: ["gone", true] }));
-  await ends(() => api.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" }));
+  const id = await t.idle();
   await t.sleep();
-  t.clock.now += 2 * HOUR;
-  // Reading isn't being up: a window left open does it all night.
-  const reading = [{ op: "human", ...linked, method: "getEvents", args: ["gone", null] }, { op: "thread", ...linked, request: { kind: "read", id: "gone", after: 0 } }] as const;
-  for (const action of reading) await expect((async () => api.desktop(action as never))()).rejects.toThrow();
-  await t.backend.updateSettings({ alertSound: true });
-  expect(asleep()).toBe(true);
+  t.clock.now += 12 * HOUR;
+  await api.sendMessage(id, "from the park");
+  await waitFor(() => t.results(id).length === 2, "the reply");
+  void t.ask(id, "Bash", { userOnly: "rule" }).answered;
+  api.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+  expect(t.backend.getSettings().sleepingSince).toBe(BEDTIME);
+  expect(await t.ask(id, "Bash").answered).toMatchObject({ allow: true });
   await t.wakeUp();
+  expect(t.backend.getSettings().sleepingSince).toBeNull();
+  await t.backend.shutdown();
+});
+
+it("lets notifications through if the user chose to, also while it's on, and still answers for them", async () => {
+  const t = await setUp();
+  const id = await t.idle();
   await t.sleep();
-  t.backend.userActive(true);
-  await waitFor(() => !asleep(), "the alarm to end it");
+  await t.backend.notifyUser(id, { message: "held", priority: "high" });
+  expect(t.phone()).toEqual([]);
+  await expect(t.backend.updateSettings({ sleepAlerts: "yes" as never })).rejects.toThrow(/on or off/);
+  await t.backend.updateSettings({ sleepAlerts: true });
+  expect(t.events.findLast((e) => e.type === "settings-changed")?.attention).toMatchObject({ sleepingSince: BEDTIME, sleepAlerts: true });
+  await waitFor(() => t.phone().length === 1, "what was held");
+  expect(await t.backend.notifyUser(id, { message: "asked for" }, false, true)).toBe("Sent.");
+  expect(t.phone()).toEqual([expect.stringContaining("held"), "asked for"]);
+  t.events.length = 0;
+  await t.idle();
+  await waitFor(() => alerts(t.events).length === 1, "the result's alert");
+  // Nothing else about sleep mode changes.
+  expect(await t.ask(id, "Bash").answered).toMatchObject({ allow: true });
+  const own = t.questions().length;
+  await t.start("ask me a question");
+  await waitFor(() => t.questions().length === own + 2, "the questions");
+  // Turned off again, they wait again.
+  await t.backend.updateSettings({ sleepAlerts: false });
+  expect(await t.backend.notifyUser(id, { message: "later" }, false, true)).toMatch(/Sleep mode is on/);
+  expect(t.phone()).toHaveLength(2);
+  await t.backend.shutdown();
+});
+
+it("answers safety and sandbox checks in Auto as the setting for bypass says, and nothing else that's the user's", async () => {
+  const t = await setUp();
+  const [auto, plan, left, led] = [await t.idle(), await t.idle("hello", "plan"), await t.idle(), await t.idle()];
+  t.store.setSetting(`pairedLead:${led}`, { device: "other", owner: "lead" });
+  void t.ask(left, "left").answered;
+  await t.backend.updateSettings({ bypassAsks: "approve" });
+  // Not while sleep mode is off.
+  void t.ask(auto, "awake", { safety: "check" }).answered;
+  await t.sleep();
+  t.backend.resolveApproval(t.backend.pendingApprovals().find((r) => r.toolName === "awake")!.id, true);
+  const checks = ["check", "sandbox", "wide-removal"] as const;
+  for (const safety of checks) expect(await t.ask(auto, safety, { safety }).answered).toMatchObject({ allow: true });
+  await t.backend.updateSettings({ bypassAsks: "reject" });
+  for (const safety of checks) {
+    const { toolUseId, answered } = t.ask(auto, safety, { safety });
+    expect(await answered).toMatchObject({ allow: false, bypassDenied: true, message: expect.stringMatching(/while the user is away/) });
+    expect(t.backend.getEvents(auto).map((e) => e.event)).toContainEqual({ kind: "auto-answered", toolUseId, allowed: false });
+  }
+  await t.backend.updateSettings({ bypassAsks: "approve", providers: ["claude", "codex"] });
+  // Codex leaves its sandbox requests in Auto to the user, and others a rule of theirs may have caused.
+  const codex = (await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "auto", provider: "codex" })).id;
+  expect(await t.ask(codex, "ApplyPatch", { safety: "sandbox", userOnly: true }).answered).toMatchObject({ allow: true });
+  const waits = ["left"];
+  const wait = (id: string, name: string, how: Parameters<typeof t.ask>[2]) => { waits.push(name); void t.ask(id, name, how).answered; };
+  wait(auto, "ruled", { safety: "sandbox", userOnly: true });
+  wait(auto, "rule", { userOnly: "rule" });
+  wait(auto, "blocked", { classified: true });
+  wait(auto, "mcp__nimis__relaunch_nimis", { safety: "check" });
+  wait(auto, "mcp__nimis__create_schedule", { safety: "check" });
+  wait(codex, "command", { userOnly: true });
+  wait(plan, "plan", { safety: "check" });
+  wait(led, "led", { safety: "check" });
+  wait(left, "bedtime", { safety: "check" });
+  expect(t.waiting()).toEqual(waits);
   await t.backend.shutdown();
 });
 
