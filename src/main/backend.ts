@@ -226,7 +226,9 @@ import { Desktops } from "./desktops";
 import type { WatchInputs } from "./pairedAgents";
 import type { RelaunchTarget, Relauncher } from "./relaunch";
 import { SessionImports } from "./sessionImport";
-import { type ProcessSystem, type SessionRecord, SessionProcesses, type SweepResult } from "./sessionProcesses";
+import { type ProcessSystem, realProcessSystem, type SessionRecord, SessionProcesses, type SweepResult } from "./sessionProcesses";
+import { CommandMemory, type MemoryLimits, memoryNote, type MemoryNotice } from "./commandMemory";
+import { type MemorySystem, realMemorySystem } from "./machine";
 import { hasSavedJobs, IdleSessions } from "./idleSessions";
 import { DevServerWatch, lsofPorts, type PortLister } from "./devServers";
 import { commandOf, coveredInputs, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
@@ -511,6 +513,12 @@ export interface BackendOptions extends LinkStatusOptions {
   desktopUpdates?: Pick<Relauncher, "info" | "build" | "relaunch">;
   /** How the sessions' processes are seen and signalled; tests pass a fake process table. */
   processSystem?: ProcessSystem;
+  /** What the threads' commands may use, instead of a share of this computer's memory (see commandMemory.ts). */
+  memoryLimits?: MemoryLimits;
+  /** How memory is read; tests pass a fake. */
+  memorySystem?: MemorySystem;
+  /** False never looks at what commands use by itself; tests call commandMemory.look(). */
+  memoryTimer?: boolean;
   /** Which processes listen on what TCP ports, for the threads' dev servers; tests pass a fake. */
   listPorts?: PortLister;
   /** Overrides DEV_SERVER_POLL_MS, how often the threads' listening ports are looked at; 0 never looks (tests). */
@@ -1098,6 +1106,8 @@ export class Backend {
   private processes: SessionProcesses;
   /** The ports each thread's commands listen on (see devServers.ts). */
   private devServers: DevServerWatch;
+  /** Suspends or ends a command that takes too much memory. */
+  private commandMemory: CommandMemory;
   private idleSessions: IdleSessions;
   /**
    * Threads whose session was closed for being idle, until the next one starts: its commands, for the
@@ -1299,6 +1309,9 @@ export class Backend {
     this.devServers = new DevServerWatch(this.processes, options.listPorts ?? lsofPorts, (id) => this.emitThread(id), options.devServerPollMs,
       () => [...this.runners.keys()].some((id) => this.inTurn(id) || this.agentsWorking(id)));
     this.devServers.start();
+    this.commandMemory = new CommandMemory(this.processes, options.processSystem ?? realProcessSystem, options.memorySystem ?? realMemorySystem, (notice) => this.tellOfMemory(notice),
+      () => [...this.runners.keys()].some((id) => this.inTurn(id) || this.agentsWorking(id) || this.hasActiveTasks(id)), options.memoryLimits);
+    if (options.memoryTimer !== false) this.commandMemory.start();
     this.idleSessions = new IdleSessions({
       sessions: () => this.runners,
       needed: (id) => this.sessionNeeded(id),
@@ -6257,7 +6270,7 @@ export class Backend {
         nimis: nimisMcp(this, threadId),
         note: (agentId, returned) => {
           if (returned) this.slotRuns.returned(threadId, returned);
-          return this.slotRuns.takeNote(threadId, agentId);
+          return [this.commandMemory.takeNote(threadId, agentId, returned), this.slotRuns.takeNote(threadId, agentId)].filter(Boolean).join("\n\n") || undefined;
         },
         lookupModel: thread.assistant ? this.lookupModel() : undefined,
         elicit: async (form, signal) => {
@@ -6364,8 +6377,9 @@ export class Backend {
     // Recovery resends prior UUIDs here without going through prInput.
     const inputs = recovered?.length ? recovered.map(m => m.text) : [text];
     const stored = this.store.userMessage(threadId, uuid);
-    const answers = !!stored?.dashboardAnswers;
-    const superseded = (steer && !answers) || inputs.some(holdsPrWork);
+    // An answer adds to a running turn's work, and a note of Nimis's own (on a command's memory) changes nothing about it.
+    const adds = !!stored?.dashboardAnswers || (steer && !!stored?.note);
+    const superseded = (steer && !adds) || inputs.some(holdsPrWork);
     let prefix = "";
     // Keep the handoff pending through startup errors, /compact and a
     // restart between receiving the new session id and sending its input.
@@ -6389,8 +6403,8 @@ export class Backend {
     const workNotice = compact ? null : this.store.workNotice(threadId);
     const running = this.inTurn(threadId);
     if (running) {
-      // Provider-initiated turns can have no corresponding pending input. An answer adds to the turn's work, not against it.
-      if (!answers) this.deliveryLimits.set(threadId, { superseded: true, canReport: false });
+      // Provider-initiated turns can have no corresponding pending input.
+      if (!adds) this.deliveryLimits.set(threadId, { superseded: true, canReport: false });
     } else {
       // A later report cannot be attributed to this input if older tasks may still report.
       const canReport = !this.hasActiveTasks(threadId) && !this.pendingReports.has(threadId);
@@ -6883,6 +6897,15 @@ export class Backend {
     const answer = await this.slots.request(threadId, { label, resource, interactive }, signal);
     if (answer.granted) this.slotRuns.granted(threadId, answer.slotId, thread.provider === "claude", toolUseId);
     return answer;
+  }
+
+  /** Tells the thread that a command of its was suspended or ended: right away, or once the user resumes the queue if they stopped the thread. */
+  private tellOfMemory(notice: MemoryNotice): void {
+    const { threadId } = notice;
+    const thread = this.store.getThread(threadId);
+    if (!thread || thread.settledAt !== null || this.quitting) return;
+    const inTurn = this.inTurn(threadId);
+    this.sendNimisNote(threadId, memoryNote(notice), "its command's memory", true, { steer: inTurn, enqueue: !inTurn && this.lastTurnStopped.has(threadId) });
   }
 
   /**
@@ -9163,6 +9186,7 @@ export class Backend {
     for (const id of [...this.rotationDue.keys()]) this.clearRotationDue(id);
     if (this.sweepTimer) clearTimeout(this.sweepTimer);
     this.devServers.stop();
+    this.commandMemory.stop();
     this.idleSessions.stop();
     this.clones.stop();
     this.snoozing.stop();
@@ -9367,9 +9391,9 @@ export class Backend {
   }
 
   /** Sends a thread a message from nimis itself, as the user would (it isn't unsnoozed). Logs why it couldn't, if it couldn't. */
-  private sendNimisNote(threadId: string, text: string, about = "its PR", ownNews = false): void {
+  private sendNimisNote(threadId: string, text: string, about = "its PR", ownNews = false, how: { steer?: boolean; enqueue?: boolean } = {}): void {
     try {
-      this.deliverMessage(threadId, text, { unsnooze: false, note: true, ownNews });
+      this.deliverMessage(threadId, text, { unsnooze: false, note: true, ownNews, ...how });
     } catch (err) {
       console.warn(`[nimis] Couldn't tell thread ${threadId} about ${about}: ${errorMessage(err)}`);
     }

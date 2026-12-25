@@ -3554,13 +3554,13 @@ export class Store {
     return lostAt || null;
   }
 
-  /** A message in the thread's log by its uuid: the user's own when `fromUser`. */
-  userMessage(threadId: string, uuid: string): { seq: number; sentAt: number; text: string; plainNames?: number[]; fromUser: boolean; welcome: boolean; directEdit?: boolean; dashboardAnswers?: DashboardReply[] } | undefined {
+  /** A message in the thread's log by its uuid: the user's own when `fromUser`, and from Nimis, but not news of other threads, when `note`. */
+  userMessage(threadId: string, uuid: string): { seq: number; sentAt: number; text: string; plainNames?: number[]; fromUser: boolean; welcome: boolean; note: boolean; directEdit?: boolean; dashboardAnswers?: DashboardReply[] } | undefined {
     const row = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'
       AND json_extract(json, '$.uuid') = ?`).get(threadId, uuid) as Row | undefined;
     if (!row) return undefined;
     const event = JSON.parse(row.json as string) as Extract<ThreadEvent, { kind: "user" }>;
-    return { seq: row.seq as number, sentAt: eventSentAt({ at: row.at as number, event }), text: event.text, ...(event.plainNames && { plainNames: event.plainNames }), fromUser: event.fromUser === true, directEdit: event.directEdit, welcome: event.welcome === true, ...(event.dashboardAnswers && { dashboardAnswers: event.dashboardAnswers }) };
+    return { seq: row.seq as number, sentAt: eventSentAt({ at: row.at as number, event }), text: event.text, ...(event.plainNames && { plainNames: event.plainNames }), fromUser: event.fromUser === true, directEdit: event.directEdit, welcome: event.welcome === true, note: !!event.fromNimis && !event.welcome && !event.watchUpdates, ...(event.dashboardAnswers && { dashboardAnswers: event.dashboardAnswers }) };
   }
 
   /** Soonest next run first; paused and finished ones (no next run) last, newest first. */

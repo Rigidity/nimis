@@ -12,6 +12,7 @@ import { ManagedAccounts } from "../src/main/managedAccounts";
 import { browserTools } from "../src/main/browserTools";
 import { restatement } from "../src/main/codex/runner";
 import type { Store } from "../src/main/db";
+import { memoryNote } from "../src/main/commandMemory";
 import { slotGrantedNote } from "../src/main/mcpSlots";
 import { nimisMcp } from "../src/main/mcp";
 import { memoryContext } from "../src/main/memory";
@@ -190,6 +191,10 @@ export function renderPrompts(): string {
   sessions.push(entry("Build slots after restart", "main/slots", SLOTS_RESUME_NOTE));
   sessions.push(entry("Build slot granted", "main/mcpSlots", slotGrantedNote(3, 12)));
   sessions.push(entry("Build slot freed", "main/slots", slotFreedNote("1a2b3c4d")));
+  const command = { threadId: "<id>", limits: { soft: 9 * 1024 ** 3, hard: 14.4 * 1024 ** 3 } };
+  const ended = { ...command, action: "ended" as const, bytes: 15.2 * 1024 ** 3, largest: { name: "<process>", pid: 1234, bytes: 14.8 * 1024 ** 3 } };
+  sessions.push(entry("Command ended for its memory", "main/commandMemory", memoryNote(ended), memoryNote(ended, true)));
+  sessions.push(entry("Command paused while memory is short", "main/commandMemory", memoryNote({ ...command, action: "paused", bytes: 10.1 * 1024 ** 3, largest: { name: "<process>", pid: 1234, bytes: 9.8 * 1024 ** 3 } })));
   const relaunch = { label: "<build>", log: "<log>", id: "id", threadId: "thread" };
   sessions.push(entry("Relaunch and fallback", "main/resume", relaunchedNote(relaunch, false), relaunchedNote({ ...relaunch, automatic: true, warning: "<warning>" }, false), relaunchedNote(relaunch, true)));
 

@@ -12,6 +12,8 @@ export type FakeRow = ProcessRow & { ignoresTerm?: boolean; unkillable?: boolean
 export class FakeProcesses implements ProcessSystem {
   rows = new Map<number, FakeRow>();
   signals: [number, NodeJS.Signals][] = [];
+  /** The processes suspended now. */
+  suspended = new Set<number>();
   listCalls = 0;
   self = 10;
   clock = 0;
@@ -27,6 +29,8 @@ export class FakeProcesses implements ProcessSystem {
   signal(pid: number, signal: NodeJS.Signals): void {
     this.signals.push([pid, signal]);
     const row = this.rows.get(pid);
+    if (signal === "SIGSTOP") this.suspended.add(pid);
+    if (signal === "SIGCONT") this.suspended.delete(pid);
     if (row && !row.unkillable && (signal === "SIGKILL" || (signal === "SIGTERM" && !row.ignoresTerm))) this.rows.delete(pid);
   }
   async sleep(ms: number): Promise<void> {

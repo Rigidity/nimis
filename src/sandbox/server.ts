@@ -43,6 +43,7 @@ import { fakeRelauncher } from "./fakeRelaunch";
 import { DEMO_PAGES, FakeBrowserHost } from "./fakeBrowser";
 import { FakeRunner, forkFakeSession, readFakeTranscript, useFakeTranscriptFile } from "./fakeRunner";
 import { fakeAskSide } from "./fakeSideChat";
+import { defaultLimits } from "../main/commandMemory";
 import { FakeTitler } from "./fakeTitler";
 import { FakeSpeech } from "./fakeSpeech";
 import { FakeReadAloud } from "./fakeReadAloud";
@@ -63,6 +64,8 @@ const { values: args } = parseArgs({
     "speech-missing": { type: "boolean", default: false },
     "read-aloud-fail": { type: "boolean", default: false },
     "keep-alive": { type: "boolean", default: false },
+    // How many MB a command may use before it's ended, to see that without filling up this computer.
+    "memory-limit": { type: "string" },
     port: { type: "string", default: process.env.NIMIS_SANDBOX_PORT },
     dir: { type: "string", default: process.env.NIMIS_SANDBOX_DIR ?? join(root, ".sandbox") },
   },
@@ -72,6 +75,11 @@ const dir = resolve(args.dir);
 const fixedPort = args.port === undefined ? null : Number(args.port);
 if (fixedPort !== null && !(Number.isInteger(fixedPort) && fixedPort > 0 && fixedPort < 65536)) {
   console.error(`Invalid port ${args.port}.`);
+  process.exit(1);
+}
+const memoryLimit = Number(args["memory-limit"] ?? 0) * 1024 ** 2;
+if (args["memory-limit"] !== undefined && !(memoryLimit > 0)) {
+  console.error(`Invalid memory limit ${args["memory-limit"]}.`);
   process.exit(1);
 }
 mkdirSync(dir, { recursive: true });
@@ -141,7 +149,7 @@ const backend = new Backend(
   args.fake ? (thread, hooks) => new FakeRunner(thread, hooks, { plan: !args["api-key"], github, browseUrl: `${url}/browser-demo/` }) : undefined,
   args.fake ? new FakeTitler({ headlines: true }) : undefined,
   github,
-  { browser, desktopLoopback: args["desktop-loopback"], imagesDir: join(dir, "images"), dataDir: dir, runDir: join(dir, "relaunch"), relauncher, desktopUpdates: relauncher, ...(args.fake ? { githubPollIntervalMs: 10_000, assistantUpdatesPollMs: 10_000, readTranscript: readFakeTranscript, sessionGone: () => false, forkSession: forkFakeSession, askSide: fakeAskSide(), findAgent: () => "fake agent", fetch: logNotification } : { usageReader: readPlanUsage }) },
+  { browser, desktopLoopback: args["desktop-loopback"], imagesDir: join(dir, "images"), dataDir: dir, runDir: join(dir, "relaunch"), relauncher, desktopUpdates: relauncher, ...(memoryLimit && { memoryLimits: defaultLimits(memoryLimit / defaultLimits(1).hard) }), ...(args.fake ? { githubPollIntervalMs: 10_000, assistantUpdatesPollMs: 10_000, readTranscript: readFakeTranscript, sessionGone: () => false, forkSession: forkFakeSession, askSide: fakeAskSide(), findAgent: () => "fake agent", fetch: logNotification } : { usageReader: readPlanUsage }) },
 );
 
 // Keep sandbox worktrees inside the sandbox folder unless the user changed the setting.

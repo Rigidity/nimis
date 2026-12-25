@@ -83,6 +83,22 @@ export function procListeningPorts(pids: number[], proc = "/proc"): Map<number, 
   return ports;
 }
 
+/** What each process keeps to itself, in memory or swapped out, and whether it's suspended. Shared memory isn't counted, as each process sharing it would add it again. */
+export function procMemory(proc = "/proc"): Map<number, { bytes: number; stopped: boolean }> {
+  const uses = new Map<number, { bytes: number; stopped: boolean }>();
+  for (const name of readdirSync(proc)) {
+    if (!/^\d+$/.test(name)) continue;
+    try {
+      const status = readFileSync(join(proc, name, "status"), "utf8");
+      const kb = (field: string) => Number(new RegExp(`^${field}:\\s+(\\d+)`, "m").exec(status)?.[1] ?? 0);
+      uses.set(Number(name), { bytes: (kb("RssAnon") + kb("VmSwap")) * 1024, stopped: /^State:\s+[Tt]/m.test(status) });
+    } catch {
+      // Exited while listing.
+    }
+  }
+  return uses;
+}
+
 /** Every process with what it has open, runs from and is working in, like `lsof` with no arguments. Deleted files keep their old path. */
 export function procFileUsers(proc = "/proc"): FileUser[] {
   const rows = [];
