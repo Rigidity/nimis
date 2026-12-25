@@ -250,6 +250,11 @@ interface QueuePauses {
   stopping: string[];
   /** Missing from versions whose pauses never lifted (see lifts). */
   failuresLift?: true;
+  /**
+   * The thread whose agent paused the queue, by the queue's thread ("peer" for a linked desktop's own stop, which
+   * no agent can resume). Older versions drop it, leaving the pause to the user.
+   */
+  agents?: Record<string, string>;
 }
 /**
  * Where each thread's live background tasks are kept, by thread id, as they start and end (see
@@ -1098,6 +1103,8 @@ export class Backend {
   // `revoked` keeps a message's attribution for delivery but no longer lets its sender control it (see revokeAgentControl).
   private queueAuthors = new Map<string, { sender: string; correction: boolean; agentMessage: boolean; revoked?: true } | typeof WATCH_AUTHOR>();
   private queuePausedBy = new Map<string, string>();
+  /** Pending stops the user asked for, during which an agent's interrupt gives it no say over the queue. */
+  private userStops = new Set<string>();
   private queueRevisions = new Map<string, string>();
   /**
    * The queued message each thread is sending now: its running turn was interrupted for it, and it's
@@ -1354,12 +1361,13 @@ export class Backend {
         if (stopped) reason = QUEUE_PAUSED.stopped;
       }
       // As in pauseQueue, this replaces a reason that lifts.
-      if ((!reason || lifts(reason)) && isBusy(thread.status)) {
-        if (!resumeOnLaunch) reason = QUEUE_PAUSED.disabled;
-        else if (resumedBefore.has(id)) reason = QUEUE_PAUSED.repeated;
-      }
+      const notResumed = !isBusy(thread.status) ? undefined : !resumeOnLaunch ? QUEUE_PAUSED.disabled : resumedBefore.has(id) ? QUEUE_PAUSED.repeated : undefined;
+      if (notResumed && (!reason || lifts(reason))) reason = notResumed;
       if (reason) this.queuePaused.set(id, reason);
       else this.restorePrQueue(id);
+      // An agent's pause stays its own, unless the turn isn't resumed either, which waits for the user.
+      const agent = pauses?.agents?.[id];
+      if (agent && !notResumed) this.queuePausedBy.set(id, agent);
     }
     // Background tasks that were running when nimis quit, which ended with their sessions.
     const lost = store.getValue<Record<string, RecordedTasks>>(BACKGROUND_TASKS_KEY) ?? {};
@@ -4554,9 +4562,10 @@ export class Backend {
         const seed = providerSeed(old.provider, target.provider, workState(old, changes, commits.map(c => c.title)), recent, earlier);
         this.publishEvent(this.store.switchProvider(threadId, target, seed, this.undeliveredNote(threadId)));
       }
-      // The old provider's limit or failure no longer explains it, and the user decides when these go to the new one.
+      // The old provider's limit or failure no longer explains it, and the user decides when these go to the new one,
+      // not an agent that had paused it.
       const paused = this.queuePaused.get(threadId);
-      if (paused === usagePaused(old.provider) || lifts(paused)) this.repauseQueue(threadId, movedPause(target.provider));
+      if (paused === usagePaused(old.provider) || lifts(paused) || this.queuePausedBy.has(threadId)) this.repauseQueue(threadId, movedPause(target.provider));
       this.update(threadId, { status: "idle", error: null });
     });
   }
@@ -5642,9 +5651,9 @@ export class Backend {
   }
 
   /**
-   * Revokes the queue control these sender threads hold here, as restarting their Mac would if they
-   * were local: their queued messages and pauses are no longer theirs to change or resume.
-   * Queued messages keep their attribution for delivery, since they were sent before the restart.
+   * Revokes the control these sender threads hold over messages they queued here, as restarting their
+   * Mac would if they were local. The messages keep their attribution for delivery, since they were
+   * sent before the restart. Their pauses stay theirs to resume (see revokePairedPauses).
    */
   revokeAgentControl(senders: ReadonlySet<string>): void {
     const touched = new Set<string>();
@@ -5654,25 +5663,26 @@ export class Backend {
       const threadId = this.store.getQueued(id)?.threadId;
       if (threadId) touched.add(threadId);
     }
-    for (const [threadId, by] of this.queuePausedBy) {
-      if (senders.has(by)) {
-        this.queuePausedBy.delete(threadId);
-        touched.add(threadId);
-      }
-    }
     for (const threadId of touched) this.emitQueue(threadId);
+  }
+
+  /** Leaves pauses by agents on paired Macs to the user once one is unlinked: all of them, since a saved pause doesn't say which Mac its agent is on. */
+  revokePairedPauses(): void {
+    const paired = [...this.queuePausedBy].flatMap(([threadId, by]) => (this.ownsThread(by) ? [] : [threadId]));
+    for (const threadId of paired) this.queuePausedBy.delete(threadId);
+    if (paired.length) this.saveQueuePauses();
+    for (const threadId of paired) this.emitQueue(threadId);
   }
 
   resumeAgentQueue(self: string, threadId: string, revision: string, userRequested = false, paired?: PermissionMode) {
     const { target, queue } = this.agentQueue(self, threadId, revision, userRequested, paired);
+    if (!queue.paused) throw new Error("Resume requires a paused queue.");
     // The user's request reaches what their own Resume does, failed and snoozed threads included.
-    if (!queue.paused || (userRequested ? isBusy(target.status) : target.status !== "idle" || target.snoozedUntil !== null)) {
-      throw new Error(`Resume requires a paused queue and ${userRequested ? "a thread that isn't working" : "an idle, unsnoozed thread"}.`);
+    if (!userRequested && (target.snoozedUntil !== null || (target.status !== "idle" && !isBusy(target.status)))) {
+      throw new Error("Resume requires an idle or working thread that isn't snoozed, unless the user asked you to: then pass userRequested.");
     }
     if (!queue.items.length) throw new Error("The queue is empty. Nothing to resume.");
-    if (!userRequested && queue.items.some((m) => !this.ownsQueuedMessage(self, m))) {
-      throw new Error("You can resume only a queue of your own untouched messages, unless the user asked you to: then pass userRequested.");
-    }
+    // While the thread works this only lifts the pause: the queue goes on when its turn ends.
     this.resumeQueue(threadId);
     return { paused: this.queuePaused.has(threadId), revision: this.queueRevisions.get(threadId) ?? null };
   }
@@ -6038,7 +6048,10 @@ export class Backend {
     // unless it was a failure, which a successful turn would lift.
     // Resuming or emptying the queue does not undo Stop on the current turn.
     const stopping = reason === QUEUE_PAUSED.stopped && this.inTurn(threadId) && !this.onlyAwaitingOwnTurn(threadId);
-    if (stopping) this.pendingStops.add(threadId);
+    if (stopping) {
+      this.pendingStops.add(threadId);
+      if (!fromThread) this.userStops.add(threadId);
+    }
     if (!this.store.listQueue(threadId).length && !this.watchDelivery.holdsFor(threadId)) {
       if (stopping) this.saveQueuePauses();
       return;
@@ -6047,10 +6060,16 @@ export class Backend {
     // revokes it even though the first reason remains visible.
     const current = this.queuePaused.get(threadId);
     if (!current || lifts(current)) this.queuePaused.set(threadId, reason);
-    if (!current && fromThread) this.queuePausedBy.set(threadId, fromThread);
+    if (!current && fromThread && !this.userStops.has(threadId)) this.queuePausedBy.set(threadId, fromThread);
     else if (this.queuePausedBy.get(threadId) !== fromThread) this.queuePausedBy.delete(threadId);
     this.saveQueuePauses();
     this.emitQueue(threadId);
+  }
+
+  private endPendingStop(threadId: string): void {
+    if (this.quitting) return;
+    this.userStops.delete(threadId);
+    if (this.pendingStops.delete(threadId)) this.saveQueuePauses();
   }
 
   private saveQueuePauses(): void {
@@ -6058,6 +6077,7 @@ export class Backend {
       reasons: Object.fromEntries(this.queuePaused),
       stopping: [...this.pendingStops],
       failuresLift: true,
+      agents: Object.fromEntries(this.queuePausedBy),
     } satisfies QueuePauses);
   }
 
@@ -6705,7 +6725,7 @@ export class Backend {
     const status = this.hasPendingApproval(threadId) ? "awaiting-approval" : stillBusy ? "running" : error ? "error" : "idle";
     if (!stillBusy) this.endAutoResume(threadId);
     this.update(threadId, { status, error, activityAt: Date.now(), ...(end.sessionCostUsd !== null ? { costUsd: end.sessionCostUsd } : {}) });
-    if (!stillBusy && !this.quitting && this.pendingStops.delete(threadId)) this.saveQueuePauses();
+    if (!stillBusy) this.endPendingStop(threadId);
   }
 
   /**
@@ -7154,7 +7174,10 @@ export class Backend {
     if (!runner || !status || !isBusy(status)) {
       // A Stop may arrive just after the turn failed, or a user's just after an agent's interrupt finished.
       this.keepPaused(threadId);
-      if (!fromThread && this.queuePausedBy.delete(threadId)) this.emitQueue(threadId);
+      if (!fromThread && this.queuePausedBy.delete(threadId)) {
+        this.saveQueuePauses();
+        this.emitQueue(threadId);
+      }
       return;
     }
     this.stoppedWithTasks.add(threadId);
@@ -9645,7 +9668,7 @@ export class Backend {
     // A session that ended (crashed, say) mid-turn needs a look, not settling.
     if (!idle) this.settling.cancelAfterTurn(threadId);
     this.interrupted.delete(threadId);
-    if (!this.quitting && this.pendingStops.delete(threadId)) this.saveQueuePauses();
+    this.endPendingStop(threadId);
     this.reportingSessions.delete(threadId);
     this.stampsUuids.delete(threadId);
     this.idleClosed.delete(threadId);
