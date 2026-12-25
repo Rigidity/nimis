@@ -469,7 +469,7 @@ const TOOLS = {
       overrideUsageStop: userAsked("Only for an explicit request to start one turn despite the usage stop. Omit delivery and pr."),
       pr: z.string().optional().describe("For idleOnly on a shared worker, specify the single assigned owner/repo#number to scope the message."),
       userRequested: userAsked("With delivery, steers or delivers even to a thread with higher permissions than yours. Queues it if the thread is snoozed, stopped, paused or resuming."),
-      delivery: z.enum(["steer", "idleOnly"]).optional().describe("Main agent outside plan mode to equal or lower permissions across local projects. steer corrects running work in scope and may queue or start a paid turn if idle. It never interrupts or resumes a paused queue. Avoid duplicate sends. Use interrupt_thread for urgent stops. idleOnly requires idle and both queues empty. Omit for independent follow-ups."),
+      delivery: z.enum(["steer", "idleOnly"]).optional().describe("Main agent outside plan mode to equal or lower permissions across local projects. steer corrects running work in scope and may queue or start a paid turn if idle. It never interrupts or resumes a paused queue. Avoid duplicate sends. For urgent halts use interrupt_thread with pauseQueue true. idleOnly requires idle and both queues empty. Omit for independent follow-ups."),
     },
     run: async ({ backend, self, call }, args) => {
       if (args.threadId === self) throw new Error("A thread can't send a message to itself.");
@@ -669,16 +669,16 @@ const TOOLS = {
   }),
 
   interrupt_thread: def({
-    description: "Stop another thread’s turn, on this or a paired desktop, and pause its queue. Once it stops, refresh get_queue before resume_queue.",
-    shape: { threadId: threadIdArg },
+    description: "Stop another thread’s current turn here or on a paired desktop. Choose whether to pause its queue. Existing pauses stay in place. Check get_thread and get_queue after stopping.",
+    shape: { threadId: threadIdArg, pauseQueue: z.boolean().describe("false for Stop (waiting messages may run immediately and spend usage). true for Stop and pause (urgent halts or revocations).") },
     destructive: true,
     run: async ({ backend, self }, args) => {
       if (args.threadId === self) throw new Error("A thread can't interrupt itself; end your turn instead.");
       const paired = backend.desktops.pairedTarget(args.threadId);
-      if (paired) return (await backend.desktops.agent(self, paired, { kind: "interrupt" })).result;
+      if (paired) return (await backend.desktops.agent(self, paired, { kind: "interrupt", ...(!args.pauseQueue && { turnOnly: true as const }) })).result;
       const target = mustThread(backend, args.threadId);
-      if (!isBusy(target.status)) return backend.interruptIdle(target.id);
-      await backend.interruptThread(target.id, self);
+      if (!isBusy(target.status)) return backend.interruptIdle(target.id, args.pauseQueue);
+      await backend.interruptThread(target.id, { fromThread: self, pauseQueue: args.pauseQueue });
       return backend.interruptResult(backend.getThread(target.id));
     },
   }),
@@ -908,7 +908,7 @@ const TOOLS = {
 } satisfies Record<string, ToolDef<z.ZodRawShape>>;
 
 // Check these before provider adapters can strip an unsupported constraint.
-const strictActions = ["manage_desktop_work", "complete_worker", "notify_user", "manage_thread", "manage_project", "add_project", "create_thread", "send_message", "watch_thread", "change_theme", "mark_ready", "share_outcome", "suggest_work"] as const satisfies readonly NimisToolName[];
+const strictActions = ["manage_desktop_work", "complete_worker", "notify_user", "manage_thread", "manage_project", "add_project", "create_thread", "send_message", "interrupt_thread", "watch_thread", "change_theme", "mark_ready", "share_outcome", "suggest_work"] as const satisfies readonly NimisToolName[];
 export const strictAction = (name: string) => strictActions.some(action => action === name);
 
 export function unsupportedActionField(name: string, input: unknown) {

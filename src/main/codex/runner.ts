@@ -130,6 +130,7 @@ export class CodexRunner implements AgentRunner {
   private threadId: string | null = null;
   /** The running turn's id, or "" between asking for a turn and Codex saying it started. */
   private turnId: string | null = null;
+  private startingInput?: string;
   private queue: Queued[] = [];
   private stopped = false;
   private exited = false;
@@ -338,6 +339,7 @@ export class CodexRunner implements AgentRunner {
     const item = this.queue.shift();
     if (!item) return;
     this.turnId = "";
+    this.startingInput = item.uuid;
     this.turnMode = this.mode;
     const threadId = this.threadId;
     const policy = codexPolicy(this.mode, this.writableRoots);
@@ -378,6 +380,7 @@ export class CodexRunner implements AgentRunner {
         // The turn never started: it ends here, failed, answering the message so it isn't sent again.
         this.events.compactRequested = null;
         this.turnId = null;
+        this.startingInput = undefined;
         this.activeSettings = undefined;
         this.interruptPending = false;
         // Stop leaves it whatever waited for the turn as well.
@@ -625,14 +628,18 @@ export class CodexRunner implements AgentRunner {
    */
   private turnCompleted(params: Json): void {
     if (this.stopped || this.exited) return;
+    // Stop can land before Codex echoes the initial user item. Close that input
+    // with its turn too, or the backend waits forever before draining the queue.
+    if (this.startingInput && isObj(params.turn) && (params.turn.status === "interrupted" || params.turn.id === this.interruptedFormTurn)) this.events.closeWithTurn(this.startingInput);
+    this.startingInput = undefined;
     const refused = this.refused.splice(0);
     const unread: Queued[] = [];
     for (const a of this.accepted.splice(0)) {
       if (this.keepUnread && a.interrupts === this.interrupts && !this.events.hasRead(a.uuid)) unread.push({ input: a.input, uuid: a.uuid });
-      else this.events.steered(a.uuid);
+      else this.events.closeWithTurn(a.uuid);
     }
     this.keepUnread = false;
-    for (const r of refused) if (r.interrupts !== this.interrupts) this.events.steered(r.uuid);
+    for (const r of refused) if (r.interrupts !== this.interrupts) this.events.closeWithTurn(r.uuid);
     // A manual compact can finish while discovery for an earlier turn is retrying.
     const unverified = this.events.compactRequested === null && this.terminals?.uncertain;
     if (unverified && isObj(params.turn) && params.turn.status === "completed") {

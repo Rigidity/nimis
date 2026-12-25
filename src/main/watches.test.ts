@@ -1534,7 +1534,7 @@ describe("thread watches", () => {
     t.backend.sendMessage(t.self, "slow waiting");
     t.backend.sendMessage(worker, "hold me");
     await waitFor(() => t.queued(t.self).length === 1, "queued report");
-    await t.backend.interruptThread(t.self);
+    await t.backend.interruptThread(t.self, { pauseQueue: true });
     await waitFor(() => t.statusOf(t.self) === "idle", "stopped");
     t.backend.snoozeThread(worker, 60);
     expect(t.queued(t.self)).toEqual([]);
@@ -1558,7 +1558,7 @@ describe("thread watches", () => {
     t.backend.sendMessage(t.self, "slow waiting");
     t.backend.sendMessage(worker, "hold me");
     await waitFor(() => t.queued(t.self).length === 1, "queued report");
-    await t.backend.interruptThread(t.self);
+    await t.backend.interruptThread(t.self, { pauseQueue: true });
     await waitFor(() => t.statusOf(t.self) === "idle", "stopped");
     t.backend.snoozeThread(worker, 60);
     expect(t.backend.getQueue(t.self)).toMatchObject({ items: [], paused: expect.stringMatching(/stopped/) });
@@ -1575,8 +1575,8 @@ describe("thread watches", () => {
     t.backend.sendMessage(t.self, "slow work");
     await waitFor(() => t.statusOf(t.self) === "running", "the watcher's slow turn");
     t.backend.sendMessage(t.self, "queued");
-    // Stopping a turn pauses what's queued behind it.
-    await t.backend.interruptThread(t.self);
+    // Stop and pause holds what is queued behind it.
+    await t.backend.interruptThread(t.self, { pauseQueue: true });
     await waitFor(() => t.statusOf(t.self) === "idle" && t.backend.getQueue(t.self).paused !== null, "the stop");
     t.backend.sendMessage(worker, "more");
     await waitFor(() => t.queued(t.self).length === 2, "the note in the queue");
@@ -1659,10 +1659,10 @@ describe("thread watches", () => {
     t.backend.sendMessage(a, "slow work");
     t.backend.sendMessage(b, "slow work");
     await waitFor(() => t.statusOf(a) === "running" && t.statusOf(b) === "running", "the slow turns");
-    expect((await t.call("interrupt_thread", { threadId: a })).text).toMatch(/Stopped/);
+    expect((await t.call("interrupt_thread", { pauseQueue: false, threadId: a })).text).toMatch(/Stopped/);
     expect((await t.call("settle_thread", { threadId: b })).text).toMatch(/Pending work/);
     expect(t.thread(b)?.settledAt).toBeNull();
-    await t.call("interrupt_thread", { threadId: b });
+    await t.call("interrupt_thread", { pauseQueue: false, threadId: b });
     await waitFor(() => t.notes(other).some((n) => n.includes(`(${a}) stopped`)), "the other watcher's note");
     await sleep(100);
     expect(t.notes(t.self)).toHaveLength(before);

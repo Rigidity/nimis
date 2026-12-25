@@ -105,12 +105,14 @@ They work on a paired phone too. A linked computer's thread has side chats only 
 
 Messages sent while a thread works wait in its queue and go one at a time. A paused queue says why, and new messages to the idle thread still go straight away, unless a rollback stopped partway.
 
-**Stop** and an agent's `interrupt_thread` pause messages and watch updates already waiting. If neither is waiting, stopping a turn leaves the queue unpaused.
+**Stop** ends the current turn. Waiting messages can start the next turn immediately, using the thread’s current settings and usage. Pressing Escape twice does the same. Neither action releases an existing pause.
+
+For **Stop and pause**, open Stop options beside the Stop button or use the command palette. This ends the turn and holds waiting messages and watch updates for **Resume**. Messages that arrive while the turn is stopping wait too. If nothing is waiting when the turn ends, future messages go through as usual. Neither choice cancels every background task.
 
 When an agent stops a worker or queues a message there, the result tells it if the queue is paused and whether a successful turn will release the messages. It can check again with `get_queue`. Restarting Nimis ends the sender's control over individual messages, even if it still owns the pause.
 
 - **A failed turn or a crashed session** pauses it until a later turn succeeds. It then continues in order.
-- **Any other pause**, including one that comes after a failure, lasts until it's resumed, by you or by an agent allowed to. Examples are a Stop, the weekly usage limit, settling the thread, switching provider, [rolling back](#rolling-back-to-an-earlier-turn) or a message that couldn't be sent. An agent can resume a queue it paused itself by stopping the thread, even after a restart, unless you've pressed Stop or something else has paused it since. It can resume any other when you ask.
+- **Any other pause**, including one that comes after a failure, lasts until it's resumed, by you or by an agent allowed to. Examples are Stop and pause, the weekly usage limit, settling the thread, switching provider, [rolling back](#rolling-back-to-an-earlier-turn) or a message that couldn't be sent. An agent can resume a queue it paused itself with Stop and pause, even after a restart, unless you've pressed Stop or something else has paused it since. It can resume any other when you ask.
 
 News of the threads a thread watches also waits there while its provider is stopped at the weekly usage limit. It goes when the queue is resumed, not by itself once usage resets.
 

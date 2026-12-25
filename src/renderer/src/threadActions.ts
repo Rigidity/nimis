@@ -62,7 +62,7 @@ export const startNewSession = (threadId: string) =>
   window.nimis.startNewSession(threadId).then(() => void toast("Starting a new assistant session."), showError);
 
 export const regenerateTitle = (threadId: string) => window.nimis.regenerateTitle(threadId).catch(showError);
-export const interruptThread = (threadId: string) => window.nimis.interruptThread(threadId).catch(showError);
+export const interruptThread = (threadId: string, pauseQueue = false) => window.nimis.interruptThread(threadId, pauseQueue).catch(showError);
 
 /** Has Claude Code summarize the thread's conversation so far, as /compact does, to shrink its context. */
 export const compactThread = (threadId: string) => window.nimis.sendMessage(threadId, COMPACT_COMMAND).catch(showError);

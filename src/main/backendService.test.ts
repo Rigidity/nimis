@@ -359,7 +359,7 @@ it("refuses a phone's answer to a withheld thread's approval", async () => {
   // Still waiting: neither got through.
   t.db.keepPrivate(hidden.id, 1);
   expect((await approvals()).map(a => a.id)).toEqual([approval.id]);
-  await h.interruptThread(hidden.id);
+  await h.interruptThread(hidden.id, true);
 });
 
 describe("a performance recording", () => {

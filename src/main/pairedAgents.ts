@@ -55,7 +55,7 @@ const agentRequest = z.discriminatedUnion("kind", [
   }),
   z.strictObject({ kind: z.literal("changes"), id, sender, ...changeQuery.shape }),
   z.strictObject({ kind: z.literal("manage"), id, sender, change: threadChange, userRequested: z.boolean() }),
-  z.strictObject({ kind: z.literal("interrupt"), id, sender }),
+  z.strictObject({ kind: z.literal("interrupt"), id, sender, turnOnly: z.literal(true).optional() }),
   z.strictObject({
     kind: z.literal("answer"), id, sender,
     // Bounded by the whole request: any id gets the same answer as on the sender's Mac.
@@ -98,7 +98,7 @@ export type AgentCall =
   | { kind: "send"; text: string; delivery?: "steer" | "idleOnly"; userRequested?: boolean; overrideUsageStop?: boolean }
   | ({ kind: "changes" } & ChangeQuery)
   | { kind: "manage"; change: z.infer<typeof threadChange>; userRequested: boolean }
-  | { kind: "interrupt" }
+  | { kind: "interrupt"; turnOnly?: true }
   | { kind: "answer"; approvalId: string; allow: boolean; message?: string; answers?: Record<string, string>; userRequested?: boolean; callerBlocked?: string; lengthError?: "each" | "total"; circle?: true }
   | OrganizeCall
   | QueueCall;
@@ -124,6 +124,7 @@ export type CreateCall = { kind: "create"; project: string; args: WorkerArgs };
 export type AddProjectCall = Omit<z.infer<typeof addProjectRequest>, "sender">;
 
 export const LEAD_FEATURE = "agent-lead/1";
+export const TURN_ONLY_FEATURE = "stop-turn/1";
 export const AGENT_FEATURE = "agents/1";
 /** Watch paths on reads and refusal markers on answers. */
 export const WATCH_PATHS_FEATURE = "agent-watch-paths/1";
@@ -265,10 +266,10 @@ export async function handleAgentRequest(b: Backend, input: unknown, trust?: str
       return { result: result ?? "Sent." };
     }
     case "interrupt": {
-      if (!isBusy(thread.status)) return { result: b.interruptIdle(thread.id), stopped: false };
+      if (!isBusy(thread.status)) return { result: b.interruptIdle(thread.id, !a.turnOnly), stopped: false };
       // Read before stopping it, which can take a while: a later input starts a turn of its own.
       const inputs = thread.assistant ? undefined : { ...b.watchInputs(thread.id), latest: b.inputBeforeStop(thread.id) };
-      await b.interruptThread(thread.id, a.sender.thread);
+      await b.interruptThread(thread.id, { fromThread: a.sender.thread, pauseQueue: !a.turnOnly });
       return { result: b.interruptResult(reachable(b, thread.id)), stopped: true, ...(inputs && { inputs }) };
     }
     case "inspect":

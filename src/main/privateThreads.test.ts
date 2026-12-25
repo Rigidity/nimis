@@ -49,7 +49,7 @@ describe("a withheld private thread", () => {
     const other = nimisMcp(backend, ordinary.id);
     expect(JSON.stringify(await other.call("list_threads", {}))).not.toContain(hidden.id);
     for (const name of ["get_thread", "get_events", "send_message", "watch_thread", "rename_thread", "settle_thread", "answer_approval", "answer_question", "interrupt_thread"] as const) {
-      const args = name === "send_message" ? { text: "x" } : name === "watch_thread" ? { events: ["finished"] }
+      const args = name === "interrupt_thread" ? { pauseQueue: true } : name === "send_message" ? { text: "x" } : name === "watch_thread" ? { events: ["finished"] }
         : { text: "x", title: "x", events: ["finished"], approvalId: "a", allow: true, answers: {} };
       expect(await other.call(name, { threadId: hidden.id, ...args }))
         .toMatchObject({ isError: true, content: [{ text: name === "get_events" ? THREAD_UNAVAILABLE : "Thread unavailable." }] });

@@ -29,6 +29,7 @@ export const composerClass = "rounded-xl bg-card shadow-lg [&_[data-slot=input-g
 export const Composer = memo(function Composer({
   model, provider, sessionId, activeSettings, permissionChange,
   threadId,
+  turnBoundary,
   permissionMode,
   effort,
   busy,
@@ -50,6 +51,7 @@ export const Composer = memo(function Composer({
   removeQuotes: (quotes: DiffQuote[]) => void;
   sessionId: string | null;
   threadId: string;
+  turnBoundary?: number;
   busy: boolean;
   settingUp: boolean;
   /** Whether the thread is waiting on the user: an approval or a question. */
@@ -154,13 +156,13 @@ export const Composer = memo(function Composer({
         {/* The buttons take a second row when the settings' labels wouldn't fit beside them. */}
         <PromptInputFooter className="@container/composer flex-wrap">
           <ComposerOptions model={model} activeSettings={activeSettings} permissionChange={permissionChange} provider={provider} threadId={threadId} permissionMode={permissionMode} effort={effort} />
-          <div className="ml-auto flex min-w-0 items-center gap-1">
+          <div className="ml-auto flex min-w-0 flex-wrap justify-end items-center gap-1">
             {readAloud && !conversing && <AutoReadButton />}
             {assistant && voice && <VoiceConversationControl threadId={threadId} busy={busy} waiting={waiting} readAloud={readAloud} asleep={asleep} disabled={!canSend} />}
             <VoiceInput assistant={assistant} enabled={voice && !conversing} disabled={!canSend || guard.sending} context={{ threadId }} draftKey={threadDraftKey(threadId)} onText={insertIntoDraft(textareaRef, draft, setDraft)} />
             <SnippetMenu snippets={snippets} onPick={insertSnippet} returnFocus={focusComposer} disabled={!canSend || guard.sending} />
             <AttachButton disabled={!canSend || guard.sending} />
-            <ComposerSend keepStop={!!activeSettings && activeSettings.permissionMode !== permissionMode} threadId={threadId} busy={busy} sending={guard.sending} canSend={canSend && !guard.sending} hasText={!!draft.trim() || quotes.length > 0} />
+            <ComposerSend key={turnBoundary} keepStop={!!activeSettings && activeSettings.permissionMode !== permissionMode} threadId={threadId} busy={busy} sending={guard.sending} canSend={canSend && !guard.sending} hasText={!!draft.trim() || quotes.length > 0} />
           </div>
         </PromptInputFooter>
       </PromptInput>

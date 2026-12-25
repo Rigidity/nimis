@@ -607,6 +607,7 @@ export const ThreadView = memo(function ThreadView({
             <div className="shrink-0 pb-5 max-md:pb-3">
             <Profiler id="composer" onRender={onProfilerRender}>
             <Composer
+              turnBoundary={lastMessage}
               activeSettings={thread.activeSettings} permissionChange={thread.permissionChange}
               model={thread.model} provider={thread.provider} sessionId={thread.sessionId}
               threadId={thread.id}

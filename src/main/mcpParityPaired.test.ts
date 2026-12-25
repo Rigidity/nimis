@@ -444,9 +444,16 @@ for (const path of ["server", "direct"] as const)
       await record("remove_queued", { messageId: first, revision: await revision() });
       store.updateThread(worker, { permissionMode: "auto" });
 
+      // Stop alone releases the next message exactly once, without granting queue control.
+      expect(await record("interrupt_thread", { pauseQueue: false })).toBe("Requested a stop for the current turn. Waiting messages may start paid work immediately.");
+      feedSdk(backend, worker, { type: "result", subtype: "error_during_execution", is_error: true });
+      expect(backend.getQueue(worker)).toMatchObject({ paused: null, items: [{ id: first }] });
+      expect(backend.getEvents(worker).filter(({ event }) => event.kind === "user" && event.uuid === "users-message")).toHaveLength(1);
+      backend.sendUserMessage(worker, "another user message");
+
       // Resuming: only after the caller's own pause, unless asked.
       await record("resume_queue", { revision: await revision() });
-      expect(await record("interrupt_thread", {})).toMatch(/^Stopped its current turn\. The queue is paused/);
+      expect(await record("interrupt_thread", { pauseQueue: true })).toMatch(/^Requested a stop for the current turn\. The queue is paused/);
       // The held session ends its turn as a stopped one, as a real session does once interrupted.
       feedSdk(backend, worker, { type: "result", subtype: "error_during_execution", is_error: true });
       await waitFor(() => backend.getThread(worker)!.status === "idle", "stopped");
@@ -457,7 +464,7 @@ for (const path of ["server", "direct"] as const)
       log.push(["queue", backend.getQueue(worker).items.map((m) => m.text)]);
       // Under the user's own Stop it can only withdraw what it sent.
       const third = (await record("send_message", { text: "third" })).messageId;
-      await backend.interruptThread(worker);
+      await backend.interruptThread(worker, { pauseQueue: true });
       const waiting = await record("send_message", { text: "still waiting" });
       expect(waiting).toMatchObject({ status: "Queued", pauseNotice: expect.stringContaining("won't resume") });
       feedSdk(backend, worker, { type: "result", subtype: "error_during_execution", is_error: true });
@@ -473,7 +480,7 @@ for (const path of ["server", "direct"] as const)
       feedSdk(backend, worker, { type: "result", subtype: "error_during_execution", is_error: true });
       await waitFor(() => backend.getThread(worker)!.status === "error", "failed");
       expect((await record("get_queue", {})).pauseNotice).toContain("until a turn succeeds");
-      expect(await record("interrupt_thread", {})).toMatch(/stays paused until the user resumes it/);
+      expect(await record("interrupt_thread", { pauseQueue: true })).toMatch(/stays paused until the user resumes it/);
       expect((await record("get_queue", {})).pauseNotice).toContain("won't resume");
       log.push(["kept", backend.getQueue(worker).paused]);
       expect(await record("resume_queue", { revision: await revision() })).toMatch(/did not create this pause/);

@@ -17,7 +17,7 @@ describe("PR conflicts", () => {
     t.backend.sendMessage(id, "slow");
     await waitFor(() => t.statusOf(id) === "running", "the slow turn");
     t.backend.sendMessage(id, "queued");
-    await t.backend.interruptThread(id);
+    await t.backend.interruptThread(id, { pauseQueue: true });
     await waitFor(() => t.statusOf(id) === "idle", "the stop");
     t.backend.markThreadSeen(id);
     t.github.setStatus("acme/app", number, { conflicts: true });
@@ -190,7 +190,7 @@ describe("PR conflicts", () => {
     t.backend.sendMessage(id, "slow");
     await waitFor(() => t.statusOf(id) === "running", "the slow turn");
     t.backend.sendMessage(id, "queued");
-    await t.backend.interruptThread(id);
+    await t.backend.interruptThread(id, { pauseQueue: true });
     await waitFor(() => t.statusOf(id) === "idle", "the stop");
     t.backend.markThreadSeen(id);
     const calls = () => t.events.filter((e) => e.type === "thread-attention" && e.threadId === id && e.reason === "pr-conflict").length;
@@ -228,7 +228,7 @@ describe("PR conflicts", () => {
     t.backend.sendMessage(id, "slow");
     await waitFor(() => t.statusOf(id) === "running", "the slow turn");
     t.backend.sendMessage(id, "queued");
-    await t.backend.interruptThread(id);
+    await t.backend.interruptThread(id, { pauseQueue: true });
     await waitFor(() => t.statusOf(id) === "idle", "the stop");
     const calls = () => t.events.filter((e) => e.type === "thread-attention" && e.threadId === id && e.reason === "pr-conflict").length;
     // A note held back, measured from a status whose conflicts weren't known.

@@ -168,7 +168,7 @@ describe("continuing a thread on another provider", { timeout: 60_000 }, () => {
     t.backend.sendMessage(id, "slow report");
     t.backend.sendMessage(id, "first");
     t.backend.sendMessage(id, "second");
-    await t.backend.interruptThread(id);
+    await t.backend.interruptThread(id, { pauseQueue: true });
     await waitFor(() => t.statusOf(id) === "idle", "the stop");
     const { paused } = t.backend.getQueue(id);
     expect(paused).toBeTruthy();
@@ -193,7 +193,7 @@ describe("continuing a thread on another provider", { timeout: 60_000 }, () => {
     for (const [provider, model, to] of [["codex", CODEX, "Codex"], ["claude", CLAUDE, "Claude Code"]] as const) {
       // Going back, as if the agent had paused the new provider's queue.
       if (provider === "claude") t.backend["queuePausedBy"].set(id, "agent");
-      else await mcp.call("interrupt_thread", { threadId: id });
+      else await mcp.call("interrupt_thread", { pauseQueue: true, threadId: id });
       await waitFor(() => t.statusOf(id) === "idle", "the stop");
       await t.backend.switchProvider(id, { provider, model });
       expect(agents()).toEqual({});

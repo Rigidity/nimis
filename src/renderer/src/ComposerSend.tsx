@@ -1,6 +1,8 @@
-import { ArrowUp } from "lucide-react";
+import { ArrowUp, ChevronDown, Pause, Square } from "lucide-react";
 import { PromptInputSubmit } from "@/components/ai-elements/prompt-input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useHasAttachments } from "./ComposerAttachments";
 import { interruptThread } from "./threadActions";
 
@@ -10,7 +12,7 @@ function StopButton({ onClick, label }: { onClick: () => void; label: string }) 
       <TooltipTrigger asChild>
         <PromptInputSubmit status="streaming" type="button" variant="secondary" className="rounded-full bg-foreground text-background hover:bg-foreground/85" aria-label={label} onClick={onClick} />
       </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
+      <TooltipContent>{label}. Waiting messages can run next.</TooltipContent>
     </Tooltip>
   );
 }
@@ -22,8 +24,35 @@ export function ComposerSend({ keepStop, threadId, busy, sending, canSend, hasTe
   const showSend = !busy || (hasDraft && !sending);
   return (
     <>
-      {busy && (!showSend || keepStop) && (
-        <StopButton label={sending ? "Stop the current turn (files keep copying)" : "Stop"} onClick={() => void interruptThread(threadId)} />
+      {busy && (
+        <div className="flex items-center">
+          {(!showSend || keepStop) && (
+            <StopButton label={sending ? "Stop the current turn (files keep copying)" : "Stop"} onClick={() => void interruptThread(threadId)} />
+          )}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button type="button" size="icon-sm" variant="ghost" aria-label="Stop options" className="rounded-full">
+                {showSend && !keepStop ? <Square /> : <ChevronDown />}
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-72">
+              <DropdownMenuItem className="items-start" onSelect={() => void interruptThread(threadId)}>
+                <Square className="mt-0.5" />
+                <div>
+                  <div className="font-medium">Stop</div>
+                  <div className="text-xs text-muted-foreground">End this turn. Waiting messages can run immediately unless already paused.</div>
+                </div>
+              </DropdownMenuItem>
+              <DropdownMenuItem className="items-start" onSelect={() => void interruptThread(threadId, true)}>
+                <Pause className="mt-0.5" />
+                <div>
+                  <div className="font-medium">Stop and pause</div>
+                  <div className="text-xs text-muted-foreground">End this turn and hold waiting messages until Resume.</div>
+                </div>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
       )}
       {showSend && (
         <PromptInputSubmit className="rounded-full" disabled={!canSend || !hasDraft} aria-label="Send">

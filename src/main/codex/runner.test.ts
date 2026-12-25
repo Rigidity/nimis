@@ -1659,7 +1659,7 @@ describe("CodexRunner", () => {
       await tick();
       await tick();
       expect(server.count("turn/start"), String(started)).toBe(2);
-      expect(records().flatMap((r) => (r.kind === "turn-end" ? r.answers : [])).sort(), String(started)).toEqual(started ? ["m3"] : ["m2", "m3"]);
+      expect(records().flatMap((r) => (r.kind === "turn-end" ? r.answers : [])).sort(), String(started)).toEqual(["m1", "m2", "m3"]);
       await runner.stop();
     }
   });
@@ -1674,7 +1674,7 @@ describe("CodexRunner", () => {
     for (const keepUnread of order) await runner.interrupt({ keepUnread });
     server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn-a", status: "interrupted" } });
     await tick();
-    expect(records().at(-1)).toMatchObject({ kind: "turn-end", answers: ["m2"] });
+    expect(records().at(-1)).toMatchObject({ kind: "turn-end", answers: ["m1", "m2"] });
     expect(server.count("turn/start")).toBe(1);
     await runner.stop();
   });
@@ -2533,7 +2533,7 @@ describe("a Codex thread in the backend", () => {
     t.backend.shutdown();
   });
 
-  it("keeps a startup steer in the backend queue so Stop pauses it", async () => {
+  it.each([true, false])("honors the queue choice when stopped during startup (pause %s)", async pauseQueue => {
     const server = new FakeCodexServer();
     let respond!: () => void;
     server.handle("turn/start", () => new Promise(resolve => { respond = () => resolve({ turn: { id: "starting" } }); }));
@@ -2542,15 +2542,22 @@ describe("a Codex thread in the backend", () => {
     const receipt = await t.steer();
     const item = t.backend.getQueue(id).items[0];
     await expect(t.backend.sendQueuedMessage(item.id, "steer")).rejects.toThrow(/stays queued/);
-    await t.backend.interruptThread(id);
+    await t.backend.interruptThread(id, { pauseQueue });
     respond();
     await tick();
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "starting" } });
     server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "starting", status: "interrupted" } });
     await tick();
-    expect(server.count("turn/start")).toBe(1);
     const queued = JSON.parse(receipt.content[0].text);
     expect(queued.status).toBe("Queued");
-    expect(t.backend.getQueue(id)).toMatchObject({ paused: expect.any(String), items: [{ id: queued.messageId }] });
+    if (pauseQueue) {
+      expect(server.count("turn/start")).toBe(1);
+      expect(t.backend.getQueue(id)).toMatchObject({ paused: expect.any(String), items: [{ id: queued.messageId }] });
+      t.backend.resumeQueue(id);
+    }
+    await waitFor(() => server.count("turn/start") === 2, "the waiting steer");
+    expect(server.last("turn/start")).toMatchObject({ clientUserMessageId: queued.messageId });
+    expect(t.backend.getQueue(id)).toMatchObject({ paused: null, items: [] });
     t.backend.shutdown();
   });
 

@@ -131,7 +131,7 @@ Only the lines after "> " and the choices they picked are the user's. Where thei
     const t = await setup();
     const { thread, release } = await busy(t, false);
     t.backend.sendMessage(thread.id, "later");
-    await t.backend.interruptThread(thread.id);
+    await t.backend.interruptThread(thread.id, { pauseQueue: true });
     release();
     await waitFor(() => t.statusOf(thread.id) === "idle", "the stop");
     const { id } = t.add(thread);

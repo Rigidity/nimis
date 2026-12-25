@@ -54,7 +54,7 @@ It doesn't stop work already running there, delete anything it copied, or change
 Click a linked computer's thread to open it. You can read its whole history, send messages, answer its requests and see its changes.
 
 - **Start one** with the **+** beside a project in that computer's section, or choose the computer under **Run on**. Check **Run on** first: the new-thread page can open on the computer you last used for that repository. The thread uses the project's defaults on that computer, or else that computer's own.
-- **Send:** **Queue** waits for the current work to finish, **Steer** adds to it, and **Stop** ends the turn and pauses the queue. If Codex can't take a message mid-turn, it can start another turn with it there.
+- **Send:** **Queue** waits for the current work to finish, **Steer** adds to it, **Stop** ends just the turn, and **Stop and pause** also holds waiting messages. If the owning computer runs an older version, only Stop and pause is available. An older client’s Stop still pauses the queue. If Codex can't take a message mid-turn, it can start another turn with it there.
 - **Changes** shows the files as they are on that computer. Choose **Refresh changes** to check again. It can also show [one turn's changes](turn-changes.md).
 - **Unsent text** is kept until you close the Nimis window, quit Nimis on this computer or the link is removed. The other computer restarting doesn't clear it.
 
@@ -111,7 +111,7 @@ An agent can use a linked computer's threads much like local ones. `list_threads
 | --- | --- |
 | Read a thread, its queue, tasks or changes | As here, but not an assistant's. `get_events` can't page forward with `afterSeq` |
 | Message, stop, rename, snooze or settle a thread, or stop one of its tasks | As here. `send_message` can't take `pr` |
-| Change a queue | As here, but a message meant to steer the current turn that ended up queued can't be edited, only withdrawn and sent again. Control of queued messages ends when either computer restarts, but an agent can still resume a queue it paused, unless the thread's computer has since unlinked another one. On an older version, it can only do that before a restart, with the thread idle and only its own messages queued |
+| Change a queue | As here, but a message meant to steer the current turn that ended up queued can't be edited, only withdrawn and sent again. Control of queued messages ends when either computer restarts, but an agent can still resume a queue it paused with Stop and pause, unless the thread's computer has since unlinked another one. On an older version, it can only do that before a restart, with the thread idle and only its own messages queued |
 | Answer approvals and questions | As here |
 | `manage_thread` | Can't fork. Changing a worker's model follows that computer's [worker rules](agent-tools.md#choosing-workers-models), which `get_usage` here doesn't show |
 | `watch_thread` | News can take a few seconds. `finished` also reports a stop. A turn started by other watch news isn't reported, so two computers can't keep waking each other, but one started by news of [checks it asked about](github.md#watch-a-branch-or-commit) is |
