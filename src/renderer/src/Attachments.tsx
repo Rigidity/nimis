@@ -91,7 +91,8 @@ export function RemoveButton({ name, onRemove }: { name: string; onRemove: () =>
       type="button"
       variant="secondary"
       size="icon-xs"
-      className="absolute -top-1.5 -right-1.5 size-5 rounded-full shadow-sm [&_svg]:size-3"
+      // The accent is the secondary color, but stays solid over a background image (.see-through): the picture is under this.
+      className="absolute -top-1.5 -right-1.5 size-5 rounded-full bg-accent shadow-sm hover:bg-accent/80 [&_svg]:size-3"
       aria-label={`Remove ${name}`}
       onClick={(e) => {
         e.stopPropagation();

@@ -433,9 +433,11 @@
       --card: var(--see-through-card);
       --secondary: var(--see-through-secondary);
     }
-    /* A light theme's message bubble would barely show without an edge. */
+    /* A light theme's message bubble would barely show without an edge. Not a shadow, which the ring on a
+       message jumped to is (ScrollToMessage). */
     :root[data-theme-image] & .is-user > [class*="bg-secondary"] {
-      box-shadow: inset 0 0 0 1px var(--border);
+      outline: 1px solid var(--border);
+      outline-offset: -1px;
     }
     /* Streamdown's tables, named one by one because the menus inside them have to stay solid. */
     :root[data-theme-image] & [data-streamdown="table-wrapper"] {

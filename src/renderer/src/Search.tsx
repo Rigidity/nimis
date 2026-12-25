@@ -153,7 +153,7 @@ function ResultCard({
   const state = threadState(thread);
   const more = result.hitCount - result.hits.length;
   return (
-    <div className={cn("rounded-md py-1", active && "bg-sidebar-accent/60")}>
+    <div aria-current={active || undefined} className={cn("rounded-md py-1", active && "bg-sidebar-accent/60")}>
       <button
         className="flex w-full min-w-0 flex-col gap-0.5 rounded-md px-2 py-1 text-left hover:bg-sidebar-accent"
         onClick={() => onOpen(thread.id, resultMessage(result))}

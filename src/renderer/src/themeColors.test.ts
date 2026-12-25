@@ -255,6 +255,8 @@ it("lets an image through panels only as far as its theme allows", () => {
   for (const color of ["sidebar-accent", "card", "secondary", "sidebar", "background", "muted"]) expect(layers).toContain(`color-mix(in srgb, var(--${color}) 50%, transparent)`);
   expect(layers.match(/^    \S.*\{$/gm)!.every((rule) => rule.startsWith("    :root[data-theme-image] & "))).toBe(true);
   expect(layers).toMatch(/& \[aria-current\] \{\s*box-shadow: inset 0 0 0 1px var\(--input-border\);/);
+  // The ring on a message jumped to is a shadow, so the bubble's edge can't be.
+  expect(layers).toMatch(/\.is-user > \[class\*="bg-secondary"\] \{\s*outline: 1px solid var\(--border\);\s*outline-offset: -1px;\s*\}/);
   // Drawn behind everything, with a solid card under what the panels don't hold.
   expect(css).toMatch(/:root\[data-theme-image\] body::before \{[^}]*z-index: -1;[^}]*background: var\(--theme-image\) center \/ cover/);
   expect(css).toMatch(/\.page-card \{\s*:root\[data-theme-image\] & \{\s*background-color: var\(--card\);/);

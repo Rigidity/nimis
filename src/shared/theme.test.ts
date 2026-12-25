@@ -65,6 +65,8 @@ function failures({ vars, code, codeSurface }: DerivedPalette, pixels: Hex[] = [
     ["background", ["card", "secondary", "sidebar"], ["accent", "muted", "background"]],
   ] as const) for (const top of tops) for (const layer of layers) {
     const under = mix(v(layer), mix(v(top), v(`${panel} over ${pixel}`), 0.5), 0.5);
+    // A table's header is a third layer.
+    if (layer === "background") for (const text of TEXTS) check(`${text} on a header in ${top}/50 over ${panel} over ${pixel}`, v(text), mix(v("muted"), under, 0.5), TEXT_CONTRAST);
     for (const text of TEXTS) check(`${text} on ${layer}/50 over ${top}/50 over ${panel} over ${pixel}`, v(text), under, TEXT_CONTRAST);
     for (const fill of FILLS) check(`${fill} badge on ${layer}/50 over ${top}/50 over ${panel} over ${pixel}`, v(fill), mix(v(`${fill}-fill`), under, TINTS.notice), TEXT_CONTRAST);
   }

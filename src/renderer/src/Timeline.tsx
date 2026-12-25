@@ -1256,7 +1256,8 @@ function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
   const said = agent.items.some((i) => i.kind === "assistant-text");
   return (
     <Conversation className="min-h-0">
-      <ConversationContent className="gap-3.5 px-5 pt-5 pb-8">
+      {/* A linked desktop's is on the page itself, not in the solid side panel. */}
+      <ConversationContent className={cn("gap-3.5 px-5 pt-5 pb-8", ctx.remote && "see-through")}>
         {agent.prompt && (
           <div className="flex flex-col gap-1">
             <span className="flex items-center gap-2 text-[11px] font-medium tracking-wide text-muted-foreground/80 uppercase">
