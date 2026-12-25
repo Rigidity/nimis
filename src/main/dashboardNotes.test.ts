@@ -67,12 +67,12 @@ it("keeps a marked PR ready across a restart, before GitHub answers again and wh
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   let now = Date.now();
   const again = await makeBackend(t.dir, { github: t.github, backend: { now: () => now } });
-  /** What the page goes by to list it: the mark, GitHub's last word on it and the PR below it, and how its thread ended. */
+  /** What the page reads about it: the mark, GitHub's last word on it and the PR below it, and how its thread ended. */
   const seen = () => {
     const link = again.thread(t.worker)!.links[0];
-    return { marks: again.backend.dashboard.snapshot().items.map((i) => [i.id, i.revision]), ready: prReady(link), below: link.pr?.below, stopped: again.backend.dashboardLive(false).open[t.worker].stopped };
+    return { marks: again.backend.dashboard.snapshot().items.map((i) => [i.id, i.revision, i.state]), ready: prReady(link), below: link.pr?.below, stopped: again.backend.dashboardLive(false).open[t.worker].stopped };
   };
-  const listed = { marks: [[itemId, 1]], ready: true, below: null, stopped: false };
+  const listed = { marks: [[itemId, 1, "open"]], ready: true, below: null, stopped: false };
   expect(seen()).toEqual(listed);
   /** What the page has after GitHub is asked once more, past any wait after a failure. */
   const look = async () => {
