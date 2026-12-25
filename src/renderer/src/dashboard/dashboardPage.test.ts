@@ -2,7 +2,7 @@ import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import type { ApprovalRequest, Thread } from "@shared/types";
-import type { QuestionItem } from "@shared/dashboard";
+import type { DashboardItem, QuestionItem } from "@shared/dashboard";
 import type { DashboardLive } from "@shared/dashboardPage";
 import { toCard } from "../cardAnswer";
 import { dashboardCards, type SavedCards } from "../dashboardItems";
@@ -38,8 +38,12 @@ const saved = (id: string, extra: Partial<QuestionItem> = {}): QuestionItem => (
 const notSent = (id: string, extra: Partial<QuestionItem> = {}) => saved(id, { state: "closed", closed: { at: 2, reason: "answered", note: null }, ...extra,
   answer: { id: "x", itemId: id, revision: 1, kind: "answer", choice: "No", note: "", device: null, client: "me", replaces: null, at: 1, delivery: "unsent", problem: null, messageId: null } });
 const choice = (id: string, stage: QuestionItem["stage"] = "cheap") => saved(id, { stage, body: { ...saved(id).body, decided: { costNow: "One turn.", costLater: null, until: "never", reached: null, step: null, reliedOnBy: [], instructed: false } } });
-const store = (items: QuestionItem[] = [], closed: QuestionItem[] = [], failed: string | null = null): SavedCards =>
-  ({ snapshot: null, failed, retry() {}, cards: failed ? null : dashboardCards({ items, closed }, { client: "me", paired: false }, () => false) });
+const store = (items: DashboardItem[] = [], closed: QuestionItem[] = [], failed: string | null = null): SavedCards => {
+  const snapshot = failed ? null : { items, closed, holds: [] };
+  return { snapshot, failed, retry() {}, cards: snapshot && dashboardCards(snapshot, { client: "me", paired: false }, () => false) };
+};
+/** An agent's note that marks a PR ready. */
+const marked = (pr: string): DashboardItem => ({ ...saved("n"), pr, body: { kind: "ready", changed: "It.", tested: "All.", lookClosely: null, notReady: null } });
 const waiting = (items: WaitingItem[], asked: QuestionItem[] = []) => html(createElement(Waiting, { items, asked: asked.map((q) => toCard(q, { client: "me", paired: false })), actions, nameOf: () => "web", onOpen: vi.fn() }));
 
 it("shows what a permission is for, with only a way to its thread", () => {
@@ -65,7 +69,7 @@ it("says which PR's conflicts are left to the user", () => {
 
 it("says what's known about a ready PR", () => {
   const detail = (extra: object, checks: string | null = "passing", review: string | null = null) =>
-    prDetail({ kind: "pr", id: "pr", thread: thread("a"), since: 1, holdsUp: 0, link: link(1, checks as string, { pr: { checks, review } }), ...extra }, "acme/web");
+    prDetail({ holdsUp: 0, link: link(1, checks as string, { pr: { checks, review } }), ...extra }, "acme/web");
   expect(detail({}, null)).toBe("no checks");
   expect(detail({ holdsUp: 2, basedOn: link(4, "passing") }, "passing", "approved")).toBe("checks passed · approved · goes on top of #4 · holds up 2 other PRs");
 });
@@ -131,7 +135,7 @@ it("says when nothing needs the user, and when part of it couldn't be loaded", (
 it("draws each part, with a way to review a PR and read a report", () => {
   const threads = [idle("pr", { links: [link(1, "passing")] }), idle("done", { attentionAt: 1 }), idle("cut", { attentionAt: 1 }), idle("busy", { status: "running" }), idle("old", { settledAt: 5 })];
   Object.assign(state, { live: live(threads, ["cut"]), failed: null });
-  const drawn = page(threads);
+  const drawn = page(threads, true, store([marked("acme/web#1")]));
   expect(drawn).toMatch(/<a [^>]*href="https:\/\/github.com\/acme\/web\/pull\/1"[^>]*>Review<\/a>/);
   expect(drawn).toContain(">Read<");
   expect(drawn).toContain("stopped before it finished");

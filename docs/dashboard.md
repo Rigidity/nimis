@@ -1,6 +1,6 @@
 # The dashboard
 
-The dashboard is the page Nimis opens on, on a Mac, on Linux and on a paired phone. It lists what needs you across every project, so you don't have to look through the sidebar or ask the assistant. Nimis works it out from your threads and what GitHub last said about their pull requests. Agents add only what Nimis can't know: questions, choices they made for now, notes on pull requests, results and suggestions.
+The dashboard is the page Nimis opens on, on a Mac, on Linux and on a paired phone. It lists what needs you across every project, so you don't have to look through the sidebar or ask the assistant. Nimis works it out from your threads and what GitHub last said about their pull requests. Agents add what Nimis can't know: which pull requests are ready, questions, choices they made for now, results and suggestions.
 
 To get back to it from anywhere, use the **Dashboard** button in the top bar, the first row of the sidebar, ⌘D (Ctrl+D on Linux) or **Dashboard** in the command palette. On a phone, the back button of a thread you opened from the dashboard returns to it. Reloading a window that has a thread open stays on that thread.
 
@@ -10,7 +10,7 @@ To get back to it from anywhere, use the **Dashboard** button in the top bar, th
 | --- | --- |
 | **Waiting for you** | Threads stopped until you act: an agent's question, a permission or safety check, or a failure you haven't seen, a pull request that still conflicts after Nimis tried three times included. The longest wait comes first. Then [questions whose threads carry on](conversations.md#questions-that-dont-stop-the-thread) with other work, those whose thread has nothing else to do first, and answers a thread didn't get |
 | **Decided for now** | Choices agents made so they could carry on. First those that are about to get harder to change, then those that already are, then the newest |
-| **Ready to look at** | Pull requests you can review or merge, finished work without one that you haven't read, and results agents put there |
+| **Ready to look at** | Pull requests an agent marked ready for you, finished work without one that you haven't read, and results agents put there |
 | **Suggested next** | Up to five ideas for more work from agents, newest first. Nothing starts until you say so |
 | **In progress** | Everything else that's open, with why each pull request isn't ready |
 | **Done** | What merged or was settled since you last looked |
@@ -24,13 +24,15 @@ A thread that was stopped, or cut off as Nimis quit, is in Ready to look at as "
 
 If the page can't check how threads ended, it says so, and threads that just finished stay in In progress until it can.
 
-A thread that asked you something and then ended its turn isn't finished, so it's in In progress as "Waiting for your answer" until you answer. If its pull request is ready, that's still in Ready to look at.
+A thread that asked you something and then ended its turn isn't finished, so it's in In progress as "Waiting for your answer" until you answer. If its pull request is marked ready, that's still in Ready to look at.
 
 A part with nothing in it isn't shown. Apart from Done, With the agent, On hold and the closed questions, one with more than five items groups them by project, except results and suggestions. **Waiting for you** and **Decided for now** keep their first five above the groups.
 
-**A pull request is ready** when it's open and not a draft, its checks passed or it has none, GitHub says it merges cleanly, nobody is waiting on changes or unresolved comments, and every thread working on it has stopped. Until GitHub has answered all of that once, it stays in In progress. While GitHub works out conflicts again, as it does after each merge, its last answer counts. If its thread failed or was stopped, the pull request stays there too. Pull requests that others are based on come first, then the oldest. One that's linked to several threads is listed once, for the thread doing the work.
+**A pull request is ready** only once an agent marks it ready, with a note on what it changes, what was tested and what to look at closely. Nimis never lists one because GitHub shows it green: GitHub calls a pull request mergeable even when it only merges into another open one. The row shows what to look at closely, and opening it shows the rest.
 
-**An agent can add a note** to a pull request: what it changes, what was tested and what to look at closely. The row shows what to look at closely, and opening it shows the rest. If a pull request looks ready but isn't, the agent can say why, and it's in In progress with that reason. **Ignore this note** lists it as ready again. A note goes when its pull request merges or closes.
+Even then, it's held back until it's open and not a draft, its checks passed or it has none, GitHub says it merges cleanly, nobody is waiting on changes or unresolved comments, and every thread working on it has stopped. While GitHub works out conflicts again, as it does after each merge, its last answer counts. If its thread failed or was stopped, the pull request is held back too. Pull requests that others are based on come first, then the oldest. One that's linked to several threads is listed once, for the thread doing the work.
+
+Every other open pull request is in In progress with its thread and the reason, such as "checks failed" or "not marked ready". An agent can also say why one isn't ready, and that's the reason shown. If you don't think a listed one is ready, **Take off this list** does that until an agent marks it again. A note goes when its pull request merges or closes.
 
 **A thread that another thread coordinates** isn't in Ready to look at when it finishes, because its coordinator hears about it and reports to you. It's in In progress as "Finished, coordinated by" that thread. It's in Ready to look at after all if you wrote to it yourself, or if the coordinator can't hear about it now: it's snoozed, turned off, over the usage stop or has a paused queue.
 

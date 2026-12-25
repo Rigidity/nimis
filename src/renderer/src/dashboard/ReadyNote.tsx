@@ -30,8 +30,8 @@ export function ReadyNote({ note, pr }: { note: Note; pr?: string }) {
       </dl>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <p className="min-w-0 flex-1 text-xs text-muted-foreground">Agent's note{pr && ` on ${pr}`}, {timeAgoPhrase(note.updatedAt)}</p>
-        <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => void putAway(note.id, "Note")}>
-          {notReady ? "Ignore this note" : "Put note away"}
+        <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => void putAway(note.id, notReady ? "Note" : "Pull request")}>
+          {notReady ? "Put note away" : "Take off this list"}
         </Button>
       </div>
     </div>

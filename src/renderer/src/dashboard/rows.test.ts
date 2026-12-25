@@ -39,12 +39,13 @@ it("shows only what a note says", () => {
   const ready = note({ changed: "The tax line.", tested: "Unit tests." });
   expect(ready).toContain("The tax line.");
   expect(ready).not.toContain("Look closely");
+  expect(ready).toContain("Take off this list");
 });
 
-it("shows why a PR isn't ready, with a way to ignore that", () => {
+it("shows why a PR isn't ready, with a way to put that away", () => {
   const page = note({ notReady: "a test is missing" });
   expect(page).toContain("a test is missing");
-  expect(page).toContain("Ignore this note");
+  expect(page).toContain("Put note away");
   expect(page).toContain("on #12");
   expect(page).not.toContain("Changed");
 });

@@ -285,9 +285,9 @@ export type TranscriptReader = (thread: Pick<Thread, "provider" | "sessionId" | 
 export type SessionThread = Thread & { assistantInstructions?: string; questionStep?: QuestionMode };
 
 /** Every session's way to add to the user's dashboard. The tools say the rest. */
-export const DASHBOARD_NOTES = "The user's dashboard is the Nimis page listing their threads and ready PRs. When a PR is ready for them, describe it there with mark_ready. If you come across other work worth their time, use suggest_work.";
+export const DASHBOARD_NOTES = "The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. When a PR is ready for them, put it there with mark_ready, and keep that current. If you come across other work worth their time, use suggest_work.";
 /** How an assistant uses the dashboard. Its replies aren't listed there, since they're conversation. */
-export const ASSISTANT_DASHBOARD = `The user looks at the dashboard more than this chat. It already lists stopped threads, ready PRs, work in progress and merges, so add only what Nimis can't know, and don't repeat in chat what it shows. A turn with nothing to say can end quietly.
+export const ASSISTANT_DASHBOARD = `The user looks at the dashboard more than this chat. It already lists stopped threads, PRs marked ready, work in progress and merges, so add only what Nimis can't know, and don't repeat in chat what it shows. A turn with nothing to say can end quietly.
 Your replies aren't on the dashboard. When a result is too long for a short reply, put it there with share_outcome and sum it up here.
 If the user answers a worker's dashboard question in this chat, close it with close_item, quoting whole sentences of theirs. If they'd already answered before the worker asked, send the worker their words instead. Never make up an answer for them.`;
 

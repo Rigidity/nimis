@@ -1,6 +1,5 @@
 // The dashboard: what agents ask or tell the user without stopping their thread, and what the user
-// answers. Nimis derives everything else on the page (stopped threads, ready PRs, progress) from live
-// state. An item is never permission for anything, and one without an answer never counts as a yes.
+// answers. Nimis derives the rest of the page (stopped threads, progress, merges) from live state. An item is never permission for anything, and one without an answer never counts as a yes.
 
 import type { Settings, Thread, ThreadLink } from "./types";
 import { prIdentity } from "./workDecision";
@@ -77,7 +76,7 @@ export interface QuestionBody {
   decided: DecidedForNow | null;
 }
 
-/** An agent's note on a PR it thinks is ready, or (`notReady`) says isn't, whatever its live state. */
+/** An agent's note that marks a PR ready for the user, or (`notReady`) says why it isn't. The dashboard lists no PR as ready without one. */
 export interface ReadyBody {
   kind: "ready";
   changed: string | null;
@@ -267,7 +266,7 @@ export const holdTarget = {
   pr: (ref: string) => `pr:${prIdentity(ref)}`,
 };
 
-/** Whether a linked PR looks ready for the user: open, checks passed or none, and nothing asked for. What GitHub hasn't said counts against it. Says nothing about its thread. */
+/** Whether GitHub shows nothing left to do on a linked PR: open, checks passed or none, and nothing asked for. What GitHub hasn't said counts against it. Says nothing about its thread, or about the PR it may be stacked on. */
 export function prReady(link: Pick<ThreadLink, "kind" | "state" | "pr">): boolean {
   const { pr } = link;
   return link.kind === "github-pr" && link.state === "open" && !!pr && !pr.running

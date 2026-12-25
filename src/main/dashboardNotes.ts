@@ -1,5 +1,5 @@
-// What agents add to the dashboard besides questions: notes on PRs that are ready (or aren't), results
-// and suggested work. Nimis works out from live state which PRs are ready; a note only adds what it can't know.
+// What agents add to the dashboard besides questions: notes that mark PRs ready (or say why they aren't), results
+// and suggested work. A PR is listed as ready only with a note, and only while nothing on GitHub or in its thread holds it up.
 
 import { z } from "zod";
 import { DASHBOARD_LIMITS, type DashboardItem, type OutcomeBody, type ReadyBody, type SuggestionBody } from "@shared/dashboard";
@@ -23,7 +23,7 @@ const readyShape = {
   changed: note.optional().describe("What the whole PR changes, for a user who has seen none of it yet, in a sentence or two. Not what your latest step did."),
   tested: note.optional().describe("What was tested, and what wasn't. A PR that's ready needs this and changed."),
   lookClosely: note.optional().describe('What you\'re unsure about or want checked, and where, in a few words, like "rounding on refunds".'),
-  notReady: text(DASHBOARD_LIMITS.why).optional().describe("Why it isn't ready although GitHub shows it ready, instead of the fields above, like \"the refund case is untested\"."),
+  notReady: text(DASHBOARD_LIMITS.why).optional().describe("Why it isn't ready, instead of the fields above, like \"the refund case is untested\" or \"#12 has to merge first\"."),
 };
 const suggestShape = {
   project: z.string().min(1).describe("The project's id or name, from list_projects."),
@@ -156,8 +156,9 @@ export function dashboardNoteTools(define: DefineTool, mustProject: (backend: Ba
   return {
     mark_ready: define({
       description:
-        "Add or replace the note on a PR on the user's dashboard once it's ready for them. Nimis already lists PRs that are open, passing and unblocked, so add only what it can't know, plainly. " +
-        "If one looks ready but isn't, give notReady and Nimis lists it as in progress. It approves nothing.",
+        "List a PR as ready on the user's dashboard once they can review or merge it, with a plain note. No PR is listed without this, however green GitHub shows it. " +
+        "GitHub's mergeable covers only the PR's own base, so check a stacked PR yourself. Nimis holds it back while its checks fail, it conflicts or its thread works. " +
+        "If it stops being ready, call this again with notReady and it's back in progress. It approves nothing.",
       shape: readyShape,
       run: async ({ backend, self }, args) => {
         const { id, pr } = await backend.notes.markReady(self, args);

@@ -1,5 +1,6 @@
 // What the dashboard lists, worked out from what the window already knows: threads, their approvals and
-// their PRs as GitHub last reported them. Agents' notes only go along with their PR, or say it isn't ready.
+// their PRs as GitHub last reported them. A PR is ready only once an agent's note says so: GitHub can't tell,
+// since it calls a PR mergeable that only merges into another open one.
 // What agents asked or decided comes from dashboardItems.ts instead.
 // Kept free of React so it can be tested; DashboardPage.tsx draws it.
 
@@ -39,7 +40,8 @@ export type ReadyItem =
       holdsUp: number;
       /** The open PR this one is based on, if it's listed anywhere here. */
       basedOn?: ThreadLink;
-      note?: ReadyNote;
+      /** The agent's note that marked it ready. */
+      note: ReadyNote;
     }
   /**
    * Finished work with no open PR, or work that was `stopped` before it finished. `unread` turns false once
@@ -81,14 +83,14 @@ export interface DashboardInput {
   live: DashboardLive | null;
   /** Threads with a saved question for the user. Even once their turn ends, they aren't finished. */
   asking?: ReadonlySet<string>;
-  /** What agents wrote about PRs, by prIdentity (see notesByPr). Only one saying a PR isn't ready decides where it's listed. */
-  notes?: ReadonlyMap<string, ReadyNote>;
+  /** What agents wrote about PRs, by prIdentity (see notesByPr). Without a note that it's ready, a PR is in progress. Null when they couldn't be loaded. */
+  notes: ReadonlyMap<string, ReadyNote> | null;
   /** The item whose report is open on the page, which stays listed though it's been read. */
   reading?: string | null;
 }
 
 /**
- * Why an open PR isn't ready to look at, in a few words; null when it is. Anything GitHub has never said
+ * What GitHub shows is left to do on an open PR, in a few words; null when nothing is. Anything it has never said
  * counts against it. While it works out conflicts again, as after each merge, its last answer stands (see withKnownConflicts).
  */
 export function prBlocker(link: Pick<ThreadLink, "kind" | "state" | "pr">): string | null {
@@ -110,8 +112,15 @@ interface OpenPr {
   key: string;
   thread: Thread;
   link: ThreadLink;
-  /** Why it isn't ready to look at; null when it is. */
+  /** What GitHub or its threads still have to do before it can be ready; null when nothing. */
   blocker: string | null;
+}
+
+/** Why a PR nothing else holds up isn't ready to look at; null when an agent marked it ready. */
+function unmarked(notes: DashboardInput["notes"], note: ReadyNote | undefined): string | null {
+  if (!notes) return "agent's note not loaded";
+  if (!note) return "not marked ready";
+  return note.body.notReady ? `not ready: ${note.body.notReady}` : null;
 }
 
 /**
@@ -203,11 +212,11 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
 
   const prs = openPrs(threads, tasks, live).map((pr) => {
     const note = notes?.get(pr.key);
-    return { ...pr, note, blocker: pr.blocker ?? (note?.body.notReady ? `not ready: ${note.body.notReady}` : null) };
+    return { ...pr, note, blocker: pr.blocker ?? unmarked(notes, note) };
   });
   const bases = new Map(prs.map((pr) => [pr, baseOf(pr, prs)]));
-  const ready: ReadyItem[] = prs.filter((pr) => !pr.blocker).map((pr) => ({
-    kind: "pr",
+  const ready: ReadyItem[] = prs.flatMap((pr) => (pr.blocker || !pr.note ? [] : [{
+    kind: "pr" as const,
     id: `pr:${pr.key}`,
     thread: pr.thread,
     since: pr.link.createdAt,
@@ -215,7 +224,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     note: pr.note,
     holdsUp: prs.filter((other) => bases.get(other) === pr).length,
     ...(bases.get(pr) && { basedOn: bases.get(pr)!.link }),
-  }));
+  }]));
 
   const progress: ProgressItem[] = [];
   for (const thread of open) {

@@ -52,7 +52,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
   const { cards, snapshot } = saved;
   const { notes, shared, suggested } = useMemo(() => {
     const items = snapshot?.items ?? [];
-    return { notes: notesByPr(items), shared: outcomes(items), suggested: suggestions(items) };
+    return { notes: snapshot && notesByPr(items), shared: outcomes(items), suggested: suggestions(items) };
   }, [snapshot]);
   const model = useMemo(() => {
     const asking = new Set(cards?.waiting.flatMap((c) => (c.state.is === "open" && c.threadId) || []));

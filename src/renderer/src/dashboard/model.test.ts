@@ -3,6 +3,7 @@ import type { DashboardLive } from "@shared/dashboardPage";
 import type { ApprovalRequest, PrStatus, Project, TaskCounts, Thread, ThreadLink } from "@shared/types";
 import { arrange, byProject, dashboard, type DashboardInput, keepAbove, needsYou, permissionText, prBlocker, projectSummary } from "./model";
 import type { ReadyNote } from "./notes";
+import { prIdentity } from "@shared/workDecision";
 
 const project = (id: string, extra: Partial<Project> = {}) => ({ id, name: id, path: `/tmp/${id}`, githubRepo: `acme/${id}`, ...extra }) as Project;
 const pr = (extra: Partial<PrStatus> = {}) => ({ checks: "passing", review: null, unresolved: 0, conflicts: false, ...extra }) as PrStatus;
@@ -17,9 +18,13 @@ const agent: TaskCounts = { subagents: 1, otherTasks: 0 };
 /** What the backend says of `threads`: who coordinates and hears of each, and which were stopped. */
 const known = (threads: readonly Thread[] = [], heardBy: Record<string, string[]> = {}, stopped: string[] = [], since = 100): DashboardLive =>
   ({ since, merged: {}, open: Object.fromEntries(threads.map((t) => [t.id, { stopped: t.status === "idle" ? stopped.includes(t.id) : null, coordinators: heardBy[t.id] ?? [], heardBy: heardBy[t.id] ?? [] }])) });
+const note = (notReady: string | null = null) => ({ body: { kind: "ready", notReady } }) as ReadyNote;
+/** As if an agent had marked each of these PRs ready. */
+const marked = (threads: readonly Thread[] = []) => new Map(threads.flatMap((t) => t.links.map((l) => [prIdentity(l.ref)!, note()])));
+/** The page, with every PR marked ready unless `notes` says otherwise. */
 const show = (input: Partial<Omit<DashboardInput, "waiting">> & { approvals?: ApprovalRequest[] }) =>
   dashboard({
-    projects: [project("web"), project("api")], threads: [], tasks: {}, live: known(input.threads), ...input,
+    projects: [project("web"), project("api")], threads: [], tasks: {}, live: known(input.threads), notes: marked(input.threads), ...input,
     waiting: needsYou({ threads: input.threads ?? [], approvals: input.approvals ?? [] }),
   });
 const ids = (items: readonly { id: string }[]) => items.map((i) => i.id);
@@ -285,10 +290,10 @@ it("lists an assistant in progress only while it works", () => {
   // Set to be silent, a failure of its isn't waiting for the user.
   expect(show({ threads: [{ ...assistant, status: "error" }] }).progress[0].text).toBe("Failed");
   // A PR of its own has no other row to say why it isn't ready.
-  const note = { body: { kind: "ready", notReady: "a test is missing" } } as unknown as ReadyNote;
-  const held = show({ threads: [{ ...assistant, links: [link("acme/web#1")] }], notes: new Map([["acme/web#1", note]]) });
+  const missing = note("a test is missing");
+  const held = show({ threads: [{ ...assistant, links: [link("acme/web#1")] }], notes: new Map([["acme/web#1", missing]]) });
   expect(held.ready).toEqual([]);
-  expect(held.progress).toMatchObject([{ text: expect.stringContaining("#1 not ready: a test is missing"), notes: [note] }]);
+  expect(held.progress).toMatchObject([{ text: expect.stringContaining("#1 not ready: a test is missing"), notes: [missing] }]);
 });
 
 it("lists what merged or settled since the last look, a merged PR once", () => {
@@ -362,18 +367,45 @@ it("says what a permission is for without what it would run", () => {
   expect(permissionText([{ ...permit("a", "t", 1), roleProposal: {} } as unknown as ApprovalRequest])).toBe("wants to save a worker role");
 });
 
-describe("a PR an agent says isn't ready", () => {
-  const threads = [thread("a", { links: [link("acme/web#1")] }), thread("b", { links: [link("acme/web#2", { pr: pr({ checks: "failing" }) })] })];
-  const note = (notReady: string | null) => ({ body: { kind: "ready", notReady } }) as ReadyNote;
+describe("a PR is ready only when an agent marked it", () => {
+  const green = thread("a", { attentionAt: 5, links: [link("acme/web#1")] });
+  const one = (n: ReadyNote) => new Map([["acme/web#1", n]]);
 
-  it("is in progress with the reason, unless GitHub shows one first", () => {
+  it("keeps one GitHub shows green in progress until it's marked, and again once that's put away", () => {
+    const none = show({ threads: [green], notes: new Map() });
+    expect(none.ready).toEqual([]);
+    expect(none.progress).toMatchObject([{ text: "Stopped · #1 not marked ready", unread: true, notes: [] }]);
+    const done = show({ threads: [green], notes: one(note()) });
+    expect(done.ready).toMatchObject([{ id: "pr:acme/web#1", note: note() }]);
+    expect(done.progress).toEqual([]);
+  });
+
+  it("doesn't list a stacked PR that GitHub calls mergeable into another open one", () => {
+    const on = (branch: string, base: string) => ({ target: { branch, base, repo: "acme/web", baseHead: null } }) as unknown as Partial<PrStatus>;
+    const base = thread("base", { links: [link("acme/web#1", { pr: pr({ ...on("one", "main"), checks: "failing" }) })] });
+    const stacked = thread("top", { links: [link("acme/web#2", { pr: pr({ ...on("two", "one"), conflicts: false }) })] });
+    const { ready, progress } = show({ threads: [base, stacked], notes: new Map() });
+    expect(ready).toEqual([]);
+    expect(progress.map((p) => p.text)).toEqual(["Stopped · #1 checks failed", "Stopped · #2 not marked ready"]);
+    // An agent that marks it anyway decides, and its row says what it goes on top of.
+    expect(show({ threads: [base, stacked], notes: new Map([["acme/web#2", note()]]) }).ready).toMatchObject([{ id: "pr:acme/web#2", basedOn: { ref: "acme/web#1" } }]);
+  });
+
+  it("gives an agent's reason why one isn't, unless GitHub shows one first", () => {
+    const threads = [green, thread("b", { links: [link("acme/web#2", { pr: pr({ checks: "failing" }) })] })];
     const { ready, progress } = show({ threads, notes: new Map([["acme/web#1", note("the refund case is untested")], ["acme/web#2", note("it's half done")]]) });
     expect(ready).toEqual([]);
     expect(progress.map((p) => p.text)).toEqual(["Stopped · #1 not ready: the refund case is untested", "Stopped · #2 checks failed"]);
   });
 
-  it("is ready without such a note, along with any other", () => {
-    expect(ids(show({ threads }).ready)).toEqual(["pr:acme/web#1"]);
-    expect(show({ threads, notes: new Map([["acme/web#1", note(null)]]) }).ready).toMatchObject([{ id: "pr:acme/web#1", note: note(null) }]);
+  it("holds back a marked one while GitHub shows something left to do", () => {
+    const failing = { ...green, links: [link("acme/web#1", { pr: pr({ checks: "failing" }) })] };
+    const { ready, progress } = show({ threads: [failing], notes: one(note()) });
+    expect([ready, progress.map((p) => p.text)]).toEqual([[], ["Stopped · #1 checks failed"]]);
+  });
+
+  it("doesn't claim one is unmarked when notes couldn't be loaded", () => {
+    const { ready, progress } = show({ threads: [green], notes: null });
+    expect([ready, progress.map((p) => p.text)]).toEqual([[], ["Stopped · #1 agent's note not loaded"]]);
   });
 });
