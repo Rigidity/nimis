@@ -207,6 +207,23 @@ describe("a thread whose idle session is closed", () => {
     expect(await t.backend.composerCommands(id)).toEqual([]);
   });
 
+  it.each([true, false])("leaving Plan only closes an idle Codex server when safe (shell running: %s)", async shell => {
+    const server = new FakeCodexServer();
+    const t = await makeProject({
+      runner: (thread, hooks) => new CodexRunner(thread, hooks, () => server),
+      backend: { findAgent: () => "/opt/codex" },
+    });
+    vi.spyOn(t.backend["processes"], "mayRunShell").mockResolvedValue(shell);
+    await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", provider: "codex", permissionMode: "plan" });
+    await waitFor(() => server.count("turn/start") === 1, "Plan turn");
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn", status: "completed" } });
+    await waitFor(() => t.statusOf(id) === "idle", "its end");
+    await t.backend.setPermissionMode(id, "auto");
+    expect(server.closed).toBe(!shell);
+    expect(t.thread(id)).toMatchObject({ sessionId: "codex-thread", permissionMode: "auto" });
+  });
+
   it("resumes a Codex session as it was, though new ones would get other tools", async () => {
     const servers: FakeCodexServer[] = [];
     const t = await makeProject({

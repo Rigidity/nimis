@@ -100,13 +100,15 @@ it.skipIf(!installedCodex("side"))("only reads, whatever the user's settings and
 // On macOS access(2) observes the sandbox. Check writability without writing anything.
 it.skipIf(process.platform !== "darwin" || !installedCodex("plan"))("keeps saved and trusted project commands read-only in Plan", async () => {
   const t = await makeProject({ runner: (thread, hooks) => new CodexRunner(thread, hooks), backend: { findAgent: () => "/opt/codex" } });
+  // The only commands in this fixture are synchronous reads. No other process is involved.
+  vi.spyOn(t.backend["processes"], "mayRunShell").mockResolvedValue(false);
   const repo = realpathSync(t.repo);
   const home = join(t.dir, "codex");
   const { url, commands, requests } = await fakeModel();
   mkdirSync(join(home, "rules"), { recursive: true });
   mkdirSync(join(repo, ".codex", "rules"), { recursive: true });
-  writeFileSync(join(home, "rules", "default.rules"), 'prefix_rule(pattern=["/bin/test", "-w", "."], decision="allow")\n');
-  writeFileSync(join(repo, ".codex", "rules", "project.rules"), 'prefix_rule(pattern=["/bin/test", "-w", "README.md"], decision="allow")\n');
+  writeFileSync(join(home, "rules", "default.rules"), 'prefix_rule(pattern=["/bin/test", "-w", ".git"], decision="allow")\n');
+  writeFileSync(join(repo, ".codex", "rules", "project.rules"), 'prefix_rule(pattern=["/bin/test", "-w", ".codex"], decision="allow")\n');
   writeFileSync(join(home, "config.toml"), [
     'model_provider = "fake"', "[model_providers.fake]", 'name = "fake"', 'wire_api = "responses"',
     `base_url = "${url}/v1"`, "supports_websockets = false",
@@ -117,7 +119,7 @@ it.skipIf(process.platform !== "darwin" || !installedCodex("plan"))("keeps saved
   vi.stubEnv("CODEX_HOME", home);
   onTestFinished(() => void vi.unstubAllEnvs());
   await t.backend.updateSettings({ providers: ["claude", "codex"] });
-  const checks = ["cat README.md", "/bin/test -w .", "/bin/test -w README.md"];
+  const checks = ["cat README.md", "/bin/test -w .git", "/bin/test -w .codex"];
   commands.push(...checks);
   const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "inspect", workspace: "local", provider: "codex", model: MODEL, permissionMode: "plan" });
   for (const [turn, mode] of (["plan", "auto", "plan"] as const).entries()) {
@@ -134,5 +136,7 @@ it.skipIf(process.platform !== "darwin" || !installedCodex("plan"))("keeps saved
     expect(results).toMatchObject([{ exit_code: 0, output: "hi\n" }, { exit_code: expected }, { exit_code: expected }]);
     requests.length = 0;
   }
+  expect(t.runnerThreads).toHaveLength(2);
+  expect(t.runnerThreads[1].sessionId).toBe(t.thread(id)!.sessionId);
   await t.backend.shutdown();
 }, 60_000);
