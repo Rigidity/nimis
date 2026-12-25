@@ -92,6 +92,7 @@ import {
   MAX_BUILD_SLOTS,
   isBusy,
   isSettingUp,
+  needsAttention,
   shortCommit,
   usageAt,
   usageWindowParts,
@@ -228,7 +229,8 @@ import type { RelaunchTarget, Relauncher } from "./relaunch";
 import { SessionImports } from "./sessionImport";
 import { type ProcessSystem, realProcessSystem, type SessionRecord, SessionProcesses, type SweepResult } from "./sessionProcesses";
 import { CommandMemory, type MemoryLimits, memoryNote, type MemoryNotice } from "./commandMemory";
-import { MachineMonitor, type MemorySystem, realMemorySystem } from "./machine";
+import { type CpuTimes, MachineMonitor, type MemorySystem, realMemorySystem } from "./machine";
+import { ResumePace, stoppedAgain } from "./resumePace";
 import { hasSavedJobs, IdleSessions } from "./idleSessions";
 import { DevServerWatch, lsofPorts, type PortLister } from "./devServers";
 import { commandOf, coveredInputs, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
@@ -358,9 +360,6 @@ const SWEEP_INTERVAL_MS = 60_000;
 /** How long after a settled thread's cleanup was refused (it has uncommitted work, say) it's tried again. */
 const CLEANUP_RETRY_MS = 3_600_000;
 
-/** How long after resuming one thread at launch the next one waits, so sessions don't all start at once. */
-const RESUME_GAP_MS = 750;
-
 /**
  * How often, at most, a thread's streaming text is sent to the UI. Tokens that arrive in between are
  * sent together, so a fast stream (or several at once) doesn't make the window re-render for every one.
@@ -395,6 +394,10 @@ const QUIT_MID_COMPACT = "Nimis quit while the conversation was being compacted.
  * ended, with nothing else happening in between (see lostTaskResumesInARow), before it's left for the user.
  */
 const MAX_LOST_TASK_RESUMES = 3;
+/** Why nothing was resumed (see stoppedAgain). */
+const STOPPED_TWICE = "Nimis stopped unexpectedly twice within an hour";
+/** Set once a quit begins, and taken back at the next start: whatever its end left behind, Nimis didn't stop unexpectedly. */
+const QUITTING_KEY = "quitting";
 const QUIT_MID_SETUP = "Nimis quit while this thread was being set up.";
 const START_OVER = " Delete the thread and start a new one.";
 
@@ -467,7 +470,7 @@ export interface BackendOptions extends LinkStatusOptions {
   usageReader?: UsageReader;
   /** Overrides USAGE_POLL_MS. 0 turns off the timer; reads on demand still happen. */
   usagePollMs?: number;
-  /** Overrides RESUME_GAP_MS; tests use a short gap. */
+  /** Overrides RESUME_GAP_MS (see resumePace.ts); tests use a short gap. */
   resumeGapMs?: number;
   /** Overrides OWN_TURN_WAIT_MS; tests use a short wait. */
   ownTurnWaitMs?: number;
@@ -517,6 +520,8 @@ export interface BackendOptions extends LinkStatusOptions {
   memoryLimits?: MemoryLimits;
   /** How memory is read; tests pass a fake. */
   memorySystem?: MemorySystem;
+  /** How busy the processors have been; tests pass a fake. */
+  cpuTimes?: () => CpuTimes;
   /** False runs no timer for memory or what commands use, though a slot request may still read memory; tests call commandMemory.look(). */
   memoryTimer?: boolean;
   /** Which processes listen on what TCP ports, for the threads' dev servers; tests pass a fake. */
@@ -1098,7 +1103,15 @@ export class Backend {
   private queuePaused = new Map<string, string>();
   private pendingStops = new Set<string>();
   /** Schedules and PR checks can add messages before the host confirms this launch. */
-  private startupQueues: Set<string>;
+  private startupQueues = new Set<string>();
+  /** Sets the pace while threads are resumed after a start, the one being resumed at the moment, and those the user has written to. */
+  private resumePace: ResumePace | null = null;
+  private resumingNow: string | null = null;
+  private resumeSoon = new Set<string>();
+  /** While leaveCutOff ends what was cut off, which it tells the user of itself. */
+  private leavingCutOff = false;
+  /** Whether Nimis was asked to quit before this start. */
+  private quitBefore: boolean;
   private recovery?: Promise<void>;
   /** Threads whose session an earlier nimis left running until this start stopped it, for the resume note. */
   private stillRunning = new Set<string>();
@@ -1314,7 +1327,7 @@ export class Backend {
     const memorySystem = options.memorySystem ?? realMemorySystem;
     this.commandMemory = new CommandMemory(this.processes, options.processSystem ?? realProcessSystem, memorySystem, (notice) => this.tellOfMemory(notice),
       () => [...this.runners.keys()].some((id) => this.inTurn(id) || this.agentsWorking(id) || this.hasActiveTasks(id)), options.memoryLimits);
-    this.machine = new MachineMonitor(memorySystem, () => this.commandMemory.used, () => this.slots.pump(), () => this.runners.size > 0 && this.getSettings().buildSlots !== null);
+    this.machine = new MachineMonitor(memorySystem, () => this.commandMemory.used, () => this.slots.pump(), () => this.runners.size > 0 && this.getSettings().buildSlots !== null, undefined, options.cpuTimes);
     if (options.memoryTimer !== false) {
       this.commandMemory.start();
       this.machine.start();
@@ -1329,7 +1342,7 @@ export class Backend {
     // Before anything is resumed (see recoverWork): two sessions must never work in one thread at once.
     this.leftovers = this.processes.sweep().catch((err) => {
       console.warn(`[nimis] Couldn't stop the sessions an earlier Nimis left running: ${errorMessage(err)}`);
-      return { stopped: new Set<string>(), uncleared: new Set<string>() };
+      return { crashed: false, stopped: new Set<string>(), uncleared: new Set<string>() };
     });
     if (options.dataDir) void removeIncognitoLeftovers(options.dataDir, this.processes).catch((err) => {
       console.warn(`[nimis] Couldn't delete the temporary files an Incognito conversation left: ${errorMessage(err)}`);
@@ -1396,6 +1409,8 @@ export class Backend {
     }
     for (const row of this.watchDelivery.held) if (!this.watchDelivery.sleeping(row)) this.snoozing.rejoin(row.worker);
     this.startupQueues = new Set(store.threadsWithQueue());
+    this.quitBefore = store.getValue<boolean>(QUITTING_KEY) === true;
+    store.setSetting(QUITTING_KEY, false);
     for (const id of new Set([...this.startupQueues, ...this.watchDelivery.held.map(r => r.watcher)])) {
       const thread = store.getThread(id);
       if (!thread) continue;
@@ -1793,9 +1808,17 @@ export class Backend {
 
   private async recoverWork(): Promise<void> {
     if (this.quitting) return;
-    const { stopped, uncleared } = await this.leftovers;
+    const { crashed: leftSessions, stopped, uncleared } = await this.leftovers;
     this.stillRunning = stopped;
     if (this.quitting) return;
+    // Paused queues aren't waiting for their turn: Resume can release them at any time.
+    for (const id of this.queuePaused.keys()) this.startupQueues.delete(id);
+    const crashed = leftSessions && !this.quitBefore;
+    if (crashed && stoppedAgain(this.store, this.now())) {
+      this.leaveCutOff(uncleared);
+      this.dashboard.redeliver();
+      return;
+    }
     // Its earlier session may still be working: resuming would put a second one in the thread.
     for (const threadId of uncleared) {
       if (!this.resumes.has(threadId)) continue;
@@ -1803,49 +1826,137 @@ export class Backend {
       this.abandonResume(threadId, `${this.quitNote(threadId)} ${UNCLEARED_NOTE}`, false);
     }
     this.store.setSetting(RELAUNCH_KEY, null);
-    // Idle queues share the launch delay with interrupted turns. Paused queues need
-    // no slot, and an explicit Resume can release them at any time.
-    for (const id of this.queuePaused.keys()) this.startupQueues.delete(id);
-    const gap = this.options.resumeGapMs ?? RESUME_GAP_MS;
-    let first = true;
-    const waiting = (id: string) => this.resumes.has(id) || this.setupResumes.has(id) || this.startupQueues.has(id);
-    // In sidebar order, setups and turns alike.
-    for (const threadId of this.store.listThreads(undefined, true).map((t) => t.id).filter(waiting)) {
-      if (!waiting(threadId)) continue;
-      if (!first) await sleep(gap, undefined, { ref: false });
-      first = false;
-      if (this.quitting) return;
-      this.startupQueues.delete(threadId);
-      if (this.setupResumes.has(threadId)) {
-        await this.recoverSetup(threadId).catch((err) => {
-          this.setupResumes.delete(threadId);
-          this.endAutoResume(threadId);
-          this.setupRecoveryFailed(threadId, err);
-        });
-        continue;
-      }
-      if (!this.resumes.has(threadId)) {
-        this.drainQueue(threadId);
-        continue;
-      }
-      // Worked out first: the resume stops waiting before it starts the session, which can still fail.
-      const quit = this.quitNote(threadId);
-      try {
-        await this.resumeThread(threadId);
-      } catch (err) {
-        // Failed partway (the session couldn't start, say): leave it idle with the reason, not working with no session.
-        this.endAutoResume(threadId);
-        void this.stopRunner(threadId);
-        if (this.store.getThread(threadId)) {
-          this.cutOff(threadId, `${quit} Resuming it failed: ${errorMessage(err)}`);
-          this.drainQueue(threadId);
-        }
-      } finally {
-        this.dropResume(threadId);
-        this.recordLeftTurn(threadId);
-      }
-    }
+    await this.resumeInTurn(crashed);
     if (!this.quitting) this.dashboard.redeliver();
+  }
+
+  /** Whether the thread's cut-off turn or setup, or its queue, hasn't been picked up yet since the start. */
+  private awaitsResume(id: string): boolean {
+    return id !== this.resumingNow && (this.resumes.has(id) || this.setupResumes.has(id)
+      || (this.startupQueues.has(id) && !this.queuePaused.has(id) && (this.store.listQueue(id).length > 0 || this.watchDelivery.holdsFor(id))));
+  }
+
+  /** The threads still to be picked up, setups and turns alike: those the user wrote to, then the assistants, then those the user started, then the rest. In sidebar order within each. */
+  private toResume(): string[] {
+    const rank = (t: Thread) => (this.resumeSoon.has(t.id) ? 0 : t.assistant ? 1 : t.parentId === null ? 2 : 3);
+    return this.store.listThreads(undefined, true).filter((t) => this.awaitsResume(t.id)).sort((a, b) => rank(a) - rank(b)).map((t) => t.id);
+  }
+
+  /** The user wrote to the thread, so if it still waits to be resumed, that happens now. */
+  private resumeAtOnce(threadId: string): void {
+    if (!this.awaitsResume(threadId)) return;
+    this.resumeSoon.add(threadId);
+    this.resumePace?.wake();
+  }
+
+  /** Resumes one thread after another, at the pace the computer can take (see ResumePace). */
+  private async resumeInTurn(crashed: boolean): Promise<void> {
+    const pace = new ResumePace(this.machine, crashed, () => this.toResume().forEach((id) => this.emitThread(id)), this.options.resumeGapMs);
+    this.resumePace = pace;
+    for (const id of this.toResume().slice(1)) this.emitThread(id);
+    const ready = () => {
+      const [next] = this.toResume();
+      return this.quitting || !next || this.resumeSoon.has(next);
+    };
+    for (let started = false; ; ) {
+      // Until something started there's nothing to wait for.
+      if (started) await pace.next(ready);
+      const [threadId] = this.toResume();
+      if (this.quitting || !threadId) break;
+      this.resumingNow = threadId;
+      this.emitThread(threadId);
+      await this.pickUp(threadId);
+      this.resumingNow = null;
+      const status = this.store.getThread(threadId)?.status;
+      if (status === undefined || !(isBusy(status) || isSettingUp(status))) continue;
+      started = true;
+      pace.resumed();
+    }
+    this.resumePace = null;
+    // One whose queue was emptied meanwhile was never picked up, and what's queued for it later mustn't wait.
+    if (this.quitting) return;
+    const emptied = [...this.startupQueues];
+    this.startupQueues.clear();
+    for (const id of emptied) this.emitThread(id);
+  }
+
+  /** After a second unexpected stop within an hour, leaves everything that was cut off for the user, and says so once. `uncleared`: those whose earlier session may still be running. */
+  private leaveCutOff(uncleared: ReadonlySet<string>): void {
+    const left: string[] = [];
+    this.leavingCutOff = true;
+    try {
+      for (const id of this.toResume()) if (this.leave(id, uncleared.has(id))) left.push(id);
+    } finally {
+      this.leavingCutOff = false;
+      this.startupQueues.clear();
+    }
+    if (!left.length) return;
+    const { alertPreview, ntfyTopic } = this.getSettings();
+    const text = `${STOPPED_TWICE}, so it left ${left.length === 1 ? "a thread" : `${left.length} threads`} for you to look at.`;
+    // The notification goes once its thread doesn't need the user.
+    const shown = left.find((id) => needsAttention(this.mustThread(id)));
+    if (shown) this.emit({ type: "thread-attention", threadId: shown, reason: "failed", recap: alertPreview ? text : hiddenPreview });
+    if (ntfyTopic) {
+      void this.phoneUpdate(left[0]!, { title: "Threads not resumed", message: text }, false)
+        .catch((err: unknown) => console.warn(`[nimis] Couldn't tell the user's phone that threads weren't resumed: ${errorMessage(err)}`));
+    }
+  }
+
+  /** Closes the thread's cut-off turn or setup, or pauses its queue. Whether that leaves something for the user to pick up. */
+  private leave(id: string, uncleared: boolean): boolean {
+    const { settledAt, snoozedUntil } = this.mustThread(id);
+    const working = this.resumes.has(id) || this.setupResumes.has(id);
+    // A queue that wouldn't have sent anything yet goes on waiting for what it waits for.
+    const queued = this.startupQueues.delete(id) && settledAt === null && !(snoozedUntil !== null && this.store.listQueue(id)[0]?.origin?.waitForWake);
+    if (queued) this.pauseQueue(id, STOPPED_TWICE);
+    if (this.setupResumes.delete(id)) this.setupCutOff(id, `${QUIT_MID_SETUP} ${STOPPED_TWICE}, so it wasn't set up again.${START_OVER}`);
+    else if (this.resumes.has(id)) {
+      const why = `${this.quitNote(id)} ${uncleared ? UNCLEARED_NOTE : `${STOPPED_TWICE}, so it wasn't resumed. Send a message to carry on.`}`;
+      try {
+        this.abandonResume(id, why, false);
+      } catch (err) {
+        // What was written to it since couldn't be sent.
+        this.cutOff(id, errorMessage(err));
+      }
+      this.recordLeftTurn(id);
+    }
+    // Not one that goes on with what was written to it since.
+    if ((!working && !queued) || this.inTurn(id)) return false;
+    this.completed(this.mustThread(id), false);
+    return true;
+  }
+
+  /** Picks the thread up where the last quit left it: its setup, its cut-off turn, or else its queue. */
+  private async pickUp(threadId: string): Promise<void> {
+    this.startupQueues.delete(threadId);
+    if (this.setupResumes.has(threadId)) {
+      await this.recoverSetup(threadId).catch((err) => {
+        this.setupResumes.delete(threadId);
+        this.endAutoResume(threadId);
+        this.setupRecoveryFailed(threadId, err);
+      });
+      return;
+    }
+    if (!this.resumes.has(threadId)) {
+      this.drainQueue(threadId);
+      return;
+    }
+    // Worked out first: the resume stops waiting before it starts the session, which can still fail.
+    const quit = this.quitNote(threadId);
+    try {
+      await this.resumeThread(threadId);
+    } catch (err) {
+      // Failed partway (the session couldn't start, say): leave it idle with the reason, not working with no session.
+      this.endAutoResume(threadId);
+      void this.stopRunner(threadId);
+      if (this.store.getThread(threadId)) {
+        this.cutOff(threadId, `${quit} Resuming it failed: ${errorMessage(err)}`);
+        this.drainQueue(threadId);
+      }
+    } finally {
+      this.dropResume(threadId);
+      this.recordLeftTurn(threadId);
+    }
   }
 
   /** Records the turn a quit cut off, if it's over: not resumed, or its result came just before the quit (`ended`, if its thread was busy with something else). */
@@ -3534,7 +3645,10 @@ export class Backend {
   private withActiveSettings(thread: Thread): Thread {
     // Threads can be emitted while the constructor is still setting up.
     const ports = this.devServers?.get(thread.id);
-    const live = ports ? { ...thread, listeningPorts: [...ports] } : thread;
+    const idle = !isBusy(thread.status) && !isSettingUp(thread.status);
+    // A settled or snoozed thread's queue waits for more than its turn.
+    const resumeWait = this.resumePace && !(idle && (thread.settledAt !== null || thread.snoozedUntil !== null)) && this.awaitsResume(thread.id) ? this.resumePace.why : undefined;
+    const live = ports || resumeWait ? { ...thread, ...(ports && { listeningPorts: [...ports] }), ...(resumeWait && { resumeWait }) } : thread;
     const runner = this.runners.get(thread.id);
     const permissionChange = this.changingPermissions.get(thread.id)?.pending;
     if (runner && permissionChange) return { ...live, permissionChange };
@@ -5288,6 +5402,7 @@ export class Backend {
     // send_message takes the override; the paired lead's steering doesn't (see steerDesktopWorker).
     this.checkUsageStop(thread.provider, fromThread, how.delegated && fromThread !== "peer" ? "overrideUsageStop without delivery or pr" : undefined);
     const attachments = saveAttachments(this.images, threadId, uploads);
+    if (how.fromUser) this.resumeAtOnce(threadId);
     // A note from Nimis itself isn't new input on the thread's PR work.
     if (!how.watch && !how.direct && !how.note) this.prInput(threadId, trimmed, { direct: how.fromUser });
     // Writing to a settled thread means you're back on it, and to one about to settle, that it isn't
@@ -5833,6 +5948,8 @@ export class Backend {
     if (queue.items.length) this.queueRevisions.set(threadId, randomUUID());
     else this.queueRevisions.delete(threadId);
     this.emit({ type: "queue-updated", queue });
+    // Whether it waits to be resumed depends on it (see awaitsResume).
+    if (this.startupQueues.has(threadId)) this.emitThread(threadId);
   }
 
   private mustQueued(id: string): StoredQueuedMessage {
@@ -6002,6 +6119,7 @@ export class Backend {
     const runner = this.runners.get(threadId);
     const status = this.store.getThread(threadId)!.status;
     if (how === "steer" || !runner || !isBusy(status)) {
+      this.resumeAtOnce(threadId);
       this.sendQueued(item, how === "steer");
       return;
     }
@@ -6215,6 +6333,8 @@ export class Backend {
    * `userMessages` is how many of the user's messages it stands for (see `pending`).
    */
   private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], recovered?: ReturnType<typeof coveredInputs>, source?: string, overrideUsageStop = false): void {
+    // Its queue goes on after this turn, not once the thread's turn to be resumed comes.
+    this.startupQueues.delete(threadId);
     // A steer can be folded into an outstanding turn. A later delegated
     // steer cannot make a mixed reply or question safe to forward.
     const mixed = this.inTurn(threadId) && this.turnOrigin(threadId).directAt;
@@ -9164,6 +9284,7 @@ export class Backend {
    * nimis resumes.
    */
   shutdown(): Promise<void> {
+    this.store.setSetting(QUITTING_KEY, true);
     this.desktops.shutdown();
     this.phoneDigest.close();
     this.attention.close();
@@ -9197,6 +9318,7 @@ export class Backend {
     this.devServers.stop();
     this.commandMemory.stop();
     this.machine.stop();
+    this.resumePace?.wake();
     this.idleSessions.stop();
     this.clones.stop();
     this.snoozing.stop();
@@ -9484,6 +9606,7 @@ export class Backend {
   /** See DashboardHost.send. Everything goes through the queue, so that one message at most carries an answer. */
   private sendAnswers(threadId: string, id: string, text: string, dashboard: DashboardReply[]): void {
     const { settledAt, snoozedUntil } = this.mustThread(threadId);
+    this.resumeAtOnce(threadId);
     this.settling.answered(threadId);
     if (settledAt !== null) this.unsettleThread(threadId);
     if (snoozedUntil !== null) this.unsnoozeThread(threadId);
@@ -10054,7 +10177,8 @@ export class Backend {
    */
   private checkAttention(threadId: string): void {
     this.dashboard.stopped(threadId);
-    if (this.attentionChecks.has(threadId)) return;
+    // leaveCutOff tells the user itself, and telling the thread's watchers would set them to work.
+    if (this.leavingCutOff || this.attentionChecks.has(threadId)) return;
     this.attentionChecks.add(threadId);
     if (!this.fromUpdates(threadId)) this.owedAlerts.add(threadId);
     queueMicrotask(() => {

@@ -1,4 +1,4 @@
-import type { Thread, ThreadStatus } from "@shared/types";
+import type { ResumeWait, Thread, ThreadStatus } from "@shared/types";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 
@@ -18,6 +18,15 @@ export const STATUS: Record<ThreadStatus, { label: string; tone: keyof typeof TO
   "awaiting-approval": { label: "Needs approval", tone: "warning" },
   error: { label: "Error", tone: "destructive" },
 };
+
+/** What a thread says while it waits to be picked up again after a restart. `computer`: the one it runs on. */
+export function resumeWaitText(wait: ResumeWait, computer = "this computer"): string {
+  const why = { turn: "threads go one at a time", busy: `${computer} is busy`, crash: "Nimis stopped unexpectedly" };
+  return `Waiting to resume: ${why[wait]}`;
+}
+
+/** A few words for what the thread is doing. */
+export const statusLabel = (thread: Pick<Thread, "status" | "resumeWait">) => (thread.resumeWait ? resumeWaitText(thread.resumeWait) : STATUS[thread.status].label);
 
 /** Short words for why a thread is waiting on the user, short enough for a sidebar row. */
 const ATTENTION_LABEL: Partial<Record<ThreadStatus, string>> = { "awaiting-approval": "Approval", error: "Failed" };

@@ -114,6 +114,16 @@ Removing the last queued message also ends a pause. Pauses survive a restart. Fa
 
 While you edit a queued message, it's held. If you leave the thread or close Nimis before saving, it can go as it was. The text you were typing is kept on that device until the message goes or is changed some other way: **Continue editing** on the message brings it back. Files you added or removed aren't kept. The view of a linked desktop's thread has no queue editor.
 
+## Picking up after a restart
+
+Threads that were working when Nimis closed carry on by themselves once it's open again, unless you turn off **Settings → General → Resume interrupted threads**. So do worktree setups. Queues that were waiting to send go on either way.
+
+They go one at a time, so that a computer that was struggling isn't given everything back at once. The assistant goes first, then threads you started, then threads other threads started. The next one goes once at least 20 seconds have passed and the computer has been calm for that long: the system hasn't said memory is short, and the processors have had time to spare. Busy processors alone hold it up for at most 10 minutes. A thread still waiting says why. Stop works on one that was working, and a message from you resumes it right away. The exception is a Codex thread that was working: it stops instead, and its messages go back in its queue for you to check.
+
+If Nimis stopped unexpectedly (it crashed, say, or the computer went down) while threads had sessions open, the second thread waits until the computer has been calm for 2 minutes. If that happens twice within an hour, nothing resumes by itself. Nimis notifies you once. Each thread waits for a message from you, or **Resume** for its queue, and one that was still being set up has to be deleted and started again.
+
+A linked desktop does the same for its own threads, and says so when you open one from here. Until such a thread has resumed, stop it or write to it on that computer.
+
 ## Questions that don't stop the thread
 
 An agent can ask you something and carry on with work that doesn't depend on the answer. The question shows on [the dashboard](dashboard.md), and as a card under the call that asked it. If that's further up than the chat has loaded, the card is at the end instead, until it's dealt with and you open the chat again. It says why it came up, what each choice means, what the agent recommends and what's held until you answer.

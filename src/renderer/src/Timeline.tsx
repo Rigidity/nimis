@@ -399,6 +399,7 @@ export const Timeline = memo(function Timeline({
   events,
   approvals,
   running,
+  waiting,
   compacting,
   settingUp,
   onError,
@@ -453,6 +454,8 @@ export const Timeline = memo(function Timeline({
   events: StoredEvent[];
   approvals: ApprovalRequest[];
   running: boolean;
+  /** Why it isn't working yet, while it waits to be resumed after a restart. */
+  waiting?: string;
   /** Whether the thread's session is compacting its conversation right now. */
   compacting: boolean;
   settingUp: boolean;
@@ -672,7 +675,7 @@ export const Timeline = memo(function Timeline({
               </div>
             ))}
             <StreamingReply compact={intermediateText === "hide"} remotePartial={paired?.partial} threadId={threadId}
-              status={running && intermediateText === "hide" ? progressStatus(timeline.items, turnStart, revealed) : undefined}
+              status={waiting ?? (running && intermediateText === "hide" ? progressStatus(timeline.items, turnStart, revealed) : undefined)}
               working={running && approvals.length === 0} compacting={compacting} />
           </ConversationContent>
           {/* These place the history once, as they mount, so they wait for it. */}

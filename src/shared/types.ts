@@ -297,6 +297,12 @@ export function workspaceLabel(workspace: Workspace): string {
  */
 export type TitleSource = "prompt" | "auto" | "user";
 
+/**
+ * What a thread waits for before it's resumed after a restart: its turn, as they go one at a time, a
+ * computer that's busy, or a while after Nimis stopped unexpectedly.
+ */
+export type ResumeWait = "turn" | "busy" | "crash";
+
 export interface Thread {
   /**
    * "private" only on threads from before Nimis dropped private ones, which are withheld until the user
@@ -309,6 +315,8 @@ export interface Thread {
   permissionChange?: { from: PermissionMode; to: PermissionMode };
   /** Local TCP ports the thread's commands are listening on now (a dev server, say), lowest first. Never persisted. */
   listeningPorts?: number[];
+  /** Why the thread hasn't been picked up yet since Nimis restarted, while it waits for that. Never persisted. */
+  resumeWait?: ResumeWait;
   beadId?: string | null;
   id: string;
   projectId: string;

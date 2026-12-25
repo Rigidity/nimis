@@ -31,6 +31,7 @@ import { errorText, showError } from "./errors";
 import { type DraftStore, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { PairedSettings } from "./PendingSettings";
 import { Timeline } from "./Timeline";
+import { resumeWaitText } from "./status";
 import { useWindowFocused } from "./alerts";
 
 export type PeerView = { kind: "peer"; trustId: string; id: string; create?: boolean };
@@ -538,6 +539,7 @@ export function PairedConversation({
                 events={events}
                 approvals={current.approvals}
                 running={!!busy}
+                waiting={current.thread.resumeWait && resumeWaitText(current.thread.resumeWait, machine)}
                 compacting={false}
                 settingUp={isSettingUp(current.thread.status)}
                 onError={showError}
@@ -587,7 +589,7 @@ export function PairedConversation({
               )}
               {current?.delivery === null && (
                 <p role="status" className="text-xs text-muted-foreground">
-                  Waiting for {machine} to finish switching, stopping or setting up the session.
+                  Waiting for {machine} to finish resuming, switching, stopping or setting up the session.
                 </p>
               )}
               {current?.canSteer && thread?.provider === "codex" && (
