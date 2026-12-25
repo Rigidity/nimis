@@ -20,7 +20,7 @@ import { NIMIS_NOTE } from "../prActivity";
 import type { Transcript } from "../resume";
 import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResult, type ApprovalDecision, type InterruptOptions, type RunnerHooks, type SessionThread, sessionServers, type ToolServer, sessionPrompt, needsCurrentTurn } from "../runner";
 import { CodexEvents, codexItemKey, codexInput, codexText, isObj, type Json, mcpName, initialLimitReport, shellCommand, toolBlock } from "./events";
-import { CodexConnection, CodexRpcError, processTransport, type TransportFactory } from "./rpc";
+import { CodexConnection, CodexRpcError, processTransport, supportsProfile, type TransportFactory } from "./rpc";
 
 const PLAN_UNAVAILABLE = "Codex couldn't confirm read-only Plan mode. Update Codex and try again.";
 
@@ -229,8 +229,7 @@ export class CodexRunner implements AgentRunner {
     const server = await conn.initialize();
     // Older servers can silently ignore turn/start's permissions field and keep the previous
     // turn's sandbox. Only offer Plan on versions supporting the tested profile behavior.
-    const version = typeof server.userAgent === "string" && /\/(\d+)\.(\d+)\./.exec(server.userAgent);
-    this.planProfile = version && (+version[1] > 0 || +version[2] >= 180) ? `nimis_plan_${randomBytes(16).toString("hex")}` : null;
+    this.planProfile = supportsProfile(server, "plan") ? `nimis_plan_${randomBytes(16).toString("hex")}` : null;
     this.writableRoots = this.thread.projectId === NO_PROJECT ? [this.thread.cwd] : [this.thread.cwd, ...(await this.findGitDirs(this.thread.cwd))];
     const policy = codexPolicy(this.mode, this.writableRoots, this.planProfile);
     const instructions = developerInstructions(this.servers, this.thread);

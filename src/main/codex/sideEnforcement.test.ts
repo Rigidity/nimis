@@ -10,7 +10,7 @@ import { makeProject, makeRepo, tempDir, waitFor } from "../../test/helpers";
 import { CodexConnection, findCodex, processTransport } from "./rpc";
 import { CodexRunner } from "./runner";
 import { askCodexSide } from "./side";
-import { sideCodex } from "../../test/sideCodex";
+import { installedCodex } from "../../test/sideCodex";
 
 const MODEL = "gpt-6-luna";
 
@@ -44,7 +44,7 @@ async function fakeModel() {
   return { url, commands, requests, probed: () => probed };
 }
 
-it.skipIf(!sideCodex())("only reads, whatever the user's settings and the repository's allow", async () => {
+it.skipIf(!installedCodex("side"))("only reads, whatever the user's settings and the repository's allow", async () => {
   const root = realpathSync(tempDir());
   const repo = makeRepo(join(root, "repo"));
   const home = join(root, "codex");
@@ -98,7 +98,7 @@ it.skipIf(!sideCodex())("only reads, whatever the user's settings and the reposi
 }, 60_000);
 
 // On macOS access(2) observes the sandbox. Check writability without writing anything.
-it.skipIf(process.platform !== "darwin" || !sideCodex())("keeps saved and trusted project commands read-only in Plan", async () => {
+it.skipIf(process.platform !== "darwin" || !installedCodex("plan"))("keeps saved and trusted project commands read-only in Plan", async () => {
   const t = await makeProject({ runner: (thread, hooks) => new CodexRunner(thread, hooks), backend: { findAgent: () => "/opt/codex" } });
   const repo = realpathSync(t.repo);
   const home = join(t.dir, "codex");
@@ -117,12 +117,22 @@ it.skipIf(process.platform !== "darwin" || !sideCodex())("keeps saved and truste
   vi.stubEnv("CODEX_HOME", home);
   onTestFinished(() => void vi.unstubAllEnvs());
   await t.backend.updateSettings({ providers: ["claude", "codex"] });
-  commands.push("cat README.md", "/bin/test -w .", "/bin/test -w README.md");
+  const checks = ["cat README.md", "/bin/test -w .", "/bin/test -w README.md"];
+  commands.push(...checks);
   const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "inspect", workspace: "local", provider: "codex", model: MODEL, permissionMode: "plan" });
-  await waitFor(() => t.statusOf(id) === "idle", "Plan turn", 30_000);
-  expect(commands).toEqual([]);
-  expect(requests).toHaveLength(4);
-  const results = requests.slice(1).map(body => JSON.parse(JSON.parse(body).input.at(-1).output.at(-1).text));
-  expect(results).toMatchObject([{ exit_code: 0, output: "hi\n" }, { exit_code: 1 }, { exit_code: 1 }]);
+  for (const [turn, mode] of (["plan", "auto", "plan"] as const).entries()) {
+    if (turn > 0) {
+      await t.backend.setPermissionMode(id, mode);
+      commands.push(...checks);
+      t.backend.sendMessage(id, "inspect again");
+    }
+    await waitFor(() => t.statusOf(id) === "idle", mode + " turn", 30_000);
+    expect(commands).toEqual([]);
+    expect(requests).toHaveLength(4);
+    const results = requests.slice(1).map(body => JSON.parse(JSON.parse(body).input.at(-1).output.at(-1).text));
+    const expected = mode === "plan" ? 1 : 0;
+    expect(results).toMatchObject([{ exit_code: 0, output: "hi\n" }, { exit_code: expected }, { exit_code: expected }]);
+    requests.length = 0;
+  }
   await t.backend.shutdown();
 }, 60_000);

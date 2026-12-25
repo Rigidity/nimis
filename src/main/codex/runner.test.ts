@@ -1447,7 +1447,7 @@ describe("CodexRunner", () => {
 
   it("keeps older servers usable in Auto but refuses a switch to Plan", async () => {
     const { server, runner } = setup();
-    server.handle("initialize", () => ({ userAgent: "nimis/0.176.1" }));
+    server.handle("initialize", () => ({ userAgent: "nimis/0.179.9" }));
     await tick();
     expect(server.last("thread/start")?.config).toEqual({ "features.default_mode_request_user_input": true });
     await expect(runner.setPermissionMode("plan")).rejects.toThrow(/read-only Plan/);

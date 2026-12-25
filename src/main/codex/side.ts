@@ -12,7 +12,7 @@ import { dirname, join, sep } from "node:path";
 import { git, realPath } from "../git";
 import type { SideHooks, SideRequest } from "../sideChat";
 import { CodexEvents, codexInput, isObj, type Json } from "./events";
-import { type CodexLaunch, CodexConnection, CodexRpcError, findCodex, processTransport, type TransportFactory } from "./rpc";
+import { type CodexLaunch, CodexConnection, CodexRpcError, findCodex, processTransport, supportsProfile, type TransportFactory } from "./rpc";
 import { checkFork } from "./runner";
 
 /**
@@ -20,8 +20,6 @@ import { checkFork } from "./runner";
  * one of the same name in the repository's own config, which could then add to what the copy may do.
  */
 const sideProfile = () => `nimis_side_chat_${randomBytes(8).toString("hex")}`;
-/** The first version side chats were checked with. */
-const MIN_VERSION = [0, 177];
 export const OLD_CODEX = "Side chats need a newer Codex. Update Codex and try again.";
 
 /** Features that could act, spend or run something beyond answering. */
@@ -69,14 +67,6 @@ export async function sideLaunch(cwd: string, profile: string, codex = findCodex
     "-c", "notify=[]"] };
 }
 
-/** Whether the version Codex gave when it was initialized ("nimis/0.177.3 (…)") is one side chats can rely on. */
-export function newEnough(server: Json): boolean {
-  const version = /\/(\d+)\.(\d+)\./.exec(typeof server.userAgent === "string" ? server.userAgent : "");
-  if (!version) return false;
-  const [major, minor] = [Number(version[1]), Number(version[2])];
-  return major > MIN_VERSION[0]! || (major === MIN_VERSION[0] && minor >= MIN_VERSION[1]!);
-}
-
 export async function askCodexSide(request: SideRequest, hooks: SideHooks, transport: TransportFactory = processTransport): Promise<void> {
   const { cwd, model } = request;
   const profile = sideProfile();
@@ -107,7 +97,7 @@ export async function askCodexSide(request: SideRequest, hooks: SideHooks, trans
     // @endprompt
   });
   const ask = async () => {
-    if (!newEnough(await conn.initialize())) throw new Error(OLD_CODEX);
+    if (!supportsProfile(await conn.initialize(), "side")) throw new Error(OLD_CODEX);
     // The user's MCP servers can act, so each is turned off by name.
     const current = await conn.request<Json>("config/read", { cwd, includeLayers: false });
     if (!isObj(current) || !isObj(current.config)) throw new Error(OLD_CODEX);
