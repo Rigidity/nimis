@@ -85,7 +85,7 @@ export function QueuePanel({ threadId, codex, busy, waiting, canSend, onError }:
   }, [editingId]);
 
   if (missing) return <div className="mb-2 px-1 text-xs"><LoadFailure text={`Couldn't load this thread's queued messages. ${missing.reason}`} retry={missing.retry} /></div>;
-  if (!queue || !items.length) return null;
+  if (!queue || (!items.length && !queue.heldUpdates)) return null;
 
   const run = (p: Promise<unknown>) => void p.catch(onError);
   const startEditing = (m: QueuedMessage) => {
@@ -155,7 +155,7 @@ export function QueuePanel({ threadId, codex, busy, waiting, canSend, onError }:
       <div className="flex shrink-0 items-center gap-2 px-2 pt-0.5 pb-1.5 text-xs">
         <span className="flex shrink-0 items-center gap-1.5 font-medium text-foreground">
           <ListOrdered className="size-3.5" />
-          {items.length} queued
+          {items.length ? `${items.length} queued` : "Updates waiting"}
         </span>
         <span className={cn("flex min-w-0 flex-1 items-center gap-1.5", hint.tone === "warning" ? "text-warning" : "text-muted-foreground")}>
           {hint.tone === "warning" && <TriangleAlert className="size-3.5 shrink-0" />}

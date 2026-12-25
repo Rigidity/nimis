@@ -141,7 +141,7 @@ export class CodexRunner implements AgentRunner {
   private interruptedFormTurn: string | null = null;
   private turnBoundCalls = new Set<AbortController>();
   /** Stop was pressed while a turn was starting: it's interrupted once Codex says which turn it is. */
-  private interruptPending = false;
+  private interruptPending: ((result?: Promise<void>) => void)[] = [];
   /** How many times Stop was pressed, so a steer that comes back afterwards knows. */
   private interrupts = 0;
   /** turn/steer requests Codex hasn't answered yet, by message: the turn's end waits for them. */
@@ -281,7 +281,7 @@ export class CodexRunner implements AgentRunner {
   }
 
   private get liveTurn(): boolean {
-    return !!this.turnId && !!this.threadId && !!this.conn && !this.stopped && !this.held && !this.interruptPending;
+    return !!this.turnId && !!this.threadId && !!this.conn && !this.stopped && !this.held && !this.interruptPending.length;
   }
 
   get canSteer(): boolean {
@@ -382,9 +382,9 @@ export class CodexRunner implements AgentRunner {
         this.turnId = null;
         this.startingInput = undefined;
         this.activeSettings = undefined;
-        this.interruptPending = false;
+        this.finishInterrupt();
         // Stop leaves it whatever waited for the turn as well.
-        this.endUnstarted([item.uuid, ...this.refused.splice(0).map((r) => r.uuid)], err instanceof Error ? err.message : String(err));
+        this.endUnstarted([item.uuid, ...this.refused.splice(0).map((r) => r.uuid)], err instanceof Error ? err.message : String(err), true);
         this.next();
       },
     );
@@ -396,16 +396,20 @@ export class CodexRunner implements AgentRunner {
     // even if the next turn starts before completion of the previous one.
     if (this.turnId !== turnId) for (const call of this.turnBoundCalls) call.abort();
     this.turnId = turnId;
-    if (!this.interruptPending || !this.threadId || !this.conn) return;
-    this.interruptPending = false;
+    if (!this.interruptPending.length || !this.threadId || !this.conn) return;
     this.interruptedFormTurn = turnId;
-    void this.conn.request("turn/interrupt", { threadId: this.threadId, turnId }).catch(() => {});
+    this.finishInterrupt(this.conn.request<void>("turn/interrupt", { threadId: this.threadId, turnId }));
+  }
+
+  /** A deferred Stop reports the real RPC result, or finishes if the turn never started. */
+  private finishInterrupt(result?: Promise<void>): void {
+    for (const finish of this.interruptPending.splice(0)) finish(result);
   }
 
   /** Ends messages that never got a turn of their own as a failed turn that answers them. */
-  private endUnstarted(answers: string[], failure: string): void {
+  private endUnstarted(answers: string[], failure: string, providerFailed?: true): void {
     this.emit({ type: "turn-start" });
-    this.emit({ type: "record", event: { kind: "turn-end", ok: false, unstarted: true, failure, durationMs: 0, turns: 0, sessionCostUsd: null, answers } });
+    this.emit({ type: "record", providerFailed, event: { kind: "turn-end", ok: false, unstarted: true, failure, durationMs: 0, turns: 0, sessionCostUsd: null, answers } });
   }
 
   async interrupt({ keepUnread = false }: InterruptOptions = {}): Promise<void> {
@@ -440,8 +444,7 @@ export class CodexRunner implements AgentRunner {
       return;
     }
     if (this.turnId === "" || !this.threadId || !this.conn) {
-      this.interruptPending = true;
-      return;
+      return new Promise<void>(resolve => this.interruptPending.push(resolve));
     }
     await this.conn.request("turn/interrupt", { threadId: this.threadId, turnId: this.turnId });
   }
@@ -507,6 +510,7 @@ export class CodexRunner implements AgentRunner {
   private exit(error: Error | null): void {
     if (this.exited) return;
     this.exited = true;
+    this.finishInterrupt();
     this.terminals?.close();
     this.cancelDeferred();
     this.cancelApprovals();
@@ -654,11 +658,12 @@ export class CodexRunner implements AgentRunner {
     for (const e of events) {
       if (e.type !== "record" || e.event.kind !== "turn-end") continue;
       if (unverified) e.event.commandsUnverified = true;
+      if (isObj(params.turn) && params.turn.status === "failed") e.providerFailed = true;
       if (this.stoppedDeferredTurn) e.deferInterrupt = true;
     }
     this.emitAll(events);
     this.turnId = null;
-    this.interruptPending = false;
+    this.finishInterrupt();
     this.queue.unshift(...unread, ...refused.filter((r) => r.interrupts === this.interrupts).map(({ input, uuid }) => ({ input, uuid })));
     this.deferredTurnId = null;
     for (const dispatch of this.deferredTraffic.splice(0)) dispatch();

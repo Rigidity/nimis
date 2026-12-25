@@ -253,7 +253,7 @@ export function PeerQueue({
       {queue.paused && (
         <div className="text-xs text-warning">
           {queue.paused}{" "}
-          {!!queue.items.length && resume && (
+          {(!!queue.items.length || queue.heldUpdates) && resume && (
             <Button size="xs" variant="outline" disabled={disabled} onClick={resume}>
               Resume queue
             </Button>

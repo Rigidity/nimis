@@ -1591,6 +1591,30 @@ describe("thread watches", () => {
     u.backend.shutdown();
   });
 
+  it("lets only the pause owner resume a watch-only queue before the worker wakes", async () => {
+    const t = await setUp(5);
+    const worker = await t.start();
+    const owner = await t.start();
+    t.backend.watchThread(t.self, worker, ALL);
+    t.runners[0]["timeScale"] = 1000;
+    t.backend.sendMessage(t.self, "slow waiting");
+    t.backend.sendMessage(worker, "hold me");
+    await waitFor(() => t.queued(t.self).length === 1, "queued report");
+    t.backend.snoozeThread(worker, 60);
+    const threadId = t.self;
+    expect((await t.call("interrupt_thread", { threadId, pauseQueue: true }, owner)).error).toBe(false);
+    await waitFor(() => t.statusOf(threadId) === "idle", "stopped");
+    expect(t.backend.getQueue(threadId)).toMatchObject({ heldUpdates: true, items: [] });
+    const { revision } = JSON.parse((await t.call("get_queue", { threadId }, owner)).text);
+    expect(revision).toEqual(expect.any(String));
+    expect((await t.call("resume_queue", { threadId, revision }, worker)).error).toBe(true);
+    expect((await t.call("resume_queue", { threadId, revision }, owner)).error).toBe(false);
+    expect(t.backend.getQueue(threadId).paused).toBeNull();
+    expect(t.notes(threadId)).toEqual([]);
+    expect(t.thread(worker)?.snoozedUntil).not.toBeNull();
+    t.backend.shutdown();
+  });
+
   it("withdrawing a held update during Stop and pause keeps the next message paused", async () => {
     const t = await setUp(5);
     const worker = await t.start();

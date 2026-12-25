@@ -590,6 +590,24 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     expect(ids.sort()).toEqual([queued.id, saved.id, unsent.id].sort());
   });
 
+  it("marks the earlier answer uncertain when Stop and pause holds new input during recovery", async () => {
+    const t = await setup();
+    const { thread } = await busy(t, false);
+    const { id } = t.add(thread);
+    const { answer } = t.store.dashboard.answer(id, 1, { kind: "answer", choice: "Hide it", note: "", device: null, client: null }, 1).item;
+    t.store.dashboard.setDelivery([answer!.id], "sent", { messageId: "cut-off" });
+    t.store.appendEvent(thread.id, { kind: "user", text: "From Nimis: dashboard answer", uuid: "cut-off",
+      dashboardAnswers: [{ answerId: answer!.id, itemId: id, kind: "answer", question: waiting.question, answer: "Hide it" }] });
+    await crash(t);
+    const again = on(await makeBackend(t.dir));
+    again.backend.sendUserMessage(thread.id, "new input");
+    const end = vi.spyOn(again.backend["turns"], "end");
+    await again.backend.interruptThread(thread.id, { pauseQueue: true });
+    expect(end).toHaveBeenCalledWith(thread.id, again.store.lastTurnEnd(thread.id));
+    expect(again.item(id).answer).toMatchObject({ delivery: "unsent", problem: expect.stringMatching(/cut off/) });
+    expect(again.backend.getQueue(thread.id)).toMatchObject({ paused: expect.any(String), items: [{ text: "new input" }] });
+  });
+
   it.each(["codex", "claude"])("isn't taken as read after a restart that can't tell (%s)", async (provider) => {
     const t = await setup();
     const { thread } = await busy(t, false);

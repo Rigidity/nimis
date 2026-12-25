@@ -309,9 +309,11 @@ it("warns about unverifiable survivors on interruption and recovers without anot
   try {
     t.server.handle(list, () => { throw new Error("Unavailable"); });
     t.server.notify("item/started", { threadId, turnId: "t1", item: { type: "commandExecution", id: "exec", command: "npm test" } });
+    t.backend.sendMessage(t.id, "wait for verification");
     await t.backend.interruptThread(t.id);
     await t.finish("interrupted");
     expect(t.results(t.id)[0]).toMatchObject({ commandsUnverified: true });
+    expect(t.backend.getQueue(t.id)).toMatchObject({ paused: expect.stringMatching(/continues/), items: [{ text: "wait for verification" }] });
     t.server.handle(list, () => page(build));
     await waitFor(() => !!t.backend.liveTasks()[t.id], "survivors");
   } finally { t.backend.shutdown(); }
