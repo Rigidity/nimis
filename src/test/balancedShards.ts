@@ -19,7 +19,7 @@ export const SLOW: Record<string, number> = {
 /** The other files' average. */
 const BYTES_PER_SECOND = 4000;
 
-export interface TestFile {
+interface TestFile {
   path: string;
   bytes: number;
 }
