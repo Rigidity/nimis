@@ -156,7 +156,14 @@ Only what Cargo made is deleted: what it put in the `deps`, `build`, `incrementa
 
 A thread is skipped while it's working or has queued messages, a pending approval, background tasks or a running server, and while any process other than its own waiting session, such as a terminal or editor, is working in its folder. Nimis checks again right before deleting. If a turn starts in the meantime, it finds a clean `target` rather than a half-deleted one.
 
-**Clear idle build output** does this automatically once neither the thread nor its build has been touched for 3 days, or the delay you choose. **Never** turns it off.
+**Clear idle build output** does this automatically once neither the thread nor its build has been touched for 3 days, or the delay you choose. **Never** turns it off, and the two limits below with it.
+
+Two limits keep threads you're still using from filling the disk:
+
+- **25 GB for one worktree.** Over that, Nimis deletes older builds between turns, the oldest first, until 20 GB is left. Cargo keeps a separate build of a crate for every version, set of features and compiler it has seen, and never deletes one. The newest three of each stay, along with everything listed above, so the next build only has to make again what it still needed of the older ones. A worktree whose newest builds alone take more stays over the limit.
+- **150 GB for all of them together.** Over that, Nimis clears whole worktrees as above, the longest idle first, until they're within it. It leaves alone any used or built in within the last hour.
+
+Nimis measures a worktree again at most every half hour while its thread is in use, and tries the same one at most once an hour.
 
 Nimis warns once when the disk your worktrees are on has less than 60 GB free, or less than 10% on disks under 600 GB. It warns again only after space has recovered to a quarter more than that.
 

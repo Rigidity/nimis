@@ -592,7 +592,7 @@ export function SettingsView({
                 id="clear-build-output"
                 title="Clear idle build output"
                 description="Deletes what Cargo built in a thread's worktree once the thread has been idle for a while."
-                details="Finished programs and libraries, and files Cargo didn't make are kept. Threads in use are skipped, and so are worktrees where something was built more recently than this."
+                details="Finished programs and libraries, and files Cargo didn't make are kept. Threads in use are skipped, and so are worktrees where something was built more recently than this. Unless this is set to Never, Nimis also deletes older builds from a worktree with more than 25 GB of them, and clears the longest idle threads while all of them hold more than 150 GB."
               >
                 <OptionSelect
                   id="clear-build-output"
