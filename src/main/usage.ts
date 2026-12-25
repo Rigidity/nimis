@@ -128,14 +128,15 @@ export function turnCost(end: { turnCostUsd?: number; sessionCostUsd: number | n
 /**
  * How one usage window has tracked what nimis spent: the utilization it was at when counting
  * started (the anchor), what turns have cost since, and past samples of utilization per dollar.
- * `anchor` is null while there's nothing to count from: after the count was dropped, until a
- * result where counting can safely start (see `calibrate`).
+ * `anchor` is null only as saved by an older version, which sometimes had nothing to count from.
  */
 export interface WindowCalibration {
   anchor: number | null;
   resetsAt: number | null;
   cost: number;
   samples: number[];
+  /** What was spent over each of `samples`. Missing when an older version took them, over about SAMPLE_SPAN each. */
+  sampleCosts?: number[];
 }
 
 /** Per window id. Kept across restarts. */
@@ -150,60 +151,59 @@ const SAMPLE_SPAN = 0.03;
 const MAX_SAMPLES = 10;
 /** Samples needed before estimating; fewer give too much weight to usage from outside nimis. */
 const MIN_SAMPLES = 2;
+const sampleCosts = (c: WindowCalibration | undefined): number[] => c?.sampleCosts ?? (c?.samples ?? []).map((perDollar) => SAMPLE_SPAN / perDollar);
+
 /**
- * Counts a finished turn's cost against every window in the latest usage report. Once a window
+ * Counts what a finished turn cost against every window in the latest usage report. Once a window
  * has risen by SAMPLE_SPAN since the anchor, its rise per dollar becomes a sample, and counting
- * starts again from there.
+ * starts again from there. A window that reset or fell starts again too, without one.
  *
- * Usage rises as a turn's requests are made, but its cost only arrives with its result. So the
- * count can only start or end (anchor or sample) at a result where no other turn is in flight
- * (`overlapped`): then every rise so far has its cost counted. Turns overlapping in between are
- * fine, since both their costs land inside the count. If the span is reached at an overlapped
- * result, counting goes on and the sample waits for the next clear one. A turn of unknown cost
- * (`cost` null) drops the count, as does a window that reset or fell; counting starts again at
- * the next clear result.
+ * Usage rises as a turn's requests are made, but its cost only arrives with its result, so a turn
+ * running across either end of a count is only partly in its rise. Those at the start and those at the
+ * end about cancel out over several samples. Waiting for a moment with nothing running instead can
+ * mean never learning. A turn whose cost is never known is left out for the same reason: starting
+ * again at each would leave mostly the counts that rose fastest, which overstates every turn.
  */
-export function calibrate(previous: Calibration, usage: PlanUsage, cost: number | null, overlapped: boolean): Calibration {
+export function calibrate(previous: Calibration, usage: PlanUsage, cost: number): Calibration {
   const next: Calibration = { ...previous };
-  const clear = !overlapped && cost !== null;
   for (const w of usage.windows) {
     const c = previous[w.id];
     const samples = c?.samples ?? [];
-    const startHere = (kept: number[]): WindowCalibration => ({ anchor: clear ? w.utilization : null, resetsAt: w.resetsAt, cost: 0, samples: kept });
-    if (!c || c.anchor === null || cost === null || !samePeriod({ utilization: c.anchor, resetsAt: c.resetsAt }, w)) {
-      next[w.id] = startHere(samples);
+    const kept = { samples, sampleCosts: sampleCosts(c) };
+    const fromHere = { anchor: w.utilization, resetsAt: w.resetsAt, cost: 0 };
+    if (!c || c.anchor === null || !samePeriod({ utilization: c.anchor, resetsAt: c.resetsAt }, w)) {
+      next[w.id] = { ...fromHere, ...kept };
       continue;
     }
     const spent = c.cost + cost;
     const rise = w.utilization - c.anchor;
-    if (rise < SAMPLE_SPAN - 1e-9 || overlapped) next[w.id] = { ...c, resetsAt: w.resetsAt, cost: spent };
-    else next[w.id] = startHere(spent > 0 ? [...samples, rise / spent].slice(-MAX_SAMPLES) : samples);
+    if (rise < SAMPLE_SPAN - 1e-9) next[w.id] = { ...c, resetsAt: w.resetsAt, cost: spent };
+    else if (spent <= 0) next[w.id] = { ...fromHere, ...kept };
+    else {
+      next[w.id] = {
+        ...fromHere,
+        samples: [...samples, rise / spent].slice(-MAX_SAMPLES),
+        sampleCosts: [...kept.sampleCosts, spent].slice(-MAX_SAMPLES),
+      };
+    }
   }
   return next;
 }
 
 /**
- * Drops every window's current count, for a turn that ended without a result (a crash, a delete,
- * a quit): its requests raised usage, but its cost will never be counted. Counting starts again
- * at the next clear result.
- */
-export function taint(calibration: Calibration): Calibration {
-  return Object.fromEntries(Object.entries(calibration).map(([id, c]) => [id, { ...c, anchor: null, cost: 0 }]));
-}
-
-/**
- * Each calibrated window's estimated share of its limit used by a turn that cost `cost`, from
- * the median sample. The median keeps a burst of usage from outside nimis (Claude Code in a
- * terminal, claude.ai) from skewing it.
+ * Each calibrated window's estimated share of its limit used by a turn that cost `cost`: what the
+ * limit rose over all the samples for what they cost in all, so that turns add up to the rise. A plain
+ * mean or median of the samples wouldn't, as one ending just before a costly turn's result looks steep.
+ * Usage from outside nimis (Claude Code in a terminal, claude.ai) counts as its turns' until the samples
+ * it's in drop out.
  */
 export function estimateShares(calibration: Calibration, cost: number): Record<string, number> {
   const shares: Record<string, number> = {};
   for (const [id, c] of Object.entries(calibration)) {
     if (c.samples.length < MIN_SAMPLES) continue;
-    const sorted = [...c.samples].sort((a, b) => a - b);
-    const mid = sorted.length / 2;
-    const median = sorted.length % 2 ? sorted[Math.floor(mid)] : (sorted[mid - 1] + sorted[mid]) / 2;
-    shares[id] = cost * median;
+    const costs = sampleCosts(c);
+    const rise = c.samples.reduce((sum, perDollar, i) => sum + perDollar * costs[i], 0);
+    shares[id] = (cost * rise) / costs.reduce((sum, spent) => sum + spent, 0);
   }
   return shares;
 }

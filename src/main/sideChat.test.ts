@@ -347,19 +347,13 @@ describe("side chats", () => {
   it("waits for its process when Nimis quits, and takes no more questions", async () => {
     const t = await setup();
     const id = await t.start();
-    const anchor = () => t.backend["calibrations"].claude?.seven_day?.anchor;
-    t.backend["turnCutOff"]("claude");
     await t.side.ask(id, "First?");
-    t.asks[0]!.hooks.onEvent({ type: "plan-usage", windows: [{ id: "seven_day", utilization: 0.5, resetsAt: Date.now() + 3_600_000, status: "allowed" }], complete: false });
     t.asks[0]!.finish();
     await waitFor(() => t.last(id)?.status === "done", "the first answer");
-    expect(anchor()).toBe(0.5);
     await t.side.ask(id, "Second?");
     let quit = false;
     const quitting = t.backend.shutdown().then(() => (quit = true));
     await waitFor(() => t.asks[1]!.hooks.signal.aborted, "the stop");
-    // What it spent will never be known.
-    expect(anchor()).toBeNull();
     await expect(t.side.ask(id, "Now?")).rejects.toThrow();
     expect(quit).toBe(false);
     t.asks[1]!.exit();
@@ -435,19 +429,19 @@ describe("side chats", () => {
     t.asks[1]!.finish();
   });
 
-  it("keeps the usage estimate honest: only a finished answer with nothing beside it can be measured", async () => {
+  it("learns what an answer uses of a limit, with or without others beside it", async () => {
     const t = await setup();
     const id = await t.start();
     const other = await t.start();
-    const anchor = () => t.backend["calibrations"].claude?.seven_day?.anchor;
+    const count = () => t.backend["calibrations"].claude!.seven_day!;
     const report = (utilization: number): AgentEvent => ({ type: "plan-usage", windows: [{ id: "seven_day", utilization, resetsAt: Date.now() + 3_600_000, status: "allowed" }], complete: false });
-    t.backend["turnCutOff"]("claude");
-    await t.side.ask(id, "Alone?");
+    await t.side.ask(id, "First?");
     t.asks[0]!.hooks.onEvent(report(0.5));
     t.asks[0]!.finish();
     await waitFor(() => t.last(id)?.status === "done", "the answer");
-    expect(anchor()).toBe(0.5);
-    // Enough of a rise, twice, to tell what an answer uses.
+    expect(count()).toMatchObject({ anchor: 0.5, cost: 0 });
+    // One beside it never finishes meanwhile.
+    await t.side.ask(other, "Beside?");
     for (const utilization of [0.55, 0.6]) {
       await t.side.ask(id, "More?");
       t.asks.at(-1)!.hooks.onEvent(report(utilization));
@@ -455,41 +449,12 @@ describe("side chats", () => {
       await waitFor(() => t.last(id)?.status === "done", "a measured answer");
     }
     expect(t.store.listTurnUsage(0).findLast((u) => u.threadId === id)).toMatchObject({ costUsd: 0.1, shares: { seven_day: expect.closeTo(0.05) } });
-
-    await t.side.ask(id, "Stopped?");
-    void t.side.stop(id);
-    t.asks[3]!.exit();
-    await waitFor(() => anchor() === null, "the count dropped");
-
-    // One beside it hasn't reported its cost, so this can't be where a count starts.
-    await t.side.ask(id, "One?");
-    await t.side.ask(other, "Two?");
-    t.asks[4]!.hooks.onEvent(report(0.7));
-    t.asks[4]!.finish();
-    await waitFor(() => t.last(id)?.status === "done", "the fourth answer");
-    expect(anchor()).toBeNull();
-    // Nor can it be while the thread is being named.
-    t.backend["titling"].set(id, {} as never);
-    t.asks[5]!.finish();
-    await waitFor(() => t.last(other)?.status === "done", "the fifth answer");
-    await t.side.ask(id, "Named?");
-    t.asks[6]!.hooks.onEvent(report(0.75));
-    t.asks[6]!.finish();
-    await waitFor(() => t.last(id)?.status === "done", "the sixth answer");
-    expect(anchor()).toBeNull();
-    t.backend["titling"].delete(id);
-    // Nor while the thread's own turn runs.
-    const release = holdNextTurn(t.runners[0] as FakeRunner);
-    t.backend.sendMessage(id, "keep going");
-    await waitFor(() => t.statusOf(id) === "running", "the thread's turn");
-    t.backend["turnCutOff"]("claude");
-    await t.side.ask(id, "Beside it?");
-    t.asks[7]!.hooks.onEvent(report(0.8));
-    t.asks[7]!.finish();
-    await waitFor(() => t.last(id)?.status === "done", "the seventh answer");
-    expect(anchor()).toBeNull();
-    release();
-    await waitFor(() => t.results(id).length === 2, "the thread's own turn");
+    // What a stopped one spent is never known, so it leaves the count as it was.
+    const before = count();
+    void t.side.stop(other);
+    t.asks[1]!.exit();
+    await waitFor(() => t.last(other)?.status !== "running", "the stop");
+    expect(count()).toEqual(before);
   });
 
   it("counts a Codex answer's tokens", async () => {

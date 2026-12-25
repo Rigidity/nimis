@@ -145,11 +145,6 @@ export class SideChats {
     await Promise.all(all.map((r) => r.ended));
   }
 
-  /** Whether any answer is being written on the provider. */
-  busy(provider: ProviderId): boolean {
-    return [...this.running].some((r) => r.provider === provider);
-  }
-
   stopProvider(provider: ProviderId, why: string): void {
     for (const r of this.running) if (r.provider === provider && !r.abort.signal.aborted) void this.stop(r.threadId, why);
   }
