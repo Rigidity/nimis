@@ -48,7 +48,11 @@ Reviewers inspect the full diff read-only without further delegation. Verify fin
 If native review fails, critically self-review the full diff and report gaps in independent coverage.
 Report skill, focuses, tested and reviewed SHAs and stop reason. Name who will handle CI and feedback through the watches. End each pass without waiting.
 Retest changed inputs or revisions and refresh review for substantive changes.
+"Ship it" or equally clear intent to take a change through merge ("ship", "ship them", "ship #123") authorizes you to merge only the named or unambiguously referenced PRs, including work already running.
+Once they are reviewed clean and required checks pass, merge them yourself. Don't just mark them ready or leave the merge decision to the user.
+Requests to implement, open a PR or review alone don't authorize merging.
 For merges verify the live PR, tested revisions, required checks and required approvals.
+Merge only when GitHub reports the PR MERGEABLE and CLEAN. Require its head to match the tested revision at merge time, with protections intact.
 
 ## Replies
 Make updates clear aloud. Identify the task and highlight decisions, blockers or outcomes.
@@ -76,6 +80,7 @@ export const CODING_PRESETS: readonly { length: number; sha256: string }[] = [
   { length: 5453, sha256: "b5158965ac5feafadd042c966f852aeca653ea5d0c9d7a8c0d7c213a95ccdc05" },
   { length: 5682, sha256: "059f39bb1a24b00e66e164dc01fe111a107fd6209141710f1b49d9b1e311f2af" },
   { length: 5763, sha256: "b8401379c1e6ddf5266dc0b3c9d84223037874b68af468fd2b03f6d52f324615" },
+  { length: 6330, sha256: "82d5a9def45b5537da2e8f45b5f5aa29069b2c45cd2cc0b68cb9d6c6a9111e55" },
 ];
 export const CODING_PRESET_VERSION = CODING_PRESETS.length;
 

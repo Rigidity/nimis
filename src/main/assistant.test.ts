@@ -112,6 +112,18 @@ describe("assistant guidance", () => {
     ]) expect(guidance).toContain(rule);
   });
 
+  it("merges reviewed, passing PRs itself when the user says to ship them, and only those", () => {
+    for (const rule of [
+      '"Ship it" or equally clear intent to take a change through merge ("ship", "ship them", "ship #123") authorizes you to merge',
+      "only the named or unambiguously referenced PRs, including work already running",
+      "Once they are reviewed clean and required checks pass, merge them yourself",
+      "Don't just mark them ready or leave the merge decision to the user",
+      "Requests to implement, open a PR or review alone don't authorize merging",
+      "Merge only when GitHub reports the PR MERGEABLE and CLEAN",
+      "Require its head to match the tested revision at merge time, with protections intact",
+    ]) expect(guidance).toContain(rule);
+  });
+
   it("uses watches and live verification without standalone CI threads", () => {
     expect(guidance).toContain("Use native pr-ci and pr-review watches");
     expect(guidance).toContain("Verify required checks live. Use these watches for CI before and after merge");
