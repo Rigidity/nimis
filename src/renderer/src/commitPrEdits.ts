@@ -38,10 +38,18 @@ export function keepTyped(threadId: string, before: CommitPrEdit, next: CommitPr
   else keepCommitPr(threadId, next, written, store);
 }
 
-/** After a commit whose push or PR then failed: its message is used, so it isn't kept for the next one. */
-export function dropCommitMessage(threadId: string, store: DraftStore = drafts): void {
+/** Whether commitAndPr failed only after it had committed (its "Committed 1a2b3c4, but…"). */
+export const committedFirst = (error: string) => /\bCommitted [0-9a-f]{7}\b/.test(error.split("\n", 1)[0]);
+
+/**
+ * After such a failure: the message is used, so it isn't kept for the next commit. The PR's text is, if it
+ * was edited and there's no PR yet (`hasPr`).
+ */
+export function dropCommitMessage(threadId: string, hasPr: boolean, written: CommitPrText | null, store: DraftStore = drafts): void {
   const kept = keptCommitPr(threadId, store);
-  if (kept) keepCommitPr(threadId, { ...kept, commitMessage: "" }, null, store);
+  if (!kept) return;
+  if (hasPr || (written && kept.title === written.title && kept.body === written.body)) forgetCommitPr(threadId, store);
+  else keepCommitPr(threadId, { ...kept, commitMessage: "" }, null, store);
 }
 
 export function forgetCommitPr(threadId: string, store: DraftStore = drafts): void {

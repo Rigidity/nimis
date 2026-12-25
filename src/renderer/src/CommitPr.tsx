@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { changedSince, type CommitPrEdit, type CommitPrText, dropCommitMessage, forgetCommitPr, keepCommitPr, keepTyped, keptCommitPr, openCommitPr, sameText, submitCommitPr } from "./commitPrEdits";
+import { changedSince, type CommitPrEdit, type CommitPrText, committedFirst, dropCommitMessage, forgetCommitPr, keepCommitPr, keepTyped, keptCommitPr, openCommitPr, sameText, submitCommitPr } from "./commitPrEdits";
 import { errorText } from "./errors";
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -117,15 +117,17 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
       onClose();
     } catch (err) {
       // Says what got through first (a commit before a failed push, say); trying again picks up from there.
-      setError(errorText(err));
+      const failure = errorText(err);
+      setError(failure);
+      if (committedFirst(failure)) {
+        dropCommitMessage(thread.id, !!draft.pr, written);
+        setDraft((old) => old && { ...old, uncommitted: 0, files: [] });
+        setText((old) => ({ ...old, commitMessage: "" }));
+        setWritten((old) => old && { ...old, commitMessage: "" });
+      }
       window.nimis.draftCommitPr(thread.id, false).then(
         (now) => {
           setDraft((old) => old && { ...old, uncommitted: now.uncommitted, files: now.files, unpushed: now.unpushed, pr: now.pr, changes: now.changes });
-          if (draft.uncommitted && !now.uncommitted) {
-            dropCommitMessage(thread.id);
-            setText((old) => ({ ...old, commitMessage: "" }));
-            setWritten((old) => old && { ...old, commitMessage: "" });
-          }
           setStale((!written || !sameText(text, written)) && changedSince(text, now));
         },
         () => {},
@@ -224,6 +226,7 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
               {writing ? "Writing…" : "Write again"}
             </Button>
           ))}
+          <span role="status" className="sr-only">{writing ? "Writing…" : replaced && !busy ? "Written again" : ""}</span>
           <Button variant="outline" onClick={onClose} disabled={running}>
             {draft ? "Cancel" : "Close"}
           </Button>

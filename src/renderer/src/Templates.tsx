@@ -424,7 +424,7 @@ function TemplateEditor({ slot, id, initial, missing, projects, providers, onClo
               <p className="whitespace-pre-wrap">{review.previous.text}</p>
             </details>}
           </div>}
-          <fieldset disabled={kept.saving} className="contents">
+          <fieldset disabled={kept.saving} className="contents disabled:pointer-events-none">
           <div className="grid grid-cols-2 gap-3">
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="template-name" className="text-xs text-muted-foreground">

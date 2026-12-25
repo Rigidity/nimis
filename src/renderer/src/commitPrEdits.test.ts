@@ -1,6 +1,6 @@
 import type { CommitPrDraft, CommitPrResult } from "@shared/types";
 import { expect, it, vi } from "vitest";
-import { changedSince, dropCommitMessage, forgetCommitPr, keepCommitPr, keepTyped, keptCommitPr, openCommitPr, submitCommitPr } from "./commitPrEdits";
+import { changedSince, committedFirst, dropCommitMessage, forgetCommitPr, keepCommitPr, keepTyped, keptCommitPr, openCommitPr, submitCommitPr } from "./commitPrEdits";
 import { commitPrDraftKey, DraftStore } from "./drafts";
 
 const store = () => new DraftStore(() => undefined);
@@ -106,11 +106,26 @@ it("keeps the draft checkbox with text the user changed, and not by itself", () 
   expect(keptCommitPr("t", s)).toBeNull();
 });
 
-it("doesn't keep a message that was committed, only the PR's text", () => {
+it("doesn't keep a message that was committed, only a PR's text that was edited and is still to be used", () => {
   const s = store();
-  dropCommitMessage("t", s);
+  dropCommitMessage("t", false, written, s);
   expect(keptCommitPr("t", s)).toBeNull();
   keepCommitPr("t", edit, written, s);
-  dropCommitMessage("t", s);
+  dropCommitMessage("t", false, written, s);
   expect(keptCommitPr("t", s)).toEqual({ ...edit, commitMessage: "" });
+  // From last time, so it was edited then.
+  dropCommitMessage("t", false, null, s);
+  expect(keptCommitPr("t", s)).toEqual({ ...edit, commitMessage: "" });
+  dropCommitMessage("t", true, null, s);
+  expect(keptCommitPr("t", s)).toBeNull();
+  keepCommitPr("t", { ...edit, ...written, commitMessage: "Mine" }, written, s);
+  dropCommitMessage("t", false, written, s);
+  expect(keptCommitPr("t", s)).toBeNull();
+});
+
+it("tells a failure after the commit from one before it", () => {
+  expect(committedFirst("Committed 1fc1efc, but pushing b failed.\nrejected")).toBe(true);
+  expect(committedFirst("CommitPrError: Committed 1fc1efc and pushed b, but opening its PR failed.")).toBe(true);
+  expect(committedFirst("The commit failed.\nCommitted 1fc1efc")).toBe(false);
+  expect(committedFirst("Pushing b failed.")).toBe(false);
 });
