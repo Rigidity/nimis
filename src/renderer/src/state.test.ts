@@ -280,6 +280,25 @@ it("leaves out old tool output over HTTP, and puts it in the timeline when it's 
   expect(api.getEvents.mock.calls).toEqual([["t", all], ["t", { ...all, version: "a" }]]);
 });
 
+it("says where a thread may lack messages after a failed catch-up, and offers to try again", async () => {
+  const { api, render, emit } = mount();
+  const event = (seq: number) => ({ threadId: "t", seq, at: seq, event: { kind: "user", text: String(seq) } });
+  api.getEvents.mockResolvedValueOnce({ version: "a", events: [event(1)] }).mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({ version: "a", events: [event(1), event(2), event(3)] });
+  render();
+  await drain();
+  emit({ type: "resync" });
+  emit({ type: "thread-event", event: event(3) });
+  await drain();
+  const { timeline } = render();
+  expect(timeline).toMatchObject({ events: [event(1), event(3)], missing: null, gaps: { after: [1], reason: "offline" } });
+  timeline.retry!();
+  expect(render().timeline).toMatchObject({ gaps: { after: [1] }, retry: undefined });
+  await drain();
+  expect(render().timeline).toMatchObject({ events: [event(1), event(2), event(3)], gaps: null });
+  expect(render().timeline.retry).toBeDefined();
+  expect(showError).not.toHaveBeenCalled();
+});
+
 it("loads a thread once, with all tool output, when every card shows it", async () => {
   onTestFinished(() => void Object.assign(page, { viaHttp: false, collapseToolCalls: "routine" }));
   Object.assign(page, { viaHttp: true, collapseToolCalls: "none" });

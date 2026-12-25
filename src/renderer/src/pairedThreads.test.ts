@@ -333,6 +333,7 @@ function renderPairedTimeline(event: ThreadEvent | ThreadEvent[], collapseToolCa
   { control = false, running = false, intermediateText, approvals = [], partial = null, focus, turns, ...rollback }: {
     control?: boolean; running?: boolean; intermediateText?: Settings["intermediateText"]; approvals?: ApprovalRequest[];
     partial?: string | null; focus?: { seq: number }; turns?: TurnChanges[];
+    gaps?: { after: number[]; reason: string }; onRetry?: () => void;
     rollbackSeqs?: ReadonlySet<number>; undoSeq?: number | null; onRollBack?: (seq: number) => void;
   } = {}) {
   const noop = () => {};
@@ -363,6 +364,16 @@ it("offers going back only at the replies it's given, and Undo at the rollback",
   expect(html).toMatch(/Rolled back to after[\s\S]*Undo<\/button>/);
   expect(renderPairedTimeline(events, "routine", { rollbackSeqs: new Set([5]), undoSeq: null, onRollBack: () => {} })).not.toContain("Undo</button>");
   expect(renderPairedTimeline(events, "routine", { rollbackSeqs: new Set([5]), undoSeq: 7 })).not.toMatch(/Roll back to here|Undo<\/button>/);
+});
+
+it("says in place where messages may be missing, with a way to try again unless it already is", () => {
+  const events: ThreadEvent[] = [{ kind: "user", text: "before" }, { kind: "user", text: "after" }];
+  const gaps = { after: [1], reason: "Couldn't reach Nimis." };
+  const html = renderPairedTimeline(events, "routine", { gaps, onRetry: () => {} });
+  expect(html).toMatch(/before[\s\S]*role="alert"[\s\S]*Some messages may be missing here\. Couldn&#x27;t reach Nimis\.[\s\S]*Try again<\/button>[\s\S]*after/);
+  expect(html).not.toMatch(/disabled=""[^>]*>Try again/);
+  expect(renderPairedTimeline(events, "routine", { gaps })).toMatch(/disabled=""[^>]*>Try again/);
+  expect(renderPairedTimeline(events, "routine")).not.toContain("may be missing");
 });
 
 it("marks the turns that were rolled back", () => {

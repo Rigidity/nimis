@@ -13,6 +13,7 @@ import { drafts } from "./drafts";
 import { type Missing, useFirstLoad } from "./firstLoad";
 import { loadHostPlatform } from "./hostPlatform";
 import { localWindow } from "./localWindow";
+import type { Gaps } from "./timelineItems";
 
 /** A thread's task counts from what the backend sent, keeping `old` when they're unchanged so rows showing them don't re-render. */
 function taskCounts({ subagents, otherTasks }: TaskCounts, old?: TaskCounts): TaskCounts {
@@ -442,10 +443,11 @@ export type LoadOutput = (seq: number, toolId: string) => Promise<void>;
  * couldn't be loaded. A phone or browser gets older tool output only through `loadOutput`, unless every
  * tool call shows its own.
  */
-export function useThreadEvents(threadId: string, onError: (err: unknown) => void, collapseToolCalls: Settings["collapseToolCalls"] | undefined): { events: StoredEvent[]; loaded: boolean; missing: string | null; retry?: () => void; loadOutput: LoadOutput } {
+export function useThreadEvents(threadId: string, onError: (err: unknown) => void, collapseToolCalls: Settings["collapseToolCalls"] | undefined): { events: StoredEvent[]; loaded: boolean; missing: string | null; gaps: Gaps | null; retry?: () => void; loadOutput: LoadOutput } {
   const [events, setEvents] = useState<StoredEvent[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [missing, setMissing] = useState<string | null>(null);
+  const [gaps, setGaps] = useState<Gaps | null>(null);
   const [retrying, setRetrying] = useState(false);
   const latest = useRef<ReturnType<typeof timelineSync>>(undefined);
   const retry = useCallback(() => {
@@ -458,6 +460,7 @@ export function useThreadEvents(threadId: string, onError: (err: unknown) => voi
     setEvents([]);
     setLoaded(false);
     setMissing(null);
+    setGaps(null);
     setRetrying(false);
     const sync = timelineSync(threadId, {
       getEvents: window.nimis.getEvents,
@@ -467,6 +470,10 @@ export function useThreadEvents(threadId: string, onError: (err: unknown) => voi
       loaded: () => setLoaded(true),
       missing: (err) => {
         setMissing(err === null ? null : errorText(err));
+        setRetrying(false);
+      },
+      gaps: (after, err) => {
+        setGaps(after.length ? { after, reason: errorText(err) } : null);
         setRetrying(false);
       },
       onError,
@@ -482,7 +489,7 @@ export function useThreadEvents(threadId: string, onError: (err: unknown) => voi
   useEffect(() => {
     if (showsOutput) latest.current?.loadAll();
   }, [showsOutput]);
-  return { events, loaded, missing, retry: retrying ? undefined : retry, loadOutput };
+  return { events, loaded, missing, gaps, retry: retrying ? undefined : retry, loadOutput };
 }
 
 /**

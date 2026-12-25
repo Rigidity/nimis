@@ -32,6 +32,7 @@ describe("timelineSync", () => {
       setEvents: (es: StoredEvent[]) => (events = es),
       loaded: vi.fn(),
       missing: vi.fn(),
+      gaps: vi.fn(),
       onError: vi.fn(),
     };
     const sync = timelineSync("t", host);
@@ -74,8 +75,83 @@ describe("timelineSync", () => {
     t.sync.onEvent(event(3));
     t.loads[1].reject(new Error("offline"));
     await t.settle();
-    expect(t.host.onError).toHaveBeenCalledOnce();
     expect(t.seqs()).toEqual([1, 2, 3]);
+  });
+
+  describe("after losing touch", () => {
+    const offline = new Error("offline");
+    async function open() {
+      const t = setup();
+      t.sync.load();
+      t.loads[0].resolve({ version: "a", events: [ev(1), ev(2)] });
+      await t.settle();
+      return t;
+    }
+
+    it("says where events may be missing once catching up fails, until a load brings them", async () => {
+      const t = await open();
+      t.sync.onEvent({ type: "resync" });
+      t.sync.onEvent(event(5));
+      expect(t.host.gaps).toHaveBeenLastCalledWith([], null);
+      t.loads[1].reject(offline);
+      await t.settle();
+      expect(t.host.gaps).toHaveBeenLastCalledWith([2], offline);
+      // The page says so in place, not in a toast.
+      expect(t.host.onError).not.toHaveBeenCalled();
+      // Trying again fails too: the same place, with the new reason.
+      const busy = new Error("busy");
+      void t.sync.load();
+      expect(t.loads[2].held).toEqual({ version: "a", seq: 5, count: 3 });
+      t.loads[2].reject(busy);
+      await t.settle();
+      expect(t.host.gaps).toHaveBeenLastCalledWith([2], busy);
+      void t.sync.load();
+      t.loads[3].resolve({ version: "a", events: [1, 2, 3, 4, 5].map(ev) });
+      await t.settle();
+      expect(t.host.gaps.mock.lastCall![0]).toEqual([]);
+      expect(t.seqs()).toEqual([1, 2, 3, 4, 5]);
+    });
+
+    it("marks each place it lost touch, once", async () => {
+      const t = await open();
+      const drop = async () => {
+        t.sync.onEvent({ type: "resync" });
+        t.loads.at(-1)!.reject(offline);
+        await t.settle();
+      };
+      await drop();
+      await drop();
+      expect(t.host.gaps).toHaveBeenLastCalledWith([2], offline);
+      t.sync.onEvent(event(5));
+      await drop();
+      expect(t.host.gaps).toHaveBeenLastCalledWith([2, 5], offline);
+    });
+
+    it("isn't caught up by a load asked for before that", async () => {
+      const t = await open();
+      void t.sync.load();
+      t.sync.onEvent({ type: "resync" });
+      t.sync.onEvent(event(6));
+      t.loads[2].reject(offline);
+      await t.settle();
+      // It has 3, which came before the page lost touch or after: 4 and 5 may be missing either way.
+      t.loads[1].resolve({ version: "a", events: [ev(3)] });
+      await t.settle();
+      expect(t.host.gaps).toHaveBeenLastCalledWith([3], offline);
+      expect(t.seqs()).toEqual([1, 2, 3, 6]);
+    });
+
+    it("isn't said when only the load for tool output failed", async () => {
+      const t = setup(true);
+      t.sync.load();
+      t.loads[0].resolve({ version: "a", events: [ev(1)] });
+      await t.settle();
+      t.sync.loadAll();
+      t.loads[1].reject(offline);
+      await t.settle();
+      expect(t.host.onError).toHaveBeenCalledWith(offline);
+      expect(t.host.gaps.mock.lastCall![0]).toEqual([]);
+    });
   });
 
   it("says the history is missing when the first load fails, until one arrives", async () => {
@@ -293,11 +369,12 @@ describe("timelineSync", () => {
     await t.settle();
     expect(t.host.missing).toHaveBeenLastCalledWith(null);
     expect(t.seqs()).toEqual([1]);
-    // From then on, a failure leaves what's shown.
+    // From then on, a failure leaves what's shown, and says where it may lack some.
     t.sync.onEvent({ type: "resync" });
     t.loads[3].reject(new Error("offline again"));
     await t.settle();
-    expect(t.host.onError).toHaveBeenCalledWith(new Error("offline again"));
+    expect(t.host.gaps).toHaveBeenLastCalledWith([1], new Error("offline again"));
+    expect(t.host.onError).not.toHaveBeenCalled();
     expect(t.host.missing).toHaveBeenLastCalledWith(null);
     expect(t.seqs()).toEqual([1]);
   });

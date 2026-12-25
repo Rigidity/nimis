@@ -105,17 +105,20 @@ describe("a page whose connection comes back", () => {
     });
     const had = t.page.shown();
     await t.page.reconnect();
-    expect(t.page.errors).toHaveLength(1);
-    // What it has stays, and isn't said to be missing.
+    // What it has stays, and it says that events may be missing after that.
+    expect(t.page.gaps()).toEqual([had.at(-1)!.seq]);
+    expect(t.page.errors).toEqual([]);
     expect(t.page.missing()).toBeNull();
     expect(t.page.shown()).toEqual(had);
     failing.mockRestore();
     t.say("heard");
     expect(t.page.shown()).toHaveLength(t.all().length - 1);
+    expect(t.page.gaps()).toEqual([had.at(-1)!.seq]);
     t.page.drop();
     await t.page.reconnect();
     expect(t.last()).toEqual(t.all());
     expect(t.page.shown()).toEqual(t.all());
+    expect(t.page.gaps()).toEqual([]);
   });
 
   it("gets everything after its first load failed, though it heard events since", async () => {
