@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { command } from "./commands";
 import { defaultRemote, git, gitBounded, OUTPUT_GRACE_MS, remoteDefaultRef, stopGroup } from "./git";
 import { parseGitHubRemote } from "./links";
+import { writeTree } from "./turnSnapshots";
 
 /** The longest a commit or push may take, hooks included (a pre-push hook may run the tests). */
 const HOOK_TIMEOUT_MS = 15 * 60_000;
@@ -105,6 +106,22 @@ export async function branchState(cwd: string): Promise<BranchState> {
     unpushed: pushed ? await count(`${pushed}..HEAD`) : ahead,
     ahead,
   };
+}
+
+/**
+ * See CommitPrDraft.changes: the checkout's files as a git tree, and any too large to put in one.
+ * Committing them doesn't change it (but for the large ones), so text kept from before a failed push still fits.
+ * Null if git can't say, or takes over `waitMs`: the user is waiting for the dialog.
+ */
+export async function changesId(cwd: string, waitMs = 5000): Promise<string | null> {
+  const id = async () => {
+    const { tree, skipped } = await writeTree(await git(cwd, "rev-parse", "--show-toplevel"));
+    const large = skipped.map((f) => `${f.path}:${f.size}:${f.mtimeMs}`).sort();
+    return [tree, ...large].join("\n");
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => (timer = setTimeout(resolve, waitMs, null)));
+  return Promise.race([id().catch(() => null), late]).finally(() => clearTimeout(timer));
 }
 
 /** What the utility model is told about the changes: the uncommitted diff, and the branch's commits and files. */
