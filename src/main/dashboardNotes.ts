@@ -158,9 +158,9 @@ export function dashboardNoteTools(define: DefineTool, mustProject: (backend: Ba
     mark_ready: define({
       description:
         "List a PR as ready on the user's dashboard once they can review or merge it, with a plain note. None counts as ready without this, even if it's green on GitHub. " +
-        "Mark each PR of a stack once it can be reviewed: one is listed only while every PR below it is ready too, so the user can review them together. " +
+        "Mark every PR of a stack that can be reviewed: one is listed only while those below it are ready too, each linked to an open thread here. " +
         "GitHub calls a stacked PR mergeable even if it conflicts with the default branch, so check that yourself. " +
-        "Nimis holds a marked PR back while it's a draft, its checks haven't passed, it conflicts, it has requested changes or unresolved comments, or its thread works. " +
+        "Nimis holds a marked PR back while GitHub shows something left to do, like a failing check or an unresolved comment, or its thread works. " +
         "If it stops being ready, call this again with notReady and it's back in progress. It approves nothing.",
       shape: readyShape,
       run: async ({ backend, self }, args) => {

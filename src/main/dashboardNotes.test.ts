@@ -45,6 +45,8 @@ it("keeps one note per PR, under the thread that did the work whoever writes it"
   // As the next look at GitHub finds it.
   const saw = (state: "open" | "merged", title: string) => t.backend["threadLinks"].saveLinks(t.lead, [{ kind: "github-pr", ref: "acme/app#12", url: null, role: "implementing", state, title }], "auto");
   saw("open", "Tax line");
+  // New commits keep it too: the agent updates it.
+  t.link(t.worker, "Acme/App#12", { pr: { head: "newer" } as never });
   expect(t.items()).toHaveLength(1);
   saw("merged", "Tax line");
   expect(t.items()).toEqual([]);

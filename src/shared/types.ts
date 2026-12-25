@@ -501,6 +501,8 @@ export interface PrStatus {
   target?: { branch: string; repo: string; base: string; baseHead: string };
   /** The open PR in the same repository this one is stacked on, or null when there's none. Missing until GitHub has said. */
   below?: number | null;
+  /** The branch it merges into, when that isn't the repository's default one. */
+  into?: string;
   /** The PR head commit, even without checks, or null if GitHub didn't say. */
   head: string | null;
   /** Null when the commit has no checks. */

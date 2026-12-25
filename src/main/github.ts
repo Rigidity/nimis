@@ -327,7 +327,7 @@ const CHECK_ROLLUP_FIELDS =
   `... on CheckRun { databaseId name status conclusion title summary detailsUrl checkSuite { databaseId app { slug } workflowRun { event workflow { databaseId } } } } ` +
   `... on StatusContext { context state description targetUrl createdAt } } } }`;
 const PR_STATUS_FIELDS =
-  `headRefOid headRefName headRepository { nameWithOwner } baseRefName baseRefOid baseRepository { defaultBranchRef { name } } baseRef { associatedPullRequests(first: 1, states: OPEN) { nodes { number } } } mergeable reviewDecision reviewThreads(last: ${PER_PR}) { nodes { isResolved } } ` +
+  `headRefOid headRefName headRepository { nameWithOwner } baseRefName baseRefOid baseRepository { nameWithOwner defaultBranchRef { name } } baseRef { associatedPullRequests(first: 10, states: OPEN) { nodes { number repository { nameWithOwner } } } } mergeable reviewDecision reviewThreads(last: ${PER_PR}) { nodes { isResolved } } ` +
   `commits(last: 1) { nodes { commit { ${CHECK_ROLLUP_FIELDS} } } }`;
 const ITEM_FIELDS = `__typename ... on Issue { number title state } ... on PullRequest { number title state isDraft ${PR_STATUS_FIELDS} }`;
 const PR_FIELDS = `number title state isDraft headRepositoryOwner { login } ${PR_STATUS_FIELDS}`;
@@ -491,12 +491,14 @@ function prTarget(node: Node): Pick<PrStatus, "target"> {
 }
 
 /** The open PR whose branch this one merges into. The default branch can have one too, for a release, but that's no stack. */
-function prBelow(node: Node): Pick<PrStatus, "below"> {
+function prBelow(node: Node): Pick<PrStatus, "below" | "into"> {
   const base = text(node.baseRefName);
-  if (!base) return {};
-  const main = ((node.baseRepository as Node | null)?.defaultBranchRef as Node | null)?.name;
-  const [below] = base === main ? [] : nodesOf((node.baseRef as Node | null)?.associatedPullRequests);
-  return { below: typeof below?.number === "number" ? below.number : null };
+  const repo = node.baseRepository as Node | null | undefined;
+  if (!base || !repo) return {};
+  if (base === (repo.defaultBranchRef as Node | null)?.name) return { below: null };
+  // The branch can also have PRs in other repositories, as between a fork and its original.
+  const below = nodesOf((node.baseRef as Node | null)?.associatedPullRequests).find((pr) => (pr.repository as Node | null)?.nameWithOwner === repo.nameWithOwner);
+  return { below: typeof below?.number === "number" ? below.number : null, into: base };
 }
 
 /** gh's output as JSON. */

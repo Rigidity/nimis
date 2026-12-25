@@ -48,11 +48,12 @@ export function readySummary(items: readonly ReadyItem[], repoOf: ReportContext[
 
 /** What's known about a ready PR, after its project and number. */
 export function prDetail({ link, holdsUp, basedOn }: Extract<ReadyItem, { kind: "pr" }>, repo: string | null): string {
-  const { checks, review } = link.pr!;
+  const { checks, review, into } = link.pr!;
   return [
     checks ? CHECKS_LABEL[checks].toLowerCase() : "no checks",
     review === "approved" && REVIEW_LABEL.approved.toLowerCase(),
     basedOn && `goes on top of ${shortRef(basedOn, repo)}, which merges first`,
+    !basedOn && into && `merges into ${into}`,
     holdsUp > 0 && `holds up ${count(holdsUp, "other PR")}`,
   ].filter(Boolean).join(" · ");
 }

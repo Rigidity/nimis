@@ -10,7 +10,7 @@ To get back to it from anywhere, use the **Dashboard** button in the top bar, th
 | --- | --- |
 | **Waiting for you** | Threads stopped until you act: an agent's question, a permission or safety check, or a failure you haven't seen, a pull request that still conflicts after Nimis tried three times included. The longest wait comes first. Then [questions whose threads carry on](conversations.md#questions-that-dont-stop-the-thread) with other work, those whose thread has nothing else to do first, and answers a thread didn't get |
 | **Decided for now** | Choices agents made so they could carry on. First those that are about to get harder to change, then those that already are, then the newest |
-| **Ready to look at** | Pull requests an agent marked ready for you, finished work you haven't read that has none or whose agent didn't mark it, and results agents put there |
+| **Ready to look at** | Pull requests an agent marked ready for you, finished work you haven't read that has none or whose agent said nothing about it, and results agents put there |
 | **Suggested next** | Up to five ideas for more work from agents, newest first. Nothing starts until you say so |
 | **In progress** | Everything else that's open, with why each pull request isn't ready |
 | **Done** | What merged or was settled since you last looked |
@@ -32,15 +32,15 @@ A part with nothing in it isn't shown. Apart from Done, With the agent, On hold 
 
 Even then, it's held back until it's open and not a draft, its checks passed or it has none, GitHub says it merges cleanly, nobody is waiting on changes or unresolved comments, and every thread working on it has stopped. While GitHub works out conflicts again, as it does after each merge, its last answer counts. If its thread failed or was stopped, the pull request is held back too. Pull requests with others on top come first, then the oldest. One that's linked to several threads is listed once, for the thread doing the work.
 
-**Stacked pull requests** are listed together, so you can review the whole stack at once. One that's stacked on another is ready only when every pull request below it is ready too. They're listed from the bottom up, and each says which one merges first. If any below isn't ready, or no open thread on this computer is working on it, the ones on top wait in In progress and say which one they wait for.
+**Stacked pull requests** are listed together, so you can review the whole stack at once. One that's stacked on another is ready only when every pull request below it is ready too. They're listed from the bottom up, and each says which one merges first. If one below isn't ready, or no open thread on this computer works on it, those on top wait in In progress and say which one it is. A pull request that merges into some other branch than the repository's default one says so.
 
-**If an agent finishes without marking its pull request**, and nothing else holds that up, the finished thread is in Ready to look at as a report you haven't read. The row says the pull request isn't marked ready. Once you've read and closed it, it's in In progress.
+**If an agent finishes without saying whether its pull request is ready**, the finished thread is in Ready to look at as a report you haven't read, with why the pull request isn't listed, such as "not marked ready" or "checks failed". That goes for a thread that another one coordinates too, unless the coordinator is still working. Once you've read and closed it, it's in In progress.
 
 Other open pull requests are in In progress with the reason, such as "checks failed", "not marked ready" or, when GitHub shows nothing wrong, what the agent says is missing. To remove one from Ready to look at yourself, open it and choose **Take off this list**. It returns if an agent marks it again. A note goes when its pull request merges or closes.
 
-**A thread that another thread coordinates** isn't in Ready to look at when it finishes, because its coordinator hears about it and reports to you. It's in In progress as "Finished, coordinated by" that thread. It's in Ready to look at after all if you wrote to it yourself, or if the coordinator can't hear about it now: it's snoozed, turned off, over the usage stop or has a paused queue.
+**A thread that another thread coordinates** isn't otherwise in Ready to look at when it finishes, because its coordinator hears about it and reports to you. It's in In progress as "Finished, coordinated by" that thread. It's in Ready to look at after all if you wrote to it yourself, or if the coordinator can't hear about it now: it's snoozed, turned off, over the usage stop or has a paused queue.
 
-Snoozed threads aren't listed. An assistant is in In progress only while it's working, after it failed, or for a pull request of its own that isn't ready though GitHub shows nothing wrong with it, or that it says isn't ready. Its replies aren't listed, unless it was stopped before it finished, but the results it shares are. Done leaves out threads that cleanup has deleted. A form from a Codex MCP server isn't in Waiting for you: its thread is in In progress as needing approval.
+Snoozed threads aren't listed. An assistant is in In progress only while it's working, after it failed, or for a pull request of its own that isn't ready. Its replies aren't listed, unless it was stopped before it finished or left such a pull request without a word, but the results it shares are. Done leaves out threads that cleanup has deleted. A form from a Codex MCP server isn't in Waiting for you: its thread is in In progress as needing approval.
 
 ## What you can do there
 
