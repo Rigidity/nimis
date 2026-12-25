@@ -145,7 +145,7 @@ export interface RunnerHooks {
     userOnly?: UserOnly,
   ): Promise<ApprovalDecision>;
   /**
-   * Something to tell the agent now that a tool call has returned, if anything: the main one, or the
+   * Something to tell the agent now that a tool call has returned or a task has changed, if anything: the main one, or the
    * sub-agent whose task id this is. `returned` is the call, if the runner knows how it went.
    */
   note?(agentId?: string, returned?: ReturnedCall): string | undefined;

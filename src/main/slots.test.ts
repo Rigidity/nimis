@@ -364,6 +364,14 @@ describe("a thread whose run ended", () => {
     expect(t.order()).toEqual(["d", "c"]);
   });
 
+  it("doesn't go ahead for giving up its place", async () => {
+    const t = setUp();
+    for (const id of ["a", "b", "c"]) void t.ask(id, { interactive: true }).catch(() => {});
+    t.queue.release("c", t.idOf("c"));
+    void t.ask("c", { interactive: true });
+    expect(t.order()).toEqual(["b", "c"]);
+  });
+
   it("goes ahead once, even if its turn ended before the run did", async () => {
     const t = await ended();
     void t.ask("a", { interactive: true });

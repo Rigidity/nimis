@@ -219,7 +219,7 @@ describe("build slot tools", () => {
     expect(order().map(([thread]) => thread)).toEqual([assistant.id, worker, mine]);
   });
 
-  it("keep a slot and a waiting request for a background sub-agent that may have asked", async () => {
+  it.each([false, true])("keep a slot and a waiting request for a background sub-agent that may have asked (as Codex's, not counted as activity: %s)", async (ambient) => {
     const t = await setUp({ ownTurnWaitMs: 50 });
     await t.backend.updateSettings({ buildSlots: 1 });
     const a = await t.thread("one");
@@ -227,8 +227,8 @@ describe("build slot tools", () => {
     t.backend.sendMessage(a, "slow");
     t.backend.sendMessage(b, "slow");
     await waitFor(() => t.statusOf(a) === "running" && t.statusOf(b) === "running", "both turns");
-    t.taskStarted(0, "sub-a", { task_type: "local_agent" });
-    t.taskStarted(1, "sub-b", { task_type: "local_agent" });
+    t.taskStarted(0, "sub-a", { task_type: "local_agent", ambient });
+    t.taskStarted(1, "sub-b", { task_type: "local_agent", ambient });
     await t.call(a, "request_slot", { label: "npm test" });
     const waiting = t.call(b, "request_slot", { label: "cargo test" });
     await waitFor(() => t.backend.slots.state().waiting.length === 1, "b to wait");
@@ -658,6 +658,13 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     expect(t.held()).toEqual([t.b]);
   });
 
+  it("may still start once the turn is over, by a background sub-agent", async () => {
+    const t = await holding({ before: (s) => s.agent("sub"), asker: "sub" });
+    turnEnds(t);
+    expect(t.statusOf(t.a)).toBe("idle");
+    expect(t.held()).toEqual([t.a]);
+  });
+
   it("goes on past the turn and the sub-agent that left it running", async () => {
     const t = await holding({ before: (s) => s.agent("sub"), asker: "sub" });
     t.command("build", "sub");
@@ -844,6 +851,38 @@ describe("telling an agent about its slot", () => {
     expect(hooks.note!(undefined, { id: "status", background: false, ms: 40 })).toBeUndefined();
     feedSdk(t.backend, a, { type: "user", uuid: "r", session_id: "s", message: { content: [{ type: "tool_result", tool_use_id: "status", content: "" }] } });
     expect(t.held()).toEqual([a]);
+  });
+
+  it("doesn't count the time another server's call spent queued", async () => {
+    let now = Date.now();
+    const t = await setUp({ now: () => now });
+    await t.backend.updateSettings({ buildSlots: 1 });
+    const a = await t.thread("one");
+    const { hooks } = t.runners[0] as unknown as { hooks: RunnerHooks };
+    await t.call(a, "request_slot", { label: "npm test" });
+    for (const [id, ms, held] of [["quick", 100, [a]], ["build", SLOT_RUN_MS, []]] as const) {
+      feedSdk(t.backend, a, { type: "assistant", uuid: id, session_id: "s", message: { content: [{ type: "tool_use", id, name: "mcp__xcode__build", input: {} }] } });
+      now += SLOT_RUN_MS * 2;
+      hooks.note!(undefined, { id, background: false, ms });
+      feedSdk(t.backend, a, { type: "user", uuid: `${id}-r`, session_id: "s", message: { content: [{ type: "tool_result", tool_use_id: id, content: "" }] } });
+      expect(t.held()).toEqual(held);
+    }
+  });
+
+  it("frees it when the sub-agent that asked is stopped during its run", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ buildSlots: 1 });
+    const a = await t.thread("one");
+    t.backend.sendMessage(a, "slow");
+    await waitFor(() => t.statusOf(a) === "running", "the turn");
+    t.taskStarted(0, "sub", { task_type: "local_agent" });
+    const use = (id: string, name: string) => feedSdk(t.backend, a, { type: "assistant", uuid: id, session_id: "s", parent_tool_use_id: "toolu_sub", message: { content: [{ type: "tool_use", id, name, input: {} }] } });
+    use("ask", "mcp__nimis__request_slot");
+    await t.tools(a).call("request_slot", { label: "npm test" }, { toolUseId: "ask" });
+    use("build", "Bash");
+    expect(t.held()).toEqual([a]);
+    t.taskEnded(0, "sub");
+    expect(t.held()).toEqual([]);
   });
 
   it("doesn't count a command that was denied without asking, however long it was queued", async () => {

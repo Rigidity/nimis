@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { Backend } from "./backend";
 import type { DefineTool } from "./mcp";
 import { SLOT_RUN_MS } from "./slotRuns";
+import { SLOT_RETURN_MS } from "./slots";
 
 const slotId = z.string().trim().min(1).describe("The slot's id, from request_slot or list_slots.");
 const userRequested = z.boolean().optional().describe("When the user asked for this. Skips the approval.");
@@ -16,7 +17,7 @@ function slotOwner(backend: Backend, threadId: string) {
 export function slotGrantedNote(limit: number, cores = availableParallelism()) {
   const jobs = Math.floor(cores / limit);
   const share = limit > 1 ? ` Limit the run to ${jobs > 1 ? `about ${jobs} parallel jobs` : "one job at a time"}, as other slots share this computer.` : "";
-  return `Run the command now, in one call. To run it in the background use your tool's option, not & or nohup. Nimis frees the slot when a run of ${SLOT_RUN_MS / 1000} seconds or longer ends. Release it yourself once the run has ended if it was shorter, if the user moved it to the background, or if something else you started since, like a dev server, is still running.${share}`;
+  return `Run the command now, yourself, in one call. To run it in the background, use your tool's option, not & or nohup. Nimis frees the slot when a run of ${SLOT_RUN_MS / 1000} seconds or longer ends and nothing else you started since is still running. Otherwise release it yourself once the run ends: it was shorter, the user moved it to the background, or something like a dev server is still going.${share}`;
 }
 
 /** Tools for taking turns at heavy builds and tests (see slots.ts). Offered only while Settings.buildSlots is set. */
@@ -24,7 +25,7 @@ export function slotTools(define: DefineTool) {
   return {
     request_slot: define({
       description:
-        "Get a slot before each heavy command, including builds and tests. One slot covers one run, which may chain commands, and is freed when that ends. Request another for the next. Write the code first and ask only when you have a command to run. Wait for the answer before running it. If none is free soon you keep your place: do other work, then ask again. If you ask again within 10 minutes of your run ending or releasing the slot, you go ahead of the line, once. Turn end frees it unless subsequent background work continues.",
+        `Get a slot before each heavy command, including builds and tests. One slot covers one run, which may chain commands, and is freed when that ends. Request another for the next. Write the code first and ask only when you have a command to run. Wait for the answer before running it. If none is free soon you keep your place: do other work, then ask again. Ask again within ${SLOT_RETURN_MS / 60_000} minutes of your run ending or of releasing the slot and you go ahead of the line, once. A slot is also freed when your turn ends, unless background work you started with it is still running.`,
       shape: {
         label: z.string().trim().min(1).max(200).describe('What you\'ll run, like "npm test" or "cargo build --release".'),
         resource: z.string().trim().min(1).max(100).optional().describe('Something only one holder may use at a time, like "ios-simulator" or "port 5173". Others needing it wait even if slots are free.'),
@@ -40,7 +41,7 @@ export function slotTools(define: DefineTool) {
       },
     }),
     release_slot: define({
-      description: "Release a slot you won't use, or cancel a request. Nimis frees a slot itself when its run ends, except in the cases request_slot's answer lists. Other owners require direct user approval except in bypass mode or when the user asked (userRequested).",
+      description: "Release a slot you won't use, or cancel a request. Nimis frees a slot when its run ends. request_slot's answer says when you must release it yourself. Other owners require direct user approval except in bypass mode or when the user asked (userRequested).",
       shape: { slotId, userRequested },
       run: async ({ backend, self, call }, args) => {
         backend.activeCaller(self);

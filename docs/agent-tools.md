@@ -179,8 +179,9 @@ Scheduled prompts are sent as plain text, including the ones you write. `/compac
 
 Several full builds or test runs at once can slow the computer down. Turn on **Settings → Storage and maintenance → Take turns at heavy builds and tests** and choose how many may run at once. Sessions that start after that get the slot tools.
 
-- A slot covers one build or test run, which can chain commands. An agent asks for a slot once it has a command to run and runs it itself. Nimis frees the slot when the run ends, and the agent asks again for the next one.
-- A command counts as the run if it takes 5 seconds or longer. Shorter ones, such as `git status`, don't use up the slot. Nimis frees the slot once such a command has ended and nothing else the agent started after getting the slot is still running, in the background included. The agent releases the slot itself after a build that fails sooner, or when something else it started, like a dev server, goes on after the run. A slot a sub-agent asked for is also freed once that sub-agent and its commands have ended.
+- A slot covers one build or test run, which can chain commands. An agent asks for a slot once it has a command to run, runs it itself, then asks again for the next one.
+- Nimis frees the slot once a command of 5 seconds or longer has ended and nothing else the agent started after getting the slot is still running, in the background included. Shorter commands, such as `git status`, don't use up the slot. A call to another MCP server can, as it may be the build.
+- The agent releases the slot itself after a build that fails sooner, or when something else it started, like a dev server, goes on after the run. A slot a sub-agent asked for is also freed once that sub-agent and its commands have ended.
 - An agent that asks again within 10 minutes of its run ending or releasing its slot goes ahead of the line, behind requests moved to the front, so it can fix a failure and run again. It can do that once, then has to wait its ordinary turn.
 - With more than one slot, each agent is told how many parallel jobs to use, based on its share of the processor cores.
 - If no slot is free within 30 seconds, the agent keeps its place in line and carries on with other work. It gets a slot when it asks again, and until then others can go ahead of it, so no slot sits idle.

@@ -2049,8 +2049,32 @@ describe("a Codex thread in the backend", () => {
     // A task's news may be a background command's end.
     server.notify("item/started", { threadId, item: { type: "subAgentActivity", id: "s1", kind: "started", agentThreadId: "sub", agentPath: "reviewer" } });
     await tick();
-    expect(note.mock.calls.length).toBeGreaterThan(3);
+    const before = note.mock.calls.length;
+    expect(before).toBeGreaterThan(3);
+    // So may a sub-agent's command.
+    for (const [method, status] of [["item/started", "inProgress"], ["item/completed", "completed"]]) {
+      server.notify(method, { threadId: "sub", turnId: "sub-turn", item: { type: "commandExecution", id: "c4", command: "npm test", status, exitCode: 0 } });
+    }
+    await tick();
+    expect(note.mock.calls.length).toBeGreaterThan(before);
     expect(server.count("turn/steer")).toBe(0);
+    await runner.stop();
+  });
+
+  it("gives a sub-agent's tool call the id its thread event has", async () => {
+    const { server, runner, events, tools } = setup();
+    const ask = tool("list_threads", { shape: {} });
+    tools.push(ask);
+    server.handle("turn/start", () => ({ turn: { id: "turn-a" } }));
+    runner.send({ text: "hi", images: [] }, "m1");
+    await waitFor(() => server.count("turn/start") === 1, "the turn");
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "turn-a" } });
+    server.notify("item/started", { threadId: "codex-thread", item: { type: "subAgentActivity", id: "s1", kind: "started", agentThreadId: "sub", agentPath: "reviewer" } });
+    server.notify("item/started", { threadId: "sub", turnId: "sub-turn", item: { type: "dynamicToolCall", id: "call-1", namespace: "nimis", tool: ask.name, arguments: {} } });
+    await server.request("item/tool/call", { threadId: "sub", turnId: "sub-turn", namespace: "nimis", tool: ask.name, callId: "call-1", arguments: {} }).answer;
+    const ids = events.flatMap((e) => (e.type === "record" && e.event.kind === "reply" && e.event.agent ? e.event.blocks.flatMap((b) => (b.type === "tool" ? [b.id] : [])) : []));
+    expect(ids).toHaveLength(1);
+    expect(vi.mocked(ask.run).mock.calls[0][1]).toMatchObject({ toolUseId: ids[0] });
     await runner.stop();
   });
 
