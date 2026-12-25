@@ -383,6 +383,8 @@ describe("claudeReadAgainst", () => {
     const known = usage([w("seven_day", 0.95, 9_000_000), w("five_hour", 0.2, 5_000_000)]);
     const read = { windows: [w("seven_day", 0.4, 9_000_000), w("five_hour", 0.5, 500)], complete: false };
     expect(claudeReadAgainst(known, read, now).windows).toEqual([]);
+    // By a single point too, so it can't lift a usage stop.
+    expect(claudeReadAgainst(known, { windows: [w("seven_day", 0.94, 9_000_000)], complete: false }, now).windows).toEqual([]);
     // In a new period usage can be lower.
     expect(claudeReadAgainst(known, { windows: [w("seven_day", 0.1, 99_000_000)], complete: false }, now).windows).toHaveLength(1);
     // Once what's known is older than any copy Claude Code keeps, a lower reading is real.
