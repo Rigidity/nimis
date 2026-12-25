@@ -7,7 +7,7 @@ import { formatDuration } from "./time";
 /** Within this much of the elapsed share, usage counts as on pace rather than ahead or behind. */
 const ON_PACE = 0.02;
 /**
- * Before this share of a window shorter than a day has gone by (30 minutes of 5 hours), the rate so
+ * Until this share of its length into a window shorter than a day (30 minutes of 5 hours), the rate so
  * far says too little to project from. Usage is still compared with the elapsed share, as headroom
  * or as how long until it's back on pace.
  */
@@ -78,10 +78,10 @@ export function windowPace(w: UsageWindow, now: number): Pace | null {
   const remaining = w.resetsAt - now;
   // A short window is projected from its own average. A longer one from as long as is left to go, and
   // at least a day, so nights and idle stretches count as they fall and a burst isn't taken to last.
-  // Replayed against recorded use, that was the closest simple rule from 3 to 12 hours ahead.
+  // Of the simple rules replayed against recorded use, that was the closest overall up to half a day ahead.
   const short = length < DAY;
   const past = short ? { used, spanMs: elapsedMs } : pastUse(w, now, Math.max(DAY, remaining));
-  const early = short ? elapsed < TOO_EARLY : past.spanMs < Math.min(DAY, remaining);
+  const early = short ? elapsedMs < TOO_EARLY * length : past.spanMs < Math.min(DAY, remaining);
   const rate = past.spanMs > 0 ? past.used / past.spanMs : 0;
   const projected = early ? null : used + rate * remaining;
   const untilLimitMs = projected !== null && projected > 1 ? (1 - used) / rate : null;

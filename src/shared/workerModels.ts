@@ -329,7 +329,7 @@ export function weighChoice(choice: WorkerChoice, c: WorkerConditions): ChoiceSt
     // One the provider reset early has only the time since then to spread its use over.
     const start = windowLength(w.id) === WEEK && !windowHasReset(w, c.now) ? windowStart(w) : null;
     const elapsed = start === null || w.resetsAt === null ? null : Math.max(0, (c.now - start) / (w.resetsAt - start));
-    const span = w.startedAt === undefined ? "the week" : "the time from its early reset to the next";
+    const span = start === null || w.resetsAt! - start >= WEEK ? "the week" : "the time from its early reset to the next";
     return {
       at: `${limit(w.id)} is at ${formatPercent(w.utilization)}${elapsed === null ? "" : ` with ${formatPercent(elapsed)} of ${span} gone`}`,
       // Without pace (a 5-hour limit, or a weekly one that doesn't say when it resets), only the usage stop.

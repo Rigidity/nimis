@@ -168,6 +168,17 @@ describe("a weekly window's forecast", () => {
     expect(pace.projected).toBeCloseTo(0.49);
   });
 
+  it("rounds to 5% and gives spans in hours up to 3 days", () => {
+    const pace = windowPace(week(0.45, 60 * hour, [[60, 0.25], [0, 0.45]]), now)!;
+    expect(describePace(pace)).toMatch(/like the past 60h, you'll use about 65% by reset\.$/);
+  });
+
+  it("projects nothing from the first half hour of a 5-hour window, even one reset early near its end", () => {
+    const at = (ago: number) => windowPace(fiveHour(0.04, 0.9, { startedAt: now - ago * minute }), now)!;
+    expect(at(8)).toMatchObject({ early: true, projected: null });
+    expect(at(31).projected).toBeCloseTo(0.04 + (0.04 / 31) * 30);
+  });
+
   it("doesn't put the limit after the reset when it's minutes away", () => {
     const pace = windowPace(fiveHour(0.99, 0.98), now)!;
     expect(describePace(pace)).toMatch(/you'll hit the limit in under 10m\.$/);

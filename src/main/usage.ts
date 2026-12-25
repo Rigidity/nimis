@@ -52,12 +52,12 @@ function withReadings(window: UsageWindow, previous: UsageWindow | undefined, at
       resetFrom(previous.resetsAt!);
       startedAt = undefined;
     } else if (fell(last?.utilization ?? previous.utilization, window.utilization)) {
-      if (window.utilization > EARLY_RESET_MAX) kept = [];
-      else if (startedAt !== undefined && at - startedAt <= 2 * CLAUDE_COPY_MAX_AGE_MS) {
+      if (startedAt !== undefined && at - startedAt <= 2 * CLAUDE_COPY_MAX_AGE_MS) {
         // Just after a reset, a read can bring back an old copy from before it (see claudeReadAgainst).
         const reset = startedAt;
         kept = kept.filter((r) => r.at <= reset);
-      } else {
+      } else if (window.utilization > EARLY_RESET_MAX) kept = [];
+      else {
         resetFrom(at);
         startedAt = at;
       }
