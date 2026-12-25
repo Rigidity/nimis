@@ -129,8 +129,10 @@ export class DashboardNotes {
     if (item?.body.kind !== "suggestion" || item.state !== "open") throw new Error("That suggestion is no longer on the dashboard.");
     if (!item.projectId) throw new Error("Its project was removed from Nimis.");
     const { title, prompt } = item.body;
-    // An agent wrote it, so it isn't sent as the user's own words. A hidden thread's suggestion starts hidden.
-    const thread = await this.backend.createThread({ projectId: item.projectId, prompt, suggestedTitle: title }, undefined, [], undefined, undefined, { suggestion: true, creator: this.store.dashboard.author(id) });
+    // An agent wrote it, so it isn't sent as the user's own words. Its title says what was suggested, which linked
+    // desktops aren't shown while any thread is hidden. A hidden thread's suggestion starts hidden.
+    const hidden = this.store.hasHiddenThreads() && { hideFromComputers: true };
+    const thread = await this.backend.createThread({ projectId: item.projectId, prompt, suggestedTitle: title, ...hidden }, undefined, [], undefined, undefined, { suggestion: true, creator: this.store.dashboard.author(id) });
     this.store.dashboard.close(id, "started", this.now());
     this.backend.dashboard.changed();
     return thread;
