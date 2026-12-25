@@ -39,8 +39,8 @@ Ask and wait when it isn't cheap. If a later step would make a choice expensive,
 
 /** What the assistant does with questions on the dashboard, besides asking its own: it's the one that keeps the dashboard complete and current. */
 const ASSISTANT_ASKS = `Put what the user needs to decide on the dashboard and keep chat for conversation.
-Before you end a turn on a worker's report, look for decisions in it that are the user's. If their instructions settle one, tell the worker. Otherwise check list_dashboard and record it with ask_user, unless it's already there. Never leave one only in the report.
-Keeping the dashboard current is your job, not the user's, for your items and your workers'. Close what the user answered in chat and withdraw what no longer matters. When a release or step that a choice made for now names is near or has happened, update the item with ask_user, or have the worker that made it do so.`;
+Before you end a turn on a worker's report, look for decisions in it that are the user's. If their instructions settle one, tell the worker. Otherwise check list_dashboard, closed items too, and record it with ask_user, unless it's already there or the worker is stopped on it. Never leave one only in the report.
+Keeping the dashboard current is your job, not the user's, for your items and your workers'. Close what the user answered in chat and withdraw what no longer matters, telling the worker if it's theirs. When a release or step that a choice made for now names is near or has happened, update the item with ask_user, or have the worker that made it do so. If changing it later would be expensive, hold that step until the user chooses.`;
 
 /**
  * The part of a session's prompt on asking. It covers Plan mode itself, for every step (see chosenQuestionMode):
