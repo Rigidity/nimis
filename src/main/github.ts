@@ -45,6 +45,8 @@ export interface CommitChecks {
   failed: string[];
   cancelled: string[];
   running: number;
+  /** Set when GitHub lists more checks than were read. */
+  more?: true;
 }
 
 export interface GitHubAnswer {
@@ -457,10 +459,10 @@ function commitChecks(node: Node): CommitChecks | null {
   const oid = text(node.oid);
   if (!oid) return null;
   const { checks, running } = checksFrom(node);
-  const current = currentChecks(nodesOf((node.statusCheckRollup as Node | null)?.contexts));
-  const cancelled = current.filter((c) => c.conclusion === "CANCELLED");
-  const names = (nodes: Node[]) => nodes.flatMap((c) => failedCheck(c)?.name ?? []);
-  return { oid, checks, failed: names(current.filter((c) => !cancelled.includes(c))), cancelled: names(cancelled), running };
+  const contexts = (node.statusCheckRollup as Node | null)?.contexts as { pageInfo?: { hasNextPage?: unknown } } | undefined;
+  const current = currentChecks(nodesOf(contexts));
+  const names = (cancelled: boolean) => current.flatMap((c) => ((c.conclusion === "CANCELLED") === cancelled && failedCheck(c)?.name) || []);
+  return { oid, checks, failed: names(false), cancelled: names(true), running, ...(contexts?.pageInfo?.hasNextPage === true && { more: true }) };
 }
 
 /** A PR's checks and reviews from the PR_STATUS_FIELDS of a GraphQL answer. */

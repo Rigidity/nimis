@@ -71,10 +71,10 @@ The first GitHub refresh establishes a baseline. Later refreshes report a settle
 An agent can also call `watch_thread` with `checks` to hear once when the checks on a branch or commit settle, such as `main` after a merge. It gives a branch, a commit SHA or `owner/repo@` either, and defaults to the project's repository. The update names the full SHA and any failed checks.
 
 - **The branch moves on:** Nimis follows it to the new head and says so. A run cancelled by a newer push is reported as cancelled, not failed.
-- **Nothing to report:** it stops and tells the agent if no checks appear within 15 minutes, they haven't finished after 3 hours, the branch is deleted, or GitHub stays out of reach.
-- **While it waits:** it isn't background work, so it doesn't hold up an assistant's handoff, and it survives restarts. It pauses while the thread is snoozed or settled, and a waiting thread doesn't settle by itself. `unwatch_thread` with the same `checks` cancels it.
+- **Nothing to report:** it stops and tells the agent if no checks appear within 15 minutes, they're unfinished after 3 hours, the branch is deleted, or GitHub stays out of reach.
+- **While it waits:** it isn't background work, so it doesn't hold up an assistant's handoff, and it survives restarts. It pauses, with its time limits, while the thread is snoozed or settled. A thread that's waiting when its PRs merge won't settle by itself, even after the update. `unwatch_thread` with the same `checks` cancels it.
 
-Nimis reads these together with linked PRs, about once a minute, and reports once two looks in a row agree. A thread can watch 10 at a time. They cover every check GitHub lists, not just required ones. The watch runs on the computer hosting the thread. Agents see theirs in `current_thread`, but the assistant's **Watching** count doesn't include them.
+Nimis reads these together with linked PRs, about once a minute, and reports once two looks in a row agree. A thread can watch 10 at a time. They cover the first 100 checks GitHub lists, not just required ones, and the update says when there are more. The watch runs on the computer hosting the thread. Agents see theirs in `current_thread`, but the assistant's **Watching** count doesn't include them.
 
 ### Attention modes
 

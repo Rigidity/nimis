@@ -56,8 +56,8 @@ describe("a commit's checks", () => {
   const q = { repo: "a/b", numbers: [], heads: [], commits: ["refs/heads/main", "abc", "slow"] };
   const run = (name: string, id: number, over: object = {}) => ({ __typename: "CheckRun", databaseId: id, name, status: "COMPLETED", conclusion: "SUCCESS",
     checkSuite: { databaseId: id, app: { slug: "github-actions" }, workflowRun: { event: "push", workflow: { databaseId: 1 } } }, ...over });
-  const read = (nodes: object[], state = "FAILURE") => parseAnswer({ ...q, commits: ["abc"] }, JSON.stringify({ data: { repository: {
-    c0: { oid: "abcdef", statusCheckRollup: { state, contexts: { pageInfo: { hasNextPage: false }, nodes } } } } } })).commits!.abc;
+  const read = (nodes: object[], state = "FAILURE", hasNextPage = false) => parseAnswer({ ...q, commits: ["abc"] }, JSON.stringify({ data: { repository: {
+    c0: { oid: "abcdef", statusCheckRollup: { state, contexts: { pageInfo: { hasNextPage }, nodes } } } } } })).commits!.abc;
 
   it("is asked for by a name passed only as a variable", () => {
     const { query, variables } = buildQuery({ ...q, commits: ['x") { evil }'] });
@@ -76,6 +76,7 @@ describe("a commit's checks", () => {
     expect(read([run("lint", 1, { conclusion: "CANCELLED" }), run("lint", 2), run("test", 3, { conclusion: "FAILURE" }), run("e2e", 4, { conclusion: "CANCELLED" }),
       { __typename: "StatusContext", context: "legacy", state: "ERROR", createdAt: "2026-01-01T00:00:00Z" }]))
       .toEqual({ oid: "abcdef", checks: "failing", failed: ["test", "legacy"], cancelled: ["e2e"], running: 0 });
+    expect(read([run("e2e", 4, { conclusion: "CANCELLED" })], "FAILURE", true)).toEqual({ oid: "abcdef", checks: "failing", failed: [], cancelled: ["e2e"], running: 0, more: true });
   });
 });
 

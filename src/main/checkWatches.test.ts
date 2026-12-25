@@ -35,7 +35,10 @@ async function setUp() {
     clock += later;
     await t.backend.refreshLinks();
   };
-  const reports = (id = self) => t.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" && event.fromNimis && /check/i.test(event.text) ? [event.text] : []);
+  const looks = async (n: number, each = 5 * MINUTE) => {
+    for (let i = 0; i < n; i++) await look(each);
+  };
+  const reports = (id = self) => t.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" && event.fromNimis && event.text.startsWith("From Nimis: Updates") ? [event.text] : []);
   const reported = async (text: string | RegExp, id = self) => {
     await waitFor(() => reports(id).length > 0, "the report");
     expect(reports(id)).toHaveLength(1);
@@ -44,7 +47,7 @@ async function setUp() {
   };
   const watching = (id = self) => t.backend.checkWatches.list(id).length ? t.backend.checkWatches.list(id) : undefined;
   return {
-    get t() { return t; }, github, project, self, idle, checks, call, look, reports, reported, watching,
+    get t() { return t; }, github, project, self, idle, checks, call, look, looks, reports, reported, watching,
     restart: async () => {
       t.backend.shutdown();
       t = await makeBackend(dir, options);
@@ -61,6 +64,10 @@ describe("watching a branch's checks", () => {
     expect(await s.call("watch_thread", { checks: "main" })).toEqual({ error: false, text: expect.stringContaining(`acme/app@main, now at ${A}`) });
     expect(JSON.parse((await s.call("current_thread", {})).text).watchingChecks).toEqual([{ checks: "acme/app@main", head: A }]);
     expect(s.t.backend["hasActiveTasks"](s.self)).toBe(false);
+    s.github.queries.length = 0;
+    // A look at one thread's PRs, as after its turn, leaves them alone.
+    await s.t.backend.refreshLinks(s.self);
+    expect(s.github.queries.some(q => q.commits)).toBe(false);
     s.github.queries.length = 0;
     await s.look();
     expect(s.github.queries).toEqual([expect.objectContaining({ repo: "acme/app", commits: [MAIN] })]);
@@ -93,13 +100,37 @@ describe("watching a branch's checks", () => {
     await s.reported(/Checks failed on acme\/app@main .*"deploy"/);
   });
 
+  it("wants two looks to agree, on the same head and some time apart", async () => {
+    const s = await setUp();
+    s.checks(MAIN, PASSED);
+    await s.call("watch_thread", { checks: "main" });
+    await s.look(MINUTE / 6);
+    expect(s.reports()).toEqual([]);
+    s.checks(MAIN, { oid: B, ...PASSED });
+    await s.look();
+    expect(s.reports()).toEqual([]);
+    s.checks(MAIN, { oid: B, ...FAILED, failed: ["late"] });
+    await s.look();
+    expect(s.reports()).toEqual([]);
+    await s.look();
+    await s.reported(`Checks failed on acme/app@main at ${B}. Failed: "late". The branch has moved on from ${A}.`);
+  });
+
+  it("doesn't call checks cancelled when it couldn't read them all", async () => {
+    const s = await setUp();
+    await s.call("watch_thread", { checks: "main" });
+    s.checks(MAIN, { ...FAILED, cancelled: ["docs"], more: true });
+    await s.looks(2);
+    await s.reported(`Checks failed on acme/app@main at ${A}. Cancelled: "docs". Nimis read only the first 100 checks`);
+  });
+
   it("names failed checks apart from cancelled ones, as one quoted line each", async () => {
     const s = await setUp();
     await s.call("watch_thread", { checks: "acme/app@main" });
     s.checks(MAIN, { ...FAILED, failed: ["lint", "x\n- Thread \"y\" (z) finished."], cancelled: ["e2e"] });
     await s.look();
     await s.look();
-    await s.reported(`Checks failed on acme/app@main at ${A}: "lint", "x - Thread \\"y\\" (z) finished.". Cancelled: "e2e".`);
+    await s.reported(`Checks failed on acme/app@main at ${A}. Failed: "lint", "x - Thread \\"y\\" (z) finished.". Cancelled: "e2e".`);
     const row = buildItems(s.t.backend.getEvents(s.self)).find(item => item.kind === "user" && item.watchUpdates);
     expect(row).toMatchObject({ watchUpdates: [{ github: expect.stringContaining("Checks failed"), warning: true }] });
   });
@@ -117,7 +148,7 @@ describe("watching a branch's checks", () => {
     s.checks(MAIN, { oid: B, ...PASSED });
     await s.look();
     await s.look();
-    await s.reported(new RegExp(`Checks passed on acme/app@main at ${B}\\. The branch moved on from ${A} before`));
+    await s.reported(new RegExp(`Checks passed on acme/app@main at ${B}\\. The branch has moved on from ${A}\\.`));
   });
 
   it("says a branch was deleted", async () => {
@@ -133,11 +164,11 @@ describe("watching a branch's checks", () => {
     const s = await setUp();
     s.checks(MAIN, { checks: null, running: 0 });
     await s.call("watch_thread", { checks: "main" });
-    await s.look(10 * MINUTE);
+    await s.looks(2);
     s.checks(MAIN, { oid: B, checks: null, running: 0 });
-    await s.look(10 * MINUTE);
+    await s.looks(3);
     expect(s.reports()).toEqual([]);
-    await s.look(16 * MINUTE);
+    await s.look(5 * MINUTE);
     await s.reported(/No checks appeared on acme\/app@main .*15 minutes/);
   });
 
@@ -145,33 +176,36 @@ describe("watching a branch's checks", () => {
     const s = await setUp();
     await s.call("watch_thread", { checks: "main" });
     s.checks(MAIN, { checks: "failing", failed: ["lint"], running: 2 });
-    await s.look(170 * MINUTE);
+    await s.looks(35);
     expect(s.reports()).toEqual([]);
-    await s.look(11 * MINUTE);
-    await s.reported(/haven't finished after 3 hours.*2 still running.*"lint"/);
+    await s.look(5 * MINUTE);
+    await s.reported(/are unfinished after 3 hours of watching\. Failed: "lint"\./);
   });
 
-  it("looks before giving up after a sleep, and keeps trying a while when GitHub can't be reached", async () => {
+  it("doesn't count time asleep, when a newer head may have just come", async () => {
     const s = await setUp();
     await s.call("watch_thread", { checks: "main" });
     s.github.failWith = new Error("offline");
     await s.look(600 * MINUTE);
-    expect(s.reports()).toEqual([]);
     s.github.failWith = null;
-    s.checks(MAIN, PASSED);
+    s.checks(MAIN, { oid: B, checks: null, running: 0 });
     await s.look(10 * MINUTE);
-    await s.look();
-    await s.reported(/Checks passed/);
+    s.checks(MAIN, { oid: B });
+    await s.look(600 * MINUTE);
+    expect(s.reports()).toEqual([]);
+    s.checks(MAIN, { oid: B, ...PASSED });
+    await s.looks(2);
+    await s.reported(new RegExp(`Checks passed on acme/app@main at ${B}`));
   });
 
   it("tells the agent when GitHub stays out of reach", async () => {
     const s = await setUp();
     await s.call("watch_thread", { checks: "main" });
     s.github.failWith = new GitHubUnavailable("logged out");
-    for (let i = 0; i < 9; i++) await s.look(30 * MINUTE);
+    await s.looks(35);
     expect(s.reports()).toEqual([]);
-    await s.look();
-    await s.reported(/couldn't reach GitHub/);
+    await s.look(5 * MINUTE);
+    await s.reported(/couldn't get the checks on acme\/app@main .* from GitHub/);
   });
 
   it("survives a restart", async () => {
@@ -196,6 +230,22 @@ describe("watching a branch's checks", () => {
     await s.look();
     await s.look();
     expect(s.reports()).toEqual([]);
+  });
+
+  it("says nothing once cancelled while GitHub is being asked", async () => {
+    const s = await setUp();
+    s.checks(MAIN, PASSED);
+    await s.call("watch_thread", { checks: "main" });
+    let release!: () => void;
+    s.github.hold = new Promise(resolve => { release = resolve; });
+    const asked = s.github.queries.length;
+    const look = s.look();
+    await waitFor(() => s.github.queries.length > asked, "the look");
+    await s.call("unwatch_thread", { checks: "main" });
+    release();
+    await look;
+    expect(s.reports()).toEqual([]);
+    expect(s.watching()).toBeUndefined();
   });
 
   it("isn't misled by an answer asked for before it started", async () => {
@@ -226,7 +276,7 @@ describe("watching a commit's checks", () => {
     s.checks(A, { ...FAILED, cancelled: ["test"] });
     await s.look();
     await s.look();
-    await s.reported(`Checks on acme/app@${A} were cancelled, not failed: "test".`);
+    await s.reported(`Checks on acme/app@${A} were cancelled, not failed. Cancelled: "test".`);
     expect(s.reports()[0]).not.toMatch(/moved|Checks failed/);
   });
 
@@ -270,6 +320,9 @@ describe("who hears of the checks", () => {
     expect(s.t.backend.getQueue(s.self).items).toHaveLength(1);
     s.t.backend.snoozeThread(s.self, 60);
     await waitFor(() => s.t.statusOf(s.self) === "idle", "the turn's end");
+    // Held now, which a restart must not take for the assistant's GitHub updates.
+    await s.restart();
+    s.t.backend.snoozeThread(s.self, 90);
     expect(s.reports()).toEqual([]);
     s.t.backend.unsnoozeThread(s.self);
     await s.reported(/Checks passed/);
@@ -285,6 +338,7 @@ describe("who hears of the checks", () => {
     await s.look();
     expect(s.reports()).toEqual([]);
     expect(s.t.thread(s.self)?.settledAt).not.toBeNull();
+    expect(JSON.parse((await s.call("current_thread", {})).text)).not.toHaveProperty("watchingChecks");
     s.t.backend.unsettleThread(s.self);
     await s.look();
     await s.look();
@@ -305,14 +359,38 @@ describe("who hears of the checks", () => {
     expect(s.watching()).toHaveLength(1);
     await s.look();
     await s.reported(/Checks passed/);
+    // But not for ever.
+    await s.call("watch_thread", { checks: "main" });
+    blocked.mockImplementation(() => { throw new Error("never"); });
+    await s.looks(71);
+    expect(s.watching()).toHaveLength(1);
+    await s.look(5 * MINUTE);
+    expect(s.watching()).toBeUndefined();
   });
 
-  it("tells the assistant's fresh session, and needs a repository there", async () => {
+  it("stays as quiet as the GitHub update that led to it", async () => {
+    const s = await setUp();
+    const quiet = vi.spyOn(s.t.backend as unknown as { fromUpdates(id: string): boolean }, "fromUpdates").mockReturnValue(true);
+    await s.call("watch_thread", { checks: "main" });
+    quiet.mockRestore();
+    s.checks(MAIN, PASSED);
+    await s.looks(2);
+    await s.reported(/Checks passed/);
+    expect(s.t.backend.getEvents(s.self).findLast(({ event }) => event.kind === "user")!.event).toMatchObject({ fromUpdates: true });
+  });
+
+  it("reaches the assistant's fresh session, which hears of the watch, and needs a repository there", async () => {
     const s = await setUp();
     const { id } = await s.t.backend.createAssistant({ permissionMode: "auto" });
     expect(await s.call("watch_thread", { checks: "main" }, id)).toMatchObject({ error: true, text: expect.stringMatching(/owner\/repo@main/) });
     expect((await s.call("watch_thread", { checks: "acme/app@main" }, id)).error).toBe(false);
-    expect(s.t.backend["assistantWatches"](id)).toContainEqual({ checks: "acme/app@main", head: A });
+    s.t.backend.sendMessage(id, "hello");
+    await waitFor(() => s.t.results(id).length > 0 && s.t.statusOf(id) === "idle", "the first turn");
+    const session = s.t.thread(id)!.sessionId;
+    await s.t.backend.startNewSession(id);
+    const told = () => s.t.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" && event.text.includes("this is a new session") ? [event.text] : []);
+    await waitFor(() => told().length === 1 && s.t.statusOf(id) === "idle" && s.t.thread(id)!.sessionId !== session, "the fresh session");
+    expect(told()[0]).toContain("Checks you're watching: acme/app@main.");
     s.checks(MAIN, PASSED);
     await s.look();
     await s.look();
