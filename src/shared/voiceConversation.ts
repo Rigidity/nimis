@@ -128,6 +128,9 @@ const LIST_COUNT = /^\w+ items:$/;
 /** A piece's words alone, to tell whether two pieces say the same. */
 const words = (piece: string) => piece.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
+/** Stands in VoiceConversation.owed for a question of the thread's that the user answered. */
+const ANSWERED = "answered";
+
 /** What's said when the assistant stops to wait on the user. */
 const WAITING = "It needs your answer on screen.";
 
@@ -169,6 +172,10 @@ export class VoiceConversation {
   private muted = false;
   /** Quiet hours hold what the thread last said (see the "turn-end" event's `quiet`): it's only written. */
   private held = false;
+  /** Sleep mode: only what answers the user is said (see setAnswersOnly). */
+  private answersOnly = false;
+  /** The user's messages the thread hasn't finished answering, by uuid, or ANSWERED for a question it asked. */
+  private owed: string[] = [];
   private speaks: boolean;
   private rest = "";
   private pendingBrief?: (answer: string | null, discard?: boolean) => void;
@@ -279,6 +286,17 @@ export class VoiceConversation {
     }
   }
 
+  /** Sleep mode: says only what answers the user, not turns the thread takes by itself, such as when a worker finishes. */
+  setAnswersOnly(on: boolean): void {
+    this.answersOnly = on;
+    if (this.unasked) this.interrupt();
+  }
+
+  /** Whether what the thread is saying isn't for now, as the user didn't ask for it. */
+  private get unasked(): boolean {
+    return this.answersOnly && !this.owed.length;
+  }
+
   /** Stops speaking (a tap, or Escape), and keeps quiet for the rest of the turn, as talking over it does. */
   interrupt(): void {
     if (!this.playing && !this.pieces.length && !this.pendingBrief) return;
@@ -290,7 +308,7 @@ export class VoiceConversation {
 
   /** Something to say that isn't a reply (an update from elsewhere), said after what's being said. */
   announce(text: string): void {
-    if (this.current === "off" || !this.speaks) return;
+    if (this.current === "off" || !this.speaks || this.unasked) return;
     this.say(this.speechOf(text));
   }
 
@@ -314,7 +332,7 @@ export class VoiceConversation {
    */
   onPartial(text: string | null, quiet = false): void {
     // Followed while muted too, so a steered-in message unmutes it where the reply is, not where it was talked over.
-    if (this.options.briefFirst || this.current === "off" || !this.speaks || quiet || text === null) return;
+    if (this.options.briefFirst || this.current === "off" || !this.speaks || quiet || this.unasked || text === null) return;
     const m = this.message;
     if (m.block && !text.startsWith(m.block)) m.done += m.block + BLOCK_JOIN;
     m.block = text;
@@ -334,6 +352,7 @@ export class VoiceConversation {
     switch (event.kind) {
       case "user":
         this.remember("");
+        if (event.fromUser && event.uuid) this.owed.push(event.uuid);
         // The user's next message: what follows answers it. It can arrive mid-reply (steered in), so
         // what's being written carries on from where it was, rather than being said again.
         this.muted = false;
@@ -342,7 +361,7 @@ export class VoiceConversation {
         return;
       case "reply":
         if (event.agent) return;
-        this.held = !!event.quiet;
+        this.held = !!event.quiet || this.unasked;
         // All its text blocks, the way they streamed.
         if (this.speaks && !this.muted && !this.held) {
           const text = replyText(event, BLOCK_JOIN);
@@ -356,6 +375,8 @@ export class VoiceConversation {
         break;
       case "turn-end":
         if (event.agent) return;
+        // The next message may have been taken before this is told.
+        this.owed = this.owed.filter((id) => id !== ANSWERED && event.answers && !event.answers.includes(id));
         this.muted = false;
         this.awaiting = 0;
         break;
@@ -363,6 +384,7 @@ export class VoiceConversation {
       case "error":
       // Picked up again after a restart: what follows is a new message, not more of the last.
       case "resumed":
+        if (event.kind !== "resumed") this.owed = [];
         this.remember("");
         this.muted = false;
         this.awaiting = 0;
@@ -384,7 +406,9 @@ export class VoiceConversation {
       case "handoff":
       case "imported":
       case "import-end":
+        return;
       case "user-answer":
+        this.owed.push(ANSWERED);
         return;
       default: {
         const unhandled: never = event;

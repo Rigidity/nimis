@@ -4284,13 +4284,14 @@ export class Backend {
   /**
    * Sends a reply the glasses got in time to the phone as well, when Settings.glassesPhoneReplies is on,
    * so iOS can announce it on AirPods (the glasses have no speaker). Sent like a late voice reply (as a
-   * decision: quiet hours don't hold it, since the user just asked).
+   * decision: quiet hours don't hold it, since the user just asked). Not in sleep mode, which would hold it until the
+   * user has long read it.
    * Skipped with previews off, whose placeholder would be all Siri reads. In the background: the
    * glasses' answer never waits on ntfy, and a failure is only logged.
    */
   private mirrorGlassesReply(assistant: Thread, reply: string): void {
     const settings = this.getSettings();
-    if (!settings.glassesPhoneReplies || !settings.ntfyTopic || !settings.alertPreview) return;
+    if (!settings.glassesPhoneReplies || !settings.ntfyTopic || !settings.alertPreview || attentionMode(settings) === "sleep") return;
     void this.phoneUpdate(assistant.id, { title: GLASSES_PUSH_TITLE, message: reply }, false).catch((err: unknown) =>
       console.warn(`[nimis] Couldn't send the glasses' reply to the phone: ${errorMessage(err)}`),
     );

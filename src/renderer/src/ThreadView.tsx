@@ -44,6 +44,7 @@ import { Label } from "@/components/ui/label";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { attentionMode } from "@shared/attention";
 import { agentName, capabilities, type ProviderId, providerLabel } from "@shared/providers";
 import { showError } from "./errors";
 import { Beads } from "./Beads";
@@ -620,6 +621,7 @@ export const ThreadView = memo(function ThreadView({
               assistant={thread.assistant}
               voice={!!settings && settings.voiceModel !== "off"}
               readAloud={!!settings?.readAloud}
+              asleep={!!settings && attentionMode(settings) === "sleep"}
               snippets={snippets}
               dropZone={chat}
               quotes={quotes}

@@ -888,6 +888,13 @@ Personal preferences belong in Settings → Assistant. Never record grants here.
       await t.backend.updateSettings({ attentionMode: "focus", routineUpdates: { [assistant.assistantId!]: "silent" } });
       await t.backend.askAssistant("hello", { from: "glasses" });
       await waitFor(() => t.sent.length === 2, "the reply on the phone in Focus");
+
+      // Sleep mode would hold it until long after they read it on the glasses.
+      await t.backend.updateSettings({ attentionMode: "normal", phoneQuietHours: { enabled: false, start: "22:00", end: "08:00" }, sleepingSince: 1 });
+      await t.backend.askAssistant("hello", { from: "glasses" });
+      await t.backend.updateSettings({ sleepingSince: null });
+      await settle();
+      expect(t.sent).toHaveLength(2);
       t.backend.shutdown();
     }, 30_000);
 

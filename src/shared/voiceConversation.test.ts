@@ -411,6 +411,41 @@ describe("VoiceConversation", () => {
     }
   });
 
+  it("says only what answers the user in sleep mode", async () => {
+    const { conversation, spoken } = setup();
+    await conversation.start();
+    const said = async () => { await flush(); return spoken.map((s) => s.text); };
+    const own = (uuid: string): ThreadEvent => ({ kind: "user", text: "Hi", uuid, fromUser: true });
+    const end = (...answers: string[]): ThreadEvent => ({ ...turnEnd, answers } as ThreadEvent);
+    conversation.setAnswersOnly(true);
+    // A worker's news starts a turn, which even stops for an answer.
+    conversation.setBusy(true);
+    conversation.onEvent({ kind: "user", text: "Worker done", uuid: "news", fromNimis: true });
+    conversation.setBusy(true, true);
+    conversation.onPartial("The worker is done. It");
+    conversation.onEvent(reply("The worker is done. It passed."));
+    conversation.onEvent(end("news"));
+    expect(await said()).toEqual([]);
+    // The user's next message can be taken before the turn it waited for is told to have ended.
+    conversation.onEvent(own("u1"));
+    conversation.onEvent(end("news"));
+    conversation.onEvent(reply("Hello there."));
+    expect(await said()).toEqual(["Hello there."]);
+    conversation.onEvent(end("u1"));
+    conversation.onEvent(reply("Another worker is done."));
+    conversation.onEvent(end());
+    expect(await said()).toHaveLength(1);
+    // Answering its question makes the rest of the turn theirs.
+    conversation.onEvent({ kind: "user-answer", uuid: "q", choices: [] });
+    conversation.onEvent(reply("Then I'll merge it."));
+    conversation.onEvent(end());
+    conversation.onEvent(reply("Merged."));
+    conversation.setAnswersOnly(false);
+    conversation.onEvent(reply("All done."));
+    expect((await said()).slice(1).join(" ")).toMatch(/merge it.*All done\.$/);
+    expect((await said()).join(" ")).not.toMatch(/Merged/);
+  });
+
   it("says that the user's next message needs an answer after a reply quiet hours hold", async () => {
     const { conversation, spoken } = setup();
     await conversation.start();
