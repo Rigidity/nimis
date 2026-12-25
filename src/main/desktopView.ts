@@ -15,7 +15,7 @@ import { FOLLOW_UP_FOR, FORKED_FROM, parseSenderNote, WATCHER_ANSWER, WATCHER_DE
 import { BRIEFING_CONTEXT_START } from "./briefing";
 import { promptStart, type Store } from "./db";
 import { frameWatchNote, isNimisNote, watchNoteLines } from "@shared/watchNote";
-import { isDashboardNote } from "./dashboardText";
+import { isDashboardNote, quotesDashboard } from "./dashboardText";
 
 type DesktopStore = Pick<Store, "isHiddenFromComputers" | "isPrivateHome" | "hasHiddenThreads" | "getThread" | "getSchedule" | "getValue" | "toolCallInput" | "toolCallResult" | "turnMessage" | "getEvent">;
 type EventContent = Pick<StoredEvent, "threadId" | "seq" | "event">;
@@ -248,7 +248,7 @@ export class DesktopView {
   }
 
   private hidesOutcome(name: string, answer = ""): boolean {
-    return (name === PR_OUTCOME || DASHBOARD_TOOLS.has(name) || answer.includes(WAITING_OUTCOME)) && this.store.hasHiddenThreads();
+    return (name === PR_OUTCOME || DASHBOARD_TOOLS.has(name) || answer.includes(WAITING_OUTCOME) || quotesDashboard(answer)) && this.store.hasHiddenThreads();
   }
 
   /** A Nimis tool's answer, when it names a hidden thread or the call asked about one (whose answer may not repeat its id). */

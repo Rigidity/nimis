@@ -4686,8 +4686,6 @@ export class Backend {
     }
     this.phoneDigest.refresh();
     if (action === "enable") this.drainQueue(id);
-    // A replacement couldn't take anything until now.
-    else for (const t of this.listThreads()) if (t.assistant) this.drainQueue(t.id);
     this.assistantUpdater.reconfigure(true);
   }
 

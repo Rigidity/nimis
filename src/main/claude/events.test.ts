@@ -221,6 +221,12 @@ describe("messages an interrupt drops from Claude Code's queue", () => {
   it("end the turn themselves when none had begun, since no result comes", () => {
     expect(ends([lifecycle("m1", "queued"), lifecycle("m1", "cancelled")])).toEqual([["m1"]]);
     expect(ends([lifecycle("m1", "queued"), lifecycle("m2", "queued"), lifecycle("m1", "cancelled"), lifecycle("m2", "cancelled")])).toEqual([["m1", "m2"]]);
+    // The agent never saw it, which a result's messages can't be said of.
+    const unstarted = (messages: object[]) => {
+      const events = liveClaudeEvents();
+      return messages.flatMap((m) => events(m)).flatMap((e) => (e.type === "record" && e.event.kind === "turn-end" ? [e.event.unstarted] : []));
+    };
+    expect(unstarted([lifecycle("m1", "queued"), lifecycle("m1", "cancelled"), lifecycle("m2", "queued"), init, aborted("m2")])).toEqual([true, undefined]);
     // One Claude Code was still holding is dropped without ever being queued.
     expect(ends([lifecycle("m1", "cancelled")])).toEqual([["m1"]]);
     // The next turn starts afresh.

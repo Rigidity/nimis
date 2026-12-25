@@ -283,12 +283,27 @@ it("keeps the dashboard's calls and answers in visible threads out of linked des
   append({ kind: "tool-results", results: [{ toolId: "asked", text: "Recorded heron", isError: false }, { toolId: "listed", text: "A heron list", isError: false }, { toolId: "closed", text: "Closed heron", isError: false }] });
   append({ kind: "user", text: `From Nimis: the user replied from the dashboard.\n\nQuestion: ${question}`, dashboardAnswers });
   b.store.enqueue({ id: "queued", threadId: visible, text: `From Nimis: the user replied from the dashboard.\n\n${question} again`, attachments: [], createdAt: 1, fromUser: false, origin: { dashboard: dashboardAnswers } });
+  // One the user edited there doesn't say what it is any more.
+  b.store.enqueue({ id: "edited", threadId: visible, text: "Keep the edited heron", attachments: [], createdAt: 2, fromUser: false, origin: { dashboard: dashboardAnswers } });
+  // Other tools quote both, as get_thread really shows them.
+  const { hooks } = b.runners[0] as unknown as { hooks: RunnerHooks };
+  const quote = async (id: string) => {
+    const { content: [{ text }] } = await nimisMcp(b.backend, visible).call("get_thread", { threadId: visible });
+    append({ kind: "reply", blocks: [{ type: "tool", id, name: "mcp__nimis__get_thread", input: {} }] });
+    append({ kind: "tool-results", results: [{ toolId: id, text: text!, isError: false }] });
+    return text;
+  };
+  expect(await quote("answered")).toContain(`Question: ${question}`);
+  for (let i = 0; i < 12; i++) append({ kind: "reply", blocks: [{ type: "text", text: "Working." }] });
+  void hooks.requestApproval("mcp__nimis__ask_user", { question: "May the heron wait?" }, "waiting", undefined, new AbortController().signal, "helper");
+  await waitFor(() => b.backend.pendingApprovals().length === 1, "the call's approval");
+  expect(await quote("asking")).toContain("May the heron wait?");
   const shown = async () => {
     await x.poll();
     return JSON.stringify(await ask({ kind: "read", id: visible, after: 0 }));
   };
   const before = await shown();
-  for (const part of ["Recorded heron", "A heron list", "Keep the heron", "Closed heron", `Question: ${question}`, `${question} again`]) expect(before).toContain(part);
+  for (const part of ["Recorded heron", "A heron list", "Keep the heron", "Closed heron", "Keep the edited heron", "May the heron wait?", `Question: ${question}`, `${question} again`]) expect(before).toContain(part);
   // Linked desktops have no dashboard, so they're never given the answers' parts.
   expect(before).not.toContain("dashboardAnswers");
   const secret = await start("hello", TITLE, undefined, { hideFromComputers: true });

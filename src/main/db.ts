@@ -3020,8 +3020,9 @@ export class Store {
 
   /** What the user wrote to the thread or answered its questions with since `at`, without what their messages quote. */
   userWordsSince(threadId: string, at: number): string[] {
-    return this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND at >= ? AND (json_extract(json,'$.kind') = 'user-answer'
-      OR (json_extract(json,'$.kind') = 'user' AND json_extract(json,'$.fromUser') = 1))${this.notUndone(threadId)}`).all(threadId, at).flatMap((row) => {
+    // A message can have waited in the queue since before that.
+    return this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND at >= ? AND coalesce(json_extract(json,'$.sentAt'), at) >= ? AND (json_extract(json,'$.kind') = 'user-answer'
+      OR (json_extract(json,'$.kind') = 'user' AND json_extract(json,'$.fromUser') = 1))${this.notUndone(threadId)}`).all(threadId, at, at).flatMap((row) => {
       const event = JSON.parse(String(row.json)) as ThreadEvent;
       return event.kind === "user" ? [ownWords(event.text)] : event.kind === "user-answer" ? event.choices.map((c) => c.answer) : [];
     });

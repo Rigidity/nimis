@@ -37,6 +37,9 @@ const STARTS = {
   notAnswered: `${NIMIS_NOTE} the user says they haven't answered this`,
   // @endprompt
 };
+/** Whether another tool's answer quotes one, or a call about the dashboard that waits for approval (see approvalSummary and inputOrigin). */
+export const quotesDashboard = (text: string): boolean =>
+  Object.values(STARTS).some((start) => text.includes(start)) || /Nimis · (?:ask_user|list_dashboard|close_item)|"from":\s*"dashboard"/.test(text);
 export const isDashboardNote = (text: string): boolean => Object.values(STARTS).some((start) => text.startsWith(start));
 
 /** What the turn on a message with these answers is told it comes from. */

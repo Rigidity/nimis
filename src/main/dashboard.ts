@@ -59,6 +59,7 @@ export interface DashboardHost {
 }
 
 const REPLACED = "You replaced it before it was sent.";
+const REWORDED = "The question has changed since you answered it.";
 const UNDONE = "The turn that had it was rolled back.";
 const undecided = ({ body }: DashboardItem): boolean => body.kind === "question" && !body.decided;
 const onUser = ({ state }: DashboardItem): boolean => state === "open" || state === "asked-back";
@@ -206,6 +207,7 @@ export class Dashboard {
     const item = answer && this.question(answer.itemId);
     if (!item || item.answer?.id !== answerId) throw new Error("That answer was replaced.");
     if (tookBack(item)) throw new Error("You said you didn't answer this.");
+    if (answer.revision !== item.revision) throw new Error(REWORDED);
     if (answer.delivery === "unsent") {
       this.deliver(answer);
       this.changed();
@@ -219,6 +221,8 @@ export class Dashboard {
     const { answer } = item;
     if (this.starting.has(id)) throw new Error("A thread is already starting for this.");
     if (answer?.delivery !== "unsent") throw new Error("Its thread has the answer.");
+    if (tookBack(item)) throw new Error("You said you didn't answer this.");
+    if (answer.revision !== item.revision) throw new Error(REWORDED);
     if (!item.projectId) throw new Error("Its project was removed from Nimis.");
     const { dashboard } = this.store;
     this.starting.add(id);
@@ -302,11 +306,10 @@ export class Dashboard {
     for (const { id: old, messageId } of this.replaced(itemId, by)) {
       const at = messageId ? this.host.queued(messageId) : undefined;
       if (at?.touched) continue;
+      const rest = this.others(at?.answers, itemId);
+      if (at && messageId !== into && !rest.length) this.host.unqueue(messageId!);
       this.store.dashboard.setDelivery([old], "unsent", { problem: REPLACED });
-      if (!at || messageId === into) continue;
-      const rest = this.others(at.answers, itemId);
-      if (rest.length) this.compose(at.threadId, messageId!, rest);
-      else this.host.unqueue(messageId!);
+      if (at && messageId !== into && rest.length) this.compose(at.threadId, messageId!, rest);
     }
   }
 
@@ -331,15 +334,18 @@ export class Dashboard {
   /** The answers to an item that its thread was sent and still has. It can have acted on one it isn't known to have read. */
   private toldOf(itemId: string): Set<string> {
     const { dashboard } = this.store;
+    const answers = dashboard.answers(itemId);
+    if (!answers.length) return new Set();
     const thread = dashboard.get(itemId)?.threadId;
     const undone = thread ? this.store.undone(thread) : [];
     const sent = thread ? this.store.dashboardAnswersTold(thread).filter(({ seq }) => !undone.some((r) => seq > r.after && seq < r.before)) : [];
-    return new Set([...sent.map((a) => a.answerId), ...dashboard.answers(itemId).filter((a) => a.delivery === "sent").map((a) => a.id)]);
+    return new Set([...sent.map((a) => a.answerId), ...answers.filter((a) => a.delivery === "sent").map((a) => a.id)]);
   }
 
   private told(item: QuestionItem, answer: DashboardAnswer, passedOn: string | null): Told {
-    const sent = this.toldOf(item.id);
-    const earlier = this.store.dashboard.answers(item.id).filter((a) => a.id !== answer.id && a.revision === answer.revision && sent.has(a.id) && a.kind !== "ask-back");
+    const others = this.store.dashboard.answers(item.id).filter((a) => a.id !== answer.id && a.revision === answer.revision && a.kind !== "ask-back");
+    const sent = others.length ? this.toldOf(item.id) : new Set();
+    const earlier = others.filter((a) => sent.has(a.id));
     const state = this.store.dashboard.prState(item.id);
     return {
       item, answer, passedOn, before: earlier.at(-1) ?? null,
@@ -370,8 +376,9 @@ export class Dashboard {
     dashboard.setDelivery(answers.map((a) => a.answerId), "sent", { messageId });
     for (const { itemId } of answers) dashboard.assign(itemId, threadId);
     // Not when it's sent again.
-    const told = this.store.dashboardAnswersTold(threadId);
-    for (const { answerId, kind } of answers) if (kind === "change" && told.filter((a) => a.answerId === answerId).length === 1) this.tellRelied(answerId);
+    const changes = answers.filter((a) => a.kind === "change");
+    const told = changes.length ? this.store.dashboardAnswersTold(threadId) : [];
+    for (const { answerId } of changes) if (told.filter((a) => a.answerId === answerId).length === 1) this.tellRelied(answerId);
     this.changed();
   }
 
@@ -401,9 +408,10 @@ export class Dashboard {
     const { dashboard } = this.store;
     const messages = this.store.messagesUndone(threadId);
     let any = false;
-    for (const { id, kind, note, delivery, problem, messageId } of dashboard.answersIn("sent", "unsent", "quiet")) {
+    for (const { id, itemId, revision, kind, note, delivery, problem, messageId } of dashboard.answersIn("sent", "unsent", "quiet")) {
       const undone = messageId && (delivery === "sent" || problem === UNDONE) ? messages.get(messageId) : undefined;
-      if (undone === undefined || undone === (delivery !== "sent")) continue;
+      // The user answers the wording there is now, not one from before.
+      if (undone === undefined || dashboard.get(itemId)!.revision !== revision || undone === (delivery !== "sent")) continue;
       dashboard.setDelivery([id], !undone ? "sent" : kind === "keep" && !note ? "quiet" : "unsent", { messageId, problem: undone ? UNDONE : null });
       any = true;
     }

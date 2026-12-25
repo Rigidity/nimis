@@ -214,19 +214,81 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     expect(t.told(second)).toHaveLength(1);
   });
 
-  it.each(["handoff", "stop"])("waits in the queue during a %s, and is told once after it", async (during) => {
+  it("waits in the queue during a stop, and is told once after it", async () => {
     const t = await setup();
     const thread = await t.start();
-    const set = during === "handoff" ? t.backend["handoffs"] as Map<string, unknown> : t.backend["pendingStops"] as Set<string>;
-    if (set instanceof Map) set.set(thread.id, {});
-    else set.add(thread.id);
+    t.backend.sendMessage(thread.id, "slow");
+    const stop = t.runners[0].interrupt.bind(t.runners[0]);
+    let go!: () => void;
+    vi.spyOn(t.runners[0], "interrupt").mockImplementationOnce(async (...args) => {
+      await new Promise<void>((resolve) => (go = resolve));
+      return stop(...args);
+    });
+    const stopping = t.backend.interruptThread(thread.id);
+    const { id } = t.add(thread);
+    t.answer(id);
+    expect(t.item(id).answer!.delivery).toBe("queued");
+    go();
+    await stopping;
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the stop");
+    if (t.queued(thread.id).length) t.backend.resumeQueue(thread.id);
+    await t.settled(thread.id);
+    expect([t.item(id).answer!.delivery, t.told(thread.id).length]).toEqual(["sent", 1]);
+  });
+
+  it("waits in the queue while its thread moves to a new session, and is told once after it", async () => {
+    const t = await setup();
+    const thread = await t.start();
+    const moving = t.backend["handoffs"] as Map<string, unknown>;
+    moving.set(thread.id, null);
     const { id } = t.add(thread);
     t.answer(id);
     expect([t.item(id).answer!.delivery, t.statusOf(thread.id)]).toEqual(["queued", "idle"]);
-    set.delete(thread.id);
+    moving.delete(thread.id);
     t.backend["drainQueue"](thread.id);
     await t.settled(thread.id);
     expect([t.item(id).answer!.delivery, t.told(thread.id).length]).toEqual(["sent", 1]);
+  });
+
+  it("goes to the new assistant when it's given while the old one is reset", async () => {
+    const t = await setup();
+    const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+    const { id } = t.add(assistant);
+    const reset = t.backend.manageAssistant(assistant.id, "reset");
+    t.answer(id);
+    expect(t.item(id).answer!.delivery).toBe("queued");
+    await reset;
+    const { threadId } = t.item(id);
+    expect(threadId).not.toBe(assistant.id);
+    await t.settled(threadId!);
+    expect([t.item(id).answer!.delivery, t.told(threadId!).length]).toEqual(["sent", 1]);
+  });
+
+  it("isn't sent again as the answer to a question that was reworded since", async () => {
+    const t = await setup();
+    const { thread } = await busy(t, true);
+    const { id } = t.add(thread);
+    t.answer(id);
+    const reworded = { ...waiting, question: "Should we delete the accounts of guests who cancel?" };
+    t.store.dashboard.reword(id, reworded, Date.now());
+    const { id: answerId, messageId } = t.item(id).answer!;
+    t.hooks().onExit(new Error("It died"));
+    await waitFor(() => t.statusOf(thread.id) === "error", "the end");
+    // It got that answer, or it couldn't have reworded it.
+    expect(t.item(id)).toMatchObject({ state: "open", revision: 2, answer: { delivery: "sent", messageId } });
+    t.store.dashboard.setDelivery([answerId], "unsent");
+    expect(() => t.backend.dashboard.resend(answerId)).toThrow("The question has changed since you answered it.");
+    await expect(t.backend.dashboard.start(id)).rejects.toThrow("The question has changed since you answered it.");
+  });
+
+  it("lets its thread go on working after that turn when it was about to settle", async () => {
+    const t = await setup();
+    const { thread, release } = await busy(t, true);
+    await t.backend.settleWhenTurnEnds(thread.id);
+    t.answer(t.add(thread).id);
+    release();
+    await t.settled(thread.id);
+    expect(t.thread(thread.id)!.settledAt).toBeNull();
   });
 
   it("isn't sent to a thread without its folder", async () => {
@@ -463,12 +525,12 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
   it.each(["codex", "claude"])("isn't taken as read after a restart that can't tell (%s)", async (provider) => {
     const t = await setup();
     const { thread } = await busy(t, false);
-    const items = [t.add(thread), t.add(thread, { ...waiting, question: "Another?" })];
+    const items = [t.add(thread), t.add(thread, { ...waiting, question: "Another?" }), t.add(thread, { ...waiting, question: "Edited?" })];
     for (const [i, { id }] of items.entries()) {
       const { answer } = t.store.dashboard.answer(id, 1, { kind: "answer", choice: "Hide it", note: "", device: null, client: null }, 1).item;
       t.store.dashboard.setDelivery([answer!.id], "sent", { messageId: `read${i}` });
       t.store.appendEvent(thread.id, {
-        kind: "user", text: "From Nimis: the user replied from the dashboard.", uuid: `read${i}`,
+        kind: "user", text: "From Nimis: the user replied from the dashboard.", uuid: `read${i}`, ...(i === 2 && { directEdit: true as const }),
         dashboardAnswers: [{ answerId: answer!.id, itemId: id, kind: "answer", question: waiting.question, answer: "Hide it" }],
       });
     }
@@ -598,6 +660,9 @@ describe("something taken for an answer in chat", () => {
     expect(t.queued(t.thread.id)).toEqual([expect.stringContaining("they haven't answered this")]);
     expect(t.backend.getQueue(t.thread.id).paused).toBeTruthy();
     stopped.mockRestore();
+    t.backend.resumeQueue(t.thread.id);
+    await t.settled(t.thread.id);
+    expect(t.backend.getEvents(t.thread.id).filter((e) => e.event.kind === "user" && e.event.text.includes("they haven't answered this"))).toHaveLength(1);
   });
 });
 

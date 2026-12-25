@@ -1262,6 +1262,24 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it.each([true, false])("goes on following a PR after the user answers its question (idle %s)", async (idle) => {
+    const t = await assigned();
+    const body = { kind: "question" as const, question: "Which list?", context: "", options: [], recommended: null, why: null, held: "x", carryingOn: null, decided: null };
+    const item = t.store.dashboard.add({ body, ...t.backend.dashboard.about(t.thread(t.worker)!) }, Date.now());
+    const release = idle ? null : holdNextTurn(t.runners[t.runnerThreads.findIndex((r) => r.id === t.worker)]);
+    if (!idle) {
+      t.github.setStatus("acme/app", 1, { unresolved: 1 });
+      await t.refresh();
+      await waitFor(() => t.statusOf(t.worker) === "running", "its turn on the review");
+    }
+    expect(t.backend.prFollowUp(t.worker)).toBeDefined();
+    t.backend.dashboard.answer({ id: item.id, revision: 1, choice: null, note: "The short one" });
+    release?.();
+    await waitFor(() => t.idle(t.worker) && t.store.dashboard.get(item.id)!.answer!.delivery === "sent" && !t.store.listQueue(t.worker).length, "the answer");
+    expect(t.backend.prFollowUp(t.worker)).toBeDefined();
+    t.backend.shutdown();
+  });
+
   it.each([true, false])("goes on following a PR with a question on the dashboard, but tells its coordinator of a new one (new %s)", async (fresh) => {
     const t = await assigned();
     const body = { kind: "question", question: "Which list?", context: "", options: [], recommended: null, why: null, held: "x", carryingOn: null, decided: null } as const;

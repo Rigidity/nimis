@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { holdTarget, type QuestionItem } from "@shared/dashboard";
 import type { PermissionMode, Settings, ThreadEvent } from "@shared/types";
-import { makeProject, waitFor } from "../test/helpers";
+import { holdNextTurn, makeProject, waitFor } from "../test/helpers";
 import { MAX_ASKED, MAX_ASKED_ASSISTANT, questionBody, says } from "./dashboardAgents";
 import { nimisMcp, type NimisToolName } from "./mcp";
 import type { RunnerHooks } from "./runner";
@@ -191,6 +191,20 @@ describe("close_item", () => {
     expect((await close()).error).toMatch(/the user asks something back: How long\?/);
     expect(t.item(itemId).state).toBe("asked-back");
     expect(await close()).toMatchObject({ note: "Closed." });
+  });
+
+  it("doesn't take a message that waited in the queue since before the question", async () => {
+    const t = await setup();
+    const id = await t.start();
+    const release = holdNextTurn(t.runners[0]);
+    t.backend.sendMessage(id, "carry on");
+    t.backend.sendUserMessage(id, "Yes, do that.");
+    expect(t.queued(id)).toEqual(["Yes, do that."]);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    const { itemId } = await t.call(id, "ask_user", ask);
+    release();
+    await waitFor(() => t.statusOf(id) === "idle" && !t.queued(id).length, "both turns");
+    expect((await t.call(id, "close_item", { itemId, as: "answered-in-chat", note: "Yes, do that." })).error).toMatch(/after this was asked/);
   });
 
   it("takes back what waits in its queue once the user answers in chat", async () => {

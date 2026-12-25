@@ -165,26 +165,31 @@ export class DashboardStore {
     return item;
   }
 
+  private items(where: string, ...values: (string | number)[]): DashboardItem[] {
+    return this.db.prepare(`${ITEMS} WHERE ${where}`).all(...values).map((r) => this.toItem(r));
+  }
+
   /** Everything not closed, oldest first, or only what's a thread's or about a PR. */
   open({ threadId, pr }: { threadId?: string; pr?: string } = {}): DashboardItem[] {
-    const only = threadId !== undefined ? "AND i.thread_id = ?" : pr !== undefined ? "AND i.pr IS NOT NULL AND pr_key(i.pr) = pr_key(?)" : "";
-    return this.db.prepare(`${ITEMS} WHERE i.state <> 'closed' ${only} ORDER BY i.created_at, i.rowid`).all(...[threadId ?? pr ?? []].flat()).map((r) => this.toItem(r));
+    const order = "ORDER BY i.created_at, i.rowid";
+    if (threadId !== undefined) return this.items(`i.state <> 'closed' AND i.thread_id = ? ${order}`, threadId);
+    if (pr !== undefined) return this.items(`i.state <> 'closed' AND i.pr IS NOT NULL AND pr_key(i.pr) = pr_key(?) ${order}`, pr);
+    return this.items(`i.state <> 'closed' ${order}`);
   }
 
   /** The thread's items whose latest answer it gets with its next message. */
   quiet(threadId: string): DashboardItem[] {
-    return this.db.prepare(`${ITEMS} WHERE i.thread_id = ? AND EXISTS (SELECT 1 FROM dashboard_answers a WHERE a.item_id = i.id AND a.delivery = 'quiet') ORDER BY i.rowid`)
-      .all(threadId).map((r) => this.toItem(r)).filter((i) => i.answer!.delivery === "quiet");
+    return this.items("i.thread_id = ? AND EXISTS (SELECT 1 FROM dashboard_answers a WHERE a.item_id = i.id AND a.delivery = 'quiet') ORDER BY i.rowid", threadId).filter((i) => i.answer!.delivery === "quiet");
   }
 
   /** The open items a thread asked, or that are from threads it coordinates. */
   around(threadId: string): DashboardItem[] {
-    return this.db.prepare(`${ITEMS} WHERE i.state <> 'closed' AND (i.thread_id = ? OR i.lead_id = ?) ORDER BY i.created_at, i.rowid`).all(threadId, threadId).map((r) => this.toItem(r));
+    return this.items("i.state <> 'closed' AND (i.thread_id = ? OR i.lead_id = ?) ORDER BY i.created_at, i.rowid", threadId, threadId);
   }
 
   closed(threadId?: string): DashboardItem[] {
-    return this.db.prepare(`${ITEMS} WHERE i.state = 'closed' ${threadId === undefined ? "" : "AND i.thread_id = ?"} ORDER BY i.closed_at DESC, i.rowid DESC LIMIT ?`)
-      .all(...(threadId === undefined ? [] : [threadId]), MAX_CLOSED_SHOWN).map((r) => this.toItem(r));
+    const newest = `ORDER BY i.closed_at DESC, i.rowid DESC LIMIT ${MAX_CLOSED_SHOWN}`;
+    return threadId === undefined ? this.items(`i.state = 'closed' ${newest}`) : this.items(`i.state = 'closed' AND i.thread_id = ? ${newest}`, threadId);
   }
 
   /** A PR as its links last had it, for an item that's just come to be about it. */
@@ -310,9 +315,10 @@ export class DashboardStore {
     return this.db.prepare(`SELECT * FROM dashboard_answers WHERE delivery IN (${deliveries.map(() => "?").join()}) ORDER BY rowid`).all(...deliveries).map(toAnswer);
   }
 
-  /** The answers sent in these messages. */
+  /** The answers sent in these messages, less those to an earlier wording: an agent can only reword what it has the answer to. */
   sentIn(messageIds: readonly string[]): DashboardAnswer[] {
-    return this.db.prepare(`SELECT * FROM dashboard_answers WHERE delivery = 'sent' AND message_id IN (${messageIds.map(() => "?").join()}) ORDER BY rowid`).all(...messageIds).map(toAnswer);
+    return this.db.prepare(`SELECT a.* FROM dashboard_answers a JOIN dashboard_items i ON i.id = a.item_id AND i.revision = a.revision
+      WHERE a.delivery = 'sent' AND a.message_id IN (${messageIds.map(() => "?").join()}) ORDER BY a.rowid`).all(...messageIds).map(toAnswer);
   }
 
   setDelivery(ids: readonly string[], delivery: AnswerDelivery, how: { messageId?: string | null; problem?: string | null } = {}): void {
@@ -322,9 +328,8 @@ export class DashboardStore {
 
   /** Notes how a PR stands for every item about it, closed ones too since they can come back. Returns whether any now shows a different stage. */
   sawPr(link: Pick<ThreadLink, "kind" | "ref" | "state" | "pr">): boolean {
-    if (link.kind !== "github-pr" || link.state === null) return false;
     const seen = JSON.stringify({ kind: link.kind, state: link.state, pr: link.pr } satisfies SeenPr);
-    const about = this.db.prepare(`${ITEMS} WHERE i.pr IS NOT NULL AND pr_key(i.pr) = pr_key(?) AND i.pr_seen IS NOT ?`).all(link.ref, seen).map((r) => this.toItem(r));
+    const about = this.items("i.pr IS NOT NULL AND pr_key(i.pr) = pr_key(?) AND i.pr_seen IS NOT ?", link.ref, seen);
     const set = this.db.prepare("UPDATE dashboard_items SET pr_seen = ? WHERE id = ?");
     for (const item of about) set.run(seen, item.id);
     return about.some((i) => i.stage !== this.must(i.id).stage);
