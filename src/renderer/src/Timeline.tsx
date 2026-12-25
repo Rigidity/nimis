@@ -657,7 +657,7 @@ export const Timeline = memo(function Timeline({
         <div className="min-h-0 flex-1" />
       ) : (
         <Conversation className="min-h-0">
-          <ConversationContent className="mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8 max-md:px-3 max-md:pt-4">
+          <ConversationContent className="see-through mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8 max-md:px-3 max-md:pt-4">
             {missing && <LoadFailure text={`Couldn't load this thread's messages. ${missing}`} retry={onRetry} />}
             {from > 0 && <EarlierRows from={from} onMore={showEarlier} />}
             <ItemList items={timeline.items} from={from} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} cards={cards?.byCall} />
@@ -1256,7 +1256,8 @@ function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
   const said = agent.items.some((i) => i.kind === "assistant-text");
   return (
     <Conversation className="min-h-0">
-      <ConversationContent className="gap-3.5 px-5 pt-5 pb-8">
+      {/* A linked desktop's is on the page itself, not in the solid side panel. */}
+      <ConversationContent className={cn("gap-3.5 px-5 pt-5 pb-8", ctx.remote && "see-through")}>
         {agent.prompt && (
           <div className="flex flex-col gap-1">
             <span className="flex items-center gap-2 text-[11px] font-medium tracking-wide text-muted-foreground/80 uppercase">

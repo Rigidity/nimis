@@ -246,10 +246,19 @@ it("lets an image through panels only as far as its theme allows", () => {
     expect(rule, name).toContain(`color-mix(in srgb, var(--${color}) var(--${panel}), transparent)`);
   }
   // Only once an image is there: a built-in, or a theme without one, is left alone.
-  for (const name of ["page-panel", "sidebar-panel", "page-strip", "sidebar-strip", "page-card"]) {
+  for (const name of ["page-panel", "sidebar-panel", "page-strip", "sidebar-strip", "page-card", "see-through"]) {
     const blocks = [...css.matchAll(new RegExp(`\\.${name} \\{\\s*([^{;]*[{;])`, "g"))].map((m) => m[1]);
-    expect(blocks, name).toEqual([":root[data-theme-image] & {"]);
+    expect([...new Set(blocks)], name).toEqual([":root[data-theme-image] & {"]);
   }
+  // Rows, messages and cards on them are at half strength, which theme.test.ts checks text on, and only over an image too.
+  const layers = css.slice(css.lastIndexOf("  .sidebar-panel {"), css.indexOf("  /* The strip across"));
+  for (const color of ["sidebar-accent", "card", "secondary", "sidebar", "background", "muted"]) expect(layers).toContain(`color-mix(in srgb, var(--${color}) 50%, transparent)`);
+  expect(layers.match(/^    \S.*\{$/gm)!.every((rule) => rule.startsWith("    :root[data-theme-image] & "))).toBe(true);
+  expect(layers).toMatch(/& \[aria-current\] \{\s*box-shadow: inset 0 0 0 1px var\(--input-border\);/);
+  // On what a thread draws straight on the page, and not on what sits on a picture.
+  for (const [file, marked] of [["Timeline.tsx", '<ConversationContent className="see-through '], ["Timeline.tsx", 'ctx.remote && "see-through"'], ["ThreadView.tsx", '<div className="see-through '], ["NewThread.tsx", '<div className="see-through '], ["Attachments.tsx", "rounded-full bg-accent shadow-sm hover:bg-accent/80"]]) expect(sources.find((s) => s.file === file)!.text, file).toContain(marked);
+  // The ring on a message jumped to is a shadow, so the bubble's edge can't be.
+  expect(layers).toMatch(/\.is-user > \[class\*="bg-secondary"\] \{\s*outline: 1px solid var\(--border\);\s*outline-offset: -1px;\s*\}/);
   // Drawn behind everything, with a solid card under what the panels don't hold.
   expect(css).toMatch(/:root\[data-theme-image\] body::before \{[^}]*z-index: -1;[^}]*background: var\(--theme-image\) center \/ cover/);
   expect(css).toMatch(/\.page-card \{\s*:root\[data-theme-image\] & \{\s*background-color: var\(--card\);/);

@@ -26,6 +26,6 @@ The built-in Light and Dark aren't adjusted. Light's own colors give interface t
 
 Choose one under **Background image** on the same page. It's shown behind the whole app as part of the theme you're using. For a built-in, Nimis makes a new theme with its colors and your image. It also makes a new one when a phone with its own theme changes the image of a theme that other devices show, so only the phone changes.
 
-Panels over the image let only as much of it through as keeps text readable, whatever the picture. Code, changes, cards, menus and dialogs stay solid, and the page with no thread open shows the image in full.
+Panels over the image let only as much of it through as keeps text readable, whatever the picture. The sidebar's rows and a thread's messages, cards and message box are see-through in the same way, and the selected row is outlined. Code, diagrams, changes, menus, dialogs and cards on other pages stay solid, and the page with no thread open shows the image in full.
 
 Choose a PNG, JPEG or WebP. Settings saves it as a still JPEG of at most 2560 pixels and 1.5 MB, so an animated one stops moving. Images are kept in Nimis's data folder and deleted once no theme uses them. A phone keeps a copy of the one it shows until it shows another theme or finds, while Nimis is open on it, that it was unpaired.
