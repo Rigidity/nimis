@@ -1850,7 +1850,7 @@ export class Backend {
         } else {
           const text = "Nimis couldn't confirm whether Codex completed /compact. Run it again if needed.";
           if (unreadable) this.pauseQueue(threadId, "Check the interrupted /compact before continuing.");
-          this.appendEvent(threadId, { kind: "error", text, closes: commands.map(m => m.uuid) });
+          this.appendEvent(threadId, { kind: "error", text, closes: commands.map(m => m.uuid), cutOff: true });
           this.lastTurnStopped.add(threadId);
         }
         unanswered = unanswered.filter(m => !commands.includes(m));
@@ -6213,8 +6213,8 @@ export class Backend {
           if ((this.runners.has(threadId) || this.handoffs.has(threadId) || this.switches.get(threadId) !== switches) && this.runners.get(threadId) !== created) return;
           let ended = false;
           // Tried again from the start if saving fails partway, but the timeline says it once.
-          const endTurn = (text: string) => {
-            if (!ended) this.endTurnWithError(threadId, text);
+          const endTurn = (text: string, cutOff = false) => {
+            if (!ended) this.endTurnWithError(threadId, text, [], cutOff);
             ended = true;
           };
           this.finishExit(threadId, created, () => {
@@ -6233,7 +6233,7 @@ export class Backend {
             // Ended mid-turn without a result (stopped for a delete that then failed, for example):
             // mark where the turn ended, so its unfinished tool calls aren't shown as live later.
             if (isBusy(current.status)) {
-              endTurn("The session ended before this turn finished.");
+              endTurn("The session ended before this turn finished.", true);
               this.pauseQueue(threadId, QUEUE_PAUSED.ended);
               this.lastTurnStopped.add(threadId);
             }
