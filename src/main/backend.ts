@@ -1103,7 +1103,7 @@ export class Backend {
   private queuePaused = new Map<string, string>();
   private pendingStops = new Set<string>();
   /** Schedules and PR checks can add messages before the host confirms this launch. */
-  private startupQueues: Set<string>;
+  private startupQueues = new Set<string>();
   /** Sets the pace while threads are resumed after a start, the one being resumed at the moment, and those the user has written to. */
   private resumePace: ResumePace | null = null;
   private resumingNow: string | null = null;
