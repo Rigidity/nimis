@@ -1211,7 +1211,7 @@ export class Backend {
   /** Build and test slots threads take turns with (see slots.ts), while Settings.buildSlots is set. */
   readonly slots = new SlotQueue(() => this.getSettings().buildSlots, () => this.now());
   /** The run each slot is for, whose end frees it. */
-  private slotRuns = new SlotRuns(() => this.now(), (threadId) => this.slots.runEnded(threadId));
+  private slotRuns = new SlotRuns(() => this.now(), (threadId, slotId) => this.slots.release(threadId, slotId));
 
   constructor(
     private store: Store,
@@ -6613,7 +6613,7 @@ export class Backend {
     if (own && (record.kind === "reply" || record.kind === "turn-end") && this.quietTurn(threadId)) record = { ...record, quiet: true };
     // Before the turn's end is reported, so a notification about it has its headline.
     const rewrite = own && record.kind === "turn-end" ? this.endTurnHeadline(threadId, record.ok) : null;
-    // First, as the thread may be done once this record is dealt with, which frees its slot too.
+    // Before the turn's or task's end is dealt with, which may free the slot without telling the agent why.
     this.slotRuns.record(threadId, record, this.tasksOf(threadId));
     if (record.kind === "turn-end") this.onTurnEnd(threadId, record, deferInterrupt);
     // After it, so the turn's usage isn't taken for overlapping the headline call (see usageInFlight).
@@ -6742,9 +6742,8 @@ export class Backend {
     if (tasks.some(([, task]) => task.subagent)) return;
     if (this.lastTurnStopped.has(threadId)) this.slots.interrupt(threadId);
     else this.slots.withdrawWaiting(threadId);
-    if (tasks.some(([id, task]) => task.active && !this.slotRuns.startedBefore(threadId, id))) return;
+    if (tasks.some(([id, task]) => task.active && !this.slotRuns.startedBefore(threadId, id)) || this.slotRuns.leftRunning(threadId)) return;
     this.slots.releaseHeld(threadId);
-    this.slotRuns.freed(threadId);
   }
 
   private tasksOf(threadId: string): ReadonlyMap<string, Task> {
@@ -6766,7 +6765,7 @@ export class Backend {
     const thread = this.mustThread(threadId);
     const interactive = thread.parentId === null || this.userMessagesInTurn(threadId).length > 0;
     const answer = await this.slots.request(threadId, { label, resource, interactive }, signal);
-    if (answer.granted) this.slotRuns.granted(threadId, this.tasksOf(threadId), thread.provider === "claude", toolUseId);
+    if (answer.granted) this.slotRuns.granted(threadId, answer.slotId, this.tasksOf(threadId), thread.provider === "claude", toolUseId);
     return answer;
   }
 

@@ -322,7 +322,7 @@ describe("a thread whose run ended", () => {
     void t.ask("b", { interactive: true });
     void t.ask("c", { interactive: true });
     const first = t.idOf("a");
-    expect(t.queue.runEnded("a")).toBe(first);
+    expect(t.queue.release("a", first)).toBe(true);
     await t.settle();
     expect(t.granted).toEqual(["a", "b"]);
     return { ...t, first };
@@ -332,9 +332,7 @@ describe("a thread whose run ended", () => {
     const t = await ended();
     expect(t.queue.wasFreed("a", t.first)).toBe(true);
     expect(t.queue.wasFreed("b", t.idOf("b"))).toBe(false);
-    expect(t.queue.runEnded("a")).toBeNull();
-    // One waiting isn't holding any.
-    expect(t.queue.runEnded("c")).toBeNull();
+    expect(t.queue.release("a", t.first)).toBe(false);
     expect(t.order()).toEqual(["c"]);
   });
 
@@ -383,11 +381,11 @@ describe("a thread whose run ended", () => {
     const t = setUp();
     for (const id of ["a", "b", "c"]) void t.ask(id, { interactive: true });
     for (let i = 0; i < 7; i++) {
-      const [{ threadId }] = t.queue.state().held;
+      const [{ threadId, slotId }] = t.queue.state().held;
       t.clock.now += 1000;
       // The run ends, and its thread asks again at once.
       const queued = t.queue.state().waiting.length;
-      t.queue.runEnded(threadId);
+      t.queue.release(threadId, slotId);
       expect(t.queue.state().waiting).toHaveLength(queued - 1);
       if (threadId !== "c") void t.ask(threadId, { interactive: true });
       await t.settle();

@@ -1872,7 +1872,7 @@ Relaunch Nimis. Stops all sessions and resumes this turn on the selected build. 
 
 ### release_slot
 
-Release a slot you won't use, or cancel a request. A slot is freed by itself when a run of 5 seconds or longer ends, unless something else you started since goes on: then release it once the run has ended. Other owners require direct user approval except in bypass mode or when the user asked (userRequested).
+Release a slot you won't use, or cancel a request. Nimis frees a slot itself when its run ends, except in the cases request_slot's answer lists. Other owners require direct user approval except in bypass mode or when the user asked (userRequested).
 
 - `slotId` — The slot's id, from request_slot or list_slots.
 - `userRequested` — When the user asked for this. Skips the approval.

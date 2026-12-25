@@ -5,7 +5,6 @@ import type { DefineTool } from "./mcp";
 import { SLOT_RUN_MS } from "./slotRuns";
 
 const slotId = z.string().trim().min(1).describe("The slot's id, from request_slot or list_slots.");
-const RUN = `${SLOT_RUN_MS / 1000} seconds`;
 const userRequested = z.boolean().optional().describe("When the user asked for this. Skips the approval.");
 
 function slotOwner(backend: Backend, threadId: string) {
@@ -17,7 +16,7 @@ function slotOwner(backend: Backend, threadId: string) {
 export function slotGrantedNote(limit: number, cores = availableParallelism()) {
   const jobs = Math.floor(cores / limit);
   const share = limit > 1 ? ` Limit the run to ${jobs > 1 ? `about ${jobs} parallel jobs` : "one job at a time"}, as other slots share this computer.` : "";
-  return `Run the command now, in one call. To run it in the background use your tool's option, not & or nohup. Nimis frees the slot when a run of ${RUN} or longer ends. Release it yourself once the run has ended if it was shorter, if the user moved it to the background, or if something else you started since, like a dev server, is still running.${share}`;
+  return `Run the command now, in one call. To run it in the background use your tool's option, not & or nohup. Nimis frees the slot when a run of ${SLOT_RUN_MS / 1000} seconds or longer ends. Release it yourself once the run has ended if it was shorter, if the user moved it to the background, or if something else you started since, like a dev server, is still running.${share}`;
 }
 
 /** Tools for taking turns at heavy builds and tests (see slots.ts). Offered only while Settings.buildSlots is set. */
@@ -41,7 +40,7 @@ export function slotTools(define: DefineTool) {
       },
     }),
     release_slot: define({
-      description: `Release a slot you won't use, or cancel a request. A slot is freed by itself when a run of ${RUN} or longer ends, unless something else you started since goes on: then release it once the run has ended. Other owners require direct user approval except in bypass mode or when the user asked (userRequested).`,
+      description: "Release a slot you won't use, or cancel a request. Nimis frees a slot itself when its run ends, except in the cases request_slot's answer lists. Other owners require direct user approval except in bypass mode or when the user asked (userRequested).",
       shape: { slotId, userRequested },
       run: async ({ backend, self, call }, args) => {
         backend.activeCaller(self);

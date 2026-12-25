@@ -457,11 +457,11 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
       return text;
     };
     before?.(s);
-    const request = async (agent = asker) => {
+    const request = async (agent?: string) => {
       const toolUseId = s.asks(agent);
       return JSON.parse((await t.tools(a).call("request_slot", { label: "npm test" }, { toolUseId })).content[0].text) as { slotId: string; note: string };
     };
-    const { slotId } = await request();
+    const { slotId } = await request(asker);
     void t.call(b, "request_slot", { label: "cargo test" }).catch(() => {});
     await pass(0);
     return { ...t, ...s, a, b, slotId, request, hooks, note };
@@ -532,6 +532,10 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     };
   }
   const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+  const agentEnds = (t: Awaited<ReturnType<typeof holding>>) => {
+    const [taskId, { toolUseId }] = [...t.backend["tasksOf"](t.a)].find(([, { subagent }]) => subagent)!;
+    t.backend["onAgentEvent"](t.a, { type: "record", event: { kind: "task", change: "ended", taskId, toolId: toolUseId, reason: "completed" } });
+  };
   const turnEnds = (t: Awaited<ReturnType<typeof holding>>) => {
     const answers = t.backend.getEvents(t.a).flatMap(({ event }) => (event.kind === "user" && event.uuid ? [event.uuid] : []));
     t.backend["onAgentEvent"](t.a, { type: "record", event: { kind: "turn-end", ok: true, durationMs: 0, turns: 1, sessionCostUsd: 0, answers } });
@@ -654,6 +658,31 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     expect(t.held()).toEqual([t.b]);
   });
 
+  it("goes on past the turn and the sub-agent that left it running", async () => {
+    const t = await holding({ before: (s) => s.agent("sub"), asker: "sub" });
+    t.command("build", "sub");
+    if (provider === "claude") t.background("build", "sub");
+    await pass(SLOT_RUN_MS);
+    agentEnds(t);
+    turnEnds(t);
+    void t.call(t.b, "request_slot", { label: "cargo test" }).catch(() => {});
+    expect(t.held()).toEqual([t.a]);
+    if (provider === "claude") t.backgroundEnds("build");
+    else t.result("build", "sub");
+    expect(t.held()).toEqual([t.b]);
+  });
+
+  it("is over once the sub-agent that asked is, if it left nothing running", async () => {
+    const t = await holding({ before: (s) => s.agent("sub"), asker: "sub" });
+    t.command("fails", "sub");
+    await pass(1000);
+    t.result("fails", "sub");
+    expect(t.held()).toEqual([t.a]);
+    agentEnds(t);
+    expect(t.held()).toEqual([t.b]);
+    expect(t.note()).toMatch(/was freed/);
+  });
+
   it("isn't over while a server started after getting the slot goes on", async () => {
     const t = await holding();
     t.command("server");
@@ -664,6 +693,9 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     expect(t.held()).toEqual([t.a]);
     expect(await t.call(t.a, "release_slot", { slotId: t.slotId })).toBe("Released.");
     expect(t.held()).toEqual([t.b]);
+    // It knows, having released it.
+    t.backgroundEnds("server");
+    expect(t.note()).toBeUndefined();
   });
 
   it.each(provider === "claude" ? ["failed", "killed", undefined] : ["completed", undefined])("is over when it ends in the background, however that's reported (%s)", async (status) => {
@@ -743,6 +775,19 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     expect(told).toEqual(provider === "codex" ? [false, true, false] : [false, false, true]);
   });
 
+  it("has the agent that asked told, even if another got a slot since", async () => {
+    const t = await holding({ before: (s) => s.agent("sub"), asker: "sub" });
+    t.command("build", "sub");
+    if (provider === "claude") t.background("build", "sub");
+    await pass(SLOT_RUN_MS);
+    if (provider === "claude") t.backgroundEnds("build");
+    else t.result("build", "sub");
+    t.backend.slots.releaseHeld(t.b);
+    await t.request(undefined);
+    // Codex's main agent, told for the sub-agent, has a new slot.
+    expect([t.note(), t.note("sub")].map(Boolean)).toEqual(provider === "codex" ? [false, false] : [false, true]);
+  });
+
   it("has the main agent told once the sub-agent that asked is done", async () => {
     const t = await holding({ before: (s) => s.agent("sub"), asker: "sub" });
     t.command("build", "sub");
@@ -750,8 +795,7 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     await pass(SLOT_RUN_MS);
     if (provider === "claude") t.backgroundEnds("build");
     else t.result("build", "sub");
-    const task = [...t.backend["tasksOf"](t.a)].find(([, { subagent }]) => subagent)![0];
-    t.backend["onAgentEvent"](t.a, { type: "record", event: { kind: "task", change: "ended", taskId: task, reason: "completed" } });
+    agentEnds(t);
     expect(t.note()).toMatch(/was freed because its run ended/);
   });
 });
@@ -768,6 +812,22 @@ describe("telling an agent about its slot", () => {
     now += SLOT_RUN_MS;
     expect(hooks.note!(undefined, { id: "another", background: false, ms: SLOT_RUN_MS })).toBeUndefined();
     expect(t.held()).toEqual([a]);
+    expect(hooks.note!(undefined, { id: "build", background: false, ms: SLOT_RUN_MS })).toMatch(/was freed because its run ended/);
+    expect(t.held()).toEqual([]);
+  });
+
+  it("frees one its thread waited for", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ buildSlots: 1 });
+    const [a, b] = [await t.thread("one"), await t.thread("two")];
+    const { slotId } = JSON.parse(await t.call(a, "request_slot", { label: "npm test" }));
+    const waiting = t.call(b, "request_slot", { label: "cargo test" });
+    await t.settle();
+    t.backend.slots.release(a, slotId);
+    await waiting;
+    feedSdk(t.backend, b, { type: "assistant", uuid: "u", session_id: "s", message: { content: [{ type: "tool_use", id: "build", name: "Bash", input: { command: "cargo test" } }] } });
+    expect(t.held()).toEqual([b]);
+    const { hooks } = t.runners[1] as unknown as { hooks: RunnerHooks };
     expect(hooks.note!(undefined, { id: "build", background: false, ms: SLOT_RUN_MS })).toMatch(/was freed because its run ended/);
     expect(t.held()).toEqual([]);
   });

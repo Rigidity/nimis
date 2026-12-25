@@ -159,12 +159,6 @@ export class SlotQueue {
     return this.drop(slotId);
   }
 
-  /** Frees the slot the thread holds, as the run it was for has ended. Its id, or null if it holds none. */
-  runEnded(threadId: string): string | null {
-    const held = [...this.held.values()].find((e) => e.threadId === threadId);
-    return held && this.release(threadId, held.id) ? held.id : null;
-  }
-
   /** Whether it's the last slot the thread gave back, itself or as its run ended. */
   wasFreed(threadId: string, slotId: string): boolean {
     return this.freed.get(threadId)?.slotId === slotId;
