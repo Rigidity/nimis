@@ -23,7 +23,6 @@ import type { ImageMediaType } from "../attachments";
 import { outputRead } from "../processOutput";
 import type { Transcript } from "../resume";
 import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type InterruptOptions, type RunnerHooks, sessionServers, sessionPrompt, TURN_BOUND_TOOLS, needsCurrentTurn, type SafetyCheck, type ToolServer, type UserOnly } from "../runner";
-import { SHELL } from "../slotRuns";
 import { settingsProposal } from "../assistantPreferences";
 import { unsupportedActionField } from "../mcp";
 import { settingsChangeRequest } from "../settingsTool";
@@ -273,10 +272,9 @@ export class ClaudeRunner implements AgentRunner {
     const addNote = {
       hooks: [async (input: HookInput) => {
         if (input.hook_event_name !== "PostToolUse" && input.hook_event_name !== "PostToolUseFailure") return {};
-        const response = input.hook_event_name === "PostToolUse" ? (input.tool_response as { backgroundTaskId?: unknown } | null) : null;
         // Claude Code may say nowhere else that a command went on in the background.
-        const command = SHELL.test(input.tool_name) ? { id: input.tool_use_id, background: !!response?.backgroundTaskId, ms: input.duration_ms } : undefined;
-        const additionalContext = hooks.note?.(input.agent_id, command);
+        const response = input.hook_event_name === "PostToolUse" ? (input.tool_response as { backgroundTaskId?: unknown } | null) : null;
+        const additionalContext = hooks.note?.(input.agent_id, { id: input.tool_use_id, background: !!response?.backgroundTaskId, ms: input.duration_ms });
         return additionalContext ? { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext } } : {};
       }],
     };

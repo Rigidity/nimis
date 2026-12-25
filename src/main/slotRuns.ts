@@ -22,16 +22,16 @@ export const SLOT_RUN_MS = 5_000;
 /** The tools that run commands, or may: another server's could be building. */
 const RUNS_COMMANDS = /^(Bash|PowerShell|Monitor)$|^mcp__(?!nimis(-browser)?__)/;
 /** Of those, the ones whose result, or Claude Code's hook, says whether the command goes on. Codex's are named Bash too. */
-export const SHELL = /^(Bash|PowerShell)$/;
+const SHELL = /^(Bash|PowerShell)$/;
 const REQUEST_SLOT = "mcp__nimis__request_slot";
 
 /** What it needs of the backend's tasks: those running, by id. */
 type Tasks = ReadonlyMap<string, { subagent: boolean; toolUseId?: string; backgrounded: boolean }>;
 
-/** A command's call that returned, as Claude Code's hook tells it. */
-export interface ReturnedCommand {
+/** A tool call that returned, as Claude Code's hook tells it. */
+export interface ReturnedCall {
   id: string;
-  /** Whether the command goes on in the background. */
+  /** Whether it ran a command that goes on in the background. */
   background: boolean;
   /** How long it ran, without any wait for approval. */
   ms?: number;
@@ -40,7 +40,7 @@ export interface ReturnedCommand {
 interface Holder {
   /** The sub-agent that asked for the slot (its own call's id), or undefined for the main agent. */
   agent: string | undefined;
-  /** Whether its session tells `returned` of each shell command that ran, as Claude Code's does. */
+  /** Whether its session is Claude Code's, which tells `returned` of each command that ran, and can be told things for a sub-agent. */
   hooked: boolean;
   /** The tasks already running when it got the slot. */
   before: ReadonlySet<string>;
@@ -57,7 +57,8 @@ export class SlotRuns {
   /** What to tell each thread's agent, or the sub-agent that asked for the slot. */
   private notes = new Map<string, { text: string; agent?: string }>();
 
-  constructor(private readonly now: () => number) {}
+  /** `free` frees the slot the thread holds, and returns its id, or null if it holds none. */
+  constructor(private readonly now: () => number, private readonly free: (threadId: string) => string | null) {}
 
   /** The thread got a slot, which the tool call `toolUseId` asked for. */
   granted(threadId: string, tasks: Tasks, hooked: boolean, toolUseId?: string): void {
@@ -70,25 +71,21 @@ export class SlotRuns {
     return !!this.holders.get(threadId)?.before.has(taskId);
   }
 
-  /**
-   * Follows the thread's commands. `tasks` are those running before the record. Returns whether the run its
-   * slot was for has now ended, with nothing its agent started since still running.
-   */
-  record(threadId: string, record: AgentRecord, tasks: Tasks): boolean {
+  /** Follows the thread's commands, and frees its slot once the run it was for has ended. `tasks` are those running before the record. */
+  record(threadId: string, record: AgentRecord, tasks: Tasks): void {
     if (record.kind === "reply" && record.agent) {
       for (const b of record.blocks) if (b.type === "tool" && b.name === REQUEST_SLOT) this.asking.set(b.id, record.agent);
     } else if (record.kind === "tool-results") for (const { toolId } of record.results) this.asking.delete(toolId);
     const holder = this.holders.get(threadId);
-    if (!holder) return false;
+    if (!holder) return;
     if (record.kind === "reply" && record.agent === holder.agent) {
       for (const b of record.blocks) if (b.type === "tool" && RUNS_COMMANDS.test(b.name)) holder.running.set(b.id, { since: this.now(), shell: SHELL.test(b.name), background: false });
     } else if (record.kind === "tool-results") {
       // A Monitor's or another server's call may go on as a task. For a shell command the tasks don't tell:
       // Codex still lists one there when its result says it ended. Claude Code's hook does (see returned).
-      const tasked = new Set([...tasks.values()].flatMap((t) => (t.backgrounded && t.toolUseId ? [t.toolUseId] : [])));
       for (const { toolId } of record.results) {
         const command = holder.running.get(toolId);
-        if (!command || (command.shell ? command.background : tasked.has(toolId))) continue;
+        if (!command || (command.shell ? command.background : [...tasks.values()].some((t) => t.backgrounded && t.toolUseId === toolId))) continue;
         // One the hook didn't tell of never ran: it was denied, say.
         this.end(holder, toolId, command.shell && holder.hooked ? 0 : undefined);
       }
@@ -96,17 +93,22 @@ export class SlotRuns {
       // Claude Code's update doesn't name the call.
       this.end(holder, record.toolId ?? tasks.get(record.taskId)?.toolUseId);
     }
-    return holder.used && !holder.running.size;
+    this.settle(threadId, holder);
   }
 
-  /** As `record`, for a command whose result is about to be recorded. */
-  returned(threadId: string, { id, background, ms }: ReturnedCommand): boolean {
+  /** As `record`, for a call whose result is about to be recorded. */
+  returned(threadId: string, { id, background, ms }: ReturnedCall): void {
     const holder = this.holders.get(threadId);
     const command = holder?.running.get(id);
-    if (!holder || !command) return false;
+    if (!holder || !command?.shell) return;
     if (background) command.background = true;
     else this.end(holder, id, ms);
-    return holder.used && !holder.running.size;
+    this.settle(threadId, holder);
+  }
+
+  /** Frees the slot if a command long enough has ended, with nothing its agent started since still running. */
+  private settle(threadId: string, holder: Holder): void {
+    if (holder.used && !holder.running.size) this.freed(threadId, this.free(threadId) ?? undefined);
   }
 
   /** The command's call was approved or denied, so it starts only now, if at all. */
@@ -124,10 +126,10 @@ export class SlotRuns {
 
   /** The thread no longer holds its slot. With `slotId`, its run ended, which its agent is to be told. */
   freed(threadId: string, slotId?: string): void {
-    const agent = this.holders.get(threadId)?.agent;
+    const holder = this.holders.get(threadId);
     this.holders.delete(threadId);
     // Codex can't be told anything for a sub-agent, so its main agent is.
-    if (slotId) this.notes.set(threadId, { text: `${NIMIS_NOTE} ${slotFreedNote(slotId)}`, agent: agent?.startsWith("codex-agent:") ? undefined : agent });
+    if (slotId) this.notes.set(threadId, { text: `${NIMIS_NOTE} ${slotFreedNote(slotId)}`, agent: holder?.hooked ? holder.agent : undefined });
   }
 
   /**

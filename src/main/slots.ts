@@ -103,8 +103,8 @@ export interface SlotState {
 export class SlotQueue {
   private held = new Map<string, Held>();
   private waiting: Waiter[] = [];
-  /** Each thread's last slot given back, and whether that lets it go ahead of the line. */
-  private freed = new Map<string, { slotId: string; at: number; returns: boolean }>();
+  /** Each thread's last slot given back, and until when it may ask again to go ahead of the line. */
+  private freed = new Map<string, { slotId: string; returnBy: number }>();
 
   /** `limit` is read each time: the user can change it while requests wait. Null turns slots off. */
   constructor(private readonly limit: () => number | null, private readonly now: () => number = Date.now) {}
@@ -155,7 +155,7 @@ export class SlotQueue {
     const held = this.held.get(slotId);
     const entry = held ?? this.waiting.find((w) => w.id === slotId);
     if (!entry || entry.threadId !== threadId) return false;
-    if (held) this.freed.set(threadId, { slotId, at: this.now(), returns: !held.returned });
+    if (held) this.freed.set(threadId, { slotId, returnBy: held.returned ? 0 : this.now() + SLOT_RETURN_MS });
     return this.drop(slotId);
   }
 
@@ -176,8 +176,7 @@ export class SlotQueue {
    * for each slot it gets in its ordinary turn, so threads can't pass slots between them ahead of the rest.
    */
   private mayReturn(threadId: string): boolean {
-    const freed = this.freed.get(threadId);
-    return !!freed?.returns && this.now() - freed.at <= SLOT_RETURN_MS;
+    return this.now() <= (this.freed.get(threadId)?.returnBy ?? 0);
   }
 
   /** Frees everything the thread holds or waits for: its session ended. */
@@ -276,7 +275,7 @@ export class SlotQueue {
       const { answer, brief: _brief, requestedAt: _requested, prioritizedAt: _prioritized, returning, ...entry } = w;
       this.held.set(w.id, { ...entry, grantedAt: this.now(), returned: returning });
       const freed = this.freed.get(w.threadId);
-      if (freed) freed.returns = false;
+      if (freed) freed.returnBy = 0;
       if (w.resource) busy.set(w.resource, w.threadId);
       answer(true);
     }

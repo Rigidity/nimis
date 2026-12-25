@@ -110,16 +110,16 @@ it("adds what nimis has to tell the agent to its next tool result, failed or not
     note.mockReturnValueOnce(undefined);
     expect(await after({ hook_event_name, tool_name: "Bash" })).toEqual({});
   }
-  // Which command ended, unless it goes on in the background or the call may have run none.
+  // Which call returned, how long it took, and whether its command goes on in the background.
   const [{ hooks: [after] }] = hooks.PostToolUse;
   note.mockClear();
   const call = { hook_event_name: "PostToolUse", tool_use_id: "call" };
   await after({ ...call, tool_name: "Bash", tool_response: { stdout: "" }, duration_ms: 6000 });
   await after({ ...call, tool_name: "Bash", tool_response: { stdout: "", backgroundTaskId: "b1" } });
   await after({ ...call, tool_name: "Monitor", tool_response: {} });
-  await hooks.PostToolUseFailure[0].hooks[0]({ ...call, hook_event_name: "PostToolUseFailure", tool_name: "Bash", error: "Exit code 1" });
+  await hooks.PostToolUseFailure[0].hooks[0]({ ...call, hook_event_name: "PostToolUseFailure", tool_name: "Bash", error: "Exit code 1", duration_ms: 7000 });
   const ended = (more: object) => [undefined, { id: "call", background: false, ...more }];
-  expect(note.mock.calls).toEqual([ended({ ms: 6000 }), ended({ background: true }), [undefined, undefined], ended({})]);
+  expect(note.mock.calls).toEqual([ended({ ms: 6000 }), ended({ background: true }), ended({}), ended({ ms: 7000 })]);
 });
 
 describe("whether an idle Claude Code session can be closed", () => {

@@ -7,7 +7,7 @@ import { makeProject, waitFor } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
 import { nimisMcp, type NimisToolName } from "./mcp";
 import { slotGrantedNote } from "./mcpSlots";
-import { type ReturnedCommand, SLOT_RUN_MS } from "./slotRuns";
+import { type ReturnedCall, SLOT_RUN_MS } from "./slotRuns";
 import { SLOT_WAIT_MS } from "./slots";
 
 async function setUp(backend: BackendOptions = {}) {
@@ -468,7 +468,7 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
   }
 
   /** What `threadId`'s session reports, through its provider's own conversion. */
-  function session(backend: unknown, threadId: string, returned: (command: ReturnedCommand, agent?: string) => void) {
+  function session(backend: unknown, threadId: string, returned: (command: ReturnedCall, agent?: string) => void) {
     const emit = (events: AgentEvent[]) => {
       for (const event of events) (backend as { onAgentEvent(id: string, event: AgentEvent): void }).onAgentEvent(threadId, event);
     };
@@ -532,6 +532,10 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     };
   }
   const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+  const turnEnds = (t: Awaited<ReturnType<typeof holding>>) => {
+    const answers = t.backend.getEvents(t.a).flatMap(({ event }) => (event.kind === "user" && event.uuid ? [event.uuid] : []));
+    t.backend["onAgentEvent"](t.a, { type: "record", event: { kind: "turn-end", ok: true, durationMs: 0, turns: 1, sessionCostUsd: 0, answers } });
+  };
 
   it("frees it when it ends, however long it took, and not before", async () => {
     const t = await holding();
@@ -583,8 +587,7 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     t.command("build");
     t.background("build");
     await pass(60_000);
-    const answers = t.backend.getEvents(t.a).flatMap(({ event }) => (event.kind === "user" && event.uuid ? [event.uuid] : []));
-    t.backend["onAgentEvent"](t.a, { type: "record", event: { kind: "turn-end", ok: true, durationMs: 0, turns: 1, sessionCostUsd: 0, answers } });
+    turnEnds(t);
     expect(t.statusOf(t.a)).toBe("idle");
     void t.call(t.b, "request_slot", { label: "cargo test" }).catch(() => {});
     expect(t.held()).toEqual([t.a]);
@@ -639,6 +642,18 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     expect(t.held()).toEqual([t.a]);
   });
 
+  it("goes on past the turn when it's a background sub-agent's", async () => {
+    const t = await holding({ before: (s) => s.agent("sub"), asker: "sub" });
+    t.command("build", "sub");
+    await pass(60_000);
+    turnEnds(t);
+    expect(t.statusOf(t.a)).toBe("idle");
+    void t.call(t.b, "request_slot", { label: "cargo test" }).catch(() => {});
+    expect(t.held()).toEqual([t.a]);
+    t.result("build", "sub");
+    expect(t.held()).toEqual([t.b]);
+  });
+
   it("isn't over while a server started after getting the slot goes on", async () => {
     const t = await holding();
     t.command("server");
@@ -651,7 +666,7 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     expect(t.held()).toEqual([t.b]);
   });
 
-  it.each(["failed", "killed", undefined])("is over when it ends in the background, however that's reported (%s)", async (status) => {
+  it.each(provider === "claude" ? ["failed", "killed", undefined] : ["completed", undefined])("is over when it ends in the background, however that's reported (%s)", async (status) => {
     const t = await holding();
     t.command("build");
     t.background("build");
@@ -670,21 +685,6 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
       record({ kind: "tool-results", results: [{ toolId: name, text: "", isError: false }] });
       expect([name, t.held()[0] === t.a]).toEqual([name, holds]);
     }
-  });
-
-  it.each(["Monitor", "mcp__xcode__build"])("goes on as a task after its call returned (%s)", async (name) => {
-    const t = await holding();
-    const record = (event: Extract<AgentEvent, { type: "record" }>["event"]) => t.backend["onAgentEvent"](t.a, { type: "record", event });
-    record({ kind: "reply", blocks: [{ type: "tool", id: "call", name, input: {} }] });
-    const type = name === "Monitor" ? "command" : undefined;
-    record({ kind: "task", change: "started", type, taskId: "task", toolId: "call", background: true, ambient: false, description: name });
-    record({ kind: "tool-results", results: [{ toolId: "call", text: "", isError: false }] });
-    t.command("other");
-    await pass(SLOT_RUN_MS);
-    t.result("other");
-    expect(t.held()).toEqual([t.a]);
-    record({ kind: "task", change: "ended", type, taskId: "task", toolId: "call", reason: "completed" });
-    expect(t.held()).toEqual([t.b]);
   });
 
   it("is over when the turn is stopped", async () => {
@@ -814,11 +814,49 @@ describe("telling an agent about its slot", () => {
       expect(hooks.note!(undefined, { id: "toolu_build", background: true, ms: SLOT_RUN_MS * 2 })).toBeUndefined();
       feedSdk(t.backend, a, { type: "user", uuid: "r", session_id: "s", message: { content: [{ type: "tool_result", tool_use_id: "toolu_build", content: "" }] } });
       expect(t.held()).toEqual([a]);
-      if (reported) {
-        t.taskEnded(0, "build");
-        expect(t.held()).toEqual([]);
-      }
+      if (reported) t.taskEnded(0, "build");
+      else t.turnEnds(a);
+      expect(t.held()).toEqual([]);
     }
+  });
+
+  it.each(["Monitor", "mcp__xcode__build"])("keeps the slot while a call that returned goes on as a task (%s)", async (name) => {
+    let now = Date.now();
+    const t = await setUp({ now: () => now });
+    await t.backend.updateSettings({ buildSlots: 1 });
+    const a = await t.thread("one");
+    const { hooks } = t.runners[0] as unknown as { hooks: RunnerHooks };
+    await t.call(a, "request_slot", { label: "npm test" });
+    const use = (id: string, tool: string) => feedSdk(t.backend, a, { type: "assistant", uuid: id, session_id: "s", message: { content: [{ type: "tool_use", id, name: tool, input: {} }] } });
+    const result = (id: string, ms: number) => {
+      hooks.note!(undefined, { id, background: false, ms });
+      feedSdk(t.backend, a, { type: "user", uuid: `${id}-r`, session_id: "s", message: { content: [{ type: "tool_result", tool_use_id: id, content: "" }] } });
+    };
+    use("toolu_watch", name);
+    t.taskStarted(0, "watch");
+    result("toolu_watch", 10);
+    use("toolu_other", "PowerShell");
+    now += SLOT_RUN_MS;
+    result("toolu_other", SLOT_RUN_MS);
+    expect(t.held()).toEqual([a]);
+    t.taskEnded(0, "watch");
+    expect(t.held()).toEqual([]);
+  });
+
+  it("frees it after a run Claude Code calls a task from a few seconds in", async () => {
+    let now = Date.now();
+    const t = await setUp({ now: () => now });
+    await t.backend.updateSettings({ buildSlots: 1 });
+    const a = await t.thread("one");
+    const { hooks } = t.runners[0] as unknown as { hooks: RunnerHooks };
+    await t.call(a, "request_slot", { label: "npm test" });
+    feedSdk(t.backend, a, { type: "assistant", uuid: "u", session_id: "s", message: { content: [{ type: "tool_use", id: "toolu_build", name: "Bash", input: { command: "npm test" } }] } });
+    now += SLOT_RUN_MS * 2;
+    t.taskStarted(0, "build", { is_backgrounded: false });
+    expect(t.held()).toEqual([a]);
+    t.taskEnded(0, "build");
+    expect(t.held()).toEqual([]);
+    expect(hooks.note!(undefined, { id: "toolu_build", background: false, ms: SLOT_RUN_MS * 2 })).toMatch(/was freed because its run ended/);
   });
 
   it("gives each slot its share of the cores, when there's more than one", () => {

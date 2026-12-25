@@ -449,7 +449,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 [`src/main/mcpSlots.ts`](src/main/mcpSlots.ts)
 
-> Run the command now, in one call. To run it in the background use your tool's option, not & or nohup. Nimis frees the slot when the run ends. Once it has, release the slot yourself if the run took less than 5 seconds, the user moved it to the background, or something else you started since, like a dev server, goes on. Limit it to about 4 parallel jobs, as other slots share this computer.
+> Run the command now, in one call. To run it in the background use your tool's option, not & or nohup. Nimis frees the slot when a run of 5 seconds or longer ends. Release it yourself once the run has ended if it was shorter, if the user moved it to the background, or if something else you started since, like a dev server, is still running. Limit the run to about 4 parallel jobs, as other slots share this computer.
 
 ### Build slot freed
 
@@ -1893,7 +1893,7 @@ Set a fixed title or clear it for automatic naming, on this or a paired desktop.
 
 ### request_slot
 
-Get a slot before each heavy command, including builds and tests. One slot covers one run, which may chain commands, and is freed when that ends. Request another for the next. Write the code first and ask only when you have a command to run. Wait for the answer before running it. If none is free soon you keep your place: do other work, then ask again. Ask again within 10 minutes of giving one back to go ahead of the line once. Turn end frees it unless subsequent background work continues.
+Get a slot before each heavy command, including builds and tests. One slot covers one run, which may chain commands, and is freed when that ends. Request another for the next. Write the code first and ask only when you have a command to run. Wait for the answer before running it. If none is free soon you keep your place: do other work, then ask again. If you ask again within 10 minutes of your run ending or releasing the slot, you go ahead of the line, once. Turn end frees it unless subsequent background work continues.
 
 - `label` — What you'll run, like "npm test" or "cargo build --release".
 - `resource` — Something only one holder may use at a time, like "ios-simulator" or "port 5173". Others needing it wait even if slots are free.

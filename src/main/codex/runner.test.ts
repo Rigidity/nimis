@@ -2046,6 +2046,10 @@ describe("a Codex thread in the backend", () => {
     await tick();
     expect(note).toHaveBeenCalledTimes(3);
     expect(server.count("thread/inject_items")).toBe(1);
+    // A task's news may be a background command's end.
+    server.notify("item/started", { threadId, item: { type: "subAgentActivity", id: "s1", kind: "started", agentThreadId: "sub", agentPath: "reviewer" } });
+    await tick();
+    expect(note.mock.calls.length).toBeGreaterThan(3);
     expect(server.count("turn/steer")).toBe(0);
     await runner.stop();
   });

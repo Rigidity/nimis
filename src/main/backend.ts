@@ -1211,7 +1211,7 @@ export class Backend {
   /** Build and test slots threads take turns with (see slots.ts), while Settings.buildSlots is set. */
   readonly slots = new SlotQueue(() => this.getSettings().buildSlots, () => this.now());
   /** The run each slot is for, whose end frees it. */
-  private slotRuns = new SlotRuns(() => this.now());
+  private slotRuns = new SlotRuns(() => this.now(), (threadId) => this.slots.runEnded(threadId));
 
   constructor(
     private store: Store,
@@ -6171,8 +6171,8 @@ export class Backend {
           if (this.switches.get(threadId) === switches && (!thread.assistant || this.runners.get(threadId) === created)) this.onAgentEvent(threadId, event);
         },
         nimis: nimisMcp(this, threadId),
-        note: (agentId, command) => {
-          if (command && this.slotRuns.returned(threadId, command)) this.slotRunEnded(threadId);
+        note: (agentId, returned) => {
+          if (returned) this.slotRuns.returned(threadId, returned);
           return this.slotRuns.takeNote(threadId, this.tasksOf(threadId), agentId);
         },
         lookupModel: thread.assistant ? this.lookupModel() : undefined,
@@ -6614,7 +6614,7 @@ export class Backend {
     // Before the turn's end is reported, so a notification about it has its headline.
     const rewrite = own && record.kind === "turn-end" ? this.endTurnHeadline(threadId, record.ok) : null;
     // First, as the thread may be done once this record is dealt with, which frees its slot too.
-    if (this.slotRuns.record(threadId, record, this.tasksOf(threadId))) this.slotRunEnded(threadId);
+    this.slotRuns.record(threadId, record, this.tasksOf(threadId));
     if (record.kind === "turn-end") this.onTurnEnd(threadId, record, deferInterrupt);
     // After it, so the turn's usage isn't taken for overlapping the headline call (see usageInFlight).
     if (rewrite) this.writeModelHeadline(threadId, rewrite.seq, rewrite.text);
@@ -6737,23 +6737,18 @@ export class Backend {
    */
   private freeSlotsIfDone(threadId: string): void {
     if (!this.slotKeptAfterTurn(threadId)) return;
-    const active = [...(this.tasks.get(threadId) ?? [])].filter(([, task]) => task.active);
-    if (active.some(([, task]) => task.subagent)) return;
+    const tasks = [...this.tasksOf(threadId)];
+    // Codex's sub-agents don't count as activity (see agentsWorking).
+    if (tasks.some(([, task]) => task.subagent)) return;
     if (this.lastTurnStopped.has(threadId)) this.slots.interrupt(threadId);
     else this.slots.withdrawWaiting(threadId);
-    if (active.some(([id]) => !this.slotRuns.startedBefore(threadId, id))) return;
+    if (tasks.some(([id, task]) => task.active && !this.slotRuns.startedBefore(threadId, id))) return;
     this.slots.releaseHeld(threadId);
     this.slotRuns.freed(threadId);
   }
 
   private tasksOf(threadId: string): ReadonlyMap<string, Task> {
     return this.tasks.get(threadId) ?? new Map();
-  }
-
-  /** The run the thread's slot was for has ended, so it's freed, and the agent told (see RunnerHooks.note). */
-  private slotRunEnded(threadId: string): void {
-    const slotId = this.slots.runEnded(threadId);
-    this.slotRuns.freed(threadId, slotId ?? undefined);
   }
 
   /** Whether the thread isn't working (no turn running or awaiting approval), so a slot it holds outlasts its turn. */
