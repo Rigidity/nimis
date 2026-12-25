@@ -4496,8 +4496,8 @@ export class Backend {
         const thread = this.store.getThread(id);
         const usage = this.usage[provider];
         let shares: Record<string, number> | null = null;
-        if (usage && onPlan && cost !== null) shares = this.countCost(provider, usage, cost);
-        if (cost !== null && thread) this.store.insertTurnUsage({ threadId: id, projectId: thread.projectId, threadTitle: thread.title, provider, model, at: Date.now(), startedAt, costUsd: cost, shares });
+        if (usage && onPlan) shares = this.countCost(provider, usage, cost);
+        if (thread) this.store.insertTurnUsage({ threadId: id, projectId: thread.projectId, threadTitle: thread.title, provider, model, at: Date.now(), startedAt, costUsd: cost, shares });
       },
     };
   }

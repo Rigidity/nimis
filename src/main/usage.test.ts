@@ -166,7 +166,7 @@ describe("calibrate and estimateShares", () => {
       const turns = Array.from({ length: 900 }, (_, i) => {
         const lane = i % lanes;
         const start = Math.floor(i / lanes) * 12 + (lane * 12) / lanes;
-        return { start, end: start + 5 + ((i * 7) % 7), cost: dollars * (0.4 + ((i * 5) % 7) / 5) };
+        return { start, end: start + 9 + ((i * 3) % 7), cost: dollars * (0.4 + ((i * 5) % 7) / 5) };
       }).sort((a, b) => a.end - b.end);
       const usedAt = (t: number) => turns.reduce((sum, x) => sum + x.cost * Math.min(1, Math.max(0, (t - x.start) / (x.end - x.start))), 0) / 100;
       let c: ReturnType<typeof calibrate> = {};
@@ -198,13 +198,16 @@ describe("calibrate and estimateShares", () => {
     expect(estimateShares(c, 1).five_hour).toBeCloseTo(0.4);
   });
 
-  it("keeps what it learned, and takes no sample, at a reset or a rise that cost nothing", () => {
+  it("takes no sample at a reset, or at a rise until something was spent", () => {
     let c = calibrate({}, report(0.1), 0);
     c = calibrate(c, report(0.15), 0.1);
     c = calibrate(c, report(0.22), 0.2);
     const { samples, sampleCosts } = c.five_hour;
     expect(sampleCosts).toEqual([0.1, 0.2]);
-    expect(calibrate(c, report(0.3), 0).five_hour).toEqual({ anchor: 0.3, resetsAt: 1_000_000, cost: 0, samples, sampleCosts });
+    // A result that cost nothing, while the turn behind the rise is still running.
+    const waiting = calibrate(c, report(0.3), 0);
+    expect(waiting.five_hour).toEqual({ anchor: 0.22, resetsAt: 1_000_000, cost: 0, samples, sampleCosts });
+    expect(calibrate(waiting, report(0.32), 0.2).five_hour).toMatchObject({ anchor: 0.32, cost: 0, sampleCosts: [0.1, 0.2, 0.2], samples: [...samples, expect.closeTo(0.5)] });
     expect(calibrate(c, report(0), 0.5).five_hour).toEqual({ anchor: 0, resetsAt: 1_000_000, cost: 0, samples, sampleCosts });
   });
 

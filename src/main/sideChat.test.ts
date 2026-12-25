@@ -481,9 +481,9 @@ describe("side chats", () => {
     expect(t.store.listTurnUsage(0).findLast((u) => u.threadId === id)).toMatchObject({ costUsd: 0.1, shares: { seven_day: expect.closeTo(0.05) } });
     // What a stopped one spent is never known, so it leaves the count as it was.
     const before = count();
-    void t.side.stop(other);
+    const stopped = t.side.stop(other);
     t.asks[1]!.exit();
-    await waitFor(() => t.last(other)?.status !== "running", "the stop");
+    await stopped;
     expect(count()).toEqual(before);
   });
 

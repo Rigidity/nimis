@@ -137,7 +137,7 @@ export interface WindowCalibration {
   samples: number[];
   /**
    * What was spent over each of `samples`, kept beside them so older versions can still read this.
-   * Missing after one of those takes a sample; each is then taken to be over SAMPLE_SPAN.
+   * Missing when an older version saved the samples; each is then taken to be over SAMPLE_SPAN.
    */
   sampleCosts?: number[];
 }
@@ -154,13 +154,15 @@ const SAMPLE_SPAN = 0.03;
 const MAX_SAMPLES = 10;
 /** Samples needed before estimating; fewer give too much weight to usage from outside nimis. */
 const MIN_SAMPLES = 2;
+
 /** What each of a window's samples cost. */
 const sampleCosts = (c: WindowCalibration | undefined): number[] => c?.sampleCosts ?? (c?.samples ?? []).map((perDollar) => SAMPLE_SPAN / perDollar);
 
 /**
  * Counts what a finished turn cost against every window in the latest usage report. Once a window
  * has risen by SAMPLE_SPAN since the anchor, its rise per dollar becomes a sample, and counting
- * starts again from there. A window that reset or fell starts again too, without one.
+ * starts again from there. A window that reset or fell starts again too, without one. A rise with
+ * nothing spent yet belongs to turns still running, so it waits for their cost.
  *
  * Usage rises as a turn's requests are made, but its cost only arrives with its result, so a turn
  * running across either end of a count is only partly in its rise. Those at the start and those at the
@@ -183,8 +185,7 @@ export function calibrate(previous: Calibration, usage: PlanUsage, cost: number)
     }
     const spent = c.cost + cost;
     const rise = w.utilization - c.anchor;
-    if (rise < SAMPLE_SPAN - 1e-9) next[w.id] = { ...c, resetsAt: w.resetsAt, cost: spent };
-    else if (spent <= 0) next[w.id] = { ...fromHere, ...kept };
+    if (rise < SAMPLE_SPAN - 1e-9 || spent <= 0) next[w.id] = { ...c, resetsAt: w.resetsAt, cost: spent };
     else {
       next[w.id] = {
         ...fromHere,

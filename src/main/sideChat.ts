@@ -45,8 +45,8 @@ export interface SideChatHost {
   emit(event: BackendEvent): void;
   /** Usage a copy reported while it ran. `thread` here and in spent is as it was when asked. */
   usage(thread: Thread, event: Extract<AgentEvent, { type: "plan-usage" | "codex-tokens" }>): void;
-  /** An answer ended, or was stopped. `cost` is what it cost if that's known, `onPlan` whether it reported plan usage. */
-  spent(thread: Thread, cost: number | null, onPlan: boolean, startedAt: number): void;
+  /** An answer ended, having cost `cost`: not called when that isn't known. `onPlan` is whether it reported plan usage. */
+  spent(thread: Thread, cost: number, onPlan: boolean, startedAt: number): void;
 }
 
 interface Running {
@@ -217,7 +217,7 @@ export class SideChats {
     }
     clearTimeout(timer);
     this.running.delete(running);
-    this.host.spent(thread, finished ? cost : null, onPlan, startedAt);
+    if (cost !== null) this.host.spent(thread, cost, onPlan, startedAt);
     // Stopping it has already said how it ended.
     if (abort.signal.aborted) return;
     Object.assign(exchange, { status: failure ? "failed" : "done", activity: undefined, error: failure });

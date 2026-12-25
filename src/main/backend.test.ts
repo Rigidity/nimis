@@ -2282,6 +2282,16 @@ describe("plan usage", () => {
       expect(calibrationOf(t).five_hour.cost - before).toBeCloseTo(0.01);
     });
 
+    it("leave the count as it was when they fail", async () => {
+      const t = await titledOnPlan();
+      t.backend.sendMessage(t.first.id, "quiet notitle");
+      await waitFor(() => t.results(t.first.id).length === 2, "the quiet turn");
+      await t.named(t.first.id);
+      const before = calibrationOf(t);
+      await expect(t.backend.regenerateTitle(t.first.id)).rejects.toThrow("fake title model failed");
+      expect(calibrationOf(t)).toEqual(before);
+    });
+
     describe("for headlines", () => {
       /** On a plan, with the assistant's headlines written by a model whose calls cost $1, and no titles. */
       async function headlinesOnPlan() {
@@ -2301,6 +2311,19 @@ describe("plan usage", () => {
         t.backend.sendMessage(t.assistant, "quiet please");
         await waitFor(() => t.titler.headlineRequests.length === 2 && t.thread(t.assistant)?.headline?.text === "Model: You said: quiet please", "the second headline");
         expect(calibrationOf(t).five_hour.cost - before).toBeCloseTo(1.01);
+        // One that fails leaves only what its turn cost.
+        t.backend.sendMessage(t.assistant, "quiet noheadline");
+        await waitFor(() => t.titler.headlineRequests.length === 3 && !t.backend["headlineCalls"].size && t.statusOf(t.assistant) === "idle", "the failed headline");
+        expect(calibrationOf(t).five_hour.cost - before).toBeCloseTo(1.02);
+      });
+
+      it("count a spoken brief's cost too", async () => {
+        const t = await headlinesOnPlan();
+        t.backend.sendMessage(t.assistant, "quiet long");
+        await waitFor(() => t.titler.headlineRequests.length === 2 && !t.backend["headlineCalls"].size && t.statusOf(t.assistant) === "idle", "the long reply");
+        const before = calibrationOf(t).five_hour.cost;
+        expect(await t.backend.spokenBrief(t.assistant, t.thread(t.assistant)!.headline!.seq)).not.toBeNull();
+        expect(calibrationOf(t).five_hour.cost - before).toBeCloseTo(1);
       });
     });
 

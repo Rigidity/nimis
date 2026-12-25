@@ -5,13 +5,14 @@ import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import { commit, isAlive, makeBackend, makeClone, sh, tempDir, waitFor, waitForPid } from "../test/helpers";
 import { branchState, commitAll, parseCommitPrReply } from "./commitPr";
+import type { Calibration } from "./usage";
 
 /** A backend whose project is a clone of a local bare `origin`, with a fake GitHub and a fake utility model. */
 async function setup(prompt = "add a greeting", workspace: "worktree" | "local" = "worktree") {
   const dir = tempDir();
   const repo = makeClone(dir);
   const github = new FakeGitHub();
-  const titler = new FakeTitler({ timeScale: 0.02, costUsd: 0, headlines: true });
+  const titler = new FakeTitler({ timeScale: 0.02, costUsd: 0.5, headlines: true });
   const t = await makeBackend(dir, { github, titler });
   const project = await t.backend.addProject(repo.clone);
   const thread = await t.backend.createThread({ projectId: project.id, prompt, workspace });
@@ -42,7 +43,11 @@ describe("Commit & PR", () => {
     mkdirSync(join(t.cwd, ".github"));
     writeFileSync(join(t.cwd, ".github", "pull_request_template.md"), "## Testing\n");
 
+    await waitFor(() => !t.backend.titlingThreads().length, "naming to finish");
+    const counted = () => t.store.getValue<Calibration>("planUsageCalibration")!.five_hour.cost;
+    const before = counted();
     const draft = await t.backend.draftCommitPr(t.id);
+    expect(counted() - before).toBeCloseTo(0.5);
     expect(draft).toMatchObject({ branch: t.branch, base: "main", uncommitted: 2, unpushed: 0, pr: null, note: null });
     expect(draft.commitMessage).toBe("Add a greeting");
     expect(draft.body).toContain("## Testing");
