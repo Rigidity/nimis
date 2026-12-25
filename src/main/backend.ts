@@ -250,7 +250,10 @@ interface QueuePauses {
   stopping: string[];
   /** Missing from versions whose pauses never lifted (see lifts). */
   failuresLift?: true;
-  /** The thread whose agent paused the queue, by the queue's thread. Older versions drop it, leaving the pause to the user. */
+  /**
+   * The thread whose agent paused the queue, by the queue's thread ("peer" for a linked desktop's own stop, which
+   * no agent can resume). Older versions drop it, leaving the pause to the user.
+   */
   agents?: Record<string, string>;
 }
 /**
@@ -1358,16 +1361,13 @@ export class Backend {
         if (stopped) reason = QUEUE_PAUSED.stopped;
       }
       // As in pauseQueue, this replaces a reason that lifts.
-      if ((!reason || lifts(reason)) && isBusy(thread.status)) {
-        if (!resumeOnLaunch) reason = QUEUE_PAUSED.disabled;
-        else if (resumedBefore.has(id)) reason = QUEUE_PAUSED.repeated;
-      }
+      const notResumed = !isBusy(thread.status) ? undefined : !resumeOnLaunch ? QUEUE_PAUSED.disabled : resumedBefore.has(id) ? QUEUE_PAUSED.repeated : undefined;
+      if (notResumed && (!reason || lifts(reason))) reason = notResumed;
       if (reason) this.queuePaused.set(id, reason);
       else this.restorePrQueue(id);
-      // Still the agent's to resume, unless the quit gave the queue another reason to wait: the first one shown stands.
+      // An agent's pause stays its own, unless the turn isn't resumed either, which waits for the user.
       const agent = pauses?.agents?.[id];
-      if (agent && reason === QUEUE_PAUSED.stopped && !retired.has(id) && thread.settledAt === null && thread.status !== "error"
-        && !(isBusy(thread.status) && (!resumeOnLaunch || resumedBefore.has(id)))) this.queuePausedBy.set(id, agent);
+      if (agent && !notResumed) this.queuePausedBy.set(id, agent);
     }
     // Background tasks that were running when nimis quit, which ended with their sessions.
     const lost = store.getValue<Record<string, RecordedTasks>>(BACKGROUND_TASKS_KEY) ?? {};
@@ -4571,9 +4571,10 @@ export class Backend {
         const seed = providerSeed(old.provider, target.provider, workState(old, changes, commits.map(c => c.title)), recent, earlier);
         this.publishEvent(this.store.switchProvider(threadId, target, seed, this.undeliveredNote(threadId)));
       }
-      // The old provider's limit or failure no longer explains it, and the user decides when these go to the new one.
+      // The old provider's limit or failure no longer explains it, and the user decides when these go to the new one,
+      // not an agent that had paused it.
       const paused = this.queuePaused.get(threadId);
-      if (paused === usagePaused(old.provider) || lifts(paused)) this.repauseQueue(threadId, movedPause(target.provider));
+      if (paused === usagePaused(old.provider) || lifts(paused) || this.queuePausedBy.has(threadId)) this.repauseQueue(threadId, movedPause(target.provider));
       this.update(threadId, { status: "idle", error: null });
     });
   }
@@ -5661,9 +5662,9 @@ export class Backend {
   /**
    * Revokes the control these sender threads hold over messages they queued here, as restarting their
    * Mac would if they were local. The messages keep their attribution for delivery, since they were
-   * sent before the restart. Their pauses stay theirs to resume, unless their Mac was `unlinked`.
+   * sent before the restart. Their pauses stay theirs to resume (see revokePairedPauses).
    */
-  revokeAgentControl(senders: ReadonlySet<string>, unlinked = false): void {
+  revokeAgentControl(senders: ReadonlySet<string>): void {
     const touched = new Set<string>();
     for (const [id, author] of this.queueAuthors) {
       if (author === WATCH_AUTHOR || !senders.has(author.sender) || author.revoked) continue;
@@ -5671,16 +5672,15 @@ export class Backend {
       const threadId = this.store.getQueued(id)?.threadId;
       if (threadId) touched.add(threadId);
     }
-    if (unlinked) {
-      // A saved pause doesn't say which Mac its sender is on, so every paired sender's goes.
-      for (const [threadId, by] of this.queuePausedBy) {
-        if (this.ownsThread(by)) continue;
-        this.queuePausedBy.delete(threadId);
-        touched.add(threadId);
-      }
-      this.saveQueuePauses();
-    }
     for (const threadId of touched) this.emitQueue(threadId);
+  }
+
+  /** Leaves pauses by agents on paired Macs to the user once one is unlinked: all of them, since a saved pause doesn't say which Mac its agent is on. */
+  revokePairedPauses(): void {
+    const paired = [...this.queuePausedBy].flatMap(([threadId, by]) => (this.ownsThread(by) ? [] : [threadId]));
+    for (const threadId of paired) this.queuePausedBy.delete(threadId);
+    if (paired.length) this.saveQueuePauses();
+    for (const threadId of paired) this.emitQueue(threadId);
   }
 
   resumeAgentQueue(self: string, threadId: string, revision: string, userRequested = false, paired?: PermissionMode) {

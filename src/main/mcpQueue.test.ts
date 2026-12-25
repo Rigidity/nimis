@@ -1052,11 +1052,19 @@ it("gives an agent no say over a Stop by the user that was still landing", async
   const { revision } = await t.call("get_queue", {});
   expect((await t.tools.call("resume_queue", { threadId, revision })).content[0].text).toMatch(/did not create this pause/);
   expect(t.queue().paused).toBe("You stopped the turn.");
+  // Only that Stop: the agent's next interrupt is its own to undo.
+  backend.resumeQueue(threadId);
+  await waitFor(() => t.statusOf(threadId) === "running", "resumed by the user");
+  await t.send("later");
+  await t.tools.call("interrupt_thread", { threadId });
+  feedSdk(backend, threadId, { type: "result", subtype: "error_during_execution", is_error: true });
+  await waitFor(() => t.statusOf(threadId) === "idle", "stopped again");
+  expect(await t.call("resume_queue", { revision: (await t.call("get_queue", {})).revision })).toMatchObject({ paused: false });
   backend.shutdown();
 });
 
 it.each([
-  "the user's Stop", "a late Stop by the user", "a pause for another reason", "a failed turn", "resuming turned off", "an older version", "settling",
+  "the user's Stop", "a late Stop by the user", "a pause for another reason", "a failed turn", "resuming turned off", "a resumed turn cut off again", "an older version", "settling",
 ] as const)("leaves its pause to the user across a restart after %s", async why => {
   const t = await interruptedQueue();
   const { threadId, caller, backend } = t;
@@ -1072,7 +1080,10 @@ it.each([
       await backend.interruptThread(threadId);
       await waitFor(() => t.statusOf(threadId) === "idle", "stopped");
       break;
-    case "a late Stop by the user": await backend.interruptThread(threadId); break;
+    case "a late Stop by the user":
+      await backend.interruptThread(threadId);
+      expect(saved().agents).toEqual({}); // At once, in case Nimis crashes.
+      break;
     case "a pause for another reason": backend["pauseQueue"](threadId, "The limit."); break;
     case "a failed turn":
       backend.sendMessage(threadId, "fail");
@@ -1082,11 +1093,13 @@ it.each([
       await backend.updateSettings({ resumeOnLaunch: false });
       await work();
       break;
+    case "a resumed turn cut off again": await work(); break;
     case "settling": await backend.settleThread(threadId); break;
   }
   await backend.interruptThread(caller.id);
   await waitFor(() => t.statusOf(caller.id) === "idle", "caller idle");
   await backend.shutdown();
+  if (why === "a resumed turn cut off again") t.store.setSetting("autoResumed", [threadId]);
   if (why === "an older version") {
     const { agents: _, ...older } = saved();
     t.store.setSetting("queuePauses", older);
@@ -1101,8 +1114,9 @@ it.each([
   await next.backend.shutdown();
 });
 
-it("still resumes its own pause after a restart, but no longer changes the messages", async () => {
+it.each([true, false])("still resumes its own pause after a restart, but no longer changes the messages (resuming threads: %s)", async resumeOnLaunch => {
   const t = await interruptedQueue();
+  await t.backend.updateSettings({ resumeOnLaunch });
   const { threadId, caller } = t;
   await t.backend.interruptThread(caller.id);
   await waitFor(() => t.statusOf(caller.id) === "idle", "caller idle");

@@ -111,7 +111,7 @@ An agent can use a linked computer's threads much like local ones. `list_threads
 | --- | --- |
 | Read a thread, its queue, tasks or changes | As here, but not an assistant's. `get_events` can't page forward with `afterSeq` |
 | Message, stop, rename, snooze or settle a thread, or stop one of its tasks | As here. `send_message` can't take `pr` |
-| Change a queue | As here, but a message meant to steer the current turn that ended up queued can't be edited, only withdrawn and sent again. Control of queued messages ends when either computer restarts, but an agent can still resume a queue it paused. On an older version, it can only do that before a restart, with the thread idle and only its own messages queued |
+| Change a queue | As here, but a message meant to steer the current turn that ended up queued can't be edited, only withdrawn and sent again. Control of queued messages ends when either computer restarts, but an agent can still resume a queue it paused, unless the thread's computer has since unlinked another one. On an older version, it can only do that before a restart, with the thread idle and only its own messages queued |
 | Answer approvals and questions | As here |
 | `manage_thread` | Can't fork. Changing a worker's model follows that computer's [worker rules](agent-tools.md#choosing-workers-models), which `get_usage` here doesn't show |
 | `watch_thread` | News can take a few seconds. `finished` also reports a stop. A turn started by other watch news isn't reported, so two computers can't keep waking each other |

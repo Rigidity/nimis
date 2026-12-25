@@ -2111,7 +2111,7 @@ it("tracks a caller's boot from its hellos, and ends a downgraded Mac's control"
   const revoke = vi.spyOn(b.backend, "revokeAgentControl");
   expect(internals.callerBoot(x.state().id, undefined)).toBe(true);
   expect(callers.get(x.state().id)?.boot).toBeUndefined();
-  expect(revoke).toHaveBeenCalledExactlyOnceWith(new Set([sender]), false);
+  expect(revoke).toHaveBeenCalledExactlyOnceWith(new Set([sender]));
 });
 
 it("ends a paired sender's queue control when its request finishes after an unlink", async () => {
@@ -2134,6 +2134,24 @@ it("ends a paired sender's queue control when its request finishes after an unli
   internals.peers.set(x.state().id, peer);
   const authors = (b.backend as unknown as { queueAuthors: Map<string, { sender: string; revoked?: true }> }).queueAuthors;
   expect(b.store.listQueue(worker.id).map((m) => [authors.get(m.id)?.sender, authors.get(m.id)?.revoked])).toEqual([[lead.id, true]]);
+
+  // A pause too, but not one whose request came from an earlier run of a Mac still linked.
+  const agents = () => b.store.getValue<{ agents: Record<string, string> }>("queuePauses")!.agents;
+  const interruptThread = b.backend.interruptThread.bind(b.backend);
+  const pause = async (meanwhile: () => void) => {
+    vi.spyOn(b.backend, "interruptThread").mockImplementationOnce(async (...args) => {
+      await interruptThread(...args);
+      expect(agents()).toEqual({ [worker.id]: lead.id });
+      meanwhile();
+    });
+    expect((await call("interrupt_thread", { threadId: worker.id })).error).toBe(false);
+  };
+  await pause(() => internals.peers.delete(x.state().id));
+  internals.peers.set(x.state().id, peer);
+  expect(agents()).toEqual({});
+  b.backend.resumeQueue(worker.id);
+  await pause(() => (y as unknown as { callerBoot(device: string, boot: unknown): boolean }).callerBoot(x.state().id, randomUUID()));
+  expect(agents()).toEqual({ [worker.id]: lead.id });
 });
 
 it("reports a paired rename as started when naming takes longer than a paired request may", async () => {

@@ -422,7 +422,8 @@ export class Desktops {
     clearTimeout(p.timer);
     if (this.data.announced) delete this.data.announced[this.trustId(p)];
     this.peers.delete(p.device);
-    this.endAgentControl(p.device, true);
+    this.endAgentControl(p.device);
+    this.backend.revokePairedPauses();
     this.callers.delete(p.device);
     delete this.data.schedules?.[p.device];
     this.setDirectory(p, undefined);
@@ -1848,13 +1849,12 @@ export class Desktops {
     this.endAgentControl(device);
     return true;
   }
-  private endAgentControl(device: string, unlinked = false) {
+  private endAgentControl(device: string) {
     const caller = this.callers.get(device);
-    // Pauses outlast a restart here, which forgets who sent what.
-    if (!caller?.senders.size && !unlinked) return;
-    const senders = caller?.senders ?? new Set<string>();
-    if (caller) caller.senders = new Set();
-    this.backend.revokeAgentControl(senders, unlinked);
+    if (!caller?.senders.size) return;
+    const senders = caller.senders;
+    caller.senders = new Set();
+    this.backend.revokeAgentControl(senders);
   }
   /** Notes a thread on a paired desktop that sent an agent request, once handled, under the boot the request stated. */
   private agentSender(p: Peer, boot: unknown, thread: unknown) {
@@ -1863,8 +1863,9 @@ export class Desktops {
     const sender = new Set([thread as string]);
     // Unlinked while the request was handled. A request from an earlier run, handled after the new run
     // started, also ends what the thread holds from the new run, which errs towards less control.
-    if (this.peers.get(p.device) !== p) return this.backend.revokeAgentControl(sender, true);
-    if (!this.callerBoot(p.device, boot)) return this.backend.revokeAgentControl(sender);
+    const linked = this.peers.get(p.device) === p;
+    if (!linked) this.backend.revokePairedPauses();
+    if (!linked || !this.callerBoot(p.device, boot)) return this.backend.revokeAgentControl(sender);
     this.callers.get(p.device)!.senders.add(thread as string);
   }
   private learnAddress(p: Peer, value?: string) {
