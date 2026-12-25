@@ -37,8 +37,10 @@ export function parseResident(output: string): Map<number, ProcessUse> {
 
 const UNITS: Record<string, number> = { B: 1, K: 1024, M: 1024 ** 2, G: 1024 ** 3, T: 1024 ** 4 };
 
-/** Parses `top -l 1 -stats pid,mem`: a summary, then a row like "412  1775M" for each process. */
-// Past 10 GB or so it gives whole gigabytes, so one large process can be up to a gigabyte off.
+/**
+ * Parses `top -l 1 -stats pid,mem`: a summary, then a row like "412  1775M" for each process. Large sizes
+ * come in whole gigabytes, so one large process can be up to a gigabyte off.
+ */
 export function parseTop(output: string): Map<number, number> {
   const bytes = new Map<number, number>();
   for (const [, pid, size, unit] of output.matchAll(/^\s*(\d+)\*?\s+(\d+(?:\.\d+)?)([BKMGT])[+-]?\s*$/gm)) bytes.set(Number(pid), Number(size) * UNITS[unit]);
