@@ -8,7 +8,8 @@ import {
   type DashboardResult, type DashboardSnapshot, type QuestionBody, type QuestionItem, type QuestionMode,
 } from "@shared/dashboard";
 import { questionsIn } from "@shared/questions";
-import type { ApprovalRequest, BackendEvent, Thread, ThreadLink } from "@shared/types";
+import { isUndone } from "@shared/rollback";
+import { NO_PROJECT, type ApprovalRequest, type BackendEvent, type Thread, type ThreadLink } from "@shared/types";
 import { answeredLater, answersMessage, dashboardContext, notAnsweredNote, reliedOnNote, saidShortly, type Told } from "./dashboardText";
 import { isPending, tookBack, type NewAnswer } from "./dashboardStore";
 import { prIdentity } from "@shared/workDecision";
@@ -59,7 +60,6 @@ export interface DashboardHost {
 }
 
 const REPLACED = "You replaced it before it was sent.";
-const REWORDED = "The question has changed since you answered it.";
 const UNDONE = "The turn that had it was rolled back.";
 const undecided = ({ body }: DashboardItem): boolean => body.kind === "question" && !body.decided;
 const onUser = ({ state }: DashboardItem): boolean => state === "open" || state === "asked-back";
@@ -202,12 +202,17 @@ export class Dashboard {
     return { status, item: this.shown(this.store.dashboard.get(id)!) };
   }
 
+  /** Throws if the last answer isn't one to what the item asks now. */
+  private checkCurrent(item: QuestionItem): void {
+    if (tookBack(item)) throw new Error("You said you didn't answer this.");
+    if (item.answer?.revision !== item.revision) throw new Error("The question has changed since you answered it.");
+  }
+
   resend(answerId: string): DashboardItem {
     const answer = this.store.dashboard.getAnswer(answerId);
     const item = answer && this.question(answer.itemId);
     if (!item || item.answer?.id !== answerId) throw new Error("That answer was replaced.");
-    if (tookBack(item)) throw new Error("You said you didn't answer this.");
-    if (answer.revision !== item.revision) throw new Error(REWORDED);
+    this.checkCurrent(item);
     if (answer.delivery === "unsent") {
       this.deliver(answer);
       this.changed();
@@ -221,13 +226,14 @@ export class Dashboard {
     const { answer } = item;
     if (this.starting.has(id)) throw new Error("A thread is already starting for this.");
     if (answer?.delivery !== "unsent") throw new Error("Its thread has the answer.");
-    if (tookBack(item)) throw new Error("You said you didn't answer this.");
-    if (answer.revision !== item.revision) throw new Error(REWORDED);
+    this.checkCurrent(item);
     if (!item.projectId) throw new Error("Its project was removed from Nimis.");
     const { dashboard } = this.store;
     this.starting.add(id);
     try {
-      const thread = await this.host.createThread(item.projectId, answersMessage([this.told(item, answer, "it's gone")]), [this.reply(item, answer)],
+      // An assistant's project holds only the assistant.
+      const project = this.store.getProject(item.projectId)?.assistant ? NO_PROJECT : item.projectId;
+      const thread = await this.host.createThread(project, answersMessage([this.told(item, answer, "it's gone")]), [this.reply(item, answer)],
         this.store.isHiddenFromComputers(dashboard.lastThread(id)));
       return thread;
     } catch (err) {
@@ -263,7 +269,7 @@ export class Dashboard {
   /** What an item keeps of the thread it's from. */
   about(thread: Thread) {
     const project = this.store.getProject(thread.projectId);
-    return { threadId: thread.id, threadTitle: thread.title, projectId: project?.id ?? null, projectName: project?.name ?? "No project", leadId: thread.parentId };
+    return { threadId: thread.id, threadTitle: thread.title, projectId: project?.id ?? (thread.projectId === NO_PROJECT ? NO_PROJECT : null), projectName: project?.name ?? "No project", leadId: thread.parentId };
   }
 
   // Getting answers to threads
@@ -338,7 +344,7 @@ export class Dashboard {
     if (!answers.length) return new Set();
     const thread = dashboard.get(itemId)?.threadId;
     const undone = thread ? this.store.undone(thread) : [];
-    const sent = thread ? this.store.dashboardAnswersTold(thread).filter(({ seq }) => !undone.some((r) => seq > r.after && seq < r.before)) : [];
+    const sent = thread ? this.store.dashboardAnswersTold(thread).filter(({ seq }) => !isUndone(undone, seq)) : [];
     return new Set([...sent.map((a) => a.answerId), ...answers.filter((a) => a.delivery === "sent").map((a) => a.id)]);
   }
 
@@ -438,7 +444,7 @@ export class Dashboard {
     if (any) this.changed();
   }
 
-  /** What goes along with the thread's next message, and the kept choices in it to pass to `delivered` once a turn has read it. */
+  /** What goes along with the thread's next message, and the kept choices in it to pass to `heard` once a turn has read it. */
   context(threadId: string, fromUser: boolean): { text: string; answers: string[] } {
     const { dashboard } = this.store;
     const kept = dashboard.quiet(threadId).filter(isQuestion);
@@ -475,7 +481,7 @@ export class Dashboard {
     for (const { id, state, unconfirmed, answer } of dashboard.open({ threadId })) {
       if (answer?.delivery !== "sent" || (state !== "asked-back" && (state !== "changing" || unconfirmed))) continue;
       if (this.host.working(threadId, answer.messageId)) continue;
-      if (state === "changing") dashboard.setUnconfirmed(id, true);
+      if (state === "changing") dashboard.setUnconfirmed(id);
       else {
         dashboard.returnToUser(id);
         this.checkReview(this.question(id));

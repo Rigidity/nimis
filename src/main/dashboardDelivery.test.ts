@@ -2,7 +2,7 @@
 import { rmSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { QuestionBody, QuestionItem } from "@shared/dashboard";
-import type { PrStatus, StoredEvent, Thread, ThreadEvent } from "@shared/types";
+import { NO_PROJECT, type PrStatus, type StoredEvent, type Thread, type ThreadEvent } from "@shared/types";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { crash, holdNextTurn, makeBackend, makeProject, waitFor, type BackendTestOptions } from "../test/helpers";
 import type { NewItem } from "./dashboardStore";
@@ -567,7 +567,60 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     const deleted = t.backend.deleteThread(thread.id, false);
     await deleted;
     await t.settled(lead.id);
-    expect(t.item(id).answer!.delivery).toBe("sent");
+    expect(t.item(id)).toMatchObject({ threadId: lead.id, answer: { delivery: "sent" } });
+    expect(t.told(lead.id)).toHaveLength(1);
+  });
+
+  it("moves on when its thread's project is removed, and its choices leave the list in a week", async () => {
+    const t = await setup();
+    const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+    const { thread } = await busy(t, false);
+    const [asked, choice] = [t.add(thread, waiting, { leadId: assistant.id }), t.add(thread, decided)];
+    t.answer(asked.id);
+    expect(t.queued(thread.id)).toHaveLength(1);
+    await t.backend.removeProject(t.project.id);
+    await t.settled(assistant.id);
+    expect(t.item(asked.id)).toMatchObject({ threadId: assistant.id, answer: { delivery: "sent" } });
+    expect(t.told(assistant.id)).toHaveLength(1);
+    t.advance(8 * DAY);
+    t.backend.dashboard.snapshot();
+    expect(t.item(choice.id).closed!.reason).toBe("unreviewed");
+  });
+
+  it("can start a thread for one without a project, or whose assistant is gone", async () => {
+    const t = await setup();
+    const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+    const loose = await t.backend.createThread({ projectId: NO_PROJECT, prompt: "hello", workspace: "local" });
+    await t.settled(loose.id);
+    const items = [t.add(loose), t.add(assistant)];
+    await t.backend.deleteThread(loose.id, false);
+    await t.backend.manageAssistant(assistant.id, "delete");
+    for (const { id } of items) {
+      expect(t.answer(id).item.answer!.delivery).toBe("unsent");
+      const thread = await t.backend.dashboard.start(id);
+      expect(thread.projectId).toBe(NO_PROJECT);
+      await t.settled(thread.id);
+      expect(t.told(thread.id)).toHaveLength(1);
+    }
+  });
+
+  it("isn't sent twice when Nimis quits after it went into a running turn", async () => {
+    const t = await setup();
+    const { thread } = await busy(t, true);
+    const { id } = t.add(thread);
+    t.answer(id);
+    const { messageId } = t.item(id).answer!;
+    const received = new Set(t.backend.getEvents(thread.id).flatMap(({ event }) => (event.kind === "user" && event.uuid ? [event.uuid] : [])));
+    await crash(t);
+    const again = on(await makeBackend(t.dir, { backend: { readTranscript: async () => ({ received, compactedAt: null }) } }));
+    expect(again.item(id).answer).toMatchObject({ delivery: "sent", messageId });
+    await again.backend.resumeInterrupted();
+    // The fake agent asks before it looks at files again.
+    await waitFor(() => again.backend.pendingApprovals().length > 0, "the thread to carry on");
+    again.backend.resolveApproval(again.backend.pendingApprovals()[0].id, true);
+    await again.settled(thread.id);
+    expect(again.item(id).answer!.delivery).toBe("sent");
+    expect(again.told(thread.id)).toHaveLength(1);
   });
 
   it.each([true, false])("doesn't end the thread's work on its PR (idle %s)", async (idle) => {
@@ -814,6 +867,35 @@ acme/harbor#1 is still open, so make the change on its branch.`);
     expect([choice, question].map(({ id }) => t.item(id).outdated)).toEqual([null, "Its PR was merged."]);
   });
 
+  it("comes back to the user once the agents its thread left working are done", async () => {
+    const t = await setup();
+    const thread = await t.start();
+    vi.spyOn(t.hooks().nimis, "call").mockResolvedValue({ content: [{ type: "text", text: "Refused" }], isError: true });
+    // Codex's agents don't count as activity.
+    const agent = { type: "agent", description: "Look", subagent: true, active: false, backgrounded: true, parent: null };
+    const setTasks = (tasks: Map<string, unknown> | null) => (t.backend["setTasks"] as (id: string, tasks: Map<string, unknown> | null) => void).call(t.backend, thread.id, tasks);
+    setTasks(new Map([["a", agent]]));
+    const [change, asked] = [t.add(thread, decided), t.add(thread)];
+    t.answer(change.id);
+    t.backend.dashboard.askBack({ id: asked.id, revision: 1, text: "Why?" });
+    await t.settled(thread.id);
+    expect([t.item(change.id).unconfirmed, t.item(asked.id).state]).toEqual([false, "asked-back"]);
+    setTasks(null);
+    expect([t.item(change.id).unconfirmed, t.item(asked.id).state]).toEqual([true, "open"]);
+  });
+
+  it("stays while it's on hold, however long", async () => {
+    const t = await setup();
+    const thread = await t.start();
+    const { id } = t.add(thread, decided);
+    t.backend.dashboard.hold(`item:${id}`, true);
+    await t.backend.settleThread(thread.id);
+    t.advance(30 * DAY);
+    expect(t.backend.dashboard.snapshot().items.map((i) => i.id)).toEqual([id]);
+    t.backend.dashboard.hold(`item:${id}`, false);
+    expect(t.backend.dashboard.snapshot().items).toEqual([]);
+  });
+
   it("says when its PR has merged", async () => {
     const t = await setup();
     const thread = await t.start();
@@ -1026,6 +1108,23 @@ describe("a thread with a question open", () => {
     expect(t.thread(thread.id)!.settledAt).toBeNull();
     await waitFor(() => t.thread(thread.id)!.settledAt !== null, "the thread to settle");
     expect(t.told(thread.id)).toHaveLength(1);
+  });
+
+  it("settles for its merged PR once it's answered after a restart", async () => {
+    const hub = github();
+    const t = await setup({ github: hub });
+    const thread = await t.start();
+    await linkPr(t, thread.id);
+    await t.backend.refreshLinks();
+    const { id } = t.add(thread, waiting, { pr: "acme/harbor#1" });
+    hub.put("acme/harbor", { kind: "github-pr", number: 1, title: "Photos", state: "merged" } as never);
+    await t.backend.refreshLinks();
+    await crash(t);
+    const again = on(await makeBackend(t.dir, { github: hub }));
+    await again.backend.resumeInterrupted();
+    expect(again.thread(thread.id)!.settledAt).toBeNull();
+    again.answer(id);
+    await waitFor(() => again.thread(thread.id)!.settledAt !== null, "the thread to settle");
   });
 
   it("settles for its merged PR once the question is withdrawn", async () => {

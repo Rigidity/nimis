@@ -170,7 +170,12 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     t.backend.dashboard.answer({ id: asked, revision: 1, choice: "A" });
     await t.idle(id, 2);
     expect(delivery()).toEqual(["sent", "sent"]);
+    const [chat] = [add({ ...body, question: "Which first?" })];
+    t.store.appendEvent(id, { kind: "user", text: "The second one.", fromUser: true } as never);
     await t.rollBack(id, t.points(id)[0].seq);
+    // Nor can it quote what the user said in that turn.
+    const quoted = await nimisMcp(t.backend, id).call("close_item", { itemId: chat, as: "answered-in-chat", note: "The second one." });
+    expect(quoted).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("must copy the user's own words exactly") }] });
     // A choice that was kept is told again with its next message. The answer is for the user to send again.
     expect(delivery()).toEqual(["unsent", "quiet"]);
     expect(t.store.dashboard.get(asked)!.answer!.problem).toBe("The turn that had it was rolled back.");

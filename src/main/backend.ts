@@ -760,6 +760,10 @@ function forkStart(thread: Thread, justMade: boolean): BranchStart | undefined {
   return thread.forkedFrom ? { commit: thread.forkedFrom.commit, justMade } : undefined;
 }
 
+/** See Backend.agentsWorking. */
+const agentsIn = (tasks: ReadonlyMap<string, Task> | null | undefined): boolean =>
+  [...(tasks?.values() ?? [])].some((t) => t.subagent || (t.active && t.type !== "command"));
+
 type PendingMessage = Pick<Unanswered, "uuid" | "userMessages"> & {
   memory?: MemoryReceipt;
   workNotice?: string | null;
@@ -3464,7 +3468,9 @@ export class Backend {
       this.forgetQueue(t.id);
       this.closeBrowserQuietly(t.id);
     }
+    for (const t of threads) this.dashboard.deleting(t.id);
     this.store.deleteProject(id);
+    this.dashboard.redeliver();
     for (const t of threads) this.images?.removeThread(t.id);
     this.turns.clean();
     this.emit({ type: "projects-changed" });
@@ -7035,7 +7041,7 @@ export class Backend {
     if (anyActive(before) && !anyActive(tasks)) {
       this.backgroundWorkEnded(threadId, reported);
       this.pokeRotation(threadId);
-    }
+    } else if (agentsIn(before) && !agentsIn(tasks) && !this.inTurn(threadId)) this.dashboard.stopped(threadId);
     // A build the slot was kept for may have ended while other tasks (a dev server) carry on.
     this.freeSlotsIfDone(threadId);
   }
@@ -7045,7 +7051,7 @@ export class Backend {
    * A command left running, such as a dev server, doesn't.
    */
   private agentsWorking(threadId: string): boolean {
-    return [...(this.tasks.get(threadId)?.values() ?? [])].some((t) => t.subagent || (t.active && t.type !== "command"));
+    return agentsIn(this.tasks.get(threadId));
   }
 
   /** Whether the thread's session is running tasks that count as activity (see Task.active). */

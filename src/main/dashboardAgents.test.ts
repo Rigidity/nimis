@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { holdTarget, type QuestionItem } from "@shared/dashboard";
 import type { PermissionMode, Settings, ThreadEvent } from "@shared/types";
+import { joinReply, referenceText, replyBlock } from "@shared/messageRefs";
 import { holdNextTurn, makeProject, waitFor } from "../test/helpers";
 import { MAX_ASKED, MAX_ASKED_ASSISTANT, questionBody, says } from "./dashboardAgents";
 import { nimisMcp, type NimisToolName } from "./mcp";
@@ -144,7 +145,7 @@ describe("ask_user", () => {
     expect([
       { ...ask, question: "Tell me about bookings" }, { ...ask, ...two("Keep it", "keep  it") }, { ...ask, ...two("Keep it", "Other") }, { ...ask, recommended: "Neither" },
       unheld, { ...choice, held: "Emails" }, { ...choice, decidedForNow: { costNow: "x", until: "merge" } }, { ...choice, decidedForNow: { ...now, until: "step" } },
-      { ...ask, context: "The token: hunter2hunter2 is used" }, { ...ask, why: "See ghp_abcdefghij0123456789" }, { ...ask, held: "Work in 2d44e6bd-c813-4693-9a3a-ef9ce7726864" }, { ...ask, context: "Since 0f94ff39" },
+      { ...ask, context: "The token: hunter2hunter2 is used" }, { ...ask, why: "See ghp_abcdefghij0123456789" }, { ...ask, held: "Work in 11111111-2222-4333-8444-555555555555" }, { ...ask, context: "Since abc1234" },
     ].map((args) => error(args)?.split(/[: ]/)[0])).toEqual([
       "question", "options", "options", "recommended", "held", "held", "decidedForNow.costLater", "decidedForNow.step", "context", "why", "held", "context",
     ]);
@@ -238,6 +239,11 @@ describe("close_item", () => {
     t.backend.sendUserMessage(id, "I’d say “hide it”,\nbut not for hosts");
     await waitFor(() => t.statusOf(id) === "idle", "the turn");
     expect((await quote("hosts hide")).error).toMatch(/exactly/);
+    // Nor what they only quoted.
+    const ref = { threadId: id, seq: 1, title: "Bookings", author: "the agent", sent: "today", text: "There are two ways. Hide them all." };
+    for (const text of [joinReply(replyBlock(ref), "Why?"), `What about ${referenceText(ref)}`]) t.store.appendEvent(id, { kind: "user", text, fromUser: true } as ThreadEvent);
+    expect((await quote("Hide them all.")).error).toMatch(/exactly/);
+    expect(says("Why?", "Why?")).toBe(true);
     for (const part of ["id", "hide it", "not for hosts"]) expect((await quote(part)).error, part).toMatch(/whole sentences/);
     expect(await quote(`I'd say "hide it", but not for hosts`)).toEqual({ itemId, note: "Closed as answered. This authorizes only what they said." });
     expect(t.item(itemId)).toMatchObject({ state: "closed", closed: { reason: "chat" }, answer: { kind: "chat", choice: null, delivery: "sent" } });
@@ -269,7 +275,9 @@ describe("close_item", () => {
     // The lead is reminded of what its worker waits for.
     expect(send.mock.calls[0][0].preferences).toContain(itemId);
     await waitFor(() => t.statusOf(lead) === "idle", "the turn");
+    const passed = vi.spyOn(t.runners[t.runnerThreads.findIndex((r) => r.id === worker)], "send");
     expect(await t.call(lead, "close_item", { itemId, as: "answered-in-chat", note: "tell it to hide them" })).toMatchObject({ note: expect.stringContaining("its thread is told") });
+    expect(passed.mock.calls[0][0].origin).toContain("The user's words, passed on by another thread.");
     await waitFor(() => t.item(itemId).answer!.delivery === "sent", "its thread to hear");
     const heard = t.backend.getEvents(worker).flatMap(({ event }) => (event.kind === "user" && event.dashboardAnswers ? [event.text] : []));
     expect(heard).toEqual([expect.stringMatching(/^From Nimis: another thread passed on the user's answer\.[^]*and quotes them\.[^]*> tell it to hide them/)]);

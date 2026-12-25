@@ -221,7 +221,7 @@ export class DashboardAgents {
   private reliedThread(id: string): void {
     const device = this.backend.desktops.threadDevice(id);
     if (device) throw new Error(`decidedForNow.reliedOnBy: that thread is on ${device}, and the dashboard covers only threads on this computer. Leave out its threadId.`);
-    if (!this.backend.getThread(id) || this.store.isLocalOnly(id)) throw new Error("decidedForNow.reliedOnBy: no thread has that threadId.");
+    if (!this.backend.getThread(id)) throw new Error("decidedForNow.reliedOnBy: no thread has that threadId.");
   }
 
   private pr(thread: Thread, target: string): string {

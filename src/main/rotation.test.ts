@@ -1201,6 +1201,24 @@ describe("automatic assistant handoff", () => {
     t.backend.shutdown();
   });
 
+  it("puts an answer from the dashboard ahead of a thread's message when the handoff starts", async () => {
+    const t = await setup();
+    const { id: itemId } = t.store.dashboard.add({
+      body: { kind: "question", question: "Which first?", context: "", options: [], recommended: null, why: null, held: "Both", carryingOn: null, decided: null },
+      ...t.backend.dashboard.about(t.thread(t.id)!),
+    }, 1);
+    // The turn waits on an approval, so both are queued while it runs.
+    t.backend.sendMessage(t.id, "use a tool");
+    await waitFor(() => t.backend.pendingApprovals().some(a => a.threadId === t.id), "turn waiting");
+    t.backend.sendMessage(t.id, "a thread says hello");
+    t.backend.dashboard.answer({ id: itemId, revision: 1, choice: null, note: "The second one" });
+    t.backend.resolveApproval(t.backend.pendingApprovals().find(a => a.threadId === t.id)!.id, true);
+    await waitFor(() => t.heard.length === 3 && t.statusOf(t.id) === "idle" && !t.backend.getQueue(t.id).items.length, "all delivered");
+    expect(t.heard[1]).toMatch(/Automatic handoff[\s\S]*the user replied from the dashboard[\s\S]*The second one/);
+    expect(t.heard[2]).toBe("a thread says hello");
+    t.backend.shutdown();
+  });
+
   it("tells the old session at once that the user stopped shipping, even while news is held", async () => {
     const t = await setup(undefined, { watchBatchMs: 5 });
     const worker = await watchedWorker(t);

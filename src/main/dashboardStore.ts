@@ -262,7 +262,7 @@ export class DashboardStore {
     const last = answer?.revision === revision ? answer : null;
     this.setState(id, last?.kind === "change" ? "changing" : last?.kind === "ask-back" && last.delivery !== "sent" ? "asked-back" : "open");
     // Its thread knows, and nobody is at it any more.
-    if (last?.kind === "change" && last.delivery === "sent") this.setUnconfirmed(id, true);
+    if (last?.kind === "change" && last.delivery === "sent") this.setUnconfirmed(id);
     return this.must(id);
   }
 
@@ -367,17 +367,18 @@ export class DashboardStore {
     this.db.prepare("UPDATE dashboard_items SET fold_at = CASE WHEN ? IS NULL THEN NULL ELSE coalesce(fold_at, ?) END WHERE id = ?").run(at, at, id);
   }
 
-  /** Closes the choices whose time is up as not reviewed. */
+  /** Closes the choices whose time is up as not reviewed, unless they're on hold. */
   fold(now: number): void {
-    for (const { id } of this.db.prepare("SELECT id FROM dashboard_items WHERE state = 'open' AND fold_at <= ?").all(now)) this.close(String(id), "unreviewed", now);
+    for (const { id } of this.db.prepare("SELECT id FROM dashboard_items i WHERE state = 'open' AND fold_at <= ? AND NOT EXISTS (SELECT 1 FROM dashboard_holds WHERE target = 'item:' || i.id)").all(now)) this.close(String(id), "unreviewed", now);
   }
 
   setOutdated(id: string, why: string | null): void {
     this.db.prepare("UPDATE dashboard_items SET outdated = ? WHERE id = ?").run(why, id);
   }
 
-  setUnconfirmed(id: string, unconfirmed: boolean): void {
-    this.db.prepare("UPDATE dashboard_items SET unconfirmed = ? WHERE id = ?").run(unconfirmed ? 1 : 0, id);
+  /** Until its state changes. */
+  setUnconfirmed(id: string): void {
+    this.db.prepare("UPDATE dashboard_items SET unconfirmed = 1 WHERE id = ?").run(id);
   }
 
   /** The PRs on hold. Items carry theirs. */

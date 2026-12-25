@@ -43,7 +43,7 @@ import type {
   TitleSource,
   Workspace,
 } from "@shared/types";
-import { undoneRanges } from "@shared/rollback";
+import { isUndone, undoneRanges } from "@shared/rollback";
 import { byName, type PromptTemplate, type TemplateKind } from "@shared/templates";
 import { CODING_PRESET_VERSION } from "@shared/assistantPreset";
 import { followCodingPreset, fromCodingPreset, textHash } from "./codingPreset";
@@ -3038,7 +3038,7 @@ export class Store {
   messagesUndone(threadId: string): Map<string, boolean> {
     const undone = this.undone(threadId);
     return new Map(this.db.prepare("SELECT seq, json_extract(json, '$.uuid') AS uuid FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'").all(threadId)
-      .map(({ seq, uuid }) => [String(uuid), undone.some((r) => Number(seq) > r.after && Number(seq) < r.before)]));
+      .map(({ seq, uuid }) => [String(uuid), isUndone(undone, Number(seq))]));
   }
 
   /** When the thread was last sent anything, or 0. */
@@ -3490,7 +3490,7 @@ export class Store {
 
   /** What the thread was sent after `seq`, less what a rollback undid, or null if one undid `seq` itself. */
   inputsSince(threadId: string, seq: number): Extract<ThreadEvent, { kind: "user" }>[] | null {
-    if (this.undone(threadId).some((r) => seq > r.after && seq < r.before)) return null;
+    if (isUndone(this.undone(threadId), seq)) return null;
     return this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND seq > ? AND json_extract(json, '$.kind') = 'user'${this.notUndone(threadId)}
       ORDER BY seq`).all(threadId, seq).map((row) => JSON.parse(String(row.json)));
   }
