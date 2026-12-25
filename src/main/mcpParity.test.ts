@@ -1814,6 +1814,19 @@ for (const path of ["server", "direct"] as const) {
     await invoke("change_settings", { sleepMode: true }, /userRequested/);
     await decide(invoke("change_settings", { sleepMode: true, userRequested: true }, /not approved/), false);
     expect(JSON.parse(await decide(invoke("change_settings", { sleepMode: true, userRequested: true }), true))).toMatchObject({ sleepMode: true });
+    // Asleep, an assistant and an ordinary thread get the same answers.
+    const mode = t.thread(self)!.permissionMode;
+    t.store.updateThread(self, { permissionMode: "auto" });
+    const asks = (toolName: string, safety: "check" | null, signal: AbortSignal) =>
+      t.sessions.get(self)!.requestApproval(toolName, {}, toolName, undefined, signal, undefined, safety);
+    expect(await asks("Bash", null, new AbortController().signal)).toMatchObject({ allow: true });
+    expect(await asks("mcp__nimis__wake_user", null, new AbortController().signal)).toMatchObject({ allow: true });
+    const kept = new AbortController();
+    const risky = asks("Bash", "check", kept.signal);
+    expect(backend.pendingApprovals()).toMatchObject([{ threadId: self, toolName: "Bash" }]);
+    kept.abort();
+    expect(await risky).toMatchObject({ allow: false });
+    t.store.updateThread(self, { permissionMode: mode });
     expect(JSON.parse(await invoke("change_settings", { sleepMode: false, userRequested: true }))).toMatchObject({ sleepMode: false });
 
     await decide(invoke("quiet_updates", { minutes: 1 }, /approve/), false);

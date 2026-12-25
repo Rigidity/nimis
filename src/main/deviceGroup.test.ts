@@ -690,6 +690,22 @@ it("holds a linked computer's results and requests while the user sleeps, here o
   expect([alerts(b).length, alerts(c).length]).toEqual([1, 2]);
 });
 
+it("keeps holding a linked computer's results when the user wakes into Focus", async () => {
+  const [a, b] = await Promise.all(["owner", "asleep"].map(mac));
+  connect(a, b);
+  await link(a, b);
+  await b.backend.updateSettings({ attentionMode: "focus", sleepingSince: 1 });
+  const alerts = () => b.events.filter(e => e.type === "paired-attention");
+  const done = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "first" });
+  await waitFor(() => !!a.thread(done.id)?.attentionAt, "result");
+  await sync(b);
+  await b.backend.updateSettings({ sleepingSince: null });
+  await sync(b);
+  expect(alerts()).toEqual([]);
+  await b.backend.updateSettings({ attentionMode: "normal" });
+  expect(alerts()).toMatchObject([{ recap: true }]);
+});
+
 it("withdraws paired previews without replaying consumed results after temporary suppression", async () => {
   const a = await mac("owner"), b = await mac("peer");
   connect(a, b);

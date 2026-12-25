@@ -339,11 +339,18 @@ it("opens no server form while the user sleeps, and holds what a session says Cl
   const form = { server: "s", message: "m", fields: [{ name: "token", label: "Token", type: "string", required: true, sensitive: true }] } as never;
   // One an agent could answer stays open to it.
   const early = new AbortController();
-  const open = hooks.elicit!({ server: "s", message: "m", fields: [{ name: "why", label: "Why", type: "string", required: true }] } as never, early.signal);
+  const answerable = { server: "s", message: "m", fields: [{ name: "why", label: "Why", type: "string", required: true }] } as never;
+  const open = hooks.elicit!(answerable, early.signal);
   await t.backend.updateSettings({ sleepingSince: 1 });
-  expect(Object.values(t.backend["approvals"].pendingFormIds()).flat()).toHaveLength(1);
+  const forms = () => Object.values(t.backend["approvals"].pendingFormIds()).flat();
+  expect(forms()).toHaveLength(1);
+  elicit.mockClear();
+  // Also one asked for meanwhile, though no window opens for it.
+  const later = hooks.elicit!(answerable, early.signal);
+  expect(forms()).toHaveLength(2);
+  expect(elicit).not.toHaveBeenCalled();
   early.abort();
-  await open;
+  await Promise.all([open, later]);
   // A session says when Claude's own check wants a person, and that waits.
   const ask = (classified: boolean) => hooks.requestApproval("Bash", {}, randomUUID(), undefined, new AbortController().signal, undefined, null, false, classified);
   expect(await ask(false)).toMatchObject({ allow: true });

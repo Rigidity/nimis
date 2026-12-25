@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { allowsAlert, attentionMode, hiddenPreview, ROUTINE_UPDATES, rulesFor, type Mode, type RoutineUpdates } from "@shared/attention";
+import { allowsAlert, attentionMode, hiddenPreview, ROUTINE_UPDATES, rulesFor, rulesNow, type Mode, type RoutineUpdates } from "@shared/attention";
 import { isOrdinary } from "@shared/privacy";
 import { needsAttention, type AlertMembers, type ApprovalRequest, type AttentionReason, type BackendEvent, type Settings, type Thread } from "@shared/types";
 import { AttentionQueue, type UpdateRef } from "./attentionPolicy";
@@ -171,8 +171,7 @@ export class DesktopAttention {
     if (!eligible(this.store, t)) return false;
     const entry = this.entries[t.id];
     const kind = t.status === "awaiting-approval" ? "decision" : "routine";
-    const rules = rulesFor(settings, t);
-    const now = rules[attentionMode(settings)][kind];
+    const now = rulesNow(settings, t)[kind];
     if (entry?.eventId !== stamp) return now === "immediate";
     if (entry.assistantId !== (t.assistantId ?? null)) return false;
     const disposition = stillPending(t, entry) ? entry.disposition : entry.prior;
