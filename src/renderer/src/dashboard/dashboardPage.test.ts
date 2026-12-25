@@ -72,7 +72,7 @@ it("says what's known about a ready PR", () => {
   const detail = (extra: object, checks: string | null = "passing", review: string | null = null) =>
     prDetail({ kind: "pr", id: "pr", thread: thread("a"), since: 1, note: marked("acme/web#1") as ReadyNote, holdsUp: 0, link: link(1, checks as string, { pr: { checks, review } }), ...extra }, "acme/web");
   expect(detail({}, null)).toBe("no checks");
-  expect(detail({ holdsUp: 2, basedOn: link(4, "passing") }, "passing", "approved")).toBe("checks passed · approved · goes on top of #4 · holds up 2 other PRs");
+  expect(detail({ holdsUp: 2, basedOn: "acme/web#4" }, "passing", "approved")).toBe("checks passed · approved · goes on top of #4, which merges first · holds up 2 other PRs");
 });
 
 it("shows nothing for an empty part", () => {
@@ -96,7 +96,7 @@ it("says the count to a screen reader", () => {
 
 const idle = (id: string, extra: Partial<Thread> = {}) => ({ ...thread(id), status: "idle", settledAt: null, snoozedUntil: null, attentionAt: null, parentId: null, createdAt: 1, updatedAt: 1, ...extra }) as Thread;
 const link = (n: number, checks: string, extra: object = {}) => ({ kind: "github-pr", ref: `acme/web#${n}`, url: `https://github.com/acme/web/pull/${n}`, title: `Change ${n}`, role: "implementing", state: "open", createdAt: 1, updatedAt: 1,
-  pr: { checks, review: null, unresolved: 0, conflicts: false }, ...extra }) as unknown as Thread["links"][number];
+  pr: { checks, review: null, unresolved: 0, conflicts: false, below: null }, ...extra }) as unknown as Thread["links"][number];
 const live = (threads: Thread[] = [], stopped: string[] = []): DashboardLive =>
   ({ since: 1, merged: {}, open: Object.fromEntries(threads.map((t) => [t.id, { stopped: t.status === "idle" ? stopped.includes(t.id) : null, coordinators: [], heardBy: [] }])) });
 const page = (threads: Thread[], loaded = true, from = store(), failure?: string) => html(createElement(DashboardPage, {
@@ -141,6 +141,15 @@ it("draws each part, with a way to review a PR and read a report", () => {
   expect(drawn).toContain(">Read<");
   expect(drawn).toContain("stopped before it finished");
   expect(drawn).toMatch(/In progress.*Done since/s);
+});
+
+it("shows a finished thread whose PR was never marked as a report, rather than that nothing needs the user", () => {
+  const threads = [idle("a", { attentionAt: 1, links: [link(1, "passing")] })];
+  Object.assign(state, { live: live(threads), failed: null });
+  const drawn = page(threads);
+  expect(drawn).toContain("1 ready to look at");
+  expect(drawn).toContain("not read yet · #1 not marked ready");
+  expect(drawn).not.toMatch(/caught up|Nothing needs you|>Review</);
 });
 
 it("lists saved questions after stopped threads, with one open among both", () => {

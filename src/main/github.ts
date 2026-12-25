@@ -327,7 +327,7 @@ const CHECK_ROLLUP_FIELDS =
   `... on CheckRun { databaseId name status conclusion title summary detailsUrl checkSuite { databaseId app { slug } workflowRun { event workflow { databaseId } } } } ` +
   `... on StatusContext { context state description targetUrl createdAt } } } }`;
 const PR_STATUS_FIELDS =
-  `headRefOid headRefName headRepository { nameWithOwner } baseRefName baseRefOid mergeable reviewDecision reviewThreads(last: ${PER_PR}) { nodes { isResolved } } ` +
+  `headRefOid headRefName headRepository { nameWithOwner } baseRefName baseRefOid baseRepository { defaultBranchRef { name } } baseRef { associatedPullRequests(first: 1, states: OPEN) { nodes { number } } } mergeable reviewDecision reviewThreads(last: ${PER_PR}) { nodes { isResolved } } ` +
   `commits(last: 1) { nodes { commit { ${CHECK_ROLLUP_FIELDS} } } }`;
 const ITEM_FIELDS = `__typename ... on Issue { number title state } ... on PullRequest { number title state isDraft ${PR_STATUS_FIELDS} }`;
 const PR_FIELDS = `number title state isDraft headRepositoryOwner { login } ${PR_STATUS_FIELDS}`;
@@ -473,6 +473,7 @@ function prStatusFrom(node: Node): PrStatus {
   return {
     head: text(node.headRefOid),
     ...prTarget(node),
+    ...prBelow(node),
     ...checksFrom(commit),
     review: REVIEW_STATE[String(node.reviewDecision)] ?? null,
     unresolved: nodesOf(node.reviewThreads).filter((t) => t.isResolved === false).length,
@@ -487,6 +488,15 @@ function prTarget(node: Node): Pick<PrStatus, "target"> {
   const base = text(node.baseRefName);
   const baseHead = text(node.baseRefOid);
   return branch && repo && base && baseHead ? { target: { branch, repo, base, baseHead } } : {};
+}
+
+/** The open PR whose branch this one merges into. The default branch can have one too, for a release, but that's no stack. */
+function prBelow(node: Node): Pick<PrStatus, "below"> {
+  const base = text(node.baseRefName);
+  if (!base) return {};
+  const main = ((node.baseRepository as Node | null)?.defaultBranchRef as Node | null)?.name;
+  const [below] = base === main ? [] : nodesOf((node.baseRef as Node | null)?.associatedPullRequests);
+  return { below: typeof below?.number === "number" ? below.number : null };
 }
 
 /** gh's output as JSON. */

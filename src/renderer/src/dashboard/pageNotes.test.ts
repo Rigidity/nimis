@@ -34,7 +34,7 @@ vi.mock("sonner", () => ({ toast }));
 const live = { since: 100, open: { t: { stopped: false, coordinators: [], heardBy: [] } }, merged: {} };
 const projects = [{ id: "web", name: "web", path: "/tmp/web", githubRepo: "acme/web" }] as Project[];
 const threads = [{ id: "t", title: "Work", projectId: "web", status: "idle", createdAt: 0, updatedAt: 0, settledAt: null, snoozedUntil: null, attentionAt: null, parentId: null,
-  links: [{ kind: "github-pr", ref: "acme/web#1", role: "implementing", state: "open", title: "Tax line", createdAt: 1, updatedAt: 1, pr: { checks: "passing", review: null, unresolved: 0, conflicts: false } }] }] as unknown as Thread[];
+  links: [{ kind: "github-pr", ref: "acme/web#1", role: "implementing", state: "open", title: "Tax line", createdAt: 1, updatedAt: 1, pr: { checks: "passing", review: null, unresolved: 0, conflicts: false, below: null } }] }] as unknown as Thread[];
 const item = (body: object, extra: object = {}) => ({ id: "i", state: "open", threadId: "t", threadTitle: "Work", projectName: "web", createdAt: 1, updatedAt: 1, pr: null, body, ...extra }) as unknown as DashboardItem;
 const note = (body: object) => item({ kind: "ready", changed: "Shows tax.", tested: "Unit tests.", lookClosely: "rounding", notReady: null, ...body }, { pr: "acme/web#1" });
 const context: ReportContext = { jiraSite: "", loadRemoteImages: false, repoOf: () => "acme/web", onOpen: vi.fn() };

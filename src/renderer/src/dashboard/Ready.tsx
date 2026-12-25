@@ -52,7 +52,7 @@ export function prDetail({ link, holdsUp, basedOn }: Extract<ReadyItem, { kind: 
   return [
     checks ? CHECKS_LABEL[checks].toLowerCase() : "no checks",
     review === "approved" && REVIEW_LABEL.approved.toLowerCase(),
-    basedOn && `goes on top of ${shortRef(basedOn.ref, repo)}`,
+    basedOn && `goes on top of ${shortRef(basedOn, repo)}, which merges first`,
     holdsUp > 0 && `holds up ${count(holdsUp, "other PR")}`,
   ].filter(Boolean).join(" · ");
 }
@@ -64,7 +64,7 @@ function ReadyRow({ item, project, open, onToggle, context }: { item: ReadyItem;
       <Row
         icon={item.stopped ? <CirclePause className="text-warning" /> : <CircleCheck className="text-muted-foreground" />}
         title={thread.title}
-        detail={`${project} · ${item.stopped ? "stopped before it finished" : "finished"} ${timeAgoPhrase(item.since)}${item.unread ? ", not read yet" : ""}`}
+        detail={`${project} · ${item.stopped ? "stopped before it finished" : "finished"} ${timeAgoPhrase(item.since)}${item.unread ? ", not read yet" : ""}${item.prs && ` · ${item.prs}`}`}
         note={open ? undefined : thread.headline?.text}
         open={open}
         onToggle={onToggle}

@@ -5916,11 +5916,11 @@ describe("link status and auto-settle", () => {
     const id = await t.start("openpr");
     const { ref, number } = t.pr(id);
     await t.backend.refreshLinks(id);
-    expect(t.link(id, ref)?.pr).toEqual({ head: "c1", checks: "pending", failed: [], running: 2, review: "review-required", unresolved: 0, conflicts: false });
+    expect(t.link(id, ref)?.pr).toEqual({ head: "c1", checks: "pending", failed: [], running: 2, review: "review-required", unresolved: 0, conflicts: false, below: null });
     const failed = [{ name: "test", url: "https://ci.example/1", summary: "2 tests failed" }];
     t.github.setStatus("acme/app", number, { checks: "failing", failed, running: 0, review: "changes-requested", unresolved: 3 });
     await t.backend.refreshLinks(id);
-    expect(t.link(id, ref)?.pr).toEqual({ head: "c1", checks: "failing", failed, running: 0, review: "changes-requested", unresolved: 3, conflicts: false });
+    expect(t.link(id, ref)?.pr).toEqual({ head: "c1", checks: "failing", failed, running: 0, review: "changes-requested", unresolved: 3, conflicts: false, below: null });
     const last = t.events.findLast((e) => e.type === "thread-updated" && e.thread.id === id);
     expect(last?.type === "thread-updated" && last.thread.links[0].pr?.checks).toBe("failing");
     // The first turn's asynchronous retitle also emits thread-updated.

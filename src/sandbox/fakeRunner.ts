@@ -105,7 +105,7 @@ export interface FakeRunnerOptions {
  *              fake GitHub, then reads it back with `gh pr view <n>`, which shows nimis it's merged;
  *              nimis settles the thread after the turn if all its PRs are done
  * - "closepr"  closes the thread's open PR with `gh pr close`, the same way
- * - "redci", "greenci", "changesreq", "approvepr", "conflictpr", "resolvepr"
+ * - "redci", "greenci", "changesreq", "approvepr", "conflictpr", "resolvepr", "stackpr"
  *              play CI, a reviewer or the base branch on the thread's open PR in the fake GitHub (no
  *              tool call): a new push fails checks `test` and `lint`, or passes them all; a reviewer
  *              requests changes with two comments, or approves; the base moves on and conflicts with
@@ -342,7 +342,7 @@ export class FakeRunner implements AgentRunner {
     const pr = github?.openPrsFrom(this.branch)[0];
     if (!github || !pr) return `(The fake ${trigger} needs an open PR from ${this.branch}: send "openpr" first.)`;
     const { say, change } = CI_TRIGGERS[trigger];
-    github.setStatus(github.repo, pr.number, change);
+    github.setStatus(github.repo, pr.number, (s) => change(s, pr.number));
     if (trigger === "conflictpr" && this.worktree) {
       github.setStatus(github.repo, pr.number, {
         head: await headCommit(this.worktree),
@@ -1331,7 +1331,7 @@ const PR_TRIGGERS = {
 const nextCommit = (head: string | null) => `c${Number(head?.slice(1) || 0) + 1}`;
 
 /** The fake agent's CI and review triggers: what each does to the thread's open PR in the fake GitHub. */
-const CI_TRIGGERS: Record<"redci" | "greenci" | "changesreq" | "approvepr" | "conflictpr" | "resolvepr", { say: string; change: (s: PrStatus) => Partial<PrStatus> }> = {
+const CI_TRIGGERS: Record<"redci" | "greenci" | "changesreq" | "approvepr" | "conflictpr" | "resolvepr" | "stackpr", { say: string; change: (s: PrStatus, number: number) => Partial<PrStatus> }> = {
   redci: {
     say: "a new push failed the `test` and `lint` checks",
     change: (s) => ({
@@ -1349,6 +1349,7 @@ const CI_TRIGGERS: Record<"redci" | "greenci" | "changesreq" | "approvepr" | "co
   approvepr: { say: "a reviewer approved, resolving every comment", change: () => ({ review: "approved", unresolved: 0 }) },
   conflictpr: { say: "the base branch moved on and now conflicts with it", change: () => ({ conflicts: true }) },
   resolvepr: { say: "a new push resolved its conflicts with the base branch", change: (s) => ({ head: nextCommit(s.head), conflicts: false }) },
+  stackpr: { say: "the PR opened just before it is now the one below it", change: (_, number) => ({ below: number - 1 }) },
 };
 
 /**
