@@ -714,8 +714,8 @@ function ChatImage({ src, alt, ask }: { src: string; alt?: string; ask?: boolean
 // Don't let a raw <picture> supply an alternate URL via srcset.
 const PREVIEW_COMPONENTS = { a: ResponseLink, img: UnavailableImage, "nimis-image": UnavailableImage, "nimis-callout": Callout, source: () => null };
 
-/** A previewed Markdown file, rendered as replies are, without loading its images. */
-export const renderPreviewMarkdown = (text: string) => <MessageResponse components={PREVIEW_COMPONENTS}>{text}</MessageResponse>;
+/** A previewed Markdown file, rendered as replies are, without loading its images. The dialog it's in would block a diagram's fullscreen view. */
+export const renderPreviewMarkdown = (text: string) => <MessageResponse components={PREVIEW_COMPONENTS} controls={{ mermaid: { fullscreen: false } }}>{text}</MessageResponse>;
 
 export const RESPONSE_COMPONENTS = {
   ...PREVIEW_COMPONENTS,

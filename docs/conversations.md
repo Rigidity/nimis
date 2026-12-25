@@ -189,7 +189,13 @@ Replies show GitHub's five callouts, `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WAR
 
 Code blocks are highlighted by the language named after the opening fence, in your theme's code colors. A block with no language or one Nimis doesn't know stays plain, as does one over 50,000 characters.
 
-Both look the same on your phone, in threads on [linked desktops](linked-devices.md) and in previewed Markdown files. Mermaid diagrams and math aren't rendered.
+Both look the same on your phone, in threads on [linked desktops](linked-devices.md) and in previewed Markdown files. Math isn't rendered.
+
+## Diagrams in replies
+
+When a reply has a [Mermaid](https://mermaid.js.org) code block, such as a flowchart or a sequence diagram, Nimis draws the diagram in colors that suit your light or dark theme. The buttons above it download it as an image or as its source, copy the source, and open it full screen, where you can zoom and move it. A diagram Nimis can't draw shows its source instead.
+
+Diagrams never load anything from the web, their links don't work, and a theme set in a diagram is ignored. This works the same in conversations from linked computers.
 
 ## Images in replies
 

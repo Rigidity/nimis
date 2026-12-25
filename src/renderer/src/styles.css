@@ -285,6 +285,20 @@
   }
 }
 
+/* What Mermaid puts behind the labels on lines. */
+:root {
+  --mermaid-background: var(--background);
+}
+/* A Mermaid diagram in a reply is a still picture, since panning and zooming it would take over the chat's
+   scrolling. Its fullscreen view, outside the block, has both. */
+[data-streamdown="mermaid-block"] [data-streamdown="mermaid"] {
+  pointer-events: none;
+  /* The zoom buttons, with the box they're in. */
+  div:has(> button) {
+    display: none;
+  }
+}
+
 /* The built-ins only, whose muted text is just readable, so small text that fades it isn't. Separators, and
    icons with the class themselves, stay faded. The :where()s are as for custom themes, below. */
 @layer utilities {

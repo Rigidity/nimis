@@ -9,6 +9,7 @@ import { Message, MessageContent, MessageResponse } from "@/components/ai-elemen
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { endsInDiagram } from "@/lib/mermaid";
 import { parseChatBlocks } from "@/lib/markdownPlugins";
 import { drafts, sideDraftKey, useDraft } from "./drafts";
 import { showError } from "./errors";
@@ -202,7 +203,8 @@ export function Exchange({ exchange: { question, answer, status, activity, error
       <Message from="assistant" className="max-w-full">
         {answer && (
           <MessageContent className="w-full">
-            <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{answer}</MessageResponse>
+            {/* Drawn anew once finished: a diagram whose end can't be drawn would keep the drawing of its start. */}
+            <MessageResponse key={status === "running" ? "running" : "ended"} isAnimating={status === "running" && endsInDiagram(answer)} parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{answer}</MessageResponse>
           </MessageContent>
         )}
         {status === "running" && <Shimmer className="text-sm" duration={1.6}>{`${activity ?? "Working"}…`}</Shimmer>}
