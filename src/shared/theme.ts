@@ -204,7 +204,9 @@ export function derivePalette(palette: Palette, mode: PaletteMode, image = false
   const plain = [background, sidebar, card, popover, muted, ...overImage];
   const solid = [...plain, accent, sidebarAccent, input];
   const surfaces = [...solid, ...solid.flatMap((top) => plain.map((under) => mix(top, under, 0.5)))];
-  const tints = (color: Hex, strength: number) => solid.map((under) => mix(color, under, strength));
+  // Over an image, rows and cards are at half strength (styles.css), and are tinted like the solid ones.
+  const seeThrough = overImage.flatMap((under) => [card, accent, sidebarAccent].map((top) => mix(top, under, 0.5)));
+  const tints = (color: Hex, strength: number) => [...solid, ...seeThrough].map((under) => mix(color, under, strength));
 
   // Status colors are also fills: bars, dots, and tints behind notices and badges, which any text may sit
   // on. As fills they're held near the least contrast a bar needs, so a tint barely changes how light the

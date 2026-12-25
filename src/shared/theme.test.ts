@@ -12,6 +12,8 @@ const SAMPLES: Record<string, [PaletteMode, Palette]> = {
   solarized: ["light", { background: "#fdf6e3", sidebar: "#eee8d5", text: "#657b83", accent: "#268bd2" }],
   "solarized night": ["dark", { background: "#002b36", panel: "#073642", text: "#839496", accent: "#268bd2" }],
   orchid: ["dark", { background: "#851ccf", sidebar: "#0b1fba", text: "#c0d7a2", accent: "#d844e5", success: "#a86624", warning: "#4cc2fe", merged: "#4bf280" }],
+  // Over an image, a warning on a hovered tint of itself is hardest to read on a half-strength card.
+  rust: ["light", { background: "#a23f0b", panel: "#30fd19", text: "#bdde40", accent: "#aeb731", mutedText: "#dc5cec", success: "#f22ca0", error: "#dcfe45", info: "#82eb08", merged: "#c6d3a7" }],
   // Vivid surfaces, a palette for the wrong mode, one gray for everything, and the extremes.
   neon: ["dark", { background: "#0000ff", sidebar: "#ff00ff", panel: "#00ff00", text: "#00ffff", accent: "#ffff00" }],
   inverted: ["light", { background: "#101010", text: "#f5f5f5", accent: "#ffee00" }],
@@ -69,6 +71,15 @@ function failures({ vars, code, codeSurface }: DerivedPalette, pixels: Hex[] = [
     if (layer === "background") for (const text of TEXTS) check(`${text} on a header in ${top}/50 over ${panel} over ${pixel}`, v(text), mix(v("muted"), under, 0.5), TEXT_CONTRAST);
     for (const text of TEXTS) check(`${text} on ${layer}/50 over ${top}/50 over ${panel} over ${pixel}`, v(text), under, TEXT_CONTRAST);
     for (const fill of FILLS) check(`${fill} badge on ${layer}/50 over ${top}/50 over ${panel} over ${pixel}`, v(fill), mix(v(`${fill}-fill`), under, TINTS.notice), TEXT_CONTRAST);
+  }
+  for (const pixel of pixels) for (const [panel, top] of [["background", "card"], ["background", "secondary"], ["sidebar", "sidebar-accent"]]) {
+    const under = mix(v(top), v(`${panel} over ${pixel}`), 0.5);
+    const where = `${top}/50 over ${panel} over ${pixel}`;
+    for (const fill of FILLS) {
+      for (const text of TEXTS) for (const tint of [TINTS.row, TINTS.notice]) check(`${text} on ${fill} tint over ${where}`, v(text), mix(v(`${fill}-fill`), under, tint), TEXT_CONTRAST);
+      check(`${fill} on its own tint over ${where} under the pointer`, v(fill), mix(v(`${fill}-fill`), under, TINTS.hover), TEXT_CONTRAST);
+    }
+    check(`a search's mark on ${where}`, v("foreground"), mix(v("warning-fill"), under, TINTS.hover), TEXT_CONTRAST);
   }
   for (const fill of FILLS) {
     for (const surface of SURFACES) check(`${fill} on its own tint over ${surface} under the pointer`, v(fill), mix(v(`${fill}-fill`), v(surface), TINTS.hover), TEXT_CONTRAST);
