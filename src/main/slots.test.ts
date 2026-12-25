@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SLOT_AGING_MS, SLOT_RETURN_MS, SLOT_WAIT_MS, type SlotAsk, SlotQueue } from "./slots";
 
 function setUp(limit: number | null = 1) {
-  const clock = { now: 1_000_000, limit };
-  const queue = new SlotQueue(() => clock.limit, () => clock.now);
+  const clock = { now: 1_000_000, limit, /** How many runs memory has room for. */ fits: Infinity };
+  const queue = new SlotQueue(() => clock.limit, () => clock.now, (holders) => holders.length < clock.fits);
   const granted: string[] = [];
   const refused: string[] = [];
   /** Threads whose call came back without a slot. */
@@ -184,6 +184,55 @@ describe("SlotQueue", () => {
     expect(refused).toEqual(["c"]);
     // Holders keep theirs until they release them.
     expect(queue.state().held).toHaveLength(2);
+  });
+});
+
+describe("while memory is short", () => {
+  it("gives out fewer slots than the limit, says why, and gives the rest once there's room", async () => {
+    const { clock, queue, granted, ask, settle, order } = setUp(3);
+    clock.fits = 1;
+    void ask("a");
+    void ask("b", { resource: "simulator" });
+    void ask("c", { interactive: true });
+    await settle();
+    expect(granted).toEqual(["a"]);
+    expect(queue.state().waiting.map((w) => w.reason)).toEqual(["waiting for memory", "waiting for memory"]);
+    // The line keeps its order.
+    expect(order()).toEqual(["c", "b"]);
+    clock.fits = 2;
+    queue.pump();
+    await settle();
+    expect(granted).toEqual(["a", "c"]);
+    clock.fits = 3;
+    queue.pump();
+    await settle();
+    expect(granted).toEqual(["a", "c", "b"]);
+  });
+
+  it("goes on when a run ends, and says the slots are in use when that's what it waits for", async () => {
+    const { clock, queue, granted, ask, settle, idOf } = setUp(1);
+    clock.fits = 1;
+    void ask("a");
+    void ask("b");
+    await settle();
+    expect(queue.state().waiting[0].reason).toBe("1 of 1 slot in use");
+    queue.release("a", idOf("a"));
+    await settle();
+    expect(granted).toEqual(["a", "b"]);
+  });
+
+  it("lets a thread carry on with other work meanwhile, still in line", async () => {
+    vi.useFakeTimers();
+    try {
+      const { clock, queue, waited, ask } = setUp(2);
+      clock.fits = 0;
+      void ask("a");
+      await vi.advanceTimersByTimeAsync(SLOT_WAIT_MS);
+      expect(waited).toEqual(["a"]);
+      expect(queue.state().waiting).toMatchObject([{ threadId: "a", reason: "waiting for memory; skipped until the thread asks again" }]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

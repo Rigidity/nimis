@@ -1,7 +1,10 @@
-// How this computer is coping, as its system reports it: whether memory is short, and what each process uses.
+// How this computer is coping, as its system reports it: whether memory is short, what each process uses,
+// and from that, whether there's room for another heavy run.
 
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { totalmem } from "node:os";
+import { errorMessage } from "./errorMessage";
 import { procMemory } from "./procFs";
 
 /** How short of memory the computer is. The system starts ending processes some way past "critical". */
@@ -17,6 +20,8 @@ export interface ProcessUse {
 /** How nimis sees memory; tests pass a fake. */
 export interface MemorySystem {
   pressure(): Promise<MemoryPressure>;
+  /** How many bytes programs could still get without anything being compressed or swapped out. */
+  available(): Promise<number>;
   /** What each process has in memory now, which is quick to read but leaves out what's compressed or swapped. */
   resident(): Promise<Map<number, ProcessUse>>;
   /** What each process takes in all, wherever it's kept. On macOS this costs about a third of a second of processor time. */
@@ -54,18 +59,34 @@ export function parsePressureLevel(output: string): MemoryPressure {
   return level >= 4 ? "critical" : level >= 2 ? "raised" : "normal";
 }
 
-/** Linux has no such level, so it goes by how much memory programs can still get. */
-export function parseMeminfo(meminfo: string): MemoryPressure {
-  const kb = (name: string) => Number(new RegExp(`^${name}:\\s+(\\d+)`, "m").exec(meminfo)?.[1]);
+/** The number after `name:` on a line of its own, or NaN. */
+const field = (text: string, name: string) => Number(new RegExp(`^${name}:\\s+(\\d+)`, "m").exec(text)?.[1]);
+
+/**
+ * What `vm_stat` leaves for programs, counted as Activity Monitor does: all memory but what programs
+ * keep, what's wired and what's compressed. kern.memorystatus_level isn't this: it also counts what
+ * programs are using but the system could compress, 87% on a computer with half its memory in use.
+ */
+export function parseVmStat(output: string, total: number): number {
+  const page = Number(/page size of (\d+) bytes/.exec(output)?.[1]);
+  const used = field(output, "Anonymous pages") - field(output, "Pages purgeable") + field(output, "Pages wired down") + field(output, "Pages occupied by compressor");
+  if (Number.isNaN(page * used)) throw new Error("Unexpected vm_stat output.");
+  return Math.max(0, total - used * page);
+}
+
+/** Linux has no level of its own, so it goes by how much memory programs can still get. */
+export function parseMeminfo(meminfo: string): { pressure: MemoryPressure; available: number } {
+  const kb = (name: string) => field(meminfo, name);
   const share = kb("MemAvailable") / kb("MemTotal");
-  if (Number.isNaN(share)) throw new Error("Couldn't read how much memory is available.");
-  return share < 0.05 ? "critical" : share < 0.1 ? "raised" : "normal";
+  if (Number.isNaN(share)) throw new Error("Unexpected /proc/meminfo.");
+  return { pressure: share < 0.05 ? "critical" : share < 0.1 ? "raised" : "normal", available: kb("MemAvailable") * 1024 };
 }
 
 const psResident = async () => parseResident(await run("ps", ["-A", "-o", "pid=,rss=,state="]));
 
 const macMemory: MemorySystem = {
   pressure: async () => parsePressureLevel(await run("/usr/sbin/sysctl", ["-n", "kern.memorystatus_vm_pressure_level"])),
+  available: async () => parseVmStat(await run("/usr/bin/vm_stat", []), totalmem()),
   resident: psResident,
   // top calls a suspended process "sleeping", so that comes from ps.
   footprint: async () => {
@@ -75,10 +96,119 @@ const macMemory: MemorySystem = {
   },
 };
 
+const meminfo = async () => parseMeminfo(await readFile("/proc/meminfo", "utf8"));
+
 const linuxMemory: MemorySystem = {
-  pressure: async () => parseMeminfo(await readFile("/proc/meminfo", "utf8")),
+  pressure: async () => (await meminfo()).pressure,
+  available: async () => (await meminfo()).available,
   resident: async () => procMemory(),
   footprint: async () => procMemory(),
 };
 
 export const realMemorySystem: MemorySystem = process.platform === "darwin" ? macMemory : linuxMemory;
+
+/** How often the monitor reads memory. If it hasn't tried for twice that long, `room` has it read first. */
+export const SAMPLE_MS = 5_000;
+/**
+ * How long memory counts as short after it last was, so work doesn't start in every short lull. Also how
+ * long the last reading holds while newer ones fail.
+ */
+export const EASE_MS = 30_000;
+/** What a heavy run is taken to need until it uses more. */
+export const RUN_BYTES = 4 * 1024 ** 3;
+
+/** What a thread's command uses, and when it started. */
+export interface CommandUse {
+  threadId: string;
+  startedAt: number;
+  bytes: number;
+}
+
+/** Follows how much memory is left, for deciding whether another heavy run may start. */
+export class MachineMonitor {
+  private available = Infinity;
+  /** What the threads' commands used as that was read. What they took since hasn't come off it yet. */
+  private uses: readonly CommandUse[] = [];
+  /** When memory was last short at all, and when critically. */
+  private raisedAt = -Infinity;
+  private criticalAt = -Infinity;
+  /** When it last read memory, and when it last tried to. */
+  private readAt = -Infinity;
+  private triedAt = -Infinity;
+  private reading: Promise<void> | null = null;
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private failed = false;
+
+  constructor(
+    private readonly memory: Pick<MemorySystem, "pressure" | "available">,
+    /** What the threads' commands use now. Resident sizes will do, though they make some look a little larger. */
+    private readonly commands: () => readonly CommandUse[],
+    /** Called after each reading. */
+    private readonly changed: () => void,
+    /** Whether anyone needs readings. */
+    private readonly needed: () => boolean,
+    /** Unlike the time of day, setting the computer's clock doesn't change it. */
+    private readonly clock: () => number = () => performance.now(),
+  ) {}
+
+  start(): void {
+    this.timer ??= setInterval(() => {
+      if (this.needed()) void this.read();
+    }, SAMPLE_MS);
+    this.timer.unref?.();
+  }
+
+  stop(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  /** Reads memory once, or waits for the reading in progress. */
+  read(): Promise<void> {
+    if (this.reading) return this.reading;
+    const uses = this.commands();
+    return (this.reading = Promise.all([this.memory.pressure(), this.memory.available()])
+      .then(([level, available]) => {
+        this.failed = false;
+        this.available = available;
+        this.uses = uses;
+        this.readAt = this.clock();
+        if (level !== "normal") this.raisedAt = this.readAt;
+        if (level === "critical") this.criticalAt = this.readAt;
+      }, (err) => {
+        if (!this.failed) console.warn(`[nimis] Couldn't read how much memory is left: ${errorMessage(err)}`);
+        this.failed = true;
+        // A computer that's struggling may miss a reading, so the last one holds for a while. One that
+        // can't be read at all holds nothing back.
+        if (!this.lately(this.readAt)) this.available = Infinity;
+      })
+      .then(() => {
+        this.triedAt = this.clock();
+        this.reading = null;
+        this.changed();
+      }));
+  }
+
+  private lately(at: number): boolean {
+    return this.clock() - at < EASE_MS;
+  }
+
+  /**
+   * Whether another heavy run may start beside those of the threads given, each since the time given.
+   * Each is taken to need RUN_BYTES in the end. With none running, one may start unless memory is
+   * critical, however little is left, so that something always gets done. If it hasn't tried to read
+   * memory lately, it says no and reads: `changed` follows within moments.
+   */
+  room(running: { threadId: string; grantedAt: number }[]): boolean {
+    if (this.clock() - this.triedAt > 2 * SAMPLE_MS) {
+      void this.read();
+      return false;
+    }
+    if (!running.length) return !this.lately(this.criticalAt);
+    // Start times are given in whole seconds.
+    const used = (run: { threadId: string; grantedAt: number }) =>
+      this.uses.reduce((sum, c) => (c.threadId === run.threadId && c.startedAt > run.grantedAt - 1_000 ? sum + c.bytes : sum), 0);
+    const promised = running.reduce((sum, run) => sum + Math.max(0, RUN_BYTES - used(run)), 0);
+    return !this.lately(this.raisedAt) && this.available - promised >= RUN_BYTES;
+  }
+}

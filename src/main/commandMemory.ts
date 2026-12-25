@@ -15,7 +15,7 @@
 
 import { totalmem } from "node:os";
 import { NIMIS_NOTE } from "@shared/watchNote";
-import type { MemoryPressure, MemorySystem, ProcessUse } from "./machine";
+import type { CommandUse, MemoryPressure, MemorySystem, ProcessUse } from "./machine";
 import { ProcessIndex, processName, type ProcessRef, type ProcessRow, type ProcessSystem, type SessionCommand, terminate } from "./sessionProcesses";
 import { errorMessage } from "./errorMessage";
 import type { ReturnedCall } from "./slotRuns";
@@ -105,6 +105,9 @@ interface Measured extends SessionCommand {
   held?: Held;
 }
 
+/** When its first process started, to the second. */
+const startedAt = (c: SessionCommand) => Date.parse(`${c.rows[0].started} UTC`);
+
 const key = ({ pid, started }: ProcessRef) => `${pid} ${started}`;
 
 export class CommandMemory {
@@ -124,6 +127,8 @@ export class CommandMemory {
   /** When it last read the exact figure, and what was resident then, by command. */
   private exact = { at: -Infinity, resident: new Map<string, number>() };
   private lookedAt = -Infinity;
+  /** What each command used at the last look. */
+  used: readonly CommandUse[] = [];
   private pausedAt = -Infinity;
   private resumedAt = -Infinity;
   /** Since when memory has been free, or null while it's short. */
@@ -193,10 +198,14 @@ export class CommandMemory {
     if (this.stopped) return;
     this.near = false;
     this.dropGone(found);
-    if (!found.length) return;
+    if (!found.length) {
+      this.used = [];
+      return;
+    }
     const pressure = await this.attempt(READ_PRESSURE, () => this.memory.pressure());
     const { commands, exact, growing } = await this.measure(found, pressure);
     if (this.stopped) return;
+    this.used = commands.map((c) => ({ threadId: c.threadId, startedAt: startedAt(c), bytes: c.bytes }));
     const now = this.clock();
     if (pressure !== "normal") this.calmSince = null;
     else this.calmSince ??= now;
@@ -283,7 +292,7 @@ export class CommandMemory {
     // Told first, so its agent knows why by the time it sees the command fail.
     if (!c.held?.ending && c.bytes >= this.limits.hard) {
       const text = memoryNote(this.report(c, "ended"), true);
-      this.notes.push({ threadId: c.threadId, text, ranMs: this.processes.now() - Date.parse(`${c.rows[0].started} UTC`), until: this.clock() + SUBAGENT_NOTE_MS });
+      this.notes.push({ threadId: c.threadId, text, ranMs: this.processes.now() - startedAt(c), until: this.clock() + SUBAGENT_NOTE_MS });
     }
     const held = c.held ?? this.hold(c.session);
     held.ending = true;

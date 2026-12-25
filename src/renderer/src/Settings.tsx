@@ -610,8 +610,8 @@ export function SettingsView({
               <SettingRow
                 id="build-slots"
                 title="Take turns at heavy builds and tests"
-                description="Threads ask Nimis for a slot for each full build or test run, and wait while all slots are in use, so the machine stays responsive."
-                details="Top-level threads, including the assistant, and threads answering you directly go first. Other delegated threads catch up after waiting 10 minutes. A slot is freed when a run of 5 seconds or longer ends and nothing else started with the slot still runs, when its thread releases it, or when its turn ends and no background task started with it still runs. A thread that asks again within 10 minutes of its run ending or releasing its slot goes ahead of the line once. Turning slots on applies to sessions that start afterwards."
+                description="Threads ask Nimis for a slot for each full build or test run, and wait while all slots are in use or memory is short, so the machine stays responsive."
+                details="Top-level threads, including the assistant, and threads answering you directly go first. Other delegated threads catch up after waiting 10 minutes. A slot is freed when a run of 5 seconds or longer ends and nothing else started with the slot still runs, when its thread releases it, or when its turn ends and no background task started with it still runs. A thread that asks again within 10 minutes of its run ending or releasing its slot goes ahead of the line once. While memory is short, no run starts beside another, and none starts at all while it's critically short. Turning slots on applies to sessions that start afterwards."
               >
                 <OptionSelect
                   id="build-slots"
