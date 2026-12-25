@@ -72,7 +72,7 @@ function report(watch: CheckWatch, how: Outcome, commit?: CommitChecks | null): 
   const said = {
     passed: `Checks passed on ${place}.`,
     failed: `Checks failed on ${place}.${failed}${cancelled}${more}`,
-    cancelled: `Checks on ${place} were cancelled, not failed.${cancelled} A newer push often does that.`,
+    cancelled: `Checks on ${place} were cancelled, not failed.${cancelled}${isCommit(watch) ? " A newer push often does that." : ""}`,
     gone: `${label(watch)} is gone from GitHub, last seen at ${watch.head}.`,
     missing: `No checks appeared on ${place} within 15 minutes.`,
     unfinished: `Nimis didn't see the checks on ${place} finish in 3 hours of watching.${commit ? "" : " GitHub couldn't be reached at the last look."}${failed}${more}`,

@@ -77,6 +77,7 @@ describe("watching a branch's checks", () => {
     expect(s.reports()).toEqual([]);
     await s.look();
     await s.reported(`Checks passed on acme/app@main at ${A}. No longer watching.`);
+    expect(buildItems(s.t.backend.getEvents(s.self)).find(item => item.kind === "user" && item.watchUpdates)).toMatchObject({ watchUpdates: [{ warning: false }] });
     await s.idle();
     s.github.queries.length = 0;
     s.checks(MAIN, FAILED);
@@ -91,6 +92,11 @@ describe("watching a branch's checks", () => {
     await s.call("watch_thread", { checks: "main" });
     s.checks(MAIN, PASSED);
     await s.look();
+    s.checks(MAIN, { running: 1 });
+    await s.look();
+    s.checks(MAIN, PASSED);
+    await s.look();
+    expect(s.watching()).toHaveLength(1);
     s.checks(MAIN, { running: 1 });
     await s.look();
     s.checks(MAIN, { ...FAILED, failed: ["deploy"] });
@@ -151,6 +157,14 @@ describe("watching a branch's checks", () => {
     await s.look();
     await s.look();
     await s.reported(new RegExp(`Checks passed on acme/app@main at ${C}\\. The branch has moved on from ${A}\\.`));
+  });
+
+  it("doesn't blame a newer push for a cancelled run on a branch's current head", async () => {
+    const s = await setUp();
+    await s.call("watch_thread", { checks: "main" });
+    s.checks(MAIN, { ...FAILED, cancelled: ["test"] });
+    await s.looks(2);
+    await s.reported(`Checks on acme/app@main at ${A} were cancelled, not failed. Cancelled: "test". No longer watching.`);
   });
 
   it("says a branch was deleted", async () => {

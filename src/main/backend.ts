@@ -898,7 +898,7 @@ export class Backend {
     }
   }
 
-  /** For watchers on paired desktops: the latest input that wasn't watch news, and whether the latest input was. News of checks the thread asked about isn't, as it can't loop. */
+  /** For watchers on paired desktops: the latest input that wasn't watch news, and whether the latest input was. News of checks the thread asked about isn't, as it can't loop. In an ordinary thread, that's any with a `github` row. */
   watchInputs(threadId: string): WatchInputs {
     const news = (e: Extract<ThreadEvent, { kind: "user" }>) => !!e.fromNimis && !e.fromUser && !e.directEdit && !e.delegatedBy
       && !e.scheduled && !e.watchUpdates?.some((update) => "github" in update) && !!watchNoteLines(e.text);
