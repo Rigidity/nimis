@@ -107,9 +107,10 @@ export class SlotRuns {
       const toolUseId = record.toolId ?? tasks.get(record.taskId)?.toolUseId;
       this.end(holder, toolUseId);
       if (holder.agent && toolUseId === holder.agent) {
-        // The sub-agent has no more use for it. What Claude Code's ran in the foreground ended with it.
+        // The sub-agent has no more use for it. Calls it was waiting for ended with it, except Codex's commands.
         holder.used = true;
-        if (holder.hooked) for (const [id, command] of holder.running) if (command.shell && !command.background) holder.running.delete(id);
+        const tasked = new Set([...tasks.values()].map((t) => t.toolUseId));
+        for (const [id, { shell, background }] of holder.running) if (shell ? holder.hooked && !background : !tasked.has(id)) holder.running.delete(id);
       }
     }
     this.settle(threadId, holder);

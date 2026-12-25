@@ -533,8 +533,8 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
   }
   const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
   const agentEnds = (t: Awaited<ReturnType<typeof holding>>) => {
-    const [taskId, { toolUseId }] = [...t.backend["tasksOf"](t.a)].find(([, { subagent }]) => subagent)!;
-    t.backend["onAgentEvent"](t.a, { type: "record", event: { kind: "task", change: "ended", taskId, toolId: toolUseId, reason: "completed" } });
+    const [taskId] = [...t.backend["tasksOf"](t.a)].find(([, { subagent }]) => subagent)!;
+    t.backend["onAgentEvent"](t.a, { type: "record", event: { kind: "task", change: "ended", taskId, status: "completed" } });
   };
   const turnEnds = (t: Awaited<ReturnType<typeof holding>>) => {
     const answers = t.backend.getEvents(t.a).flatMap(({ event }) => (event.kind === "user" && event.uuid ? [event.uuid] : []));
@@ -679,6 +679,16 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     expect(t.held()).toEqual([t.b]);
   });
 
+  it("is over once the sub-agent that asked is, though a call to another server never returned", async () => {
+    const t = await holding({ before: (s) => s.agent("sub"), asker: "sub" });
+    const agent = provider === "codex" ? "codex-agent:sub" : "toolu_sub";
+    t.backend["onAgentEvent"](t.a, { type: "record", event: { kind: "reply", agent, blocks: [{ type: "tool", id: "call", name: "mcp__xcode__build", input: {} }] } });
+    await pass(1000);
+    expect(t.held()).toEqual([t.a]);
+    agentEnds(t);
+    expect(t.held()).toEqual([t.b]);
+  });
+
   it("is over once the sub-agent that asked is, if it left nothing running", async () => {
     const t = await holding({ before: (s) => s.agent("sub"), asker: "sub" });
     t.command("fails", "sub");
@@ -734,6 +744,20 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     await pass(0);
     expect(t.held()).toEqual([t.b]);
     expect(t.note()).toBeUndefined();
+  });
+
+  it("goes on in the background when the turn is stopped", async () => {
+    const t = await holding();
+    t.command("build");
+    t.background("build");
+    await pass(SLOT_RUN_MS);
+    await t.backend.interruptThread(t.a);
+    await pass(0);
+    expect(t.statusOf(t.a)).toBe("idle");
+    void t.call(t.b, "request_slot", { label: "cargo test" }).catch(() => {});
+    expect(t.held()).toEqual([t.a]);
+    t.backgroundEnds("build");
+    expect(t.held()).toEqual([t.b]);
   });
 
   it("leaves nothing to tell the next session", async () => {
