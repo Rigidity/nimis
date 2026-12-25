@@ -7,7 +7,8 @@ import { answers, parseForm } from "@shared/elicitation";
 import { plainNames } from "@shared/plainNames";
 import { isOrdinary } from "@shared/privacy";
 import { BackgroundTerminals } from "./terminals";
-import { createHash } from "node:crypto";
+import { homedir } from "node:os";
+import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { z } from "zod";
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
@@ -21,6 +22,16 @@ import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResul
 import { CodexEvents, codexItemKey, codexInput, codexText, isObj, type Json, mcpName, initialLimitReport, shellCommand, toolBlock } from "./events";
 import { CodexConnection, CodexRpcError, processTransport, type TransportFactory } from "./rpc";
 
+const PLAN_UNAVAILABLE = "Codex couldn't confirm read-only Plan mode. Update Codex and try again.";
+
+// The legacy read-only sandbox can run saved user and trusted project commands outside it.
+// A profile with a denied read keeps those commands sandboxed. Keep the sign-in file private
+// and use a fresh name so another config layer can't extend the profile with writes.
+function planConfig(name: string) {
+  const auth = join(process.env.CODEX_HOME || join(homedir(), ".codex"), "auth.json");
+  return { [`permissions.${name}`]: { filesystem: { ":root": "read", [auth]: "deny" }, network: { enabled: true } } };
+}
+
 /**
  * Whether a request in Auto is certainly to go beyond the sandbox. A command that matches one of the user's own Codex
  * rules can ask too. Codex then proposes no rule that would allow it, so one without a proposal may be theirs.
@@ -33,7 +44,7 @@ const leavesSandbox = (name: string, p: Json): boolean => name === "RequestPermi
  * folders its commands may write outside a read-only mode: the thread's folder, and the git folders it
  * commits to (see gitDirs).
  */
-export function codexPolicy(mode: PermissionMode, writableRoots: string[]): { approvalPolicy: string; sandbox: string; sandboxPolicy: Json } {
+export function codexPolicy(mode: PermissionMode, writableRoots: string[], profile: string | null) {
   // Claude Code's commands reach the network; Codex's do the same, so a thread behaves alike on either.
   const workspace = { type: "workspaceWrite", writableRoots, networkAccess: true, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
   switch (mode) {
@@ -41,7 +52,8 @@ export function codexPolicy(mode: PermissionMode, writableRoots: string[]): { ap
       // Works in the worktree without asking; asks to go beyond it.
       return { approvalPolicy: "on-request", sandbox: "workspace-write", sandboxPolicy: workspace };
     case "plan":
-      return { approvalPolicy: "on-request", sandbox: "read-only", sandboxPolicy: { type: "readOnly", networkAccess: true } };
+      if (!profile) throw new Error(PLAN_UNAVAILABLE);
+      return { approvalPolicy: "on-request", permissions: profile };
     case "bypassPermissions":
       return { approvalPolicy: "never", sandbox: "danger-full-access", sandboxPolicy: { type: "dangerFullAccess" } };
   }
@@ -170,6 +182,7 @@ export class CodexRunner implements AgentRunner {
   private model: string | null;
   private effort: EffortLevel;
   private mode: PermissionMode;
+  private planProfile: string | null | undefined;
   private turnMode: PermissionMode | null = null;
   activeSettings: Thread["activeSettings"];
   private servers: ToolServer[];
@@ -213,9 +226,13 @@ export class CodexRunner implements AgentRunner {
   }
 
   private async start(conn: CodexConnection): Promise<string> {
-    await conn.initialize();
+    const server = await conn.initialize();
+    // Older servers can silently ignore turn/start's permissions field and keep the previous
+    // turn's sandbox. Only offer Plan on versions supporting the tested profile behavior.
+    const version = typeof server.userAgent === "string" && /\/(\d+)\.(\d+)\./.exec(server.userAgent);
+    this.planProfile = version && (+version[1] > 0 || +version[2] >= 180) ? `nimis_plan_${randomBytes(16).toString("hex")}` : null;
     this.writableRoots = this.thread.projectId === NO_PROJECT ? [this.thread.cwd] : [this.thread.cwd, ...(await this.findGitDirs(this.thread.cwd))];
-    const policy = codexPolicy(this.mode, this.writableRoots);
+    const policy = codexPolicy(this.mode, this.writableRoots, this.planProfile);
     const instructions = developerInstructions(this.servers, this.thread);
     const fingerprint = createHash("sha256").update(instructions).digest("hex").slice(0, 16);
     const known = this.hooks.sessionInstructions;
@@ -223,8 +240,9 @@ export class CodexRunner implements AgentRunner {
       cwd: this.thread.cwd,
       ...(this.model && { model: this.model }),
       approvalPolicy: policy.approvalPolicy,
-      sandbox: policy.sandbox,
-      config: { "features.default_mode_request_user_input": true },
+      ...(policy.permissions ? { permissions: policy.permissions } : { sandbox: policy.sandbox }),
+      // A later turn can switch to Plan without restarting the server.
+      config: { "features.default_mode_request_user_input": true, ...(this.planProfile && planConfig(this.planProfile)) },
       developerInstructions: instructions,
     };
     // A resumed or forked Codex session keeps its original tools and ignores any others it's given.
@@ -251,6 +269,8 @@ export class CodexRunner implements AgentRunner {
     }
     const thread = isObj(result) && isObj(result.thread) ? result.thread : {};
     if (fork) checkFork(result, fork, common.cwd);
+    if (policy.permissions && (!isObj(result.activePermissionProfile) || result.activePermissionProfile.id !== policy.permissions ||
+      !isObj(result.sandbox) || result.sandbox.type !== "readOnly")) throw new Error(PLAN_UNAVAILABLE);
     const threadId = typeof thread.id === "string" ? thread.id : resume ? this.thread.sessionId : null;
     if (!threadId) throw new Error("Codex's app server started a thread without an id.");
     if (this.stopped || this.exited) throw new Error("Codex stopped during startup.");
@@ -342,7 +362,7 @@ export class CodexRunner implements AgentRunner {
     this.startingInput = item.uuid;
     this.turnMode = this.mode;
     const threadId = this.threadId;
-    const policy = codexPolicy(this.mode, this.writableRoots);
+    const policy = codexPolicy(this.mode, this.writableRoots, this.planProfile ?? null);
     const compact = !!item.input.compact && !item.input.images.length;
     // Compaction accepts no turn settings. Don't claim it uses the next turn's choices.
     if (compact) this.events.compactRequested = item.uuid;
@@ -356,7 +376,7 @@ export class CodexRunner implements AgentRunner {
       ...(this.model && { model: this.model }),
       effort: this.effort,
       approvalPolicy: policy.approvalPolicy,
-      sandboxPolicy: policy.sandboxPolicy,
+      ...(policy.permissions ? { permissions: policy.permissions } : { sandboxPolicy: policy.sandboxPolicy }),
       cwd: this.thread.cwd,
     });
     const request = compact ? conn.request("thread/compact/start", { threadId }) : start();
@@ -451,6 +471,7 @@ export class CodexRunner implements AgentRunner {
 
   async setPermissionMode(mode: PermissionMode): Promise<PermissionMode> {
     // Codex takes the policy with each turn, so it applies from the next one.
+    if (mode === "plan" && this.planProfile === null) throw new Error(PLAN_UNAVAILABLE);
     this.mode = mode;
     return mode;
   }
