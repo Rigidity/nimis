@@ -11,8 +11,8 @@ type Reading = { utilization?: unknown; resets_at?: unknown } | null | undefined
 /**
  * The plan usage in Claude Code's answer to its usage request (the data behind /usage). Utilization
  * there is a percentage; nimis keeps a share from 0 to 1. The whole-point figure is used, not
- * `utilization_precise`: sessions' reports are whole points, and a reading that alternated between
- * the two would look like usage falling, which starts a new period (see samePeriod in usage.ts).
+ * `utilization_precise`: sessions' reports are whole points, and usage would seem to rise and fall by
+ * up to a point as the two alternated.
  * Null when the login has no plan limits (an API key). Throws when it has them but the answer
  * lists none nimis knows: Claude Code answers so when it couldn't reach the usage endpoint.
  */

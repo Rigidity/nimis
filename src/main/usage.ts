@@ -1,27 +1,79 @@
 import type { PlanUsageReport } from "./runner";
-import { type PlanUsage, USAGE_READINGS_MS, type UsageWindow, usageWindowParts, windowHasReset } from "@shared/types";
+import { type PlanUsage, type UsageReading, type UsageWindow, usageWindowParts, windowHasReset, windowLength, windowStart } from "@shared/types";
 
 /** A window whose reset time moved by more than this has started a new period. */
 const RESET_TOLERANCE_MS = 10 * 60_000;
 
+/** Reports are whole points and sessions' can differ by one, so only a fall of more than that is real. */
+const WOBBLE = 0.015;
+const fell = (from: number, to: number) => from - to > WOBBLE;
+
 /** Whether `window` is in the same period as an earlier report of it: not reset, and not fallen. */
 function samePeriod(earlier: Pick<UsageWindow, "utilization" | "resetsAt">, window: UsageWindow): boolean {
-  return window.utilization >= earlier.utilization && Math.abs((earlier.resetsAt ?? 0) - (window.resetsAt ?? 0)) <= RESET_TOLERANCE_MS;
+  return !fell(earlier.utilization, window.utilization) && Math.abs((earlier.resetsAt ?? 0) - (window.resetsAt ?? 0)) <= RESET_TOLERANCE_MS;
 }
+
+/** Whether two reports of a window give the same reset time, so are of the same period. */
+const sameReset = (a: UsageWindow, b: UsageWindow) => a.resetsAt !== null && b.resetsAt !== null && Math.abs(a.resetsAt - b.resetsAt) <= RESET_TOLERANCE_MS;
+
+/**
+ * A fall to this or less, with the reset time unchanged, is taken for the provider resetting the limit
+ * early, and to more for the limit itself changing (a plan upgrade, say). Reports come every few minutes
+ * while there's work, so a reset is seen close to 0; a big upgrade while little is used can look the same.
+ */
+const EARLY_RESET_MAX = 0.02;
+
+/** The oldest copy of usage Claude Code answers with when it can't reach the usage endpoint. */
+const CLAUDE_COPY_MAX_AGE_MS = 3_600_000;
 
 /** While utilization holds still, a reading is kept this often, so the span of steady use stays known. */
 const READING_EVERY_MS = 5 * 60_000;
 
 /**
  * `window`, as reported at `at`, with its readings: those of the same window last time (`previous`)
- * from the past USAGE_READINGS_MS, plus this report when utilization moved or READING_EVERY_MS has
- * gone by. A window that reset or fell has started a new period, so its old readings are dropped.
+ * from as far back as the window is long, plus this report when utilization moved or READING_EVERY_MS
+ * has gone by. A steady stretch keeps only its first and last reading. Use before a reset still tells
+ * a weekly window's pace, so a reset adds a reading of 0 instead of dropping them. A limit that changed
+ * size, or is another account's, drops them, as their points were worth something else.
  */
 function withReadings(window: UsageWindow, previous: UsageWindow | undefined, at: number): UsageWindow {
-  const kept = (previous && samePeriod(previous, window) ? (previous.readings ?? []) : []).filter((r) => r.at >= at - USAGE_READINGS_MS && r.at <= at);
+  let kept: UsageReading[] = (previous?.readings ?? []).filter((r) => r.at <= at);
+  let startedAt = previous?.startedAt;
+  if (previous) {
+    const last = kept.at(-1);
+    const resetFrom = (start: number) => kept.push({ at: Math.max(start, last?.at ?? start), utilization: 0 });
+    if (previous.resetsAt !== null && window.resetsAt !== null && !sameReset(previous, window)) {
+      // A new period starts after the last one's readings, unless it's another account's.
+      const start = Math.min(windowStart(window) ?? at, at);
+      if (last && start < last.at - RESET_TOLERANCE_MS) kept = [];
+      else resetFrom(start);
+      startedAt = undefined;
+    } else if (window.resetsAt === null && windowHasReset(previous, at)) {
+      resetFrom(previous.resetsAt!);
+      startedAt = undefined;
+    } else if (fell(last?.utilization ?? previous.utilization, window.utilization)) {
+      if (startedAt !== undefined && at - startedAt <= 2 * CLAUDE_COPY_MAX_AGE_MS) {
+        // Just after a reset, a read can bring back an old copy from before it (see claudeReadAgainst).
+        const reset = startedAt;
+        kept = kept.filter((r) => r.at <= reset);
+      } else if (window.utilization > EARLY_RESET_MAX) kept = [];
+      else {
+        resetFrom(at);
+        startedAt = at;
+      }
+    }
+  }
   const last = kept.at(-1);
-  const add = !last || last.utilization !== window.utilization || at - last.at >= READING_EVERY_MS;
-  return { ...window, readings: add ? [...kept, { at, utilization: window.utilization }] : kept };
+  // Level through a wobble, so that a fall between readings is always a reset.
+  const utilization = Math.max(last?.utilization ?? 0, window.utilization);
+  const level = last?.utilization === utilization;
+  // A wobble adds one too, so the last reading is as recent as claudeReadAgainst needs.
+  if (!level || (last.at < at && (window.utilization !== previous?.utilization || at - last.at >= READING_EVERY_MS))) {
+    if (level && kept.at(-2)?.utilization === utilization) kept.pop();
+    kept.push({ at, utilization });
+  }
+  const since = at - (windowLength(window.id) ?? 0);
+  return { ...window, ...(startedAt !== undefined ? { startedAt } : {}), readings: kept.filter((r) => r.at >= since) };
 }
 
 /** Usage without the windows' readings, for a copy that's only shown, such as a turn's usage event. */
@@ -77,12 +129,6 @@ const previousWindow = (usage: PlanUsage | null, id: string) => usage?.windows.f
 
 /** The windows a Claude usage read between turns may add, besides those sessions already report. */
 const READ_WINDOWS = new Set(["five_hour", "seven_day"]);
-
-/** The oldest copy of usage Claude Code answers with when it can't reach the usage endpoint. */
-const CLAUDE_COPY_MAX_AGE_MS = 3_600_000;
-
-/** Whether two reports of a window give the same reset time, so are of the same period. */
-const sameReset = (a: UsageWindow, b: UsageWindow) => a.resetsAt !== null && b.resetsAt !== null && Math.abs(a.resetsAt - b.resetsAt) <= RESET_TOLERANCE_MS;
 
 /**
  * A Claude usage read between turns (at `now`), made to agree with what sessions report:

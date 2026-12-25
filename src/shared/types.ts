@@ -1437,8 +1437,14 @@ export interface UsageWindow {
   /** "rejected" once the limit is reached. */
   status: string;
   /**
-   * Recent utilization readings in this period, oldest first, from which the pace is told (see
-   * `recentRate` in the renderer's usagePace.ts). Kept by nimis, not reported by Claude Code.
+   * When the provider reset this limit early, if it did so in this period: usage went back to about
+   * nothing while the reset time stayed the same. Kept by nimis, not reported.
+   */
+  startedAt?: number;
+  /**
+   * Utilization readings from as far back as the window is long, oldest first, from which a weekly
+   * window's pace is told (see `pastUse` in the renderer's usagePace.ts). They run across resets, each marked by a
+   * reading of 0, and rise in between. Kept by nimis, not reported.
    */
   readings?: UsageReading[];
 }
@@ -1448,9 +1454,6 @@ export interface UsageReading {
   at: number;
   utilization: number;
 }
-
-/** How far back a window's readings go. */
-export const USAGE_READINGS_MS = 2 * 3_600_000;
 
 /** The plan's usage limits as last reported by any session. Account-wide, not per thread. */
 export interface PlanUsage {
@@ -1525,6 +1528,13 @@ export function windowLength(id: string): number | null {
   if (id === "five_hour") return 5 * HOUR;
   if (id === "seven_day" || id.startsWith("seven_day_")) return 7 * 24 * HOUR;
   return null;
+}
+
+/** When a window's current period began, early resets included; null when its length or reset time isn't known. */
+export function windowStart(w: UsageWindow): number | null {
+  const length = windowLength(w.id);
+  if (length === null || w.resetsAt === null) return null;
+  return Math.max(w.resetsAt - length, w.startedAt ?? -Infinity);
 }
 
 export function usageWindowLabel(id: string): string {
