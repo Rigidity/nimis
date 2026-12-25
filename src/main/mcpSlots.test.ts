@@ -893,6 +893,24 @@ describe("telling an agent about its slot", () => {
     }
   });
 
+  it.each(["Monitor", "mcp__xcode__build"])("keeps a sub-agent's slot while its call goes on as a task after it (%s)", async (name) => {
+    const t = await setUp();
+    await t.backend.updateSettings({ buildSlots: 1 });
+    const a = await t.thread("one");
+    t.taskStarted(0, "sub", { task_type: "local_agent" });
+    const block = (type: "assistant" | "user", id: string, content: Record<string, unknown>) =>
+      feedSdk(t.backend, a, { type, uuid: `${id}-${type}`, session_id: "s", parent_tool_use_id: "toolu_sub", message: { content: [content] } });
+    block("assistant", "ask", { type: "tool_use", id: "ask", name: "mcp__nimis__request_slot", input: {} });
+    await t.tools(a).call("request_slot", { label: "npm test" }, { toolUseId: "ask" });
+    block("assistant", "toolu_watch", { type: "tool_use", id: "toolu_watch", name, input: {} });
+    t.taskStarted(0, "watch");
+    block("user", "toolu_watch", { type: "tool_result", tool_use_id: "toolu_watch", content: "" });
+    t.taskEnded(0, "sub");
+    expect(t.held()).toEqual([a]);
+    t.taskEnded(0, "watch");
+    expect(t.held()).toEqual([]);
+  });
+
   it("frees it when the sub-agent that asked is stopped during its run", async () => {
     const t = await setUp();
     await t.backend.updateSettings({ buildSlots: 1 });
