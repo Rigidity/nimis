@@ -89,10 +89,11 @@ jobs:
         run: node --test test/mac-update.test.mjs test/mac-signing.test.mjs
       # The app postinstall signs and registers Electron on macOS.
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      # Test files that mention the platform, and git's, which meet a case-insensitive disk.
+      # Test files that mention the platform or read real processes, git's, which meet a case-insensitive disk,
+      # and the one for Claude Code's sandbox.
       - name: Run platform-specific tests
         if: github.event_name == 'pull_request'
-        run: npm test -- src/main/git.test.ts $(grep -rlE 'process\.platform|darwin|guardsTellCaseApart' src --include='*.test.ts')
+        run: npm test -- src/main/git.test.ts src/main/claude/sideEnforcement.test.ts $(grep -rlE 'process\.platform|darwin|guardsTellCaseApart|realMemorySystem|realProcessSystem' src --include='*.test.ts')
       - name: Run a third of all tests
         if: github.event_name != 'pull_request'
         run: npm test -- --shard=${{ matrix.tests }}

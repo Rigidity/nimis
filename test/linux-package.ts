@@ -257,7 +257,9 @@ await update();
 delete process.env.NIMIS_TEST_READY_SECONDS;
 process.kill(pid, "SIGTERM");
 await until("the new version to be tried", () => commitIn(app) === broken, 30);
+const tried = Date.now();
 pid = await started(built, pid);
+assert(Date.now() - tried > 8_000, "it gave up before the new version had its time to start");
 await settled();
 assert.match(newLog(), /did not report ready/);
 
