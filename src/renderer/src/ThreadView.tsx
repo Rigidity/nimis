@@ -77,7 +77,7 @@ import { folderName } from "./DiskCleanup";
 import { SwitchProviderDialog } from "./SwitchProvider";
 import { ThreadStorageDialog } from "./Storage";
 import { cleanupBlocked, cleanupText, EditLengths, ThreadTitle, TitleInput, wakeText } from "./Sidebar";
-import { useThreadEvents, useThreadQueue } from "./state";
+import { useQueueLoad, useThreadEvents } from "./state";
 import { touchScreen, useNoRoomBeside } from "./narrow";
 import { type PromptTemplate } from "@shared/templates";
 import { RoleReviewProviders } from "./Templates";
@@ -653,6 +653,7 @@ export const ThreadView = memo(function ThreadView({
             <BrowserPanel
               threadId={thread.id}
               state={browser.state}
+              missing={browser.missing}
               tab={panels.shown === "browser"}
               onPlacement={narrow ? undefined : (inTab) => place("browser", inTab)}
               onHide={() => showBrowser(false)}
@@ -883,7 +884,8 @@ function SnoozedBanner({ thread }: { thread: Thread }) {
 function SettledBanner({ thread, settings }: { thread: Thread; settings: Settings | null }) {
   // Its own tick: ThreadView is memoized, so the app's minute tick doesn't reach it.
   useMinuteTick();
-  const queue = useThreadQueue(thread.id);
+  // QueuePanel, below it, says when that fails.
+  const { queue } = useQueueLoad(thread.id);
   const reason = cleanupBlocked(thread, settings);
   const cleanup = cleanupText(thread, settings, true);
   // The queue itself says so sooner than the reason, which only the next cleanup sets or clears.
