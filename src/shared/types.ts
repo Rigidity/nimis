@@ -1937,6 +1937,8 @@ export interface CommitPrDraft {
   body: string;
   /** Why the text is a stand-in (the thread's title) rather than the utility model's, or null. */
   note: string | null;
+  /** Names what the branch's files hold, committed or not: another value means they've changed. Null if git couldn't say. */
+  changes: string | null;
 }
 
 export interface CommitPrRequest {

@@ -1,5 +1,5 @@
 import { Coffee } from "lucide-react";
-import { type RefObject, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Project, Settings, TaskCounts, Thread } from "@shared/types";
 import { count } from "../activity";
 import { githubState } from "../linkView";
@@ -26,6 +26,8 @@ export interface DashboardProps {
   loadRemoteImages: boolean;
   /** Whether the lists above have loaded, so an empty page means there's nothing. */
   loaded: boolean;
+  /** Shown while they haven't because they couldn't. */
+  failure?: ReactNode;
   /** How much waits on linked computers, which this page doesn't list. Null without any. */
   linked: number | null;
   /** Set, to a new number each time, when the user came here: the page takes the focus. Not when Nimis opens on it. */
@@ -37,7 +39,7 @@ export interface DashboardProps {
  * The page to come back to: what waits for the user, what's ready to look at and, folded, the rest.
  * Each part is its own component, and shows nothing while it's empty.
  */
-export function DashboardPage({ projects, threads, waiting, tasks, settings, loadRemoteImages, loaded, linked, visit, onOpen }: DashboardProps) {
+export function DashboardPage({ projects, threads, waiting, tasks, settings, loadRemoteImages, loaded, failure, linked, visit, onOpen }: DashboardProps) {
   const { live, failed, retry } = useDashboardLive(useMemo(() => liveKey(threads), [threads]), loaded);
   const [reading, setReading] = useState<string | null>(null);
   const model = useMemo(
@@ -66,8 +68,9 @@ export function DashboardPage({ projects, threads, waiting, tasks, settings, loa
       <div className="mx-auto flex w-full max-w-190 flex-col gap-7 px-6 pt-13 pb-10 max-md:px-4 max-md:pt-4">
         <header>
           <h1 tabIndex={-1} className="text-xl font-semibold tracking-tight">Dashboard</h1>
-          <p role="status" className="mt-1 text-muted-foreground">{!ready ? "Loading…" : !(failed && nothing) && summary(model, linked)}</p>
+          <p role="status" className="mt-1 text-muted-foreground">{!loaded && failure ? "" : !ready ? "Loading…" : !(failed && nothing) && summary(model, linked)}</p>
         </header>
+        {!loaded && failure}
         {ready && (
           <>
             {failed ? <LoadFailure text={`Couldn't check for finished work. Threads that just finished are in In progress. ${failed}`} retry={retry} />

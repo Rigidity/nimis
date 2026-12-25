@@ -16,7 +16,8 @@ import { showError } from "./errors";
 import { type QueueEdit, queueEdits } from "./queueEdits";
 import { editHold, type OpenEdit, queueDraft, queueHint } from "./queueView";
 import { type DropPlace, moveId } from "./reorder";
-import { useThreadQueue } from "./state";
+import { useQueueLoad } from "./state";
+import { LoadFailure } from "./LoadFailure";
 import { splitReply } from "@shared/messageRefs";
 import { editedNames, joinMessage } from "@shared/plainNames";
 import { ReplyQuote, TextWithRefs } from "./MessageRefs";
@@ -27,7 +28,7 @@ import { ReplyQuote, TextWithRefs } from "./MessageRefs";
  * `busy`: waiting on setup or a turn. `canSend`: individual messages can be sent now.
  */
 export function QueuePanel({ threadId, codex, busy, canSend, onError }: { threadId: string; codex: boolean; busy: boolean; canSend: boolean; onError: (err: unknown) => void }) {
-  const queue = useThreadQueue(threadId);
+  const { queue, missing } = useQueueLoad(threadId);
   /** Names this panel's editor to the backend, so only it can let go of a message it holds. */
   const [editor] = useState(() => crypto.randomUUID());
   /** The message open in this panel's editor, with its draft and the message as it was when the editor opened (`item`). `opening` tells apart two edits of one message. The message it replies to (`quote`) is kept apart from its text. */
@@ -82,6 +83,7 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
     return () => reveal(editingId);
   }, [editingId]);
 
+  if (missing) return <div className="mb-2 px-1 text-xs"><LoadFailure text={`Couldn't load this thread's queued messages. ${missing.reason}`} retry={missing.retry} /></div>;
   if (!queue || !items.length) return null;
 
   const run = (p: Promise<unknown>) => void p.catch(onError);

@@ -3272,7 +3272,7 @@ export class Store {
     try {
       const restored = this.requeue(threadId, messages.map(m => ({ ...m, directEdit: m.direct, origin: m.direct ? { plainNames: m.origin?.plainNames } : m.origin })));
       const restoredSeqs = restored.map(m => m.seq);
-      const event = this.appendEvent(threadId, { kind: "error", text, closes, restoredSeqs });
+      const event = this.appendEvent(threadId, { kind: "error", text, closes, restoredSeqs, cutOff: true });
       this.db.exec("COMMIT");
       return event;
     } catch (err) {

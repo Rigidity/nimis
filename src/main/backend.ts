@@ -155,7 +155,7 @@ import {
   scopedConflictPause,
   createdPr,
 } from "./links";
-import { type BranchState, branchState, changeSummary, commitAll, COMMIT_PR_PROMPT, commitPrInput, CommitPrError, parseCommitPrReply, prTemplate, pushBranch } from "./commitPr";
+import { type BranchState, branchState, changesId, changeSummary, commitAll, COMMIT_PR_PROMPT, commitPrInput, CommitPrError, parseCommitPrReply, prTemplate, pushBranch } from "./commitPr";
 import { isNimisNote, NIMIS_NOTE, watchNoteLines } from "@shared/watchNote";
 import { parsePrReport } from "@shared/notices";
 import { PhoneDigest, checkHours, quietNow, type QuietHold } from "./quietHours";
@@ -225,7 +225,7 @@ import { DevServerWatch, lsofPorts, type PortLister } from "./devServers";
 import { commandOf, coveredInputs, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { type SlotAnswer, SlotQueue, SLOTS_RESUME_NOTE } from "./slots";
 import { SlotRuns } from "./slotRuns";
-import { applyPlanUsage, type Calibration, calibrate, claudeReadAgainst, estimateShares, taint, turnCost, withoutReadings } from "./usage";
+import { applyPlanUsage, type Calibration, calibrate, claudeReadAgainst, estimateShares, turnCost, withoutReadings } from "./usage";
 
 
 /** Where each provider's last reported plan usage is kept, in the settings table (Claude's under the key nimis first used). */
@@ -1386,7 +1386,6 @@ export class Backend {
           const why = (!isSettingUp(t.status) && t.error) || QUIT_MID_SETUP;
           this.setupCutOff(t.id, left ? `${why.replace(START_OVER, "")} Its worktree may be incomplete.${START_OVER}` : why);
         } else if (isBusy(t.status) && !(turnEnded && t.status === "running")) {
-          this.turnCutOff(t.provider);
           this.cutOff(t.id, QUIT_MID_TURN);
         } else if (tasks.length || t.status === "running") this.cutOff(t.id, QUIT_WITH_TASKS);
         this.pauseQueue(t.id, QUEUE_PAUSED.stopped);
@@ -1417,9 +1416,6 @@ export class Backend {
       // Shown as working while it waited to be resumed for lost tasks when nimis quit or crashed: no turn was cut off.
       const waitedOnTasks = lost[t.id]?.turnEnded === true && t.status === "running";
       if (isBusy(t.status) && !waitedOnTasks) {
-        // The turn ended without a result, so its usage was reported but its cost never will be,
-        // even if it's resumed: the resumed turn's result only covers what it does.
-        this.turnCutOff(t.provider);
         // Settled as nimis quit, before its session had stopped: it's done, so it isn't resumed.
         if (t.settledAt !== null) this.cutOff(t.id, QUIT_MID_TURN);
         else if (pauses?.stopping.includes(t.id)) this.cutOff(t.id, QUEUE_PAUSED.stopped);
@@ -1855,7 +1851,7 @@ export class Backend {
         } else {
           const text = "Nimis couldn't confirm whether Codex completed /compact. Run it again if needed.";
           if (unreadable) this.pauseQueue(threadId, "Check the interrupted /compact before continuing.");
-          this.appendEvent(threadId, { kind: "error", text, closes: commands.map(m => m.uuid) });
+          this.appendEvent(threadId, { kind: "error", text, closes: commands.map(m => m.uuid), cutOff: true });
           this.lastTurnStopped.add(threadId);
         }
         unanswered = unanswered.filter(m => !commands.includes(m));
@@ -4496,18 +4492,13 @@ export class Backend {
         else if (this.store.insertCodexRequest(id, { ...event, model }, Date.now())) this.emit({ type: "codex-tokens-updated" });
       },
       spent: ({ id, provider, model }, cost, onPlan, startedAt) => {
-        // Shutdown already dropped the count for these; the store may be closed by now.
+        // The store may be closed once quitting.
         if (this.quitting) return;
         const thread = this.store.getThread(id);
         const usage = this.usage[provider];
         let shares: Record<string, number> | null = null;
-        // One that was stopped spent an unknown amount, so what's being counted no longer adds up.
-        if (usage && (onPlan || cost === null)) {
-          const calibration = calibrate(this.calibrations[provider] ?? {}, usage, cost, this.usageInFlight(provider, id, "side"));
-          this.setCalibration(provider, calibration);
-          if (onPlan && cost !== null) shares = estimateShares(calibration, cost);
-        }
-        if (cost !== null && thread) this.store.insertTurnUsage({ threadId: id, projectId: thread.projectId, threadTitle: thread.title, provider, model, at: Date.now(), startedAt, costUsd: cost, shares });
+        if (usage && onPlan) shares = this.countCost(provider, usage, cost);
+        if (thread) this.store.insertTurnUsage({ threadId: id, projectId: thread.projectId, threadTitle: thread.title, provider, model, at: Date.now(), startedAt, costUsd: cost, shares });
       },
     };
   }
@@ -6226,11 +6217,10 @@ export class Backend {
           if (this.closedIdle.has(created)) return;
           // A session stopped earlier can finish exiting after a new one has started; leave that one be.
           if ((this.runners.has(threadId) || this.handoffs.has(threadId) || this.switches.get(threadId) !== switches) && this.runners.get(threadId) !== created) return;
-          const onPlan = this.reportingSessions.has(threadId);
           let ended = false;
           // Tried again from the start if saving fails partway, but the timeline says it once.
-          const endTurn = (text: string) => {
-            if (!ended) this.endTurnWithError(threadId, text);
+          const endTurn = (text: string, cutOff = false) => {
+            if (!ended) this.endTurnWithError(threadId, text, [], cutOff);
             ended = true;
           };
           this.finishExit(threadId, created, () => {
@@ -6238,7 +6228,6 @@ export class Backend {
             this.endSession(threadId);
             const current = this.store.getThread(threadId);
             if (!current || this.quitting) return;
-            if (onPlan && isBusy(current.status)) this.turnCutOff(current.provider);
             this.endAutoResume(threadId);
             if (error) {
               endTurn(error.message);
@@ -6250,7 +6239,7 @@ export class Backend {
             // Ended mid-turn without a result (stopped for a delete that then failed, for example):
             // mark where the turn ended, so its unfinished tool calls aren't shown as live later.
             if (isBusy(current.status)) {
-              endTurn("The session ended before this turn finished.");
+              endTurn("The session ended before this turn finished.", true);
               this.pauseQueue(threadId, QUEUE_PAUSED.ended);
               this.lastTurnStopped.add(threadId);
             }
@@ -6616,7 +6605,6 @@ export class Backend {
     // Before the turn's or task's end is dealt with, which may free the slot without telling the agent why.
     this.slotRuns.record(threadId, record);
     if (record.kind === "turn-end") this.onTurnEnd(threadId, record, deferInterrupt);
-    // After it, so the turn's usage isn't taken for overlapping the headline call (see usageInFlight).
     if (rewrite) this.writeModelHeadline(threadId, rewrite.seq, rewrite.text);
     if (record.kind === "task") this.trackTask(threadId, record);
     if (record.kind === "turn-end") this.setCompacting(threadId, false);
@@ -6836,9 +6824,7 @@ export class Backend {
     // A session that never reported usage is on an API key, so what it spends isn't plan usage.
     let shares: Record<string, number> | null = null;
     if (provider && usage && this.reportingSessions.has(threadId)) {
-      const calibration = calibrate(this.calibrations[provider] ?? {}, usage, cost, this.usageInFlight(provider, threadId, "turn"));
-      this.setCalibration(provider, calibration);
-      shares = cost === null ? {} : estimateShares(calibration, cost);
+      shares = cost === null ? {} : this.countCost(provider, usage, cost);
       // A limit that has reset since the last report shows as empty, as the meter shows it. The
       // readings are only for the meter's pace, so they stay out of the stored event.
       this.appendEvent(threadId, { kind: "usage", usage: withoutReadings(usageAt(usage, Date.now())), shares });
@@ -6849,49 +6835,24 @@ export class Backend {
     this.store.insertTurnUsage({ threadId, projectId: thread.projectId, threadTitle: thread.title, provider: thread.provider, at, costUsd: cost, shares, startedAt: at - end.durationMs });
   }
 
-  private setCalibration(provider: ProviderId, calibration: Calibration): void {
+  /** Counts what a finished turn, side chat answer or utility model call cost toward calibration, and estimates its share of each limit. */
+  private countCost(provider: ProviderId, usage: PlanUsage, cost: number): Record<string, number> {
+    const calibration = calibrate(this.calibrations[provider] ?? {}, usage, cost);
     this.calibrations[provider] = calibration;
     this.store.setSetting(calibrationKey(provider), calibration);
-  }
-
-  /**
-   * Whether anything else is using the provider's plan while `threadId`'s turn, title call or side chat
-   * answer (`finishing`) ends: a turn of a session of the provider's that reports usage, another side
-   * chat, or a title call when the utility model is the provider's. That includes the same thread's
-   * others: a thread is often named, or asked about, while its turn runs.
-   */
-  private usageInFlight(provider: ProviderId, threadId: string, finishing: "turn" | "title" | "side"): boolean {
-    if (this.sideChats.busy(provider)) return true;
-    // The utility model's calls: titles, and headlines (see writeModelHeadline).
-    if (this.briefCall?.provider === provider) return true;
-    const utilityCalls = [...this.titling.keys(), ...this.headlineCalls.keys()];
-    if (this.utilityModel().provider === provider && (this.commitPrCalls.size || utilityCalls.some((id) => id !== threadId || finishing !== "title"))) return true;
-    return [...this.reportingSessions].some((id) => {
-      const thread = (id !== threadId || finishing !== "turn") && this.store.getThread(id);
-      return thread && thread.provider === provider && isBusy(thread.status);
-    });
+    return estimateShares(calibration, cost);
   }
 
   /**
    * Counts a title call's cost toward calibration like a turn's: the utility model runs on the same
-   * login as the provider's threads, so on a plan it raises plan usage too. Only once the provider has
-   * reported plan usage (a login on an API key never does). A call whose cost isn't known (it failed or
-   * was cancelled) drops the count.
+   * login as the provider's threads, so on a plan it raises plan usage too. Only when the thread's own
+   * session is on that plan, as its usage reports show (a login on an API key never reports any).
    */
   private countTitleCost(threadId: string, provider: ProviderId, cost: number | null): void {
-    // Shutdown already dropped the count for calls it cancelled; the store may be closed by now.
-    // Only when the thread's own session is on the same plan, as its usage reports show.
     const usage = this.usage[provider];
-    if (!usage || this.quitting || !this.reportingSessions.has(threadId) || this.store.getThread(threadId)?.provider !== provider) return;
-    this.setCalibration(provider, calibrate(this.calibrations[provider] ?? {}, usage, cost, this.usageInFlight(provider, threadId, "title")));
-  }
-
-  /**
-   * A plan session's turn ended without a result, so its usage was reported but its cost never
-   * will be. After a quit, whether the session was on a plan isn't known, so that counts too.
-   */
-  private turnCutOff(provider: ProviderId): void {
-    this.setCalibration(provider, taint(this.calibrations[provider] ?? {}));
+    // The store may be closed once quitting.
+    if (cost === null || !usage || this.quitting || !this.reportingSessions.has(threadId) || this.store.getThread(threadId)?.provider !== provider) return;
+    this.countCost(provider, usage, cost);
   }
 
   /**
@@ -7478,15 +7439,8 @@ export class Backend {
     let title: string | null;
     let branchName: string | null;
     try {
-      let reply: TitleReply;
       const utility = this.utilityModel();
-      try {
-        reply = await this.titler.generate(context, signal, utility);
-      } catch (err) {
-        // A call that failed or was cancelled may still have used some of the plan.
-        this.countTitleCost(threadId, utility.provider, null);
-        throw err;
-      }
+      const reply = await this.titler.generate(context, signal, utility);
       this.countTitleCost(threadId, utility.provider, reply.costUsd);
       signal.throwIfAborted();
       const candidate = parseTitleReply(reply.text, thread.title);
@@ -7595,8 +7549,6 @@ export class Backend {
     try {
       answer = await this.titler.complete!(HEADLINE_PROMPT, headlineInput(text), signal, utility);
     } catch (err) {
-      // A call that failed or was cancelled may still have used some of the plan.
-      this.countTitleCost(threadId, utility.provider, null);
       if (!signal.aborted) console.warn(`[nimis] Couldn't write a headline for the assistant's reply: ${errorMessage(err)}`);
       return;
     }
@@ -7639,17 +7591,15 @@ export class Backend {
     const abort = new AbortController();
     this.briefCall = { provider: utility.provider, abort };
     const timer = setTimeout(() => abort.abort(), BRIEF_WAIT_MS);
-    let cost: number | null = null;
     try {
       const answer = await this.titler.complete(SPOKEN_BRIEF_PROMPT, spokenBriefInput(spoken), abort.signal, utility);
-      cost = answer.costUsd;
+      this.countTitleCost(threadId, utility.provider, answer.costUsd);
       return abort.signal.aborted ? null : answer.text;
     } catch {
       return null;
     } finally {
       clearTimeout(timer);
       if (this.briefCall?.abort === abort) this.briefCall = undefined;
-      this.countTitleCost(threadId, utility.provider, cost);
     }
   }
 
@@ -8756,11 +8706,11 @@ export class Backend {
   async draftCommitPr(threadId: string, write = true): Promise<CommitPrDraft> {
     const { thread, cwd } = this.commitPrCwd(threadId);
     const state = await branchState(cwd);
-    const pr = await this.openBranchPr(cwd, state);
+    const [pr, changes] = await Promise.all([this.openBranchPr(cwd, state), changesId(cwd)]);
     if (!state.uncommitted && !(pr ? state.unpushed : state.ahead)) {
       throw new CommitPrError(pr ? `Nothing to commit or push: ${state.branch} is up to date with its PR.` : `Nothing to commit or open a PR with: ${state.branch} has no changes since ${state.base}.`);
     }
-    const draft = { branch: state.branch, base: state.base, uncommitted: state.uncommitted, files: state.files, unpushed: state.unpushed, pr };
+    const draft = { branch: state.branch, base: state.base, uncommitted: state.uncommitted, files: state.files, unpushed: state.unpushed, pr, changes };
     const fallback = { commitMessage: thread.title, title: thread.title, body: "" };
     const utility = this.utilityModel();
     // A push to an open PR has nothing to write.
@@ -8774,10 +8724,9 @@ export class Backend {
     this.commitPrCalls.add(abort);
     // The user is waiting on this: past the limit, they start from the title instead.
     const timer = setTimeout(() => abort.abort(new Error("it took too long")), COMMIT_PR_WAIT_MS);
-    let cost: number | null = null;
     try {
       const reply = await this.titler.complete(COMMIT_PR_PROMPT, input, abort.signal, utility);
-      cost = reply.costUsd;
+      this.countTitleCost(threadId, utility.provider, reply.costUsd);
       const written = parseCommitPrReply(reply.text);
       const note = !written.commitMessage || !written.title ? "The utility model left part of this out, so that part starts from the thread's title." : null;
       return { ...draft, commitMessage: written.commitMessage || fallback.commitMessage, title: written.title || fallback.title, body: written.body, note };
@@ -8786,7 +8735,6 @@ export class Backend {
     } finally {
       clearTimeout(timer);
       this.commitPrCalls.delete(abort);
-      this.countTitleCost(threadId, utility.provider, cost);
     }
   }
 
@@ -9085,18 +9033,11 @@ export class Backend {
       setup.kill.abort();
       setup.abort.abort();
     }
-    for (const provider of PROVIDER_IDS) if (this.usage[provider] && this.sideChats.busy(provider)) this.turnCutOff(provider);
     const sessionsStopped = this.stopSessions();
-    // Cancelled title and headline calls never report their cost.
-    const utility = this.utilityModel().provider;
-    if ((this.titling.size || this.headlineCalls.size || this.commitPrCalls.size) && this.usage[utility]) this.turnCutOff(utility);
     for (const { abort } of this.titling.values()) abort.abort();
     for (const abort of this.commitPrCalls) abort.abort();
     this.cancelAllHeadlines();
-    if (this.briefCall) {
-      if (this.usage[this.briefCall.provider]) this.turnCutOff(this.briefCall.provider);
-      this.briefCall.abort.abort();
-    }
+    this.briefCall?.abort.abort();
     this.retitleAfter.clear();
     this.scopeChanged.clear();
     // A clean quit: whatever was resumed automatically can be resumed again at the next start.
@@ -9673,8 +9614,6 @@ export class Backend {
   private async stopRunner(threadId: string): Promise<void> {
     const runner = this.runners.get(threadId);
     try {
-      const thread = this.store.getThread(threadId);
-      if (runner && thread && isBusy(thread.status) && this.reportingSessions.has(threadId) && !this.onlyAwaitingOwnTurn(threadId)) this.turnCutOff(thread.provider);
       this.endSession(threadId);
     } finally {
       // Persisting cleanup (including background tasks) can fail even after

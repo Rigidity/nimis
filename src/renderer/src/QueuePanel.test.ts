@@ -4,19 +4,24 @@ import { expect, it, vi } from "vitest";
 import { referenceText, replyBlock } from "@shared/messageRefs";
 import type { QueuedMessage, ThreadQueue } from "@shared/types";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import type { Missing } from "./firstLoad";
 import { QueuePanel } from "./QueuePanel";
 import { queueEdits } from "./queueEdits";
 
-let queue: ThreadQueue;
-vi.mock("./state", async (original) => ({ ...(await original<object>()), useThreadQueue: () => queue }));
+let queue: ThreadQueue | null;
+let missing: Missing | null = null;
+vi.mock("./state", async (original) => ({ ...(await original<object>()), useQueueLoad: () => ({ queue, missing }) }));
 
 const render = (count: number, paused: string | null = null, text?: string) => {
   const items = Array.from({ length: count }, (_, i): QueuedMessage => ({
     id: `m${i}`, threadId: "t", text: text ?? `Message ${i}`, attachments: [], createdAt: i, position: i, editor: null, sending: false,
   }));
   queue = { threadId: "t", items, paused };
-  const panel = createElement(QueuePanel, { threadId: "t", codex: false, busy: false, canSend: true, onError: () => {} });
-  return renderToStaticMarkup(createElement(TooltipProvider, null, panel));
+  return panel();
+};
+const panel = () => {
+  const element = createElement(QueuePanel, { threadId: "t", codex: false, busy: false, canSend: true, onError: () => {} });
+  return renderToStaticMarkup(createElement(TooltipProvider, null, element));
 };
 
 it("scrolls a long queue in a list of its own, under a header that stays put", () => {
@@ -48,10 +53,21 @@ it("shows what a queued message quotes as it'll look once sent", () => {
 
 it("offers an unsaved edit again on its own message only", () => {
   render(2);
-  queueEdits.keep(queue.items[1], { quote: "", text: "Message one", plainNames: [] });
+  queueEdits.keep(queue!.items[1], { quote: "", text: "Message one", plainNames: [] });
   const [, first, second] = render(2).split("<li");
   expect(first).not.toContain("Continue editing");
   expect(second).toContain("Continue editing");
   // Changed since, by an agent or another window.
   expect(render(2, null, "Something else")).not.toContain("Continue editing");
+});
+
+it("says why queued messages aren't listed, and offers to try again unless it already is", () => {
+  queue = null;
+  expect(panel()).toBe("");
+  missing = { reason: "The database is busy.", retry: () => {} };
+  const html = panel().replaceAll("&#x27;", "'");
+  expect(html).toContain("Couldn't load this thread's queued messages. The database is busy.");
+  expect(html).not.toContain('disabled=""');
+  missing = { reason: "The database is busy." };
+  expect(panel()).toContain('disabled=""');
 });
