@@ -1,5 +1,5 @@
 import { ChevronRight, Monitor } from "lucide-react";
-import { useId, useState } from "react";
+import { type RefObject, useCallback, useId, useRef, useState } from "react";
 import type { ComputerStats, DesktopState } from "@shared/desktop";
 import type { Thread } from "@shared/types";
 import { cn } from "@/lib/utils";
@@ -36,11 +36,12 @@ export function ComputerDisplay({ computer, reading: { stats, status }, expanded
   computer: Computer; reading: Reading; expanded: boolean; toggle: () => void;
 }) {
   const panel = useId();
+  const disclosure = useRef<HTMLButtonElement>(null);
   const { name, threads, open } = computer;
   const { cpu, ram, disk, details } = stats ?? {};
   return (
     <div className="@container">
-      <button type="button" className="flex min-h-11 w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted/50"
+      <button ref={disclosure} type="button" className="flex min-h-11 w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted/50"
         aria-label={stats ? undefined : name + " · " + status} aria-expanded={expanded} aria-controls={expanded ? panel : undefined} onClick={toggle}>
         <Monitor aria-hidden className="size-4 shrink-0 text-muted-foreground" />
         <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -65,7 +66,7 @@ export function ComputerDisplay({ computer, reading: { stats, status }, expanded
               <p>Disk activity · {details?.io ? fileSize(Math.round(details.io.read)) + "/s read · " + fileSize(Math.round(details.io.write)) + "/s written" : "Unavailable"}</p>
             </div>
             <p className="text-muted-foreground">CPU, RAM and disk activity cover the whole computer. Rates need two readings.</p>
-            {details ? <ThreadLoad details={details} threads={threads} open={open} /> : "Loading details…"}
+            {details ? <ThreadLoad disclosure={disclosure} details={details} threads={threads} open={open} /> : "Loading details…"}
           </> : <p>{status === "Offline" ? "Reconnect this computer to see its readings." : status === "Loading…" ? "Loading details…" : "No current readings for this computer."}</p>}
         </div>
       )}
@@ -73,16 +74,23 @@ export function ComputerDisplay({ computer, reading: { stats, status }, expanded
   );
 }
 
-function ThreadLoad({ details, threads, open }: {
+function ThreadLoad({ details, threads, open, disclosure }: {
+  disclosure: RefObject<HTMLButtonElement | null>;
   details: NonNullable<ComputerStats["details"]>; threads?: readonly Thread[]; open: (id: string) => void;
 }) {
+  // A refresh can remove the focused button before the user tabs away. React detaches its ref before removing it.
+  const keepFocus = useCallback((button: HTMLButtonElement | null) => {
+    if (button) return () => {
+      if (document.activeElement === button) disclosure.current?.focus({ preventScroll: true });
+    };
+  }, [disclosure]);
   if (!threads) return <p>Thread list unavailable</p>;
   const titles = new Map(threads.map(t => [t.id, t.title]));
   const busy = details.busiest?.filter(t => titles.has(t.id));
   const waiting = details.waiting.filter(id => titles.has(id));
   const updating = busy?.length !== details.busiest?.length;
   const link = (id: string, load?: string) => (
-    <button key={id} type="button" onClick={() => open(id)}
+    <button key={id} ref={keepFocus} type="button" onClick={() => open(id)}
       className="flex min-h-8 w-full flex-wrap items-center justify-between gap-x-2 rounded-sm px-1 py-1 text-left hover:bg-muted pointer-coarse:min-h-11">
       <span className="min-w-0 truncate text-sm">{titles.get(id) || "Untitled thread"}</span>
       {load && <span className="text-muted-foreground tabular-nums">{load}</span>}
