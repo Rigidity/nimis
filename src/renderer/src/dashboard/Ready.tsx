@@ -1,4 +1,4 @@
-import { CircleCheck, CirclePause, GitPullRequest } from "lucide-react";
+import { CircleCheck, CirclePause, GitPullRequest, Layers } from "lucide-react";
 import type { Thread } from "@shared/types";
 import { CHECKS_LABEL, REVIEW_LABEL } from "@shared/links";
 import { prIdentity } from "@shared/workDecision";
@@ -43,16 +43,16 @@ export function readySummary(items: readonly ReadyItem[], repoOf: ReportContext[
   const refs = items.flatMap((i) => (i.kind === "pr" ? [shortRef(i.link.ref, repoOf(i.thread.projectId))] : []));
   const reports = items.length - refs.length;
   const shown = refs.length > 6 ? [...refs.slice(0, 5), `${refs.length - 5} more`] : refs;
-  return [shown.join(", "), reports ? count(reports, "report") : ""].filter(Boolean).join(" · ");
+  const stacked = items.some((i) => i.kind === "pr" && i.basedOn);
+  return [stacked && "Expand for merge order", shown.join(", "), reports && count(reports, "report")].filter(Boolean).join(" · ");
 }
 
 /** What's known about a ready PR, after its project and number. */
-export function prDetail({ link, holdsUp, basedOn }: Extract<ReadyItem, { kind: "pr" }>, repo: string | null): string {
+export function prDetail({ link, holdsUp, basedOn }: Extract<ReadyItem, { kind: "pr" }>): string {
   const { checks, review, into } = link.pr!;
   return [
     checks ? CHECKS_LABEL[checks].toLowerCase() : "no checks",
     review === "approved" && REVIEW_LABEL.approved.toLowerCase(),
-    basedOn && `goes on top of ${shortRef(basedOn, repo)}, which merges first`,
     !basedOn && into && `merges into ${into}`,
     holdsUp > 0 && `holds up ${count(holdsUp, "other PR")}`,
   ].filter(Boolean).join(" · ");
@@ -75,15 +75,23 @@ function ReadyRow({ item, project, open, onToggle, context }: { item: ReadyItem;
       </Row>
     );
   }
-  const { link, note } = item;
+  const { link, note, basedOn, holdsUp } = item;
   const repo = context.repoOf(thread.projectId);
   const ref = shortRef(link.ref, repo);
   const title = link.title ?? thread.title;
+  const stacked = basedOn || holdsUp > 0;
   return (
     <Row
-      icon={<GitPullRequest className="text-success" />}
+      icon={stacked ? <Layers className="text-info" /> : <GitPullRequest className="text-success" />}
       title={title}
-      detail={`${project} ${ref} · ${prDetail(item, repo)}`}
+      detail={<>
+        {stacked && (
+          <span className="block font-semibold text-info">
+            {basedOn ? `Review now · Merge after ${shortRef(basedOn, repo)}` : "First in this stack"}
+          </span>
+        )}
+        {`${project} ${ref} · ${prDetail(item)}`}
+      </>}
       note={!open && noteLine(note)}
       open={open}
       onToggle={onToggle}

@@ -70,9 +70,9 @@ it("says which PR's conflicts are left to the user", () => {
 
 it("says what's known about a ready PR", () => {
   const detail = (extra: object, checks: string | null = "passing", review: string | null = null) =>
-    prDetail({ kind: "pr", id: "pr", thread: thread("a"), since: 1, note: marked("acme/web#1") as ReadyNote, holdsUp: 0, link: link(1, checks as string, { pr: { checks, review } }), ...extra }, "acme/web");
+    prDetail({ kind: "pr", id: "pr", thread: thread("a"), since: 1, note: marked("acme/web#1") as ReadyNote, holdsUp: 0, link: link(1, checks as string, { pr: { checks, review } }), ...extra });
   expect(detail({}, null)).toBe("no checks");
-  expect(detail({ holdsUp: 2, basedOn: "acme/web#4", link: link(1, "passing", { pr: { checks: "passing", review: "approved", into: "lower" } }) })).toBe("checks passed · approved · goes on top of #4, which merges first · holds up 2 other PRs");
+  expect(detail({ holdsUp: 2, basedOn: "acme/web#4", link: link(1, "passing", { pr: { checks: "passing", review: "approved", into: "lower" } }) })).toBe("checks passed · approved · holds up 2 other PRs");
   expect(detail({ link: link(1, "passing", { pr: { checks: "passing", into: "old-stack" } }) })).toBe("checks passed · merges into old-stack");
 });
 
@@ -142,6 +142,35 @@ it("draws each part, with a way to review a PR and read a report", () => {
   expect(drawn).toContain(">Read<");
   expect(drawn).toContain("stopped before it finished");
   expect(drawn).toMatch(/In progress.*Done since/s);
+});
+
+const readyPr = (n: number, below: number | null, projectId = "web") => {
+  const pr = link(n, "passing");
+  return idle(String(n), { projectId, links: [{ ...pr, pr: { ...pr.pr!, below } }] });
+};
+const readyPage = (threads: Thread[]) => {
+  Object.assign(state, { live: live(threads), failed: null });
+  return page(threads, true, store(threads.map((t) => marked(t.links[0].ref))));
+};
+
+it("shows each direct dependency before checks without ordering siblings or unrelated PRs", () => {
+  const drawn = readyPage([readyPr(3, 2), readyPr(4, 1), readyPr(1, null), readyPr(2, 1), readyPr(5, null)]);
+  const rows = [...drawn.matchAll(/<button[^>]*>(.*?)<\/button>/gs)].map(([, row]) => row.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim());
+  expect(rows).toEqual([
+    "Change 1 First in this stack web #1 · checks passed · holds up 2 other PRs",
+    "Change 2 Review now · Merge after #1 web #2 · checks passed · holds up 1 other PR",
+    "Change 3 Review now · Merge after #2 web #3 · checks passed",
+    "Change 4 Review now · Merge after #1 web #4 · checks passed",
+    "Change 5 web #5 · checks passed",
+  ]);
+  expect(drawn.match(/>Review<\/a>/g)).toHaveLength(5);
+});
+
+it("flags a stack in a shortened summary, only in its project", () => {
+  const threads = Array.from({ length: 7 }, (_, i) => readyPr(i + 1, i || null));
+  const drawn = readyPage([...threads, readyPr(8, null, "other"), readyPr(9, null, "other")]);
+  expect(drawn.match(/Expand for merge order/g)).toHaveLength(1);
+  expect(drawn).toContain("Expand for merge order · #1, #2, #3, #4, #5, 2 more");
 });
 
 it("shows a finished thread whose PR was never marked as a report, rather than that nothing needs the user", () => {
