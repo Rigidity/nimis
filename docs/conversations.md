@@ -105,6 +105,8 @@ They work on a paired phone too. A linked computer's thread has side chats only 
 
 Messages sent while a thread works wait in its queue and go one at a time. A paused queue says why, and new messages to the idle thread still go straight away, unless a rollback stopped partway.
 
+**Stop** and an agent's `interrupt_thread` pause messages already waiting. An empty queue stays unpaused. When an agent stops a worker or queues a message there, the result tells it if the queue is paused and whether a successful turn will release the messages. It can check again with `get_queue`. Restarting Nimis ends the sender's control over individual messages, even if it still owns the pause.
+
 - **A failed turn or a crashed session** pauses it until a later turn succeeds. It then continues in order.
 - **Any other pause**, including one that comes after a failure, lasts until it's resumed, by you or by an agent allowed to. Examples are a Stop, the weekly usage limit, settling the thread, switching provider, [rolling back](#rolling-back-to-an-earlier-turn) or a message that couldn't be sent. An agent can resume a queue it paused itself by stopping the thread, even after a restart, unless you've pressed Stop or something else has paused it since. It can resume any other when you ask.
 

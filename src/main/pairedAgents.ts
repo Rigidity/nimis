@@ -269,7 +269,7 @@ export async function handleAgentRequest(b: Backend, input: unknown, trust?: str
       // Read before stopping it, which can take a while: a later input starts a turn of its own.
       const inputs = thread.assistant ? undefined : { ...b.watchInputs(thread.id), latest: b.inputBeforeStop(thread.id) };
       await b.interruptThread(thread.id, a.sender.thread);
-      return { result: "Stopped its current turn.", stopped: true, ...(inputs && { inputs }) };
+      return { result: b.interruptResult(reachable(b, thread.id)), stopped: true, ...(inputs && { inputs }) };
     }
     case "inspect":
       return { result: await inspect(b, a.tool, { ...a.args, threadId: thread.id }) };

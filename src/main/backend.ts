@@ -5623,9 +5623,24 @@ export class Backend {
     return this.store.undone(threadId);
   }
 
+  /** Explain what lifts a pause without exposing stored errors, paths or another thread's identity. */
+  private pauseNotice(threadId: string) {
+    const reason = this.queuePaused.get(threadId);
+    if (reason === undefined) return undefined;
+    return lifts(reason)
+      ? "The queue is paused until a turn succeeds or the queue is resumed."
+      : "The queue is paused. A successful turn won't resume it. Resuming the queue can start paid work.";
+  }
+
+  interruptResult(target: Thread | undefined): string {
+    const notice = target && !target.assistant && this.pauseNotice(target.id);
+    return "Stopped its current turn." + (notice ? " " + notice : "");
+  }
+
   inspectQueue(threadId: string, limit: number, offset: number) {
     return {
       paused: this.queuePaused.has(threadId),
+      pauseNotice: this.pauseNotice(threadId),
       revision: this.queueRevisions.get(threadId) ?? null,
       items: this.store.queueMetadata(threadId, limit, offset).map((item) => ({
         ...item,
@@ -5683,7 +5698,9 @@ export class Backend {
       // @endprompt
     });
     if (!messageId || !this.store.getQueued(messageId)) return null;
-    return { status: "Queued", messageId, revision: this.queueRevisions.get(threadId) };
+    // A sender can message an assistant but can't inspect its queue.
+    const pauseNotice = this.mustThread(threadId).assistant ? undefined : this.pauseNotice(threadId);
+    return { status: "Queued", messageId, revision: this.queueRevisions.get(threadId), pauseNotice };
   }
 
   /**

@@ -679,7 +679,7 @@ const TOOLS = {
       const target = mustThread(backend, args.threadId);
       if (!isBusy(target.status)) return backend.interruptIdle(target.id);
       await backend.interruptThread(target.id, self);
-      return "Stopped its current turn.";
+      return backend.interruptResult(backend.getThread(target.id));
     },
   }),
 

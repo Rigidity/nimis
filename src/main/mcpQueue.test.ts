@@ -828,7 +828,31 @@ it("keeps a paused assistant queue intact even while new work runs", async () =>
   const pending = call("send_message", { text: "change", delivery: "steer" });
   expect(backend.pendingApprovals()).toHaveLength(0);
   const added = JSON.parse(await pending);
+  expect(added.pauseNotice).toContain("won't resume");
   expect(await inspect()).toMatchObject({ paused: true, items: [{ id: first.messageId }, { id: last.messageId }, { id: added.messageId }] });
+});
+
+it("keeps an assistant's queue private in stop and send receipts", async () => {
+  const t = await fixture("slow", "assistant");
+  const threadId = t.senderId;
+  t.backend.sendUserMessage(threadId, "private");
+  expect((await t.tools.call("interrupt_thread", { threadId })).content[0].text).toBe("Stopped its current turn.");
+  expect(t.backend.getQueue(threadId).paused).toBeTruthy();
+  const queued = await t.call("send_message", { threadId, text: "follow-up" });
+  expect(queued.status).toBe("Queued");
+  expect(queued).not.toHaveProperty("pauseNotice");
+  expect((await t.tools.call("get_queue", { threadId })).isError).toBe(true);
+});
+
+it("never forwards the stored pause error in a receipt or queue inspection", async () => {
+  const t = await fixture();
+  const first = await t.send("one");
+  expect(first).not.toHaveProperty("pauseNotice");
+  t.backend["pauseQueue"](t.threadId, "sensitive path");
+  const next = await t.send("two");
+  expect(next.pauseNotice).toContain("won't resume");
+  expect(next.pauseNotice).not.toContain("sensitive path");
+  expect((await t.call("get_queue", {})).pauseNotice).toBe(next.pauseNotice);
 });
 
 it.each(["assistant", "cross-project"] as const)("lets %s callers recover their paused messages across projects and deliver the edit once", async scenario => {
@@ -1028,6 +1052,7 @@ it("resumes its own pause while the thread works, for its turn to end first", as
   const sent = vi.spyOn(t.runners.get(threadId)!, "send");
   await t.tools.call("send_message", { threadId, text: "new work" });
   const second = await t.send("second");
+  expect(second.pauseNotice).toContain("won't resume");
   expect([t.statusOf(threadId), sent.mock.calls.length]).toEqual(["running", 1]);
   t.store.updateThread(threadId, { snoozedUntil: Date.now() + 60_000 });
   expect((await t.tools.call("resume_queue", { threadId, revision: second.revision })).content[0].text).toMatch(/isn't snoozed/);
@@ -1132,6 +1157,7 @@ it.each([true, false])("still resumes its own pause after a restart, but no long
   const tools = nimisMcp(backend, caller.id);
   const snapshot = JSON.parse((await tools.call("get_queue", { threadId })).content[0].text);
   expect(snapshot).toMatchObject({ paused: true, revision: expect.any(String) });
+  expect(snapshot.pauseNotice).toContain("won't resume");
   expect(snapshot.revision).not.toBe(t.revision);
   const args = { threadId, revision: snapshot.revision };
   for (const [name, change] of [["edit_queued", { text: "replace" }], ["remove_queued", {}]] as const)
