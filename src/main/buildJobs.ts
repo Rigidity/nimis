@@ -12,11 +12,11 @@ import { dirname, join } from "node:path";
 export const jobsPerSlot = (limit: number, cores = availableParallelism()) => Math.max(1, Math.floor(cores / limit));
 
 const CARGO_CONFIG = [".cargo/config.toml", ".cargo/config"];
-/** Each variable, and where a project (or the user, for all of theirs) sets the same thing. The variable would override that. */
+/** Each variable, and where a project (or the user, for all of theirs) sets the same thing. The variable would override that. A wrong match only leaves the variable out. */
 const LIMITS: { name: string; files: string[]; setting: RegExp }[] = [
-  { name: "CARGO_BUILD_JOBS", files: CARGO_CONFIG, setting: /^\s*(build\.)?jobs\s*=/m },
+  { name: "CARGO_BUILD_JOBS", files: CARGO_CONFIG, setting: /^[^#\n]*\bjobs"?\s*=/m },
   { name: "RUST_TEST_THREADS", files: CARGO_CONFIG, setting: /^[^#\n]*\bRUST_TEST_THREADS\b/m },
-  { name: "NEXTEST_TEST_THREADS", files: [".config/nextest.toml"], setting: /^\s*([\w-]+\.)*test-threads\s*=/m },
+  { name: "NEXTEST_TEST_THREADS", files: [".config/nextest.toml"], setting: /^[^#\n]*\btest-threads"?\s*=/m },
 ];
 
 /**

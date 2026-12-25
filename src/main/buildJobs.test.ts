@@ -1,9 +1,11 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeProject, tempDir } from "../test/helpers";
 import type { RunnerHooks } from "./runner";
 import { buildJobsEnv, jobsPerSlot } from "./buildJobs";
+
+afterEach(() => vi.unstubAllEnvs());
 
 describe("the job limits a session starts with", () => {
   const all = (jobs: string) => ({ CARGO_BUILD_JOBS: jobs, RUST_TEST_THREADS: jobs, NEXTEST_TEST_THREADS: jobs });
@@ -43,17 +45,30 @@ describe("the job limits a session starts with", () => {
     for (const path of ["project/.cargo/config.toml", "project/.cargo/config", ".cargo/config.toml", "project/rust/.cargo/config.toml", "home/config.toml"]) {
       expect(setup({ [path]: '[build]\nrustc-wrapper = "sccache"\njobs = 2\n' })(2), path).toEqual(tests);
     }
-    expect(setup({ "home/config.toml": "build.jobs = 2" })(2)).toEqual(tests);
+    for (const text of ["build.jobs = 2", "build = { jobs = 2 }", '[build]\n"jobs" = 2']) expect(setup({ "home/config": text })(2), text).toEqual(tests);
     // Neither is a limit.
     expect(setup({ "home/config.toml": '[build]\nrustc-wrapper = "sccache"\n# jobs = 2\n' })(2)).toEqual(all("7"));
   });
 
   it("leave tests that run one at a time that way", () => {
     expect(setup({ "project/.cargo/config.toml": '[env]\nRUST_TEST_THREADS = "1"\n' })(2)).toEqual({ CARGO_BUILD_JOBS: "7", NEXTEST_TEST_THREADS: "7" });
-    expect(setup({ "project/.config/nextest.toml": "[profile.default]\ntest-threads = 1\n" })(2)).toEqual({ CARGO_BUILD_JOBS: "7", RUST_TEST_THREADS: "7" });
+    for (const text of ["[profile.default]\ntest-threads = 1\n", "[profile]\ndefault = { test-threads = 1 }\n"]) {
+      expect(setup({ "project/.config/nextest.toml": text })(2), text).toEqual({ CARGO_BUILD_JOBS: "7", RUST_TEST_THREADS: "7" });
+    }
+  });
+
+  it("leave what's in the user's own Cargo folder when CARGO_HOME isn't set", () => {
+    const home = tempDir();
+    mkdirSync(join(home, ".cargo"));
+    writeFileSync(join(home, ".cargo", "config.toml"), "[build]\njobs = 2\n");
+    vi.stubEnv("HOME", home);
+    expect(buildJobsEnv(tempDir(), 2, {}, 14)).toEqual({ RUST_TEST_THREADS: "7", NEXTEST_TEST_THREADS: "7" });
   });
 
   it("reach a thread's session, from the setting", async () => {
+    // The tests may run in a session, or on a computer, with limits of its own.
+    for (const name of Object.keys(all(""))) vi.stubEnv(name, undefined);
+    vi.stubEnv("CARGO_HOME", tempDir());
     const t = await makeProject();
     const env = async () => {
       await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local" });
@@ -61,6 +76,6 @@ describe("the job limits a session starts with", () => {
     };
     expect(await env()).toEqual({});
     await t.backend.updateSettings({ buildSlots: 2 });
-    expect(await env()).toEqual(buildJobsEnv(t.project.path, 2));
+    expect(await env()).toEqual(all(String(jobsPerSlot(2))));
   });
 });
