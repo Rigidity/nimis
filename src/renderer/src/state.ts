@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ApprovalRequest, Project, ProviderUsage, Settings, StoredEvent, TaskCounts, Thread, ThreadQueue } from "@shared/types";
 import type { AssistantTracking } from "@shared/checklist";
-import type { DashboardSnapshot } from "@shared/dashboard";
 import type { PromptTemplate } from "@shared/templates";
 import { taskCount } from "./activity";
 import { timelineSync } from "./mergeEvents";
@@ -382,7 +381,7 @@ export function useBackendState() {
         case "assistant-tracking-changed":
           break; // Per-thread; handled by useAssistantTracking.
         case "dashboard-changed":
-          break; // Handled by useDashboard.
+          break; // Handled by the dashboard's items (dashboardItems.ts).
         case "side-chat-updated":
           break; // Per-thread; handled by the side chat's panel (SideChat.tsx).
         case "remote-access-updated":
@@ -569,26 +568,6 @@ export function useAssistantTracking(threadId: string): AssistantTracking | null
     return () => { sync.cancel(); off(); };
   }, [threadId]);
   return tracking;
-}
-
-/** The last answer, so coming back to the page shows it at once while a new one loads. */
-let lastDashboard: DashboardSnapshot | null = null;
-
-/** The dashboard's saved items, read again as they change. Null until they're first read, with why if that `failed`. */
-export function useDashboard(): { dashboard: DashboardSnapshot | null; failed: string | null; retry: () => void } {
-  const [dashboard, setDashboard] = useState(lastDashboard);
-  const [failed, setFailed] = useState<string | null>(null);
-  const load = useRef(() => {});
-  useEffect(() => {
-    const sync = snapshot<DashboardSnapshot | null>(null, (next) => setDashboard(lastDashboard = next));
-    load.current = () => void sync.load(window.nimis.getDashboard(), () => setFailed(null)).catch((err) => setFailed(errorText(err)));
-    const off = window.nimis.onEvent((e) => {
-      if (e.type === "resync" || e.type === "dashboard-changed") load.current();
-    });
-    load.current();
-    return () => { sync.cancel(); off(); };
-  }, []);
-  return { dashboard, failed, retry: () => load.current() };
 }
 
 /** The ids of the sub-agent tasks running right now in a thread's session. */

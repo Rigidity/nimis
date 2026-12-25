@@ -251,13 +251,26 @@ export class DashboardStore {
     if (state !== "open") this.release(holdTarget.item(id));
   }
 
-  /** Closes an item that isn't yet. One that is keeps its reason. An agent can't close one on an answer it hasn't heard. */
+  /** Closes an item that isn't yet. One that is keeps its reason, unless the user puts it away. An agent can't close one on an answer it hasn't heard. */
   close(id: string, reason: DashboardCloseReason, now: number, note: string | null = null): DashboardItem {
     const item = this.must(id);
-    if (item.state === "closed") return item;
+    if (item.state === "closed" && reason !== "dismissed") return item;
     if (reason === "withdrawn" || reason === "changed") this.mustBeHeard(item);
     this.setState(id, "closed", { at: now, reason, note });
     return this.must(id);
+  }
+
+  /** Where an item stands once it has an answer. */
+  private setAnswered(id: string, kind: DashboardAnswer["kind"], note: string, now: number): void {
+    if (kind === "change") this.setState(id, "changing");
+    else if (kind === "ask-back") this.setState(id, "asked-back");
+    else this.setState(id, "closed", { at: now, reason: kind === "keep" ? "kept" : kind === "chat" ? "chat" : "answered", note: kind === "chat" ? note : null });
+  }
+
+  /** Brings back an answer the user put away, as it's sent after all. */
+  takeOut(id: string): void {
+    const { answer, closed } = this.must(id);
+    if (answer && closed?.reason === "dismissed") this.setAnswered(id, answer.kind, answer.note, closed.at);
   }
 
   /** Puts a question back on the user, whose question back the agent didn't answer. */
@@ -310,9 +323,7 @@ export class DashboardStore {
       const kind = input.kind !== "answer" || !decided ? input.kind : kept ? "keep" : "change";
       this.db.prepare(`INSERT INTO dashboard_answers (id, item_id, revision, kind, choice, note, device, client, replaces, at, delivery) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'saved')`)
         .run(randomUUID(), id, revision, kind, input.choice, input.note, input.device, input.client, input.replaces ?? null, now);
-      if (kind === "change") this.setState(id, "changing");
-      else if (kind === "ask-back") this.setState(id, "asked-back");
-      else this.setState(id, "closed", { at: now, reason: kind === "keep" ? "kept" : kind === "chat" ? "chat" : "answered", note: kind === "chat" ? input.note : null });
+      this.setAnswered(id, kind, input.note, now);
       return { status: "done", item: this.must(id) };
     });
   }

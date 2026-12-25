@@ -44,6 +44,7 @@ import { afterDeletion, reopened, START } from "./startView";
 import { DashboardButton, DashboardRow } from "./dashboard/DashboardButton";
 import { DashboardPage } from "./dashboard/DashboardPage";
 import { needsYou } from "./dashboard/model";
+import { anyUnfinished, cardsNeeded, useDashboardItems } from "./dashboardItems";
 import { useAttentionAlerts, useWindowFocused } from "./alerts";
 import { moveId } from "./reorder";
 import { type OpenApps } from "@shared/openIn";
@@ -295,12 +296,13 @@ export function App() {
   const openDashboard = useCallback(() => setView({ kind: "dashboard", visit: ++visits.current }), []);
   const openFromDashboard = useCallback((threadId: string) => setView({ kind: "thread", threadId, from: "dashboard" }), []);
   const waiting = useMemo(() => needsYou({ threads, approvals }), [threads, approvals]);
+  const saved = useDashboardItems();
   /** The one count of what waits for the user, on the top bar's button and the sidebar's row. */
-  const needs = waiting.length;
+  const needs = waiting.length + (saved.cards ? cardsNeeded(saved.cards) : 0);
   // With nothing picked, a window wide enough for both shows the dashboard beside the sidebar.
   const atDashboard = view.kind === "dashboard" || (view.kind === "empty" && !narrow);
   /** Nothing to show there yet: how to start is more use. */
-  const welcome = atDashboard && loaded && threads.length === 0;
+  const welcome = atDashboard && loaded && threads.length === 0 && !(saved.cards && anyUnfinished(saved.cards));
   const needsSettings = view.kind === "new-thread" || view.kind === "project-settings" || view.kind === "schedules" || view.kind === "settings";
   // Other pages only lack some controls without the settings, so a toast says why, once.
   const settingsReason = needsSettings || listsMissing ? undefined : settingsMissing?.reason;
@@ -561,7 +563,7 @@ export function App() {
         )}
         {/* Not while a reload is about to bring back a thread: that isn't a look at the dashboard. */}
         {atDashboard && !welcome && !reopen && (
-          <DashboardPage projects={allProjects} threads={threads} waiting={waiting} tasks={tasks} settings={settings} loadRemoteImages={loadRemoteImages}
+          <DashboardPage projects={allProjects} threads={threads} waiting={waiting} saved={saved} tasks={tasks} settings={settings} loadRemoteImages={loadRemoteImages}
             loaded={loaded} failure={listsFailure} visit={view.kind === "dashboard" ? view.visit : undefined} linked={peers.length ? linkedCount : null} onOpen={openFromDashboard} />
         )}
         {atDashboard && reopen && listsFailure && <div className="m-auto p-5 text-sm">{listsFailure}</div>}

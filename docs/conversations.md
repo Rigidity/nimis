@@ -114,6 +114,26 @@ Removing the last queued message also ends a pause. Pauses survive a restart. Fa
 
 While you edit a queued message, it's held. If you leave the thread or close Nimis before saving, it can go as it was. The text you were typing is kept on that device until the message goes or is changed some other way: **Continue editing** on the message brings it back. Files you added or removed aren't kept. The view of a linked desktop's thread has no queue editor.
 
+## Questions that don't stop the thread
+
+An agent can ask you something and carry on with work that doesn't depend on the answer. The question shows on [the dashboard](dashboard.md), and as a card under the call that asked it. If that's further up than the chat has loaded, the card is at the end instead, until it's dealt with and you open the chat again. It says why it came up, what each choice means, what the agent recommends and what's held until you answer.
+
+- **Answer** with a choice, your own words or both. The answer goes to the thread that asked, even if it's busy or snoozed. Settling the thread puts away its unanswered questions, and **Bring back** on the card returns one.
+- **Ask back** if you need to know something first. The agent answers on the card and asks again.
+- **Put on hold**, in the card's **⋯** menu, sets it aside. **Bring back** undoes that.
+
+An agent can also go ahead with a choice it made for now. Its card says what changing it costs, and when that gets harder. **Keep it** starts no turn unless you add a note or changing it is about to get harder. Picking something else tells the thread to redo that part, and the card says **Being changed** until the agent says it's done. If the thread finishes without saying so, the card warns you, and **Put away** closes it.
+
+You can change an answer later with **Change**. If the agent rewords a question after you've read it, nothing is sent until you select **I've read it** or pick one of the new choices. If you answer on two devices, the first answer counts and the other device shows it. What you've typed stays on that device until it's sent.
+
+If the thread's queue is paused, the card says the answer will be sent when you resume. When an answer can't be sent, the card says why and offers **Send** or **Start a thread for this**. **Put away** gives up on it instead. If the agent closed a question because you answered it in the chat, the card quotes you, and **Undo** opens it again.
+
+**Answer later**, on a question that has stopped a thread, turns it into one of these cards and lets the agent carry on. Anything you'd picked or typed goes along. A sub-agent's question can't be put off.
+
+[Asking on your dashboard](agent-tools.md#asking-on-your-dashboard) says how agents use this.
+
+This works for threads on the computer you're using, or the one your phone is paired with. Threads on [linked computers](linked-devices.md) don't show these cards or offer **Answer later**. Use that computer for them.
+
 ## Tasks without a project
 
 On desktop or phone, use **No project → +** in the sidebar, or **New thread without a project** on the welcome screen. No repositories need to be registered. Each thread has its own folder under the app data directory (`general/<thread id>`) and its own browser partition. Reopening or resuming uses that same folder. Deleting the thread removes an empty folder and leaves saved files in place. Normal provider permissions still apply. The working directory alone does not restrict filesystem access.

@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import type { DashboardItem } from "@shared/dashboard";
 import type { Project, Thread } from "@shared/types";
+import { dashboardCards, type SavedCards } from "../dashboardItems";
 import { openChanges } from "../openChanges";
 import { DashboardPage } from "./DashboardPage";
 import { dashboard } from "./model";
@@ -12,9 +13,7 @@ import type { ReportContext } from "./Report";
 import { InProgress } from "./Rest";
 
 // What agents wrote reaches its rows. Every fold is open, as static markup can't be clicked.
-let items: DashboardItem[] | null = [];
 let failed: string | null = null;
-vi.mock("../state", async (original) => ({ ...await original<object>(), useDashboard: () => ({ dashboard: items && { items }, failed, retry: retry.saved }) }));
 const retry = vi.hoisted(() => ({ live: vi.fn(), saved: vi.fn() }));
 vi.mock("./useDashboardLive", () => ({ useDashboardLive: () => ({ live, failed: failed && "Timed out.", retry: retry.live }) }));
 vi.mock("../openChanges", () => ({ openChanges: vi.fn() }));
@@ -40,8 +39,9 @@ const item = (body: object, extra: object = {}) => ({ id: "i", state: "open", th
 const note = (body: object) => item({ kind: "ready", changed: "Shows tax.", tested: "Unit tests.", lookClosely: "rounding", notReady: null, ...body }, { pr: "acme/web#1" });
 const context: ReportContext = { jiraSite: "", loadRemoteImages: false, repoOf: () => "acme/web", onOpen: vi.fn() };
 const page = (written: DashboardItem[] | null, shown = threads) => {
-  items = written;
-  return renderToStaticMarkup(createElement(DashboardPage, { projects, threads: shown, waiting: [], tasks: {}, settings: null, loadRemoteImages: false, loaded: true, linked: null, onOpen: vi.fn() }));
+  const snapshot = written && { items: written, closed: [], holds: [] };
+  const saved: SavedCards = { snapshot, failed, retry: retry.saved, cards: snapshot && dashboardCards(snapshot, { client: "me", paired: false }, () => false) };
+  return renderToStaticMarkup(createElement(DashboardPage, { projects, threads: shown, waiting: [], saved, tasks: {}, settings: null, loadRemoteImages: false, loaded: true, linked: null, onOpen: vi.fn() }));
 };
 
 it("puts notes, results and suggestions on the page", () => {
@@ -50,6 +50,15 @@ it("puts notes, results and suggestions on the page", () => {
   expect(all).toContain("Look closely: rounding");
   expect(all).toContain("Formats compared");
   expect(all).toContain("Faster start");
+});
+
+it("counts and lists saved questions beside them", () => {
+  const question = item({ kind: "question", question: "Which format?", context: "", options: [{ label: "CSV", consequence: "" }, { label: "JSON", consequence: "" }], recommended: "CSV", why: null, held: null, carryingOn: null, decided: null },
+    { id: "q", revision: 1, projectId: "web", answer: null, closed: null, held: null, stage: null, outdated: null, unconfirmed: false });
+  const both = page([question, item({ kind: "outcome", title: "Formats compared", text: "CSV" })], []);
+  expect(both).toContain("1 waiting for you · 1 ready to look at");
+  expect(both).toContain("Which format?");
+  expect(both).toContain("Formats compared");
 });
 
 it("shows a result though nothing else is ready", () => {
@@ -114,7 +123,7 @@ it("claims nothing before the saved items load, and offers to try again when the
   expect(page(null)).toContain("Loading…");
   failed = "Disconnected.";
   const without = page(null, []);
-  expect(without).toContain("Couldn&#x27;t load agents&#x27; latest notes, results and suggestions. Disconnected.");
+  expect(without).toContain("Couldn&#x27;t load agents&#x27; latest questions, notes, results and suggestions. Disconnected.");
   expect(without).toContain("Couldn&#x27;t check for finished work.");
   expect(without).not.toMatch(/caught up|Nothing needs you/);
   for (const [i, which] of [retry.live, retry.saved].entries()) {

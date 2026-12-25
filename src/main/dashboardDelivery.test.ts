@@ -182,6 +182,7 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     expect(t.answer(id).item.answer).toMatchObject({ delivery: "unsent", problem: "The thread was deleted." });
     expect(t.backend.dashboard.resend(t.item(id).answer!.id).answer!.delivery).toBe("unsent");
     const source = vi.spyOn(t.backend as unknown as { startTurn: (...args: unknown[]) => void }, "startTurn");
+    t.backend.dashboard.dismiss(id);
     const starting = t.backend.dashboard.start(id);
     await expect(t.backend.dashboard.start(id)).rejects.toThrow("already starting");
     const thread = await starting;
@@ -189,7 +190,7 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     expect(first.text).toContain("Answer: Hide it");
     expect(first.fromUser).toBeUndefined();
     expect(first.dashboardAnswers).toMatchObject([{ itemId: id, answer: "Hide it" }]);
-    expect(t.item(id)).toMatchObject({ threadId: thread.id, answer: { delivery: "sent" } });
+    expect(t.item(id)).toMatchObject({ threadId: thread.id, closed: { reason: "answered" }, answer: { delivery: "sent" } });
     await expect(t.backend.dashboard.start(id)).rejects.toThrow("has the answer");
     await waitFor(() => t.statusOf(thread.id) === "idle", "the new thread");
     expect(source.mock.calls[0]).toContain("The user's answers from the dashboard.");
@@ -356,6 +357,24 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     t.backend.removeQueuedMessage(queued.id);
     expect(items.map((i) => t.item(i.id).answer)).toEqual(items.map(() => expect.objectContaining({ delivery: "unsent", problem: "It was taken off the thread's queue." })));
     expect(t.backend.dashboard.resend(t.item(items[1].id).answer!.id).answer!.delivery).toBe("queued");
+    // One that's on its way stays as it is. The user can give up on one that isn't, and change that answer still.
+    items.forEach((i) => t.backend.dashboard.dismiss(i.id));
+    expect(items.map((i) => t.item(i.id).closed?.reason)).toEqual(["dismissed", "answered", "dismissed"]);
+    expect(t.backend.dashboard.answer({ id: items[0].id, revision: 1, choice: null, note: "Later", replaces: t.item(items[0].id).answer!.id })).toMatchObject({ status: "done", item: { closed: { reason: "answered" } } });
+    t.backend.removeQueuedMessage(t.item(items[0].id).answer!.messageId!);
+    t.backend.dashboard.resend(t.item(items[1].id).answer!.id);
+    // Sending one after all takes it back out, so the thread's confirmation counts.
+    expect(t.item(items[2].id).closed!.reason).toBe("dismissed");
+    expect(t.backend.dashboard.resend(t.item(items[2].id).answer!.id)).toMatchObject({ state: "changing", closed: null });
+    t.backend.removeQueuedMessage(t.item(items[2].id).answer!.messageId!);
+    t.backend.dashboard.dismiss(items[1].id);
+    expect(t.backend.dashboard.resend(t.item(items[1].id).answer!.id)).toMatchObject({ closed: { reason: "answered" }, answer: { delivery: "queued" } });
+    // One asked back that wasn't sent still needs an answer.
+    const asked = t.add(thread, { ...waiting, question: "Do hosts see it?" });
+    t.backend.dashboard.askBack({ id: asked.id, revision: 1, text: "Which hosts?" });
+    t.backend.removeQueuedMessage(t.item(asked.id).answer!.messageId!);
+    expect(() => t.backend.dashboard.dismiss(asked.id)).toThrow("Answer this question");
+    t.backend.dashboard.resend(t.item(items[1].id).answer!.id);
     release();
     await t.settled(thread.id);
     expect(t.told(thread.id).map((m) => m.dashboardAnswers!.map((a) => a.itemId))).toEqual([[items[1].id]]);
@@ -1248,6 +1267,15 @@ describe("answer later", () => {
     await t.settled(threadId);
     expect(t.told(threadId)[0].dashboardAnswers![0].answer).toBe(labels.join(", "));
   });
+});
+
+it("marks a question put off as that rather than dismissed, for agents that are told in another way", async () => {
+  const t = await setup();
+  const thread = await t.start();
+  const input = { questions: [{ question: "Hide it?", header: "", options: [{ label: "Yes", description: "" }, { label: "No", description: "" }], multiSelect: false }] };
+  const decision = t.backend["requestApproval"](thread.id, "AskUserQuestion", input, "ask", undefined, new AbortController().signal);
+  t.backend.dashboard.answerLater(t.backend.pendingApprovals()[0].id);
+  expect(await decision).toMatchObject({ allow: false, later: true });
 });
 
 describe("a thread with a question open", () => {

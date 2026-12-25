@@ -1,7 +1,7 @@
 import { askedBy, externalApproval } from "./askedBy";
 import {Owner, useDecisionOwner} from "./decisionOwner";
 import { useCodexModels } from "./codexModels";
-import { AlertCircle, ArrowRightLeft, Bot, ChevronRight, CircleStop, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, LoaderCircle, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, Undo2, XCircle, type LucideIcon } from "lucide-react";
+import { AlertCircle, ArrowRightLeft, Bot, ChevronRight, CircleStop, Clock, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, LoaderCircle, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, Undo2, XCircle, type LucideIcon } from "lucide-react";
 import { type ComponentProps, memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { withoutMentions } from "@shared/mentions";
@@ -15,7 +15,7 @@ import { ReplyMemoryButton, useLocalMemoryOwner } from "./ReplyMemory";
 import { RoleReview } from "./Templates";
 import { showError } from "./errors";
 import { LoadFailure } from "./LoadFailure";
-import { QUESTION_TOOL, questionsIn } from "@shared/questions";
+import { PUT_OFF, QUESTION_TOOL, questionsIn } from "@shared/questions";
 import { isAgentTool, PATCH_TOOL, patchText, toolLabel, toolSummary } from "@shared/tools";
 import type { MessageRef } from "@shared/messageRefs";
 import { toolThreadId } from "@shared/threadRefs";
@@ -60,6 +60,7 @@ import {
   type Item,
   newlyRevealedTools,
   placeApprovals,
+  placeAsked,
   progressStatus,
   resumedLabel,
   type Subagent,
@@ -74,6 +75,9 @@ import {
 import { ToolImages } from "./ToolImages";
 import { DaySeparator, Timestamp } from "./Timestamp";
 import { QuestionForm, QuestionList } from "./Question";
+import { type CardItem, unfinished } from "./cardAnswer";
+import type { Asked } from "./dashboardItems";
+import { ItemCard } from "./QuestionCard";
 import { forkAnchors as anchorsFor, type ForkRef, forksByReply } from "./forkView";
 import { ReadAloudButton, useAutoRead } from "./ReadAloud";
 import { type TurnReply, turnReplies } from "./readAloudView";
@@ -192,7 +196,7 @@ function ToolCall({ item, approval, live, ctx, grouped = false }: { grouped?: bo
         icon={toolIcon(item.name)}
         badge={<><HoverTime at={item.at} />{item.auto === "approved" && <AutoAnsweredBadge auto="approved" />}</>}
         // An auto-rejected call is denied; its badge says so, and by what.
-        status={(item.auto === "rejected" && <AutoAnsweredBadge auto="rejected" />) || (questions && questionStatus(state))}
+        status={(item.auto === "rejected" && <AutoAnsweredBadge auto="rejected" />) || (questions && questionStatus(state, item.result?.text))}
       />
       {!ctx.remote && urls.length > 0 && (
         <div className="flex flex-wrap gap-1 px-3 pb-2">
@@ -224,9 +228,10 @@ function answeredLabel(question: boolean, denied: boolean): string {
 }
 
 /** A question waits for an answer, not an approval, and the user dismisses one rather than denying it. */
-function questionStatus(state: ToolState) {
+function questionStatus(state: ToolState, result = "") {
   if (state === "approval-requested") return <StatusBadge label="Needs answer" icon={<MessageCircleQuestion className="size-3.5 text-warning" />} />;
   if (state === "output-denied") return <StatusBadge label="Dismissed" icon={<XCircle className="size-3.5 text-muted-foreground" />} />;
+  if (result.startsWith(PUT_OFF)) return <StatusBadge label="Put off" icon={<Clock className="size-3.5 text-muted-foreground" />} />;
   return null;
 }
 
@@ -418,7 +423,9 @@ export const Timeline = memo(function Timeline({
   autoReadAllowed = true,
   collapseToolCalls = "routine",
   intermediateText = "show",
+  asked,
 }: {
+  asked?: Asked;
   threadId: string;
   assistantId?: string;
   paired?: { partial: string | null; tasks: ReadonlySet<string> };
@@ -596,6 +603,18 @@ export const Timeline = memo(function Timeline({
   if (historyIn && pinnedFrom !== from) setPinnedFrom(from);
   const showEarlier = useCallback(() => setPinnedFrom((f) => Math.max(0, (f ?? 0) - EARLIER_ROWS)), []);
 
+  // Under the rows that asked, or at the end when those aren't mounted. One shown there stays once it's answered.
+  const atEnd = useRef(new Set<string>());
+  const cards = useMemo(() => {
+    if (!asked) return undefined;
+    const card = (item: CardItem) => (
+      <div key={item.id} className="rounded-lg border bg-card text-card-foreground"><ItemCard item={item} actions={asked.actions} /></div>
+    );
+    const { byCall, rest } = placeAsked(timeline, asked.items, from, (item) => unfinished(item) || atEnd.current.has(item.id));
+    for (const { id } of rest) atEnd.current.add(id);
+    return { byCall: new Map([...byCall].map(([call, items]) => [call, items.map(card)])), rest: rest.map(card) };
+  }, [asked, timeline, from]);
+
   const { commands } = timeline;
   const [stopping, setStopping] = useState<string | null>(null);
   const agents = [...timeline.agents.values()];
@@ -641,7 +660,8 @@ export const Timeline = memo(function Timeline({
           <ConversationContent className="mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8 max-md:px-3 max-md:pt-4">
             {missing && <LoadFailure text={`Couldn't load this thread's messages. ${missing}`} retry={onRetry} />}
             {from > 0 && <EarlierRows from={from} onMore={showEarlier} />}
-            <ItemList items={timeline.items} from={from} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} />
+            <ItemList items={timeline.items} from={from} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} cards={cards?.byCall} />
+            {cards?.rest}
             {unmountedApprovals(timeline, approvals, from).map(({ request, who }) => (
               <PendingApproval key={request.id} request={request} who={who ? subagentName(who) : ctx.agent} />
             ))}
@@ -895,7 +915,10 @@ const ItemList = memo(function ItemList({
   settingUp = false,
   lastSetupKey,
   days = true,
+  cards,
 }: {
+  /** What goes under the row with each of these calls. */
+  cards?: ReadonlyMap<string, ReactNode[]>;
   /** Whether day separators divide it (a sub-agent's chat, all from one turn, goes without). */
   days?: boolean;
   items: Item[];
@@ -916,7 +939,8 @@ const ItemList = memo(function ItemList({
   return timelineRows(items, from, liveAfter, ctx.intermediateText, starts).flatMap((item) => {
     let row = item.kind === "activity" ? <ToolRow key={item.key} row={item} ctx={ctx} renderText={renderItem} /> : renderItem(item);
     if (isUndone(ctx.undone, Number.parseInt(item.key, 10))) row = <div key={item.key} data-undone className="flex min-w-0 flex-col border-l-2 pl-3 opacity-60 transition-opacity focus-within:opacity-100 hover:opacity-100">{row}</div>;
-    return starts.has(item.key) && item.at !== undefined ? [<DaySeparator key={`day-${item.key}`} at={item.at} />, row] : [row];
+    const under = item.kind === "activity" && cards?.size ? item.entries.flatMap((entry) => ("id" in entry && cards.get(entry.id)) || []) : [];
+    return [starts.has(item.key) && item.at !== undefined && <DaySeparator key={`day-${item.key}`} at={item.at} />, row, ...under];
   });
 
   function renderItem(item: Exclude<Item, { kind: "tools" }>): ReactNode {

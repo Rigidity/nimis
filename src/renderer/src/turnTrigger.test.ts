@@ -123,3 +123,12 @@ describe("the event card", () => {
     expect(without).toContain("border-l-info");
   });
 });
+
+it("shows the user's answers from question cards, not the message written for the agent", () => {
+  const reply = { answerId: "a", itemId: "i", kind: "answer" as const, question: "Hide it?", answer: "Yes — but keep the receipt" };
+  const shown = (...dashboardAnswers: (typeof reply | { kind: "ask-back" | "chat" } & Omit<typeof reply, "kind">)[]) => describeInput({ text: "From Nimis: the user replied from the dashboard.", dashboardAnswers });
+  expect(shown(reply)).toEqual({ kind: "notice", heading: "Your answer", rows: ["Hide it? → Yes — but keep the receipt"] });
+  expect(shown({ ...reply, kind: "ask-back", answer: "And hosts?" })).toMatchObject({ heading: "Your question back", rows: ["Hide it? → You asked: And hosts?"] });
+  expect(shown(reply, { ...reply, kind: "ask-back", answer: "And hosts?" })).toMatchObject({ heading: "Your answers", rows: ["Hide it? → Yes — but keep the receipt", "Hide it? → You asked: And hosts?"] });
+  expect(shown({ ...reply, kind: "chat" })).toMatchObject({ heading: "Answered in another thread" });
+});

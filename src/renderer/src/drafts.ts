@@ -31,6 +31,8 @@ export const newThreadDraftKey = (projectId: string, task?: string) => `new:${pr
 /** The draft key for the prompt of a fork of `threadId` after the reply at `seq`. */
 export const forkDraftKey = (threadId: string, seq: number) => `fork:${threadId}:${seq}`;
 
+/** The draft key for a dashboard item's card. It belongs to no thread: the item can outlive the one that asked. */
+export const itemDraftKey = (itemId: string) => `item:${itemId}`;
 /** The draft key for a thread's edited commit message and PR (see commitPrEdits.ts). */
 export const commitPrDraftKey = (threadId: string) => `commit-pr:${threadId}`;
 /** The draft key for a project's new Beads task (see keptForm.ts). */
@@ -223,6 +225,12 @@ export class DraftStore {
   pruneQueueEdits(threadId: string, messageIds: readonly string[]): void {
     const kept = new Set(messageIds.map((id) => queueEditKey(threadId, id)));
     this.discard((key) => key.startsWith(queueEditKey(threadId, "")) && !kept.has(key));
+  }
+
+  /** Drops what was typed in the cards of dashboard items that no longer exist (see itemDraftKey). */
+  pruneItems(itemIds: readonly string[]): void {
+    const kept = new Set(itemIds.map(itemDraftKey));
+    this.discard((key) => key.startsWith(itemDraftKey("")) && !kept.has(key));
   }
 
   /** Drops the unsaved edits of schedules that no longer exist. */
