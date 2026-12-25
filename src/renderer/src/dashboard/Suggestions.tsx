@@ -51,7 +51,7 @@ function SuggestionRow({ item, project, open, onToggle, onOpen }: { item: Sugges
             {starting && <LoaderCircle aria-hidden className="animate-spin motion-reduce:animate-none" />} Start
           </Button>
           <Button size="icon-sm" variant="ghost" aria-label={`Put away ${title}`} title="Put away" aria-disabled={starting || undefined} className="text-muted-foreground aria-disabled:opacity-50 pointer-coarse:size-11"
-            onClick={() => { if (!starting) void putAway(item.id, "Suggestion"); }}>
+            onClick={() => { if (!starting) void putAway(item.id, "Suggestion put away."); }}>
             <X />
           </Button>
         </>

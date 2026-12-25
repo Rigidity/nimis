@@ -13,7 +13,7 @@ import { Card, Groups, Row, Section } from "./parts";
 import { ReadyNote } from "./ReadyNote";
 import { Report, type ReportContext } from "./Report";
 
-/** Ready to look at: PRs with nothing left for their thread to do, finished work that hasn't been read, and results agents shared. */
+/** Ready to look at: PRs an agent marked ready, finished work that hasn't been read, and results agents shared. */
 export function Ready({ items, outcomes, threads, nameOf, reading, setReading, context }: {
   items: readonly ReadyItem[];
   outcomes: readonly Outcome[];
@@ -48,11 +48,12 @@ export function readySummary(items: readonly ReadyItem[], repoOf: ReportContext[
 
 /** What's known about a ready PR, after its project and number. */
 export function prDetail({ link, holdsUp, basedOn }: Extract<ReadyItem, { kind: "pr" }>, repo: string | null): string {
-  const { checks, review } = link.pr!;
+  const { checks, review, into } = link.pr!;
   return [
     checks ? CHECKS_LABEL[checks].toLowerCase() : "no checks",
     review === "approved" && REVIEW_LABEL.approved.toLowerCase(),
-    basedOn && `goes on top of ${shortRef(basedOn.ref, repo)}`,
+    basedOn && `goes on top of ${shortRef(basedOn, repo)}, which merges first`,
+    !basedOn && into && `merges into ${into}`,
     holdsUp > 0 && `holds up ${count(holdsUp, "other PR")}`,
   ].filter(Boolean).join(" · ");
 }
@@ -64,7 +65,7 @@ function ReadyRow({ item, project, open, onToggle, context }: { item: ReadyItem;
       <Row
         icon={item.stopped ? <CirclePause className="text-warning" /> : <CircleCheck className="text-muted-foreground" />}
         title={thread.title}
-        detail={`${project} · ${item.stopped ? "stopped before it finished" : "finished"} ${timeAgoPhrase(item.since)}${item.unread ? ", not read yet" : ""}`}
+        detail={`${project} · ${item.stopped ? "stopped before it finished" : "finished"} ${timeAgoPhrase(item.since)}${item.unread ? ", not read yet" : ""}${item.prs && ` · ${item.prs}`}`}
         note={open ? undefined : thread.headline?.text}
         open={open}
         onToggle={onToggle}
@@ -83,7 +84,7 @@ function ReadyRow({ item, project, open, onToggle, context }: { item: ReadyItem;
       icon={<GitPullRequest className="text-success" />}
       title={title}
       detail={`${project} ${ref} · ${prDetail(item, repo)}`}
-      note={note && !open && noteLine(note)}
+      note={!open && noteLine(note)}
       open={open}
       onToggle={onToggle}
       actions={
@@ -92,7 +93,7 @@ function ReadyRow({ item, project, open, onToggle, context }: { item: ReadyItem;
         </Button>
       }
     >
-      {note && <ReadyNote note={note} />}
+      <ReadyNote note={note} />
       <Report thread={thread} context={context} pr={thread.links.find((l) => prIdentity(l.ref) === prIdentity(link.ref))?.ref} />
     </Row>
   );

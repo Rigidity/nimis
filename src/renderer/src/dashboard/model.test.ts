@@ -3,9 +3,10 @@ import type { DashboardLive } from "@shared/dashboardPage";
 import type { ApprovalRequest, PrStatus, Project, TaskCounts, Thread, ThreadLink } from "@shared/types";
 import { arrange, byProject, dashboard, type DashboardInput, keepAbove, needsYou, permissionText, prBlocker, projectSummary } from "./model";
 import type { ReadyNote } from "./notes";
+import { prIdentity } from "@shared/workDecision";
 
 const project = (id: string, extra: Partial<Project> = {}) => ({ id, name: id, path: `/tmp/${id}`, githubRepo: `acme/${id}`, ...extra }) as Project;
-const pr = (extra: Partial<PrStatus> = {}) => ({ checks: "passing", review: null, unresolved: 0, conflicts: false, ...extra }) as PrStatus;
+const pr = (extra: Partial<PrStatus> = {}) => ({ checks: "passing", review: null, unresolved: 0, conflicts: false, below: null, ...extra }) as PrStatus;
 const link = (ref: string, extra: Partial<ThreadLink> = {}) => ({ kind: "github-pr", ref, role: "implementing", state: "open", title: ref, createdAt: 10, updatedAt: 10, pr: pr(), ...extra }) as ThreadLink;
 const thread = (id: string, extra: Partial<Thread> = {}) =>
   ({ id, title: `Title ${id}`, projectId: "web", status: "idle", links: [], createdAt: 0, updatedAt: 0, settledAt: null, snoozedUntil: null, attentionAt: null, parentId: null, ...extra }) as unknown as Thread;
@@ -17,9 +18,13 @@ const agent: TaskCounts = { subagents: 1, otherTasks: 0 };
 /** What the backend says of `threads`: who coordinates and hears of each, and which were stopped. */
 const known = (threads: readonly Thread[] = [], heardBy: Record<string, string[]> = {}, stopped: string[] = [], since = 100): DashboardLive =>
   ({ since, merged: {}, open: Object.fromEntries(threads.map((t) => [t.id, { stopped: t.status === "idle" ? stopped.includes(t.id) : null, coordinators: heardBy[t.id] ?? [], heardBy: heardBy[t.id] ?? [] }])) });
+const note = (notReady: string | null = null) => ({ body: { kind: "ready", notReady } }) as ReadyNote;
+/** As if an agent had marked each of these PRs ready. */
+const marked = (threads: readonly Thread[] = []) => new Map(threads.flatMap((t) => t.links.map((l) => [prIdentity(l.ref)!, note()])));
+/** The page, with every PR marked ready unless `notes` says otherwise. */
 const show = (input: Partial<Omit<DashboardInput, "waiting">> & { approvals?: ApprovalRequest[] }) =>
   dashboard({
-    projects: [project("web"), project("api")], threads: [], tasks: {}, live: known(input.threads), ...input,
+    projects: [project("web"), project("api")], threads: [], tasks: {}, live: known(input.threads), notes: marked(input.threads), ...input,
     waiting: needsYou({ threads: input.threads ?? [], approvals: input.approvals ?? [] }),
   });
 const ids = (items: readonly { id: string }[]) => items.map((i) => i.id);
@@ -141,6 +146,8 @@ describe("ready PRs", () => {
     expect(ready).toEqual([]);
     expect(progress.map((p) => [p.thread.id, p.text])).toEqual([["a", "Stopped · #1 waiting for Title b, which is snoozed"]]);
     expect(show({ threads: [{ ...snoozed, status: "idle" }] }).ready).toEqual([]);
+    // One that worked on it last doesn't take its place.
+    expect(show({ threads: [thread("a", { links: [link("acme/web#1")] }), { ...snoozed, status: "idle", activityAt: 99 }] }).ready.map((r) => r.thread.id)).toEqual(["a"]);
   });
 
   it("doesn't wait for a settled or withheld thread on the same PR", () => {
@@ -189,23 +196,91 @@ describe("ready PRs", () => {
     expect(show({ threads: [assistant, thread("w", { links: [link("acme/web#4")] })] }).ready.map((r) => r.thread.id)).toEqual(["w"]);
   });
 
-  it("puts PRs that hold up others first, then the oldest", () => {
-    const on = (branch: string, base: string) => pr({ target: { branch, base, repo: "acme/web", baseHead: null } } as unknown as Partial<PrStatus>);
+  it("puts PRs that hold up others first, with their stack from the bottom up, then the oldest", () => {
     const threads = [
       thread("old", { links: [link("acme/web#1", { createdAt: 1 })] }),
-      thread("top", { links: [link("acme/web#3", { createdAt: 2, pr: on("two", "one") })] }),
-      thread("base", { links: [link("acme/web#2", { createdAt: 3, pr: on("one", "main") })] }),
+      thread("top", { links: [link("acme/web#4", { createdAt: 2, pr: pr({ below: 3 }) })] }),
+      thread("middle", { links: [link("Acme/Web#3", { createdAt: 4, pr: pr({ below: 2 }) })] }),
+      thread("base", { links: [link("Acme/Web#2", { createdAt: 3 })] }),
     ];
     const { ready } = show({ threads });
-    expect(ids(ready)).toEqual(["pr:acme/web#2", "pr:acme/web#1", "pr:acme/web#3"]);
-    expect(ready[0]).toMatchObject({ holdsUp: 1 });
-    expect(ready[2]).toMatchObject({ basedOn: { ref: "acme/web#2" } });
+    expect(ids(ready)).toEqual(["pr:acme/web#2", "pr:acme/web#3", "pr:acme/web#4", "pr:acme/web#1"]);
+    expect(ready.map((r) => r.kind === "pr" && [r.holdsUp, r.basedOn])).toEqual([[1, undefined], [1, "acme/web#2"], [0, "acme/web#3"], [0, undefined]]);
   });
 
   it("stacks only PRs in the same repository", () => {
-    const on = (repo: string, branch: string, base: string) => pr({ target: { branch, base, repo, baseHead: null } } as unknown as Partial<PrStatus>);
-    const { ready } = show({ threads: [thread("a", { links: [link("acme/web#1", { pr: on("acme/web", "one", "main") })] }), thread("b", { links: [link("acme/api#2", { pr: on("acme/api", "two", "one") })] })] });
-    expect(ready.map((r) => r.kind === "pr" && [r.holdsUp, r.basedOn])).toEqual([[0, undefined], [0, undefined]]);
+    const { ready, progress } = show({ threads: [thread("a", { links: [link("acme/web#1")] }), thread("b", { links: [link("acme/api#2", { pr: pr({ below: 1 }) })] })] });
+    expect(ready).toMatchObject([{ id: "pr:acme/web#1", holdsUp: 0 }]);
+    expect(progress.map((p) => p.text)).toEqual(["Stopped · acme/api#2 goes on top of #1, which no open thread here works on"]);
+  });
+});
+
+describe("a stack", () => {
+  const stack = (base: Partial<ThreadLink> = {}, own: Partial<Thread> = {}) => [
+    thread("base", { links: [link("acme/web#1", base)], ...own }),
+    thread("middle", { links: [link("acme/web#2", { pr: pr({ below: 1 }) })] }),
+    thread("top", { links: [link("acme/web#3", { pr: pr({ below: 2 }) })] }),
+  ];
+  const without = (key: string, instead?: ReadyNote) => { const notes = marked(stack()); notes.delete(key); return instead ? notes.set(key, instead) : notes; };
+  const waiting = ["Stopped · #2 waiting for #1 below it to be ready", "Stopped · #3 waiting for #2 below it to be ready"];
+
+  it("is listed whole once every PR in it is ready", () => {
+    expect(ids(show({ threads: stack() }).ready)).toEqual(["pr:acme/web#1", "pr:acme/web#2", "pr:acme/web#3"]);
+  });
+
+  it("waits for each PR below, whatever holds that up", () => {
+    for (const [why, input] of Object.entries({
+      "checks failed": { threads: stack({ pr: pr({ checks: "failing" }) }) },
+      draft: { threads: stack({ state: "draft" }) },
+      "not marked ready": { threads: stack(), notes: without("acme/web#1") },
+      "not ready: half done": { threads: stack(), notes: without("acme/web#1", note("half done")) },
+      "ready once the thread stops": { threads: stack({}, { status: "running" }) },
+      "its thread failed": { threads: stack({}, { status: "error" }) },
+    } satisfies Record<string, Parameters<typeof show>[0]>)) {
+      const { ready, progress } = show(input);
+      expect(ready, why).toEqual([]);
+      expect(progress.map((p) => p.text), why).toEqual(expect.arrayContaining([expect.stringContaining(`#1 ${why}`), ...waiting]));
+    }
+  });
+
+  it("waits for a PR's own thread too", () => {
+    const [base, middle] = stack();
+    const { ready, progress } = show({ threads: [base, { ...middle, status: "running" }] });
+    expect(ids(ready)).toEqual(["pr:acme/web#1"]);
+    expect(progress.map((p) => p.text)).toEqual(["Working · #2 ready once the thread stops"]);
+  });
+
+  it("lists what's below the first one that isn't ready", () => {
+    const { ready, progress } = show({ threads: stack(), notes: without("acme/web#2") });
+    expect(ready).toMatchObject([{ id: "pr:acme/web#1", holdsUp: 1 }]);
+    expect(progress.map((p) => p.text)).toEqual(["Stopped · #2 not marked ready", waiting[1]]);
+  });
+
+  it("says why a PR itself isn't ready before what's below it", () => {
+    const { progress } = show({ threads: stack({ pr: pr({ checks: "failing" }) }), notes: without("acme/web#2") });
+    expect(progress.map((p) => p.text)).toEqual(["Stopped · #1 checks failed", "Stopped · #2 not marked ready", waiting[1]]);
+  });
+
+  it("goes by a snoozed thread's PR, but not by one no open thread works on", () => {
+    const listed = (own: Partial<Thread>) => ids(show({ threads: stack({}, own) }).ready);
+    expect(listed({ snoozedUntil: 9e15 })).toEqual(["pr:acme/web#2", "pr:acme/web#3"]);
+    expect(listed({ snoozedUntil: 9e15, status: "running" })).toEqual([]);
+    expect(listed({ settledAt: 1 })).toEqual([]);
+    const unlinked = show({ threads: stack().slice(1) });
+    expect([unlinked.ready, unlinked.progress.map((p) => p.text)]).toEqual([[], ["Stopped · #2 goes on top of #1, which no open thread here works on", waiting[1]]]);
+  });
+
+  it("carries on once the PR below has merged, as GitHub then says there's none", () => {
+    // Until then, it doesn't blame the thread that merged it.
+    expect(show({ threads: stack({ state: "merged" }) }).progress.map((p) => p.text)).toContain("Stopped · #2 checking GitHub");
+    const threads = [thread("middle", { links: [link("acme/web#2")] }), stack()[2]];
+    expect(ids(show({ threads }).ready)).toEqual(["pr:acme/web#2", "pr:acme/web#3"]);
+  });
+
+  it("isn't listed before GitHub has said what's below, or if it goes in circles", () => {
+    const unknown = show({ threads: [thread("a", { links: [link("acme/web#1", { pr: pr({ below: undefined }) })] })] });
+    expect([unknown.ready, unknown.progress.map((p) => p.text)]).toEqual([[], ["Stopped · #1 checking GitHub"]]);
+    expect(show({ threads: stack({ pr: pr({ below: 3 }) }) }).ready).toEqual([]);
   });
 });
 
@@ -216,6 +291,66 @@ describe("finished work", () => {
     const read = thread("a");
     expect(show({ threads: [read], reading: "report:a" }).ready).toMatchObject([{ id: "report:a", unread: false }]);
     expect(show({ threads: [read] }).ready).toEqual([]);
+  });
+
+  it("lists it when no agent said whether its PR is ready, without calling the PR ready", () => {
+    const threads = [thread("a", { attentionAt: 5, links: [link("acme/web#1"), link("acme/web#2", { pr: pr({ checks: "failing" }) })] })];
+    const { ready, progress } = show({ threads, notes: new Map() });
+    expect(ready).toMatchObject([{ id: "report:a", kind: "report", unread: true, stopped: false, prs: "#1 not marked ready, #2 checks failed" }]);
+    expect(progress).toEqual([]);
+    // Beside another PR of its that was marked.
+    const two = [thread("a", { attentionAt: 5, links: [link("acme/web#1"), link("acme/web#3")] })];
+    expect(ids(show({ threads: two, notes: new Map([["acme/web#3", note()]]) }).ready)).toEqual(["report:a", "pr:acme/web#3"]);
+    expect(show({ threads: two, notes: new Map([["acme/web#3", note("half done")]]) }).ready).toMatchObject([{ id: "report:a", prs: "#1 not marked ready, #3 not ready: half done" }]);
+    // Closed once it's read, and gone from here as soon as it's marked.
+    const read = [{ ...threads[0], attentionAt: null }];
+    expect(ids(show({ threads: read, notes: new Map(), reading: "report:a" }).ready)).toEqual(["report:a"]);
+    expect(show({ threads: read, notes: new Map() }).progress.map((p) => p.text)).toEqual(["Stopped · #1 not marked ready, #2 checks failed"]);
+    expect(ids(show({ threads: two }).ready)).toEqual(["pr:acme/web#1", "pr:acme/web#3"]);
+  });
+
+  const pull = (extra: Partial<PrStatus> = {}) => ({ attentionAt: 5, links: [link("acme/web#1", { pr: pr(extra) })] });
+
+  it("lists it whatever else holds that PR up, or if it was cut off first", () => {
+    const threads = [thread("a", pull({ checks: "pending" }))];
+    expect(show({ threads, notes: new Map() }).ready).toMatchObject([{ id: "report:a", prs: "#1 checks running" }]);
+    expect(show({ threads, notes: new Map(), live: known(threads, {}, ["a"]) }).ready).toMatchObject([{ id: "report:a", stopped: true }]);
+  });
+
+  it("leaves it to In progress once an agent said something, while a thread still works or asks, or if marks couldn't be loaded", () => {
+    const of = (input: Parameters<typeof show>[0], own: Partial<Thread> = {}) => show({ threads: [thread("a", { ...pull(), ...own })], notes: new Map(), ...input }).ready;
+    expect(of({ notes: new Map([["acme/web#1", note("half done")]]) })).toEqual([]);
+    expect(of({ notes: null })).toEqual([]);
+    expect(of({}, { status: "running" })).toEqual([]);
+    expect(of({ asking: new Set(["a"]) })).toEqual([]);
+    for (const status of ["running", "awaiting-approval"] as const) expect(of({ threads: [thread("a", pull()), thread("b", { ...pull(), status, snoozedUntil: 9e15 })] }), status).toEqual([]);
+  });
+
+  it("lists a worker that didn't say, unless the thread coordinating it still works", () => {
+    const of = (lead: Partial<Thread>, notes: DashboardInput["notes"] = new Map(), tasks = {}, own: Partial<Thread> = {}) => {
+      const threads = [thread("lead", { activityAt: 9, ...lead }), thread("w", { ...pull(), ...own })];
+      return show({ threads, notes, tasks, live: known(threads, { w: ["lead"] }) }).ready.map((r) => [r.id, r.kind === "report" && r.prs]);
+    };
+    const worker = ["report:w", "#1 not marked ready"];
+    expect(of({})).toEqual([worker]);
+    expect(of({ assistant: true } as unknown as Partial<Thread>)).toEqual([worker]);
+    expect(of({ status: "running" })).toEqual([]);
+    expect(of({ status: "awaiting-approval" })).toEqual([]);
+    expect(of({}, new Map(), { lead: agent })).toEqual([]);
+    // Any of several.
+    const both = [thread("idle"), thread("busy", { status: "running" }), thread("w", pull())];
+    for (const heardBy of [["idle", "busy"], ["busy", "idle"]]) expect(show({ threads: both, notes: new Map(), live: known(both, { w: heardBy }) }).ready).toEqual([]);
+    // The worker is out of the way, so only the coordinator can say.
+    expect(of(pull(), new Map(), {}, { snoozedUntil: 9e15 })).toEqual([["report:lead", "#1 not marked ready"]]);
+    // The coordinator is linked to it too, and hasn't been read either.
+    expect(of(pull())).toEqual([worker, ["report:lead", "#1 not marked ready"]]);
+    expect(of(pull(), new Map([["acme/web#1", note()]]))).toEqual([["pr:acme/web#1", false]]);
+  });
+
+  it("lists an assistant for a PR of its own, not for one it only follows", () => {
+    const assistant = thread("as", { ...pull(), assistant: true } as unknown as Partial<Thread>);
+    expect(ids(show({ threads: [assistant], notes: new Map() }).ready)).toEqual(["report:as"]);
+    expect(ids(show({ threads: [assistant, thread("w", { ...pull(), attentionAt: null })], notes: new Map() }).ready)).toEqual([]);
   });
 
   it("leaves a worker's report to the thread that coordinates it", () => {
@@ -252,7 +387,7 @@ describe("finished work", () => {
   it("leaves out an assistant's reply, unless it was stopped before it finished", () => {
     const assistant = thread("as", { assistant: true, attentionAt: 5, links: [link("acme/web#1", { pr: pr({ checks: "failing" }) })] } as unknown as Partial<Thread>);
     const replied = show({ threads: [assistant] });
-    expect([replied.ready, replied.progress]).toEqual([[], []]);
+    expect([replied.ready, replied.progress.map((p) => p.text)]).toEqual([[], ["Stopped · #1 checks failed"]]);
     expect(ids(show({ threads: [assistant], live: known([assistant], {}, ["as"]) }).ready)).toEqual(["report:as"]);
   });
 
@@ -285,10 +420,10 @@ it("lists an assistant in progress only while it works", () => {
   // Set to be silent, a failure of its isn't waiting for the user.
   expect(show({ threads: [{ ...assistant, status: "error" }] }).progress[0].text).toBe("Failed");
   // A PR of its own has no other row to say why it isn't ready.
-  const note = { body: { kind: "ready", notReady: "a test is missing" } } as unknown as ReadyNote;
-  const held = show({ threads: [{ ...assistant, links: [link("acme/web#1")] }], notes: new Map([["acme/web#1", note]]) });
+  const missing = note("a test is missing");
+  const held = show({ threads: [{ ...assistant, links: [link("acme/web#1")] }], notes: new Map([["acme/web#1", missing]]) });
   expect(held.ready).toEqual([]);
-  expect(held.progress).toMatchObject([{ text: expect.stringContaining("#1 not ready: a test is missing"), notes: [note] }]);
+  expect(held.progress).toMatchObject([{ text: expect.stringContaining("#1 not ready: a test is missing"), notes: [missing] }]);
 });
 
 it("lists what merged or settled since the last look, a merged PR once", () => {
@@ -362,18 +497,69 @@ it("says what a permission is for without what it would run", () => {
   expect(permissionText([{ ...permit("a", "t", 1), roleProposal: {} } as unknown as ApprovalRequest])).toBe("wants to save a worker role");
 });
 
-describe("a PR an agent says isn't ready", () => {
-  const threads = [thread("a", { links: [link("acme/web#1")] }), thread("b", { links: [link("acme/web#2", { pr: pr({ checks: "failing" }) })] })];
-  const note = (notReady: string | null) => ({ body: { kind: "ready", notReady } }) as ReadyNote;
+describe("a PR is ready only when an agent marked it", () => {
+  const green = thread("a", { links: [link("acme/web#1")] });
+  const one = (n: ReadyNote) => new Map([["acme/web#1", n]]);
 
-  it("is in progress with the reason, unless GitHub shows one first", () => {
+  it("keeps one GitHub shows green in progress until it's marked", () => {
+    const none = show({ threads: [green], notes: new Map() });
+    expect(none.ready).toEqual([]);
+    expect(none.progress).toMatchObject([{ text: "Stopped · #1 not marked ready", notes: [] }]);
+    // GitHub's own capitals don't matter.
+    const done = show({ threads: [{ ...green, links: [link("Acme/Web#1")] }], notes: one(note()) });
+    expect(done.ready).toMatchObject([{ id: "pr:acme/web#1", note: note() }]);
+    expect(done.progress).toEqual([]);
+  });
+
+  it("doesn't list a stacked PR that GitHub calls mergeable into another open one", () => {
+    const base = thread("base", { links: [link("acme/web#1", { pr: pr({ checks: "failing" }) })] });
+    const stacked = thread("top", { links: [link("acme/web#2", { pr: pr({ conflicts: false, below: 1 }) })] });
+    const { ready, progress } = show({ threads: [base, stacked], notes: new Map() });
+    expect(ready).toEqual([]);
+    expect(progress.map((p) => p.text)).toEqual(["Stopped · #1 checks failed", "Stopped · #2 not marked ready"]);
+    // Not even once it's marked itself.
+    expect(show({ threads: [base, stacked], notes: new Map([["acme/web#2", note()]]) }).ready).toEqual([]);
+  });
+
+  it("doesn't promise one is ready once its thread stops unless it's marked", () => {
+    const text = (notes: DashboardInput["notes"]) => show({ threads: [{ ...green, status: "running" }], notes }).progress.map((p) => p.text);
+    expect(text(new Map())).toEqual(["Working · #1 not marked ready"]);
+    expect(text(one(note("a test is missing")))).toEqual(["Working · #1 not ready: a test is missing"]);
+    expect(text(one(note()))).toEqual(["Working · #1 ready once the thread stops"]);
+  });
+
+  it("keeps an idle assistant's own PR on the page while it isn't ready", () => {
+    const own = (extra: Partial<PrStatus> = {}) => thread("as", { assistant: true, links: [link("acme/web#1", { pr: pr(extra) })] } as unknown as Partial<Thread>);
+    const { ready, progress } = show({ threads: [own()], notes: new Map() });
+    expect([ready, progress.map((p) => p.text)]).toEqual([[], ["Stopped · #1 not marked ready"]]);
+    expect(show({ threads: [own({ checks: "failing" })], notes: one(note("it's half done")) }).progress).toMatchObject([{ text: "Stopped · #1 checks failed", notes: [note("it's half done")] }]);
+    expect(show({ threads: [own()], live: known([own()], {}, ["as"]) }).progress.map((p) => p.text)).toEqual(["Stopped · #1 its thread was stopped"]);
+  });
+
+  it("says a thread was cut off, or another still works, rather than that the PR isn't marked", () => {
+    const texts = (threads: Thread[], stopped: string[] = []) => show({ threads, notes: new Map(), live: known(threads, {}, stopped) }).progress.map((p) => p.text);
+    expect(texts([green], ["a"])).toEqual(["Stopped · #1 its thread was stopped"]);
+    const failed = thread("b", { status: "error", links: green.links });
+    expect(texts([{ ...green, activityAt: 9 }, failed])).toContain("Stopped · #1 Title b failed");
+    // Nor while another one still works on it, which may be on no other row.
+    expect(texts([green, thread("b", { status: "running", snoozedUntil: 9e15, links: green.links })])).toEqual(["Stopped · #1 waiting for Title b, which is snoozed"]);
+  });
+
+  it("gives an agent's reason why one isn't, unless GitHub shows one first", () => {
+    const threads = [green, thread("b", { links: [link("acme/web#2", { pr: pr({ checks: "failing" }) })] })];
     const { ready, progress } = show({ threads, notes: new Map([["acme/web#1", note("the refund case is untested")], ["acme/web#2", note("it's half done")]]) });
     expect(ready).toEqual([]);
     expect(progress.map((p) => p.text)).toEqual(["Stopped · #1 not ready: the refund case is untested", "Stopped · #2 checks failed"]);
   });
 
-  it("is ready without such a note, along with any other", () => {
-    expect(ids(show({ threads }).ready)).toEqual(["pr:acme/web#1"]);
-    expect(show({ threads, notes: new Map([["acme/web#1", note(null)]]) }).ready).toMatchObject([{ id: "pr:acme/web#1", note: note(null) }]);
+  it("holds back a marked one while GitHub shows something left to do", () => {
+    const failing = { ...green, links: [link("acme/web#1", { pr: pr({ checks: "failing" }) })] };
+    const { ready, progress } = show({ threads: [failing], notes: one(note()) });
+    expect([ready, progress.map((p) => p.text)]).toEqual([[], ["Stopped · #1 checks failed"]]);
+  });
+
+  it("doesn't claim one is unmarked when notes couldn't be loaded", () => {
+    const { ready, progress } = show({ threads: [green], notes: null });
+    expect([ready, progress.map((p) => p.text)]).toEqual([[], ["Stopped · #1 couldn't check if it's marked ready"]]);
   });
 });

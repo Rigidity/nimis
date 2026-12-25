@@ -42,7 +42,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 > Use native questions for blocking input.
 >
-> The user's dashboard is the Nimis page listing their threads and ready PRs. When a PR is ready for them, describe it there with mark_ready. If you come across other work worth their time, use suggest_work.
+> The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. When a PR is ready for them, put it there with mark_ready, and update that if it changes. If you come across other work worth their time, use suggest_work.
 
 ### Asking on the dashboard (Settings → General → Questions)
 
@@ -137,7 +137,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 > Use native questions for blocking input.
 >
-> The user's dashboard is the Nimis page listing their threads and ready PRs. When a PR is ready for them, describe it there with mark_ready. If you come across other work worth their time, use suggest_work.
+> The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. When a PR is ready for them, put it there with mark_ready, and update that if it changes. If you come across other work worth their time, use suggest_work.
 >
 > Before this fork, work happened in the folder \<parent folder\>, which belongs to other threads. Read, run and edit files in your worktree \<worktree\> on branch \<branch\>, which started from commit abcdef0. It includes only what was committed at abcdef0. Check local files and status. If a file attached before this fork is gone, find it under the same folder and file name in \<attached files\>.
 
@@ -329,7 +329,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **B78** The user looks at the dashboard more than this chat.
 
-**B79** It already lists stopped threads, ready PRs, work in progress and merges, so add only what Nimis can't know, and don't repeat in chat what it shows.
+**B79** It already lists stopped threads, PRs marked ready, work in progress and merges, so add only what Nimis can't know, and don't repeat in chat what it shows.
 
 **B80** A turn with nothing to say can end quietly.
 
@@ -2156,13 +2156,13 @@ Only on explicit request (userRequested), except the model or effort of an idle 
 
 ### mark_ready
 
-Add or replace the note on a PR on the user's dashboard once it's ready for them. Nimis already lists PRs that are open, passing and unblocked, so add only what it can't know, plainly. If one looks ready but isn't, give notReady and Nimis lists it as in progress. It approves nothing.
+List a PR as ready on the user's dashboard once they can review or merge it, with a plain note. None counts as ready without this, even if it's green on GitHub. Mark every PR of a stack that can be reviewed: one is listed only while those below it are ready too, each linked to an open thread here. GitHub calls a stacked PR mergeable even if it conflicts with the default branch, so check that yourself. Nimis holds a marked PR back while GitHub shows something left to do, like a failing check or an unresolved comment, or its thread works. If it stops being ready, call this again with notReady and it's back in progress. It approves nothing.
 
 - `pr` — The pull request: a URL, owner/repo#12, or #12 in your project.
 - `changed` — What the whole PR changes, for a user who has seen none of it yet, in a sentence or two. Not what your latest step did.
 - `tested` — What was tested, and what wasn't. A PR that's ready needs this and changed.
 - `lookClosely` — What you're unsure about or want checked, and where, in a few words, like "rounding on refunds".
-- `notReady` — Why it isn't ready although GitHub shows it ready, instead of the fields above, like "the refund case is untested".
+- `notReady` — Why it isn't ready, instead of the fields above, like "the refund case is untested" or "it conflicts with main".
 
 ### move_queued
 

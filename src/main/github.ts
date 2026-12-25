@@ -315,7 +315,7 @@ const PRS_PER_HEAD = 5;
 /** How long one gh call may take. */
 const GH_TIMEOUT_MS = 30_000;
 
-/** How many checks and review threads per PR to look at. */
+/** How many checks, review threads and PRs from its base branch to look at per PR. */
 const PER_PR = 100;
 
 /**
@@ -327,7 +327,7 @@ const CHECK_ROLLUP_FIELDS =
   `... on CheckRun { databaseId name status conclusion title summary detailsUrl checkSuite { databaseId app { slug } workflowRun { event workflow { databaseId } } } } ` +
   `... on StatusContext { context state description targetUrl createdAt } } } }`;
 const PR_STATUS_FIELDS =
-  `headRefOid headRefName headRepository { nameWithOwner } baseRefName baseRefOid mergeable reviewDecision reviewThreads(last: ${PER_PR}) { nodes { isResolved } } ` +
+  `headRefOid headRefName headRepository { nameWithOwner } baseRefName baseRefOid baseRepository { nameWithOwner defaultBranchRef { name } } baseRef { associatedPullRequests(first: ${PER_PR}, states: OPEN) { nodes { number repository { nameWithOwner } } } } mergeable reviewDecision reviewThreads(last: ${PER_PR}) { nodes { isResolved } } ` +
   `commits(last: 1) { nodes { commit { ${CHECK_ROLLUP_FIELDS} } } }`;
 const ITEM_FIELDS = `__typename ... on Issue { number title state } ... on PullRequest { number title state isDraft ${PR_STATUS_FIELDS} }`;
 const PR_FIELDS = `number title state isDraft headRepositoryOwner { login } ${PR_STATUS_FIELDS}`;
@@ -473,6 +473,7 @@ function prStatusFrom(node: Node): PrStatus {
   return {
     head: text(node.headRefOid),
     ...prTarget(node),
+    ...prBelow(node),
     ...checksFrom(commit),
     review: REVIEW_STATE[String(node.reviewDecision)] ?? null,
     unresolved: nodesOf(node.reviewThreads).filter((t) => t.isResolved === false).length,
@@ -487,6 +488,17 @@ function prTarget(node: Node): Pick<PrStatus, "target"> {
   const base = text(node.baseRefName);
   const baseHead = text(node.baseRefOid);
   return branch && repo && base && baseHead ? { target: { branch, repo, base, baseHead } } : {};
+}
+
+/** The open PR whose branch this one merges into. The default branch can have one too, for a release, but that's no stack. */
+function prBelow(node: Node): Pick<PrStatus, "below" | "into"> {
+  const base = text(node.baseRefName);
+  const repo = node.baseRepository as Node | null | undefined;
+  if (!base || !repo) return {};
+  if (base === (repo.defaultBranchRef as Node | null)?.name) return { below: null };
+  // The branch can also have PRs in other repositories, as between a fork and its original.
+  const below = nodesOf((node.baseRef as Node | null)?.associatedPullRequests).find((pr) => (pr.repository as Node | null)?.nameWithOwner === repo.nameWithOwner);
+  return { below: typeof below?.number === "number" ? below.number : null, into: base };
 }
 
 /** gh's output as JSON. */

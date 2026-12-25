@@ -52,7 +52,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
   const { cards, snapshot } = saved;
   const { notes, shared, suggested } = useMemo(() => {
     const items = snapshot?.items ?? [];
-    return { notes: notesByPr(items), shared: outcomes(items), suggested: suggestions(items) };
+    return { notes: snapshot && notesByPr(items), shared: outcomes(items), suggested: suggestions(items) };
   }, [snapshot]);
   const model = useMemo(() => {
     const asking = new Set(cards?.waiting.flatMap((c) => (c.state.is === "open" && c.threadId) || []));
@@ -92,7 +92,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
         {ready && (
           <>
             {failed && <LoadFailure text={`Couldn't check for finished work. Threads that just finished are in In progress. ${failed}`} retry={retry} />}
-            {saved.failed && <LoadFailure text={`Couldn't load agents' latest questions, notes, results and suggestions. ${saved.failed}`} retry={saved.retry} />}
+            {saved.failed && <LoadFailure text={`Couldn't load agents' latest questions, notes, results and suggestions.${snapshot ? "" : " Pull requests marked ready are in In progress."} ${saved.failed}`} retry={saved.retry} />}
             {nothing && !unknown && <Nothing working={model.progress.filter((p) => p.working).length} linked={linked} />}
             <Waiting items={model.waiting} asked={asked} actions={actions} nameOf={nameOf} onOpen={onOpen} />
             {cards && <DecidedForNow items={cards.decided} nameOf={nameOf} actions={actions} />}

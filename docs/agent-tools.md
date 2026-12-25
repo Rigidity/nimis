@@ -98,7 +98,7 @@ The other requests in the table ignore this setting.
 | [Take turns at builds](#build-slots) | `request_slot`, `release_slot`, `list_slots`, `prioritize_slot` | Outside Bypass, moving a request to the front or releasing another thread's slot asks you, unless you asked for it |
 | Track tasks | `list_checklist`, `edit_checklist` | Its own [checklist](assistant.md#checklists-and-thread-instructions) only |
 | [Beads tasks](beads.md) | `list_beads`, `show_bead`, `link_bead`, `change_bead` | Offered only where the project's Beads access allows |
-| [Add to the dashboard](dashboard.md) | `mark_ready`, `share_outcome`, `suggest_work` | Notes on its own and its workers' PRs, and its results. Up to five suggestions at once. This computer only |
+| [Add to the dashboard](dashboard.md) | `mark_ready`, `share_outcome`, `suggest_work` | Which of its own and its workers' PRs are ready for you, with a note, and its results. Up to five suggestions at once. This computer only |
 | Reach you | `notify_user`, [`wake_user`](assistant.md#wake-up-alarms) | Needs phone notifications or wake-up alarms set up |
 | [Ask on your dashboard](#asking-on-your-dashboard) | `ask_user`, `list_dashboard`, `close_item` | Its own items, and closing those of threads it coordinates. This computer only |
 | Hold GitHub updates | `quiet_updates` | Outside Bypass, asks you, unless you asked for it |

@@ -4,11 +4,11 @@ import { showError } from "../errors";
 import { timeAgoPhrase } from "../time";
 import type { ReadyNote as Note } from "./notes";
 
-/** Puts away what an agent wrote, and offers to bring it back. `what` names it in the message. */
-export async function putAway(id: string, what: string): Promise<void> {
+/** Puts away what an agent wrote, and offers to bring it back. `done` says what happened. */
+export async function putAway(id: string, done: string): Promise<void> {
   try {
     await window.nimis.dismissDashboardItem(id);
-    toast(`${what} put away.`, { action: { label: "Undo", onClick: () => void window.nimis.reopenDashboardItem(id).catch(showError) } });
+    toast(done, { action: { label: "Undo", onClick: () => void window.nimis.reopenDashboardItem(id).catch(showError) } });
   } catch (err) {
     showError(err);
   }
@@ -30,8 +30,8 @@ export function ReadyNote({ note, pr }: { note: Note; pr?: string }) {
       </dl>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <p className="min-w-0 flex-1 text-xs text-muted-foreground">Agent's note{pr && ` on ${pr}`}, {timeAgoPhrase(note.updatedAt)}</p>
-        <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => void putAway(note.id, "Note")}>
-          {notReady ? "Ignore this note" : "Put note away"}
+        <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => void putAway(note.id, notReady ? "Note put away." : "Taken off the list.")}>
+          {notReady ? "Put note away" : "Take off this list"}
         </Button>
       </div>
     </div>

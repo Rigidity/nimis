@@ -136,7 +136,7 @@ it("says what changing a choice costs now and once its limit passes", () => {
   expect(cost({ costLater: null })).toBe("One turn.");
   expect(cost({ until: "merge" })).toBe("Now: One turn. After #212 merges: Files move too.");
   expect(cost({ until: "merge", costNow: "One turn", costLater: "Files move too" })).toBe("Now: One turn. After #212 merges: Files move too.");
-  expect(cost({ until: "merge" }, "soon")).toBe("Now: One turn. After #212 merges: Files move too. #212 is ready to merge.");
+  expect(cost({ until: "merge" }, "soon")).toBe("Now: One turn. After #212 merges: Files move too. GitHub shows #212 can merge.");
   expect(cost({ until: "merge" }, "hard")).toBe("Files move too.");
   expect(cost({ until: "release" })).toContain("After it's released: Files");
   expect(cost({ until: "step", step: "import the notes" })).toContain("After this step: import the notes: Files");

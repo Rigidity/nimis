@@ -80,7 +80,7 @@ export function costText({ decided, stage, pr }: Pick<CardItem, "stage" | "pr"> 
   if (!costLater) return sentence(costNow);
   if (stage === "hard") return sentence(costLater);
   const then = until === "merge" ? `After ${ref} merges` : until === "release" ? "After it's released" : `After this step: ${step}`;
-  const waits = stage === "soon" && until === "merge" ? ` ${ref} is ready to merge.` : "";
+  const waits = stage === "soon" && until === "merge" ? ` GitHub shows ${ref} can merge.` : "";
   return `Now: ${sentence(costNow)} ${then}: ${sentence(costLater)}${waits}`;
 }
 

@@ -34,7 +34,7 @@ vi.mock("sonner", () => ({ toast }));
 const live = { since: 100, open: { t: { stopped: false, coordinators: [], heardBy: [] } }, merged: {} };
 const projects = [{ id: "web", name: "web", path: "/tmp/web", githubRepo: "acme/web" }] as Project[];
 const threads = [{ id: "t", title: "Work", projectId: "web", status: "idle", createdAt: 0, updatedAt: 0, settledAt: null, snoozedUntil: null, attentionAt: null, parentId: null,
-  links: [{ kind: "github-pr", ref: "acme/web#1", role: "implementing", state: "open", title: "Tax line", createdAt: 1, updatedAt: 1, pr: { checks: "passing", review: null, unresolved: 0, conflicts: false } }] }] as unknown as Thread[];
+  links: [{ kind: "github-pr", ref: "acme/web#1", role: "implementing", state: "open", title: "Tax line", createdAt: 1, updatedAt: 1, pr: { checks: "passing", review: null, unresolved: 0, conflicts: false, below: null } }] }] as unknown as Thread[];
 const item = (body: object, extra: object = {}) => ({ id: "i", state: "open", threadId: "t", threadTitle: "Work", projectName: "web", createdAt: 1, updatedAt: 1, pr: null, body, ...extra }) as unknown as DashboardItem;
 const note = (body: object) => item({ kind: "ready", changed: "Shows tax.", tested: "Unit tests.", lookClosely: "rounding", notReady: null, ...body }, { pr: "acme/web#1" });
 const context: ReportContext = { jiraSite: "", loadRemoteImages: false, repoOf: () => "acme/web", onOpen: vi.fn() };
@@ -88,8 +88,11 @@ it("starts a suggestion, puts things away and brings them back", async () => {
   vi.unstubAllGlobals();
 });
 
-it("moves a PR its agent says isn't ready to In progress", () => {
-  expect(page([])).toContain("1 ready to look at");
+it("lists a PR as ready only once its agent marks it, and in In progress until then", () => {
+  expect(page([note({})])).toContain("1 ready to look at");
+  const unmarked = page([]);
+  expect(unmarked).not.toContain("ready to look at");
+  expect(unmarked).toContain("#1 not marked ready");
   const held = page([note({ notReady: "a test is missing" })]);
   expect(held).not.toContain("ready to look at");
   expect(held).toContain("a test is missing");
@@ -102,14 +105,15 @@ it("shows the whole note in the opened row, with a way to put it away, also whil
   const shared = { setReading: vi.fn(), context, nameOf: () => "web" };
   const { ready } = model({});
   renderToStaticMarkup(createElement(Ready, { ...shared, items: ready, outcomes: [], threads, reading: ready[0].id }));
-  buttons.get("Put note away")!();
+  buttons.get("Take off this list")!();
+  await vi.waitFor(() => expect(toast).toHaveBeenLastCalledWith("Taken off the list.", expect.anything()));
   for (const status of ["idle", "running"]) {
     const { progress } = model({ notReady: "a test is missing" }, status);
     const row = renderToStaticMarkup(createElement(InProgress, { ...shared, items: progress, tasks: {}, reading: progress[0].id }));
     // A report comes once the thread stops.
     expect(row.includes("Settle thread")).toBe(status === "idle");
-    buttons.get("Ignore this note")!();
-    buttons.delete("Ignore this note");
+    buttons.get("Put note away")!();
+    buttons.delete("Put note away");
   }
   const result = item({ kind: "outcome", title: "Formats compared", text: "CSV" }, { id: "result" }) as Outcome;
   renderToStaticMarkup(createElement(Ready, { ...shared, items: [], outcomes: [result], threads, reading: "outcome:result" }));
@@ -123,18 +127,22 @@ it("claims nothing before the saved items load, and offers to try again when the
   expect(page(null)).toContain("Loading…");
   failed = "Disconnected.";
   const without = page(null, []);
-  expect(without).toContain("Couldn&#x27;t load agents&#x27; latest questions, notes, results and suggestions. Disconnected.");
+  expect(without).toContain("Couldn&#x27;t load agents&#x27; latest questions, notes, results and suggestions. Pull requests marked ready are in In progress. Disconnected.");
   expect(without).toContain("Couldn&#x27;t check for finished work.");
   expect(without).not.toMatch(/caught up|Nothing needs you/);
   for (const [i, which] of [retry.live, retry.saved].entries()) {
     retries[i]();
     expect(which).toHaveBeenCalledOnce();
   }
+  // What loaded before stays, so its PRs are still listed.
+  expect(page([note({})])).toMatch(/results and suggestions\. Disconnected\..*Ready to look at/s);
+  // Whether a PR was marked ready isn't known either.
+  expect(page(null)).toContain("#1 couldn&#x27;t check if it&#x27;s marked ready");
   failed = null;
 });
 
 it("opens a ready PR's thread with its changes", () => {
-  const { ready } = dashboard({ projects, threads, waiting: [], tasks: {}, live, reading: null });
+  const { ready } = dashboard({ projects, threads, waiting: [], tasks: {}, live, notes: notesByPr([note({})]), reading: null });
   ready[0].thread = { ...threads[0], links: [{ ...threads[0].links[0], ref: "Acme/Web#1" }] };
   renderToStaticMarkup(createElement(Ready, { setReading: vi.fn(), context, items: ready, outcomes: [], threads, nameOf: () => "web", reading: ready[0].id }));
   buttons.get("See changes")!();

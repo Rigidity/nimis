@@ -48,7 +48,7 @@ function ProjectRows({ label, children }: { label: string; children: ReactNode }
 
 function ProgressRow({ item, project, tasks, open, onToggle, context }: { item: ProgressItem; project: string | null; tasks: TaskCounts | undefined; open: boolean; onToggle: () => void; context: ReportContext }) {
   const { thread, tone, text, working, unread } = item;
-  // A report comes once it stops. A note can be read and ignored before that.
+  // A report comes once it stops. A note can be read and put away before that.
   const opens = !working || item.notes.length > 0;
   return (
     <Row

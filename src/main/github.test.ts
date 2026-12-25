@@ -34,7 +34,7 @@ describe("buildQuery", () => {
     expect(query).toContain("n12: issueOrPullRequest(number: 12)");
     expect(query).toContain("n3: issueOrPullRequest(number: 3)");
     expect(query).toContain("h1: pullRequests(headRefName: $h1,");
-    expect(query).toContain("headRefOid headRefName headRepository { nameWithOwner } baseRefName baseRefOid mergeable");
+    expect(query).toContain("headRefOid headRefName headRepository { nameWithOwner } baseRefName baseRefOid baseRepository { nameWithOwner defaultBranchRef { name } } baseRef { associatedPullRequests(first: 100, states: OPEN) { nodes { number repository { nameWithOwner } } } } mergeable");
     // Without these, checks a newer run replaced count again (see currentChecks).
     // The newest threads: a PR can have more than one page, and the first ones are usually resolved.
     expect(query).toMatch(/reviewThreads\(last: \d+\)/);
@@ -93,6 +93,21 @@ describe("parseAnswer", () => {
       head: "head", conflicts: true, target: { repo: q.repo, branch: "topic", base: "main", baseHead: "base" },
     });
     expect(answer(null)?.target).toBeUndefined();
+  });
+
+  it("says which open PR one is stacked on, and which branch it merges into", () => {
+    const read = (baseRefName: string | undefined, baseRef: object | null) => {
+      const n1 = { __typename: "PullRequest", number: 1, state: "OPEN", title: "Change", isDraft: false, baseRefName, baseRepository: { nameWithOwner: "cli/cli", defaultBranchRef: { name: "main" } }, baseRef };
+      const { below, into } = parseAnswer({ repo: q.repo, numbers: [1], heads: [] }, JSON.stringify({ data: { repository: { n1 } } })).items[1]!.pr!;
+      return [below, into];
+    };
+    const from = (...prs: [number, string?][]) => ({ associatedPullRequests: { nodes: prs.map(([number, nameWithOwner = "cli/cli"]) => ({ number, repository: { nameWithOwner } })) } });
+    expect([read("lower", from([7])), read("lower", from()), read("lower", null)]).toEqual([[7, "lower"], [null, "lower"], [null, "lower"]]);
+    // A fork can have a PR from the same branch.
+    expect([read("lower", from([1, "me/cli"], [7])), read("lower", from([1, "me/cli"]))]).toEqual([[7, "lower"], [null, "lower"]]);
+    // A release PR from the default branch isn't below everything that merges into it.
+    expect(read("main", from([9]))).toEqual([null, undefined]);
+    expect(read(undefined, from([7]))).toEqual([undefined, undefined]);
   });
 
   it("reads states and kinds, leaves out numbers GitHub doesn't know, and keeps only the repository's or the user's branch PRs", () => {
