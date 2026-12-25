@@ -180,13 +180,20 @@ Scheduled prompts are sent as plain text, including the ones you write. `/compac
 
 Several full builds or test runs at once can slow the computer down. Turn on **Settings → Storage and maintenance → Take turns at heavy builds and tests** and choose how many may run at once. Sessions that start after that get the slot tools.
 
-- An agent asks for a slot once it has a heavy command to run, runs the command itself and gives the slot back.
+- A slot covers one build or test run, which can chain commands. An agent asks for a slot once it has a command to run, runs it itself, then asks again for the next one.
+- Nimis frees the slot once a command of 5 seconds or longer has ended and nothing else the agent started after getting the slot is still running, in the background included. Shorter commands, such as `git status`, don't use up the slot. A call to another MCP server can, as it may be the build.
+- The agent releases the slot itself after a build that fails sooner, or when something else it started, like a dev server, goes on after the run. A slot a sub-agent asked for is also freed once that sub-agent and its commands have ended.
+- An agent that asks again within 10 minutes of its run ending or releasing its slot goes ahead of the line, behind requests moved to the front, so it can fix a failure and run again. It can do that once, then has to wait its ordinary turn.
+- With more than one slot, each agent is told how many parallel jobs to use, based on its share of the processor cores.
 - If no slot is free within 30 seconds, the agent keeps its place in line and carries on with other work. It gets a slot when it asks again, and until then others can go ahead of it, so no slot sits idle.
 - An agent that asks again waits until it gets a slot. A message you steer in ends that wait so the agent can read it. If a sub-agent is the one waiting, the main agent may still have to wait for the sub-agent to finish.
 - A slot can name something only one thread may use at a time, such as `"ios-simulator"` or `"port 5173"`.
 - Threads you started or are talking to go first. Others move up after waiting 10 minutes.
 - Nimis frees a thread's slot when its turn ends, unless a background task it started after getting the slot, or a background sub-agent, is still running. A thread still waiting gives up its place too, unless a background sub-agent is still running or you stopped the turn. After a stop it keeps the place for your next message, for as long as its session stays open.
 - A restart frees every slot. A resumed thread is told to ask again.
+- Slots rely on agents asking. Nimis doesn't stop a build started without one or limit its cores. It also can't see a command detached with `&` or `nohup`, and doesn't count one a sub-agent runs on its parent's slot. The slot may then last until the turn ends, or be freed too soon by the agent's next command of 5 seconds or longer. When you move a Claude command to the background, Nimis may not see it end, and the slot lasts until it's released or the turn ends.
+- A freed slot is reported to the agent that asked for it. Codex sub-agents can't be told, so their main agent is.
+- Slots are for threads on this computer. Each linked desktop has its own.
 
 ## Settings and themes
 

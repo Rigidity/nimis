@@ -226,6 +226,7 @@ import { hasSavedJobs, IdleSessions } from "./idleSessions";
 import { DevServerWatch, lsofPorts, type PortLister } from "./devServers";
 import { commandOf, coveredInputs, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { type SlotAnswer, SlotQueue, SLOTS_RESUME_NOTE } from "./slots";
+import { SlotRuns } from "./slotRuns";
 import { applyPlanUsage, type Calibration, calibrate, claudeReadAgainst, estimateShares, turnCost, withoutReadings } from "./usage";
 
 
@@ -1227,8 +1228,8 @@ export class Backend {
   private readonly phoneDigest: PhoneDigest;
   /** Build and test slots threads take turns with (see slots.ts), while Settings.buildSlots is set. */
   readonly slots = new SlotQueue(() => this.getSettings().buildSlots, () => this.now());
-  /** The tasks each slot holder was already running when it got its slot (see freeSlotsIfDone). */
-  private slotTasks = new Map<string, Set<string>>();
+  /** The run each slot is for, whose end frees it. */
+  private slotRuns = new SlotRuns(() => this.now(), (threadId) => this.tasksOf(threadId), (threadId, slotId) => this.slots.release(threadId, slotId));
 
   constructor(
     private store: Store,
@@ -6214,6 +6215,10 @@ export class Backend {
           if (this.switches.get(threadId) === switches && (!thread.assistant || this.runners.get(threadId) === created)) this.onAgentEvent(threadId, event);
         },
         nimis: nimisMcp(this, threadId),
+        note: (agentId, returned) => {
+          if (returned) this.slotRuns.returned(threadId, returned);
+          return this.slotRuns.takeNote(threadId, agentId);
+        },
         lookupModel: thread.assistant ? this.lookupModel() : undefined,
         elicit: async (form, signal) => {
           const current = () => {
@@ -6253,7 +6258,8 @@ export class Backend {
           // The dashboard's tools only save or send text inside Nimis, and asking first would stop the thread to ask whether it may ask.
           ((toolName === COMPLETE_WORKER_TOOL || toolName === ASK_USER_TOOL || toolName === CLOSE_ITEM_TOOL) && !agentId && !safetyCheck && !userOnly && this.store.getThread(threadId)?.permissionMode !== "plan")
             ? Promise.resolve({ allow: true, input })
-            : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly),
+            : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly)
+              .finally(() => this.slotRuns.decided(threadId, toolUseId)),
         linked: this.integrations.server(threadId, () => this.runners.get(threadId) === created),
         browser: this.options.browser && access && browserTools(threadId, access.partition, this.options.browser, () => {
           if (this.runners.get(threadId) !== created) return;
@@ -6657,6 +6663,8 @@ export class Backend {
     if (own && (record.kind === "reply" || record.kind === "turn-end") && this.quietTurn(threadId)) record = { ...record, quiet: true };
     // Before the turn's end is reported, so a notification about it has its headline.
     const rewrite = own && record.kind === "turn-end" ? this.endTurnHeadline(threadId, record.ok) : null;
+    // Before the turn's or task's end is dealt with, which may free the slot without telling the agent why.
+    this.slotRuns.record(threadId, record);
     if (record.kind === "turn-end") this.onTurnEnd(threadId, record, deferInterrupt);
     if (rewrite) this.writeModelHeadline(threadId, rewrite.seq, rewrite.text);
     if (record.kind === "task") this.trackTask(threadId, record);
@@ -6778,14 +6786,16 @@ export class Backend {
    */
   private freeSlotsIfDone(threadId: string): void {
     if (!this.slotKeptAfterTurn(threadId)) return;
-    const active = [...(this.tasks.get(threadId) ?? [])].filter(([, task]) => task.active);
-    if (active.some(([, task]) => task.subagent)) return;
+    // Codex's sub-agents don't count as activity (see agentsWorking).
+    if ([...this.tasksOf(threadId).values()].some((task) => task.subagent)) return;
     if (this.lastTurnStopped.has(threadId)) this.slots.interrupt(threadId);
     else this.slots.withdrawWaiting(threadId);
-    const before = this.slotTasks.get(threadId);
-    if (active.some(([id]) => !before?.has(id))) return;
+    if (this.slotRuns.goesOn(threadId)) return;
     this.slots.releaseHeld(threadId);
-    this.slotTasks.delete(threadId);
+  }
+
+  private tasksOf(threadId: string): ReadonlyMap<string, Task> {
+    return this.tasks.get(threadId) ?? new Map();
   }
 
   /** Whether the thread isn't working (no turn running or awaiting approval), so a slot it holds outlasts its turn. */
@@ -6799,11 +6809,11 @@ export class Backend {
    * ahead of delegated threads without direct user input, until those
    * have waited a while.
    */
-  async requestSlot(threadId: string, label: string, resource: string | null, signal?: AbortSignal): Promise<SlotAnswer> {
+  async requestSlot(threadId: string, label: string, resource: string | null, signal?: AbortSignal, toolUseId?: string): Promise<SlotAnswer> {
     const thread = this.mustThread(threadId);
     const interactive = thread.parentId === null || this.userMessagesInTurn(threadId).length > 0;
     const answer = await this.slots.request(threadId, { label, resource, interactive }, signal);
-    if (answer.granted) this.slotTasks.set(threadId, new Set(this.tasks.get(threadId)?.keys()));
+    if (answer.granted) this.slotRuns.granted(threadId, answer.slotId, thread.provider === "claude", toolUseId);
     return answer;
   }
 
@@ -9813,7 +9823,7 @@ export class Backend {
     // Whatever the session ran ended with it.
     this.slots.releaseThread(threadId);
     this.pendingReports.delete(threadId);
-    this.slotTasks.delete(threadId);
+    this.slotRuns.ended(threadId);
     this.continuityMessage.delete(threadId);
     this.unreadAnswers(threadId);
     this.pending.delete(threadId);

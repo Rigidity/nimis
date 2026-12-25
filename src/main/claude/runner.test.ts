@@ -95,6 +95,33 @@ const thread: Thread = {
   headline: null,
 };
 
+it("adds what nimis has to tell the agent to its next tool result, failed or not", async () => {
+  const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
+  const note = vi.fn((agentId?: string): string | undefined => `for ${agentId ?? "main"}`);
+  const runner = new ClaudeRunner(thread, { onEvent: () => {}, onExit: () => {}, requestApproval: vi.fn(), nimis, note });
+  onTestFinished(() => runner.stop());
+  const hooks = session.options!.hooks as Record<string, { matcher?: string; hooks: ((input: unknown) => Promise<unknown>)[] }[]>;
+  for (const hook_event_name of ["PostToolUse", "PostToolUseFailure"]) {
+    const [{ matcher, hooks: [after] }] = hooks[hook_event_name];
+    expect(matcher).toBeUndefined();
+    const added = (additionalContext: string) => ({ hookSpecificOutput: { hookEventName: hook_event_name, additionalContext } });
+    expect(await after({ hook_event_name, tool_name: "Read" })).toEqual(added("for main"));
+    expect(await after({ hook_event_name, tool_name: "Bash", agent_id: "sub" })).toEqual(added("for sub"));
+    note.mockReturnValueOnce(undefined);
+    expect(await after({ hook_event_name, tool_name: "Bash" })).toEqual({});
+  }
+  // Which call returned, how long it took, and whether its command goes on in the background.
+  const [{ hooks: [after] }] = hooks.PostToolUse;
+  note.mockClear();
+  const call = { hook_event_name: "PostToolUse", tool_use_id: "call" };
+  await after({ ...call, tool_name: "Bash", tool_response: { stdout: "" }, duration_ms: 6000 });
+  await after({ ...call, tool_name: "Bash", tool_response: { stdout: "", backgroundTaskId: "b1" } });
+  await after({ ...call, tool_name: "Monitor", tool_response: {} });
+  await hooks.PostToolUseFailure[0].hooks[0]({ ...call, hook_event_name: "PostToolUseFailure", tool_name: "Bash", error: "Exit code 1", duration_ms: 7000 });
+  const ended = (more: object) => [undefined, { id: "call", background: false, ...more }];
+  expect(note.mock.calls).toEqual([ended({ ms: 6000 }), ended({ background: true }), ended({}), ended({ ms: 7000 })]);
+});
+
 describe("whether an idle Claude Code session can be closed", () => {
   const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
   const start = () => {
