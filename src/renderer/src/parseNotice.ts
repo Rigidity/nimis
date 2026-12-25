@@ -1,5 +1,5 @@
 import { githubLink } from "@shared/links";
-import { handoffInNote, handoffOutNote, historicalReviewPushMessages, parsePrReport, reviewPushMessage, type LedgerEntry } from "@shared/notices";
+import { handoffInNote, handoffOutNote, historicalReviewPushMessages, parsePrReport, reviewPushMessage } from "@shared/notices";
 import { isNimisNote, NIMIS_NOTE } from "@shared/watchNote";
 
 export interface Notice {
@@ -20,8 +20,13 @@ export function parseNotice(text: string): Notice | null {
     return { heading: "Preparing new session", rows: provider ? [provider] : [] };
   }
   if (body.startsWith("this is a new session")) {
-    const watching: LedgerEntry[] = [];
+    const watching: Parameters<typeof handoffInNote>[0] = [];
     for (const line of body.split("\n\n")[0].split("\n").slice(1)) {
+      const checks = /^Checks you're watching: (.+)\.$/.exec(line)?.[1].split(", ");
+      if (checks) {
+        watching.push(...checks.map((c) => ({ checks: c })));
+        continue;
+      }
       const match = /^- "(.+)" \(([^()\s]+)\) in (.+): ([a-z-]+)$/.exec(line);
       if (!match) return null;
       const [, title, id, project, status] = match;

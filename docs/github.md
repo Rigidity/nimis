@@ -66,6 +66,16 @@ A thread can opt into `pr-ci` and `pr-review` separately through `create_thread`
 
 The first GitHub refresh establishes a baseline. Later refreshes report a settled CI rollup for a new head or a changed outcome, a changed review decision, and unresolved review counts that rise or reach zero. Only the newest run of each check counts, so jobs cancelled because a newer run on the same commit replaced them aren't failures. Each update names the observed head. These observations can become stale. Verify the exact reviewed head, all required checks and required human approvals before merging.
 
+### Watch a branch or commit
+
+An agent can also call `watch_thread` with `checks` to hear once when the checks on a branch or commit settle, such as `main` after a merge. It gives a branch, a commit SHA or `owner/repo@` either, and defaults to the project's repository. The update names the full SHA and any failed checks.
+
+- **The branch moves on:** Nimis follows it to the new head and says so. A run cancelled by a newer push is reported as cancelled, not failed.
+- **Nothing to report:** it stops and tells the agent if no checks appear within 15 minutes, they haven't finished after 3 hours, the branch is deleted, or GitHub stays out of reach.
+- **While it waits:** it isn't background work, so it doesn't hold up an assistant's handoff, and it survives restarts. It pauses while the thread is snoozed or settled, and a waiting thread doesn't settle by itself. `unwatch_thread` with the same `checks` cancels it.
+
+Nimis reads these together with linked PRs, about once a minute, and reports once two looks in a row agree. A thread can watch 10 at a time. They cover every check GitHub lists, not just required ones. The watch runs on the computer hosting the thread. Agents see theirs in `current_thread`, but the assistant's **Watching** count doesn't include them.
+
 ### Attention modes
 
 Choose **Normal** or **Focus** in **Settings → Notifications** on the computer hosting the work. Focus holds routine results until you switch modes. Requests for your input and urgent phone messages always alert, except during quiet hours when [only a GitHub update led to them](assistant.md#updates-from-github). Under **Settings → Assistant → Routine updates**, choose what each assistant's finished work does.

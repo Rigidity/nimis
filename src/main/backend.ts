@@ -198,6 +198,7 @@ import { Settling, type SettlingHost } from "./settling";
 import { SNOOZE_RESULT, SNOOZED_BY_UPDATES, Snoozing, type SnoozingHost } from "./snoozing";
 import { type WorkerReviewHost, WorkerReviews } from "./workerReviews";
 import { PrFollowUps, type PrFollowUpsHost, routinePrReply } from "./prFollowUps";
+import { CheckWatches } from "./checkWatches";
 import { WatchDelivery, type WatchDeliveryHost, watchFields, type WatchItem } from "./watchDelivery";
 import { Watching, type WatchingHost } from "./watching";
 import { LinkStatus, type LinkStatusHost, type LinkStatusOptions } from "./linkStatus";
@@ -1151,6 +1152,8 @@ export class Backend {
   /** Threads' links and projects' GitHub repositories (see threadLinks.ts), and what GitHub says about them (see linkStatus.ts). */
   private threadLinks: ThreadLinks;
   private linkStatus: LinkStatus;
+  /** The checks on branches and commits that threads watch. */
+  readonly checkWatches: CheckWatches;
   /** Resolving PRs' conflicts (see prConflicts.ts). */
   private conflicts: PrConflicts;
   private issues: IssueBrowser;
@@ -1244,7 +1247,14 @@ export class Backend {
     this.githubAsker = new GitHubAsker(github, () => this.now());
     this.conflicts = new PrConflicts(store, this.watchDelivery, this.prConflictsHost());
     this.threadLinks = new ThreadLinks(store, this.githubAsker, this.conflicts, this.followUps, this.watchDelivery, this.threadLinksHost());
-    this.linkStatus = new LinkStatus(store, this.githubAsker, this.threadLinks, this.conflicts, this.followUps, this.watchDelivery, this.settling, options, this.linkStatusHost());
+    this.checkWatches = new CheckWatches(store, {
+      now: () => this.now(),
+      lookUp: (query, cwd) => this.githubAsker.lookUp((signal) => github.query(query, cwd, signal)),
+      ready: (id) => this.eligibleWatcher(id)?.snoozedUntil === null,
+      fromUpdates: (id) => this.fromUpdates(id),
+      deliver: (id, item) => this.watchDelivery.deliverWatchNews(id, [item]),
+    });
+    this.linkStatus = new LinkStatus(store, this.githubAsker, this.threadLinks, this.conflicts, this.followUps, this.watchDelivery, this.settling, this.checkWatches, options, this.linkStatusHost());
     this.desktopView = new DesktopView(store);
     this.desktops = new Desktops(this, store, options.desktopUpdates, options.desktopLoopback, this.emit);
     this.integrations = new AssistantIntegrations(store, this, id =>
@@ -4207,10 +4217,11 @@ export class Backend {
   }
 
   private assistantWatches(threadId: string) {
-    return this.store.watching(threadId, true).flatMap(({ threadId: id }) => {
+    const threads = this.store.watching(threadId, true).flatMap(({ threadId: id }) => {
       const t = this.store.getThread(id);
       return t?.snoozedUntil === null ? [{ id, title: t.title, project: this.destinationName(t.projectId) ?? t.projectId, status: t.status }] : [];
     });
+    return [...threads, ...this.checkWatches.list(threadId)];
   }
 
   /**
@@ -7663,7 +7674,7 @@ export class Backend {
       justStopped: (id) => this.attentionChecks.has(id),
       turnStopped: (id) => this.lastTurnStopped.has(id),
       hasActiveDelegation: (id) => this.scheduler.hasActiveDelegation(id),
-      awaitingNews: (id) => this.watchDelivery.gathering(id) || this.watchDelivery.holdsFor(id),
+      awaitingNews: (id) => this.checkWatches.list(id).length > 0 || this.watchDelivery.gathering(id) || this.watchDelivery.holdsFor(id),
       undelivered: (id) => this.watchDelivery.undeliveredNews(id),
       followUps: () => this.followUps.all,
       desktops: () => this.desktops,
@@ -8142,6 +8153,7 @@ export class Backend {
     this.settling.clear(threadId);
     this.queuesAwaitingReport.delete(threadId);
     this.linkStatus.forgetThread(threadId);
+    this.checkWatches.forgetThread(threadId);
     this.lastTurnStopped.delete(threadId);
     this.reportOrigins.delete(threadId);
     clearTimeout(this.commandWaits.get(threadId)?.timer);
@@ -9335,6 +9347,18 @@ export class Backend {
 
   watchThread(...args: Parameters<Watching["watchThread"]>) {
     return this.watching.watchThread(...args);
+  }
+
+  /** Has the thread hear once about a branch's or commit's checks (see checkWatches.ts). */
+  async watchChecks(self: string, target: string, signal?: AbortSignal) {
+    const thread = this.mustThread(self);
+    const { repo } = await this.threadLinks.linkContext(thread.projectId);
+    return this.checkWatches.watch(thread, target, repo, signal);
+  }
+
+  async unwatchChecks(self: string, target: string) {
+    const { repo } = await this.threadLinks.linkContext(this.mustThread(self).projectId);
+    return this.checkWatches.unwatch(self, target, repo);
   }
 
   unwatchThread(...args: Parameters<Watching["unwatchThread"]>) {

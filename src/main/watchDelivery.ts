@@ -25,6 +25,8 @@ export interface WatchItem {
   seq?: number;
   /** The worker's turn came only from GitHub updates. */
   fromUpdates?: true;
+  /** What became of checks the thread itself watched (see checkWatches.ts): final, so it's never rechecked. */
+  checks?: true;
 }
 
 interface QueuedWatch {
@@ -77,7 +79,7 @@ function legacyReport(line: string, sequences?: QueuedWatch["sequences"]): Watch
 }
 
 export function watchFields(reports?: WatchItem[]) {
-  if (!reports?.length || !reports.every(item => item.update || item.github)) return {};
+  if (!reports?.length || !reports.every(item => item.update || item.github || item.checks)) return {};
   return { watchUpdates: reports.map(item => item.update ?? { github: item.line, warning: item.urgent }) };
 }
 
@@ -322,7 +324,7 @@ export class WatchDelivery {
     const updates = this.host.settings().assistantUpdates;
     const target = this.store.getAssistantThread(updates.assistantId);
     const keep = this.heldNews.filter(row => {
-      if (row.worker !== row.watcher || row.watcher === target?.id || (row.editorRow && this.host.editing(row.editorRow))) return true;
+      if (row.checks || row.worker !== row.watcher || row.watcher === target?.id || (row.editorRow && this.host.editing(row.editorRow))) return true;
       if (updatesActive(updates)) {
         if (row.github) this.host.assistantUpdater().restoreItem(row.github);
         else this.host.assistantUpdater().restoreRequest(row.line);
@@ -361,7 +363,9 @@ export class WatchDelivery {
       if (worker !== watcher && !row.update && !status) {
         report = { ...row, update: legacyReport(row.line).update };
       }
-      if (worker === watcher) {
+      if (row.checks) {
+        // Nothing to recheck.
+      } else if (worker === watcher) {
         if (!updatesActive(settings.assistantUpdates)) continue;
         if (row.github ? this.host.assistantUpdater().restoreItem(row.github) : this.host.assistantUpdater().restoreRequest(row.line)) continue;
         // Summaries have no repository to recheck. Never send one to an old destination.
@@ -420,8 +424,8 @@ export class WatchDelivery {
     }
     for (const [watcher, rows] of deliver) {
       try {
-        this.deliverWatchNews(watcher, rows.map(({ event, source, key, line, urgent, seq, status, update, github, legacyGoal, fromUpdates }) =>
-          ({ event, source, key, line, urgent, seq, status, update, github, legacyGoal, fromUpdates })));
+        this.deliverWatchNews(watcher, rows.map(({ event, source, key, line, urgent, seq, status, update, github, legacyGoal, fromUpdates, checks }) =>
+          ({ event, source, key, line, urgent, seq, status, update, github, legacyGoal, fromUpdates, checks })));
       } catch {
         keep.push(...rows);
       }

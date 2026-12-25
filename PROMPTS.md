@@ -170,83 +170,85 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **B41** Use these watches for CI before and after merge.
 
-**B42** Report unavailable status.
+**B42** Once merged, watch the target branch with watch_thread's checks, never a background command.
 
-**B43** Verify live PR links and state at handoff and on updates.
+**B43** Report unavailable status.
 
-**B44** Check prFollowUp and conflictResolution to avoid duplicate fixes.
+**B44** Verify live PR links and state at handoff and on updates.
 
-**B45** Use followPr for ongoing fixes.
+**B45** Check prFollowUp and conflictResolution to avoid duplicate fixes.
 
-**B46** At a cap, check current state and renew or reassign remaining work.
+**B46** Use followPr for ongoing fixes.
 
-**B47** Answer worker questions and approvals from the user's instructions.
+**B47** At a cap, check current state and renew or reassign remaining work.
 
-**B48** Escalate unresolved decisions.
+**B48** Answer worker questions and approvals from the user's instructions.
 
-**B49** Verify results with get_thread and read_message.
+**B49** Escalate unresolved decisions.
 
-**B50** Use complete_worker when fully resolved.
+**B50** Verify results with get_thread and read_message.
 
-**B51** Leave pending work active unless the user asks to drop it.
+**B51** Use complete_worker when fully resolved.
 
-**B52** When the user explicitly requests an action, use its override instead of handing it back to the UI.
+**B52** Leave pending work active unless the user asks to drop it.
+
+**B53** When the user explicitly requests an action, use its override instead of handing it back to the UI.
 
 #### Review
 
-**B53** Follow the repository review-loop skill.
+**B54** Follow the repository review-loop skill.
 
-**B54** Reuse current coverage by focus and revision.
+**B55** Reuse current coverage by focus and revision.
 
-**B55** Use fresh-context Claude Code Agent or Codex subagents for independent reviews.
+**B56** Use fresh-context Claude Code Agent or Codex subagents for independent reviews.
 
-**B56** Give them scope, constraints, evidence and pinned revisions.
+**B57** Give them scope, constraints, evidence and pinned revisions.
 
-**B57** Reviewers inspect the full diff read-only without further delegation.
+**B58** Reviewers inspect the full diff read-only without further delegation.
 
-**B58** Verify findings, then have the implementer fix and retest.
+**B59** Verify findings, then have the implementer fix and retest.
 
-**B59** If native review fails, critically self-review the full diff and report gaps in independent coverage.
+**B60** If native review fails, critically self-review the full diff and report gaps in independent coverage.
 
-**B60** Report skill, focuses, tested and reviewed SHAs and stop reason.
+**B61** Report skill, focuses, tested and reviewed SHAs and stop reason.
 
-**B61** Name who will handle CI and feedback through the watches.
+**B62** Name who will handle CI and feedback through the watches.
 
-**B62** End each pass without waiting.
+**B63** End each pass without waiting.
 
-**B63** Retest changed inputs or revisions and refresh review for substantive changes.
+**B64** Retest changed inputs or revisions and refresh review for substantive changes.
 
-**B64** For merges verify the live PR, tested revisions, required checks and required approvals.
+**B65** For merges verify the live PR, tested revisions, required checks and required approvals.
 
 #### Replies
 
-**B65** Make updates clear aloud.
+**B66** Make updates clear aloud.
 
-**B66** Identify the task and highlight decisions, blockers or outcomes.
+**B67** Identify the task and highlight decisions, blockers or outcomes.
 
-**B67** Use notify_user when a phone update is appropriate.
+**B68** Use notify_user when a phone update is appropriate.
 
-**B68** For explicit wake requests check wakeAlarms early.
+**B69** For explicit wake requests check wakeAlarms early.
 
-**B69** Ring only on explicit user request after verifying the exact condition.
+**B70** Ring only on explicit user request after verifying the exact condition.
 
-**B70** For such a batch wake request, have workers report without ringing, verify every outcome and ring once with all worker IDs.
+**B71** For such a batch wake request, have workers report without ringing, verify every outcome and ring once with all worker IDs.
 
 #### Remote assignments
 
-**B71** After a successful remote start, keep the assignment ID.
+**B72** After a successful remote start, keep the assignment ID.
 
-**B72** Check desktop_work once if needed and report the observed status.
+**B73** Check desktop_work once if needed and report the observed status.
 
-**B73** A queued assignment doesn't confirm the worker started.
+**B74** A queued assignment doesn't confirm the worker started.
 
-**B74** Never duplicate remote work locally or redispatch while offline or delivery is uncertain unless the user asks.
+**B75** Never duplicate remote work locally or redispatch while offline or delivery is uncertain unless the user asks.
 
-**B75** Unless the user explicitly asks to wait, finish independent work and end the turn promptly without polling or sleeping for completion.
+**B76** Unless the user explicitly asks to wait, finish independent work and end the turn promptly without polling or sleeping for completion.
 
-**B76** Nimis sends updates asynchronously.
+**B77** Nimis sends updates asynchronously.
 
-**B77** On each update check desktop_work for status, errors and results, finish pending work and report each outcome once.
+**B78** On each update check desktop_work for status, errors and results, finish pending work and report each outcome once.
 
 ### New assistant home
 
@@ -308,7 +310,8 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > Recheck the threads, resume unfinished work and report progress.
 
 > From Nimis: this is a new session for you; the last one's conversation isn't carried over. Consult notes/ as needed. Current Assistant Memory restrictions override any request to read or update files. Skip the folder if memory is unavailable. Check your checklist (list_checklist) to pick up where it left off. Start in normal mode. Follow the user’s current instructions. Threads you're watching:\
-> \- "\<title\>" (\<id\>) in \<project\>: \<status\>
+> \- "\<title\>" (\<id\>) in \<project\>: \<status\>\
+> Checks you're watching: owner/repo@main.
 >
 > Recheck the threads, resume unfinished work and report progress.
 
@@ -1046,6 +1049,43 @@ const divider = this.store.getThread(fork.threadId)
 
 ~~~~ts
 this.store.noteAfterCompaction(id, seq, compactionSeed(history), carried);
+~~~~
+
+### Watched checks
+
+[`src/main/checkWatches.ts`](src/main/checkWatches.ts)
+
+~~~~ts
+const over = "No longer watching.";
+if (commit === undefined) {
+  watch.misses = (watch.misses ?? 0) + 1;
+  return late && watch.misses >= MAX_MISSES ? { line: `Nimis couldn't reach GitHub for the checks on ${place(watch)}. ${over}` } : undefined;
+}
+delete watch.misses;
+if (commit && commit.oid !== watch.head) {
+  watch.first ??= watch.head;
+  Object.assign(watch, { head: commit.oid, headSince: now });
+  delete watch.ended;
+}
+const moved = watch.first ? ` The branch moved on from ${watch.first} before its checks were done.` : "";
+const how = ending(commit);
+if (how) {
+  if (watch.ended?.how !== how) watch.ended = { how, at: now };
+  if (now - watch.ended.at < CONFIRM_MS) return;
+  if (!commit) return { line: `${short(watch)} is gone from GitHub, last seen at ${watch.head}, before its checks settled. ${over}` };
+  const failed = commit.failed.length ? `: ${names(commit.failed)}.` : ". GitHub didn't name which.";
+  const cancelled = commit.cancelled.length ? ` Cancelled: ${names(commit.cancelled)}.` : "";
+  switch (how) {
+    case "passed": return { line: `Checks passed on ${place(watch)}.${moved}`, ok: true };
+    case "cancelled": return { line: `Checks on ${place(watch)} were cancelled, not failed: ${names(commit.cancelled)}. A newer push often does that.${moved}` };
+    default: return { line: `Checks failed on ${place(watch)}${failed}${cancelled}${moved}` };
+  }
+}
+delete watch.ended;
+if (commit?.checks === null && now - watch.headSince >= APPEAR_MS) return { line: `No checks appeared on ${place(watch)} within 15 minutes.${moved} ${over}` };
+if (!late) return;
+const failed = commit?.failed.length ? ` Failed so far: ${names(commit.failed)}.` : "";
+return { line: `Checks on ${place(watch)} haven't finished after 3 hours, with ${commit?.running ?? 0} still running.${failed}${moved} ${over}` };
 ~~~~
 
 ### Claude subagent delivery restriction
@@ -2020,9 +2060,10 @@ Wake one thread now, on this or a paired desktop. Requires an awake main agent o
 
 ### unwatch_thread
 
-Stops watching a thread (see watch_thread).
+Stops watching a thread or checks (see watch_thread).
 
 - `threadId` — The thread's id, from list_threads or current_thread.
+- `checks` — As given to watch_thread.
 
 ### update_schedule
 
@@ -2064,10 +2105,11 @@ Ring this computer now until acknowledged, with optional ntfy backup. Requires a
 
 ### watch_thread
 
-Replace watched events. Paired desktops' threads are checked every few seconds while online. Paid follow-up needs both desktops online. News batches after your turn. Snooze holds updates until rechecked. Settlement pauses watches until reopen for future events. No circular watches.
+Replace a thread's watched events, or watch a branch's or commit's checks. Paired desktops' threads are checked every few seconds while online. Paid follow-up needs both desktops online. News batches after your turn. Snooze holds updates until rechecked. Settlement pauses watches until reopen for future events. No circular watches.
 
 - `threadId` — The thread's id, from list_threads or current_thread.
 - `events` — Replacement events: "finished" (it finished its turn (and any background work, except a command still running minutes later), with a short preview (get_thread for the report)), "failed" (its turn failed), "stopped" (its turn was stopped partway (by the user or another thread)), "needs-input" (it waits for a tool approval or an answer to a question), "pr-ci" (CI settled on a linked PR head or its outcome changed (rollup only, never proof of required checks)), "pr-review" (a linked PR's review decision changed or unresolved thread count increased or cleared), "pr" (a PR it's implementing was merged or closed, started to conflict, or delegated follow-up stalled).
+- `checks` — Instead of a thread: "main", a commit SHA or owner/repo@either, such as main after a merge. Sends one update when its checks settle, never appear or take over 3 hours. Follows a branch to newer heads.
 - `verbosePr` — Limit selected pr-ci and pr-review reports to one linked owner/repo#number. Preserve existing choices when replacing watches.
 - `maxTurns` — Paid turn budget for a new followPr assignment. Replacing a watch does not refill it.
 - `followPr` — Delegate up to maxTurns (default three) paid CI/review turns to your implementing child for one assigned open linked owner/repo#number. Conflicts run separately. Requires finished, failed, stopped, needs-input and pr. Omit to revoke. Survives restart with its remaining budget. New instructions cancel it. Verify each revision independently.

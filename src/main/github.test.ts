@@ -52,6 +52,33 @@ describe("buildQuery", () => {
   });
 });
 
+describe("a commit's checks", () => {
+  const q = { repo: "a/b", numbers: [], heads: [], commits: ["refs/heads/main", "abc", "slow"] };
+  const run = (name: string, id: number, over: object = {}) => ({ __typename: "CheckRun", databaseId: id, name, status: "COMPLETED", conclusion: "SUCCESS",
+    checkSuite: { databaseId: id, app: { slug: "github-actions" }, workflowRun: { event: "push", workflow: { databaseId: 1 } } }, ...over });
+  const read = (nodes: object[], state = "FAILURE") => parseAnswer({ ...q, commits: ["abc"] }, JSON.stringify({ data: { repository: {
+    c0: { oid: "abcdef", statusCheckRollup: { state, contexts: { pageInfo: { hasNextPage: false }, nodes } } } } } })).commits!.abc;
+
+  it("is asked for by a name passed only as a variable", () => {
+    const { query, variables } = buildQuery({ ...q, commits: ['x") { evil }'] });
+    expect(variables).toEqual({ owner: "a", name: "b", c0: 'x") { evil }' });
+    expect(query).toContain("$c0: String!");
+    expect(query).toContain("c0: object(expression: $c0) { ... on Commit { oid statusCheckRollup {");
+  });
+
+  it("tells a missing commit from one GitHub failed to read", () => {
+    const answer = parseAnswer(q, JSON.stringify({ data: { repository: { c0: { oid: "abcdef", statusCheckRollup: null }, c1: null, c2: null } },
+      errors: [{ message: "timeout", path: ["repository", "c2", "statusCheckRollup"] }] }));
+    expect(answer.commits).toEqual({ "refs/heads/main": { oid: "abcdef", checks: null, failed: [], cancelled: [], running: 0 }, abc: null });
+  });
+
+  it("keeps cancelled checks apart from failed ones, without runs a newer one replaced", () => {
+    expect(read([run("lint", 1, { conclusion: "CANCELLED" }), run("lint", 2), run("test", 3, { conclusion: "FAILURE" }), run("e2e", 4, { conclusion: "CANCELLED" }),
+      { __typename: "StatusContext", context: "legacy", state: "ERROR", createdAt: "2026-01-01T00:00:00Z" }]))
+      .toEqual({ oid: "abcdef", checks: "failing", failed: ["test", "legacy"], cancelled: ["e2e"], running: 0 });
+  });
+});
+
 describe("parseAnswer", () => {
   const q = { repo: "cli/cli", numbers: [1, 99999999], heads: ["trunk"] };
 
