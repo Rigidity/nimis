@@ -422,7 +422,7 @@ describe("answering for a private thread", () => {
 
 describe("what an Incognito conversation left", () => {
   const name = `incognito-${crypto.randomUUID()}`;
-  const swept = (...uncleared: string[]) => ({ sweep: async () => ({ stopped: new Set<string>(), uncleared: new Set(uncleared) }) });
+  const swept = (...uncleared: string[]) => ({ sweep: async () => ({ crashed: false, stopped: new Set<string>(), uncleared: new Set(uncleared) }) });
 
   it("is deleted at the next start, and nothing else is", async () => {
     const dir = tempDir();

@@ -14,7 +14,7 @@ import { toolLabel } from "@shared/tools";
 import { prIdentity } from "@shared/workDecision";
 import { count, isWorking } from "../activity";
 import { CONFLICTS_LABEL, githubState, isDone, shortRef, unresolvedLabel } from "../linkView";
-import { STATUS, type TONE } from "../status";
+import { STATUS, statusLabel, type TONE } from "../status";
 import { recentActivity } from "../threadTree";
 import type { ReadyNote } from "./notes";
 
@@ -292,7 +292,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
 
 function progressText(thread: Thread, working: boolean, prs: string, lead: Thread | undefined, cutOff: boolean, asked: boolean): [string, ProgressItem["tone"]?] {
   if (working) {
-    const doing = isSettingUp(thread.status) || thread.status === "running" ? STATUS[thread.status].label : "Working in the background";
+    const doing = isSettingUp(thread.status) || thread.status === "running" ? statusLabel(thread) : "Working in the background";
     return [prs ? `${doing} · ${prs}` : doing, "info"];
   }
   if (thread.status === "error") return [prs ? `Failed · ${prs}` : "Failed", "destructive"];

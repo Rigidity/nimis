@@ -69,6 +69,7 @@ import { AssistantMemory } from "./AssistantMemory";
 import { AssistantTracking } from "./AssistantTracking";
 import { silentReplySequence } from "./alerts";
 import { INDICATOR_TEXT, indicatorLabel, ThreadStatusIcon, threadIndicator } from "./ThreadStatusIcon";
+import { RESUME_WAIT } from "./status";
 import { OpenInMenuItems } from "./OpenIn";
 import { QuestionSubmenu } from "./QuestionMode";
 import { CommitPrDialog } from "./CommitPr";
@@ -460,7 +461,7 @@ export const ThreadView = memo(function ThreadView({
               title={thread.status === "error" ? (thread.error ?? undefined) : undefined}
             >
               <ThreadStatusIcon indicator={indicator} />
-              {indicatorLabel(thread.status, indicator, tasks)}
+              {indicatorLabel(thread, indicator, tasks)}
             </span>
             {thread.parentId && <StartedBy parentId={thread.parentId} />}
             {thread.branch ? (
@@ -559,6 +560,7 @@ export const ThreadView = memo(function ThreadView({
             events={events}
             approvals={approvals}
             running={busy}
+            waiting={thread.resumeWait && RESUME_WAIT[thread.resumeWait]}
             compacting={compacting}
             settingUp={settingUp}
             focus={focus}

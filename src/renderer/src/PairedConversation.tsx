@@ -31,6 +31,7 @@ import { errorText, showError } from "./errors";
 import { type DraftStore, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { PairedSettings } from "./PendingSettings";
 import { Timeline } from "./Timeline";
+import { RESUME_WAIT } from "./status";
 import { useWindowFocused } from "./alerts";
 
 export type PeerView = { kind: "peer"; trustId: string; id: string; create?: boolean };
@@ -538,6 +539,7 @@ export function PairedConversation({
                 events={events}
                 approvals={current.approvals}
                 running={!!busy}
+                waiting={current.thread.resumeWait && RESUME_WAIT[current.thread.resumeWait]}
                 compacting={false}
                 settingUp={isSettingUp(current.thread.status)}
                 onError={showError}

@@ -1,0 +1,180 @@
+// How the backend picks up what a restart cut off: one at a time, in order, and not at all after a
+// second unexpected stop. The pace itself is tested in resumePace.test.ts.
+
+import { join } from "node:path";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import type { BackendEvent, Thread } from "@shared/types";
+import { FakeProcesses, processRow } from "../test/fakeProcesses";
+import { makeBackend, tempDir, waitFor } from "../test/helpers";
+import { type BackendOptions } from "./backend";
+import { Store } from "./db";
+import type { MemoryPressure, MemorySystem } from "./machine";
+
+const T0 = "Thu Dec 24 22:00:00 2026";
+
+function thread(dir: string, id: string, more: Partial<Thread>): Omit<Thread, "position"> {
+  return {
+    id, projectId: "p", title: id, titleSource: "user", titledAtTurn: 0, status: "running", workspace: "local", cwd: dir, worktreePath: null, branch: null,
+    sessionId: null, provider: "claude", model: null, permissionMode: "bypassPermissions", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
+    settledAt: null, cleanupBlocked: null, snoozedUntil: null, links: [], attentionAt: null, forkedFrom: null, parentId: null, autoSettle: null,
+    hideFromComputers: null, assistant: false, headline: null, ...more,
+  };
+}
+
+/** Starts Nimis on threads whose turn was cut off, after a crash if `crashed` (with each time it had crashed before, in minutes ago). */
+async function start(threads: (Partial<Thread> & { id: string })[], { crashed = false, before = [], ...backend }: BackendOptions & { crashed?: boolean; before?: number[] } = {}, prepare: (store: Store) => void = () => {}) {
+  const dir = tempDir();
+  const store = new Store(join(dir, "nimis.db"));
+  store.insertProject({ id: "p", name: "p", path: dir, setupScript: "", createdAt: 0 });
+  for (const { id, ...more } of threads) {
+    store.insertThread(thread(dir, id, more));
+    if (more.snoozedUntil) store.updateThread(id, { snoozedUntil: more.snoozedUntil });
+    if (more.status !== "idle") store.appendEvent(id, { kind: "user", text: "slow", uuid: `u-${id}` });
+  }
+  if (crashed) store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "gone", provider: "claude" }]);
+  store.setSetting("unexpectedStops", before.map((minutes) => Date.now() - minutes * 60_000));
+  prepare(store);
+  const memory = { level: "normal" as MemoryPressure };
+  const none = async () => new Map();
+  const memorySystem: MemorySystem = { pressure: async () => memory.level, available: async () => 1024 ** 4, resident: none, footprint: none };
+  const notes: { title?: string; message: string }[] = [];
+  const events: BackendEvent[] = [];
+  const t = await makeBackend(dir, {
+    fake: { timeScale: 1 },
+    onEvent: (e) => events.push(e),
+    backend: {
+      memorySystem, readTranscript: async () => ({ received: new Set(), compactedAt: null }),
+      processSystem: new FakeProcesses([processRow(1, 0, 1, T0, "launchd"), processRow(10, 1, 10, T0, "nimis")]),
+      fetch: (async (_url: unknown, init?: RequestInit) => {
+        notes.push({ message: String(init?.body) });
+        return new Response("{}");
+      }) as typeof fetch,
+      ...backend,
+    },
+  });
+  onTestFinished(() => t.backend.shutdown());
+  const started = () => t.runnerThreads.map((r) => r.id);
+  const wait = (id: string) => t.backend.getThread(id)!.resumeWait;
+  const last = (id: string) => {
+    const event = t.backend.getEvents(id).at(-1)?.event;
+    return event?.kind === "error" ? event.text : event?.kind;
+  };
+  return { ...t, memory, notes, events, started, wait, last };
+}
+
+describe("resuming after a restart", () => {
+  it("goes one at a time: assistants first, then the user's threads, then those other threads started", async () => {
+    const t = await start([{ id: "lead" }, { id: "other" }, { id: "assistant", assistant: true }, { id: "worker", parentId: "lead" }]);
+    const order = t.backend.listThreads().filter((x) => x.parentId === null && !x.assistant).map((x) => x.id);
+    await t.backend.resumeInterrupted();
+    expect(t.started()).toEqual(["assistant", ...order, "worker"]);
+  });
+
+  it("waits while the computer is busy, saying so, and goes on once it's calm", async () => {
+    const t = await start([{ id: "a" }, { id: "b" }, { id: "c" }], { resumeGapMs: 50 });
+    t.memory.level = "raised";
+    const resuming = t.backend.resumeInterrupted();
+    await waitFor(() => t.started().length === 1, "the first resume");
+    const [first] = t.started();
+    const [second, third] = ["a", "b", "c"].filter((id) => id !== first);
+    await waitFor(() => t.wait(second) === "busy", "the reason");
+    expect([t.wait(first), t.wait(third)]).toEqual([undefined, "busy"]);
+    // The window hears of it too.
+    expect(t.events.some((e) => e.type === "thread-updated" && e.thread.id === third && e.thread.resumeWait === "busy")).toBe(true);
+    expect(t.started()).toEqual([first]);
+    t.memory.level = "normal";
+    // It looks again every few seconds.
+    await resuming;
+    expect(t.started()).toHaveLength(3);
+    expect(["a", "b", "c"].map(t.wait)).toEqual([undefined, undefined, undefined]);
+    const updates = t.events.flatMap((e) => (e.type === "thread-updated" && e.thread.id === third ? [e.thread.resumeWait] : []));
+    expect(updates.at(-1)).toBeUndefined();
+  }, 30_000);
+
+  it("resumes the thread the user writes to at once, and not for another thread's message", async () => {
+    const t = await start([{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d", parentId: "a" }], { resumeGapMs: 60_000 });
+    void t.backend.resumeInterrupted();
+    await waitFor(() => t.started().length === 1, "the first resume");
+    t.backend.sendMessage("d", "news", "a");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(t.started()).toHaveLength(1);
+    expect(t.wait("d")).toBe("turn");
+    t.backend.sendUserMessage("d", "also this");
+    await waitFor(() => t.started().length === 2, "the thread written to");
+    expect(t.started()[1]).toBe("d");
+    expect(t.wait("d")).toBeUndefined();
+  });
+
+  it("can be stopped while it waits, and doesn't hold up a quit", async () => {
+    const t = await start([{ id: "a" }, { id: "b" }, { id: "c" }], { resumeGapMs: 60_000 });
+    const resuming = t.backend.resumeInterrupted();
+    await waitFor(() => t.started().length === 1, "the first resume");
+    const [stopped, left] = ["a", "b", "c"].filter((id) => !t.started().includes(id));
+    await t.backend.interruptThread(stopped);
+    expect([t.statusOf(stopped), t.wait(stopped), t.last(stopped)]).toEqual(["idle", undefined, expect.stringContaining("It was stopped before it resumed.")]);
+    await t.backend.shutdown();
+    await resuming;
+    expect(t.started()).toHaveLength(1);
+    // Still to be resumed at the next start.
+    expect(t.statusOf(left)).toBe("running");
+  });
+
+  it("doesn't wait after a queue that had nothing to send", async () => {
+    const t = await start([{ id: "snoozed", status: "idle", snoozedUntil: Date.now() + 3_600_000 }, { id: "a", parentId: "snoozed" }], { resumeGapMs: 60_000 },
+      (store) => store.enqueue({ id: "q", threadId: "snoozed", text: "later", attachments: [], createdAt: 0, origin: { waitForWake: true } }));
+    await t.backend.resumeInterrupted();
+    expect(t.started()).toEqual(["a"]);
+  });
+});
+
+describe("after Nimis stopped unexpectedly", () => {
+  it("resumes one thread and holds the rest for longer, saying why", async () => {
+    const t = await start([{ id: "a" }, { id: "b" }], { crashed: true, before: [61] });
+    void t.backend.resumeInterrupted();
+    await waitFor(() => t.started().length === 1, "the first resume");
+    await new Promise((r) => setTimeout(r, 100));
+    expect(t.started()).toHaveLength(1);
+    expect(t.wait(t.started()[0] === "a" ? "b" : "a")).toBe("crash");
+  });
+
+  it("resumes nothing after a second time within an hour, and tells the user once", async () => {
+    const t = await start([{ id: "a" }, { id: "b" }, { id: "queued", status: "idle" }, { id: "snoozed", status: "idle", snoozedUntil: Date.now() + 3_600_000 }, { id: "setup", status: "setting-up", workspace: "worktree" }], { crashed: true, before: [30] },
+      (store) => {
+        store.setSetting("ntfyTopic", "https://ntfy.invalid/topic");
+        store.enqueue({ id: "q", threadId: "queued", text: "next", attachments: [], createdAt: 0 });
+        store.enqueue({ id: "w", threadId: "snoozed", text: "later", attachments: [], createdAt: 0, origin: { waitForWake: true } });
+      });
+    await t.backend.resumeInterrupted();
+    expect(t.started()).toEqual([]);
+    for (const id of ["a", "b"]) {
+      expect(t.statusOf(id)).toBe("idle");
+      expect(t.last(id)).toBe("Nimis quit during this turn. Nimis stopped unexpectedly twice within an hour, so it wasn't resumed. Send a message to carry on.");
+      expect(t.backend.getThread(id)!.attentionAt).not.toBeNull();
+    }
+    expect(t.last("setup")).toContain("twice within an hour, so it wasn't set up again. Delete the thread and start a new one.");
+    expect(t.backend.getQueue("queued")).toMatchObject({ paused: "Nimis stopped unexpectedly twice within an hour", items: [{ text: "next" }] });
+    expect(t.backend.getQueue("snoozed").paused).toBeNull();
+    const alerts = t.events.filter((e) => e.type === "thread-attention");
+    expect(alerts).toMatchObject([{ recap: "Nimis stopped unexpectedly twice within an hour, so it left 4 threads for you to carry on." }]);
+    await vi.waitFor(() => expect(t.notes).toHaveLength(1));
+    // Each goes on with a message.
+    t.backend.sendUserMessage("a", "carry on");
+    await waitFor(() => t.started().length === 1, "the message's turn");
+  });
+
+  it("sets no thread to work with news of one it left", async () => {
+    const t = await start([{ id: "lead", status: "idle" }, { id: "worker", parentId: "lead" }], { crashed: true, before: [30] },
+      (store) => store.setWatch("lead", "worker", ["finished", "failed", "stopped"], 0));
+    await t.backend.resumeInterrupted();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(t.started()).toEqual([]);
+  });
+
+  it("still sends what the user wrote before it got to that", async () => {
+    const t = await start([{ id: "a" }, { id: "b" }], { crashed: true, before: [30] });
+    t.backend.sendUserMessage("a", "carry on");
+    await t.backend.resumeInterrupted();
+    expect(t.started()).toEqual(["a"]);
+    expect(t.backend.getThread("a")!.attentionAt).toBeNull();
+  });
+});

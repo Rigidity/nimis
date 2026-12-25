@@ -364,7 +364,7 @@ describe("SessionProcesses", () => {
     system.list = () => (++reads === 1 ? list() : Promise.reject(new Error("ps failed")));
     const storage = memory([session(100)]);
     const processes = new SessionProcesses(storage, system, "now");
-    expect(await processes.sweep()).toEqual({ stopped: new Set(), uncleared: new Set(["t1"]) });
+    expect(await processes.sweep()).toEqual({ crashed: true, stopped: new Set(), uncleared: new Set(["t1"]) });
     expect(storage.records).toEqual([session(100)]);
   });
 
@@ -372,7 +372,7 @@ describe("SessionProcesses", () => {
     const system = new FakeProcesses([...machine().map((r) => (r.pid === 102 ? { ...r, unkillable: true } : r)), row(300, 1, 300, T0, "codex")]);
     const storage = memory([session(100), session(300, T0, { threadId: "t2", provider: "codex" })]);
     const processes = new SessionProcesses(storage, system, "now");
-    expect(await processes.sweep()).toEqual({ stopped: new Set(["t2"]), uncleared: new Set(["t1"]) });
+    expect(await processes.sweep()).toEqual({ crashed: true, stopped: new Set(["t2"]), uncleared: new Set(["t1"]) });
     expect(storage.records).toEqual([session(100)]);
   });
 
@@ -381,7 +381,7 @@ describe("SessionProcesses", () => {
     system.list = () => Promise.reject(new Error("ps failed"));
     const storage = memory([session(100)]);
     const processes = new SessionProcesses(storage, system, "now");
-    expect(await processes.sweep()).toEqual({ stopped: new Set(), uncleared: new Set(["t1"]) });
+    expect(await processes.sweep()).toEqual({ crashed: true, stopped: new Set(), uncleared: new Set(["t1"]) });
     expect(processes.awaitingSweep("t1")).toBe(false);
     expect(storage.records).toEqual([session(100)]);
   });
@@ -395,7 +395,7 @@ describe("SessionProcesses", () => {
       session(100, T0, { threadId: "t2", owner: { pid: 300, started: BEFORE } }),
     ]);
     const processes = new SessionProcesses(storage, system, "now");
-    expect(await processes.sweep()).toEqual({ stopped: new Set(["t2"]), uncleared: new Set(["t1"]) });
+    expect(await processes.sweep()).toEqual({ crashed: true, stopped: new Set(["t2"]), uncleared: new Set(["t1"]) });
     expect(system.signalled("SIGTERM")).toEqual([100, 101, 102, 103, 104]);
     expect(system.rows.has(400)).toBe(true);
     // Its record is kept, in case that nimis is gone by the next start.
@@ -423,7 +423,7 @@ describe("SessionProcesses", () => {
   it("doesn't look at the process table when nothing was left", async () => {
     const system = new FakeProcesses(machine());
     const processes = new SessionProcesses(memory(), system, "now");
-    expect(await processes.sweep()).toEqual({ stopped: new Set(), uncleared: new Set() });
+    expect(await processes.sweep()).toEqual({ crashed: false, stopped: new Set(), uncleared: new Set() });
     expect(await processes.snapshot()).toEqual([]);
     expect(system.listCalls).toBe(0);
   });

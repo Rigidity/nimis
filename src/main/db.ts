@@ -1538,7 +1538,7 @@ interface CodexTools {
 const SESSION_COLUMNS = ["provider", "model", "effort", "session_id", "cost_usd", "assistant_continuity", "switched_from", "codex_tools", "session_instructions", "headline"];
 
 // A thread's provider changes only with its session (see switchProvider), so it isn't one of the columns an update can change.
-const THREAD_COLUMNS: Record<keyof Omit<Thread, "privacy" | "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "assistantId" | "activeSettings" | "permissionChange" | "listeningPorts" | "watchedThreadIds" | "assistantDisabled" | "headline" | "startedByAgent">, string> = {
+const THREAD_COLUMNS: Record<keyof Omit<Thread, "privacy" | "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "assistantId" | "activeSettings" | "permissionChange" | "listeningPorts" | "resumeWait" | "watchedThreadIds" | "assistantDisabled" | "headline" | "startedByAgent">, string> = {
   title: "title",
   beadId: "bead_id",
   titleSource: "title_source",

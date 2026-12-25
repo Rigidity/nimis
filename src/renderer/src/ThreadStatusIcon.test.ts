@@ -30,12 +30,12 @@ describe("threadIndicator", () => {
 
 describe("indicatorLabel", () => {
   it("names setup steps and counts what the thread is waiting on", () => {
-    expect(indicatorLabel("setting-up", "working", undefined)).toBe("Running setup");
-    expect(indicatorLabel("running", "working", undefined)).toBe("Working");
-    expect(indicatorLabel("idle", "pending", agents(1))).toBe("Waiting on 1 sub-agent");
-    expect(indicatorLabel("idle", "pending", agents(2))).toBe("Waiting on 2 sub-agents");
-    expect(indicatorLabel("idle", "pending", commands(1))).toBe("Waiting on 1 background task");
-    expect(indicatorLabel("idle", "pending", { subagents: 1, otherTasks: 2 })).toBe("Waiting on 1 sub-agent and 2 background tasks");
+    expect(indicatorLabel({ status: "setting-up" }, "working", undefined)).toBe("Running setup");
+    expect(indicatorLabel({ status: "running" }, "working", undefined)).toBe("Working");
+    expect(indicatorLabel({ status: "idle" }, "pending", agents(1))).toBe("Waiting on 1 sub-agent");
+    expect(indicatorLabel({ status: "idle" }, "pending", agents(2))).toBe("Waiting on 2 sub-agents");
+    expect(indicatorLabel({ status: "idle" }, "pending", commands(1))).toBe("Waiting on 1 background task");
+    expect(indicatorLabel({ status: "idle" }, "pending", { subagents: 1, otherTasks: 2 })).toBe("Waiting on 1 sub-agent and 2 background tasks");
   });
 });
 

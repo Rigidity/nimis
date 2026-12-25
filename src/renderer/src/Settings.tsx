@@ -315,7 +315,7 @@ export function SettingsView({
                 title="Resume interrupted threads"
                 description="Continue active threads when Nimis reopens. Resumed turns use your plan or API credit."
                 details={
-                  <p>This includes threads waiting on background tasks that stopped when Nimis quit. They resume without a new message.</p>
+                  <p>This includes threads waiting on background tasks that stopped when Nimis quit. They resume one at a time without a new message, and wait while this computer is busy. If Nimis stops unexpectedly twice within an hour, they wait for you instead.</p>
                 }
                 compact
               >
