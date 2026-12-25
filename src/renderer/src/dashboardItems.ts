@@ -30,6 +30,8 @@ interface State {
   snapshot: DashboardSnapshot | null;
   /** Why the last read failed. What was read before stays. */
   failed: string | null;
+  /** Whether the user asked for another read, which hasn't ended. */
+  retrying: boolean;
 }
 
 /**
@@ -37,7 +39,7 @@ interface State {
  * some of it, and again when the backend says it changed.
  */
 export class DashboardItems {
-  private state: State = { snapshot: null, failed: null };
+  private state: State = { snapshot: null, failed: null, retrying: false };
   private readonly listeners = new Set<() => void>();
   private request = 0;
   /** The last request that ended. */
@@ -73,12 +75,17 @@ export class DashboardItems {
       if (id !== this.request) return;
       this.ended = id;
       if (!this.state.snapshot) this.loaded(snapshot);
-      this.set({ snapshot, failed: null });
+      this.set({ snapshot, failed: null, retrying: false });
     } catch (error) {
       if (id !== this.request) return;
       this.ended = id;
-      this.set({ ...this.state, failed: errorText(error) });
+      this.set({ ...this.state, failed: errorText(error), retrying: false });
     }
+  };
+
+  readonly retry = () => {
+    this.set({ ...this.state, retrying: true });
+    void this.load();
   };
 
   /** Shows items as a call just returned them, without waiting to read everything again. */
@@ -186,11 +193,11 @@ export const nothingOpen = ({ cards, snapshot }: Pick<SavedCards, "cards" | "sna
 export const cardsNeeded = ({ waiting, decided }: Pick<DashboardCards, "waiting" | "decided">) => waiting.length + decided.filter((c) => c.stage === "soon").length;
 
 /** The dashboard's saved items, with the questions among them as cards. `cards` is null until they've loaded. */
-export type SavedCards = State & { cards: DashboardCards | null; retry: () => void };
+export type SavedCards = Omit<State, "retrying"> & { cards: DashboardCards | null; retry?: () => void };
 
 export function useDashboardItems(): SavedCards {
   const state = useSyncExternalStore(dashboardItems.subscribe, dashboardItems.get, dashboardItems.get);
-  const { snapshot } = state;
+  const { snapshot, failed, retrying } = state;
   const all = snapshot ? [...snapshot.items, ...snapshot.closed].map((i) => i.id) : [];
   const drafted = useDraftsOf(all.map(itemDraftKey));
   const changing = useDraftsOf(all, beingChanged);
@@ -210,11 +217,11 @@ export function useDashboardItems(): SavedCards {
   useLayoutEffect(() => {
     if (snapshot) dropSent([...snapshot.items, ...snapshot.closed].filter(isQuestion));
   }, [snapshot]);
-  return { ...state, cards, retry: dashboardItems.load };
+  return { snapshot, failed, cards, retry: retrying ? undefined : dashboardItems.retry };
 }
 
 /** Says once why saved items never loaded, unless the dashboard is there to say it. */
-export function useSavedFailure({ snapshot, failed }: State, onDashboard: boolean): void {
+export function useSavedFailure({ snapshot, failed }: Pick<State, "snapshot" | "failed">, onDashboard: boolean): void {
   useEffect(() => {
     if (failed && !snapshot && !onDashboard) showError(failed);
     // Going to or from the dashboard doesn't repeat it.

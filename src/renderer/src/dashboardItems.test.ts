@@ -57,7 +57,7 @@ it("knows when the first read fails, and keeps what it had when a later one does
   items.subscribe(() => {});
   reads[0].fail(new Error("Couldn't reach Nimis."));
   await settle();
-  expect(items.get()).toEqual({ failed: "Couldn't reach Nimis.", snapshot: null });
+  expect(items.get()).toEqual({ failed: "Couldn't reach Nimis.", snapshot: null, retrying: false });
   expect(loaded).not.toHaveBeenCalled();
   changed();
   reads[1].done(snapshot([saved]));
@@ -70,6 +70,22 @@ it("knows when the first read fails, and keeps what it had when a later one does
   // Where it's shown says so (see useSavedFailure).
   expect(errors).not.toHaveBeenCalled();
   expect(items.get()).toMatchObject({ failed: "Couldn't reach Nimis.", snapshot: { items: [{ id: "a" }] } });
+});
+
+it("says while it tries again, until that ends either way", async () => {
+  const { items, reads } = store();
+  items.subscribe(() => {});
+  reads[0].fail(new Error("offline"));
+  await settle();
+  items.retry();
+  expect(items.get()).toMatchObject({ failed: "offline", retrying: true });
+  reads[1].fail(new Error("offline"));
+  await settle();
+  expect(items.get()).toMatchObject({ failed: "offline", retrying: false });
+  items.retry();
+  reads[2].done(snapshot());
+  await settle();
+  expect(items.get()).toMatchObject({ failed: null, retrying: false });
 });
 
 it("reads again when a queue changes while an answer waits in one, which can be paused or resumed", async () => {

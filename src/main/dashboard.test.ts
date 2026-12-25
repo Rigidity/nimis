@@ -125,19 +125,22 @@ describe("answers", () => {
 
   it("lists an answer its thread hasn't got however much closed since, newest first and without what needs no sending", async () => {
     const { add, items, thread } = await dashboard();
-    const answered = (at: number, delivery: AnswerDelivery) => {
-      const { id } = add();
-      items.setDelivery([items.answer(id, 1, says("Keep it"), at).item.answer!.id], delivery);
+    const answered = (at: number, delivery: AnswerDelivery, body = waiting, answer = says("Keep it")) => {
+      const { id } = add(body);
+      items.setDelivery([items.answer(id, 1, answer, at).item.answer!.id], delivery);
       return id;
     };
-    const [unsent, saved, queued] = (["unsent", "saved", "queued"] as const).map((delivery, i) => answered(200 + i, delivery));
+    const old = (["unsent", "saved", "queued"] as const).map((delivery, i) => answered(200 + i, delivery));
+    old.push(answered(203, "unsent", decided, says("Keep it", "but shorter")), answered(204, "unsent", waiting, says(null, "yes", { kind: "chat" })));
+    expect(old.map((id) => items.get(id)!.closed!.reason)).toEqual(["answered", "answered", "answered", "kept", "chat"]);
+    old.reverse();
     for (const delivery of ["sent", "quiet"] as const) answered(210, delivery);
     items.close(answered(210, "unsent"), "dismissed", 211);
     // Only the last answer counts.
     const changed = answered(212, "unsent");
     items.setDelivery([items.answer(changed, 1, says("Hide it", "", { replaces: items.get(changed)!.answer!.id }), 212).item.answer!.id], "sent");
     const newest = Array.from({ length: MAX_CLOSED_SHOWN }, (_, i) => answered(300 + i, i ? "sent" : "unsent")).reverse();
-    for (const closed of [items.closed(), items.closed(thread.id), items.closed(thread.id, true)]) expect(closed.map((i) => i.id)).toEqual([...newest, queued, saved, unsent]);
+    for (const closed of [items.closed(), items.closed(thread.id), items.closed(thread.id, true)]) expect(closed.map((i) => i.id)).toEqual([...newest, ...old]);
     expect(items.closed("another")).toEqual([]);
   });
 
