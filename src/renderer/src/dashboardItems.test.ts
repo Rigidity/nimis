@@ -1,5 +1,7 @@
 import type { DashboardAnswer, DashboardSnapshot, QuestionItem } from "@shared/dashboard";
 import type { BackendEvent } from "@shared/types";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { anyUnfinished, askedIn, cardActions, cardsNeeded, dashboardCards, DashboardItems, dashboardItems, leftInPlace } from "./dashboardItems";
@@ -73,7 +75,7 @@ it("knows when the first read fails, and keeps what it had when a later one does
 });
 
 it("says while it tries again, until that ends either way", async () => {
-  const { items, reads } = store();
+  const { items, reads, changed } = store();
   items.subscribe(() => {});
   reads[0].fail(new Error("offline"));
   await settle();
@@ -83,7 +85,12 @@ it("says while it tries again, until that ends either way", async () => {
   await settle();
   expect(items.get()).toMatchObject({ failed: "offline", retrying: false });
   items.retry();
-  reads[2].done(snapshot());
+  // Overtaken, so it's the next one that ends it.
+  changed();
+  reads[2].fail(new Error("offline"));
+  await settle();
+  expect(items.get()).toMatchObject({ failed: "offline", retrying: true });
+  reads[3].done(snapshot());
   await settle();
   expect(items.get()).toMatchObject({ failed: null, retrying: false });
 });
@@ -291,6 +298,24 @@ describe("what a card's controls do", () => {
     const stop = fresh.dashboardItems.subscribe(() => {});
     await settle();
     expect(["closed", "gone"].map((id) => drafts.get(itemDraftKey(id)))).toEqual(["x", ""]);
+    stop();
+  });
+
+  it("offers no other try while one is under way", async () => {
+    vi.resetModules();
+    const fresh = await import("./dashboardItems");
+    const retry = () => {
+      let saved: ReturnType<typeof fresh.useDashboardItems> | undefined;
+      renderToStaticMarkup(createElement(() => { saved = fresh.useDashboardItems(); return null; }));
+      return saved!.retry;
+    };
+    api({ getDashboard: async () => { throw new Error("offline"); } });
+    const stop = fresh.dashboardItems.subscribe(() => {});
+    await settle();
+    retry()!();
+    expect(retry()).toBeUndefined();
+    await settle();
+    expect(retry()).toBeTypeOf("function");
     stop();
   });
 
