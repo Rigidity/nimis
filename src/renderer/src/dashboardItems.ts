@@ -3,7 +3,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExtern
 import { toast } from "sonner";
 import { type DashboardItem, type DashboardResult, type DashboardSnapshot, holdTarget, isQuestion, type QuestionItem } from "@shared/dashboard";
 import { answerTitle, beingChanged, type CardItem, closedUnanswered, dropSent, isBeingChanged, type Started, startedBefore, toCard, type Viewer } from "./cardAnswer";
-import { outcomes, suggestions } from "./dashboard/notes";
 import { drafts, itemDraftKey } from "./drafts";
 import { errorText, showError } from "./errors";
 import { viaHttp } from "./httpBridge";
@@ -185,9 +184,8 @@ export function leftInPlace(cards: DashboardCards, before: DashboardCards | null
   })) as unknown as DashboardCards;
 }
 
-/** Whether nothing saved is still open and listed on the page without a thread. Not before that's known. */
-export const nothingOpen = ({ cards, snapshot }: Pick<SavedCards, "cards" | "snapshot">): boolean =>
-  !!cards && !!snapshot && ![cards.waiting, cards.decided, cards.withAgent, cards.held, outcomes(snapshot.items), suggestions(snapshot.items)].some((part) => part.length);
+/** Whether any of these is still open, wherever it's listed. */
+export const anyUnfinished = (cards: DashboardCards) => cards.waiting.length + cards.decided.length + cards.withAgent.length + cards.held.length > 0;
 
 /** How many of these need the user, for the count on the dashboard's button. */
 export const cardsNeeded = ({ waiting, decided }: Pick<DashboardCards, "waiting" | "decided">) => waiting.length + decided.filter((c) => c.stage === "soon").length;

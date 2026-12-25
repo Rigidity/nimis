@@ -44,7 +44,7 @@ import { afterDeletion, reopened, START } from "./startView";
 import { DashboardButton, DashboardRow } from "./dashboard/DashboardButton";
 import { DashboardPage } from "./dashboard/DashboardPage";
 import { needsYou } from "./dashboard/model";
-import { cardsNeeded, nothingOpen, useDashboardItems, useSavedFailure } from "./dashboardItems";
+import { anyUnfinished, cardsNeeded, useDashboardItems, useSavedFailure } from "./dashboardItems";
 import { useAttentionAlerts, useWindowFocused } from "./alerts";
 import { moveId } from "./reorder";
 import { type OpenApps } from "@shared/openIn";
@@ -303,8 +303,8 @@ export function App() {
   const needs = waiting.length + (saved.cards ? cardsNeeded(saved.cards) : 0);
   // With nothing picked, a window wide enough for both shows the dashboard beside the sidebar.
   const atDashboard = view.kind === "dashboard" || (view.kind === "empty" && !narrow);
-  /** Nothing to show there yet: how to start is more use. */
-  const welcome = atDashboard && loaded && threads.length === 0 && nothingOpen(saved);
+  /** Nothing to show there yet: how to start is more use. The dashboard is what says that saved items couldn't load. */
+  const welcome = atDashboard && loaded && threads.length === 0 && !saved.failed && !(saved.cards && anyUnfinished(saved.cards));
   /** Not while a reload is about to bring back a thread: that isn't a look at the dashboard. */
   const onDashboard = atDashboard && !welcome && !reopen;
   useSavedFailure(saved, onDashboard);
