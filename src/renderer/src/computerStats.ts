@@ -7,7 +7,7 @@ export function statsStatus(peer?: DesktopState) {
   if (!peer) return;
   if (!peer.online) return "Offline";
   if (peer.peerSharing === "off") return "Not shared";
-  if (!peer.features.includes(STATS_FEATURE)) return "Update Nimis for stats";
+  if (!peer.features?.includes(STATS_FEATURE)) return "Update Nimis for stats";
   if (!peer.device || !peer.trustId || !peer.peerSharing || peer.error) return "Unavailable";
 }
 

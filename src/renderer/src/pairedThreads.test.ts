@@ -287,6 +287,7 @@ it("joins only unique GitHub identities and makes remote-only projects, attentio
   state.online = true;
   state.directory!.control = false;
   const removed = renderToStaticMarkup(createElement(RunOn, { peers: [state], trustId: state.trustId, local: [local], remoteId: "removed", here() {}, there() {} }));
+  expect(removed).toContain("Update Nimis for stats");
   expect(removed).toMatch(/<option[^>]*disabled[^>]*value="peer\/removed"[^>]*selected[^>]*>Project unavailable on laptop/);
 
 });
