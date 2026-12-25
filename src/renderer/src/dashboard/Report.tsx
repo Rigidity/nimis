@@ -1,5 +1,5 @@
 import { type ReactNode, useMemo } from "react";
-import type { Thread, ThreadLink } from "@shared/types";
+import { isBusy, type Thread, type ThreadLink } from "@shared/types";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { Button } from "@/components/ui/button";
 import { parseChatBlocks } from "@/lib/markdownPlugins";
@@ -60,7 +60,7 @@ export function Report({ thread, context, settle, pr }: { thread: Thread; contex
         : reply === undefined ? <p role="status" className="text-sm text-muted-foreground">Loading…</p>
         : <>
           {error && <p className="text-sm text-destructive wrap-anywhere">{error}</p>}
-          {!reply && !error && <p className="text-sm text-muted-foreground">It ended without a report. Open the thread to see what it did.</p>}
+          {!reply && !error && <p className="text-sm text-muted-foreground">{isBusy(thread.status) ? "It's working on something new. Open the thread to see it." : "It ended without a report. Open the thread to see what it did."}</p>}
           {reply?.text && (
             <ReportText text={reply.text} at={reply.at} projectId={thread.projectId} threadId={thread.id} links={thread.links} context={context}>
               {reply.optional?.map(({ title, options }, i) => (
