@@ -1,6 +1,6 @@
 import { bundledLanguagesInfo, type BundledLanguage } from "shiki";
 
-/** The Shiki language a file is highlighted as, by its extension, or "text" when Shiki doesn't know it. */
+/** The Shiki language a file is highlighted as, by its extension (or a code fence, by its hint), or "text" when Shiki doesn't know it. */
 export function codeLanguage(path: string): BundledLanguage {
   const extension = path.split(".").pop()?.toLowerCase() ?? "";
   const aliases: Record<string, string> = {
@@ -16,6 +16,8 @@ export function codeLanguage(path: string): BundledLanguage {
     kt: "kotlin",
     cs: "csharp",
     md: "markdown",
+    golang: "go",
+    patch: "diff",
   };
   const id = aliases[extension] ?? extension;
   return (bundledLanguagesInfo.find((l) => l.id === id || l.aliases?.includes(id))?.id ?? "text") as BundledLanguage;

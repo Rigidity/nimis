@@ -1,5 +1,6 @@
 import type { Nodes as HtmlNodes } from "hast";
 import type { Nodes } from "mdast";
+import { takeCalloutMarker } from "@shared/callouts";
 import { localImageSource, localLinkPath } from "@shared/localLink";
 import { parseReply } from "@shared/speakable";
 import { defaultRehypePlugins, defaultRemarkPlugins, parseMarkdownIntoBlocks, type StreamdownProps } from "streamdown";
@@ -65,8 +66,25 @@ function localImages() {
   return walk;
 }
 
+// Marks callouts for the chat renderer. After sanitizing, which would drop the element.
+function callouts() {
+  function walk(node: HtmlNodes): void {
+    if (node.type === "element" && node.tagName === "blockquote") {
+      const first = node.children.find((child) => child.type === "element");
+      const kind = first?.tagName === "p" && takeCalloutMarker(first.children);
+      if (kind) {
+        node.tagName = "nimis-callout";
+        node.properties = { kind };
+        if (!first.children.length) node.children = node.children.filter((child) => child !== first);
+      }
+    }
+    if ("children" in node) node.children.forEach(walk);
+  }
+  return walk;
+}
+
 export const REHYPE_PLUGINS: PluggableList = Object.values(defaultRehypePlugins).flatMap((plugin) =>
-  plugin === defaultRehypePlugins.harden ? [localImages, bindOptions(plugin)] : [bindOptions(plugin)],
+  plugin === defaultRehypePlugins.harden ? [localImages, callouts, bindOptions(plugin)] : [bindOptions(plugin)],
 );
 export const REMARK_PLUGINS: PluggableList = [...Object.values(defaultRemarkPlugins).map(bindOptions), localLinks];
 

@@ -11,7 +11,7 @@ import { questionGuidance } from "@shared/questionGuidance";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Thread } from "@shared/types";
 import type { NimisMcp } from "../mcp";
-import { ASSISTANT_DASHBOARD, DASHBOARD_NOTES, type RunnerHooks } from "../runner";
+import { ASSISTANT_DASHBOARD, DASHBOARD_NOTES, INTERFACE_NOTES, type RunnerHooks } from "../runner";
 import type { StderrTail } from "./runner";
 
 // ClaudeRunner is the only code that hands a thread's settings to Claude Code, so pin what it
@@ -483,12 +483,12 @@ describe("ClaudeRunner", () => {
 
     // Ordinary threads use native blocking questions.
     const plain = new ClaudeRunner(thread, hooks);
-    expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: `${questionGuidance("ask", false)}\n\n${DASHBOARD_NOTES}` });
+    expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: `${questionGuidance("ask", false)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}` });
     await plain.stop();
 
     // The assistant is told how it works, every session.
     const assistant = new ClaudeRunner({ ...thread, assistant: true, sessionId: "its-session", questionStep: "decide" }, hooks);
-    expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: `${questionGuidance("decide", true)}\n\n${DASHBOARD_NOTES}\n\n${ASSISTANT_INSTRUCTIONS}\n\n${ASSISTANT_DASHBOARD}` });
+    expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: `${questionGuidance("decide", true)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${ASSISTANT_INSTRUCTIONS}\n\n${ASSISTANT_DASHBOARD}` });
     expect((session.options?.systemPrompt as { append: string }).append).not.toContain("**Your choice:**");
     expect((session.options?.systemPrompt as { append: string }).append).toContain("delegate every repository edit, commit and PR creation or update, however small, to a visible Nimis project thread");
     await assistant.stop();

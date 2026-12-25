@@ -16,6 +16,7 @@ import { canPreviewLocalImage } from "@shared/localLink";
 import { splitReply } from "@shared/messageRefs";
 import { canPreviewLocalText, previewKind } from "@shared/textPreview";
 import { MessageResponse } from "@/components/ai-elements/message";
+import { Callout } from "./Callout";
 import { cn } from "@/lib/utils";
 import { count } from "./activity";
 import { type LocalImage as LoadedImage, watchLocalImage } from "./localImages";
@@ -711,7 +712,7 @@ function ChatImage({ src, alt, ask }: { src: string; alt?: string; ask?: boolean
 }
 
 // Don't let a raw <picture> supply an alternate URL via srcset.
-const PREVIEW_COMPONENTS = { a: ResponseLink, img: UnavailableImage, "nimis-image": UnavailableImage, source: () => null };
+const PREVIEW_COMPONENTS = { a: ResponseLink, img: UnavailableImage, "nimis-image": UnavailableImage, "nimis-callout": Callout, source: () => null };
 
 /** A previewed Markdown file, rendered as replies are, without loading its images. */
 export const renderPreviewMarkdown = (text: string) => <MessageResponse components={PREVIEW_COMPONENTS}>{text}</MessageResponse>;

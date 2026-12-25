@@ -284,6 +284,11 @@ export type TranscriptReader = (thread: Pick<Thread, "provider" | "sessionId" | 
 /** A thread as its session is started, with what only nimis's settings say about it. */
 export type SessionThread = Thread & { assistantInstructions?: string; questionStep?: QuestionMode };
 
+/** What every session should know about where its replies are read. Keep it to what the chat renders (see MessageResponse in the renderer). */
+export const INTERFACE_NOTES = `## The Nimis interface
+
+- Replies render as GitHub-flavored Markdown, including tables, task lists, callouts such as [!NOTE] and fenced code, which is highlighted when you name its language. Mermaid diagrams and math aren't rendered.`;
+
 /** Every session's way to add to the user's dashboard. The tools say the rest. */
 export const DASHBOARD_NOTES = "The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. When a PR is ready for them, put it there with mark_ready, and update that if it changes. If you come across other work worth their time, use suggest_work.";
 /** How an assistant uses the dashboard. Its replies aren't listed there, since they're conversation. */
@@ -293,11 +298,11 @@ If the user answers a worker's dashboard question in this chat, close it with cl
 
 /**
  * What nimis tells a session on top of its agent's own instructions: how to ask the user things (see
- * questionGuidance) and add to their dashboard, how the assistant works (see ASSISTANT_INSTRUCTIONS), and where a fork works now
+ * questionGuidance), what its replies can show, how to add to their dashboard, how the assistant works (see ASSISTANT_INSTRUCTIONS), and where a fork works now
  * (see forkPrompt).
  */
 export function sessionPrompt(thread: Pick<SessionThread, "cwd" | "branch" | "forkedFrom" | "assistant" | "assistantInstructions" | "questionStep">): string {
-  const parts = [questionGuidance(thread.questionStep ?? "ask", thread.assistant), DASHBOARD_NOTES, ...(thread.assistant ? [thread.assistantInstructions ?? ASSISTANT_INSTRUCTIONS, ASSISTANT_DASHBOARD] : []), ...(thread.forkedFrom ? [forkPrompt(thread, thread.forkedFrom)] : [])];
+  const parts = [questionGuidance(thread.questionStep ?? "ask", thread.assistant), INTERFACE_NOTES, DASHBOARD_NOTES, ...(thread.assistant ? [thread.assistantInstructions ?? ASSISTANT_INSTRUCTIONS, ASSISTANT_DASHBOARD] : []), ...(thread.forkedFrom ? [forkPrompt(thread, thread.forkedFrom)] : [])];
   return parts.filter(Boolean).join("\n\n");
 }
 
