@@ -255,13 +255,21 @@ describe("close_item", () => {
     for (const part of ["id", "hide it", "not for hosts"]) expect((await quote(part)).error, part).toMatch(/whole sentences/);
     expect(await quote(`I'd say "hide it", but not for hosts`)).toEqual({ itemId, note: "Closed as answered. This authorizes only what they said." });
     expect(t.item(itemId)).toMatchObject({ state: "closed", closed: { reason: "chat" }, answer: { kind: "chat", choice: null, delivery: "sent" } });
+    // Said again before the user takes that back, perhaps about something else.
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    t.store.appendEvent(id, { kind: "user", text: "Hide it.", fromUser: true } as ThreadEvent);
+    await new Promise((resolve) => setTimeout(resolve, 2));
     // The user can say that wasn't one, and the thread is told to stop acting on it.
     t.backend.dashboard.reopen(itemId);
     expect(t.item(itemId).state).toBe("open");
     await waitFor(() => t.backend.getEvents(id).some((e) => e.event.kind === "user" && e.event.text.includes("the user says they haven't answered this")), "the note");
     await waitFor(() => t.statusOf(id) === "idle", "the turn");
     expect((await quote(`I'd say "hide it", but not for hosts`)).error).toMatch(/exactly/);
+    expect((await quote("Hide it.")).error).toMatch(/exactly/);
     expect((await t.call(id, "list_dashboard", {})).items[0]).not.toHaveProperty("userSaid");
+    // What they say from then on is one.
+    t.store.appendEvent(id, { kind: "user", text: "Hide it.", fromUser: true } as ThreadEvent);
+    expect(await quote("Hide it.")).toMatchObject({ note: expect.stringContaining("Closed as answered") });
   });
 
   it("lets a lead pass on what the user told it, and nobody else touch it", async () => {

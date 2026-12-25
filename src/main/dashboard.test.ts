@@ -141,14 +141,14 @@ describe("answers", () => {
       const { id } = add(decided);
       const { id: answerId } = items.answer(id, 1, answer, 200).item.answer!;
       items.close(id, "settled", 210);
-      expect(items.reopen(id).state).toBe(state);
+      expect(items.reopen(id, Date.now()).state).toBe(state);
       items.setDelivery([answerId], "sent");
       items.close(id, "settled", 215);
       // The thread was told what they asked, and stopped without answering. A change is still its to make.
-      expect(items.reopen(id).state).toBe(state === "changing" ? state : "open");
+      expect(items.reopen(id, Date.now()).state).toBe(state === "changing" ? state : "open");
       items.reword(id, decided, 220);
       items.close(id, "settled", 230);
-      expect(items.reopen(id).state).toBe("open");
+      expect(items.reopen(id, Date.now()).state).toBe("open");
     }
   });
 
@@ -160,7 +160,7 @@ describe("answers", () => {
     items.reword(id, decided, 210);
     items.close(id, "settled", 220);
     expect(items.answer(id, 2, says("Keep it", "", { replaces }), 230).status).toBe("closed");
-    items.reopen(id);
+    items.reopen(id, Date.now());
     items.close(id, "unreviewed", 240);
     expect(items.answer(id, 2, says("Keep it"), 250)).toMatchObject({ status: "done", item: { closed: { reason: "kept" } } });
   });
@@ -234,7 +234,7 @@ describe("items", () => {
     items.close(id, "settled", 200);
     items.sawPr(pr("merged", null));
     store.saveLink({ ...link, id: "m", threadId: other.id, state: null, pr: null, updatedAt: 9 } as never);
-    expect(items.reopen(id).stage).toBe("hard");
+    expect(items.reopen(id, Date.now()).stage).toBe("hard");
     // A link that was removed keeps what it last knew.
     store.saveLink({ ...link, id: "n", threadId: third.id, pr: { ...passing, checks: "pending", running: 1 }, dismissed: true, updatedAt: 10 } as never);
     // A thread that just linked it doesn't know its state yet.
