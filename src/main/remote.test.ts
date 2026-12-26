@@ -9,7 +9,7 @@ import { call, events, freePort, pair } from "../test/pairedClient";
 import { insertPrivate, makeBackend, tempDir, waitFor } from "../test/helpers";
 import { Store } from "./db";
 import { INSTANCE } from "./httpApi";
-import { GLASSES_REPLY_CHARS } from "./assistant";
+import { GLASSES_REPLY_CHARS, UNFINISHED_NOTE } from "./assistant";
 import { DEVICE_COOKIE, GLASSES_HINT, HUB_HINT, isTailnetAddress, MAX_UNREAD_EVENTS, normalizeCode, PAIRING_MS, PAIRING_TRIES, REMOTE_CALLS, RemoteAccess, serveStatic, tailnetAddresses } from "./remote";
 
 const running: RemoteAccess[] = [];
@@ -940,7 +940,8 @@ describe("RemoteAccess", () => {
       const voice = vi.fn(async (_text: string, _signal: AbortSignal, _from?: "glasses") => "Short reply");
       const env = await setup({ voice });
       const transcribe = vi.fn(async (_pcm: string) => "Where are we?");
-      Object.assign(env.calls, { transcribe });
+      Object.assign(env.calls, { transcribe, getSettings: () => ({ voiceModel: "turbo" }) });
+      vi.spyOn(env.store, "getAssistantThread").mockReturnValue({ id: "default" } as ReturnType<Store["getAssistantThread"]>);
       await env.enable();
       const { token } = env.remote.createHubToken();
       const headers = { origin: "null", authorization: "Bearer " + token, "content-type": "application/octet-stream" };
@@ -992,6 +993,16 @@ describe("RemoteAccess", () => {
       expect(env.remote.state().hub?.lastUsedAt).toBe(1_000_000);
     });
 
+    it("checks setup before capture and leads with a failure warning on a long partial reply", async () => {
+      const env = await hub();
+      env.voice.mockResolvedValueOnce("Done. ".repeat(100) + UNFINISHED_NOTE);
+      expect(await (await env.post()).json()).toMatchObject({ reply: expect.stringMatching(/^Unfinished/) });
+      Object.assign(env.calls, { getSettings: () => ({ voiceModel: "off" }) });
+      expect((await env.post(Buffer.alloc(0))).status).toBe(503);
+      expect((await env.post()).status).toBe(503);
+      expect(env.transcribe).toHaveBeenCalledTimes(1);
+    });
+
     it("bounds clips, simultaneous work and requests per minute and hides errors", async () => {
       const env = await hub();
       expect((await env.post(Buffer.alloc(640_002))).status).toBe(413);
@@ -1021,7 +1032,7 @@ describe("RemoteAccess", () => {
       env.transcribe.mockReturnValueOnce(pending.promise);
       const schedule = globalThis.setTimeout;
       const timer = vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms: number, ...args: unknown[]) =>
-        schedule(fn, ms === 30_000 ? 50 : ms, ...args)) as typeof setTimeout);
+        schedule(() => Reflect.apply(fn, undefined, args), ms === 30_000 ? 50 : ms)) as typeof setTimeout);
       try {
         expect((await env.post()).status).toBe(504);
         expect((await env.post()).status).toBe(429);

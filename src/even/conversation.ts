@@ -18,6 +18,8 @@ export class Conversation {
   private busy = false;
   private stopping = false;
   private duringAnswer = false;
+  private protectedSamples = 0;
+  private teachingSamples = 0;
   listening = false;
 
   constructor(private ask: Ask, private draw: (text: string) => void, templates?: Templates,
@@ -30,6 +32,7 @@ export class Conversation {
     this.session.abort();
     this.session = new AbortController();
     this.activity.reset();
+    this.protectedSamples = this.teachingSamples = 0;
     this.busy = this.stopping = this.duringAnswer = this.listening = false;
   }
 
@@ -39,13 +42,20 @@ export class Conversation {
     this.draw(`Waiting  /  Tap for Off\n${instruction}\n${note || "Phone only"}`);
   }
 
-  feed(pcm: Float32Array) {
+  feed(pcm: Float32Array, displayPending: boolean) {
+    // VoiceActivity includes 400 ms of pre-roll. Speech that started while
+    // Asking was visible stays stop-only even if the answer appears mid-word.
+    const restricted = this.busy || displayPending;
+    if (restricted) this.protectedSamples = 6400;
+    const stopOnly = restricted || this.protectedSamples > 0;
+    if (!restricted) this.protectedSamples = Math.max(0, this.protectedSamples - pcm.length);
     for (const event of this.activity.push(pcm)) {
-      if (event.type === "start") this.duringAnswer = this.busy;
+      if (event.type === "start") this.duringAnswer = stopOnly || this.busy;
+      if (event.type === "discard" && !this.stop) return this.wait("Too short. Repeat in quiet.");
       if (event.type !== "end") continue;
-      const sample = phrase(event.pcm);
+      const sample = phrase(event.pcm, !this.stop);
       if (!this.wake || !this.stop) {
-        if (!sample) return this.wait("Try again in quiet");
+        if (!sample) return this.wait("Poor sample. Pause music and repeat.");
         if (!this.wake) this.wake = sample;
         else if (distance(this.wake, sample) < STOP_DISTANCE) return this.wait("Too similar. Repeat stop.");
         else {
@@ -67,6 +77,9 @@ export class Conversation {
       if (event.pcm.length >= 20 * 16_000) return this.wait("Too long. Try a short question.");
       if (this.stopping) return this.wait("Paused. Try again.");
       void this.send(event.pcm, this.duringAnswer, this.session.signal);
+    }
+    if (!this.stop && this.activity.speaking && (this.teachingSamples += pcm.length) > 48_000) {
+      this.wait("Too noisy. Pause music and repeat.");
     }
   }
 

@@ -29,9 +29,13 @@ function spectrum(frame: Float32Array): Float32Array {
   return bands.map(x => x / norm);
 }
 
-export function phrase(pcm: Float32Array): Phrase | null {
+export function phrase(pcm: Float32Array, teaching = false): Phrase | null {
   const levels = Array.from({ length: Math.floor(pcm.length / 320) }, (_, i) => rms(pcm.subarray(i * 320, i * 320 + 320)));
-  const threshold = Math.max(0.004, Math.max(...levels) * 0.04);
+  const peak = Math.max(...levels);
+  // A clean gap at the end and enough contrast against background audio
+  // matter more at enrollment, since this sample controls future uploads.
+  if (teaching && (peak < 0.025 || peak > 0.95 || rms(pcm.subarray(-4800)) > Math.min(0.005, peak / 20))) return null;
+  const threshold = Math.max(0.004, peak * 0.04);
   const first = levels.findIndex(v => v >= threshold);
   const end = levels.findLastIndex(v => v >= threshold) + 1;
   if (first < 0 || end - first < 17 || end - first > 95) return null;

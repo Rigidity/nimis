@@ -27,7 +27,7 @@ import { pipeline } from "node:stream";
 import { createGzip } from "node:zlib";
 import { packPartial } from "@shared/partialDelta";
 import type { BackendEvent, NimisApi, RemoteAccessPatch, RemoteAccessState, RemoteBind, RemoteDevice } from "@shared/types";
-import { glassesReply } from "./assistant";
+import { glassesReply, UNFINISHED_NOTE } from "./assistant";
 import { serveDesktop } from "./desktopLan";
 import { acceptsGzip, BodyTooLarge, eventData, openEventStream, readBody, sendJson, serveCall } from "./httpApi";
 import { DEVICES_KEY } from "./remoteDevices";
@@ -321,6 +321,7 @@ interface StoredToken {
 
 /** The part of Store remote access keeps its values in. */
 export interface RemoteStore {
+  getAssistantThread(): { id: string; assistantDisabled?: boolean } | undefined;
   isLocalOnly(id: string): boolean;
   isPrivateHome(id: string): boolean;
   getQueued(id: string): { threadId: string } | undefined;
@@ -947,13 +948,25 @@ export class RemoteAccess {
       return void res.end();
     }
     if (req.method !== "POST") return fail(405, "Use POST.");
+    try {
+      await this.handleHubAudio(req, res, fail);
+    } catch {
+      fail(503, "Check Nimis setup.");
+    }
+  }
+
+  private async handleHubAudio(req: IncomingMessage, res: ServerResponse, fail: (status: number, error: string) => void): Promise<void> {
     const stored = this.bearer(req, HUB_KEY);
-    if (!stored) return fail(401, "Check Even Hub token in Voice.");
+    if (!stored) return fail(401, "Reopen plugin. Paste new Even Hub token.");
     if (req.headers["content-type"] !== "application/octet-stream") return fail(415, "Expected PCM audio.");
     const ask = this.options.voice;
     const transcribe = this.calls.transcribe;
     if (!ask || !transcribe) return fail(503, "Voice unavailable.");
-    const stopOnly = req.url.endsWith("/stop");
+    const assistant = this.options.store.getAssistantThread();
+    if (!assistant || assistant.assistantDisabled) return fail(503, "Enable the default assistant.");
+    const settings = this.calls.getSettings() as { voiceModel: string };
+    if (settings.voiceModel === "off") return fail(503, "Enable Voice input in Nimis.");
+    const stopOnly = req.url!.endsWith("/stop");
     const now = this.now();
     this.hubStarts = this.hubStarts.filter(t => t > now - 60_000);
     if (this.hubStarts.length >= 12 || this.hubTranscribing || (!stopOnly && this.hubAnswering)) return fail(429, "Busy. Try again in a minute.");
@@ -991,6 +1004,8 @@ export class RemoteAccess {
       const text = heardText(await transcribe(Buffer.concat(chunks).toString("base64")) as string);
       const current = valid();
       if (!current) return fail(401, "Connection turned off.");
+      const target = this.options.store.getAssistantThread();
+      if (target?.id !== assistant.id || target.assistantDisabled) return fail(503, "Check default assistant.");
       this.used(HUB_KEY, current);
       if (/\bstop[\W_]*listen(?:ing|in)?\b/i.test(text)) return sendJson(res, 200, { stop: true });
       if (stopOnly || !text) return sendJson(res, 200, { ignored: true });
@@ -1001,7 +1016,8 @@ export class RemoteAccess {
       this.hubAnswering = answering = true;
       const reply = await ask(`${text}\n\n${HUB_HINT}`, gone.signal, "glasses");
       if (!valid()) return fail(401, "Connection turned off.");
-      sendJson(res, 200, { reply: glassesReply(reply) });
+      // Put failure first so the G2's shorter preview also carries it.
+      sendJson(res, 200, { reply: glassesReply(reply.endsWith(UNFINISHED_NOTE) ? "Unfinished. " + reply : reply) });
     } catch {
       fail(503, answering ? "Check assistant in Nimis." : "Check Voice input in Nimis.");
     } finally {

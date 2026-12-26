@@ -723,9 +723,9 @@ export function SettingsView({
                       onCheckedChange={(v) => set("glassesPhoneReplies", v === true)} />
                   </SettingRow>
                 </GlassesCard>
-                <HubCard recipient={assistantRecipient} />
               </>
             )}
+            <HubCard recipient={assistantRecipient} />
           </>
         );
       case "assistant": {

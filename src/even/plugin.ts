@@ -8,7 +8,7 @@ import { Conversation, type Ask } from "./conversation";
 type Bridge = Pick<EvenAppBridge, "createStartUpPageContainer" | "audioControl" | "textContainerUpgrade" |
   "onDeviceStatusChanged" | "onEvenHubEvent" | "shutDownPageContainer">;
 
-export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => void, host = window, templates?: Templates, learned?: (patterns: Templates) => void) {
+export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => void, host = window, templates?: Templates, learned?: (patterns: Templates) => void, cancelled?: AbortSignal) {
   const target = { containerID: 1, containerName: "nimis" };
   const page = new CreateStartUpPageContainer({
     containerTotalNum: 1,
@@ -19,6 +19,7 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
   });
   if (await bridge.createStartUpPageContainer(page) !== 0) throw new Error("Display unavailable");
 
+  if (cancelled?.aborted) return;
   let closed = false, online = true, opening = false, operation = 0;
   let state: "Off" | "Starting" | "Active" | "Stopping" | "Stop failed" = "Off";
   let lastFrame = 0, lastTap = -Infinity, lastLate = -Infinity, requested = 0;
@@ -54,11 +55,14 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
     conversation.reset();
     state = "Stopping";
     draw("Stopping mic...\n" + reason);
-    const ok = await bridge.audioControl(false).catch(() => false);
+    const ok = await Promise.race([
+      bridge.audioControl(false).catch(() => false),
+      new Promise<false>(resolve => setTimeout(() => resolve(false), 5000)),
+    ]);
     if (id !== operation) return;
     if (!ok) {
       state = "Stop failed";
-      draw("Stop failed  /  Tap to retry\nExit if mic stays on");
+      draw(closed ? "Stop unconfirmed. Exit plugin." : "Stop failed  /  Tap to retry\nExit if mic stays on");
     } else if (!opening) {
       state = "Off";
       draw("Off  /  Tap to start\n" + reason);
@@ -95,13 +99,13 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
     if (state === "Starting" && Date.now() - requested > 15000) void off("Start timed out");
     if (state === "Stopping" && Date.now() - requested > 5000) {
       state = "Stop failed";
-      draw("Stop unconfirmed\nTap to retry or exit");
+      draw(closed ? "Stop unconfirmed. Exit plugin." : "Stop unconfirmed\nTap to retry or exit");
     }
     lastTick = Date.now();
     void flush();
   }
 
-  bridge.onEvenHubEvent(({ audioEvent, sysEvent }) => {
+  bridge.onEvenHubEvent(({ audioEvent, sysEvent, textEvent, jsonData }) => {
     const now = Date.now();
     if (audioEvent?.audioPcm.byteLength) {
       if (state === "Off") {
@@ -114,13 +118,18 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
       const bytes = audioEvent.audioPcm;
       if (audioEvent.source !== AudioInputSource.Glasses || bytes.length % 2) return void off("Check G2 mic");
       // Never teach or forward speech before the wearer sees the new state.
-      if (!delivered.startsWith(conversation.listening ? "Listening" : "Waiting")) return;
+      const pending = !!drawing || latest !== delivered;
+      if (conversation.listening ? !delivered.startsWith("Listening") : pending) return;
       const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
-      conversation.feed(Float32Array.from({ length: bytes.length / 2 }, (_, i) => data.getInt16(i * 2, true) / 32768));
+      conversation.feed(Float32Array.from({ length: bytes.length / 2 }, (_, i) => data.getInt16(i * 2, true) / 32768), pending);
       return;
     }
-    if (!sysEvent || sysEvent.imuData) return;
-    switch (sysEvent.eventType ?? E.CLICK_EVENT) {
+    // The host normally sends system taps (protobuf can omit zero).
+    // Only accept an explicit click on our text container as an alternative.
+    if (sysEvent?.imuData) return;
+    if (!sysEvent && !(textEvent?.containerID === target.containerID && textEvent.eventType === E.CLICK_EVENT)) return;
+    if (sysEvent && sysEvent.eventType === undefined && (jsonData?.eventType != null || jsonData?.Event_Type != null)) return;
+    switch (sysEvent?.eventType ?? E.CLICK_EVENT) {
       case E.CLICK_EVENT:
         if (closed || !online || now - lastTap < 350) return;
         lastTap = now;
