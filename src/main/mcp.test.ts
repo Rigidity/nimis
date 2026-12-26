@@ -109,7 +109,9 @@ describe("nimis MCP server", () => {
     finish();
     expect((await pending).content[0].text).toContain("accepted by ntfy");
     expect(wake).toHaveBeenCalledWith({ ...input, thread: assistant.title }, expect.any(Function));
-    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({ priority: 4, topic: "test-topic" });
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({
+      priority: 4, topic: "test-topic", title: "Nimis wake-up alarm", message: "Time to wake up. Open Nimis on your computer for details.",
+    });
     expect(String(fetch.mock.calls[0][1]?.body)).not.toContain(input.message);
     wake.mockResolvedValueOnce("duplicate");
     await nimisMcp(restarted.backend, worker.id).call("wake_user", input);

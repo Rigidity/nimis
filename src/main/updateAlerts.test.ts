@@ -1239,6 +1239,31 @@ it.each([true, false])("offers linked computers the result from before a PR conf
   await t.backend.shutdown();
 });
 
+it("treats a PR conflict that comes back by day like any other, after quiet hours held it and it ended", async () => {
+  const t = await atNight();
+  t.clock.now = morning;
+  sendUpdate(t, t.assistant, "hello");
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" }, t.assistant);
+  await idle(t, id);
+  const conflict = (conflicts: boolean) => t.store.saveLink({ id: "pr", threadId: id, kind: "github-pr", ref: "octo/app#1", url: "https://github.com/octo/app/pull/1", source: "user", dismissed: false, createdAt: 1, updatedAt: 1, state: "open", title: "A PR", role: "implementing", pr: { head: "a", conflicts } } as never);
+  t.clock.now = night;
+  conflict(true);
+  t.backend["conflicts"].callOverForConflict(id);
+  conflict(false);
+  endQuietHours(t);
+  expect(alerts(t)).not.toContain(`${id}:pr-conflict`);
+  // The result from before it is still unread.
+  conflict(true);
+  t.backend["conflicts"].callOverForConflict(id);
+  expect(alerts(t)).toContain(`${id}:pr-conflict`);
+  expect(t.backend.attention.paired(t.thread(id)!, String(t.thread(id)!.attentionAt), t.backend.getSettings())).toBe(true);
+  t.backend.snoozeThread(id, 60);
+  t.store.updateThread(id, { snoozedUntil: t.clock.now - 1 });
+  t.backend.wakeSnoozed();
+  expect(alerts(t)).toContain(`${id}:snooze-ended`);
+  await t.backend.shutdown();
+});
+
 it.each(["during", "after"])("reminds the user when a snooze ends that they set %s a PR conflict that quiet hours held", async when => {
   const t = await atNight();
   sendUpdate(t, t.assistant, "hello");

@@ -591,6 +591,8 @@ it("keeps previews and decision buttons off shared screens, including paired and
   await t.backend.updateSettings({ alertPreview: true });
   t.notifier.handle({ ...paired, hidden: true });
   expect(t.open().at(-1)?.spec).toMatchObject(hidden);
+  t.notifier.handle({ type: "thread-attention", threadId: a.id, reason: "failed", recap: "2 threads" });
+  expect(t.open().find(n => n.spec.threadId === a.id)?.spec).toMatchObject({ title: "Nimis · Threads not resumed", body: "2 threads" });
   t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
   await t.backend.shutdown();
 });

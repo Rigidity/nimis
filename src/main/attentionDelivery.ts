@@ -127,7 +127,7 @@ export class DesktopAttention {
       if (reason !== "pr-conflict") return this.clear(id);
       // A Mac that was offline can still announce it later. Remember a conflict
       // on its own, but preserve any unread reply that already owns this stamp.
-      if (alreadyUnread) return;
+      if (alreadyUnread && this.entries[id]?.reason !== "pr-conflict") return;
     }
     const eventId = attentionStamp(t, this.approvals());
     const previous = this.entries[id];

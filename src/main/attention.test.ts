@@ -317,7 +317,7 @@ describe("attention", () => {
     const alertsBefore = alerts(t, thread.id).length;
     for (const kind of ["check", "wide-removal", "sandbox"] as const) {
       expect(await ask("deny-" + kind, kind)).toMatchObject({
-        allow: false, message: expect.stringMatching(/^Denied by Nimis: its settings reject .*Don't retry it/),
+        allow: false, bypassDenied: true, message: expect.stringMatching(/^Denied by Nimis: its settings reject .*Don't retry it/),
       });
     }
     expect(pending()).toEqual([]);
