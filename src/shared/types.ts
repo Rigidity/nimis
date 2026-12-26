@@ -194,45 +194,6 @@ export function effortLabel(level: EffortLevel): string {
 
 export { allModels, modelLabel, modelOptions, PROVIDERS, providerLabel, providerOfModel, type ProviderId } from "./providers";
 
-export const BEAD_VIEWS = ["linked", "ready", "blocked"] as const;
-export type BeadView = typeof BEAD_VIEWS[number];
-
-export type BeadSetup = { cli: string | null } & (
-  | { state: "initialized" | "initializing" }
-  | { state: "clone"; checkout: string; prefix: string; destination?: string }
-  | { state: "available"; checkout: string; prefix: string }
-  | { state: "unsupported"; reason: string }
-);
-export type BeadInit = { mode?: "shared" | "restore"; destination?: string; checkout: string; prefix: string; confirmed: true };
-export type BeadSync = { destination: string; connected: boolean; store: string };
-export type BeadList = "recent" | "ready" | "blocked";
-export type BeadEdit =
-  | { action: "create"; title: string; priority: number }
-  | { action: "edit"; id: string; revision: string; title: string; priority: number }
-  | { action: "close"; id: string; revision: string; digest: string };
-
-export interface Bead {
-  digest?: string;
-  issue_type?: string;
-  pinned?: boolean;
-  ephemeral?: boolean;
-  defer_until?: string | null;
-  labels?: string[] | null;
-  revision?: string;
-  acceptance_criteria?: string;
-  design?: string;
-  notes?: string;
-  is_blocked?: boolean;
-  id: string;
-  title: string;
-  status: string;
-  priority?: number;
-  assignee?: string;
-  description?: string;
-  blocked_by?: string[] | null;
-  dependencies?: { id: string; dependency_type?: string; status?: string; defer_until?: string | null }[] | null;
-}
-
 /** Explicit target, distinct from omission (inherit the caller or use the current selection). */
 export const NO_PROJECT = "@no-project";
 
@@ -242,11 +203,7 @@ export const generalTasks: Project = {
   collapsed: false, createdAt: 0, githubRepo: null, assistant: false,
 };
 
-/** Whether a project's Beads tasks can be read. */
-export const hasBeads = (project: Pick<Project, "beads">) => project.beads === "read" || project.beads === "write";
-
 export interface Project {
-  beads?: "off" | "read" | "write";
   id: string;
   name: string;
   path: string;
@@ -317,7 +274,6 @@ export interface Thread {
   listeningPorts?: number[];
   /** Why the thread hasn't been picked up yet since Nimis restarted, while it waits for that. Never persisted. */
   resumeWait?: ResumeWait;
-  beadId?: string | null;
   id: string;
   projectId: string;
   title: string;
@@ -2278,19 +2234,10 @@ export interface NimisApi {
    * one, the folder the user picks in the Mac's folder dialog. Null if they cancel the dialog.
    */
   addProject(path?: string): Promise<Project | null>;
-  initializeBeads(projectId: string, confirmation: BeadInit): Promise<void>;
-  beadSyncStatus(projectId: string): Promise<BeadSync>;
-  syncBeads(projectId: string, confirmation: BeadSync & { confirmed: true }): Promise<void>;
-  beadSetup(projectId: string): Promise<BeadSetup>;
-  projectBeads(projectId: string, view: BeadList): Promise<Bead[]>;
-  projectBead(projectId: string, id: string): Promise<Bead>;
-  editBead(projectId: string, edit: BeadEdit): Promise<Bead>;
   /** A page of the issues in the project's GitHub repository. `refresh` asks again even if it was just asked. */
   projectIssues(projectId: string, filter: IssueFilter, page?: { after?: string | null; refresh?: boolean }): Promise<IssuePage>;
   projectIssue(projectId: string, number: number): Promise<Issue>;
-  listBeads(threadId: string, view: BeadView): Promise<Bead[]>;
-  linkBead(threadId: string, id: string | null, ifUnlinkedIn?: string): Promise<void>;
-  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads" | "defaults">>): Promise<Project>;
+  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "defaults">>): Promise<Project>;
   removeProject(id: string): Promise<void>;
   toggleProjectCollapsed(id: string): Promise<void>;
   /** Puts the projects in the sidebar in this order. */
@@ -2671,6 +2618,10 @@ export interface NimisApi {
   createTemplate(input: TemplateInput): Promise<PromptTemplate>;
   updateTemplate(id: string, input: Partial<TemplateInput>): Promise<PromptTemplate>;
   deleteTemplate(id: string, expectedUpdatedAt?: number): Promise<void>;
+
+  /** What updates removed while the user was using it, until they've read about it. */
+  removedFeatures(): Promise<import("./removed").RemovedFeature[]>;
+  dismissRemovedFeatures(features: import("./removed").RemovedFeature["feature"][]): Promise<void>;
 
   /** Running nimis from a branch; null where it isn't possible (the real-agent sandbox, or an app not run from a git checkout). */
   relaunchInfo(): Promise<RelaunchInfo | null>;

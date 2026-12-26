@@ -90,8 +90,6 @@ it("refuses changes from plan mode, without the user's request and for private t
   expect(await t.call({}, plan)).toMatchObject({ wakeAlarms: false });
   await expect(t.call({ wakeAlarms: true, userRequested: true }, plan)).rejects.toThrow(/plan mode/);
   await expect(t.call({ wakeAlarms: true })).rejects.toThrow(/userRequested/);
-  await expect(t.call({ projectId: t.project.id, beads: "write" })).rejects.toThrow(/userRequested/);
-  expect(t.store.getProject(t.project.id)?.beads ?? "off").toBe("off");
   const hidden = withhold(t.store, (await t.backend.createThread({ projectId: NO_PROJECT, prompt: "hello", workspace: "local", fromUser: true })).id);
   expect(t.store.getThread(hidden.id)?.privacy).toBe("private");
   await expect(t.call({ threadId: hidden.id, autoSettle: false, userRequested: true })).rejects.toThrow(/unavailable/i);

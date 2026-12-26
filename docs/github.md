@@ -12,7 +12,7 @@ The sidebar shows only implementing links. Reviewing links appear dimmed in the 
 
 ## Start a thread from an issue
 
-Open **Project tasks** beside the project's name to browse the issues in its GitHub repository, the one `gh` uses. Search by text or GitHub's own qualifiers such as `label:bug`, or give a `#number` to find that issue, open or closed and whoever it's assigned to. You can also narrow the list to closed issues, ones assigned to you, or ones with no thread yet. An issue shows the threads on this computer linked to it, settled ones included. A project that also uses [Beads](beads.md) has a switch between the two.
+Open **Project tasks** beside the project's name to browse the issues in its GitHub repository, the one `gh` uses. Search by text or GitHub's own qualifiers such as `label:bug`, or give a `#number` to find that issue, open or closed and whoever it's assigned to. You can also narrow the list to closed issues, ones assigned to you, or ones with no thread yet. An issue shows the threads on this computer linked to it, settled ones included.
 
 Open an issue and choose **New thread** for a draft with its title and text. Edit it, add your own instructions, or use a template instead, then send it. Nothing starts until you do. The thread is linked to the issue as implementing. Nimis doesn't comment on, assign or close the issue.
 

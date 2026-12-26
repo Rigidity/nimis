@@ -39,10 +39,10 @@ it("reviews recipient, scope, timing and unattended activity before creating a s
   expect(idle).toContain("First check one minute after creation");
   expect(idle).toContain("resume the follow-up in Schedules");
   expect(idle).not.toContain("Next check");
-  const worker = markup({ ...preview, beads: "write", worktreeRoot: "/fixture/worktrees", role: { id: "role-id", name: "Reviewer", text: "Check <changes>", updatedAt: 1 },
+  const worker = markup({ ...preview, worktreeRoot: "/fixture/worktrees", role: { id: "role-id", name: "Reviewer", text: "Check <changes>", updatedAt: 1 },
     input: { ...input, workspace: "worktree", when: { kind: "once", at: Date.now() + 3600000 },
       route: { ...input.route, delivery: "worker", roleId: "role-id" } } });
-  for (const text of ["Reviewer", "role-id", "Beads access · write", "Check &lt;changes&gt;", "latest role instructions", "setup script", "New worktree under /fixture/worktrees",
+  for (const text of ["Reviewer", "role-id", "Check &lt;changes&gt;", "latest role instructions", "setup script", "New worktree under /fixture/worktrees",
     "Once", "Create follow-up"]) expect(worker).toContain(text);
   expect(worker).not.toContain("Create recurring follow-up");
 });

@@ -125,11 +125,11 @@ export function renderPrompts(): string {
     return [`### ${title}`, link("src/" + source + ".ts"), ...texts.map(quote)].join("\n\n");
   }
 
-  // Registration only. Include optional tools and retain any differences between roles or modes.
+  // Registration only, with optional tools.
   const descriptions = new Set<string>();
   const instructions = new Set<string>();
-  for (const assistant of [false, true]) for (const buildSlots of [null, 2]) for (const beads of [null, "read", "write"]) {
-    const backend = { getThread: () => ({ assistant }), getSettings: () => ({ buildSlots }), beadAccess: () => ({ beads }) };
+  for (const buildSlots of [null, 2]) {
+    const backend = { getSettings: () => ({ buildSlots }) };
     const server = nimisMcp(backend as unknown as Backend, "thread").server();
     instructions.add(server.instructions);
     for (const tool of server.tools) descriptions.add(toolEntry(tool));
@@ -249,7 +249,7 @@ export function renderPrompts(): string {
   for (const path of files) inline.push(...inlinePrompts(path, read(path)));
 
   const tools = section("Tools");
-  tools.push("Union of assistant and worker tools, including optional Beads and build slots. Identical descriptions appear once. " +
+  tools.push("Union of assistant and worker tools, including optional build slots. Identical descriptions appear once. " +
     link("src/main/mcp.ts") + " · " + link("src/main/browserTools.ts"));
   tools.push(...[...descriptions, ...browser.tools.map(toolEntry)].sort());
 

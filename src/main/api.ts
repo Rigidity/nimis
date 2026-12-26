@@ -7,7 +7,6 @@ import { openPresets, type OpenTarget } from "@shared/openIn";
 import type { TemplateInput } from "@shared/templates";
 import type {
   AttachmentUpload,
-  BeadView,
   BrowserNavigation,
   BrowserRect,
   BrowserViewport,
@@ -165,18 +164,9 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       const picked = await host.pickDirectory();
       return picked ? backend.addProject(picked) : null;
     },
-    projectBeads: (projectId, view) => backend.projectBeads(projectId, view),
-    projectBead: (projectId, id) => backend.projectBead(projectId, id),
-    editBead: (projectId, edit) => backend.editBead(projectId, edit),
     projectIssues: (projectId, filter, page) => backend.projectIssues(projectId, filter, page),
     projectIssue: (projectId, number) => backend.projectIssue(projectId, number),
-    beadSetup: (projectId) => backend.beadSetup(projectId),
-    initializeBeads: (projectId, confirmation) => backend.initializeBeads(projectId, confirmation),
-    beadSyncStatus: (projectId) => backend.beadSyncStatus(projectId),
-    syncBeads: (projectId, confirmation) => backend.syncBeads(projectId, confirmation),
-    listBeads: (threadId: string, view: BeadView) => backend.listBeads(threadId, view),
-    linkBead: (threadId, id, ifUnlinkedIn) => backend.linkBead(threadId, id, undefined, ifUnlinkedIn),
-    updateProject: (id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads" | "defaults">>) => backend.updateProject(id, patch),
+    updateProject: (id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "defaults">>) => backend.updateProject(id, patch),
     removeProject: (id: string) => backend.removeProject(id),
     toggleProjectCollapsed: (id: string) => backend.toggleProjectCollapsed(id),
     reorderProjects: (ids: string[]) => backend.reorderProjects(ids),
@@ -376,6 +366,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     updateTemplate: (id: string, input: Partial<TemplateInput>) => backend.updateTemplate(id, input),
     deleteTemplate: (id: string, expectedUpdatedAt?: number) => backend.deleteTemplate(id, expectedUpdatedAt),
 
+    removedFeatures: () => backend.removedFeatures(),
+    dismissRemovedFeatures: (features) => backend.dismissRemovedFeatures(features),
     relaunchInfo: () => host.relaunch?.info() ?? Promise.resolve(null),
     buildForRelaunch: (branch: string) => host.relaunch?.build(branch) ?? noRelaunch(),
     relaunch: (confirmed: string | null, macSeal?: string) => host.relaunch?.relaunch(confirmed, macSeal) ?? noRelaunch(),
