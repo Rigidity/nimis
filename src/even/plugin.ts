@@ -3,7 +3,7 @@ import {
   OsEventTypeList as E, TextContainerProperty, TextContainerUpgrade,
 } from "@evenrealities/even_hub_sdk";
 import type { Templates } from "./storage";
-import { Conversation, type Ask } from "./conversation";
+import { Conversation, LISTENING, type Ask } from "./conversation";
 
 type Bridge = Pick<EvenAppBridge, "createStartUpPageContainer" | "audioControl" | "textContainerUpgrade" |
   "onDeviceStatusChanged" | "onEvenHubEvent" | "shutDownPageContainer">;
@@ -25,18 +25,21 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
   let state: "Off" | "Checking" | "Starting" | "Active" | "Stopping" | "Stop failed" = "Off";
   let offSince = -Infinity;
   let lastFrame = 0, lastTap = -Infinity, lastLate = -Infinity, requested = 0;
-  let latest = "", delivered = "", drawing = 0, lastTick = Date.now();
+  let latest = "", full = "", delivered = "", drawing = 0, lastTick = Date.now();
   let render = 0, pendingSince = 0;
   const conversation = new Conversation(ask, draw, templates, learned);
 
   // The phone keeps the whole reply. Keep the state line visible on the G2.
   function draw(text: string) {
+    full = text;
     const [title, ...body] = text.split("\n");
     const detail = body.join(" ").replace(/\s+/g, " ").trim();
     latest = title + "\n" + (detail.length > 85 ? detail.slice(0, 82).replace(/[\uD800-\uDBFF]$/, "") + "..." : detail);
-    show(title === startPrompt && (drawing || latest !== delivered)
-      ? "Off  /  Updating G2 display\nIf this stalls, reconnect glasses and reopen plugin."
-      : text);
+    if (drawing || latest !== delivered) {
+      if (title === startPrompt) show("Off  /  Updating G2 display\nIf this stalls, reconnect glasses and reopen plugin.");
+      else if (state === "Active") show(title + "\nWait for G2 display");
+      else show(text);
+    } else show(text);
     void flush();
   }
 
@@ -49,7 +52,7 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
     if (drawing !== id) return;
     drawing = 0;
     delivered = ok ? content : "";
-    if (ok && latest === content && content.startsWith(startPrompt)) show(content.trimEnd());
+    if (ok && latest === content) show(full);
     if (!ok && state === "Active") void off("Display failed");
     else if (latest !== content) void flush();
   }
@@ -145,9 +148,11 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
       if (audioEvent.source !== AudioInputSource.Glasses || bytes.length % 2) return void off("Check G2 mic");
       // Never teach or forward speech before the wearer sees the new state.
       const pending = !!drawing || latest !== delivered;
-      if (conversation.listening ? !delivered.startsWith("Listening") : pending) return;
+      if (!conversation.listening && pending) return;
+      const local = conversation.listening && !delivered.startsWith(LISTENING);
       const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
-      conversation.feed(Float32Array.from({ length: bytes.length / 2 }, (_, i) => data.getInt16(i * 2, true) / 32768), pending);
+      conversation.feed(Float32Array.from({ length: bytes.length / 2 }, (_, i) => data.getInt16(i * 2, true) / 32768),
+        local ? "local" : pending ? "pending" : "ready");
       return;
     }
     // Both the system and the captured text container can report lifecycle

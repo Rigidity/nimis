@@ -6,6 +6,7 @@ import { distance, phrase, type Phrase } from "./phrase";
 // only asks the wearer to wake the plugin again.
 export const WAKE_DISTANCE = 0.105;
 export const STOP_DISTANCE = 0.16;
+export const LISTENING = "Listening  /  Tap for Off";
 
 export type Result = { reply: string } | { stop: true } | { ignored: true } | { error: string };
 export type Ask = (pcm: Float32Array, stopOnly: boolean, signal: AbortSignal) => Promise<Result>;
@@ -18,7 +19,7 @@ export class Conversation {
   private busy = false;
   private stopping = false;
   private duringAnswer = false;
-  private protectedAudio = false;
+  private protection: "local" | "stop" | null = null;
   private quietNeeded = 0;
   private teachingSamples = 0;
   listening = false;
@@ -33,7 +34,7 @@ export class Conversation {
     this.session.abort();
     this.session = new AbortController();
     this.activity.reset();
-    this.protectedAudio = false;
+    this.protection = null;
     this.quietNeeded = this.teachingSamples = 0;
     this.busy = this.stopping = this.duringAnswer = this.listening = false;
   }
@@ -44,21 +45,22 @@ export class Conversation {
     this.draw(`Waiting  /  Tap for Off\n${instruction}\n${note || "Phone only"}`);
   }
 
-  feed(pcm: Float32Array, displayPending: boolean) {
+  feed(pcm: Float32Array, display: "local" | "pending" | "ready") {
     if (this.quietNeeded > 0) {
       this.quietNeeded = rms(pcm) < 0.005 ? this.quietNeeded - pcm.length : 8000;
       if (this.quietNeeded <= 0) this.wait("Ready. Say the phrase now.");
       return;
     }
-    // A reply may appear mid-utterance. Drop quiet pre-roll at that boundary
-    // but keep speech already starting under Asking restricted through its end.
-    if (this.busy || displayPending) this.protectedAudio = true;
-    else if (this.protectedAudio && !this.activity.detectingSpeech) {
+    // Keep an entire utterance under its original restriction. Only quiet
+    // pre-roll may be discarded when the display catches up mid-frame.
+    if (display === "local") this.protection = "local";
+    else if (this.busy || display === "pending") this.protection ??= "stop";
+    else if (this.protection && !this.activity.detectingSpeech) {
       this.activity.reset();
-      this.protectedAudio = false;
+      this.protection = null;
     }
     for (const event of this.activity.push(pcm)) {
-      if (event.type === "start") this.duringAnswer = this.protectedAudio || this.busy;
+      if (event.type === "start") this.duringAnswer = !!this.protection || this.busy;
       if (event.type === "discard" && !this.stop) return this.wait("Too short. Repeat in quiet.");
       if (event.type !== "end") continue;
       const sample = phrase(event.pcm, !this.stop);
@@ -76,12 +78,13 @@ export class Conversation {
         if (sample && distance(this.wake, sample) < WAKE_DISTANCE) {
           this.reset(); // Drop the wake phrase, pre-roll and any remaining frames in this packet.
           this.listening = true;
-          this.draw('Listening  /  Tap for Off\nAsk, then pause\nSay "Stop listening" to wait');
+          this.draw(LISTENING + '\nAsk, then pause\nSay "Stop listening" to wait');
           return;
         }
         continue;
       }
       if (sample && distance(this.stop, sample) < STOP_DISTANCE) return this.wait("Stopped");
+      if (this.protection === "local") return this.wait("Too early. Wake again and wait for Listening.");
       if (event.pcm.length >= 20 * 16_000) return this.wait("Too long. Try a short question.");
       if (this.stopping) return this.wait("Paused. Check Nimis before retrying.");
       void this.send(event.pcm, this.duringAnswer, this.session.signal);
@@ -100,7 +103,7 @@ export class Conversation {
     if (stopOnly) this.stopping = true;
     else {
       this.busy = true;
-      this.draw('Listening  /  Tap for Off\nAsking...\nSay "Stop listening" to wait');
+      this.draw(LISTENING + '\nAsking...\nSay "Stop listening" to wait');
     }
     const result = await this.ask(pcm, stopOnly, signal);
     if (signal.aborted) return;
@@ -108,6 +111,6 @@ export class Conversation {
     else this.busy = false;
     if ("error" in result) return this.wait(stopOnly ? "Stop check failed. Check Nimis before retrying." : result.error);
     if ("stop" in result) return this.wait("Stopped");
-    if (!stopOnly) this.draw("Listening  /  Tap for Off\n" + ("reply" in result ? result.reply : "Please repeat"));
+    if (!stopOnly) this.draw(LISTENING + "\n" + ("reply" in result ? result.reply : "Please repeat"));
   }
 }

@@ -289,6 +289,7 @@ it("detects steady background noise below the speech threshold", async () => {
   await g.tap();
   const audioPcm = pcm16(new Float32Array(320).fill(0.01));
   for (let i = 0; i < 160; i++) g.event({ audioEvent: { source: "glasses", audioPcm } });
+  await g.settle();
   expect(g.screen()).toContain("Pause music");
   expect(g.ask).not.toHaveBeenCalled();
 });
@@ -309,12 +310,38 @@ it("refuses noisy teaching and waits for the second instruction to reach the gla
   g.display.mockReturnValueOnce(new Promise(done => { acknowledge = done; }));
   await g.speak(500);
   await g.speak(1500);
-  expect(g.screen()).toContain("Teach 2/2");
+  expect(g.screen()).toContain("Wait for G2 display");
   acknowledge(true);
   await g.settle();
+  expect(g.screen()).toContain("Teach 2/2");
   await g.speak(1500);
   expect(g.screen()).toContain('Say "Hey Nimis"');
   expect(g.ask).not.toHaveBeenCalled();
+});
+
+it.each([1500, 2600])("keeps speech crossing the first Listening prompt local (%i Hz)", async hz => {
+  const g = await setup();
+  await g.tap();
+  await g.speak(500);
+  await g.speak(1500);
+  let deliver!: (ok: boolean) => void;
+  g.display.mockReturnValueOnce(new Promise(done => { deliver = done; }));
+  await g.speak(500);
+  expect(g.screen()).toContain("Wait for G2 display");
+  expect(g.screen()).not.toContain("Ask, then pause");
+  const bytes = tone(hz);
+  const feed = (audioPcm: Uint8Array) => g.event({ audioEvent: { source: "glasses", audioPcm } });
+  feed(bytes.subarray(0, 17000));
+  deliver(true);
+  await g.settle();
+  expect(g.screen()).toContain("Ask, then pause");
+  feed(bytes.subarray(17000));
+  await g.settle();
+  expect(g.ask).not.toHaveBeenCalled();
+  expect(g.screen()).toContain(hz === 1500 ? "Stopped" : "Too early");
+  await g.speak(500);
+  await g.speak(2600);
+  expect(g.ask.mock.calls[0][1]).toBe(false);
 });
 
 it("ignores unknown system events, deduplicates taps, and bounds a stuck shutdown on Forget", async () => {

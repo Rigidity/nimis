@@ -1003,10 +1003,12 @@ describe("RemoteAccess", () => {
 
     it("transcribes locally, drops control phrases and noise, and never dispatches a stop check", async () => {
       const env = await hub();
-      for (const text of ["Stop listening!", "please STOP, listening.", "Stop listenin’", "one thing. stop listening now"]) {
+      for (const text of ["Stop listening!", "please STOP, listening.", "Stop listenin’", "one thing. stop listening now", "[Stop listening]"]) {
         env.transcribe.mockResolvedValueOnce(text);
         expect(await (await env.post()).json()).toEqual({ stop: true });
       }
+      env.transcribe.mockResolvedValueOnce("(Stop listening.)");
+      expect(await (await env.post(undefined, "/stop")).json()).toEqual({ stop: true });
       env.transcribe.mockResolvedValueOnce("[BLANK_AUDIO]").mockResolvedValueOnce("Thank you.");
       for (const suffix of ["", "", "/stop"]) expect(await (await env.post(undefined, suffix)).json()).toEqual({ ignored: true });
       expect(env.voice).not.toHaveBeenCalled();
