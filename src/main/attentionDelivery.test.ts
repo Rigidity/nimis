@@ -372,6 +372,7 @@ it.each([
   // Nimis lets them out by itself, half a minute after it starts.
   expect(alerts()).toEqual([]);
   for (const run of waiting) run();
+  expect(alerts()).toEqual([held]);
   next.backend.attention.releaseQuiet();
   expect(alerts()).toEqual([held]);
   // Leaving the mode had already shown this one here, but a linked computer may not have heard of it.
