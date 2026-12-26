@@ -180,8 +180,7 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
     // infer removal after a positive reading, or a trip to the case.
     const wasRemoved = removed;
     if (isWearing) seenWorn = true;
-    if (isInCase || (seenWorn && isWearing === false)) removed = true;
-    else if (isWearing) removed = false;
+    removed = !!isInCase || (seenWorn && !isWearing);
     if (online === connected) {
       if (removed && !wasRemoved) void off("Glasses removed");
       else if (!removed && wasRemoved && state === "Off") showOff();
