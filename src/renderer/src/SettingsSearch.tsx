@@ -22,7 +22,7 @@ export function SettingsSearch({ query, onQuery, found, onPick, autoFocus, class
       shouldFilter={false}
       vimBindings={false}
       loop
-      className={cn("h-auto rounded-none bg-transparent **:data-[slot=command-input-wrapper]:rounded-md **:data-[slot=command-input-wrapper]:border **:data-[slot=command-input-wrapper]:border-input **:data-[slot=command-input-wrapper]:pr-1 **:data-[slot=command-input-wrapper]:pl-2.5", className)}
+      className={cn("h-auto overflow-visible rounded-none bg-transparent **:data-[slot=command-input-wrapper]:rounded-md **:data-[slot=command-input-wrapper]:border **:data-[slot=command-input-wrapper]:border-input **:data-[slot=command-input-wrapper]:focus-within:border-ring **:data-[slot=command-input-wrapper]:focus-within:ring-1 **:data-[slot=command-input-wrapper]:focus-within:ring-ring **:data-[slot=command-input-wrapper]:pr-1 **:data-[slot=command-input-wrapper]:pl-2.5", className)}
       onKeyDown={(e) => {
         if (e.key !== "Escape" || !query) return;
         e.preventDefault();

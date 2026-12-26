@@ -270,7 +270,7 @@ export function SettingsView({
       onPick={({ section, row }) => onSection(section, row === undefined ? undefined : { row })}
       // Opened by its shortcut or button, it's ready to type in. On a phone that would bring up the keyboard.
       autoFocus={!narrow && !section}
-      className="mb-3"
+      className={narrow ? undefined : "mb-3"}
     />
   );
 
@@ -772,7 +772,7 @@ export function SettingsView({
       {/* Beside the sidebar in a small window, the sections go in rows above the open one, which needs the width. */}
       <div className="mx-auto flex w-full max-w-236 xl:max-w-242 items-start gap-10 px-6 pt-13 pb-10 max-xl:gap-4 @max-[680px]/settings:flex-col @max-[680px]/settings:items-stretch max-md:px-4 max-md:pt-4">
         {!narrow && (
-          <nav aria-label="Settings sections" className="sticky top-13 max-h-[calc(100dvh-4rem)] w-54 shrink-0 overflow-y-auto @max-[680px]/settings:max-h-none @max-[680px]/settings:static @max-[680px]/settings:w-full">
+          <nav aria-label="Settings sections" className="sticky top-13 -mx-1 max-h-[calc(100dvh-4rem)] w-56 shrink-0 overflow-y-auto px-1 @max-[680px]/settings:max-h-none @max-[680px]/settings:static @max-[680px]/settings:w-auto">
             <h1 className="mb-4 px-2.5 text-xl font-semibold tracking-tight">Settings</h1>
             {search}
             {!query.trim() && <ul className="flex flex-col gap-0.5 @max-[680px]/settings:flex-row @max-[680px]/settings:flex-wrap">
