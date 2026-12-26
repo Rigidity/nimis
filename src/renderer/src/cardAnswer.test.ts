@@ -1,6 +1,6 @@
 import type { DashboardAnswer, DecidedForNow, QuestionBody, QuestionItem } from "@shared/dashboard";
 import { describe, expect, it } from "vitest";
-import { cardAction, type CardItem, cheapToKeep, costText, dropSent, freshDraft, openCard, readCardDraft, saveCardDraft, toCard, unfinished } from "./cardAnswer";
+import { cardAction, type CardItem, costText, dropSent, freshDraft, openCard, readCardDraft, saveCardDraft, toCard, unfinished } from "./cardAnswer";
 import { DraftStore, itemDraftKey } from "./drafts";
 
 const body: QuestionBody = {
@@ -11,43 +11,39 @@ const body: QuestionBody = {
 const cheap: DecidedForNow = { costNow: "About one short turn.", costLater: null, until: "never", reached: null, step: null, reliedOnBy: [], instructed: false };
 const saved: QuestionItem = {
   id: "q1", body, state: "open", revision: 1, threadId: "t", threadTitle: "Emails", projectId: "p", projectName: "Harbor", leadId: null, pr: null, toolUseId: null,
-  stage: null, outdated: null, unconfirmed: false, answer: null, held: null, closed: null, createdAt: 1, updatedAt: 1,
+  stage: null, outdated: null, unconfirmed: false, answer: null, closed: null, createdAt: 1, updatedAt: 1,
 };
 const answer: DashboardAnswer = { id: "a1", itemId: "q1", revision: 1, kind: "answer", choice: "Keep it", note: "", device: null, client: "me", replaces: null, at: 1, delivery: "sent", problem: null, messageId: null };
 const waiting = toCard(saved, { client: "me", paired: false });
 const decided: CardItem = { ...waiting, id: "d1", body: { ...body, decided: cheap }, stage: "cheap" };
 const store = () => new DraftStore(() => undefined);
 
-describe("the main button", () => {
-  it("sends nothing until something is picked or written, and says what it will do", () => {
+describe("what a card sends", () => {
+  it("sends nothing until something is picked or written", () => {
     const fresh = freshDraft(waiting);
-    expect(cardAction(waiting, fresh)).toMatchObject({ label: "Send answer", ready: false });
+    expect(cardAction(waiting, fresh)).toMatchObject({ ready: false });
     expect(cardAction(waiting, { ...fresh, note: "  " }).ready).toBe(false);
     expect(cardAction(waiting, { ...fresh, picked: ["Hide it"] })).toMatchObject({ ready: true, answer: { choice: "Hide it", note: "" } });
     expect(cardAction(waiting, { ...fresh, note: " only for hosts " })).toMatchObject({ ready: true, answer: { choice: null, note: "only for hosts" } });
   });
 
-  it("keeps a choice made for now, or changes it once another is picked or only words are sent", () => {
+  it("doesn't start on a choice made for now, so words alone never keep it", () => {
     const fresh = freshDraft(decided);
-    expect(cardAction(decided, fresh)).toMatchObject({ label: "Keep it", ready: true });
-    expect(cardAction(decided, { ...fresh, note: "for now" })).toMatchObject({ label: "Keep it, with this note" });
-    expect(cardAction(decided, { ...fresh, picked: ["Hide it"] })).toMatchObject({ label: "Change to this", ready: true });
-    expect(cardAction(decided, { ...fresh, picked: [], note: "ask each host" })).toMatchObject({ label: "Change to this", answer: { choice: null, note: "ask each host" } });
+    expect(cardAction(decided, fresh).ready).toBe(false);
+    expect(cardAction(decided, { ...fresh, note: "ask each host" })).toEqual({ ready: true, answer: { choice: null, note: "ask each host" } });
   });
 
-  it("needs a question to ask back, and a different answer to change one", () => {
-    expect(cardAction(waiting, { ...freshDraft(waiting), asking: true })).toMatchObject({ label: "Send question", ready: false });
+  it("needs a different answer to change one", () => {
     const earlier = answer;
     const same = freshDraft(waiting, earlier);
     expect(cardAction(waiting, same, earlier).ready).toBe(false);
-    expect(cardAction(waiting, { ...same, picked: ["Hide it"] }, earlier)).toMatchObject({ label: "Change answer", ready: true });
+    expect(cardAction(waiting, { ...same, picked: ["Hide it"] }, earlier)).toMatchObject({ ready: true });
   });
 
   it("waits until the user has read a new version", () => {
     const written = { ...freshDraft(waiting), picked: ["Hide it"], note: "after a week" };
     expect(cardAction({ ...waiting, revision: 2 }, written).ready).toBe(false);
     expect(cardAction({ ...decided, revision: 2 }, freshDraft(decided)).ready).toBe(false);
-    expect(cardAction({ ...waiting, revision: 2 }, { ...written, asking: true }).ready).toBe(false);
   });
 });
 
@@ -65,7 +61,7 @@ describe("a card's draft", () => {
     const drafts = store();
     saveCardDraft(waiting, { ...freshDraft(waiting), picked: ["Hide it"], note: "after a week" }, undefined, drafts);
     const read = readCardDraft(drafts.get(itemDraftKey("q1")), { ...waiting, revision: 2 });
-    expect(read).toEqual({ revision: 1, picked: [], note: "after a week", asking: false });
+    expect(read).toEqual({ revision: 1, picked: [], note: "after a week" });
   });
 
   it("starts from the earlier answer when changing one, and ignores a draft it can't read", () => {
@@ -83,10 +79,10 @@ describe("a card's draft", () => {
     const answered = (more: Partial<DashboardAnswer> = {}): QuestionItem => ({ ...saved, state: "closed", answer: { ...answer, ...more } });
     expect([left({ picked: ["Keep it"] }, answered()), left({ picked: ["Keep it"], note: " hosts too " }, answered({ note: "hosts too" }))]).toEqual([false, false]);
     expect([left({ picked: ["Hide it"] }, answered()), left({ picked: ["Keep it"], note: "hosts too" }, answered()), left({ picked: ["Keep it"] }, saved)]).toEqual([true, true, true]);
-    // A question back, though the agent has replied since. The same one typed again is a new one.
-    const back = { kind: "ask-back" as const, choice: null, note: "Why?" };
+    // Words alone, though the agent has replied since. The same ones typed again are new.
+    const back = { choice: null, note: "Why?" };
     const replied: QuestionItem = { ...answered(back), state: "open", revision: 2 };
-    expect([left({ asking: true, note: "Why?" }, replied), left({ note: "Why?" }, replied), left({ asking: true, note: "Why?", changes: "a1", revision: 2 }, replied)]).toEqual([false, true, true]);
+    expect([left({ note: "Why?" }, replied), left({ note: "Why?", changes: "a1", revision: 2 }, replied)]).toEqual([false, true]);
   });
 
   it("outlives the thread that asked", () => {
@@ -105,20 +101,6 @@ it("sends several picks in the order they're listed, and finds them again in the
   expect(freshDraft(several, { ...answer, choice: "Logs, Mail", note: "" }).picked).toEqual(["Logs", "Mail"]);
   // One label can start another.
   expect(freshDraft(several, { ...answer, choice: "Logs, old, Mail", note: "" }).picked).toEqual(["Logs, old", "Mail"]);
-});
-
-it("keeps only open choices that are cheap, still current and untouched", () => {
-  const drafts = store();
-  const typed = { ...decided, id: "typed" };
-  saveCardDraft(typed, { ...freshDraft(typed), note: "hm" }, undefined, drafts);
-  const items: CardItem[] = [
-    decided, typed, waiting,
-    { ...decided, id: "soon", stage: "soon" },
-    { ...decided, id: "hard", stage: "hard" },
-    { ...decided, id: "old", outdated: "its PR closed" },
-    { ...decided, id: "done", state: { is: "held", note: null } },
-  ];
-  expect(cheapToKeep(items, drafts).map((i) => i.id)).toEqual(["d1"]);
 });
 
 it("opens the next card once one goes, then the one before it, and stays put when others change", () => {
@@ -148,7 +130,6 @@ describe("a saved item's card", () => {
 
   it("tells every state apart", () => {
     expect(state({})).toEqual({ is: "open" });
-    expect(state({ held: { at: 1, note: "after launch" } })).toEqual({ is: "held", note: "after launch" });
     expect(state({ state: "asked-back", answer: { ...answer, kind: "ask-back", choice: null, note: "Why?" } })).toMatchObject({ is: "asked-back", answer: { note: "Why?" } });
     expect(state({ state: "changing", answer, unconfirmed: true })).toMatchObject({ is: "changing", unconfirmed: true });
     expect(state({ ...closed("answered"), answer })).toMatchObject({ is: "answered" });
@@ -166,11 +147,13 @@ describe("a saved item's card", () => {
     expect(state({ revision: 2, answer: { ...answer, kind: "ask-back" } })).toEqual({ is: "open" });
   });
 
-  it("shows the agent's reply only under the question it was asked back", () => {
-    const reply = (kind: DashboardAnswer["kind"], revision = 2, said: string | null = "Hosts see it too.") =>
-      toCard({ ...saved, revision, body: { ...body, ...(said && { reply: said }) }, answer: { ...answer, kind, note: "And hosts?" } }, { client: "me", paired: false }).reply;
+  it("shows the agent's reply only under what was written instead of picking a choice", () => {
+    const reply = (kind: DashboardAnswer["kind"], revision = 2, said: string | null = "Hosts see it too.", choice: string | null = null) =>
+      toCard({ ...saved, revision, body: { ...body, ...(said && { reply: said }) }, answer: { ...answer, kind, choice, note: "And hosts?" } }, { client: "me", paired: false }).reply;
     expect(reply("ask-back")).toEqual({ asked: "And hosts?", answer: "Hosts see it too." });
-    expect(reply("answer")).toBeNull();
+    expect(reply("answer")).toEqual({ asked: "And hosts?", answer: "Hosts see it too." });
+    expect(reply("answer", 2, undefined, "Keep it")).toBeNull();
+    expect(reply("answer", 1)).toBeNull();
     // Back on the user in the wording they asked about, so what it replied before isn't an answer to this.
     expect(reply("ask-back", 1)).toEqual({ asked: "And hosts?", answer: null });
     // Reworded again since without the reply: it did answer.
@@ -179,7 +162,7 @@ describe("a saved item's card", () => {
 
   it("is unfinished until it's answered and the thread has the answer", () => {
     const left = (more: Partial<QuestionItem>) => unfinished(toCard({ ...saved, ...more }, { client: "me", paired: false }));
-    for (const more of [{}, { held: { at: 1, note: null } }, { state: "asked-back" as const, answer }, { state: "changing" as const, answer }]) expect(left(more)).toBe(true);
+    for (const more of [{}, { state: "asked-back" as const, answer }, { state: "changing" as const, answer }]) expect(left(more)).toBe(true);
     for (const delivery of ["unsent", "saved", "queued"] as const) expect(left({ ...closed("answered"), answer: { ...answer, delivery } })).toBe(true);
     for (const delivery of ["sent", "quiet"] as const) expect(left({ ...closed("kept"), answer: { ...answer, delivery } })).toBe(false);
     expect(left(closed("withdrawn"))).toBe(false);

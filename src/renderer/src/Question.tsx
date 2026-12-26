@@ -2,19 +2,15 @@ import {Owner, useDecisionOwner} from "./decisionOwner";
 import { MessageCircleQuestion } from "lucide-react";
 import { createContext, type ReactNode, useContext, useState } from "react";
 import type { ApprovalRequest } from "@shared/types";
-import { answerText, DISMISSED_MESSAGE, type Question, type QuestionChoice, type QuestionOption } from "@shared/questions";
+import { answersWith, answerText, type Question, type QuestionChoice, type QuestionOption } from "@shared/questions";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/textarea";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { cn } from "@/lib/utils";
-import { type DashboardItem, isQuestion } from "@shared/dashboard";
-import { saveCardDraft } from "./cardAnswer";
-import type { DraftStore } from "./drafts";
 import { showError } from "./errors";
+import { ReplyField } from "./ReplyField";
 
 /**
  * Half-given answers by approval id, so switching threads (or the card moving into its tool call once
@@ -23,28 +19,49 @@ import { showError } from "./errors";
  */
 export const QuestionDrafts = createContext(new Map<string, Map<string, QuestionChoice>>());
 
-/** Claude's questions as a form: an option (or several) or the user's own text for each, then Submit or Dismiss. */
-export function QuestionForm({ request, questions, who = "Claude" }: { request: ApprovalRequest; questions: Question[]; who?: string }) {
+/** The box a question is answered in. */
+export const QUESTION_BOX = "flex flex-col gap-3 border-t border-warning/30 bg-warning/10 px-3 py-2.5";
+/** Its choices, side by side where they fit. */
+export const QUESTION_CHOICES = "grid gap-1.5 sm:grid-cols-2";
+
+export function QuestionHeading({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex items-center gap-2 text-sm font-medium">
+      <MessageCircleQuestion className="size-4 shrink-0 text-warning" />
+      {children}
+    </div>
+  );
+}
+
+/** Where the user's own words are kept, beside each question's choice. No question is blank. */
+const SAID = "";
+
+/** Claude's questions as a form: an option (or several) for each, and one field for the user's own words, which answers those without one. `listed` is as in PendingApproval: a single question is its row's title too. */
+export function QuestionForm({ request, questions, who = "Claude", listed }: { request: ApprovalRequest; questions: Question[]; who?: string; listed?: boolean }) {
   const api=useDecisionOwner();
   const drafts = useContext(QuestionDrafts);
   const owner = useContext(Owner);
   const key = owner ? owner.trustId + "/" + request.id : request.id;
   const [choices, setChoices] = useState(() => drafts.get(key) ?? new Map<string, QuestionChoice>());
   const [sending, setSending] = useState(false);
-  const answers = Object.fromEntries(questions.map((q) => [q.question, answerText(q, choices.get(q.question))]));
-  const unanswered = questions.filter((q) => !answers[q.question]).length;
+  const said = choices.get(SAID)?.other ?? "";
+  const answers = answersWith(questions, choices, said);
+  const unanswered = Object.values(answers).filter((a) => !a).length;
+  const titled = listed && questions.length === 1;
+  const picked = questions.some((q) => answerText(q, choices.get(q.question)));
 
-  const change = (question: Question, next: (c: QuestionChoice) => QuestionChoice) =>
+  const change = (question: string, next: (c: QuestionChoice) => QuestionChoice) =>
     setChoices((all) => {
-      const updated = new Map(all).set(question.question, next(all.get(question.question) ?? { picked: [], other: "" }));
+      const updated = new Map(all).set(question, next(all.get(question) ?? { picked: [], other: "" }));
       drafts.set(key, updated);
       return updated;
     });
 
-  const send = async (run: () => Promise<void>) => {
+  const send = async () => {
+    if (sending || unanswered) return;
     setSending(true);
     try {
-      await run();
+      await api.answerQuestion(request.id, answers);
       drafts.delete(key);
     } catch (err) {
       showError(err);
@@ -54,21 +71,18 @@ export function QuestionForm({ request, questions, who = "Claude" }: { request: 
 
   return (
     <form
-      className="flex flex-col gap-3 border-t border-warning/30 bg-warning/10 px-3 py-2.5"
+      className={cn(QUESTION_BOX, listed && "border-t-0")}
       onSubmit={(e) => {
         e.preventDefault();
-        if (!unanswered) void send(() => api.answerQuestion(request.id, answers));
+        void send();
       }}
     >
-      <div className="flex items-center gap-2 text-sm font-medium">
-        <MessageCircleQuestion className="size-4 text-warning" />
-        {who} {questions.length > 1 ? "has some questions" : "has a question"}
-      </div>
+      {(!listed || request.agentId) && <QuestionHeading>{who} {questions.length > 1 ? "has some questions" : "has a question"}</QuestionHeading>}
       {questions.map((q) => {
         const choice = choices.get(q.question);
         return (
-          <fieldset key={q.question} className="flex min-w-0 flex-col gap-1.5">
-            <legend className="mb-1.5 flex items-start gap-2 text-sm">
+          <fieldset key={q.question} aria-label={titled ? q.question : undefined} className="flex min-w-0 flex-col gap-1.5">
+            {titled ? q.multiSelect && <span className="text-xs text-muted-foreground">Pick any</span> : <legend className="mb-1.5 flex items-start gap-2 text-sm">
               {q.header && (
                 <Badge variant="outline" className="mt-px bg-background">
                   {q.header}
@@ -78,9 +92,9 @@ export function QuestionForm({ request, questions, who = "Claude" }: { request: 
                 {q.question}
                 {q.multiSelect && <span className="text-muted-foreground"> (pick any)</span>}
               </span>
-            </legend>
+            </legend>}
             {q.options.length === 0 ? null : q.multiSelect ? (
-              <div role="group" aria-label={q.question} className="grid gap-1.5 sm:grid-cols-2">
+              <div role="group" aria-label={q.question} className={QUESTION_CHOICES}>
                 {q.options.map((o) => {
                   const on = !!choice?.picked.includes(o.label);
                   return (
@@ -90,7 +104,7 @@ export function QuestionForm({ request, questions, who = "Claude" }: { request: 
                         checked={on}
                         disabled={sending}
                         onCheckedChange={(checked) =>
-                          change(q, (c) => ({ ...c, picked: checked === true ? [...c.picked, o.label] : c.picked.filter((l) => l !== o.label) }))
+                          change(q.question, (c) => ({ ...c, picked: checked === true ? [...c.picked, o.label] : c.picked.filter((l) => l !== o.label) }))
                         }
                       />
                     </OptionCard>
@@ -100,24 +114,22 @@ export function QuestionForm({ request, questions, who = "Claude" }: { request: 
             ) : (
               <RadioGroup
                 aria-label={q.question}
-                className="grid gap-1.5 sm:grid-cols-2"
+                className={QUESTION_CHOICES}
                 disabled={sending}
-                // The user's own text is the answer while there is any, so no option shows as picked.
-                value={choice && !choice.other.trim() ? (choice.picked[0] ?? "") : ""}
-                // Picking an option replaces the user's own text.
-                onValueChange={(label) => change(q, () => ({ picked: [label], other: "" }))}
+                value={choice?.picked[0] ?? ""}
+                onValueChange={(label) => change(q.question, () => ({ picked: [label], other: "" }))}
               >
                 {q.options.map((o) => {
-                  const on = !!choice && !choice.other.trim() && choice.picked[0] === o.label;
+                  const on = choice?.picked[0] === o.label;
                   return (
                     <OptionCard key={o.label} option={o} on={on}>
-                      <RadioGroupItem value={o.label} className="mt-0.5 bg-background" />
+                      <RadioGroupItem value={o.label} className="mt-0.5 bg-background" {...unpicks(on, () => change(q.question, () => ({ picked: [], other: "" })))} />
                     </OptionCard>
                   );
                 })}
               </RadioGroup>
             )}
-            {!q.options.length ? (
+            {!q.options.length && questions.length > 1 && (
               <Textarea
                 className="bg-background"
                 placeholder="Your answer"
@@ -126,58 +138,36 @@ export function QuestionForm({ request, questions, who = "Claude" }: { request: 
                 value={choice?.other ?? ""}
                 onChange={(e) => {
                   const other = e.target.value;
-                  change(q, () => ({ picked: [], other }));
-                }}
-              />
-            ) : (
-              <Input
-                className="h-8 bg-background"
-                placeholder={q.multiSelect ? "Other (added to what you pick)" : "Other: your own answer"}
-                aria-label={`Other answer to: ${q.question}`}
-                disabled={sending}
-                value={choice?.other ?? ""}
-                onChange={(e) => {
-                  const other = e.target.value;
-                  change(q, (c) => ({ ...c, other }));
+                  change(q.question, () => ({ picked: [], other }));
                 }}
               />
             )}
           </fieldset>
         );
       })}
-      <div className="flex items-center justify-end gap-2">
-        {unanswered > 0 && questions.length > 1 && <span className="mr-auto text-xs text-muted-foreground">{unanswered} left to answer</span>}
-        <Button type="button" size="sm" variant="outline" disabled={sending} onClick={() => void send(() => api.resolveApproval(request.id, false, DISMISSED_MESSAGE))}>
-          Dismiss
-        </Button>
-        {!owner && !request.agentId && (
-          <Button type="button" size="sm" variant="outline" disabled={sending} title="Keeps this question in the chat and lets the agent carry on" onClick={() => void send(async () => keepForLater(await window.nimis.answerQuestionLater(request.id), questions, choices))}>
-            Answer later
-          </Button>
-        )}
-        <Button type="submit" size="sm" disabled={sending || unanswered > 0}>
-          Submit
-        </Button>
-      </div>
+      <ReplyField
+        label={questions.length > 1 ? "Reply to these questions" : `Reply to: ${questions[0].question}`}
+        placeholder={replyHint(questions.some((q) => q.options.length), picked && !unanswered)}
+        className="bg-background"
+        value={said}
+        onChange={(other) => change(SAID, () => ({ picked: [], other }))}
+        onSend={() => void send()}
+        ready={!unanswered}
+        busy={sending}
+      />
+      {unanswered > 0 && picked && <span className="text-xs text-muted-foreground">{unanswered} left to answer</span>}
     </form>
   );
 }
 
-/** Carries what was picked and written in a form over to the cards its questions became, one for each in order. */
-export function keepForLater(items: DashboardItem[], questions: Question[], choices: ReadonlyMap<string, QuestionChoice>, store?: DraftStore): void {
-  questions.forEach((question, i) => {
-    const item = items[i];
-    const given = choices.get(question.question);
-    if (!given || !item || !isQuestion(item)) return;
-    const note = given.other.trim();
-    // As in the form: with one pick, the user's own text replaces it.
-    const picked = question.multiSelect || !note ? given.picked : [];
-    saveCardDraft(item, { revision: item.revision, picked, note, asking: false }, undefined, store);
-  });
-}
+/** For the radio button of the choice that's picked: pressing it again clears it, which radio buttons don't do by themselves. */
+export const unpicks = (on: boolean, clear: () => void) => ({ onClick: on ? clear : undefined });
 
-/** One option as a card: its control (a radio button or a checkbox), label and description, all clickable. */
-function OptionCard({ option, on, children }: { option: QuestionOption; on: boolean; children: ReactNode }) {
+/** What a question's field says: its words can go with a choice, or be all of the answer. */
+export const replyHint = (choices: boolean, picked: boolean) => picked ? "Add a note, or just send…" : choices ? "Pick an answer, or say anything…" : "Your answer…";
+
+/** One option as a card: its control (a radio button or a checkbox), label, `badges` and description, all clickable. The label's `id` is for naming the control. */
+export function OptionCard({ option, on, id, badges, children }: { option: QuestionOption; on: boolean; id?: string; badges?: ReactNode; children: ReactNode }) {
   return (
     <Label
       className={cn(
@@ -187,8 +177,8 @@ function OptionCard({ option, on, children }: { option: QuestionOption; on: bool
     >
       {children}
       <span className="flex min-w-0 flex-col gap-0.5">
-        <span className="font-medium">{option.label}</span>
-        {option.description && <span className="text-xs text-muted-foreground">{option.description}</span>}
+        <span id={id} className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium">{option.label}{badges}</span>
+        {option.description && <span id={id && `${id}-means`} className="text-xs text-muted-foreground">{option.description}</span>}
       </span>
     </Label>
   );

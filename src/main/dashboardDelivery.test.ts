@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { QuestionBody, QuestionItem } from "@shared/dashboard";
 import { NO_PROJECT, SESSION_CHECK_PAUSE, type PrStatus, type StoredEvent, type Thread, type ThreadEvent } from "@shared/types";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
-import { crash, holdNextTurn, makeBackend, makeProject, waitFor, type BackendTestOptions } from "../test/helpers";
+import { askBack, crash, holdNextTurn, makeBackend, makeProject, waitFor, type BackendTestOptions } from "../test/helpers";
 import type { NewItem } from "./dashboardStore";
 import { nimisMcp } from "./mcp";
 import { FakeCodexServer } from "./codex/fakeServer";
@@ -110,7 +110,6 @@ Only the lines after "> " and the choices they picked are the user's. Where thei
     const { id } = t.add(t.thread(threadId)!);
     t.answer(id);
     expect([t.item(id).answer!.delivery, t.statusOf(threadId), t.backend.pendingApprovals().length]).toEqual(["queued", "awaiting-approval", 1]);
-    expect(() => t.backend.dashboard.answerLater(t.backend.pendingApprovals()[0].id)).toThrow("Only a question");
     t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
     await t.settled(threadId);
     expect(t.told(threadId)).toHaveLength(1);
@@ -411,7 +410,7 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     expect(t.backend.dashboard.resend(t.item(items[1].id).answer!.id)).toMatchObject({ closed: { reason: "answered" }, answer: { delivery: "queued" } });
     // One asked back that wasn't sent still needs an answer.
     const asked = t.add(thread, { ...waiting, question: "Do hosts see it?" });
-    t.backend.dashboard.askBack({ id: asked.id, revision: 1, text: "Which hosts?" });
+    askBack(t.backend, asked.id, "Which hosts?");
     t.backend.removeQueuedMessage(t.item(asked.id).answer!.messageId!);
     expect(() => t.backend.dashboard.dismiss(asked.id)).toThrow("Answer this question");
     t.backend.dashboard.resend(t.item(items[1].id).answer!.id);
@@ -934,7 +933,7 @@ describe("something taken for an answer in chat", () => {
     expect(text).not.toContain("Hide it.");
     if (reason !== "unreviewed") return;
     // It never heard of a change, but did stop for that, so it's told.
-    expect(t.backend.dashboard.keep({ items: [{ id, revision: 1 }] })[0].item.answer).toMatchObject({ kind: "keep", delivery: "sent" });
+    expect(t.answer(id, "Keep it").item.answer).toMatchObject({ kind: "keep", delivery: "sent" });
     await t.settled(thread.id);
     const [told] = t.told(thread.id);
     expect(told.text).toContain("The user kept a choice you made for now.");
@@ -1009,7 +1008,7 @@ describe("a choice made for now", () => {
     const thread = await t.start();
     const [a, b] = [t.add(thread, decided), t.add(thread, { ...decided, question: "Which notes come first?" })];
     const send = vi.spyOn(t.runners[0], "send");
-    expect(t.backend.dashboard.keep({ items: [a, b] }).map((r) => [r.status, r.item.closed!.reason, r.item.answer!.delivery])).toEqual([["done", "kept", "quiet"], ["done", "kept", "quiet"]]);
+    expect([a, b].map((i) => t.answer(i.id, "Keep it")).map((r) => [r.status, r.item.closed!.reason, r.item.answer!.delivery])).toEqual([["done", "kept", "quiet"], ["done", "kept", "quiet"]]);
     expect(send).not.toHaveBeenCalled();
     t.backend.sendUserMessage(thread.id, "hello again");
     expect(send.mock.calls[0][0].preferences).toContain(`the user kept choices you made for now. Nothing to do: "${waiting.question}" → Keep it; "Which notes come first?" → Keep it`);
@@ -1017,7 +1016,6 @@ describe("a choice made for now", () => {
     expect([a, b].map((i) => t.item(i.id).answer!.delivery)).toEqual(["sent", "sent"]);
     t.backend.sendUserMessage(thread.id, "and again");
     expect(send.mock.calls[1][0].preferences ?? "").not.toContain("kept");
-    expect(() => t.backend.dashboard.keep({ items: [t.add(thread)] })).toThrow("Only a choice made for now");
   });
 
   it("is told right away that it's kept when a PR waited for it, or there's more to say", async () => {
@@ -1025,9 +1023,9 @@ describe("a choice made for now", () => {
     const thread = await t.start();
     const [ready, noted] = [t.add(thread, decided, { pr: "acme/harbor#1" }), t.add(thread, decided)];
     t.backend.dashboard.sawPr({ kind: "github-pr", ref: "acme/harbor#1", state: "open", pr: passing });
-    expect(t.backend.dashboard.keep({ items: [ready] })[0].item.answer!.delivery).toBe("sent");
+    expect(t.answer(ready.id, "Keep it").item.answer!.delivery).toBe("sent");
     await t.settled(thread.id);
-    expect(t.backend.dashboard.keep({ items: [{ ...noted, note: "good call" }] })[0].item.answer!.delivery).toBe("sent");
+    expect(t.answer(noted.id, "Keep it", "good call").item.answer!.delivery).toBe("sent");
     expect(t.told(thread.id).map((m) => m.text)).toEqual([expect.stringContaining("The user kept a choice you made for now."), expect.stringContaining("> good call")]);
   });
 
@@ -1071,7 +1069,7 @@ acme/harbor#1 is still open, so make the change on its branch.`);
     const t = await setup();
     const thread = await t.start();
     const { id } = t.add(thread, decided);
-    t.backend.dashboard.keep({ items: [{ id, revision: 1 }] });
+    t.answer(id, "Keep it");
     const send = vi.spyOn(t.runners[0], "send");
     t.backend.sendUserMessage(thread.id, "/review");
     expect(send.mock.calls[0][0].preferences ?? "").not.toContain("kept");
@@ -1108,7 +1106,7 @@ acme/harbor#1 is still open, so make the change on its branch.`);
     const [change, asked] = [t.add(thread, decided), t.add(thread)];
     vi.spyOn(t.runners[0], "send").mockImplementation(() => {});
     t.answer(change.id);
-    t.backend.dashboard.askBack({ id: asked.id, revision: 1, text: "Why?" });
+    askBack(t.backend, asked.id, "Why?");
     t.backend.dashboard.stopped(thread.id);
     expect([t.item(change.id).unconfirmed, t.item(asked.id).state]).toEqual([false, "asked-back"]);
     // Its turn is over, but an agent it started still works.
@@ -1148,7 +1146,7 @@ acme/harbor#1 is still open, so make the change on its branch.`);
     setTasks(new Map([["a", agent]]));
     const [change, asked] = [t.add(thread, decided), t.add(thread)];
     t.answer(change.id);
-    t.backend.dashboard.askBack({ id: asked.id, revision: 1, text: "Why?" });
+    askBack(t.backend, asked.id, "Why?");
     await t.settled(thread.id);
     expect([t.item(change.id).unconfirmed, t.item(asked.id).state]).toEqual([false, "asked-back"]);
     setTasks(null);
@@ -1192,16 +1190,17 @@ acme/harbor#1 is still open, so make the change on its branch.`);
     expect(t.item(id).state).toBe("closed");
   });
 
-  it("stays while it's on hold, however long", async () => {
+  it("stays if it was put on hold before that was removed, however long", async () => {
     const t = await setup();
     const thread = await t.start();
     const { id } = t.add(thread, decided);
-    t.backend.dashboard.hold(`item:${id}`, true);
+    t.store["db"].prepare("INSERT INTO dashboard_holds (target, at) VALUES (?, 1)").run(`item:${id}`);
     await t.backend.settleThread(thread.id);
     t.advance(30 * DAY);
     expect(t.backend.dashboard.snapshot().items.map((i) => i.id)).toEqual([id]);
-    t.backend.dashboard.hold(`item:${id}`, false);
-    expect(t.backend.dashboard.snapshot().items).toEqual([]);
+    // Once it's closed and brought back, it's like any other.
+    t.backend.dashboard["store"].dashboard.close(id, "dismissed", Date.now());
+    expect(t.store["db"].prepare("SELECT * FROM dashboard_holds").all()).toEqual([]);
   });
 
   it("says when its PR has merged", async () => {
@@ -1210,7 +1209,7 @@ acme/harbor#1 is still open, so make the change on its branch.`);
     const { id } = t.add(thread, decided, { pr: "acme/harbor#1" });
     t.backend.dashboard.sawPr({ kind: "github-pr", ref: "acme/harbor#1", state: "merged", pr: null });
     t.answer(id, null, "Ask each guest");
-    expect(t.told(thread.id)[0].text).toContain("They want: what they wrote below.\n> Ask each guest");
+    expect(t.told(thread.id)[0].text).toMatch(/replied in their own words to a choice you made for now\.[\s\S]*\n> Ask each guest\nIf they only ask something, change nothing and answer by calling ask_user with this itemId/);
     expect(t.told(thread.id)[0].text).toContain("acme/harbor#1 has merged, so make the change on a new branch and PR.");
   });
 
@@ -1236,7 +1235,7 @@ acme/harbor#1 is still open, so make the change on its branch.`);
     const [changing, asked] = [t.add(thread, decided), t.add(thread)];
     vi.spyOn(t.backend as unknown as { hasActiveTasks: () => boolean }, "hasActiveTasks").mockReturnValue(true);
     t.answer(changing.id);
-    t.backend.dashboard.askBack({ id: asked.id, revision: 1, text: "Why?" });
+    askBack(t.backend, asked.id, "Why?");
     await waitFor(() => t.item(changing.id).unconfirmed && t.item(asked.id).state === "open", "both back");
     // The user can put away a change nobody will confirm, and get it back as it was.
     t.backend.dashboard.dismiss(changing.id);
@@ -1296,7 +1295,7 @@ acme/harbor#1 is still open, so make the change on its branch.`);
     vi.spyOn(t.hooks().nimis, "call").mockResolvedValue({ content: [{ type: "text", text: "Refused" }], isError: true });
     const { id } = t.add(thread, decided, { pr: "acme/harbor#1" });
     t.backend.dashboard.sawPr({ kind: "github-pr", ref: "acme/harbor#1", state: "merged", pr: null });
-    t.backend.dashboard.askBack({ id, revision: 1, text: "Why?" });
+    askBack(t.backend, id, "Why?");
     await t.settled(thread.id);
     expect(t.item(id).state).toBe("open");
     for (let i = 0; i < 2; i++) {
@@ -1338,10 +1337,19 @@ describe("asking back", () => {
     const t = await setup();
     const thread = await t.start();
     const { id } = t.add(thread);
-    expect(() => t.backend.dashboard.askBack({ id, revision: 1, text: " " })).toThrow("Write what");
-    expect(t.backend.dashboard.askBack({ id, revision: 1, text: "How long are they kept?" }, "My phone").item).toMatchObject({ state: "asked-back", answer: { device: "My phone" } });
+    expect(askBack(t.backend, id, "How long are they kept?", "My phone").item).toMatchObject({ state: "asked-back", answer: { device: "My phone" } });
     await t.settled(thread.id);
     expect(t.told(thread.id)[0].text).toContain("The user asks something back before answering.");
+    expect(t.item(id)).toMatchObject({ state: "open", revision: 2, body: { reply: "For as long as the guest has an account." } });
+  });
+
+  it.each([["asked", waiting], ["made for now", decided]])("answers a question in the user's own words about one %s, and leaves it open", async (_, body) => {
+    const t = await setup();
+    const thread = await t.start();
+    const { id } = t.add(thread, body);
+    t.answer(id, null, "How long are they kept?");
+    await t.settled(thread.id);
+    expect(t.told(thread.id)[0].text).toMatch(/replied in their own words to .*If they (only )?ask something/s);
     expect(t.item(id)).toMatchObject({ state: "open", revision: 2, body: { reply: "For as long as the guest has an account." } });
   });
 
@@ -1349,7 +1357,7 @@ describe("asking back", () => {
     const t = await setup();
     const { thread } = await busy(t, false);
     const { id } = t.add(thread);
-    t.backend.dashboard.askBack({ id, revision: 1, text: "Why?" });
+    askBack(t.backend, id, "Why?");
     t.backend.updateQueuedMessage(t.backend.getQueue(thread.id).items[0].id, { text: "Why, though?", editor: "me" });
     expect(() => t.answer(id)).toThrow("in a message you edited");
     expect(t.item(id).state).toBe("asked-back");
@@ -1362,7 +1370,7 @@ describe("asking back", () => {
     await t.settled(lead.id);
     const { id } = t.add(worker);
     await t.backend.deleteThread(worker.id, false);
-    t.backend.dashboard.askBack({ id, revision: 1, text: "How long are they kept?" });
+    askBack(t.backend, id, "How long are they kept?");
     await t.settled(lead.id);
     expect(t.item(id)).toMatchObject({ state: "open", revision: 2, threadId: lead.id, body: { reply: "For as long as the guest has an account." } });
   });
@@ -1372,44 +1380,10 @@ describe("asking back", () => {
     const thread = await t.start();
     const { id } = t.add(thread);
     vi.spyOn(t.runners[0]["hooks"].nimis, "call").mockResolvedValue({ content: [{ type: "text", text: "Refused" }], isError: true });
-    t.backend.dashboard.askBack({ id, revision: 1, text: "How long?" });
+    askBack(t.backend, id, "How long?");
     await t.settled(thread.id);
     expect(t.item(id)).toMatchObject({ state: "open", revision: 1, answer: { kind: "ask-back" } });
   });
-});
-
-describe("answer later", () => {
-  it("moves a native question to the dashboard, and its thread carries on", async () => {
-    const t = await setup();
-    const { id: threadId } = await t.backend.createThread({ projectId: t.project.id, prompt: "question", workspace: "local" });
-    await waitFor(() => t.backend.pendingApprovals().length === 1, "the question");
-    const [request] = t.backend.pendingApprovals();
-    // A sub-agent couldn't wait for the answer.
-    request.agentId = "helper";
-    expect(() => t.backend.dashboard.answerLater(request.id)).toThrow("A sub-agent asks this");
-    delete (request as { agentId?: string }).agentId;
-    const items = t.backend.dashboard.answerLater(request.id) as QuestionItem[];
-    expect(items).toHaveLength(2);
-    expect(items[1]).toMatchObject({ toolUseId: request.toolUseId, threadId, body: { multiSelect: true, recommended: null, decided: null } });
-    expect(() => t.backend.dashboard.answerLater(request.id)).toThrow("already answered");
-    await waitFor(() => t.statusOf(threadId) === "idle", "the thread to carry on");
-    const { results } = t.backend.getEvents(threadId).find((e) => e.event.kind === "tool-results")!.event as Extract<ThreadEvent, { kind: "tool-results" }>;
-    expect(results[0].text).toContain(`The user will answer this later, from the dashboard. Recorded, not answered (items ${items[0].id}, ${items[1].id}).`);
-    expect(t.eventKinds(threadId)).not.toContain("denied");
-    const labels = items[1].body.options.slice(0, 2).map((o) => o.label);
-    t.answer(items[1].id, labels.join(", "));
-    await t.settled(threadId);
-    expect(t.told(threadId)[0].dashboardAnswers![0].answer).toBe(labels.join(", "));
-  });
-});
-
-it("marks a question put off as that rather than dismissed, for agents that are told in another way", async () => {
-  const t = await setup();
-  const thread = await t.start();
-  const input = { questions: [{ question: "Hide it?", header: "", options: [{ label: "Yes", description: "" }, { label: "No", description: "" }], multiSelect: false }] };
-  const decision = t.backend["requestApproval"](thread.id, "AskUserQuestion", input, "ask", undefined, new AbortController().signal);
-  t.backend.dashboard.answerLater(t.backend.pendingApprovals()[0].id);
-  expect(await decision).toMatchObject({ allow: false, later: true });
 });
 
 describe("a thread with a question open", () => {
@@ -1506,11 +1480,8 @@ describe("a thread with a question open", () => {
     await expect(t.backend.settleWhenTurnEnds(worker.id)).rejects.toThrow(held);
     await expect(t.backend.settleThread(worker.id, lead.id)).rejects.toThrow(held);
     expect(t.backend["workerReviewHost"]().pendingWork(t.thread(worker.id)!)).toBe(true);
-    // Nor while the user puts it off, or waits for a reply.
+    // Nor while the user waits for a reply.
     const waits = () => t.backend["workerReviewHost"]().pendingWork(t.thread(worker.id)!);
-    t.backend.dashboard.hold(`item:${id}`, true);
-    expect(waits()).toBe(true);
-    t.backend.dashboard.hold(`item:${id}`, false);
     t.store["db"].prepare("UPDATE dashboard_items SET state = 'asked-back' WHERE id = ?").run(id);
     expect(waits()).toBe(true);
     t.store.dashboard.returnToUser(id);

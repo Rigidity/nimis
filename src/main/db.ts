@@ -1436,6 +1436,8 @@ export interface QueuedOrigin {
    * holdInterrupted), or its latest report, for a watch note. Kept through edits.
    */
   sentAt?: number;
+  /** When the user last changed its text. */
+  editedAt?: number;
 }
 
 /** A queued message as stored, without what the backend tracks in memory. */
@@ -2505,7 +2507,7 @@ export class Store {
         const { seq, event } = storedEvent(id, row);
         return event.kind === "user" ? [{ ...event, seq, report: !!event.watchUpdates?.length,
           origin: { ...(event.plainNames && { plainNames: event.plainNames }), ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: true as const }),
-            ...(event.dashboardAnswers && { dashboard: event.dashboardAnswers }) } }] : [];
+            ...(event.dashboardAnswers && { dashboard: event.dashboardAnswers }), ...(event.editedAt && { editedAt: event.editedAt }) } }] : [];
       });
       const restored = this.requeue(id, sent);
       this.db.prepare(`UPDATE threads SET provider = switched_from ->> '$.provider', model = COALESCE(?1, switched_from ->> '$.model'),
@@ -2884,6 +2886,11 @@ export class Store {
   /** Stops `watcherId` watching `watchedId`; whether it did. */
   removeWatch(watcherId: string, watchedId: string): boolean {
     return this.db.prepare("DELETE FROM thread_watches WHERE watcher_id = ? AND watched_id = ?").run(watcherId, watchedId).changes > 0;
+  }
+
+  /** Threads that hear when this one finishes. */
+  coordinatorsOf(id: string): string[] {
+    return this.watchersOf(id, true).filter(w => w.events.includes("finished") && !this.isLocalOnly(w.threadId)).map(w => w.threadId);
   }
 
   /** The threads watching `watchedId`, oldest watch first, with what each watches for. */
@@ -3468,7 +3475,7 @@ export class Store {
       // Only inputs typed by the user and still waiting in memory can carry
       // command authority. An uncertain transcript or a direct edit cannot.
       const restored = this.requeue(threadId, messages.map(m => ({ ...m, fromUser: m.unsentUser, directEdit: m.direct && !m.unsentUser,
-        origin: m.direct ? { plainNames: m.origin?.plainNames, dashboard: m.origin?.dashboard } : m.origin })));
+        origin: m.direct ? { plainNames: m.origin?.plainNames, dashboard: m.origin?.dashboard, editedAt: m.origin?.editedAt } : m.origin })));
       const restoredSeqs = restored.map(m => m.seq);
       const event = this.appendEvent(threadId, { kind: "error", text, closes, restoredSeqs, cutOff: true });
       this.db.exec("COMMIT");
@@ -3698,6 +3705,16 @@ export class Store {
     if (!row) return undefined;
     const event = JSON.parse(row.json as string) as Extract<ThreadEvent, { kind: "user" }>;
     return { seq: row.seq as number, sentAt: eventSentAt({ at: row.at as number, event }), text: event.text, ...(event.plainNames && { plainNames: event.plainNames }), fromUser: event.fromUser === true, directEdit: event.directEdit, welcome: event.welcome === true, note: !!event.fromNimis && !event.watchUpdates, ...(event.dashboardAnswers && { dashboardAnswers: event.dashboardAnswers }) };
+  }
+
+  /**
+   * What the thread was sent, or the user edited in its queue, after `sentAt`, or its questions were answered or its tool calls denied with, without what went
+   * back to its queue. A message with dashboard answers can hold later ones than when it was first queued, so it's always included.
+   */
+  userMessagesSince(threadId: string, sentAt: number): { sentAt: number; event: Extract<ThreadEvent, { kind: "user" | "user-answer" | "denied" }> }[] {
+    return this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND at > ? AND json_extract(json, '$.kind') IN ('user', 'user-answer', 'denied')${this.notUndone(threadId)} ORDER BY seq`)
+      .all(threadId, sentAt).map((r) => storedEvent(threadId, r as Row)).map((e) => ({ sentAt: (e.event.kind === "user" && e.event.editedAt) || eventSentAt(e), event: e.event }))
+      .flatMap(({ sentAt: at, event }) => (event.kind === "user-answer" || event.kind === "denied" || (event.kind === "user" && !event.requeued && (at > sentAt || event.dashboardAnswers)) ? [{ sentAt: at, event }] : []));
   }
 
   /** Soonest next run first; paused and finished ones (no next run) last, newest first. */

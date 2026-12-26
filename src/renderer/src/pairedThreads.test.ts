@@ -165,7 +165,7 @@ it("shows each of the thread's approvals and disables them together", () => {
   const render = (disabled: boolean) =>
     renderToStaticMarkup(createElement(PairedActions, { current: thread, view: { ...pair.view, approvals }, disabled }));
   for (const content of [render(false), render(true)]) {
-    for (const text of ["echo hello", "Allow", "Deny", "Which library?", "Day.js", "Submit", "Dismiss"])
+    for (const text of ["echo hello", "Allow", "Deny", "Which library?", "Day.js", "Pick an answer, or say anything…"])
       expect(content).toContain(text);
     expect(content).not.toContain("unrelated");
   }
@@ -221,7 +221,7 @@ it("shows the backend's full approval input beside Allow, including subagent and
     "echo hello",
     "Check the workspace",
     "Database upgrade",
-    "dangerouslyDisableSandbox",
+    "Dangerously disable sandbox</dt><dd class=\"min-w-0 whitespace-pre-wrap wrap-anywhere\">Yes",
     "Sub-agent",
     "Allow",
     "Deny",
@@ -768,4 +768,15 @@ it("keeps the paired lead attribution when steering quotes a sender note", () =>
   expect(html).toContain(quote);
   expect(html).toContain("paired desktop lead");
   expect(html).not.toContain(PEER_PREFIX);
+});
+
+it("doesn't repeat under a dashboard line who asks, unless it's another agent", () => {
+  const request = { id: "r", threadId: "t", toolUseId: "u", toolName: "Bash", input: { command: "ls" } } as ApprovalRequest;
+  const question = { ...request, toolName: "AskUserQuestion", input: { questions: [{ question: "Which?", options: [{ label: "A" }] }] } };
+  const show = (one: ApprovalRequest) => renderToStaticMarkup(createElement(PendingApproval, { request: one, who: "Claude", listed: true }));
+  for (const [one, label] of [[request, "wants to use"], [question, "has a question"]] as const) {
+    expect(show(one)).not.toContain(label);
+    expect(show({ ...one, agentId: "sub" })).toContain(`Sub-agent ${label}`);
+  }
+  expect(show(request)).toContain("Allow");
 });

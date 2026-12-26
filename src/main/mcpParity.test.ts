@@ -1520,13 +1520,13 @@ for (const path of ["server", "direct"] as const) {
     const idea = { project, title: "Cache the index", why: "it's read twice", prompt: "Cache it." };
     await invoke("suggest_work", { ...idea, project: "missing" }, /No project is/);
     const suggested = JSON.parse(await invoke("suggest_work", idea));
-    const shared = JSON.parse(await invoke("share_outcome", { title: "Compared exports", text: "CSV." }));
+    const shared = JSON.parse(await invoke("share_outcome", { title: "Compared exports", text: "CSV.", choices: ["Add CSV export"] }));
     expect(backend.dashboard.snapshot().items.map(({ id, threadId }) => [id, threadId])).toEqual([[itemId, self], [suggested.itemId, self], [shared.itemId, self]]);
     for (const { id } of backend.dashboard.snapshot().items) backend.dashboard.dismiss(id);
     t.store.updateThread(self, { permissionMode: "plan" });
     await invoke("mark_ready", note, /plan mode/);
     await invoke("suggest_work", { ...idea, title: "Another" }, /plan mode/);
-    await invoke("share_outcome", { title: "Another", text: "CSV." }, /plan mode/);
+    await invoke("share_outcome", { title: "Another", text: "CSV.", choices: ["Add CSV export"] }, /plan mode/);
     t.store.updateThread(self, { permissionMode: "auto" });
     await backend.removeLink(self, t.store.findLink(self, "acme/app#7")!.id);
 
@@ -1541,6 +1541,17 @@ for (const path of ["server", "direct"] as const) {
     await invoke("remove_queued", { threadId, ...foreign }, /own untouched/);
     expect(t.store.getQueued(foreign.messageId)?.text).toBe("foreign");
     await invoke("resume_queue", { threadId, revision: foreign.revision }, /paused queue/);
+    // Neither role can replace what the user wrote on the dashboard.
+    const result = backend.notes.shareOutcome(threadId, { title: "Result", text: "Done.", choices: ["Add CSV"] });
+    expect(backend.dashboardReply(threadId, { target: { outcome: result.id, revision: result.revision }, text: "Dashboard reply" })).toBe("queued");
+    const messageId = backend.getQueue(threadId).items.at(-1)!.id;
+    const replyRevision = backend["queueRevisions"].get(threadId)!;
+    await invoke("edit_queued", { threadId, messageId, revision: replyRevision, text: "replacement" }, /own untouched/);
+    // Nor by saying the user asked, as such a message can authorize a merge.
+    const byUser = { threadId, messageId, revision: replyRevision, userRequested: true };
+    await invoke("edit_queued", { ...byUser, text: "Ship it" }, /only they can change it/);
+    expect(t.store.getQueued(messageId)?.text).toContain("Dashboard reply");
+    backend.removeQueuedMessage(messageId);
     await invoke("stop_task", { threadId, taskId: "a", toolUseId: "b", confirm: true }, /only your own thread's.*interrupt_thread/);
 
     const stop = vi.spyOn(t.agents.get(self)!, "stopTask").mockResolvedValue();

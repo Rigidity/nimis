@@ -67,9 +67,7 @@ export type AgentEvent =
   | { type: "compacting"; active: boolean };
 
 /** A tool call's approval: allowed (with its input, which answering a question adds to) or denied, with why. */
-export type ApprovalDecision = { allow: true; input: Record<string, unknown> } | { allow: false; message: string; userReason?: string; bypassDenied?: true;
-  /** A question the user will answer on the dashboard. `message` says so, and the agent carries on. */
-  later?: true };
+export type ApprovalDecision = { allow: true; input: Record<string, unknown> } | { allow: false; message: string; userReason?: string; bypassDenied?: true };
 
 /** In bypass, the safety setting also covers sandbox exceptions. */
 export type SafetyCheck = "check" | "wide-removal" | "sandbox";
@@ -297,10 +295,12 @@ The user reads your replies in the Nimis app, on a computer or a paired phone, n
 - Tool calls and their output are usually collapsed, so put what the user needs to see in your reply.`;
 
 /** Every session's way to add to the user's dashboard. The tools say the rest. */
-export const DASHBOARD_NOTES = "The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. When a PR is ready for them, put it there with mark_ready, and update that if it changes. If you come across other work worth their time, use suggest_work.";
+export const DASHBOARD_NOTES = "The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. Only add items the user can act on from the dashboard. Use share_outcome with concrete next steps, and keep results without one in chat. When a PR is ready for them, put it there with mark_ready, and update that if it changes. If you come across other work worth their time, use suggest_work.\nDon't end your turn with assigned work left and nobody on it. Finish it, or ask for what you need. Stop early only to wait for something that will wake you, such as an answer, a background task or a thread you watch, and say what you're waiting for.";
+/** Not for an assistant, whose replies aren't on the dashboard. */
+export const REPORT_NOTES = "Finished work is read on the dashboard from your last message. Unless they asked for detail, keep it short: what came of it, and what they need to know or do.";
 /** How an assistant uses the dashboard. Its replies aren't listed there, since they're conversation. */
 export const ASSISTANT_DASHBOARD = `The user looks at the dashboard more than this chat. It already lists stopped threads, PRs marked ready, work in progress and merges, so add only what Nimis can't know, and don't repeat in chat what it shows. A turn with nothing to say can end quietly.
-Your replies aren't on the dashboard. When a result is too long for a short reply, put it there with share_outcome and sum it up here.
+Your replies aren't on the dashboard. When a result needs action, use share_outcome with the next steps they can choose and sum it up here. Otherwise leave it here.
 If the user answers a worker's dashboard question in this chat, close it with close_item, quoting whole sentences of theirs. If they'd already answered before the worker asked, send the worker their words instead. Never make up an answer for them.`;
 
 /**
@@ -309,7 +309,7 @@ If the user answers a worker's dashboard question in this chat, close it with cl
  * (see forkPrompt).
  */
 export function sessionPrompt(thread: Pick<SessionThread, "cwd" | "branch" | "forkedFrom" | "assistant" | "assistantInstructions" | "questionStep">): string {
-  const parts = [questionGuidance(thread.questionStep ?? "ask", thread.assistant), INTERFACE_NOTES, DASHBOARD_NOTES, ...(thread.assistant ? [thread.assistantInstructions ?? ASSISTANT_INSTRUCTIONS, ASSISTANT_DASHBOARD] : []), ...(thread.forkedFrom ? [forkPrompt(thread, thread.forkedFrom)] : [])];
+  const parts = [questionGuidance(thread.questionStep ?? "ask", thread.assistant), INTERFACE_NOTES, DASHBOARD_NOTES, ...(thread.assistant ? [thread.assistantInstructions ?? ASSISTANT_INSTRUCTIONS, ASSISTANT_DASHBOARD] : [REPORT_NOTES]), ...(thread.forkedFrom ? [forkPrompt(thread, thread.forkedFrom)] : [])];
   return parts.filter(Boolean).join("\n\n");
 }
 

@@ -1,7 +1,7 @@
 import { nanoid } from "nanoid";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { toast } from "sonner";
-import { type DashboardItem, type DashboardResult, type DashboardSnapshot, holdTarget, isQuestion, type QuestionItem } from "@shared/dashboard";
+import { type DashboardItem, type DashboardResult, type DashboardSnapshot, isQuestion, type QuestionItem } from "@shared/dashboard";
 import { answerTitle, beingChanged, type CardItem, closedUnanswered, dropSent, isBeingChanged, type Started, startedBefore, toCard, type Viewer } from "./cardAnswer";
 import { outcomes, suggestions } from "./dashboard/notes";
 import { drafts, itemDraftKey } from "./drafts";
@@ -124,7 +124,6 @@ export interface DashboardCards {
   decided: CardItem[];
   /** Asked back, being changed or not sent yet, with nothing for the user to do. */
   withAgent: CardItem[];
-  held: CardItem[];
   /** Newest first. */
   closed: CardItem[];
 }
@@ -149,7 +148,7 @@ export function dashboardCards({ items, closed }: Pick<DashboardSnapshot, "items
   const asked = items.filter(isQuestion);
   const answered = closed.filter(isQuestion);
   const cards = (some: QuestionItem[]) => some.map((item) => toCard(item, me));
-  const listed = cards([...asked.filter((i) => !i.held), ...answered.filter(stillListed)].sort((a, b) => a.createdAt - b.createdAt));
+  const listed = cards([...asked, ...answered.filter(stillListed)].sort((a, b) => a.createdAt - b.createdAt));
   const withAgent = (card: CardItem) => {
     const { state } = card;
     return "answer" in state && state.answer.delivery !== "unsent" && !overtaken(card, me, started)
@@ -160,7 +159,6 @@ export function dashboardCards({ items, closed }: Pick<DashboardSnapshot, "items
     waiting: listed.filter((c) => !withAgent(c) && !decided(c)),
     decided: listed.filter(decided).sort((a, b) => STAGES.indexOf(a.stage ?? "cheap") - STAGES.indexOf(b.stage ?? "cheap") || b.createdAt - a.createdAt),
     withAgent: listed.filter(withAgent),
-    held: cards(asked.filter((i) => i.held)),
     closed: cards(answered.filter((i) => !stillListed(i))),
   };
 }
@@ -187,7 +185,7 @@ export function leftInPlace(cards: DashboardCards, before: DashboardCards | null
 
 /** Whether nothing saved is still open and listed on the page without a thread. Not before that's known. */
 export const nothingOpen = ({ cards, snapshot }: Pick<SavedCards, "cards" | "snapshot">): boolean =>
-  !!cards && !!snapshot && ![cards.waiting, cards.decided, cards.withAgent, cards.held, outcomes(snapshot.items), suggestions(snapshot.items)].some((part) => part.length);
+  !!cards && !!snapshot && ![cards.waiting, cards.decided, cards.withAgent, outcomes(snapshot.items), suggestions(snapshot.items)].some((part) => part.length);
 
 /** How many of these need the user, for the count on the dashboard's button. */
 export const cardsNeeded = ({ waiting, decided }: Pick<DashboardCards, "waiting" | "decided">) => waiting.length + decided.filter((c) => c.stage === "soon").length;
@@ -206,13 +204,9 @@ export function useDashboardItems(): SavedCards {
     if (!snapshot) return null;
     const me = viewer();
     const next = dashboardCards(snapshot, me, startedBefore);
-    // Brought back, here or on another device.
-    for (const { id } of last.current?.held ?? []) if (!next.held.some((card) => card.id === id)) heldHere.delete(id);
     return (last.current = leftInPlace(next, last.current, (card, part) => isBeingChanged(card)
       // A choice goes to Waiting once it isn't open, unless the user was busy with it.
-      || (part === "decided" && overtaken(card, me, startedBefore))
-      // Put on hold on another device while the user was writing.
-      || (card.state.is === "held" && !heldHere.has(card.id) && !!drafts.get(itemDraftKey(card.id)))));
+      || (part === "decided" && overtaken(card, me, startedBefore))));
   }, [snapshot, drafted, changing]);
   useLayoutEffect(() => {
     if (snapshot) dropSent([...snapshot.items, ...snapshot.closed].filter(isQuestion));
@@ -239,43 +233,25 @@ export function useDraftsOf(keys: readonly string[], store = drafts): string {
   return useSyncExternalStore(subscribe, started, started);
 }
 
-/** Shows what each call came to, and says when something else happened first. Returns whether all were done. */
-function settled(results: DashboardResult[], quiet = false): boolean {
-  dashboardItems.apply(...results.map((r) => r.item));
-  const missed = results.filter((r) => r.status !== "done");
-  if (!missed.length) return true;
-  if (quiet && missed.every((r) => r.status === "reworded")) return false;
-  const [{ status, item }] = missed;
+/** Shows what an answer came to, and says when something else happened first. Returns whether it was sent. */
+function settled({ status, item }: DashboardResult): boolean {
+  dashboardItems.apply(item);
+  if (status === "done") return true;
+  // The open card shows the new wording itself.
+  if (status === "reworded") return false;
   const card = isQuestion(item) ? toCard(item, viewer()) : null;
   const answer = card && "answer" in card.state ? card.state.answer : null;
-  toast.info(missed.length > 1 ? `${missed.length} questions changed before this was sent. Check them again.`
-    : status === "reworded" ? "The agent changed this question. Read the new version first."
-      : status === "answered" && answer ? `Already answered${answer.elsewhere ? ` on ${answer.elsewhere}` : ""}: ${answerTitle(answer)}`
-        : card?.state.is === "in-chat" ? "You already answered this in the chat."
-          : "The agent no longer needs an answer to this.");
+  toast.info(status === "answered" && answer ? `Already answered${answer.elsewhere ? ` on ${answer.elsewhere}` : ""}: ${answerTitle(answer)}`
+    : card?.state.is === "in-chat" ? "You already answered this in the chat."
+      : "The agent no longer needs an answer to this.");
   return false;
 }
-
-/** What was put on hold from this page, whose cards go there at once. */
-const heldHere = new Set<string>();
 
 /** The controls of every card, wherever it's shown. `openThread` is left out in the thread itself. */
 export function cardActions(openThread?: (threadId: string) => void): CardActions {
   const { client } = viewer();
   return {
-    // The open card shows the new wording itself.
-    answer: async ({ id, revision }, answer, replaces) => settled([await window.nimis.answerDashboardItem({ id, revision, ...answer, ...(replaces && { replaces }), client })], true),
-    askBack: async ({ id, revision }, text) => settled([await window.nimis.askBackDashboardItem({ id, revision, text, client })], true),
-    keep: async (items) => settled(await window.nimis.keepDashboardItems({ items: items.map(({ id, revision }) => ({ id, revision })), client })),
-    hold: async ({ id }, held) => {
-      if (held) heldHere.add(id);
-      try {
-        await window.nimis.holdOnDashboard(holdTarget.item(id), held);
-      } catch (error) {
-        heldHere.delete(id);
-        throw error;
-      }
-    },
+    answer: async ({ id, revision }, answer, replaces) => settled(await window.nimis.answerDashboardItem({ id, revision, ...answer, ...(replaces && { replaces }), client })),
     resend: async ({ state }) => {
       if ("answer" in state) dashboardItems.apply(await window.nimis.resendDashboardAnswer(state.answer.id));
     },

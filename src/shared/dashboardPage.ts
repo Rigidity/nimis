@@ -25,4 +25,14 @@ export interface LatestReply {
   error?: string;
   /** Questions Codex asked along with it, without waiting for an answer. */
   optional?: { title: string; options?: string[] | null }[];
+  /** What it answers, as quoted to its agent, if the user wrote that on the dashboard. */
+  about?: string;
+}
+
+/** What the user saw before sending a follow-up. Reading a report leaves updatedAt alone. */
+export function followUpVersion(thread: import("./types").Thread): string {
+  return JSON.stringify([thread.id, thread.updatedAt, thread.status, thread.activityAt, thread.settledAt, thread.snoozedUntil,
+    thread.provider, thread.model, thread.effort, thread.permissionMode,
+    thread.links.filter(l => l.kind === "github-pr" && l.role === "implementing")
+      .map(l => [l.id, l.ref, l.state, l.pr?.head, l.pr?.checks, l.pr?.review, l.pr?.unresolved, l.pr?.conflicts, l.conflictGivenUp])]);
 }

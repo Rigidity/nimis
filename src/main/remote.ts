@@ -108,15 +108,16 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   getAssistantTracking: "id",
   // Ids here are items' or PRs, never threads'.
   getDashboard: true,
+  // Only for an ordinary thread on this computer (see DashboardReviews.thread).
+  dashboardDescription: true,
+  readyConflicts: true,
   answerDashboardItem: true,
-  keepDashboardItems: true,
-  askBackDashboardItem: true,
   resendDashboardAnswer: true,
-  holdOnDashboard: true,
   dismissDashboardItem: true,
   reopenDashboardItem: true,
   startDashboardItem: true,
-  answerQuestionLater: true,
+  // DashboardReviews checks the other threads of a stack.
+  dashboardReply: "id",
   setQuestionMode: "id",
   getAssistantPresetUpdate: "id",
   keepAssistantInstructions: "id",
@@ -282,9 +283,6 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   prepareReadAloud: true,
   readAloud: true,
 };
-
-/** The calls that save which device answered. */
-const DASHBOARD_ANSWERS = new Set<string>(["answerDashboardItem", "keepDashboardItems", "askBackDashboardItem"] satisfies ApiCall[]);
 
 /** The calls that answer with remote access's state. */
 const REMOTE_ACCESS_CALLS = new Set<string>(["getRemoteAccess", "updateRemoteAccess", "startRemotePairing", "revokeRemoteDevice", "revokeVoiceToken", "revokeGlassesToken"] satisfies ApiCall[]);
@@ -799,7 +797,8 @@ export class RemoteAccess {
       // Which device is asking comes from its cookie, never from the page.
       if (call[1] === "themeState") return serveCall(req, res, async () => fn(device.id), MAX_CALL_BODY);
       if (call[1] === "chooseTheme") return serveCall(req, res, async (choice, where) => fn(choice, where, device.id), MAX_CALL_BODY);
-      if (DASHBOARD_ANSWERS.has(call[1])) return serveCall(req, res, async (input) => fn(input, device.name), MAX_CALL_BODY);
+      // Which device answered is saved with the answer.
+      if (call[1] === "answerDashboardItem") return serveCall(req, res, async (input) => fn(input, device.name), MAX_CALL_BODY);
       if (call[1] === "setThemeImage") return serveCall(req, res, async (choice, data) => fn(choice, data, device.id), MAX_CALL_BODY);
       // A paired phone keeps the original decision flow. Only the desktop
       // window can grant or use full thread sharing with another Mac, or
@@ -848,7 +847,7 @@ export class RemoteAccess {
             throw new Error("Project cannot be removed.");
           }
         }
-        if (name === "resolveApproval" || name === "answerQuestion" || name === "answerQuestionLater") {
+        if (name === "resolveApproval" || name === "answerQuestion") {
           if (typeof first !== "string" || hidden(this.options.approvalThread(first))) throw new Error("Unavailable.");
         }
         return fn(...args);
