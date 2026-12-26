@@ -404,6 +404,7 @@ const START_OVER = " Delete the thread and start a new one.";
 
 /** Why a thread's queue stopped sending by itself (see ThreadQueue.paused). */
 const QUEUE_PAUSED = {
+  uncleared: "Check that the earlier session stopped before resuming the queue.",
   disabled: "Resuming interrupted threads is off.",
   repeated: "The resumed turn was interrupted again.",
   stopped: "The turn was stopped.",
@@ -1423,6 +1424,8 @@ export class Backend {
     for (const id of new Set([...this.startupQueues, ...this.watchDelivery.held.map(r => r.watcher)])) {
       const thread = store.getThread(id);
       if (!thread) continue;
+      // A watch report can wake before we know whether the previous session stopped.
+      if (this.processes.awaitingSweep(id)) this.startupQueues.add(id);
       this.queueRevisions.set(id, randomUUID());
       let reason = pauses?.reasons[id];
       // An older version run since can have kept a pause that lifts, whatever stopped the thread there.
@@ -1820,6 +1823,9 @@ export class Backend {
     const { crashed: leftSessions, stopped, uncleared } = await this.leftovers;
     this.stillRunning = stopped;
     if (this.quitting) return;
+    // Even a previously paused queue needs a safety hold. Its agent must
+    // not resume it while an earlier session may still work in the folder.
+    for (const id of uncleared) if (this.queueWaiting(id)) this.pauseQueue(id, QUEUE_PAUSED.uncleared);
     // Paused queues aren't waiting for their turn: Resume can release them at any time.
     for (const id of this.queuePaused.keys()) this.startupQueues.delete(id);
     const crashed = leftSessions && !this.quitBefore;
@@ -1830,10 +1836,6 @@ export class Backend {
     }
     // Its earlier session may still be working: resuming would put a second one in the thread.
     for (const threadId of uncleared) {
-      // Stop can leave only the queue to pick up, with no turn to resume.
-      if (this.startupQueues.delete(threadId)) {
-        this.pauseQueue(threadId, "Check that the earlier session stopped before resuming the queue.");
-      }
       if (!this.resumes.has(threadId)) continue;
       this.abandonResume(threadId, `${this.quitNote(threadId)} ${UNCLEARED_NOTE}`, false);
     }
@@ -6357,7 +6359,7 @@ export class Backend {
   /** Stops a thread's queue sending by itself, if anything is queued, saying why. */
   private pauseQueue(threadId: string, reason: string, fromThread?: string): void {
     // The first reason stands (a Stop, say, is why a session ending after it left the queue paused),
-    // unless it was a failure, which a successful turn would lift.
+    // unless it was a failure that lifts, or its agent must yield to a startup safety hold.
     // Hold even an empty queue while Stop and pause is landing. Messages may arrive
     // before the provider acknowledges the stop, including just before a restart.
     if (reason === QUEUE_PAUSED.stopped) this.markStopping(threadId, fromThread);
@@ -6365,7 +6367,9 @@ export class Backend {
     // Only the original interrupt can grant control. A subsequent Stop or system pause
     // revokes it even though the first reason remains visible.
     const current = this.queuePaused.get(threadId);
-    if (!current || lifts(current)) this.queuePaused.set(threadId, reason);
+    if (!current || lifts(current) || (reason === QUEUE_PAUSED.uncleared && this.queuePausedBy.has(threadId))) {
+      this.queuePaused.set(threadId, reason);
+    }
     if (!current && fromThread && !this.pendingStops.get(threadId)?.manual) this.queuePausedBy.set(threadId, fromThread);
     else if (this.queuePausedBy.get(threadId) !== fromThread) this.queuePausedBy.delete(threadId);
     this.saveQueuePauses();
@@ -6380,7 +6384,7 @@ export class Backend {
 
   /** Neither kind of Stop should let a restart pick up the interrupted turn. */
   private markStopping(threadId: string, fromThread?: string): boolean {
-    if (!this.inTurn(threadId) || this.onlyAwaitingOwnTurn(threadId)) return false;
+    if ((!this.inTurn(threadId) && !this.hasPendingApproval(threadId)) || this.onlyAwaitingOwnTurn(threadId)) return false;
     const stop = this.pendingStops.get(threadId) ?? {};
     if (!fromThread) stop.manual = true;
     this.pendingStops.set(threadId, stop);
@@ -7124,7 +7128,7 @@ export class Backend {
     const status = this.hasPendingApproval(threadId) ? "awaiting-approval" : stillBusy ? "running" : error ? "error" : "idle";
     if (!stillBusy) this.endAutoResume(threadId);
     this.update(threadId, { status, error, activityAt: Date.now(), ...(end.sessionCostUsd !== null ? { costUsd: end.sessionCostUsd } : {}) });
-    if (!stillBusy && !deferInterrupt) this.endPendingStop(threadId);
+    if (!stillBusy && !deferInterrupt && status !== "awaiting-approval") this.endPendingStop(threadId);
   }
 
   /**
@@ -7630,7 +7634,7 @@ export class Backend {
     // Concurrent Stop and Stop and pause share a provider request. A rejection
     // only unwinds this turn, even if the next turn has already begun.
     if (stop.request) return stop.request;
-    this.interrupted.add(threadId);
+    if (this.inTurn(threadId)) this.interrupted.add(threadId);
     try {
       stop.request = runner.interrupt();
       await stop.request;
@@ -8981,7 +8985,11 @@ export class Backend {
       ledElsewhere: (id) => this.ledElsewhere(id),
       inTurn: (id) => this.inTurn(id),
       hasSession: (id) => !this.quitting && this.runners.has(id),
-      update: (id, patch) => this.update(id, patch),
+      update: (id, patch) => {
+        this.update(id, patch);
+        // Cancelling the last background approval has no turn result.
+        if (patch.status === "idle" || patch.status === "error") this.endPendingStop(id);
+      },
       appendEvent: (id, event) => void this.appendEvent(id, event),
       emit: (event) => this.emit(event),
       attention: () => this.attention,
@@ -9850,7 +9858,7 @@ export class Backend {
       queuePaused: (id) => this.queuePaused.has(id),
       clearEmptyPause: (id) => { if (this.clearEmptyPause(id)) this.emitQueue(id); },
       sending: (id) => this.forcing.get(id)?.id,
-      resuming: (id) => this.resumes.has(id),
+      resuming: (id) => this.resumes.has(id) || this.startupQueues.has(id),
       emitQueue: (id) => this.emitQueue(id),
       forgetQueuedItem: (item) => this.forgetQueuedItem(item),
       queuedAsNews: (messageId) => this.queueAuthors.get(messageId) === WATCH_AUTHOR,

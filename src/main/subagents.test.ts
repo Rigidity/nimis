@@ -114,6 +114,32 @@ describe("sub-agents", () => {
     expect(buildItems(t.backend.getEvents(thread.id)).filter((i) => i.kind === "result").map((i) => i.kind === "result" && i.label)).toEqual(["Done", "Failed (error during execution)"]);
   });
 
+  it.each([true, false])("honors a concurrent send while cancelling a background approval (pause %s)", async pauseQueue => {
+    const t = await project();
+    const { id } = await start(t, "run an agent", "auto");
+    await waitFor(() => t.backend.pendingApprovals().length === 1 && t.results(id).length === 1, "background approval");
+    const runner = t.runners[0];
+    const interrupt = runner.interrupt.bind(runner);
+    let release!: () => void;
+    runner.interrupt = async () => {
+      await new Promise<void>(resolve => { release = resolve; });
+      await interrupt();
+    };
+    const stop = t.backend.interruptThread(id, { pauseQueue });
+    t.backend.sendMessage(id, "this one will fail");
+    release();
+    await stop;
+    await waitFor(() => !t.backend.pendingApprovals().length, "approval cleared");
+    if (pauseQueue) {
+      expect(t.backend.getQueue(id)).toMatchObject({ paused: expect.any(String), items: [{ text: "this one will fail" }] });
+      t.backend.resumeQueue(id);
+    }
+    await waitFor(() => t.results(id).length === 2, "next turn");
+    expect(t.statusOf(id)).toBe("error");
+    expect(t.eventKinds(id)).not.toContain("interrupted");
+    expect(t.queued(id)).toEqual([]);
+  });
+
   it("Send now while only a background agent's approval is open sends the message, and leaves no mark on its turn", async () => {
     const t = await project();
     const { id } = await start(t, "run an agent", "auto");
