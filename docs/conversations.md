@@ -103,9 +103,11 @@ They work on a paired phone too. A linked computer's thread has side chats only 
 
 ## What a thread is waiting on
 
-While an agent waits for a command or another tool for more than a couple of seconds, the end of the chat names it and says how long it has been running, on the computer it runs on, a linked one or a phone. Messages steered in meanwhile show right away, but the agent only reads them once that finishes, and the chat says so.
+While an agent runs a command or another tool for more than a couple of seconds, the end of the chat names it and says how long it has been running, on the computer it runs on, a linked one or a phone. If replies hide the agent's progress messages, its latest one shows there instead.
 
-**Stop** ends the wait, and discards steered messages the agent hasn't read, so send them again if they still matter. **Send now** on a queued message stops the turn too, but keeps them.
+Messages steered in meanwhile appear right away, but Claude only reads them once that finishes, and the chat says so. Codex can stop waiting for a long command, so for Codex the chat doesn't say when it will read them.
+
+**Stop** ends the turn, and discards steered messages the agent hasn't read, so send them again if they still matter. **Send now** on a queued message stops the turn too, but keeps them.
 
 ## When a queue pauses
 

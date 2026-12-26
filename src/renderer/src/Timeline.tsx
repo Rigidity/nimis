@@ -5,7 +5,7 @@ import { AlertCircle, ArrowRightLeft, Bot, ChevronRight, CircleStop, Clock, File
 import { type ComponentProps, memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { withoutMentions } from "@shared/mentions";
-import { modelLabel, providerLabel } from "@shared/providers";
+import { agentName, modelLabel, providerLabel } from "@shared/providers";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, SESSION_OUTLIVED_QUIT, type Settings, type StoredEvent, type TurnChanges } from "@shared/types";
 import { isUndone, undoneIn } from "@shared/rollback";
 import { TurnLink } from "./turnChanges";
@@ -623,6 +623,15 @@ export const Timeline = memo(function Timeline({
     return { byCall: new Map([...byCall].map(([call, items]) => [call, items.map(card)])), rest: rest.map(card) };
   }, [asked, timeline, from]);
 
+  // A call that waited for an approval here counts from when it was allowed, not from when it was made.
+  const approved = useRef(new Set<string>());
+  for (const { toolUseId } of approvals) approved.current.add(toolUseId);
+  const call = useMemo(() => {
+    const found = running && !waiting ? runningCall(timeline, turnStart) : undefined;
+    // Codex stops waiting for a long command and may read messages before it ends.
+    return found && { ...found, ...(approved.current.has(found.id) && { at: undefined }), ...(agent === agentName("codex") && { since: 0 }) };
+  }, [timeline, turnStart, running, waiting, agent]);
+
   const { commands } = timeline;
   const [stopping, setStopping] = useState<string | null>(null);
   const agents = [...timeline.agents.values()];
@@ -680,7 +689,7 @@ export const Timeline = memo(function Timeline({
             ))}
             <StreamingReply compact={intermediateText === "hide"} remotePartial={paired?.partial} threadId={threadId}
               status={waiting ?? (running && intermediateText === "hide" ? progressStatus(timeline.items, turnStart, revealed) : undefined)}
-              call={running && !waiting ? runningCall(timeline, turnStart) : undefined}
+              call={call}
               working={running && approvals.length === 0} compacting={compacting} />
           </ConversationContent>
           {/* These place the history once, as they mount, so they wait for it. */}
@@ -796,26 +805,31 @@ function StreamingReply({ remotePartial, threadId, working, compacting, compact,
         {compacting ? "Compacting the conversation…" : "Working…"}
       </Shimmer>
     ) : null;
-  return call && working && !compacting ? <RunningCallStatus key={call.id} call={call}>{plain}</RunningCallStatus> : plain;
+  return call && working && !compacting ? <RunningCallStatus key={call.id} call={call} named={!!status}>{plain}</RunningCallStatus> : plain;
 }
 
 /** How long a call runs before the end of the chat names it, so quick ones don't flash by. */
 const NAME_CALL_AFTER_MS = 2000;
 
-/** Which call the agent is waiting on, for how long, and that messages sent since wait for it too. `children` until it has taken a moment. */
-function RunningCallStatus({ call: { at, text, unread }, children }: { call: RunningCall; children: ReactNode }) {
+/**
+ * What's running and for how long, and that the messages sent since wait for it. `children` stand in until
+ * it has taken a moment, and in place of its name when they already say what the agent is doing (`named`).
+ */
+function RunningCallStatus({ call: { at, text, calls, since }, named, children }: { call: RunningCall; named: boolean; children: ReactNode }) {
   const now = useNow(true);
   const [shown] = useState(Date.now);
-  // A paired computer's clock can be ahead of this one.
-  const since = Math.min(at ?? shown, shown);
-  if (now - since < NAME_CALL_AFTER_MS) return children;
+  // Never after it was first shown, as a paired computer whose clock is ahead would have it.
+  const start = Math.min(at ?? shown, shown);
+  if (now - start < NAME_CALL_AFTER_MS) return children;
   return (
     <div className="flex flex-col gap-0.5 text-sm text-muted-foreground">
-      <div className="flex min-w-0 items-baseline gap-1.5">
-        <Shimmer as="span" className="min-w-0 truncate" duration={1.6}>{text}</Shimmer>
-        <span className="shrink-0 tabular-nums">· {formatElapsed(now - since)}</span>
-      </div>
-      {unread > 0 && <div className="text-xs">The agent will read {unread === 1 ? "the message above" : `the ${unread} messages above`} once this finishes.</div>}
+      {named ? children : (
+        <div className="flex min-w-0 items-baseline gap-1.5">
+          <Shimmer as="span" className="min-w-0 truncate" duration={1.6}>{text}</Shimmer>
+          <span className="shrink-0 tabular-nums">· {formatElapsed(now - start)}</span>
+        </div>
+      )}
+      {since > 0 && <div className="text-xs">The agent will read {since === 1 ? "the message above" : `the ${since} messages above`} once {calls === 1 ? "this finishes" : "these finish"}.</div>}
     </div>
   );
 }

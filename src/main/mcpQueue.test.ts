@@ -259,16 +259,22 @@ it("tells the sender when a steer waits for a command", async () => {
   const task = (id: string, change: "started" | "ended", more: Record<string, unknown> = {}) =>
     t.targetSession.onEvent({ type: "record", event: { kind: "task", change, taskId: id, type: "command", description: "Build it", ...more } });
   const receipt = async (text: string) => JSON.parse((await t.send(text, "steer")).content[0].text);
-  // Neither background work nor a sub-agent's own command holds the main agent.
-  task("server", "started", { background: true });
-  expect(await receipt("one")).not.toHaveProperty("waiting");
+  const quiet = async (text: string) => expect(await receipt(text)).not.toHaveProperty("waiting");
+  // Neither background work nor what it runs holds the main agent.
+  task("helper", "started", { type: "agent", background: true });
+  task("inner", "started", { background: false, parentTaskId: "helper" });
+  await quiet("one");
   task("build", "started", { background: false });
   const held = await receipt("two");
-  expect(held).toMatchObject({ status: "Steering requested", waiting: expect.stringMatching(/Not read yet.*interrupt_thread.*discards unread steers/) });
+  expect(held).toMatchObject({ status: "Steering requested", waiting: expect.stringMatching(/not read yet.*interrupt_thread.*discards unread steers/) });
   // What the command is stays with the thread that runs it.
   expect(JSON.stringify(held)).not.toContain("Build it");
-  task("build", "ended", { status: "completed" });
-  expect(await receipt("three")).not.toHaveProperty("waiting");
+  t.targetSession.onEvent({ type: "record", event: { kind: "task", change: "updated", taskId: "build", background: true } });
+  await quiet("moved to the background");
+  task("review", "started", { type: "agent" });
+  expect(await receipt("three")).toHaveProperty("waiting");
+  task("review", "ended", { status: "completed" });
+  await quiet("four");
   t.backend.shutdown();
 });
 

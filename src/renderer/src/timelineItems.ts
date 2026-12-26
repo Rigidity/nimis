@@ -28,6 +28,8 @@ export type AutoAnswer = "approved" | "rejected" | "asleep";
 export type ToolItem = {
   /** When the call was made (see stampTimes). */
   at?: number;
+  /** When its task began, if that was well after the call: it waited for an approval first. */
+  startedAt?: number;
   commandState?: "running" | "stopped" | "ended";
   key: string;
   id: string;
@@ -177,6 +179,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
   const agents = new Map<string, Subagent>();
   const byTask = new Map<string, Subagent>();
   const toolOwner = new Map<string, string | null>();
+  const calledAt = new Map<string, number>();
   const commands: TaskEvent[] = [];
   const tools = new Map<string, ToolItem>();
   const denied = new Set<string>();
@@ -387,6 +390,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
             const by = answeredBy.get(id);
             if (by) tool.answeredBy = by;
             tools.set(id, tool);
+            calledAt.set(id, at);
             toolOwner.set(id, parent);
             pushTool(scope, tool, agent?.liveAfter);
             if (agent) {
@@ -450,6 +454,10 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         const agent = event.agent ? agentFor(event.agent, seq, at) : null;
         if (agent && !agent.ended) agent.lastAt = at;
         const toolUseId = event.toolId ?? null;
+        const call = event.change === "started" && toolUseId ? tools.get(toolUseId) : undefined;
+        const madeAt = call && calledAt.get(call.id);
+        // Claude Code reports a command a few seconds into it.
+        if (call && madeAt !== undefined && at - madeAt > 10_000) call.startedAt = at;
         if (event.type === "command" && event.commandCwd !== undefined) {
           const tool = toolUseId ? tools.get(toolUseId) : undefined;
           if (event.change === "started" && liveTasks?.has(event.taskId)) {
@@ -753,29 +761,33 @@ export function progressStatus(items: Item[], liveAfter: number, revealed: Reado
   }
 }
 
-/** What the agent is waiting on in the turn in progress: the call's `id` and start, and the messages sent since, which it can't have read. */
-export type RunningCall = { id: string; at?: number; text: string; unread: number };
+/** What's running in the turn in progress: the first of `calls` calls made together, when it started, and how many messages came since. */
+export type RunningCall = { id: string; at?: number; text: string; calls: number; since: number };
 
 /**
- * The call the turn after `liveAfter` is waiting on, if any, so the end of the chat can say what's going
- * on once newer messages push the call's own row up. Background work isn't waited on: its call has a result.
+ * The call the turn after `liveAfter` is on, if any, so the end of the chat can say what's going on once
+ * newer messages push the call's own row up. Not what Claude left in the background: its call has a result.
  */
 export function runningCall({ items, agents }: Pick<Timeline, "items" | "agents">, liveAfter: number): RunningCall | undefined {
-  let unread = 0;
+  let since = 0;
+  let latest = true;
   for (let i = items.length - 1; i > liveAfter; i--) {
     const item = items[i];
-    if (item.kind === "user" && !item.restored) unread++;
+    if (item.kind === "user" && !item.restored) since++;
+    if (item.kind === "assistant-text" || item.kind === "reasoning") latest = false;
     if (item.kind !== "tools") continue;
-    // Codex's sub-agents and terminals run beside its turn, and their calls needn't get a result.
-    const waiting = item.tools.filter((t) => !t.result && !t.denied && !t.commandState && !agents.get(t.id)?.codex);
-    const [first] = waiting;
+    // Codex reports a command it waits for just like one it left running, so only the last thing it did counts.
+    const running = item.tools.filter((t, n) => !t.result && !t.denied && !agents.get(t.id)?.codex
+      && (!t.commandState || (t.commandState === "running" && latest && n === item.tools.length - 1)));
+    latest = false;
+    const [first] = running;
     if (!first) continue;
     const { description } = (first.input ?? {}) as { description?: unknown };
     const summary = toolSummary(first.input);
     const what = first.name === "Bash" && typeof description === "string" && description.trim()
       ? `Running: ${description.trim()}`
       : `Running ${toolLabel(first.name)}${summary ? `: ${summary}` : ""}`;
-    return { id: first.id, at: first.at, text: waiting.length > 1 ? `${what} and ${waiting.length - 1} more` : what, unread };
+    return { id: first.id, at: first.startedAt ?? first.at, text: running.length > 1 ? `${what} and ${running.length - 1} more` : what, calls: running.length, since };
   }
 }
 
