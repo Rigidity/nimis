@@ -27,7 +27,7 @@ function explain(removed: RemovedFeature, unsent: BeadDraft[]): { title: string;
             <ul className="list-disc pl-5">{removed.links.map(({ thread, task }, i) => <li key={i}>{thread} ({task})</li>)}</ul>
           </>}
           {unsent.length > 0 && <>
-            <p>You hadn’t sent this yet. Got it deletes it, so copy what you want to keep.</p>
+            <p>You hadn’t sent this yet:</p>
             {unsent.map(({ key, task, text }) => <div key={key} className="rounded-md border p-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-medium text-foreground">{task ? `Thread for ${task}` : "New task"}</span>
@@ -76,7 +76,7 @@ export function RemovedNotice() {
     <DialogContent className="max-h-[85dvh] grid-rows-[auto_minmax(0,1fr)_auto]" onOpenAutoFocus={focusDialog}>
       <DialogHeader>
         <DialogTitle>Removed in this update</DialogTitle>
-        <DialogDescription>You were using {removed.length === 1 ? "something Nimis no longer has" : "some things Nimis no longer has"}.</DialogDescription>
+        <DialogDescription>You were using {removed.length === 1 ? "something Nimis no longer has" : "some things Nimis no longer has"}.{unsent.length > 0 && " Copy the unsent text below before you choose Got it, which deletes it."}</DialogDescription>
       </DialogHeader>
       <RemovedFeatures removed={removed} unsent={unsent} />
       <DialogFooter><Button onClick={dismiss}>Got it</Button></DialogFooter>
