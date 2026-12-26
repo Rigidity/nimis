@@ -34,7 +34,7 @@ export function ComputerStats() {
         previous = sample?.cpu ?? null;
         timer = setTimeout(refresh, 2500);
       }
-      void refresh();
+      timer = setTimeout(refresh, 0);
     }
     restart();
     document.addEventListener("visibilitychange", restart);
@@ -46,9 +46,9 @@ export function ComputerStats() {
   }, []);
 
   return (
-    <div className="flex gap-3 px-2 text-xs text-muted-foreground tabular-nums">
+    <div className="flex gap-2 px-1 text-xs text-muted-foreground tabular-nums">
       {Object.entries(values).map(([label, value]) => (
-        <span key={label}>{label} <span className="inline-block w-9 text-right font-medium">{value}</span></span>
+        <span key={label}>{label} <span className="inline-block w-8 text-right font-medium">{value}</span></span>
       ))}
     </div>
   );
