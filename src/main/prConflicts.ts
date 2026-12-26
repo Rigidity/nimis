@@ -289,7 +289,7 @@ export class PrConflicts {
     if (!thread || !link) return "it no longer implements the PR";
     if (link.conflictResolution?.paused || this.heldInMemory(link.ref, id)) return `resolving conflicts on ${link.ref} is paused`;
     if (!this.host.settings().resolveConflicts) return "resolving conflicts is off in Settings";
-    return this.handlesConflict(thread, link) ? null : `its permissions or provider no longer let it resolve conflicts on ${link.ref}`;
+    return this.handlesConflict(thread, link) ? null : `Nimis can't have it resolve conflicts on ${link.ref} with its current permissions, provider or PR status`;
   }
 
   /** What an agent resumed in the middle of an attempt at a conflict is told, if it was on one. It goes on as the same attempt. */

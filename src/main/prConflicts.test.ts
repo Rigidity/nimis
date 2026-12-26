@@ -1,12 +1,13 @@
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { describeInput } from "../renderer/src/turnTrigger";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeRunner, type FakeRunnerOptions } from "../sandbox/fakeRunner";
 import { crash, holdNextTurn, makeBackend, makeProject, sh, waitFor } from "../test/helpers";
 import { parseGitHubRef } from "./links";
 import { NIMIS_NOTE } from "./prActivity";
 import { RESUME_NUDGE } from "./resume";
+import { FakeProcesses, processRow } from "../test/fakeProcesses";
 import { busyWith, ghProject } from "../test/ghProject";
 
 describe("PR conflicts", () => {
@@ -1341,6 +1342,8 @@ describe("PR conflicts", () => {
   });
 
   describe("an attempt a restart cuts off", () => {
+    afterEach(() => vi.restoreAllMocks());
+
     /** A thread in the middle of its first attempt, whose agent never gets further on its own. */
     const attempting = async ({ child = false, provider = "claude" as "claude" | "codex" } = {}) => {
       const t = await ghProject();
@@ -1416,7 +1419,6 @@ describe("PR conflicts", () => {
       expect(note).toContain("unfinished rebase or merge");
       await waitFor(() => t.results(id).length === 3 && t.statusOf(id) === "idle", "the resumed and queued turns");
       expect(sent.mock.calls.map(([input]) => input.text).slice(1)).toEqual(["queued"]);
-      sent.mockRestore();
       expect(sh(path, "status")).toBe(unfinished);
       expect(prompts(t, id)).toBe(1);
       expect(errors(t, id)).toEqual([]);
@@ -1449,12 +1451,13 @@ describe("PR conflicts", () => {
       const { id } = first;
       first.backend.sendMessage(id, "queued");
       await first.backend.shutdown();
+      const sent = vi.spyOn(FakeRunner.prototype, "send");
       for (let i = 0; i < 2; i++) {
         const t = await restart(first, { timeScale: 10_000 });
         await t.backend.resumeInterrupted();
-        expect(t.runnersCreated()).toBe(1);
+        expect(sent).toHaveBeenCalledTimes(i + 1);
+        expect(sent.mock.calls[i][0].text).toContain("still the same attempt");
         expect(state(t, id)).toEqual({ paused: false, attempts: 1, blocked: false });
-        expect(t.backend.getEvents(id).findLast(({ event }) => event.kind === "resumed")).toBeTruthy();
         if (i) await crash(t);
         else await t.backend.shutdown();
       }
@@ -1470,20 +1473,23 @@ describe("PR conflicts", () => {
       const sent = vi.spyOn(FakeRunner.prototype, "send");
       await t.backend.resumeInterrupted();
       expect(sent.mock.calls.map(([input]) => input.text)).toEqual([expect.stringContaining("Attempt 1/3")]);
-      sent.mockRestore();
       await waitFor(() => t.statusOf(first.id) === "idle", "the turn");
       expect(state(t, first.id)).toMatchObject({ attempts: 1, blocked: true });
       await t.backend.shutdown();
     });
 
-    it.each([true, false])("goes on in Codex unless something else was undelivered too (alone %s)", async alone => {
+    it.each(["delivered", "undelivered", "undelivered with another message"])("goes on in Codex unless messages have to be checked first (instructions %s)", async how => {
       const first = await attempting({ provider: "codex" });
       const { id } = first;
       await first.backend.shutdown();
-      if (!alone) first.store.appendEvent(id, { kind: "user", text: "and this", uuid: "later" });
-      const t = await makeBackend(first.dir, { github: first.github, backend: { readTranscript: async () => ({ received: new Set(["earlier"]), compactedAt: null, codex: {} }) } });
+      if (how.endsWith("message")) first.store.appendEvent(id, { kind: "user", text: "and this", uuid: "later" });
+      const instructions = first.store.listEvents(id).findLast(({ event }) => event.kind === "user" && event.text.includes("Attempt 1/3"))!.event as { uuid: string };
+      const received = new Set([how === "delivered" ? instructions.uuid : "earlier"]);
+      const t = await makeBackend(first.dir, { github: first.github, backend: { readTranscript: async () => ({ received, compactedAt: null, codex: {} }) } });
+      const sent = vi.spyOn(FakeRunner.prototype, "send");
       await t.backend.resumeInterrupted();
-      if (alone) {
+      if (!how.endsWith("message")) {
+        expect(sent.mock.calls.map(([input]) => input.text)).toEqual([expect.stringContaining(how === "delivered" ? "still the same attempt" : "Attempt 1/3")]);
         await waitFor(() => t.results(id).length === 2 && t.statusOf(id) === "idle", "the turn");
         expect(errors(t, id)).toEqual([]);
       } else {
@@ -1544,6 +1550,104 @@ describe("PR conflicts", () => {
       await first.backend.shutdown();
       const t = await restart(first);
       await givenUp(t, id, how === "the resume setting" ? /^Nimis quit during this turn\. It was/ : how === "Settings" ? /off in Settings/ : /is paused/);
+      await t.backend.shutdown();
+    });
+
+    it.each(["usage limit", "plan mode", "removed link", "two crashes", "surviving session"])("keeps to what holds other cut-off turns, or no longer lets it resolve conflicts (%s)", async how => {
+      const first = await attempting();
+      const { id, ref } = first;
+      first.backend.sendMessage(id, "queued");
+      if (how === "removed link") first.backend.removeLink(id, first.link(id, ref)!.id);
+      await first.backend.shutdown();
+      if (how === "usage limit") first.store.setSetting("usageStopPercent", 10);
+      if (how === "plan mode") first.store.updateThread(id, { permissionMode: "plan" });
+      const T0 = "Thu Dec 24 22:00:00 2026";
+      if (how === "two crashes") {
+        first.store.setSetting("quitting", false);
+        first.store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "gone", provider: "claude" }]);
+        first.store.setSetting("unexpectedStops", [Date.now() - 30 * 60_000]);
+      }
+      const t = await makeBackend(first.dir, { github: first.github, backend: { processSystem: new FakeProcesses([processRow(1, 0, 1, T0, "launchd"), processRow(10, 1, 10, T0, "nimis")]) } });
+      if (how === "surviving session") t.backend["leftovers"] = Promise.resolve({ crashed: false, stopped: new Set<string>(), uncleared: new Set([id]) });
+      await t.backend.resumeInterrupted();
+      expect(t.runnersCreated()).toBe(0);
+      expect(t.statusOf(id)).toBe("idle");
+      expect(t.store.conflictWorkers()).toEqual([]);
+      expect({ ...t.store["db"].prepare("SELECT attempts, blocked FROM conflict_resolution").get() }).toEqual({ attempts: 1, blocked: 1 });
+      expect(errors(t, id).at(-1)).toContain("check the worktree for an unfinished rebase or merge first");
+      expect(errors(t, id).at(-1)).toMatch({ "usage limit": /^Nimis stopped Claude/, "plan mode": /current permissions/, "removed link": /no longer implements/, "two crashes": /twice within an hour/, "surviving session": /earlier session/ }[how]!);
+      expect(t.queued(id)).toEqual(["queued"]);
+      expect(t.backend.getQueue(id).paused).toMatch({ "usage limit": /weekly usage limit/, "two crashes": /twice within an hour/, "surviving session": /earlier session/i }[how] ?? /was stopped/);
+      await t.backend.shutdown();
+    });
+
+    it("stays held in a thread only this computer may see", async () => {
+      const first = await attempting();
+      await first.backend.shutdown();
+      first.store["db"].prepare("UPDATE threads SET privacy = 'private' WHERE id = ?").run(first.id);
+      const t = await restart(first);
+      await t.backend.resumeInterrupted();
+      expect(t.runnersCreated()).toBe(0);
+      expect(t.store.conflictWorkers()).toEqual([]);
+      await t.backend.shutdown();
+    });
+
+    it("says why its queue is paused when the usage limit stops it with Nimis open", async () => {
+      const t = await attempting();
+      t.backend.sendMessage(t.id, "queued");
+      await t.backend.updateSettings({ usageStopPercent: 10 });
+      await waitFor(() => t.statusOf(t.id) === "idle", "the stop");
+      expect(t.backend.getQueue(t.id)).toMatchObject({ paused: expect.stringContaining("weekly usage limit"), items: [{ text: "queued" }] });
+      expect(t.link(t.id, t.ref)?.conflictResolution).toMatchObject({ attempts: 1, blocked: true });
+      await t.backend.shutdown();
+    });
+
+    it("doesn't offer a retry after the third attempt", async () => {
+      const first = await attempting();
+      await first.backend.updateSettings({ resumeOnLaunch: false });
+      await first.backend.shutdown();
+      first.store["db"].exec("UPDATE conflict_resolution SET attempts = 3");
+      const t = await restart(first);
+      expect(errors(t, first.id).at(-1)).toMatch(/unfinished rebase or merge first\. That was the last of three attempts/);
+      expect(state(t, first.id)).toMatchObject({ attempts: 3, blocked: true });
+      await t.backend.shutdown();
+    });
+
+    it("holds what was written while its earlier session was checked if it's stopped then", async () => {
+      const first = await attempting();
+      await first.backend.shutdown();
+      const t = await restart(first);
+      t.backend["checkingSessions"].add(first.id);
+      t.backend.sendUserMessage(first.id, "Also fix the docs");
+      await t.backend.interruptThread(first.id);
+      await t.backend.resumeInterrupted();
+      expect(t.runnersCreated()).toBe(0);
+      expect(t.backend.getQueue(first.id)).toMatchObject({ paused: expect.any(String), items: [{ text: "Also fix the docs" }] });
+      expect(state(t, first.id)).toMatchObject({ attempts: 1, blocked: true });
+      await t.backend.shutdown();
+    });
+
+    it("leaves an agent that paused it able to resume its queue", async () => {
+      const first = await attempting({ child: true });
+      first.backend.sendMessage(first.id, "queued", first.parent);
+      await first.backend.shutdown();
+      const t = await restart(first);
+      await t.backend.interruptThread(first.id, { pauseQueue: true, fromThread: first.parent });
+      expect(t.backend.getQueue(first.id).paused).toBeTruthy();
+      expect(t.backend["queuePausedBy"].get(first.id)).toBe(first.parent);
+      await t.backend.shutdown();
+    });
+
+    it("leaves the thread failed, with its queue held, if its session can't start", async () => {
+      const first = await attempting();
+      first.backend.sendMessage(first.id, "queued");
+      await first.backend.shutdown();
+      const t = await makeBackend(first.dir, { github: first.github, runner: () => { throw new Error("no agent here"); } });
+      await t.backend.resumeInterrupted();
+      expect(errors(t, first.id).join()).toContain("no agent here");
+      expect(t.queued(first.id)).toEqual(["queued"]);
+      expect(t.backend.getQueue(first.id).paused).toBeTruthy();
+      expect(state(t, first.id)).toMatchObject({ attempts: 1, blocked: true });
       await t.backend.shutdown();
     });
 

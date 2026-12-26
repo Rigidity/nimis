@@ -1728,10 +1728,7 @@ export class Backend {
    * timeline from treating the turn's unfinished tool calls as live during the next turn.
    */
   private cutOff(threadId: string, text: string, keep: string[] = []): void {
-    const conflict = this.conflicts.cutOffNote(threadId);
-    this.endTurnWithError(threadId, text + conflict, keep, true);
-    // What's queued mustn't start in a worktree that may be partway through a rebase or merge.
-    if (conflict) this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
+    this.endTurnWithError(threadId, text + this.conflictCutOff(threadId), keep, true);
     // A turn a quit cut off, and that wasn't resumed, never finished: like a stopped one, it needs a
     // look before the thread settles on its own (see Settling.autoSettle).
     this.lastTurnStopped.add(threadId);
@@ -1742,6 +1739,15 @@ export class Backend {
       const lost = before?.status === "idle" && before.attentionAt === null;
       this.update(threadId, { status: "idle", ...(lost && { activityAt: Date.now() }) });
     }
+  }
+
+  /** What a turn cut off for good adds to its error if it was on a PR's conflict. What's queued mustn't start in a worktree that may be partway through a rebase or merge. */
+  private conflictCutOff(threadId: string): string {
+    const note = this.conflicts.cutOffNote(threadId);
+    if (!note) return "";
+    const { provider } = this.mustThread(threadId);
+    this.pauseQueue(threadId, this.usageStops[provider] ? usagePaused(provider) : QUEUE_PAUSED.stopped, this.queuePausedBy.get(threadId));
+    return note;
   }
 
   /**
@@ -2297,7 +2303,7 @@ export class Backend {
   }
 
   private holdResume(threadId: string, notice: string, closes: string[], restored: ReturnType<Backend["restoreInputs"]>): void {
-    const event = this.store.holdInterrupted(threadId, notice + this.conflicts.cutOffNote(threadId), closes, restored);
+    const event = this.store.holdInterrupted(threadId, notice + this.conflictCutOff(threadId), closes, restored);
     this.conflicts.finishConflict(threadId, false);
     this.requeuedAnswers(threadId);
     this.dropResume(threadId);
