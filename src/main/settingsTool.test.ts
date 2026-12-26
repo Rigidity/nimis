@@ -57,9 +57,9 @@ it("changes a PR's conflict resolution and a thread's auto-settle, even above th
     .toEqual({ threadId: worker, autoSettle: false, hideFromComputers: false, questions: "ask", pr: "acme/app#7", prConflicts: false });
   expect(t.thread(worker)!.autoSettle).toBe(false);
   expect((await t.call({ threadId: worker, pr: "acme/app#7", prConflicts: true, userRequested: true })).thread).toMatchObject({ prConflicts: true });
-  // An attempt interrupted by a restart blocks it until resumed, and the tool says so.
+  // An attempt that was given up blocks it until resumed, and the tool says so.
   t.store.claimConflict("acme/app#7", worker);
-  t.store.recoverConflicts();
+  t.store.finishConflict(worker, false);
   expect((await t.call({ threadId: worker, pr: "acme/app#7" })).thread).toMatchObject({ prConflicts: false, prConflictsStopped: "blocked" });
   expect((await t.call({ threadId: worker, pr: "acme/app#7", prConflicts: true, userRequested: true })).thread).toEqual(expect.objectContaining({ prConflicts: true }));
   expect((await t.call({ threadId: worker, pr: "acme/app#7" })).thread.prConflictsStopped).toBeUndefined();

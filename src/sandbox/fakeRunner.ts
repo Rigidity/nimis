@@ -561,8 +561,9 @@ export class FakeRunner implements AgentRunner {
     // A briefing's context (see briefingContext) quotes other threads, whose words would set off triggers here.
     // After an automatic handoff, Nimis's seed comes ahead of the message itself (see continueConversation).
     const incoming = isNimisNote(text) && text.includes(HANDOFF_INCOMING) ? text.slice(text.lastIndexOf(HANDOFF_INCOMING) + HANDOFF_INCOMING.length) : text;
+    const conflictResumed = incoming.includes("conflict with its base branch. This is still the same attempt");
     // Paths of attached files are left out: a temporary folder's random name can hold a trigger word.
-    const lower = isNimisNote(incoming) ? "" : incoming.split(BRIEFING_CONTEXT_START)[0].replace(/^- \/.*$/gm, "").toLowerCase();
+    const lower = isNimisNote(incoming) || conflictResumed ? "" : incoming.split(BRIEFING_CONTEXT_START)[0].replace(/^- \/.*$/gm, "").toLowerCase();
     // Except news that a thread it watches waits for approvals: it approves them, as a coordinator would.
     const approvals = isNimisNote(incoming) ? [...incoming.matchAll(/\(([\w-]+)\) is waiting for approval (\S+) to use/g)].map((m) => ({ threadId: m[1]!, approvalId: m[2]! })) : [];
     let steps = 1;
@@ -976,7 +977,7 @@ export class FakeRunner implements AgentRunner {
         });
         await wait(300);
         this.assistant([{ type: "text", text: ranBash && ranEdit ? "Done: the README is updated." : "OK, I skipped what you denied." }]);
-      } else if (lower.includes("tool") || text.includes(RESUME_NUDGE)) {
+      } else if (lower.includes("tool") || (text.includes(RESUME_NUDGE) && !conflictResumed)) {
         // A resume note picks the cut-off turn back up by running its tool call again, as Claude would.
         steps++;
         const id = `toolu_${randomUUID().slice(0, 8)}`;
@@ -1121,7 +1122,7 @@ export class FakeRunner implements AgentRunner {
           this.emit({ type: "stream_event", parent_tool_use_id: null, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: chunk } } });
         }
         this.assistant([{ type: "text", text: reply }]);
-      } else if (isNimisNote(incoming) && incoming.includes("now conflicts with its base branch. Attempt")) {
+      } else if (conflictResumed || (isNimisNote(incoming) && incoming.includes("now conflicts with its base branch. Attempt"))) {
         this.assistant([{ type: "text", text: this.conflictReply }]);
       } else if (isNimisNote(incoming) && incoming.endsWith("reply exactly PR_FOLLOWING.")) {
         this.assistant([{ type: "text", text: this.followUpReply }]);
