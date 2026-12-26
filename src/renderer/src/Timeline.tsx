@@ -621,7 +621,8 @@ export const Timeline = memo(function Timeline({
     );
     const { byCall, rest } = placeAsked(timeline, asked.items, from, (item) => unfinished(item) || atEnd.current.has(item.id));
     for (const { id } of rest) atEnd.current.add(id);
-    return { byCall: new Map([...byCall].map(([call, items]) => [call, items.map(card)])), rest: rest.map(card) };
+    const shown = new Set([...rest, ...[...byCall.values()].flat()].map(item => item.id));
+    return { shown, byCall: new Map([...byCall].map(([call, items]) => [call, items.map(card)])), rest: rest.map(card) };
   }, [asked, timeline, from]);
 
   // A call that waited for an approval here counts from when it was allowed, not from when it was made.
@@ -676,7 +677,7 @@ export const Timeline = memo(function Timeline({
           <ConversationContent className="see-through mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8 max-md:px-3 max-md:pt-4">
             {missing && <LoadFailure text={`Couldn't load this thread's messages. ${missing}`} retry={onRetry} />}
             {from > 0 && <EarlierRows from={from} onMore={showEarlier} />}
-            <ItemList items={timeline.items} from={from} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} cards={cards?.byCall} />
+            <ItemList items={timeline.items} from={from} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} cards={cards?.byCall} shown={cards?.shown} />
             {cards?.rest}
             {unmountedApprovals(timeline, approvals, from).map(({ request, who }) => (
               <PendingApproval key={request.id} request={request} who={who ? subagentName(who) : ctx.agent} />
@@ -958,7 +959,9 @@ const ItemList = memo(function ItemList({
   lastSetupKey,
   days = true,
   cards,
+  shown,
 }: {
+  shown?: ReadonlySet<string>;
   /** What goes under the row with each of these calls. */
   cards?: ReadonlyMap<string, ReactNode[]>;
   /** Whether day separators divide it (a sub-agent's chat, all from one turn, goes without). */
@@ -1033,6 +1036,7 @@ const ItemList = memo(function ItemList({
         );
       }
       case "assistant-text": {
+        if (item.dashboardQuestionId && shown?.has(item.dashboardQuestionId)) return null;
         const forkSeq = ctx.forkAnchors.get(item.key);
         const reply = ctx.readAnchors.get(item.key);
         const seq = Number.parseInt(item.key, 10);

@@ -545,6 +545,9 @@ it("shows a thread's cards under the call that asked, or at the end when that is
   // One that's over has nothing to do at the end of the chat, but one that wasn't sent does.
   expect(chat([{ ...answered(), ...elsewhere }])).not.toContain("Hide it?");
   expect(chat([{ ...answered({ delivery: "unsent" }), ...elsewhere }])).toContain("Not sent.");
+  events.push({ kind: "reply", blocks: [{ type: "text", text: "Hide it?", dashboardQuestionId: "q" }] });
+  expect(chat([])).toContain("Hide it?");
+  expect(chat([card()]).match(/Hide it\?/g)).toHaveLength(1);
 });
 
 function timeline(events: ThreadEvent[]): string {

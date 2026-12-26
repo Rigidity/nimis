@@ -316,6 +316,25 @@ it("doesn't count a note as read when its turn was compacted", async () => {
   expect(t.store.questionNote(id)).toBe("unknown");
 });
 
+it("keeps optional Codex questions in chat for Ask and Plan even after the setting changes", async () => {
+  const t = await setUp();
+  await t.backend.updateSettings({ providers: ["codex"] });
+  const id = await t.ready((await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", provider: "codex" })).id);
+  const { onEvent } = (t.runners.at(-1) as unknown as { hooks: RunnerHooks }).hooks;
+  const optionalQuestions = [{ title: "Which?", options: ["One", "Two"] }];
+  const ask = () => onEvent({ type: "record", event: { kind: "reply", blocks: [{ type: "text", text: "Which?\n- One\n- Two", optionalQuestions }] } });
+  ask();
+  expect(t.backend.latestReply(id)?.optional).toEqual(optionalQuestions);
+  t.backend.dashboard.setMode(id, "dashboard");
+  t.store.updateThread(id, { permissionMode: "plan" });
+  ask();
+  expect(t.backend.latestReply(id)?.optional).toEqual(optionalQuestions);
+  expect(t.backend.dashboard.snapshot().items).toEqual([]);
+  t.store.updateThread(id, { permissionMode: "auto" });
+  ask();
+  expect(t.backend.dashboard.snapshot().items).toHaveLength(1);
+});
+
 it("has threads led from a linked computer stop and ask, the only way their questions get there", async () => {
   const { a, b, x, y } = await pairedDesktops();
   await b.backend.updateSettings({ questionModes: { agents: "decide", own: "decide" } });

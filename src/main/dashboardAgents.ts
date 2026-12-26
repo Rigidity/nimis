@@ -10,7 +10,8 @@ import {
 } from "@shared/dashboard";
 import { hasCredential } from "@shared/credentialMarkers";
 import { itemAtUrl, parseGitHubRef } from "@shared/links";
-import type { Thread } from "@shared/types";
+import { questionList } from "@shared/questions";
+import type { ReplyBlock, Thread } from "@shared/types";
 import { prIdentity } from "@shared/workDecision";
 import type { Backend } from "./backend";
 import { CARRY_ON, flat, saidShortly } from "./dashboardText";
@@ -168,6 +169,40 @@ export class DashboardAgents {
     if (twin) return this.repeated(twin);
     this.checkRoom(caller, body);
     return this.result(dashboard.add({ body, ...this.backend.dashboard.about(caller), pr, toolUseId }, this.now()), warning);
+  }
+
+  /** Native Codex questions have no recommendation or decision, like questions put off with Answer later. */
+  routeOptional(self: string, block: ReplyBlock): ReplyBlock | ReplyBlock[] {
+    if (block.type !== "text" || !block.optionalQuestions?.length) return block;
+    let caller: Thread;
+    try {
+      caller = this.backend.activeCaller(self, true);
+    } catch {
+      return block; // Plan mode or late output from a session winding down.
+    }
+    if (caller.provider !== "codex" || questionMode(caller, this.backend.getSettings()) === "ask") return block;
+    const questions = block.optionalQuestions;
+    const list = questionList(questions);
+    const pr = this.onlyPr(caller);
+    const echo = !block.text.trim() || block.text.trim() === list;
+    const blocks: ReplyBlock[] = echo ? [] : [{ type: "text", text: block.text }];
+    for (const q of questions) {
+      const { title, options } = q;
+      const text = questionList([q]);
+      if (hasCredential(text)) {
+        blocks.push({ type: "text", text: "", optionalQuestions: [q] });
+        continue;
+      }
+      const body: QuestionBody = {
+        kind: "question", question: title, context: "", options: [...new Set(options)].map(label => ({ label, consequence: "" })),
+        recommended: null, why: null, held: null, carryingOn: null, decided: null,
+      };
+      const item = this.twin(self, body, pr) ?? this.store.dashboard.add({ body, ...this.backend.dashboard.about(caller), pr }, this.now());
+      // Keep the transcript readable on linked computers and after individual cards have gone.
+      if (echo) blocks.push({ type: "text", text, dashboardQuestionId: item.id });
+    }
+    this.backend.dashboard.changed();
+    return blocks;
   }
 
   private result(item: DashboardItem, warning: string | null) {

@@ -201,7 +201,10 @@ export class DesktopView {
       case "auto-answered":
         return this.hidden(event.byThread) ? { ...event, byThread: "hidden" } : event;
       case "reply": {
-        const blocks = event.blocks.map((b) => (b.type === "tool" && this.hidesCall(b.name, b.input, () => this.store.toolCallResult(threadId, b.id, seq)) ? { ...b, input: { note: HIDDEN_NOTE } } : b));
+        const blocks = event.blocks.map((b) => {
+          if (b.type === "text" && b.dashboardQuestionId) return { type: b.type, text: b.text };
+          return b.type === "tool" && this.hidesCall(b.name, b.input, () => this.store.toolCallResult(threadId, b.id, seq)) ? { ...b, input: { note: HIDDEN_NOTE } } : b;
+        });
         return blocks.some((b, i) => b !== event.blocks[i]) ? { ...event, blocks } : event;
       }
       case "tool-results": {

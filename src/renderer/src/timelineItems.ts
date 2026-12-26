@@ -16,7 +16,7 @@ import {
   toolResultImages,
 } from "@shared/types";
 import { type ProviderId, providerLabel } from "@shared/providers";
-import { isPutOff } from "@shared/questions";
+import { isPutOff, questionList } from "@shared/questions";
 import { resultItemId } from "@shared/dashboard";
 import { isAgentTool, toolLabel, toolSummary } from "@shared/tools";
 import { sameDay } from "./time";
@@ -53,7 +53,7 @@ export type Item = { at?: number } & (
   /** `attachments` are what the user attached to it. `sentAt`: when it was first sent, for one delivered later from the queue. */
   | ({ kind: "user"; key: string; text: string; sentAt?: number; watchUpdates?: import("@shared/watchUpdate").WatchDisplay[]; attachments?: MessageAttachment[] } & Omit<InputOrigin, "text">)
   | { kind: "reasoning"; key: string; text: string }
-  | { kind: "assistant-text"; key: string; text: string; phase?: string; optionalQuestions?: Extract<ReplyBlock, { type: "text" }>["optionalQuestions"] }
+  | { kind: "assistant-text"; key: string; text: string; phase?: string; dashboardQuestionId?: string; optionalQuestions?: Extract<ReplyBlock, { type: "text" }>["optionalQuestions"] }
   | { kind: "tools"; key: string; tools: ToolItem[] }
   /** Events may be missing here (see Gaps). */
   | { kind: "gap"; key: string }
@@ -380,7 +380,8 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
             scope.push({ kind: "reasoning", key: `${key}.${i}`, text: block.text });
           } else if (block.type === "text" && (block.text.trim() || block.optionalQuestions?.length)) {
             if (agent?.codex && !event.phase) agent.report = block.text;
-            scope.push({ kind: "assistant-text", key: `${key}.${i}`, text: block.text, ...(event.phase && { phase: event.phase }), ...(block.optionalQuestions && { optionalQuestions: block.optionalQuestions }) });
+            const text = block.optionalQuestions && block.text.trim() === questionList(block.optionalQuestions) ? "" : block.text;
+            scope.push({ kind: "assistant-text", key: `${key}.${i}`, text, ...(block.dashboardQuestionId && { dashboardQuestionId: block.dashboardQuestionId }), ...(event.phase && { phase: event.phase }), ...(block.optionalQuestions && { optionalQuestions: block.optionalQuestions }) });
           } else if (block.type === "tool") {
             const id = block.id;
             const tool: ToolItem = { at, key: `${key}.${i}`, id, name: block.name, input: block.input, denied: denied.has(id) };

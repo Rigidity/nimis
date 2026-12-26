@@ -5,10 +5,10 @@ import { questionsOf } from "@shared/questions";
 // Some Codex models only offer request_user_input_async. A dynamic call has
 // a response channel even on those models. It grants no access to MCP tools.
 // @prompt Codex blocking and optional questions
-const NATIVE = "If unavailable, use blocking request_user_input. Async questions are optional only. Acceptance, dismissal and silence are not answers. If neither blocking tool works, ask in your final reply and stop dependent work until the user answers.";
-const STOP = `For required input call nimis_input.ask and wait for answers. ${NATIVE}`;
+const NATIVE = "Acceptance, dismissal and silence are not answers. If neither blocking tool works, ask in your final reply and stop dependent work until the user answers.";
+const STOP = `For required input call nimis_input.ask and wait for answers. If unavailable, use blocking request_user_input. Async questions are optional only. ${NATIVE}`;
 /** Without this, Codex takes any required input to the native tool, whatever it was told about the dashboard. */
-const DASHBOARD = `nimis_input.ask is the native question. Call it only in Plan mode or when ask_user tells you to, and wait for answers. ${NATIVE} Other questions go to ask_user.`;
+const DASHBOARD = `nimis_input.ask is the native question. Call it only in Plan mode or when ask_user tells you to, and wait for answers. If unavailable, use blocking request_user_input. ${NATIVE} Outside those cases use ask_user for every question, including optional ones. Never use request_user_input_async outside Plan mode.`;
 const TOOL = "Native questions, which stop the thread until the user answers. Your instructions say when to use them.";
 // @endprompt
 

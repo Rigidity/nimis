@@ -624,7 +624,7 @@ export interface StoredImage {
 
 /** Part of an agent's reply: what it said, what it thought, or a tool call. */
 export type ReplyBlock =
-  | { type: "text"; text: string; optionalQuestions?: { title: string; options?: string[] | null }[] }
+  | { type: "text"; text: string; optionalQuestions?: { title: string; options?: string[] | null }[]; dashboardQuestionId?: string }
   | { type: "reasoning"; text: string }
   /**
    * `name` and `input` are as the agent gave them. Claude Code's tool names (Bash, Edit, Read, Agent…)
