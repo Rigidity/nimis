@@ -474,13 +474,11 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     const { thread: lead, release } = await busy(t, false);
     const thread = await t.start("worker");
     const [item, other] = [t.add(thread, waiting, { leadId: lead.id }), t.add(thread, { ...waiting, question: "Other?" }, { leadId: lead.id })];
-    const gone = vi.spyOn(t.backend as unknown as { checkCanSend: (thread: Thread) => void }, "checkCanSend").mockImplementation((to) => {
-      if (to.id === thread.id) throw new Error("Its folder no longer exists.");
-    });
+    t.store.updateThread(thread.id, { cwd: join(t.dir, "missing-worker-folder") });
     const { id: replaces } = t.answer(item.id).item.answer!;
     t.answer(other.id);
     expect(t.queued(lead.id)).toEqual([expect.stringContaining("2 replies follow")]);
-    gone.mockRestore();
+    t.store.updateThread(thread.id, { cwd: thread.cwd });
     t.answer(item.id, "Keep it", "", replaces);
     expect(t.queued(lead.id)).toEqual([expect.not.stringContaining(item.id)]);
     await t.settled(thread.id);
