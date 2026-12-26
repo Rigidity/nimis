@@ -51,12 +51,13 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
     else if (latest !== content) void flush();
   }
 
+  const startPrompt = "Off  /  Tap to start";
   function showOff(reason = "") {
     if (closed) draw("Off  /  Check phone");
     else if (!online) draw("Off  /  Disconnected\nReconnect G2");
     else if (removed) draw("Off  /  Put on G2");
     else if (!foreground) draw("Off  /  Reopen plugin");
-    else draw("Off  /  Tap to start" + (reason ? "\n" + reason : ""));
+    else draw(startPrompt + (reason ? "\n" + reason : ""));
   }
 
   function stopFailed(message = "Stop unconfirmed") {
@@ -157,7 +158,8 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
         if (closed || !online || now - lastTap < 350) return;
         lastTap = now;
         if (state === "Off") {
-          if (!opening && foreground && !removed) void start();
+          // A second tap against stale "Tap for Off" must never reopen the mic.
+          if (!opening && foreground && !removed && !drawing && latest === delivered && delivered.startsWith(startPrompt)) void start();
         } else if (state !== "Stopping") void off("Tap");
         break;
       case E.DOUBLE_CLICK_EVENT:

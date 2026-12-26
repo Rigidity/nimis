@@ -20,7 +20,7 @@ it("lets the wearer retry Teach again without clearing the token if storage fail
   const reload = vi.fn();
   vi.stubGlobal("location", { reload });
   host.getLocalStorage.mockResolvedValueOnce("").mockResolvedValueOnce(JSON.stringify({ address: origin, key: "a".repeat(43) }));
-  host.setLocalStorage.mockResolvedValueOnce(true).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  host.setLocalStorage.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
   await import("./main");
   const teach = control("#teach");
   await vi.waitFor(() => expect(teach.hidden).toBe(false));
@@ -29,6 +29,6 @@ it("lets the wearer retry Teach again without clearing the token if storage fail
   expect(control("aside").textContent).toContain("Tap Teach again");
   expect(reload).not.toHaveBeenCalled();
   await teach.onclick!();
-  expect(host.setLocalStorage.mock.calls.slice(1)).toEqual([["nimis.patterns", ""], ["nimis.patterns", ""]]);
+  expect(host.setLocalStorage.mock.calls).toEqual([["nimis.patterns", ""], ["nimis.patterns", ""]]);
   expect(reload).toHaveBeenCalledTimes(1);
 });
