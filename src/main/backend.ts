@@ -406,7 +406,7 @@ const START_OVER = " Delete the thread and start a new one.";
 const QUEUE_PAUSED = {
   disabled: "Resuming interrupted threads is off.",
   repeated: "The resumed turn was interrupted again.",
-  stopped: "You stopped the turn.",
+  stopped: "The turn was stopped.",
   failed: "A turn failed. The queue continues once a turn succeeds.",
   crashed: "The session ended with an error. The queue continues once a turn succeeds.",
   ended: "The session ended before the turn finished.",
@@ -6237,9 +6237,11 @@ export class Backend {
     try {
       await runner.interrupt({ keepUnread: true });
     } catch (err) {
-      if (this.forcing.get(threadId) === id) this.forcing.delete(threadId);
-      if (inTurn) this.interrupted.delete(threadId);
-      this.emitQueue(threadId);
+      if (this.forcing.get(threadId) === id) {
+        this.forcing.delete(threadId);
+        if (inTurn && !this.pendingStops.has(threadId)) this.interrupted.delete(threadId);
+        this.emitQueue(threadId);
+      }
       throw err;
     }
     // Busy with no turn: only a background sub-agent's approval was open, so no result is coming to
@@ -7073,7 +7075,9 @@ export class Backend {
       if ((record.commandsUnverified || (providerFailed && this.pendingStops.has(threadId))) && !this.queuePaused.has(threadId)) {
         this.pauseQueue(threadId, QUEUE_PAUSED.failed);
       }
-      this.afterResult(threadId, !record.ok);
+      // Codex may have started the turn we stopped while the preceding
+      // result waited for terminal discovery. Only the target frees the queue.
+      if (!deferInterrupt) this.afterResult(threadId, !record.ok);
     }
   }
 
@@ -7110,7 +7114,7 @@ export class Backend {
     const status = this.hasPendingApproval(threadId) ? "awaiting-approval" : stillBusy ? "running" : error ? "error" : "idle";
     if (!stillBusy) this.endAutoResume(threadId);
     this.update(threadId, { status, error, activityAt: Date.now(), ...(end.sessionCostUsd !== null ? { costUsd: end.sessionCostUsd } : {}) });
-    if (!stillBusy) this.endPendingStop(threadId);
+    if (!stillBusy && !deferInterrupt) this.endPendingStop(threadId);
   }
 
   /**

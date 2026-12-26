@@ -343,6 +343,35 @@ it.each([false, true])("rechecks stop authority after tightening permissions (as
   } finally { backend.shutdown(); }
 });
 
+it.each(["pause", "stop", "failure"])("waits for the targeted deferred turn before releasing messages (%s)", async choice => {
+  const t = await session();
+  try {
+    let release!: () => void;
+    t.server.handle(list, () => new Promise(resolve => { release = () => resolve(page()); }));
+    t.server.notify("turn/completed", { threadId, turn: { id: "t1", status: "completed" } });
+    await waitFor(() => !!release, "final read");
+    t.server.notify("turn/started", { threadId, turn: { id: "next" } });
+    if (choice !== "pause") t.backend.sendMessage(t.id, "waiting");
+    const stop = t.backend.interruptThread(t.id, { pauseQueue: choice === "pause" });
+    t.server.handle(list, () => page());
+    release();
+    await stop;
+    expect(t.results(t.id)).toHaveLength(1);
+    if (choice === "pause") t.backend.sendMessage(t.id, "waiting");
+    expect(t.queued(t.id)).toEqual(["waiting"]);
+    const status = choice === "failure" ? "failed" : "interrupted";
+    t.server.notify("turn/completed", { threadId, turn: { id: "next", status } });
+    await waitFor(() => t.results(t.id).length === 2, "both results");
+    if (choice !== "stop") {
+      expect(t.queued(t.id)).toEqual(["waiting"]);
+      expect(t.backend.getQueue(t.id).paused).toMatch(choice === "failure" ? /continues/ : /stopped/);
+      t.backend.resumeQueue(t.id);
+    }
+    await waitFor(() => t.server.count("turn/start") === 2, "one follow-up");
+    expect(t.queued(t.id)).toEqual([]);
+  } finally { t.backend.shutdown(); }
+});
+
 it("attributes a stop to the deferred turn instead of failing it", async () => {
   const t = await session();
   try {

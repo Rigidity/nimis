@@ -418,7 +418,7 @@ describe("message queue", () => {
       if (how !== "a Stop just after it") t.backend.sendMessage(t.id, "slow");
       await t.backend.interruptThread(t.id, { pauseQueue: true, fromThread: how === "a Stop by an agent" ? "agent" : undefined });
       await waitFor(() => t.statusOf(t.id) !== "running", "stopped");
-      const why = how === "a Stop just after it" ? /^A turn failed\.$/ : /^You stopped the turn\.$/;
+      const why = how === "a Stop just after it" ? /^A turn failed\.$/ : /^The turn was stopped\.$/;
       expect(t.paused()).toMatch(why);
       await staysPaused(t, t.id, why);
       t.backend.resumeQueue(t.id);
@@ -460,6 +460,23 @@ describe("message queue", () => {
       feedSdk(t.backend, t.id, { type: "result", subtype: "success", is_error: false });
       expect(send).toHaveBeenCalledOnce();
       expect(t.queued(t.id)).toEqual(["two"]);
+      expect(t.paused()).toMatch(/continues/);
+      t.backend.shutdown();
+    });
+
+    it("a rejected Send now cannot undo an overlapping Stop on a failed queue", async () => {
+      const t = await failed();
+      t.backend.sendMessage(t.id, "slow");
+      await waitFor(() => t.statusOf(t.id) === "running", "running");
+      let reject!: (err: Error) => void;
+      vi.spyOn(t.runners.at(-1)!, "interrupt").mockResolvedValue()
+        .mockImplementationOnce(() => new Promise<void>((_, no) => { reject = no; }));
+      const sending = t.backend.sendQueuedMessage(t.items()[1].id, "now");
+      await t.backend.interruptThread(t.id);
+      reject(new Error("Send now refused"));
+      await expect(sending).rejects.toThrow("Send now refused");
+      feedSdk(t.backend, t.id, { type: "result", subtype: "success", is_error: false });
+      expect(t.queued(t.id)).toEqual(["one", "two"]);
       expect(t.paused()).toMatch(/continues/);
       t.backend.shutdown();
     });

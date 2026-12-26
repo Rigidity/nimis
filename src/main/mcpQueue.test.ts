@@ -1214,7 +1214,7 @@ it("gives an agent no say over a Stop by the user that was still landing", async
   await waitFor(() => t.statusOf(threadId) === "idle", "stopped");
   const { revision } = await t.call("get_queue", {});
   expect((await t.tools.call("resume_queue", { threadId, revision })).content[0].text).toMatch(/did not create this pause/);
-  expect(t.queue().paused).toBe("You stopped the turn.");
+  expect(t.queue().paused).toBe("The turn was stopped.");
   // Only that Stop: the agent's next interrupt is its own to undo.
   backend.resumeQueue(threadId);
   await waitFor(() => t.statusOf(threadId) === "running", "resumed by the user");
