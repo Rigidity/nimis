@@ -52,6 +52,11 @@ it("keeps optional replies actionable after reload without turning prose into qu
   ]);
 });
 
+it("never shows the last choice of a dashboard question as the thread's progress", () => {
+  const items = buildItems(stored({ kind: "reply", blocks: [{ type: "text", text: "Pick a color\n- Blue\n- Green", dashboardQuestionId: "q" }] }));
+  expect(progressStatus(items, -1, new Set())).toBeUndefined();
+});
+
 it("keeps questions visible with nonbreaking spacing, emphasis or follow-up instructions", () => {
   for (const text of [
     "On continue ? Répondez : oui ou non.", "On continue ? Options : oui ou non.", "_Continue?_",

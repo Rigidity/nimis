@@ -1044,14 +1044,14 @@ const ItemList = memo(function ItemList({
         return (
           <TimelineMessage key={item.key} from="assistant" className="group/reply max-w-full" data-seq={seq} quotable={quotable(seq)}>
             {(actions) => <>
-            <MessageContent data-quotable className="w-full">
+            {item.text && <MessageContent data-quotable className="w-full">
               {onDashboard ? <span className="text-sm text-muted-foreground">Asked on the dashboard</span>
                 : <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{item.text}</MessageResponse>}
-            </MessageContent>
+            </MessageContent>}
             {item.optionalQuestions?.map(({ title, options }, i) => (
               <div key={i} className="flex flex-col gap-2 rounded-md border p-3 text-sm wrap-anywhere">
                 <span className="text-muted-foreground">Optional · Codex can continue</span>
-                <span>{title}</span>
+                <span data-quotable={!item.text || undefined}>{title}</span>
                 {!ctx.onDraftReply && !!options?.length && (
                   <ul className="list-disc pl-5">{options.map((option, j) => <li key={j}>{option}</li>)}</ul>
                 )}

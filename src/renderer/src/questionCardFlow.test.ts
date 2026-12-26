@@ -565,6 +565,7 @@ function timeline(events: ThreadEvent[]): string {
 it("shows choices once in local read-only chats", () => {
   const html = timeline([{ kind: "reply", blocks: [{ type: "text", text: "Which?\n- Blue\n- Green", optionalQuestions: [{ title: "Which?", options: ["Blue", "Green"] }] }] }]);
   expect(html.match(/Which\?/g)).toHaveLength(1);
+  expect(html).toContain('<span data-quotable="true">Which?</span>');
   expect(html).toContain("<li>Blue</li><li>Green</li>");
 });
 

@@ -746,7 +746,7 @@ export type Activity = { kind: "activity"; key: string; at?: number; entries: En
 type Row = Exclude<Item, { kind: "tools" }> | Activity;
 
 function isProgress(item: Progress, live: boolean, beforeCall: boolean): boolean {
-  return item.kind === "reasoning" || (!item.optionalQuestions?.length && !hasQuestion(item.text) &&
+  return item.kind === "reasoning" || (!item.dashboardQuestionId && !item.optionalQuestions?.length && !hasQuestion(item.text) &&
     item.phase !== "final_answer" && (live || beforeCall || item.phase === "commentary" || item.phase === "partial_answer"));
 }
 
