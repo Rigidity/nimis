@@ -9325,6 +9325,7 @@ export class Backend {
       linkChanged: (key) => this.linkStatus.changed(key),
       unchecked: (threadId) => this.linkStatus.unchecked(threadId),
       clearUntold: (linkId) => this.linkStatus.clearUntold(linkId),
+      forgetReadyOwner: (linkId) => this.linkStatus.forgetReadyOwner(linkId),
       refreshLinks: (threadId) => this.refreshLinks(threadId),
       scopeChanged: (id) => this.noteScopeChange(id, true),
       sawLink: (link) => this.sawPr(link),

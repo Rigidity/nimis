@@ -638,6 +638,13 @@ export class LinkStatus {
     for (const [thread, link] of conflicts) await this.conflicts.checkConflict(thread, link, revision);
   }
 
+  // A watch report can be delivered between a role change and the next
+  // GitHub check. Reusing a link ID must not reuse permission for a turn.
+  forgetReadyOwner(id: string) {
+    this.confirmed.delete(id);
+    this.passingSince.delete(id);
+  }
+
   confirmedOwner(link: ThreadLink) {
     return !!link.pr?.head && this.confirmed.get(link.id) === link.pr.head;
   }

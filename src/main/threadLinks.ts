@@ -40,6 +40,7 @@ export interface ThreadLinksHost {
   unchecked(threadId: string): ReadonlySet<string> | undefined;
   /** Forgets the news about the link its thread wasn't told yet. */
   clearUntold(linkId: string): void;
+  forgetReadyOwner(linkId: string): void;
   /** Asks GitHub about the thread's links now. */
   refreshLinks(threadId: string): Promise<void>;
   /** The thread took on new work, which it may be about now. */
@@ -144,6 +145,7 @@ export class ThreadLinks {
     this.store.saveLink({ ...link, reviewHead: undefined, dismissed: true, source, updatedAt: Date.now() });
     // Added back, it starts afresh (see mergeLink).
     this.host.clearUntold(linkId);
+    this.host.forgetReadyOwner(linkId);
     this.conflicts.forgetConflict(linkId);
     this.host.emitThread(threadId);
   }
@@ -170,6 +172,7 @@ export class ThreadLinks {
     if (link.dismissed) throw new Error("That link was removed from the thread.");
     if (source === "agent") this.confirmAgentLink(linkId, role, caller === threadId, link);
     if (link.role === role && link.source === source) return;
+    if (link.role !== role) this.host.forgetReadyOwner(linkId);
     this.host.linkChanged(threadId);
     this.conflicts.dropCheck();
     if (role === "implementing" && link.role !== role) this.store.inheritConflictHold(threadId, link.ref);
@@ -219,6 +222,7 @@ export class ThreadLinks {
       if (!record || record.dismissed) return [];
       if (f.created && record.role === "implementing") this.store.setSetting("ownLink:" + record.id, true);
       if (change) {
+        if (existing && (existing.dismissed || existing.role !== record.role)) this.host.forgetReadyOwner(record.id);
         this.store.saveLink(record);
         if (record.kind === "github-pr" && record.role === "implementing" &&
             (existing?.kind !== "github-pr" || existing.dismissed || existing.role !== "implementing")) {

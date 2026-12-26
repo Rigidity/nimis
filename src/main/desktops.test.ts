@@ -3936,7 +3936,7 @@ it("forgets an offline Mac's thread titles when it comes back no longer sharing 
   expect(JSON.stringify(a.store.getValue<{ knownThreads?: unknown }>("pairedDesktops.v1")?.knownThreads ?? {})).not.toContain(worker.id);
 });
 
-it.each(["pr-ci", "revoke", "followPr", "other decision", "coordinator hold", "coordinator dismissal", "coordinator", "ci hold", "ci dismissal", "dismissed", "held", "disconnect", "queued"])("routes paired reminders through %s and only acknowledges actual delivery", async mode => {
+it.each(["pr-ci", "revoke", "role change", "relink", "followPr", "other decision", "coordinator hold", "coordinator dismissal", "coordinator", "ci hold", "ci dismissal", "dismissed", "held", "disconnect", "queued"])("routes paired reminders through %s and only acknowledges actual delivery", async mode => {
   const { a, b, x, y, sessions } = await setup();
   const { call, lead } = await pairedLead(a, sessions);
   const runner = a.backend["runners"].get(lead.id)!;
@@ -3950,8 +3950,9 @@ it.each(["pr-ci", "revoke", "followPr", "other decision", "coordinator hold", "c
   await b.backend.refreshLinks(id);
   await x.poll();
   const blocked = ["other decision", "coordinator hold", "coordinator dismissal"].includes(mode);
-  const follow = mode === "followPr" || mode === "coordinator" || blocked;
-  const options = mode === "coordinator" ? { events: ["pr", "finished"] } : !follow ? { events: ["pr-ci"] }
+  const reassigned = mode === "role change" || mode === "relink";
+  const follow = mode === "followPr" || mode === "coordinator" || blocked || reassigned;
+  const options = mode === "coordinator" || reassigned ? { events: ["pr", "finished"] } : !follow ? { events: ["pr-ci"] }
     : { events: ["finished", "failed", "stopped", "needs-input", "pr"], followPr: "ACME/App#1", userRequested: true };
   const result = await call("watch_thread", { threadId: id, ...options });
   expect(result.error, result.text).toBe(false);
@@ -3983,6 +3984,26 @@ it.each(["pr-ci", "revoke", "followPr", "other decision", "coordinator hold", "c
     await x.poll();
     await b.backend.refreshLinks(id);
     expect(receipt()).toBe(id);
+    return;
+  }
+  if (reassigned) {
+    for (const since of b.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
+    await b.backend.refreshLinks(id);
+    expect(Object.values(y["data"].prNews ?? {}).flat().some(i => i.decisionOnly)).toBe(true);
+    expect(b.backend.pairedReadyReceipt(id, ref, "a")).toBeTruthy();
+    const link = b.backend.getThread(id)!.links[0];
+    if (mode === "role change") {
+      b.backend.setLinkRole(id, link.id, "reviewing");
+      b.backend.setLinkRole(id, link.id, "implementing", "agent", lead.id);
+    } else {
+      b.backend.removeLink(id, link.id);
+      await b.backend.addLink(id, ref, "implementing", "agent", lead.id);
+    }
+    expect(b.backend["linkStatus"].confirmedOwner(link)).toBe(false);
+    expect(b.backend.pairedReadyReceipt(id, ref, "a")).toBeUndefined();
+    await x.poll();
+    expect(send).not.toHaveBeenCalled();
+    expect(receipt()).toBeFalsy();
     return;
   }
   if (blocked) {

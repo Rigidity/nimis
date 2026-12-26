@@ -48,6 +48,23 @@ it("prompts once per settled passing head across reruns and restarts, without ma
   expect(again.runnersCreated()).toBe(0);
 });
 
+it("waits out a provider usage stop before spending the one reminder", async () => {
+  const t = await fixture();
+  const provider = t.thread(t.worker)!.provider;
+  const stops = t.backend["usageStops"];
+  stops[provider] = { provider, percent: 90, liftsAt: null,
+    window: { id: "seven_day", utilization: 0.95, resetsAt: null, status: "allowed" } };
+  t.pass();
+  await t.refresh();
+  await t.refresh();
+  expect(t.reminders()).toEqual([]);
+  expect(t.store.getValue("readyReminder:" + t.ref + ":first")).toBeFalsy();
+  delete stops[provider];
+  await t.refresh();
+  await t.refresh();
+  expect(t.reminders()).toHaveLength(1);
+});
+
 it("respects pauses, missing authority, either decision and a dismissal even after history is pruned", async () => {
   const t = await fixture();
   const { backend, worker, ref, store } = t;

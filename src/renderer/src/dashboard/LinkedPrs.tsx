@@ -63,7 +63,7 @@ export function LinkedRow({ item: { peer, row }, open, onToggle, onThread }: {
     onOpen={thread && onThread && (() => onThread(peer.trustId!, row.threadId))}
     web={{ url: githubLink(repo, "github-pr", number).url, label: `View ${row.ref} on GitHub` }}>
     <div className="flex flex-col gap-2 border-t px-3.5 py-3">
-      {note ? <NoteLines note={{ body: note }} /> : <p className="text-sm">Read the agent’s note on {desktopName(peer)}.</p>}
+      {note ? <NoteLines note={{ body: note }} /> : <p className="text-sm">The agent’s note isn’t shared. Open the PR on GitHub for details.</p>}
       <div className="flex flex-wrap items-center gap-2">
         {dismiss && thread && peer.directory?.control
           ? <Reply key={peer.trustId + thread.id} thread={thread} target={{ ref: row.ref, threadId: thread.id, revision: dismiss }}

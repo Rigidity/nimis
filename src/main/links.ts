@@ -576,7 +576,7 @@ function scanCommands(line: string, from: number, nested: boolean, commands: str
     const c = line[i];
     // Ignore quoted text, comments and heredocs as below. A pipeline,
     // fallback, subshell or background job can print a different URL.
-    if (chain && (";|()`".includes(c) || (c === "&" && line[i - 1] !== "&" && line[i + 1] !== "&"))) chain.ambiguous = true;
+    if (chain && ((c === ";" && line.slice(i + 1).trim()) || "|()`".includes(c) || (c === "&" && line[i - 1] !== "&" && line[i + 1] !== "&"))) chain.ambiguous = true;
     if (c === "'") {
       const end = line.indexOf("'", i + 1);
       word = (word ?? "") + line.slice(i + 1, end < 0 ? line.length : end);

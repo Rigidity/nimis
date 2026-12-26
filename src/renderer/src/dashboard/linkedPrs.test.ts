@@ -15,6 +15,7 @@ it("labels ready PRs once, including on the phone without a directory", () => {
   expect(html).toContain("Studio · abcdef12 · octo/demo#3 · Merge after #2");
   expect(html).toContain("https://github.com/octo/demo/pull/3");
   expect(html).toContain("no checks · review required");
+  expect(html).toContain("The agent’s note isn’t shared. Open the PR on GitHub for details.");
   const same = { ...peer, readyPrs: [{ ...peer.readyPrs![0], ref: "Octo/Demo#03" }] };
   expect(linkedPrs([peer, same], false).rows).toEqual(rows);
   expect(phoneBack({ kind: "peer", from: "dashboard" }).to).toBe("dashboard");

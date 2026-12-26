@@ -386,6 +386,7 @@ describe("gh commands", () => {
   it("only confirms a create receipt, never another command's URL or a dry run", () => {
     const url = "https://github.com/acme/app/pull/13";
     expect(bash("git push && gh pr create --fill", url)[0].created).toBe(true);
+    expect(bash("gh pr create --fill;  ", url)[0].created).toBe(true);
     expect(bash('gh pr create --title change --body "$(cat body.md)"', url)[0].created).toBe(true);
     expect(bash('gh pr create --body "$(cat <<EOF\nText || text\nEOF\n)"', url)[0].created).toBe(true);
     for (const command of ["gh pr create --dry-run", "gh pr create && gh pr view 13", "gh pr edit 13",
