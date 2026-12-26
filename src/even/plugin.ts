@@ -21,6 +21,7 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
 
   if (cancelled?.aborted) return;
   let closed = false, online = true, opening = false, operation = 0;
+  let foreground = true, seenWorn = false, removed = false;
   let state: "Off" | "Checking" | "Starting" | "Active" | "Stopping" | "Stop failed" = "Off";
   let offSince = -Infinity;
   let lastFrame = 0, lastTap = -Infinity, lastLate = -Infinity, requested = 0;
@@ -50,6 +51,13 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
     else if (latest !== content) void flush();
   }
 
+  function showOff(reason = "") {
+    if (!online) draw("Off  /  Disconnected\nReconnect G2");
+    else if (removed) draw("Off  /  Put on G2");
+    else if (!foreground) draw("Off  /  Reopen plugin");
+    else draw("Off  /  Tap to start" + (reason ? "\n" + reason : ""));
+  }
+
   async function off(reason: string) {
     const id = ++operation;
     requested = Date.now();
@@ -67,7 +75,7 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
     } else if (!opening) {
       state = "Off";
       offSince = Date.now();
-      draw("Off  /  Tap to start\n" + reason);
+      showOff(reason);
     }
   }
 
@@ -99,7 +107,7 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
     }
     if (state === "Checking" && Date.now() - lastLate > 1000) {
       state = "Off";
-      draw("Off  /  Tap to start");
+      showOff();
     }
     if (state === "Active" && expired()) void off("Audio paused");
     if (state === "Starting" && Date.now() - requested > 15000) void off("Start timed out");
@@ -146,32 +154,50 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
       case E.CLICK_EVENT:
         if (closed || !online || now - lastTap < 350) return;
         lastTap = now;
-        if (state === "Off" && !opening) void start();
-        else if (state !== "Stopping") void off("Tap");
+        if (state === "Off") {
+          if (!opening && foreground && !removed) void start();
+        } else if (state !== "Stopping") void off("Tap");
         break;
       case E.DOUBLE_CLICK_EVENT:
         void off("Exit").then(() => bridge.shutDownPageContainer(1)).catch(() => {});
         break;
       case E.ABNORMAL_EXIT_EVENT:
       case E.SYSTEM_EXIT_EVENT:
+      case E.FOREGROUND_EXIT_EVENT:
+        foreground = false;
         void off("Exit");
         break;
       case E.FOREGROUND_ENTER_EVENT:
+        foreground = true;
+        if (state === "Off") showOff();
         tick();
         break;
     }
   });
-  bridge.onDeviceStatusChanged(({ connectType }) => {
+  bridge.onDeviceStatusChanged(({ connectType, isWearing, isInCase }) => {
     const connected = connectType === DeviceConnectType.Connected;
-    if (online === connected) return;
+    // The SDK also reports false when the host omits wear status. Only
+    // infer removal after a positive reading, or a trip to the case.
+    const wasRemoved = removed;
+    if (isWearing) seenWorn = true;
+    if (isInCase || (seenWorn && isWearing === false)) removed = true;
+    else if (isWearing) removed = false;
+    if (online === connected) {
+      if (removed && !wasRemoved) void off("Glasses removed");
+      else if (!removed && wasRemoved && state === "Off") showOff();
+      return;
+    }
     online = connected;
     drawing = 0;
     delivered = "";
     void off(online ? "Reconnected" : "Disconnected");
   });
-  host.addEventListener("pagehide", () => void off("Page closed"));
+  host.addEventListener("pagehide", () => {
+    foreground = false;
+    void off("Page closed");
+  });
   host.setInterval(tick, 1000);
-  draw("Off  /  Tap to start\n" + (templates ? "Phrases ready" : "Teach in a quiet room"));
+  showOff(templates ? "Phrases ready" : "Teach in a quiet room");
   return async () => {
     closed = true;
     await off("Forgetting");

@@ -29,7 +29,7 @@ import { packPartial } from "@shared/partialDelta";
 import type { BackendEvent, NimisApi, RemoteAccessPatch, RemoteAccessState, RemoteBind, RemoteDevice } from "@shared/types";
 import { glassesReply, UNFINISHED_NOTE } from "./assistant";
 import { serveDesktop } from "./desktopLan";
-import { acceptsGzip, BodyTooLarge, eventData, openEventStream, readBody, sendJson, serveCall } from "./httpApi";
+import { acceptsGzip, BodyTooLarge, eventData, openEventStream, readBody, readBytes, sendJson, serveCall } from "./httpApi";
 import { DEVICES_KEY } from "./remoteDevices";
 
 export const DEFAULT_REMOTE_PORT = 4780;
@@ -985,23 +985,14 @@ export class RemoteAccess {
     let timer = setTimeout(() => req.destroy(), 8_000);
     let answering = false;
     try {
-      const chunks: Buffer[] = [];
-      let size = 0;
-      for await (const chunk of req) {
-        size += chunk.length;
-        if (size > 20 * 32_000) {
-          res.shouldKeepAlive = false;
-          return fail(413, "Keep it under 20 seconds.");
-        }
-        chunks.push(chunk);
-      }
+      const pcm = await readBytes(req, 20 * 32_000);
       clearTimeout(timer);
       if (!valid()) return fail(401, "Connection turned off.");
       // Empty POST checks the connection while the mic is still off.
-      if (!size) return sendJson(res, 200, { ready: true });
-      if (size < 6400 || size % 2) return fail(400, "Invalid audio.");
+      if (!pcm.length) return sendJson(res, 200, { ready: true });
+      if (pcm.length < 6400 || pcm.length % 2) return fail(400, "Invalid audio.");
       timer = setTimeout(expire, 30_000);
-      const text = heardText(await transcribe(Buffer.concat(chunks).toString("base64")) as string);
+      const text = heardText(await transcribe(pcm.toString("base64")) as string);
       const current = valid();
       if (!current) return fail(401, "Connection turned off.");
       if (!voiceEnabled()) return fail(503, "Enable Voice input in Nimis.");
@@ -1019,7 +1010,11 @@ export class RemoteAccess {
       if (!valid()) return fail(401, "Connection turned off.");
       // Put failure first so the G2's shorter preview also carries it.
       sendJson(res, 200, { reply: glassesReply(reply.endsWith(UNFINISHED_NOTE) ? "Unfinished. " + reply : reply) });
-    } catch {
+    } catch (error) {
+      if (error instanceof BodyTooLarge) {
+        res.shouldKeepAlive = false;
+        return fail(413, "Keep it under 20 seconds.");
+      }
       fail(503, answering ? "Check assistant in Nimis." : "Check Voice input in Nimis.");
     } finally {
       clearTimeout(timer);

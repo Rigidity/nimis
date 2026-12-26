@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { evenHubEventFromJson } from "@evenrealities/even_hub_sdk";
+import { DeviceStatus, evenHubEventFromJson, OsEventTypeList } from "@evenrealities/even_hub_sdk";
 import { pcm16 } from "../shared/pcm";
 import { connect } from "./plugin";
 import type { Result } from "./conversation";
@@ -15,8 +15,9 @@ async function setup() {
   vi.useFakeTimers();
   let event!: (e: unknown) => void, status!: (s: unknown) => void;
   let screen = "";
-  let finish!: (value: Result) => void;
-  const ask = vi.fn((_pcm: Float32Array, _stopOnly: boolean, _signal: AbortSignal) => new Promise<Result>(done => { finish = done; }));
+  const pending: Array<(value: Result) => void> = [];
+  const ask = vi.fn((_pcm: Float32Array, _stopOnly: boolean, _signal: AbortSignal) => new Promise<Result>(done => pending.push(done)));
+  const finish = (result: Result, index = pending.length - 1) => pending[index](result);
   const audioControl = vi.fn(async (_on: boolean, _source?: string) => true);
   const bridge = {
     createStartUpPageContainer: () => 0,
@@ -45,7 +46,7 @@ async function setup() {
     expect(screen).toMatch(/^Listening/);
     expect(ask).not.toHaveBeenCalled();
   };
-  return { ask, tap, speak, listen, settle, audioControl, close: close!, display: bridge.textContainerUpgrade, screen: () => screen, status, event, finish: (r: Result) => finish(r) };
+  return { ask, tap, speak, listen, settle, audioControl, close: close!, display: bridge.textContainerUpgrade, screen: () => screen, status, event, finish };
 }
 
 afterEach(() => vi.useRealTimers());
@@ -113,6 +114,8 @@ it("stops a late open, reconnects off, and refuses phone audio or stale frames",
   expect(g.audioControl.mock.calls.map(c => c[0])).toEqual([true, false, false]);
   await g.listen();
   g.status({ connectType: "disconnected" });
+  await g.settle();
+  expect(g.screen()).toContain("Reconnect G2");
   g.status({ connectType: "connected" });
   await g.settle();
   expect(g.screen()).toMatch(/^Off.*\nReconnected/);
@@ -142,6 +145,61 @@ it("keeps speech begun under Asking stop-only until the glasses acknowledge the 
   await g.settle();
   feed(bytes.subarray(18000));
   expect(g.ask.mock.calls[1][1]).toBe(true);
+  g.finish({ ignored: true });
+  await g.settle();
+  expect(g.screen()).toContain("Unfinished.");
+  expect(g.display.mock.calls.at(-1)![0].content).toBe(content);
+});
+
+it.each([true, false])("preserves the answer if a stop check completes first (%s) or last", async first => {
+  const g = await setup();
+  await g.listen();
+  await g.speak(2600);
+  await g.speak(2700);
+  expect(g.ask.mock.calls[1][1]).toBe(true);
+  if (first) g.finish({ ignored: true }, 1);
+  g.finish({ reply: "Appointment added" }, 0);
+  await g.settle();
+  if (!first) g.finish({ ignored: true }, 1);
+  await g.settle();
+  expect(g.screen()).toContain("Appointment added");
+  expect(g.display.mock.calls.at(-1)![0].content).toBe(g.screen());
+});
+
+it.each(["case", "removed", "background"])("stops on %s and requires a fresh tap when back", async reason => {
+  const g = await setup();
+  await g.listen();
+  const status = (fields = {}) => g.status(DeviceStatus.fromJson({ connectType: "connected", ...fields }));
+  status();
+  expect(g.screen()).toMatch(/^Listening/);
+  await g.speak(2600);
+  if (reason === "case") status({ isInCase: true });
+  else if (reason === "background") g.event({ sysEvent: { eventType: OsEventTypeList.FOREGROUND_EXIT_EVENT } });
+  else {
+    status({ isWearing: true });
+    status({ isWearing: false });
+  }
+  await g.settle();
+  expect(g.audioControl).toHaveBeenLastCalledWith(false);
+  expect(g.ask.mock.calls[0][2].aborted).toBe(true);
+  await g.tap();
+  expect(g.audioControl).toHaveBeenCalledTimes(2);
+  status({ isWearing: true });
+  g.event({ sysEvent: { eventType: OsEventTypeList.FOREGROUND_ENTER_EVENT } });
+  await g.settle();
+  expect(g.screen()).toContain("Tap to start");
+  await g.tap();
+  expect(g.screen()).toMatch(/^Waiting/);
+  expect(g.ask).toHaveBeenCalledTimes(1);
+});
+
+it("detects steady background noise below the speech threshold", async () => {
+  const g = await setup();
+  await g.tap();
+  const audioPcm = pcm16(new Float32Array(320).fill(0.01));
+  for (let i = 0; i < 160; i++) g.event({ audioEvent: { source: "glasses", audioPcm } });
+  expect(g.screen()).toContain("Pause music");
+  expect(g.ask).not.toHaveBeenCalled();
 });
 
 it("refuses noisy teaching and waits for the second instruction to reach the glasses", async () => {
