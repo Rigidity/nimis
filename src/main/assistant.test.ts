@@ -726,7 +726,7 @@ Personal preferences belong in Settings → Assistant. Never record grants here.
     // Settings' test goes to the topic typed, saved or not.
     await t.backend.testNotification("https://ntfy.example.com/other", "");
     expect(t.sent[2]).toMatchObject({ url: "https://ntfy.example.com/", body: { topic: "other" } });
-    await expect(t.backend.testNotification("", "")).rejects.toThrow(/Enter an ntfy topic/);
+    await expect(t.backend.testNotification("", "")).rejects.toThrow(/Enter a phone notification address/);
     t.backend.shutdown();
   });
 

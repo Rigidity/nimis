@@ -124,6 +124,9 @@ it("offers a choice of assistants only when there's something to choose", async 
   expect(two.rows).toEqual(["Assistant", ...one]);
   expect(two.html).toContain("Applies to all assistants.");
   expect(two.html).not.toContain("Add another assistant");
+  // Handoff is shared, which matters only once there's another.
+  expect(single.html).not.toContain("Applies to all assistants.");
+  expect((await page("assistant", {}, [], ["a"])).html).not.toContain("Applies to all assistants.");
   const setup = ["Name", "Instructions", "Model", "Permissions", "Home folder", "Automatic handoff"];
   // A home whose assistant was deleted can be set up again, or another added.
   expect((await page("assistant", {}, [], ["a"])).rows).toEqual(["Assistant", ...setup]);

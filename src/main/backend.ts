@@ -3861,7 +3861,7 @@ export class Backend {
   /** Sends a test notification to `topic`, for the user checking Settings before saving them. */
   async testNotification(topic: string, token: string): Promise<void> {
     const url = normalizeNtfyTopic(topic);
-    if (!url) throw new Error(url === "" ? "Enter an ntfy topic first." : `That isn't an ntfy topic. Use its address, like "https://ntfy.sh/your-topic", or just the topic's name; a user name and password go in the access token.`);
+    if (!url) throw new Error(url === "" ? "Enter a phone notification address first." : `That isn't an ntfy topic. Use its address, like "https://ntfy.sh/your-topic", or just the topic's name; a user name and password go in the access token.`);
     await sendNtfy(url, token, { title: "Nimis", message: "Notifications from your assistant will show up like this." }, this.options.fetch);
   }
 

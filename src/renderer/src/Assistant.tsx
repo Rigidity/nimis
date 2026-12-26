@@ -100,7 +100,7 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
         <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => setEdit({ draft: asDraft("") })}>Blank</Button>
         <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => setEdit(takePreset(edit, asDraft(ASSISTANT_INSTRUCTIONS)))}>Coding</Button>
       </div>
-      {draft !== undefined && draft !== saved && <p className="mb-2 text-xs text-muted-foreground" role="status">{requested ? "These changes are saved with the next session you start here." : assistant ? "Not saved yet. Start a new session below to save them. Leaving this page discards them." : "Leaving this page discards unsaved instructions."}</p>}
+      {draft !== undefined && draft !== saved && <p className="mb-2 text-xs text-muted-foreground" role="status">{requested ? "These changes are saved with the next session you start here." : assistant ? "Not saved yet. Start a new session below to save them. Leaving this page or switching assistants discards them." : "Leaving this page or switching assistants discards unsaved instructions."}</p>}
       {presetUpdate && homeId && saved !== undefined && draft !== "" &&
         <CodingPresetUpdate {...{ saved, edit, setEdit }} saving={presetUpdate === "saving"} disabled={creating} onKeep={() => void keepMine(homeId)} />}
       <Textarea aria-label="Assistant instructions" className="max-h-56 min-h-24" maxLength={MAX_INSTRUCTIONS} value={instructions ?? ""} disabled={creating || instructions === undefined} onChange={event => editInstructions(event.target.value)} />
@@ -282,6 +282,8 @@ export function PhoneNotificationsCard({ topic, token, hours, invalidHours, onTo
   onHours: (v: Settings["phoneQuietHours"]) => void;
 }) {
   const [sending, setSending] = useState(false);
+  // Clearing one that has no address mustn't take the field away before it's left, which is when it's saved.
+  const [hadToken] = useState(!!token);
   const test = async () => {
     setSending(true);
     try {
@@ -311,7 +313,7 @@ export function PhoneNotificationsCard({ topic, token, hours, invalidHours, onTo
       >
         <Input id="ntfy-topic" className="font-mono text-xs" placeholder="https://ntfy.sh/your-topic" value={topic} onChange={(e) => onTopic(e.target.value)} />
       </SettingRow>
-      {(topic.trim() || token) && (
+      {(topic.trim() || token || hadToken) && (
         <SettingRow id="ntfy-token" title="Access token" description="Only for an address that needs one. Switching servers clears the token.">
           <Input id="ntfy-token" type="password" className="font-mono text-xs" value={token} onChange={(e) => onToken(e.target.value)} />
         </SettingRow>

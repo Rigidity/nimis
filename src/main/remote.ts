@@ -805,7 +805,7 @@ export class RemoteAccess {
       // see the thread titles an offline one last shared (`known`).
       if (call[1] === "desktop") return serveCall(req, res, async (action) => {
         const { op } = action as { op: string };
-        if (!["state", "human", "view", "cancel"].includes(op)) throw new Error("Use the desktop app for linked device settings.");
+        if (!["state", "human", "view", "cancel"].includes(op)) throw new Error("Use the desktop app for linked computer settings.");
         const result = await fn(action) as import("@shared/desktop").DesktopResponse;
         if (result.state) {
           const clean = (s: import("@shared/desktop").DesktopState) => {
