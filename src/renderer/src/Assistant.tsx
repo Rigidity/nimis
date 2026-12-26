@@ -552,7 +552,7 @@ export function HubCard({ recipient }: { recipient?: string }) {
     <RemoteTokenCard
       kind="hub"
       title={recipient ? `Even Hub · ${recipient}` : "Even Hub · Default assistant unavailable"}
-      intro={recipient ? "Private G2 plugin for “Hey Nimis”. Anyone with this token can speak to your default assistant with its usual permissions." : "Set up or enable the default assistant to use the private G2 plugin."}
+      intro={recipient ? "Private G2 plugin for “Hey Nimis”. Anyone with this token can speak to your default assistant with its usual permissions." : "You can make a token now. Set up or enable the default assistant before connecting the private G2 plugin."}
       details={
         <>
           <p>Install the private Nimis plugin for this computer’s HTTPS address. Turn on Remote access and Voice input. This token is separate from Hey Even.</p>

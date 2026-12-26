@@ -128,7 +128,22 @@ it("stops a late open, reconnects off, and refuses phone audio or stale frames",
   expect(g.ask).not.toHaveBeenCalled();
 });
 
-it("keeps speech begun under Asking stop-only until the glasses acknowledge the reply", async () => {
+it("ignores an extra stop tap until the glasses acknowledge the Off prompt", async () => {
+  const g = await setup();
+  await g.listen();
+  let deliver!: (ok: boolean) => void;
+  g.display.mockReturnValueOnce(new Promise(done => { deliver = done; }));
+  await g.tap();
+  await g.tap();
+  expect(g.audioControl.mock.calls.map(c => c[0])).toEqual([true, false]);
+  deliver(true);
+  await g.settle();
+  expect(g.display.mock.calls.at(-1)![0].content).toContain("Tap to start");
+  await g.tap();
+  expect(g.screen()).toMatch(/^Waiting/);
+});
+
+it.each([18000, 6720, 6080])("protects speech but drops quiet pre-roll at reply byte %i", async split => {
   const g = await setup();
   await g.listen();
   await g.speak(2600);
@@ -140,11 +155,13 @@ it("keeps speech begun under Asking stop-only until the glasses acknowledge the 
   expect(content).toMatch(/^Listening.*\nUnfinished\..*\.\.\.$/);
   const bytes = tone(2300);
   const feed = (audioPcm: Uint8Array) => g.event({ audioEvent: { source: "glasses", audioPcm } });
-  feed(bytes.subarray(0, 18000));
+  feed(bytes.subarray(0, split));
   deliver(true);
   await g.settle();
-  feed(bytes.subarray(18000));
-  expect(g.ask.mock.calls[1][1]).toBe(true);
+  feed(bytes.subarray(split));
+  // The tone begins at byte 6400, half a frame before the 6720 split.
+  expect(g.ask.mock.calls[1][1]).toBe(split > 6400);
+  if (split < 6400) return;
   g.finish({ ignored: true });
   await g.settle();
   expect(g.screen()).toContain("Unfinished.");

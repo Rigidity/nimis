@@ -48,7 +48,7 @@ async function start() {
       button.disabled = clear.disabled = false;
       return show("error" in check ? check.error : "Check the Nimis address.");
     }
-    if (!await saveKey(host, HUB_ORIGIN, key).catch(() => false)) warn("Could not save token for next time.");
+    if (key !== saved && !await saveKey(host, HUB_ORIGIN, key).catch(() => false)) warn("Could not save token for next time.");
     token.value = "";
     document.querySelector("section")!.hidden = true;
     clear.disabled = false;
