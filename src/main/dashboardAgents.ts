@@ -167,7 +167,8 @@ export class DashboardAgents {
     }
     const twin = this.twin(self, body, pr);
     if (twin) return this.repeated(twin);
-    this.checkRoom(caller, body);
+    const limit = this.limit(caller, body);
+    if (limit) throw new Error(limit);
     return this.result(dashboard.add({ body, ...this.backend.dashboard.about(caller), pr, toolUseId }, this.now()), warning);
   }
 
@@ -180,26 +181,28 @@ export class DashboardAgents {
     } catch {
       return block; // Plan mode or late output from a session winding down.
     }
-    if (caller.provider !== "codex" || questionMode(caller, this.backend.getSettings()) === "ask") return block;
+    if (caller.provider !== "codex" || this.store.isLocalOnly(self) || questionMode(caller, this.backend.getSettings()) === "ask") return block;
     const questions = block.optionalQuestions;
-    const list = questionList(questions);
     const pr = this.onlyPr(caller);
-    const echo = !block.text.trim() || block.text.trim() === list;
+    const echo = !block.text.trim() || block.text.trim() === questionList(questions);
     const blocks: ReplyBlock[] = echo ? [] : [{ type: "text", text: block.text }];
     for (const q of questions) {
       const { title, options } = q;
       const text = questionList([q]);
-      if (hasCredential(text)) {
-        blocks.push({ type: "text", text: "", optionalQuestions: [q] });
-        continue;
-      }
       const body: QuestionBody = {
         kind: "question", question: title, context: "", options: [...new Set(options)].map(label => ({ label, consequence: "" })),
         recommended: null, why: null, held: null, carryingOn: null, decided: null,
       };
-      const item = this.twin(self, body, pr) ?? this.store.dashboard.add({ body, ...this.backend.dashboard.about(caller), pr }, this.now());
-      // Keep the transcript readable on linked computers and after individual cards have gone.
-      if (echo) blocks.push({ type: "text", text, dashboardQuestionId: item.id });
+      const twin = this.twin(self, body, pr);
+      const sensitive = hasCredential(text);
+      if (sensitive || (!twin && this.limit(caller, body))) {
+        const reason = sensitive ? "It may contain a private key or password." : "This thread has too many open questions.";
+        blocks.push({ type: "text", text: "This question stayed in chat. " + reason, optionalQuestions: [q] });
+        continue;
+      }
+      const item = twin ?? this.store.dashboard.add({ body, ...this.backend.dashboard.about(caller), pr }, this.now());
+      // Linked computers get the native draft controls. Local history keeps the text after the card is gone.
+      blocks.push({ type: "text", text, optionalQuestions: [q], dashboardQuestionId: item.id });
     }
     this.backend.dashboard.changed();
     return blocks;
@@ -214,10 +217,11 @@ export class DashboardAgents {
   /** The thread's item with this question, open or answered: asking again tells it nothing new. An answer about another PR or other choices is no answer to it. */
   private twin(self: string, { question, options }: QuestionBody, pr: string | null): QuestionItem | undefined {
     const { dashboard } = this.store;
-    const same = (i: DashboardItem): i is QuestionItem => isQuestion(i) && normal(i.body.question) === normal(question);
     const labels = (all: QuestionBody["options"]) => JSON.stringify(all.map((o) => normal(o.label)).sort());
+    const same = (i: DashboardItem): i is QuestionItem => isQuestion(i) && normal(i.body.question) === normal(question)
+      && labels(i.body.options) === labels(options) && (!pr || !i.pr || prIdentity(i.pr) === prIdentity(pr));
     return dashboard.open({ threadId: self }).find(same) ?? dashboard.closed(self).filter(same).find((i) =>
-      ["answered", "kept", "changed", "chat"].includes(i.closed!.reason) && labels(i.body.options) === labels(options) && (!pr || !i.pr || prIdentity(i.pr) === prIdentity(pr)));
+      ["answered", "kept", "changed", "chat"].includes(i.closed!.reason));
   }
 
   // @prompt Repeated dashboard questions
@@ -232,12 +236,12 @@ export class DashboardAgents {
     return { itemId: item.id, note: "This is already on the dashboard and unanswered. Nothing was changed. Pass this itemId to update it." };
   }
 
-  private checkRoom(caller: Thread, body: QuestionBody): void {
+  private limit(caller: Thread, body: QuestionBody): string | undefined {
     const most = caller.assistant ? MAX_ASKED_ASSISTANT : MAX_ASKED;
     const open = this.backend.dashboard.openOf(caller.id).filter((i) => !i.held && !i.body.decided === !body.decided);
     if (open.length < most) return;
-    throw new Error(`You have ${open.length} ${body.decided ? "choices made for now" : "questions"} open, the most a thread can. Combine some, or withdraw what matters less with close_item: ${open.map((i) => `"${i.body.question}" (${i.id})`).join("; ")}.`
-      + (body.decided ? "" : " One you can't go on without can be asked with your native question tool."));
+    return `You have ${open.length} ${body.decided ? "choices made for now" : "questions"} open, the most a thread can. Combine some, or withdraw what matters less with close_item: ${open.map((i) => `"${i.body.question}" (${i.id})`).join("; ")}.`
+      + (body.decided ? "" : " One you can't go on without can be asked with your native question tool.");
   }
 
   /** The item, if it's the thread's own. */

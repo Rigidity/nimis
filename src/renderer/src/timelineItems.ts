@@ -380,8 +380,11 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
             scope.push({ kind: "reasoning", key: `${key}.${i}`, text: block.text });
           } else if (block.type === "text" && (block.text.trim() || block.optionalQuestions?.length)) {
             if (agent?.codex && !event.phase) agent.report = block.text;
-            const text = block.optionalQuestions && block.text.trim() === questionList(block.optionalQuestions) ? "" : block.text;
-            scope.push({ kind: "assistant-text", key: `${key}.${i}`, text, ...(block.dashboardQuestionId && { dashboardQuestionId: block.dashboardQuestionId }), ...(event.phase && { phase: event.phase }), ...(block.optionalQuestions && { optionalQuestions: block.optionalQuestions }) });
+            const { dashboardQuestionId } = block;
+            const optionalQuestions = dashboardQuestionId ? undefined : block.optionalQuestions;
+            const text = optionalQuestions && block.text.trim() === questionList(optionalQuestions) ? "" : block.text;
+            scope.push({ kind: "assistant-text", key: `${key}.${i}`, text, ...(event.phase && { phase: event.phase }),
+              ...(dashboardQuestionId && { dashboardQuestionId }), ...(optionalQuestions && { optionalQuestions }) });
           } else if (block.type === "tool") {
             const id = block.id;
             const tool: ToolItem = { at, key: `${key}.${i}`, id, name: block.name, input: block.input, denied: denied.has(id) };

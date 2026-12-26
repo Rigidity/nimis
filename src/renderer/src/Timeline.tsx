@@ -1050,7 +1050,7 @@ const ItemList = memo(function ItemList({
               <div key={i} className="flex flex-col gap-2 rounded-md border p-3 text-sm wrap-anywhere">
                 <span className="text-muted-foreground">Optional · Codex can continue</span>
                 <span>{title}</span>
-                {ctx.remote && !ctx.onDraftReply && !!options?.length && (
+                {!ctx.onDraftReply && !!options?.length && (
                   <ul className="list-disc pl-5">{options.map((option, j) => <li key={j}>{option}</li>)}</ul>
                 )}
                 {ctx.onDraftReply && <div className="flex flex-wrap gap-2">

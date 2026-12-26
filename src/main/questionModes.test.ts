@@ -322,7 +322,7 @@ it("keeps optional Codex questions in chat for Ask and Plan even after the setti
   const id = await t.ready((await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", provider: "codex" })).id);
   const { onEvent } = (t.runners.at(-1) as unknown as { hooks: RunnerHooks }).hooks;
   const optionalQuestions = [{ title: "Which?", options: ["One", "Two"] }];
-  const ask = () => onEvent({ type: "record", event: { kind: "reply", blocks: [{ type: "text", text: "Which?\n- One\n- Two", optionalQuestions }] } });
+  const ask = () => onEvent({ type: "record", event: { kind: "reply", blocks: [{ type: "text", text: "Context.", optionalQuestions }] } });
   ask();
   expect(t.backend.latestReply(id)?.optional).toEqual(optionalQuestions);
   t.backend.dashboard.setMode(id, "dashboard");
@@ -333,6 +333,10 @@ it("keeps optional Codex questions in chat for Ask and Plan even after the setti
   t.store.updateThread(id, { permissionMode: "auto" });
   ask();
   expect(t.backend.dashboard.snapshot().items).toHaveLength(1);
+  onEvent({ type: "record", event: { kind: "reply", blocks: [{ type: "text", text: "Which?\n- A\n- B", optionalQuestions: [{ title: "Which?", options: ["A", "B"] }] }] } });
+  expect(t.backend.dashboard.snapshot().items).toHaveLength(2);
+  expect(t.backend.latestReply(id)).toMatchObject({ text: "Which?\n- A\n- B" });
+  expect(t.backend.latestReply(id)).not.toHaveProperty("optional");
 });
 
 it("has threads led from a linked computer stop and ask, the only way their questions get there", async () => {

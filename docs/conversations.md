@@ -144,7 +144,7 @@ A linked desktop does the same for its own threads, and says so when you open on
 
 An agent can ask you something and carry on with work that doesn't depend on the answer. The question shows on [the dashboard](dashboard.md), and as a card under the call that asked it. If that's further up than the chat has loaded, the card is at the end instead, until it's dealt with and you open the chat again. It says why it came up, what each choice means, what the agent recommends and what's held until you answer.
 
-When a thread asks on the dashboard, optional Codex questions go there too. They can have just a question and choices, with no recommendation. Answer on the computer running the thread or its paired phone. A linked computer can read the thread, but dashboard questions stay on the computer that asked. Threads led from another computer still use native questions.
+When a thread asks on the dashboard, optional Codex questions go there too. They can have just a question and choices, with no recommendation. If the thread has reached its [question limit](agent-tools.md) or the question looks like it includes a credential, it stays in chat with an explanation. Answer on the computer running the thread or its paired phone. A linked computer can read the thread, but dashboard questions stay on the computer that asked. Threads led from another computer still use native questions.
 
 - **Answer** with a choice, your own words or both. The answer goes to the thread that asked, even if it's busy or snoozed. Settling the thread puts away its unanswered questions, and **Bring back** on the card returns one.
 - **Ask back** if you need to know something first. The agent answers on the card and asks again.

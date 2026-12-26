@@ -1333,12 +1333,12 @@ private repeated(item: QuestionItem) {
   return { itemId: item.id, note: "This is already on the dashboard and unanswered. Nothing was changed. Pass this itemId to update it." };
 }
 
-private checkRoom(caller: Thread, body: QuestionBody): void {
+private limit(caller: Thread, body: QuestionBody): string | undefined {
   const most = caller.assistant ? MAX_ASKED_ASSISTANT : MAX_ASKED;
   const open = this.backend.dashboard.openOf(caller.id).filter((i) => !i.held && !i.body.decided === !body.decided);
   if (open.length < most) return;
-  throw new Error(`You have ${open.length} ${body.decided ? "choices made for now" : "questions"} open, the most a thread can. Combine some, or withdraw what matters less with close_item: ${open.map((i) => `"${i.body.question}" (${i.id})`).join("; ")}.`
-    + (body.decided ? "" : " One you can't go on without can be asked with your native question tool."));
+  return `You have ${open.length} ${body.decided ? "choices made for now" : "questions"} open, the most a thread can. Combine some, or withdraw what matters less with close_item: ${open.map((i) => `"${i.body.question}" (${i.id})`).join("; ")}.`
+    + (body.decided ? "" : " One you can't go on without can be asked with your native question tool.");
 }
 
 /** The item, if it's the thread's own. */

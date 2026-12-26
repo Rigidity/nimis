@@ -532,8 +532,10 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     await waitFor(() => server.count("turn/start") === 1, "starting");
     const threadId = "codex-thread";
     server.notify("turn/started", { threadId, turn: { id: "first" } });
+    server.notify("item/started", { threadId, turnId: "first", item: { type: "userMessage", id: "input", clientId: server.last("turn/start")!.clientUserMessageId, content: [] } });
     const questions = [{ title: waiting.question, options: ["Keep it", "Hide it"] }, { title: "Any other requests?" }];
-    const complete = () => server.notify("item/completed", { threadId, turnId: "first", item: { type: "agentMessage", id: "optional", text: "", questions } });
+    const text = mode === "dashboard" ? "Some context." : "";
+    const complete = () => server.notify("item/completed", { threadId, turnId: "first", item: { type: "agentMessage", id: "optional", text, questions } });
     const ask = () => t.mcp(id).call("ask_user", { question: waiting.question, context: waiting.context, options: waiting.options, recommended: waiting.recommended, why: waiting.why, held: waiting.held });
     if (mode === "dashboard") expect((await ask()).isError).toBeFalsy();
     complete();
@@ -546,7 +548,9 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     ]);
     expect(t.backend.latestReply(id)).not.toHaveProperty("optional");
     const reply = t.backend.getEvents(id).find(({ event }) => event.kind === "reply" && event.id === "optional")!;
-    expect(t.backend.desktopView.event(reply).event).toMatchObject({ blocks: [{ text: expect.stringContaining("Hide it") }, { text: questions[1].title }] });
+    expect(t.backend.desktopView.event(reply).event).toMatchObject({ blocks: [
+      ...(text ? [{ text }] : []), { text: expect.stringContaining("Hide it"), optionalQuestions: [questions[0]] }, { text: questions[1].title },
+    ] });
     expect(JSON.stringify(t.backend.desktopView.event(reply))).not.toContain(items[0].id);
     expect(() => t.backend.dashboard.dismiss(items[0].id)).toThrow(/Answer this question/);
     expect(t.told(id)).toHaveLength(0);

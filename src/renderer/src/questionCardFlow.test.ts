@@ -545,7 +545,9 @@ it("shows a thread's cards under the call that asked, or at the end when that is
   // One that's over has nothing to do at the end of the chat, but one that wasn't sent does.
   expect(chat([{ ...answered(), ...elsewhere }])).not.toContain("Hide it?");
   expect(chat([{ ...answered({ delivery: "unsent" }), ...elsewhere }])).toContain("Not sent.");
-  events.push({ kind: "reply", blocks: [{ type: "text", text: "Hide it?", dashboardQuestionId: "q" }] });
+  events.push({ kind: "reply", blocks: [{ type: "text", text: "Some context." },
+    { type: "text", text: "Hide it?", dashboardQuestionId: "q", optionalQuestions: [{ title: "Hide it?" }] }] });
+  expect(chat([card()])).toContain("Some context.");
   expect(chat([])).toContain("Hide it?");
   expect(chat([card()]).match(/Hide it\?/g)).toHaveLength(1);
 });
@@ -558,6 +560,12 @@ function timeline(events: ThreadEvent[]): string {
     onFork: noop, onOpenLocal: noop, onOpenThread: noop, onError: noop, openAgent: null, onOpenAgent: noop, agentPanel: null, onReply: noop,
   }));
 }
+
+it("shows choices once in local read-only chats", () => {
+  const html = timeline([{ kind: "reply", blocks: [{ type: "text", text: "Which?\n- Blue\n- Green", optionalQuestions: [{ title: "Which?", options: ["Blue", "Green"] }] }] }]);
+  expect(html.match(/Which\?/g)).toHaveLength(1);
+  expect(html).toContain("<li>Blue</li><li>Green</li>");
+});
 
 it("still marks a call that the sleep mode older versions had allowed, and says so", () => {
   expect(timeline([
