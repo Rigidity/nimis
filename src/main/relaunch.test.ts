@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
@@ -225,6 +225,66 @@ esac
     const commands: string[] = [];
     await buildBranch(options(root, source, {}, commands));
     expect(commands).toEqual([PNPM_INSTALL, "pnpm run build"]);
+  });
+
+  // Electron's fs treats .asar files as folders, which plain Node can't show. CI runs this where it has downloaded Electron.
+  it.skipIf(!existsSync(join(repoRoot, "node_modules/electron/path.txt")))("replaces packages that include Electron's own when built inside Electron", () => {
+    const source = makeSource();
+    const root = join(tempDir(), "app");
+    const electron = join(repoRoot, "node_modules/electron");
+    const resources = join("node_modules/electron/dist", process.platform === "darwin" ? "Electron.app/Contents/Resources" : "resources");
+    // One slot with a build in it, and one whose start was cut off, with no .git.
+    sh(tempDir(), "clone", "-q", source, join(root, "a"));
+    for (const slot of ["a", "b"]) {
+      mkdirSync(join(root, slot, resources), { recursive: true });
+      copyFileSync(join(repoRoot, resources, "default_app.asar"), join(root, slot, resources, "default_app.asar"));
+    }
+    const script = `
+      import { mkdirSync, writeFileSync } from "node:fs";
+      const { buildBranch } = await import(${JSON.stringify(join(import.meta.dirname, "relaunch.ts"))});
+      const run = async (command, cwd) => {
+        if (!command.endsWith("run build")) return;
+        mkdirSync(cwd + "/out/main", { recursive: true });
+        writeFileSync(cwd + "/out/main/index.js", "");
+      };
+      const o = { root: ${JSON.stringify(root)}, source: ${JSON.stringify(source)}, branch: "main", run, readMigrations: async () => [] };
+      for (const running of [undefined, o.root + "/a"]) console.log("built " + (await buildBranch({ ...o, running })).dir);
+      console.log("electron " + !!process.versions.electron);`;
+    const binary = join(electron, "dist", readFileSync(join(electron, "path.txt"), "utf8").trim());
+    const out = execFileSync(binary, ["--import", "tsx", "--input-type=module", "--eval", script], { cwd: repoRoot, encoding: "utf8", env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" } });
+    expect(out.trim().split("\n")).toEqual([`built ${join(root, "a")}`, `built ${join(root, "b")}`, "electron true"]);
+    for (const slot of ["a", "b"]) expect(existsSync(join(root, slot, "node_modules/electron"))).toBe(false);
+  });
+
+  it("waits for a packages folder that's briefly busy, and says what to do about one it can't delete", async () => {
+    const source = makeSource();
+    const root = join(tempDir(), "app");
+    const modules = join(root, "a", "node_modules");
+    const left = join(modules, "left");
+    await buildBranch(options(root, source));
+    // Its files can't be deleted while it's read-only.
+    const block = () => {
+      rmSync(join(modules, ".nimis-lockfile-hash"), { force: true });
+      mkdirSync(left);
+      writeFileSync(join(left, "file"), "");
+      chmodSync(left, 0o500);
+    };
+    block();
+    const freed = setTimeout(() => chmodSync(left, 0o700), 300);
+    await buildBranch(options(root, source));
+    clearTimeout(freed);
+    expect(existsSync(left)).toBe(false);
+
+    block();
+    try {
+      const failed = buildBranch(options(root, source));
+      await expect(failed).rejects.toThrow(`Couldn't delete what an earlier build left in ${modules}. Another program may still be using it.`);
+      await expect(failed).rejects.toThrow("delete that folder yourself, then try again.");
+    } finally {
+      chmodSync(left, 0o700);
+    }
+    await buildBranch(options(root, source));
+    expect(existsSync(left)).toBe(false);
   });
 
   it("checks out the approved full commit after main advances and rejects absent commits", async () => {
