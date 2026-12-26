@@ -1239,6 +1239,26 @@ it.each([true, false])("offers linked computers the result from before a PR conf
   await t.backend.shutdown();
 });
 
+it.each(["during", "after"])("reminds the user when a snooze ends that they set %s a PR conflict that quiet hours held", async when => {
+  const t = await atNight();
+  sendUpdate(t, t.assistant, "hello");
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" }, t.assistant);
+  await idle(t, id);
+  t.backend.markThreadSeen(id);
+  const conflict = (conflicts: boolean) => t.store.saveLink({ id: "pr", threadId: id, kind: "github-pr", ref: "octo/app#1", url: "https://github.com/octo/app/pull/1", source: "user", dismissed: false, createdAt: 1, updatedAt: 1, state: "open", title: "A PR", role: "implementing", pr: { head: "a", conflicts } } as never);
+  conflict(true);
+  t.backend["conflicts"].callOverForConflict(id);
+  if (when === "during") t.backend.snoozeThread(id, 24 * 60);
+  conflict(false);
+  endQuietHours(t);
+  if (when === "after") t.backend.snoozeThread(id, 60);
+  expect(alerts(t).filter((a) => a.startsWith(id))).toEqual([]);
+  t.store.updateThread(id, { snoozedUntil: t.clock.now - 1 });
+  t.backend.wakeSnoozed();
+  expect(alerts(t).filter((a) => a.startsWith(id))).toEqual([`${id}:snooze-ended`]);
+  await t.backend.shutdown();
+});
+
 it("keeps a worker's waiting phone message through a re-review", async () => {
   const t = await atNight();
   sendUpdate(t, t.assistant, "hello");

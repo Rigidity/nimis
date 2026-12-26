@@ -58,7 +58,7 @@ it("routes each verified home independently and keeps ordinary project ids out o
   for (const a of [first, second]) {
     t.backend.sendUserMessage(a.id, "hello");
     await waitFor(() => t.results(a.id).length > 0 && t.statusOf(a.id) === "idle", "reply");
-    expect(await t.backend.notifyUser(a.id, { message: "hidden" }, true)).toMatch(/suppressed/);
+    for (const requested of [false, true]) expect(await t.backend.notifyUser(a.id, { message: "hidden" }, true, requested)).toMatch(/suppressed/);
     expect(autoReadAllowed(t.backend.getSettings(), a)).toBe(false);
   }
   await waitFor(() => !!t.thread(second.id)?.attentionAt, "inbox");
@@ -409,5 +409,22 @@ it("keeps an urgent phone message that sleep mode held for the end of quiet hour
   await next.backend.updateSettings({ phoneQuietHours: { ...hours, enabled: false } });
   expect(fetch).toHaveBeenCalledOnce();
   expect(JSON.parse(String(fetch.mock.calls[0]![1]?.body))).toMatchObject({ message: "Blocked", priority: 4 });
+  await next.backend.shutdown();
+});
+
+it("answers nothing for the user once updated from sleep mode, even with safety checks approved in Bypass", async () => {
+  const t = await makeProject();
+  await t.backend.updateSettings({ bypassAsks: "approve" });
+  await t.backend.shutdown();
+  const old = new Store(join(t.dir, "nimis.db"));
+  old.setSetting("sleepingSince", 1);
+  old["db"].exec(`PRAGMA user_version = ${MIGRATIONS.findIndex(m => m.includes("sleepLeftWaiting"))}`);
+  old["db"].close();
+  const next = await makeBackend(t.dir);
+  const waiting = ["use a tool", "question", "safety"];
+  for (const prompt of waiting) await next.backend.createThread({ projectId: t.project.id, workspace: "local", prompt, permissionMode: "auto" });
+  await waitFor(() => new Set(next.backend.pendingApprovals().map(a => a.threadId)).size === waiting.length, "all three to wait");
+  expect(next.backend.dashboard.snapshot().items).toEqual([]);
+  expect(next.backend.listThreads().flatMap(({ id }) => next.backend.getEvents(id)).filter(({ event }) => event.kind === "auto-answered")).toEqual([]);
   await next.backend.shutdown();
 });

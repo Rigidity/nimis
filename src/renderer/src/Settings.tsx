@@ -378,7 +378,7 @@ export function SettingsView({
                 id="alert-notify"
                 title="Show desktop notifications"
                 description="While you're in another app. Also bounces the Dock icon once, or flashes the taskbar button on Windows and Linux."
-                details="With previews on, approvals offer Allow and Deny when the full call fits, or Deny and Open otherwise. Questions and assistant settings proposals offer only Open. Opening the thread clears the notification."
+                details="With previews on, approvals offer Allow and Deny when the full call fits, or Deny and Open otherwise. Questions and assistant settings proposals offer only Open. Opening the thread clears the notification. Change routine updates for each assistant in Settings → Assistant."
                 compact
               >
                 <Checkbox id="alert-notify" checked={draft.alertNotify} onCheckedChange={(v) => set("alertNotify", v === true)} />

@@ -157,7 +157,7 @@ export class Notifier {
         break;
       }
       case "thread-attention":
-        if (event.reason === "finished" && !event.recap) void this.finished(event.threadId);
+        if (event.reason === "finished") void this.finished(event.threadId);
         else this.notify(event.threadId, event.reason, event.recap);
         break;
       case "approval-resolved":

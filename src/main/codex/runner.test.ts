@@ -1174,11 +1174,11 @@ describe("CodexRunner", () => {
     }
   });
 
-  it("leaves a running Plan turn's asks to the user, though the next turn is in Auto", async () => {
+  it("leaves a running Plan turn's asks to the user, though the next turn is in Bypass", async () => {
     const { server, runner, approvals } = setup({ thread: { permissionMode: "plan" } });
     runner.send({ text: "work", images: [] }, "m1");
     await tick();
-    await runner.setPermissionMode("auto");
+    await runner.setPermissionMode("bypassPermissions");
     await server.request("item/fileChange/requestApproval", { threadId: "codex-thread", itemId: "x" }).answer;
     expect(approvals).toMatchObject([{ name: "ApplyPatch", safety: null, userOnly: true }]);
     await runner.stop();

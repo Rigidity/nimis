@@ -3,27 +3,19 @@ import { completedAssistant, hiddenPreview } from "@shared/attention";
 import { useEffect, useRef, useState } from "react";
 import { needsAttention, type BackendEvent, type Settings, type StoredEvent, type Thread } from "@shared/types";
 
-let visible: { threadId: string; detailed: boolean } | undefined;
-
-export function withdrawPreview() {
-  if (!visible) return;
-  visible = undefined;
-  toast.dismiss("attention-recap");
-}
+/** The thread that the notice about threads that weren't resumed is for, while it shows. */
+let shownFor: string | undefined;
 
 export function showRecap(event: BackendEvent, focused: boolean, preview: boolean) {
-  if (visible?.detailed && (event.type === "events-disconnected" || event.type === "resync")) withdrawPreview();
-  if (visible) {
-    const gone = event.type === "thread-updated" && (event.thread.assistantDisabled || !needsAttention(event.thread))
-      ? event.thread.id : event.type === "thread-deleted" ? event.threadId : undefined;
-    if (visible.threadId === gone) withdrawPreview();
+  const gone = event.type === "thread-updated" && (event.thread.assistantDisabled || !needsAttention(event.thread))
+    ? event.thread.id : event.type === "thread-deleted" || event.type === "paired-clear" ? event.threadId : undefined;
+  if (shownFor !== undefined && shownFor === gone) {
+    shownFor = undefined;
+    toast.dismiss("attention-recap");
   }
   if (!focused || event.type !== "thread-attention" || !event.recap) return;
-  const shown = visible = { threadId: event.threadId, detailed: preview };
-  const closed = () => { if (visible === shown) visible = undefined; };
-  toast("Nimis · Threads not resumed", {
-    description: preview ? event.recap : hiddenPreview, closeButton: true, duration: 10_000, id: "attention-recap", onAutoClose: closed, onDismiss: closed,
-  });
+  shownFor = event.threadId;
+  toast("Nimis · Threads not resumed", { description: preview ? event.recap : hiddenPreview, closeButton: true, duration: 10_000, id: "attention-recap" });
 }
 
 let audio: AudioContext | null = null;
@@ -97,10 +89,6 @@ export function useAttentionAlerts(openThread: Thread | undefined, settings: Set
       }),
     [],
   );
-
-  useEffect(() => {
-    if (!settings?.alertPreview && visible?.detailed) withdrawPreview();
-  }, [settings?.alertPreview]);
 
   // One waiting for an approval counts too: the desktop app takes its notification away (see withNotifications).
   const waiting = openThread && (openThread.attentionAt != null || openThread.status === "awaiting-approval");

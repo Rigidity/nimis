@@ -58,6 +58,21 @@ it("doesn't let what quiet hours held replace a sleeping thread's own message", 
   queue.close();
 });
 
+it("drops a held routine message once its assistant's routine updates no longer alert, not an urgent one", () => {
+  const { settings, start, fetch } = setup();
+  const queue = start();
+  const { store } = queue as unknown as { store: Store };
+  const thread = { ...store.getThread("worker")!, assistantId: "home" };
+  vi.spyOn(store, "getThread").mockReturnValue(thread);
+  queue.defer({ message: "Routine" }, "worker", true, true);
+  queue.defer({ message: "Urgent", priority: "high" }, "worker", false, true, "message");
+  Object.assign(settings, { routineUpdates: { home: "silent" } });
+  vi.setSystemTime(at(9));
+  queue.refresh();
+  expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).message)).toEqual(["Urgent"]);
+  queue.close();
+});
+
 it("keeps the latest turn's message through an update's turn, not one from before it", () => {
   const { start, fetch } = setup();
   const queue = start();

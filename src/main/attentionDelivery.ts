@@ -27,7 +27,7 @@ export function attentionStamp(t: Thread, approvals: ApprovalRequest[]) {
 }
 
 // Only opaque references survive restart. Keep the disposition of each outstanding
-// alert so polling Macs cannot turn an inbox item back into an interruption.
+// alert so polling Macs cannot turn a highlighted result back into an interruption.
 interface Held {
   assistantId: string | null;
   // Exact pending request ID or result timestamp, never a title or message.
@@ -179,7 +179,7 @@ export class DesktopAttention {
   // Quiet hours keep the result they hold, but not the reminder of a snooze that's over.
   postponed(thread: Thread, timeUp = false) {
     const entry = this.entries[thread.id];
-    if (!entry || entry.reason === "approval" || entry.eventId !== String(thread.attentionAt)) return false;
+    if (!entry || entry.eventId !== String(thread.attentionAt) || !stillPending(thread, entry)) return false;
     return entry.disposition === "muted" || (entry.disposition === "quiet" && !timeUp);
   }
 }

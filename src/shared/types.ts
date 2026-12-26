@@ -2110,6 +2110,7 @@ export type BackendEvent =
    */
   | { type: "paired-attention"; threadId: string; machine: string; status: ThreadStatus; hidden?: boolean }
   | { type: "paired-clear"; threadId: string }
+  /** `recap` is the notice about threads that weren't resumed, shown instead of the thread's own alert. */
   | { type: "thread-attention"; threadId: string; reason: AttentionReason; recap?: string }
   /** The voice input model started or finished downloading or loading, or failed. Not persisted. */
   | { type: "speech-updated"; state: SpeechState }

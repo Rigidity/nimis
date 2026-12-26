@@ -626,6 +626,11 @@ describe("ClaudeRunner", () => {
       await canUseTool("Bash", { command: "cat ~/.ssh/config" }, { signal, toolUseID: "toolu_9", ...options });
       expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "cat ~/.ssh/config" }, "toolu_9", "decisionReason" in options ? options.decisionReason : undefined, signal, undefined, null, true);
     }
+    // What Auto mode's own check hands to a person is a watching thread's to answer, unless it's for the user in person.
+    for (const requiresUserInteraction of [false, true]) {
+      await canUseTool("Bash", { command: "curl x" }, { signal, toolUseID: "toolu_12", decisionReasonType: "classifier", requiresUserInteraction });
+      expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "curl x" }, "toolu_12", undefined, signal, undefined, null, requiresUserInteraction);
+    }
     // A question always needs the user's interaction, but is a watching thread's to answer; another such tool isn't.
     await canUseTool("AskUserQuestion", { questions: [] }, { signal, toolUseID: "toolu_7", requiresUserInteraction: true });
     expect(requestApproval).toHaveBeenLastCalledWith("AskUserQuestion", { questions: [] }, "toolu_7", undefined, signal, undefined, null, false);

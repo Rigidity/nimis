@@ -84,11 +84,11 @@ Each computer alerts you by its own **Settings → Notifications**. Requests for
 - **Highlight only** marks unread results in the sidebar.
 - **Silent** leaves results in the conversation.
 
-Requests still need an answer. Turn off **Show alert previews** to hide notification details and lock screen playback metadata. The in-app player still shows the text being read. This does not mute speech.
+Turn off **Show alert previews** to hide notification details and lock screen playback metadata. The in-app player still shows the text being read. This does not mute speech.
 
-**Phone quiet hours**, in the same settings, save routine phone messages for one recap when they end. Desktop alerts still come, except those only a GitHub update led to. To quiet one thread, [snooze it](#snoozing-a-thread).
+**Phone quiet hours**, in the same settings, save routine phone messages for one recap when they end. Desktop alerts still come, except those only a GitHub update led to. To stop all desktop alerts, turn off **Show desktop notifications** and **Play a sound**. To quiet one thread, [snooze it](#snoozing-a-thread).
 
-Held alerts and phone messages survive restart. Phone messages sent as routine updates follow the routine rule. Other phone messages and high priority updates count as decisions. Changing phone topics discards the old backlog. Linked computers check again on sync.
+Held alerts and phone messages survive restart. Phone messages sent as routine updates follow the routine rule. Other phone messages and high priority updates count as decisions. Changing phone topics discards the old backlog.
 
 ### Snoozing a thread
 

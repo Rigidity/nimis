@@ -740,3 +740,26 @@ it("alerts once for what a Mac on an older version held in Focus or sleep mode, 
   await sync(b, b);
   expect(alerts()).toHaveLength(2);
 });
+
+it("shares an overlapping directory request, so an older reply can't replace a newer one", async () => {
+  const a = await mac("receiver"), b = await mac("sender");
+  connect(a, b);
+  await link(a, b);
+  const wire = a.d.transport;
+  let answer!: () => void;
+  const delay = new Promise<void>(resolve => { answer = resolve; });
+  let requests = 0;
+  a.d.transport = async (...args) => {
+    if (args[1] === "human") {
+      requests++;
+      await delay;
+    }
+    return wire(...args);
+  };
+  const polling = a.d.poll();
+  await waitFor(() => requests > 0, "the directory request");
+  const other = a.d["refreshDirectory"]([...a.d["peers"].values()][0]!);
+  answer();
+  await Promise.all([polling, other]);
+  expect(requests).toBe(1);
+});

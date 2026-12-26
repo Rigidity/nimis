@@ -2969,8 +2969,8 @@ export class Backend {
   }
 
   /**
-   * Tells the user's phone (ntfy) that a proposal waits for them, as a decision under their attention
-   * rules, so they can review it from a paired phone while away from the Mac. In the background.
+   * Tells the user's phone (ntfy) that a proposal waits for them, as a decision, whatever its
+   * Routine updates are, so they can review it from a paired phone while away from the Mac. In the background.
    */
   private announceProposal(threadId: string, what: string, phone = true): void {
     if (!this.getSettings().ntfyTopic) return;
