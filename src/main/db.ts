@@ -2874,18 +2874,22 @@ export class Store {
   /**
    * Lifts stops from before `sentAt`, when the user gave the thread work: every one that holds the thread, and its
    * own on threads it started. Their PRs resume, unless an open thread implementing one is held by another stop.
-   * Keeps PRs' attempts and blocks. Returns the PRs resumed.
+   * Keeps PRs' attempts and blocks. Forgets those without any, since a PR with a record counts as one the user
+   * resumed, which starts attempts even after a turn that was cut off. Returns the PRs resumed.
    */
   resumeStoppedConflicts(id: string, sentAt: number): string[] {
     const lifted = this.db.prepare("DELETE FROM conflict_stops WHERE (thread_id = ? OR stopped_by = ?) AND stopped_at < ? RETURNING thread_id").all(id, id, sentAt);
     const implementing = "kind = 'github-pr' AND role = 'implementing' AND dismissed = 0";
     // The thread's own PRs may also be paused by a stop of one following them, which leaves no stop here.
-    return this.db.prepare(`UPDATE conflict_resolution SET paused = 0, stopped_at = NULL
+    const resumed = this.db.prepare(`UPDATE conflict_resolution SET paused = 0, stopped_at = NULL
       WHERE paused AND stopped_at < ?
         AND pr IN (SELECT pr_key(ref) FROM thread_links WHERE thread_id IN (SELECT value FROM json_each(?)) AND ${implementing})
         AND pr NOT IN (SELECT pr_key(ref) FROM thread_links JOIN conflict_stops USING (thread_id) JOIN threads ON threads.id = thread_id
           WHERE privacy = 'ordinary' AND settled_at IS NULL AND ${implementing})
       RETURNING pr`).all(sentAt, JSON.stringify([id, ...lifted.map(row => row.thread_id)])).map(row => String(row.pr));
+    this.db.prepare(`DELETE FROM conflict_resolution WHERE pr IN (SELECT value FROM json_each(?))
+      AND attempts = 0 AND NOT blocked AND NOT escalated AND worker IS NULL`).run(JSON.stringify(resumed));
+    return resumed;
   }
 
   resetConflict(ref: string): boolean {

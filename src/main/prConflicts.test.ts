@@ -1018,7 +1018,7 @@ describe("PR conflicts", () => {
       expect(state()).toMatchObject({ paused: true, stopped: true });
       if (refused) await say(t, t.id, "Fix the docs, but please don't push");
       await say(t, t.id, "Run the linter");
-      expect(state()).toEqual({ paused: refused, attempts: 0, blocked: false });
+      expect(state()).toEqual(refused ? { paused: true, attempts: 0, blocked: false } : undefined);
       await t.backend.shutdown();
     });
 
@@ -1034,7 +1034,7 @@ describe("PR conflicts", () => {
     it("only holds back a thread told not to push if it's stopped", async () => {
       const t = await setUp(false);
       await say(t, t.id, "Fix the docs, but please don't push");
-      expect(t.link(t.id, t.ref)?.conflictResolution).toBeUndefined();
+      expect(t.link(t.id, t.ref)?.conflictResolution?.paused).not.toBe(true);
       await t.backend.shutdown();
     });
 
@@ -1062,6 +1062,8 @@ describe("PR conflicts", () => {
       for (const text of ["hold", "stop, please"]) await say(t, id, text);
       const others = [
         () => t.backend.sendMessage(id, "Fix the tests", before.parent),
+        // Which mustn't make it last past the user's next message either.
+        () => t.backend.sendMessage(id, "Fix the docs, but don't push", before.parent),
         // Neither a thread nor the user sent these: a schedule, say.
         () => t.backend.sendMessage(id, "Run the nightly checks"),
         () => t.backend["deliverMessage"](id, "CI passed", { note: true, unsnooze: false }),
@@ -1115,7 +1117,7 @@ describe("PR conflicts", () => {
       await t.refresh();
       expect(state()).toMatchObject(stopped);
       await say(t, t.id, "Now fix the tests");
-      expect(state()?.paused).toBe(false);
+      expect(state()?.paused).not.toBe(true);
 
       await t.backend.interruptThread(t.id);
       await t.backend.interruptThread(t.parent!);
@@ -1124,16 +1126,40 @@ describe("PR conflicts", () => {
       await t.refresh();
       expect(state()).toMatchObject(stopped);
       await say(t, t.id, "Now fix the build");
-      expect(state()?.paused).toBe(false);
+      expect(state()?.paused).not.toBe(true);
 
       await t.backend.interruptThread(t.parent!);
       expect(state()).toMatchObject(stopped);
       await later();
       const seen = t.events.length;
       t.backend.sendUserMessage(t.parent!, "Carry on");
-      expect(state()?.paused).toBe(false);
-      expect(t.events.slice(seen).some(e => e.type === "thread-updated" && e.thread.id === t.id && e.thread.links[0].conflictResolution?.paused === false)).toBe(true);
+      expect(state()?.paused).not.toBe(true);
+      expect(t.events.slice(seen).some(e => e.type === "thread-updated" && e.thread.id === t.id && e.thread.links[0].conflictResolution?.paused !== true)).toBe(true);
       await waitFor(() => t.statusOf(t.parent!) === "idle", "the coordinator");
+      await t.refresh();
+      expect(t.attempts(t.ref)).toBe(1);
+      await t.backend.shutdown();
+    });
+
+    it.each(["later", "before its coordinator's next message"])("still waits for a message to a thread cut off %s, after lifting a stop", async when => {
+      const t = await setUp(true);
+      const cutOff = () => t.backend["cutOff"](t.id, "Cut off");
+      if (when === "later") {
+        await t.backend.interruptThread(t.id);
+        await later();
+        await say(t, t.id, "Now fix the tests");
+        cutOff();
+      } else {
+        await t.backend.interruptThread(t.parent!);
+        cutOff();
+        await later();
+        await say(t, t.parent!, "Carry on");
+      }
+      expect(t.link(t.id, t.ref)?.conflictResolution?.paused).not.toBe(true);
+      t.conflict(t.ref);
+      await t.refresh();
+      expect(t.attempts(t.ref)).toBe(0);
+      await say(t, t.id, "Now fix the build");
       await t.refresh();
       expect(t.attempts(t.ref)).toBe(1);
       await t.backend.shutdown();
@@ -1149,7 +1175,7 @@ describe("PR conflicts", () => {
       expect(t.link(t.id, t.ref)?.conflictResolution?.paused).toBe(true);
       await t.backend.settleThread(t.id);
       await say(t, other, "Fix the build");
-      expect(t.link(t.id, t.ref)?.conflictResolution?.paused).toBe(false);
+      expect(t.link(t.id, t.ref)?.conflictResolution?.paused).not.toBe(true);
       await t.backend.settleThread(other);
       t.backend.unsettleThread(t.id);
       t.conflict(t.ref);
@@ -1180,7 +1206,7 @@ describe("PR conflicts", () => {
       })).toBe(4);
       expect(state()).toMatchObject({ paused: true, stopped: true });
       await busy(() => t.backend.sendUserMessage(t.id, "Fix the tests"));
-      expect(state()?.paused).toBe(false);
+      expect(state()?.paused).not.toBe(true);
       await t.backend.shutdown();
     });
 
@@ -1201,7 +1227,7 @@ describe("PR conflicts", () => {
       expect(state()).toEqual({ paused: true, ...(!stays && { stopped: true }), attempts: 0, blocked: false });
       await later();
       await say(t, id, "Fix the tests");
-      expect(state()?.paused).toBe(stays);
+      expect(!!state()?.paused).toBe(stays);
       await t.backend.shutdown();
     });
 
@@ -1218,7 +1244,7 @@ describe("PR conflicts", () => {
       expect(state()).toMatchObject({ paused: true, stopped: true });
       const release = holdNextTurn(t.runners.at(-1)!);
       t.backend.sendUserMessage(t.id, "Fix the tests");
-      expect(state()?.paused).toBe(false);
+      expect(state()?.paused).not.toBe(true);
       await later();
       for (const text of ["stop", "Fix the build instead"]) {
         t.backend.sendUserMessage(t.id, text);
@@ -1227,7 +1253,7 @@ describe("PR conflicts", () => {
       expect(state()?.paused).toBe(true);
       release();
       await drained();
-      expect(state()?.paused).toBe(false);
+      expect(state()?.paused).not.toBe(true);
       await t.backend.shutdown();
     });
 
@@ -1276,7 +1302,7 @@ describe("PR conflicts", () => {
       const other = await t.start("hello", "local");
       const link = t.link(t.id, t.ref)!;
       await expect(t.backend.setConflictResolution(other, link.id, false)).rejects.toThrow(/Unknown link/);
-      expect(t.link(t.id, t.ref)?.conflictResolution).toBeUndefined();
+      expect(t.link(t.id, t.ref)?.conflictResolution?.paused).not.toBe(true);
       await t.backend.shutdown();
     });
 

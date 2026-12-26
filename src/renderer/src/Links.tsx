@@ -744,6 +744,6 @@ export function conflictNote(state: ThreadLink["conflictResolution"]): string {
   if (attempts === 3) return "Limit reached. Resolve manually.";
   const why = !paused ? "" : !stopped ? "Paused until you turn it on here. "
     : blocked ? "Paused by a stop here or in a related thread. Check the last attempt, then turn it on here to allow a retry. "
-      : "Paused by a stop here or in a related thread. Turn it on here, or give this thread new work. ";
+      : "Paused by a stop here or in a related thread. Turn it on here, or send this thread any message that isn't a stop. ";
   return `${why}Uses paid turns when enabled in Settings → GitHub and Jira. ${3 - attempts} attempts left.`;
 }

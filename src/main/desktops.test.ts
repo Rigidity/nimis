@@ -868,7 +868,7 @@ it("a paired user's stop pauses conflict resolution, and only their next work re
   for (const [text, paused] of [["please stop", true], ["Fix the tests", false]] as const) {
     const { revision, delivery } = await read(id);
     await call({ kind: delivery === "queue" ? "steer" : "send", id, revision, operation: randomUUID(), text });
-    expect(state()?.paused).toBe(paused);
+    expect(!!state()?.paused).toBe(paused);
   }
 });
 

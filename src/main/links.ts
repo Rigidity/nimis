@@ -26,19 +26,22 @@ export function holdsPrWork(text: string): boolean {
   return /^(?:stop|hold|pause|do not push|don['’]t push|stop resolving conflicts|pause conflict resolution)[.!]?$/i.test(ownRequest(text));
 }
 
-const LEAD_IN = "(?:(?:ok(?:ay)?|alright|yes|no|oh|hmm|hey|sorry|claude|codex|please|just|actually|so|now|thanks|let's|i said|i think|i want to|(?:can|could|would) you|can we|(?:we|you) (?:can|should|must|need to|have to)|i (?:need|want) you to)\\b[\\s,.!]*)*";
-const OPENS_WITH_STOP = new RegExp(`^${LEAD_IN}(?:(?:stop|hold|pause|wait|halt|cancel|abort|quit|enough|that's (?:enough|all|it)|hang on|one (?:sec|second|moment)|not (?:yet|now)|no more|do nothing|never ?mind|nvm|leave (?:it|this|that) alone)\\b`
+const LEAD_IN = "\\W*(?:(?:ok(?:ay)?|alright|yes|yeah|yep|no|nah|oh|hmm|great|well|right|whoa|hey|sorry|claude|codex|please|pls|just|actually|so|now|thanks|let's|i said|i think|i want to|(?:can|could|would|will) you|can we|(?:we|you) (?:can|should|must|need to|have to)|i (?:need|want) you to)\\b\\W*)*";
+const OPENS_WITH_STOP = new RegExp(`^${LEAD_IN}(?:(?:stop|hold|pause|wait|halt|cancel|abort|quit|enough|that's (?:enough|all|it)|hang on|one (?:sec|second|moment)|not (?:yet|now)|no more|do nothing|never ?mind|nvm|leave (?:it|this|that) (?:alone|for now))\\b`
   + "|(?:don't|dont|do not) (?:(?:do|touch|start|run|change|make) (?:any|it\\b|that\\b|this\\b)|resume|continue|proceed|go|work|commit|rebase|merge|push)|(?:no|nope|don't|dont|do not|leave it|thanks|thank you|thx)[.!\\s]*$)", "i");
 const NOT = "(?:(?:don't|dont|do not|never)(?: need to)?|no need to)";
+// Not "fix it when users don't push the button".
+const SUBJECT = "(?<!\\b(?:we|they|users|people) )";
 const CONFLICTS = "(?:(?:the|any|these|those|merge|base|automatic|pr) ){0,3}conflicts?";
 const FIX = "(?:resolv|fix|merg|handl|touch|resum)\\w* ";
 const REFUSES_FIXES = new RegExp([
-  // Not a rule about where or what to push, like "never push to main".
-  `\\b(?:${NOT} (?:\\w+ or )?push|(?:without|no) pushing)\\b(?! (?:(?:directly |straight )?(?:to|on) (?:the )?\`?(?:origin[/ ])?(?:main|master)\\b|-|(?:the |any )?(?:secrets|credentials|\\.env)\\b))`,
+  // Not a rule about where, what or when to push, like "never push to main".
+  `${SUBJECT}\\b(?:${NOT} (?:\\w+ or )?push|(?:without|no) pushing)\\b(?! (?:(?:directly |straight )?(?:to|on) (?:the )?\`?(?:origin[/ ])?(?:main|master)\\b|-|(?:the |any )?(?:secrets|credentials|\\.env)\\b|(?:it )?(?:without (?:running|testing)|until (?:(?:the|all|ci|unit|tests?|checks?|build|lint) )+(?:pass|succeed|is|are))))`,
+  "\\bno push(?=[.,;!]|$| (?:yet|please|for)\\b)",
   "\\bconflict resolution (?:paused|off)\\b",
   // Not "make sure there are no conflicts".
   `\\bno (?:(?:merge|base|automatic|pr) )*conflict (?:resolution|resolving|fixing)\\b|\\bno (?:resolving|fixing|merging|handling|touching) ${CONFLICTS}\\b`,
-  `(?<!\\b(?:we|they) )\\b(?:${NOT}|i'll|i will) (?:try to |automatically )?${FIX}${CONFLICTS}\\b`,
+  `${SUBJECT}\\b(?:${NOT}|i'll|i will) (?:try to |automatically )?${FIX}${CONFLICTS}\\b`,
   `(?<!${NOT} )\\b(?:stop|pause|leave|ignore|skip|disable|turn off) (?:trying to |automatically )?(?:${FIX})?${CONFLICTS}\\b`,
 ].join("|"), "i");
 /** Commands that give the agent no work. */
