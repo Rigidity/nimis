@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import type { AgentInput, RunnerHooks } from "./runner";
 import { withSenderNote } from "@shared/threadRefs";
 import { claudeContent } from "./claude/runner";
+import { liveClaudeEvents } from "./claude/events";
 import { codexInput } from "./codex/events";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
@@ -1131,6 +1132,32 @@ it.each(["success", "error_max_turns", "error_max_budget_usd", "error_max_struct
     }
   },
 );
+
+it.each(["before", "after", "between"])("keeps Claude's failure hold when a steer is cancelled %s other events during Stop", async order => {
+  const t = await fixture();
+  const { backend, threadId } = t;
+  const first = backend.getEvents(threadId).find(({ event }) => event.kind === "user")!.event;
+  if (first.kind !== "user") throw new Error("Missing input");
+  const steer = await t.send("correction");
+  await backend.sendQueuedMessage(steer.messageId, "steer");
+  const events = liveClaudeEvents();
+  const feed = (message: object) => events(message).forEach(e => t.sessions.get(threadId)!.onEvent(e));
+  feed({ type: "command_lifecycle", command_uuid: first.uuid, state: "started" });
+  feed({ type: "command_lifecycle", command_uuid: steer.messageId, state: "queued" });
+  const cancel = () => feed({ type: "command_lifecycle", command_uuid: steer.messageId, state: "cancelled" });
+  const sent = vi.spyOn(t.runners.get(threadId)!, "send");
+  if (order !== "between") backend.sendUserMessage(threadId, "waiting");
+  await backend.interruptThread(threadId);
+  if (order === "before") cancel();
+  feed({ type: "result", subtype: "error_max_turns", is_error: true, user_message_uuids: [first.uuid] });
+  if (order === "between") backend.sendUserMessage(threadId, "waiting");
+  if (order !== "before") cancel();
+  expect(sent).not.toHaveBeenCalled();
+  expect(t.queue()).toMatchObject({ paused: expect.stringMatching(/continues/), items: [{ text: "waiting" }] });
+  backend.resumeQueue(threadId);
+  expect(sent).toHaveBeenCalledOnce();
+  backend.shutdown();
+});
 
 it("a rejected Stop cannot turn a real failure into permission to run queued work", async () => {
   const t = await fixture();

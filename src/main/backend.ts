@@ -6350,8 +6350,8 @@ export class Backend {
     // unless it was a failure, which a successful turn would lift.
     // Hold even an empty queue while Stop and pause is landing. Messages may arrive
     // before the provider acknowledges the stop, including just before a restart.
-    const stopping = reason === QUEUE_PAUSED.stopped && this.markStopping(threadId, fromThread);
-    if (!stopping && !this.resumes.get(threadId)?.held.length && !this.queueWaiting(threadId)) return;
+    if (reason === QUEUE_PAUSED.stopped) this.markStopping(threadId, fromThread);
+    if (!this.pendingStops.has(threadId) && !this.resumes.get(threadId)?.held.length && !this.queueWaiting(threadId)) return;
     // Only the original interrupt can grant control. A subsequent Stop or system pause
     // revokes it even though the first reason remains visible.
     const current = this.queuePaused.get(threadId);
@@ -7065,8 +7065,11 @@ export class Backend {
       if (rotating && stored && record.context) this.noteRotationDue(threadId, record.context.tokens, record.context.capacity, record.answers ?? []);
       // First, so what's queued waits for the session the thread goes back to if this one never got to work.
       if (own) void this.checkSwitch(threadId);
-      // A real interruption can still leave background commands unaccounted for.
-      if (record.commandsUnverified && !this.queuePaused.has(threadId)) this.pauseQueue(threadId, QUEUE_PAUSED.failed);
+      // A cancelled steer can end separately after the provider reports a
+      // failure. Hold the queue now, before that last result makes it idle.
+      if ((record.commandsUnverified || (providerFailed && this.pendingStops.has(threadId))) && !this.queuePaused.has(threadId)) {
+        this.pauseQueue(threadId, QUEUE_PAUSED.failed);
+      }
       this.afterResult(threadId, !record.ok);
     }
   }
