@@ -8,7 +8,6 @@ import { PATCH_TOOL } from "@shared/tools";
 import { CodexEvents } from "../main/codex/events";
 import { liveClaudeEvents } from "../main/claude/events";
 import { isNimisNote } from "@shared/watchNote";
-import { BRIEFING_CONTEXT_START } from "../main/briefing";
 import { RESUME_NUDGE, type Transcript } from "../main/resume";
 import { HANDOFF_INCOMING } from "../main/rotation";
 import type { AgentInput, AgentRunner, InterruptOptions, RunnerHooks, SafetyCheck } from "../main/runner";
@@ -558,11 +557,10 @@ export class FakeRunner implements AgentRunner {
         abort.signal.addEventListener("abort", () => (clearTimeout(t), reject(new Error("interrupted"))), { once: true });
       });
     // nimis's own notes (a PR's checks failed, say) get a plain echo, whatever trigger words they happen to contain.
-    // A briefing's context (see briefingContext) quotes other threads, whose words would set off triggers here.
     // After an automatic handoff, Nimis's seed comes ahead of the message itself (see continueConversation).
     const incoming = isNimisNote(text) && text.includes(HANDOFF_INCOMING) ? text.slice(text.lastIndexOf(HANDOFF_INCOMING) + HANDOFF_INCOMING.length) : text;
     // Paths of attached files are left out: a temporary folder's random name can hold a trigger word.
-    const lower = isNimisNote(incoming) ? "" : incoming.split(BRIEFING_CONTEXT_START)[0].replace(/^- \/.*$/gm, "").toLowerCase();
+    const lower = isNimisNote(incoming) ? "" : incoming.replace(/^- \/.*$/gm, "").toLowerCase();
     // Except news that a thread it watches waits for approvals: it approves them, as a coordinator would.
     const approvals = isNimisNote(incoming) ? [...incoming.matchAll(/\(([\w-]+)\) is waiting for approval (\S+) to use/g)].map((m) => ({ threadId: m[1]!, approvalId: m[2]! })) : [];
     let steps = 1;

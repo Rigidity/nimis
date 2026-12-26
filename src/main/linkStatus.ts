@@ -111,8 +111,6 @@ export class LinkStatus {
   /** When the timer's next look is due, and when it last looked at every thread's links. */
   private refreshDueAt = 0;
   private lastFullRefreshAt = 0;
-  /** When a look at every thread's links last got an answer for every repository, for briefings to say how fresh they are; null before the first. */
-  private linksCheckedAt: number | null = null;
   /**
    * Threads with an open PR in flux, as GitHub last answered: checks running, or whether it conflicts
    * not worked out yet (UNKNOWN, even while the link keeps the last known answer). The timer looks at
@@ -167,11 +165,6 @@ export class LinkStatus {
 
   stop(): void {
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
-  }
-
-  /** When a look at every thread's links last got an answer for every repository; null before the first. */
-  get checkedAt(): number | null {
-    return this.linksCheckedAt;
   }
 
   /** The issues and PRs (lowercase refs) GitHub hasn't answered about since a reopening, for a worker or for one watch (see uncheckedSinceSettled). */
@@ -428,7 +421,6 @@ export class LinkStatus {
     }
 
     // A PR an agent named there can be mistyped, which says nothing about the threads'.
-    const threadRepos = [...asks].flatMap(([key, { numbers, heads }]) => (numbers.size || heads.size ? [key] : []));
     const dashboardPrs = only || linkedOnly ? [] : this.host.dashboardPrs();
     for (const { ref, cwd } of dashboardPrs) {
       const pr = parseGitHubRef(ref);
@@ -461,8 +453,6 @@ export class LinkStatus {
     this.checkWatches.observe(checkWatches, answers);
     // Copied only now: resuming a queue while GitHub was asked can have added one (see keepUntold).
     const alerts = new Map(this.heldConflictAlerts);
-    // Fresh only when every repository with links or branches to check answered: offline, an error or a back-off leaves it as it was.
-    if (!only && !linkedOnly && threadRepos.every((repo) => answers.has(repo))) this.linksCheckedAt = this.host.now();
 
     for (const [id, { repo, number }] of settledClosures) {
       const item = answers.get(repo.toLowerCase())?.items[number];

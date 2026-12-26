@@ -6,7 +6,6 @@ import { z } from "zod";
 import { ASSISTANT_BRIEFING, HISTORICAL_BRIEFINGS, lookupAgent } from "../src/main/assistant";
 import { preferenceContext } from "../src/main/assistantPreferences";
 import type { Backend } from "../src/main/backend";
-import { briefingContext } from "../src/main/briefing";
 import type { BrowserHost } from "../src/main/browser";
 import { browserTools } from "../src/main/browserTools";
 import { restatement } from "../src/main/codex/runner";
@@ -23,7 +22,6 @@ import { slotFreedNote, SLOTS_RESUME_NOTE } from "../src/main/slots";
 import { renderTitlePrompt, threadSections, TITLE_PROMPT } from "../src/main/titler";
 import { COMMIT_PR_PROMPT, commitPrInput } from "../src/main/commitPr";
 import { watchLine, type WatchNews } from "../src/main/watches";
-import { BRIEFINGS } from "../src/renderer/src/scheduleDraft";
 import { SPOKEN_BRIEF_PROMPT } from "../src/shared/brief";
 import { HEADLINE_PROMPT } from "../src/shared/headline";
 import { handoffInNote, handoffOutNote, historicalReviewPushMessages, prActivityMessage, reviewPushMessage } from "../src/shared/notices";
@@ -198,18 +196,6 @@ export function renderPrompts(): string {
   const lines = news.map(item => watchLine({ id: "<id>", title: "<thread>", links: [pull] }, item, "<project>"));
   automation.push(entry("Watch updates", "main/watches", frameWatchNote(lines)));
   automation.push(entry("PR activity and push review", "shared/notices", prActivityMessage("owner/repo", 1, activity), reviewPushMessage(["<push>"])));
-  for (const draft of BRIEFINGS) automation.push(entry(draft.name, "renderer/src/scheduleDraft", draft.prompt));
-  const thread = { id: "<id>", title: "<title>", links: [] as Thread["links"], updatedAt: 1, settledAt: null, snoozedUntil: null, attentionAt: null };
-  const threads = [
-    { ...thread, status: "awaiting-approval" },
-    { ...thread, status: "error", attentionAt: 1, error: "<error>" },
-    { ...thread, status: "idle", attentionAt: 1, headline: { seq: 1, source: "rule", text: "<reply>" } },
-    { ...thread, status: "running", links: [pull] },
-  ] as Thread[];
-  const context = { projectName: "<project>", now: 3600000, time: () => "<time>" };
-  automation.push(entry("Briefing windows and GitHub freshness", "main/briefing",
-    ...[null, 0, context.now, undefined].map(checkedAt => briefingContext({ ...context, threads: checkedAt === null ? threads : [], since: checkedAt === null ? null : 0,
-      github: { unavailable: checkedAt === undefined, checkedAt: checkedAt ?? null } }))));
 
   const utilities = section("Utilities");
   const title = { project: "<project>", currentTitle: "<title>", branch: "<branch>", firstMessage: "<message>",

@@ -176,7 +176,6 @@ import { parseReply } from "@shared/speakable";
 import type { DashboardLive, LatestReply } from "@shared/dashboardPage";
 import { lastLook, latestReply } from "./dashboardPage";
 import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline } from "@shared/headline";
-import { briefingContext, withoutBriefingContext } from "./briefing";
 import type { WatchEvent, WatchNews } from "./watches";
 import type { RemovedFeature } from "@shared/removed";
 import { ASK_USER_TOOL, CLOSE_ITEM_TOOL, COMPLETE_WORKER_TOOL, nimisMcp, RELAUNCH_TOOL } from "./mcp";
@@ -229,7 +228,7 @@ import { type CpuTimes, MachineMonitor, type MemorySystem, realCpuTimes, realMem
 import { ResumePace, stoppedAgain } from "./resumePace";
 import { hasSavedJobs, IdleSessions } from "./idleSessions";
 import { DevServerWatch, lsofPorts, type PortLister } from "./devServers";
-import { commandOf, coveredInputs, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, onlyGithubUpdates, planResume, RESUME_NUDGE, type Transcript, type ResumePlan, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
+import { commandOf, coveredInputs, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, onlyGoneWork, GONE_WORK, planResume, RESUME_NUDGE, type Transcript, type ResumePlan, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { type SlotAnswer, SlotQueue, SLOTS_RESUME_NOTE } from "./slots";
 import { SlotRuns } from "./slotRuns";
 import { applyPlanUsage, type Calibration, calibrate, claudeReadAgainst, estimateShares, turnCost, withoutReadings } from "./usage";
@@ -420,13 +419,6 @@ const lifts = (reason: string | undefined) => reason === QUEUE_PAUSED.failed || 
 const usagePaused = (provider: ProviderId) => `Nimis stopped ${providerLabel(provider)}'s threads at the weekly usage limit set in Settings.`;
 /** Why a queue waits after its thread moved to `provider`. */
 const movedPause = (provider: ProviderId) => `The thread moved to ${providerLabel(provider)}. Resume to send these.`;
-/** Where the ids of the threads briefing schedules started are kept, newest last, to leave them out of later briefings; and how many. */
-const BRIEFING_THREADS_KEY = "briefingThreads";
-const MAX_BRIEFING_THREADS_KEPT = 100;
-/** The most of a briefing's reply that goes to the phone. */
-const BRIEFING_PUSH_CHARS = 1000;
-/** The waits before trying again to send a briefing to the phone, which ntfy can refuse or miss for a moment. */
-const BRIEFING_RETRY_MS = [15_000, 60_000, 5 * 60_000];
 
 function legacyPrReport(text: string, direct: boolean, attachments?: readonly unknown[]): boolean {
   return !direct && !attachments?.length && /^From [Nn]imis: (?:Checks failed on |New review comments on )?PR [\w.-]+\/[\w.-]+#\d+/.test(text);
@@ -473,8 +465,6 @@ export interface BackendOptions extends LinkStatusOptions {
   backgroundCommandWaitMs?: number;
   /** How long a new thread's fetch may take. */
   baseFetchMs?: number;
-  /** How long to wait before each new try at sending a briefing to the phone. */
-  briefingRetryMs?: number[];
   /** Tests shorten the four-second window for routine watch news. */
   watchBatchMs?: number;
   /** Overrides PARTIAL_INTERVAL_MS. */
@@ -1160,14 +1150,6 @@ export class Backend {
   private stoppedBy = new Map<string, string>();
   /** Threads being settled while they worked, until the attention check that follows: their watchers hear they were stopped. */
   private cutShort = new Set<string>();
-  /**
-   * Briefing threads whose first turn hasn't ended yet, with their schedule's name (see
-   * deliverBriefing). In memory only: a briefing cut off by a quit is never sent, since a later turn
-   * in its thread isn't the briefing.
-   */
-  private pendingBriefings = new Map<string, string>();
-  /** Briefing threads whose reply is still being sent to the phone, until the user reads it. */
-  private unsentBriefings = new Set<string>();
   /** Asks GitHub, backing off when it can't. */
   private githubAsker: GitHubAsker;
   /** Threads' links and projects' GitHub repositories (see threadLinks.ts), and what GitHub says about them (see linkStatus.ts). */
@@ -1481,8 +1463,9 @@ export class Backend {
       const midTurn = isBusy(t.status) && !waitedOnTasks;
       // One the user stopped says so below, and waits for them.
       const halted = midTurn ? pauses?.stopping.includes(t.id) : lost[t.id]?.stopped || store.stoppedSinceMessage(t.id);
-      if (t.settledAt === null && !halted && (midTurn || tasks.length) && onlyGithubUpdates(store.listEvents(t.id), midTurn, tasks)) {
-        this.cutOff(t.id, `${midTurn ? QUIT_MID_TURN : QUIT_WITH_TASKS} It was on an update from GitHub, which Nimis no longer sends, so it wasn't resumed. Send a message to carry on.`, [], true);
+      const gone = t.settledAt === null && !halted && (midTurn || tasks.length) ? onlyGoneWork(store.listEvents(t.id), midTurn, tasks) : null;
+      if (gone) {
+        this.cutOff(t.id, `${midTurn ? QUIT_MID_TURN : QUIT_WITH_TASKS} It was on ${GONE_WORK[gone]}, so it wasn't resumed. Send a message to carry on.`, [], true);
         continue;
       }
       if (midTurn) {
@@ -1520,7 +1503,8 @@ export class Backend {
       }
       // A setup that was cut off waits for resumeInterrupted() to set the thread up again.
       if (isSettingUp(t.status)) {
-        if (!store.listQueue(t.id).length && onlyGithubUpdates(store.listEvents(t.id), true, [])) this.setupCutOff(t.id, `${QUIT_MID_SETUP} It was for an update from GitHub, which Nimis no longer sends, so it wasn't set up again.${START_OVER}`);
+        const gone = store.listQueue(t.id).length ? null : onlyGoneWork(store.listEvents(t.id), true, []);
+        if (gone) this.setupCutOff(t.id, `${QUIT_MID_SETUP} It was for ${GONE_WORK[gone]}, so it wasn't set up again.${START_OVER}`);
         else if (resumeOnLaunch && !resumedBefore.has(t.id)) this.setupResumes.add(t.id);
         else if (resumeOnLaunch) this.setupCutOff(t.id, `${QUIT_MID_SETUP} Its setup had already been restarted once after Nimis quit, so it wasn't restarted again.${START_OVER}`);
         else this.setupCutOff(t.id, QUIT_MID_SETUP);
@@ -1605,8 +1589,6 @@ export class Backend {
           this.deliverMessage(threadId, text, { fromThread: owner, unsnooze: false, source: "Scheduled input.", scheduled });
         },
         queued: (threadId) => this.store.listQueue(threadId).map((m) => m.text),
-        briefingContext: (projectId, since) => this.briefingContext(projectId, since),
-        briefingStarted: (threadId, name) => this.briefingStarted(threadId, name),
       },
       options.scheduleTimer !== false,
     );
@@ -2900,12 +2882,12 @@ export class Backend {
   }
 
   private followUpInput(request: RequestedFollowUp) {
-    const { primaryId, projectId, threadId, delivery, roleId, condition, briefing, workspace, name, prompt, when } = request;
+    const { primaryId, projectId, threadId, delivery, roleId, condition, workspace, name, prompt, when } = request;
     const owner = this.store.getThread(primaryId);
     const target = threadId === null ? undefined : this.store.getThread(threadId);
     if (!owner?.assistant || !owner.assistantId || (threadId !== null && !target)) throw new Error("Follow-up destination unavailable.");
     return {
-      name, prompt, when, projectId, threadId, briefing, workspace,
+      name, prompt, when, projectId, threadId, workspace,
       permissionMode: owner.permissionMode, effort: owner.effort,
       model: delivery === "worker" ? threadModel({ provider: owner.provider, model: owner.model ?? undefined }, this.getSettings()).model
         : owner.model ?? PROVIDERS[owner.provider].defaultModel,
@@ -2914,7 +2896,7 @@ export class Backend {
   }
 
   private followUpProposal(self: string, primaryId: string, change: FollowUp): AssistantProposal {
-    const { projectId, threadId, briefing, prompt, when } = change;
+    const { projectId, threadId, prompt, when } = change;
     const unavailable = "Assistant follow-up unavailable. Check the owner, project, destination and timing.";
     const resolve = () => {
       const { home, target: owner } = this.settingsTarget(self, primaryId);
@@ -2957,7 +2939,7 @@ export class Backend {
       return {
         worktreeRoot, parent: existing && [existing, scheduleDirectory(existing)],
         preview, accessRevision, setupScript, ownerFolder: scheduleDirectory(owner.cwd),
-        projectFolder: projectId !== NO_PROJECT && (role || briefing || allocating) ? scheduleDirectory(project.path) : undefined,
+        projectFolder: projectId !== NO_PROJECT && (role || allocating) ? scheduleDirectory(project.path) : undefined,
         watchedFolder: target && !allocating ? scheduleDirectory(target.cwd) : undefined,
       };
     };
@@ -3778,8 +3760,8 @@ export class Backend {
     if (holdsPrWork(assignment)) this.store.holdConflictLinks(id, refusesFixes(assignment) ? null : { by: id, at: Date.now() });
     // Links the creator gave take the place of what detection would find in the prompt.
     if (explicitLinks) this.threadLinks.saveLinks(id, explicitLinks, input.fromUser && !fromThread ? "user" : "agent");
-    // Example links in role instructions and other threads' links in a briefing aren't assignment targets.
-    else this.threadLinks.detectLinks(id, () => linksInPrompt(withoutBriefingContext(assignment)));
+    // Example links in role instructions aren't assignment targets.
+    else this.threadLinks.detectLinks(id, () => linksInPrompt(assignment));
     if (input.fromUser && !fromThread) this.prInput(id, prompt, { direct: true });
     if (input.fromUser || (lead && !recheckSchedule))
       this.desktops.remember(this.withGitHubRepo(project).githubRepo);
@@ -3883,95 +3865,6 @@ export class Backend {
     const overrode = immediate && news && quietNow(settings.phoneQuietHours, this.now());
     await sendNtfy(ntfyTopic, ntfyToken, n, this.options.fetch);
     return overrode ? "Sent now despite quiet hours. Settings unchanged." : "Sent.";
-  }
-
-  /**
-   * What changed in a project since the previous briefing, for a briefing schedule's prompt (see
-   * briefingContext). Leaves out the assistant and the threads earlier briefings started.
-   */
-  private briefingContext(projectId: string, since: number | null): string {
-    const project = this.store.getProject(projectId);
-    const briefings = new Set(this.store.getValue<string[]>(BRIEFING_THREADS_KEY) ?? []);
-    const threads = this.store.listThreads(projectId).filter((t) => !t.assistant && t.snoozedUntil === null && !briefings.has(t.id) && !this.deleting.has(t.id));
-    return briefingContext({
-      projectName: project?.name ?? "this project",
-      since,
-      now: this.now(),
-      threads: threads.map(t => t.provider === "codex" && t.status === "idle" && this.hasActiveTasks(t.id)
-        ? { ...t, status: "running" } : t),
-      github: { unavailable: this.githubAsker.unavailable, checkedAt: this.linkStatus.checkedAt },
-    });
-  }
-
-  private briefingStarted(threadId: string, name: string | null): void {
-    const earlier = (this.store.getValue<string[]>(BRIEFING_THREADS_KEY) ?? []).slice(-(MAX_BRIEFING_THREADS_KEPT - 1));
-    this.store.setSetting(BRIEFING_THREADS_KEY, [...earlier, threadId]);
-    if (name === null) return;
-    this.pendingBriefings.set(threadId, name);
-    // Its first turn may already be over (a quick agent, or a failed start), before this was known.
-    const thread = this.store.getThread(threadId);
-    if (thread && !isBusy(thread.status) && !isSettingUp(thread.status) && !(thread.status === "idle" && this.hasActiveTasks(threadId))) this.deliverBriefing(threadId);
-  }
-
-  /**
-   * Called once a thread is done (see checkAttention): its turn is over and so is any background work
-   * it started. For a briefing's thread the first time, however its turn ended, sends its final reply to the phone (or a short notice when there's none: it failed, was
-   * stopped or never started), as routine news that waits for the quiet hours recap during quiet
-   * hours. Later turns in the thread send nothing, and neither does a briefing cut off by a quit.
-   */
-  private deliverBriefing(threadId: string): void {
-    const name = this.pendingBriefings.get(threadId);
-    const thread = this.store.getThread(threadId);
-    if (name === undefined) return;
-    this.pendingBriefings.delete(threadId);
-    // Stopped because it's being deleted, or nimis is quitting: there's nothing to tell.
-    if (!thread || this.deleting.has(threadId) || this.quitting) return;
-    const { ntfyTopic } = this.getSettings();
-    if (!ntfyTopic) return;
-    const reply = this.firstTurnReply(threadId);
-    const project = this.destinationName(thread.projectId);
-    const n: Notification = {
-      title: project ? `${name} · ${project}` : name,
-      message: reply ? clip(reply, BRIEFING_PUSH_CHARS) : "The briefing didn't finish with a reply. Open Nimis to see what happened.",
-    };
-    const waits = [...(this.options.briefingRetryMs ?? BRIEFING_RETRY_MS)];
-    const input = this.store.lastInputSequence(threadId);
-    this.unsentBriefings.add(threadId);
-    const send = (): void => {
-      // Read in Nimis meanwhile, or followed by another message: it's old news on the phone.
-      if (!this.unsentBriefings.has(threadId) || this.quitting || !this.store.hasThread(threadId) || this.deleting.has(threadId)
-          || this.store.lastInputSequence(threadId) !== input) return void this.unsentBriefings.delete(threadId);
-      this.phoneUpdate(threadId, n, true).then(() => this.unsentBriefings.delete(threadId), (err: unknown) => {
-        console.warn(`[nimis] Couldn't send a briefing to the phone: ${errorMessage(err)}`);
-        const wait = waits.shift();
-        if (wait === undefined) this.unsentBriefings.delete(threadId);
-        else setTimeout(send, wait).unref();
-      });
-    };
-    send();
-  }
-
-  /**
-   * How a thread's first message was answered: the last turn-end of its own before the user's next
-   * message (the session may take more turns by itself to report background work), and whether that
-   * next message has been sent, which closes the answer. A message steered into the first turn, before
-   * it ended, is part of it.
-   */
-  private firstAnswer(threadId: string): { end: StoredEvent | undefined; closed: boolean } {
-    const events = this.store.listEvents(threadId);
-    const own = (e: StoredEvent) => e.event.kind === "turn-end" && !e.event.agent;
-    const first = events.findIndex(own);
-    if (first < 0) return { end: undefined, closed: false };
-    const next = events.findIndex((e, i) => i > first && e.event.kind === "user");
-    return { end: events.slice(first, next < 0 ? undefined : next).findLast(own), closed: next >= 0 };
-  }
-
-  /** The final reply that answered a thread's first message (see firstAnswer), if its turn succeeded with one; else "". */
-  private firstTurnReply(threadId: string): string {
-    const { end } = this.firstAnswer(threadId);
-    if (end?.event.kind !== "turn-end" || !end.event.ok) return "";
-    const last = this.store.listMessageEvents(threadId, 1, end.seq)[0];
-    return this.store.finalReply(threadId, end.seq, last) !== undefined ? replyText(last.event).trim() : "";
   }
 
   /** Sends a test notification to `topic`, for the user checking Settings before saving them. */
@@ -10066,8 +9959,6 @@ export class Backend {
       this.stoppedBy.delete(threadId);
       const thread = this.store.getThread(threadId);
       if (!thread || this.quitting || this.deleting.has(threadId)) return;
-      // A message queued during a briefing starts at once, but the briefing is done: it needn't wait.
-      if (thread.status === "running" && this.pendingBriefings.has(threadId) && !this.hasActiveTasks(threadId) && this.firstAnswer(threadId).closed) this.deliverBriefing(threadId);
       if (thread.status !== "idle" && thread.status !== "error") return;
       // Its turn is over, but work it started in the background still runs: it isn't done until that
       // ends (see backgroundWorkEnded). A failed turn needs a look now.
@@ -10083,7 +9974,6 @@ export class Backend {
         // check still quotes this reply. Keep its origin until then.
         return;
       }
-      this.deliverBriefing(threadId);
       // The thread that stopped or settled it knows.
       const news = this.watchDelivery.turnNews(thread, cutShort);
       const route = this.followUps.get(threadId);
@@ -10147,7 +10037,6 @@ export class Backend {
       if (thread && thread.attentionAt === null && completedAssistant(thread) &&
           this.store.lastEventSequence(threadId) === silentReplySeq && !this.inTurn(threadId) && !this.hasActiveTasks(threadId)) {
         this.phoneDigest.seen(threadId);
-        this.unsentBriefings.delete(threadId);
       }
       return;
     }
@@ -10155,7 +10044,6 @@ export class Backend {
     if (approval) this.desktops.dismiss(threadId, "approval:" + approval.id);
     if (thread && (thread.status === "idle" || thread.status === "error") && !this.inTurn(threadId) && !this.hasActiveTasks(threadId)) {
       this.phoneDigest.seen(threadId);
-      this.unsentBriefings.delete(threadId);
     }
     if (thread?.attentionAt != null) this.update(threadId, { attentionAt: null, updatedAt: thread.updatedAt });
   }

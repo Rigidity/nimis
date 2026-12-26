@@ -225,19 +225,13 @@ it("recovers only unfinished commands after a restart", async () => {
   } finally { second.backend.shutdown(); }
 });
 
-it("holds finished news until natural exit and reports running work in a briefing", async () => {
+it("holds finished news until natural exit", async () => {
   const t = await session();
   try {
     const { id } = await t.backend.createThread({ projectId: t.project.id, workspace: "local", provider: "claude", prompt: "watch" });
     await waitFor(() => t.statusOf(id) === "idle", "watcher ready");
     t.backend.watchThread(id, t.id, ["finished"]);
     await t.finish();
-    const schedule = t.backend.createSchedule({
-      projectId: t.project.id, name: "Briefing", prompt: "Brief me.", when: { kind: "cron", cron: "0 9 * * *" },
-      threadId: null, workspace: "local", model: "claude-haiku-5-5", permissionMode: "auto", effort: "low", briefing: true,
-    });
-    const briefing = await t.backend.runScheduleNow(schedule.id);
-    expect(JSON.stringify(t.backend.getEvents(briefing.id))).toContain(`(thread ${t.id}): running`);
     const messages = () => t.backend.getEvents(id).filter(e => e.event.kind === "user");
     expect(messages()).toHaveLength(1);
     t.server.handle(list, () => page(dev));

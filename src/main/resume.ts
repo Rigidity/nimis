@@ -2,6 +2,7 @@
 // and the session's transcript. Kept free of the backend's state so it can be unit tested.
 
 import type { LostTask, MessageAttachment, StoredEvent, TaskType, ThreadEvent } from "@shared/types";
+import { parseSenderNote } from "@shared/threadRefs";
 import { isNimisNote } from "@shared/watchNote";
 import { isGithubUpdate } from "@shared/watchUpdate";
 import { withAttachments } from "./attachments";
@@ -118,45 +119,60 @@ export function commandOf(events: StoredEvent[], toolUseId: string): string | un
   return undefined;
 }
 
+/** How the record of the project started that older versions added to a briefing's prompt. */
+export const BRIEFING_CONTEXT_START = "From Nimis: what it recorded in this project for the briefing.";
+
+/** Work older versions started by themselves and Nimis no longer does, as the reason it isn't resumed. */
+export const GONE_WORK = {
+  update: "an update from GitHub, which Nimis no longer sends",
+  briefing: "a briefing, which Nimis no longer makes",
+};
+type GoneWork = keyof typeof GONE_WORK;
+
 /**
- * Whether the message is only updates from GitHub ("update"), or was marked as sent because of one
- * ("led"), as a report from a worker or checks one led to is.
+ * Which of those the message is, if any, or "led" if it was marked as sent because of an update, as a
+ * report from a worker or checks one led to is.
  */
-function isUpdate(event: Extract<ThreadEvent, { kind: "user" }>): "update" | "led" | null {
+function goneWork(event: Extract<ThreadEvent, { kind: "user" }>): GoneWork | "led" | null {
   if (event.fromUser) return null;
   // Not marked by the versions before Dec 23, nor when one was steered into a turn on something else.
   if (event.watchUpdates?.length && event.watchUpdates.every((u) => "github" in u && isGithubUpdate(u.github))) return "update";
   // What Nimis said of the thread's own PR (a conflict to fix, say) had the mark of the turn before it.
-  return "fromUpdates" in event && (event.watchUpdates?.length || !event.fromNimis && !isNimisNote(event.text)) ? "led" : null;
+  if ("fromUpdates" in event && (event.watchUpdates?.length || !event.fromNimis && !isNimisNote(event.text))) return "led";
+  // The user's answer or another agent's message may only quote one.
+  return event.text.includes(BRIEFING_CONTEXT_START) && !event.directEdit && !event.dashboardAnswers
+    && (!!event.scheduled || !event.delegatedBy && !parseSenderNote(event.text)) ? "briefing" : null;
 }
 
 /**
- * Whether what a quit cut off, its turn (`midTurn`) and its background `tasks`, was only about updates
- * from GitHub, which older versions told the assistant of by themselves. Where that can't be told, it
- * wasn't: the user's own work must never be dropped, and resuming an update's happens only once.
+ * Which of those what a quit cut off was on, its turn (`midTurn`) and its background `tasks`, if on
+ * nothing else. Where that can't be told, it's null: the user's own work must never be dropped, and
+ * resuming the rest happens only once.
  */
-export function onlyGithubUpdates(events: StoredEvent[], midTurn: boolean, tasks: { toolUseId?: string }[]): boolean {
+export function onlyGoneWork(events: StoredEvent[], midTurn: boolean, tasks: { toolUseId?: string }[]): GoneWork | null {
   // What the turn under way is on, if one is, or is about to be.
-  let turn: "update" | "other" | undefined;
+  let turn: GoneWork | "other" | undefined;
   // How many turns, with the one under way, may still report the user's background work that ended: each piece
   // is reported in the turn it ended in or a later one the session starts by itself, and others can come between.
   let due = 0;
   // The other messages no result has answered yet (see unansweredMessages).
   const own = new Set<string>();
   const answer = (uuids: string[] = []) => uuids.filter((uuid) => own.delete(uuid)).length > 0;
-  // Whether the user said anything since the last update. It may be about what that one led to, so that's theirs from then on.
+  // Whether the user said anything since the last of those. It may be about what that one led to, so that's theirs from then on.
   let spoke = false;
-  // The tool calls made on one that they haven't said anything since, and the call behind each task.
-  const calls = new Set<string>();
+  // What each tool call was made on, if they haven't said anything since, and the call behind each task.
+  const calls = new Map<string, GoneWork>();
   const callOf = new Map<string, string | undefined>();
   // The tasks a turn waits for, and those that ended.
   const waitedFor = new Set<string>();
   const over = new Set<string>();
-  const madeOnOne = (toolId?: string) => toolId !== undefined && calls.has(toolId);
+  const madeOn = (toolId?: string) => calls.get(toolId ?? "") ?? "other";
+  /** The first of them, if none is the user's. */
+  const only = (kinds: (GoneWork | "other" | undefined)[]) => kinds.every((kind) => kind && kind !== "other") ? kinds[0] ?? "other" : "other";
   for (const { event } of events) {
-    const update = event.kind === "user" && isUpdate(event);
-    if (update === "update" || update === "led" && !spoke) {
-      turn ??= "update";
+    const gone = event.kind === "user" && goneWork(event);
+    if (gone && !(gone === "led" && spoke)) {
+      turn ??= gone === "led" ? "update" : gone;
       spoke = false;
     } else if (event.kind === "user" || event.kind === "user-answer" || event.kind === "denied") {
       if (event.kind === "user") own.add(event.uuid ?? "");
@@ -166,8 +182,7 @@ export function onlyGithubUpdates(events: StoredEvent[], midTurn: boolean, tasks
     } else if (event.kind === "resumed") {
       if (answer(event.covers) && event.uuid) own.add(event.uuid);
       // It's told of the background work the restart ended, and may be resumed only for that.
-      const lost = event.lostTasks ?? [];
-      turn = (event.turnEnded ? lost.length > 0 : turn === "update") && !own.size && lost.every((t) => madeOnOne(callOf.get(t.id))) ? "update" : "other";
+      turn = own.size ? "other" : only([...(event.turnEnded ? [] : [turn]), ...(event.lostTasks ?? []).map((t) => madeOn(callOf.get(t.id)))]);
     } else if (event.kind === "rolled-back" || event.kind === "error" && event.during === "setup") {
       own.clear();
       due = 0;
@@ -186,18 +201,20 @@ export function onlyGithubUpdates(events: StoredEvent[], midTurn: boolean, tasks
       over.add(event.taskId);
       // Nothing is reported later of work that was waited for, stopped or tidied away.
       if (waitedFor.has(event.taskId) || event.status === "stopped" || event.reason) continue;
-      if (madeOnOne(event.toolId ?? callOf.get(event.taskId))) turn ??= "update";
-      else {
+      const on = madeOn(event.toolId ?? callOf.get(event.taskId));
+      if (on === "other") {
         due = Math.max(due, 1) + 1;
-        turn = "other";
-      }
+        turn = on;
+      } else turn ??= on;
     } else if (event.kind === "reply") {
       // A turn that nothing here led to can be one the user had the agent schedule.
       if (!event.agent) turn ??= "other";
-      if (event.agent ? calls.has(event.agent) : turn === "update") for (const block of event.blocks) if (block.type === "tool") calls.add(block.id);
+      const on = event.agent ? madeOn(event.agent) : turn;
+      if (on && on !== "other") for (const block of event.blocks) if (block.type === "tool") calls.set(block.id, on);
     }
   }
-  return !own.size && (turn === "update" || !midTurn) && tasks.every((t) => madeOnOne(t.toolUseId));
+  const on = own.size ? "other" : only([...(midTurn ? [turn] : []), ...tasks.map((t) => madeOn(t.toolUseId))]);
+  return on === "other" ? null : on;
 }
 
 /** A message sent to a session that no result has answered. */

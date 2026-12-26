@@ -284,30 +284,6 @@ describe("schedules", () => {
     t.backend.shutdown();
   });
 
-  it("excludes earlier briefing workers from recurring reports without phone delivery", async () => {
-    const t = await roleSchedule();
-    const s = t.backend.createSchedule({ ...t.task, briefing: true, when: { kind: "cron", cron: "@hourly" } });
-    const queuedForPhone = vi.spyOn(t.backend["pendingBriefings"], "set");
-    const started = vi.spyOn(t.backend.scheduleTools["host"], "briefingStarted");
-    const ids = new Set<string>();
-    for (let i = 0; i < 2; i++) {
-      t.advance(HOUR);
-      await t.backend.runDueSchedules();
-      const id = t.store.getSchedule(s.id)!.lastThreadId!;
-      await waitFor(() => t.statusOf(id) === "idle", "briefing done");
-      expect(started).toHaveBeenCalledWith(id, null);
-      expect(t.backend.getEvents(id).find(e => e.event.kind === "user")?.event).toMatchObject({
-        text: expect.stringContaining("No thread in this project has changed"),
-      });
-      t.store.updateThread(id, { attentionAt: t.now() });
-      ids.add(id);
-    }
-    expect(ids.size).toBe(2);
-    expect(queuedForPhone).not.toHaveBeenCalled();
-    expect(t.store.getValue("briefingThreads")).toEqual([...ids]);
-    t.backend.shutdown();
-  });
-
   it("waits for attention, preserves the check on rename and launches a fresh role worker", async () => {
     const t = await roleSchedule();
     const watched = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "plan" });
@@ -389,9 +365,9 @@ describe("schedules", () => {
     t.backend.shutdown();
   });
 
-  it("delivers a scheduled briefing only to its chosen assistant across restarts", async () => {
+  it("delivers a schedule only to its chosen assistant across restarts", async () => {
     const t = await owned();
-    const s = t.backend.createSchedule({ ...t.task, briefing: true });
+    const s = t.backend.createSchedule(t.task);
     expect(t.store["db"].prepare("SELECT next_run_at, delegated_next_run_at, idle_check_at, assistant_check_at FROM schedules WHERE id = ?").get(s.id))
       .toMatchObject({ next_run_at: null, delegated_next_run_at: null, idle_check_at: null, assistant_check_at: s.nextRunAt });
     await expect(t.backend.runScheduleNow(s.id)).rejects.toThrow(/checks/);
@@ -400,10 +376,10 @@ describe("schedules", () => {
     t.advance(HOUR);
     const second = await restart();
     await Promise.all([second.backend.runDueSchedules(), second.backend.runDueSchedules()]);
-    await waitFor(() => second.results(t.owner.id).length === 1, "briefing");
+    await waitFor(() => second.results(t.owner.id).length === 1, "the delivery");
     expect(second.backend.getEvents(t.owner.id).find(e => e.event.kind === "user")?.event).toMatchObject({ text: expect.stringContaining(t.task.prompt + "\n\n") });
     expect(second.backend.getEvents(t.first.id)).toEqual([]);
-    expect(second.backend.listSchedules()).toMatchObject([{ route: t.route, nextRunAt: null, lastThreadId: t.owner.id, briefedAt: t.now() }]);
+    expect(second.backend.listSchedules()).toMatchObject([{ route: t.route, nextRunAt: null, lastThreadId: t.owner.id }]);
     second.backend.shutdown();
     const third = await restart();
     expect(third.backend.getEvents(t.owner.id).filter(e => e.event.kind === "user")).toHaveLength(1);
@@ -489,16 +465,16 @@ describe("schedules", () => {
     t.backend.shutdown();
   });
 
-  it("preserves a recurring briefing window on rename and identifies the project", async () => {
+  it("keeps a recurring schedule's last run on rename and identifies the project", async () => {
     const t = await owned();
-    const task = { ...t.task, when: { kind: "cron", cron: "@hourly" }, briefing: true } as const;
+    const task = { ...t.task, when: { kind: "cron", cron: "@hourly" } } as const;
     const s = t.backend.createSchedule(task);
     t.advance(HOUR);
     await t.backend.runDueSchedules();
     expect(t.backend.getEvents(t.owner.id).find(e => e.event.kind === "user")?.event)
       .toMatchObject({ text: expect.stringContaining(t.project.id) });
     expect(t.backend.updateSchedule(s.id, { ...task, name: "Daily summary" })).toMatchObject({
-      briefedAt: t.now(), lastThreadId: t.owner.id, lastRunAt: t.now(),
+      lastThreadId: t.owner.id, lastRunAt: t.now(),
     });
     t.backend.shutdown();
   });
@@ -1305,8 +1281,6 @@ describe("the schedule timer", () => {
       },
       sendMessage: () => {},
       queued: () => [],
-      briefingContext: () => "",
-      briefingStarted: () => {},
     });
     const due = clock + 40 * 24 * HOUR;
     scheduler.create({ projectId: t.project.id, name: "", prompt: "monthly", when: { kind: "once", at: due }, threadId: null, workspace: "local", model: "m", permissionMode: "auto", effort: "low" });
@@ -1329,46 +1303,6 @@ describe("the schedule timer", () => {
     expect(started).toEqual(["monthly"]);
     expect(vi.getTimerCount()).toBe(0);
     scheduler.stop();
-  });
-});
-
-describe("briefing runs", () => {
-  it("only move where the next briefing picks up from when they start a thread", async () => {
-    const t = await makeProject({ backend: { sweepIntervalMs: 0, scheduleTimer: false } });
-    let clock = Date.now();
-    let fail = false;
-    const since: (number | null)[] = [];
-    const scheduler = new Scheduler(t.store, () => {}, {
-      now: () => clock,
-      workerRoles: () => [],
-      recovering: () => false,
-      followUpInput: () => { throw new Error("Unexpected delegated follow-up"); },
-      checkParticipants: () => { throw new Error("Unexpected delegated follow-up"); },
-      assistantRevision: () => { throw new Error("Unexpected assistant schedule"); },
-      idleReady: () => false, usageStopped: () => false,
-      getThread: () => undefined,
-      createThread: async () => {
-        if (fail) throw new Error("Work is stopped.");
-        return { id: `t${clock}` } as never;
-      },
-      sendMessage: () => {},
-      queued: () => [],
-      briefingContext: (_projectId, from) => (since.push(from), "context"),
-      briefingStarted: () => {},
-    });
-    const s = scheduler.create({ projectId: t.project.id, name: "", prompt: "brief", when: { kind: "cron", cron: "0 9 * * *" }, threadId: null, workspace: "local", model: "m", permissionMode: "auto", effort: "low", briefing: true });
-    const first = clock;
-    await scheduler.runNow(s.id);
-    clock += HOUR;
-    fail = true;
-    await expect(scheduler.runNow(s.id)).rejects.toThrow(/Work is stopped/);
-    clock += HOUR;
-    fail = false;
-    await scheduler.runNow(s.id);
-    expect(since).toEqual([null, first, first]);
-    expect(scheduler.list()[0].briefedAt).toBe(clock);
-    scheduler.stop();
-    t.backend.shutdown();
   });
 });
 

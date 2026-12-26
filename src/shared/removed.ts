@@ -16,6 +16,10 @@ export type RemovedFeature = {
   projects: string[];
   /** Those that hadn't reached the assistant, a line each. */
   waiting: string[];
+} | {
+  feature: "briefings";
+  /** Those saved, now paused, with their project's name. */
+  schedules: { name: string; project: string }[];
 };
 
 export const REMOVED_KEY = "removed:";

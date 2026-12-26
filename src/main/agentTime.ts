@@ -2,7 +2,7 @@ import { DELIVERY_DELAY_NOTED_MS, type StoredEvent } from "@shared/types";
 
 /**
  * A moment as an agent reads it, in the Mac's time zone: "Fri, Dec 18, 3:42 PM PST", with the year when it isn't this one. Agents get
- * the date and time a message was sent with it (see sentNote), and in handoff seeds and briefings.
+ * the date and time a message was sent with it (see sentNote), and in handoff seeds.
  */
 export function agentTime(ms: number): string {
   const date = new Date(ms);

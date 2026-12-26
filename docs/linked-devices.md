@@ -169,7 +169,7 @@ Hiding takes effect within seconds. A computer that's offline can show the threa
 
 ### What others can still see
 
-Nimis leaves a hidden thread out of what it writes itself in visible threads, such as links between threads, watch updates, sender notes, briefings and its own tools' calls and results. While you have hidden threads, it also leaves out counts and names that would give them away, such as how many threads are working and what [merged PRs took](github.md#what-merged-prs-took).
+Nimis leaves a hidden thread out of what it writes itself in visible threads, such as links between threads, watch updates, sender notes and its own tools' calls and results. While you have hidden threads, it also leaves out counts and names that would give them away, such as how many threads are working and what [merged PRs took](github.md#what-merged-prs-took).
 
 It can't do that for everything:
 

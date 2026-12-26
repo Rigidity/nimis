@@ -478,27 +478,15 @@ describe("who hears of the checks", () => {
 });
 
 describe("alongside linked PRs", () => {
-  it("shares their request, and a repository it can't read doesn't make them look out of date", async () => {
+  it("shares their request", async () => {
     const s = await setUp();
     s.github.put("acme/app", { kind: "github-pr", number: 7, title: "Seven", state: "open" });
     expect((await s.call("link", { target: "acme/app#7" })).error).toBe(false);
     s.checks(MAIN, {});
-    s.github.setChecks("acme/other", MAIN, { oid: B, checks: "pending", failed: [], cancelled: [], running: 1 });
     await s.call("watch_thread", { checks: "main" });
     s.github.queries.length = 0;
     await s.look();
     expect(s.github.queries).toEqual([expect.objectContaining({ numbers: [7], commits: [MAIN] })]);
-    await s.call("watch_thread", { checks: "acme/other@main" });
-    const checkedAt = () => s.t.backend["linkStatus"].checkedAt!;
-    const query = s.github.query.bind(s.github);
-    let broken = "acme/other";
-    vi.spyOn(s.github, "query").mockImplementation((q, ...rest) => q.repo === broken ? Promise.reject(new Error("offline")) : query(q, ...rest));
-    const before = checkedAt();
-    await s.look();
-    expect(checkedAt()).toBe(before + MINUTE);
-    broken = "acme/app";
-    await s.look();
-    expect(checkedAt()).toBe(before + MINUTE);
   });
 
   it("keeps a thread open when its PR merges while it watches, even after the report", async () => {

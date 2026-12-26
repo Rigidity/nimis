@@ -1317,20 +1317,12 @@ export interface Schedule {
   /** First missed occurrence on resume, until the next dispatch. */
   skippedAt?: number;
   creatorId?: string;
-  /**
-   * A briefing: each run starts a new thread with what changed in the project since the previous
-   * briefing added to the prompt, and its reply goes to the phone (held for the quiet hours recap
-   * during quiet hours) when a notification topic is set.
-   */
-  briefing: boolean;
-  /** When the last briefing run started, which the next one reports changes since; null before the first. */
-  briefedAt: number | null;
   createdAt: number;
   updatedAt: number;
 }
 
-/** What the user sets on a schedule. An empty name is filled in from the prompt. Not a briefing unless `briefing` says so. */
-export type ScheduleInput = Pick<Schedule, "projectId" | "name" | "prompt" | "when" | "threadId" | "workspace" | "model" | "permissionMode" | "effort"> & { briefing?: boolean; route?: ScheduleRoute };
+/** What the user sets on a schedule. An empty name is filled in from the prompt. */
+export type ScheduleInput = Pick<Schedule, "projectId" | "name" | "prompt" | "when" | "threadId" | "workspace" | "model" | "permissionMode" | "effort"> & { route?: ScheduleRoute };
 
 export interface CodexHistory {
   /** Observed requests grouped by turn and minute for local calendar boundaries. Cached input and reasoning are already included. */
