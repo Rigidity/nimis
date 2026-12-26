@@ -3,17 +3,15 @@ import type { ApprovalRequest, ThreadEvent } from "@shared/types";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Textarea } from "@/components/ui/textarea";
 import { beingChanged, type CardItem, toCard, versionsRead } from "./cardAnswer";
-import { Owner } from "./decisionOwner";
-import { answeredLater } from "../../main/dashboardText";
 import { drafts, itemDraftKey } from "./drafts";
-import { foldedCards, useOpenItem } from "./dashboard/Questions";
-import { Fold } from "./dashboard/parts";
+import { answeredCards, SavedQuestion, toggled, useOpenItem } from "./dashboard/Questions";
+import { Items } from "./dashboard/parts";
 import { showError } from "./errors";
-import { AnsweredCard, type CardActions, ItemCard, KeepCheapOnes, ListedItem, QuestionCard, QuestionRow, useOpenCard } from "./QuestionCard";
-import { QuestionDrafts, QuestionForm } from "./Question";
-import { PendingApproval, Timeline } from "./Timeline";
+import { AnsweredCard, type CardActions, ItemCard, QuestionCard, useOpenCard } from "./QuestionCard";
+import { QuestionForm } from "./Question";
+import { ReplyField } from "./ReplyField";
+import { Timeline } from "./Timeline";
 
 // Question cards in the chat, and what they do as their item changes under the user. As in state.test.ts,
 // a component is called again to see what it shows next.
@@ -26,7 +24,7 @@ vi.mock("react", async (original) => {
     ...react,
     useState: own(react.useState as (initial: unknown) => unknown, (initial) => {
       const i = slot(() => (typeof initial === "function" ? initial() : initial));
-      return [hooks.values[i], (value: unknown) => { hooks.values[i] = value; }];
+      return [hooks.values[i], (value: unknown) => { hooks.values[i] = typeof value === "function" ? value(hooks.values[i]) : value; }];
     }),
     useRef: own(react.useRef as (current: unknown) => unknown, (current) => hooks.values[slot(() => ({ current }))]),
     useId: own(react.useId, () => "id"),
@@ -56,7 +54,7 @@ function all(node: ReactNode): ReactElement<Record<string, unknown>>[] {
 const saved: QuestionItem = {
   id: "q", state: "open", revision: 1, threadId: "t", threadTitle: "Emails", projectId: "p", projectName: "Harbor", leadId: null, pr: null, toolUseId: "ask",
   body: { kind: "question", question: "Hide it?", context: "", options: [{ label: "Yes", consequence: "" }, { label: "No", consequence: "" }], recommended: "Yes", why: null, held: null, carryingOn: null, decided: null },
-  stage: null, outdated: null, unconfirmed: false, answer: null, held: null, closed: null, createdAt: 1, updatedAt: 1,
+  stage: null, outdated: null, unconfirmed: false, answer: null, closed: null, createdAt: 1, updatedAt: 1,
 };
 const answer: DashboardAnswer = { id: "a1", itemId: "q", revision: 1, kind: "answer", choice: "Yes", note: "", device: null, client: "me", replaces: null, at: 1, delivery: "sent", problem: null, messageId: null };
 const card = (more: Partial<QuestionItem> = {}) => toCard({ ...saved, ...more }, { client: "me", paired: false });
@@ -66,20 +64,19 @@ const decidedBody = { ...saved.body, decided: { costNow: "One turn.", costLater:
 /** A choice made for now. */
 const choice = (id: string, more: Partial<QuestionItem> = {}) => card({ id, stage: "cheap", body: decidedBody, ...more });
 const later = () => new Promise((r) => setTimeout(r));
-const actions = (more: Partial<CardActions> = {}): CardActions => ({ answer: none, keep: none, askBack: none, hold: none, resend: none, start: none, reopen: none, dismiss: none, ...more });
+const actions = (more: Partial<CardActions> = {}): CardActions => ({ answer: none, resend: none, start: none, reopen: none, dismiss: none, ...more });
 
 describe("an open card", () => {
   const show = (item = card(), more: Partial<CardActions> = {}, onDone?: () => void) => {
-    const form = call(QuestionCard, { item, actions: actions(more), onDone });
+    const form = call(QuestionCard, { item, actions: actions(more), who: "Claude", onDone });
     const parts = all(form);
     return {
-      type: (value: string) => (parts.find((p) => p.type === Textarea)!.props.onChange as (e: unknown) => void)({ target: { value } }),
+      type: (value: string) => (parts.find((p) => p.type === ReplyField)!.props.onChange as (value: string) => void)(value),
       press: (label: string) => (parts.find((p) => p.props.children === label)!.props.onClick as () => void)(),
       pick: (labels: string[]) => (parts.find((p) => typeof p.props.onPick === "function")!.props.onPick as (l: string[]) => void)(labels),
-      readOnly: parts.find((p) => p.type === Textarea)!.props.readOnly,
+      busy: parts.find((p) => p.type === ReplyField)!.props.busy,
       picksDisabled: parts.find((p) => typeof p.props.onPick === "function")!.props.disabled,
       picked: parts.find((p) => typeof p.props.onPick === "function")!.props.picked,
-      key: (event: object) => (parts.find((p) => p.type === Textarea)!.props.onKeyDown as (e: unknown) => void)({ preventDefault: () => {}, nativeEvent: { isComposing: false }, ...event }),
       submit: async () => { (form.props.onSubmit as () => void)(); await later(); },
       notice: JSON.stringify(parts.map((p) => p.props.children).filter((c) => typeof c === "string" || Array.isArray(c))).includes("The agent changed this question"),
     };
@@ -141,58 +138,40 @@ describe("an open card", () => {
     show(item).press("I’ve read it");
     hooks.values.length = 0;
     expect(show(item).notice).toBe(false);
-    expect(renderToStaticMarkup(call(QuestionRow, { item, actions: actions(), onOpen: () => {} }))).not.toContain("Changed since");
+    expect(renderToStaticMarkup(createElement(SavedQuestion, { item, actions: actions(), open: false, onToggle: () => {} }))).not.toContain("Changed since");
   });
 
-  it("asks back, and doesn't send twice", async () => {
-    const askBack = vi.fn(none);
-    show().press("Ask back");
+  it("doesn't send twice", async () => {
     show().type("What do hosts see?");
     let done!: () => void;
     const slow = vi.fn(() => new Promise<boolean>((r) => { done = () => r(true); }));
-    const form = show(card(), { askBack: slow });
+    const form = show(card(), { answer: slow });
     void form.submit();
     await form.submit();
     expect(slow).toHaveBeenCalledOnce();
     // What's typed or picked now would go with the draft once it's sent.
-    expect(show()).toMatchObject({ readOnly: true, picksDisabled: true });
+    expect(show()).toMatchObject({ busy: true, picksDisabled: true });
     done();
     await later();
-    show().press("Ask back");
-    show().type("What do hosts see?");
-    await show(card(), { askBack }).submit();
-    expect(askBack).toHaveBeenCalledWith(card(), "What do hosts see?");
   });
 
-  it("goes back to answering when a choice is picked after Ask back", async () => {
-    const [answered, askBack] = [vi.fn(none), vi.fn(none)];
-    show().pick(["Yes"]);
-    show().press("Ask back");
-    show().type("Only for hosts");
-    expect(show().picked).toEqual([]);
-    show().pick(["No"]);
-    await show(card(), { answer: answered, askBack }).submit();
-    expect(answered).toHaveBeenCalledWith(card(), { choice: "No", note: "Only for hosts" }, undefined);
-    expect(askBack).not.toHaveBeenCalled();
-  });
-
-  it("sends with ⌘ or Ctrl and Enter, but not while Enter alone or a composed character is typed", async () => {
+  it("never keeps a choice made for now on words alone", async () => {
     const send = vi.fn(none);
-    show().type("After a week");
-    const press = async (event: object) => { show(card(), { answer: send }).key({ key: "Enter", ...event }); await later(); return send.mock.calls.length; };
-    expect(await press({})).toBe(0);
-    expect(await press({ metaKey: true, nativeEvent: { isComposing: true } })).toBe(0);
-    expect(await press({ metaKey: true })).toBe(1);
-    show().type("After a week");
-    expect(await press({ ctrlKey: true })).toBe(2);
+    expect(show(choice("d")).picked).toEqual([]);
+    show(choice("d")).type("Why this one?");
+    await show(choice("d"), { answer: send }).submit();
+    expect(send).toHaveBeenCalledWith(choice("d"), { choice: null, note: "Why this one?" }, undefined);
   });
 
-  it("forgets what was picked or typed only where a button says so", () => {
+  it("forgets what was picked or typed only when asked to", () => {
     show().pick(["No"]);
     show().type("After a week");
-    const only = () => all(call(QuestionCard, { item: card(), actions: actions() })).find((p) => p.type === "button" && String(p.props.children).includes("Send only"))!;
-    // Focus goes back to the text.
-    (only().props.onClick as () => void)();
+    // Pressing the choice again clears it, and leaves the words.
+    const options = all(call(QuestionCard, { item: card(), actions: actions(), who: "Claude" })).find((p) => typeof p.props.onPick === "function")!;
+    hooks.values.length = 0;
+    const radios = all(call(options.type as (props: object) => ReactNode, options.props)).filter((p) => p.props.value && "onClick" in p.props);
+    expect(radios.map((p) => !!p.props.onClick)).toEqual([false, true]);
+    (radios[1].props.onClick as () => void)();
     expect(JSON.parse(drafts.get(itemDraftKey("q")))).toMatchObject({ picked: [], note: "After a week" });
     const done = vi.fn();
     show(answered(), {}, done).press("Cancel");
@@ -204,32 +183,18 @@ describe("an open card", () => {
     expect(typed()).toBeUndefined();
   });
 
-  it("shows the reply to a question back as new, not as something changed under the user", async () => {
-    show().press("Ask back");
+  it("shows the reply to what was written as new, not as something changed under the user", async () => {
     show().type("What do hosts see?");
-    await show(card(), { askBack: none }).submit();
+    await show(card(), { answer: none }).submit();
     hooks.values.length = 0;
-    expect(show(card({ revision: 2, body: { ...saved.body, reply: "The same." }, answer: { ...answer, kind: "ask-back", choice: null, note: "What do hosts see?" } })).notice).toBe(false);
-  });
-
-  it("keeps a half-written question back when it's cancelled, and as a question when the agent rewords", async () => {
-    show().press("Ask back");
-    show().type("What do hosts see?");
-    const askBack = vi.fn(none);
-    show(card({ revision: 2 })).press("I’ve read it");
-    await show(card({ revision: 2 }), { askBack }).submit();
-    expect(askBack).toHaveBeenCalledOnce();
-    show().press("Ask back");
-    show().type("What do hosts see?");
-    show().press("Cancel");
-    expect(JSON.parse(drafts.get(itemDraftKey("q")))).toMatchObject({ note: "What do hosts see?", asking: false });
+    expect(show(card({ revision: 2, body: { ...saved.body, reply: "The same." }, answer: { ...answer, choice: null, note: "What do hosts see?" } })).notice).toBe(false);
   });
 
   it("adds and takes away picks where several can be picked, and sends them in the order listed", async () => {
     const send = vi.fn(none);
     const item = card({ body: { ...saved.body, multiSelect: true } });
     const tick = (i: number, on: boolean) => {
-      const options = all(call(QuestionCard, { item, actions: actions() })).find((p) => typeof p.props.onPick === "function")!;
+      const options = all(call(QuestionCard, { item, actions: actions(), who: "Claude" })).find((p) => typeof p.props.onPick === "function")!;
       const box = all(call(options.type as (props: object) => ReactNode, options.props)).filter((p) => p.props.onCheckedChange)[i];
       (box.props.onCheckedChange as (on: boolean) => void)(on);
     };
@@ -243,9 +208,9 @@ describe("an open card", () => {
     expect(send.mock.calls.map((args: unknown[]) => args[1])).toEqual([{ choice: "Yes, No", note: "" }, { choice: "Yes", note: "" }]);
   });
 
-  it("names the answer it changes, and never turns into a question back", async () => {
+  it("names the answer it changes", async () => {
     const send = vi.fn(none);
-    drafts.set(itemDraftKey("q"), JSON.stringify({ revision: 1, picked: ["No"], note: "", asking: true }));
+    drafts.set(itemDraftKey("q"), JSON.stringify({ revision: 1, picked: ["No"], note: "" }));
     await show(answered(), { answer: send }, () => {}).submit();
     expect(send).toHaveBeenCalledWith(answered(), { choice: "No", note: "" }, "a1");
   });
@@ -253,13 +218,12 @@ describe("an open card", () => {
 
 it("does what each button of an answered card says", async () => {
   const unsent = answered({ delivery: "unsent" });
-  const held = card({ held: { at: 1, note: null } });
   const chat = card({ state: "closed", closed: { at: 2, reason: "chat", note: "yes" } });
   const settled = card({ state: "closed", closed: { at: 2, reason: "settled", note: null } });
   const unconfirmed = card({ state: "changing", unconfirmed: true, answer: { ...answer, kind: "change" } });
   const does: [string, ReturnType<typeof card>, keyof CardActions, unknown[]][] = [
     ["Send", unsent, "resend", [unsent]], ["Start a thread for this", unsent, "start", [unsent]], ["Undo", chat, "reopen", [chat]],
-    ["Bring back", settled, "reopen", [settled]], ["Put away", unconfirmed, "dismiss", [unconfirmed]], ["Put away", unsent, "dismiss", [unsent]], ["Bring back", held, "hold", [held, false]],
+    ["Bring back", settled, "reopen", [settled]], ["Put away", unconfirmed, "dismiss", [unconfirmed]], ["Put away", unsent, "dismiss", [unsent]],
   ];
   for (const [label, item, action, args] of does) {
     hooks.values.length = 0;
@@ -279,7 +243,7 @@ it("opens a choice that was never reviewed to change it", () => {
 });
 
 it("stops changing an answer once another one or a new question takes its place", () => {
-  const show = (item: ReturnType<typeof card>) => { const shown = call(ItemCard, { item, actions: actions() }); hooks.effects.forEach((run) => run()); return shown; };
+  const show = (item: ReturnType<typeof card>) => { const shown = call(ItemCard, { item, actions: actions(), who: "Claude" }); hooks.effects.forEach((run) => run()); return shown; };
   (show(answered()).props.onChange as () => void)();
   expect(show(answered()).type).toBe(QuestionCard);
   // Another device changed it: that shows, and this one doesn't replace it unseen.
@@ -305,14 +269,13 @@ describe("focus", () => {
     const box = new Box(() => [field, heading]);
     const ref = (one: ReactElement<Record<string, unknown>> | undefined, to: unknown) => { if (one?.props.ref) (one.props.ref as { current: unknown }).current = to; };
     ref(root, box);
-    ref(all(root).find((p) => p.type === Textarea), field);
+    (all(root).find((p) => p.type === ReplyField)?.props.field as { current: unknown } | undefined ?? { current: null }).current = field;
     ref(all(root).find((p) => p.type === "h3"), heading);
     ref(all(root).find((p) => p.type === "button"), heading);
     const effects = [...hooks.effects];
     return { root, field, heading, box, show: () => { const stops = effects.map((run) => run()); return () => stops.forEach((stop) => stop?.()); } };
   };
-  const row = (item = card()) => mount(() => call(QuestionRow, { item, actions: actions(), onOpen: () => {} }));
-  const open = (item = card()) => mount(() => call(QuestionCard, { item, actions: actions() }));
+  const open = (item = card()) => mount(() => call(QuestionCard, { item, actions: actions(), who: "Claude" }));
   const closed = (item = answered()) => mount(() => call(AnsweredCard, { item, actions: actions(), onChange: () => {} }));
   beforeEach(() => { page.activeElement = null; vi.stubGlobal("document", page); vi.stubGlobal("HTMLTextAreaElement", Field); });
 
@@ -344,10 +307,11 @@ describe("focus", () => {
     vi.stubGlobal("document", body);
     const went = (sent: boolean) => {
       body.activeElement = body.body;
-      const before = mount(() => call(QuestionCard, { item: choice("d"), actions: actions() }));
+      drafts.set(itemDraftKey("d"), JSON.stringify({ revision: 1, picked: ["Yes"], note: "" }));
+      const before = mount(() => call(QuestionCard, { item: choice("d"), actions: actions(), who: "Claude" }));
       const remove = before.show();
       if (sent) (before.root.props.onSubmit as () => void)();
-      const next = mount(() => call(QuestionCard, { item: card({ id: "e" }), actions: actions() }));
+      const next = mount(() => call(QuestionCard, { item: card({ id: "e" }), actions: actions(), who: "Claude" }));
       const focus = vi.spyOn(next.heading, "focus");
       remove();
       next.show();
@@ -355,25 +319,6 @@ describe("focus", () => {
     };
     expect([went(true), went(false)]).toEqual([1, 0]);
     await later();
-  });
-
-  it("goes to a card's row when it's closed, and to no other row when a card opens", () => {
-    const before = open();
-    const remove = before.show();
-    before.heading.focus();
-    const [closing, other] = [row(), row(card({ id: "e" }))];
-    remove();
-    other.show();
-    closing.show();
-    expect(page.activeElement).toBe(closing.heading);
-    const opened = row(card({ id: "e" }));
-    const take = opened.show();
-    opened.heading.focus();
-    const [back, next] = [row(), open(card({ id: "e" }))];
-    take();
-    back.show();
-    next.show();
-    expect(page.activeElement).toBe(next.heading);
   });
 
   it("stays where it is when it wasn't in the card that went, or the change is over", async () => {
@@ -395,54 +340,13 @@ describe("focus", () => {
 });
 
 describe("a list of questions", () => {
-  const press = async (root: ReactElement<Record<string, unknown>>, label: string) => { (all(root).find((p) => p.props.children === label || String(p.props.children) === label)!.props.onClick as () => void)(); await later(); };
-  const drafted = (id: string) => drafts.set(itemDraftKey(id), JSON.stringify({ revision: 1, picked: [], note: "hm", asking: false }));
   /** The user has version 1 open when the agent rewords it. */
-  const reworded = (id: string) => { call(QuestionCard, { item: choice(id), actions: actions() }); hooks.values.length = 0; return choice(id, { revision: 2 }); };
+  const reworded = (id: string) => { call(QuestionCard, { item: choice(id), actions: actions(), who: "Claude" }); hooks.values.length = 0; return choice(id, { revision: 2 }); };
 
-  it("doesn't keep the next one with the second press of a double click", async () => {
-    const keep = vi.fn(none);
-    const now = vi.spyOn(performance, "now").mockReturnValue(-5000);
-    const pressKeep = async (id: string) => { hooks.values.length = 0; await press(call(QuestionRow, { item: choice(id), actions: actions({ keep }), onOpen: () => {} }), "Keep"); };
-    await pressKeep("d");
-    now.mockReturnValue(-4700);
-    await pressKeep("e");
-    expect(keep.mock.calls).toEqual([[[choice("d")]]]);
-    now.mockReturnValue(-4400);
-    await pressKeep("e");
-    expect(keep).toHaveBeenCalledTimes(2);
-    now.mockRestore();
-  });
-
-  it("never keeps a choice the user started changing after the button was drawn", async () => {
-    const keep = vi.fn(none);
-    const button = call(KeepCheapOnes, { items: [choice("d"), choice("e"), choice("f")], actions: actions({ keep }) });
-    drafted("e");
-    (button.props.onClick as () => void)();
-    await later();
-    expect(keep.mock.calls).toEqual([[[choice("d"), choice("f")]]]);
-  });
-
-  it("keeps the cheap ones and nothing else: none that's costly, started, or changed since the user read it", async () => {
-    const keep = vi.fn(none);
-    drafted("f");
-    const items = [choice("a"), choice("b"), choice("c", { stage: "soon" }), reworded("d"), choice("f"), card()];
-    const button = call(KeepCheapOnes, { items, actions: actions({ keep }) });
-    expect((button.props.children as unknown[]).join("")).toBe("Keep the 2 cheap ones");
-    (button.props.onClick as () => void)();
-    await later();
-    expect(keep.mock.calls).toEqual([[[items[0], items[1]]]]);
-  });
-
-  it("keeps one choice from its line, unless it's a question, started, or changed since the user read it", async () => {
-    const keep = vi.fn(none);
-    const row = (item: CardItem) => { hooks.values.length = 0; return call(QuestionRow, { item, actions: actions({ keep }), onOpen: () => {} }); };
-    const offered = (item: CardItem) => all(row(item)).some((p) => p.props.children === "Keep");
-    await press(row(choice("a")), "Keep");
-    expect(keep.mock.calls).toEqual([[[choice("a")]]]);
-    drafted("f");
-    expect([card(), choice("f"), reworded("d")].map(offered)).toEqual([false, false, false]);
-    expect(renderToStaticMarkup(row(choice("d", { revision: 2 })))).toContain("Changed since you read it");
+  it("says in its line that a choice changed since the user read it", () => {
+    const line = (item: CardItem) => renderToStaticMarkup(createElement(SavedQuestion, { item, actions: actions(), open: false, onToggle: () => {} }));
+    expect(line(reworded("d"))).toContain("Changed since you read it");
+    expect(line(choice("e"))).not.toContain("Changed since you read it");
   });
 
   it("opens the next question once one is answered, and stays closed once the user closes it", () => {
@@ -462,48 +366,32 @@ describe("a list of questions", () => {
     expect(show(["1", "2", "3"])).toBe("2");
     expect(show(["1", "3"])).toBe("3");
     expect(show(["1"])).toBe("1");
-    const onOpen = vi.fn((id: string) => { picked = id; });
-    const opened = call(ListedItem, { item: card(), actions: actions(), open: true, onOpen });
-    (opened.props.onClose as () => void)();
+    const line = (item: CardItem) => toggled(item, picked, (id) => { picked = id; }, other, (id) => { other = id; });
+    let other: string | undefined;
+    picked = "q";
+    expect(line(card()).open).toBe(true);
+    line(card()).onToggle();
     expect(show(["1", "4"])).toBe("");
-    const line = call(ListedItem, { item: card(), actions: actions(), open: false, onOpen });
-    (line.props.onOpen as () => void)();
-    expect(onOpen).toHaveBeenLastCalledWith("q");
+    line(card()).onToggle();
+    expect(picked).toBe("q");
+    // One that's been answered opens for its details, not as the open question.
+    line(answered()).onToggle();
+    expect([other, line(answered()).open]).toEqual(["q", true]);
   });
 });
 
-it("keeps the card that's open above the groups there, whatever arrives or becomes of it, and one opened in a group in it", () => {
-  type One = { id: string; projectId: string; open?: boolean; changing?: boolean };
-  const part = (items: One[], open?: string) => {
-    for (;;) {
-      const before = JSON.stringify(hooks.values);
-      const now = call(() => useOpenItem("test", items, () => "web", (i) => i.open !== false, (i) => !!i.changing) as unknown as ReactNode, {}) as unknown as ReturnType<typeof useOpenItem<One>>;
-      hooks.effects.forEach((run) => run());
-      if (open !== undefined) now.setOpen(open);
-      open = undefined;
-      if (JSON.stringify(hooks.values) === before) return [now.listed.map((i) => i.id).join(""), now.open];
-    }
-  };
-  const some = (ids: string, closed = "") => [...ids].map((id) => ({ id, projectId: "p", open: !closed.includes(id) }));
-  expect(part(some("abcde"), "e")).toEqual(["abcde", "e"]);
-  expect(part(some("xyzabcde"))).toEqual(["xyzae", "e"]);
-  // Closing it leaves its line there.
-  expect(part(some("xyzabcde"), "")).toEqual(["xyzae", ""]);
-  expect(part(some("xyzabcde"), "e")).toEqual(["xyzae", "e"]);
-  // Answered on another device: the next opens, and it still says so.
-  expect(part(some("xyzabcde", "e"))).toEqual(["xyzae", "b"]);
-  hooks.values.length = 0;
-  expect(part(some("xyzabcd"), "d")).toEqual(["xyzab", "d"]);
-  // An answer being changed isn't the open one.
-  hooks.values.length = 0;
-  const changing = (ids: string) => some(ids, "e").map((i) => ({ ...i, changing: i.id === "e" }));
-  expect(part(changing("abcde"), "a")).toEqual(["abcde", "a"]);
-  expect(part(changing("abcxyze"))).toEqual(["abcxe", "a"]);
+it("closes the open question for the details of anything else, and the other way round", () => {
+  type One = { id: string };
+  const both = () => call(() => useOpenItem("other", [{ id: "a" }, { id: "b" }], () => true) as unknown as ReactNode, {}) as unknown as ReturnType<typeof useOpenItem<One>>;
+  both().setOther("x");
+  expect([both().open, both().other]).toEqual(["", "x"]);
+  both().setOpen("b");
+  expect([both().open, both().other]).toEqual(["b", undefined]);
 });
 
-it("opens a group once the open question is in it, and leaves it folded if the user folds it after", () => {
-  const show = (startOpen: boolean) => {
-    const button = () => all(call(Fold, { id: "group", title: "More in web", count: 2, startOpen, children: null })).find((p) => p.type === "button")!;
+it("shows the rest once what's being read is among them, and hides them again if the user does after", () => {
+  const show = (reading: boolean) => {
+    const button = () => all(call(Items, { id: "items", listed: [{ id: "a" }], rest: [{ id: "b" }], open: reading ? "b" : null, children: () => null })).find((p) => p.type === "button")!;
     button();
     hooks.effects.forEach((run) => run());
     return button();
@@ -515,7 +403,7 @@ it("opens a group once the open question is in it, and leaves it folded if the u
 });
 
 it("keeps an answer that's being changed among the closed ones, though it's from before the last look or was sent again elsewhere", () => {
-  const cards = (closed: CardItem[]) => foldedCards({ waiting: [], decided: [], withAgent: [], held: [], closed }, 5).flatMap((f) => f.items.map((i) => i.state.is));
+  const cards = (closed: CardItem[]) => answeredCards({ withAgent: [], closed }, 5).map((i) => i.state.is);
   const change = { ...answer, kind: "change" as const };
   const again = card({ state: "changing", answer: change });
   expect(cards([answered(), again])).toEqual([]);
@@ -550,7 +438,8 @@ it("shows a thread's cards under the call that asked, or at the end when that is
   expect(chat([card()])).toContain("Some context.");
   expect(chat([card()])).toMatch(/Asked on the dashboard.*Fork from here/);
   expect(chat([])).toContain("Hide it?");
-  expect(chat([card()]).match(/Hide it\?/g)).toHaveLength(1);
+  // To be read once, though the choices are named after it too.
+  expect(chat([card()]).match(/>Hide it\?/g)).toHaveLength(1);
   expect(chat([card({ revision: 2, body: { ...saved.body, question: "Keep it?" } })])).toContain("Hide it?");
 });
 
@@ -585,7 +474,7 @@ it("still marks a call that the sleep mode older versions had allowed, and says 
 });
 
 // The second is what a sub-agent's question got in the sleep mode older versions had.
-it.each([answeredLater(["q"]), "The user is away and can't answer. Don't ask again."])("says a question was put off, not that it failed: %s", (text) => {
+it.each(["The user will answer this later, from the dashboard. Recorded, not answered (item q).", "The user is away and can't answer. Don't ask again."])("says a question was put off, not that it failed: %s", (text) => {
   const html = timeline([
     { kind: "reply", blocks: [{ type: "tool", id: "ask", name: "AskUserQuestion", input: { questions: [{ question: "Hide it?", header: "Hide", options: [{ label: "Yes", description: "" }, { label: "No", description: "" }], multiSelect: false }] } }] },
     { kind: "tool-results", results: [{ toolId: "ask", text, isError: true }] },
@@ -594,24 +483,41 @@ it.each([answeredLater(["q"]), "The user is away and can't answer. Don't ask aga
   expect(html).not.toContain("Error");
 });
 
-it("puts a question off with what was picked in it", async () => {
-  const input = { questions: [{ question: "Hide it?", header: "Hide", options: [{ label: "Yes", description: "" }, { label: "No", description: "" }], multiSelect: false }] };
-  const answerQuestionLater = vi.fn(async () => [saved]);
-  vi.stubGlobal("window", { nimis: { answerQuestionLater } });
-  (QuestionDrafts as unknown as { _currentValue: Map<string, unknown> })._currentValue.set("r", new Map([["Hide it?", { picked: ["No"], other: "" }]]));
-  const form = () => call(QuestionForm, { request: { id: "r", threadId: "t", toolUseId: "ask", toolName: "AskUserQuestion", input } as unknown as ApprovalRequest, questions: input.questions, who: "Claude" });
-  (all(form()).find((p) => p.props.children === "Answer later")!.props.onClick as () => void)();
-  await later();
-  expect(answerQuestionLater).toHaveBeenCalledExactlyOnceWith("r");
-  expect(JSON.parse(drafts.get(itemDraftKey("q")))).toMatchObject({ picked: ["No"] });
+it("answers a question that stops the thread with a choice, words or both, from one field", async () => {
+  const options = [{ label: "Yes", description: "" }, { label: "No", description: "" }];
+  const one = [{ question: "Hide it?", header: "Hide", options, multiSelect: false }];
+  const answerQuestion = vi.fn(async () => {});
+  vi.stubGlobal("window", { nimis: { answerQuestion } });
+  const form = (id: string, questions = one) => all(call(QuestionForm, { request: { id, threadId: "t", toolUseId: "ask", toolName: "AskUserQuestion", input: { questions } } as unknown as ApprovalRequest, questions, who: "Claude" }));
+  const field = (id: string, questions = one) => form(id, questions).find((p) => p.type === ReplyField)!.props as { ready: boolean; onChange: (v: string) => void; onSend: () => void };
+  const pick = (id: string, at: number, label: string, questions = one) => (form(id, questions).filter((p) => p.props.onValueChange)[at].props.onValueChange as (l: string) => void)(label);
+  const sent = async (id: string, questions = one) => { field(id, questions).onSend(); await later(); hooks.values.length = 0; return (answerQuestion.mock.calls.at(-1) as unknown[])[1]; };
+  expect(field("a").ready).toBe(false);
+  field("a").onChange("Ask me later");
+  expect(await sent("a")).toEqual({ "Hide it?": "Ask me later" });
+  pick("b", 0, "No");
+  expect(field("b").ready).toBe(true);
+  field("b").onChange("for hosts");
+  expect(await sent("b")).toEqual({ "Hide it?": "No — for hosts" });
+  // Of several questions, words answer those left.
+  const two = [...one, { ...one[0], question: "Tell them?" }];
+  pick("c", 0, "Yes", two);
+  expect(field("c", two).ready).toBe(false);
+  field("c", two).onChange("Only hosts");
+  expect(await sent("c", two)).toEqual({ "Hide it?": "Yes", "Tell them?": "Only hosts" });
 });
 
-it("offers Answer later only where the thread is this computer's and can wait", () => {
-  const request = { id: "r", threadId: "t", toolUseId: "ask", toolName: "AskUserQuestion", input: { questions: [{ question: "Hide it?", header: "Hide", options: [{ label: "Yes", description: "" }, { label: "No", description: "" }], multiSelect: false }] } } as ApprovalRequest;
-  const form = (more: Partial<ApprovalRequest> = {}) => createElement(PendingApproval, { request: { ...request, ...more } });
-  expect(renderToStaticMarkup(form())).toContain("Answer later");
-  expect(renderToStaticMarkup(form({ agentId: "sub" }))).not.toContain("Answer later");
-  const linked = renderToStaticMarkup(createElement(Owner.Provider, { value: { device: "Studio", trustId: "x" } }, form()));
-  expect(linked).toContain("Submit");
-  expect(linked).not.toContain("Answer later");
+it("sends with Enter from the one field, but not while a character is composed or there's nothing to send", () => {
+  vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
+  const onSend = vi.fn();
+  const press = (more: object = {}, event: object = {}) => {
+    const parts = all(call(ReplyField, { label: "Reply", placeholder: "", value: "Hi", onChange: () => {}, onSend, ready: true, busy: false, ...more }));
+    (parts.find((p) => p.props.onKeyDown)!.props.onKeyDown as (e: unknown) => void)({ key: "Enter", preventDefault: () => {}, nativeEvent: { isComposing: false }, ...event });
+    return onSend.mock.calls.length;
+  };
+  expect(press({ ready: false })).toBe(0);
+  expect(press({ busy: true })).toBe(0);
+  expect(press({}, { nativeEvent: { isComposing: true } })).toBe(0);
+  expect(press({}, { nativeEvent: { shiftKey: true } })).toBe(0);
+  expect(press()).toBe(1);
 });

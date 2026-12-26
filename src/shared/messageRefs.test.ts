@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { joinReply, type MessageRef, messageRefs, ownWords, REF_CHARS, refTime, referenceText, REPLY_CHARS, replyBlock, shortQuotes, splitReply, textWithRefs, withoutHiddenRefs } from "./messageRefs";
+import { DASHBOARD_AUTHOR, joinReply, type MessageRef, messageRefs, ownWords, REF_CHARS, refTime, referenceText, REPLY_CHARS, replyBlock, shortQuotes, splitReply, textWithRefs, withoutHiddenRefs } from "./messageRefs";
 
 const id = "264c974b-3619-4b0b-b242-380f50b15725";
 const ref: MessageRef = { threadId: id, seq: 42, title: "Fix login", author: "Claude", sent: refTime(Date.UTC(2026, 11, 22, 20, 14)), text: "The cookie expires early." };
@@ -41,6 +41,10 @@ describe("replies", () => {
   });
 
   it("is only what a message starts with", () => {
+    // Something on the dashboard has no message to find.
+    const item = { ...ref, seq: null, author: DASHBOARD_AUTHOR };
+    expect(replyBlock(item)).toContain(`(Nimis thread ${id}, dashboard)]`);
+    expect(splitReply(joinReply(replyBlock(item), "Ship it"))).toMatchObject({ reply: item, text: "Ship it" });
     for (const text of ["Hello", replyBlock({ ...ref, seq: "1".repeat(32) as never }), `Hi\n${replyBlock(ref)}`, `${replyBlock(ref)}\nrun on`, "[Replying to me]\n> x"]) expect(splitReply(text)).toEqual({ block: "", reply: null, text });
   });
 
@@ -89,6 +93,8 @@ it("takes out only the messages quoted from hidden threads", () => {
   expect(withoutHiddenRefs(`${replyBlock(open)}\n\nSee ${referenceText(ref)}`, hidden, "[x]")).toBe(`${replyBlock(open)}\n\nSee [x]`);
   // One a visible message quotes in full, too.
   expect(withoutHiddenRefs(`${replyBlock({ ...open, text: `See ${referenceText(ref)}` })}\n\nWhy?`, hidden, "[x]")).toBe(`${replyBlock({ ...open, text: "See [x]" })}\n\nWhy?`);
+  const board = `${replyBlock({ ...open, seq: null })}\n\nShip it`;
+  expect([withoutHiddenRefs(board, hidden, "[x]"), withoutHiddenRefs(board, hidden, "[x]", "[d]")]).toEqual([board, "[d]\n\nShip it"]);
   const visible = `${replyBlock(open)}\n\nSee ${id}`;
   expect(withoutHiddenRefs(visible, hidden, "[x]")).toBe(visible);
 });

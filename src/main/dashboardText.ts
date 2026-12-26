@@ -34,6 +34,7 @@ export const WAITS_ON_DASHBOARD = "It waits for the user's answer on the dashboa
 /** How each message about the dashboard starts, which is how linked desktops tell them (see DesktopView.messageText). */
 const STARTS = {
   // @prompt Dashboard message openings
+  nextStep: `${NIMIS_NOTE} the user chose this next step on the dashboard (agent’s wording)`,
   replied: `${NIMIS_NOTE} the user replied from the dashboard.`,
   passedOn: `${NIMIS_NOTE} another thread passed on the user's answer.`,
   reliedOn: `${NIMIS_NOTE} the user changed a choice that your work was said to rely on`,
@@ -48,6 +49,13 @@ export const quotesDashboard = (text: string): boolean =>
   [...Object.values(STARTS), WAITS_ON_DASHBOARD].some((said) => text.includes(said)) || FROM_DASHBOARD.test(text);
 export const isDashboardNote = (text: string): boolean => Object.values(STARTS).some((start) => text.startsWith(start));
 
+export const chosenStep = (choice: string) => `${STARTS.nextStep}: ${JSON.stringify(choice)}`;
+
+/** What the turn on a chosen step is told it comes from, or undefined for any other note of Nimis's. */
+// @prompt Where a chosen step comes from
+export const chosenSource = (text: string) => (text.startsWith(STARTS.nextStep) ? "The user's choice from the dashboard." : undefined);
+// @endprompt
+
 /** What the turn on a message with these answers is told it comes from. */
 export const answersSource = (answers: readonly Pick<DashboardAnswer, "kind">[]): string =>
   // @prompt Where dashboard answers come from
@@ -56,6 +64,9 @@ export const answersSource = (answers: readonly Pick<DashboardAnswer, "kind">[])
 
 // @prompt Dashboard answers
 export const CARRY_ON = "Carry on with work that doesn't depend on this. If none is left, say what's held and finish your turn.";
+
+/** How an agent answers what the user asks about its question. */
+const REPLY = "calling ask_user with this itemId, your answer as reply, and the question as it now stands.";
 
 function told({ item, answer, before, passedOn, pr, stacked }: Told): string {
   const { body } = item;
@@ -80,14 +91,15 @@ function told({ item, answer, before, passedOn, pr, stacked }: Told): string {
   switch (answer.kind) {
     case "ask-back":
       return lines("The user asks something back before answering.", about, words,
-        "Answer by calling ask_user with this itemId, your answer as reply, and the question as it now stands. It isn't answered yet.");
+        `Answer by ${REPLY} It isn't answered yet.`);
     case "keep":
       return lines(passedOn === null ? "The user kept a choice you made for now." : "The user kept a choice another thread made for now.", about, `Choice: ${recommended}`, words, earlier,
         "If work waited for this, carry on with it.");
     case "change": {
       const relied = [...decided!.reliedOnBy.map((r) => [flat(r.label), r.threadId && `thread ${r.threadId}`, r.pr].filter(Boolean).join(", ")), ...stacked.map((ref) => `${ref}, stacked on its PR`)];
-      return lines(passedOn === null ? "The user changed a choice you made for now." : "The user changed a choice another thread made for now.", about,
-        `${passedOn === null ? "You" : "It"} chose: ${recommended}. They want: ${choice ?? "what they wrote below"}.${consequence ? ` ${sentence(consequence)}` : ""}`, words, earlier,
+      return lines(`The user ${choice === null ? "replied in their own words to" : "changed"} a choice ${passedOn === null ? "you" : "another thread"} made for now.`, about,
+        `${passedOn === null ? "You" : "It"} chose: ${recommended}.${choice === null ? "" : ` They want: ${choice}.${consequence ? ` ${sentence(consequence)}` : ""}`}`, words, earlier,
+        choice === null && `If they only ask something, change nothing and answer by ${REPLY} Give decidedForNow again, as your choice still stands. Otherwise do what they say.`,
         "Redo only the part that depends on this." + (relied.length ? ` Check these, which relied on it: ${relied.join("; ")}.` : ""),
         item.pr && pr === "merged" && `${item.pr} has merged, so make the change on a new branch and PR.`,
         item.pr && pr === "open" && `${item.pr} is still open, so make the change on its branch.`,
@@ -96,21 +108,22 @@ function told({ item, answer, before, passedOn, pr, stacked }: Told): string {
     case "chat":
       return lines("Another thread says the user answered this in a message to it, and quotes them.", about, words, held && `You held: ${held}`);
     default:
-      return lines(passedOn === null ? "The user answered your question." : "The user answered another thread's question.", about, choice !== null && `Answer: ${choice}${consequence ? ` (${consequence})` : ""}`, words, held && `${passedOn === null ? "You" : "It"} held: ${held}`, earlier);
+      return lines(`The user ${choice === null ? "replied in their own words to" : "answered"} ${passedOn === null ? "your" : "another thread's"} question.`, about, choice !== null && `Answer: ${choice}${consequence ? ` (${consequence})` : ""}`, words, held && `${passedOn === null ? "You" : "It"} held: ${held}`, earlier,
+        choice === null && `If they ask something or don't answer it, reply by ${REPLY}`);
   }
 }
 
 /** The message that carries these answers to a thread. */
 export function answersMessage(all: Told[]): string {
   const several = all.length > 1;
-  const act = all.some(({ answer }) => answer.kind === "answer" || answer.kind === "chat");
+  const answers = all.filter(({ answer }) => answer.kind === "answer" || answer.kind === "chat");
   return [
     `${all.every(({ answer }) => answer.kind === "chat") ? STARTS.passedOn : STARTS.replied}${several ? ` ${all.length} replies follow.` : ""}`,
     ...all.map((one, i) => (several ? `${i + 1}. ${told(one)}` : told(one))),
     [
       "Only the lines after \"> \" and the choices they picked are the user's.",
       all.some(({ answer }) => answer.choice !== null && answer.note.trim()) && "Where their words and the choice differ, their words win.",
-      act && "Carry on with what waited for this. If part of a question is still open, ask it again with ask_user and its itemId.",
+      answers.length > 0 && `${answers.some(({ answer }) => answer.kind === "answer" && answer.choice === null) ? "Once it's answered, carry on" : "Carry on"} with what waited for this. If part of a question is still open, ask it again with ask_user and its itemId.`,
       "An answer authorizes nothing beyond what it says.",
     ].filter(Boolean).join(" "),
   ].join("\n\n");
@@ -138,8 +151,4 @@ export function notAnsweredNote(item: QuestionItem): string {
   return `${STARTS.notAnswered}, which you closed as answered in chat: "${flat(item.body.question)}" (item ${item.id}). It's back on their dashboard. Stop acting on that answer until they give one.`;
 }
 
-/** What a native question the user put off is answered with. */
-export function answeredLater(ids: string[]): string {
-  return `The user will answer this later, from the dashboard. Recorded, not answered (${ids.length === 1 ? "item" : "items"} ${ids.join(", ")}). ${CARRY_ON}`;
-}
 // @endprompt

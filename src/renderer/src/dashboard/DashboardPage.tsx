@@ -1,3 +1,6 @@
+import { prIdentity } from "@shared/workDecision";
+import type { DesktopState } from "@shared/desktop";
+import { linkedPrs, withLinked } from "./LinkedPrs";
 import { Coffee } from "lucide-react";
 import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Project, Settings, TaskCounts, Thread } from "@shared/types";
@@ -6,16 +9,15 @@ import type { CardItem } from "../cardAnswer";
 import { cardActions, type SavedCards } from "../dashboardItems";
 import { githubState } from "../linkView";
 import { LoadFailure } from "../LoadFailure";
+import { RoleReviewProviders } from "../Templates";
 import { projectLabels } from "../threadTree";
 import { useNow } from "../time";
 import { keptScroll, SCROLLER } from "./keep";
 import { dashboard, type WaitingItem } from "./model";
-import { notesByPr, outcomes, suggestions } from "./notes";
+import { outcomes, suggestions } from "./notes";
+import { notesByPr } from "@shared/dashboard";
 import { Card } from "./parts";
-import { DecidedForNow, foldedCards, QuestionFolds } from "./Questions";
-import { prIdentity } from "@shared/workDecision";
-import type { DesktopState } from "@shared/desktop";
-import { linkedPrs } from "./LinkedPrs";
+import { Answered, answeredCards, DecidedForNow } from "./Questions";
 import { Ready } from "./Ready";
 import type { ReportContext } from "./Report";
 import { Done, InProgress } from "./Rest";
@@ -63,8 +65,8 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
   const model = useMemo(() => {
     const asking = new Set(cards?.waiting.flatMap((c) => (c.state.is === "open" && c.threadId) || []));
     const elsewhere = new Map<string, boolean>();
+    for (const peer of peers) for (const ref of peer.readyElsewhere ?? []) elsewhere.set(ref, false);
     for (const peer of peers) {
-      for (const ref of peer.readyElsewhere ?? []) elsewhere.set(ref, false);
       if (peerError || !peer.online || !peer.readyPrs) continue;
       for (const ref of peer.readyBases ?? []) elsewhere.set(ref, true);
       for (const row of peer.readyPrs) elsewhere.set(prIdentity(row.ref)!, true);
@@ -91,16 +93,18 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
   }, [visit]);
 
   const { rows, missing } = linkedPrs(peers, model.ready.flatMap(item => item.kind === "pr" ? [item.link.ref] : []), peerError);
-  const counts = { waiting: model.waiting.length + (cards?.waiting.length ?? 0), decided: cards?.decided.length ?? 0, ready: model.ready.length + shared.length + rows.length };
-  const nothing = !counts.waiting && !counts.decided && !counts.ready;
-  const folds = cards ? foldedCards(cards, live?.since ?? null) : [];
+  const reviews = withLinked(model.reviews, rows);
+  const counts = { waiting: model.waiting.length + (cards?.waiting.length ?? 0), decided: cards?.decided.length ?? 0, ready: reviews.length + model.ready.filter(i => i.kind === "report").length + shared.length, stuck: model.stuck.length };
+  const clear = !counts.waiting && !counts.decided && !counts.ready && !counts.stuck;
+  const nothing = clear && !model.progress.some((p) => p.unread);
+  const answered = cards ? answeredCards(cards, live?.since ?? null) : [];
   const unknown = failed !== null || saved.failed !== null;
   return (
     <div ref={page} {...{ [SCROLLER]: "" }} className="overflow-y-auto pointer-coarse:overscroll-none">
       <div className="mx-auto flex w-full max-w-190 flex-col gap-7 px-6 pt-13 pb-10 max-md:px-4 max-md:pt-4">
         <header>
           <h1 tabIndex={-1} className="text-xl font-semibold tracking-tight">Dashboard</h1>
-          <p role="status" className="mt-1 text-muted-foreground">{!loaded && failure ? "" : !ready ? "Loading…" : !(unknown && nothing) && summary(counts, linked)}</p>
+          <p role="status" className="mt-1 text-muted-foreground">{!loaded && failure ? "" : !ready ? "Loading…" : !(clear && (unknown || !nothing)) && summary(counts, linked)}</p>
           {(missing.length > 0 || peerError) && <p role="status" className="mt-1 text-sm text-muted-foreground wrap-anywhere">
             Can’t check ready PRs on {missing.join(", ") || "linked computers — couldn’t refresh"}.
           </p>}
@@ -111,15 +115,17 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
             {failed && <LoadFailure text={`Couldn't check for finished work. Threads that just finished are in In progress. ${failed}`} retry={retry} />}
             {saved.failed && <LoadFailure text={`Couldn't load agents' latest questions, notes, results and suggestions.${snapshot ? "" : " Pull requests marked ready are in In progress."} ${saved.failed}`} retry={saved.retry} />}
             {nothing && !unknown && <Nothing working={model.progress.filter((p) => p.working).length} linked={linked} />}
-            <Waiting items={model.waiting} asked={asked} actions={actions} nameOf={nameOf} onOpen={onOpen} />
-            {cards && <DecidedForNow items={cards.decided} nameOf={nameOf} actions={actions} />}
-            <Ready items={model.ready} paired={peers.length > 0} linked={rows} onThread={onPeer} outcomes={shared} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
-            <Suggestions items={suggested} nameOf={nameOf} onOpen={onOpen} />
-            {(model.progress.length > 0 || model.done.length > 0 || folds.length > 0) && (
+            <RoleReviewProviders.Provider value={settings?.providers}>
+              <Waiting items={model.waiting} tasks={tasks} asked={asked} actions={actions} nameOf={nameOf} onOpen={onOpen} />
+            </RoleReviewProviders.Provider>
+            {cards && <DecidedForNow items={cards.decided} actions={actions} />}
+            <Ready reviews={reviews} paired={peers.length > 0} onPeer={onPeer} items={model.ready} stuck={model.stuck} outcomes={shared} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
+            <Suggestions items={suggested} threads={threads} nameOf={nameOf} onOpen={onOpen} />
+            {(model.progress.length > 0 || model.done.length > 0 || answered.length > 0) && (
               <Card>
                 <InProgress items={model.progress} nameOf={nameOf} tasks={tasks} reading={reading} setReading={setReading} context={context} />
                 {live && <Done items={model.done} since={live.since} nameOf={nameOf} context={context} />}
-                <QuestionFolds folds={folds} actions={actions} />
+                <Answered items={answered} actions={actions} />
               </Card>
             )}
           </>
@@ -144,9 +150,9 @@ export function liveKey(threads: readonly Thread[]): string {
   return threads.flatMap((t) => [...(t.status === "idle" && t.settledAt === null ? [t.id] : []), ...t.links.filter((l) => l.kind === "github-pr" && githubState(l) === "merged").map((l) => l.ref)]).join();
 }
 
-/** The line under the title: "4 waiting for you · 2 decided for now · 5 ready to look at". */
-export function summary({ waiting, decided, ready }: Record<"waiting" | "decided" | "ready", number>, linked: number | null): string {
-  const parts = [waiting ? `${waiting} waiting for you` : "", decided ? `${decided} decided for now` : "", ready ? `${ready} ready to look at` : ""];
+/** The line under the title, with what needs the user: "4 waiting for you · 2 decided for now · 5 ready to look at · 1 stuck". */
+export function summary({ waiting, decided, ready, stuck }: { waiting: number; decided: number; ready: number; stuck: number }, linked: number | null): string {
+  const parts = [waiting ? `${waiting} waiting for you` : "", decided ? `${decided} decided for now` : "", ready ? `${ready} ready to look at` : "", stuck ? `${stuck} stuck` : ""];
   if (linked) parts.push(`${linked} on linked computers, in the sidebar`);
   return parts.filter(Boolean).join(" · ") || (linked === null ? "All caught up." : "All caught up on this computer.");
 }

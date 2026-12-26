@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createHandlers } from "./api";
 import { buildItems, toolCallState } from "../renderer/src/timelineItems";
 import { makeProject, waitFor } from "../test/helpers";
 
@@ -52,7 +53,7 @@ describe("approvals", () => {
     t.backend.resolveApproval(request.id, false, "use rg instead");
     await waitFor(() => t.statusOf(t.created.id) === "idle", "the turn to finish");
     const denials = t.backend.getEvents(t.created.id).filter((e) => e.event.kind === "denied");
-    expect(denials.map((e) => e.event)).toEqual([{ kind: "denied", toolUseId: request.toolUseId }]);
+    expect(denials.map((e) => e.event)).toEqual([{ kind: "denied", toolUseId: request.toolUseId, reason: "use rg instead" }]);
   });
 
   it("an approval answered twice only counts once", async () => {
@@ -61,6 +62,7 @@ describe("approvals", () => {
     const [request] = t.backend.pendingApprovals();
     t.backend.resolveApproval(request.id, false);
     t.backend.resolveApproval(request.id, true);
+    expect(() => createHandlers(t.backend, {} as never).resolveApproval(request.id, false)).toThrow(/already answered/);
     await waitFor(() => t.statusOf(t.created.id) === "idle", "the turn to finish");
     expect(t.backend.getEvents(t.created.id).filter((e) => e.event.kind === "denied")).toHaveLength(1);
   });

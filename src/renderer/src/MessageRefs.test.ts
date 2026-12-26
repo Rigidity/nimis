@@ -102,4 +102,6 @@ it("asks before sending only when a quoted message can't be opened", () => {
   expect(quoting("gone")).toEqual([true, true]);
   expect(quoting("away")).toEqual([true, true]);
   expect(quotesMissing("Nothing quoted", nav)).toBe(false);
+  // What Nimis quoted from the dashboard isn't a message to look for.
+  expect(quotesMissing(replyBlock({ ...ref("gone", "x"), seq: null }), nav)).toBe(false);
 });

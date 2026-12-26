@@ -20,7 +20,7 @@ async function worker(b: Awaited<ReturnType<typeof setup>>["b"], number = 12, be
   const pr = "acme/app#" + number;
   await backend.addLink(id, pr, "implementing");
   await backend.refreshLinks(id);
-  const mark = (notReady?: string) => backend.notes.markReady(id, { pr, ...note, notReady });
+  const mark = (notReady?: string) => backend.notes.markReady(id, { pr, ...note, notReady, ...(below && { stackTitle: "Receipts" }) });
   return { id, mark, item: await mark() };
 }
 
@@ -105,6 +105,9 @@ it("allows only a fresh control grant to dismiss, and tolerates a directory with
   await x.poll();
   expect(x.state().readyPrs![0].dismiss).toBeUndefined();
   expect(x.pairedReady()).toEqual([]);
+  await expect(x.ui({ op: "thread", device: device!, trustId: trustId!, grant: x.state().directory!.grant, request: {
+    kind: "replyReady", id: readyPrs![0].threadId, mark: request.dismiss, text: "Go", revision: "old", operation: crypto.randomUUID(),
+  } })).rejects.toThrow(/view only/i);
   await expect(x.ui(request)).rejects.toThrow();
   await share("off");
   await x.poll();
@@ -409,4 +412,30 @@ it("defers to a one-way host even when the viewer’s implementing thread ranks 
   await viewer.poll();
   expect(viewer.state().readyPrs).toEqual([]);
   expect(viewer.state().readyElsewhere).toEqual([ref]);
+});
+
+it("binds a linked dashboard reply to the visible worker, turn and reviewed mark", async () => {
+  const { b, x } = await setup();
+  const t = await worker(b);
+  const other = await worker(b, 14);
+  await x.poll();
+  const peer = x.state().peers![0];
+  const base = { op: "thread" as const, trustId: peer.trustId!, device: peer.device!, grant: peer.directory!.grant };
+  const read = async (id: string) => (await x.ui({ ...base, request: { kind: "read", id, after: 0 } })).conversation!.revision;
+  const mark = () => x.state().readyPrs!.find(r => r.ref === ref)!.dismiss!;
+  const reply = (id: string, revision: string, token: string) => x.ui({ ...base, request: {
+    kind: "replyReady", id, revision, mark: token, text: "Explain the receipt", operation: crypto.randomUUID(),
+  } });
+  const first = mark();
+  await expect(reply(other.id, await read(other.id), first)).rejects.toThrow(/changed/);
+  await t.mark();
+  await expect(reply(t.id, await read(t.id), first)).rejects.toThrow(/changed/);
+  await x.poll();
+  const revision = await read(t.id);
+  const current = mark();
+  expect((await reply(t.id, revision, current)).sent).toBe("sent");
+  await expect(reply(t.id, revision, current)).rejects.toThrow(/changed/);
+  expect(b.backend.getEvents(t.id).findLast(e => e.event.kind === "user")?.event).toMatchObject({ text: expect.stringMatching(/acme\/app#12.*Explain the receipt/s), fromUser: true });
+  b.backend.setHideFromComputers(t.id, true);
+  await expect(reply(t.id, revision, current)).rejects.toThrow();
 });

@@ -13,6 +13,21 @@ export function useKept<T>(key: string, initial: T): [T, (value: T) => void] {
   }];
 }
 
+/**
+ * What the user is writing about something, kept under each of `keys` and found by any of them: a stack loses its
+ * bottom pull request once that merges, and its draft has to stay with the rest.
+ */
+export function useKeptDraft<T extends { text: string }>(keys: readonly string[], empty: T): [T, (draft: T) => void] {
+  const [draft, set] = useState<T>(() => (keys.map((key) => kept.get(key)).find(Boolean) as T | undefined) ?? empty);
+  return [draft, (next) => {
+    // One written since this was drawn too, as when a changed item's draft is confirmed and sent at once.
+    const old = [draft, ...keys.map((key) => kept.get(key))];
+    for (const [key, value] of kept) if (old.includes(value)) kept.delete(key);
+    if (next.text) for (const key of keys) kept.set(key, next);
+    set(next);
+  }];
+}
+
 /** Where the page was scrolled to when it was last open. */
 export const keptScroll = { top: 0 };
 

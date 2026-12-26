@@ -885,24 +885,22 @@ it("a paired user can pause the queue while the turn runs, whatever has moved on
 
 it("a paired user can pause and resume the queue while nothing can be sent yet", async () => {
   const { x, y, a } = await setup(true);
-  // A fast worktree can otherwise finish before the first round trip.
+  // Setup lasts until the end of the test. Once the first turn runs, a message can be queued.
   const gate = join(a.dir, "ready");
+  onTestFinished(() => writeFileSync(gate, ""));
   a.backend.updateProject(a.project.id, { setupScript: `while [ ! -f "${gate}" ]; do sleep 0.05; done` });
   const { id } = await a.backend.createThread({ projectId: a.project.id, prompt: "first", workspace: "worktree" });
-  try {
-    await waitFor(() => a.statusOf(id) === "setting-up", "worktree setup");
-    const { call, read } = await share(x, y, "control");
-    const { delivery, revision } = await read(id);
-    expect(delivery).toBeNull();
-    expect((await call({ kind: "pause", id, revision, operation: randomUUID() })).queue).toMatchObject({ paused: USER_PAUSE });
-    const paused = await read(id);
-    expect(paused.delivery).toBeNull();
-    await call({ kind: "resume", id, revision: paused.revision, operation: randomUUID() });
-    expect(a.backend.getQueue(id).paused).toBeNull();
-  } finally {
-    writeFileSync(gate, "");
-  }
-  await waitFor(() => a.statusOf(id) === "running", "first turn after setup");
+  await waitFor(() => a.statusOf(id) === "setting-up", "setup");
+  const { call, read } = await share(x, y, "control");
+  const { delivery, revision } = await read(id);
+  expect(delivery).toBeNull();
+  expect((await call({ kind: "pause", id, revision, operation: randomUUID() })).queue).toMatchObject({ paused: USER_PAUSE });
+  const paused = await read(id);
+  expect(paused.delivery).toBeNull();
+  await call({ kind: "resume", id, revision: paused.revision, operation: randomUUID() });
+  expect(a.backend.getQueue(id).paused).toBeNull();
+  writeFileSync(gate, "");
+  await waitFor(() => a.statusOf(id) === "running", "the first turn");
 });
 
 it("a paired user's stop pauses conflict resolution, and only their next work resumes it", async () => {
@@ -3965,7 +3963,7 @@ it.each(["pr-ci", "followPr", "other decision", "coordinator hold", "coordinator
     a.backend.dashboard.dismiss(item.id);
   };
   if (mode === "ci dismissal") await dismissOnLead();
-  if (mode === "ci hold") a.backend.dashboard.hold("pr:" + ref, true);
+  if (mode === "ci hold") a.store["db"].prepare("INSERT INTO dashboard_holds (target, at) VALUES (?, 1)").run("pr:" + ref);
   if (mode === "pr-ci" || mode === "ci hold" || mode === "ci dismissal" || follow) {
     finish();
     await waitFor(() => a.statusOf(lead.id) === "idle", "lead");
@@ -3981,7 +3979,7 @@ it.each(["pr-ci", "followPr", "other decision", "coordinator hold", "coordinator
     await b.backend.refreshLinks(id);
     expect(b.backend.getEvents(id).filter(e => e.event.kind === "user")).toHaveLength(1);
     if (mode === "ci dismissal") return;
-    a.backend.dashboard.hold("pr:" + ref, false);
+    a.store["db"].prepare("DELETE FROM dashboard_holds WHERE target = ?").run("pr:" + ref);
     await x.poll();
     await b.backend.refreshLinks(id);
     expect(receipt()).toBe(id);
@@ -3991,7 +3989,7 @@ it.each(["pr-ci", "followPr", "other decision", "coordinator hold", "coordinator
     // Only the coordinator sees this hold, dismissal or third computer.
     const decision = vi.spyOn(x, "hasReadyDecision");
     if (mode === "other decision") decision.mockReturnValue(true);
-    if (mode === "coordinator hold") a.backend.dashboard.hold("pr:" + ref, true);
+    if (mode === "coordinator hold") a.store["db"].prepare("INSERT INTO dashboard_holds (target, at) VALUES (?, 1)").run("pr:" + ref);
     if (mode === "coordinator dismissal") await dismissOnLead();
     for (const since of b.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
     for (let n = 0; n < 3; n++) {
@@ -4011,7 +4009,7 @@ it.each(["pr-ci", "followPr", "other decision", "coordinator hold", "coordinator
     if (mode === "dismissed") {
       const item = await b.backend.notes.markReady(id, { pr: ref, changed: "Change", tested: "Tests" });
       b.backend.dashboard.dismiss(item.id);
-    } else if (mode === "held") b.backend.dashboard.hold("pr:" + ref, true);
+    } else if (mode === "held") b.store["db"].prepare("INSERT INTO dashboard_holds (target, at) VALUES (?, 1)").run("pr:" + ref);
     else if (mode === "disconnect") x.transport = async () => { throw new Error("offline"); };
     if (mode !== "held") await x.poll();
     expect(a.queued(lead.id)).toHaveLength(1);
@@ -4021,7 +4019,7 @@ it.each(["pr-ci", "followPr", "other decision", "coordinator hold", "coordinator
     await x.poll();
     expect(send.mock.calls[0][0].preferences ?? "").not.toContain("No readiness decision");
     expect(receipt()).toBeFalsy();
-    if (mode === "held") b.backend.dashboard.hold("pr:" + ref, false);
+    if (mode === "held") b.store["db"].prepare("DELETE FROM dashboard_holds WHERE target = ?").run("pr:" + ref);
     for (const since of b.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
     await b.backend.refreshLinks(id);
     expect(receipt()).toBe(mode === "dismissed" ? null : id);

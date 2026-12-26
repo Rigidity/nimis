@@ -26,10 +26,10 @@ export function useReport(thread: Thread): { reply: LatestReply | null | undefin
       current = false;
     };
   }, [thread.id, said, attempt]);
-  const read = focused && failed === null && answer?.said === said && thread.attentionAt !== null;
+  const read = focused && failed === null && answer?.said === said;
   useEffect(() => {
     // It stays unread if this fails, which the row shows.
-    if (read) void window.nimis.markThreadSeen(thread.id).catch(() => {});
-  }, [read, thread.id]);
-  return { reply: answer?.reply, failed, retry: () => setAttempt((n) => n + 1) };
+    if (read && thread.attentionAt !== null) void window.nimis.markThreadSeen(thread.id, { attentionAt: thread.attentionAt }).catch(() => {});
+  }, [read, thread.id, thread.attentionAt]);
+  return { reply: answer?.said === said ? answer.reply : undefined, failed, retry: () => setAttempt((n) => n + 1) };
 }

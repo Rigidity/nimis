@@ -89,6 +89,7 @@ it("takes messages quoted from a hidden thread out of what the user wrote, and k
   expect(view.queue({ paused: null, items: [{ id: "q", text: mine }] } as never)).toMatchObject({ items: [{ text: shown }] });
   // Pasted into an answer to a question, which the agent gets as the call's result.
   const answer = `As in ${referenceText({ ...quote(secret), text: 'About "it"' })}`;
+  expect(seen({ kind: "denied", toolUseId: "t", reason: `Not in ${TITLE}` })).toEqual({ kind: "denied", toolUseId: "t" });
   expect(seen({ kind: "user-answer", uuid: "u", choices: [{ question: "Which?", answer }] })).toMatchObject({ choices: [{ question: "Which?", answer: `As in ${note}` }] });
   expect(seen({ kind: "tool-results", results: [{ toolId: "ask", text: JSON.stringify({ answers: { "Which?": answer } }), isError: false }] })).toMatchObject({ results: [{ text: JSON.stringify({ answers: { "Which?": `As in ${note}` } }) }] });
 });
@@ -232,7 +233,7 @@ it("takes a hidden thread out of an imported session's history too", async () =>
 it("takes notes and suggestions out while a thread is hidden, since they needn't name theirs", async () => {
   const { backend, view, seen, open, secret } = await fixture();
   const shown = () => JSON.stringify(["mark_ready", "share_outcome", "suggest_work"].map((name) => {
-    const input = name === "mark_ready" ? { pr: "#12", changed: TITLE, tested: "All" } : name === "share_outcome" ? { title: TITLE, text: "Go" } : { project: "app", title: TITLE, why: "It", prompt: "Go" };
+    const input = name === "mark_ready" ? { pr: "#12", changed: TITLE, tested: "All" } : name === "share_outcome" ? { title: TITLE, text: "Go", choices: ["Add export"] } : { project: "app", title: TITLE, why: "It", prompt: "Go" };
     return [
       view.approvals([{ id: "r", threadId: open.id, toolName: `mcp__nimis__${name}`, input }] as never),
       seen({ kind: "reply", blocks: [{ type: "tool", id: name, name: `mcp__nimis__${name}`, input }] }),
@@ -250,4 +251,38 @@ it.each(["mark_ready", "share_outcome", "suggest_work"])("takes a waiting %s cal
   seen({ kind: "reply", blocks: [{ type: "tool", id: "w", name: "mcp__nimis__get_thread", input: { threadId: open.id } }] });
   const text = JSON.stringify({ waitingFor: [{ tool: `Nimis · ${name}`, call: TITLE }] });
   expect(seen({ kind: "tool-results", results: [{ toolId: "w", text, isError: false }] })).toMatchObject({ results: [{ text: HIDDEN_NOTE }] });
+});
+
+it("keeps a hidden name out of a coordinator’s dashboard choice in the queue and conversation", async () => {
+  const { backend, open, view } = await fixture();
+  const choice = `Continue ${TITLE}`;
+  const { id, revision } = backend.notes.shareOutcome(open.id, { title: "Next steps", text: "Done.", choices: [choice] });
+  backend.sendUserMessage(open.id, "slow");
+  expect(backend.dashboardReply(open.id, { target: { outcome: id, revision }, text: "", choice })).toBe("queued");
+  const queue = backend.getQueue(open.id);
+  expect(queue.items[0].text).toContain(TITLE);
+  expect(view.queue(queue).items[0].text).not.toContain(TITLE);
+  await waitFor(() => !backend.getQueue(open.id).items.length, "dispatch");
+  const message = backend.getEvents(open.id).findLast(e => e.event.kind === "user")!;
+  expect(message.event).toMatchObject({ text: expect.stringContaining(TITLE) });
+  expect(JSON.stringify(view.event(message))).not.toContain(TITLE);
+});
+
+it("keeps what a dashboard reply quotes off linked computers while a thread is hidden, but not the user's words", async () => {
+  const { backend, store, secret, open, view } = await fixture();
+  const reply = (text: string) => {
+    const { id, revision } = backend.notes.shareOutcome(open.id, { title: "Next steps", text: `Done with ${TITLE}.`, choices: ["Go on"] });
+    return backend.dashboardReply(open.id, { target: { outcome: id, revision }, text });
+  };
+  backend.sendUserMessage(open.id, "slow");
+  expect(reply("Continue")).toBe("queued");
+  const queue = backend.getQueue(open.id);
+  expect(queue.items[0].text).toContain(TITLE);
+  const shown = expect.stringMatching(/^\[Quoted something on the user's dashboard, [^\]]+\]\n\nContinue$/);
+  expect(view.queue(queue).items[0].text).toEqual(shown);
+  await waitFor(() => !backend.getQueue(open.id).items.length, "dispatch");
+  const message = backend.getEvents(open.id).findLast(e => e.event.kind === "user")!;
+  expect(view.event(message).event).toMatchObject({ text: shown, fromUser: true });
+  store.updateThread(secret.id, { hideFromComputers: false });
+  expect(view.event(message)).toEqual(message);
 });

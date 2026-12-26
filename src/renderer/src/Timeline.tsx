@@ -16,7 +16,7 @@ import { RoleReview } from "./Templates";
 import { showError } from "./errors";
 import { LoadFailure } from "./LoadFailure";
 import { isPutOff, QUESTION_TOOL, questionList, questionsIn } from "@shared/questions";
-import { isAgentTool, PATCH_TOOL, patchText, toolLabel, toolSummary } from "@shared/tools";
+import { isAgentTool, PATCH_TOOL, toolLabel, toolSummary } from "@shared/tools";
 import type { MessageRef } from "@shared/messageRefs";
 import { toolThreadId } from "@shared/threadRefs";
 import { Conversation, ConversationContent, ConversationScrollButton, useConversation } from "@/components/ai-elements/conversation";
@@ -77,6 +77,7 @@ import {
   toolCallState,
   toolRuns,
 } from "./timelineItems";
+import { ToolDetails } from "./ToolDetails";
 import { ToolImages } from "./ToolImages";
 import { DaySeparator, Timestamp } from "./Timestamp";
 import { useNow } from "./time";
@@ -117,9 +118,14 @@ function bashCommand(name: string, input: unknown): string | undefined {
   return name === "Bash" && typeof command === "string" ? command : undefined;
 }
 
-/** Allow/Deny controls for a pending tool call. `who` makes the call: Claude, or one of its sub-agents. */
-function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?: string }) {
-  const api=useDecisionOwner();
+/** Allow/Deny controls for a pending tool call. `who` makes the call: Claude, or one of its sub-agents. `listed` is as in PendingApproval. */
+function Approval({ request, who = "Claude", listed }: { request: ApprovalRequest; who?: string; listed?: boolean }) {
+  const api = useDecisionOwner();
+  // Codex can request a decision before the file changes or command arrive.
+  const { changes } = request.input;
+  const missing = (request.toolName === "Bash" && !bashCommand(request.toolName, request.input)?.trim())
+    || (request.toolName === PATCH_TOOL && (!Array.isArray(changes) || !changes.length
+      || changes.some(c => !c?.path || (!c.diff && c.kind === "update" && !c.movePath))));
   const [reason, setReason] = useState("");
   const [sending, setSending] = useState(false);
   async function decide(allow: boolean) {
@@ -132,12 +138,13 @@ function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?:
     }
   }
   return (
-    <div className="flex flex-col gap-2 border-t border-warning/30 bg-warning/10 px-3 py-2.5">
-      <div className="flex items-center gap-2 text-sm font-medium">
+    <div className={cn("flex flex-col gap-2 border-warning/30 bg-warning/10 px-3 py-2.5", !listed && "border-t")}>
+      {(!listed || request.agentId) && <div className="flex items-center gap-2 text-sm font-medium">
         <ShieldAlert className="size-4 text-warning" />
         {who} wants to use {toolLabel(request.toolName)}
-      </div>
-      <pre tabIndex={0} className="max-h-64 overflow-auto text-xs whitespace-pre-wrap wrap-anywhere">{JSON.stringify(request.input, null, 2)}</pre>
+      </div>}
+      <ToolDetails name={request.toolName} input={request.input} />
+      {missing && <p className="text-sm">The full request is missing. Deny it and ask the agent to try again.</p>}
       {request.reason && <div className="-mt-1 text-xs text-muted-foreground">{request.reason}</div>}
       <div className="flex items-center gap-2">
         {!externalApproval(request) && (
@@ -146,16 +153,16 @@ function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?:
         <Button size="sm" variant="outline" className="text-destructive" disabled={sending} onClick={() => decide(false)}>
           Deny
         </Button>
-        <Button size="sm" disabled={sending} onClick={() => decide(true)}>
+        {!missing && <Button size="sm" variant="outline" disabled={sending} onClick={() => decide(true)}>
           Allow
-        </Button>
+        </Button>}
       </div>
     </div>
   );
 }
 
-/** What a pending tool call asks of the user: answers to a question, or else Allow or Deny. */
-export function PendingApproval({ request, who }: { request: ApprovalRequest; who?: string }) {
+/** What a pending tool call asks of the user: answers to a question, or else Allow or Deny. `listed`: under a line that says its thread asks, so it only names another agent. */
+export function PendingApproval({ request, who, listed }: { request: ApprovalRequest; who?: string; listed?: boolean }) {
   who = askedBy(request, who);
   const questions = questionsIn(request.toolName, request.input);
   const owner = useContext(Owner);
@@ -163,7 +170,7 @@ export function PendingApproval({ request, who }: { request: ApprovalRequest; wh
     : <AssistantSettingsReview key={request.id} id={request.id} />;
   if (request.roleProposal) return owner ? <p>Review this role on the computer that owns this thread or a phone paired with it.</p>
     : <RoleReview key={request.id} id={request.id} proposal={request.roleProposal} />;
-  const form = questions ? <QuestionForm request={request} questions={questions} who={who} /> : <Approval request={request} who={who} />;
+  const form = questions ? <QuestionForm request={request} questions={questions} who={who} listed={listed} /> : <Approval request={request} who={who} listed={listed} />;
   return owner ? <fieldset className="min-w-0" disabled={owner.disabled}>{form}</fieldset> : form;
 }
 
@@ -175,8 +182,6 @@ function ToolCall({ item, approval, live, ctx, grouped = false }: { grouped?: bo
   const who = reviewer?.codex ? subagentName(reviewer) : ctx.agent;
   const state = toolCallState(item, !!approval, live);
   const questions = questionsIn(item.name, item.input);
-  const command = bashCommand(item.name, item.input);
-  const patch = patchText(item.name, item.input);
   const label = toolLabel(item.name);
   const images = item.result?.images ?? [];
   const leftOut = item.result?.leftOut;
@@ -216,7 +221,7 @@ function ToolCall({ item, approval, live, ctx, grouped = false }: { grouped?: bo
       {otherThread && <ToolThreadLine threadId={otherThread} label={item.name === "mcp__nimis__create_thread" ? "Started" : "Thread"} />}
       {item.answeredBy && <ToolThreadLine threadId={item.answeredBy} label={answeredLabel(!!questions, item.denied)} />}
       <ToolContent>
-        {questions ? <QuestionList questions={questions} /> : withheld ? null : approval && !command && !patch && JSON.stringify(item.input) === JSON.stringify(approval.input) ? null : <ToolInput input={item.input} code={command ?? patch} language={patch ? "diff" : "bash"} />}
+        {questions ? <QuestionList questions={questions} /> : withheld ? null : approval && JSON.stringify(item.input) === JSON.stringify(approval.input) ? null : <ToolInput><ToolDetails name={item.name} input={item.input} /></ToolInput>}
         {leftOut ? <LeftOutOutput load={() => ctx.loadOutput?.(leftOut.seq, item.id) ?? Promise.reject(new Error("Unavailable."))} />
           : <ToolOutput output={output} errorText={item.result?.isError ? item.result.text : undefined} />}
         {(!item.result || (!output && !item.result.isError)) && <div className="h-3" />}
@@ -233,7 +238,7 @@ function answeredLabel(question: boolean, denied: boolean): string {
   return denied ? "Denied by" : "Approved by";
 }
 
-/** A question waits for an answer, not an approval, and the user dismisses one rather than denying it. */
+/** A question waits for an answer, not an approval. A thread that watches this one can dismiss it. */
 function questionStatus(state: ToolState, result = "") {
   if (state === "approval-requested") return <StatusBadge label="Needs answer" icon={<MessageCircleQuestion className="size-3.5 text-warning" />} />;
   if (state === "output-denied") return <StatusBadge label="Dismissed" icon={<XCircle className="size-3.5 text-muted-foreground" />} />;
@@ -619,12 +624,12 @@ export const Timeline = memo(function Timeline({
     const shown = new Map<string, CardItem>();
     const card = (item: CardItem) => {
       shown.set(item.id, item);
-      return <div key={item.id} className="rounded-lg border bg-card text-card-foreground"><ItemCard item={item} actions={asked.actions} /></div>;
+      return <div key={item.id} className="overflow-hidden rounded-lg border bg-card text-card-foreground *:border-t-0"><ItemCard item={item} actions={asked.actions} who={agent} /></div>;
     };
     const { byCall, rest } = placeAsked(timeline, asked.items, from, (item) => unfinished(item) || atEnd.current.has(item.id));
     for (const { id } of rest) atEnd.current.add(id);
     return { shown, byCall: new Map([...byCall].map(([call, items]) => [call, items.map(card)])), rest: rest.map(card) };
-  }, [asked, timeline, from]);
+  }, [asked, timeline, from, agent]);
 
   // A call that waited for an approval here counts from when it was allowed, not from when it was made.
   const allowed = useRef(new Map<string, number>());

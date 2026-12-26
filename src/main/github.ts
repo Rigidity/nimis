@@ -71,6 +71,7 @@ export interface PullReview extends ReviewList {
 }
 
 export interface GitHub {
+  description?(repo: string, number: number, signal: AbortSignal): Promise<{ pull: LivePull; rateLimit?: Quota }>;
   review?(repo:string,number:number):Promise<PullReview>;
   /** Rejects with GitHubUnavailable when gh can't be used at all (not installed, not logged in). */
   query(query: GitHubQuery, cwd: string, signal: AbortSignal): Promise<GitHubAnswer>;
@@ -477,6 +478,11 @@ export class GhCli implements GitHub {
     this.path = gh ?? null;
   }
 
+  async description(repo: string, number: number, signal: AbortSignal) {
+    const { pull, limit } = parseDescription(repo, number, await this.graphql(descriptionQuery(repo, number), homedir(), signal));
+    return { pull, rateLimit: rateLimitOf(limit) };
+  }
+
   async review(repo: string, number: number): Promise<PullReview> {
     const api = async (path: string) => {
       const { stdout, error } = await this.run(["api", "--hostname", "github.com", `repos/${repo}/${path}`], homedir(), new AbortController().signal);
@@ -624,4 +630,36 @@ export class GhCli implements GitHub {
     this.path ??= findCommand("gh") ?? "gh";
     return this.path;
   }
+}
+
+/** Separate from polling. A description is untrusted, and no agent is sent it. */
+function descriptionQuery(repo: string, number: number) {
+  if (!isIssueNumber(number)) throw Error("Invalid PR number.");
+  const [owner, name] = repo.split("/");
+  return {
+    query: `query($owner: String!, $name: String!) { rateLimit { remaining resetAt }
+      repository(owner: $owner, name: $name) { nameWithOwner pullRequest(number: ${number}) {
+        number state headRefOid baseRefOid headRefName baseRefName headRepository { nameWithOwner } body } } }`,
+    variables: { owner, name },
+  };
+}
+
+export interface LivePull {
+  number: number;
+  state: string;
+  headRefOid: string;
+  baseRefOid: string;
+  headRefName: string;
+  baseRefName: string;
+  headRepository: { nameWithOwner: string } | null;
+  body?: string;
+}
+
+function parseDescription(repo: string, number: number, output: string) {
+  const { data, errors } = JSON.parse(output);
+  const repository = data?.repository;
+  if (errors?.length || repository?.nameWithOwner?.toLowerCase() !== repo.toLowerCase()) throw Error("Incomplete GitHub response.");
+  const pull: LivePull = repository.pullRequest;
+  if (pull?.number !== number) throw Error("PR unavailable.");
+  return { pull, limit: data.rateLimit };
 }

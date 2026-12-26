@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import type { DesktopState } from "@shared/desktop";
 import { phoneBack } from "../phoneBack";
-import { LinkedPrs, linkedPrs } from "./LinkedPrs";
+import { LinkedRow, linkedPrs } from "./LinkedPrs";
 
 const peer = { name: "Studio", device: "abcdef12", trustId: "trust", online: true,
   readyPrs: [{ ref: "octo/demo#3", below: 2, threadId: "worker", title: "Add receipts" }] } as DesktopState;
@@ -11,7 +11,7 @@ const peer = { name: "Studio", device: "abcdef12", trustId: "trust", online: tru
 it("labels ready PRs once, including on the phone without a directory", () => {
   const { rows } = linkedPrs([peer, peer], [], false);
   expect(rows).toHaveLength(1);
-  const html = renderToStaticMarkup(createElement(LinkedPrs, { rows }));
+  const html = renderToStaticMarkup(createElement(LinkedRow, { item: rows[0], open: true, onToggle: () => {} }));
   expect(html).toContain("Studio · abcdef12 · octo/demo#3 · Merge after #2");
   expect(html).toContain("https://github.com/octo/demo/pull/3");
   expect(linkedPrs([peer], ["Octo/Demo#03"], false).rows).toEqual([]);

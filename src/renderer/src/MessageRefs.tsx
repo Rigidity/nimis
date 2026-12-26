@@ -24,10 +24,12 @@ type Nav = Parameters<typeof findThread>[0];
 
 /** Where a quoted message is now: its thread's current title, and how to open it there. `problem` says why it can't be. */
 function sourceOf(nav: Nav, ref: MessageRef): { title: string; open?: () => void; problem?: string } {
+  const { seq } = ref;
+  if (seq === null) return { title: ref.title };
   const found = findThread(nav, ref.threadId);
   if (!found) return { title: ref.title, problem: UNAVAILABLE };
   if ("known" in found) return { title: found.known.title, problem: `On ${found.where}, which is offline` };
-  return { title: found.thread.title, open: () => found.open(ref.threadId, ref.seq) };
+  return { title: found.thread.title, open: () => found.open(ref.threadId, seq) };
 }
 const useSource = (ref: MessageRef) => sourceOf(useContext(ThreadNavContext), ref);
 
@@ -91,7 +93,7 @@ export function ReplyQuote({ reply, onRemove, className }: { reply: MessageRef; 
 }
 
 /** Whether a message quotes one that's gone or can't be opened from here. */
-export const quotesMissing = (text: string, nav: Nav) => messageRefs(text).some((ref) => !sourceOf(nav, ref).open);
+export const quotesMissing = (text: string, nav: Nav) => messageRefs(text).some((ref) => ref.seq !== null && !sourceOf(nav, ref).open);
 
 /**
  * Asks before sending a message that quotes one that's gone, since the agent can't read around it.

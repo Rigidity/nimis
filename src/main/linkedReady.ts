@@ -1,6 +1,7 @@
 // A human dashboard gets only the ready PRs of visible workers. No thread history,
 // approval grants, dashboard answers or local item IDs travel with this list.
 import { createHash } from "node:crypto";
+import { mergeRevision } from "@shared/readyMerges";
 import { prReady, type DashboardItem } from "@shared/dashboard";
 import type { LinkedReady } from "@shared/desktop";
 import type { Thread, ThreadLink } from "@shared/types";
@@ -40,17 +41,17 @@ export function linkedReady(store: Store, visible: Thread[], grant: string, cont
   for (const [key, id] of owners) {
     const thread = visible.find(t => t.id === id)!;
     const item = marks.get(key);
-    if (!item || item.held || item.body.kind !== "ready" || item.body.notReady) continue;
+    if (!item || item.body.kind !== "ready" || item.body.notReady) continue;
     const link = latest.get(key)!;
     if (!prReady(link) || link.pr?.below === undefined) continue;
     // A coordinator can reword another thread's note. As for tool results in
     // DesktopView, keep that free text here whenever a thread could be hidden.
     const row: LinkedReady = {
-      ref: link.ref, title: link.title ?? link.ref, threadId: thread.id,
+      readyAt: item.updatedAt, ref: link.ref, title: link.title ?? link.ref, threadId: thread.id,
       below: link.pr.below, into: link.pr.into,
       snoozed: thread.snoozedUntil !== null || undefined,
       note: store.hasHiddenThreads() || thread.snoozedUntil !== null ? undefined : item.body,
-      dismiss: control && thread.snoozedUntil === null ? createHash("sha256").update(JSON.stringify([grant, item.id, item.revision, link.pr.head])).digest("hex") : undefined,
+      dismiss: control && thread.snoozedUntil === null ? createHash("sha256").update(JSON.stringify([grant, item.id, item.revision, mergeRevision(link)])).digest("hex") : undefined,
     };
     items.push({ row, id: item.id });
   }

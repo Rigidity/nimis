@@ -1269,15 +1269,7 @@ export class Desktops {
         if (body.op === "dismissReady") {
           const host = p.host;
           requireThat(host?.control && body.device === this.data.id, "Control sharing disabled.");
-          const visible = this.backend.desktopView.threads(this.backend.pollThreads());
-          const local = linkedReady(this.store, visible, host.grant, true);
-          const match = local.items.find(i => i.row.dismiss && i.row.dismiss === body.dismiss);
-          if (match) {
-            const { homes, stack } = this.readyHomes([...this.peers.values()].filter(peer => peer.online), visible, local);
-            const key = prIdentity(match.row.ref)!;
-            requireThat(!homes.get(key) && stack.has(key), "This stack changed. Check its current status.");
-          }
-          requireThat(match, "This PR changed or is no longer ready. Check its current status.");
+          const match = this.resolveReady(host.grant, body.dismiss);
           this.backend.dashboard.dismiss(match.id);
           return {};
         }
@@ -1918,6 +1910,20 @@ export class Desktops {
   private agentReady(p: Peer) {
     return this.enabled() && p.online && !!p.directory?.control && p.features.includes(AGENT_FEATURE);
   }
+  /** Only after checking control. Bind both dismissal and reply to the current visible review. */
+  resolveReady(grant: string, mark: string) {
+    const visible = this.backend.desktopView.threads(this.backend.pollThreads());
+    const local = linkedReady(this.store, visible, grant, true);
+    const match = local.items.find(i => i.row.dismiss && i.row.dismiss === mark);
+    if (match) {
+      const { homes, stack } = this.readyHomes([...this.peers.values()].filter(peer => peer.online), visible, local);
+      const key = prIdentity(match.row.ref)!;
+      requireThat(!homes.get(key) && stack.has(key), "This stack changed. Check its current status.");
+    }
+    requireThat(match, "This PR changed or is no longer ready. Check its current status.");
+    return { ...match, link: local.latest.get(prIdentity(match.row.ref)!)! };
+  }
+
   /** Older workarounds can leave two independent marks. Prefer an actual
    * worker over an assistant, then break ties by stable thread ID everywhere. */
   private readyHomes(peers: Peer[], here = this.backend.desktopView.threads(this.backend.pollThreads()),
@@ -2762,7 +2768,7 @@ export class Desktops {
     if (p.readyPrs) {
       // Suppress paid fallback using only the watch target’s visible link
       // IDs. Never reflect its own offers or another watch's veto back.
-      const quiet = new Set(this.store.dashboard.holds().map(h => h.target));
+      const quiet = new Set(this.store.dashboard.heldPrs());
       for (const item of this.store.dashboard.open()) {
         if (item.body.kind === "ready" && item.pr && this.backend.notes.activeOwner(item) &&
             item.threadId && !this.backend.desktopView.hidden(item.threadId)) quiet.add("pr:" + prIdentity(item.pr));

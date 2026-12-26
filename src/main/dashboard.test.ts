@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { choiceStage, holdTarget, MAX_CLOSED_SHOWN, prReady, questionMode, resultItemId, type AnswerDelivery, type QuestionBody } from "@shared/dashboard";
+import { choiceStage, MAX_CLOSED_SHOWN, prReady, questionMode, resultItemId, type AnswerDelivery, type QuestionBody } from "@shared/dashboard";
 import type { PrStatus, ThreadLink } from "@shared/types";
 import { makeProject, tempDir, waitFor } from "../test/helpers";
 import { MIGRATIONS, Store } from "./db";
@@ -262,13 +262,10 @@ describe("items", () => {
     expect(add(decided, { pr: "acme/harbor#212" }).stage).toBe("soon");
   });
 
-  it("keep holds and closed items apart, and forget old ones with their answers", async () => {
+  it("list closed items apart, and forget old ones with their answers", async () => {
     const { add, items } = await dashboard();
     const { id } = add();
-    items.hold(holdTarget.item(id), "after launch", 120);
-    expect(items.open()[0].held).toEqual({ at: 120, note: "after launch" });
     items.answer(id, 1, says(null, "Why?", { kind: "ask-back" }), 200);
-    expect(items.get(id)!.held).toBeNull();
     items.answer(id, 1, says("Keep it"), 200);
     expect([items.open(), items.closed().map((i) => i.id)]).toEqual([[], [id]]);
     expect([items.prune(200), items.prune(201)]).toEqual([0, 1]);
@@ -277,25 +274,19 @@ describe("items", () => {
 });
 
 describe("the dashboard", () => {
-  it("shows, holds, puts away and brings back items, telling every page", async () => {
-    const { backend, events, thread, add, items } = await dashboard();
+  it("shows, puts away and brings back items, telling every page", async () => {
+    const { backend, events, add, items } = await dashboard();
     const { id } = add();
     const outcome = add({ kind: "outcome", title: "Formats compared", text: "Use CSV." } as never);
     const changes = () => events.filter((e) => e.type === "dashboard-changed").length;
-    expect(backend.dashboard.snapshot()).toMatchObject({ items: [{ id }, { id: outcome.id }], closed: [], holds: [] });
-    backend.dashboard.hold(holdTarget.pr("Acme/Harbor#0212"), true);
-    backend.dashboard.hold(holdTarget.item(id), true, " later ");
-    expect(backend.dashboard.snapshot()).toMatchObject({ holds: [{ target: holdTarget.pr("acme/harbor.git#212"), note: null }], items: [{ held: { note: "later" } }, { held: null }] });
-    for (const bad of ["pr:nope", "item:gone", `thread:${thread.id}`, "x", null as never]) expect(() => backend.dashboard.hold(bad, true), String(bad)).toThrow();
-    expect(() => backend.dashboard.hold(holdTarget.item(id), true, "x".repeat(501))).toThrow("too long");
-    backend.dashboard.hold("pr:acme/harbor#212", false);
+    expect(backend.dashboard.snapshot()).toMatchObject({ items: [{ id }, { id: outcome.id }], closed: [] });
     expect(() => backend.dashboard.dismiss(id)).toThrow("Answer this question");
     backend.dashboard.dismiss(outcome.id);
     expect(items.get(outcome.id)).toMatchObject({ closed: { reason: "dismissed" } });
     expect(backend.dashboard.reopen(outcome.id).state).toBe("open");
     items.answer(id, 1, says("Keep it"), 200);
     expect(() => backend.dashboard.reopen(id)).toThrow("Change its answer");
-    expect(changes()).toBe(5);
+    expect(changes()).toBe(2);
     expect(() => backend.dashboard.reopen("gone")).toThrow("no longer");
   });
 

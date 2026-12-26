@@ -18,6 +18,10 @@ import type { Titler } from "../main/titler";
 import type { AgentRunner, RunnerHooks } from "../main/runner";
 import type { MemorySystem } from "../main/machine";
 
+/** The state a question is left in by "Ask back", which older versions had beside the answers. */
+export const askBack = (backend: Backend, id: string, note: string, device?: string) =>
+  backend.dashboard["record"]({ id, revision: 1 }, { kind: "ask-back", choice: null, note }, device);
+
 /** Keep the backend in its running turn until the test lets the fake agent answer. */
 export function holdNextTurn(runner: FakeRunner): () => void {
   const send = runner.send.bind(runner);

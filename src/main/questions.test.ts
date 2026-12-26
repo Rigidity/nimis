@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { DISMISSED_MESSAGE } from "@shared/questions";
 import { buildItems, toolCallState } from "../renderer/src/timelineItems";
 import { makeProject, waitFor } from "../test/helpers";
 
@@ -40,11 +39,11 @@ describe("questions", () => {
     expect(t.backend.pendingApprovals()).toHaveLength(1);
     expect(t.statusOf(thread.id)).toBe("awaiting-approval");
     // Dismissing tells Claude the user would rather not answer.
-    t.backend.resolveApproval(request.id, false, DISMISSED_MESSAGE);
+    t.backend.resolveApproval(request.id, false, "Not now.");
     await waitFor(() => t.statusOf(thread.id) === "idle", "the turn to finish");
     const tool = questionTool(t, thread.id);
     expect(toolCallState(tool, false, false)).toBe("output-denied");
-    expect(tool.result?.text).toBe(DISMISSED_MESSAGE);
+    expect(tool.result?.text).toBe("Not now.");
   });
 
   it("won't allow a question without its answers", async () => {

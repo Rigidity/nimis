@@ -19,7 +19,7 @@ export function queueTools(define: DefineTool) {
     edit_queued: define({
       description: "Edit your queued message by ID and latest revision, on this or a paired desktop, or any queued message with userRequested. Withdraw and resend cross-project corrections. Manual edits and restarts revoke control.",
       destructive: true,
-      shape: { ...queued, text: z.string().trim().min(1), userRequested: userRequested("Edits any queued message, including the user's, in another non-assistant thread's queue.") },
+      shape: { ...queued, text: z.string().trim().min(1), userRequested: userRequested("Edits any queued message, including the user's, in another non-assistant thread's queue, but nothing they wrote on their dashboard.") },
       run: ({ backend, self, call }, args) => {
         call.signal?.throwIfAborted();
         const paired = pairedQueue(backend, self, args.threadId);

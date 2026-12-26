@@ -4,7 +4,6 @@
 import type { ToolUIPart } from "ai";
 import { CheckCircleIcon, ChevronRightIcon, CircleIcon, CircleStopIcon, ClockIcon, type LucideIcon, ShieldAlertIcon, WrenchIcon, XCircleIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
-import type { BundledLanguage } from "shiki";
 import { Badge } from "@/components/ui/badge";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
@@ -96,17 +95,10 @@ export const ToolContent = ({ className, ...props }: ToolContentProps) => (
 
 const sectionTitle = "text-[11px] font-medium uppercase tracking-wide text-muted-foreground/80";
 
-export type ToolInputProps = ComponentProps<"div"> & {
-  input: ToolUIPart["input"];
-  /** Show this instead of the JSON input, e.g. a Bash command. */
-  code?: string;
-  language?: BundledLanguage;
-};
-
-export const ToolInput = ({ className, input, code, language = "json", ...props }: ToolInputProps) => (
+export const ToolInput = ({ className, children, ...props }: ComponentProps<"div">) => (
   <div className={cn("space-y-1.5 overflow-hidden px-3 pt-3", className)} {...props}>
     <h4 className={sectionTitle}>Input</h4>
-    <CodeBlock code={code ?? JSON.stringify(input, null, 2)} language={code ? language : "json"} />
+    {children}
   </div>
 );
 

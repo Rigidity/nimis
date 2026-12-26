@@ -1,61 +1,79 @@
-import { ChevronRight, CircleAlert, CircleHelp, ShieldAlert } from "lucide-react";
+import { CircleAlert, CircleHelp, ShieldAlert } from "lucide-react";
+import { taskCount } from "../activity";
 import { agentName } from "@shared/providers";
+import { questionsTitle } from "@shared/questions";
 import { toolSummary } from "@shared/tools";
-import { Button } from "@/components/ui/button";
-import { askedBy } from "../askedBy";
-import { type CardItem, isBeingChanged } from "../cardAnswer";
+import type { CardItem } from "../cardAnswer";
 import type { CardActions } from "../QuestionCard";
-import { QuestionForm } from "../Question";
+import { PendingApproval } from "../Timeline";
+import { visible } from "../ToolDetails";
+import { followUpVersion } from "@shared/dashboardPage";
+import { explained, Failure } from "./Failure";
+import { Reply } from "./Reply";
 import { timeAgoPhrase } from "../time";
-import { type NameOf, permissionText, type WaitingItem } from "./model";
-import { Card, Groups, JustOpened, Row, Section } from "./parts";
-import { isOpen, SavedQuestion, useOpenItem } from "./Questions";
+import { type DashboardInput, type NameOf, permissionTitle, type WaitingItem } from "./model";
+import { Card, JustOpened, Row, Section } from "./parts";
+import { isOpen, SavedQuestion, toggled, useOpenItem } from "./Questions";
 
 /**
  * Waiting for you: threads stopped until the user acts, the longest wait first, then questions whose
  * threads carry on with other work. A question opens as a card, one at a time, and is answered as it
- * would be in its thread. Permissions and safety checks can't be answered here, so a stray tap never
- * allows anything: they open their thread.
+ * would be in its thread. Permissions only open by request, never automatically.
  */
-export function Waiting({ items, asked, actions, nameOf, onOpen }: {
+export function Waiting({ items, tasks, asked, actions, nameOf, onOpen }: {
   items: readonly WaitingItem[];
+  tasks: DashboardInput["tasks"];
   /** From dashboardCards, in the order to list them. */
   asked: readonly CardItem[];
   actions: CardActions;
   nameOf: NameOf;
   onOpen: (threadId: string) => void;
 }) {
-  const { listed, groups, open, setOpen } = useOpenItem<WaitingItem | CardItem>("waiting", [...items, ...asked], nameOf,
-    (i) => ("kind" in i ? i.kind === "question" : isOpen(i)), (i) => !("kind" in i) && isBeingChanged(i));
-  const count = items.length + asked.length;
-  if (!count) return null;
+  const all = [...items, ...asked];
+  const { open, setOpen, other, setOther } = useOpenItem<WaitingItem | CardItem>("waiting", all, (i) => ("kind" in i ? i.kind === "question" : isOpen(i)));
+  if (!all.length) return null;
   const show = (item: WaitingItem | CardItem) =>
-    !("kind" in item) ? <SavedQuestion key={item.id} item={item} actions={actions} open={item.id === open} onOpen={setOpen} />
+    !("kind" in item) ? <SavedQuestion key={item.id} item={item} actions={actions} {...toggled(item, open, setOpen, other, setOther)} />
       : item.kind === "question"
       ? <QuestionRow key={item.id} item={item} project={nameOf(item.thread.projectId)} open={item.id === open} onToggle={() => setOpen(item.id === open ? "" : item.id)} onOpen={onOpen} />
-      : <StoppedRow key={item.id} item={item} project={nameOf(item.thread.projectId)} onOpen={onOpen} />;
+      : <StoppedRow key={item.id} working={taskCount(tasks[item.thread.id]) > 0} reviewing={other} review={setOther} item={item} project={nameOf(item.thread.projectId)} onOpen={onOpen} />;
   return (
-    <Section title="Waiting for you" count={count}>
-      <Card>{listed.map(show)}</Card>
-      <Groups id="waiting" groups={groups} open={open} more>{show}</Groups>
+    <Section title="Waiting for you" count={all.length}>
+      <Card>{all.map(show)}</Card>
     </Section>
   );
 }
 
-function StoppedRow({ item, project, onOpen }: { item: Exclude<WaitingItem, { kind: "question" }>; project: string; onOpen: (threadId: string) => void }) {
+export function StoppedRow({ item, project, onOpen, reviewing, review, working }: { working?: boolean; reviewing?: string; review: (id?: string) => void; item: Exclude<WaitingItem, { kind: "question" }>; project: string; onOpen: (threadId: string) => void }) {
   const { thread, since } = item;
+  // Only expose the first decision. A replacement must be deliberately opened, even on a double tap.
+  const key = item.kind === "permission" ? item.requests[0].id : item.kind === "conflict" ? item.link.id : item.id;
+  const open = reviewing === key;
   const command = item.kind === "permission" && toolSummary(item.requests[0].input);
-  const [what, note] = item.kind === "failed" ? ["failed", thread.error]
-    : item.kind === "conflict" ? ["couldn't resolve a conflict", `${item.link.ref} still conflicts after three attempts.`]
-    : [permissionText(item.requests), command && <span className="font-mono">{command}</span>];
+  const [title, note] = item.kind === "failed" ? [thread.title, thread.error && (explained(thread.error) ?? thread.error)]
+    : item.kind === "conflict" ? [thread.title, `${item.link.ref} still conflicts after three attempts.`]
+    : [visible(permissionTitle(item.requests[0])), command && <span className="font-mono">{visible(command)}</span>];
   return (
     <Row
       icon={item.kind === "permission" ? <ShieldAlert className="text-warning" /> : <CircleAlert className="text-destructive" />}
-      title={`${thread.title} ${what}`}
-      detail={`${project} · ${item.kind === "failed" ? "failed" : "stopped"} ${timeAgoPhrase(since)}`}
-      note={note}
-      actions={<Button size="sm" variant="outline" aria-label={`Open ${thread.title}`} onClick={() => onOpen(thread.id)}>Open</Button>}
-    />
+      title={title}
+      detail={[project, item.kind === "permission" && thread.title, item.kind === "permission" && item.requests.length > 1 && `${item.requests.length} requests`,
+        `${item.kind === "permission" ? "asked" : item.kind === "failed" ? "stopped by an error" : "couldn't resolve a conflict"} ${timeAgoPhrase(since)}`].filter(Boolean).join(" · ")}
+      note={!open && note}
+      open={open}
+      onToggle={() => review(open ? undefined : key)}
+      onOpen={() => onOpen(thread.id)}
+    >
+      <JustOpened key={key}>
+        {item.kind === "permission"
+          ? <PendingApproval request={item.requests[0]} who={agentName(thread.provider)} listed />
+          : <div className="flex flex-col gap-3 px-3.5 py-3">
+            {item.kind === "failed" ? thread.error && <Failure error={thread.error} /> : <p className="text-sm wrap-anywhere">{note}</p>}
+            {working ? <p className="text-sm">Background work is still running. You can reply when it finishes.</p>
+              : <div className="flex"><Reply thread={thread} target={{ version: followUpVersion(thread) }} placeholder="Say “retry”, or what to do instead…" /></div>}
+          </div>}
+      </JustOpened>
+    </Row>
   );
 }
 
@@ -67,20 +85,17 @@ function QuestionRow({ item, project, open, onToggle, onOpen }: {
   onOpen: (threadId: string) => void;
 }) {
   const { thread, questions, request, since } = item;
-  const more = questions.length > 1 ? ` and ${questions.length - 1} more` : "";
   return (
     <Row
       icon={<CircleHelp className="text-warning" />}
-      title={open ? thread.title : `${questions[0].question}${more}`}
-      detail={[project, !open && thread.title, `asked ${timeAgoPhrase(since)}`].filter(Boolean).join(" · ")}
+      title={questionsTitle(questions)}
+      detail={[project, thread.title, questions.length > 1 && `${questions.length} questions`, `asked ${timeAgoPhrase(since)}`].filter(Boolean).join(" · ")}
       open={open}
       onToggle={onToggle}
-      actions={open
-        ? <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => onOpen(thread.id)}>Open thread</Button>
-        : <ChevronRight aria-hidden className="size-4 text-muted-foreground" />}
+      onOpen={() => onOpen(thread.id)}
     >
       <JustOpened>
-        <QuestionForm request={request} questions={questions} who={askedBy(request, agentName(thread.provider))} />
+        <PendingApproval request={request} who={agentName(thread.provider)} listed />
       </JustOpened>
     </Row>
   );

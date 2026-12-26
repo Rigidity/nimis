@@ -8,7 +8,7 @@ export type CardAnswer = DashboardAnswer & { elsewhere?: string };
 /** A saved question as its card shows it (see toCard). */
 export type CardItem = Omit<QuestionItem, "state"> & {
   state: CardState;
-  /** What the user asked back, now that the question is on them again. `answer` is null if the thread stopped without answering that. */
+  /** What the user wrote without picking a choice, now that the question is on them again. `answer` is null if they asked something and the thread stopped without answering that. */
   reply: { asked: string; answer: string | null } | null;
 };
 
@@ -20,7 +20,6 @@ export type CardState =
   | { is: "changing"; answer: CardAnswer; unconfirmed: boolean }
   /** The agent closed it, quoting what the user said in the chat. */
   | { is: "in-chat"; quote: string | null }
-  | { is: "held"; note: string | null }
   | { is: "withdrawn"; reason: string | null }
   /** It left the list unanswered: its thread was settled, or the choice stood for long after its PR merged. */
   | { is: "unanswered"; reason: "settled" | "unreviewed" };
@@ -39,14 +38,13 @@ function cardAnswer(answer: DashboardAnswer, me: Viewer): CardAnswer {
 /** Whether the thread hasn't got it. */
 const undelivered = ({ delivery }: DashboardAnswer) => delivery === "unsent" || delivery === "saved" || delivery === "queued";
 
-function cardState({ state, answer, closed, held, unconfirmed }: QuestionItem, me: Viewer): CardState {
+function cardState({ state, answer, closed, unconfirmed }: QuestionItem, me: Viewer): CardState {
   const given = answer && cardAnswer(answer, me);
   // Another thread can have recorded it, and this one not have it yet.
   if (closed?.reason === "chat") return given && undelivered(given) ? { is: "answered", answer: given } : { is: "in-chat", quote: closed.note };
   if (closed?.reason === "settled" || closed?.reason === "unreviewed") return { is: "unanswered", reason: closed.reason };
   if (closed?.reason === "withdrawn" || (closed && !given)) return { is: "withdrawn", reason: closed.note };
   if (closed?.reason === "dismissed" && given) return { is: "put-away", answer: given };
-  if (held) return { is: "held", note: held.note };
   if (state === "open" || !given) return { is: "open" };
   if (state === "changing") return { is: "changing", unconfirmed, answer: given };
   if (state === "asked-back") return { is: "asked-back", answer: given };
@@ -61,10 +59,10 @@ export const shownAnswer = (state: CardState): string => ("answer" in state ? st
 
 export const isBeingChanged = ({ id, state }: Pick<CardItem, "id" | "state">): boolean => beingChanged.get(id) === shownAnswer(state);
 
-/** What the agent said to the question the user asked back. It answers with a new version of its own, which it can reword again later without the reply. */
+/** What the agent said to what the user wrote instead of picking a choice. It answers with a new version of its own, which it can reword again later without the reply. */
 function replyTo({ state, answer, revision, body }: QuestionItem): CardItem["reply"] {
-  if (state !== "open" || answer?.kind !== "ask-back") return null;
-  if (revision === answer.revision) return { asked: answer.note, answer: null };
+  if (state !== "open" || !answer || answer.choice !== null) return null;
+  if (revision === answer.revision) return answer.kind === "ask-back" ? { asked: answer.note, answer: null } : null;
   return body.reply ? { asked: answer.note, answer: body.reply } : null;
 }
 
@@ -90,8 +88,6 @@ export interface CardDraft {
   /** Labels. More than one only where the question takes several. */
   picked: string[];
   note: string;
-  /** Writing a question back to the agent rather than an answer. */
-  asking: boolean;
   /** The answer the item had when it was started. */
   changes?: string;
 }
@@ -121,20 +117,19 @@ export function picksIn({ options, multiSelect }: QuestionBody, choice: string |
   return read(choice, 0) ?? [];
 }
 
-/** A card before the user touches it: nothing picked while it waits, the agent's choice once made, or the answer being changed. */
+/** A card before the user touches it: nothing picked, so that words alone never keep a choice, or the answer being changed. */
 export function freshDraft({ body, revision, answer }: Drafted, earlier?: CardAnswer): CardDraft {
-  const choice = earlier ? earlier.choice : body.decided ? body.recommended : null;
-  return { revision, picked: picksIn(body, choice), note: earlier?.note ?? "", asking: false, changes: answer?.id };
+  return { revision, picked: picksIn(body, earlier?.choice ?? null), note: earlier?.note ?? "", changes: answer?.id };
 }
 
 export function readCardDraft(raw: string, item: Drafted, earlier?: CardAnswer): CardDraft {
   const fresh = freshDraft(item, earlier);
   if (!raw) return fresh;
   try {
-    const { revision, picked, note, asking, changes } = JSON.parse(raw) as Partial<CardDraft>;
+    const { revision, picked, note, changes } = JSON.parse(raw) as Partial<CardDraft>;
     if (typeof revision !== "number" || typeof note !== "string" || !Array.isArray(picked)) return fresh;
     // A pick was for the question as it read then. What the user wrote is theirs, so it stays.
-    return { revision, picked: revision === item.revision ? picked : fresh.picked, note, asking: asking === true, changes };
+    return { revision, picked: revision === item.revision ? picked : fresh.picked, note, changes };
   } catch {
     return fresh;
   }
@@ -143,7 +138,7 @@ export function readCardDraft(raw: string, item: Drafted, earlier?: CardAnswer):
 /** Saves the draft, or removes it when the card is as it was before the user touched it. */
 export function saveCardDraft(item: Drafted & { id: string }, draft: CardDraft, earlier?: CardAnswer, store: DraftStore = drafts): void {
   const fresh = freshDraft(item, earlier);
-  const touched = draft.note !== fresh.note || draft.asking || joinPicks(item.body, draft.picked) !== joinPicks(item.body, fresh.picked);
+  const touched = draft.note !== fresh.note || joinPicks(item.body, draft.picked) !== joinPicks(item.body, fresh.picked);
   store.save(itemDraftKey(item.id), { text: touched ? JSON.stringify(draft) : "" });
 }
 
@@ -157,18 +152,11 @@ export function startedBefore(item: Started, store: DraftStore = drafts): boolea
   return !!item.answer && readCardDraft(raw, item).changes !== item.answer.id;
 }
 
-/**
- * What the card's main button sends, given what's picked and typed, named so the user can tell before
- * pressing it. It isn't `ready` while there's nothing to send, or the user hasn't read the question as it is now.
- */
-export function cardAction({ body, revision }: CardItem, draft: CardDraft, earlier?: CardAnswer): { label: string; ready: boolean; answer: { choice: string | null; note: string } } {
-  const answer = { choice: draft.asking ? null : joinPicks(body, draft.picked), note: draft.note.trim() };
-  const ready = draft.revision === revision && (answer.choice !== null || !!answer.note);
-  if (draft.asking) return { label: "Send question", answer, ready };
-  if (earlier) return { label: "Change answer", answer, ready: ready && (answer.choice !== earlier.choice || answer.note !== earlier.note.trim()) };
-  if (!body.decided) return { label: "Send answer", answer, ready };
-  if (answer.choice === body.recommended) return { label: answer.note ? "Keep it, with this note" : "Keep it", answer, ready };
-  return { label: "Change to this", answer, ready };
+/** What a card sends, given what's picked and typed. It isn't `ready` while there's nothing to send, or the user hasn't read the question as it is now. */
+export function cardAction({ body, revision }: CardItem, draft: CardDraft, earlier?: CardAnswer): { ready: boolean; answer: { choice: string | null; note: string } } {
+  const answer = { choice: joinPicks(body, draft.picked), note: draft.note.trim() };
+  const said = answer.choice !== null || !!answer.note;
+  return { answer, ready: said && draft.revision === revision && (!earlier || answer.choice !== earlier.choice || answer.note !== earlier.note.trim()) };
 }
 
 /** What was answered, in a few words: the choice, or the user's own. */
@@ -182,9 +170,9 @@ export function dropSent(items: readonly (Drafted & { id: string })[], store: Dr
   for (const item of items) {
     const raw = store.get(itemDraftKey(item.id));
     if (!raw || !item.answer) continue;
-    const { picked, note, asking, changes } = readCardDraft(raw, item);
-    const { id, kind, choice, note: said } = item.answer;
-    if (changes === id || asking !== (kind === "ask-back") || note.trim() !== said || (!asking && joinPicks(item.body, picked) !== choice)) continue;
+    const { picked, note, changes } = readCardDraft(raw, item);
+    const { id, choice, note: said } = item.answer;
+    if (changes === id || note.trim() !== said || joinPicks(item.body, picked) !== choice) continue;
     store.set(itemDraftKey(item.id), "");
     versionsRead.delete(item.id);
   }
@@ -192,11 +180,6 @@ export function dropSent(items: readonly (Drafted & { id: string })[], store: Dr
 
 /** Whether the agent reworded it since the user opened it. */
 export const changedSinceRead = ({ id, revision }: Pick<CardItem, "id" | "revision">) => (versionsRead.get(id) ?? revision) !== revision;
-
-/** Items one press can keep: choices that stay cheap, that haven't changed under the user, and with nothing typed or picked in them that it would ignore. */
-export function cheapToKeep(items: readonly CardItem[], store: DraftStore = drafts): CardItem[] {
-  return items.filter((i) => i.body.decided && i.state.is === "open" && i.stage === "cheap" && !i.outdated && !changedSinceRead(i) && !store.get(itemDraftKey(i.id)));
-}
 
 /**
  * The card to have open in a section: the one the user opened while it's still listed, else the one
@@ -211,6 +194,6 @@ export function openCard(ids: readonly string[], before: readonly string[], open
 
 /** Whether the user, the thread or its queue still has something to do about it. */
 export function unfinished({ state }: Pick<CardItem, "state">): boolean {
-  if (state.is === "open" || state.is === "held" || state.is === "asked-back" || state.is === "changing") return true;
+  if (state.is === "open" || state.is === "asked-back" || state.is === "changing") return true;
   return state.is !== "put-away" && "answer" in state && undelivered(state.answer);
 }

@@ -20,6 +20,7 @@ export interface DesktopJob {
   error?: string;
 }
 export interface LinkedReady {
+  readyAt?: number;
   missingBase?: boolean;
   snoozed?: boolean;
   ref: string;
@@ -94,6 +95,7 @@ export interface DesktopUpdate {
   failed?: string;
 }
 export interface DesktopResponse {
+  sent?: import("./dashboardReview").ReplySent;
   missingThread?: true;
   directory?: DesktopDirectory;
   conversation?: DesktopConversation;
@@ -205,6 +207,7 @@ export type DesktopRequest =
   | ({ operation: string; revision: string; id: string } & (
       | { kind: "sidebar"; command: SidebarAction }
       | { kind: "create"; text: string; workspace: "worktree" | "local" }
+      | { kind: "replyReady"; mark: string; text: string }
       | { kind: "send" | "queue" | "steer"; text: string; plainNames?: number[] }
       /** `pause` answers with the queue as it is then (see NimisApi.pauseQueue). */
       | { kind: "interrupt" | "stopTurn" | "pause" | "resume" }

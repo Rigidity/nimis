@@ -1,4 +1,4 @@
-import { headCommit } from "../main/git";
+import { git, headCommit } from "../main/git";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,7 +12,7 @@ import { RESUME_NUDGE, type Transcript } from "../main/resume";
 import { HANDOFF_INCOMING } from "../main/rotation";
 import type { AgentInput, AgentRunner, InterruptOptions, RunnerHooks, SafetyCheck } from "../main/runner";
 import type { NimisToolName } from "../main/mcp";
-import type { FakeGitHub, FakeItem } from "./fakeGitHub";
+import { describedPr, type FakeGitHub, type FakeItem } from "./fakeGitHub";
 
 export interface FakeRunnerOptions {
   /** Multiplies every delay; tests use a small value to run quickly. Default 1. */
@@ -342,6 +342,15 @@ export class FakeRunner implements AgentRunner {
     if (!github || !pr) return `(The fake ${trigger} needs an open PR from ${this.branch}: send "openpr" first.)`;
     const { say, change } = CI_TRIGGERS[trigger];
     github.setStatus(github.repo, pr.number, (s) => change(s, pr.number));
+    if ((trigger === "greenci" || trigger === "stackpr") && this.worktree) {
+      const head = await headCommit(this.worktree);
+      const parent = pr.status?.below && github.get(github.repo, pr.status.below);
+      const base = parent && parent.head || "main";
+      const baseHead = parent ? parent.status?.head : await git(this.worktree, "merge-base", "HEAD", "main").catch(() => head);
+      if (head && baseHead) github.setStatus(github.repo, pr.number, {
+        head, target: { repo: github.repo, branch: this.branch, base, baseHead },
+      });
+    }
     if (trigger === "conflictpr" && this.worktree) {
       github.setStatus(github.repo, pr.number, {
         head: await headCommit(this.worktree),
@@ -355,7 +364,7 @@ export class FakeRunner implements AgentRunner {
   private runPrTrigger(trigger: keyof typeof PR_TRIGGERS): PrOutcome {
     const github = this.github;
     if (!github) return { text: "gh: the fake agent has no fake GitHub to work in.", failed: true };
-    if (trigger === "openpr") return { text: `https://github.com/${github.repo}/pull/${github.openPr(this.branch, `Work from ${this.branch}`).number}\n`, failed: false };
+    if (trigger === "openpr") return { text: `https://github.com/${github.repo}/pull/${github.openPr(this.branch, `Work from ${this.branch}`, describedPr(github.repo, `Adds the work from \`${this.branch}\`.`)).number}\n`, failed: false };
     const { state, done } = PR_TRIGGERS[trigger];
     const pr = github.openPrsFrom(this.branch)[0];
     if (!pr) return { text: `no open pull requests found for branch "${this.branch}"`, failed: true };
@@ -563,6 +572,8 @@ export class FakeRunner implements AgentRunner {
     const lower = isNimisNote(incoming) ? "" : incoming.replace(/^- \/.*$/gm, "").toLowerCase();
     // Except news that a thread it watches waits for approvals: it approves them, as a coordinator would.
     const approvals = isNimisNote(incoming) ? [...incoming.matchAll(/\(([\w-]+)\) is waiting for approval (\S+) to use/g)].map((m) => ({ threadId: m[1]!, approvalId: m[2]! })) : [];
+    // Any answer in the user's own words is told how to reply if it asks something. A real agent can tell whether it does.
+    const asksBack = /Answer by calling ask_user with this itemId/.test(incoming) || (incoming.includes("ask_user with this itemId") && /^> .*\?$/m.test(incoming));
     let steps = 1;
     const costBefore = this.totalCost;
     const result = (fields: Record<string, unknown>) => {
@@ -816,10 +827,10 @@ export class FakeRunner implements AgentRunner {
         const [, rounds, fixes] = /^\S+(?: (\d+))?(?: fixes (\S+))?/i.exec(rest) ?? [];
         const calls: Record<string, [NimisToolName, Record<string, unknown>]> = {
           recordpr: ["record_pr_outcome", { pr, ...(rounds && { reviewRounds: Number(rounds) }), ...(fixes && { fixes: [fixes] }) }],
-          markready: ["mark_ready", { pr, changed: "Adds a line to the README.", tested: "The unit tests. Nothing in a browser.", lookClosely: "the new line's wording" }],
+          markready: ["mark_ready", { pr, changed: "Adds a line to the README.", tested: "The unit tests. Nothing in a browser.", lookClosely: "the new line's wording", stackTitle: "CSV import" }],
           notready: ["mark_ready", { pr, notReady: "the last test is still missing" }],
           suggest: ["suggest_work", { project: "demo", title: rest || "Speed up the first run", why: "it reads every file twice", prompt: "Read each file once on the first run, then measure it." }],
-          shareresult: ["share_outcome", { title: rest || "Export formats compared", text: "Use **CSV**. Every tool we tried reads it, and JSON files came out three times larger." }],
+          shareresult: ["share_outcome", { choices: ["Add CSV export", "Compare Excel support"], title: rest || "Export formats compared", text: "Use **CSV**. Every tool we tried reads it, and JSON files came out three times larger." }],
         };
         const [name, input] = calls[word.toLowerCase()];
         const id = `toolu_${randomUUID().slice(0, 8)}`;
@@ -832,7 +843,7 @@ export class FakeRunner implements AgentRunner {
         });
         await wait(300);
         this.assistant([{ type: "text", text: reply }]);
-      } else if (/\b(askuser|decidefornow)\b/.test(lower) || (isNimisNote(incoming) && /ask_user with this itemId|as: done/.test(incoming))) {
+      } else if (/\b(askuser|decidefornow)\b/.test(lower) || (isNimisNote(incoming) && (asksBack || incoming.includes("as: done")))) {
         steps++;
         const asks = {
           question: "Should guests still see a booking after they cancel it?",
@@ -844,7 +855,7 @@ export class FakeRunner implements AgentRunner {
           recommended: "Keep it, marked Cancelled", why: "The link keeps working, and it's how the receipts page already behaves.",
         };
         const [, itemId] = /\(item ([\w-]+)\)/.exec(incoming) ?? [];
-        const [name, input] = incoming.includes("as: done") ? ["close_item", { itemId, as: "done", note: "Changed it. Nothing was left to undo." }] as const
+        const [name, input] = !asksBack && incoming.includes("as: done") ? ["close_item", { itemId, as: "done", note: "Changed it. Nothing was left to undo." }] as const
           : ["ask_user", { ...asks, ...(lower.includes("decidefornow")
             ? { userRequested: true, decidedForNow: { costNow: "One short turn", costLater: "Moving bookings that were already hidden", until: "merge" } }
             : { userRequested: true, held: "The cancellation email", carryingOn: "The receipts page" }), ...(itemId && { itemId, reply: "For as long as the guest has an account." }) }] as const;

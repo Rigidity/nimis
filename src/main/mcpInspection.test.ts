@@ -366,6 +366,12 @@ it("reads messages that quote others, still withholding ones that look like they
   expect(await yaks()).toBe(0);
   quoteOf(`Pick one. ${more}`);
   expect(await yaks()).toBe(3);
+  // Something on the dashboard has no message to read in full.
+  const board = (text: string) => say(`${replyBlock(ref({ seq: null, text }))}\n\nyak board`);
+  board("Export is done.");
+  expect(await yaks()).toBe(4);
+  board(more);
+  expect(await yaks()).toBe(4);
   // Each source is read once, and one that can't be read takes only what quotes it.
   const read = vi.spyOn(t.backend, "inspectionWindow");
   await yaks();
@@ -376,7 +382,7 @@ it("reads messages that quote others, still withholding ones that look like they
     if (id !== t.id) throw new Error("malformed JSON");
     return t.store.inspectionWindow(id, seq, newer);
   });
-  expect(await yaks()).toBe(3);
+  expect(await yaks()).toBe(4);
   read.mockRestore();
   // The user's words come through a preview however long the quote is.
   say(`${replyBlock(ref({ text: "More. ".repeat(300) }))}\n\nzebra last`);

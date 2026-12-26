@@ -6,6 +6,7 @@ import { stripVTControlCharacters } from "node:util";
 export { githubLink, parseGitHubRef } from "@shared/links";
 import { githubLink, parseGitHubRef, GITHUB_URL_SOURCE, GITHUB_URL_TARGET, JIRA_URL_SOURCE, JIRA_URL_TARGET } from "@shared/links";
 import type { GitHubState, LinkKind, LinkRole, LinkSource, PrStatus, ThreadLink } from "@shared/types";
+import { isOpenPr } from "@shared/readyMerges";
 import { prIdentity } from "@shared/workDecision";
 import { ownWords } from "@shared/messageRefs";
 import { parseSenderNote } from "@shared/threadRefs";
@@ -28,7 +29,7 @@ export function holdsPrWork(text: string): boolean {
 
 const LEAD_IN = "\\W*(?:(?:ok(?:ay)?|alright|yes|yeah|yep|no|nah|oh|hmm|great|good|perfect|cool|fine|well|right|whoa|hey|sorry|claude|codex|please|pls|just|actually|so|now|thanks|let's|i said|i think|i want to|(?:can|could|would|will) you|can we|(?:we|you) (?:can|should|must|need to|have to)|i (?:need|want) you to)\\b\\W*)*";
 const OPENS_WITH_STOP = new RegExp(`^${LEAD_IN}(?:(?:stop|hold|pause|wait|halt|cancel|abort|quit|enough|that(?:'s| is) (?:enough|all|it)|forget it|everyone stop|hang on|one (?:sec|second|moment)|not (?:yet|now)|no more|do nothing|never ?mind|nvm|leave (?:it|this|that) (?:alone|for now))\\b`
-  + "|(?:don't|dont|do not) (?:(?:do|touch|start|run|change|make) (?:any|it\\b|that\\b|this\\b)|resume|continue|proceed|go|work|commit|rebase|merge|push)|(?:no|nope|don't|dont|do not|leave it|thanks|thank you|thx)[.!\\s]*$)", "i");
+  + "|(?:don't|dont|do not) (?:(?:do|touch|start|run|change|make) (?:any|it\\b|that\\b|this\\b)|resume|continue|proceed|go|work|commit|rebase|merge|push|ship|land)|(?:no|nope|don't|dont|do not|leave it|thanks|thank you|thx)[.!\\s]*$)", "i");
 const NOT = "(?:(?:don't|dont|do not|never|shouldn't|should not|mustn't|must not)(?: need to| want you to)?|no need to)";
 // Not "fix it when users don't push the button".
 const SUBJECT = "(?<!\\b(?:we|they|users|people) )";
@@ -66,7 +67,7 @@ export const DONE_STATES = new Set<string | null>(["merged", "closed"]);
 
 /** The PRs a thread implements that aren't known to be done. */
 export const openWork = (links: readonly ThreadLink[]): ThreadLink[] =>
-  links.filter((l) => l.kind === "github-pr" && l.role === "implementing" && !DONE_STATES.has(l.state));
+  links.filter(isOpenPr);
 
 /** A link as found in a prompt, tool call, branch name or target typed by hand, before it's stored. */
 export interface FoundLink {

@@ -8,7 +8,7 @@ import { questionGuidance } from "@shared/questionGuidance";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Thread } from "@shared/types";
 import type { NimisMcp } from "../mcp";
-import { ASSISTANT_DASHBOARD, DASHBOARD_NOTES, INTERFACE_NOTES, type RunnerHooks } from "../runner";
+import { ASSISTANT_DASHBOARD, DASHBOARD_NOTES, INTERFACE_NOTES, REPORT_NOTES, type RunnerHooks } from "../runner";
 import type { StderrTail } from "./runner";
 
 // ClaudeRunner is the only code that hands a thread's settings to Claude Code, so pin what it
@@ -245,7 +245,7 @@ describe("ClaudeRunner", () => {
       expect(await theme({ action: "apply", theme: "dark", userRequested: true })).toEqual({});
     }
     // What agents put on the dashboard names no other thread.
-    for (const [name, tool_input] of [["mark_ready", { pr: "#1", notReady: "x" }], ["share_outcome", { title: "x", text: "x" }], ["suggest_work", { project: "p", title: "x", why: "x", prompt: "x" }]] as const) {
+    for (const [name, tool_input] of [["mark_ready", { pr: "#1", notReady: "x" }], ["share_outcome", { title: "x", text: "x", choices: ["Add export"] }], ["suggest_work", { project: "p", title: "x", why: "x", prompt: "x" }]] as const) {
       const tool_name = "mcp__nimis__" + name;
       expect(matcher.test(tool_name)).toBe(true);
       expect(await guard.hooks[0]({ ...parent, tool_name, tool_input })).toEqual({});
@@ -502,7 +502,7 @@ describe("ClaudeRunner", () => {
 
     // Ordinary threads use native blocking questions.
     const plain = new ClaudeRunner(thread, hooks);
-    expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: `${questionGuidance("ask", false)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}` });
+    expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: `${questionGuidance("ask", false)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${REPORT_NOTES}` });
     await plain.stop();
 
     // The assistant is told how it works, every session.

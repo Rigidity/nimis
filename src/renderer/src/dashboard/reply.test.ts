@@ -1,0 +1,214 @@
+import { createElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { DASHBOARD_LIMITS, type ReadyNote } from "@shared/dashboard";
+import type { PrStatus, Thread, ThreadLink } from "@shared/types";
+import { UNREACHABLE } from "../errors";
+import { PrDescription } from "./Description";
+import type { ReviewPr } from "./model";
+import { Reply } from "./Reply";
+
+// Static markup can't be clicked and runs no effects, so state lives here between renders and buttons are kept by label.
+const state = vi.hoisted(() => ({ slots: [] as unknown[], next: 0, kept: new Map<string, unknown>(), effects: [] as { run: () => unknown; deps: string }[] }));
+vi.mock("react", async original => ({ ...await original<object>(), useState: (initial: unknown) => {
+  const at = state.next++;
+  if (!(at in state.slots)) state.slots[at] = typeof initial === "function" ? initial() : initial;
+  return [state.slots[at], (value: unknown) => { state.slots[at] = typeof value === "function" ? value(state.slots[at]) : value; }];
+}, useEffect: (run: () => unknown, deps: unknown[]) => { state.effects.push({ run, deps: JSON.stringify(deps) }); } }));
+vi.mock("./keep", () => ({ useKeptDraft: ([key]: string[], initial: unknown) => {
+  if (!state.kept.has(key)) state.kept.set(key, initial);
+  return [state.kept.get(key), (value: unknown) => state.kept.set(key, value)];
+} }));
+vi.mock("./parts", () => ({ JustOpened: ({ children }: { children: ReactNode }) => children, Section: ({ title, children }: { title: string; children: ReactNode }) => createElement("section", null, title, children) }));
+const { toast } = vi.hoisted(() => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
+vi.mock("sonner", () => ({ toast }));
+const buttons = new Map<string, () => void>();
+vi.mock("@/components/ui/button", () => ({ Button: ({ children, onClick, disabled, "aria-label": name }: { children: ReactNode; onClick?: () => void; disabled?: boolean; "aria-label"?: string }) => {
+  const label = name ?? [children].flat(9).join("");
+  if (onClick && !disabled) buttons.set(label, onClick);
+  return createElement("button", { disabled }, label);
+} }));
+
+const fields: ((text: string) => void)[] = [];
+vi.mock("@/components/ui/textarea", () => ({ Textarea: ({ placeholder, onChange }: { placeholder: string; onChange: (e: object) => void }) => {
+  fields.push((value) => onChange({ target: { value } }));
+  return createElement("textarea", { placeholder });
+} }));
+
+const api = { dashboardReply: vi.fn(async (_id: string, _input: object) => "queued"),
+  dashboardDescription: vi.fn(async () => ({ body: "", checkedAt: 0 })) };
+const draw = (element: ReactNode) => {
+  state.next = 0;
+  state.effects = [];
+  buttons.clear();
+  return renderToStaticMarkup(element);
+};
+beforeEach(() => vi.stubGlobal("window", { nimis: api }));
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+  state.slots = [];
+  state.kept.clear();
+});
+
+const sha = (n: number) => String(n).repeat(40);
+function reviewPr(n: number, more: { pr?: Partial<PrStatus>; thread?: Partial<Thread>; item?: Partial<ReviewPr> } = {}): ReviewPr {
+  const link = { ref: `acme/web#${n}`, kind: "github-pr", role: "implementing", state: "open", title: `Change ${n}`,
+    pr: { head: sha(n), below: n > 1 ? n - 1 : null, review: "approved", checks: "passing", running: 0, unresolved: 0, failed: [], conflicts: false,
+      target: { repo: "acme/web", branch: `fix-${n}`, base: n > 1 ? `fix-${n - 1}` : "main", baseHead: sha(n - 1) }, ...more.pr } } as unknown as ThreadLink;
+  const note = { id: `note-${n}`, revision: 1, updatedAt: 1, body: { kind: "ready" } } as unknown as ReadyNote;
+  return { kind: "pr", id: `pr-${n}`, link, note, holdsUp: 0, basedOn: n > 1 ? `acme/web#${n - 1}` : null, since: 1, blocker: null,
+    thread: { id: `t${n}`, title: `Worker ${n}`, status: "idle", permissionMode: "auto", links: [link], ...more.thread }, ...more.item } as unknown as ReviewPr;
+}
+/** The field, as `show()` last drew it. */
+const field = (props: Partial<Parameters<typeof Reply>[0]> = {}) => {
+  const { thread } = reviewPr(1);
+  return draw(createElement(Reply, { thread, target: { threadId: "t1", ref: "acme/web#1", revision: "one" }, placeholder: "Ship it…", ...props }));
+};
+const draft = () => [...state.kept.values()].at(-1) as { revision: string; text: string };
+const type = (text: string) => { const [key, value] = [...state.kept].at(-1)!; state.kept.set(key, { ...value as object, text }); };
+const target = (revision: string) => ({ threadId: "t1", ref: "acme/web#1", revision });
+
+it("sends a reply at once, and asks once more only if the PR changed while it was written", async () => {
+  expect(field()).toContain("Ship it…");
+  expect(buttons.size).toBe(0);
+  type("Why this way?");
+  field();
+  buttons.get("Send")!();
+  await vi.waitFor(() => expect(field()).toContain("Added to the agent’s queue: “Why this way?”"));
+  expect(draft().text).toBe("");
+  type("Ship it");
+  expect(field({ target: target("two") })).toContain("This changed since you opened it.");
+  expect([...buttons.keys()]).toEqual(["Send anyway"]);
+  api.dashboardReply.mockRejectedValueOnce(new Error("Offline."));
+  buttons.get("Send anyway")!();
+  await vi.waitFor(() => expect(field({ target: target("two") })).toContain("Not sent. Offline."));
+  expect(draft().text).toBe("Ship it");
+  api.dashboardReply.mockRejectedValueOnce(new Error(UNREACHABLE));
+  buttons.get("Send")!();
+  await vi.waitFor(() => expect(field({ target: target("two") })).toContain("It may not have been sent."));
+  expect(api.dashboardReply.mock.calls).toEqual([
+    ["t1", { target: target("one"), text: "Why this way?" }],
+    ["t1", { target: target("two"), text: "Ship it" }],
+    ["t1", { target: target("two"), text: "Ship it" }],
+  ]);
+});
+
+it("asks about a PR that changed after it was opened, but not a thread's version, which moves by itself", () => {
+  field();
+  field({ target: target("two") });
+  fields.at(-1)!("Ship it");
+  expect(field({ target: target("two") })).toContain("This changed since you opened it.");
+  fields.at(-1)!("Ship it now");
+  expect(field({ target: target("two") })).toContain("This changed since you opened it.");
+  state.kept.clear();
+  field({ target: { version: "1" } });
+  field({ target: { version: "2" } });
+  fields.at(-1)!("Retry");
+  expect(draft().text).toBe("Retry");
+  expect(field({ target: { version: "2" } })).not.toContain("This changed");
+  expect(field({ target: { version: "3" } })).toContain("This changed");
+});
+
+it("sends an agent's choice with one tap, but not over a draft", async () => {
+  const result = { target: { outcome: "o", revision: 2 }, choices: ["Add CSV"] };
+  field(result);
+  buttons.get("Add CSV")!();
+  await vi.waitFor(() => expect(toast.success).toHaveBeenCalledWith("Added to the agent’s queue."));
+  expect(api.dashboardReply.mock.calls).toEqual([["t1", { target: result.target, text: "", choice: "Add CSV" }]]);
+  field(result);
+  type("Something else");
+  field(result);
+  expect([...buttons.keys()]).toEqual(["Send"]);
+});
+
+it("says when it waits in a paused queue", async () => {
+  field();
+  type("Fix it");
+  field();
+  api.dashboardReply.mockResolvedValueOnce("paused");
+  buttons.get("Send")!();
+  await vi.waitFor(() => expect(field()).toContain("which is paused until you resume it in the thread: “Fix it”"));
+});
+
+it("sends which PR of a stack is open", async () => {
+  const stack = { target: { stack: [target("one")] }, viewing: "acme/web#1" };
+  field(stack);
+  type("Rename it");
+  field(stack);
+  buttons.get("Send")!();
+  await vi.waitFor(() => expect(field(stack)).toContain("Rename it"));
+  expect(api.dashboardReply).toHaveBeenCalledWith("t1", { target: stack.target, text: "Rename it", viewing: "acme/web#1" });
+});
+
+it("keeps a draft about a stack with the rest once its bottom PR merged, or another thread leads it", async () => {
+  const { useKeptDraft } = await vi.importActual<typeof import("./keep")>("./keep");
+  const empty = { text: "" };
+  /** What a field that opens on these finds, and how it writes. */
+  const open = (...keys: string[]) => { state.next = 0; state.slots = []; return useKeptDraft(keys, empty); };
+  open("#1", "#2", "#3")[1]({ text: "Wait for" });
+  open("#1", "#2", "#3")[1]({ text: "Wait for CI" });
+  expect(open("#2", "#3")[0].text).toBe("Wait for CI");
+  expect(open("#4")[0]).toBe(empty);
+  // "Send anyway" confirms it and clears it once it's sent, both from the same drawing.
+  const [, write] = open("#2", "#3");
+  write({ text: "Ship it" });
+  write({ text: "" });
+  expect(["#1", "#2", "#3"].map((key) => open(key)[0].text)).toEqual(["", "", ""]);
+  open("#1", "#2", "#3")[1]({ text: "Wait for CI" });
+  // Sent, or cleared, it's gone everywhere.
+  open("#2", "#3")[1]({ text: "" });
+  expect(["#1", "#2", "#3"].map((key) => open(key)[0].text)).toEqual(["", "", ""]);
+});
+
+it("says what it sent in a message when its row is about to go", async () => {
+  field({ leaves: true });
+  type("Fix it");
+  field({ leaves: true });
+  buttons.get("Send")!();
+  await vi.waitFor(() => expect(toast.success).toHaveBeenCalledWith("Added to the agent’s queue."));
+  expect(field({ leaves: true })).not.toContain("Added to");
+});
+
+it("keeps a draft that's too long, and says why when a thread can't take a reply", () => {
+  field();
+  type("a".repeat(DASHBOARD_LIMITS.answer + 1));
+  expect(field()).toContain("Shorten this by 1 character to send it.");
+  expect(buttons.size).toBe(0);
+  expect(field({ thread: { ...reviewPr(1).thread, workspace: "worktree", worktreePath: null } as Thread })).toMatch(/^<p[^>]*>No worktree to run in/);
+});
+
+it("loads a description when opened, and keeps the saved copy while it checks or fails", async () => {
+  const target = { threadId: "t1", ref: "acme/web#1", revision: "one" };
+  const show = (empty?: string) => draw(createElement(PrDescription, { target, auto: false, empty }));
+  /** Runs the effect as React would: on mount, and once what it depends on changed. */
+  let ran = "";
+  const settle = () => { const [effect] = state.effects; if (effect.deps !== ran) { ran = effect.deps; effect.run(); } };
+  api.dashboardDescription.mockResolvedValueOnce({ body: "**Faster** start", checkedAt: Date.now() });
+  expect(show()).toContain("Loading…");
+  settle();
+  await vi.waitFor(() => expect(show()).toContain("<strong>Faster</strong>"));
+  expect(api.dashboardDescription).toHaveBeenLastCalledWith(target);
+  expect(show()).not.toMatch(/Loading|Try again/);
+  /** Closes and opens it. */
+  const reopen = () => { state.slots = []; ran = ""; };
+  api.dashboardDescription.mockRejectedValueOnce(new Error("offline"));
+  reopen();
+  expect(show()).toContain("<strong>Faster</strong>");
+  settle();
+  await vi.waitFor(() => expect(show()).toMatch(/Couldn’t check for changes\. This is from .*Faster/s));
+  buttons.get("Try again")!();
+  show();
+  settle();
+  await vi.waitFor(() => expect(show()).toContain("No description."));
+  reopen();
+  expect(show()).toContain("No description.");
+  // What its agent wrote stands in for one that's missing or can't be loaded.
+  expect(show("Changed: it.")).toContain("Changed: it.");
+  reopen();
+  target.revision = "two";
+  api.dashboardDescription.mockRejectedValueOnce(new Error("offline"));
+  expect(show("Changed: it.")).not.toContain("Changed: it.");
+  settle();
+  await vi.waitFor(() => expect(show("Changed: it.")).toMatch(/Couldn’t load the description\..*Changed: it\./s));
+});

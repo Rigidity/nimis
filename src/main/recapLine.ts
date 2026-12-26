@@ -6,7 +6,7 @@ const line = (n: number, one: string, after: string) => (n ? `${n} ${one}${n ===
 
 /** What waits on the dashboard, and choices made for now that soon can't be changed cheaply, for the morning recap, or null when there's nothing. `approvals` are the open threads' own questions and permission requests. */
 export function recapLine(items: readonly DashboardItem[], approvals: readonly ApprovalRequest[]): string | null {
-  const open = items.filter(isQuestion).filter((i) => i.state === "open" && !i.held);
+  const open = items.filter(isQuestion).filter((i) => i.state === "open");
   const asked = approvals.filter((a) => questionsIn(a.toolName, a.input));
   // As the page lists them: a thread's permission requests are one row.
   const permissions = new Set(approvals.filter((a) => !asked.includes(a)).map((a) => a.threadId));

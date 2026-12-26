@@ -124,13 +124,11 @@ describe("a withheld private thread", () => {
     const { backend, store, project } = t;
     const { id } = await backend.createThread({ projectId: project.id, prompt: "question", workspace: "local", permissionMode: "auto", fromUser: true });
     await waitFor(() => backend.pendingApprovals().some((a) => a.threadId === id), "its question");
-    const [question] = backend.pendingApprovals();
     withhold(store, id);
     const option = (label: string) => ({ label, consequence: `${label} it.` });
     const args = { question: "Which list?", context: "The guest list is long.", options: [option("Hide"), option("Show")], recommended: "Hide", why: "It's shorter.", held: "The list" };
     const ask = (threadId: string) => nimisMcp(backend, threadId).call("ask_user", { ...args, userRequested: true });
     expect(await ask(id)).toMatchObject({ isError: true, content: [{ text: "Thread unavailable." }] });
-    expect(() => backend.dashboard.answerLater(question.id)).toThrow("already answered or cancelled");
     expect(backend.dashboard.snapshot().items).toEqual([]);
     // The same call works for a thread that isn't private.
     const ordinary = await backend.createThread({ projectId: project.id, prompt: "question", workspace: "local", permissionMode: "auto", fromUser: true });

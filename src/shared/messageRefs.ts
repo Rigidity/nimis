@@ -7,8 +7,8 @@ import { withoutMentions } from "./mentions";
 
 export interface MessageRef {
   threadId: string;
-  /** The event the message is stored in. */
-  seq: number;
+  /** The event the message is stored in, or null for something on the dashboard, which Nimis describes. */
+  seq: number | null;
   /** The thread's title when it was quoted. */
   title: string;
   /** Who wrote it: USER_AUTHOR, an agent's name… */
@@ -20,6 +20,7 @@ export interface MessageRef {
 }
 
 export const USER_AUTHOR = "the user";
+export const DASHBOARD_AUTHOR = "the dashboard";
 
 /** The most of a message a copied reference and a reply quote. The agent can read the rest. */
 export const REF_CHARS = 500;
@@ -28,7 +29,7 @@ export const REPLY_CHARS = 2000;
 const SOURCE = String.raw`([^“”[\]\n]+) in “([^“”\n]*)”, ([^“”\n]+?)`;
 const PLACE = String.raw`\(Nimis thread ([\w-]+), seq (\d{1,15})\)\]`;
 const REFERENCE = new RegExp(String.raw`\[Message from ${SOURCE}: “([^“”\n]*)” ${PLACE}`, "g");
-const REPLY = new RegExp(String.raw`^\[Replying to ${SOURCE} ${PLACE}((?:\n>[^\n]*)+)(?:\n\n|$)`);
+const REPLY = new RegExp(String.raw`^\[Replying to ${SOURCE} \(Nimis thread ([\w-]+), (?:seq (\d{1,15})|dashboard)\)\]((?:\n>[^\n]*)+)(?:\n\n|$)`);
 
 /** When a message was sent, with the year: a reference can be read long after it was copied. */
 export function refTime(ms: number): string {
@@ -65,7 +66,7 @@ export const plain = (text: string) =>
 export const oneLine = (text: string) => text.replace(/[“”]/g, '"').replace(/\s+/g, " ").trim();
 
 const source = (ref: MessageRef) => `${ref.author} in “${plain(oneLine(ref.title))}”, ${ref.sent}`;
-const place = (ref: MessageRef) => `(Nimis thread ${ref.threadId}, seq ${ref.seq})]`;
+const place = (ref: MessageRef) => `(Nimis thread ${ref.threadId}, ${ref.seq === null ? "dashboard" : `seq ${ref.seq}`})]`;
 
 /** A message as a line of text to paste anywhere. */
 export function referenceText(ref: MessageRef): string {
@@ -75,9 +76,9 @@ export function referenceText(ref: MessageRef): string {
 /** Text as a Markdown quote. */
 export const quoteLines = (text: string) => text.split("\n").map((line) => `> ${line}`.trimEnd()).join("\n");
 
-/** What a reply to a message starts with: whose it is and where, then the quote. */
-export function replyBlock(ref: MessageRef): string {
-  const quoted = plain(clip(ref.text.replace(/\r\n?/g, "\n").trim(), REPLY_CHARS));
+/** What a reply to a message starts with: whose it is and where, then the quote, in full if `whole`. */
+export function replyBlock(ref: MessageRef, whole = false): string {
+  const quoted = plain(clip(ref.text.replace(/\r\n?/g, "\n").trim(), whole ? Infinity : REPLY_CHARS));
   return `[Replying to ${source(ref)} ${place(ref)}\n${quoteLines(quoted)}`;
 }
 
@@ -87,7 +88,7 @@ export function splitReply(text: string): { block: string; reply: MessageRef | n
   if (!m) return { block: "", reply: null, text };
   const [all, author, title, sent, threadId, seq, quote] = m;
   const quoted = quote.slice(1).split("\n").map((line) => line.replace(/^> ?/, "")).join("\n");
-  return { block: all.trimEnd(), reply: { author, title, sent, threadId, seq: Number(seq), text: quoted }, text: text.slice(all.length) };
+  return { block: all.trimEnd(), reply: { author, title, sent, threadId, seq: seq === undefined ? null : Number(seq), text: quoted }, text: text.slice(all.length) };
 }
 
 /** Splits text into plain text and the references copied into it. */
@@ -128,9 +129,10 @@ export function shortQuotes(text: string, max = 100): string {
   return joinReply(reply ? replyBlock(short(reply)) : "", textWithRefs(rest).map((part) => (typeof part === "string" ? part : referenceText(short(part)))).join(""));
 }
 
-/** `text` with `note` in place of each message quoted from a thread `hidden` picks out. */
-export function withoutHiddenRefs(text: string, hidden: (threadId: string) => boolean, note: string): string {
+/** `text` with `note` in place of each message quoted from a thread `hidden` picks out, and `dashboard` in place of a quote from there, if given. */
+export function withoutHiddenRefs(text: string, hidden: (threadId: string) => boolean, note: string, dashboard?: string): string {
   const { block, reply } = splitReply(text);
-  const kept = reply && hidden(reply.threadId) ? note + text.slice(block.length) : text;
+  const instead = reply && (hidden(reply.threadId) ? note : reply.seq === null ? dashboard : undefined);
+  const kept = instead ? instead + text.slice(block.length) : text;
   return kept.replace(REFERENCE, (all: string, _author, _title, _sent, _quoted, threadId: string) => (hidden(threadId) ? note : all));
 }

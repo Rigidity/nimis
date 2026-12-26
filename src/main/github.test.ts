@@ -311,6 +311,18 @@ describe("GhCli", () => {
   }
   const signal = new AbortController().signal;
 
+  it("reads a PR's description, and refuses a partial answer", async () => {
+    const pullRequest = { number: 7, state: "OPEN", headRefOid: "tip", baseRefOid: "main", headRefName: "fix", baseRefName: "main", headRepository: { nameWithOwner: "a/b" }, body: "Words" };
+    const data = { rateLimit: { remaining: 9, resetAt: "2027-01-01T00:00:00Z" }, repository: { nameWithOwner: "A/b", pullRequest } };
+    const { gh, args } = fakeGh(JSON.stringify({ data }), 0);
+    expect(await gh.description("a/b", 7, signal)).toMatchObject({ pull: pullRequest, rateLimit: { remaining: 9 } });
+    expect(args().join(" ")).toMatch(/graphql.*pullRequest\(number: 7\).* body /s);
+    await expect(gh.description("a/b", 8, signal)).rejects.toThrow("PR unavailable.");
+    await expect(gh.description("a/c", 7, signal)).rejects.toThrow("Incomplete");
+    await expect(gh.description("a/b", 7.5, signal)).rejects.toThrow("Invalid");
+    await expect(fakeGh(JSON.stringify({ data, errors: [{ message: "partial" }] }), 0).gh.description("a/b", 7, signal)).rejects.toThrow();
+  });
+
   it("compares pinned PR revisions and reads old names and deletions at the merge base", async () => {
     const { gh, dir } = fakeGh("", 0);
     writeFileSync(join(dir, "gh"), `#!/bin/sh

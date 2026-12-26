@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { askedIn, cardActions, cardsNeeded, dashboardCards, DashboardItems, dashboardItems, leftInPlace, nothingOpen } from "./dashboardItems";
 import { readCardDraft, saveCardDraft, startedBefore, toCard } from "./cardAnswer";
 import { DraftStore, itemDraftKey } from "./drafts";
-import { keepForLater } from "./Question";
 
 const errors = vi.hoisted(() => vi.fn());
 vi.mock("./errors", async (original) => ({ ...(await original<object>()), showError: errors }));
@@ -17,11 +16,11 @@ afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
 const saved: QuestionItem = {
   id: "a", state: "open", revision: 1, threadId: "t", threadTitle: "Emails", projectId: "p", projectName: "Harbor", leadId: null, pr: null, toolUseId: null,
   body: { kind: "question", question: "Keep it?", context: "", options: [{ label: "Yes", consequence: "" }, { label: "No", consequence: "" }], recommended: "Yes", why: "", held: null, carryingOn: null, decided: null },
-  stage: null, outdated: null, unconfirmed: false, answer: null, held: null, closed: null, createdAt: 1, updatedAt: 1,
+  stage: null, outdated: null, unconfirmed: false, answer: null, closed: null, createdAt: 1, updatedAt: 1,
 };
 const answer: DashboardAnswer = { id: "x", itemId: "a", revision: 1, kind: "answer", choice: "Yes", note: "", device: null, client: "me", replaces: null, at: 1, delivery: "sent", problem: null, messageId: null };
 const answered = (more: Partial<DashboardAnswer> = {}, id = "a"): QuestionItem => ({ ...saved, id, state: "closed", answer: { ...answer, ...more }, closed: { at: 2, reason: "answered", note: null } });
-const snapshot = (items: QuestionItem[] = [], closed: QuestionItem[] = []): DashboardSnapshot => ({ items, closed, holds: [] });
+const snapshot = (items: QuestionItem[] = [], closed: QuestionItem[] = []): DashboardSnapshot => ({ items, closed });
 
 /** A store over calls the test answers itself, in any order. */
 function store() {
@@ -127,7 +126,7 @@ it("doesn't let a read from before a call undo what the call returned", async ()
 
 it("shows a thread its own questions, in the order they were asked whatever became of them", () => {
   const at = (id: string, createdAt: number, more: Partial<QuestionItem> = {}) => ({ ...saved, id, createdAt, ...more });
-  const all = snapshot([at("third", 3), at("second", 2, { held: { at: 1, note: null } }), at("other", 1, { threadId: "u" })], [{ ...answered({}, "first"), createdAt: 1 }]);
+  const all = snapshot([at("third", 3), at("second", 2), at("other", 1, { threadId: "u" })], [{ ...answered({}, "first"), createdAt: 1 }]);
   expect(askedIn("t", all, { client: "me", paired: false }).map((i) => i.id)).toEqual(["first", "second", "third"]);
 });
 
@@ -222,13 +221,13 @@ it("leaves the card the user is busy with where it is, whatever becomes of it, a
 
 it("knows nothing is open only once it's loaded, results and suggestions included", () => {
   const nothing = (items: DashboardItem[], closed: QuestionItem[] = []) => {
-    const all: DashboardSnapshot = { items, closed, holds: [] };
+    const all: DashboardSnapshot = { items, closed };
     return nothingOpen({ snapshot: all, cards: dashboardCards(all, { client: "me", paired: false }, () => false) });
   };
   const note = (body: DashboardBody): DashboardItem => ({ ...saved, body });
   const result = note({ kind: "outcome", title: "Compared", text: "Both work." });
   expect([nothing([]), nothing([], [answered()])]).toEqual([true, true]);
-  expect([nothing([saved]), nothing([{ ...saved, held: { at: 1, note: null } }]), nothing([], [answered({ delivery: "unsent" })])]).toEqual([false, false, false]);
+  expect([nothing([saved]), nothing([], [answered({ delivery: "unsent" })])]).toEqual([false, false]);
   expect([nothing([result]), nothing([note({ kind: "suggestion", title: "Faster start", why: "", prompt: "Do it." })])]).toEqual([false, false]);
   // A note is only shown on its pull request, which needs a thread.
   expect(nothing([{ ...note({ kind: "ready", changed: null, tested: null, lookClosely: "The query", notReady: null }), pr: "acme/harbor#212" }])).toBe(true);
@@ -240,10 +239,10 @@ it("drops an answer that wasn't sent from what waits, once it's put away", () =>
   expect([waiting, closed.map((c) => c.state.is)]).toEqual([[], ["put-away"]]);
 });
 
-it("sorts saved items into what waits for the user, choices made for now, what's with an agent, held and closed", () => {
+it("sorts saved items into what waits for the user, choices made for now, what's with an agent and what's closed", () => {
   const decided = { ...saved.body, decided: { costNow: "One turn.", costLater: null, until: "never" as const, reached: null, step: null, reliedOnBy: [], instructed: false } };
   const items = [
-    { ...saved, id: "new", createdAt: 5 }, { ...saved, id: "old", createdAt: 2 }, { ...saved, id: "held", held: { at: 1, note: null } },
+    { ...saved, id: "new", createdAt: 5 }, { ...saved, id: "old", createdAt: 2 }, { ...saved, id: "mid", createdAt: 3 },
     ...([["cheap", 1], ["cheap", 9], ["hard", 3], ["soon", 4]] as const).map(([stage, createdAt]) => ({ ...saved, id: `${stage}${createdAt}`, body: decided, stage, createdAt })),
     { ...saved, id: "asked", state: "asked-back" as const, answer: { ...answer, kind: "ask-back" as const } },
     { ...saved, id: "changing", state: "changing" as const, answer }, { ...saved, id: "unconfirmed", state: "changing" as const, answer, unconfirmed: true, createdAt: 6 },
@@ -251,27 +250,10 @@ it("sorts saved items into what waits for the user, choices made for now, what's
   ];
   const cards = dashboardCards(snapshot(items, [answered({}, "done"), answered({ delivery: "saved" }, "paused"), { ...answered({ delivery: "unsent" }, "unsent"), createdAt: 8 }]), { client: "me", paired: false }, () => false);
   expect(Object.fromEntries(Object.entries(cards).map(([part, list]) => [part, list.map((c: { id: string }) => c.id)]))).toEqual({
-    waiting: ["old", "new", "unconfirmed", "lost", "unsent"], decided: ["soon4", "hard3", "cheap9", "cheap1"], withAgent: ["asked", "changing", "paused"], held: ["held"], closed: ["done"],
+    waiting: ["old", "mid", "new", "unconfirmed", "lost", "unsent"], decided: ["soon4", "hard3", "cheap9", "cheap1"], withAgent: ["asked", "changing", "paused"], closed: ["done"],
   });
   // The button counts a choice only once waiting makes it harder to change.
-  expect(cardsNeeded(cards)).toBe(6);
-});
-
-it("carries a half-given answer from the thread's form to the cards it became", () => {
-  const drafts = new DraftStore(() => undefined);
-  const option = (label: string) => ({ label, description: "" });
-  const question = (text: string, multiSelect = false) => ({ question: text, header: "", options: [option("Yes"), option("No")], multiSelect });
-  const items = ["one", "other", "many", "untouched"].map((id) => ({ ...saved, id }));
-  keepForLater(items, [question("1"), question("2"), question("3", true), question("4")], new Map([
-    ["1", { picked: ["No"], other: "" }],
-    ["2", { picked: ["No"], other: "Only hosts" }],
-    ["3", { picked: ["No", "Yes"], other: "and logs" }],
-  ]), drafts);
-  const draft = (id: string) => JSON.parse(drafts.get(itemDraftKey(id)) || "null");
-  expect(draft("one")).toEqual({ revision: 1, picked: ["No"], note: "", asking: false });
-  expect(draft("other")).toMatchObject({ picked: [], note: "Only hosts" });
-  expect(draft("many")).toMatchObject({ picked: ["No", "Yes"], note: "and logs" });
-  expect(draft("untouched")).toBeNull();
+  expect(cardsNeeded(cards)).toBe(7);
 });
 
 it("drops the drafts of items that are gone", () => {
@@ -342,15 +324,6 @@ describe("what a card's controls do", () => {
     expect(await lost("closed", { ...saved, state: "closed", closed: { at: 2, reason: "withdrawn", note: null } })).toBe("The agent no longer needs an answer to this.");
   });
 
-  it("asks back about the version shown, and says when only some of several could be kept", async () => {
-    const calls = { askBackDashboardItem: settledAs("done", saved), keepDashboardItems: vi.fn(async () => [{ status: "done", item: answered() }, { status: "reworded", item: { ...saved, id: "b" } }]) };
-    api(calls);
-    expect(await cardActions().askBack(item, "Why?")).toBe(true);
-    expect(calls.askBackDashboardItem).toHaveBeenCalledWith({ id: "a", revision: 3, text: "Why?", client: expect.any(String) });
-    expect(await cardActions().keep([item, { ...item, id: "b" }])).toBe(false);
-    expect(toast.info).toHaveBeenCalledWith("The agent changed this question. Read the new version first.");
-  });
-
   it("signs answers with an id of its own that each browser keeps", async () => {
     const sender = async (kept: Map<string, string>) => {
       vi.resetModules();
@@ -367,27 +340,23 @@ describe("what a card's controls do", () => {
   });
 
   it("throws when a call fails, for the card to show", async () => {
-    api({ askBackDashboardItem: async () => { throw new Error("Couldn't reach Nimis."); } });
-    await expect(cardActions().askBack(item, "Why?")).rejects.toThrow("Couldn't reach Nimis.");
+    api({ answerDashboardItem: async () => { throw new Error("Couldn't reach Nimis."); } });
+    await expect(cardActions().answer(item, { choice: null, note: "Why?" })).rejects.toThrow("Couldn't reach Nimis.");
   });
 
-  it("keeps several at once, resends by the answer's id, and opens or names the thread it starts", async () => {
+  it("resends by the answer's id, and opens or names the thread it starts", async () => {
     const calls = {
-      keepDashboardItems: vi.fn(async () => [{ status: "done", item: answered() }]), resendDashboardAnswer: vi.fn(async () => saved), reopenDashboardItem: vi.fn(async () => saved), dismissDashboardItem: vi.fn(async () => {}),
-      holdOnDashboard: vi.fn(async () => {}), startDashboardItem: vi.fn(async () => ({ id: "new", title: "Emails again" })),
+      resendDashboardAnswer: vi.fn(async () => saved), reopenDashboardItem: vi.fn(async () => saved), dismissDashboardItem: vi.fn(async () => {}),
+      startDashboardItem: vi.fn(async () => ({ id: "new", title: "Emails again" })),
     };
     api(calls);
     const open = vi.fn();
-    await cardActions().keep([item]);
-    expect(calls.keepDashboardItems).toHaveBeenCalledWith({ items: [{ id: "a", revision: 3 }], client: expect.any(String) });
     await cardActions().resend(toCard(answered({ delivery: "unsent" }), { client: "me", paired: false }));
     expect(calls.resendDashboardAnswer).toHaveBeenCalledWith("x");
     await cardActions().reopen(item);
     expect(calls.reopenDashboardItem).toHaveBeenCalledWith("a");
     await cardActions().dismiss(item);
     expect(calls.dismissDashboardItem).toHaveBeenCalledWith("a");
-    await cardActions().hold(item, true);
-    expect(calls.holdOnDashboard).toHaveBeenCalledWith("item:a", true);
     await cardActions(open).start(item);
     expect(open).toHaveBeenCalledWith("new");
     await cardActions().start(item);

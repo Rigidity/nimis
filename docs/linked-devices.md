@@ -148,7 +148,7 @@ Before each run of a schedule that an agent on another computer made, Nimis chec
 
 ## Ready PRs
 
-With both computers updated, the [dashboard](dashboard.md#linked-computers) shows ready PRs alongside local ones. It reads them from their own computer over the existing thread connection. View access lets you read them. Control also lets you dismiss the current note there, including from your paired phone. A phone gets only this list in addition to its usual access. A missing list is labeled until the connection can refresh it.
+With both computers updated, the [dashboard](dashboard.md#linked-computers) shows ready PRs alongside local ones. It reads them from their own computer over the existing thread connection. View access lets you read them. Control also lets you reply to that PR’s worker from a computer and dismiss the current note there, including from your paired phone. A phone gets only this list in addition to its usual access. A missing list is labeled until the connection can refresh it.
 
 Hidden threads contribute no rows or counts. While any threads are hidden, including deleted hidden threads, free text in PR notes stays on that computer because a coordinator can have written about other work. Questions, choices, results and suggestions stay there too.
 

@@ -10,7 +10,7 @@ import type { Thread } from "@shared/types";
 import { buildItems, toolCallState } from "../../renderer/src/timelineItems";
 import { FakeRunner } from "../../sandbox/fakeRunner";
 import { nimisMcp, type NimisMcp } from "../mcp";
-import { type AgentEvent, type AgentTool, type ApprovalDecision, ASSISTANT_DASHBOARD, DASHBOARD_NOTES, INTERFACE_NOTES, type RunnerHooks, type SessionThread } from "../runner";
+import { type AgentEvent, type AgentTool, type ApprovalDecision, ASSISTANT_DASHBOARD, DASHBOARD_NOTES, INTERFACE_NOTES, REPORT_NOTES, type RunnerHooks, type SessionThread } from "../runner";
 import { FakeCodexServer } from "./fakeServer";
 import { codexInput } from "./events";
 import { CodexRunner, forkCodexSession, NAMESPACE_DESCRIPTION_LIMIT, codexPolicy, dynamicTools, gitDirs, readCodexTranscript } from "./runner";
@@ -906,7 +906,7 @@ describe("CodexRunner", () => {
     expect(server.notifications).toEqual(["initialized"]);
     const start = server.last("thread/start")!;
     expect(start).toMatchObject({ cwd: "/work/tree", model: "gpt-6.3-astra", approvalPolicy: "on-request", sandbox: "workspace-write" });
-    expect(start.developerInstructions).toBe(`Use nimis's tools.\n\n${questionGuidance("ask", false)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${inputInstructions()}`);
+    expect(start.developerInstructions).toBe(`Use nimis's tools.\n\n${questionGuidance("ask", false)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${REPORT_NOTES}\n\n${inputInstructions()}`);
     expect(start.developerInstructions).not.toContain(ASSISTANT_INSTRUCTIONS);
     expect(start.developerInstructions).not.toContain("**Your choice:**");
     checkConfig(start);
@@ -1472,10 +1472,10 @@ describe("CodexRunner", () => {
     runner.send({ text: "hi", images: [] }, "msg");
     await tick();
     expect(server.last("thread/start")?.dynamicTools).toContainEqual(expect.objectContaining({ name: "nimis_input" }));
-    const call = { threadId: "codex-thread", turnId: "active", namespace: "nimis_input", tool: "ask", callId: "q", arguments: { questions: [{ question: "Why?", options: [] }] } };
+    const call = { threadId: "codex-thread", turnId: "active", namespace: "nimis_input", tool: "ask", callId: "q", arguments: { questions: [{ question: "Why?", header: "Reason", options: [] }] } };
     expect((await server.request("item/tool/call", { ...call, turnId: "old" }).answer).result).toMatchObject({ success: false });
     const pending = server.request("item/tool/call", call);
-    expect(approvals).toMatchObject([{ name: "AskUserQuestion", userOnly: false }]);
+    expect(approvals).toMatchObject([{ name: "AskUserQuestion", userOnly: false, input: { questions: [{ question: "Why?", header: "Reason" }] } }]);
     server.notify("serverRequest/resolved", { requestId: pending.id });
     expect((await pending.answer).result).toMatchObject({ success: false });
     await runner.stop();
@@ -1516,20 +1516,6 @@ describe("CodexRunner", () => {
       questions: [{ id: "db", header: "Database", question: "Which database?", isOther: false, isSecret: false, options: [{ label: "SQLite", description: "" }] }],
     });
     expect((await answer).result).toEqual({ answers: { db: { answers: [] } } });
-    await runner.stop();
-  });
-
-  it("tells the agent that a question will be answered later, and to carry on", async () => {
-    const message = "The user will answer this later, from the dashboard.";
-    const { server, runner, records } = setup({ approve: async () => ({ allow: false, message, later: true }) });
-    server.handle("turn/start", () => ({ turn: { id: "active" } }));
-    runner.send({ text: "hi", images: [] }, "msg");
-    await tick();
-    const questions = [{ id: "db", header: "Database", question: "Which database?", isOther: false, isSecret: false, options: [{ label: "SQLite", description: "" }] }];
-    expect((await server.request("item/tool/requestUserInput", { threadId: "codex-thread", itemId: "q1", questions }).answer).result).toEqual({ answers: { db: { answers: [message] } } });
-    expect(records()).toContainEqual(expect.objectContaining({ kind: "tool-results", results: [expect.objectContaining({ text: message, isError: false })] }));
-    const call = { threadId: "codex-thread", turnId: "active", namespace: "nimis_input", tool: "ask", callId: "q", arguments: { questions: [{ question: "Why?", options: [] }] } };
-    expect((await server.request("item/tool/call", call).answer).result).toMatchObject({ success: true, contentItems: [{ text: message }] });
     await runner.stop();
   });
 

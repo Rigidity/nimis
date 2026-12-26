@@ -3,7 +3,7 @@ import type { IssueSummary } from "@shared/issues";
 import type { BranchPr } from "@shared/types";
 import { demoIssues } from "./demoIssues";
 import type { IssuesQuery } from "../main/githubIssues";
-import type { CommitChecks, GitHub, GitHubAnswer, GitHubItem, GitHubQuery, NewPr } from "../main/github";
+import type { CommitChecks, GitHub, GitHubAnswer, GitHubItem, GitHubQuery, LivePull, NewPr } from "../main/github";
 
 /** An issue or PR in the fake GitHub; a PR may have a head branch, and checks and reviews. */
 export interface FakeItem extends Omit<GitHubItem, "pr"> {
@@ -42,6 +42,19 @@ export interface FakeGitHubOptions {
  * "changesreq", "approvepr", "conflictpr", "resolvepr", "stackpr"), and tests change it directly.
  */
 export class FakeGitHub implements GitHub {
+  async description(repo: string, number: number, signal: AbortSignal) {
+    const { items } = await this.query({ repo, numbers: [number], heads: [] }, "", signal);
+    const { state, pr } = items[number];
+    const target = pr!.target!;
+    const pull: LivePull = {
+      number, state: state === "draft" ? "OPEN" : state.toUpperCase(),
+      headRefOid: pr!.head!, baseRefOid: target.baseHead!, headRefName: target.branch, baseRefName: target.base,
+      headRepository: { nameWithOwner: target.repo },
+      body: this.get(repo, number)?.body ?? "",
+    };
+    return { pull, rateLimit: this.rateLimit ?? undefined };
+  }
+
   async review(): Promise<import("../main/github").PullReview> {
     return {
       revision: "fixture",
@@ -75,8 +88,9 @@ export class FakeGitHub implements GitHub {
   constructor(options: FakeGitHubOptions = {}) {
     this.repo = options.repo ?? "octo/demo";
     if (options.seed) {
-      this.put("octo/demo", { kind: "github-pr", number: 12, title: "Fix the parser", state: "open" });
-      this.put("octo/demo", { kind: "github-pr", number: 21, title: "Speed up the importer", state: "open" });
+      this.put("octo/demo", { kind: "github-pr", number: 12, title: "Fix the parser", state: "open", ...approvedPr("fix-parser", "a", "Accepts empty lines instead of stopping at the first one.") });
+      this.put("octo/demo", { kind: "github-pr", number: 20, title: "Parse quoted fields", state: "open", ...approvedPr("quoted-fields", "e", "Keeps commas inside quotes.", { number: 12, branch: "fix-parser", head: "a".repeat(40) }) });
+      this.put("octo/demo", { kind: "github-pr", number: 21, title: "Speed up the importer", state: "open", ...approvedPr("fast-importer", "b", "Reads each file in batches.") });
       for (const issue of demoIssues(this.now())) this.put("octo/demo", issue);
       // So the sandbox's short list has a second page.
       this.issuesPerPage = 3;
@@ -209,11 +223,11 @@ export class FakeGitHub implements GitHub {
   }
 
   /** Opens a PR from `head` in its repository, numbered after everything there, with its checks running and a review required. */
-  openPr(head: string, title: string): FakeItem {
+  openPr(head: string, title: string, body?: string): FakeItem {
     const items = this.repos.get(this.repo.toLowerCase());
     const number = Math.max(0, ...(items ? items.keys() : [])) + 1;
     const status: PrStatus = { head: "c1", checks: "pending", failed: [], running: 2, review: "review-required", unresolved: 0, conflicts: false, below: null };
-    return this.put(this.repo, { kind: "github-pr", number, title, state: "open", head, status });
+    return this.put(this.repo, { kind: "github-pr", number, title, state: "open", head, status, ...(body && { body }) });
   }
 
   /** Changes a PR's checks and reviews: by the fields given, or by what a function of its status now returns. */
@@ -237,6 +251,17 @@ export class FakeGitHub implements GitHub {
     return [...(items?.values() ?? [])].filter((i) => i.head === head && (i.state === "open" || i.state === "draft")).reverse();
   }
 }
+
+/** A PR's description, with a pinned image that isn't on GitHub, as the repository isn't either. */
+export const describedPr = (repo: string, summary: string) =>
+  `## Summary\n\n${summary}\n\n- [x] Tests\n- [ ] Docs\n\n![Preview](https://github.com/${repo}/blob/${"d".repeat(40)}/preview.png?raw=true)`;
+
+/** What makes a seeded PR ready, stacked on `below` if any. Its commits, a repeated digit, aren't in the demo repository. */
+const approvedPr = (branch: string, digit: string, summary: string, below?: { number: number; branch: string; head: string }) => ({
+  body: describedPr("octo/demo", summary),
+  status: { head: digit.repeat(40), checks: "passing", failed: [], running: 0, review: "approved", unresolved: 0, conflicts: false, below: below?.number ?? null, ...(below && { into: below.branch }),
+    target: { repo: "octo/demo", branch, base: below?.branch ?? "main", baseHead: below?.head ?? "c".repeat(40) } } satisfies PrStatus,
+});
 
 function issueOf(repo: string, i: FakeItem): IssueSummary {
   return {

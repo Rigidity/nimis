@@ -1,4 +1,5 @@
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { followUpVersion } from "@shared/dashboardPage";
 import { describeInput } from "../renderer/src/turnTrigger";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -526,6 +527,13 @@ describe("PR conflicts", () => {
     expect(reports()).toHaveLength(1);
     expect(t.thread(id)!.links[0]).toMatchObject({ conflictGivenUp: true });
     expect(t.thread(id)?.attentionAt).not.toBeNull();
+    const input = { target: { version: followUpVersion(t.thread(id)!) }, text: "Retry" };
+    expect(t.backend.dashboardReply(id, input)).toBe("sent");
+    expect(() => t.backend.dashboardReply(id, input)).toThrow(/changed/);
+    await waitFor(() => t.statusOf(id) === "idle", "manual follow-up");
+    const sent = t.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" && event.text.endsWith("Retry") ? [event.text] : []);
+    expect(sent).toEqual([expect.stringContaining(`${ref} still conflicts after three attempts to resolve it.`)]);
+    expect(t.thread(id)!.links[0].conflictResolution?.attempts).toBe(3);
     t.backend.shutdown();
   });
 

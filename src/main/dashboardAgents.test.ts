@@ -1,9 +1,9 @@
 // What agents can do on the dashboard: ask, decide for now, look and close, and what they can't.
 import { describe, expect, it, vi } from "vitest";
-import { holdTarget, MAX_CLOSED_SHOWN, type QuestionItem } from "@shared/dashboard";
+import { MAX_CLOSED_SHOWN, type QuestionItem } from "@shared/dashboard";
 import { replyText, type PermissionMode, type Settings, type ThreadEvent } from "@shared/types";
 import { joinReply, referenceText, replyBlock } from "@shared/messageRefs";
-import { holdNextTurn, makeProject, waitFor } from "../test/helpers";
+import { askBack, holdNextTurn, makeProject, waitFor } from "../test/helpers";
 import { MAX_ASKED, MAX_ASKED_ASSISTANT, questionBody, says } from "./dashboardAgents";
 import { nimisMcp, type NimisToolName } from "./mcp";
 import type { RunnerHooks } from "./runner";
@@ -129,7 +129,7 @@ describe("ask_user", () => {
     ]);
     expect(replyText({ kind: "reply", blocks }, "\n\n")).toContain("One more?\n- Hide it\n- Keep it");
     expect(t.store.dashboard.open({ threadId: id })).toHaveLength(max);
-    t.backend.dashboard.hold(holdTarget.item(itemId), true);
+    t.store.dashboard.close(itemId, "withdrawn", Date.now());
     expect(t.backend.dashboardAgents.routeOptional(id, { type: "text", text: "", optionalQuestions: [
       { title: "Which?", options: ["Use blue", "Use  blue"] }, { title: "Use 0ac124b?" },
     ] })).toMatchObject([{ text: expect.stringContaining("look the same") }, { text: expect.stringContaining("Which?") },
@@ -138,10 +138,10 @@ describe("ask_user", () => {
     expect(route("token=abcdef123456", long)).toMatchObject([
       { text: expect.stringContaining("private"), optionalQuestions: [{ title: "token=abcdef123456" }] }, { dashboardQuestionId: expect.any(String) },
     ]);
-    expect(t.store.dashboard.open({ threadId: id })).toHaveLength(max + 1);
+    expect(t.store.dashboard.open({ threadId: id })).toHaveLength(max);
   });
 
-  it("limits what's open per kind, more for an assistant, without counting what's on hold", async () => {
+  it("limits what's open per kind, more for an assistant", async () => {
     const t = await setup();
     const id = await t.start();
     const fill = (thread: string, n: number, body: object, at = 0) =>
@@ -151,7 +151,7 @@ describe("ask_user", () => {
     expect(refused.error).toMatch(/You have 3 questions open, the most a thread can\.[^]*"Number 0\?" \([^]*native question tool/);
     expect((await fill(id, MAX_ASKED, choice, 10)).every((r) => r.itemId)).toBe(true);
     expect((await t.call(id, "ask_user", { ...choice, userRequested: true })).error).toMatch(/You have 3 choices made for now open/);
-    t.backend.dashboard.hold(holdTarget.item(itemId), true);
+    t.store.dashboard.close(itemId, "withdrawn", Date.now());
     expect(await t.call(id, "ask_user", ask)).toHaveProperty("itemId");
     t.store["db"].prepare("UPDATE threads SET assistant = 1 WHERE id = ?").run(id);
     const more = await fill(id, MAX_ASKED_ASSISTANT - MAX_ASKED, ask, 20);
@@ -163,7 +163,7 @@ describe("ask_user", () => {
     const t = await setup({ questionModes: { agents: "decide", own: "decide" } });
     const id = await t.start();
     const { itemId } = await t.call(id, "ask_user", choice);
-    t.backend.dashboard.keep({ items: [{ id: itemId, revision: 1 }] });
+    t.backend.dashboard.answer({ id: itemId, revision: 1, choice: "Keep it" });
     expect((await t.call(id, "ask_user", { ...choice, itemId, why: "New reason." })).error).toMatch(/Nothing changed yet, since the user has answered this: Keep it/);
     expect(t.item(itemId)).toMatchObject({ state: "closed", answer: { delivery: "sent" } });
     expect(await t.call(id, "ask_user", { ...choice, itemId, why: "New reason." })).toMatchObject({ itemId });
@@ -250,7 +250,7 @@ describe("close_item", () => {
     const id = await t.start();
     const { itemId } = await t.call(id, "ask_user", ask);
     vi.spyOn(t.backend as unknown as { hasPendingApproval: () => boolean }, "hasPendingApproval").mockReturnValue(true);
-    t.backend.dashboard.askBack({ id: itemId, revision: 1, text: "How long?" });
+    askBack(t.backend, itemId, "How long?");
     expect(t.queued(id)).toHaveLength(1);
     await new Promise((resolve) => setTimeout(resolve, 2));
     t.store.appendEvent(id, { kind: "user", text: "Hide it", fromUser: true } as ThreadEvent);
@@ -360,7 +360,7 @@ it("keeps what the user said about an earlier wording, asked back or took back a
   vi.spyOn((t.runners[0] as unknown as { hooks: RunnerHooks }).hooks.nimis, "call").mockResolvedValue({ content: [{ type: "text", text: "Refused" }], isError: true });
   const { itemId } = await t.call(id, "ask_user", choice);
   const listed = async () => (await t.call(id, "list_dashboard", {})).items[0];
-  t.backend.dashboard.askBack({ id: itemId, revision: 1, text: "How long?" });
+  askBack(t.backend, itemId, "How long?");
   expect(await listed()).toMatchObject({ state: "asked-back", userAsks: "How long?" });
   expect(await listed()).not.toHaveProperty("userSaid");
   expect((await t.call(id, "ask_user", choice)).note).toMatch(/^The user asked something back: How long\?/);

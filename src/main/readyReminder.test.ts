@@ -61,9 +61,9 @@ it("respects pauses, missing authority, either decision and a dismissal even aft
   store.pauseConflict(ref, true);
   await t.refresh();
   store.pauseConflict(ref, false);
-  backend.dashboard.hold("pr:" + ref, true);
+  store["db"].prepare("INSERT INTO dashboard_holds (target, at) VALUES (?, 1)").run("pr:" + ref);
   await t.refresh();
-  backend.dashboard.hold("pr:" + ref, false);
+  store["db"].prepare("DELETE FROM dashboard_holds WHERE target = ?").run("pr:" + ref);
   const { id } = await backend.notes.markReady(worker, { pr: ref, notReady: "Reviewing" });
   await t.refresh();
   await backend.notes.markReady(worker, { pr: ref, changed: "New feature", tested: "Tests" });
