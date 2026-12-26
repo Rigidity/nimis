@@ -6655,6 +6655,10 @@ export class Backend {
     const own = !("agent" in record && record.agent);
     // A finished message replaces whatever was streaming.
     if ((record.kind === "reply" && own) || record.kind === "turn-end") this.clearPartial(threadId);
+    if (own && record.kind === "reply" && record.blocks.some(b => b.type === "text" && b.optionalQuestions?.length)) {
+      if (record.id && this.store.hasReply(threadId, record.id)) return;
+      record = { ...record, blocks: record.blocks.flatMap(block => this.dashboardAgents.routeOptional(threadId, block)) };
+    }
     if (record.kind === "session") {
       // Codex reports a session default, but turn/start supplies our explicit selection.
       const thread = this.store.getThread(threadId);

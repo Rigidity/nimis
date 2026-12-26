@@ -521,6 +521,53 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     expect(t.item(first.id).answer!.delivery).toBe("sent");
   });
 
+  it.each(["dashboard", "decide"] as const)("routes optional Codex questions once in %s, including across replay and ask_user", async mode => {
+    const server = new FakeCodexServer();
+    const t = await setup({
+      runner: (th, hooks) => new CodexRunner(th, hooks, () => server, async () => []),
+      backend: { findAgent: () => "/opt/codex" },
+    });
+    await t.backend.updateSettings({ providers: ["codex"], questionModes: { agents: mode, own: mode } });
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", provider: "codex" });
+    await waitFor(() => server.count("turn/start") === 1, "starting");
+    const threadId = "codex-thread";
+    server.notify("turn/started", { threadId, turn: { id: "first" } });
+    server.notify("item/started", { threadId, turnId: "first", item: { type: "userMessage", id: "input", clientId: server.last("turn/start")!.clientUserMessageId, content: [] } });
+    const questions = [{ title: waiting.question, options: ["Keep it", "Hide it"] }, { title: "Any other requests?" }];
+    const text = mode === "dashboard" ? "Some context." : "";
+    const complete = () => server.notify("item/completed", { threadId, turnId: "first", item: { type: "agentMessage", id: "optional", text, questions } });
+    const ask = () => t.mcp(id).call("ask_user", { question: waiting.question, context: waiting.context, options: waiting.options, recommended: waiting.recommended, why: waiting.why, held: waiting.held });
+    if (mode === "dashboard") expect((await ask()).isError).toBeFalsy();
+    complete();
+    complete();
+    if (mode === "decide") expect((await ask()).isError).toBeFalsy();
+    const { items } = t.backend.dashboard.snapshot();
+    expect(items).toMatchObject([
+      { threadId: id, state: "open", answer: null, body: { question: waiting.question, options: [{ label: "Keep it" }, { label: "Hide it" }], decided: null } },
+      { threadId: id, state: "open", answer: null, body: { question: questions[1].title, options: [], recommended: null } },
+    ]);
+    expect(t.backend.latestReply(id)).not.toHaveProperty("optional");
+    const reply = t.backend.getEvents(id).find(({ event }) => event.kind === "reply" && event.id === "optional")!;
+    expect(t.backend.desktopView.event(reply).event).toMatchObject({ blocks: [
+      ...(text ? [{ text }] : []), { text: expect.stringContaining("Hide it"), optionalQuestions: [questions[0]] }, { text: questions[1].title },
+    ] });
+    expect(JSON.stringify(t.backend.desktopView.event(reply))).not.toContain(items[0].id);
+    expect(() => t.backend.dashboard.dismiss(items[0].id)).toThrow(/Answer this question/);
+    expect(t.told(id)).toHaveLength(0);
+    server.notify("turn/completed", { threadId, turn: { id: "first", status: "completed" } });
+    await t.settled(id);
+    t.backend.dashboard.answer({ id: items[0].id, revision: 1, choice: "Hide it" }, "Phone");
+    await waitFor(() => server.count("turn/start") === 2, "answer");
+    expect(JSON.stringify(server.last("turn/start")!.input)).toContain("Answer: Hide it");
+    expect(t.item(items[0].id).answer?.device).toBe("Phone");
+    t.store.dashboard.close(items[1].id, "withdrawn", Date.now());
+    complete();
+    expect(t.backend.dashboard.snapshot().items).toEqual([]);
+    expect(t.told(id)).toHaveLength(1);
+    expect(t.backend.getEvents(id).filter(({ event }) => event.kind === "reply" && event.id === "optional")).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
   it.each(["failed", "interrupted"])("keeps an unconfirmed starting dashboard answer retryable when Codex reports %s", async status => {
     for (const read of [true, false]) {
       const server = new FakeCodexServer();

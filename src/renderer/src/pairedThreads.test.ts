@@ -492,9 +492,13 @@ it("shows only the newest status while streaming, and reveals folded search matc
 
 it("shows structured optional Codex choices even without prose or interaction access", () => {
   const optionalQuestions = [{ title: "Which color?", options: ["Blue", "Green"] }];
-  const render = (control: boolean) => renderPairedTimeline({
-    kind: "reply", blocks: [{ type: "text", text: "", optionalQuestions }],
+  const render = (control: boolean, text = "") => renderPairedTimeline({
+    kind: "reply", blocks: [{ type: "text", text, optionalQuestions }],
   }, "all", { control, intermediateText: "hide", running: true });
+  for (const control of [false, true]) {
+    expect(render(control, "Which color?\n- Blue\n- Green").match(/Which color/g)).toHaveLength(1);
+    expect(render(control, "Some context.")).toContain("Some context.");
+  }
   expect(render(false)).toMatch(/Which color.*<li>Blue<\/li><li>Green<\/li>/);
   expect(render(false)).not.toContain("Write a reply");
   expect(render(true)).toMatch(/Which color.*Blue.*Green.*Write a reply.*Adds to your draft/);

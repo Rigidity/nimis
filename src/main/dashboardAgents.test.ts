@@ -1,7 +1,7 @@
 // What agents can do on the dashboard: ask, decide for now, look and close, and what they can't.
 import { describe, expect, it, vi } from "vitest";
 import { holdTarget, MAX_CLOSED_SHOWN, type QuestionItem } from "@shared/dashboard";
-import type { PermissionMode, Settings, ThreadEvent } from "@shared/types";
+import { replyText, type PermissionMode, type Settings, type ThreadEvent } from "@shared/types";
 import { joinReply, referenceText, replyBlock } from "@shared/messageRefs";
 import { holdNextTurn, makeProject, waitFor } from "../test/helpers";
 import { MAX_ASKED, MAX_ASKED_ASSISTANT, questionBody, says } from "./dashboardAgents";
@@ -110,6 +110,35 @@ describe("ask_user", () => {
     const other = await t.start("other");
     expect((await t.call(other, "ask_user", ask)).itemId).not.toBe(itemId);
     expect((await t.call(other, "ask_user", { ...ask, itemId })).error).toMatch(/Only the thread that asked/);
+  });
+
+  it.each([false, true])("applies the open question limit to optional Codex questions (assistant %s)", async assistant => {
+    const t = await setup();
+    await t.backend.updateSettings({ providers: ["codex"] });
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", provider: "codex" });
+    await waitFor(() => t.statusOf(id) === "idle", "Codex thread");
+    if (assistant) t.store["db"].prepare("UPDATE threads SET assistant = 1 WHERE id = ?").run(id);
+    const max = assistant ? MAX_ASKED_ASSISTANT : MAX_ASKED;
+    const { itemId } = await t.call(id, "ask_user", ask);
+    const route = (...titles: string[]) => t.backend.dashboardAgents.routeOptional(id, { type: "text", text: "",
+      optionalQuestions: titles.map(title => ({ title, options: ["Hide it", "Keep it"] })) });
+    route(...Array.from({ length: max - 1 }, (_, i) => `Number ${i}?`));
+    const blocks = [route(ask.question, "One more?")].flat();
+    expect(blocks).toMatchObject([
+      { dashboardQuestionId: itemId }, { text: expect.stringContaining("too many") }, { optionalQuestions: [{ title: "One more?" }] },
+    ]);
+    expect(replyText({ kind: "reply", blocks }, "\n\n")).toContain("One more?\n- Hide it\n- Keep it");
+    expect(t.store.dashboard.open({ threadId: id })).toHaveLength(max);
+    t.backend.dashboard.hold(holdTarget.item(itemId), true);
+    expect(t.backend.dashboardAgents.routeOptional(id, { type: "text", text: "", optionalQuestions: [
+      { title: "Which?", options: ["Use blue", "Use  blue"] }, { title: "Use 0ac124b?" },
+    ] })).toMatchObject([{ text: expect.stringContaining("look the same") }, { text: expect.stringContaining("Which?") },
+      { text: expect.stringContaining("identifier") }]);
+    const long = "One more? " + "Longer native context. ".repeat(10).trim();
+    expect(route("token=abcdef123456", long)).toMatchObject([
+      { text: expect.stringContaining("private"), optionalQuestions: [{ title: "token=abcdef123456" }] }, { dashboardQuestionId: expect.any(String) },
+    ]);
+    expect(t.store.dashboard.open({ threadId: id })).toHaveLength(max + 1);
   });
 
   it("limits what's open per kind, more for an assistant, without counting what's on hold", async () => {

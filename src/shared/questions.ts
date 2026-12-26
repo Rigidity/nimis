@@ -1,3 +1,10 @@
+import type { ReplyBlock } from "./types";
+
+/** Codex also sends the questions as a plain list. Hide only that exact copy when showing cards. */
+export function questionList(questions: NonNullable<Extract<ReplyBlock, { type: "text" }>["optionalQuestions"]>): string {
+  return questions.map(({ title, options }) => [title, ...(options ?? []).map(label => "- " + label)].join("\n")).join("\n\n");
+}
+
 /**
  * Claude Code's AskUserQuestion tool: Claude asks the user one to four multiple-choice questions.
  * The call goes through canUseTool like any other, in every permission mode; nimis answers it by

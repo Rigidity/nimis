@@ -16,7 +16,7 @@ import {
   toolResultImages,
 } from "@shared/types";
 import { type ProviderId, providerLabel } from "@shared/providers";
-import { isPutOff } from "@shared/questions";
+import { isPutOff, questionList } from "@shared/questions";
 import { resultItemId } from "@shared/dashboard";
 import { isAgentTool, toolLabel, toolSummary } from "@shared/tools";
 import { sameDay } from "./time";
@@ -53,7 +53,7 @@ export type Item = { at?: number } & (
   /** `attachments` are what the user attached to it. `sentAt`: when it was first sent, for one delivered later from the queue. */
   | ({ kind: "user"; key: string; text: string; sentAt?: number; watchUpdates?: import("@shared/watchUpdate").WatchDisplay[]; attachments?: MessageAttachment[] } & Omit<InputOrigin, "text">)
   | { kind: "reasoning"; key: string; text: string }
-  | { kind: "assistant-text"; key: string; text: string; phase?: string; optionalQuestions?: Extract<ReplyBlock, { type: "text" }>["optionalQuestions"] }
+  | { kind: "assistant-text"; key: string; text: string; phase?: string; questionContext?: true; dashboardQuestionId?: string; optionalQuestions?: Extract<ReplyBlock, { type: "text" }>["optionalQuestions"] }
   | { kind: "tools"; key: string; tools: ToolItem[] }
   /** Events may be missing here (see Gaps). */
   | { kind: "gap"; key: string }
@@ -375,12 +375,18 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         const agent = parent ? agentFor(parent, seq, at) : null;
         if (agent && !agent.ended) agent.lastAt = at;
         const scope = agent ? agent.items : items;
+        const hasQuestions = event.blocks.some(b => b.type === "text" && b.optionalQuestions?.length);
         event.blocks.forEach((block, i) => {
           if (block.type === "reasoning" && block.text.trim()) {
             scope.push({ kind: "reasoning", key: `${key}.${i}`, text: block.text });
           } else if (block.type === "text" && (block.text.trim() || block.optionalQuestions?.length)) {
             if (agent?.codex && !event.phase) agent.report = block.text;
-            scope.push({ kind: "assistant-text", key: `${key}.${i}`, text: block.text, ...(event.phase && { phase: event.phase }), ...(block.optionalQuestions && { optionalQuestions: block.optionalQuestions }) });
+            const { dashboardQuestionId } = block;
+            const questionContext = hasQuestions && !block.optionalQuestions;
+            const optionalQuestions = dashboardQuestionId ? undefined : block.optionalQuestions;
+            const text = optionalQuestions && block.text.trim() === questionList(optionalQuestions) ? "" : block.text;
+            scope.push({ kind: "assistant-text", key: `${key}.${i}`, text, ...(event.phase && { phase: event.phase }),
+              ...(questionContext && { questionContext: true }), ...(dashboardQuestionId && { dashboardQuestionId }), ...(optionalQuestions && { optionalQuestions }) });
           } else if (block.type === "tool") {
             const id = block.id;
             const tool: ToolItem = { at, key: `${key}.${i}`, id, name: block.name, input: block.input, denied: denied.has(id) };
@@ -742,7 +748,7 @@ export type Activity = { kind: "activity"; key: string; at?: number; entries: En
 type Row = Exclude<Item, { kind: "tools" }> | Activity;
 
 function isProgress(item: Progress, live: boolean, beforeCall: boolean): boolean {
-  return item.kind === "reasoning" || (!item.optionalQuestions?.length && !hasQuestion(item.text) &&
+  return item.kind === "reasoning" || (!item.questionContext && !item.dashboardQuestionId && !item.optionalQuestions?.length && !hasQuestion(item.text) &&
     item.phase !== "final_answer" && (live || beforeCall || item.phase === "commentary" || item.phase === "partial_answer"));
 }
 

@@ -533,7 +533,7 @@ it("shows a thread's cards under the call that asked, or at the end when that is
   const noop = () => {};
   const chat = (items: ReturnType<typeof card>[]) => renderToStaticMarkup(createElement(Timeline, {
     threadId: "t", title: "Work", agent: "Claude", loaded: true, running: false, settingUp: false, compacting: false, readAloud: false, collapseToolCalls: "routine",
-    events: events.map((event, i) => ({ threadId: "t", seq: i + 1, at: 1, event })), approvals: [], forks: [], forkSeqs: new Set<number>(), loadOutput: async () => {},
+    events: events.map((event, i) => ({ threadId: "t", seq: i + 1, at: 1, event })), approvals: [], forks: [], forkSeqs: new Set([events.length]), loadOutput: async () => {},
     onFork: noop, onOpenLocal: noop, onOpenThread: noop, onError: noop, openAgent: null, onOpenAgent: noop, agentPanel: null, onReply: noop, asked: { items, actions: actions() },
   }));
   const under = chat([card()]);
@@ -545,6 +545,13 @@ it("shows a thread's cards under the call that asked, or at the end when that is
   // One that's over has nothing to do at the end of the chat, but one that wasn't sent does.
   expect(chat([{ ...answered(), ...elsewhere }])).not.toContain("Hide it?");
   expect(chat([{ ...answered({ delivery: "unsent" }), ...elsewhere }])).toContain("Not sent.");
+  events.push({ kind: "reply", blocks: [{ type: "text", text: "Some context." },
+    { type: "text", text: "Hide it?", dashboardQuestionId: "q", optionalQuestions: [{ title: "Hide it?" }] }] });
+  expect(chat([card()])).toContain("Some context.");
+  expect(chat([card()])).toMatch(/Asked on the dashboard.*Fork from here/);
+  expect(chat([])).toContain("Hide it?");
+  expect(chat([card()]).match(/Hide it\?/g)).toHaveLength(1);
+  expect(chat([card({ revision: 2, body: { ...saved.body, question: "Keep it?" } })])).toContain("Hide it?");
 });
 
 function timeline(events: ThreadEvent[]): string {
@@ -555,6 +562,19 @@ function timeline(events: ThreadEvent[]): string {
     onFork: noop, onOpenLocal: noop, onOpenThread: noop, onError: noop, openAgent: null, onOpenAgent: noop, agentPanel: null, onReply: noop,
   }));
 }
+
+it("shows choices once in local read-only chats", () => {
+  const html = timeline([{ kind: "reply", blocks: [{ type: "text", text: "Which?\n- Blue\n- Green\n\nWhy?", optionalQuestions: [{ title: "Which?", options: ["Blue", "Green"] }, { title: "Why?" }] }] }]);
+  expect(html.match(/Which\?/g)).toHaveLength(1);
+  expect(html.match(/data-quotable/g)).toHaveLength(1);
+  // ScrollToMessage draws a ring on this child, so it needs a box of its own.
+  expect(html).not.toMatch(/class="[^"]*\bcontents\b[^"]*" data-quotable/);
+  expect(html).toMatch(/data-quotable="true".*Which\?.*Why\?/);
+  expect(html).toContain("<li>Blue</li><li>Green</li>");
+  const rejected = timeline([{ kind: "reply", blocks: [{ type: "text", text: "This question stayed in chat.", dashboardQuestionId: null, optionalQuestions: [{ title: "Which?" }] }] }]);
+  expect(rejected.match(/data-quotable/g)).toHaveLength(1);
+  expect(rejected).toMatch(/data-quotable="true".*This question stayed in chat\..*Which\?/);
+});
 
 it("still marks a call that the sleep mode older versions had allowed, and says so", () => {
   expect(timeline([

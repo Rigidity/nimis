@@ -3035,6 +3035,11 @@ export class Store {
     return { threadId, seq, at, event };
   }
 
+  /** A Codex completion can repeat after resume, even after its question was withdrawn or reworded. */
+  hasReply(threadId: string, id: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM events WHERE thread_id = ? AND json_extract(json, '$.id') = ? AND json_extract(json, '$.kind') = 'reply' LIMIT 1").get(threadId, id);
+  }
+
   /** The seq of the thread's latest event, 0 with none. */
   lastEventSequence(threadId: string): number {
     return Number(this.db.prepare("SELECT MAX(seq) AS seq FROM events WHERE thread_id = ?").get(threadId)?.seq ?? 0);

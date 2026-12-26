@@ -47,9 +47,20 @@ it("keeps optional replies actionable after reload without turning prose into qu
   const text = "Which?\n- A\n- B";
   const events = stored({ kind: "reply", blocks: [{ type: "text", text }, { type: "text", text: "", optionalQuestions }] });
   expect(buildItems(JSON.parse(JSON.stringify(events)))).toEqual([
-    { at: 0, kind: "assistant-text", key: "1.0", text },
+    { at: 0, kind: "assistant-text", key: "1.0", text, questionContext: true },
     { at: 0, kind: "assistant-text", key: "1.1", text: "", optionalQuestions },
   ]);
+});
+
+it.each(["local", "linked", "rejected"])("keeps a question and its context out of progress in %s chats", view => {
+  const items = buildItems(stored({ kind: "reply", phase: "commentary", blocks: [
+    { type: "text", text: "For the front door." },
+    ...(view === "rejected" ? [{ type: "text" as const, text: "This thread has too many open questions." }] : []),
+    { type: "text", text: "Pick a color\n- Blue\n- Green", optionalQuestions: [{ title: "Pick a color", options: ["Blue", "Green"] }],
+      ...(view === "local" && { dashboardQuestionId: "q" }) },
+  ] }));
+  expect(progressStatus(items, -1, new Set())).toBeUndefined();
+  expect(timelineRows(items, 0, -1, "hide", new Set()).map(row => row.kind)).toEqual(Array(view === "rejected" ? 3 : 2).fill("assistant-text"));
 });
 
 it("keeps questions visible with nonbreaking spacing, emphasis or follow-up instructions", () => {

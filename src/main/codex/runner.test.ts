@@ -887,7 +887,10 @@ describe("CodexRunner", () => {
       // It comes last, so it can't tell Codex to ask natively for everything.
       expect(developerInstructions.endsWith(inputInstructions(questions))).toBe(true);
       if (questions === "ask") expect(developerInstructions).toContain("For required input call nimis_input.ask");
-      else expect(developerInstructions).not.toContain("For required input");
+      else {
+        expect(developerInstructions).not.toContain("For required input");
+        expect(developerInstructions).toContain("use ask_user for every question, including optional ones");
+      }
       tools.push(dynamicTools);
       await runner.stop();
     }
