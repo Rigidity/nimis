@@ -163,7 +163,7 @@ Settling the thread puts away its unanswered questions, and **Bring back** on th
 
 An agent can also go ahead with a choice it made for now. Its card says what changing it costs, and when that gets harder. Picking the same choice keeps it, which starts no turn unless you add a note or changing it is about to get harder. Picking something else tells the thread to redo that part, and the card says **Being changed** until the agent says it's done. If the thread finishes without saying so, the card warns you, and **Put away** closes it.
 
-You can change an answer later with **Change**. If the agent rewords a question after you've read it, nothing is sent until you select **I've read it** or pick one of the new choices. If you answer on two devices, the first answer counts and the other device shows it. What you've typed stays on that device until it's sent.
+You can change an answer later with **Change**. If the agent rewords a question after you've read it, nothing is sent until you select **I've read it** or pick one of the new choices. If you answer on two devices, the first answer counts. The dashboard on the computer running the thread shows the answer. A shared question closes on the other computer, and any unfinished draft there stays unsent.
 
 If the thread's queue is paused, the card says the answer will be sent when you resume. When an answer can't be sent, the card says why and offers **Send** or **Start a thread for this**. **Put away** gives up on it instead. If the agent closed a question because you answered it in the chat, the card quotes you, and **Undo** opens it again.
 
@@ -171,7 +171,7 @@ A question that stops the thread looks the same, and takes a choice, your own wo
 
 [Asking on your dashboard](agent-tools.md#asking-on-your-dashboard) says how agents use this.
 
-This works for threads on the computer you're using, or the one your phone is paired with. Threads on [linked computers](linked-devices.md) don't show these cards. Use that computer for them.
+The cards in chat appear on the computer running the thread and its paired phones. If you started the thread from a [linked computer](linked-devices.md), look under **Questions from** on that computer’s [dashboard](dashboard.md#linked-computers) for shared questions.
 
 ## Tasks without a project
 
