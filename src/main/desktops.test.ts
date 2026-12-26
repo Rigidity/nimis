@@ -885,15 +885,24 @@ it("a paired user can pause the queue while the turn runs, whatever has moved on
 
 it("a paired user can pause and resume the queue while nothing can be sent yet", async () => {
   const { x, y, a } = await setup(true);
+  // A fast worktree can otherwise finish before the first round trip.
+  const gate = join(a.dir, "ready");
+  a.backend.updateProject(a.project.id, { setupScript: `while [ ! -f "${gate}" ]; do sleep 0.05; done` });
   const { id } = await a.backend.createThread({ projectId: a.project.id, prompt: "first", workspace: "worktree" });
-  const { call, read } = await share(x, y, "control");
-  const { delivery, revision } = await read(id);
-  expect(delivery).toBeNull();
-  expect((await call({ kind: "pause", id, revision, operation: randomUUID() })).queue).toMatchObject({ paused: USER_PAUSE });
-  const paused = await read(id);
-  expect(paused.delivery).toBeNull();
-  await call({ kind: "resume", id, revision: paused.revision, operation: randomUUID() });
-  expect(a.backend.getQueue(id).paused).toBeNull();
+  try {
+    await waitFor(() => a.statusOf(id) === "setting-up", "worktree setup");
+    const { call, read } = await share(x, y, "control");
+    const { delivery, revision } = await read(id);
+    expect(delivery).toBeNull();
+    expect((await call({ kind: "pause", id, revision, operation: randomUUID() })).queue).toMatchObject({ paused: USER_PAUSE });
+    const paused = await read(id);
+    expect(paused.delivery).toBeNull();
+    await call({ kind: "resume", id, revision: paused.revision, operation: randomUUID() });
+    expect(a.backend.getQueue(id).paused).toBeNull();
+  } finally {
+    writeFileSync(gate, "");
+  }
+  await waitFor(() => a.statusOf(id) === "running", "first turn after setup");
 });
 
 it("a paired user's stop pauses conflict resolution, and only their next work resumes it", async () => {
