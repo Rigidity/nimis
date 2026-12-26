@@ -124,6 +124,17 @@ export function newDraft(projectId: string, settings: Settings, now = Date.now()
   };
 }
 
+/** A kept form from a version with briefings (see writeForm). One that was one started a new thread, whatever thread was picked before that. */
+export function withoutBriefing(kept: string): string {
+  try {
+    const form = JSON.parse(kept);
+    const { briefing, ...fields } = form.fields;
+    return briefing === true ? JSON.stringify({ ...form, fields: { ...fields, target: NEW_THREAD } }) : kept;
+  } catch {
+    return kept;
+  }
+}
+
 /** The form for editing a schedule. */
 export function draftFrom(s: Schedule, now = Date.now()): ScheduleDraft {
   const base = {
