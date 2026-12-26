@@ -9428,9 +9428,13 @@ export class Backend {
     if (!prompt) return;
     const { worker, receipt, text, leads, available, key, head } = prompt;
     const threadId = worker.id;
-    // A CI report already waiting for this coordinator will carry the prompt.
-    if (leads.some(t => this.store.listQueue(t.id).some(m => this.watchDelivery.note(m.id)?.reports?.some(r =>
-      r.update?.id === threadId && r.status?.kind === "pr-ci" && r.status.ref === observed.ref && r.status.head === head)))) return;
+    // A report may still be batched or held during wake-up, before
+    // releaseNews sends it or puts it in the coordinator’s queue.
+    const matches = (r: WatchItem) => r.status?.kind === "pr-ci" && r.status.ref === observed.ref && r.status.head === head;
+    if (this.watchDelivery.gathers(threadId, matches) ||
+        this.watchDelivery.held.some(r => r.worker === threadId && matches(r) && leads.some(t => t.id === r.watcher)) ||
+        leads.some(t => this.store.listQueue(t.id).some(m => this.watchDelivery.note(m.id)?.reports?.some(r =>
+          r.update?.id === threadId && matches(r))))) return;
     // Prefer a running coordinator, then an already running worker. When both
     // are idle a single notice to the lead avoids a worker turn plus a report.
     const budget = this.store.getValue("readyBudget:" + threadId + ":" + key);

@@ -256,8 +256,11 @@ it("resolves split stacks on both computers and blocks the top after dismissing 
   await expect(x.ui({ op: "dismissReady", trustId: trustId!, device: device!, dismiss: readyPrs![0].dismiss! })).rejects.toThrow();
 });
 
-it("respects an earlier prompt when the second owner arrives later", async () => {
-  const { a, b, x, y, hold } = await setup();
+it.each(["view", "control"] as const)("respects an earlier prompt when the second owner arrives later with %s access", async access => {
+  const pair = access === "control" ? await setup() : await unpaired(false);
+  const { a, b, hold } = pair;
+  const { x, y } = access === "control" ? pair : await legacyPair(a, b);
+  if (access === "view") for (const host of [x, y]) await host.ui({ op: "sharing", access, trustId: host.state().trustId! });
   hold.a = false;
   const [left, right] = await Promise.all([worker(a), worker(b)]);
   const [first, second, earlier, later] = left.id > right.id ? [a, b, left, right] as const : [b, a, right, left] as const;
@@ -274,7 +277,7 @@ it("respects an earlier prompt when the second owner arrives later", async () =>
   expect(second.backend.getEvents(later.id).filter(e => e.event.kind === "user")).toHaveLength(1);
 });
 
-it.each(["user", "agent"] as const)("elects one coordinator for %s links before the next directory poll", async source => {
+it.each([["user", "first"], ["agent", "first"], ["user", "second"]] as const)("elects one coordinator for %s links and %s head before the next directory poll", async (source, head) => {
   const { a, b, x, y, hold } = await setup();
   hold.a = false;
   const workers = await Promise.all([a, b].map(async t => {
@@ -294,11 +297,11 @@ it.each(["user", "agent"] as const)("elects one coordinator for %s links before 
   }));
   await Promise.all([x.poll(), y.poll()]);
   await Promise.all([a, b].map(async t => {
-    t.github.setStatus("acme/app", 12, { checks: "passing", running: 0 });
+    t.github.setStatus("acme/app", 12, { head, checks: "passing", running: 0 });
     await t.backend.refreshLinks();
   }));
   await waitFor(() => [a, b].every((t, i) => t.backend.getEvents(workers[i].lead).filter(e => e.event.kind === "user").length > 1), "both CI reports");
-  const receipts = [a, b].flatMap(t => t.store.getValue<string>("readyReminder:" + ref + ":first") ?? []);
+  const receipts = [a, b].flatMap(t => t.store.getValue<string>("readyReminder:" + ref + ":" + head) ?? []);
   expect(receipts).toEqual([workers.map(w => w.id).sort()[0]]);
 });
 
@@ -353,11 +356,11 @@ it("respects a decision on a view-only peer without exposing it through the agen
   expect(a.store.getValue("readyReminder:" + ref + ":first")).toBeFalsy();
 });
 
-it("keeps a one-way peer’s earlier reminder through disconnection", async () => {
+it.each(["view", "control"] as const)("keeps a one-way %s peer’s earlier reminder through disconnection", async access => {
   const { a, b, hold } = await unpaired(false);
   hold.a = false;
   const { x, y } = await legacyPair(a, b);
-  await y.ui({ op: "sharing", access: "control", trustId: y.state().trustId! });
+  await y.ui({ op: "sharing", access, trustId: y.state().trustId! });
   const [left, right] = await Promise.all([worker(a), worker(b)]);
   a.store.dashboard.close(left.item.id, "withdrawn", Date.now());
   b.store.dashboard.close(right.item.id, "withdrawn", Date.now());
@@ -385,4 +388,19 @@ it.each(["merged", "closed"] as const)("keeps the superseded note hidden when on
   expect(viewer.state().readyElsewhere).toEqual([ref]);
   expect(viewer.state().readyPrs).toEqual([]);
   expect(home.state().readyPrs).toEqual([]);
+});
+
+it("defers to a one-way host even when the viewer’s implementing thread ranks first", async () => {
+  const { a, b, hold } = await unpaired(false);
+  hold.a = false;
+  const { x, y } = await legacyPair(a, b);
+  const [left, right] = await Promise.all([worker(a), worker(b)]);
+  const [viewer, host, owner, mark] = left.id < right.id ? [x, y, b, right] as const : [y, x, a, left] as const;
+  await host.ui({ op: "sharing", access: "control", trustId: host.state().trustId! });
+  await viewer.poll();
+  expect(viewer.state().readyPrs).toMatchObject([{ threadId: mark.id }]);
+  owner.backend.dashboard.dismiss(mark.item.id);
+  await viewer.poll();
+  expect(viewer.state().readyPrs).toEqual([]);
+  expect(viewer.state().readyElsewhere).toEqual([ref]);
 });

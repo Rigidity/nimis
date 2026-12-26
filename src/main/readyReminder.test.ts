@@ -268,3 +268,21 @@ it("waits while the worker is still reviewing its only open PR", async () => {
   expect(sent).toHaveBeenCalledTimes(1);
   expect(t.reminders()).toHaveLength(0);
 });
+
+it("reuses the held CI report when a worker wakes after the reminder delay", async () => {
+  const t = await fixture();
+  const lead = await t.start("lead", "local");
+  const sent = vi.spyOn(t.runners.at(-1)!, "send");
+  t.backend.watchThread(lead, t.worker, ["pr-ci"]);
+  t.backend.snoozeThread(t.worker, 60);
+  t.pass();
+  await t.refresh();
+  await t.refresh();
+  expect(t.backend["watchDelivery"].held.some(r => r.worker === t.worker && r.status?.kind === "pr-ci")).toBe(true);
+  t.backend.unsnoozeThread(t.worker);
+  await waitFor(() => sent.mock.calls.length > 0 && t.statusOf(lead) === "idle", "held CI delivery");
+  await t.refresh();
+  expect(sent).toHaveBeenCalledTimes(1);
+  expect(sent.mock.calls[0][0].preferences).toContain("No readiness decision");
+  expect(t.reminders()).toEqual([]);
+});

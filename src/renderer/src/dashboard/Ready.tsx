@@ -31,7 +31,7 @@ export function Ready({ items, paired, linked = [], onThread, outcomes, threads,
   if (!items.length && !outcomes.length && !linked.length) return null;
   const { listed, groups } = arrange(items, nameOf);
   const show = (item: ReadyItem) => (
-    <ReadyRow key={item.id} item={item} project={(paired && item.kind === "pr" ? "This computer · " : "") + nameOf(item.thread.projectId)} open={reading === item.id} onToggle={() => setReading(reading === item.id ? null : item.id)} context={context} />
+    <ReadyRow paired={paired} key={item.id} item={item} project={(paired && item.kind === "pr" ? "This computer · " : "") + nameOf(item.thread.projectId)} open={reading === item.id} onToggle={() => setReading(reading === item.id ? null : item.id)} context={context} />
   );
   return (
     <Section title="Ready to look at" count={items.length + outcomes.length + linked.length}>
@@ -63,7 +63,7 @@ export function prDetail({ link, holdsUp, basedOn }: Extract<ReadyItem, { kind: 
   ].filter(Boolean).join(" · ");
 }
 
-function ReadyRow({ item, project, open, onToggle, context }: { item: ReadyItem; project: string; open: boolean; onToggle: () => void; context: ReportContext }) {
+function ReadyRow({ item, project, open, onToggle, context, paired }: { paired?: boolean; item: ReadyItem; project: string; open: boolean; onToggle: () => void; context: ReportContext }) {
   const { thread } = item;
   if (item.kind === "report") {
     return (
@@ -95,7 +95,7 @@ function ReadyRow({ item, project, open, onToggle, context }: { item: ReadyItem;
             {basedOn ? `Review now · Merge after ${shortRef(basedOn, repo)}` : "First in this stack"}
           </span>
         )}
-        {`${project} ${ref} · ${prDetail(item)}`}
+        {`${project} ${ref} · ${prDetail(item)}${paired && holdsUp ? " on this computer" : ""}`}
       </>}
       note={!open && noteLine(note)}
       open={open}

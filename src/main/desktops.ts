@@ -1303,7 +1303,10 @@ export class Desktops {
               return [row];
             });
             const owners = ready?.owners;
-            const confirmed = ready && host.control ? directory.threads.flatMap(t => t.links.filter(l => this.backend.confirmedOwner(l)).map(l => l.id)) : undefined;
+            // Only IDs already present in this viewer’s directory. Both kinds
+            // of link need to suppress duplicate turns. Neither field goes
+            // to a renderer, paired phone or agent.
+            const confirmed = ready ? directory.threads.flatMap(t => t.links.filter(l => this.backend.confirmedOwner(l)).map(l => l.id)) : undefined;
             const prompted = confirmed && directory.threads.flatMap(t => t.links.flatMap(l =>
               l.kind === "github-pr" && l.role === "implementing" && l.pr?.head &&
               this.store.getValue("readyReminder:" + prIdentity(l.ref) + ":" + l.pr.head) === t.id ? [l.id] : []));
@@ -1924,7 +1927,8 @@ export class Desktops {
       for (const [key, id] of owners) {
         const worker = threads.find(t => t.id === id);
         if (!worker?.links.some(l => l.role === "implementing" && l.kind === "github-pr" && prIdentity(l.ref) === key)) continue;
-        const rank = readyRank(worker);
+        // A one-way host cannot defer to us, so follow its decision.
+        const rank = (peer && !peer.host ? "0" : "1") + readyRank(worker);
         if (rank >= (ranks.get(key) ?? "2")) continue;
         ranks.set(key, rank);
         homes.set(key, peer);
@@ -1987,7 +1991,7 @@ export class Desktops {
   }
 
   /** Apply the same preference to two visible workers before either has a
-   * decision. Only controller links send confirmed link IDs. */
+   * decision, including while a newly pushed head reaches both computers. */
   otherReadyWorker(worker: Thread, key: string, head: string) {
     if (this.backend.desktopView.hidden(worker.id)) return false;
     const local = worker.links.find(l => prIdentity(l.ref) === key);
@@ -1998,12 +2002,11 @@ export class Desktops {
       if (!p.online || !p.directory || !p.readyPrs) continue;
       for (const t of p.directory!.threads) {
         const link = t.links.find(l => l.kind === "github-pr" && l.role === "implementing" && prIdentity(l.ref) === key);
-        if (!link || link.state !== "open" || link.pr?.head !== head) continue;
-        if (p.prompted?.includes(link.id)) return true;
-        // View-only connections already see the implementing links. They
-        // can avoid duplicate spend without receiving any agent metadata.
-        const eligible = p.confirmed ? p.confirmed.includes(link.id) : true;
-        if (eligible && t.settledAt === null && t.snoozedUntil === null && t.permissionMode !== "plan" &&
+        if (!link || link.state !== "open") continue;
+        if (link.pr?.head === head && p.prompted?.includes(link.id)) return true;
+        // Elect by PR, not the last observed head. CI reports can reach
+        // both coordinators before either directory has the new head.
+        if (p.confirmed?.includes(link.id) && t.settledAt === null && t.snoozedUntil === null && t.permissionMode !== "plan" &&
             (!p.host || readyRank(t) < readyRank(worker))) return true;
       }
     }
