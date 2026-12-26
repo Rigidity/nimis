@@ -421,14 +421,20 @@ function stackCreatedPrs(result: string, args: string[]): FoundLink[] {
   const state = args.includes("--open") ? "open" : args.includes("--auto") ? "draft" : undefined;
   const receipt = /^[ \t]*✓ Created PR #([1-9]\d*) \(https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/\1\) for \S+[ \t]*$/gm;
   return Array.from(stripVTControlCharacters(result).matchAll(receipt), ([, number, repo]) => ({
-    ...githubLink(repo, "github-pr", number), role: "implementing", upgrades: true, created: true, state,
+    ...githubLink(repo, "github-pr", number), role: "implementing", upgrades: true, state,
   }));
 }
 
 function ghCommandLinks(command: string, result: string, ctx: LinkContext): FoundLink[] {
   const links: FoundLink[] = [];
   const submissions: string[][] = [];
-  const commands = shellCommands(command);
+  // Link detection also considers nested and conditional commands. Only
+  // the last outer command in a simple success chain can prove creation.
+  const commands: string[][] = [];
+  const chain: CreationChain = {};
+  scanCommands(command, 0, false, commands, chain);
+  const final = chain.ambiguous ? undefined : chain.last;
+  let submitted = false;
   for (const words of commands) {
     // gh must be the command itself (after any VAR=value assignments), not an argument to echo, say.
     const at = words.findIndex((w) => !/^\w+=/.test(w));
@@ -436,7 +442,10 @@ function ghCommandLinks(command: string, result: string, ctx: LinkContext): Foun
     const [group, sub] = [words[at + 1], words[at + 2]];
     if (group === "stack" && sub === "submit") {
       const args = words.slice(at + 3);
-      if (!args.includes("--help") && !args.includes("-h")) submissions.push(args);
+      if (!args.includes("--help") && !args.includes("-h")) {
+        submissions.push(args);
+        if (words === final && !args.includes("--dry-run")) submitted = true;
+      }
       continue;
     }
     if (group !== "pr" && group !== "issue") continue;
@@ -448,7 +457,7 @@ function ghCommandLinks(command: string, result: string, ctx: LinkContext): Foun
       const args = words.slice(at + 3);
       // A URL elsewhere in the output can be another command's. Require
       // the final create command's own receipt before scheduling a turn.
-      const created = words === commands.at(-1) && !hasFlag(args, "-h", "--help", "--dry-run")
+      const created = words === final && !hasFlag(args, "-h", "--help", "--dry-run", "-w", "--web")
         && stripVTControlCharacters(result).trim().split(/\r?\n/).at(-1) === pr?.url;
       if (pr) links.push({ ...pr, created, state: hasFlag(args, "-d", "--draft") ? "draft" : "open" });
       continue;
@@ -493,6 +502,7 @@ function ghCommandLinks(command: string, result: string, ctx: LinkContext): Foun
   if (submissions.length) {
     // With multiple submissions we cannot attribute individual creation lines to flags.
     const created = stackCreatedPrs(result, submissions.length === 1 ? submissions[0] : []);
+    if (submitted) for (const row of created) row.created = true;
     return [...created, ...links];
   }
   return links;
@@ -527,11 +537,13 @@ export function shellCommands(line: string): string[][] {
   return commands;
 }
 
+interface CreationChain { last?: string[]; ambiguous?: boolean }
+
 /**
  * Adds the commands in `line` from `from` to `commands`, up to the end or, when `nested`, the `)`
  * that closes the `$(` before `from`. Returns the index after where it stopped.
  */
-function scanCommands(line: string, from: number, nested: boolean, commands: string[][]): number {
+function scanCommands(line: string, from: number, nested: boolean, commands: string[][], chain?: CreationChain): number {
   let words: string[] = [];
   let word: string | null = null;
   /** Heredocs started on the current line, whose bodies begin after its newline, in order. */
@@ -547,12 +559,24 @@ function scanCommands(line: string, from: number, nested: boolean, commands: str
   };
   const endCommand = () => {
     endWord();
-    if (words.length) commands.push(words);
+    if (words.length) {
+      commands.push(words);
+      if (chain) {
+        // A prior read, early exit or control-flow construct can make
+        // successful command output ambiguous. Allow routine setup only.
+        const prior = chain.last;
+        if (prior && prior[0] !== "cd" && !(prior[0] === "git" && prior[1] === "push")) chain.ambiguous = true;
+        chain.last = words;
+      }
+    }
     commands.push(...inner.splice(0));
     words = [];
   };
   for (let i = from; i < line.length; i++) {
     const c = line[i];
+    // Ignore quoted text, comments and heredocs as below. A pipeline,
+    // fallback, subshell or background job can print a different URL.
+    if (chain && (";|()`".includes(c) || (c === "&" && line[i - 1] !== "&" && line[i + 1] !== "&"))) chain.ambiguous = true;
     if (c === "'") {
       const end = line.indexOf("'", i + 1);
       word = (word ?? "") + line.slice(i + 1, end < 0 ? line.length : end);

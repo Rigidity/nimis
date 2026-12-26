@@ -1,4 +1,4 @@
-import { isQuestion, notesByPr } from "@shared/dashboard";
+import { type DashboardItem, isQuestion, notesByPr } from "@shared/dashboard";
 import type { Description, ReplyInput, ReviewTarget } from "@shared/dashboardReview";
 import { parseGitHubRef } from "@shared/links";
 import { DASHBOARD_AUTHOR, type MessageRef, oneLine, refTime } from "@shared/messageRefs";
@@ -26,7 +26,7 @@ export class DashboardReviews {
     return thread;
   }
 
-  private resolve({ threadId, ref, revision }: ReviewTarget, sending: boolean) {
+  private resolve({ threadId, ref, revision }: ReviewTarget, sending: boolean, owner?: string | null) {
     const { repo, number } = identity(ref);
     this.thread(threadId);
     const linked = implementations(this.store.pollThreads()).get(ref);
@@ -35,7 +35,6 @@ export class DashboardReviews {
     if (mergeRevision(link) !== revision || !link.pr || !["open", "draft"].includes(link.state ?? "")) throw stale();
     const workers = prWorkers(linked, id => this.store.coordinatorsOf(id)).map(w => w.thread.id);
     // The mark stays with its worker, even when they start coordinating another implementer.
-    const owner = sending && notesByPr(this.store.dashboard.open()).get(ref)?.threadId;
     if (sending && owner !== threadId && !workers.includes(threadId)) throw Error("Another thread works on this pull request now. Check the dashboard again.");
     return { repo, number, link, others: workers.filter(id => id !== threadId) };
   }
@@ -74,7 +73,8 @@ export class DashboardReviews {
     if (!Array.isArray(prs) || !prs.length || prs.length > 50 || prs[0].threadId !== threadId || new Set(prs.map(p => p.ref)).size !== prs.length) throw stale();
     if (!this.store.isHiddenFromComputers(threadId) && prs.some(p => this.store.isHiddenFromComputers(p.threadId)))
       throw Error("This stack has a pull request from a thread hidden from linked computers. Open their threads to reply.");
-    const lines = prs.map(pr => this.line(pr, threadId, prs));
+    const items = this.store.dashboard.open();
+    const lines = prs.map(pr => this.line(pr, threadId, prs, items));
     const open = "stack" in target && prs.find(p => p.ref === prIdentity(viewing ?? ""));
     // @prompt What a reply about a PR quotes
     const text = [
@@ -88,12 +88,11 @@ export class DashboardReviews {
   }
 
   /** A PR in a line, with what the user said on the dashboard that a merge has to wait for. */
-  private line(pr: ReviewTarget, to: string, prs: readonly ReviewTarget[]): string {
-    const { link, others } = this.resolve(pr, true);
+  private line(pr: ReviewTarget, to: string, prs: readonly ReviewTarget[], items: DashboardItem[]): string {
     const { ref, threadId } = pr;
-    const { head, target, below } = link.pr!;
-    const items = this.store.dashboard.open();
     const mark = notesByPr(items).get(ref);
+    const { link, others } = this.resolve(pr, true, mark?.threadId);
+    const { head, target, below } = link.pr!;
     // Another worker's positive mark cannot approve a replacement. Preserve
     // a co-implementer's veto without copying their private explanation.
     const note = mark?.threadId === threadId ? mark.body : undefined;

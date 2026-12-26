@@ -130,14 +130,16 @@ it("won't revive removed links or ask about reviews, drafts, failed or running c
   expect(t.reminders()).toEqual([]);
 });
 
-it.each(["create", "stack"])("recognizes a %s receipt outside a worktree", async mode => {
+it.each(["create", "body", "stack"])("recognizes a %s receipt outside a worktree", async mode => {
   let now = Date.now();
   const t = await ghProject({ now: () => now });
   const worker = await t.start(mode === "create" ? "openpr" : "stack", "local");
-  if (mode === "stack") {
+  if (mode !== "create") {
     t.github.put("acme/app", { kind: "github-pr", number: 7, title: "Lower layer", state: "open" });
-    const { links } = linksInToolCall({ name: "Bash", input: { command: "gh stack submit --open" } },
-      "✓ Created PR #7 (https://github.com/acme/app/pull/7) for feature/base", { repo: "acme/app", jiraSite: "" });
+    const command = mode === "stack" ? "gh stack submit --open" : 'gh pr create --body "$(cat body.md)"';
+    const url = "https://github.com/acme/app/pull/7";
+    const { links } = linksInToolCall({ name: "Bash", input: { command } },
+      mode === "stack" ? `✓ Created PR #7 (${url}) for feature/base` : url, { repo: "acme/app", jiraSite: "" });
     t.backend["threadLinks"].saveLinks(worker, links, "auto");
   }
   const { ref, number } = t.pr(worker);
@@ -163,6 +165,13 @@ it("waits for real ownership before a numbered lookup can trigger any work", asy
   };
   await twice();
   expect(t.link(worker, ref)).toMatchObject({ source: "auto", role: "implementing" });
+  expect(t.store.getValue("readyReminder:" + ref + ":first")).toBeFalsy();
+  expect(t.results(worker)).toHaveLength(1);
+  const { links } = linksInToolCall({ name: "Bash", input: {
+    command: "gh pr view 7 --json url --jq .url || gh pr create --fill",
+  } }, "https://github.com/acme/app/pull/7", { repo: "acme/app", jiraSite: "" });
+  t.backend["threadLinks"].saveLinks(worker, links, "auto");
+  await twice();
   expect(t.store.getValue("readyReminder:" + ref + ":first")).toBeFalsy();
   expect(t.results(worker)).toHaveLength(1);
   t.backend.setLinkRole(worker, t.link(worker, ref)!.id, "implementing");
