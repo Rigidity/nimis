@@ -36,6 +36,12 @@ jobs:
       - run: pnpm run build
       - name: Download Electron
         run: node node_modules/electron/install.js
+      # The Vitest jobs skip the test that builds inside Electron, as they don't download it. The whole file,
+      # since picking the test by name would pass without it once it's renamed.
+      - name: Run the relaunch tests with Electron
+        env:
+          NIMIS_TEST_ELECTRON: 1
+        run: pnpm test src/main/relaunch.test.ts
       # Ubuntu 24.04 restricts unprivileged user namespaces; set up as docs/linux.md says.
       - name: Allow Electron's sandbox
         run: |

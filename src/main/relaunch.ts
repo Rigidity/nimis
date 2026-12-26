@@ -1,7 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { realpathSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
-import { rm } from "node:fs/promises";
 import { isolatedTest } from "./testIsolation";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -334,6 +333,27 @@ export function lockRunFolder(root: string): () => void {
   }
 }
 
+/**
+ * Deletes a folder an earlier build left in a slot. With the system's rm: inside Electron, fs.promises.rm
+ * takes an .asar file, such as the one in Electron's package, for a folder and always fails, and rmSync
+ * would hold up the backend. Tries again for a moment, in case what's left of an install that was cut off
+ * is still writing there.
+ */
+async function clearFolder(dir: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await promisify(execFile)("rm", ["-rf", "--", dir]);
+      return;
+    } catch (err) {
+      if (attempt === 3) {
+        const reason = ((err as { stderr?: string }).stderr || String(err)).trim().split("\n")[0];
+        throw new Error(`Couldn't delete what an earlier build left in ${dir}. Another program may still be using it. Try again in a minute. If that fails too, delete that folder yourself, then try again.\n\n${reason}`);
+      }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+}
+
 async function buildUnlocked(o: BuildOptions): Promise<BuiltApp> {
   const run = o.run ?? loginShell;
   const step = (s: string) => o.onStep?.(s);
@@ -344,7 +364,7 @@ async function buildUnlocked(o: BuildOptions): Promise<BuiltApp> {
   if (!existsSync(join(dir, ".git"))) {
     // Nothing usable is there (a clone cut off partway, say); start it again.
     mkdirSync(o.root, { recursive: true });
-    rmSync(dir, { recursive: true, force: true });
+    await clearFolder(dir);
     mkdirSync(dir, { recursive: true });
     // Not a clone: one from a local checkout would bring that checkout's remote branches along.
     await git(dir, "init", "--quiet");
@@ -395,7 +415,7 @@ async function buildUnlocked(o: BuildOptions): Promise<BuiltApp> {
     // Forget the last install first, so one that fails partway is redone next time.
     rmSync(installed, { force: true });
     // pnpm would leave some of the packages npm installed, which would then be loaded instead of its own.
-    await rm(modules, { recursive: true, force: true });
+    await clearFolder(modules);
     await run(usesPnpm ? `${pm} install --frozen-lockfile` : "npm ci --no-audit --no-fund", dir, line);
     mkdirSync(modules, { recursive: true });
     writeFileSync(installed, hash);
