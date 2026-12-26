@@ -31,10 +31,12 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
 
   // The phone keeps the whole reply. Keep the state line visible on the G2.
   function draw(text: string) {
-    show(text);
     const [title, ...body] = text.split("\n");
     const detail = body.join(" ").replace(/\s+/g, " ").trim();
-    latest = title + "\n" + (detail.length > 85 ? detail.slice(0, 82) + "..." : detail);
+    latest = title + "\n" + (detail.length > 85 ? detail.slice(0, 82).replace(/[\uD800-\uDBFF]$/, "") + "..." : detail);
+    show(title === startPrompt && (drawing || latest !== delivered)
+      ? "Off  /  Updating G2 display\nIf this stalls, reconnect glasses and reopen plugin."
+      : text);
     void flush();
   }
 
@@ -47,6 +49,7 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
     if (drawing !== id) return;
     drawing = 0;
     delivered = ok ? content : "";
+    if (ok && latest === content && content.startsWith(startPrompt)) show(content.trimEnd());
     if (!ok && state === "Active") void off("Display failed");
     else if (latest !== content) void flush();
   }

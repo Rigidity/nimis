@@ -11,7 +11,7 @@ function tone(hz: number) {
   return pcm16(pcm);
 }
 
-async function setup() {
+async function setup(initialDisplay = Promise.resolve(true)) {
   vi.useFakeTimers();
   let event!: (e: unknown) => void, status!: (s: unknown) => void;
   let screen = "";
@@ -23,7 +23,7 @@ async function setup() {
     createStartUpPageContainer: () => 0,
     onEvenHubEvent(fn: typeof event) { event = fn; },
     onDeviceStatusChanged(fn: typeof status) { status = fn; },
-    textContainerUpgrade: vi.fn(async (_value: { content: string }) => true),
+    textContainerUpgrade: vi.fn(async (_value: { content: string }) => true).mockReturnValueOnce(initialDisplay),
     audioControl,
   };
   const close = await connect(bridge as never, ask, text => { screen = text; }, { setInterval, addEventListener() {} } as never);
@@ -50,6 +50,29 @@ async function setup() {
 }
 
 afterEach(() => vi.useRealTimers());
+
+it.each(["failed", "stalled"])("shows recovery while the first Off prompt is %s", async mode => {
+  const g = await setup(mode === "failed" ? Promise.resolve(false) : new Promise<boolean>(() => {}));
+  await g.tap();
+  expect(g.audioControl).not.toHaveBeenCalled();
+  expect(g.screen()).toContain("reconnect glasses");
+  await vi.advanceTimersByTimeAsync(5500);
+  expect(g.screen()).toContain("Tap to start");
+  expect(g.audioControl).not.toHaveBeenCalled();
+  await g.tap();
+  expect(g.screen()).toMatch(/^Waiting/);
+});
+
+it("keeps a full emoji on the phone and trims its split preview on the glasses", async () => {
+  const g = await setup();
+  await g.listen();
+  await g.speak(2600);
+  const reply = "a".repeat(81) + "🙂 End";
+  g.finish({ reply });
+  await g.settle();
+  expect(g.screen()).toContain(reply);
+  expect(g.display.mock.calls.at(-1)![0].content).toContain("a".repeat(81) + "...");
+});
 
 it("keeps training and waiting local, starts a new clip after wake, shows the reply and stops even during a request", async () => {
   const g = await setup();

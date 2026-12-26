@@ -930,6 +930,30 @@ describe("RemoteAccess", () => {
   });
 
   describe("Even Hub audio", () => {
+    it.each(["createHubToken", "revokeHubToken"])("checks pairing again before a pending %s changes credentials", async name => {
+      const env = await setup();
+      await env.enable();
+      const cookie = await paired(env);
+      const change = vi.fn(() => name === "createHubToken" ? env.remote.createHubToken() : env.remote.revokeHubToken());
+      Object.assign(env.calls, { [name]: change });
+      expect((await call(env, name, [], cookie)).status).toBe(200);
+      change.mockClear();
+      env.advance(65_000);
+      const lastSeen = env.remote.state().devices[0].lastSeenAt;
+      const req = request(env.base + "/api/call/" + name, { method: "POST", headers: { cookie, "content-type": "application/json" } });
+      const response = new Promise<IncomingMessage>((resolve, reject) => {
+        req.on("response", resolve).on("error", reject);
+      });
+      req.write("[");
+      await waitFor(() => env.remote.state().devices[0].lastSeenAt !== lastSeen, "paired request started");
+      env.remote.revoke(null);
+      req.end("]");
+      const res = await response;
+      res.resume();
+      expect(res.statusCode).toBeGreaterThanOrEqual(400);
+      expect(change).not.toHaveBeenCalled();
+    });
+
     function deferredText() {
       let resolve!: (value: string) => void;
       const promise = new Promise<string>(done => { resolve = done; });

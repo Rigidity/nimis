@@ -796,8 +796,16 @@ export class RemoteAccess {
       if (req.method !== "POST") return sendJson(res, 405, { error: "Use POST." });
       // A JSON body can't come from a plain form, and from another site's script it needs CORS, which isn't offered.
       if (!sameOrigin(req) || !req.headers["content-type"]?.startsWith("application/json")) return sendJson(res, 403, { error: "Refused." });
-      const fn = this.calls[call[1]];
-      if (!fn || !remoteCallAllowed(call[1])) return sendJson(res, 403, { error: "That can only be done on the computer running Nimis." });
+      const handler = this.calls[call[1]];
+      if (!handler || !remoteCallAllowed(call[1])) return sendJson(res, 403, { error: "That can only be done on the computer running Nimis." });
+      // serveCall awaits the body. A device signed out during that wait
+      // must not be able to issue a fresh credential or revoke its replacement.
+      const fn = call[1] === "createHubToken" || call[1] === "revokeHubToken"
+        ? () => {
+            if (!this.config().enabled || this.authenticate(req)?.id !== device.id) throw new Error("This device isn't paired with Nimis.");
+            return handler();
+          }
+        : handler;
       // Remote access's state says which device is asking, so its page can warn before cutting itself off.
       if (REMOTE_ACCESS_CALLS.has(call[1])) {
         // Applying a change closes every connection, this request's included, so a device's own change is
