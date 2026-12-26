@@ -824,7 +824,7 @@ export class FakeRunner implements AgentRunner {
           markready: ["mark_ready", { pr, changed: "Adds a line to the README.", tested: "The unit tests. Nothing in a browser.", lookClosely: "the new line's wording" }],
           notready: ["mark_ready", { pr, notReady: "the last test is still missing" }],
           suggest: ["suggest_work", { project: "demo", title: rest || "Speed up the first run", why: "it reads every file twice", prompt: "Read each file once on the first run, then measure it." }],
-          shareresult: ["share_outcome", { title: rest || "Export formats compared", text: "Use **CSV**. Every tool we tried reads it, and JSON files came out three times larger." }],
+          shareresult: ["share_outcome", { choices: ["Add CSV export", "Compare Excel support"], title: rest || "Export formats compared", text: "Use **CSV**. Every tool we tried reads it, and JSON files came out three times larger." }],
         };
         const [name, input] = calls[word.toLowerCase()];
         const id = `toolu_${randomUUID().slice(0, 8)}`;

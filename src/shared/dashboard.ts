@@ -89,6 +89,8 @@ export interface ReadyBody {
 /** Something an agent finished or found out, in Markdown, to be read here instead of in its thread. */
 export interface OutcomeBody {
   kind: "outcome";
+  /** The complete messages offered to the user. Absent on older results. */
+  choices?: string[];
   title: string;
   text: string;
 }

@@ -64,6 +64,7 @@ export function Row({ icon, title, detail, note, actions, open, onToggle, toggle
           <button type="button" aria-expanded={!!open} aria-controls={open ? panel : undefined} onClick={toggle}
             className="flex min-h-9 min-w-0 flex-1 flex-col justify-center gap-0.5 rounded-sm text-left">
             {text}
+            {toggleLabel && <span className="sr-only">{toggleLabel}</span>}
           </button>
         ) : <div className="flex min-h-9 min-w-0 flex-1 flex-col justify-center gap-0.5">{text}</div>}
         {(actions || toggleLabel) && (

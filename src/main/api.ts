@@ -201,6 +201,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     dismissDashboardItem: (id) => backend.dashboard.dismiss(id),
     reopenDashboardItem: (id) => backend.dashboard.reopen(id),
     startDashboardItem: (id) => backend.dashboard.start(id),
+    dashboardFollowUp: (threadId, input) => backend.dashboardFollowUp(threadId, input),
     answerQuestionLater: (id) => backend.dashboard.answerLater(id),
     setQuestionMode: (...args) => backend.dashboard.setMode(...args),
     getAssistantPresetUpdate: id => backend.getAssistantPresetUpdate(id),

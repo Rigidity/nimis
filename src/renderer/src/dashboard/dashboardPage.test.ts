@@ -47,12 +47,13 @@ const store = (items: DashboardItem[] = [], closed: QuestionItem[] = [], failed:
 const marked = (pr: string): DashboardItem => ({ ...saved("n"), pr, body: { kind: "ready", changed: "It.", tested: "All.", lookClosely: null, notReady: null } });
 const waiting = (items: WaitingItem[], asked: QuestionItem[] = []) => html(createElement(Waiting, { items, asked: asked.map((q) => toCard(q, { client: "me", paired: false })), actions, nameOf: () => "web", onOpen: vi.fn() }));
 
-it("shows what a permission is for, with only a way to its thread", () => {
+it("shows what a permission is for, without allowing it before review", () => {
   const page = waiting([permission]);
   expect(page).toContain("Title p wants to run a command");
   expect(page).toContain("rm -rf build");
   const buttons = page.match(/<button.*?<\/button>/gs) ?? [];
-  expect(buttons.map((b) => b.replace(/<[^>]*>/g, ""))).toEqual(["Open"]);
+  expect(buttons.at(-1)).toContain(">Review<");
+  expect(page).not.toMatch(/>Allow<|>Deny</);
 });
 
 it("opens only the question that has waited longest", () => {
@@ -139,7 +140,8 @@ it("draws each part, with a way to review a PR and read a report", () => {
   Object.assign(state, { live: live(threads, ["cut"]), failed: null });
   const drawn = page(threads, true, store([marked("acme/web#1")]));
   expect(drawn).toMatch(/<a [^>]*href="https:\/\/github.com\/acme\/web\/pull\/1"[^>]*>Review<\/a>/);
-  expect(drawn).toContain(">Read<");
+  expect(drawn).toContain(">Reply<");
+  expect(drawn).toContain(">Continue<");
   expect(drawn).toContain("stopped before it finished");
   expect(drawn).toMatch(/In progress.*Done since/s);
 });

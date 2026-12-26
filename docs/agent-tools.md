@@ -95,7 +95,7 @@ The other requests in the table ignore this setting.
 | [Schedule work](#schedules) | `list_schedules`, `preview_schedule`, `create_schedule`, `update_schedule`, `set_schedule_paused`, `run_schedule_now`, `delete_schedule` | Its own schedules. Others: when you ask, except `run_schedule_now` |
 | [Take turns at builds](#build-slots) | `request_slot`, `release_slot`, `list_slots`, `prioritize_slot` | Outside Bypass, moving a request to the front or releasing another thread's slot asks you, unless you asked for it |
 | Track tasks | `list_checklist`, `edit_checklist` | Its own [checklist](assistant.md#checklists-and-thread-instructions) only |
-| [Add to the dashboard](dashboard.md) | `mark_ready`, `share_outcome`, `suggest_work` | Which of its own and its workers' PRs are ready for you, with a note, and its results. Up to five suggestions at once. This computer only |
+| [Add to the dashboard](dashboard.md) | `mark_ready`, `share_outcome`, `suggest_work` | Which of its own and its workers' PRs are ready for you, with a note, and results with one to four next steps you can send back to their thread. Results without a next step stay in chat. Up to five suggestions at once. This computer only |
 | Reach you | `notify_user`, [`wake_user`](assistant.md#wake-up-alarms) | Needs phone notifications or wake-up alarms set up |
 | [Ask on your dashboard](#asking-on-your-dashboard) | `ask_user`, `list_dashboard`, `close_item` | Its own items, and closing those of threads it coordinates. This computer only |
 | Hold GitHub updates | `quiet_updates` | Outside Bypass, asks you, unless you asked for it |

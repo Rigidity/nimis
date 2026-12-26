@@ -36,6 +36,7 @@ const methods = {
   dismissDashboardItem: true,
   reopenDashboardItem: true,
   startDashboardItem: true,
+  dashboardFollowUp: true,
   answerQuestionLater: true,
   setQuestionMode: true,
   getAssistantPresetUpdate: true,

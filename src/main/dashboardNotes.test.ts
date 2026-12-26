@@ -1,3 +1,5 @@
+import { followUpVersion } from "@shared/dashboardPage";
+import { remoteCallAllowed } from "./remote";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
@@ -154,7 +156,7 @@ it("refuses a note that's incomplete, or on a PR that isn't the caller's to desc
 
 it("puts a result on the dashboard, and replaces its own by title", async () => {
   const t = await setUp();
-  const share = (self: string, title: string, text = "Use CSV.") => t.call(self, "share_outcome", { title, text });
+  const share = (self: string, title: string, text = "Use CSV.") => t.call(self, "share_outcome", { title, text, choices: ["Add export"] });
   const { itemId } = await share(t.lead, "Export formats compared");
   expect(await share(t.lead, "export formats\ncompared", "Use JSON.")).toEqual({ itemId });
   expect(t.changes()).toBe(2);
@@ -300,4 +302,74 @@ it("sends the phone a line about what waits once quiet hours end", async () => {
   t.backend["phoneDigest"].refresh();
   await waitFor(() => sent.length === 1, "the line");
   expect(sent).toEqual(["1 question waiting, 1 thread waiting for permission"]);
+});
+
+it("requires distinct visible next steps without hidden commands or messages", async () => {
+  const t = await setUp();
+  for (const choices of [undefined, [], [" "], ["Add CSV", "add  csv"], ["/compact"], ["Show\u202esample"], ["a".repeat(121)], Array(5).fill("a"), [{ label: "Show", prompt: "push" }]]) {
+    await expect(t.call(t.lead, "share_outcome", { title: "Export", text: "CSV", choices })).rejects.toThrow();
+  }
+  expect(t.items()).toEqual([]);
+});
+
+it("checks the origin and result revision before delivering one visible choice once", async () => {
+  const t = await setUp();
+  const share = (choice: string) => t.call(t.lead, "share_outcome", { title: "Export", text: "CSV", choices: [choice] });
+  const { itemId: id } = await share("Add CSV");
+  const { dashboardFollowUp } = createHandlers(t.backend, {} as never);
+  expect(remoteCallAllowed("dashboardFollowUp")).toBe(true);
+  const send = (revision: number, choice: string, thread = t.lead) => dashboardFollowUp(thread, {
+    version: followUpVersion(t.thread(thread)!), text: "", outcome: { id, revision, choice },
+  });
+  await share("Show sample");
+  expect(() => send(1, "Add CSV")).toThrow(/changed/);
+  expect(() => send(2, "Add CSV")).toThrow(/changed/);
+  expect(() => send(2, "Show sample", t.worker)).toThrow(/changed/);
+  expect(send(2, "Show sample")).toBe("sent");
+  expect(() => send(2, "Show sample")).toThrow();
+  expect(t.items()).toEqual([]);
+  const last = t.backend.getEvents(t.lead).map(e => e.event).findLast(e => e.kind === "user");
+  expect(last).toMatchObject({ text: expect.stringContaining('"Show sample"'), fromNimis: true });
+  expect(last).not.toHaveProperty("fromUser");
+});
+
+it("accepts a written reply on a legacy result and keeps it available on failure", async () => {
+  const t = await setUp();
+  const { itemId: id } = await t.call(t.lead, "share_outcome", { title: "Export", text: "CSV", choices: ["Show sample"] });
+  t.store.dashboard.reword(id, { kind: "outcome", title: "Export", text: "CSV" }, Date.now());
+  const version = followUpVersion(t.thread(t.lead)!);
+  const send = (text: string) => t.backend.dashboardFollowUp(t.lead, { version, text, outcome: { id, revision: 2 } });
+  expect(() => send("  ")).toThrow();
+  expect(t.items()).toHaveLength(1);
+  expect(send("Show three rows")).toBe("sent");
+  expect(t.backend.getEvents(t.lead).map(e => e.event).findLast(e => e.kind === "user")).toMatchObject({ text: "Show three rows", fromUser: true });
+  expect(t.items()).toEqual([]);
+});
+
+it("a report cannot restart changed work, reopen a settled thread or turn a second tap into queued work", async () => {
+  const t = await setUp();
+  const send = (version: string) => t.backend.dashboardFollowUp(t.worker, { version, text: "Continue" });
+  const version = () => followUpVersion(t.thread(t.worker)!);
+  const before = version();
+  t.store.updateThread(t.worker, { settledAt: 1 });
+  expect(() => send(before)).toThrow(/changed/);
+  expect(() => send(version())).toThrow(/changed/);
+  t.store.updateThread(t.worker, { settledAt: null, status: "running" });
+  expect(() => send(version())).toThrow(/changed/);
+  t.store.updateThread(t.worker, { status: "error" });
+  const failed = version();
+  expect(send(failed)).toBe("sent");
+  expect(() => send(failed)).toThrow(/changed/);
+  expect(t.store.listQueue(t.worker)).toEqual([]);
+});
+
+it("queues a result choice only once behind a working agent", async () => {
+  const t = await setUp();
+  const choice = "Compare formats";
+  const { itemId: id } = await t.call(t.lead, "share_outcome", { title: "Export", text: "CSV", choices: [choice] });
+  t.backend.sendUserMessage(t.lead, "slow");
+  const input = { version: followUpVersion(t.thread(t.lead)!), text: "", outcome: { id, revision: 1, choice } };
+  expect(t.backend.dashboardFollowUp(t.lead, input)).toBe("queued");
+  expect(() => t.backend.dashboardFollowUp(t.lead, input)).toThrow();
+  expect(t.store.listQueue(t.lead)).toMatchObject([{ origin: { fromNimis: true }, text: expect.stringContaining(choice) }]);
 });

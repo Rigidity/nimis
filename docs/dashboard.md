@@ -46,11 +46,15 @@ Snoozed threads aren't listed. An assistant is in In progress only while it's wo
 
 - **Answer a question.** The first one is open. Answering it opens the next. Your draft is the same one you'd see in the thread.
 - **Keep or change a choice made for now.** One is open at a time, and the others have a **Keep** button. **Keep the cheap ones** keeps every choice listed above the groups that's still cheap to change, except ones you've started changing, that changed since you read them, or that may be out of date.
-- **Read a finished thread's report** without opening the thread. Seeing the report marks the thread as read, and it stays listed until you close it. You can also settle the thread from there.
-- **Read a result** an agent put there, such as the assistant's answer to something you asked it to look into. It stays until you put it away.
+- **Review a permission or safety check.** Review opens the same full request and controls as the thread. Allow it or deny it, with a reason where supported. If several wait, open each separately. Only the first answer to that exact request counts. Proposals still use their own review forms. A paired phone can cancel a browser profile change, but only the computer running Nimis can approve it.
+- **Reply to a report.** Opening it marks it read. Send a follow-up, or settle the thread if you're done. The report stays listed until you close it or the thread starts work again.
+- **Choose a next step on a result.** The agent supplies one to four short messages. Tap one to send that choice back to the same thread, or write your own reply. Sending puts the result away. Older results still take a written reply. If the thread is gone, you can copy the result. Agents should keep reports with no next step in chat.
+- **Retry or continue.** On a failed, stopped or interrupted thread, or a conflict left to you after three attempts, send the suggested request or write new instructions. This starts a follow-up in the same conversation. It doesn't replay the failed command or change automatic conflict settings.
+- **Ask for help on a blocked PR.** In progress offers to fix checks or conflicts, address review feedback or check readiness when the implementing thread is idle. It leaves running checks and waits on a lower PR alone.
 - **Start suggested work.** Open a suggestion to read the message its thread would get. **Start** opens a new thread in that project with the project's defaults. ✕ puts the suggestion away, and Nimis refuses the same one again.
 - **See a pull request's own changes** in Nimis with **See changes**, or on GitHub with **Review**.
-- **Open the thread** for anything else. Permissions and safety checks can't be answered on the dashboard. It shows what the thread wants and opens it.
+
+Follow-ups are ordinary thread messages. They may start paid work or join the queue, and the thread's reply can reach its watchers. Sending from a result can reopen a settled or snoozed thread. A next step grants no tool permission. If the result or thread has changed, check it again before sending. You can still open the thread for the full conversation.
 
 "Since you last looked" is shared by your computer and your phone. Looks less than half an hour apart count as one visit, so Done doesn't empty while you're using it.
 

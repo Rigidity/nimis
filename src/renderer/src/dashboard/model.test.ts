@@ -572,3 +572,16 @@ describe("a PR is ready only when an agent marked it", () => {
     expect([ready, progress.map((p) => p.text)]).toEqual([[], ["Stopped · #1 couldn't check if it's marked ready"]]);
   });
 });
+
+it("offers PR help while idle and leaves pending checks, stack waits and ongoing work alone", () => {
+  const action = (extra: Partial<PrStatus>, status: Thread["status"] = "idle", unmarked = false) => {
+    const t = thread("a", { status, links: [link("acme/web#1", { pr: pr(extra) })] });
+    return show({ threads: [t], ...(unmarked && { notes: new Map() }) }).progress[0]?.actionable;
+  };
+  for (const blocker of [{ checks: "failing" }, { conflicts: true }, { unresolved: 1 }, { review: "changes-requested" }] as const) {
+    expect(action(blocker)?.ref).toBe("acme/web#1");
+    expect(action(blocker, "running")).toBeUndefined();
+  }
+  expect(action({}, "idle", true)?.ref).toBe("acme/web#1");
+  for (const waiting of [{ checks: "pending" }, { below: 2 }, { conflicts: null }] as const) expect(action(waiting)).toBeUndefined();
+});

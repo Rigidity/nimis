@@ -237,7 +237,7 @@ it("takes a hidden thread out of an imported session's history too", async () =>
 it("takes notes and suggestions out while a thread is hidden, since they needn't name theirs", async () => {
   const { backend, view, seen, open, secret } = await fixture();
   const shown = () => JSON.stringify(["mark_ready", "share_outcome", "suggest_work"].map((name) => {
-    const input = name === "mark_ready" ? { pr: "#12", changed: TITLE, tested: "All" } : name === "share_outcome" ? { title: TITLE, text: "Go" } : { project: "app", title: TITLE, why: "It", prompt: "Go" };
+    const input = name === "mark_ready" ? { pr: "#12", changed: TITLE, tested: "All" } : name === "share_outcome" ? { title: TITLE, text: "Go", choices: ["Add export"] } : { project: "app", title: TITLE, why: "It", prompt: "Go" };
     return [
       view.approvals([{ id: "r", threadId: open.id, toolName: `mcp__nimis__${name}`, input }] as never),
       seen({ kind: "reply", blocks: [{ type: "tool", id: name, name: `mcp__nimis__${name}`, input }] }),

@@ -31,5 +31,5 @@ export function useReport(thread: Thread): { reply: LatestReply | null | undefin
     // It stays unread if this fails, which the row shows.
     if (read) void window.nimis.markThreadSeen(thread.id).catch(() => {});
   }, [read, thread.id]);
-  return { reply: answer?.reply, failed, retry: () => setAttempt((n) => n + 1) };
+  return { reply: answer?.said === said ? answer.reply : undefined, failed, retry: () => setAttempt((n) => n + 1) };
 }

@@ -11,7 +11,7 @@ import { removeIncognitoLeftovers } from "./incognitoLeftovers";
 import { foldLegacyPrivateThreads } from "./privateFold";
 import { NO_PROJECT, generalTasks, importedMessage } from "@shared/types";
 import { newThreadDefaults, type NewThreadDefaults } from "@shared/projectDefaults";
-import { DEFAULT_QUESTION_MODES, QUESTION_MODES, type QuestionMode, chosenQuestionMode, type DashboardReply } from "@shared/dashboard";
+import { DASHBOARD_LIMITS, DEFAULT_QUESTION_MODES, QUESTION_MODES, type QuestionMode, chosenQuestionMode, type DashboardReply } from "@shared/dashboard";
 import { questionsChanged } from "@shared/questionGuidance";
 import { recapLine } from "./recapLine";
 import { Dashboard, type DashboardHost } from "./dashboard";
@@ -174,7 +174,7 @@ import { ASSISTANT_TITLE, clip, defaultAssistantFolder, GLASSES_PUSH_TITLE, glas
 import { speakableText, speechContext } from "@shared/speakable";
 import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from "@shared/brief";
 import { parseReply } from "@shared/speakable";
-import type { DashboardLive, LatestReply } from "@shared/dashboardPage";
+import { type DashboardFollowUp, type DashboardLive, followUpVersion, type LatestReply } from "@shared/dashboardPage";
 import { lastLook, latestReply } from "./dashboardPage";
 import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline } from "@shared/headline";
 import { briefingContext, withoutBriefingContext } from "./briefing";
@@ -5317,6 +5317,38 @@ export class Backend {
   /** See NimisApi.cancelUpload. */
   cancelUpload(id: string): void {
     this.images?.cancelUpload(id);
+  }
+
+  /** Check and send synchronously so another device cannot replace the result or start a turn in between. */
+  dashboardFollowUp(threadId: string, { version, outcome, text }: DashboardFollowUp): "sent" | "queued" {
+    if (this.isLocalOnly(threadId)) throw new Error("Thread unavailable.");
+    const thread = this.mustThread(threadId);
+    if (version !== followUpVersion(thread) || this.pendingStops.has(threadId) || this.resumes.has(threadId)
+      || this.handoffs.has(threadId) || this.rollbacks.stuck(threadId)
+      || (!outcome && (thread.settledAt !== null || thread.snoozedUntil !== null || isBusy(thread.status)
+        || this.inTurn(threadId) || this.hasActiveTasks(threadId)))) {
+      throw new Error("The thread changed. Check its current state before sending.");
+    }
+    this.checkCanSend(thread);
+    const choice = outcome?.choice;
+    if (outcome) {
+      const item = this.store.dashboard.get(outcome.id);
+      if (item?.body.kind !== "outcome" || item.state !== "open" || item.held || item.threadId !== threadId
+        || item.revision !== outcome.revision || (choice !== undefined && !item.body.choices?.includes(choice))) {
+        throw new Error("That result changed or was put away. Check the dashboard again.");
+      }
+    }
+    if (typeof text !== "string" || text.length > DASHBOARD_LIMITS.answer || (choice === undefined ? !text.trim() : !!text)) {
+      throw new Error("Give a message or choose one next step.");
+    }
+    // A suggested step is the agent's wording. Never run it as a slash command or attribute it to the user.
+    if (!choice) this.prInput(threadId, text, { direct: true });
+    const id = choice
+      ? this.deliverMessage(threadId, `The user chose this next step on the dashboard (agent's wording): ${JSON.stringify(choice)}`, { note: true, unsnooze: true })
+      : this.deliverMessage(threadId, text, { direct: true, fromUser: true, unsnooze: true });
+    if (!id) throw new Error("Enter a message.");
+    if (outcome) this.dashboard.dismiss(outcome.id);
+    return this.store.getQueued(id) ? "queued" : "sent";
   }
 
   /** Only direct UI input can authorize a restart. Schedules can also send without a fromThread. */

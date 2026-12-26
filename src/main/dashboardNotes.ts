@@ -34,6 +34,8 @@ const suggestShape = {
 };
 
 const outcomeShape = {
+  choices: z.array(text(DASHBOARD_LIMITS.title).regex(/^[^/\p{Cc}\p{Cf}][^\p{Cc}\p{Cf}]*$/u)).min(1).max(4)
+    .describe('One to four distinct next steps, like "Add CSV export" or "Compare Excel support". Each button sends exactly those words to this thread. No tool approvals.'),
   title: text(DASHBOARD_LIMITS.title).describe('What came of it, in one line, like "CSV is the best export format for us".'),
   text: text(DASHBOARD_LIMITS.outcome).describe("The result in Markdown, complete without this conversation: what was done or found, then what's left."),
 };
@@ -106,9 +108,11 @@ export class DashboardNotes {
     return item;
   }
 
-  shareOutcome(self: string, { title: rawTitle, text }: OutcomeArgs): DashboardItem {
+  shareOutcome(self: string, { title: rawTitle, text, choices }: OutcomeArgs): DashboardItem {
     const caller = this.backend.activeCaller(self, true);
-    const body: OutcomeBody = { kind: "outcome", title: oneLine(rawTitle), text };
+    const steps = choices.map(oneLine);
+    if (new Set(steps.map(step => step.toLowerCase())).size !== steps.length) throw new Error("Give different next steps.");
+    const body: OutcomeBody = { kind: "outcome", title: oneLine(rawTitle), text, choices: steps };
     const { dashboard } = this.store;
     const before = named(dashboard.open(), "outcome").find((i) => i.threadId === self && same(i.body.title, body.title));
     const item = before ? dashboard.reword(before.id, body, this.now()) : dashboard.add({ body, ...this.about(caller), leadId: caller.parentId }, this.now());
@@ -170,7 +174,7 @@ export function dashboardNoteTools(define: DefineTool, mustProject: (backend: Ba
     }),
     share_outcome: define({
       description:
-        "Put a finished result or answer on the user's dashboard when it's too long for a short reply. Mostly for an assistant or a thread that coordinates others. " +
+        "Share a result only when the user can act on it here. Give concrete choices they can send back to you in one tap. Leave reports with no next step in chat. " +
         "Nimis already lists merged PRs and a finished thread's final reply, so don't repeat those. The same title replaces yours.",
       shape: outcomeShape,
       run: ({ backend, self }, args) => ({ itemId: backend.notes.shareOutcome(self, args).id }),

@@ -9,6 +9,7 @@ import { LoadFailure } from "../LoadFailure";
 import { openChanges } from "../openChanges";
 import { settleThread } from "../threadActions";
 import { Timestamp } from "../Timestamp";
+import { FollowUp, type NextStep } from "./FollowUp";
 import { useReport } from "./useReport";
 
 /** What the page's reports are shown with, the same for each. */
@@ -49,7 +50,7 @@ export function ReportText({ text, at, projectId, threadId, links: linked = NO_L
 }
 
 /** The last thing a thread said, in full, with the changes of `pr`, its own link to one, to see. Showing it counts as having read the thread, as opening it would. */
-export function Report({ thread, context, settle, pr }: { thread: Thread; context: ReportContext; settle?: boolean; pr?: string }) {
+export function Report({ thread, context, settle, pr, followUp }: { followUp?: true | NextStep; thread: Thread; context: ReportContext; settle?: boolean; pr?: string }) {
   const { reply, failed, retry } = useReport(thread);
   const { onOpen } = context;
   // A thread that failed part way may have said something first.
@@ -65,7 +66,7 @@ export function Report({ thread, context, settle, pr }: { thread: Thread; contex
             <ReportText text={reply.text} at={reply.at} projectId={thread.projectId} threadId={thread.id} links={thread.links} context={context}>
               {reply.optional?.map(({ title, options }, i) => (
                 <div key={i} className="flex flex-col gap-1 rounded-md border p-3 text-sm wrap-anywhere">
-                  <span className="text-muted-foreground">Optional · Reply in the thread</span>
+                  <span className="text-muted-foreground">Optional · Reply {followUp ? "below" : "in the thread"}</span>
                   <span>{title}</span>
                   {!!options?.length && <ul className="list-disc pl-5">{options.map((option, j) => <li key={j}>{option}</li>)}</ul>}
                 </div>
@@ -73,6 +74,7 @@ export function Report({ thread, context, settle, pr }: { thread: Thread; contex
             </ReportText>
           )}
         </>}
+      {followUp && reply !== undefined && !failed && <FollowUp thread={thread} step={followUp === true ? undefined : followUp} />}
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" variant="outline" onClick={() => onOpen(thread.id)}>Open thread</Button>
         {pr && <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => {

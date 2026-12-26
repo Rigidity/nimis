@@ -22,7 +22,7 @@ import type { ReadyNote } from "./notes";
 export type WaitingItem =
   /** The agent's own question, answered here through the thread's usual form. */
   | { kind: "question"; id: string; thread: Thread; since: number; request: ApprovalRequest; questions: Question[] }
-  /** Tool permissions and safety checks: shown here, but answered only in the thread. */
+  /** Tool permissions and safety checks, reviewed one request at a time. */
   | { kind: "permission"; id: string; thread: Thread; since: number; requests: ApprovalRequest[] }
   /** A failure the user hasn't seen. */
   | { kind: "failed"; id: string; thread: Thread; since: number }
@@ -55,6 +55,9 @@ export interface ProgressItem {
   text: string;
   tone?: keyof typeof TONE;
   working: boolean;
+  stopped: boolean;
+  /** A PR its agent can move forward now, unless a question is already waiting. */
+  actionable?: ThreadLink;
   /** Agents' notes that say its open PRs aren't ready. */
   notes: ReadyNote[];
   /** It finished something the user hasn't read. */
@@ -261,7 +264,10 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     // An assistant is always there, so without a PR of its own it's only listed while it's doing something, waits or failed.
     if (finished && !blocked.length && (own.length ? !asked && cutOff === false : thread.assistant)) continue;
     const [text, tone] = progressText(thread, working, refsOf(blocked), leads[0], !!cutOff, asked);
-    progress.push({ id: `progress:${thread.id}`, thread, text, tone, working, unread, notes: held });
+    const actionable = finished && !asked && blocked.find(({ link, note }) =>
+      link.state === "draft" || link.pr?.conflicts || link.pr?.checks === "failing" || link.pr?.review === "changes-requested"
+      || link.pr?.unresolved || (prReady(link) && notes && (!note || note.body.notReady)))?.link;
+    progress.push({ stopped: !!cutOff, actionable: actionable || undefined, id: `progress:${thread.id}`, thread, text, tone, working, unread, notes: held });
   }
   const place = new Map(projects.map((p, i) => [p.id, i]));
   progress.sort((a, b) => (place.get(a.thread.projectId) ?? projects.length) - (place.get(b.thread.projectId) ?? projects.length) || Number(b.working) - Number(a.working));

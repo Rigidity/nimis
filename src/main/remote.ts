@@ -116,6 +116,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   dismissDashboardItem: true,
   reopenDashboardItem: true,
   startDashboardItem: true,
+  dashboardFollowUp: "id",
   answerQuestionLater: true,
   setQuestionMode: "id",
   getAssistantPresetUpdate: "id",

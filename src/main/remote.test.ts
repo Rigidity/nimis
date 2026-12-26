@@ -45,6 +45,7 @@ async function setup(options: { approvalThread?: (id: string) => string | undefi
     reorderThreads: vi.fn(),
     readAttachment: vi.fn(),
     sendQueuedMessage: vi.fn(),
+    dashboardFollowUp: vi.fn(() => "sent"),
     sendMessage: vi.fn((threadId: unknown, text: unknown) => ({ threadId, text })),
     openThreadIn: vi.fn(() => undefined),
     addProject: vi.fn(() => null),
@@ -103,7 +104,8 @@ describe("RemoteAccess", () => {
   it.each([
     ["getEvents", { version: "v", seq: 4, count: 4 }, { version: "v", events: [] }],
     ["toolOutput", 4, "output"],
-  ] as const)("reads nothing with %s for a thread hidden from a page, or after its pairing ended", async (name, arg, answer) => {
+    ["dashboardFollowUp", { version: "v", text: "Continue" }, "sent"],
+  ] as const)("refuses %s for a thread hidden from a page, or after its pairing ended", async (name, arg, answer) => {
     const env = await setup();
     const hidden = new Set<string>();
     vi.spyOn(env.store, "isLocalOnly").mockImplementation(id => hidden.has(id));

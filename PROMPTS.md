@@ -52,7 +52,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > \- In local image paths and file links, write a space as %20, \# as %23 and ? as %3F.\
 > \- Tool calls and their output are usually collapsed, so put what the user needs to see in your reply.
 >
-> The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. When a PR is ready for them, put it there with mark_ready, and update that if it changes. If you come across other work worth their time, use suggest_work.
+> The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. Only add items the user can act on from the dashboard. Use share_outcome with concrete next steps, and keep results without one in chat. When a PR is ready for them, put it there with mark_ready, and update that if it changes. If you come across other work worth their time, use suggest_work.
 
 ### Asking on the dashboard (Settings → General → Questions)
 
@@ -151,7 +151,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > \- In local image paths and file links, write a space as %20, \# as %23 and ? as %3F.\
 > \- Tool calls and their output are usually collapsed, so put what the user needs to see in your reply.
 >
-> The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. When a PR is ready for them, put it there with mark_ready, and update that if it changes. If you come across other work worth their time, use suggest_work.
+> The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. Only add items the user can act on from the dashboard. Use share_outcome with concrete next steps, and keep results without one in chat. When a PR is ready for them, put it there with mark_ready, and update that if it changes. If you come across other work worth their time, use suggest_work.
 >
 > Before this fork, work happened in the folder \<parent folder\>, which belongs to other threads. Read, run and edit files in your worktree \<worktree\> on branch \<branch\>, which started from commit abcdef0. It includes only what was committed at abcdef0. Check local files and status. If a file attached before this fork is gone, find it under the same folder and file name in \<attached files\>.
 
@@ -375,13 +375,15 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **B94** Your replies aren't on the dashboard.
 
-**B95** When a result is too long for a short reply, put it there with share_outcome and sum it up here.
+**B95** When a result needs action, use share_outcome with the next steps they can choose and sum it up here.
 
-**B96** If the user answers a worker's dashboard question in this chat, close it with close_item, quoting whole sentences of theirs.
+**B96** Otherwise leave it here.
 
-**B97** If they'd already answered before the worker asked, send the worker their words instead.
+**B97** If the user answers a worker's dashboard question in this chat, close it with close_item, quoting whole sentences of theirs.
 
-**B98** Never make up an answer for them.
+**B98** If they'd already answered before the worker asked, send the worker their words instead.
+
+**B99** Never make up an answer for them.
 
 ### Asking on the dashboard, as assistants do by default
 
@@ -2386,8 +2388,9 @@ Archive finished work, on this or a paired desktop. Self-settlement waits for tu
 
 ### share_outcome
 
-Put a finished result or answer on the user's dashboard when it's too long for a short reply. Mostly for an assistant or a thread that coordinates others. Nimis already lists merged PRs and a finished thread's final reply, so don't repeat those. The same title replaces yours.
+Share a result only when the user can act on it here. Give concrete choices they can send back to you in one tap. Leave reports with no next step in chat. Nimis already lists merged PRs and a finished thread's final reply, so don't repeat those. The same title replaces yours.
 
+- `choices` — One to four distinct next steps, like "Add CSV export" or "Compare Excel support". Each button sends exactly those words to this thread. No tool approvals.
 - `title` — What came of it, in one line, like "CSV is the best export format for us".
 - `text` — The result in Markdown, complete without this conversation: what was done or found, then what's left.
 

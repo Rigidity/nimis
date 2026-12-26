@@ -2293,6 +2293,8 @@ export interface NimisApi {
   reopenDashboardItem(id: string): Promise<import("./dashboard").DashboardItem>;
   /** Starts a thread for a suggestion, or for an answer with no thread left to take it. */
   startDashboardItem(id: string): Promise<Thread>;
+  /** Sends a reply to the thread in the displayed state. A result is put away on success. */
+  dashboardFollowUp(threadId: string, input: import("./dashboardPage").DashboardFollowUp): Promise<"sent" | "queued">;
   /** "Answer later": moves a waiting native question to the dashboard, so its thread carries on. One item for each question in it. */
   answerQuestionLater(approvalId: string): Promise<import("./dashboard").DashboardItem[]>;
   /** How the thread's agent asks, or null to follow Settings.questionModes. */

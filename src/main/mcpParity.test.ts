@@ -1530,13 +1530,13 @@ for (const path of ["server", "direct"] as const) {
     const idea = { project, title: "Cache the index", why: "it's read twice", prompt: "Cache it." };
     await invoke("suggest_work", { ...idea, project: "missing" }, /No project is/);
     const suggested = JSON.parse(await invoke("suggest_work", idea));
-    const shared = JSON.parse(await invoke("share_outcome", { title: "Compared exports", text: "CSV." }));
+    const shared = JSON.parse(await invoke("share_outcome", { title: "Compared exports", text: "CSV.", choices: ["Add CSV export"] }));
     expect(backend.dashboard.snapshot().items.map(({ id, threadId }) => [id, threadId])).toEqual([[itemId, self], [suggested.itemId, self], [shared.itemId, self]]);
     for (const { id } of backend.dashboard.snapshot().items) backend.dashboard.dismiss(id);
     t.store.updateThread(self, { permissionMode: "plan" });
     await invoke("mark_ready", note, /plan mode/);
     await invoke("suggest_work", { ...idea, title: "Another" }, /plan mode/);
-    await invoke("share_outcome", { title: "Another", text: "CSV." }, /plan mode/);
+    await invoke("share_outcome", { title: "Another", text: "CSV.", choices: ["Add CSV export"] }, /plan mode/);
     t.store.updateThread(self, { permissionMode: "auto" });
     await backend.removeLink(self, t.store.findLink(self, "acme/app#7")!.id);
 

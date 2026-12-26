@@ -2,7 +2,7 @@
 
 import { CircleCheck, GitMerge } from "lucide-react";
 import type { ReactNode } from "react";
-import type { TaskCounts } from "@shared/types";
+import type { TaskCounts, ThreadLink } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { shortRef } from "../linkView";
@@ -10,6 +10,7 @@ import { TONE } from "../status";
 import { ThreadStatusIcon, threadIndicator } from "../ThreadStatusIcon";
 import { sinceLabel, timeAgoPhrase } from "../time";
 import { byProject, type DoneItem, type NameOf, type ProgressItem, projectSummary } from "./model";
+import { fixConflict, type NextStep, resume, retry } from "./FollowUp";
 import { Fold, Row } from "./parts";
 import { ReadyNote } from "./ReadyNote";
 import { Report, type ReportContext } from "./Report";
@@ -46,9 +47,18 @@ function ProjectRows({ label, children }: { label: string; children: ReactNode }
   );
 }
 
+/** Ask the implementer to work on the blocker, without authorizing a merge or publishing a draft. */
+export function prStep({ ref, pr, state }: ThreadLink): NextStep {
+  if (pr?.conflicts) return fixConflict(ref);
+  if (pr?.checks === "failing") return { label: "Fix checks", message: `Investigate and fix the failing checks on ${ref}.` };
+  if (pr?.review === "changes-requested" || pr?.unresolved) return { label: "Address review", message: `Address outstanding review feedback on ${ref}.` };
+  return { label: "Check readiness", message: `Check what remains on ${ref} and report back. ${state === "draft" ? "Keep it a draft." : "Update its dashboard readiness."}` };
+}
+
 function ProgressRow({ item, project, tasks, open, onToggle, context }: { item: ProgressItem; project: string | null; tasks: TaskCounts | undefined; open: boolean; onToggle: () => void; context: ReportContext }) {
   const { thread, tone, text, working, unread } = item;
   // A report comes once it stops. A note can be read and put away before that.
+  const step = working ? undefined : thread.status === "error" ? retry : item.stopped ? resume : item.actionable ? prStep(item.actionable) : undefined;
   const opens = !working || item.notes.length > 0;
   return (
     <Row
@@ -57,10 +67,11 @@ function ProgressRow({ item, project, tasks, open, onToggle, context }: { item: 
       detail={<>{project && `${project} · `}<span className={cn(tone && TONE[tone].text)}>{text}</span>{unread && " · not read yet"}</>}
       open={open && opens}
       onToggle={opens ? onToggle : undefined}
-      actions={<Button size="sm" variant="ghost" className="text-muted-foreground" aria-label={`Open ${thread.title}`} onClick={() => context.onOpen(thread.id)}>Open</Button>}
+      toggleLabel={step && (open ? "Close" : step.label)}
+      actions={!step && <Button size="sm" variant="ghost" className="text-muted-foreground" aria-label={`Open ${thread.title}`} onClick={() => context.onOpen(thread.id)}>Open</Button>}
     >
       {item.notes.map((note) => <ReadyNote key={note.id} note={note} pr={shortRef(note.pr!, context.repoOf(thread.projectId))} />)}
-      {!working && <Report thread={thread} context={context} settle />}
+      {!working && <Report thread={thread} context={context} settle followUp={step} />}
     </Row>
   );
 }
