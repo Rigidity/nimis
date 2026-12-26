@@ -44,7 +44,7 @@ const store = (items: DashboardItem[] = [], closed: QuestionItem[] = [], failed:
   return { snapshot, failed, retry() {}, cards: snapshot && dashboardCards(snapshot, { client: "me", paired: false }, () => false) };
 };
 /** An agent's note that marks a PR ready. */
-const marked = (pr: string): DashboardItem => ({ ...saved("n"), pr, body: { kind: "ready", changed: "It.", tested: "All.", lookClosely: null, notReady: null } });
+const marked = (pr: string, threadId = "pr"): DashboardItem => ({ ...saved("n"), threadId, pr, body: { kind: "ready", changed: "It.", tested: "All.", lookClosely: null, notReady: null } });
 const waiting = (items: WaitingItem[], asked: QuestionItem[] = []) => html(createElement(Waiting, { items, asked: asked.map((q) => toCard(q, { client: "me", paired: false })), actions, nameOf: () => "web", onOpen: vi.fn() }));
 
 it("shows what a permission is for, with only a way to its thread", () => {
@@ -150,7 +150,7 @@ const readyPr = (n: number, below: number | null, projectId = "web") => {
 };
 const readyPage = (threads: Thread[]) => {
   Object.assign(state, { live: live(threads), failed: null });
-  return page(threads, true, store(threads.map((t) => marked(t.links[0].ref))));
+  return page(threads, true, store(threads.map((t) => marked(t.links[0].ref, t.id))));
 };
 
 it("shows each direct dependency before checks without ordering siblings or unrelated PRs", () => {

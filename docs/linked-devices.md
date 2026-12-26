@@ -146,6 +146,12 @@ A schedule lives on the computer that runs it, and uses that computer's clock, t
 
 Before each run of a schedule that an agent on another computer made, Nimis checks with that agent's computer that it may still run. While that computer is offline the run waits, and several missed runs become one. Unlinking the computers ends those runs for good, even if you link them again. A follow-up you asked for that waits until a thread is idle counts as yours, so it runs without that check.
 
+## Ready PRs
+
+With both computers updated, the [dashboard](dashboard.md#linked-computers) shows ready PRs alongside local ones. It reads them from their own computer over the existing thread connection. View access lets you read them. Control also lets you dismiss the current note there, including from your paired phone. A phone gets only this list in addition to its usual access. A missing list is labeled until the connection can refresh it.
+
+Hidden threads contribute no rows or counts. While any threads are hidden, including deleted hidden threads, free text in PR notes stays on that computer because a coordinator can have written about other work. Questions, choices, results and suggestions stay there too.
+
 ## Hide threads from other computers
 
 Right-click a thread and check **Hide from other computers**, or use the command palette. To hide every thread that has no choice of its own, existing ones included, turn on **Settings → Devices → Hide threads from other computers**. It's off by default. You can also ask an agent to hide or show a thread, or to start one hidden.

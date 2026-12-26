@@ -57,22 +57,31 @@ export class DashboardNotes {
   async markReady(self: string, args: ReadyArgs): Promise<DashboardItem> {
     const links = await this.linkContext(this.backend.activeCaller(self, true).projectId);
     const caller = this.backend.activeCaller(self, true);
-    const { thread, link } = this.implementer(caller, mustLinkTarget(args.pr, links));
+    const target = mustLinkTarget(args.pr, links);
+    const { dashboard } = this.store;
+    const before = named(dashboard.open(), "ready").findLast(i => i.pr && prIdentity(i.pr) === prIdentity(target.ref));
+    const { thread, link } = this.implementer(caller, target, before?.threadId);
     const missing = (["changed", "tested"] as const).filter((field) => args[field] === undefined);
     if (args.notReady === undefined && missing.length) throw new Error(`Give ${missing.join(" and ")} for a PR that's ready, or notReady for one that isn't.`);
     const body: ReadyBody = {
       kind: "ready", changed: args.changed ?? null, tested: args.tested ?? null, lookClosely: args.lookClosely ?? null, notReady: args.notReady ? oneLine(args.notReady) : null,
     };
-    const { dashboard } = this.store;
-    // Bringing back a note the user put away can leave two. The page shows the newest.
-    const before = named(dashboard.open(), "ready").findLast((i) => i.pr && prIdentity(i.pr) === prIdentity(link.ref));
-    const item = before ? dashboard.reword(before.id, body, this.now()) : dashboard.add({ body, ...this.about(thread), leadId: thread.id === self ? thread.parentId : self, pr: link.ref }, this.now());
+    if (before && before.threadId !== thread.id && this.activeOwner(before)) {
+      throw new Error("Another worker owns the readiness note for this PR. Ask that worker to update it.");
+    }
+    const item = dashboard.markReady(before, { body, ...this.about(thread), leadId: thread.id === self ? thread.parentId : self, pr: link.ref }, this.now());
     this.backend.dashboard.changed();
     return item;
   }
 
+  activeOwner(item: DashboardItem) {
+    const owner = item.threadId && this.backend.getThread(item.threadId);
+    return !!owner && owner.settledAt === null && owner.links.some(l =>
+      l.kind === "github-pr" && l.role === "implementing" && prIdentity(l.ref) === prIdentity(item.pr));
+  }
+
   /** The open thread here that's doing the PR's work, and its link to it. */
-  private implementer(caller: Thread, { kind, ref }: FoundLink): { thread: Thread; link: ThreadLink } {
+  private implementer(caller: Thread, { kind, ref }: FoundLink, owner?: string | null): { thread: Thread; link: ThreadLink } {
     if (kind === "jira") throw new Error("That isn't a GitHub pull request. Give its URL or owner/repo#12.");
     const watched = new Set(this.store.watching(caller.id).map((w) => w.threadId));
     const near = [caller, ...this.backend.listThreads().filter((t) => t.id !== caller.id && t.settledAt === null && (t.parentId === caller.id || watched.has(t.id)))];
@@ -80,7 +89,7 @@ export class DashboardNotes {
       .filter((l) => l.kind === "github-pr" && l.role === "implementing" && prIdentity(l.ref) === prIdentity(ref))
       .map((link) => ({ thread, link })));
     // A worker's PR is linked to its lead too, but the worker is who did it.
-    const own = found.find(({ thread }) => thread.id !== caller.id) ?? found[0];
+    const own = found.find(({ thread }) => thread.id === owner) ?? found.find(({ thread }) => thread.id !== caller.id) ?? found[0];
     if (!own) throw new Error(`No thread of yours on this computer has ${ref} linked as a PR it's implementing. Use link first if it's your work.`);
     if (own.link.state === "merged" || own.link.state === "closed") throw new Error(`That PR is already ${own.link.state}.`);
     return own;
@@ -158,7 +167,7 @@ export function dashboardNoteTools(define: DefineTool, mustProject: (backend: Ba
     mark_ready: define({
       description:
         "List a PR as ready on the user's dashboard once they can review or merge it, with a plain note. None counts as ready without this, even if it's green on GitHub. " +
-        "Mark every PR of a stack that can be reviewed: one is listed only while those below it are ready too, each linked to an open thread here. " +
+        "Mark every PR of a stack that can be reviewed: one is listed only while those below it are ready too, each linked to a visible open worker on this or a linked computer. " +
         "GitHub calls a stacked PR mergeable even if it conflicts with the default branch, so check that yourself. " +
         "A marked PR stays listed whatever its thread does next, unless GitHub shows something left to do, like a failing check or an unresolved comment. " +
         "So if you go back to work on it or it stops being ready, call this again with notReady and it's back in progress. It approves nothing.",

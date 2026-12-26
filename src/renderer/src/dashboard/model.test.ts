@@ -572,3 +572,29 @@ describe("a PR is ready only when an agent marked it", () => {
     expect([ready, progress.map((p) => p.text)]).toEqual([[], ["Stopped · #1 couldn't check if it's marked ready"]]);
   });
 });
+
+it("resolves a linked worker’s decision before deriving unread reports, stale blockers and stack status", () => {
+  const ref = "acme/web#7";
+  const threads = [thread("lead", { attentionAt: 1, links: [link(ref)] })];
+  const elsewhere = new Map([[ref, true]]);
+  for (const notes of [new Map(), new Map([[ref, note("Old blocker")]])]) {
+    expect(show({ threads, notes, elsewhere })).toMatchObject({ ready: [], progress: [] });
+  }
+  threads.push(thread("top", { links: [link("acme/web#8", { pr: pr({ below: 7 }) })] }));
+  expect(ids(show({ threads, elsewhere }).ready)).toEqual(["pr:acme/web#8"]);
+  elsewhere.set(ref, false);
+  expect(show({ threads, elsewhere }).ready).toEqual([]);
+});
+
+it("keeps a mark on its own worker when another thread links the PR", () => {
+  const ref = "acme/web#1";
+  const owner = thread("owner", { links: [link(ref)] });
+  const other = thread("other", { links: [link(ref)], activityAt: 99 });
+  const notes = new Map([[ref, { ...note(), threadId: owner.id }]]);
+  const ready = (extra: Partial<Thread>) => show({ threads: [{ ...owner, ...extra }, other], notes }).ready;
+  expect(ready({})).toMatchObject([{ thread: { id: owner.id } }]);
+  expect(ready({ snoozedUntil: 100 })).toEqual([]);
+  expect(ready({ settledAt: 1 })).toEqual([]);
+  expect(ready({ links: [] })).toEqual([]);
+  expect(show({ threads: [other], notes: new Map([[ref, { ...note(), threadId: null }]]) }).ready).toEqual([]);
+});

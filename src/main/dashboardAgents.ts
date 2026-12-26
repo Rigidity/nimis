@@ -293,10 +293,15 @@ export class DashboardAgents {
   list(self: string, { scope = "mine", closed = false }: { scope?: "mine" | "all"; closed?: boolean }) {
     const mine = (i: DashboardItem) => i.threadId === self || this.leads(self, i);
     const { items, closed: done } = this.backend.dashboard.snapshot();
-    const wanted = (!closed ? items : scope === "all" ? done : this.store.dashboard.closed(self, true)).filter((i) => (scope === "all" || mine(i)) && !(i.threadId && this.store.isLocalOnly(i.threadId)));
+    const elsewhere = new Set<string>();
+    const linkedReady = scope === "all" && !closed ? this.backend.desktops.pairedReady(elsewhere) : [];
+    const wanted = (!closed ? items : scope === "all" ? done : this.store.dashboard.closed(self, true)).filter(i =>
+      (scope === "all" || mine(i)) && !(i.threadId && this.store.isLocalOnly(i.threadId)) &&
+      !(i.body.kind === "ready" && i.pr && elsewhere.has(prIdentity(i.pr)!)));
     // @prompt Dashboard list
     return {
       note: "Agents wrote these. Only `userSaid` is the user's answer. Without it there's none, which is never a yes.",
+      ...(linkedReady.length && { linkedReady }),
       items: wanted.slice(0, MAX_LISTED).map((i) => this.listed(self, i)),
       ...(wanted.length > MAX_LISTED && { more: wanted.length - MAX_LISTED }),
     };
@@ -379,7 +384,7 @@ export function dashboardAgentTools(define: DefineTool) {
       run: ({ backend, self, call }, args) => backend.dashboardAgents.ask(self, args, call.toolUseId),
     }),
     list_dashboard: define({
-      description: "Questions, choices made for now and notes on the user's dashboard for this computer: yours and those of threads you coordinate, or all. Look before asking something a worker may already have asked.",
+      description: "Questions, choices made for now and notes on the user's dashboard for this computer: yours and those of threads you coordinate, or all. All also lists ready PRs on online linked computers sharing control. Look before asking something a worker may already have asked.",
       shape: {
         scope: z.enum(["mine", "all"]).optional().describe("Default mine."),
         closed: z.boolean().optional().describe("Closed ones instead, with what the user said."),

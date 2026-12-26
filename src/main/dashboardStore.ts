@@ -199,6 +199,23 @@ export class DashboardStore {
       AND (SELECT a.delivery FROM dashboard_answers a WHERE a.item_id = i.id AND a.taken_back = 0 ORDER BY a.rowid DESC LIMIT 1) IN ('unsent', 'saved', 'queued')`).filter((i) => !listed.has(i.id))];
   }
 
+  /** Older versions could re-open a superseded note. Keep the one the page
+   * showed, and save past dismissals before history ages out. */
+  normalizeReady(save: (key: string, owner: string) => void, now: number) {
+    const seen = new Set<string>();
+    for (const item of this.open().reverse()) {
+      if (item.body.kind !== "ready" || !item.pr) continue;
+      const key = prIdentity(item.pr)!;
+      if (seen.has(key)) this.close(item.id, "withdrawn", now);
+      seen.add(key);
+    }
+    for (const row of this.db.prepare(`SELECT pr_key(pr) AS ref, thread_id FROM dashboard_items
+        WHERE close_reason = 'dismissed' AND pr IS NOT NULL AND json_extract(body, '$.kind') = 'ready'
+        ORDER BY closed_at DESC, rowid DESC`).all()) {
+      save("dismissedReady:" + row.ref, String(row.thread_id));
+    }
+  }
+
   /** Every suggestion ever made for the project, whatever became of it, newest first. */
   suggestions(projectId: string): DashboardItem[] {
     return this.db.prepare(`${ITEMS} WHERE i.project_id = ? AND json_extract(i.body, '$.kind') = 'suggestion' ORDER BY i.rowid DESC`).all(projectId).map((r) => this.toItem(r));
@@ -224,6 +241,16 @@ export class DashboardStore {
       VALUES (?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(id, item.threadId, item.leadId ?? null, item.projectId, item.threadTitle, item.projectName, pr, seen && JSON.stringify(seen), item.toolUseId ?? null, JSON.stringify(item.body), now, now);
     return this.must(id);
+  }
+
+  /** A replacement worker takes responsibility for the whole note, including its visibility. */
+  markReady(before: DashboardItem | undefined, item: NewItem, now: number): DashboardItem {
+    if (!before) return this.add(item, now);
+    if (before.threadId === item.threadId) return this.reword(before.id, item.body, now);
+    return this.atomic(() => {
+      this.close(before.id, "withdrawn", now);
+      return this.add(item, now);
+    });
   }
 
   /** Throws if the agent hasn't heard the item's latest answer, which it would act against. */
@@ -289,6 +316,13 @@ export class DashboardStore {
   /** Brings an item back as it was worded: on the user, or on the agent if what the user last said is still to be dealt with. */
   reopen(id: string, now: number): DashboardItem {
     const before = this.must(id);
+    if (before.body.kind === "ready" && before.pr) {
+      // Undo must not resurrect a second note underneath a newer one. A
+      // dismissal offered before this undo must not dismiss it again either.
+      const current = this.open({ pr: before.pr }).findLast(i => i.body.kind === "ready");
+      if (current) return current;
+      this.db.prepare("UPDATE dashboard_items SET revision = revision + 1 WHERE id = ?").run(id);
+    }
     if (before.closed?.reason === "chat") this.db.prepare("UPDATE dashboard_answers SET taken_back = 1, denied_at = ? WHERE id = ?").run(now, before.answer!.id);
     const { answer, revision } = this.must(id);
     const last = answer?.revision === revision ? answer : null;

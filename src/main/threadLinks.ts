@@ -87,7 +87,7 @@ export class ThreadLinks {
    * Links an issue, PR or ticket to a thread by hand (see NimisApi.addLink). `source` is "agent" when
    * a thread's agent asks through nimis's tools.
    */
-  async addLink(threadId: string, target: string, role?: LinkRole, source: Exclude<LinkSource, "auto"> = "user"): Promise<ThreadLink> {
+  async addLink(threadId: string, target: string, role?: LinkRole, source: Exclude<LinkSource, "auto"> = "user", caller?: string): Promise<ThreadLink> {
     const thread = this.host.thread(threadId);
     if (thread.projectId === NO_PROJECT) throw new Error("Links require a project.");
     // Links are shared with other threads, so private threads have none.
@@ -109,6 +109,7 @@ export class ThreadLinks {
     if (found.kind === "jira" && found.url) this.learnJiraSite(normalizeJiraSite(found.url));
     const link = this.saveLinks(threadId, [{ ...found, role }], source)[0];
     if (!link) throw new Error("Unknown thread.");
+    if (source === "agent") this.store.setSetting("ownLink:" + link.id, caller === threadId);
     return link;
   }
 
@@ -154,9 +155,10 @@ export class ThreadLinks {
   }
 
   /** Changes what the thread is doing with a link. The link becomes the user's (or agent's), so detection leaves it be. */
-  setLinkRole(threadId: string, linkId: string, role: LinkRole, source: Exclude<LinkSource, "auto"> = "user"): void {
+  setLinkRole(threadId: string, linkId: string, role: LinkRole, source: Exclude<LinkSource, "auto"> = "user", caller?: string): void {
     const link = this.mustLink(threadId, linkId);
     if (link.dismissed) throw new Error("That link was removed from the thread.");
+    if (source === "agent") this.store.setSetting("ownLink:" + linkId, caller === threadId);
     if (link.role === role && link.source === source) return;
     this.host.linkChanged(threadId);
     this.conflicts.dropCheck();

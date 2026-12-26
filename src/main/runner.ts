@@ -297,7 +297,7 @@ The user reads your replies in the Nimis app, on a computer or a paired phone, n
 - Tool calls and their output are usually collapsed, so put what the user needs to see in your reply.`;
 
 /** Every session's way to add to the user's dashboard. The tools say the rest. */
-export const DASHBOARD_NOTES = "The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. When a PR is ready for them, put it there with mark_ready, and update that if it changes. If you come across other work worth their time, use suggest_work.";
+export const DASHBOARD_NOTES = "Put ready PRs on the user's dashboard with mark_ready. For linked work, check list_dashboard (all) or have its worker mark it. Never add a duplicate link. Call mark_ready with notReady if that changes. Use suggest_work for other ideas.";
 /** How an assistant uses the dashboard. Its replies aren't listed there, since they're conversation. */
 export const ASSISTANT_DASHBOARD = `The user looks at the dashboard more than this chat. It already lists stopped threads, PRs marked ready, work in progress and merges, so add only what Nimis can't know, and don't repeat in chat what it shows. A turn with nothing to say can end quietly.
 Your replies aren't on the dashboard. When a result is too long for a short reply, put it there with share_outcome and sum it up here.

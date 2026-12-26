@@ -39,7 +39,7 @@ import { resumeWaitText } from "./status";
 import { tellIfGone } from "./threadActions";
 import { useWindowFocused } from "./alerts";
 
-export type PeerView = { kind: "peer"; trustId: string; id: string; create?: boolean };
+export type PeerView = { kind: "peer"; from?: "dashboard"; trustId: string; id: string; create?: boolean };
 
 // Names and checkout paths aren't repository identities. Ambiguous clones
 // remain separate so there's never a guessed destination for new work.

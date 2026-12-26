@@ -1492,6 +1492,18 @@ for (const path of ["server", "direct"] as const) {
     await invoke("link", { threadId, target: link });
     await invoke("set_link_role", { threadId, link, role: "reviewing" });
     await invoke("unlink", { threadId, link });
+    // Only the implementing thread can confirm its own link for an
+    // automatic reminder. Neither dispatch path may substitute the target.
+    for (const id of [self, threadId]) {
+      const ref = "acme/app#87";
+      await invoke("link", { threadId: id, target: "https://github.com/acme/app/pull/87", role: "implementing" });
+      const key = "ownLink:" + t.store.findLink(id, ref)!.id;
+      expect(t.store.getValue(key)).toBe(id === self);
+      await invoke("set_link_role", { threadId: id, link: ref, role: "reviewing" });
+      await invoke("set_link_role", { threadId: id, link: ref, role: "implementing" });
+      expect(t.store.getValue(key)).toBe(id === self);
+      await invoke("unlink", { threadId: id, link: ref });
+    }
     // Either role reports on a PR another thread worked on, since a coordinator knows its workers' reviews.
     await invoke("record_pr_outcome", { pr: "acme/app#7", reviewRounds: 2 }, /No thread on this computer has worked on/);
     await backend.addLink(threadId, "https://github.com/acme/app/pull/7", "implementing");

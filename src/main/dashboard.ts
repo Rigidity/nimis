@@ -82,7 +82,11 @@ export class Dashboard {
   /** Items a thread is being started for, so a second tap doesn't start another. */
   private starting = new Set<string>();
 
-  constructor(private readonly store: Store, private readonly host: DashboardHost) {}
+  constructor(private readonly store: Store, private readonly host: DashboardHost) {
+    store.dashboard.normalizeReady((key, owner) => {
+      if (!store.getValue(key)) store.setSetting(key, owner);
+    }, host.now());
+  }
 
   /** Tells every page to read the dashboard again. */
   changed(): void {
@@ -145,6 +149,10 @@ export class Dashboard {
     const unsent = item.answer?.delivery === "unsent";
     if (item.state === "closed" && !unsent) return;
     if (item.body.kind === "question" && item.state !== "closed" && !(item.state === "changing" && (item.unconfirmed || unsent))) throw new Error("Answer this question, or put it on hold.");
+    // Closed items age out. Taking a PR off the list must outlast that history.
+    if (item.body.kind === "ready" && item.pr) {
+      this.store.setSetting("dismissedReady:" + prIdentity(item.pr), this.store.dashboard.author(id));
+    }
     this.store.dashboard.close(id, "dismissed", this.host.now());
     this.changed();
   }
@@ -162,6 +170,7 @@ export class Dashboard {
       this.takeBack(id);
     }
     const open = this.store.dashboard.reopen(id, this.host.now());
+    if (open.id === id && open.body.kind === "ready" && open.pr) this.store.setSetting("dismissedReady:" + prIdentity(open.pr), null);
     if (isQuestion(open)) this.checkReview(open);
     // Its thread went ahead on an answer the user says they didn't give.
     if (chat && item.answer?.delivery === "sent" && isQuestion(open) && open.threadId) this.host.note(open.threadId, notAnsweredNote(open), true);

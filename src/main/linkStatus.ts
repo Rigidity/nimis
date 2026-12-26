@@ -59,6 +59,7 @@ export interface LinkStatusOptions {
 /** What checking links on GitHub needs from the rest of the backend. */
 export interface LinkStatusHost {
   settings(): Settings;
+  now(): number;
   quitting(): boolean;
   deleting(id: string): boolean;
   /** Saves the branch the thread's worktree is on, keeping `updatedAt` as it was. */
@@ -88,6 +89,8 @@ export interface LinkStatusHost {
   dashboardPrs(): { ref: string; cwd: string }[];
   /** How GitHub has one of them. */
   sawPr(link: Pick<ThreadLink, "kind" | "ref" | "state" | "pr">): void;
+  /** Recheck a passing head that has had time for existing CI watches to report. */
+  remindReady(link: ThreadLink): void;
   desktops(): Pick<Desktops, "reopenPrWatches">;
 }
 
@@ -116,6 +119,9 @@ export class LinkStatus {
    * these more often.
    */
   private inFlux = new Set<string>();
+  /** Give a watch, an ongoing review or a mark already on its way a full minute first. */
+  private confirmed = new Map<string, string>();
+  private passingSince = new Map<string, { head: string; at: number }>();
   /**
    * While GitHub is being asked, the links ("threadId lowercase-ref") changed meanwhile (detection saw
    * one merged, say): they know better than the answer, which is from before.
@@ -434,6 +440,7 @@ export class LinkStatus {
         if (t.status === "idle" && (asked.get(t.id)?.branchRepo || t.links.some(link => pollable(link)))) idle.set(t.id, this.store.lastEventSequence(t.id));
       }
     }
+    const passing: ThreadLink[] = [];
     const refreshed = new Set<string>();
     const conflicts: [Thread, ThreadLink][] = [];
     const answers = new Map<string, GitHubAnswer>();
@@ -517,14 +524,25 @@ export class LinkStatus {
       if (fresh.length) {
         const unchanged = fresh.some(f => f.pr?.conflicts === true) && idle.get(threadId) === this.store.lastEventSequence(threadId);
         saved = this.links.saveLinks(threadId, fresh, "auto");
-        this.watchPrChanges(thread, saved, ownPrs);
         for (const link of saved) {
           const observation = latest.get(prIdentity(link.ref)!);
+          const owned = link.source !== "auto" || ownPrs.has(link.ref.toLowerCase());
+          // A link another agent can set on an arbitrary thread isn't
+          // authorization for an automatic turn on that thread.
+          const mine = ownPrs.has(link.ref.toLowerCase()) || link.source === "user" ||
+            (link.source === "agent" && this.store.getValue("ownLink:" + link.id));
+          if (mine && link.kind === "github-pr" && link.role === "implementing" && observation?.state === "open" && observation.pr?.head)
+            this.confirmed.set(link.id, observation.pr.head);
+          else this.confirmed.delete(link.id);
+          if (this.confirmed.has(link.id) && observation?.pr?.head && observation.pr.checks === "passing" && !observation.pr.running && !observation.pr.failed.length) {
+            const last = this.passingSince.get(link.id);
+            if (last?.head !== observation.pr.head) this.passingSince.set(link.id, { head: observation.pr.head, at: this.host.now() });
+            passing.push(link);
+          } else this.passingSince.delete(link.id);
           if (observation?.state === "closed") refreshed.add("closed:" + link.id);
           // An owner needs to hear about lost branch ownership even when only the PR number resolves.
           if (observation?.pr && revision === this.conflicts.revision) refreshed.add("observed:" + link.id);
-          if (observation?.pr && revision === this.conflicts.revision &&
-            (link.source !== "auto" || ownPrs.has(link.ref.toLowerCase()))) {
+          if (observation?.pr && revision === this.conflicts.revision && owned) {
             refreshed.add(link.id);
             if (!unknownConflicts.has(prIdentity(link.ref)!)) refreshed.add("conflicts:" + link.id);
           }
@@ -546,6 +564,7 @@ export class LinkStatus {
       const followed = this.followUps.get(threadId);
       const repo = followed && parseGitHubRef(followed.ref)?.repo.toLowerCase();
       const answered = !repo || !asks.has(repo) || answers.has(repo);
+      if (saved.length) this.watchPrChanges(thread, saved, ownPrs);
       void this.followUps.routePrUpdate(threadId, saved, ownPrs, answered).catch(error => console.warn("PR follow-up failed", error));
       const told = notify && notes.length > 0 && this.host.canTakeNote(thread) && !isBusy(thread.status)
         && !this.host.inTurn(threadId) && !this.store.listQueue(threadId).length && !this.host.handingOff(threadId);
@@ -604,9 +623,27 @@ export class LinkStatus {
       this.store.setSetting("heldConflictAlerts", [...alerts]);
     }
     this.settling.confirmOnWake(asked, refreshed);
+    for (const link of passing) {
+      const now = this.host.now();
+      const last = this.passingSince.get(link.id);
+      if (last && last.head === link.pr?.head && now - last.at >= 60_000) this.host.remindReady(link);
+    }
+    if (!only) {
+      const current = new Set(passing.map(link => link.id));
+      for (const id of this.confirmed.keys()) if (!refreshed.has("observed:" + id)) this.confirmed.delete(id);
+      for (const id of this.passingSince.keys()) if (!current.has(id)) this.passingSince.delete(id);
+    }
     this.delivery.releaseNews(refreshed);
     if (clearedBaseline) this.saveWatchBaselines();
     for (const [thread, link] of conflicts) await this.conflicts.checkConflict(thread, link, revision);
+  }
+
+  confirmedOwner(link: ThreadLink) {
+    return !!link.pr?.head && this.confirmed.get(link.id) === link.pr.head;
+  }
+
+  passingOwner(link: ThreadLink) {
+    return !!link.pr?.head && this.passingSince.get(link.id)?.head === link.pr.head;
   }
 
   /** Compare once per PR even if GitHub answered by both branch and number. */

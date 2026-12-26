@@ -6299,6 +6299,8 @@ export class Backend {
       const suffix = input.text.slice(prefix.length + stored.text.length);
       input.plainNames = joinMessage([prefix, stored, suffix], "").plainNames ?? [];
     }
+    const readyReceipts = new Map<string, string>();
+    const pairedReceipts: (() => void)[] = [];
     if (compact) input.compact = true;
     else {
       const withdrawal = workNotice?.trimEnd() === text ? "" : workNotice ?? "";
@@ -6324,10 +6326,33 @@ export class Backend {
       // first time. A recovery nudge has no message of its own.
       if (stored && !command) input.sent = `${NIMIS_NOTE} ${sentNote(stored.sentAt, Date.now())}${messageRefs(stored.text).length ? ` ${QUOTES_NOTE}` : ""}`;
       const questions = command ? "" : this.newQuestionGuidance(currentThread, runner, pending);
-      input.preferences = (withdrawal + questions + personal + (dashboard?.text ?? "")) || undefined;
+      // Reuse a coordinator's CI turn before considering a separate reminder.
+      let readiness = "";
+      for (const row of stored?.watchUpdates ?? []) {
+        if (!("rollup" in row) || row.rollup?.kind !== "ci") continue;
+        const { ref, head } = row.rollup;
+        const confirm = this.desktops.readyConfirmation(threadId, row.id, ref, head);
+        if (confirm) {
+          if (!this.canRequestReady(threadId) || this.memoryHolds(ref, [threadId])) continue;
+          pairedReceipts.push(confirm);
+          // @prompt Paired PR readiness reminder
+          readiness += `${NIMIS_NOTE} No readiness decision is on the dashboard for ${ref} at ${head}. Verify checks and review, then have the linked worker use mark_ready or explain what remains with notReady. Passing alone is insufficient. No other work is authorized.\n\n`;
+          // @endprompt
+          continue;
+        }
+        const worker = this.getThread(row.id);
+        const link = worker?.links.find(l => l.ref === ref && l.pr?.head === head);
+        const prompt = link && this.readyPrompt(link);
+        if (!prompt || readyReceipts.has(prompt.receipt) || !prompt.leads.some(t => t.id === threadId)) continue;
+        readiness += prompt.text;
+        readyReceipts.set(prompt.receipt, row.id);
+      }
+      input.preferences = (withdrawal + questions + personal + (dashboard?.text ?? "") + readiness) || undefined;
     }
     this.idleSessions.used(runner);
     runner.send(input, uuid, steer ? "next" : undefined);
+    for (const confirm of pairedReceipts) confirm();
+    for (const [receipt, worker] of readyReceipts) this.store.setSetting(receipt, worker);
     // The agent reads a message only once its tool call returns, so don't leave it waiting for a slot.
     this.slots.interrupt(threadId);
   }
@@ -9176,6 +9201,7 @@ export class Backend {
   private linkStatusHost(): LinkStatusHost {
     return {
       settings: () => this.getSettings(),
+      now: () => this.now(),
       quitting: () => this.quitting,
       deleting: (id) => this.deleting.has(id),
       setBranch: (id, branch, updatedAt) => this.update(id, { branch, updatedAt }),
@@ -9193,6 +9219,7 @@ export class Backend {
       appendEvent: (id, event) => void this.appendEvent(id, event),
       emitThread: (id) => this.emitThread(id),
       dashboardPrs: () => this.dashboard.prs(),
+      remindReady: link => this.remindReady(link),
       sawPr: (link) => this.sawPr(link),
       desktops: () => this.desktops,
     };
@@ -9321,6 +9348,123 @@ export class Backend {
   private sawPr(link: Parameters<Dashboard["sawPr"]>[0]): void {
     this.dashboard.sawPr(link);
     this.notes.sawPr(link);
+  }
+
+  /** Only a fresh passing observation or an existing CI report can prompt a decision.
+   * Check holds again at delivery. Never queue a reminder that might outlive this head. */
+  private readyPrompt(observed: ThreadLink, paired = false) {
+    const { ref, threadId, id } = observed;
+    const key = prIdentity(ref)!;
+    const worker = this.getThread(threadId);
+    const link = worker?.links.find(l => l.id === id);
+    const status = link?.pr;
+    const head = status?.head;
+    if (!worker || !link || !head || observed.pr?.head !== head || link.kind !== "github-pr" || link.role !== "implementing"
+        || link.state !== "open" || status.checks !== "passing" || status.running || status.failed.length
+        || link.conflictResolution?.paused || this.quitting || this.launching) return;
+    const receipt = this.missingReadyDecision(ref, head);
+    if (!receipt || !this.linkStatus.passingOwner(link) || (!paired && this.desktops.pendingReady(receipt))) return;
+
+    const available = (t: Thread) => this.readyAvailable(t);
+    if (!available(worker) || this.memoryHolds(ref, [threadId]) || this.desktops.otherReadyWorker(worker, key, head)) return;
+    const watchers = this.store.watchersOf(threadId, true);
+    // A coordinator can also have the same PR linked. Don't let it bypass
+    // a paused worker or spend a turn before the worker's own CI watch.
+    if (this.store.watching(threadId, true).some(w => this.getThread(w.threadId)?.links.some(l =>
+        l.kind === "github-pr" && l.state === "open" && l.role === "implementing" && prIdentity(l.ref) === key && this.confirmedOwner(l)))) return;
+    const leads = watchers.filter(w => (!w.verbosePr || w.verbosePr === ref) && (w.events.includes("finished") || w.events.includes("pr-ci")))
+      .flatMap(w => this.getThread(w.threadId) ?? [])
+      .filter(t => t.permissionMode !== "plan" && this.activeWatcher(t) && !this.conflicts.mustWait(t.id) && !this.memoryHolds(ref, [t.id]));
+    // @prompt PR readiness reminder
+    const text = `${NIMIS_NOTE} CI reports passing for ${ref} at ${head}. No readiness decision is on the dashboard. ` +
+      "Check the current PR, required checks and review status. Use mark_ready if ready for the user, or give notReady with what remains. " +
+      "Passing CI alone is insufficient. This is only a status check and grants no further work.\n\n";
+    // @endprompt
+    return { worker, receipt, text, leads, available, key, head };
+  }
+
+  /** Apply the same veto on both ends, including holds visible only to the lead. */
+  missingReadyDecision(ref: string, head: string) {
+    const key = prIdentity(ref)!;
+    const receipt = "readyReminder:" + key + ":" + head;
+    if (this.store.getValue(receipt) || this.store.getValue("dismissedReady:" + key) || this.desktops.hasReadyDecision(key)
+        || this.store.dashboard.open({ pr: ref }).some(i => i.body.kind === "ready" && this.notes.activeOwner(i))
+        || this.store.dashboard.holds().some(h => h.target === "pr:" + key)) return;
+    return receipt;
+  }
+
+  private readyAvailable(t: Thread) {
+    return this.activeWatcher(t) && this.canTakeNote(t) && this.getSettings().providers.includes(t.provider)
+      && !this.conflicts.mustWait(t.id) && !this.forcing.has(t.id)
+      && !this.resumes.has(t.id) && !this.handoffs.has(t.id) && !this.rollbacks.stuck(t.id)
+      && !this.store.listQueue(t.id).length && !this.hasPendingApproval(t.id) && !this.dashboard.waitingOn(t.id).length
+      && (this.canSteerTurn(t) || (t.status === "idle" && !this.inTurn(t.id) && !this.pending.has(t.id) && !this.hasActiveTasks(t.id)));
+  }
+
+  confirmedOwner(link: ThreadLink) {
+    return this.linkStatus.confirmedOwner(link);
+  }
+
+  /** A paired watcher has no local implementing link. Its report can ask it to
+   * coordinate the decision on the worker's computer, never to claim ownership. */
+  pairedReadyReceipt(id: string, ref: string, head: string) {
+    const link = this.getThread(id)?.links.find(l => l.ref === ref && l.pr?.head === head);
+    return link && this.readyPrompt(link, true)?.receipt;
+  }
+
+  canRequestReady(id: string) {
+    const t = this.eligibleWatcher(id);
+    return !!t && t.permissionMode !== "plan" && !this.conflicts.mustWait(id) && !this.queuePaused.has(id) && !this.isLocalOnly(id);
+  }
+
+  /** A decision-only report must not sit in a queue past a change to the PR. */
+  canTakeReadyNow(id: string, ref: string) {
+    const t = this.eligibleWatcher(id);
+    return !!t && this.canRequestReady(id) && this.readyAvailable(t) && t.status === "idle" && !this.memoryHolds(ref, [id])
+      && !this.checkingSessions.has(id) && !this.awaitingPrReport(id) && !this.holdingForHandoff(id);
+  }
+
+  private remindReady(observed: ThreadLink) {
+    const prompt = this.readyPrompt(observed);
+    if (!prompt) return;
+    const { worker, receipt, text, leads, available, key, head } = prompt;
+    const threadId = worker.id;
+    // A report may still be batched or held during wake-up, before
+    // releaseNews sends it or puts it in the coordinator’s queue.
+    const matches = (r: WatchItem) => r.status?.kind === "pr-ci" && r.status.ref === observed.ref && r.status.head === head;
+    if (this.watchDelivery.gathers(threadId, matches) ||
+        this.watchDelivery.held.some(r => r.worker === threadId && matches(r) && leads.some(t => t.id === r.watcher)) ||
+        leads.some(t => this.store.listQueue(t.id).some(m => this.watchDelivery.note(m.id)?.reports?.some(r =>
+          r.update?.id === threadId && matches(r))))) return;
+    // Prefer a running coordinator, then an already running worker. When both
+    // are idle a single notice to the lead avoids a worker turn plus a report.
+    const budget = this.store.getValue("readyBudget:" + threadId + ":" + key);
+    const lead = leads.find(t => this.canSteerTurn(t) && available(t))
+      ?? (budget || !this.canSteerTurn(worker) || worker.permissionMode === "plan" ? leads.find(available) : undefined);
+    const recipient = lead ?? worker;
+    const steer = this.canSteerTurn(recipient);
+    if (!lead) {
+      // Leave a worker reviewing its only PR alone until it finishes.
+      if (steer && !worker.links.some(l => l.kind === "github-pr" && l.state !== "merged" && l.state !== "closed" && prIdentity(l.ref) !== key)) return;
+      // A paired lead watching PRs and completion would otherwise get a
+      // second turn after the worker finishes the reminder.
+      if ((!budget && !steer) || this.followUps.get(threadId)?.paired) {
+        if (this.desktops.remotePrNews(threadId, { kind: "pr-ci", ref: observed.ref, head }, true)) return;
+      }
+      if (budget) return;
+    }
+    if (recipient.permissionMode === "plan") return;
+    // Name the worker in cross-thread notices so DesktopView can redact them
+    // if it is hidden later. Its own thread needs no reference.
+    const message = lead ? text.trim() + " Worker thread " + threadId + "." : text.trim();
+    try {
+      this.sendNow(recipient.id, message, [], { note: true, steer });
+    } catch (error) {
+      this.failPrTurn(recipient.id, error);
+      return;
+    }
+    this.store.setSetting(receipt, threadId);
+    return;
   }
 
   private dashboardHost(): DashboardHost {
@@ -9492,7 +9636,12 @@ export class Backend {
       inTurn: (id) => this.inTurn(id),
       hasActiveTasks: (id) => this.hasActiveTasks(id),
       canTakeNote: (thread) => this.canTakeNote(thread),
-      send: (id, text) => void this.sendNow(id, text, [], { note: true }),
+      send: (id, text, passing) => {
+        const prompt = passing && this.readyPrompt(passing);
+        const ask = prompt && prompt.worker.permissionMode !== "plan";
+        this.sendNow(id, ask ? prompt.text + text : text, [], { note: true });
+        if (ask) this.store.setSetting(prompt.receipt, id);
+      },
       turnFailed: (id, err) => this.failPrTurn(id, err),
       rejoin: (id) => this.snoozing.rejoin(id),
       desktops: () => this.desktops,

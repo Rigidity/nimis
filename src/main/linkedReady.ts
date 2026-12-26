@@ -1,0 +1,76 @@
+// A human dashboard gets only the ready PRs of visible workers. No thread history,
+// approval grants, dashboard answers or local item IDs travel with this list.
+import { createHash } from "node:crypto";
+import { prReady, type DashboardItem } from "@shared/dashboard";
+import type { LinkedReady } from "@shared/desktop";
+import type { Thread, ThreadLink } from "@shared/types";
+import { isOrdinary } from "@shared/privacy";
+import { prIdentity } from "@shared/workDecision";
+import type { Store } from "./db";
+
+// A decision stays with its worker even while blocked, marked not ready or
+// dismissed. This also keeps an old duplicate on another desktop out of view.
+function readyOwners(store: Store, visible: Thread[]) {
+  const active = visible.filter(t => t.settledAt === null && isOrdinary(t));
+  const marks = new Map<string, DashboardItem>();
+  for (const item of store.dashboard.open()) {
+    if (item.body.kind === "ready" && item.pr) marks.set(prIdentity(item.pr)!, item);
+  }
+  const owners = new Map<string, string>();
+  const latest = new Map<string, ThreadLink>();
+  const links: ThreadLink[] = [];
+  for (const thread of active) {
+    for (const link of thread.links) {
+      if (link.kind !== "github-pr" || link.role !== "implementing" || link.state === "merged" || link.state === "closed") continue;
+      const key = prIdentity(link.ref)!;
+      links.push(link);
+      const last = latest.get(key);
+      if (!last || link.updatedAt > last.updatedAt) latest.set(key, link);
+      const mark = marks.get(key);
+      const owner = mark ? mark.threadId : store.getValue("dismissedReady:" + key);
+      if (owner === thread.id) owners.set(key, thread.id);
+    }
+  }
+  return { owners, marks, latest, links };
+}
+
+export function linkedReady(store: Store, visible: Thread[], grant: string, control: boolean) {
+  const { owners, marks, latest, links } = readyOwners(store, visible);
+  const items: { row: LinkedReady; id: string }[] = [];
+  for (const [key, id] of owners) {
+    const thread = visible.find(t => t.id === id)!;
+    const item = marks.get(key);
+    if (!item || item.held || item.body.kind !== "ready" || item.body.notReady) continue;
+    const link = latest.get(key)!;
+    if (!prReady(link) || link.pr?.below === undefined) continue;
+    // A coordinator can reword another thread's note. As for tool results in
+    // DesktopView, keep that free text here whenever a thread could be hidden.
+    const row: LinkedReady = {
+      ref: link.ref, title: link.title ?? link.ref, threadId: thread.id,
+      below: link.pr.below, into: link.pr.into,
+      snoozed: thread.snoozedUntil !== null || undefined,
+      note: store.hasHiddenThreads() || thread.snoozedUntil !== null ? undefined : item.body,
+      dismiss: control && thread.snoozedUntil === null ? createHash("sha256").update(JSON.stringify([grant, item.id, item.revision, link.pr.head])).digest("hex") : undefined,
+    };
+    items.push({ row, id: item.id });
+  }
+  return { owners: [...owners], items, marks, latest, links };
+}
+
+/** Resolve stack dependencies only after choosing the home for each PR.
+ * A snoozed prerequisite counts. Missing prerequisites and cycles block. */
+export function readyStack(rows: LinkedReady[]) {
+  const candidates = new Map(rows.map(row => [prIdentity(row.ref)!, row]));
+  const ready = new Map<string, LinkedReady>();
+  const visited = new Set<string>();
+  function include(key: string): boolean {
+    if (visited.has(key)) return ready.has(key);
+    visited.add(key);
+    const row = candidates.get(key);
+    if (!row || (row.below && !include(key.replace(/\d+$/, String(row.below))))) return false;
+    ready.set(key, row);
+    return true;
+  }
+  for (const key of candidates.keys()) include(key);
+  return ready;
+}
