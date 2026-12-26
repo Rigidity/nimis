@@ -96,8 +96,9 @@ export class Conversation {
     if (this.stop) return;
     this.teachingSamples = this.activity.speaking || rms(pcm) >= 0.005 ? this.teachingSamples + pcm.length : 0;
     if (this.teachingSamples > 48_000) {
-      this.wait("Too noisy. Pause music. Wait for Ready.");
+      this.reset();
       this.quietNeeded = 8000;
+      this.draw("Waiting  /  Tap for Off\nToo noisy. Pause music. Wait for Ready.");
     }
   }
 
