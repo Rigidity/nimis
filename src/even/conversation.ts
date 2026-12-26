@@ -105,6 +105,9 @@ export class Conversation {
   private async send(pcm: Float32Array, stopOnly: boolean, signal: AbortSignal) {
     if (stopOnly) this.stopping = true;
     else {
+      // The next onset can share the last packet of this question, even
+      // when the reply arrives before the next packet.
+      this.protection = "stop";
       this.busy = true;
       this.draw(LISTENING + '\nAsking...\nSay "Stop listening" to wait');
     }

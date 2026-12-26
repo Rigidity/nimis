@@ -342,6 +342,23 @@ it("refuses noisy teaching and waits for the second instruction to reach the gla
   expect(g.ask).not.toHaveBeenCalled();
 });
 
+it("keeps an onset in the question packet stop-only even with an immediate reply", async () => {
+  const g = await setup();
+  await g.listen();
+  g.ask.mockResolvedValueOnce({ reply: "Done" });
+  const bytes = new Uint8Array([...tone(2600).subarray(0, 41600), ...tone(3900).subarray(6400)]);
+  for (let i = 0; i < bytes.length; i += 1024) {
+    g.event({ audioEvent: { source: "glasses", audioPcm: bytes.subarray(i, i + 1024) } });
+    await g.settle();
+  }
+  expect(g.ask.mock.calls.map(call => call[1])).toEqual([false, true]);
+  g.finish({ ignored: true });
+  await g.settle();
+  expect(g.screen()).toContain("Done");
+  await g.speak(2600);
+  expect(g.ask.mock.calls[2][1]).toBe(false);
+});
+
 it("keeps an onset in the wake packet local even with immediate display delivery", async () => {
   const g = await setup();
   await g.tap();
