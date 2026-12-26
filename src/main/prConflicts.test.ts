@@ -1,8 +1,8 @@
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { describeInput } from "../renderer/src/turnTrigger";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { FakeRunner, type FakeRunnerOptions } from "../sandbox/fakeRunner";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FakeRunner, type FakeRunnerOptions, resetFakeUsage } from "../sandbox/fakeRunner";
 import { crash, holdNextTurn, makeBackend, makeProject, sh, waitFor } from "../test/helpers";
 import { parseGitHubRef } from "./links";
 import { NIMIS_NOTE } from "./prActivity";
@@ -1342,6 +1342,8 @@ describe("PR conflicts", () => {
   });
 
   describe("an attempt a restart cuts off", () => {
+    // Every fake session adds to the same usage, which starts over once it's full.
+    beforeEach(resetFakeUsage);
     afterEach(() => vi.restoreAllMocks());
 
     /** A thread in the middle of its first attempt, whose agent never gets further on its own. */
