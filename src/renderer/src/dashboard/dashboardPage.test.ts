@@ -590,4 +590,17 @@ it.each(["failing", "pending"] as const)("keeps a %s local child with its ready 
     notes: notesByPr([marked("acme/web#2", top.id)]), linked: linkedPrs([peer], [], false).rows, elsewhere: new Map([["acme/web#1", true]]) });
   expect(result.reviews).toMatchObject([{ prs: [{ id: "pr:acme/web#1" }, { id: "pr:acme/web#2", blocker: expect.stringContaining("checks") }] }]);
   expect([result.stuck, result.progress]).toEqual([[], []]);
+  const drawn = reviewsOpen([top], STACK, undefined, { reviews: result.reviews, stuck: result.stuck, paired: true });
+  expect(drawn).not.toContain("stopped");
+  expect(drawn).toContain(checks === "pending" ? "Checks running" : "Checks failed");
+});
+
+it("doesn't turn a dismissed PR into forgotten work and shows it again after a new mark", () => {
+  const threads = [idle("pr", { attentionAt: 1, links: [link(1, "passing")] })];
+  Object.assign(state, { live: live(threads), failed: null });
+  const saved = store();
+  saved.snapshot!.dismissed = ["acme/web#1"];
+  expect(page(threads, true, saved)).not.toMatch(/Stuck|not marked ready|Title pr|Change 1/);
+  saved.snapshot!.items.push(marked("acme/web#1"));
+  expect(page(threads, true, saved)).toContain("Change 1");
 });

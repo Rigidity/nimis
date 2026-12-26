@@ -185,6 +185,9 @@ export interface RunnerHooks {
 
 /** A message as a session is sent it: its text (with any attached files' paths listed), and its images. */
 export interface AgentInput {
+  /** An automatic notice for the current turn only. On refusal the backend
+   * will recheck eligibility instead of the runner starting a fresh turn. */
+  onSteerRefused?: () => void;
   /** Positions of plain names in a message that also has the user's own words. */
   plainNames?: number[];
   /** Ephemeral dispatch provenance. Never reconstructed from message text. */
@@ -263,7 +266,10 @@ export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner,
     get activeSettings() { return active?.activeSettings; },
     get canClose() { return active?.canClose; },
     get canSteer() { return !!active && !stopped && active.canSteer !== false; },
-    send: (input, uuid, priority) => void later((r) => r.send(input, uuid, priority)).catch(() => {}),
+    send: (input, uuid, priority) => {
+      if (active && input.onSteerRefused) return active.send(input, uuid, priority);
+      void later((r) => r.send(input, uuid, priority)).catch(() => {});
+    },
     interrupt: (options) => later((r) => r.interrupt(options)),
     setPermissionMode: (mode) => real.then(r => r ? r.setPermissionMode(mode) : null),
     setEffort: (effort) => later((r) => r.setEffort(effort)),

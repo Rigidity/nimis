@@ -810,7 +810,9 @@ export class RemoteAccess {
         if (result.state) {
           const clean = (s: import("@shared/desktop").DesktopState) => {
             const { localName, lastUsed, checkRemovals, sharing, directory, directoryKey, known, peers, pending, joining, inviteId, inviteExpires, ...safe } = s;
-            return safe;
+            // The project routing catalog includes worker titles and PRs even
+            // for snoozed work. A phone only needs the project identities.
+            return { ...safe, projects: safe.projects.map(p => ({ ...p, work: [] })) };
           };
           return { state: { ...clean(result.state), peers: result.state.peers?.map(clean) } };
         }

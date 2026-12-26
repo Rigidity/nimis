@@ -27,7 +27,7 @@ export function Reply({ thread, target, choices, viewing, leaves, placeholder, p
   const items = "ref" in target ? [target.ref] : "stack" in target ? target.stack.map((pr) => pr.ref)
     : ["outcome" in target ? target.outcome : "suggestion" in target ? target.suggestion : thread.id];
   const revision = JSON.stringify([target, choices]);
-  const [draft, write] = useKeptDraft(items.map((item) => paired ? `paired:${paired.trust}:${item}` : `reply:${item}`), { revision, text: "" });
+  const [draft, write] = useKeptDraft<{ revision: string; text: string; warning?: string }>(items.map((item) => paired ? `paired:${paired.trust}:${item}` : `reply:${item}`), { revision, text: "" });
   // They reply to what they opened, even if they began writing after it changed: "Ship it" is about the commit they
   // read. Only a thread's version also moves by itself, such as once its report is loaded.
   const seen = "version" in target && !draft.text ? revision : draft.revision;
@@ -50,7 +50,8 @@ export function Reply({ thread, target, choices, viewing, leaves, placeholder, p
     } catch (err) {
       // Without a connection, whether it was sent isn't known. Any other error is a refusal.
       const reason = errorText(err);
-      setStatus({ text: paired ? `${reason} · Delivery unconfirmed. Check ${paired.device} before trying again.` : reason === UNREACHABLE ? "It may not have been sent. Check the thread before trying again." : `Not sent. ${reason}`, failed: true });
+      if (paired) write({ revision: seen, text: draft.text, warning: `${reason} · Delivery unconfirmed. Check ${paired.device} before trying again.` });
+      else setStatus({ text: reason === UNREACHABLE ? "It may not have been sent. Check the thread before trying again." : `Not sent. ${reason}`, failed: true });
     } finally {
       setBusy(false);
     }
@@ -66,6 +67,7 @@ export function Reply({ thread, target, choices, viewing, leaves, placeholder, p
       onChange={value => write({ revision: seen, text: value })} onSend={() => void send({ text })} />
     {excess > 0 ? <p role="alert" className="text-destructive">Shorten this by {excess} {excess === 1 ? "character" : "characters"} to send it.</p>
       : changed && <p className="text-warning" role="status">This changed since you opened it. <Button size="sm" variant="outline" disabled={busy || !text} onClick={() => { write({ revision, text: draft.text }); void send({ text }); }}>Send anyway</Button></p>}
+    {draft.warning && <p role="alert" className="text-destructive">{draft.warning}</p>}
     {status && <p role={status.failed ? "alert" : "status"} className={status.failed ? "text-destructive" : "line-clamp-2 text-xs text-muted-foreground"}>{status.text}</p>}
   </div>;
 }

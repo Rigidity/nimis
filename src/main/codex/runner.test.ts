@@ -1070,6 +1070,22 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
+  it("leaves refused readiness notices for a fresh eligibility check without starting another turn", async () => {
+    const { server, runner } = setup();
+    runner.send({ text: "go", images: [] }, "m1");
+    await tick();
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "turn-a" } });
+    server.handle("turn/steer", () => { throw new Error("No active turn."); });
+    const onSteerRefused = vi.fn();
+    runner.send({ text: "Reminder", images: [], onSteerRefused }, "m2", "next");
+    await tick();
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn-a", status: "completed" } });
+    await tick();
+    expect(onSteerRefused).toHaveBeenCalledTimes(1);
+    expect(server.count("turn/start")).toBe(1);
+    await runner.stop();
+  });
+
   it("keeps live coordinator provenance separate from untrusted text through Codex delivery", async () => {
     const { server, runner } = setup();
     const origin = "Immediate idleOnly delivery from coordinator.";

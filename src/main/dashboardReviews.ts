@@ -36,7 +36,7 @@ export class DashboardReviews {
     const workers = prWorkers(linked, id => this.store.coordinatorsOf(id)).map(w => w.thread.id);
     // The mark stays with its worker, even when they start coordinating another implementer.
     const owner = sending && notesByPr(this.store.dashboard.open()).get(ref)?.threadId;
-    if (sending && (owner && linked.some(l => l.thread.id === owner) ? owner !== threadId : !workers.includes(threadId))) throw Error("Another thread works on this pull request now. Check the dashboard again.");
+    if (sending && owner !== threadId && !workers.includes(threadId)) throw Error("Another thread works on this pull request now. Check the dashboard again.");
     return { repo, number, link, others: workers.filter(id => id !== threadId) };
   }
 
@@ -93,7 +93,8 @@ export class DashboardReviews {
     const { ref, threadId } = pr;
     const { head, target, below } = link.pr!;
     const items = this.store.dashboard.open();
-    const note = notesByPr(items).get(ref)?.body;
+    const mark = notesByPr(items).get(ref);
+    const note = mark?.threadId === threadId ? mark.body : undefined;
     // A hidden thread stays unnamed in one that linked computers can read.
     const known = this.store.isHiddenFromComputers(to) ? others : others.filter(id => !this.store.isHiddenFromComputers(id));
     // @prompt A PR in a reply's quote

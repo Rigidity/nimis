@@ -662,11 +662,20 @@ export class CodexRunner implements AgentRunner {
       && (params.turn.status !== "completed" || params.turn.id === this.interruptedFormTurn) ? this.startingInput : undefined;
     if (unreadInput) this.events.closeWithTurn(unreadInput);
     this.startingInput = undefined;
-    const refused = this.refused.splice(0);
+    const refused = this.refused.splice(0).filter(r => {
+      if (!r.input.onSteerRefused) return true;
+      this.events.closeWithTurn(r.uuid);
+      r.input.onSteerRefused();
+      return false;
+    });
     const unread: Queued[] = [];
     for (const a of this.accepted.splice(0)) {
-      if (this.keepUnread && a.interrupts === this.interrupts && !this.events.hasRead(a.uuid)) unread.push({ input: a.input, uuid: a.uuid });
-      else this.events.closeWithTurn(a.uuid);
+      const retry = this.keepUnread && a.interrupts === this.interrupts && !this.events.hasRead(a.uuid);
+      if (retry && !a.input.onSteerRefused) unread.push({ input: a.input, uuid: a.uuid });
+      else {
+        this.events.closeWithTurn(a.uuid);
+        if (retry) a.input.onSteerRefused?.();
+      }
     }
     this.keepUnread = false;
     for (const r of refused) if (r.interrupts !== this.interrupts) this.events.closeWithTurn(r.uuid);

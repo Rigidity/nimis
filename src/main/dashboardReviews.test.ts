@@ -539,7 +539,9 @@ it("keeps replies on the worker that marked a PR after it starts coordinating an
   const { api, backend, store, ids: [owner, other], targets: [target], links: [link], said } = await setup();
   store.saveLink({ ...link, id: "also", threadId: other, dismissed: false });
   backend.watchThread(owner, other, ["finished"]);
-  expect(() => api.dashboardReply(other, { target: { ...target, threadId: other }, text: "Why?" })).toThrow(/Another thread/);
+  // Either worker can receive a local reply, but another worker's note is not theirs.
+  expect(api.dashboardReply(other, { target: { ...target, threadId: other }, text: "Why?" })).toBe("sent");
+  expect(said(other).reply!.text).toContain("not marked ready");
   backend.setHideFromComputers(other, true);
   expect(api.dashboardReply(owner, { target, text: "Why?" })).toBe("sent");
   expect(said(owner).event.text).not.toContain(other);

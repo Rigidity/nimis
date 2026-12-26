@@ -1300,7 +1300,7 @@ export class Desktops {
             // Only IDs already present in this viewer’s directory. Both kinds
             // of link need to suppress duplicate turns. Neither field goes
             // to a renderer, paired phone or agent.
-            const confirmed = ready ? directory.threads.flatMap(t => t.links.filter(l => this.backend.confirmedOwner(l)).map(l => l.id)) : undefined;
+            const confirmed = ready ? this.backend.readyCandidates(directory.threads) : undefined;
             const prompted = confirmed && directory.threads.flatMap(t => t.links.flatMap(l =>
               l.kind === "github-pr" && l.role === "implementing" && l.pr?.head &&
               this.store.getValue("readyReminder:" + prIdentity(l.ref) + ":" + l.pr.head) === t.id ? [l.id] : []));
@@ -2015,7 +2015,7 @@ export class Desktops {
         if (link.pr?.head === head && p.prompted?.includes(link.id)) return true;
         // Elect by PR, not the last observed head. CI reports can reach
         // both coordinators before either directory has the new head.
-        if (p.confirmed?.includes(link.id) && t.settledAt === null && t.snoozedUntil === null && t.permissionMode !== "plan" &&
+        if (p.confirmed?.includes(link.id) && t.settledAt === null && t.snoozedUntil === null &&
             (!p.host || readyRank(t) < readyRank(worker))) return true;
       }
     }

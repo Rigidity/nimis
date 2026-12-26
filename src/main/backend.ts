@@ -5305,15 +5305,15 @@ export class Backend {
    * Records a new message and sends it to the session, or holds it for recovery.
    */
   private sendNow(threadId: string, text: string, attachments: MessageAttachment[],
-    { delegatedBy, source, welcome, fromUser, plainNames, note, watch, scheduled, steer = false, overrideUsageStop }: { overrideUsageStop?: boolean; delegatedBy?: string; source?: string; watch?: WatchItem[]; steer?: boolean; welcome?: boolean; fromUser?: boolean; plainNames?: number[]; note?: boolean; scheduled?: ScheduledInput } = {}): string {
+    { delegatedBy, source, welcome, fromUser, plainNames, note, watch, scheduled, steer = false, overrideUsageStop, onSteerRefused }: { onSteerRefused?: () => void; overrideUsageStop?: boolean; delegatedBy?: string; source?: string; watch?: WatchItem[]; steer?: boolean; welcome?: boolean; fromUser?: boolean; plainNames?: number[]; note?: boolean; scheduled?: ScheduledInput } = {}): string {
     const uuid = randomUUID();
     if (fromUser && givesWork(text)) this.conflicts.resumeStopped(threadId, Date.now());
     this.appendEvent(threadId, { kind: "user", text, uuid, ...(delegatedBy && { delegatedBy }), ...watchFields(watch), ...(welcome && { welcome }), ...(fromUser && { fromUser }), ...(plainNames && { plainNames }), ...(scheduled && { scheduled }), ...((note || watch || welcome) && { fromNimis: true as const }), ...withAttachments(attachments) });
-    this.sendRecorded(threadId, text, attachments, uuid, steer, source ?? (watch || note || welcome ? "Automated input." : undefined), overrideUsageStop);
+    this.sendRecorded(threadId, text, attachments, uuid, steer, source ?? (watch || note || welcome ? "Automated input." : undefined), overrideUsageStop, onSteerRefused);
     return uuid;
   }
 
-  private sendRecorded(threadId: string, text: string, attachments: MessageAttachment[], uuid: string, steer: boolean, source?: string, overrideUsageStop = false): void {
+  private sendRecorded(threadId: string, text: string, attachments: MessageAttachment[], uuid: string, steer: boolean, source?: string, overrideUsageStop = false, onSteerRefused?: () => void): void {
     // A message mentions work as often as it asks for it, so it links nothing (see linksInPrompt); it
     // can still teach nimis the Jira site. nimis's own notes quote CI output, which can name anything.
     if (!isNimisNote(text) && this.getSettings().autoLink) this.threadLinks.learnJiraSite(findJiraSite(text));
@@ -5321,7 +5321,7 @@ export class Backend {
     // Waiting to be resumed after a restart: the resume sends it along with the rest.
     const held = this.resumes.get(threadId)?.held;
     if (held) held.push({ text, uuid, ...withAttachments(attachments) });
-    else this.startTurn(threadId, text, uuid, 1, steer, attachments, undefined, source, overrideUsageStop);
+    else this.startTurn(threadId, text, uuid, 1, steer, attachments, undefined, source, overrideUsageStop, onSteerRefused);
   }
 
   // Read-only MCP inspection
@@ -6178,7 +6178,7 @@ export class Backend {
    * Sends a message to the thread's session, starting the session if it isn't running.
    * `userMessages` is how many of the user's messages it stands for (see `pending`).
    */
-  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], recovered?: ReturnType<typeof coveredInputs>, source?: string, overrideUsageStop = false): void {
+  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], recovered?: ReturnType<typeof coveredInputs>, source?: string, overrideUsageStop = false, onSteerRefused?: () => void): void {
     // Its queue goes on after this turn, not once the thread's turn to be resumed comes.
     this.startupQueues.delete(threadId);
     // A steer can be folded into an outstanding turn. A later delegated
@@ -6454,6 +6454,7 @@ export class Backend {
       input.preferences = (withdrawal + questions + personal + (dashboard?.text ?? "") + readiness) || undefined;
     }
     this.idleSessions.used(runner);
+    if (onSteerRefused) input.onSteerRefused = onSteerRefused;
     runner.send(input, uuid, steer ? "next" : undefined);
     for (const confirm of pairedReceipts) confirm();
     for (const [receipt, worker] of readyReceipts) this.store.setSetting(receipt, worker);
@@ -9504,14 +9505,8 @@ export class Backend {
 
     const available = (t: Thread) => this.readyAvailable(t);
     if (!available(worker) || this.memoryHolds(ref, [threadId]) || this.desktops.otherReadyWorker(worker, key, head)) return;
-    const watchers = this.store.watchersOf(threadId, true);
-    // A coordinator can also have the same PR linked. Don't let it bypass
-    // a paused worker or spend a turn before the worker's own CI watch.
-    if (this.store.watching(threadId, true).some(w => this.getThread(w.threadId)?.links.some(l =>
-        l.kind === "github-pr" && l.state === "open" && l.role === "implementing" && prIdentity(l.ref) === key && this.confirmedOwner(l)))) return;
-    const leads = watchers.filter(w => (!w.verbosePr || w.verbosePr === ref) && (w.events.includes("finished") || w.events.includes("pr-ci")))
-      .flatMap(w => this.getThread(w.threadId) ?? [])
-      .filter(t => t.permissionMode !== "plan" && this.activeWatcher(t) && !this.conflicts.mustWait(t.id) && !this.memoryHolds(ref, [t.id]));
+    if (this.coordinatesReady(link)) return;
+    const leads = this.readyLeads(link).filter(t => this.activeWatcher(t) && !this.conflicts.mustWait(t.id) && !this.memoryHolds(ref, [t.id]));
     // @prompt PR readiness reminder
     const text = `${NIMIS_NOTE} CI reports passing for ${ref} at ${head}. No readiness decision is on the dashboard. ` +
       "Check the current PR, required checks and review status. Use mark_ready if ready for the user, or give notReady with what remains. " +
@@ -9538,8 +9533,26 @@ export class Backend {
       && (this.canSteerTurn(t) || (t.status === "idle" && !this.inTurn(t.id) && !this.pending.has(t.id) && !this.hasActiveTasks(t.id)));
   }
 
-  confirmedOwner(link: ThreadLink) {
-    return this.linkStatus.confirmedOwner(link);
+  private readyLeads({ threadId, ref }: ThreadLink, visible?: Map<string, Thread>) {
+    return this.store.watchersOf(threadId, true)
+      .filter(w => (!w.verbosePr || w.verbosePr === ref) && (w.events.includes("finished") || w.events.includes("pr-ci")))
+      .flatMap(w => (visible ? visible.get(w.threadId) : this.getThread(w.threadId)) ?? [])
+      .filter(t => t.permissionMode !== "plan");
+  }
+
+  /** A coordinator also linked to a PR defers to its worker. Use only visible
+   * watches when telling another computer which links can receive reminders. */
+  private coordinatesReady({ threadId, ref }: ThreadLink, visible?: Map<string, Thread>) {
+    const key = prIdentity(ref);
+    return this.store.watching(threadId, true).some(w =>
+      (visible ? visible.get(w.threadId) : this.getThread(w.threadId))?.links.some(l =>
+        l.kind === "github-pr" && l.state === "open" && l.role === "implementing" && prIdentity(l.ref) === key && this.linkStatus.confirmedOwner(l)));
+  }
+
+  readyCandidates(threads: Thread[]) {
+    const visible = new Map(threads.map(t => [t.id, t]));
+    return threads.flatMap(t => t.links.filter(l => this.linkStatus.confirmedOwner(l) && !this.coordinatesReady(l, visible)
+      && (t.permissionMode !== "plan" || this.readyLeads(l, visible).length > 0)).map(l => l.id));
   }
 
   /** A paired watcher has no local implementing link. Its report can ask it to
@@ -9595,7 +9608,11 @@ export class Backend {
     // if it is hidden later. Its own thread needs no reference.
     const message = lead ? text.trim() + " Worker thread " + threadId + "." : text.trim();
     try {
-      this.sendNow(recipient.id, message, [], { note: true, steer });
+      this.sendNow(recipient.id, message, [], { note: true, steer,
+        onSteerRefused: steer && recipient.provider === "codex" ? () => {
+          if (this.store.getValue(receipt) === threadId) this.store.setSetting(receipt, null);
+        } : undefined,
+      });
     } catch (error) {
       this.failPrTurn(recipient.id, error);
       return;

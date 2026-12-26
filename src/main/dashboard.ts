@@ -97,7 +97,8 @@ export class Dashboard {
   snapshot(): DashboardSnapshot {
     const { dashboard } = this.store;
     this.tidy();
-    return { items: dashboard.open().map(this.shown), closed: dashboard.closed().map(this.shown) };
+    const dismissed = dashboard.dismissedPrs();
+    return { ...(dismissed.length && { dismissed }), items: dashboard.open().map(this.shown), closed: dashboard.closed().map(this.shown) };
   }
 
   /** Folds away choices nobody reviewed in time, and forgets old closed items. */

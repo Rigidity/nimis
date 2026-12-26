@@ -13,7 +13,7 @@ import { prIdentity } from "@shared/workDecision";
 import { shortRef } from "../linkView";
 import { timeAgoPhrase } from "../time";
 import { explained } from "./Failure";
-import { type LinkedGroup, type NameOf, type ReadyItem, type ReviewGroup, type ReviewPr, shorten, stillOpen, stoppedAt, type StuckThread } from "./model";
+import { type LinkedGroup, type LinkedPr, type NameOf, type ReadyItem, type ReviewGroup, type ReviewPr, shorten, stillOpen, stoppedAt, type StuckThread } from "./model";
 import { stackTitle, type Outcome } from "./notes";
 import { OutcomeRow } from "./Outcomes";
 import { dotted, Fold, Items, Problem, Row, Section } from "./parts";
@@ -59,7 +59,7 @@ export function Ready({ reviews, paired = false, onPeer, items, stuck, outcomes,
     ...[...reviews, ...items.filter(i => i.kind === "report")].sort((a, b) => holds(b) - holds(a) || age(a) - age(b)),
     ...outcomes.map(outcome => ({ kind: "outcome" as const, id: `outcome:${outcome.id}`, outcome })),
   ];
-  const show = (item: ReviewPr | Extract<ReadyItem, { kind: "report" }>, stack: ReviewPr[] = [], stackId: string | null = null) => (
+  const show = (item: ReviewPr | Extract<ReadyItem, { kind: "report" }>, stack: (LinkedPr | ReviewPr)[] = [], stackId: string | null = null) => (
     <ReadyRow paired={paired} key={item.id} stack={stack} conflicts={item.kind === "pr" ? conflictsOf(item.link) : []} item={item} project={nameOf(item.thread.projectId)} open={reading === item.id} onToggle={() => setReading(reading !== item.id ? item.id : stackId)} context={context} />
   );
   const prsOf = (entry: Entry) => "prs" in entry && Array.isArray(entry.prs) ? entry.prs : [];
@@ -68,7 +68,7 @@ export function Ready({ reviews, paired = false, onPeer, items, stuck, outcomes,
     if ("kind" in group) {
       if (group.kind === "linked") {
         const { id, prs } = group;
-        const member = (p: typeof prs[number]) => p.kind === "pr" ? show(p, [], id)
+        const member = (p: typeof prs[number]) => p.kind === "pr" ? show(p, prs, id)
           : <LinkedRow key={p.peer.trustId + p.id} item={p} open={reading === p.id} onThread={onPeer}
             onToggle={() => setReading(reading !== p.id ? p.id : prs.length === 1 ? null : id)} />;
         if (prs.length === 1) return member(prs[0]);
@@ -128,7 +128,7 @@ export function prList(prs: readonly ReviewPr[], repoOf: ReportContext["repoOf"]
 }
 
 const FIX = "Say “fix it”, or ask anything…";
-const isReady = (prs: readonly ReviewPr[]) => prs.some(p => !p.blocker);
+const isReady = (prs: readonly (ReviewPr | LinkedPr)[]) => prs.some(p => p.kind === "linked" || !p.blocker);
 
 /** Since when it's been ready, or nobody has worked on it. */
 function prAge(prs: readonly ReviewPr[]): string {
@@ -175,7 +175,7 @@ function StuckRow({ item: { thread, failed, prs, notes }, project, open, onToggl
 }
 
 /** `stack` is all of the stack it's listed in, if any. `conflicts` are the ready PRs outside it that it conflicts with. */
-function ReadyRow({ paired, item, stack, conflicts, project, open, onToggle, context }: { paired: boolean; item: Extract<ReadyItem, { kind: "report" }> | ReviewPr; stack: ReviewPr[]; conflicts: ThreadLink[]; project: string; open: boolean; onToggle: () => void; context: ReportContext }) {
+function ReadyRow({ paired, item, stack, conflicts, project, open, onToggle, context }: { paired: boolean; item: Extract<ReadyItem, { kind: "report" }> | ReviewPr; stack: (LinkedPr | ReviewPr)[]; conflicts: ThreadLink[]; project: string; open: boolean; onToggle: () => void; context: ReportContext }) {
   const { thread } = item;
   if (item.kind === "report") {
     return (
@@ -219,7 +219,7 @@ function ReadyRow({ paired, item, stack, conflicts, project, open, onToggle, con
       onOpen={() => context.onOpen(thread.id)}
       web={{ url: `https://github.com/${link.ref.replace("#", "/pull/")}`, label: `View ${ref} on GitHub` }}
     >
-      <Review item={item} inStack={stack.length > 1} context={context} />
+      <Review item={item} inStack={stack.length > 1 && stack.every(p => p.kind === "pr")} context={context} />
       {paired && item.note && !item.blocker && <Button size="sm" variant="ghost" onClick={() => void putAway(item.note!.id, `Removed ${ref} from dashboards.`)}>Take off this list</Button>}
     </Row>
   );

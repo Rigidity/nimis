@@ -117,6 +117,14 @@ const ITEMS = `SELECT i.*, t.id AS live_id, l.id AS live_lead, t.title AS live_t
 export class DashboardStore {
   constructor(private readonly db: DatabaseSync) {}
 
+  /** Dismissal survives the dashboard history window. Only return live implementing links. */
+  dismissedPrs(): string[] {
+    return this.db.prepare(`SELECT DISTINCT pr_key(l.ref) AS ref FROM thread_links l
+      JOIN settings s ON s.key = 'dismissedReady:' || pr_key(l.ref) AND json_extract(s.value, '$') = l.thread_id
+      JOIN threads t ON t.id = l.thread_id AND t.settled_at IS NULL
+      WHERE l.kind = 'github-pr' AND l.role = 'implementing' AND l.dismissed = 0 AND l.state = 'open'`).all().map(r => String(r.ref));
+  }
+
   /** Keep respecting PRs the user put on hold before the dashboard changed. */
   heldPrs(): string[] {
     return this.db.prepare("SELECT target FROM dashboard_holds WHERE target LIKE 'pr:%'").all().map(r => String(r.target));

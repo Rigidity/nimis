@@ -66,14 +66,15 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
     const { rows, missing } = linkedPrs(peers, [], peerError);
     const asking = new Set(cards?.waiting.flatMap((c) => (c.state.is === "open" && c.threadId) || []));
     const elsewhere = new Map<string, boolean>();
+    for (const key of snapshot?.dismissed ?? []) if (!notes?.has(key)) elsewhere.set(key, false);
     for (const peer of peers) for (const ref of peer.readyElsewhere ?? []) elsewhere.set(ref, false);
     for (const peer of peers) {
       if (peerError || !peer.online || !peer.readyPrs) continue;
       for (const ref of peer.readyBases ?? []) elsewhere.set(ref, true);
       for (const row of peer.readyPrs) elsewhere.set(prIdentity(row.ref)!, true);
     }
-    return { missing, model: dashboard({ linked: rows, projects, threads, waiting, tasks, live, asking, notes, reading, elsewhere: peers.length ? elsewhere : undefined }) };
-  }, [projects, threads, waiting, tasks, live, cards, notes, reading, peers, peerError]);
+    return { missing, model: dashboard({ linked: rows, projects, threads, waiting, tasks, live, asking, notes, reading, elsewhere: peers.length || elsewhere.size ? elsewhere : undefined }) };
+  }, [projects, threads, waiting, tasks, live, cards, notes, reading, peers, peerError, snapshot]);
   const holding = useRef(new Set<string>());
   const asked = useMemo(() => holdingFirst(cards?.waiting ?? [], threads, tasks, holding.current), [cards, threads, tasks]);
   const { nameOf, repoOf } = useMemo(() => {

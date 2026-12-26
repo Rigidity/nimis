@@ -53,7 +53,9 @@ it("shares one live note over loopback, revalidates concurrent actions and refre
   await x.poll();
   expect(state().readyPrs).toEqual([]);
   expect(b.backend.dashboard.snapshot().items).toEqual([]);
+  expect(b.backend.dashboard.snapshot().dismissed).toEqual([ref]);
   b.backend.dashboard.reopen(t.item.id);
+  expect(b.backend.dashboard.snapshot().dismissed).toBeUndefined();
   expect(b.store.getValue("dismissedReady:" + ref)).toBeFalsy();
   await x.poll();
   expect(state().readyPrs).toHaveLength(1);
@@ -145,6 +147,7 @@ it("shows a paired phone the same list and can dismiss there without giving it t
   const state = JSON.stringify(await (await call(phone, "desktop", [{ op: "state" }], cookie)).json());
   const { readyPrs, device, trustId } = x.state();
   expect(state).toContain(JSON.stringify(readyPrs));
+  expect(x.state().projects.flatMap(p => p.work).some(w => w.refs.includes("acme/app#16"))).toBe(true);
   expect(state).not.toContain("acme/app#16");
   expect(state).not.toContain(x.state().directory!.grant);
   const response = await call(phone, "desktop", [{ op: "dismissReady", device, trustId, dismiss: readyPrs![0].dismiss }], cookie);
@@ -446,4 +449,25 @@ it("binds a linked dashboard reply to the visible worker, turn and reviewed mark
   expect(JSON.stringify(b.backend.getEvents(t.id).findLast(e => e.event.kind === "user"))).not.toContain(other.id);
   b.backend.setHideFromComputers(t.id, true);
   await expect(reply(t.id, revision, current)).rejects.toThrow();
+});
+
+it.each(["auto", "plan"] as const)("elects a worker over its own coordinator across desktops (%s worker)", async mode => {
+  const { a, b, x, y, hold } = await setup();
+  hold.a = false;
+  const [left, right] = await Promise.all([worker(a), worker(b)]);
+  for (const [t, w] of [[a, left], [b, right]] as const) t.store.dashboard.close(w.item.id, "withdrawn", Date.now());
+  const [home, mine] = left.id < right.id ? [a, left] as const : [b, right] as const;
+  const { id: lead } = await home.backend.createThread({ projectId: home.project.id, workspace: "local", prompt: "lead", permissionMode: "auto" });
+  await waitFor(() => home.statusOf(lead) === "idle", "lead");
+  await home.backend.addLink(lead, ref, "implementing");
+  home.backend.watchThread(lead, mine.id, ["finished"]);
+  home.store.updateThread(mine.id, { permissionMode: mode });
+  await home.backend.refreshLinks();
+  const candidates = home.backend.readyCandidates(home.backend.pollThreads());
+  expect(candidates).toEqual([home.thread(mine.id)!.links[0].id]);
+  await Promise.all([x.poll(), y.poll()]);
+  for (const t of [a, b]) for (const since of t.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
+  await Promise.all([a.backend.refreshLinks(), b.backend.refreshLinks()]);
+  expect([a, b].flatMap(t => t.store.getValue<string>("readyReminder:" + ref + ":first") ?? [])).toEqual([mine.id]);
+  expect(home.backend.getEvents(lead).findLast(e => e.event.kind === "user")?.event).toMatchObject({ text: expect.stringContaining("No readiness decision") });
 });
