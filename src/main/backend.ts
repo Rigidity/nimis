@@ -1292,7 +1292,7 @@ export class Backend {
     this.desktopView = new DesktopView(store);
     this.desktops = new Desktops(this, store, options.desktopUpdates, options.desktopLoopback, this.emit);
     this.attention = new DesktopAttention(store, () => this.getSettings(), () => this.pendingApprovals(),
-      this.desktops, this.emit);
+      this.desktops, this.emit, () => this.now());
     this.phoneDigest = new PhoneDigest(store, () => this.getSettings(), () => this.now(), options.fetch,
       (id, stamp) => this.desktops.dismissed(id, stamp), () => this.pendingApprovals(), () => recapLine(store.dashboard.open(), this.pendingApprovals().filter((a) => {
         const thread = store.getThread(a.threadId);
@@ -1476,8 +1476,8 @@ export class Backend {
         this.cutOff(t.id, UNCLEARED_NOTE);
         continue;
       }
-      if (t.settledAt === null && (isBusy(t.status) || tasks.length) && store.onGithubUpdates(t.id)) {
-        this.cutOff(t.id, `${isBusy(t.status) ? QUIT_MID_TURN : QUIT_WITH_TASKS} It was on an update from GitHub, which Nimis no longer sends, so it wasn't resumed.`);
+      if (t.settledAt === null && (isBusy(t.status) || tasks.length) && store.onGithubUpdates(t.id, tasks)) {
+        this.cutOff(t.id, `${isBusy(t.status) ? QUIT_MID_TURN : QUIT_WITH_TASKS} It was on an update from GitHub, which Nimis no longer sends, so it wasn't resumed. Send a message to carry on.`);
         continue;
       }
       // Shown as working while it waited to be resumed for lost tasks when nimis quit or crashed: no turn was cut off.
@@ -2703,14 +2703,13 @@ export class Backend {
   }
 
   /** Outside bypass, ask before shared changes without an explicit request. */
-  async confirmSharedChange(id: string, action: string, input: Record<string, unknown>, signal = new AbortController().signal,
-    reason = "Only the user can authorize this shared change.", userRequested = false) {
+  async confirmSharedChange(id: string, action: string, input: Record<string, unknown>, signal = new AbortController().signal, userRequested = false) {
     const caller = this.activeCaller(id, true);
     signal.throwIfAborted();
     if (!this.inTurn(id)) throw new Error("Request this change during a turn.");
     // The agent asking for it on the user's behalf decides it.
     if (userRequested || caller.permissionMode === "bypassPermissions") return;
-    const decision = await this.requestApproval(id, `mcp__nimis__${action}`, input, randomUUID(), reason, signal, undefined, null, true);
+    const decision = await this.requestApproval(id, `mcp__nimis__${action}`, input, randomUUID(), "Only the user can authorize this shared change.", signal, undefined, null, true);
     signal.throwIfAborted();
     this.activeCaller(id, true);
     if (!decision.allow) throw new Error(`Change not approved. ${decision.message}`);
@@ -7953,7 +7952,7 @@ export class Backend {
     this.activeCaller(self, changing);
     if (changing && !userRequested) throw new Error("Change settings only when the user asked you to, with userRequested.");
     // In a turn and not cancelled, as for other shared changes; the user's request is the decision.
-    if (changing) await this.confirmSharedChange(self, "change_settings", change, signal, undefined, true);
+    if (changing) await this.confirmSharedChange(self, "change_settings", change, signal, true);
     if (threadId === undefined && (autoSettle !== undefined || hideFromComputers !== undefined || questions !== undefined || pr !== undefined)) throw new Error("Give threadId for a thread's auto-settle, hiding or questions, or a PR's conflict resolution.");
     if (prConflicts !== undefined && pr === undefined) throw new Error("Give pr for prConflicts.");
     const target = threadId === undefined ? undefined
@@ -9510,8 +9509,6 @@ export class Backend {
 
   private watchDeliveryHost(): WatchDeliveryHost {
     return {
-      settings: () => this.getSettings(),
-      now: () => this.now(),
       launching: () => this.launching,
       quitting: () => this.quitting,
       batchMs: () => this.options.watchBatchMs ?? 4000,

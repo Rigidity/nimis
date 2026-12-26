@@ -86,7 +86,7 @@ async function changeTheme(backend: Backend, self: string, change: ThemeChange, 
   const data = image == null ? image : await imageFor(backend, self, image);
   // Last before anything changes: still in a turn and not stopped, as for other shared changes. The user's
   // request is the decision.
-  await backend.confirmSharedChange(self, "change_theme", change, signal, undefined, true);
+  await backend.confirmSharedChange(self, "change_theme", change, signal, true);
   if (action === "delete") {
     themes.delete(id!);
     return { deleted: id, showing: describeChoice(backend, themes.state().shared) };

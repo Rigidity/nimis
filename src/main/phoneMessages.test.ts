@@ -56,6 +56,19 @@ it.each(["queued", "schedule", "written"])("sends everything the user asked for 
   await t.backend.shutdown();
 });
 
+it("sends what the user asked for though its thread is settled before it wakes", async () => {
+  const t = await atNight();
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
+  await waitFor(() => t.statusOf(id) === "idle", "the turn to finish");
+  t.backend.snoozeThread(id, 60);
+  await t.backend.notifyUser(id, { message: "As you asked" }, false, true);
+  t.backend.settleThread(id);
+  t.backend["phoneDigest"].refresh();
+  await waitFor(() => t.fetch.mock.calls.length === 1, "the message");
+  expect(t.messages()).toEqual(["As you asked"]);
+  await t.backend.shutdown();
+});
+
 it("sends what the user asked for though a request beside it was answered first", async () => {
   const t = await atNight("auto");
   t.backend.sendUserMessage(t.assistant, RESUME_NUDGE);

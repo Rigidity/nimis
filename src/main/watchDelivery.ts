@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { isBusy, replyText, type Settings, type Thread, type ThreadLink } from "@shared/types";
+import { isBusy, replyText, type Thread, type ThreadLink } from "@shared/types";
 import { compactReports, frameWatchNote, watchNoteLines } from "@shared/watchNote";
 import { isGithubUpdate, parseWatchLine, type WorkerUpdate } from "@shared/watchUpdate";
 import type { Approvals } from "./approvals";
@@ -80,8 +80,6 @@ export function watchFields(reports?: WatchItem[]) {
 
 /** What telling watchers needs from the rest of the backend. */
 export interface WatchDeliveryHost {
-  settings(): Settings;
-  now(): number;
   /** Whether nimis is still taking up what it quit in the middle of. */
   launching(): boolean;
   quitting(): boolean;
@@ -147,7 +145,7 @@ export class WatchDelivery {
   private watchNews = new Map<string, WatchBatch>();
 
   constructor(
-    private store: Pick<Store, "dequeue" | "enqueue" | "finalReply" | "getQueued" | "getThread" | "getValue" | "inputsSince" | "lastMessageAt" | "lastSuccessfulEnd" | "listMessageEvents" | "listQueue" | "setQueuedOrigin" | "setSetting" | "updateQueuedMessage" | "watchersOf" | "watching">,
+    private store: Pick<Store, "dequeue" | "enqueue" | "finalReply" | "getQueued" | "getThread" | "getValue" | "inputsSince" | "lastMessageAt" | "lastSuccessfulEnd" | "listMessageEvents" | "listQueue" | "setQueuedOrigin" | "setSetting" | "undeliveredGithubUpdates" | "updateQueuedMessage" | "watchersOf" | "watching">,
     private host: WatchDeliveryHost,
   ) {}
 
@@ -161,7 +159,10 @@ export class WatchDelivery {
       if (!note.reports) continue;
       // An older version's updates from GitHub, which Nimis no longer sends.
       const omit = note.reports.flatMap((row, index) => !row.update && !row.checks && isGithubUpdate(row.line) ? [index] : []);
-      if (omit.length) note.omit = [...new Set([...(note.omit ?? []), ...omit])];
+      if (omit.length) {
+        this.store.undeliveredGithubUpdates(omit.map((index) => note.reports![index]!.line));
+        note.omit = [...new Set([...(note.omit ?? []), ...omit])];
+      }
       this.queuedWatches.set(id, note);
     }
     for (const [id, note] of this.queuedWatches) {
@@ -242,7 +243,8 @@ export class WatchDelivery {
       && row.source === item.source && row.key === "stalled")) return;
     const rows = this.heldNews.filter(row => row.watcher !== watcher || row.worker !== worker || row.source !== item.source);
     this.saveHeld([...rows, { ...item, watcher, worker, ref, seq, editorRow }]);
-    // Held until after usage resets, it mustn't start a turn by itself then either (see deliverWatchNews).
+    // Held until after usage resets, it mustn't start a turn by itself then either (see deliverWatchNews),
+    // unless it's of checks the thread itself asked about.
     if (worker !== watcher && this.host.usageStopped(watcher)) this.host.pauseForUsage(watcher);
   }
 
@@ -323,9 +325,7 @@ export class WatchDelivery {
       if (worker !== watcher && !row.update && !status) {
         report = { ...row, update: legacyReport(row.line).update };
       }
-      if (row.checks) {
-        // Nothing to recheck.
-      } else {
+      if (!row.checks) {
         if (!subscriptions.has(watcher)) subscriptions.set(watcher, this.store.watching(watcher));
         const watch = subscriptions.get(watcher)!.find(w => w.threadId === worker);
         if (!watch?.events.includes(event) || (status && watch.verbosePr && watch.verbosePr !== ref)) continue;

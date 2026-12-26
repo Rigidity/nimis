@@ -51,7 +51,7 @@ export function slotTools(define: DefineTool) {
         if (!slot) throw new Error("This thread has no slot with that id. It may already have been freed.");
         if (slot.threadId !== self) {
           const phase = "heldSince" in slot ? "held" : "waiting";
-          await backend.confirmSharedChange(self, "release_slot", { phase, ...slotOwner(backend, slot.threadId), ...slot }, call.signal, undefined, args.userRequested);
+          await backend.confirmSharedChange(self, "release_slot", { phase, ...slotOwner(backend, slot.threadId), ...slot }, call.signal, args.userRequested);
           if (!backend.slots.state()[phase].some(s => s.slotId === slot.slotId)) {
             throw new Error("Slot changed. Check list_slots and request approval again.");
           }
@@ -75,7 +75,7 @@ export function slotTools(define: DefineTool) {
       run: async ({ backend, self, call }, args) => {
         const slot = backend.slots.state().waiting.find(s => s.slotId === args.slotId);
         if (!slot) throw new Error("No request with that id is waiting.");
-        await backend.confirmSharedChange(self, "prioritize_slot", { ...slotOwner(backend, slot.threadId), ...slot }, call.signal, undefined, args.userRequested);
+        await backend.confirmSharedChange(self, "prioritize_slot", { ...slotOwner(backend, slot.threadId), ...slot }, call.signal, args.userRequested);
         if (!backend.slots.prioritize(args.slotId)) throw new Error("No request with that id is waiting. list_slots shows the queue.");
         return backend.slots.has(slot.threadId) ? "Moved to the front." : "Moved to the front. Its thread gets a slot when it asks again.";
       },

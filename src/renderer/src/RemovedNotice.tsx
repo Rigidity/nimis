@@ -49,12 +49,13 @@ function explain(removed: RemovedFeature, unsent: Unsent[]): { title: string; te
       return {
         title: "Updates from GitHub",
         text: <>
-          <p>Your assistant no longer hears about other people’s issues, pull requests and failing checks by itself. GitHub’s own notifications can still tell you about those.</p>
-          <p>Pull requests your threads work on are still followed, and you can ask a thread to watch a branch’s checks.</p>
-          <p>Projects that used it: {list(removed.projects)}.</p>
+          <p>Your assistant no longer hears about other people’s issues and pull requests by itself. GitHub’s own notifications can still tell you about those.</p>
+          <p>Nothing keeps watching your main branch’s checks either. You can ask a thread to tell you once when they finish.</p>
+          <p>Pull requests your threads work on are still followed.</p>
+          {removed.projects.length > 0 && <p>Projects that used it: {list(removed.projects)}.</p>}
           {removed.waiting.length > 0 && <>
             <p>These hadn’t reached your assistant yet. Nimis won’t show this list again.</p>
-            <ul className="list-disc pl-5">{removed.waiting.map((line) => <li key={line}><TextWithLinks text={line.replace(/^GitHub:? /, "")} /></li>)}</ul>
+            <ul className="list-disc pl-5">{removed.waiting.map((line, i) => <li key={i}><TextWithLinks text={line.replace(/^GitHub:? /, "")} /></li>)}</ul>
           </>}
         </>,
       };

@@ -82,7 +82,7 @@ function usageStopOptions(current: number | null) {
 const preferences = new Autosave<Settings>(showError);
 type Destination = Pick<Settings, "ntfyTopic" | "ntfyToken">;
 const destinations = new Autosave<{ pair: Destination }>(showError);
-export type SyncSettings = (patch?: Partial<Settings>, base?: Partial<Settings>) => Promise<Settings>;
+type SyncSettings = (patch?: Partial<Settings>, base?: Partial<Settings>) => Promise<Settings>;
 
 export function LengthsDialog({ settings, syncSettings, close }: { settings: Settings; syncSettings: SyncSettings; close: () => void }) {
   const { patch } = useEdits(preferences);

@@ -4,6 +4,7 @@ import { isOrdinary } from "@shared/privacy";
 import { needsAttention, type ApprovalRequest, type AttentionReason, type BackendEvent, type Settings, type Thread } from "@shared/types";
 import type { Desktops } from "./desktops";
 import type { Store } from "./db";
+import { quietNow } from "./quietHours";
 
 const schema = z.record(z.string(), z.enum(ROUTINE_UPDATES.map(o => o.value)));
 
@@ -36,7 +37,7 @@ interface Held {
   // A conflict can temporarily share the stamp of a result already offered to
   // other Macs. Resolution must not take the result's alert back from them.
   prior?: "immediate";
-  // An older version held the alert back as "quiet". It takes the rule in force once Nimis is up.
+  // An older version held the alert back as "quiet". It takes the rule in force once Nimis is up and quiet hours are over.
   disposition: "muted" | "immediate" | "quiet";
 }
 
@@ -63,6 +64,7 @@ export class DesktopAttention {
     private approvals: () => ApprovalRequest[],
     private desktops: Pick<Desktops, "dismissed">,
     private emit: (event: BackendEvent) => void,
+    private now: () => number,
   ) {
     this.entries = store.getValue(key) ?? {};
     this.watchHeld();
@@ -78,8 +80,9 @@ export class DesktopAttention {
     }
   }
 
-  /** Alerts for what an older version held back, if it still needs the user, once its thread is awake. */
+  /** Alerts for what an older version held back, if it still needs the user, once quiet hours are over and its thread is awake. */
   private releaseHeld() {
+    if (quietNow(this.settings().phoneQuietHours, this.now())) return this.watchHeld();
     for (const [id, entry] of Object.entries(this.entries)) {
       if (entry.disposition !== "quiet") continue;
       const t = this.store.getThread(id);

@@ -373,9 +373,18 @@ it.each([
   timers.mockRestore();
   const alerts = () => next.events.flatMap(e => e.type === "thread-attention" ? [e.threadId] : []);
   for (const key of ["attentionMode", "sleepingSince", "sleepAlerts", "sleepLeftWaiting"]) expect(next.store.getValue(key)).toBeNull();
-  // Nimis lets them out by itself, half a minute after it starts.
-  expect(alerts()).toEqual([]);
+  // Nimis lets them out by itself, looking every half a minute from when it starts, once quiet hours are over.
+  const time = (hours: number) => new Date(Date.now() + hours * 3_600_000).toTimeString().slice(0, 5);
+  const quiet = (enabled: boolean) => next.backend.updateSettings({ phoneQuietHours: { enabled, start: time(-1), end: time(1) } });
+  await quiet(true);
+  const again = vi.spyOn(globalThis, "setTimeout");
   for (const run of waiting) run();
+  expect(alerts()).toEqual([]);
+  await quiet(false);
+  const later = again.mock.calls.flatMap(([run, ms]) => ms === 30_000 ? [run as () => void] : []);
+  again.mockRestore();
+  expect(later.length).toBeGreaterThan(0);
+  for (const run of later) run();
   expect(alerts()).toEqual([held]);
   next.backend.attention["releaseHeld"]();
   expect(alerts()).toEqual([held]);
@@ -431,4 +440,17 @@ it("answers nothing for the user once updated from sleep mode, even with safety 
   expect(next.backend.dashboard.snapshot().items).toEqual([]);
   expect(next.backend.listThreads().flatMap(({ id }) => next.backend.getEvents(id)).filter(({ event }) => event.kind === "auto-answered")).toEqual([]);
   await next.backend.shutdown();
+});
+
+it("keeps a conflict beside two requests with the one still waiting", async () => {
+  const t = await makeProject();
+  const { id } = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "slow work" });
+  const ask = (call: string) => void t.backend["requestApproval"](id, "Bash", { command: call }, call, undefined, new AbortController().signal);
+  ask("one");
+  ask("two");
+  const [first, second] = t.backend.pendingApprovals();
+  t.backend.attention.route(id, "pr-conflict");
+  t.backend.resolveApproval(first!.id, true);
+  expect(t.store.getValue("desktopAttention")).toMatchObject({ [id]: { eventId: "approval:" + second!.id } });
+  await t.backend.shutdown();
 });

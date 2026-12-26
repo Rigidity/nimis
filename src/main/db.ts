@@ -4,7 +4,6 @@ import { cleanProjectDefaults } from "@shared/projectDefaults";
 import { plainNames } from "@shared/plainNames";
 import { ownWords } from "@shared/messageRefs";
 import { parseSenderNote } from "@shared/threadRefs";
-import { isGithubUpdate } from "@shared/watchUpdate";
 import { prIdentity } from "@shared/workDecision";
 import { REMOVED_KEY, type RemovedFeature } from "@shared/removed";
 import type { TurnSnapshot } from "./turnSnapshots";
@@ -592,9 +591,9 @@ const FEWER_SETTINGS = `
 
 /**
  * The assistant's updates from GitHub are gone. Whoever had them on for a project is told, with any that
- * hadn't reached the assistant (see removed.ts): those waiting to be sent, held for a snoozed assistant
- * or in its queue. Dropping what was queued is up to WatchDelivery.restoreQueued. A phone message that
- * quiet hours held because only an update led to it still goes out when they end.
+ * hadn't reached the assistant (see removed.ts): those waiting to be sent or held for a snoozed assistant.
+ * WatchDelivery.restoreQueued drops and lists the ones in its queue. A phone message that only an update
+ * led to still goes out, once quiet hours end.
  */
 const UPDATES_FROM_GITHUB_GONE = `
   WITH project(name) AS (
@@ -602,15 +601,14 @@ const UPDATES_FROM_GITHUB_GONE = `
       WHERE s.key = 'assistantUpdates' AND p.assistant = 0 AND u.value ->> '$.enabled' ORDER BY p.position),
   waiting(line) AS (
     SELECT i.value ->> '$.line' FROM settings s, json_each(s.value, '$.items') i WHERE s.key = 'assistantUpdatesOutbox'
-    UNION SELECT h.value ->> '$.line' FROM settings s, json_each(s.value) h
+    UNION ALL SELECT h.value ->> '$.line' FROM settings s, json_each(s.value) h
       WHERE s.key = 'snoozedNews' AND h.value ->> '$.worker' = h.value ->> '$.watcher' AND h.value ->> '$.checks' IS NULL
-    UNION SELECT r.value ->> '$.line' FROM settings s, json_each(s.value) n JOIN queued_messages q ON q.id = n.key, json_each(n.value, '$.reports') r
-      WHERE s.key = 'watchQueue.v1' AND r.value ->> '$.github' IS NOT NULL)
+    UNION ALL SELECT 'GitHub: ' || (value ->> '$.dropped') || ' more not listed.' FROM settings WHERE key = 'assistantUpdatesOutbox' AND value ->> '$.dropped' > 0)
   INSERT INTO settings (key, value)
     SELECT 'removed:github-updates', json_object('feature', 'github-updates',
       'projects', json((SELECT json_group_array(name) FROM project)),
       'waiting', json((SELECT json_group_array(line) FROM waiting WHERE line IS NOT NULL)))
-    WHERE EXISTS (SELECT 1 FROM project);
+    WHERE EXISTS (SELECT 1 FROM project) OR EXISTS (SELECT 1 FROM waiting WHERE line IS NOT NULL);
   DELETE FROM settings WHERE key IN ('assistantUpdates', 'assistantUpdatesQuietUntil', 'assistantUpdatesMemory', 'assistantUpdatesOutbox')
     OR key GLOB 'snoozedByUpdates:*';
   UPDATE settings SET value = (SELECT json_group_array(json(h.value)) FROM json_each(settings.value) h
@@ -618,7 +616,8 @@ const UPDATES_FROM_GITHUB_GONE = `
     WHERE key = 'snoozedNews' AND json_type(value) = 'array';
   UPDATE settings SET value = json_set(value, '$.entries', json((SELECT json_group_array(json(
       CASE WHEN e.value ->> '$.origin.quiet' THEN json_patch(e.value, iif(e.value ->> '$.origin.stamp' IS NULL,
-        '{"origin":{"held":"updates","asked":true,"turn":null}}', '{"origin":{"held":"updates","turn":null}}')) ELSE e.value END))
+          '{"origin":{"held":"updates","asked":true,"turn":null}}', '{"origin":{"held":"updates","turn":null}}'))
+        WHEN e.value ->> '$.origin.updates' IS NOT NULL THEN json_set(e.value, '$.origin.held', 'updates') ELSE e.value END))
       FROM json_each(settings.value, '$.entries') e)))
     WHERE key = 'deferredPhoneUpdates' AND json_type(value, '$.entries') = 'array';
 `;
@@ -3045,11 +3044,24 @@ export class Store {
     return Number(this.db.prepare("SELECT seq FROM events WHERE thread_id = ? AND json_extract(json,'$.kind') = 'user' ORDER BY seq DESC LIMIT 1").get(threadId)?.seq ?? 0);
   }
 
-  /** Whether the last thing sent to the thread was an update from GitHub, which older versions told the assistant of by themselves. */
-  onGithubUpdates(threadId: string): boolean {
-    const row = this.db.prepare("SELECT json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user' ORDER BY seq DESC LIMIT 1").get(threadId) as Row | undefined;
-    const rows = row && (JSON.parse(row.json as string) as Extract<ThreadEvent, { kind: "user" }>).watchUpdates;
-    return !!rows?.length && rows.every((update) => "github" in update && isGithubUpdate(update.github));
+  /**
+   * Whether only updates from GitHub, which older versions told the assistant of by themselves, led to
+   * the thread's latest input and to its background `tasks`: not once the user answered its question.
+   */
+  onGithubUpdates(threadId: string, tasks: { toolUseId?: string }[]): boolean {
+    const input = this.db.prepare(`SELECT seq, json_extract(json, '$.fromUpdates') AS updates FROM events WHERE thread_id = ?
+      AND json_extract(json, '$.kind') IN ('user', 'user-answer')${this.notUndone(threadId)} ORDER BY seq DESC LIMIT 1`).get(threadId);
+    if (!input?.updates) return false;
+    const since = this.db.prepare(`SELECT 1 FROM events e, json_each(e.json, '$.blocks') b WHERE thread_id = ? AND seq > ?
+      AND json_extract(e.json, '$.kind') = 'reply' AND b.value ->> '$.id' = ?`);
+    return tasks.every(({ toolUseId }) => toolUseId && since.get(threadId, input.seq!, toolUseId));
+  }
+
+  /** Adds updates from GitHub that were still queued to what the user is told is gone (see removed.ts). */
+  undeliveredGithubUpdates(lines: string[]): void {
+    const key = REMOVED_KEY + "github-updates";
+    const told = this.getValue<Extract<RemovedFeature, { feature: "github-updates" }>>(key) ?? { feature: "github-updates", projects: [], waiting: [] };
+    this.setSetting(key, { ...told, waiting: [...told.waiting, ...lines] });
   }
 
   /** How many messages the user has sent in a thread. */

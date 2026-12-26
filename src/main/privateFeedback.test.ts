@@ -32,7 +32,6 @@ async function setup() {
   const verifyOrigin = () => {
     const event = t.backend.getEvents(worker.id).filter(e => e.event.kind === "user").at(-1)!.event;
     expect(event).not.toHaveProperty("fromUser");
-    expect(event).not.toHaveProperty("fromUpdates");
     // Shown as an event card whose summary leaves the confidential feedback to its Details.
     const card = describeInput(event as { text: string });
     expect(card).toMatchObject({ kind: "notice", heading: "Private change request" });

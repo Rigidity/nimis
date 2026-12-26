@@ -97,7 +97,7 @@ describe("updates from GitHub", () => {
         assistantUpdates: { assistantId: "", projects: { app: enabled, second: enabled, paused: { ...enabled, enabled: false }, gone: enabled } },
         assistantUpdatesQuietUntil: 9e15,
         assistantUpdatesMemory: { "acme/app": {} },
-        assistantUpdatesOutbox: { items: [{ key: "a", repo: "acme/app", urgent: false, line: news('new issue #3 "One"') }], dropped: 0, sent: [] },
+        assistantUpdatesOutbox: { items: [{ key: "a", repo: "acme/app", urgent: false, line: news('new issue #3 "One"') }], dropped: 2, sent: [] },
         "snoozedByUpdates:assistant": true,
         snoozedNews: [
           { ...row(news("CI failed on main"), { github: { key: "b" } }), worker: "assistant", watcher: "assistant" },
@@ -108,7 +108,7 @@ describe("updates from GitHub", () => {
       db.exec("UPDATE threads SET snoozed_until = 9e15 WHERE id = 'assistant'");
     });
     expect(t.backend.removedFeatures()).toEqual([{ feature: "github-updates", projects: ["app", "second"],
-      waiting: [news("CI failed on main"), news('new issue #3 "One"')] }]);
+      waiting: [news('new issue #3 "One"'), news("CI failed on main"), "GitHub: 2 more not listed."] }]);
     expect(t.store["db"].prepare("SELECT key FROM settings WHERE key LIKE 'assistantUpdates%' OR key LIKE 'snoozedByUpdates%'").all()).toEqual([]);
     expect(t.backend["watchDelivery"].held.map((r) => r.line)).toEqual(["Checks passed on main", "Thread report"]);
     t.backend.shutdown();
@@ -146,12 +146,24 @@ describe("updates from GitHub", () => {
     t.backend.shutdown();
   });
 
+  it("tells of one still queued after they were turned off, even from a version that saved only its text", async () => {
+    const t = await upgraded(UPDATES, (db, store) => {
+      project(db, "app", "off", 1);
+      thread(store, "assistant");
+      const { id: { hash } } = queue(store, "id", "assistant", [row(news("new PR #4"))]) as Record<string, { hash: string }>;
+      settings(store, { "watchQueue.v1": { id: { hash } } });
+    });
+    expect(t.backend.getQueue("assistant").items).toEqual([]);
+    expect(t.backend.removedFeatures()).toEqual([{ feature: "github-updates", projects: [], waiting: [news("new PR #4")] }]);
+    t.backend.shutdown();
+  });
+
   it("doesn't resume a turn that was only about one", async () => {
     const t = await upgraded(UPDATES, (db, store) => {
       project(db, "app", "off", 1);
       for (const [id, watchUpdates] of [["news", [{ github: news("CI failed on main"), warning: true }]], ["asked", undefined]] as const) {
         thread(store, id, "running");
-        store.appendEvent(id, { kind: "user", text: "do it", uuid: id, ...(watchUpdates && { watchUpdates: [...watchUpdates] }) });
+        store.appendEvent(id, { kind: "user", text: "do it", uuid: id, ...(watchUpdates && { watchUpdates: [...watchUpdates], fromUpdates: true }) });
       }
     });
     await t.backend.resumeInterrupted();
@@ -162,13 +174,63 @@ describe("updates from GitHub", () => {
     t.backend.shutdown();
   });
 
+  it.each([
+    ["the user's background work from before one", false, "before", true],
+    ["the user's background work, cut off with a turn on one", true, "before", true],
+    ["what the user answered during one", true, "answer", true],
+    ["background work one started", false, "after", false],
+  ] as const)("resumes only the user's work: %s", async (_, busy, how, resumed) => {
+    const t = await upgraded(UPDATES, (db, store) => {
+      project(db, "app", "off", 1);
+      thread(store, "t", busy ? "running" : "idle");
+      const say = (text: string, more: object = {}) => store.appendEvent("t", { kind: "user", text, uuid: text, ...more });
+      const work = () => store.appendEvent("t", { kind: "reply", blocks: [{ type: "tool", id: "tool-1", name: "Bash", input: { command: "make" } }] });
+      say("build it");
+      if (how === "before") work();
+      say("news", { fromUpdates: true, watchUpdates: [{ github: news("CI failed on main"), warning: true }] });
+      if (how === "after") work();
+      if (how === "answer") store.appendEvent("t", { kind: "user-answer", text: "Fix it" } as never);
+      else settings(store, { backgroundTasks: { t: { tasks: [{ id: "task", type: "command", description: "Build", toolUseId: "tool-1" }] } } });
+    });
+    await t.backend.resumeInterrupted();
+    expect(t.runnersCreated()).toBe(resumed ? 1 : 0);
+    expect(JSON.stringify(t.backend.getEvents("t")).includes("which Nimis no longer sends")).toBe(!resumed);
+    t.backend.shutdown();
+  });
+
+  it("holds an urgent phone message put off by a snooze that ends at night, and sends it even once the thread is settled", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
+    let clock = night;
+    const t = await upgraded(UPDATES, (db, store) => {
+      project(db, "app", "off", 1);
+      for (const id of ["snoozed", "settled"]) thread(store, id);
+      const origin = { urgent: true, priority: "high", assistantId: null, turn: 0, updates: "message" };
+      settings(store, {
+        ntfyTopic: "https://example.invalid/test",
+        phoneQuietHours: hours,
+        deferredPhoneUpdates: { topic: "https://example.invalid/test", attempts: 0, retryAt: 0, entries: [
+          { line: "Put off", origin: { ...origin, thread: "snoozed", deferred: true } },
+          { line: "Held", origin: { ...origin, thread: "settled", deferred: false, quiet: true } },
+        ] },
+      });
+      db.prepare("UPDATE threads SET settled_at = ? WHERE id = 'settled'").run(Date.now());
+    }, { backend: { fetch, now: () => clock } });
+    const digest = t.backend["phoneDigest"];
+    digest.refresh();
+    expect(fetch).not.toHaveBeenCalled();
+    clock += 10 * 60 * 60_000;
+    digest.refresh();
+    expect((JSON.parse(String(fetch.mock.calls[0]?.[1]?.body)) as { message: string }).message).toBe("Put off\nHeld");
+    t.backend.shutdown();
+  });
+
   it("still sends the phone messages quiet hours held because of one, once they end", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
     let clock = night;
     const t = await upgraded(UPDATES, (db, store) => {
       project(db, "app", "off", 1);
       thread(store, "assistant");
-      const origin = { thread: "assistant", urgent: true, priority: "high", deferred: false, assistantId: null, turn: 0, quiet: true, updates: "github" };
+      const origin = { thread: "assistant", urgent: true, priority: "high", deferred: false, assistantId: null, turn: 0, quiet: true, updates: "message" };
       settings(store, {
         ntfyTopic: "https://example.invalid/test",
         phoneQuietHours: hours,

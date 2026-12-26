@@ -23,12 +23,6 @@ export interface FakeItem extends Omit<GitHubItem, "pr"> {
   status?: PrStatus;
 }
 
-/** A repository's default branch, at its latest commit, with that commit's checks. */
-export interface BranchStatus extends Pick<PrStatus, "checks" | "failed" | "running"> {
-  branch: string;
-  oid: string;
-}
-
 /** A PR with no checks and no reviews. */
 const NO_STATUS: PrStatus = { head: null, checks: null, failed: [], running: 0, review: null, unresolved: 0, conflicts: false, below: null };
 
@@ -63,8 +57,6 @@ export class FakeGitHub implements GitHub {
   private repos = new Map<string, Map<number, FakeItem>>();
   /** Every query it was asked, oldest first. */
   readonly queries: GitHubQuery[] = [];
-  /** Each repository's default branch, by lowercase "owner/repo"; one left out has no commits. */
-  private branches = new Map<string, BranchStatus>();
   /** Repositories (lowercase) it answers about as GitHub does about ones the gh user can't read. */
   readonly unreadable = new Set<string>();
   /** The fake clock for when items are opened and changed; tests may set it. */
@@ -89,7 +81,7 @@ export class FakeGitHub implements GitHub {
       for (const issue of demoIssues(this.now())) this.put("octo/demo", issue);
       // So the sandbox's short list has a second page.
       this.issuesPerPage = 3;
-      this.setBranch("octo/demo", { branch: "main", oid: "c1", checks: "passing", failed: [], running: 0 });
+      this.setChecks("octo/demo", "refs/heads/main", { oid: "c1", checks: "passing", failed: [], cancelled: [], running: 0 });
     }
   }
 
@@ -108,7 +100,7 @@ export class FakeGitHub implements GitHub {
     for (const head of q.heads) {
       answer.heads[head] = [...items.values()].filter((i) => i.head === head).reverse().map(plain);
     }
-    for (const expression of q.commits ?? []) (answer.commits ??= {})[expression] = structuredClone(this.checksAt(q.repo, expression));
+    for (const expression of q.commits ?? []) (answer.commits ??= {})[expression] = structuredClone(this.commits.get(`${q.repo.toLowerCase()} ${expression}`) ?? null);
     if (this.hold) await this.hold;
     return answer;
   }
@@ -118,13 +110,6 @@ export class FakeGitHub implements GitHub {
   /** Sets the commit a branch ("refs/heads/main") or SHA names and its checks, or null for one that's gone. */
   setChecks(repo: string, expression: string, checks: CommitChecks | null): void {
     this.commits.set(`${repo.toLowerCase()} ${expression}`, structuredClone(checks));
-  }
-
-  private checksAt(repo: string, expression: string): CommitChecks | null {
-    const set = this.commits.get(`${repo.toLowerCase()} ${expression}`);
-    const main = this.getBranch(repo);
-    if (set !== undefined || !main || expression !== `refs/heads/${main.branch}`) return set ?? null;
-    return { oid: main.oid, checks: main.checks, failed: main.failed.map((c) => c.name), cancelled: [], running: main.running };
   }
 
   /** Every page of issues it was asked for, oldest first. */
@@ -192,17 +177,8 @@ export class FakeGitHub implements GitHub {
     return `Creating pull request for ${pr.head} into ${pr.base} in ${this.repo}\n\nhttps://github.com/${this.repo}/pull/${number}`;
   }
 
-  /** Sets a repository's default branch: its latest commit and that commit's checks. */
-  setBranch(repo: string, branch: BranchStatus): void {
-    this.branches.set(repo.toLowerCase(), structuredClone(branch));
-  }
-
-  getBranch(repo: string): BranchStatus | undefined {
-    return this.branches.get(repo.toLowerCase());
-  }
-
   /** The next free issue and PR number in a repository. */
-  nextNumber(repo: string): number {
+  private nextNumber(repo: string): number {
     return Math.max(0, ...(this.repos.get(repo.toLowerCase())?.keys() ?? [])) + 1;
   }
 

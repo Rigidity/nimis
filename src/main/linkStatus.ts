@@ -734,10 +734,7 @@ export class LinkStatus {
     if (refresh.size) {
       for (const id of refresh) this.refreshWanted.add(id);
       this.refreshing ??= this.refreshLoop();
-      void this.refreshing.then(() => {
-        if (this.host.quitting()) return;
-        this.delivery.releaseNews();
-      });
+      void this.refreshing.then(() => this.delivery.releaseNews());
     } else {
       this.delivery.releaseNews();
     }
