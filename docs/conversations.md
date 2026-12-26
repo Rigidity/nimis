@@ -107,14 +107,27 @@ While an agent runs a command or another tool for more than a couple of seconds,
 
 Messages steered in meanwhile appear right away, but Claude only reads them once that finishes or moves to the background, as Claude Code does with a command that passes its time limit. The chat says so. Codex can stop waiting for a long command, so for Codex the chat doesn't say when it will read them.
 
-**Stop** ends the turn, and discards steered messages the agent hasn't read, so send them again if they still matter. **Send now** on a queued message stops the turn too, but keeps them.
+**Stop** ends the turn, and discards steered messages the agent hasn't read. **Send now** on a queued message stops the turn too, but keeps them.
+
+### Messages a stop left unread
+
+A message the agent never read because the turn was stopped says **Not read** under it. Nothing sends it again by itself. **Send again** sends it as it was, with its files, and at the end of the queue if the thread is busy. If another thread sent it, it still counts as that thread's message, not yours. Answers from [the dashboard](dashboard.md) are sent again or changed there, on the computer the thread is on. The dashboard has them as you gave them there, without edits you made in the queue. Updates from Nimis and scheduled messages are labeled too, but can't be sent again.
+
+When Nimis quotes the conversation to the agent, for example after a compaction or a switch to another provider, it leaves an unread message out and only says that one was discarded, and when it was sent.
+
+The label shows on phones and [linked desktops](linked-devices.md) too, if the computer the thread is on has a version of Nimis with it, and stays when you reopen the chat. You can send a message again from there too, if you can control that computer's threads. Messages from before Nimis had it aren't labeled.
+
+A message is only labeled when Nimis knows it wasn't read:
+
+- **Claude Code** reports which messages a turn took in. Stopping at the very moment it takes one in can label a message it had read.
+- **Codex** takes a steered message in almost at once, even while a command runs, and still knows it after a stop. Few are labeled as a result. If the turn finishes just as you press Stop, Nimis can't tell whether a message Codex had accepted was read, and doesn't label it.
 
 ## Pausing a queue yourself
 
 To read a reply before the next queued message goes, choose **Pause** on the queue while the agent works. The turn carries on and finishes as usual, and the queue then waits until you choose **Resume**. If a turn is running when you resume, the queue continues after it. With nothing queued yet, use **Stop options → Pause queue** beside the Stop button, or **Pause queue** in the command palette, and messages added later wait too.
 
 - **It lasts until you switch it off**, across turns, stops, failures, snoozes and restarts, and with nothing left in the queue. An agent can lift it only if you ask. If a restart can’t confirm that the earlier session stopped, that warning takes its place, and **Resume** then lifts both.
-- **Messages you send yourself** to the idle thread still go straight away. So do steering, **Send** on a queued message and answers to the [dashboard](dashboard.md)’s questions, given there or in chat, when the thread is idle or can take them mid-turn.
+- **Messages you send yourself** to the idle thread still go straight away. So do messages you [send again](#messages-a-stop-left-unread), steering, **Send** on a queued message and answers to the [dashboard](dashboard.md)’s questions, given there or in chat, when the thread is idle or can take them mid-turn.
 - **Everything else waits**: other agents' messages, scheduled prompts, and updates about watched threads and PRs. Automatic conflict resolution doesn’t start either, and Nimis [tells you about the conflict](github.md#automatic-base-conflict-resolution) instead. A schedule that an agent made for the thread skips its run, even its only one.
 - **If the turn ends just as you pause**, the next message may already have gone. Nimis then says so and holds the ones behind it.
 
@@ -122,7 +135,7 @@ It works from phones and [linked desktops](linked-devices.md) too, if the comput
 
 ## When a queue pauses
 
-Messages sent while a thread works wait in its queue and go one at a time. A paused queue says why, and new messages to the idle thread still go straight away, unless a rollback stopped partway or Nimis couldn’t verify that an earlier session stopped. Under [your own pause](#pausing-a-queue-yourself), only your messages do.
+Messages sent while a thread works wait in its queue and go one at a time. A paused queue says why, and new messages to the idle thread still go straight away, unless a rollback stopped partway or Nimis couldn’t verify that an earlier session stopped. Under [your own pause](#pausing-a-queue-yourself), only your messages and ones you send again do.
 
 **Stop** ends the current turn. Waiting messages can start the next turn immediately, using the thread’s current settings and usage. Pressing Escape twice does the same. Neither action releases an existing pause.
 

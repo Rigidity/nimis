@@ -5,6 +5,7 @@ import { z } from "zod";
 import { type MessageRef, messageRefs, ownWords, unsplit } from "@shared/messageRefs";
 import { agentName, PROVIDER_IDS } from "@shared/providers";
 import { isUndone } from "@shared/rollback";
+import { isQueuedAgain } from "@shared/unreadMessages";
 import { parseSenderNote } from "@shared/threadRefs";
 import { replyText, type ThreadEvent } from "@shared/types";
 import type { Backend } from "./backend";
@@ -94,6 +95,17 @@ function cutFromHidden(backend: Backend) {
   };
 }
 
+/** What marks a message among these, by its seq, as one a stop left unread, and says whether it was or is being sent again. */
+export function unreadMarks(backend: Backend, id: string, messages: readonly { seq: number }[]) {
+  const unread = new Map([...backend.unreadMessages(id, Math.min(...messages.map((m) => m.seq))).values()].map((m) => [m.seq, m]));
+  // What waits in an assistant's queue isn't for other threads.
+  const queued = unread.size && !backend.getThread(id)?.assistant ? backend.queuedResends(id) : [];
+  return (seq: number) => {
+    const message = unread.get(seq);
+    return message && { notRead: true, ...(message.resent ? { sentAgain: true } : isQueuedAgain(message.event.uuid!, message.event, queued) && { sendingAgain: true }) };
+  };
+}
+
 interface MessageQuery { threadId: string; limit?: number; beforeSeq?: number; afterSeq?: number; query?: string }
 
 /** Newest first, or oldest first after `afterSeq`. */
@@ -108,8 +120,12 @@ function messages(backend: Backend, { threadId: id, limit = 10, beforeSeq, after
   const fromHidden = cutFromHidden(backend);
   let scanned = 0;
   let lastSeq = null;
+  let cursor = null;
   for (const { seq, at, payload } of rows) {
-    if (scanned === 100 || items.length === limit) return { items, [next]: lastSeq };
+    if (scanned === 100 || items.length === limit) {
+      cursor = lastSeq;
+      break;
+    }
     lastSeq = seq;
     scanned++;
     const message = payload && visibleText(payload, shared);
@@ -121,7 +137,8 @@ function messages(backend: Backend, { threadId: id, limit = 10, beforeSeq, after
     items.push({ seq, at: agentTime(eventSentAt({ at, event })), from, text: text.slice(start, start + 600), truncated: start > 0 || text.length > 600, ...(isUndone(undone, seq) && { rolledBack: true }),
       ...(text.length > 600 && { read_message: replyCursor(id, seq, 0) }) });
   }
-  return { items, [next]: null };
+  const mark = unreadMarks(backend, id, items);
+  return { items: items.map((item) => ({ ...item, ...mark(item.seq) })), [next]: cursor };
 }
 
 export const INSPECTION_UNAVAILABLE = "Inspection unavailable for this thread or selection.";

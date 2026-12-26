@@ -50,6 +50,7 @@ const methods = {
   testNotification: true,
   startNewSession: true,
   sendMessage: true,
+  resendMessage: true,
   startUpload: true,
   uploadChunk: true,
   cancelUpload: true,

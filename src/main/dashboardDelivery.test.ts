@@ -510,7 +510,7 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     expect(t.item(item.id).answer!.delivery).toBe("sent");
     await t.backend.interruptThread(thread.id);
     await waitFor(() => t.statusOf(thread.id) === "idle", "the stop");
-    expect(t.item(item.id).answer).toMatchObject({ delivery: "unsent", problem: "The thread was stopped, and may not have read it." });
+    expect(t.item(item.id).answer).toMatchObject({ delivery: "unsent", problem: "The thread was stopped before it read this." });
     t.backend.dashboard.resend(t.item(item.id).answer!.id);
     await t.settled(thread.id);
     expect([t.item(item.id).answer!.delivery, t.told(thread.id).length]).toEqual(["sent", 2]);
@@ -568,6 +568,18 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     t.backend.shutdown();
   });
 
+  it("can be sent again when it was discarded unread by a stop that was itself refused", async () => {
+    const t = await setup();
+    const thread = await t.start();
+    t.backend.sendMessage(thread.id, "slow");
+    const item = t.add(thread);
+    t.answer(item.id);
+    const { messageId } = t.store.dashboard.answersIn("sent")[0];
+    const { hooks } = t.runners.at(-1) as unknown as { hooks: RunnerHooks };
+    hooks.onEvent({ type: "record", event: { kind: "turn-end", ok: true, durationMs: 0, turns: 1, sessionCostUsd: null, answers: [messageId!], unread: [messageId!] } });
+    expect(t.item(item.id).answer!.delivery).toBe("unsent");
+  });
+
   it.each(["failed", "interrupted"])("keeps an unconfirmed starting dashboard answer retryable when Codex reports %s", async status => {
     for (const read of [true, false]) {
       const server = new FakeCodexServer();
@@ -594,6 +606,9 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
       server.notify("turn/completed", { threadId, turn: { id: "answer", status } });
       await waitFor(() => t.statusOf(thread.id) === (status === "failed" ? "error" : "idle"), "answer turn ended");
       expect(t.item(id).answer!.delivery).toBe(read ? "sent" : "unsent");
+      // Codex didn't say whether it had read it.
+      if (!read) expect(t.item(id).answer!.problem).toContain("may not have read it");
+      expect(t.results(thread.id).at(-1)!.unread).toBeUndefined();
       expect(server.count("turn/start")).toBe(2);
       t.backend.shutdown();
     }

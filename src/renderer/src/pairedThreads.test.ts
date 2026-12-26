@@ -2,10 +2,11 @@ import { PEER_PREFIX, withSenderNote } from "@shared/threadRefs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import type { Settings, Thread, ApprovalRequest, ThreadEvent, TurnChanges } from "@shared/types";
-import { pruneLimited, DesktopSettings, DesktopWork, FETCH_GIVE_UP_MS, FOLDED_REFRESH_MS, type LimitedView, LimitedRows, LimitedThread, MacStatus, PairedActions, currentLimited, limitedTargets, mergeLimited, peerRoute } from "./Desktops";
+import type { QueuedMessage, Settings, Thread, ApprovalRequest, ThreadEvent, TurnChanges } from "@shared/types";
+import { pruneLimited, DesktopSettings, DesktopWork, FETCH_GIVE_UP_MS, FOLDED_REFRESH_MS, type LimitedView, LimitedRows, LimitedThread, MacStatus, PairedActions, currentLimited, limitedRows, limitedTargets, mergeLimited, peerRoute } from "./Desktops";
 import { needsLimitedView, remoteClient } from "./sidebarLayout";
 import { PendingApproval, Timeline } from "./Timeline";
+import { queuedResends } from "./timelineItems";
 
 const base: DesktopState = {
   device: "b", trustId: "t", id: "a", name: "Studio", url: "Second desktop", online: true, features: ["decisions/1"],
@@ -337,7 +338,7 @@ function renderPairedTimeline(event: ThreadEvent | ThreadEvent[], collapseToolCa
   { control = false, running = false, intermediateText, approvals = [], partial = null, focus, turns, agent = "Codex", ...rollback }: {
     control?: boolean; running?: boolean; intermediateText?: Settings["intermediateText"]; approvals?: ApprovalRequest[];
     partial?: string | null; focus?: { seq: number }; turns?: TurnChanges[]; agent?: string;
-    gaps?: { after: number[]; reason: string }; onRetry?: () => void;
+    queuedResends?: string; gaps?: { after: number[]; reason: string }; onRetry?: () => void;
     rollbackSeqs?: ReadonlySet<number>; undoSeq?: number | null; onRollBack?: (seq: number) => void;
   } = {}) {
   const noop = () => {};
@@ -346,7 +347,7 @@ function renderPairedTimeline(event: ThreadEvent | ThreadEvent[], collapseToolCa
     readAloud: false, collapseToolCalls, intermediateText, focus, turns, onOpenTurn: noop, paired: { partial, tasks: new Set<string>() },
     events: [event].flat().map((event, i) => ({ threadId: "t", seq: i + 1, at: 1, event })),
     approvals, forks: [], forkSeqs: new Set<number>(), onFork: noop, onOpenLocal: noop, onOpenThread: noop, onError: noop,
-    openAgent: null, onOpenAgent: noop, agentPanel: null, onDraftReply: control ? noop : undefined, ...rollback,
+    openAgent: null, onOpenAgent: noop, agentPanel: null, onDraftReply: control ? noop : undefined, onResend: control ? async () => true : undefined, ...rollback,
   }));
 }
 
@@ -374,6 +375,46 @@ it("ends a busy chat with what's running, for how long and which messages wait f
   const approval = { id: "x", threadId: "t", toolUseId: "a", toolName: "Bash", input: {} } as ApprovalRequest;
   expect(text([one, steer], { approvals: [approval] })).not.toMatch(/Running: |The agent will read/);
   expect(text([one, steer], { running: false })).not.toMatch(/Running: |The agent will read/);
+});
+
+it("says which messages a stop left unread, and offers to send again the ones it can", () => {
+  const steer: ThreadEvent = { kind: "user", uuid: "s", text: "Use the dev build", fromUser: true };
+  const end: ThreadEvent = { kind: "turn-end", ok: false, durationMs: 1, turns: 1, sessionCostUsd: null, answers: ["s"], unread: ["s"] };
+  const shown = (events: ThreadEvent[], control = true, queuedResends?: string) => renderPairedTimeline(events, "routine", { control, queuedResends });
+  expect(shown([steer, end])).toMatch(/Use the dev build[\s\S]*Not read<\/span> · The turn stopped first[\s\S]*Send again<\/button>/);
+  expect(shown([steer, { ...end, unread: undefined } as ThreadEvent])).not.toMatch(/Not read|Send again/);
+  // View only, or already sent again.
+  expect(shown([steer, end], false)).toMatch(/Not read/);
+  expect(shown([steer, end], false)).not.toContain("Send again</button>");
+  const resent = shown([steer, end, { ...steer, uuid: "again", resends: "s" }]);
+  expect(resent).toContain("Not read</span> · Sent again");
+  expect(resent).not.toContain("Send again</button>");
+  const waiting = shown([steer, end], true, queuedResends({ threadId: "t", paused: null, items: [{ origin: { resends: "s" } }, {}] as QueuedMessage[] }));
+  expect(waiting).toContain("Not read</span> · Waiting in the queue to be sent again");
+  expect(waiting).not.toContain("Send again</button>");
+  expect(shown([steer, end], true, "other")).toContain("Send again</button>");
+  // Watch news too, though it can't be sent again.
+  const news = shown([{ ...steer, text: "From Nimis: update", fromUser: undefined, fromNimis: true, watchUpdates: [{ id: "w", title: "Build", status: "Stopped", body: " stopped." }] } as ThreadEvent, end]);
+  expect(news).toMatch(/Build[\s\S]*Not read/);
+  expect(news).not.toContain("Send again</button>");
+  const note = shown([{ ...steer, text: "From Nimis: Free up some disk space.", fromUser: undefined, fromNimis: true } as ThreadEvent, end]);
+  expect(note).toContain("Not read</span> · The turn stopped first");
+  expect(note).not.toContain("Send again</button>");
+  // The dashboard sends its answers again.
+  const answer: ThreadEvent = { ...steer, dashboardAnswers: [] };
+  expect(shown([answer, end])).toContain("Not read</span> · See the dashboard on that computer for this answer");
+  expect(shown([answer, end])).not.toContain("Send again</button>");
+  expect(shown([{ ...answer, directEdit: true }, end])).toContain("for this answer, without your edit<");
+  const saved = [{ answerId: "a", itemId: "i", kind: "answer" as const, question: "Which?", answer: "Dev" }];
+  expect(shown([{ ...steer, dashboardAnswers: saved }, end, { ...steer, uuid: "later", dashboardAnswers: saved }])).toContain("Not read</span> · Answered again");
+  // A phone's view of a computer linked to the one it's paired with has only lines of text.
+  expect(limitedRows([steer, end].map((event, i) => ({ threadId: "t", seq: i + 1, at: 1, event })))).toEqual(["You · Not read · Use the dev build"]);
+  expect(limitedRows([steer, end, { ...steer, uuid: "again", resends: "s" }].map((event, i) => ({ threadId: "t", seq: i + 1, at: 1, event })))).toEqual(["You · Not read, sent again · Use the dev build", "You · Use the dev build"]);
+  // On its own computer it knows which, so it can tell once all of them wait in the queue.
+  const [a, b] = ["a", "b"].map((id) => ({ answerId: id, itemId: id, kind: "answer" as const, question: "Which?", answer: "This" }));
+  const queued = (...dashboard: typeof a[]) => shown([{ ...steer, dashboardAnswers: [a, b] }, end], true, queuedResends({ threadId: "t", paused: null, items: [{ origin: { dashboard } }] as QueuedMessage[] }));
+  expect(queued(a)).toContain("See the dashboard");
+  expect(queued(a, b)).toContain("Waiting in the queue to be sent again");
 });
 
 it("links to what a turn changed under the event that ended it", () => {

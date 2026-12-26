@@ -938,6 +938,17 @@ message: message || "The user denied this tool call.",
 const GOAL_WORKER_NOTE = `${NIMIS_NOTE} Assistant goals were removed. The old goal’s authority ended. Complete current direct and delegated requests.`;
 ~~~~
 
+### Message sent again
+
+[`src/main/backend.ts`](src/main/backend.ts)
+
+~~~~ts
+/** What tells an agent who wrote a message the user had sent again (see Backend.resendMessage). */
+const resentSource = (author?: string): string =>
+  (!author ? "Non-user input." : author === "peer" || author === "paired desktop" ? "Message from the paired desktop lead." : `Message from thread ${author}.`)
+  + " A stop discarded it before you read it, and the user had Nimis send it again.";
+~~~~
+
 ### Message that quotes others
 
 [`src/main/backend.ts`](src/main/backend.ts)
@@ -1106,7 +1117,8 @@ return { status: "Steering requested",
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-const source = author?.agentMessage ? `Queued message from thread ${author.sender}.` : reports ? "Automated input." : item.origin?.dashboard ? answersSource(item.origin.dashboard) : undefined;
+// One put back after a restart may have been read by now.
+const source = resent && item.origin?.sentAt === undefined ? resentSource(resent.delegatedBy) : author?.agentMessage ? `Queued message from thread ${author.sender}.` : reports ? "Automated input." : item.origin?.dashboard ? answersSource(item.origin.dashboard) : undefined;
 ~~~~
 
 ### Unavailable assistant identity
@@ -1147,7 +1159,7 @@ const divider = this.store.getThread(fork.threadId)
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-this.store.noteAfterCompaction(id, seq, compactionSeed(history), carried);
+return history && compactionSeed(history);
 ~~~~
 
 ### Watched checks
@@ -1650,6 +1662,18 @@ function speaker({ event }: StoredEvent): string | null {
   if (event.delegatedBy) return `delegated by ${event.delegatedBy}`;
   if (event.watchUpdates?.length) return "Nimis";
   return "message";
+}
+~~~~
+
+### Messages a stop discarded, left out of history
+
+[`src/main/rotation.ts`](src/main/rotation.ts)
+
+~~~~ts
+/** What stands in for them. One can have narrowed an earlier request that is quoted. */
+export function discardedNote(messages: Pick<StoredEvent, "at" | "event">[]): string {
+  const last = agentTime(Math.max(...messages.map(eventSentAt)));
+  return `${messages.length === 1 ? `A message sent ${last} isn't quoted, as a stop discarded it before you read it. It` : `${messages.length} messages, the last sent ${last}, aren't quoted, as a stop discarded them before you read them. They`} may have narrowed or withdrawn an earlier request. Unless a message sent after that settles it, ask before doing anything hard to undo.`;
 }
 ~~~~
 

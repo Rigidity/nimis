@@ -1,4 +1,5 @@
 import type { DashboardAnswer, QuestionItem } from "@shared/dashboard";
+import { joinReply, replyBlock } from "@shared/messageRefs";
 import type { ApprovalRequest, ThreadEvent } from "@shared/types";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -13,7 +14,7 @@ import { Fold } from "./dashboard/parts";
 import { showError } from "./errors";
 import { AnsweredCard, type CardActions, ItemCard, KeepCheapOnes, ListedItem, QuestionCard, QuestionRow, useOpenCard } from "./QuestionCard";
 import { QuestionDrafts, QuestionForm } from "./Question";
-import { PendingApproval, Timeline } from "./Timeline";
+import { NotRead, PendingApproval, Timeline } from "./Timeline";
 
 // Question cards in the chat, and what they do as their item changes under the user. As in state.test.ts,
 // a component is called again to see what it shows next.
@@ -67,6 +68,31 @@ const decidedBody = { ...saved.body, decided: { costNow: "One turn.", costLater:
 const choice = (id: string, more: Partial<QuestionItem> = {}) => card({ id, stage: "cheap", body: decidedBody, ...more });
 const later = () => new Promise((r) => setTimeout(r));
 const actions = (more: Partial<CardActions> = {}): CardActions => ({ answer: none, keep: none, askBack: none, hold: none, resend: none, start: none, reopen: none, dismiss: none, ...more });
+
+it("sends an unread message again once, and lets the user try again if that fails", async () => {
+  vi.stubGlobal("document", { body: {}, activeElement: null });
+  let finish = (_ok: boolean) => {};
+  const onResend = vi.fn(() => new Promise<boolean>((resolve) => { finish = resolve; }));
+  const quote = replyBlock({ threadId: "00000000-0000-4000-8000-000000000000", seq: 4, author: "Claude", title: "A long title for a thread", sent: "Dec 26, 2026, 1:00 PM", text: "Which build?" });
+  const button = (queued = false, resent = false) => all(call(NotRead, { unread: { uuid: "u", resent }, text: joinReply(quote, "Use the dev build"), queued, onResend })).find((e) => e.props.onClick)?.props as { disabled: boolean; onClick(): void; "aria-label": string } | undefined;
+  expect(button()).toMatchObject({ disabled: false, "aria-label": "Send again: Use the dev build" });
+  button()!.onClick();
+  expect(onResend.mock.calls).toEqual([["u"]]);
+  expect(button()!.disabled).toBe(true);
+  finish(false);
+  await later();
+  expect(button()!.disabled).toBe(false);
+  button()!.onClick();
+  finish(true);
+  await later();
+  expect(button()!.disabled).toBe(true);
+  expect(button(true)).toBeUndefined();
+  // Taken off the queue, or rolled back, it's offered again.
+  expect(button()!.disabled).toBe(false);
+  button()!.onClick();
+  expect(button(false, true)).toBeUndefined();
+  expect(button()!.disabled).toBe(false);
+});
 
 describe("an open card", () => {
   const show = (item = card(), more: Partial<CardActions> = {}, onDone?: () => void) => {

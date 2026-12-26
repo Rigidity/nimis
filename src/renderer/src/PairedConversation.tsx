@@ -38,6 +38,7 @@ import { queueHint } from "./queueView";
 import { resumeWaitText } from "./status";
 import { tellIfGone } from "./threadActions";
 import { useWindowFocused } from "./alerts";
+import { queuedResends } from "./timelineItems";
 
 export type PeerView = { kind: "peer"; trustId: string; id: string; create?: boolean };
 
@@ -424,6 +425,25 @@ export function PairedConversation({
       : "";
   const blocked = disabled || (!create && !current?.delivery);
   const canMessage = !blocked && !unavailable;
+  const revision = current?.revision;
+  /** Whether it got there. Says so if it may not have. */
+  const submit = useCallback(async (run: () => Promise<void>) => {
+    wait("yes");
+    try {
+      await run();
+      return true;
+    } catch (e) {
+      const message = errorText(e) + " · Delivery unconfirmed. Check " + machine + " before trying again.";
+      warn(message);
+      if (!mounted.current) toast.error(message);
+      return false;
+    } finally {
+      wait("");
+    }
+  }, [machine, wait, warn]);
+  const resend = useCallback((uuid: string) => submit(async () => {
+    await call({ kind: "resend", id, uuid, operation: crypto.randomUUID(), revision: revision! });
+  }), [submit, call, id, revision]);
   async function act(kind: "steer" | "stopTurn" | "interrupt" | "send" | "queue" | "create") {
     const stopping = kind === "stopTurn" || kind === "interrupt";
     if (blocked || (!stopping && !canMessage)) return;
@@ -442,8 +462,7 @@ export function PairedConversation({
       toast.error("Update Nimis on " + machine + " to send this suggested answer.");
       return;
     }
-    wait("yes");
-    try {
+    await submit(async () => {
       const op = { id, operation: crypto.randomUUID(), revision: create ? defaults.revision : current!.revision };
       const result = await call(
         kind === "create"
@@ -458,13 +477,7 @@ export function PairedConversation({
         if (mounted.current) open(result.created);
         else toast.success("Started on " + machine);
       }
-    } catch (e) {
-      const message = errorText(e) + " · Delivery unconfirmed. Check " + machine + " before trying again.";
-      warn(message);
-      if (!mounted.current) toast.error(message);
-    } finally {
-      wait("");
-    }
+    });
   }
   /** Neither does harm twice, so an unconfirmed one needs no check before trying again. */
   async function switchQueue(kind: "pause" | "resume") {
@@ -572,6 +585,8 @@ export function PairedConversation({
                 turns={current.turns}
                 onOpenTurn={openTurn}
                 onDraftReply={canMessage ? draftReply : undefined}
+                onResend={canMessage ? resend : undefined}
+                queuedResends={queuedResends(current.queue)}
                 onOpenLocal={noop}
                 onOpenThread={open}
                 openAgent={agent}

@@ -24,6 +24,40 @@ it("attributes paired assignments without a sender note and keeps delivery times
   expect(describeInput(item)).toEqual({ kind: "message", heading: "Message from the paired desktop lead", body: item.text });
 });
 
+it("marks the messages a stopped turn never read, and those sent again since", () => {
+  const user = (uuid: string, more = {}): ThreadEvent => ({ kind: "user", text: uuid, uuid, ...more });
+  const end = (more: object): ThreadEvent => ({ kind: "turn-end", ok: false, durationMs: 1, turns: 1, sessionCostUsd: null, ...more });
+  const events = [user("a"), user("b"), user("c"), end({ answers: ["a", "b", "c"], unread: ["b", "c"] })];
+  const marks = (list: ThreadEvent[]) => buildItems(stored(...list)).flatMap((i) => (i.kind === "user" ? [i.unread] : []));
+  expect(marks(events)).toEqual([undefined, { uuid: "b", resent: false }, { uuid: "c", resent: false }]);
+  expect(marks([...events, user("d", { resends: "b" })])).toEqual([undefined, { uuid: "b", resent: true }, { uuid: "c", resent: false }, undefined]);
+  // The dashboard sends an answer again without naming the message.
+  const answer = { answerId: "x", itemId: "i", kind: "answer" as const, question: "Which?", answer: "A" };
+  const told = [user("a", { dashboardAnswers: [answer] }), end({ answers: ["a"], unread: ["a"] })];
+  expect(marks([...told, user("b", { dashboardAnswers: [{ ...answer, answerId: "y", itemId: "j" }] })])).toEqual([{ uuid: "a", resent: false }, undefined]);
+  expect(marks([...told, user("b", { dashboardAnswers: [answer] })])).toEqual([{ uuid: "a", resent: true }, undefined]);
+  // So does changing it.
+  expect(marks([...told, user("b", { dashboardAnswers: [{ ...answer, answerId: "y", answer: "B" }] })])).toEqual([{ uuid: "a", resent: true }, undefined]);
+  // One message can bring several answers. It's sent again once they all are.
+  const other = { ...answer, answerId: "z", itemId: "j" };
+  const both = [user("a", { dashboardAnswers: [answer, other] }), end({ answers: ["a"], unread: ["a"] }), user("b", { dashboardAnswers: [answer] })];
+  expect(marks(both)[0]).toEqual({ uuid: "a", resent: false });
+  expect(marks([...both, user("c", { dashboardAnswers: [other] })])[0]).toEqual({ uuid: "a", resent: true });
+  // Rolling back takes away the one sent again, or the turn an answer reached. Back in the queue, it hasn't gone yet.
+  const again = [...events, user("d", { resends: "b" }), end({ answers: ["d"] })];
+  expect(marks(again)[1]).toEqual({ uuid: "b", resent: true });
+  expect(marks([...again, { kind: "rolled-back", to: 4, prompt: "a" }])[1]).toEqual({ uuid: "b", resent: false });
+  expect(marks([...told, user("b", { dashboardAnswers: [answer] }), { kind: "rolled-back", to: 2, prompt: "a" }])[0]).toEqual({ uuid: "a", resent: false });
+  expect(marks([...events, user("d", { resends: "b", requeued: true })])[1]).toEqual({ uuid: "b", resent: false });
+  expect(marks([...events, user("d", { resends: "b" }), { kind: "error", text: "Cut off.", restoredSeqs: [5] }])[1]).toEqual({ uuid: "b", resent: false });
+  // One that went back in the queue itself is sent from there.
+  expect(marks([user("a", { requeued: true }), end({ answers: ["a"], unread: ["a"] })])).toEqual([undefined]);
+  // Nor has an answer gone again while that message is back in the queue.
+  expect(marks([...told, user("b", { dashboardAnswers: [answer], requeued: true })])[0]).toEqual({ uuid: "a", resent: false });
+  // The page can start after the message.
+  expect(marks(events.slice(2))).toEqual([{ uuid: "c", resent: false }]);
+});
+
 it("marks only restored inputs when the recovery notice arrives", () => {
   const report = prActivityMessage("acme/project", 12, { failed: [], newThreads: 1, changesRequested: false, conflicts: false }, true);
   const items = buildItems(stored(

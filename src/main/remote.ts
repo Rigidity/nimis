@@ -138,6 +138,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   listPrivateThreads: false,
   keepPrivateThread: false,
   sendMessage: "id",
+  resendMessage: "id",
   startUpload: true,
   uploadChunk: true,
   cancelUpload: true,

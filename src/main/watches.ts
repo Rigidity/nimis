@@ -75,8 +75,8 @@ export function watchLine(thread: WatchThread, news: WatchNews, project?: string
   return watchReport(thread, news, project)?.line ?? "";
 }
 
-/** Capture just the bounded display fields. Never store tool inputs or full replies. */
-export function watchReport(thread: WatchThread, news: WatchNews, project?: string) {
+/** Capture just the bounded display fields. Never store tool inputs or full replies. `unread`: how many of the watcher's messages a stop left unread. */
+export function watchReport(thread: WatchThread, news: WatchNews, project?: string, unread?: number) {
   const title = excerpt(thread.title, 80);
   const location = project?.trim() ? excerpt(project, 80) : undefined;
   const who = `Thread ${JSON.stringify(title)}${location ? " in " + JSON.stringify(location) : ""} (${thread.id})`;
@@ -124,7 +124,7 @@ export function watchReport(thread: WatchThread, news: WatchNews, project?: stri
       return report(" failed" + (news.error ? ": " + quote(news.error) : ".") + suffix,
         { status: "Failed", warning: true, error: news.error ? excerpt(news.error) : undefined, pr });
     case "stopped":
-      return report(" stopped." + suffix, { status: "Stopped", routine: true, pr });
+      return report(" stopped." + (unread ? ` It never read ${unread === 1 ? "a message" : `${unread} messages`} you sent, marked notRead in get_events. The user can send ${unread === 1 ? "it" : "them"} again, and may have by now.` : "") + suffix, { status: unread ? `Stopped · ${unread === 1 ? "Message" : `${unread} messages`} not read` : "Stopped", routine: true, pr });
     case "approval": {
       const summary = toolSummary(news.input);
       const tool = toolLabel(news.toolName);

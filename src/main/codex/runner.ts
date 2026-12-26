@@ -407,7 +407,8 @@ export class CodexRunner implements AgentRunner {
         this.activeSettings = undefined;
         this.finishInterrupt();
         // Stop leaves it whatever waited for the turn as well.
-        this.endUnstarted([item.uuid, ...this.refused.splice(0).map((r) => r.uuid)], err instanceof Error ? err.message : String(err), true);
+        const waited = this.refused.splice(0).map((r) => r.uuid);
+        this.endUnstarted([item.uuid, ...waited], waited, err instanceof Error ? err.message : String(err), true);
         this.next();
       },
     );
@@ -429,10 +430,10 @@ export class CodexRunner implements AgentRunner {
     for (const finish of this.interruptPending.splice(0)) finish(result);
   }
 
-  /** Ends messages that never got a turn of their own as a failed turn that answers them. */
-  private endUnstarted(answers: string[], failure: string, providerFailed?: true): void {
+  /** Ends messages that never got a turn of their own as a failed turn that answers them. Stop discarded the `unread` ones. */
+  private endUnstarted(answers: string[], unread: string[], failure: string, providerFailed?: true): void {
     this.emit({ type: "turn-start" });
-    this.emit({ type: "record", providerFailed, event: { kind: "turn-end", ok: false, unstarted: true, failure, durationMs: 0, turns: 0, sessionCostUsd: null, answers } });
+    this.emit({ type: "record", providerFailed, event: { kind: "turn-end", ok: false, unstarted: true, failure, durationMs: 0, turns: 0, sessionCostUsd: null, answers, ...(unread.length && { unread }) } });
   }
 
   async interrupt({ keepUnread = false }: InterruptOptions = {}): Promise<void> {
@@ -462,8 +463,8 @@ export class CodexRunner implements AgentRunner {
     }
     if (this.turnId === null) {
       // Nothing running yet (the session is still starting): what's waiting never starts.
-      const waiting = this.queue.splice(0);
-      if (waiting.length) this.endUnstarted(waiting.map((q) => q.uuid), "Interrupted.");
+      const waiting = this.queue.splice(0).map((q) => q.uuid);
+      if (waiting.length) this.endUnstarted(waiting, waiting, "Interrupted.");
       return;
     }
     if (this.turnId === "" || !this.threadId || !this.conn) {
@@ -664,12 +665,22 @@ export class CodexRunner implements AgentRunner {
     this.startingInput = undefined;
     const refused = this.refused.splice(0);
     const unread: Queued[] = [];
+    // Codex reports a message as it adds it to the conversation, so one an interrupted turn didn't report was dropped.
+    // Without an interrupt there's no telling.
+    const interrupted = isObj(params.turn) && params.turn.status === "interrupted";
+    const discarded: string[] = [];
     for (const a of this.accepted.splice(0)) {
       if (this.keepUnread && a.interrupts === this.interrupts && !this.events.hasRead(a.uuid)) unread.push({ input: a.input, uuid: a.uuid });
-      else this.events.closeWithTurn(a.uuid);
+      else {
+        if (interrupted && !this.events.hasRead(a.uuid)) discarded.push(a.uuid);
+        this.events.closeWithTurn(a.uuid);
+      }
     }
     this.keepUnread = false;
-    for (const r of refused) if (r.interrupts !== this.interrupts) this.events.closeWithTurn(r.uuid);
+    for (const r of refused) if (r.interrupts !== this.interrupts) {
+      discarded.push(r.uuid);
+      this.events.closeWithTurn(r.uuid);
+    }
     // A manual compact can finish while discovery for an earlier turn is retrying.
     const unverified = this.events.compactRequested === null && this.terminals?.uncertain;
     if (unverified && isObj(params.turn) && params.turn.status === "completed") {
@@ -682,6 +693,7 @@ export class CodexRunner implements AgentRunner {
     for (const e of events) {
       if (e.type !== "record" || e.event.kind !== "turn-end") continue;
       if (unreadInput) e.unreadInput = unreadInput;
+      if (discarded.length) e.event.unread = discarded;
       if (unverified) e.event.commandsUnverified = true;
       if (isObj(params.turn) && params.turn.status === "failed") e.providerFailed = true;
       if (this.stoppedDeferredTurn) e.deferInterrupt = true;

@@ -3,7 +3,8 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { replyText, type Thread } from "@shared/types";
+import { replyText, type StoredEvent, type Thread } from "@shared/types";
+import { unreadMessages } from "@shared/unreadMessages";
 import { desktopName, heldDirectories, withDirectories, type DesktopState, type DesktopView, type DesktopUpdate, type DesktopAction } from "@shared/desktop";
 import { FormPage } from "./FormParts";
 import { PendingApproval } from "./Timeline";
@@ -168,6 +169,23 @@ function Connection({ state }: { state: DesktopState }) {
   );
 }
 
+/** A thread's latest messages, a line each. */
+export function limitedRows(events: StoredEvent[]): string[] {
+  const unread = unreadMessages(events);
+  return events
+    .flatMap(({ event: e }) => {
+      if (e.kind === "user") {
+        const mark = e.uuid && unread.get(e.uuid);
+        return [(e.fromUser ? "You" : "Task") + (mark ? ` · Not read${mark.resent ? ", sent again" : ""}` : "") + " · " + e.text];
+      }
+      if (e.kind === "error") return ["Error · " + e.text];
+      if (e.kind !== "reply") return [];
+      const text = replyText(e);
+      return text.trim() ? [(e.agent ? "Sub-agent" : "Reply") + " · " + text] : [];
+    })
+    .slice(-20);
+}
+
 function OtherThread({ thread }: { thread: Thread }) {
   const api = useDecisionOwner();
   const [messages, set] = useState<string[]>([]);
@@ -180,17 +198,7 @@ function OtherThread({ thread }: { thread: Thread }) {
       .then((events) => {
         if (!done) {
           fail(false);
-          set(
-            events
-              .flatMap(({ event: e }) => {
-                if (e.kind === "user") return [(e.fromUser ? "You" : "Task") + " · " + e.text];
-                if (e.kind === "error") return ["Error · " + e.text];
-                if (e.kind !== "reply") return [];
-                const text = replyText(e);
-                return text.trim() ? [(e.agent ? "Sub-agent" : "Reply") + " · " + text] : [];
-              })
-              .slice(-20),
-          );
+          set(limitedRows(events));
         }
       })
       .catch(() => {

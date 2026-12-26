@@ -78,6 +78,13 @@ const asText = (value: unknown, max: number, what: string): string => {
   return text;
 };
 
+/** What the card says of an answer its agent didn't read, or may not have. */
+const UNREAD_PROBLEM = {
+  "not read": "The thread was stopped before it read this.",
+  stopped: "The thread was stopped, and may not have read it.",
+  "cut off": "The thread's turn was cut off, and it may not have read it.",
+};
+
 export class Dashboard {
   /** Items a thread is being started for, so a second tap doesn't start another. */
   private starting = new Set<string>();
@@ -419,13 +426,13 @@ export class Dashboard {
     this.changed();
   }
 
-  /** The agent may not have read these messages: the user stopped the turn they were sent into, or it never ran or was cut off. */
-  unread(messageIds: readonly string[], stopped = false): void {
+  /** The agent didn't read these messages, or may not have (see UNREAD_PROBLEM). */
+  unread(messageIds: readonly string[], why: keyof typeof UNREAD_PROBLEM = "cut off"): void {
     const { dashboard } = this.store;
     // Not what a tool told the agent, or it told a tool, while it was at one of them.
     const sent = messageIds.length ? dashboard.sentIn(messageIds).filter((a) => this.carried(a)) : [];
     if (!sent.length) return;
-    dashboard.setDelivery(sent.map((a) => a.id), "unsent", { problem: stopped ? "The thread was stopped, and may not have read it." : "The thread's turn was cut off, and it may not have read it." });
+    dashboard.setDelivery(sent.map((a) => a.id), "unsent", { problem: UNREAD_PROBLEM[why] });
     this.changed();
   }
 
