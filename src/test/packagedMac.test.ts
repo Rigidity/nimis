@@ -4,7 +4,7 @@
 // It packages the last commit in a temporary folder, without the checkout's uncommitted changes.
 
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -43,8 +43,12 @@ it.skipIf(process.platform !== "darwin" || !wanted)("starts the packaged Mac app
   mkdirSync(home);
   mkdirSync(smoke);
   await run("git", ["clone", "--quiet", checkout, source], root);
+  // Vitest and Vite keep caches in node_modules (.vitest-cache, .vite, .vite-temp), whose files come and go
+  // while other tests run.
+  const modules = readdirSync(join(checkout, "node_modules")).filter((name) => !name.startsWith(".vite"));
+  mkdirSync(join(source, "node_modules"));
   // -c clones the files on APFS, which takes no space and little time.
-  await run("cp", ["-Rc", join(checkout, "node_modules"), source]);
+  await run("cp", ["-Rc", ...modules, join(source, "node_modules")], join(checkout, "node_modules"));
   await run("pnpm", ["run", "build"]);
   // The page's script is minified, for phones, and keeps the function names that the error page and the
   // performance monitor show. The styles keep the -webkit- rules that only Safari needs.
@@ -56,9 +60,13 @@ it.skipIf(process.platform !== "darwin" || !wanted)("starts the packaged Mac app
   expect(readFileSync(join(assets, /assets\/(index-[^"]+\.css)"/.exec(page)![1]), "utf8")).toContain("-webkit-user-select");
   // A staged package is signed ad hoc. It only needs a fingerprint to name in its seal.
   writeFileSync(join(smoke, "mac-signing.sha1"), "0".repeat(40));
+  // As running the tests in the source would leave there.
+  mkdirSync(join(source, "node_modules/.vitest-cache"));
+  writeFileSync(join(source, "node_modules/.vitest-cache/module"), "");
   await run(process.execPath, ["scripts/package-mac.mjs", "--stage", "ci"]);
   // Away from the source, whose node_modules would stand in for anything missing from the package.
   renameSync(join(source, "dist/mac/Nimis.app"), app);
+  expect(readdirSync(join(appDir, "node_modules")).filter((name) => name.startsWith(".vite"))).toEqual([]);
 
   // What only a session or Read aloud would load: Claude Code itself and a native module.
   await run(join(appDir, `node_modules/@anthropic-ai/claude-agent-sdk-darwin-${process.arch}/claude`), ["--version"], root, { HOME: home });
