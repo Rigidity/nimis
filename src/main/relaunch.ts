@@ -139,6 +139,24 @@ export function launchedFor(env: NodeJS.ProcessEnv): { id: string; fellBack: boo
 /** `now` if the launcher started this app again because an update failed, whoever asked for it; else null. */
 export const fellBackAt = (env: NodeJS.ProcessEnv, now = Date.now()): number | null => (env[LAUNCH_ENV.failedUpdate] === "1" ? now : null);
 
+/**
+ * How a slot's build runs pnpm: the login shell's, or when it has none, the version the branch pins
+ * in packageManager, through npx, which comes with Node. pnpm's installer may put pnpm on PATH only
+ * for interactive shells, and CI only for its own steps.
+ */
+export function pnpmCommand(dir: string): string {
+  let pinned: unknown;
+  try {
+    pinned = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).packageManager;
+  } catch {
+    return "pnpm";
+  }
+  // Only a plain version goes into the command; a hash after it (pnpm@1.2.3+sha512.…) is dropped.
+  const version = typeof pinned === "string" ? /^pnpm@(\d+\.\d+\.\d+(?:-[\w.]+)?)(?:\+.*)?$/.exec(pinned)?.[1] : undefined;
+  if (!version) return "pnpm";
+  return `nimis_pnpm() { if command -v pnpm >/dev/null 2>&1; then pnpm "$@"; else npx --yes pnpm@${version} "$@"; fi; }; nimis_pnpm`;
+}
+
 /** Runs a command through the user's login shell, like setup scripts, so pnpm is on PATH even for an app started from Finder. */
 export const loginShell: CommandRunner = (command, cwd, onLine) =>
   new Promise((resolve, reject) => {
@@ -357,8 +375,9 @@ async function buildUnlocked(o: BuildOptions): Promise<BuiltApp> {
   await git(dir, "clean", "-fdxq", "-e", "/node_modules");
 
   // Branches from before the move to pnpm still have npm's lockfile, and build with npm.
-  const pm = existsSync(join(dir, "pnpm-lock.yaml")) || !existsSync(join(dir, "package-lock.json")) ? "pnpm" : "npm";
-  const lockfile = join(dir, pm === "pnpm" ? "pnpm-lock.yaml" : "package-lock.json");
+  const usesPnpm = existsSync(join(dir, "pnpm-lock.yaml")) || !existsSync(join(dir, "package-lock.json"));
+  const pm = usesPnpm ? pnpmCommand(dir) : "npm";
+  const lockfile = join(dir, usesPnpm ? "pnpm-lock.yaml" : "package-lock.json");
   const hash = existsSync(lockfile) ? createHash("sha256").update(readFileSync(lockfile)).digest("hex") : "";
   const installed = join(dir, "node_modules", ".nimis-lockfile-hash");
   if (!existsSync(installed) || readFileSync(installed, "utf8") !== hash) {
@@ -366,7 +385,7 @@ async function buildUnlocked(o: BuildOptions): Promise<BuiltApp> {
     // Forget the last install first, so one that fails partway is redone next time.
     rmSync(installed, { force: true });
     // Without a prompt, pnpm replaces a node_modules another package manager or version left.
-    await run(pm === "pnpm" ? "pnpm install --frozen-lockfile --config.confirm-modules-purge=false" : "npm ci --no-audit --no-fund", dir, line);
+    await run(usesPnpm ? `${pm} install --frozen-lockfile --config.confirm-modules-purge=false` : "npm ci --no-audit --no-fund", dir, line);
     mkdirSync(join(dir, "node_modules"), { recursive: true });
     writeFileSync(installed, hash);
   }

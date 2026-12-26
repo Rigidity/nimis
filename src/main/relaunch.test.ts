@@ -37,6 +37,7 @@ import {
   processesUsing,
   relaunchFromCli,
   type LaunchOptions,
+  pnpmCommand,
   Relauncher,
   type RelauncherOptions,
   verifyBuild,
@@ -89,6 +90,25 @@ describe("building a branch", () => {
     expect(existsSync(join(root, "a", "pnpm-lock.yaml"))).toBe(true);
     expect(commands).toEqual([PNPM_INSTALL, "pnpm run build"]);
     expect(steps).toEqual(["Fetching", "Checking out main", "Installing dependencies", "Building", "Checking the database version"]);
+  });
+
+  it("runs the login shell's pnpm, or the pinned version through npx when it has none", () => {
+    expect(pnpmCommand(tempDir())).toBe("pnpm");
+    const dir = tempDir();
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ packageManager: "pnpm@12.15.0+sha512.abc" }));
+    const bin = tempDir();
+    const tool = (name: string) => {
+      writeFileSync(join(bin, name), `#!/bin/sh\necho ${name} "$@"\n`);
+      chmodSync(join(bin, name), 0o755);
+    };
+    const runIt = () => execFileSync("/bin/sh", ["-c", `${pnpmCommand(dir)} run build`], { env: { PATH: bin }, encoding: "utf8" }).trim();
+    tool("npx");
+    expect(runIt()).toBe("npx --yes pnpm@12.15.0 run build");
+    tool("pnpm");
+    expect(runIt()).toBe("pnpm run build");
+    // Nothing but a plain version goes into the command.
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ packageManager: "pnpm@1.2.3; rm -rf ~" }));
+    expect(pnpmCommand(dir)).toBe("pnpm");
   });
 
   it("builds a branch from before pnpm with npm", async () => {
