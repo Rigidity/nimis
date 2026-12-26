@@ -26,7 +26,7 @@ export const sideDraftKey = (threadId: string) => `side:${threadId}`;
 export const assistantDraftKey = (threadId: string) => `assistant:${threadId}`;
 /** The draft key for an unsaved edit of a message in a thread's queue (see queueEdits.ts). */
 export const queueEditKey = (threadId: string, messageId: string) => `queued:${threadId}:${messageId}`;
-/** The draft key for the new-thread page of a project, or of a particular Beads task or GitHub issue ("owner/repo#12"). */
+/** The draft key for the new-thread page of a project, or of a particular GitHub issue ("owner/repo#12"). */
 export const newThreadDraftKey = (projectId: string, task?: string) => `new:${projectId}` + (task ? ":" + task : "");
 /** The draft key for the prompt of a fork of `threadId` after the reply at `seq`. */
 export const forkDraftKey = (threadId: string, seq: number) => `fork:${threadId}:${seq}`;
@@ -35,8 +35,6 @@ export const forkDraftKey = (threadId: string, seq: number) => `fork:${threadId}
 export const itemDraftKey = (itemId: string) => `item:${itemId}`;
 /** The draft key for a thread's edited commit message and PR (see commitPrEdits.ts). */
 export const commitPrDraftKey = (threadId: string) => `commit-pr:${threadId}`;
-/** The draft key for a project's new Beads task (see keptForm.ts). */
-export const newBeadDraftKey = (projectId: string) => `bead:${projectId}`;
 /** The draft key for a template not created yet: its kind, or what it's a copy of (see keptForm.ts). */
 export const templateDraftKey = (slot: string) => `template:${slot}`;
 /** The draft key for the schedule editor: a schedule's id, or one starting with "new" (see keptForm.ts). */
@@ -48,7 +46,7 @@ export const openDraftKey = (page: string) => `open:${page}`;
 function draftOwner(key: string): { thread: string } | { project: string } | null {
   const [kind, id] = key.replace(/^(?:role|reply|quotes|open):/, "").split(":");
   if (kind === "thread" || kind === "side" || kind === "fork" || kind === "queued" || kind === "assistant" || kind === "commit-pr") return { thread: id };
-  if ((kind === "new" && id !== NO_PROJECT) || kind === "bead") return { project: id };
+  if (kind === "new" && id !== NO_PROJECT) return { project: id };
   return null;
 }
 

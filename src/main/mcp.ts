@@ -9,7 +9,6 @@ import { EFFORT_LEVELS, NO_PROJECT, WORKSPACES, generalTasks } from "@shared/typ
 // same code the real session does, through `NimisMcp.call`.
 
 import { settingsProposal } from "./assistantPreferences";
-import { beadTools } from "./beads";
 import { managementTools } from "./mcpManagement";
 import { createRequest, live, scheduleTools, updateRequest } from "./scheduleTools";
 import { MAX_CHECKLIST, MAX_CHECKLIST_TEXT } from "@shared/checklist";
@@ -167,7 +166,6 @@ export type WorkerArgs = z.infer<z.ZodObject<typeof workerShape>>;
 // The ones create_thread lists first, in the order agents read them.
 const { overrideUsageStop: overrideArg, roleId: roleArg, prompt: promptArg, ...laterWorkerArgs } = workerShape;
 
-const beads = beadTools(def);
 const schedules = scheduleTools(def);
 
 // Only this registry can run for a paired schedule call. Never route again on the receiver.
@@ -248,7 +246,6 @@ const TOOLS = {
       return { assignment, ...(args.userRequested && args.action === "start" && { note: "On the user's request, this made your thread the active assignment's lead if it wasn't already. No second worker started." }) };
     },
   }),
-  ...beads,
   ...schedules,
   propose_assistant_settings: def({
     description: "Propose one assistant change. For create use primaryId null, a name and blank or coding preset, with optional extra instructions. Creates a fresh home in Plan mode using the configured model. For an existing assistant replace instructions, add, edit or delete a preference (zero-based index), or use profile for one name, model ID, effort, permissionMode or browserProfile. Switching browser profiles can expose saved logins to this assistant. Propose provider switches and Codex permission increases from another thread while the assistant is idle. Switching providers requests a new session that may spend usage. Bypass applies immediately. Otherwise the user reviews on this computer or a paired phone (browser switches only here). One proposal waits until decided or turn end. Never include secrets. Use automaticSaving for local memory saving only. Use followUp for a new assistant-owned schedule. For requested schedules including assistant follow-ups use create_schedule directly. No grants or visibility changes.",
@@ -637,14 +634,13 @@ const TOOLS = {
   }),
   change_settings: def({
     description:
-      "Show Nimis settings, or change them when the user asked (userRequested): phone quiet hours, wake alarms, auto-settle and hiding from other computers (the default or a thread's), conflict resolution (the default or a PR's), how agents ask the user things (the defaults or a thread's), a project's Beads access and which providers are on. Call with no changes to read them. The usage stop and relaunch policy stay in Settings.",
+      "Show Nimis settings, or change them when the user asked (userRequested): phone quiet hours, wake alarms, auto-settle and hiding from other computers (the default or a thread's), conflict resolution (the default or a PR's), how agents ask the user things (the defaults or a thread's) and which providers are on. Call with no changes to read them. The usage stop and relaunch policy stay in Settings.",
     shape: {
       ...settingsChangeShape,
       userRequested: userAsked("Required to change anything."),
     },
     thisDesktopOnly: "Each desktop keeps its own settings.",
-    run: ({ backend, self, call }, { userRequested, projectId, ...change }) =>
-      backend.changeSettingsFor(self, { ...change, ...(projectId !== undefined && { projectId: mustProject(backend, projectId).id }) }, userRequested, call.signal),
+    run: ({ backend, self, call }, { userRequested, ...change }) => backend.changeSettingsFor(self, change, userRequested, call.signal),
   }),
   ...themeTools(def, userAsked),
   answer_question: def({
@@ -919,7 +915,7 @@ export function unsupportedActionField(name: string, input: unknown) {
 const strictTools = new Set<ToolDef<z.ZodRawShape>>([
   ...strictActions.map(name => TOOLS[name]),
   TOOLS.snooze_thread, TOOLS.unsnooze_thread, TOOLS.edit_checklist,
-  TOOLS.propose_assistant_settings, TOOLS.propose_worker_role, TOOLS.quiet_updates, TOOLS.change_settings, ...Object.values(slots), ...Object.values(beads),
+  TOOLS.propose_assistant_settings, TOOLS.propose_worker_role, TOOLS.quiet_updates, TOOLS.change_settings, ...Object.values(slots),
 ]);
 const scheduleDefinitions = new Map<ToolDef<z.ZodRawShape>, string>(Object.entries(schedules).map(([name, tool]) => [tool, name]));
 
@@ -946,8 +942,6 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
   const entries = Object.entries(TOOLS) as [NimisToolName, ToolDef<z.ZodRawShape>][];
   return {
     server: () => {
-      const thread = backend.getThread(threadId);
-      const access = thread && backend.beadAccess(threadId, thread)?.beads;
       return {
         name: NIMIS_SERVER,
         instructions: INSTRUCTIONS,
@@ -956,9 +950,7 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
         keepInForeground: true,
         tools: entries.filter(([name]) => {
           // Opt-in: a session started while build slots are off doesn't hear of them.
-          if (name in slots) return backend.getSettings().buildSlots !== null;
-          if (!(name in beads)) return true;
-          return !!access && (name !== "change_bead" || access === "write");
+          return !(name in slots) || backend.getSettings().buildSlots !== null;
         }).map(([name, d]) => ({
           name,
           description: d.description,
@@ -1192,7 +1184,6 @@ function threadDetails(backend: Backend, t: Thread, self: string) {
     permissionMode: t.permissionMode,
     costUsd: usd(t.costUsd),
     lastActivity: new Date(t.updatedAt).toISOString(),
-    ...(t.id === self && backend.beadAccess(self) && { beadId: t.beadId }),
     links: t.links.map(linkDetails),
     ...watchDetails(backend, t.id),
     prFollowUp: backend.prFollowUp(t.id),

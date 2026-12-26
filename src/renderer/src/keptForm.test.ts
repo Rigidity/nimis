@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { DraftStore, newBeadDraftKey, openDraftKey, scheduleDraftKey, templateDraftKey } from "./drafts";
+import { DraftStore, newThreadDraftKey, openDraftKey, scheduleDraftKey, templateDraftKey } from "./drafts";
 import { isSaving, readForm, saveForm, writeForm } from "./keptForm";
 
 const saved = { name: "Release", prompt: "Check it.", time: "09:00", route: { delivery: "worker" } };
@@ -79,13 +79,13 @@ it("saves a form left and opened again only once, and keeps what was typed meanw
   expect(isSaving("form")).toBe(false);
 });
 
-it("drops a removed project's new task and a deleted schedule's edits, and no others", () => {
+it("drops a removed project's new thread and a deleted schedule's edits, and no others", () => {
   const s = new DraftStore(() => undefined);
-  const beads = [newBeadDraftKey("p1"), openDraftKey(newBeadDraftKey("p1")), newBeadDraftKey("p2")];
+  const threads = [newThreadDraftKey("p1"), openDraftKey(newThreadDraftKey("p1")), newThreadDraftKey("p2")];
   const others = [scheduleDraftKey("new"), scheduleDraftKey("new:Morning briefing"), scheduleDraftKey("s1"), scheduleDraftKey("s2"), templateDraftKey("role"), openDraftKey("schedules")];
-  for (const key of [...beads, ...others]) s.set(key, "x");
+  for (const key of [...threads, ...others]) s.set(key, "x");
   s.prune(new Set(), new Set(["p2"]));
-  expect(beads.map((k) => s.get(k))).toEqual(["", "", "x"]);
+  expect(threads.map((k) => s.get(k))).toEqual(["", "", "x"]);
   expect(others.map((k) => s.get(k))).toEqual(["x", "x", "x", "x", "x", "x"]);
   s.pruneSchedules(["s2"]);
   expect(others.map((k) => s.get(k))).toEqual(["x", "x", "", "x", "x", "x"]);

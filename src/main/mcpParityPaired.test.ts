@@ -1326,7 +1326,6 @@ const EXEMPT = ["ask_user", "change_theme", "wake_user", "propose_assistant_sett
 it("has every tool that names a thread or device support linked desktops or refuse them", async () => {
   const { a, sessions } = await setup();
   await a.backend.updateSettings({ buildSlots: 1 });
-  vi.spyOn(a.backend, "beadAccess").mockReturnValue({ beads: "write" } as never);
   const lead = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
   await waitFor(() => sessions.has(lead.id), "lead active");
   const { tools } = sessions.get(lead.id)!.nimis.server();

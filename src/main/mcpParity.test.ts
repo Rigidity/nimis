@@ -111,7 +111,6 @@ it("uses saved instructions when resuming or starting a session and leaves the l
 });
 
 const slots = ["request_slot", "release_slot", "list_slots", "prioritize_slot"];
-const beads = ["list_beads", "show_bead", "link_bead", "change_bead"];
 
 it("offers the entire registry with identical schemas and safety hints for equivalent scope", async () => {
   const t = await fixture();
@@ -121,25 +120,10 @@ it("offers the entire registry with identical schemas and safety hints for equiv
   });
   for (const buildSlots of [null, 1]) {
     await t.backend.updateSettings({ buildSlots });
-    for (const access of ["off", "read", "write"] as const) {
-      // The actual assistant home has no repository. Supply equivalent project access
-      // to exercise all registration branches, then check the real home separately.
-      const scoped = vi.spyOn(t.backend, "beadAccess").mockReturnValue(access === "off" ? undefined : { ...t.project, beads: access });
-      try {
-        const ordinary = describe(t.ordinary);
-        expect(describe(t.assistant)).toEqual(ordinary);
-        const expected = NIMIS_TOOL_NAMES.filter(name =>
-          (!slots.includes(name) || buildSlots !== null) &&
-          (!beads.includes(name) || (access !== "off" && (access === "write" || name !== "change_bead"))));
-        expect(ordinary.map(tool => tool.name).sort()).toEqual(expected.sort());
-      } finally {
-        scoped.mockRestore();
-      }
-    }
+    const ordinary = describe(t.ordinary);
+    expect(describe(t.assistant)).toEqual(ordinary);
+    expect(ordinary.map(tool => tool.name).sort()).toEqual(NIMIS_TOOL_NAMES.filter(name => !slots.includes(name) || buildSlots !== null).sort());
   }
-  t.store.updateProject(t.project.id, { beads: "write" });
-  expect(describe(t.ordinary).map(tool => tool.name).sort()).toEqual([...NIMIS_TOOL_NAMES].sort());
-  expect(describe(t.assistant).map(tool => tool.name).sort()).toEqual(NIMIS_TOOL_NAMES.filter(n => !beads.includes(n)).sort());
 });
 
 it.each(["ordinary", "assistant"] as const)("preserves provider prompts for shared changes by %s", async role => {
@@ -1206,9 +1190,8 @@ for (const path of ["server", "direct"] as const) {
 
     async function invoke(name: NimisToolName, args: Record<string, unknown> = {}, denial?: RegExp) {
       const tool = tools.server().tools.find(tool => tool.name === name);
-      // Even disabled Beads tools can arrive from a cached session.
-      if (!tool && !beads.includes(name)) throw new Error(`Missing ${name} for ${role}`);
-      const result = path === "direct" || !tool
+      if (!tool) throw new Error(`Missing ${name} for ${role}`);
+      const result = path === "direct"
         ? await tools.call(name, args)
         : await tool.run(z.object(tool.shape).parse(args));
       const part = result.content[0];
@@ -1282,11 +1265,12 @@ for (const path of ["server", "direct"] as const) {
       // Sessions from before an update can still know the settings of the modes Nimis had.
       await invoke("change_settings", { attentionMode: "focus", userRequested: true }, /attentionMode/);
       await invoke("change_settings", { sleepMode: true, userRequested: true }, /sleepMode/);
+      await invoke("change_settings", { beads: "write", userRequested: true }, /beads/);
     }
     expect(JSON.parse(await invoke("change_settings", { wakeAlarms: !shown.wakeAlarms, userRequested: true })))
       .toMatchObject({ wakeAlarms: !shown.wakeAlarms });
-    expect(JSON.parse(await invoke("change_settings", { threadId, autoSettle: false, projectId: project, beads: "read", userRequested: true })))
-      .toMatchObject({ beads: "read", thread: { threadId, autoSettle: false } });
+    expect(JSON.parse(await invoke("change_settings", { threadId, autoSettle: false, userRequested: true })))
+      .toMatchObject({ thread: { threadId, autoSettle: false } });
     // How threads ask is the user's to choose, as a default or for one thread.
     await invoke("change_settings", { agentQuestions: "ask" }, /userRequested/);
     expect(JSON.parse(await invoke("change_settings", { agentQuestions: "dashboard", threadId, questions: "decide", userRequested: true })))
@@ -1299,7 +1283,7 @@ for (const path of ["server", "direct"] as const) {
       .toMatchObject({ hideThreadsByDefault: true, thread: { threadId, hideFromComputers: true } });
     await invoke("change_settings", { hideThreadsByDefault: false, userRequested: true });
     expect(JSON.parse(await invoke("change_settings", { threadId, hideFromComputers: false, userRequested: true })).thread).toMatchObject({ hideFromComputers: false });
-    await invoke("change_settings", { wakeAlarms: shown.wakeAlarms, threadId, autoSettle: true, projectId: project, beads: "off", userRequested: true });
+    await invoke("change_settings", { wakeAlarms: shown.wakeAlarms, threadId, autoSettle: true, userRequested: true });
     // Themes: read by either role, changed only on the user's request, and never with anything but colors.
     const palette = { background: "#101418", text: "#e8eef4", accent: "#4cc2ff" };
     expect(JSON.parse(await invoke("get_themes"))).toMatchObject({ showing: "system", themes: [] });
@@ -1418,10 +1402,6 @@ for (const path of ["server", "direct"] as const) {
     expect(JSON.parse(await invoke("wake_user", { requestId: "enabled", message: "test" })).alarm).toBe("started");
     expect(t.wake).toHaveBeenCalledTimes(1);
     await invoke("relaunch_nimis", {}, /desktop app/);
-    await invoke("list_beads", { view: "ready" }, /disabled/);
-    await invoke("show_bead", { id: "test-1" }, /disabled/);
-    await invoke("link_bead", { id: null }, /disabled/);
-    await invoke("change_bead", { change: { action: "create", title: "test" } }, /disabled/);
 
     for (const [name, args] of [
       ["read_code", { path: "README.md" }], ["search_code", { query: "hi" }], ["git_log", {}],
@@ -2842,7 +2822,6 @@ for (const path of ["server", "direct"] as const) {
     for (const invalidate of [
       () => backend.updateSettings({ worktreesDir: join(project.path, "other-root") }),
       () => store.updateProject(project.id, { setupScript: "second" }),
-      () => store.updateProject(project.id, { beads: "write" }),
       () => backend.updateTemplate(worker.id, { ...worker, text: "Changed" }),
       () => backend.setAssistantBrowserProfile(t.home, assistant, 0, "off"),
       () => backend.setEffort(assistant, "high"),

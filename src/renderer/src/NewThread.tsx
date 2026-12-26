@@ -131,7 +131,7 @@ export function NewThread({
   /** Where the thread was asked to run; asking again (a new `request`) applies it again, keeping the prompt. Without one, the page keeps its own. */
   workspace: Workspace | undefined;
   request: number;
-  /** Where the prompt's draft is saved (see drafts.ts): one per project, Beads task, GitHub issue or fork. */
+  /** Where the prompt's draft is saved (see drafts.ts): one per project, GitHub issue or fork. */
   draftKey: string;
   /** The GitHub issue to link the thread to as implementing, "owner/repo#12". */
   issue?: string;

@@ -87,6 +87,4 @@ The fake sandbox also shows Settings → Storage and maintenance → Run from a 
 
 To see the assistant's automatic handoff, set Settings → Assistant → Automatic handoff to 50% and send the assistant `bigcontext`: the fake reports a 200k context window, so that turn ends at 70% and Nimis stops the session. The next message you send starts a fresh session, and its input begins with Nimis's handoff note and the latest messages quoted (the fake assistant answers the message after it, so `turncontext` still works).
 
-For setup and sync checks use an isolated HOME, a fresh sandbox data folder and a disposable local bare origin. Confirm the demo's origin path first. In Project settings cancel setup once, confirm local setup, enable Read and write, then create a task in Project tasks. Cancel sync once and check that the remote is unchanged. Connect and sync, then check `refs/dolt/data` on the disposable remote. Edit a task and use Sync now to share the change. The fake runner does not fake Beads or Git.
-
 In a scripted Codex thread, `agent` exercises the native spawn and activity notifications with two reviewers. Add `slow` for live progress or `broken` for a failed reviewer.

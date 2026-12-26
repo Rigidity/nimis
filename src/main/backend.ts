@@ -34,11 +34,6 @@ import { FORKED_FROM, parseSenderNote, withSenderNote } from "@shared/threadRefs
 import {
   type ApprovalRequest,
   type AttachmentUpload,
-  type BeadView,
-  type BeadEdit,
-  type BeadInit,
-  type BeadSync,
-  type BeadList,
   type BackendEvent,
   type CodexHistory,
   type CreateAssistantInput,
@@ -182,8 +177,7 @@ import { lastLook, latestReply } from "./dashboardPage";
 import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline } from "@shared/headline";
 import { briefingContext, withoutBriefingContext } from "./briefing";
 import type { WatchEvent, WatchNews } from "./watches";
-import { beadSetup, initializeBeads } from "./beadSetup";
-import { Beads, beadEdit, taskDigest, type BeadChange } from "./beads";
+import type { RemovedFeature } from "@shared/removed";
 import { ASK_USER_TOOL, CLOSE_ITEM_TOOL, COMPLETE_WORKER_TOOL, nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import { rolePrompt, templatesFor, type PromptTemplate, type TemplateInput } from "@shared/templates";
@@ -3046,7 +3040,6 @@ export class Backend {
       const preview: FollowUpPreview = {
         action: "followUp", home, primaryId, name: owner.title, project: project.name, path: project.path,
         bypassAsks: settings.bypassAsks,
-        beads: delivery === "assistant" ? undefined : project.beads ?? "off",
         worktreeRoot: worktreeRoot && protectedPath(worktreeRoot), setup: !!setupScript, browser: browser.profile, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         input: { ...input, workspace: destination },
         watched: target && {
@@ -3511,92 +3504,6 @@ export class Backend {
     }
   }
 
-  beadAccess(self: string, thread = this.store.getThread(self)) {
-    const project = thread && !thread.assistant ? this.store.getProject(thread.projectId) : undefined;
-    return project && !project.assistant && (project.beads === "read" || project.beads === "write") ? project : undefined;
-  }
-
-  beads(self: string) {
-    return new Beads(() => {
-      const project = this.beadAccess(self);
-      if (!project) throw new Error("Beads is disabled for this thread. Check project settings.");
-      return project;
-    });
-  }
-
-  listBeads(self: string, view: BeadView, signal?: AbortSignal) {
-    return this.beads(self).list(view, this.mustThread(self).beadId, signal);
-  }
-
-  async linkBead(self: string, id: string | null, signal?: AbortSignal, ifUnlinkedIn?: string) {
-    const check = () => {
-      const thread = this.mustThread(self);
-      if (ifUnlinkedIn !== undefined && (thread.projectId !== ifUnlinkedIn || thread.beadId || thread.settledAt !== null))
-        throw new Error("Thread changed. Choose an unlinked thread in this project.");
-    };
-    check();
-    if (id !== null) await this.beads(self).show(id, signal);
-    signal?.throwIfAborted();
-    check();
-    if (!this.beadAccess(self)) throw new Error("Beads is disabled for this thread.");
-    this.update(self, { beadId: id });
-  }
-
-  private beadProject(projectId: string) {
-    const project = this.store.getProject(projectId);
-    if (!project || project.assistant) throw new Error("Choose a registered project.");
-    return project;
-  }
-
-  beadSetup(projectId: string) {
-    return beadSetup(this.beadProject(projectId));
-  }
-
-  initializeBeads(projectId: string, confirmation: BeadInit) {
-    return initializeBeads(() => this.beadProject(projectId), confirmation);
-  }
-
-  private syncTasks(projectId: string) {
-    return new Beads(() => {
-      const project = this.beadProject(projectId);
-      if (project.beads !== "write") throw new Error("Save Read and write access before syncing.");
-      return project;
-    });
-  }
-
-  beadSyncStatus(projectId: string) {
-    return this.syncTasks(projectId).sync();
-  }
-
-  async syncBeads(projectId: string, confirmation: BeadSync & { confirmed: true }) {
-    if (!confirmation) throw new Error("Confirm the sync destination first.");
-    await this.syncTasks(projectId).sync(confirmation);
-  }
-
-  private projectTasks(projectId: string, edit?: BeadEdit) {
-    return new Beads(() => {
-      const project = this.beadProject(projectId);
-      if (project.beads !== "read" && project.beads !== "write")
-        throw new Error("Enable Beads in project settings.");
-      if (edit) this.checkBeadWrite(project);
-      return project;
-    });
-  }
-
-  projectBeads(projectId: string, view: BeadList) {
-    return this.projectTasks(projectId).browse(view);
-  }
-
-  async projectBead(projectId: string, id: string) {
-    const task = await this.projectTasks(projectId).show(id);
-    return { ...task, digest: taskDigest(task) };
-  }
-
-  editBead(projectId: string, input: BeadEdit) {
-    const edit = beadEdit.parse(input);
-    return this.projectTasks(projectId, edit).edit(edit);
-  }
-
   async projectIssues(projectId: string, filter: IssueFilter, page?: { after?: string | null; refresh?: boolean }) {
     return this.issues.list(await this.issueRepo(projectId), filter, page);
   }
@@ -3606,29 +3513,20 @@ export class Backend {
   }
 
   private async issueRepo(projectId: string): Promise<string> {
-    const { path } = this.beadProject(projectId);
+    const project = this.store.getProject(projectId);
+    if (!project || project.assistant) throw new Error("Choose a registered project.");
     // Looked up each time, so a changed remote counts.
-    const repo = await this.threadLinks.lookUpGitHubRepo(path);
+    const repo = await this.threadLinks.lookUpGitHubRepo(project.path);
     if (!repo) throw new Error("This project has no GitHub repository. Add a GitHub remote to it, then try again.");
     return repo;
   }
 
-  private checkBeadWrite(project: Project) {
-    if (project.beads !== "write") throw new Error("Beads writes are disabled in this project.");
+  removedFeatures(): RemovedFeature[] {
+    return this.store.removedFeatures();
   }
 
-  async changeBead(self: string, input: BeadChange, signal?: AbortSignal) {
-    const allowed = () => {
-      const project = this.beadAccess(self);
-      if (!project) throw new Error("Beads writes are disabled in this project.");
-      this.checkBeadWrite(project);
-      return project;
-    };
-    allowed();
-    const result = await new Beads(allowed).mutate(input, self, signal);
-    allowed();
-    if (input.action === "claim") this.update(self, { beadId: input.id });
-    return result;
+  dismissRemovedFeatures(features: string[]): void {
+    this.store.dismissRemovedFeatures(features);
   }
 
   /** New threads' defaults in a project: its own where set, else Settings › New threads. */
@@ -3637,7 +3535,7 @@ export class Backend {
     return newThreadDefaults(this.getSettings(), project);
   }
 
-  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads" | "defaults">>): Project {
+  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "defaults">>): Project {
     if (id === NO_PROJECT) throw new Error("Unknown project.");
     this.store.updateProject(id, patch);
     this.emit({ type: "projects-changed" });
@@ -8231,18 +8129,17 @@ export class Backend {
   /**
    * The settings change_settings shows and, on the user's request, changes for `self`: phone quiet hours, wake alarms,
    * auto-settle, hiding from other computers and how agents ask questions (the default and a thread's), conflict
-   * resolution (the default and a PR's), a project's Beads access and which providers are on. Never the usage stop or
+   * resolution (the default and a PR's) and which providers are on. Never the usage stop or
    * the relaunch policy.
    */
   async changeSettingsFor(self: string, change: SettingsToolChange, userRequested = false, signal?: AbortSignal) {
-    const { quietHours, wakeAlarms, autoSettleMerged, hideThreadsByDefault, resolveConflicts, agentQuestions, ownQuestions, providers, projectId, beads, threadId, autoSettle, hideFromComputers, questions, pr, prConflicts } = change;
-    // projectId, threadId and pr only choose what to show or change.
-    const changing = [quietHours, wakeAlarms, autoSettleMerged, hideThreadsByDefault, resolveConflicts, agentQuestions, ownQuestions, providers, beads, autoSettle, hideFromComputers, questions, prConflicts].some(v => v !== undefined);
+    const { quietHours, wakeAlarms, autoSettleMerged, hideThreadsByDefault, resolveConflicts, agentQuestions, ownQuestions, providers, threadId, autoSettle, hideFromComputers, questions, pr, prConflicts } = change;
+    // threadId and pr only choose what to show or change.
+    const changing = [quietHours, wakeAlarms, autoSettleMerged, hideThreadsByDefault, resolveConflicts, agentQuestions, ownQuestions, providers, autoSettle, hideFromComputers, questions, prConflicts].some(v => v !== undefined);
     this.activeCaller(self, changing);
     if (changing && !userRequested) throw new Error("Change settings only when the user asked you to, with userRequested.");
     // In a turn and not cancelled, as for other shared changes; the user's request is the decision.
     if (changing) await this.confirmSharedChange(self, "change_settings", change, signal, undefined, true);
-    if (beads !== undefined && projectId === undefined) throw new Error("Give projectId for beads.");
     if (threadId === undefined && (autoSettle !== undefined || hideFromComputers !== undefined || questions !== undefined || pr !== undefined)) throw new Error("Give threadId for a thread's auto-settle, hiding or questions, or a PR's conflict resolution.");
     if (prConflicts !== undefined && pr === undefined) throw new Error("Give pr for prConflicts.");
     const target = threadId === undefined ? undefined
@@ -8265,7 +8162,6 @@ export class Backend {
       ...(providers !== undefined && { providers: PROVIDER_IDS.filter(id => providers[id] ?? current.providers.includes(id)) }),
     };
     if (Object.keys(patch).length) await this.updateSettings(patch);
-    if (projectId !== undefined && beads !== undefined) this.updateProject(projectId, { beads });
     if (target && autoSettle !== undefined) this.setAutoSettle(target.id, autoSettle);
     if (target && hideFromComputers !== undefined) this.setHideFromComputers(target.id, hideFromComputers);
     if (target && ownMode !== undefined) this.dashboard.setMode(target.id, ownMode);
@@ -8276,7 +8172,6 @@ export class Backend {
       quietHours: settings.phoneQuietHours, wakeAlarms: settings.wakeAlarms,
       autoSettleMerged: settings.autoSettleMerged, hideThreadsByDefault: settings.hideFromComputers, resolveConflicts: settings.resolveConflicts,
       agentQuestions: settings.questionModes.agents, ownQuestions: settings.questionModes.own, providers: settings.providers,
-      ...(projectId !== undefined && { beads: this.store.getProject(projectId)?.beads ?? "off" }),
       ...(thread && { thread: { threadId: thread.id, autoSettle: autoSettles(thread, settings), hideFromComputers: hiddenFromComputers(thread, settings), questions: chosenQuestionMode(thread, settings),
         ...(link && prConflictState(settings.resolveConflicts, link.ref, thread.links.find(l => l.id === link.id)?.conflictResolution)) } }),
     };

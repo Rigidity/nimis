@@ -5,6 +5,7 @@ import { plainNames } from "@shared/plainNames";
 import { ownWords } from "@shared/messageRefs";
 import { parseSenderNote } from "@shared/threadRefs";
 import { prIdentity } from "@shared/workDecision";
+import { REMOVED_KEY, type RemovedFeature } from "@shared/removed";
 import type { TurnSnapshot } from "./turnSnapshots";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, renameSync, rmSync } from "node:fs";
@@ -1097,6 +1098,13 @@ export const MIGRATIONS = [
   // each out once Nimis is up. Without their settings, adding a mode again couldn't find itself switched on.
   `DELETE FROM settings WHERE key IN ('attentionMode', 'sleepingSince', 'sleepAlerts', 'sleepLeftWaiting');
    UPDATE settings SET value = replace(replace(value, '"held"', '"quiet"'), '"released"', '"immediate"') WHERE key = 'desktopAttention';`,
+  // Beads tasks are gone from Nimis. Whoever had them on is told (see removed.ts). Nothing reads projects.beads
+  // or threads.bead_id any more; they're kept so that no one's links are destroyed.
+  `INSERT INTO settings (key, value)
+     SELECT 'removed:beads', json_object('feature', 'beads',
+       'projects', (SELECT json_group_array(name) FROM (SELECT name FROM projects WHERE beads <> 'off' ORDER BY position)),
+       'links', (SELECT count(*) FROM threads WHERE bead_id IS NOT NULL AND project_id IN (SELECT id FROM projects WHERE beads <> 'off')))
+     WHERE EXISTS (SELECT 1 FROM projects WHERE beads <> 'off');`,
 ];
 
 /**
@@ -1342,7 +1350,6 @@ function toProject(r: Row): Project {
     id: r.id as string,
     name: r.name as string,
     path: r.path as string,
-    beads: r.beads as Project["beads"],
     setupScript: r.setup_script as string,
     position: r.position as number,
     collapsed: r.collapsed === 1,
@@ -1457,7 +1464,6 @@ function toThread(r: Row, links: ThreadLink[]): Thread {
     id: r.id as string,
     projectId: r.project_id as string,
     title: r.title as string,
-    beadId: (r.bead_id as string | null) ?? null,
     titleSource: r.title_source as TitleSource,
     titledAtTurn: r.titled_at_turn as number,
     status: r.status as ThreadStatus,
@@ -1544,7 +1550,6 @@ const SESSION_COLUMNS = ["provider", "model", "effort", "session_id", "cost_usd"
 // A thread's provider changes only with its session (see switchProvider), so it isn't one of the columns an update can change.
 const THREAD_COLUMNS: Record<keyof Omit<Thread, "privacy" | "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "assistantId" | "activeSettings" | "permissionChange" | "listeningPorts" | "resumeWait" | "watchedThreadIds" | "assistantDisabled" | "headline" | "startedByAgent">, string> = {
   title: "title",
-  beadId: "bead_id",
   titleSource: "title_source",
   titledAtTurn: "titled_at_turn",
   status: "status",
@@ -1859,10 +1864,9 @@ export class Store {
     }
   }
 
-  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads" | "defaults">>): void {
+  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "defaults">>): void {
     if (this.isPrivateHome(id)) throw new Error("Project not found.");
     if (patch.name !== undefined) this.db.prepare("UPDATE projects SET name = ? WHERE id = ?").run(patch.name, id);
-    if (patch.beads !== undefined) this.db.prepare("UPDATE projects SET beads = ? WHERE id = ?").run(patch.beads, id);
     if (patch.setupScript !== undefined)
       this.db.prepare("UPDATE projects SET setup_script = ? WHERE id = ?").run(patch.setupScript, id);
     if (patch.defaults !== undefined) {
@@ -3746,6 +3750,16 @@ export class Store {
       .prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
       .run(key, JSON.stringify(value));
     if (key === "hideFromComputers") this.hiddenIds = undefined;
+  }
+
+  /** What updates removed while the user was using it, for the notice that says so. */
+  removedFeatures(): RemovedFeature[] {
+    const rows = this.db.prepare("SELECT value FROM settings WHERE key GLOB ? ORDER BY rowid").all(REMOVED_KEY + "*") as Row[];
+    return rows.map((r) => JSON.parse(r.value as string) as RemovedFeature);
+  }
+
+  dismissRemovedFeatures(features: string[]): void {
+    for (const feature of features) this.db.prepare("DELETE FROM settings WHERE key = ?").run(REMOVED_KEY + feature);
   }
 
   /** Saves several values, or none of them if one can't be saved. */

@@ -1200,7 +1200,7 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
-  it.each([["nimis", "grant_work_mode"], ["nimis", "end_work_mode"], ["linked_mcp", "call_tool"]])("rejects cached %s %s calls in a resumed session", async (namespace, name) => {
+  it.each([["nimis", "grant_work_mode"], ["nimis", "end_work_mode"], ["nimis", "change_bead"], ["linked_mcp", "call_tool"]])("rejects cached %s %s calls in a resumed session", async (namespace, name) => {
     const t = await makeProject();
     const owner = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
     const { runner, server, approvals } = setup({ thread: { sessionId: "codex-thread" }, nimis: nimisMcp(t.backend, owner.id) });

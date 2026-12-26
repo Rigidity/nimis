@@ -97,7 +97,7 @@ export function managementTools(def: DefineTool) {
       },
     }),
     manage_project: def({
-      description: "Only on explicit request from a local session. Inbound assignments cannot administer projects. Update a local repository name, setup script (runs in future worktrees) or defaults (replaces all overrides). Remove permanently deletes all its Nimis threads and schedules. Keeps repository files. For Beads use change_settings.",
+      description: "Only on explicit request from a local session. Inbound assignments cannot administer projects. Update a local repository name, setup script (runs in future worktrees) or defaults (replaces all overrides). Remove permanently deletes all its Nimis threads and schedules. Keeps repository files.",
       destructive: true,
       shape: { projectId: text, change: projectChange, userRequested: z.literal(true) },
       run: async ({ backend, self }, { projectId, change }) => {

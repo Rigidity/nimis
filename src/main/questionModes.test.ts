@@ -130,7 +130,7 @@ it("merges a change to one group with one made elsewhere to the other", async ()
 it("never points agents at a tool they don't have", async () => {
   const t = await setUp();
   const id = await t.start();
-  // What a session gets with build slots and Beads off.
+  // What a session gets with build slots off.
   const tools = nimisMcp(t.backend, id).server().tools.map((tool) => tool.name);
   const texts = [ASSISTANT_DASHBOARD, DASHBOARD_NOTES];
   for (const step of ["ask", "dashboard", "decide"] satisfies QuestionMode[]) {

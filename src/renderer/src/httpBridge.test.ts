@@ -344,7 +344,6 @@ it("says a send may have gone through when its answer is lost, but not when it's
     await expect(api.createTemplate({} as never)).rejects.toThrow("Couldn't confirm it was created.");
     await expect(api.createAssistant({} as never)).rejects.toThrow("Couldn't confirm the assistant was created.");
     await expect(api.startNewSession("a")).rejects.toThrow("Couldn't confirm the new session started.");
-    await expect(api.editBead("p", {} as never)).rejects.toThrow("Couldn't confirm the task was saved.");
     await expect(api.listProjects()).rejects.toThrow(UNREACHABLE);
     // Cut off partway through the answer.
     post.mockResolvedValueOnce(new Response("{", { status: 200 }));
