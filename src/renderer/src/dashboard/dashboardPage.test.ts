@@ -336,8 +336,11 @@ it("starts a group open when it takes in what's being read", () => {
 });
 
 it("labels linked questions, counts them once and hides stale actions while disconnected", () => {
-  const peer = { name: "Studio", device: "abcdef123", trustId: "trust", online: true,
-    questions: [saved("booking"), choice("email", "soon")].map(item => ({ ...item, receipt: "r" })) } as DesktopState;
+  const peer: DesktopState = {
+    id: "this", name: "Studio", device: "abcdef123", trustId: "trust", online: true,
+    features: [], jobs: [], projects: [], lan: { enabled: true, discovery: false, addresses: [], discovered: [] },
+    questions: [saved("booking"), choice("email", "soon")].map(item => ({ ...item, receipt: "r" })),
+  };
   const render = (online: boolean, failed = false) => {
     const questions = linkedQuestions([{ ...peer, online }], failed, vi.fn());
     return { ...questions, text: html(createElement("main", null, questions.cards)) };
@@ -347,6 +350,8 @@ it("labels linked questions, counts them once and hides stale actions while disc
   expect(page.text).toContain("Questions from Studio");
   expect(page.text.match(/Keep booking\?/g)).toHaveLength(1);
   expect(page.text).toContain("Ask back");
+  peer.questions![0].unanswered = true;
+  expect(render(true).text).toContain("stopped without answering");
   expect(page.text).not.toContain("More for this question");
   expect(render(false)).toMatchObject({ needs: 0, unavailable: expect.stringContaining("offline") });
   expect(render(true, true).text).not.toContain("Keep booking");
