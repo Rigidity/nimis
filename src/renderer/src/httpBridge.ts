@@ -129,6 +129,7 @@ function post(name: string, args: unknown[]): Promise<Response> {
 /** What a call that sends or starts something says when its answer never came: it may have gone through, so sending it again could do it twice. */
 const UNCONFIRMED: Partial<Record<string, string>> = {
   sendMessage: "Delivery unconfirmed. Check the thread before sending again.",
+  resendMessage: "Delivery unconfirmed. Check the thread before sending again.",
   createThread: "Couldn't confirm the thread started. Check the thread list before trying again.",
   askSideChat: "Delivery unconfirmed. Check the side chat before sending again.",
   runScheduleNow: "Couldn't confirm it ran. Check its thread before running it again.",

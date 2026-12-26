@@ -12,6 +12,7 @@ import {
   type Settings,
   type TaskCounts,
   type Thread,
+  type ThreadQueue,
   isBusy,
   isSettingUp,
   turnSource,
@@ -103,6 +104,7 @@ import {
   unsettleThread,
   unsnoozeThread,
 } from "./threadActions";
+import { queuedResends } from "./timelineItems";
 
 const TAB_LABELS: Record<ThreadTab, { label: string; icon: ReactNode }> = {
   chat: { label: "Chat", icon: <MessageSquare /> },
@@ -353,6 +355,10 @@ export const ThreadView = memo(function ThreadView({
   }, [thread.id]);
   const queueLoad = useQueueLoad(thread.id);
   const { queue } = queueLoad;
+  const resend = useCallback((uuid: string) => window.nimis.resendMessage(thread.id, uuid).then(() => true, (err: unknown) => {
+    showError(err);
+    return false;
+  }), [thread.id]);
   const replyTo = useCallback((ref: MessageRef) => {
     drafts.set(replyDraftKey(thread.id), replyBlock(ref));
     composer.current?.focus();
@@ -568,6 +574,8 @@ export const ThreadView = memo(function ThreadView({
             onOpenTurn={onOpenTurn}
             onDraftReply={canCompose ? draftReply : undefined}
             onReply={canCompose ? replyTo : undefined}
+            onResend={canCompose ? resend : undefined}
+            queuedResends={queuedResends(queue)}
             onOpenLocal={onOpenLocal}
             onOpenThread={onOpenThread}
             openAgent={openAgent}
@@ -588,7 +596,7 @@ export const ThreadView = memo(function ThreadView({
             text box itself, so it's kept when there's more here than fits. */}
         <div className="flex min-h-0 flex-col overflow-y-auto px-6 pt-1 max-md:px-3">
           <div className="see-through mx-auto flex min-h-0 w-full max-w-3xl flex-col">
-            {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
+            {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} queue={queue} />}
             {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
             {thread.assistantDisabled && <p className="mb-2 text-sm text-muted-foreground">Assistant disabled. Turn it on in Settings → Assistant to continue.</p>}
             <QueuePanel key={thread.id} codex={thread.provider === "codex"} threadId={thread.id} load={queueLoad} busy={busy || settingUp} waiting={thread.resumeWait && resumeWaitText(thread.resumeWait)} canSend={canSend} onError={showError} />
@@ -888,11 +896,9 @@ function SnoozedBanner({ thread }: { thread: Thread }) {
 }
 
 /** Above a settled thread's composer: when it was settled and what cleanup will do. */
-function SettledBanner({ thread, settings }: { thread: Thread; settings: Settings | null }) {
+function SettledBanner({ thread, settings, queue }: { thread: Thread; settings: Settings | null; queue: ThreadQueue | null }) {
   // Its own tick: ThreadView is memoized, so the app's minute tick doesn't reach it.
   useMinuteTick();
-  // QueuePanel, below it, says when that fails.
-  const { queue } = useQueueLoad(thread.id);
   const reason = cleanupBlocked(thread, settings);
   const cleanup = cleanupText(thread, settings, true);
   // The queue itself says so sooner than the reason, which only the next cleanup sets or clears.

@@ -1,3 +1,5 @@
+import { unreadMessages } from "@shared/unreadMessages";
+import { liveClaudeEvents } from "./claude/events";
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { legacyPair } from "../test/legacyPair";
 import { feedSdk } from "../test/sdkEvents";
@@ -894,6 +896,39 @@ it("a paired user can pause and resume the queue while nothing can be sent yet",
   expect(paused.delivery).toBeNull();
   await call({ kind: "resume", id, revision: paused.revision, operation: randomUUID() });
   expect(a.backend.getQueue(id).paused).toBeNull();
+});
+
+it("a paired user sees which messages a stop left unread, and sends one again", async () => {
+  const { x, y, a, sessions } = await setup(true);
+  const { id } = await a.backend.createThread({ projectId: a.project.id, prompt: "first", workspace: "local" });
+  const { call, read } = await share(x, y, "control");
+  await call({ kind: "steer", id, revision: (await read(id)).revision, operation: randomUUID(), text: "use the $docs", plainNames: [8] });
+  const [first, uuid] = a.backend.getEvents(id).flatMap(({ event }) => (event.kind === "user" ? [event.uuid!] : []));
+  const resend = async (operation = randomUUID()) => call({ kind: "resend", id, uuid, revision: (await read(id)).revision, operation });
+  await expect(resend()).rejects.toThrow(/isn't marked as unread/);
+  await call({ kind: "stopTurn", id, revision: (await read(id)).revision, operation: randomUUID() });
+  const report = liveClaudeEvents();
+  for (const message of [{ type: "command_lifecycle", command_uuid: uuid, state: "queued" }, { type: "system", subtype: "init" }, { type: "command_lifecycle", command_uuid: uuid, state: "cancelled" },
+    { type: "result", subtype: "error_during_execution", is_error: true, user_message_uuids: [first] }]) for (const event of report(message)) sessions.get(id)!.onEvent(event);
+  const { events } = await call({ kind: "read", id, after: 0 });
+  expect(events!.some(({ event }) => event.kind === "turn-end" && event.unread?.includes(uuid))).toBe(true);
+  // A phone paired with the other Mac gets only the latest messages, and what marks these.
+  const latest = await y.ui({ op: "human", trustId: y.state().trustId!, device: x.state().id, method: "getEvents", args: [id, null] });
+  expect([...unreadMessages(latest.events!).keys()]).toEqual([uuid]);
+  const operation = randomUUID();
+  await resend(operation);
+  expect(a.backend.getEvents(id).at(-1)!.event).toMatchObject({ kind: "user", text: "use the $docs", plainNames: [8], fromUser: true, resends: uuid });
+  await expect(resend(operation)).rejects.toThrow(/Already attempted/);
+  await expect(resend()).rejects.toThrow(/already sent again/);
+  // One waiting in the queue says which message it is. An answer says only that it's one, as it's sent again from the dashboard there.
+  const answer = { answerId: "x", itemId: "i", kind: "answer" as const, question: "Which?", answer: "Private words" };
+  a.store.appendEvent(id, { kind: "user", text: "Yes", uuid: "answered", dashboardAnswers: [answer] });
+  a.store.appendEvent(id, { kind: "user", text: "Again", uuid: "again", fromUser: true });
+  a.store.appendEvent(id, { kind: "turn-end", ok: false, durationMs: 0, turns: 1, sessionCostUsd: null, answers: ["answered", "again"], unread: ["answered", "again"] });
+  a.backend.resendMessage(id, "again");
+  const later = await call({ kind: "read", id, after: 0 });
+  expect(later.conversation!.queue.items.map((m) => m.origin)).toEqual([{ resends: "again" }]);
+  expect(later.events!.flatMap(({ event }) => (event.kind === "user" && event.uuid === "answered" ? [event.dashboardAnswers] : []))).toEqual([[]]);
 });
 
 it("a paired user's stop pauses conflict resolution, and only their next work resumes it", async () => {

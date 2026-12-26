@@ -145,7 +145,7 @@ export class WatchDelivery {
   private watchNews = new Map<string, WatchBatch>();
 
   constructor(
-    private store: Pick<Store, "dequeue" | "enqueue" | "finalReply" | "getQueued" | "getThread" | "getValue" | "inputsSince" | "lastMessageAt" | "lastSuccessfulEnd" | "listMessageEvents" | "listQueue" | "setQueuedOrigin" | "setSetting" | "undeliveredGithubUpdates" | "updateQueuedMessage" | "watchersOf" | "watching">,
+    private store: Pick<Store, "dequeue" | "enqueue" | "finalReply" | "getQueued" | "getThread" | "getValue" | "inputsSince" | "lastMessageAt" | "lastSuccessfulEnd" | "lastUnreadFrom" | "listMessageEvents" | "listQueue" | "setQueuedOrigin" | "setSetting" | "undeliveredGithubUpdates" | "updateQueuedMessage" | "watchersOf" | "watching">,
     private host: WatchDeliveryHost,
   ) {}
 
@@ -582,9 +582,10 @@ export class WatchDelivery {
     const urgent = event === "needs-input" || event === "failed" || (news.kind === "pr" && news.change !== "merged" && news.change !== "closed");
     const source = "head" in news ? `${event}:${news.ref.toLowerCase()}` : news.kind === "pr" ? news.ref : "approvalId" in news ? news.approvalId : "turn";
     const key = news.kind === "pr" ? (news.conflictLimit ? "conflict-limit" : news.change) : "approvalId" in news ? news.kind : watchDigest(JSON.stringify(news));
-    const report = "head" in news ? undefined : watchReport(thread, news, this.host.projectName(thread.projectId));
     const seq = source === "turn" ? this.store.listMessageEvents(threadId, 1)[0]?.seq : undefined;
+    const unreadFrom = news.kind === "stopped" ? this.store.lastUnreadFrom(threadId) : {};
     for (const { threadId: watcherId, verbosePr } of watchers) {
+      const report = "head" in news ? undefined : watchReport(thread, news, this.host.projectName(thread.projectId), unreadFrom[watcherId]);
       const route = this.host.followUp(threadId);
       if ("ref" in news && this.host.unchecked(threadId + ":" + watcherId)?.has(news.ref.toLowerCase())) continue;
       if (unrepaired ? watcherId !== thread.parentId : news.kind === "pr" && news.change === "conflicts" && watcherId === thread.parentId

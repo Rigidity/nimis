@@ -111,7 +111,7 @@ export class DesktopView {
     // Only these fields: a stored item also has where it came from, which can be a hidden thread's schedule.
     // Linked desktops don't show holdingForHandoff, and it would change the revision their actions check.
     return { threadId: q.threadId, paused: q.paused, ...(q.lifts && { lifts: true }), ...(q.heldUpdates && { heldUpdates: true }), items: q.items.map(({ id, threadId, text, attachments, position, createdAt, editor, sending, origin }) =>
-      ({ id, threadId, text: this.hidesAnswers(origin?.dashboard) ? HIDDEN_ANSWERS : this.messageText(this.quotes(text)), attachments, position, createdAt, editor, sending })) };
+      ({ id, threadId, text: this.hidesAnswers(origin?.dashboard) ? HIDDEN_ANSWERS : this.messageText(this.quotes(text)), attachments, position, createdAt, editor, sending, ...(origin?.resends && { origin: { resends: origin.resends } }) })) };
   }
 
   events(all: StoredEvent[]): StoredEvent[] {
@@ -184,9 +184,10 @@ export class DesktopView {
       case "user": {
         if (event.dashboardAnswers) {
           const { dashboardAnswers, ...rest } = event;
-          if (!this.hidesAnswers(dashboardAnswers)) return this.content({ threadId, seq, event: rest });
+          // The empty list only says it brings answers, which are sent again from the dashboard here.
+          if (!this.hidesAnswers(dashboardAnswers)) return { ...this.content({ threadId, seq, event: rest }) as typeof rest, dashboardAnswers: [] };
           const { plainNames: _, ...shown } = rest;
-          return { ...shown, text: HIDDEN_ANSWERS };
+          return { ...shown, text: HIDDEN_ANSWERS, dashboardAnswers: [] };
         }
         const lead = this.hidden(event.delegatedBy);
         const written = this.quotes(event.text);

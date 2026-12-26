@@ -722,8 +722,9 @@ export type ThreadEvent =
    * `scheduled`: a schedule sent it (see Scheduler.run), by id and name as it was then.
    * `fromNimis`: Nimis wrote it (an update, a note about a PR, a new session's first message), so the
    * timeline may summarize it. Unset on history from before it was recorded.
+   * `resends`: the uuid of the unread message this is, sent again (see "turn-end").
    */
-  | { kind: "user"; text: string; plainNames?: number[]; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; requeued?: true; fromUser?: true; sentAt?: number; directEdit?: true; delegatedBy?: string; scheduled?: ScheduledInput; fromNimis?: true; dashboardAnswers?: import("./dashboard").DashboardReply[] }
+  | { kind: "user"; resends?: string; text: string; plainNames?: number[]; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; requeued?: true; fromUser?: true; sentAt?: number; directEdit?: true; delegatedBy?: string; scheduled?: ScheduledInput; fromNimis?: true; dashboardAnswers?: import("./dashboard").DashboardReply[] }
   /** The session started (or resumed): its id, to resume it later, and the model it reported. */
   | { kind: "session"; sessionId: string; model: string | null; toolsRefreshed?: boolean }
   /**
@@ -763,6 +764,8 @@ export type ThreadEvent =
       context?: { tokens: number; capacity: number };
       turnCostUsd?: number;
       answers?: string[];
+      /** Those of `answers` that a Stop discarded and the agent is known not to have read. */
+      unread?: string[];
     }
   | { kind: "setup"; stream: "stdout" | "stderr" | "info"; text: string }
   /**
@@ -952,8 +955,8 @@ export interface QueuedMessage {
   fromUser?: boolean;
   /** The user edited it, so its text is theirs. */
   directEdit?: boolean;
-  /** `dashboard`: the user's answers from the dashboard it carries. */
-  origin?: { plainNames?: number[]; dashboard?: import("./dashboard").DashboardReply[] };
+  /** `dashboard`: the user's answers from the dashboard it carries. `resends`: the unread message it sends again (see the "user" event). */
+  origin?: { plainNames?: number[]; resends?: string; dashboard?: import("./dashboard").DashboardReply[] };
   id: string;
   threadId: string;
   /** Can be empty when it has attachments. */
@@ -2266,6 +2269,8 @@ export interface NimisApi {
    * finish after setup fails, so a follow-up can't start a turn on its own.
    */
   sendMessage(threadId: string, text: string, attachments?: AttachmentUpload[], duringSetup?: boolean, plainNames?: number[]): Promise<void>;
+  /** Sends a message again that a Stop discarded before the agent read it (see the "turn-end" event's `unread`), as sendMessage would. */
+  resendMessage(threadId: string, uuid: string): Promise<void>;
   /**
    * Starts copying a file too big to send inline (over MAX_INLINE_UPLOAD_BYTES) to nimis, `size`
    * bytes long, and returns its id. Send it with uploadChunk, then attach it as a StagedUpload, which

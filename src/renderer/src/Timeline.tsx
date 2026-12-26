@@ -17,7 +17,7 @@ import { showError } from "./errors";
 import { LoadFailure } from "./LoadFailure";
 import { isPutOff, QUESTION_TOOL, questionList, questionsIn } from "@shared/questions";
 import { isAgentTool, PATCH_TOOL, patchText, toolLabel, toolSummary } from "@shared/tools";
-import type { MessageRef } from "@shared/messageRefs";
+import { type MessageRef, ownWords } from "@shared/messageRefs";
 import { toolThreadId } from "@shared/threadRefs";
 import { Conversation, ConversationContent, ConversationScrollButton, useConversation } from "@/components/ai-elements/conversation";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
@@ -36,6 +36,7 @@ import type { LoadOutput } from "./state";
 import { AttachmentList } from "./Attachments";
 import { AutoSettledRow, LinkedRow, RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
 import { describeInput } from "./turnTrigger";
+import { canResend, isQueuedAgain } from "@shared/unreadMessages";
 import { QuotableMessage } from "./MessageRefs";
 import { quoteMessage } from "./messageQuotes";
 import { NoticeCard, ThreadNews } from "./ThreadNews";
@@ -76,6 +77,7 @@ import {
   toolCallOpen,
   toolCallState,
   toolRuns,
+  type Unread,
 } from "./timelineItems";
 import { ToolImages } from "./ToolImages";
 import { DaySeparator, Timestamp } from "./Timestamp";
@@ -420,6 +422,8 @@ export const Timeline = memo(function Timeline({
   onOpenTurn,
   onDraftReply,
   onReply,
+  onResend,
+  queuedResends,
   onOpenThread,
   onOpenLocal,
   openAgent,
@@ -481,6 +485,10 @@ export const Timeline = memo(function Timeline({
   turns?: TurnChanges[];
   onOpenTurn?: (seq: number) => void;
   onDraftReply?: (text: string) => void;
+  /** Sends a message again that the agent never read, and says whether it did; undefined while the thread can't be written to. */
+  onResend?: (uuid: string) => Promise<boolean>;
+  /** See queuedResends. */
+  queuedResends?: string;
   /** Starts a reply to a message; undefined while the thread can't be written to. */
   onReply?: (ref: MessageRef) => void;
   onOpenLocal: (url: string) => void;
@@ -584,10 +592,12 @@ export const Timeline = memo(function Timeline({
       // Not in a linked desktop's threads: references are for this computer's.
       quote: remote ? undefined : (seq, selected) => quoteMessage({ threadId, title, agent, events }, seq, selected),
       onReply,
+      onResend,
+      queuedResends,
       onOpenThread,
       onOpenLocal,
     };
-  }, [events, gaps, onRetry, assistantId, remote, collapseToolCalls, intermediateText, toolOverrides, revealed, threadId, agent, onError, loadOutput, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, rollbackAnchors, undone, undoSeq, onRollBack, turns, onOpenTurn, onDraftReply, onReply, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
+  }, [events, gaps, onRetry, assistantId, remote, collapseToolCalls, intermediateText, toolOverrides, revealed, threadId, agent, onError, loadOutput, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, rollbackAnchors, undone, undoSeq, onRollBack, turns, onOpenTurn, onDraftReply, onReply, onResend, queuedResends, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
 
   // The first row mounted. Opening a long thread used to build every message and tool call in it at
   // once, freezing the window for a second or more; only the latest rows go in at first, and the
@@ -881,6 +891,8 @@ type Ctx = {
   /** Makes a reference to the message at `seq`, quoting `selected` or else all of it. */
   quote?: (seq: number, selected: string | null) => MessageRef | null;
   onReply?: (ref: MessageRef) => void;
+  onResend?: (uuid: string) => Promise<boolean>;
+  queuedResends?: string;
   onOpenLocal: (url: string) => void;
   onOpenThread: (threadId: string) => void;
 };
@@ -993,8 +1005,11 @@ const ItemList = memo(function ItemList({
     switch (item.kind) {
       case "user": {
         const updates = threadNews(item);
-        if (updates) return <ThreadNews key={item.key} seq={item.key} at={item.at} sentAt={item.sentAt} updates={updates} text={item.text} />;
-        const card = describeInput(item);
+        const card = updates ? null : describeInput(item);
+        const queued = !!item.unread && isQueuedAgain(item.unread.uuid, item, ctx.queuedResends?.split(",") ?? []);
+        const unread = item.unread && <NotRead unread={item.unread} text={card && card.kind !== "notice" ? card.body : item.text} queued={queued} dashboard={item.dashboardAnswers && (ctx.remote ? "the dashboard on that computer" : "the dashboard")} edited={item.directEdit}
+          onResend={canResend(item) ? ctx.onResend : undefined} />;
+        if (updates) return <ThreadNews key={item.key} seq={item.key} at={item.at} sentAt={item.sentAt} updates={updates} text={item.text}>{unread}</ThreadNews>;
         const restored = item.restored && <div className="pb-0.5 text-muted-foreground">Returned to the queue</div>;
         const attachments = item.attachments && (ctx.remote
           ? <span className="text-xs text-muted-foreground">Attachments on the paired computer · {item.attachments.length}</span>
@@ -1005,6 +1020,7 @@ const ItemList = memo(function ItemList({
             <NoticeRows rows={card.rows} />
             {attachments}
             {restored}
+            {unread}
           </NoticeCard>
         );
         if (card?.kind === "restored") return (
@@ -1013,6 +1029,7 @@ const ItemList = memo(function ItemList({
             <div className="pb-0.5 text-sm whitespace-pre-wrap text-foreground/85"><TextWithLinks text={card.body.trim()} /></div>
             {attachments}
             {restored}
+            {unread}
           </NoticeCard>
         );
         const text = card?.body ?? item.text;
@@ -1031,6 +1048,7 @@ const ItemList = memo(function ItemList({
                   {actions}
                   <Timestamp at={item.at} sentAt={item.sentAt} />
                 </div>
+                {unread}
               </>
             )}
           </TimelineMessage>
@@ -1193,6 +1211,30 @@ function TimelineMessage({ quotable, children, ...props }: Omit<ComponentProps<t
   children: (actions: ReactNode) => ReactNode;
 }) {
   return quotable ? <QuotableMessage {...props} {...quotable}>{children}</QuotableMessage> : <Message {...props}>{children(null)}</Message>;
+}
+
+/** Under a message that a Stop discarded before the agent read it. `queued`: it waits in the queue to be sent again. `dashboard`: where to send an answer again instead, or change it, but for what the user `edited` into it in the queue. */
+export function NotRead({ unread, text, queued, dashboard, edited, onResend }: { unread: Unread; text: string; queued: boolean; dashboard?: string; edited?: boolean; onResend?: (uuid: string) => Promise<boolean> }) {
+  const waiting = !unread.resent && !queued;
+  // Not what it quotes, which can be all that fits.
+  const words = ownWords(text).trim().slice(0, 80);
+  // Until the queue or the chat shows it was sent. Either can offer it again.
+  const [sending, setSending] = useState(false);
+  if (sending && !waiting) setSending(false);
+  const row = useRef<HTMLDivElement>(null);
+  const resend = async () => {
+    setSending(true);
+    if (!await onResend!(unread.uuid)) setSending(false);
+    // The button went, or was disabled. Keep a keyboard's place, unless it has moved on.
+    const focused = document.activeElement;
+    if (focused === document.body || row.current?.contains(focused)) row.current?.focus({ preventScroll: true });
+  };
+  return (
+    <div ref={row} tabIndex={-1} data-unringed className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 self-end text-xs text-muted-foreground">
+      <span role="status"><span className={cn("font-medium", !unread.resent && "text-warning")}>Not read</span> · {unread.resent ? dashboard ? "Answered again" : "Sent again" : queued ? "Waiting in the queue to be sent again" : dashboard ? `See ${dashboard} for this answer${edited ? ", without your edit" : ""}` : "The turn stopped first"}</span>
+      {waiting && onResend && <Button variant="outline" size="xs" className="touch-target relative text-foreground" aria-label={words ? `Send again: ${words}` : undefined} disabled={sending} onClick={() => void resend()}>Send again</Button>}
+    </div>
+  );
 }
 
 function NoticeRows({ rows }: { rows: string[] }) {

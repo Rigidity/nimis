@@ -206,6 +206,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     getAssistantPresetUpdate: id => backend.getAssistantPresetUpdate(id),
     keepAssistantInstructions: (id, version) => backend.keepAssistantInstructions(id, version),
     sendMessage: (threadId: string, text: string, attachments?: AttachmentUpload[], duringSetup?: boolean, plainNames?: number[]) => backend.sendUserMessage(threadId, text, attachments, duringSetup, plainNames),
+    resendMessage: (threadId, uuid) => backend.resendMessage(threadId, uuid),
     startUpload: (size: number) => backend.startUpload(size),
     uploadChunk: (id: string, offset: number, data: string) => backend.uploadChunk(id, offset, data),
     cancelUpload: (id: string) => backend.cancelUpload(id),

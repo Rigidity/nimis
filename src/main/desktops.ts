@@ -1285,13 +1285,13 @@ export class Desktops {
       case "getEvents": {
         const threadId = z.string().parse(id);
         requireThat(!view.hidden(threadId) && b.getThread(threadId), "Thread unavailable.");
-        return {
-          events: view.events(this.store.listMessageEvents(
-            threadId,
-            value == null ? 20 : 1,
-            value == null ? undefined : z.number().int().positive().parse(value) + 1,
-          )),
-        };
+        const events = this.store.listMessageEvents(
+          threadId,
+          value == null ? 20 : 1,
+          value == null ? undefined : z.number().int().positive().parse(value) + 1,
+        );
+        // The turns a stop ended say which of them went unread.
+        return { events: view.events(value == null && events.length ? [...events, ...this.store.unreadEnds(threadId, events[0].seq)] : events) };
       }
       case "respondDecision": {
         const response = id as Parameters<Backend["respondDecision"]>[0];

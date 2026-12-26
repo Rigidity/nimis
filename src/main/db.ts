@@ -1,5 +1,6 @@
 import { isOrdinary } from "@shared/privacy";
 import { NO_PROJECT, TURN_BOUNDARY_KINDS, turnSource, type ReplyBlock } from "@shared/types";
+import { type UnreadMessage, unreadMessages } from "@shared/unreadMessages";
 import { cleanProjectDefaults } from "@shared/projectDefaults";
 import { plainNames } from "@shared/plainNames";
 import { ownWords } from "@shared/messageRefs";
@@ -1428,6 +1429,8 @@ export interface QueuedOrigin {
   waitForWake?: boolean;
   targetPr?: string;
   scheduled?: ScheduledInput;
+  /** See the "user" event. */
+  resends?: string;
   fromNimis?: true;
   /** The user's answers from the dashboard it carries. */
   dashboard?: DashboardReply[];
@@ -2372,7 +2375,7 @@ export class Store {
   }
 
   /** `note` is the part of a switch's seed that a rollback left, for the next switch if this session never gets it across. */
-  continuity(id: string): { seq: number; summary: string; pending?: boolean; note?: string; kind?: "compaction" } | null {
+  continuity(id: string): { seq: number; summary: string; pending?: boolean; note?: string; kind?: "compaction"; before?: number } | null {
     const json = this.db.prepare("SELECT assistant_continuity FROM threads WHERE id = ?").get(id)?.assistant_continuity;
     return typeof json === "string" ? JSON.parse(json) : null;
   }
@@ -2381,13 +2384,14 @@ export class Store {
    * Puts `note` ahead of the assistant's next message, on the session it has (see
    * Backend.afterCompaction). A handoff's seed still waiting is left as it is: it quotes the same.
    */
-  noteAfterCompaction(id: string, seq: number, note: string, replace: boolean): void {
+  noteAfterCompaction(id: string, seq: number, note: string, replace: boolean, before?: number): void {
     // An undelivered compaction note gives way to the newer one, which quotes at least as much. With
     // `replace`, whatever is pending was delivered in the turn that just compacted, so it's gone too.
+    // `before`: it quotes the assignments before that event, and gives way when what it leaves out changes (see Backend.requoteCompaction).
     this.db.prepare(`UPDATE threads SET assistant_continuity = ?1 WHERE id = ?2
       AND (?3 OR assistant_continuity IS NULL OR json_extract(assistant_continuity, '$.pending') IS NULL
         OR json_extract(assistant_continuity, '$.kind') = 'compaction')`)
-      .run(JSON.stringify({ seq, summary: note, pending: true, kind: "compaction" }), id, replace ? 1 : 0);
+      .run(JSON.stringify({ seq, before, summary: note, pending: true, kind: "compaction" }), id, replace ? 1 : 0);
   }
 
   acknowledgeContinuity(id: string): void {
@@ -2504,7 +2508,7 @@ export class Store {
         AND json_extract(json, '$.requeued') IS NULL ORDER BY seq`).all(id, from.seq) as Row[]).flatMap((row) => {
         const { seq, event } = storedEvent(id, row);
         return event.kind === "user" ? [{ ...event, seq, report: !!event.watchUpdates?.length,
-          origin: { ...(event.plainNames && { plainNames: event.plainNames }), ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: true as const }),
+          origin: { ...(event.plainNames && { plainNames: event.plainNames }), ...(event.resends && { resends: event.resends }), ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: true as const }),
             ...(event.dashboardAnswers && { dashboard: event.dashboardAnswers }) } }] : [];
       });
       const restored = this.requeue(id, sent);
@@ -2581,9 +2585,10 @@ export class Store {
   /**
    * SQL leaving out the events a rollback undid (see undoneRanges), for a query of the thread's events up
    * to `end`. Rollbacks after that don't count, so a fork keeps what its source had when it was made.
+   * `skip`: other events to leave out.
    */
-  private notUndone(id: string, end?: number): string {
-    return this.undone(id, end).map((r) => ` AND NOT (seq > ${r.after} AND seq < ${r.before})`).join("");
+  private notUndone(id: string, end?: number, skip: readonly number[] = []): string {
+    return this.undone(id, end).map((r) => ` AND NOT (seq > ${r.after} AND seq < ${r.before})`).join("") + (skip.length ? ` AND seq NOT IN (${skip.join()})` : "");
   }
 
   /** undoneRanges for the thread's events up to `end`. */
@@ -3135,18 +3140,19 @@ export class Store {
   /**
    * The thread's own messages up to `end`, newest first, back to its last new session: what an
    * automatic handoff quotes (see rotation.ts). Read lazily, so the caller stops when it has enough.
+   * `skip`: events to leave out.
    */
-  *recentEvents(threadId: string, end: number, since = this.lastAssistantReset(threadId, 0)): IterableIterator<StoredEvent> {
+  *recentEvents(threadId: string, end: number, since = this.lastAssistantReset(threadId, 0), skip: number[] = []): IterableIterator<StoredEvent> {
     const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? AND seq <= ?
-      AND json_extract(json,'$.agent') IS NULL AND json_extract(json,'$.kind') IN ('user','reply','user-answer','imported')${this.notUndone(threadId, end)}
+      AND json_extract(json,'$.agent') IS NULL AND json_extract(json,'$.kind') IN ('user','reply','user-answer','imported')${this.notUndone(threadId, end, skip)}
       ORDER BY seq DESC`).iterate(threadId, since, end);
     for (const row of rows) yield storedEvent(threadId, row as Row);
   }
 
-  /** Retain both ends of each origin around a gap, up to twenty-four events. Never infer origin from text. */
-  assignmentMessages(threadId: string, after: number, before: number): StoredEvent[] {
+  /** Retain both ends of each origin around a gap, up to twenty-four events. Never infer origin from text. `skip`: events to leave out. */
+  assignmentMessages(threadId: string, after: number, before: number, skip: number[] = []): StoredEvent[] {
     const messages = new Map<number, StoredEvent>();
-    const live = this.notUndone(threadId, before);
+    const live = this.notUndone(threadId, before, skip);
     for (const filter of [
       "json_extract(json,'$.fromUser') = 1",
       "json_extract(json,'$.delegatedBy') IS NOT NULL",
@@ -3164,12 +3170,12 @@ export class Store {
     return [...messages.values()].sort((a, b) => a.seq - b.seq);
   }
 
-  /** User messages and edited queue entries that may contain restrictions after `after` and before `before`, newest first. */
-  *userMessagesBetween(threadId: string, after: number, before: number, includeDelegated = false): IterableIterator<StoredEvent> {
+  /** User messages and edited queue entries that may contain restrictions after `after` and before `before`, newest first, without the events to `skip`. */
+  *userMessagesBetween(threadId: string, after: number, before: number, includeDelegated = false, skip: number[] = []): IterableIterator<StoredEvent> {
     const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? AND seq < ?
       AND ((json_extract(json,'$.kind') = 'user' AND (json_extract(json,'$.fromUser') = 1 OR json_extract(json,'$.directEdit') = 1
         OR json_extract(json,'$.dashboardAnswers') IS NOT NULL OR (? AND json_extract(json,'$.delegatedBy') IS NOT NULL)))
-        OR json_extract(json,'$.kind') = 'user-answer')${this.notUndone(threadId, before)}
+        OR json_extract(json,'$.kind') = 'user-answer')${this.notUndone(threadId, before, skip)}
       ORDER BY seq DESC`).iterate(threadId, after, before, Number(includeDelegated));
     for (const row of rows) yield storedEvent(threadId, row as Row);
   }
@@ -3468,7 +3474,7 @@ export class Store {
       // Only inputs typed by the user and still waiting in memory can carry
       // command authority. An uncertain transcript or a direct edit cannot.
       const restored = this.requeue(threadId, messages.map(m => ({ ...m, fromUser: m.unsentUser, directEdit: m.direct && !m.unsentUser,
-        origin: m.direct ? { plainNames: m.origin?.plainNames, dashboard: m.origin?.dashboard } : m.origin })));
+        origin: m.direct ? { plainNames: m.origin?.plainNames, resends: m.origin?.resends, dashboard: m.origin?.dashboard } : m.origin })));
       const restoredSeqs = restored.map(m => m.seq);
       const event = this.appendEvent(threadId, { kind: "error", text, closes, restoredSeqs, cutOff: true });
       this.db.exec("COMMIT");
@@ -3501,12 +3507,12 @@ export class Store {
 
   /** Adds a message at the end of its thread's queue. */
   enqueue(m: Omit<StoredQueuedMessage, "position">): void {
-    // Include the origin in the same write. Older migration fixtures have no origin column.
+    // Include the origin in the same write. Older migration fixtures have no origin or direct_edit column.
     const extra = m.origin ? [JSON.stringify(m.origin)] : [];
     this.db
       .prepare(
-        `INSERT INTO queued_messages (id, thread_id, text, attachments, position, created_at, from_user${extra.length ? ", origin" : ""})
-         VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM queued_messages WHERE thread_id = ?), ?, ?${extra.length ? ", ?" : ""})`,
+        `INSERT INTO queued_messages (id, thread_id, text, attachments, position, created_at, from_user${m.directEdit ? ", direct_edit" : ""}${extra.length ? ", origin" : ""})
+         VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM queued_messages WHERE thread_id = ?), ?, ?${m.directEdit ? ", 1" : ""}${extra.length ? ", ?" : ""})`,
       )
       .run(m.id, m.threadId, m.text, JSON.stringify(m.attachments), m.threadId, m.createdAt, m.fromUser ? 1 : 0, ...extra);
   }
@@ -3691,13 +3697,47 @@ export class Store {
     return lostAt || null;
   }
 
-  /** A message in the thread's log by its uuid: the user's own when `fromUser`, and from Nimis, but not news of other threads, when `note`. */
-  userMessage(threadId: string, uuid: string): { seq: number; sentAt: number; text: string; plainNames?: number[]; fromUser: boolean; welcome: boolean; note: boolean; directEdit?: boolean; dashboardAnswers?: DashboardReply[] } | undefined {
+  /** A message in the thread's log by its uuid, as stored. */
+  userEvent(threadId: string, uuid: string): (Extract<ThreadEvent, { kind: "user" }> & { seq: number; at: number }) | undefined {
     const row = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'
       AND json_extract(json, '$.uuid') = ?`).get(threadId, uuid) as Row | undefined;
-    if (!row) return undefined;
-    const event = JSON.parse(row.json as string) as Extract<ThreadEvent, { kind: "user" }>;
-    return { seq: row.seq as number, sentAt: eventSentAt({ at: row.at as number, event }), text: event.text, ...(event.plainNames && { plainNames: event.plainNames }), fromUser: event.fromUser === true, directEdit: event.directEdit, welcome: event.welcome === true, note: !!event.fromNimis && !event.watchUpdates, ...(event.dashboardAnswers && { dashboardAnswers: event.dashboardAnswers }) };
+    return row && { ...(JSON.parse(row.json as string) as Extract<ThreadEvent, { kind: "user" }>), seq: row.seq as number, at: row.at as number };
+  }
+
+  /** What matters of one: the user's own when `fromUser`, and from Nimis, but not news of other threads, when `note`. */
+  userMessage(threadId: string, uuid: string): { seq: number; sentAt: number; text: string; plainNames?: number[]; fromUser: boolean; welcome: boolean; note: boolean; directEdit?: boolean; dashboardAnswers?: DashboardReply[] } | undefined {
+    const event = this.userEvent(threadId, uuid);
+    if (!event) return undefined;
+    return { seq: event.seq, sentAt: eventSentAt({ at: event.at, event }), text: event.text, ...(event.plainNames && { plainNames: event.plainNames }), fromUser: event.fromUser === true, directEdit: event.directEdit, welcome: event.welcome === true, note: !!event.fromNimis && !event.watchUpdates, ...(event.dashboardAnswers && { dashboardAnswers: event.dashboardAnswers }) };
+  }
+
+  /** The turns' ends from event `from` on that name messages left unread. */
+  unreadEnds(threadId: string, from: number): StoredEvent[] {
+    return this.db.prepare("SELECT seq, at, json FROM events WHERE thread_id = ? AND seq >= ? AND json_extract(json, '$.kind') = 'turn-end' AND json_extract(json, '$.unread') IS NOT NULL ORDER BY seq")
+      .all(threadId, from).map((r) => storedEvent(threadId, r as Row));
+  }
+
+  /** See unreadMessages in shared/unreadMessages. Those from event `from` on: only later events say what became of them. */
+  unreadMessages(threadId: string, from = 0, until?: number): Map<string, UnreadMessage> {
+    // Most threads have none.
+    if (!this.unreadEnds(threadId, from).length) return new Map();
+    return unreadMessages(this.db.prepare("SELECT seq, at, json FROM events WHERE thread_id = ? AND seq >= ? AND json_extract(json, '$.kind') IN ('user', 'turn-end', 'rolled-back') ORDER BY seq")
+      .all(threadId, from).map((r) => storedEvent(threadId, r as Row)), until);
+  }
+
+  /** How many messages from each thread its last turn was stopped before reading. */
+  lastUnreadFrom(threadId: string): Record<string, number> {
+    const from: Record<string, number> = {};
+    // A turn cut off by settling or a crash has an error, not an end. Then the last end is an earlier turn's.
+    const row = this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') IN ('turn-end', 'error', 'user')
+      AND json_extract(json, '$.agent') IS NULL ORDER BY seq DESC LIMIT 1`).get(threadId);
+    const end = row && JSON.parse(row.json as string) as ThreadEvent;
+    if (end?.kind !== "turn-end") return from;
+    for (const uuid of end.unread ?? []) {
+      const sender = this.userEvent(threadId, uuid)?.delegatedBy;
+      if (sender) from[sender] = (from[sender] ?? 0) + 1;
+    }
+    return from;
   }
 
   /** Soonest next run first; paused and finished ones (no next run) last, newest first. */

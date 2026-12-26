@@ -313,6 +313,12 @@ export function liveClaudeEvents(ours: (uuid: string) => boolean = () => true) {
   const open = new Set<string>();
   const answered = new Set<string>();
   let dropped: string[] = [];
+  // Those a turn took in, as its first message or between steps. A Stop reports these as cancelled too.
+  const read = new Set<string>();
+  const unreadOf = (uuids: string[]) => {
+    const unread = uuids.filter((uuid) => !read.has(uuid));
+    return unread.length ? { unread } : {};
+  };
   let working = false;
   return (message: unknown): AgentEvent[] => {
     if (isObj(message) && message.type === "command_lifecycle") {
@@ -320,6 +326,7 @@ export function liveClaudeEvents(ours: (uuid: string) => boolean = () => true) {
       // A result follows from here on, whoever's message began the turn.
       if (message.state === "started") working = true;
       if (!uuid || !ours(uuid)) return [];
+      if (message.state === "started") read.add(uuid);
       if (message.state === "queued") open.add(uuid);
       else if (message.state === "completed") open.delete(uuid);
       else if (message.state === "cancelled") {
@@ -331,7 +338,7 @@ export function liveClaudeEvents(ours: (uuid: string) => boolean = () => true) {
       if (!dropped.length || open.size || working) return [];
       const answers = dropped;
       dropped = [];
-      return [{ type: "record", event: { kind: "turn-end", ok: false, unstarted: true, failure: "Interrupted.", durationMs: 0, turns: 0, sessionCostUsd: null, answers } }];
+      return [{ type: "record", event: { kind: "turn-end", ok: false, unstarted: true, failure: "Interrupted.", durationMs: 0, turns: 0, sessionCostUsd: null, answers, ...unreadOf(answers) } }];
     }
     const events = claudeEvents(message);
     if (!isObj(message) || id(message.parent_tool_use_id)) return events;
@@ -359,8 +366,9 @@ export function liveClaudeEvents(ours: (uuid: string) => boolean = () => true) {
         for (const uuid of e.event.answers ?? []) {
           open.delete(uuid);
           answered.add(uuid);
+          read.add(uuid);
         }
-        if (dropped.length) e.event.answers = [...(e.event.answers ?? []), ...dropped];
+        if (dropped.length) Object.assign(e.event, { answers: [...(e.event.answers ?? []), ...dropped] }, unreadOf(dropped));
         dropped = [];
       }
     }
