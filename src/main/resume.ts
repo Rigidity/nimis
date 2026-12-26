@@ -139,9 +139,9 @@ function goneWork(event: Extract<ThreadEvent, { kind: "user" }>): GoneWork | "le
   if (event.watchUpdates?.length && event.watchUpdates.every((u) => "github" in u && isGithubUpdate(u.github))) return "update";
   // What Nimis said of the thread's own PR (a conflict to fix, say) had the mark of the turn before it.
   if ("fromUpdates" in event && (event.watchUpdates?.length || !event.fromNimis && !isNimisNote(event.text))) return "led";
-  // The user's answer or another agent's message may only quote one.
-  return event.text.includes(BRIEFING_CONTEXT_START) && !event.directEdit && !event.dashboardAnswers
-    && (!!event.scheduled || !event.delegatedBy && !parseSenderNote(event.text)) ? "briefing" : null;
+  // Anything else may only quote one: the user's answer, another agent's message or a note about it. Threads' first messages didn't say before Dec 21 that a schedule sent them.
+  const quotes = !!event.dashboardAnswers || !!event.fromNimis || !!event.watchUpdates?.length || !!event.delegatedBy || !!parseSenderNote(event.text);
+  return event.text.includes(BRIEFING_CONTEXT_START) && !event.directEdit && (!!event.scheduled || !quotes) ? "briefing" : null;
 }
 
 /**

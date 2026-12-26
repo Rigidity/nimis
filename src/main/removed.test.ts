@@ -556,9 +556,10 @@ describe("briefings", () => {
       store.enqueue({ ...queued, id: "d", fromUser: true, origin: undefined });
       store.enqueue({ ...queued, id: "e", text: withSenderNote(queued.text, "lead"), origin: undefined });
       store.enqueue({ ...queued, id: "f", origin: { dashboard: [reply] } });
+      store.enqueue({ ...queued, id: "g", origin: { fromNimis: true } });
       settings(store, { queuePauses: { reasons: { assistant: "Paused." }, stopping: [], failuresLift: true } });
     });
-    expect(t.backend.getQueue("assistant").items.map(({ id }) => id)).toEqual(["b", "c", "d", "e", "f"]);
+    expect(t.backend.getQueue("assistant").items.map(({ id }) => id)).toEqual(["b", "c", "d", "e", "f", "g"]);
     expect(t.backend.removedFeatures()).toEqual([{ feature: "briefings", schedules: [{ name: "queued", project: "app" }] }]);
     expect(t.backend.listSchedules()).toMatchObject([{ id: "queued", paused: true }]);
     t.backend.shutdown();
@@ -576,16 +577,17 @@ describe("briefings", () => {
     ["an agent's message that quotes one, sent from the queue after a restart", "noted", context, "", true],
     ["the user's message that quotes one", "typed", context, "", true],
     ["the user's answer that quotes one", "answered", context, "", true],
+    ["a report from a worker that quotes one", "reported", context, "", true],
     ["an ordinary schedule's run", "running", "", "", true],
   ] as const)("resumes only what isn't a briefing: %s", async (_, status, added, wrote, resumed) => {
     const t = await upgraded(BRIEFINGS, (db, store) => {
       project(db, "app", "off", 1);
-      const cutOff = ["edited", "steered", "quoted", "noted", "typed", "answered"].includes(status);
+      const cutOff = ["edited", "steered", "quoted", "noted", "typed", "answered", "reported"].includes(status);
       thread(store, "t", cutOff ? "running" : "idle");
       if (!cutOff) db.exec(`UPDATE threads SET status = '${status}'`);
       if (status === "steered") store.appendEvent("t", { kind: "user", uuid: "first", text: "Fix the login" });
       store.appendEvent("t", { kind: "user", uuid: "a", text: status === "noted" ? withSenderNote("Brief me." + added, "lead") : "Brief me." + added, ...(status === "edited" && { directEdit: true }),
-        ...(status === "quoted" ? { delegatedBy: "lead" } : status === "typed" ? { fromUser: true } : status === "noted" ? {} : status === "answered" ? { dashboardAnswers: [reply] } : { scheduled: { id: "s", name: "Morning briefing" } }) });
+        ...(status === "quoted" ? { delegatedBy: "lead" } : status === "typed" ? { fromUser: true } : status === "noted" ? {} : status === "answered" ? { dashboardAnswers: [reply] } : status === "reported" ? { fromNimis: true } : { scheduled: { id: "s", name: "Morning briefing" } }) });
       if (status === "idle") {
         store.appendEvent("t", { kind: "reply", blocks: [{ type: "tool", id: "tool", name: "Bash", input: { command: "make" } }] });
         store.appendEvent("t", { kind: "turn-end", answers: ["a"] } as never);
