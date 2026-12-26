@@ -15,5 +15,5 @@ export function buildInfo(requestedBranch) {
 
 export const electronVersion = () => JSON.parse(readFileSync("node_modules/electron/package.json")).version;
 
-/** Everything but these stays out of the package. */
-export const ignore = /^\/(?!assets(?:\/|$)|out(?:\/|$)|node_modules(?:\/|$)|package\.json$|scripts(?:\/|$))/;
+/** Everything but these stays out of the package, as do the caches Vite and Vitest keep in node_modules (.vite, .vitest-cache). */
+export const ignore = /^\/(?!assets(?:\/|$)|out(?:\/|$)|node_modules(?!\/\.vite)(?:\/|$)|package\.json$|scripts(?:\/|$))/;
