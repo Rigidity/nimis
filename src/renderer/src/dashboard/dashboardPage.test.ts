@@ -45,7 +45,7 @@ const store = (items: DashboardItem[] = [], closed: QuestionItem[] = [], failed:
 };
 /** An agent's note that marks a PR ready. */
 const marked = (pr: string): DashboardItem => ({ ...saved("n"), pr, body: { kind: "ready", changed: "It.", tested: "All.", lookClosely: null, notReady: null } });
-const waiting = (items: WaitingItem[], asked: QuestionItem[] = []) => html(createElement(Waiting, { items, asked: asked.map((q) => toCard(q, { client: "me", paired: false })), actions, nameOf: () => "web", onOpen: vi.fn() }));
+const waiting = (items: WaitingItem[], asked: QuestionItem[] = []) => html(createElement(Waiting, { items, tasks: {}, asked: asked.map((q) => toCard(q, { client: "me", paired: false })), actions, nameOf: () => "web", onOpen: vi.fn() }));
 
 it("shows what a permission is for, without allowing it before review", () => {
   const page = waiting([permission]);
@@ -154,6 +154,16 @@ it("says when nothing needs the user, and when part of it couldn't be loaded", (
   expect(stale).toContain("offline");
   expect(stale).toContain("In progress");
   expect(stale).not.toMatch(/caught up|Nothing needs you/);
+});
+
+it("waits for background work to end before offering to retry a failure", () => {
+  const failed = idle("busy", { status: "error", attentionAt: 1 });
+  const row = html(createElement(StoppedRow, {
+    item: { kind: "failed", thread: failed, id: "failed:busy", since: 1 }, working: true,
+    project: "web", onOpen: vi.fn(), reviewing: "failed:busy", review: vi.fn(),
+  }));
+  expect(row).toContain("Background work is still running");
+  expect(row).not.toMatch(/>Retry<|Settle thread|<textarea/);
 });
 
 it("explains an unavailable worktree without offering a retry", () => {
@@ -336,6 +346,8 @@ it("shows a report's text, or the error that ended the thread", () => {
   expect(report("Out of memory", "error")).toMatch(/Out of memory.*done/s);
   state.report = { reply: { at: 1, text: "Done.", optional: [{ title: "Tidy the tests too?", options: ["Yes", "Later"] }] } };
   expect(report()).toMatch(/Tidy the tests too\?.*Yes.*Later/s);
+  const gone = idle("gone", { workspace: "worktree", worktreePath: null });
+  expect(html(createElement(Report, { thread: gone, context, followUp: true }))).not.toContain("Reply below");
   state.report = { reply: { at: 1, text: "", error: "Nimis quit during this turn." } };
   expect(report()).toContain("Nimis quit during this turn.");
   expect(report()).not.toContain("without a report");

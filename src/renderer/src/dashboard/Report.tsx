@@ -68,7 +68,7 @@ export function Report({ thread, context, settle, pr, followUp }: { followUp?: t
             <ReportText text={reply.text} at={reply.at} projectId={thread.projectId} threadId={thread.id} links={thread.links} context={context}>
               {reply.optional?.map(({ title, options }, i) => (
                 <div key={i} className="flex flex-col gap-1 rounded-md border p-3 text-sm wrap-anywhere">
-                  <span className="text-muted-foreground">Optional · Reply {followUp ? "below" : "in the thread"}</span>
+                  <span className="text-muted-foreground">Optional{!unavailable && (followUp ? " · Reply below" : " · Reply in the thread")}</span>
                   <span>{title}</span>
                   {!!options?.length && <ul className="list-disc pl-5">{options.map((option, j) => <li key={j}>{option}</li>)}</ul>}
                 </div>

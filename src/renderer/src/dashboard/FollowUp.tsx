@@ -17,11 +17,12 @@ export function FollowUp({ thread, outcome, step }: { thread: Thread; outcome?: 
   const suggestion = useId();
   const target = JSON.stringify([version, outcome?.revision, step?.message]);
   const [draft, write] = useKept(`reply:${outcome?.id ?? thread.id}`, { target, text: "" });
+  const excess = draft.text.trim().length - DASHBOARD_LIMITS.answer;
   const changed = !!draft.text && draft.target !== target;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const send = async (choice?: string) => {
-    if (busy || changed) return;
+    if (busy || changed || excess > 0) return;
     setBusy(true);
     setError("");
     try {
@@ -57,14 +58,15 @@ export function FollowUp({ thread, outcome, step }: { thread: Thread; outcome?: 
         </div>}
         {step && <p id={suggestion} className="text-sm wrap-anywhere">{step.message}</p>}
         <Textarea aria-label={step ? "Custom instructions instead (optional)" : "Reply to thread"} placeholder={step || choices ? "Or write your own reply" : "Reply to thread"}
-          className="min-h-16" maxLength={DASHBOARD_LIMITS.answer} value={draft.text} disabled={busy}
+          className="min-h-16" aria-invalid={excess > 0} value={draft.text} disabled={busy}
           onChange={e => write({ target: changed ? draft.target : target, text: e.target.value })} />
+        {excess > 0 && <p role="alert" className="text-sm text-destructive">Shorten your reply by {excess} {excess === 1 ? "character" : "characters"} before sending.</p>}
         {changed ? <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
           This changed while you were writing.
           <Button size="sm" variant="outline" onClick={() => write({ target, text: draft.text })}>Use draft here</Button>
         </div> : <Button size="sm" className="self-start" variant={choices && !draft.text ? "outline" : "default"}
           aria-describedby={step && !draft.text.trim() ? suggestion : undefined}
-          disabled={busy || (!step && !draft.text.trim())} onClick={() => void send()}>
+          disabled={busy || excess > 0 || (!step && !draft.text.trim())} onClick={() => void send()}>
           {busy ? "Sending…" : !draft.text.trim() && step ? step.label : "Send reply"}
         </Button>}
         {error && <p role="alert" className="text-sm text-destructive wrap-anywhere">{error}</p>}

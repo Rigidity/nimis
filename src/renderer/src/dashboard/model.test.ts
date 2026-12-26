@@ -594,6 +594,7 @@ it("offers PR help while idle and leaves pending checks, stack waits and ongoing
     expect(action(blocker)).toContain("acme/web#1");
     expect(action(blocker, "running")).toBeUndefined();
   }
+  expect(action({ conflicts: true })).toBe("Resolve the merge conflict on acme/web#1.");
   expect(action({}, "idle", true)).toContain("acme/web#1");
   for (const waiting of [{ checks: "pending" }, { below: 2 }, { conflicts: null }] as const) expect(action(waiting)).toBeUndefined();
 });

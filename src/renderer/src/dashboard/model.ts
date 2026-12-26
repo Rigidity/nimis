@@ -142,7 +142,8 @@ function prStep(blocked: OpenPr[], notes: DashboardInput["notes"]): NextStep | u
   let check: NextStep | undefined;
   for (const { link, note } of blocked) {
     const { pr, ref, state } = link;
-    if (pr?.conflicts) return fixConflict(ref);
+    if (pr?.conflicts) return link.conflictGivenUp ? fixConflict(ref)
+      : { label: "Resolve conflict", message: `Resolve the merge conflict on ${ref}.` };
     if (pr?.checks === "failing") return { label: "Fix checks", message: `Investigate and fix the failing checks on ${ref}.` };
     if (pr?.review === "changes-requested" || pr?.unresolved) return { label: "Address review", message: `Address outstanding review feedback on ${ref}.` };
     if (state === "draft" || (prReady(link) && notes && (!note || note.body.notReady))) {
