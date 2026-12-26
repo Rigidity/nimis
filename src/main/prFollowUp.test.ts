@@ -145,9 +145,10 @@ describe("delegated PR follow-up", () => {
     await refresh();
     await waitFor(() => t.results(worker).length === 3 && t.idle(worker), "pass");
     expect(t.userTexts(worker)[2]).toContain("checks passed");
-    expect(t.userTexts(worker)[2]).toContain("No readiness decision");
     expect(t.backend.prFollowUp(worker)?.continueOnPass).toBe(false);
     await waitFor(() => t.notes(parent).some(n => n.includes("CI rollup passing")), "verbose");
+    // Either the verbose CI report or the passing follow-up can get there first.
+    expect(t.store.getValue("readyReminder:" + ref + ":abc")).toBe(true);
     expect(t.notes(parent).join("")).not.toContain("app#2 at");
     github.setStatus("acme/app", 1, { head: "next" });
     await refresh();
@@ -287,6 +288,7 @@ describe("delegated PR follow-up", () => {
     await refresh(0);
     expect(t.userTexts(t.worker)).toHaveLength(2);
     expect(t.userTexts(t.worker)[1]).toContain("checks passed");
+    expect(t.userTexts(t.worker)[1]).toContain("No readiness decision");
     await waitFor(() => t.idle(t.worker), "continuation done");
     await refresh(1);
     await refresh(0);
