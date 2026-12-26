@@ -2546,6 +2546,12 @@ export interface NimisApi {
    * or its folder is in use.
    */
   clearBuildOutput(threadId: string): Promise<{ freedBytes: number }>;
+  /** Local desktop only. CPU counters are cumulative so each window measures its own visible interval. */
+  getComputerStats(): Promise<{
+    disk: { free: number; total: number } | null;
+    cpu: { idle: number; total: number } | null;
+    ram: { free: number; total: number } | null;
+  }>;
   /** The space left on the disk worktrees are on, or null if it can't be read. */
   getDiskSpace(): Promise<DiskSpace | null>;
   dismissDiskWarning(): Promise<void>;

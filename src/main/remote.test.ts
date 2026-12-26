@@ -375,7 +375,7 @@ describe("RemoteAccess", () => {
     await env.enable();
     const cookie = await paired(env);
     const localOnly = [
-      "inspectReplyMemory", "placeBrowser", "listPrivateThreads", "keepPrivateThread",
+      "getComputerStats", "inspectReplyMemory", "placeBrowser", "listPrivateThreads", "keepPrivateThread",
     ];
     // Neither are the desktop-only form answer and the event subscription.
     for (const name of [...localOnly, "privateThreads", "setAssistantIntegrationGrants", "connectAssistantCalendar", "onEvent", "answerServerForm", "constructor", "__proto__", "nothing"]) {

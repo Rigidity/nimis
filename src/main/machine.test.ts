@@ -120,6 +120,17 @@ describe("room for another heavy run", () => {
     return Object.assign(t, { monitor, reads, after, room });
   }
 
+  it("reuses recent memory for display without scheduling work or holding a stale reading", async () => {
+    const t = setup();
+    t.free = 2;
+    await t.monitor.read();
+    t.free = 1;
+    expect(await t.monitor.availableForDisplay()).toBe(2048 * MB);
+    t.now += SAMPLE_MS;
+    expect(await t.monitor.availableForDisplay()).toBe(1024 * MB);
+    expect(t.changes).toBe(1);
+  });
+
   it("keeps what each run may still need, and takes off what it already uses", async () => {
     const t = setup();
     t.free = 7.9;

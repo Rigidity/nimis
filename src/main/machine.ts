@@ -208,6 +208,11 @@ export class MachineMonitor {
       }));
   }
 
+  /** Reuse a recent scheduler sample without triggering a scheduling decision. */
+  async availableForDisplay(): Promise<number> {
+    return this.lately(this.readAt, SAMPLE_MS) && !this.failed ? this.available : this.memory.available();
+  }
+
   /** Notes whether the processors have been busy since the last look, if that was long enough ago to tell. */
   private readCpu(): void {
     const at = this.clock();

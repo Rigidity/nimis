@@ -127,6 +127,7 @@ const methods = {
   removeDiskWorktree: true,
   getBuildOutput: true,
   clearBuildOutput: true,
+  getComputerStats: true,
   getDiskSpace: true,
   dismissDiskWarning: true,
   pruneMissingWorktrees: true,

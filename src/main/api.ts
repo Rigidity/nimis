@@ -305,6 +305,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     pruneMissingWorktrees: () => backend.pruneMissingWorktrees(),
     getBuildOutput: (refresh?: boolean) => backend.getBuildOutput(refresh),
     clearBuildOutput: (threadId: string) => backend.clearBuildOutput(threadId),
+    getComputerStats: () => backend.getComputerStats(),
     getDiskSpace: () => backend.space.check(),
     dismissDiskWarning: () => backend.space.dismiss(),
 

@@ -24,7 +24,7 @@ import { notificationOrigin } from "../shared/notificationOrigin";
 import { mergeEdits } from "../shared/mergeSettings";
 import { randomUUID } from "node:crypto";
 import { accessSync, constants, rmdirSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, existsSync, readdirSync, readlinkSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, totalmem } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { editedNames, joinMessage, plainNames, trimMessage } from "@shared/plainNames";
@@ -226,7 +226,7 @@ import { SessionImports } from "./sessionImport";
 import { type ProcessSystem, realProcessSystem, type SessionRecord, SessionProcesses, type SweepResult } from "./sessionProcesses";
 import { buildJobsEnv } from "./buildJobs";
 import { CommandMemory, type MemoryLimits, memoryNote, type MemoryNotice } from "./commandMemory";
-import { type CpuTimes, MachineMonitor, type MemorySystem, realMemorySystem } from "./machine";
+import { type CpuTimes, MachineMonitor, type MemorySystem, realCpuTimes, realMemorySystem } from "./machine";
 import { ResumePace, stoppedAgain } from "./resumePace";
 import { hasSavedJobs, IdleSessions } from "./idleSessions";
 import { DevServerWatch, lsofPorts, type PortLister } from "./devServers";
@@ -1243,6 +1243,19 @@ export class Backend {
   readonly rollbacks: Rollbacks;
   readonly sideChats: SideChats;
   readonly buildOutput = new BuildOutput(this.buildOutputHost());
+
+  async getComputerStats() {
+    const [disk, ram] = await Promise.all([
+      readSpace(this.store.getValue<string>("worktreesDir") ?? DEFAULT_SETTINGS.worktreesDir).catch(() => null),
+      this.machine.availableForDisplay().then((free) => ({ free, total: totalmem() })).catch(() => null),
+    ]);
+    let cpu: CpuTimes | null = null;
+    try {
+      cpu = realCpuTimes();
+    } catch { /* The other readings are still useful. */ }
+    return { disk, cpu, ram };
+  }
+
   readonly space = new SpaceWatch({
     load: () => this.store.getValue("lowDiskSpace"),
     save: (state) => this.store.setSetting("lowDiskSpace", state),

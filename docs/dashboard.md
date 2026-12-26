@@ -2,7 +2,7 @@
 
 The dashboard is the page Nimis opens on, on a Mac, on Linux and on a paired phone. It lists what needs you across every project, so you don't have to look through the sidebar or ask the assistant. Nimis works it out from your threads and what GitHub last said about their pull requests. Agents add what Nimis can't know: which pull requests are ready, questions, choices they made for now, results and suggestions.
 
-To get back to it from anywhere, use the **Dashboard** button in the top bar, the first row of the sidebar, ⌘D (Ctrl+D on Linux) or **Dashboard** in the command palette. On a phone, the back button of a thread you opened from the dashboard returns to it. Reloading a window that has a thread open stays on that thread.
+To get back to it from anywhere, use the **Dashboard** row at the top of the sidebar, ⌘D (Ctrl+D on Linux) or **Dashboard** in the command palette. On a phone, the back button of a thread you opened from the dashboard returns to it. Reloading a window that has a thread open stays on that thread.
 
 ## What it lists
 
