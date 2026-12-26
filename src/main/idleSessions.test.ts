@@ -213,7 +213,7 @@ describe("a thread whose idle session is closed", () => {
     server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn", status: "completed" } });
   }
 
-  it.each(["idle", "shell", "timeout"])("leaving Plan only closes a safe idle Codex server and preserves skills (%s)", async state => {
+  it.each(["idle", "shell", "timeout", "interactive"])("leaving Plan only closes a safe idle Codex server and preserves skills (%s)", async state => {
     const server = new FakeCodexServer({ "turn/start": () => ({ turn: { id: "turn", status: "inProgress" } }) });
     const t = await makeProject({
       runner: (thread, hooks) => new CodexRunner(thread, hooks, () => server),
@@ -226,12 +226,10 @@ describe("a thread whose idle session is closed", () => {
     completeTurn(server);
     await waitFor(() => t.results(id).length === 1 && t.statusOf(id) === "idle", "its end");
     const skills = { data: [{ skills: [{ enabled: true, name: "docs", description: "Find docs" }] }] };
-    // An interactive lookup is still waiting when the mode change starts its own lookup.
     vi.useFakeTimers();
-    server.handle("skills/list", () => new Promise(resolve => setTimeout(() => resolve(skills), 6_000)));
-    const interactive = t.backend.composerCommands(id);
-    await vi.advanceTimersByTimeAsync(0);
-    if (state !== "timeout") server.handle("skills/list", () => skills);
+    server.handle("skills/list", () => state === "timeout" || state === "interactive"
+      ? new Promise(resolve => setTimeout(() => resolve(skills), 6_000)) : skills);
+    const interactive = state === "interactive" ? t.backend.composerCommands(id) : null;
     const change = t.backend.setPermissionMode(id, "auto");
     await vi.advanceTimersByTimeAsync(5_000);
     await change;
@@ -240,7 +238,7 @@ describe("a thread whose idle session is closed", () => {
     vi.useRealTimers();
     server.handle("skills/list", () => skills);
     const expected = [{ name: "docs", description: "Find docs", skill: true }];
-    expect(await interactive).toEqual(expected);
+    if (interactive) expect(await interactive).toEqual(expected);
     expect(await t.backend.composerCommands(id)).toEqual(expected);
     expect(t.thread(id)).toMatchObject({ sessionId: "codex-thread", permissionMode: "auto" });
   });

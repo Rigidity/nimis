@@ -308,9 +308,14 @@ export class CodexRunner implements AgentRunner {
     return this.liveTurn && this.events.compactRequested === null && this.turnMode === this.mode;
   }
 
+  // Closing the server would drop any skill lookup still waiting in the composer.
+  private skillLookups = 0;
+
   async composerCommands(timeoutMs?: number) {
     if (!this.conn || !this.threadId) return [];
-    const result = await this.conn.request("skills/list", { cwds: [this.thread.cwd] }, undefined, timeoutMs);
+    this.skillLookups++;
+    const result = await this.conn.request("skills/list", { cwds: [this.thread.cwd] }, undefined, timeoutMs)
+      .finally(() => this.skillLookups--);
     if (!isObj(result) || !Array.isArray(result.data)) return [];
     return result.data.flatMap(entry => {
       if (!isObj(entry) || !Array.isArray(entry.skills)) return [];
@@ -513,7 +518,7 @@ export class CodexRunner implements AgentRunner {
   }
 
   get canClose(): boolean {
-    return !this.hadSubagents && !!this.terminals?.none;
+    return !this.skillLookups && !this.hadSubagents && !!this.terminals?.none;
   }
 
   async stop(): Promise<void> {

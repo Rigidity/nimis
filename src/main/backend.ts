@@ -3824,13 +3824,8 @@ export class Backend {
   async composerCommands(threadId: string) {
     const runner = this.runners.get(threadId);
     if (!runner) return this.idleClosed.get(threadId)?.commands ?? [];
-    // A session can close for idleness while the picker is open. Use the skills saved
-    // at closure if the outstanding lookup loses its connection.
-    const commands = await runner.composerCommands?.().catch(error => {
-      if (!this.closedIdle.has(runner)) throw error;
-      return [];
-    });
-    return runner === this.runners.get(threadId) ? commands ?? [] : this.idleClosed.get(threadId)?.commands ?? [];
+    const commands = await runner.composerCommands?.();
+    return runner === this.runners.get(threadId) ? commands ?? [] : [];
   }
 
   /** A thread's whole conversation, for a window opening it. */
