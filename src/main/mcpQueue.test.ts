@@ -254,6 +254,24 @@ it("preserves literal notice text on a normal message without treating it as a c
   expect((await t.send("Use a stable merge sort", "steer")).content[0].text).toContain("Steering requested");
 });
 
+it("tells the sender when a steer waits for a command", async () => {
+  const t = await steeringFixture();
+  const task = (id: string, change: "started" | "ended", more: Record<string, unknown> = {}) =>
+    t.targetSession.onEvent({ type: "record", event: { kind: "task", change, taskId: id, type: "command", description: "Build it", ...more } });
+  const receipt = async (text: string) => JSON.parse((await t.send(text, "steer")).content[0].text);
+  // Neither background work nor a sub-agent's own command holds the main agent.
+  task("server", "started", { background: true });
+  expect(await receipt("one")).not.toHaveProperty("waiting");
+  task("build", "started", { background: false });
+  const held = await receipt("two");
+  expect(held).toMatchObject({ status: "Steering requested", waiting: expect.stringMatching(/Not read yet.*interrupt_thread.*discards unread steers/) });
+  // What the command is stays with the thread that runs it.
+  expect(JSON.stringify(held)).not.toContain("Build it");
+  task("build", "ended", { status: "completed" });
+  expect(await receipt("three")).not.toHaveProperty("waiting");
+  t.backend.shutdown();
+});
+
 it.each(["/tmp/file.ts needs work", "From Nimis: PR a/b#1"])("keeps quoted steering inert through edits (%s)", async body => {
   const t = await steeringFixture();
   await t.send(body, "steer");

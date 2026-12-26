@@ -18,7 +18,7 @@ import {
 import { type ProviderId, providerLabel } from "@shared/providers";
 import { isPutOff } from "@shared/questions";
 import { resultItemId } from "@shared/dashboard";
-import { isAgentTool } from "@shared/tools";
+import { isAgentTool, toolLabel, toolSummary } from "@shared/tools";
 import { sameDay } from "./time";
 import { inputSummary, type InputOrigin } from "./turnTrigger";
 
@@ -750,6 +750,32 @@ export function progressStatus(items: Item[], liveAfter: number, revealed: Reado
     if (item.kind !== "assistant-text" && item.kind !== "reasoning") continue;
     if (!isProgress(item, true, false) || revealed.has(disclosureId(item))) break;
     return lastLine(item.text);
+  }
+}
+
+/** What the agent is waiting on in the turn in progress: the call's `id` and start, and the messages sent since, which it can't have read. */
+export type RunningCall = { id: string; at?: number; text: string; unread: number };
+
+/**
+ * The call the turn after `liveAfter` is waiting on, if any, so the end of the chat can say what's going
+ * on once newer messages push the call's own row up. Background work isn't waited on: its call has a result.
+ */
+export function runningCall({ items, agents }: Pick<Timeline, "items" | "agents">, liveAfter: number): RunningCall | undefined {
+  let unread = 0;
+  for (let i = items.length - 1; i > liveAfter; i--) {
+    const item = items[i];
+    if (item.kind === "user" && !item.restored) unread++;
+    if (item.kind !== "tools") continue;
+    // Codex's sub-agents and terminals run beside its turn, and their calls needn't get a result.
+    const waiting = item.tools.filter((t) => !t.result && !t.denied && !t.commandState && !agents.get(t.id)?.codex);
+    const [first] = waiting;
+    if (!first) continue;
+    const { description } = (first.input ?? {}) as { description?: unknown };
+    const summary = toolSummary(first.input);
+    const what = first.name === "Bash" && typeof description === "string" && description.trim()
+      ? `Running: ${description.trim()}`
+      : `Running ${toolLabel(first.name)}${summary ? `: ${summary}` : ""}`;
+    return { id: first.id, at: first.at, text: waiting.length > 1 ? `${what} and ${waiting.length - 1} more` : what, unread };
   }
 }
 

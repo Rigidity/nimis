@@ -128,7 +128,7 @@ Two labels matter when reading:
 ## Starting and steering threads
 
 - **Starting:** nothing from the conversation is passed along, so the prompt has to say everything the new thread needs. It gets its own worktree unless the project's default or the agent says otherwise.
-- **Messaging:** a message to a busy thread waits in its queue. With `delivery: "steer"` it goes into the running turn when possible, and with `"idleOnly"` it's sent only if the thread is idle with nothing queued. Both reach only threads with the sender's permissions or lower, unless you ask.
+- **Messaging:** a message to a busy thread waits in its queue. With `delivery: "steer"` it goes into the running turn when possible, and with `"idleOnly"` it's sent only if the thread is idle with nothing queued. An agent reads a steered message only between steps, so while it waits for a command the receipt says the message hasn't been read yet. Both deliveries reach only threads with the sender's permissions or lower, unless you ask.
 - **Watching:** the watcher hears when a thread finishes, fails, is stopped, needs input or has PR news. It can also hear once about [a branch's or commit's checks](github.md#watch-a-branch-or-commit), such as `main` after a merge. News arrives after the watcher's own turn, and can start a paid one.
 - **Past the usage stop:** when you ask, `overrideUsageStop` starts one turn anyway. The stop itself stays on.
 - **Plain text:** messages and prompts from agents are sent as written. An @-mention doesn't attach its file, and a command such as `/review` doesn't run.

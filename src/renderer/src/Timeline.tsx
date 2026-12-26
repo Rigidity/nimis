@@ -43,7 +43,7 @@ import { threadNews } from "./parseThreadNews";
 import { SenderLine, ThreadChip, ToolThreadLine } from "./ThreadRefs";
 import { useLiveTasks, useThreadPartial } from "./state";
 import { EARLIER_ROWS, firstShownRow, rowOfMessage } from "./timelineWindow";
-import { SubagentControls, SubagentList, SubagentPanelHead, type SubagentPanelTargets, SubagentStats, SubagentStatusBadge, subagentKind, subagentName } from "./Subagents";
+import { formatElapsed, SubagentControls, SubagentList, SubagentPanelHead, type SubagentPanelTargets, SubagentStats, SubagentStatusBadge, subagentKind, subagentName } from "./Subagents";
 import {
   type Activity,
   disclosureId,
@@ -64,6 +64,8 @@ import {
   placeApprovals,
   placeAsked,
   progressStatus,
+  runningCall,
+  type RunningCall,
   resumedLabel,
   type Subagent,
   type SubagentStatus,
@@ -76,6 +78,7 @@ import {
 } from "./timelineItems";
 import { ToolImages } from "./ToolImages";
 import { DaySeparator, Timestamp } from "./Timestamp";
+import { useNow } from "./time";
 import { QuestionForm, QuestionList } from "./Question";
 import { type CardItem, unfinished } from "./cardAnswer";
 import type { Asked } from "./dashboardItems";
@@ -677,6 +680,7 @@ export const Timeline = memo(function Timeline({
             ))}
             <StreamingReply compact={intermediateText === "hide"} remotePartial={paired?.partial} threadId={threadId}
               status={waiting ?? (running && intermediateText === "hide" ? progressStatus(timeline.items, turnStart, revealed) : undefined)}
+              call={running && !waiting ? runningCall(timeline, turnStart) : undefined}
               working={running && approvals.length === 0} compacting={compacting} />
           </ConversationContent>
           {/* These place the history once, as they mount, so they wait for it. */}
@@ -765,8 +769,10 @@ function ReplyActions({ at, seq, backTo, reply, ctx, children }: { children: Rea
  * The reply Claude is streaming, or "Working…" while a turn runs with nothing to stream. It follows
  * the stream itself, so each streamed update re-renders only this, not the whole timeline.
  */
-function StreamingReply({ remotePartial, threadId, working, compacting, compact, status }: {
+function StreamingReply({ remotePartial, threadId, working, compacting, compact, status, call }: {
   remotePartial?: string | null; threadId: string; compact: boolean; working: boolean; compacting: boolean; status?: string;
+  /** What the agent is waiting on, said instead of the rest once it has taken a moment. */
+  call?: RunningCall;
 }) {
   const local = useThreadPartial(threadId);
   const partial = remotePartial === undefined ? local : remotePartial;
@@ -784,12 +790,33 @@ function StreamingReply({ remotePartial, threadId, working, compacting, compact,
       </Message>
     );
   // Compacting can take a minute; it runs between requests, so it never overlaps streamed text.
-  if (status && !compacting) return <div className="truncate text-sm text-muted-foreground">{status}</div>;
-  if (!working && !compacting) return null;
+  const plain = status && !compacting ? <div className="truncate text-sm text-muted-foreground">{status}</div>
+    : working || compacting ? (
+      <Shimmer className="text-sm" duration={1.6}>
+        {compacting ? "Compacting the conversation…" : "Working…"}
+      </Shimmer>
+    ) : null;
+  return call && working && !compacting ? <RunningCallStatus key={call.id} call={call}>{plain}</RunningCallStatus> : plain;
+}
+
+/** How long a call runs before the end of the chat names it, so quick ones don't flash by. */
+const NAME_CALL_AFTER_MS = 2000;
+
+/** Which call the agent is waiting on, for how long, and that messages sent since wait for it too. `children` until it has taken a moment. */
+function RunningCallStatus({ call: { at, text, unread }, children }: { call: RunningCall; children: ReactNode }) {
+  const now = useNow(true);
+  const [shown] = useState(Date.now);
+  // A paired computer's clock can be ahead of this one.
+  const since = Math.min(at ?? shown, shown);
+  if (now - since < NAME_CALL_AFTER_MS) return children;
   return (
-    <Shimmer className="text-sm" duration={1.6}>
-      {compacting ? "Compacting the conversation…" : "Working…"}
-    </Shimmer>
+    <div className="flex flex-col gap-0.5 text-sm text-muted-foreground">
+      <div className="flex min-w-0 items-baseline gap-1.5">
+        <Shimmer as="span" className="min-w-0 truncate" duration={1.6}>{text}</Shimmer>
+        <span className="shrink-0 tabular-nums">· {formatElapsed(now - since)}</span>
+      </div>
+      {unread > 0 && <div className="text-xs">The agent will read {unread === 1 ? "the message above" : `the ${unread} messages above`} once this finishes.</div>}
+    </div>
   );
 }
 
