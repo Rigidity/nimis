@@ -22,7 +22,8 @@ export function linkedQuestions(store: Store, threads: Thread[], trust: string, 
     const reply = asked && !unanswered ? body.reply : undefined;
     const decided = body.decided && { ...body.decided, reliedOnBy: body.decided.reliedOnBy.map(({ label }) => ({ label })) };
     const row = {
-      id: digest([grant, item.id]), revision, body: { ...body, decided, reply }, unanswered, threadTitle, projectName,
+      // A draft belongs to the pairing across owner restarts. Only a current grant may submit it.
+      id: digest([trust, item.id]), revision, body: { ...body, decided, reply }, unanswered, threadTitle, projectName,
       createdAt, stage, outdated, pr,
       receipt: digest([grant, item.id, revision, item.answer?.id, stage, outdated]),
     };

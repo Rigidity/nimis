@@ -84,7 +84,7 @@ it("serializes concurrent desktop answers without overwriting the winner", async
 });
 
 it("only accepts a currently visible question on the same controlling grant and revision", async () => {
-  const { a, b, x, y, thread, item, answer, questions, answers } = await work();
+  const { a, b, x, y, thread, item, answer, questions, answers, row } = await work();
   await expect(x.ui({ ...answer, answer: { ...answer.answer, response: { choice: null, note: " " } } })).rejects.toThrow();
   await expect(x.ui({ ...answer, trustId: "other" })).rejects.toThrow();
   b.backend.setHideFromComputers(thread.id, true);
@@ -99,11 +99,13 @@ it("only accepts a currently visible question on the same controlling grant and 
   peer.host = new PairedThreads(b.backend, b.store, true);
   await expect(x.ui(answer)).rejects.toThrow(/changed/);
   await x.poll();
+  expect(questions()![0].id).toBe(row.id);
+  expect(questions()![0].receipt).not.toBe(row.receipt);
   const current = { ...answer, answer: { ...answer.answer, receipt: questions()![0].receipt } };
   b.store.dashboard.reword(item.id, { ...questions()![0].body, question: "Keep it forever?" }, Date.now(), null);
   await expect(x.ui(current)).rejects.toThrow(/changed/);
   await x.poll();
-  expect(questions()![0].revision).toBe(2);
+  expect(questions()![0]).toMatchObject({ id: row.id, revision: 2 });
   expect(answers()).toEqual([]);
   expect(a.store.dashboard.any()).toBe(false);
 });

@@ -808,4 +808,14 @@ it("shares each dashboard question only with the computer that started its threa
   await expect(b.d["send"](target, "human", { op: "answerLinked", device: target.device,
     answer: { receipt: peer(a, owner)!.questions![0].receipt, response: { choice: null, note: "Wrong peer" } } })).rejects.toThrow(/changed/);
   expect(owner.store.dashboard.open()).toHaveLength(3);
+
+  const before = peer(a, owner)!.questions![0];
+  restart(owner);
+  connect(owner, a, b);
+  await sync(owner, a);
+  const after = peer(a, owner)!.questions![0];
+  expect(after.id).toBe(before.id);
+  expect(after.receipt).not.toBe(before.receipt);
+  await remove(a, owner);
+  expect(peer(a, owner)).toBeUndefined();
 });
