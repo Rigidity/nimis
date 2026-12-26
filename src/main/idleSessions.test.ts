@@ -213,25 +213,35 @@ describe("a thread whose idle session is closed", () => {
     server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn", status: "completed" } });
   }
 
-  it.each([true, false])("leaving Plan only closes an idle Codex server when safe (shell running: %s)", async shell => {
+  it.each(["idle", "shell", "timeout"])("leaving Plan only closes a safe idle Codex server and preserves skills (%s)", async state => {
     const server = new FakeCodexServer({ "turn/start": () => ({ turn: { id: "turn", status: "inProgress" } }) });
     const t = await makeProject({
       runner: (thread, hooks) => new CodexRunner(thread, hooks, () => server),
       backend: { findAgent: () => "/opt/codex" },
     });
-    vi.spyOn(t.backend["processes"], "mayRunShell").mockResolvedValue(shell);
+    vi.spyOn(t.backend["processes"], "mayRunShell").mockResolvedValue(state === "shell");
     await t.backend.updateSettings({ providers: ["claude", "codex"] });
     const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", provider: "codex", permissionMode: "plan" });
     await waitFor(() => server.count("turn/start") === 1, "Plan turn");
     completeTurn(server);
     await waitFor(() => t.results(id).length === 1 && t.statusOf(id) === "idle", "its end");
-    server.handle("skills/list", () => new Promise(() => {}));
+    const skills = { data: [{ skills: [{ enabled: true, name: "docs", description: "Find docs" }] }] };
+    // An interactive lookup is still waiting when the mode change starts its own lookup.
     vi.useFakeTimers();
+    server.handle("skills/list", () => new Promise(resolve => setTimeout(() => resolve(skills), 6_000)));
+    const interactive = t.backend.composerCommands(id);
+    await vi.advanceTimersByTimeAsync(0);
+    if (state !== "timeout") server.handle("skills/list", () => skills);
     const change = t.backend.setPermissionMode(id, "auto");
     await vi.advanceTimersByTimeAsync(5_000);
     await change;
+    expect(server.closed).toBe(state === "idle");
+    await vi.advanceTimersByTimeAsync(1_000);
     vi.useRealTimers();
-    expect(server.closed).toBe(!shell);
+    server.handle("skills/list", () => skills);
+    const expected = [{ name: "docs", description: "Find docs", skill: true }];
+    expect(await interactive).toEqual(expected);
+    expect(await t.backend.composerCommands(id)).toEqual(expected);
     expect(t.thread(id)).toMatchObject({ sessionId: "codex-thread", permissionMode: "auto" });
   });
 

@@ -3824,8 +3824,13 @@ export class Backend {
   async composerCommands(threadId: string) {
     const runner = this.runners.get(threadId);
     if (!runner) return this.idleClosed.get(threadId)?.commands ?? [];
-    const commands = await runner.composerCommands?.();
-    return runner === this.runners.get(threadId) ? commands ?? [] : [];
+    // A session can close for idleness while the picker is open. Use the skills saved
+    // at closure if the outstanding lookup loses its connection.
+    const commands = await runner.composerCommands?.().catch(error => {
+      if (!this.closedIdle.has(runner)) throw error;
+      return [];
+    });
+    return runner === this.runners.get(threadId) ? commands ?? [] : this.idleClosed.get(threadId)?.commands ?? [];
   }
 
   /** A thread's whole conversation, for a window opening it. */
@@ -8994,7 +8999,8 @@ export class Backend {
     const runner = this.runners.get(id);
     if (!runner?.canClose || this.sessionNeeded(id, leavingPlan)) return;
     // A mode change must not wait indefinitely for optional Codex skills.
-    const commands = await runner.composerCommands?.(leavingPlan ? 5_000 : undefined).catch(() => []);
+    const commands = await runner.composerCommands?.(leavingPlan ? 5_000 : undefined).catch(() => null);
+    if (leavingPlan && commands === null) return; // Keep interactive discovery available for retry.
     // The idle timer already checks for shells. A permission switch must do the same.
     if (leavingPlan && await this.processes.mayRunShell(id).catch(() => true)) return;
     if (this.runners.get(id) !== runner || !runner.canClose || this.sessionNeeded(id, leavingPlan)) return;
