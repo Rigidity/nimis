@@ -31,7 +31,8 @@ async function start() {
     const cleared = await forget(host, keepToken).catch(() => false);
     const stopped = await stopping;
     if (!cleared) {
-      warn("Could not forget. Revoke in Nimis and try again.");
+      warn(keepToken ? "Could not clear phrases. Tap Teach again to retry." : "Could not forget. Revoke in Nimis and try again.");
+      if (keepToken) teach.disabled = false;
       clear.disabled = false;
     } else if (stopped === false) {
       warn("Mic stop unconfirmed. Exit the plugin.");

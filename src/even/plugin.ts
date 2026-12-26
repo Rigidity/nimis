@@ -52,10 +52,18 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
   }
 
   function showOff(reason = "") {
-    if (!online) draw("Off  /  Disconnected\nReconnect G2");
+    if (closed) draw("Off  /  Check phone");
+    else if (!online) draw("Off  /  Disconnected\nReconnect G2");
     else if (removed) draw("Off  /  Put on G2");
     else if (!foreground) draw("Off  /  Reopen plugin");
     else draw("Off  /  Tap to start" + (reason ? "\n" + reason : ""));
+  }
+
+  function stopFailed(message = "Stop unconfirmed") {
+    state = "Stop failed";
+    if (closed || !foreground) draw(message + ". Exit plugin.");
+    else if (!online) draw(message + "\nReconnect G2 or exit");
+    else draw(message + "\nTap to retry stop or exit");
   }
 
   async function off(reason: string) {
@@ -69,10 +77,8 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
       new Promise<false>(resolve => setTimeout(() => resolve(false), 5000)),
     ]);
     if (id !== operation) return;
-    if (!ok) {
-      state = "Stop failed";
-      draw(closed ? "Stop unconfirmed. Exit plugin." : "Stop failed  /  Tap to retry\nExit if mic stays on");
-    } else if (!opening) {
+    if (!ok) return stopFailed();
+    if (!opening) {
       state = "Off";
       offSince = Date.now();
       showOff(reason);
@@ -111,10 +117,7 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
     }
     if (state === "Active" && expired()) void off("Audio paused");
     if (state === "Starting" && Date.now() - requested > 15000) void off("Start timed out");
-    if (state === "Stopping" && Date.now() - requested > 5000) {
-      state = "Stop failed";
-      draw(closed ? "Stop unconfirmed. Exit plugin." : "Stop unconfirmed\nTap to retry or exit");
-    }
+    if (state === "Stopping" && Date.now() - requested > 5000) stopFailed();
     lastTick = Date.now();
     void flush();
   }
@@ -125,8 +128,7 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
       if ((state === "Off" || state === "Checking") && audioEvent.source === AudioInputSource.Glasses) {
         lastLate = now;
         if (now - offSince > 1000) {
-          state = "Stop failed";
-          draw(closed ? "Audio after stop. Exit plugin." : "Audio after stop!\nTap to retry stop or exit");
+          stopFailed("Audio after stop");
         } else if (state !== "Checking") {
           state = "Checking";
           draw("Checking stop...\nWait for Off");
@@ -144,14 +146,14 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
       conversation.feed(Float32Array.from({ length: bytes.length / 2 }, (_, i) => data.getInt16(i * 2, true) / 32768), pending);
       return;
     }
-    // The host normally sends system taps (protobuf can omit zero).
-    // Only accept an explicit click on our text container as an alternative.
+    // Both the system and the captured text container can report lifecycle
+    // changes. Only system taps may omit the zero-valued event type.
     if (sysEvent?.imuData) return;
-    if (!sysEvent && !(textEvent?.containerID === target.containerID && textEvent.eventType === E.CLICK_EVENT)) return;
     if (sysEvent && sysEvent.eventType === undefined &&
         Object.keys(jsonData ?? {}).some(key => !/^event_?source$/i.test(key))) return;
-    switch (sysEvent?.eventType ?? E.CLICK_EVENT) {
+    switch (sysEvent ? sysEvent.eventType ?? E.CLICK_EVENT : textEvent?.eventType) {
       case E.CLICK_EVENT:
+        if (!sysEvent && textEvent?.containerID !== target.containerID) return;
         if (closed || !online || now - lastTap < 350) return;
         lastTap = now;
         if (state === "Off") {
@@ -159,6 +161,7 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
         } else if (state !== "Stopping") void off("Tap");
         break;
       case E.DOUBLE_CLICK_EVENT:
+        foreground = false;
         void off("Exit").then(() => bridge.shutDownPageContainer(1)).catch(() => {});
         break;
       case E.ABNORMAL_EXIT_EVENT:
@@ -170,6 +173,7 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
       case E.FOREGROUND_ENTER_EVENT:
         foreground = true;
         if (state === "Off") showOff();
+        else if (state === "Stop failed") stopFailed();
         tick();
         break;
     }
