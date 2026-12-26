@@ -62,7 +62,7 @@ export function LinkedPrs({ rows, onThread }: { rows: LinkedPr[]; onThread?: (tr
                 setTaking(true);
                 try {
                   await window.nimis.desktop({ op: "dismissReady", device: peer.device!, trustId: peer.trustId!, dismiss });
-                  toast(`Dismissed ${row.ref} on ${desktopName(peer)}.`);
+                  toast(`Removed ${row.ref} from dashboards. Its worker can mark it ready again.`);
                   setReading("");
                 } catch (e) { showError(e); }
                 finally { setTaking(false); }

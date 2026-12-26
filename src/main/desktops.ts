@@ -144,7 +144,7 @@ const followRequest = z.strictObject({
 /** `asked` is the thread's pending requests (approvals, questions and forms) already known to the watch: each new one is needs-input news, as locally. */
 type PairedWatch = { reopened?: true; hold?: { key: string; source: "direct" | "indirect" }; follow?: { key: string; ref: string }; watcher: string; device: string; thread: string; events: string[]; seen?: string; input?: number; stoppedByWatcher?: boolean | number; verbosePr?: string; prKey?: string; asked?: string[] };
 /** A watch of a thread on the owning Mac for PR news, as the watcher's Mac states it (see Desktops.restatePr). */
-const prWatchRequest = z.strictObject({ readiness: z.literal(true).optional(), reopened: z.literal(true).optional(), hold: z.strictObject({ key: uuid, source: z.enum(["direct", "indirect"]) }).optional(), followKey: uuid.optional(), watcher: z.string().min(1).max(128), thread: z.string().min(1).max(128), key: z.string().uuid(),
+const prWatchRequest = z.strictObject({ readiness: z.union([z.literal(true), z.literal("lead")]).optional(), reopened: z.literal(true).optional(), hold: z.strictObject({ key: uuid, source: z.enum(["direct", "indirect"]) }).optional(), followKey: uuid.optional(), watcher: z.string().min(1).max(128), thread: z.string().min(1).max(128), key: z.string().uuid(),
   events: z.array(z.enum(PR_EVENTS)).max(PR_EVENTS.length), verbosePr: z.string().min(1).max(256).optional() });
 type PrWatchRequest = z.infer<typeof prWatchRequest>;
 // The owning desktop alone adds the ref it accepted, even if a live check
@@ -1259,9 +1259,10 @@ export class Desktops {
           const host = p.host;
           requireThat(host?.control && body.device === this.data.id, "Control sharing disabled.");
           const visible = this.backend.desktopView.threads(this.backend.pollThreads());
-          const match = linkedReady(this.store, visible, host.grant, true).items.find(i => i.row.dismiss && i.row.dismiss === body.dismiss);
+          const local = linkedReady(this.store, visible, host.grant, true);
+          const match = local.items.find(i => i.row.dismiss && i.row.dismiss === body.dismiss);
           if (match) {
-            const { homes, stack } = this.readyHomes([...this.peers.values()].filter(peer => peer.online));
+            const { homes, stack } = this.readyHomes([...this.peers.values()].filter(peer => peer.online), visible, local);
             const key = prIdentity(match.row.ref)!;
             requireThat(!homes.get(key) && stack.has(key), "This stack changed. Check its current status.");
           }
@@ -1283,7 +1284,7 @@ export class Desktops {
             // Never export a local duplicate through a third computer when
             // the elected home disconnects. The directory can be the first
             // reader after a fresh poll, before any window asks for state.
-            const resolved = ready?.items.length ? this.readyHomes([...this.peers.values()].filter(peer => peer.online)) : undefined;
+            const resolved = ready?.items.length ? this.readyHomes([...this.peers.values()].filter(peer => peer.online), directory.threads, ready) : undefined;
             const readyPrs = ready?.items.flatMap(({ row }) => {
               const key = prIdentity(row.ref)!;
               if (resolved?.homes.get(key)) return [];
@@ -1903,7 +1904,8 @@ export class Desktops {
   }
   /** Older workarounds can leave two independent marks. Prefer an actual
    * worker over an assistant, then break ties by stable thread ID everywhere. */
-  private readyHomes(peers: Peer[]) {
+  private readyHomes(peers: Peer[], here = this.backend.desktopView.threads(this.backend.pollThreads()),
+      local = linkedReady(this.store, here, "", false)) {
     const homes = new Map<string, Peer | undefined>();
 
     const ranks = new Map<string, string>();
@@ -1917,8 +1919,6 @@ export class Desktops {
         homes.set(key, peer);
       }
     };
-    const here = this.backend.desktopView.threads(this.backend.pollThreads());
-    const local = linkedReady(this.store, here, "", false);
     // A disconnect must not resurrect a duplicate, even as a prerequisite.
     // Remember only the superseded local revision, never remote metadata.
     const unavailable = new Map<string, Peer>();
@@ -1996,11 +1996,21 @@ export class Desktops {
     const w = this.pairedWatch(watcher, id);
     const p = w && this.peers.get(w.device);
     if (!p || !this.agentReady(p) || (w.verbosePr && w.verbosePr !== ref) ||
-        (!w.events.includes("pr-ci") && w.follow?.ref !== ref) || this.hasReadyDecision(prIdentity(ref)!)) return;
+        (!w.events.includes("pr-ci") && !this.coordinates(w, ref))) return;
+    const receipt = this.backend.missingReadyDecision(ref, head);
+    if (!receipt) return;
     const t = p.directory!.threads.find(t => t.id === id);
     if (t && t.settledAt === null && t.snoozedUntil === null && t.links.some(l => l.ref === ref && l.pr?.head === head &&
         l.pr.checks === "passing" && !l.pr.running && !l.pr.failed.length &&
-        l.role === "implementing" && l.state === "open" && !l.conflictResolution?.paused)) return offer.confirm;
+        l.role === "implementing" && l.state === "open" && !l.conflictResolution?.paused)) return () => {
+      this.store.setSetting(receipt, id);
+      offer.confirm();
+    };
+  }
+
+  private coordinates(w: PairedWatch, ref: string) {
+    return w.events.includes("pr") && w.events.includes("finished") &&
+      (!w.follow || prIdentity(w.follow.ref) === prIdentity(ref));
   }
 
   /** Agent callers get references on control links only, never human dismissal tokens. */
@@ -2714,7 +2724,10 @@ export class Desktops {
       .map(w => ({ ...(p.features.includes(LEAD_FEATURE) && { reopened: w.reopened, followKey: w.follow?.key, hold: w.hold }), watcher: w.watcher, thread: w.thread, key: w.prKey ??= randomUUID(), events: [...new Set(w.events.filter(isPrEvent))], ...(w.verbosePr && { verbosePr: w.verbosePr }) }));
     if (change) watches = [...watches.filter(w => !(w.watcher === change.check.watcher && w.thread === change.check.thread)), change.check];
     // Strict older hosts must never receive a field they don't know.
-    if (p.readyPrs) for (const w of watches) if (this.backend.canRequestReady(w.watcher)) w.readiness = true;
+    if (p.readyPrs) for (const w of watches) if (this.backend.canRequestReady(w.watcher)) {
+      const current = this.pairedWatch(w.watcher, w.thread);
+      w.readiness = current && !current.follow && current.events.includes("finished") && current.events.includes("pr") ? "lead" : true;
+    }
     // Once nothing is left, one last restatement ends what p kept.
     const sent = (this.data.prSent ??= {})[p.device] ??= { gen: 0, registered: false };
     if (!watches.length && !sent.registered) return;
@@ -2749,7 +2762,7 @@ export class Desktops {
           // can spend a turn solely if this exact offer can be delivered.
           if (item.decisionOnly) {
             const row = parseWatchLine("- " + item.line);
-            if (!w.follow || !row || !("rollup" in row) || row.rollup?.kind !== "ci" || row.rollup.ref !== w.follow.ref ||
+            if (!row || !("rollup" in row) || row.rollup?.kind !== "ci" || !this.coordinates(w, row.rollup.ref) ||
                 !this.backend.canTakeReadyNow(item.watcher, row.rollup.ref) ||
                 !this.readyConfirmation(item.watcher, row.id, row.rollup.ref, row.rollup.head)) continue;
           }
@@ -2848,7 +2861,7 @@ export class Desktops {
         const { news } = item;
         const receipt = w.readiness && news.kind === "pr-ci" && this.backend.pairedReadyReceipt(item.thread, news.ref, news.head);
         item.reminder = receipt && (item.reminder === receipt || !this.pendingReady(receipt)) ? receipt : undefined;
-        if (item.decisionOnly && (!item.reminder || this.backend.prFollowUp(item.thread)?.parent !== w.watcher)) return false;
+        if (item.decisionOnly && (!item.reminder || !this.decisionWatcher(w, news.ref))) return false;
         items.push({ seq: item.seq, watcher: item.watcher, thread: item.thread, key: item.key, event: item.event, line,
           ...(item.reminder && { askReady: true }), decisionOnly: item.decisionOnly });
       }
@@ -2862,6 +2875,12 @@ export class Desktops {
     const active = watches.flatMap(w => w.followKey && this.backend.prFollowUp(w.thread)?.parent === w.watcher ? [w.followKey] : []);
     return { items, ...(request.watches.some(w => w.followKey) && { active }), ...(error !== undefined && { error }), ...(verbosePr !== undefined && { verbosePr }), ...(tookOver && { tookOver }), ...(request.gen < applied && { applied }) };
   }
+  private decisionWatcher(w: RegisteredWatch, ref: string) {
+    if (!w.readiness) return false;
+    const route = this.backend.prFollowUp(w.thread);
+    return w.followKey ? w.acceptedRef === ref && route?.parent === w.watcher : !route && w.readiness === "lead";
+  }
+
   /** Keeps PR news of `threadId` for watchers on other Macs that watch it for that (see WatchDelivery.tellWatchers). */
   remotePrNews(threadId: string, news: Extract<WatchNews, { ref: string }>, decisionOnly = false) {
     if (!this.data.prWatches) return;
@@ -2875,7 +2894,7 @@ export class Desktops {
       if (!this.peers.get(device)?.host?.control) continue;
       for (const w of watches) {
         if (w.thread !== threadId || !w.events.includes(event)) continue;
-        if (decisionOnly && (!w.readiness || !w.followKey || w.acceptedRef !== news.ref || this.backend.prFollowUp(threadId)?.parent !== w.watcher)) continue;
+        if (decisionOnly && (!this.peers.get(device)?.online || !this.decisionWatcher(w, news.ref))) continue;
         if (this.backend.pairedCatchingUp(threadId, w.watcher, ref, news.kind === "pr" && news.change === "conflicts")) continue;
         if (news.kind === "pr" && news.change === "conflicts" && w.followKey && w.verbosePr !== news.ref
           && this.backend.prFollowUp(threadId)?.ref === news.ref && this.backend.prFollowUp(threadId)?.parent === w.watcher) continue;
@@ -2895,6 +2914,7 @@ export class Desktops {
         else if (list.some(item => same(item) && JSON.stringify(item.news) === JSON.stringify(news))) continue;
         list.push({ seq: this.data.prSeq = (this.data.prSeq ?? 0) + 1, watcher: w.watcher, thread: threadId, key: w.key, event, news, ...(decisionOnly && { decisionOnly: true }) });
         this.data.prNews[device] = list.slice(-PR_NEWS_MAX);
+        if (decisionOnly) { this.save(); return true; }
         changed = true;
       }
     }

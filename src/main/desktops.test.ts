@@ -3929,7 +3929,7 @@ it("forgets an offline Mac's thread titles when it comes back no longer sharing 
   expect(JSON.stringify(a.store.getValue<{ knownThreads?: unknown }>("pairedDesktops.v1")?.knownThreads ?? {})).not.toContain(worker.id);
 });
 
-it.each(["pr-ci", "followPr", "other decision", "dismissed", "held", "disconnect", "queued"])("routes paired reminders through %s and only acknowledges actual delivery", async mode => {
+it.each(["pr-ci", "followPr", "other decision", "coordinator hold", "coordinator dismissal", "coordinator", "dismissed", "held", "disconnect", "queued"])("routes paired reminders through %s and only acknowledges actual delivery", async mode => {
   const { a, b, x, y, sessions } = await setup();
   const { call, lead } = await pairedLead(a, sessions);
   const runner = a.backend["runners"].get(lead.id)!;
@@ -3942,9 +3942,10 @@ it.each(["pr-ci", "followPr", "other decision", "dismissed", "held", "disconnect
   await b.backend.addLink(id, ref, "implementing");
   await b.backend.refreshLinks(id);
   await x.poll();
-  const follow = mode === "followPr" || mode === "other decision";
-  const options = !follow ? { events: ["pr-ci"] }
-    : { events: ["finished", "failed", "stopped", "needs-input", "pr"], followPr: ref, userRequested: true };
+  const blocked = ["other decision", "coordinator hold", "coordinator dismissal"].includes(mode);
+  const follow = mode === "followPr" || mode === "coordinator" || blocked;
+  const options = mode === "coordinator" ? { events: ["pr", "finished"] } : !follow ? { events: ["pr-ci"] }
+    : { events: ["finished", "failed", "stopped", "needs-input", "pr"], followPr: "ACME/App#1", userRequested: true };
   const result = await call("watch_thread", { threadId: id, ...options });
   expect(result.error, result.text).toBe(false);
   const finish = () => feedSdk(a.backend, lead.id, { type: "result", subtype: "success", is_error: false });
@@ -3956,15 +3957,22 @@ it.each(["pr-ci", "followPr", "other decision", "dismissed", "held", "disconnect
   await b.backend.refreshLinks(id);
   await x.poll();
   const receipt = () => b.store.getValue("readyReminder:" + ref + ":a");
-  if (mode === "other decision") {
-    // Only the coordinator can see another computer's decision.
-    const decision = vi.spyOn(x, "hasReadyDecision").mockReturnValue(true);
+  if (blocked) {
+    // Only the coordinator sees this hold, dismissal or third computer.
+    const decision = vi.spyOn(x, "hasReadyDecision");
+    if (mode === "other decision") decision.mockReturnValue(true);
+    if (mode === "coordinator hold") a.backend.dashboard.hold("pr:" + ref, true);
+    if (mode === "coordinator dismissal") {
+      await a.backend.addLink(lead.id, ref, "implementing");
+      const item = await a.backend.notes.markReady(lead.id, { pr: ref, changed: "Change", tested: "Tests" });
+      a.backend.dashboard.dismiss(item.id);
+    }
     for (const since of b.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
     for (let n = 0; n < 3; n++) {
       await b.backend.refreshLinks(id);
       await x.poll();
     }
-    expect(decision).toHaveBeenCalledWith(ref);
+    if (mode === "other decision") expect(decision).toHaveBeenCalledWith(ref);
     expect(send).not.toHaveBeenCalled();
     decision.mockRestore();
     return;

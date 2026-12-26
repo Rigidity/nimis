@@ -254,3 +254,16 @@ it("an unconfirmed link on a watched thread does not block the owning worker", a
   await t.refresh();
   expect(t.reminders()).toHaveLength(1);
 });
+
+it("waits while the worker is still reviewing its only open PR", async () => {
+  const t = await fixture();
+  t.pass();
+  await t.refresh();
+  const runner = t.runners.at(-1)!;
+  const sent = vi.spyOn(runner, "send").mockImplementation(() => {});
+  t.backend.sendMessage(t.worker, "continue reviewing");
+  runner["hooks"].onEvent({ type: "turn-start" });
+  await t.refresh();
+  expect(sent).toHaveBeenCalledTimes(1);
+  expect(t.reminders()).toHaveLength(0);
+});

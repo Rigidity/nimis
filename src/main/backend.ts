@@ -9361,10 +9361,8 @@ export class Backend {
     if (!worker || !link || !head || observed.pr?.head !== head || link.kind !== "github-pr" || link.role !== "implementing"
         || link.state !== "open" || status.checks !== "passing" || status.running || status.failed.length
         || link.conflictResolution?.paused || this.quitting || this.launching) return;
-    const receipt = "readyReminder:" + key + ":" + head;
-    if (this.store.getValue(receipt) || (!paired && this.desktops.pendingReady(receipt)) || this.store.getValue("dismissedReady:" + key) || this.desktops.hasReadyDecision(key)
-        || !this.linkStatus.passingOwner(link) || this.store.dashboard.open({ pr: ref }).some(i => i.body.kind === "ready" && this.notes.activeOwner(i))
-        || this.store.dashboard.holds().some(h => h.target === "pr:" + key)) return;
+    const receipt = this.missingReadyDecision(ref, head);
+    if (!receipt || !this.linkStatus.passingOwner(link) || (!paired && this.desktops.pendingReady(receipt))) return;
 
     const available = (t: Thread) => this.readyAvailable(t);
     if (!available(worker) || this.memoryHolds(ref, [threadId]) || this.desktops.otherReadyWorker(worker, key, head)) return;
@@ -9382,6 +9380,16 @@ export class Backend {
       "Passing CI alone is insufficient. This is only a status check and grants no further work.\n\n";
     // @endprompt
     return { worker, receipt, text, leads, available, key, head };
+  }
+
+  /** Apply the same veto on both ends, including holds visible only to the lead. */
+  missingReadyDecision(ref: string, head: string) {
+    const key = prIdentity(ref)!;
+    const receipt = "readyReminder:" + key + ":" + head;
+    if (this.store.getValue(receipt) || this.store.getValue("dismissedReady:" + key) || this.desktops.hasReadyDecision(key)
+        || this.store.dashboard.open({ pr: ref }).some(i => i.body.kind === "ready" && this.notes.activeOwner(i))
+        || this.store.dashboard.holds().some(h => h.target === "pr:" + key)) return;
+    return receipt;
   }
 
   private readyAvailable(t: Thread) {
@@ -9430,11 +9438,15 @@ export class Backend {
       ?? (budget || !this.canSteerTurn(worker) || worker.permissionMode === "plan" ? leads.find(available) : undefined);
     const recipient = lead ?? worker;
     const steer = this.canSteerTurn(recipient);
-    if (!lead && budget) {
-      // A paired follow-up can have a budget but no CI subscription. Route a
-      // decision request to its existing PR watcher without waking the worker.
-      if (this.followUps.get(threadId)?.paired) this.desktops.remotePrNews(threadId, { kind: "pr-ci", ref: observed.ref, head }, true);
-      return;
+    if (!lead) {
+      // Leave a worker reviewing its only PR alone until it finishes.
+      if (steer && !worker.links.some(l => l.kind === "github-pr" && l.state !== "merged" && l.state !== "closed" && prIdentity(l.ref) !== key)) return;
+      // A paired lead watching PRs and completion would otherwise get a
+      // second turn after the worker finishes the reminder.
+      if ((!budget && !steer) || this.followUps.get(threadId)?.paired) {
+        if (this.desktops.remotePrNews(threadId, { kind: "pr-ci", ref: observed.ref, head }, true)) return;
+      }
+      if (budget) return;
     }
     if (recipient.permissionMode === "plan") return;
     // Name the worker in cross-thread notices so DesktopView can redact them
