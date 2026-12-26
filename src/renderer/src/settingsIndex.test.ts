@@ -109,6 +109,7 @@ describe("findSettings", () => {
 
   it("goes to what a setting needs first, and says so", () => {
     expect(find("copy replies", {}, [])[0]).toMatchObject({ section: "remote-access", show: { row: "Even Hub" } });
+    expect(find("Copy glasses replies to your phone")[0]).toMatchObject({ section: "remote-access", show: { row: "Even Hub" } });
     expect(find("even hub", {}, [])[0]).toMatchObject({ section: "remote-access", show: { row: "Even Hub" } });
     expect(find("siri", {}, [])[0]).toMatchObject({ hint: "Set up an assistant first", section: "assistant", show: {} });
     expect(find("vocabulary", { voiceModel: "off" })[0]).toMatchObject({ hint: "Turn on dictation first", section: "voice", show: { row: "Dictation" } });

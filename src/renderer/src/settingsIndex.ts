@@ -156,7 +156,7 @@ export const SETTINGS_SECTIONS = [
       { row: "Hide threads from other computers", words: "private privacy linked desktops visibility share" },
       { row: "Voice shortcut", label: "Siri voice shortcut", words: "iphone phone hands-free airpods token", needs: "assistant" },
       { row: "Even G2 glasses", words: "hey even custom agent smart ar token wearable", needs: "assistant" },
-      { row: "Even Hub", words: "hey nimis g2 glasses private plugin token copy replies ntfy" },
+      { row: "Even Hub", words: "hey nimis g2 glasses private plugin token copy replies to your phone ntfy" },
     ],
   },
 ] as const satisfies readonly Page[];
