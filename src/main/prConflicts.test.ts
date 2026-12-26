@@ -1440,6 +1440,22 @@ describe("PR conflicts", () => {
       await t.backend.shutdown();
     });
 
+    it("goes on after an older version added an update from GitHub to its turn", async () => {
+      const first = await attempting();
+      const { id } = first;
+      first.store.appendEvent(id, { kind: "user", text: "[From Nimis: GitHub acme/app: Issue #5 opened.]", uuid: "update", watchUpdates: [{ github: "GitHub acme/app: Issue #5 opened.", warning: false }] });
+      await first.backend.shutdown();
+      const t = await restart(first);
+      expect(t.statusOf(id)).toBe("running");
+      expect(state(t, id)).toEqual({ paused: false, attempts: 1, blocked: false });
+      const sent = vi.spyOn(FakeRunner.prototype, "send");
+      await t.backend.resumeInterrupted();
+      expect(sent.mock.calls[0][0].text).toContain(`resolving ${first.ref}'s conflict`);
+      await waitFor(() => t.statusOf(id) === "idle", "the resumed turn");
+      expect(errors(t, id)).toEqual([]);
+      await t.backend.shutdown();
+    });
+
     it("allows another try if the resumed turn reports a transient failure", async () => {
       const first = await attempting();
       await first.backend.shutdown();
