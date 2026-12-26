@@ -434,7 +434,7 @@ export function SettingsView({
             <SettingRow
               id="pr-problems"
               title="PR problems"
-              description="On PRs your threads are implementing. Both start paid turns. A thread that another one started only gets conflicts to fix."
+              description="On PRs your threads are implementing: fix conflicts with the base branch, and tell threads about failed checks and reviews. Both start paid turns. A thread that another one started only gets conflicts to fix."
               details={<>
                 <p><strong>Fixing conflicts</strong> takes up to three paid turns per conflict with the base branch, with the thread’s own permissions, even while the PR awaits review. Assistants and threads in Plan mode don’t get any. Pause or resume it for one PR from the PR’s menu. Stopping a thread pauses it there, in threads it started and on PRs it follows. Your next message there that isn’t a stop, even a question, resumes it, except in threads stopped on their own, on PRs it only follows and on PRs you paused yourself. Turning it off prevents future attempts. Stop a running turn separately.</p>
                 <p><strong>Telling threads</strong> sends the thread a message, which starts a turn, when checks fail, a reviewer requests changes or new review comments arrive. It covers PRs opened from the thread’s branch or marked as implementing. A thread that started another can set a paid follow-up budget for its PR instead, three turns by default, which works even when this is off. Send that thread new instructions to cancel it.</p>
