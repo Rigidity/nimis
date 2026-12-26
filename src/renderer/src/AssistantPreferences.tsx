@@ -2,9 +2,8 @@ import { Autosave, useEdits } from "./settingsDraft";
 import { AutosaveStatus } from "./AutosaveStatus";
 import { useEffect, useRef, useState } from "react";
 import { Plus } from "lucide-react";
-import { MAX_PREFERENCES, MAX_PREFERENCE_LENGTH, type AssistantPreferences, type PreferenceChange } from "@shared/assistantPreferences";
+import { MAX_PREFERENCES, MAX_PREFERENCE_LENGTH, type AssistantPreferences as Preferences, type PreferenceChange } from "@shared/assistantPreferences";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import { errorText, showError } from "./errors";
 
@@ -13,15 +12,15 @@ import { errorText, showError } from "./errors";
 type PreferenceEdit = { index: number; text: string; revision: { value: number } };
 const drafts = new Map<string, Autosave<{ item: PreferenceEdit }>>();
 
-export function AssistantPreferencesCard({ assistantId, threadId }: { assistantId?: string; threadId?: string }) {
-  const key = threadId ?? "setup";
-  const edits = drafts.get(key) ?? new Autosave<{ item: PreferenceEdit }>(showError);
-  drafts.set(key, edits);
+/** The Preferences section of the assistant's Memory. */
+export function AssistantPreferences({ assistantId, threadId }: { assistantId: string; threadId: string }) {
+  const edits = drafts.get(threadId) ?? new Autosave<{ item: PreferenceEdit }>(showError);
+  drafts.set(threadId, edits);
   const { patch, pending, errors } = useEdits(edits);
   const revision = useRef(patch.item?.revision ?? { value: 0 });
-  const [list, setList] = useState<AssistantPreferences>();
+  const [list, setList] = useState<Preferences>();
   // A recovery read can finish after a newer explicit Add or Delete.
-  const applyList = (value: AssistantPreferences) =>
+  const applyList = (value: Preferences) =>
     setList(current => current && current.revision > value.revision ? current : value);
   const [error, setError] = useState("");
   const [editing, setEditing] = useState<number | "new" | null>(patch.item?.index ?? null);
@@ -32,7 +31,7 @@ export function AssistantPreferencesCard({ assistantId, threadId }: { assistantI
 
   useEffect(() => {
     let active = true;
-    const refresh = () => window.nimis.getAssistantPreferences(...(assistantId ? [assistantId] : [])).then(
+    const refresh = () => window.nimis.getAssistantPreferences(assistantId).then(
       value => { if (active) applyList(value); },
       err => { if (active) setError(errorText(err)); },
     );
@@ -47,7 +46,7 @@ export function AssistantPreferencesCard({ assistantId, threadId }: { assistantI
     if (!list || busy) return;
     setBusy(true);
     try {
-      applyList(await window.nimis.changeAssistantPreference(list.revision, change, ...(assistantId ? [assistantId] : [])));
+      applyList(await window.nimis.changeAssistantPreference(list.revision, change, assistantId));
       setEditing(null);
       setRemoving(null);
       setDraft("");
@@ -55,7 +54,7 @@ export function AssistantPreferencesCard({ assistantId, threadId }: { assistantI
       showError(err);
       // Keep the draft and refresh its base revision if another client saved first.
       if (change.action === "add") {
-        await window.nimis.getAssistantPreferences(...(assistantId ? [assistantId] : [])).then(applyList, showError);
+        await window.nimis.getAssistantPreferences(assistantId).then(applyList, showError);
       }
     } finally {
       setBusy(false);
@@ -68,7 +67,7 @@ export function AssistantPreferencesCard({ assistantId, threadId }: { assistantI
     const item = { index: editing, text, revision: revision.current };
     edits.edit({}, "item", item, async ({ item }) => {
       if (!item || !item.text.trim()) throw new Error("Enter a preference or delete it from the list.");
-      const next = await window.nimis.changeAssistantPreference(item.revision.value, { action: "edit", index: item.index, text: item.text }, ...(assistantId ? [assistantId] : []));
+      const next = await window.nimis.changeAssistantPreference(item.revision.value, { action: "edit", index: item.index, text: item.text }, assistantId);
       item.revision.value = next.revision;
       applyList(next);
     });
@@ -89,7 +88,7 @@ export function AssistantPreferencesCard({ assistantId, threadId }: { assistantI
           {!!errors.length && <Button size="sm" variant="outline" onClick={() => {
             edits.takeFailed();
             setEditing("new");
-            void window.nimis.getAssistantPreferences(...(assistantId ? [assistantId] : [])).then(applyList, showError);
+            void window.nimis.getAssistantPreferences(assistantId).then(applyList, showError);
           }}>Keep as new</Button>}
           <Button size="sm" disabled={pending || !!errors.length} onClick={() => setEditing(null)}>Done</Button>
         </>}
@@ -98,19 +97,14 @@ export function AssistantPreferencesCard({ assistantId, threadId }: { assistantI
   );
 
   return (
-    <Card className="gap-3 px-4.5 py-4 text-sm">
-      <div className="space-y-1">
-        <h3 className="font-medium">Personal preferences</h3>
-        <p className="text-xs text-muted-foreground">Applies across this assistant’s sessions</p>
-      </div>
-      <p className="text-muted-foreground">
-        These guide the assistant from its next message. Current instructions take priority. Preferences never grant permission.
-        Older Markdown notes stay separate. Add any preferences you want to keep here.
+    <div className="min-h-0 space-y-3 overflow-y-auto text-sm">
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        How you like this assistant to work. It follows these in every session, from its next message. What you ask for in a message comes first.
       </p>
       {!list ? <p>{error || "Loading…"}</p> : (
         <>
           {list.items.map((item, index) => (
-            <div key={index} className="space-y-2 border-t pt-3">
+            <div key={index} className="space-y-2 rounded-lg border p-3">
               {editing === index ? editor : (
                 <>
                   <p className="whitespace-pre-wrap wrap-anywhere">{item}</p>
@@ -131,10 +125,10 @@ export function AssistantPreferencesCard({ assistantId, threadId }: { assistantI
           ))}
           {(editing === "new" || (typeof editing === "number" && editing >= list.items.length)) && editor}
           {idle && (list.items.length < MAX_PREFERENCES ?
-            <Button size="sm" variant="outline" className="self-start" onClick={() => { setEditing("new"); setDraft(""); }}><Plus /> Add preference</Button>
+            <Button size="sm" variant="outline" onClick={() => { setEditing("new"); setDraft(""); }}><Plus /> Add preference</Button>
             : <p>All {MAX_PREFERENCES} preferences are in use.</p>)}
         </>
       )}
-    </Card>
+    </div>
   );
 }

@@ -1,5 +1,6 @@
 import { NO_PROJECT } from "@shared/types";
 import { Autosave, useEdits } from "./settingsDraft";
+import { AssistantPreferences } from "./AssistantPreferences";
 import { useNow } from "./time";
 import { AutosaveStatus } from "./AutosaveStatus";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -17,20 +18,19 @@ type Draft = { id: string | null; note: Note; owner: MemoryOwner; revision?: { v
 type NoteEdit = Required<Draft> & { id: string };
 const drafts = new Map<string, Autosave<{ item: NoteEdit }>>();
 const select = "h-9 min-w-0 w-full rounded-md border bg-background px-2 text-sm";
-const sections = ["Notes", "Files"] as const;
+const sections = ["Notes", "Preferences", "Files"] as const;
 
-export function AssistantMemory({ assistantId, threadId, openThread }: { assistantId: string; threadId: string; openThread: (id: string) => void }) {
+export function AssistantMemory({ assistantId, threadId, openThread, inSettings }: { assistantId: string; threadId: string; openThread: (id: string) => void; inSettings?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
   return (
     <Dialog open={open} onOpenChange={value => { if (!busy) setOpen(value); }}>
-      <DialogTrigger className="no-drag flex items-center gap-1.5 font-medium text-foreground hover:underline">
-        <BookOpen />Memory
-      </DialogTrigger>
+      {inSettings ? <DialogTrigger asChild><Button variant="outline" size="sm" aria-label="Open memory"><BookOpen />Open</Button></DialogTrigger>
+        : <DialogTrigger className="no-drag flex items-center gap-1.5 font-medium text-foreground hover:underline"><BookOpen />Memory</DialogTrigger>}
       <DialogContent aria-busy={busy} showCloseButton={!busy} className="flex max-h-[92dvh] min-w-0 flex-col gap-3 p-4 sm:max-w-2xl sm:p-6">
         <DialogTitle>Assistant memory</DialogTitle>
         <DialogDescription className="text-xs leading-relaxed">
-          Notes give the assistant context. They don’t assign work or grant permission. Manage preferences in Settings → Assistant.
+          Notes give the assistant context, and preferences say how you like it to work. Neither assigns work or grants permission.
         </DialogDescription>
         <Notebook assistantId={assistantId} threadId={threadId} busy={busy} setBusy={setBusy} openThread={id => { setOpen(false); openThread(id); }} />
       </DialogContent>
@@ -108,7 +108,16 @@ function Notebook({ assistantId, threadId, busy, setBusy, openThread }: { assist
     finally { setBusy(false); }
   }
 
-  if (!memory) return <p>{error || "Loading memory…"}</p>;
+  const tabs = sections.map(s => <Button key={s} disabled={busy} size="sm" aria-pressed={section === s} variant={section === s ? "secondary" : "ghost"}
+    onClick={() => { setSection(s); setConfirm(undefined); setQuery(""); setFilter(""); }}>
+    {s}{s === "Files" && memory && " · " + memory.entries.filter(e => e.source).length}
+  </Button>);
+  // Kept apart from the notes, so they're here even when those can't be read.
+  if (section === "Preferences" && !draft) return <>
+    <div className="flex flex-wrap items-center gap-1">{tabs}</div>
+    <AssistantPreferences assistantId={assistantId} threadId={threadId} />
+  </>;
+  if (!memory) return <><div className="flex flex-wrap items-center gap-1">{tabs}</div><p>{error || "Loading memory…"}</p></>;
   const projectName = (id?: string | null) => !id ? "General" : projects.get(id) ?? "Missing project";
   const projectOptions = Array.from(projects, ([id, label]) => <option key={id} value={id}>{label}</option>);
   const alert = error && <p role="alert" className="text-sm text-destructive">{error}</p>;
@@ -210,10 +219,7 @@ function Notebook({ assistantId, threadId, busy, setBusy, openThread }: { assist
   }
   return <>
     <div className="flex flex-wrap items-center gap-1">
-      {sections.map(s => <Button key={s} disabled={busy} size="sm" aria-pressed={section === s} variant={section === s ? "secondary" : "ghost"}
-        onClick={() => { setSection(s); setConfirm(undefined); setQuery(""); setFilter(""); }}>
-        {s}{s === "Files" && " · " + memory.entries.filter(e => e.source).length}
-      </Button>)}
+      {tabs}
       <label className="ml-auto flex items-center gap-2 text-sm font-medium">
         <Checkbox checked={memory.automaticSaving} disabled={busy || pending || !!errors.length}
           onCheckedChange={value => void save({ action: "automaticSaving", enabled: value === true })} />

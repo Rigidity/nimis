@@ -3152,7 +3152,7 @@ export class Backend {
         throw new Error("Assistant settings changed. Cancel and request a new proposal.");
       }
       if (change.action === "add" && prefs.items.length >= MAX_PREFERENCES) {
-        throw new Error("Preferences are full. Cancel this proposal, remove a preference in Settings, then request a new proposal.");
+        throw new Error("Preferences are full. Cancel this proposal, remove a preference in Memory, then request a new proposal.");
       }
       const index = "index" in change ? change.index : undefined;
       const before = change.action === "instructions" ? this.getAssistantInstructions(home) ?? ASSISTANT_INSTRUCTIONS

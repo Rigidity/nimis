@@ -6,7 +6,7 @@ Other threads on the same desktop, including other assistants, can [read and sea
 
 ## Memory
 
-Open **Memory** in the assistant thread header. Use **Add note** for general context, or choose a project and optionally link a conversation. Search and filter all saved notes together. Older notes keep their links, dates and reasons. Edit global preferences in **Settings → Assistant**.
+Open **Memory** in the assistant thread header. Use **Add note** for general context, or choose a project and optionally link a conversation. Search and filter all saved notes together. Older notes keep their links, dates and reasons. Its **Preferences** section says [how you like the assistant to work](#preferences). **Settings → Assistant** opens Memory too.
 
 **Automatic saving** starts on for each home. With it on, edits to existing notes save as you type and manual session changes ask the outgoing assistant to update its notes. Turn it off to require **Save changes** and skip that outgoing request. The setting takes effect on the next turn and survives a restart. Nimis also asks the assistant to write notes only on explicit request. That instruction cannot restrict filesystem tools, cancel work already in progress or change provider retention.
 
@@ -24,9 +24,9 @@ Nimis keeps notes and overrides with the assistant home project in its local dat
 
 ## Preferences
 
-Use **Settings → Assistant → Personal preferences** to add, edit or delete up to 12 entries of 300 characters each. This global list lives in local SQLite. The assistant receives it as advisory context with its next message, including after restart or a handoff. Current instructions take priority. Preferences never authorize actions. Keep secrets, temporary grants and task notes out of this list.
+Use **Memory → Preferences** to add, edit or delete up to 12 entries of 300 characters each. Each assistant has its own list, kept in local SQLite apart from its notes: a full or unreadable Memory doesn’t affect it. The assistant receives it as advisory context with its next message, including after restart or a handoff. Current instructions take priority. Preferences never authorize actions. Keep secrets, temporary grants and task notes out of this list.
 
-Nimis leaves existing Markdown notes in place. The assistant is instructed to ignore old preferences there and retain task context and restrictions. Re-enter any preferences you want to keep in Settings. Deleting an entry changes future context but cannot erase earlier provider transcripts.
+Nimis leaves existing Markdown notes in place. The assistant is instructed to ignore old preferences there and retain task context and restrictions. Re-enter any you want to keep in **Preferences**. Deleting an entry changes future context but cannot erase earlier provider transcripts.
 
 ### Proposals
 
