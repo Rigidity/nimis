@@ -174,7 +174,7 @@ A **template** is a prompt to start a thread from, with the settings it should r
 
 On the new thread page, on desktop or phone, the page button beside the paperclip lists the ones for that project. Pick one to use it, or **Manage templates and roles** to add, edit or delete them. Changes to existing ones save as you type. The command palette starts a thread from a template too. Write `{{pr}}` in a template for something to fill in each time.
 
-They're for threads on this computer. Threads on [linked computers](linked-devices.md) use the ones saved there.
+Each computer has its own. To use or manage those of a [linked computer](linked-devices.md), open Nimis there.
 
 ## Clearing build output
 

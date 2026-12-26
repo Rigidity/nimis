@@ -2721,7 +2721,7 @@ export class Backend {
   updateTemplate(id: string, { plainNames: names, ...input }: Partial<TemplateInput>): PromptTemplate {
     const existing = this.store.getTemplate(id);
     if (!existing) throw new Error("That template no longer exists.");
-    if (input.kind !== undefined && input.kind !== existing.kind && (existing.kind === "role" || input.kind === "role")) {
+    if (input.kind !== undefined && input.kind !== existing.kind) {
       throw new Error("Create a separate worker role.");
     }
     const { plainNames: _, ...fields } = existing;

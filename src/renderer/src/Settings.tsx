@@ -1,7 +1,7 @@
 import { ROUTINE_UPDATES } from "@shared/attention";
 import { notificationOrigin } from "@shared/notificationOrigin";
 import { signsBuild } from "@shared/packageSeal";
-import { Bell, ChevronRight, FileText, Gauge, GitPullRequest, HardDrive, Palette, Mic, Plus, SlidersHorizontal, Smartphone, Sparkles, X } from "lucide-react";
+import { Bell, ChevronRight, Gauge, GitPullRequest, HardDrive, Palette, Mic, Plus, SlidersHorizontal, Smartphone, Sparkles, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
   CLEANUP_DELAYS,
@@ -55,7 +55,6 @@ import { StorageSettings } from "./Storage";
 import { DesktopSettings, type DesktopPoll } from "./Desktops";
 import { OptionSelect, withCurrent } from "./OptionSelect";
 import { QuestionSettings } from "./QuestionMode";
-import { useBackendState } from "./state";
 import { useNarrow } from "./narrow";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { RemoteAccessCard } from "./RemoteAccess";

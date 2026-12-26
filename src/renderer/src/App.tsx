@@ -316,7 +316,6 @@ export function App() {
   const openStorageSettings = useCallback(() => setView({ kind: "settings", section: "disk" }), []);
   useDiskWarning(openStorageSettings);
   useFailedUpdateNotice();
-  // Memoized, so the open thread's view only re-renders when they change.
 
   // The app's keyboard shortcuts (see shortcuts.ts), read through a ref so the listener stays put.
   const onShortcut = useRef<(e: KeyboardEvent) => void>(() => {});

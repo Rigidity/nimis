@@ -271,6 +271,10 @@ export function TemplatesDialog({ templates, projects, providers, syncTemplate, 
 const KEEP = "__keep";
 const ALL_PROJECTS = "__all";
 
+/** Where a template can be offered. Not in an assistant's home, where no thread starts from one. */
+export const offeredIn = (projects: Project[], label: (project: Project) => string) =>
+  [{ value: ALL_PROJECTS, label: "All projects" }, ...projects.filter((p) => !p.assistant).map((p) => ({ value: p.id, label: label(p) }))];
+
 /** Where an unsaved copy of a template is kept. */
 const copySlot = (of: PromptTemplate) => `copy:${of.id}`;
 
@@ -400,7 +404,7 @@ function TemplateEditor({ slot, id, initial, missing, projects, providers, onClo
               <Label className="text-xs text-muted-foreground">Offered in</Label>
               <OptionSelect<string>
                 label="Offered in"
-                options={[{ value: ALL_PROJECTS, label: "All projects" }, ...projects.map((p) => ({ value: p.id, label: scope(p) }))]}
+                options={offeredIn(projects, scope)}
                 value={draft.projectId ?? ALL_PROJECTS}
                 onChange={(v) => set("projectId", v === ALL_PROJECTS ? null : v)}
               />
