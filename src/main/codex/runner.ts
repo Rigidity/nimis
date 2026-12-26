@@ -27,13 +27,14 @@ const PLAN_UNAVAILABLE = "Codex couldn't confirm read-only Plan mode. Update Cod
 // The legacy read-only sandbox can run saved user and trusted project commands outside it.
 // A profile with a denied read keeps those commands sandboxed. Keep the sign-in file private
 // and use a fresh name so another config layer can't extend the profile with writes.
-// Codex rejects profiles without a default when it reloads a session's config, which fails every
-// turn once config.toml changes. The sandbox each session and turn asks for still wins over it.
+// Codex rejects profiles without a default sandbox when it reloads a session's config, which fails
+// every turn once config.toml changes. The sandbox each session and turn asks for wins over this one.
+// A default_permissions here would drop the user's own sandbox_workspace_write folders from Auto.
 function planConfig(name: string) {
   const auth = join(process.env.CODEX_HOME || join(homedir(), ".codex"), "auth.json");
   return {
     [`permissions.${name}`]: { filesystem: { ":root": "read", [auth]: "deny" }, network: { enabled: true } },
-    default_permissions: name,
+    sandbox_mode: "read-only",
   };
 }
 
