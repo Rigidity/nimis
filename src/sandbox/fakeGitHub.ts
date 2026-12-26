@@ -10,8 +10,7 @@ export interface FakeItem extends Omit<GitHubItem, "pr"> {
   head?: string;
   /** Who opened it; the gh user (FAKE_VIEWER) if left out. */
   author?: string;
-  /** When it was opened and last changed (ms since the epoch); when it was put, if left out. */
-  createdAt?: number;
+  /** When it last changed (ms since the epoch); when it was put, if left out. */
   updatedAt?: number;
   /** Whether this issue is assigned to the gh user. */
   assigned?: boolean;
@@ -59,7 +58,7 @@ export class FakeGitHub implements GitHub {
   readonly queries: GitHubQuery[] = [];
   /** Repositories (lowercase) it answers about as GitHub does about ones the gh user can't read. */
   readonly unreadable = new Set<string>();
-  /** The fake clock for when items are opened and changed; tests may set it. */
+  /** The fake clock for when items are changed; tests may set it. */
   now: () => number = Date.now;
   /** Set to make every query fail with it, as gh does offline or logged out. */
   failWith: Error | null = null;
@@ -195,7 +194,7 @@ export class FakeGitHub implements GitHub {
     const items = this.repos.get(repo.toLowerCase()) ?? new Map<number, FakeItem>();
     this.repos.set(repo.toLowerCase(), items);
     const now = this.now();
-    const stored = { createdAt: now, updatedAt: now, ...item };
+    const stored = { updatedAt: now, ...item };
     items.set(item.number, stored);
     return stored;
   }
@@ -247,7 +246,7 @@ function issueOf(repo: string, i: FakeItem): IssueSummary {
 }
 
 /** An item as GitHub reports it: a PR's status only while it's open. */
-function plain({ head: _, status, author: _a, createdAt: _c, updatedAt: _u, assigned: _s, body: _b, labels: _l, comments: _n, ...item }: FakeItem): GitHubItem {
+function plain({ head: _, status, author: _a, updatedAt: _u, assigned: _s, body: _b, labels: _l, comments: _n, ...item }: FakeItem): GitHubItem {
   if (item.kind !== "github-pr") return item;
   return { ...item, pr: item.state === "open" || item.state === "draft" ? structuredClone(status ?? NO_STATUS) : null };
 }

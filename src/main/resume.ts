@@ -2,6 +2,7 @@
 // and the session's transcript. Kept free of the backend's state so it can be unit tested.
 
 import type { LostTask, MessageAttachment, StoredEvent, TaskType } from "@shared/types";
+import { isGithubUpdate } from "@shared/watchUpdate";
 import { withAttachments } from "./attachments";
 
 /** Recover restrictions only. A resume note is never itself user consent. */
@@ -114,6 +115,26 @@ export function commandOf(events: StoredEvent[], toolUseId: string): string | un
     }
   }
   return undefined;
+}
+
+/**
+ * Whether what a quit cut off, its turn (`midTurn`) and its background `tasks`, was only about updates
+ * from GitHub, which older versions told the assistant of by themselves.
+ */
+export function onlyGithubUpdates(events: StoredEvent[], midTurn: boolean, tasks: { toolUseId?: string }[]): boolean {
+  // Whether the latest input was one, and the running turn is still on it rather than on a report of background work.
+  let input = false;
+  let turn = false;
+  const calls = new Set<string>();
+  for (const { event } of events) {
+    if (event.kind === "user") {
+      // The versions before Dec 23 didn't mark them.
+      input = turn = "fromUpdates" in event || (!event.fromUser && !!event.watchUpdates?.length && event.watchUpdates.every((u) => "github" in u && isGithubUpdate(u.github)));
+    } else if (event.kind === "user-answer") input = turn = false;
+    else if (event.kind === "turn-end" && !event.agent) turn = false;
+    else if (event.kind === "reply" && input) for (const block of event.blocks) if (block.type === "tool") calls.add(block.id);
+  }
+  return (turn || !midTurn) && tasks.every((t) => t.toolUseId !== undefined && calls.has(t.toolUseId));
 }
 
 /** A message sent to a session that no result has answered. */

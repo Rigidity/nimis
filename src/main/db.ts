@@ -3044,24 +3044,11 @@ export class Store {
     return Number(this.db.prepare("SELECT seq FROM events WHERE thread_id = ? AND json_extract(json,'$.kind') = 'user' ORDER BY seq DESC LIMIT 1").get(threadId)?.seq ?? 0);
   }
 
-  /**
-   * Whether only updates from GitHub, which older versions told the assistant of by themselves, led to
-   * the thread's latest input and to its background `tasks`: not once the user answered its question.
-   */
-  onGithubUpdates(threadId: string, tasks: { toolUseId?: string }[]): boolean {
-    const input = this.db.prepare(`SELECT seq, json_extract(json, '$.fromUpdates') AS updates FROM events WHERE thread_id = ?
-      AND json_extract(json, '$.kind') IN ('user', 'user-answer')${this.notUndone(threadId)} ORDER BY seq DESC LIMIT 1`).get(threadId);
-    if (!input?.updates) return false;
-    const since = this.db.prepare(`SELECT 1 FROM events e, json_each(e.json, '$.blocks') b WHERE thread_id = ? AND seq > ?
-      AND json_extract(e.json, '$.kind') = 'reply' AND b.value ->> '$.id' = ?`);
-    return tasks.every(({ toolUseId }) => toolUseId && since.get(threadId, input.seq!, toolUseId));
-  }
-
   /** Adds updates from GitHub that were still queued to what the user is told is gone (see removed.ts). */
   undeliveredGithubUpdates(lines: string[]): void {
     const key = REMOVED_KEY + "github-updates";
     const told = this.getValue<Extract<RemovedFeature, { feature: "github-updates" }>>(key) ?? { feature: "github-updates", projects: [], waiting: [] };
-    this.setSetting(key, { ...told, waiting: [...told.waiting, ...lines] });
+    this.setSetting(key, { ...told, waiting: [...lines, ...told.waiting] });
   }
 
   /** How many messages the user has sent in a thread. */

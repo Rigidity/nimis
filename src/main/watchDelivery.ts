@@ -158,10 +158,10 @@ export class WatchDelivery {
       note.reports ??= watchNoteLines(item.text)?.map(line => legacyReport(line.slice(2), note.sequences));
       if (!note.reports) continue;
       // An older version's updates from GitHub, which Nimis no longer sends.
-      const omit = note.reports.flatMap((row, index) => !row.update && !row.checks && isGithubUpdate(row.line) ? [index] : []);
+      const omit = note.reports.flatMap((row, index) => !row.update && !row.checks && !note.omit?.includes(index) && isGithubUpdate(row.line) ? [index] : []);
       if (omit.length) {
         this.store.undeliveredGithubUpdates(omit.map((index) => note.reports![index]!.line));
-        note.omit = [...new Set([...(note.omit ?? []), ...omit])];
+        note.omit = [...(note.omit ?? []), ...omit];
       }
       this.queuedWatches.set(id, note);
     }

@@ -180,7 +180,7 @@ describe("the backend service", () => {
     expect(t.notifications.size).toBe(0);
   });
 
-  it("shows the assistant's written headline, and keeps it through a turn that quiet hours hold", async () => {
+  it("shows the assistant's written headline", async () => {
     let backend!: Backend;
     const t = start((b) => { backend = b; });
     t.service.windowState({ open: true, focused: false });

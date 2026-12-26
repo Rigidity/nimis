@@ -1087,7 +1087,7 @@ const seed = handoffSeed(percent, recent, earlier);
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-this.deliverMessage(worker, `${NIMIS_NOTE} Private change request for ${item.pr} at ${response.target.head}. Confidential feedback (quoted): ${JSON.stringify(text)}`, { note: true, ownNews: true, unsnooze: false });
+this.deliverMessage(worker, `${NIMIS_NOTE} Private change request for ${item.pr} at ${response.target.head}. Confidential feedback (quoted): ${JSON.stringify(text)}`, { note: true, unsnooze: false });
 ~~~~
 
 ### Message origin

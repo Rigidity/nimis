@@ -5,7 +5,7 @@ const HOUR = 3_600_000;
 /** Made-up issues for the fake octo/demo, numbered between the PRs and issues the fake agent's triggers name. */
 export function demoIssues(now: number): FakeItem[] {
   const issue = (number: number, title: string, hoursAgo: number, more: Partial<FakeItem> = {}): FakeItem =>
-    ({ kind: "github-issue", number, title, state: "open", author: "alice", createdAt: now - hoursAgo * HOUR, updatedAt: now - hoursAgo * HOUR, ...more });
+    ({ kind: "github-issue", number, title, state: "open", author: "alice", updatedAt: now - hoursAgo * HOUR, ...more });
   return [
     issue(3, "Add a usage section to the README", 2, {
       labels: ["documentation", "good first issue"],

@@ -454,3 +454,36 @@ it("keeps a conflict beside two requests with the one still waiting", async () =
   expect(t.store.getValue("desktopAttention")).toMatchObject({ [id]: { eventId: "approval:" + second!.id } });
   await t.backend.shutdown();
 });
+
+it("reminds the user when a snooze ends though the conflict they put off has cleared", async () => {
+  const t = await makeProject();
+  const { id } = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "hello" });
+  await waitFor(() => !!t.thread(id)?.attentionAt, "result");
+  t.backend.markThreadSeen(id);
+  const conflict = (conflicts: boolean) => t.store.saveLink({ id: "pr", threadId: id, kind: "github-pr", ref: "octo/app#1", url: null, source: "user", dismissed: false,
+    createdAt: 1, updatedAt: 1, state: "open", title: "A PR", role: "implementing", pr: { head: "a", conflicts } } as never);
+  const alerts = () => t.events.flatMap(e => e.type === "thread-attention" ? [e.reason] : []);
+  conflict(true);
+  t.backend["conflicts"].callOverForConflict(id);
+  t.backend.snoozeThread(id, 60);
+  conflict(false);
+  t.store.updateThread(id, { snoozedUntil: Date.now() - 1 });
+  t.backend.wakeSnoozed();
+  expect(alerts()).toEqual(["finished", "pr-conflict", "snooze-ended"]);
+  await t.backend.shutdown();
+});
+
+it("keeps an unread result due beside a conflict", async () => {
+  const t = await makeProject();
+  const { id, assistantId } = await t.backend.createAssistant({});
+  t.backend.sendUserMessage(id, "hello");
+  await waitFor(() => !!t.thread(id)?.attentionAt, "result");
+  await t.backend.updateSettings({ routineUpdates: { [assistantId!]: "highlight" } });
+  const { attention } = t.backend;
+  attention.route(id, "pr-conflict");
+  expect(attention.hasUnreadResult(t.thread(id)!)).toBe(false);
+  attention.clear(id);
+  attention.route(id, "pr-conflict", true, true);
+  expect(attention.hasUnreadResult(t.thread(id)!)).toBe(true);
+  await t.backend.shutdown();
+});

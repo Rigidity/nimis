@@ -229,7 +229,7 @@ import { type CpuTimes, MachineMonitor, type MemorySystem, realCpuTimes, realMem
 import { ResumePace, stoppedAgain } from "./resumePace";
 import { hasSavedJobs, IdleSessions } from "./idleSessions";
 import { DevServerWatch, lsofPorts, type PortLister } from "./devServers";
-import { commandOf, coveredInputs, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type ResumePlan, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
+import { commandOf, coveredInputs, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, onlyGithubUpdates, planResume, RESUME_NUDGE, type Transcript, type ResumePlan, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { type SlotAnswer, SlotQueue, SLOTS_RESUME_NOTE } from "./slots";
 import { SlotRuns } from "./slotRuns";
 import { applyPlanUsage, type Calibration, calibrate, claudeReadAgainst, estimateShares, turnCost, withoutReadings } from "./usage";
@@ -941,7 +941,7 @@ export class Backend {
   desktopReport(id: string, text: string) {
     try {
       this.desktopCaller(id, true);
-      this.deliverMessage(id, NIMIS_NOTE + " " + text, { unsnooze: false, note: true, ownNews: true });
+      this.deliverMessage(id, NIMIS_NOTE + " " + text, { unsnooze: false, note: true });
       return true;
     } catch {
       return false;
@@ -1476,13 +1476,14 @@ export class Backend {
         this.cutOff(t.id, UNCLEARED_NOTE);
         continue;
       }
-      if (t.settledAt === null && (isBusy(t.status) || tasks.length) && store.onGithubUpdates(t.id, tasks)) {
-        this.cutOff(t.id, `${isBusy(t.status) ? QUIT_MID_TURN : QUIT_WITH_TASKS} It was on an update from GitHub, which Nimis no longer sends, so it wasn't resumed. Send a message to carry on.`);
-        continue;
-      }
       // Shown as working while it waited to be resumed for lost tasks when nimis quit or crashed: no turn was cut off.
       const waitedOnTasks = lost[t.id]?.turnEnded === true && t.status === "running";
-      if (isBusy(t.status) && !waitedOnTasks) {
+      const midTurn = isBusy(t.status) && !waitedOnTasks;
+      if (t.settledAt === null && (midTurn || tasks.length) && onlyGithubUpdates(store.listEvents(t.id), midTurn, tasks)) {
+        this.cutOff(t.id, `${midTurn ? QUIT_MID_TURN : QUIT_WITH_TASKS} It was on an update from GitHub, which Nimis no longer sends, so it wasn't resumed. Send a message to carry on.`);
+        continue;
+      }
+      if (midTurn) {
         // Settled as nimis quit, before its session had stopped: it's done, so it isn't resumed.
         if (t.settledAt !== null) this.cutOff(t.id, QUIT_MID_TURN);
         else if (pauses?.stopping.includes(t.id)) this.cutOff(t.id, QUEUE_PAUSED.stopped);
@@ -4118,7 +4119,7 @@ export class Backend {
       return this.handOver(threadId, hasSession);
     }
     this.checkUsageStop(thread.provider);
-    const noteUuid = this.sendNow(threadId, handoffOutNote(target.provider !== thread.provider ? agentName(target.provider) : null), [], { fromThread: threadId });
+    const noteUuid = this.sendNow(threadId, handoffOutNote(target.provider !== thread.provider ? agentName(target.provider) : null), []);
     this.handoffs.set(threadId, { ...target, instructions, presetVersion, noteUuid, verify });
     // An agent's proposed change isn't in the user's settings to go back to.
     this.recordNewSession(threadId, !verify && (instructions !== undefined || target.provider !== thread.provider || target.model !== thread.model));
@@ -4220,7 +4221,7 @@ export class Backend {
         const current = this.mustThread(threadId);
         this.checkCanSend(current);
         this.checkUsageStop(current.provider);
-        this.sendNow(threadId, handoffInNote(watching, false, this.checkWatches.list(threadId).map((w) => w.checks)), [], { welcome: true, fromThread: threadId });
+        this.sendNow(threadId, handoffInNote(watching, false, this.checkWatches.list(threadId).map((w) => w.checks)), [], { welcome: true });
       } catch (err) {
         this.appendEvent(threadId, { kind: "error", text: `The new session wasn't told to read its notes: ${errorMessage(err)} Tell it to when you next write to it.` });
       }
@@ -5164,7 +5165,7 @@ export class Backend {
     this.withdrawFollowUp(owner.id, item.pr, []);
     this.desktops.supersedePending(worker);
     // @prompt Private change request
-    this.deliverMessage(worker, `${NIMIS_NOTE} Private change request for ${item.pr} at ${response.target.head}. Confidential feedback (quoted): ${JSON.stringify(text)}`, { note: true, ownNews: true, unsnooze: false });
+    this.deliverMessage(worker, `${NIMIS_NOTE} Private change request for ${item.pr} at ${response.target.head}. Confidential feedback (quoted): ${JSON.stringify(text)}`, { note: true, unsnooze: false });
     // @endprompt
     this.store.setSetting("decisionFeedback:" + item.id, JSON.stringify([prIdentity(pr), head, updatedAt]));
     this.emit({ type: "assignments-changed" });
@@ -5215,10 +5216,10 @@ export class Backend {
   /**
    * See sendMessage. `unsnooze` brings a snoozed thread back. `fromUser` marks a message the user typed
    * or spoke into Nimis themselves.
-   * `note` is one from Nimis itself, about what the thread was last doing unless it's `ownNews`. Returns the uuid the message is (or, from the queue, will be)
+   * `note` is one from Nimis itself. Returns the uuid the message is (or, from the queue, will be)
    * sent as, or null for an empty one.
    */
-  private deliverMessage(threadId: string, text: string, how: { targetPr?: string; enqueue?: boolean; delegated?: boolean; source?: string; correction?: boolean; fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; steer?: boolean; direct?: boolean; fromUser?: boolean; plainNames?: number[]; watch?: WatchItem[]; note?: boolean; ownNews?: boolean; scheduled?: ScheduledInput }): string | null {
+  private deliverMessage(threadId: string, text: string, how: { targetPr?: string; enqueue?: boolean; delegated?: boolean; source?: string; correction?: boolean; fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; steer?: boolean; direct?: boolean; fromUser?: boolean; plainNames?: number[]; watch?: WatchItem[]; note?: boolean; scheduled?: ScheduledInput }): string | null {
     const { fromThread, uploads } = how;
     const delegatedBy = how.delegated ? fromThread : undefined;
     if (this.isLocalOnly(threadId)) throw new Error("Thread unavailable.");
@@ -5309,7 +5310,7 @@ export class Backend {
    * Records a new message and sends it to the session, or holds it for recovery.
    */
   private sendNow(threadId: string, text: string, attachments: MessageAttachment[],
-    { fromThread, delegatedBy, source, welcome, fromUser, plainNames, note, ownNews, watch, scheduled, steer = false, overrideUsageStop }: { overrideUsageStop?: boolean; ownNews?: boolean; fromThread?: string; delegatedBy?: string; source?: string; watch?: WatchItem[]; steer?: boolean; welcome?: boolean; fromUser?: boolean; plainNames?: number[]; note?: boolean; scheduled?: ScheduledInput } = {}): string {
+    { delegatedBy, source, welcome, fromUser, plainNames, note, watch, scheduled, steer = false, overrideUsageStop }: { overrideUsageStop?: boolean; delegatedBy?: string; source?: string; watch?: WatchItem[]; steer?: boolean; welcome?: boolean; fromUser?: boolean; plainNames?: number[]; note?: boolean; scheduled?: ScheduledInput } = {}): string {
     const uuid = randomUUID();
     if (fromUser && givesWork(text)) this.conflicts.resumeStopped(threadId, Date.now());
     this.appendEvent(threadId, { kind: "user", text, uuid, ...(delegatedBy && { delegatedBy }), ...watchFields(watch), ...(welcome && { welcome }), ...(fromUser && { fromUser }), ...(plainNames && { plainNames }), ...(scheduled && { scheduled }), ...((note || watch || welcome) && { fromNimis: true as const }), ...withAttachments(attachments) });
@@ -6865,7 +6866,7 @@ export class Backend {
     const inTurn = this.inTurn(threadId);
     // Steered into a turn that's stopping, it would start another.
     const stopped = this.interrupted.has(threadId) || (!inTurn && this.lastTurnStopped.has(threadId));
-    this.sendNimisNote(threadId, memoryNote(notice), "its command's memory", true, { steer: inTurn && !stopped, enqueue: stopped });
+    this.sendNimisNote(threadId, memoryNote(notice), "its command's memory", { steer: inTurn && !stopped, enqueue: stopped });
   }
 
   /**
@@ -9386,9 +9387,9 @@ export class Backend {
   }
 
   /** Sends a thread a message from nimis itself, as the user would (it isn't unsnoozed). Logs why it couldn't, if it couldn't. */
-  private sendNimisNote(threadId: string, text: string, about = "its PR", ownNews = false, how: { steer?: boolean; enqueue?: boolean } = {}): void {
+  private sendNimisNote(threadId: string, text: string, about = "its PR", how: { steer?: boolean; enqueue?: boolean } = {}): void {
     try {
-      this.deliverMessage(threadId, text, { unsnooze: false, note: true, ownNews, ...how });
+      this.deliverMessage(threadId, text, { unsnooze: false, note: true, ...how });
     } catch (err) {
       console.warn(`[nimis] Couldn't tell thread ${threadId} about ${about}: ${errorMessage(err)}`);
     }
@@ -9430,7 +9431,7 @@ export class Backend {
       note: (id, text, keep) => {
         const thread = this.store.getThread(id);
         if (!thread || thread.settledAt !== null) return;
-        if (!keep || !this.stopped(thread.provider)) return this.sendNimisNote(id, text, "a dashboard item", true);
+        if (!keep || !this.stopped(thread.provider)) return this.sendNimisNote(id, text, "a dashboard item");
         this.queueFirst({ id: randomUUID(), threadId: id, text, attachments: [], createdAt: Date.now(), origin: { fromNimis: true } });
         this.pauseQueue(id, usagePaused(thread.provider));
       },

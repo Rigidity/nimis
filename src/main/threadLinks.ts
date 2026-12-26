@@ -296,7 +296,7 @@ export class ThreadLinks {
   }
 
   /** A project folder's GitHub repository: the last answer, else the lookup in flight or a new one. */
-  githubRepoOf(path: string): string | null | Promise<string | null> {
+  private githubRepoOf(path: string): string | null | Promise<string | null> {
     const cached = this.githubRepos.get(path);
     if (cached) return cached.repo;
     return this.githubRepoLookups.get(path) ?? this.lookUpGitHubRepo(path);

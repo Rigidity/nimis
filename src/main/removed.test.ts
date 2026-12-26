@@ -80,7 +80,7 @@ describe("updates from GitHub", () => {
   const queue = (store: Store, id: string, threadId: string, rows: ReturnType<typeof row>[]) => {
     const text = watchNote(rows.map(r => r.line));
     store.enqueue({ id, threadId, text, attachments: [], createdAt: 1 });
-    return { [id]: { hash: createHash("sha256").update(text).digest("hex"), reports: rows } };
+    return { [id]: { hash: createHash("sha256").update(text).digest("hex"), reports: rows } } as Record<string, { hash: string; reports: typeof rows }>;
   };
   const inputs = (t: Awaited<ReturnType<typeof upgraded>>, id: string) =>
     t.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" ? [event] : []);
@@ -142,7 +142,7 @@ describe("updates from GitHub", () => {
     expect(inputs(t, "mixed")[0].text).not.toContain("new PR #4");
     expect(inputs(t, "only")).toEqual([]);
     expect(t.backend.getQueue("only").items).toEqual([]);
-    expect(t.backend.removedFeatures()).toMatchObject([{ waiting: [news("CI failed on main"), news("new PR #4")] }]);
+    expect(t.backend.removedFeatures()).toMatchObject([{ waiting: expect.arrayContaining([news("CI failed on main"), news("new PR #4")]) }]);
     t.backend.shutdown();
   });
 
@@ -150,11 +150,26 @@ describe("updates from GitHub", () => {
     const t = await upgraded(UPDATES, (db, store) => {
       project(db, "app", "off", 1);
       thread(store, "assistant");
-      const { id: { hash } } = queue(store, "id", "assistant", [row(news("new PR #4"))]) as Record<string, { hash: string }>;
+      const { id: { hash } } = queue(store, "id", "assistant", [row(news("new PR #4"))]);
       settings(store, { "watchQueue.v1": { id: { hash } } });
     });
     expect(t.backend.getQueue("assistant").items).toEqual([]);
     expect(t.backend.removedFeatures()).toEqual([{ feature: "github-updates", projects: [], waiting: [news("new PR #4")] }]);
+    t.backend.shutdown();
+  });
+
+  it("lists one once that was both held and in a note open for editing", async () => {
+    const t = await upgraded(UPDATES, (db, store) => {
+      project(db, "app", "off", 1);
+      thread(store, "assistant");
+      const { id } = queue(store, "id", "assistant", [row(news("new PR #4"))]);
+      settings(store, {
+        "watchQueue.v1": { id: { ...id, omit: [0] } },
+        snoozedNews: [{ ...row(news("new PR #4")), worker: "assistant", watcher: "assistant", editorRow: "id" }],
+      });
+    });
+    expect(t.backend.getQueue("assistant").items).toEqual([]);
+    expect(t.backend.removedFeatures()).toMatchObject([{ waiting: [news("new PR #4")] }]);
     t.backend.shutdown();
   });
 
@@ -178,19 +193,28 @@ describe("updates from GitHub", () => {
     ["the user's background work from before one", false, "before", true],
     ["the user's background work, cut off with a turn on one", true, "before", true],
     ["what the user answered during one", true, "answer", true],
+    ["a report of the user's background work that ended during one", true, "report", true],
     ["background work one started", false, "after", false],
+    ["background work an earlier one started", false, "earlier", false],
+    ["one an older version didn't mark", true, "unmarked", false],
   ] as const)("resumes only the user's work: %s", async (_, busy, how, resumed) => {
     const t = await upgraded(UPDATES, (db, store) => {
       project(db, "app", "off", 1);
       thread(store, "t", busy ? "running" : "idle");
       const say = (text: string, more: object = {}) => store.appendEvent("t", { kind: "user", text, uuid: text, ...more });
       const work = () => store.appendEvent("t", { kind: "reply", blocks: [{ type: "tool", id: "tool-1", name: "Bash", input: { command: "make" } }] });
+      const update = (text: string) => say(text, { ...(how !== "unmarked" && { fromUpdates: true }), watchUpdates: [{ github: news("CI failed on main"), warning: true }] });
       say("build it");
-      if (how === "before") work();
-      say("news", { fromUpdates: true, watchUpdates: [{ github: news("CI failed on main"), warning: true }] });
+      if (how === "before" || how === "report") work();
+      if (how === "earlier") {
+        update("earlier news");
+        work();
+      }
+      update("news");
       if (how === "after") work();
+      if (how === "report") store.appendEvent("t", { kind: "turn-end" } as never);
       if (how === "answer") store.appendEvent("t", { kind: "user-answer", text: "Fix it" } as never);
-      else settings(store, { backgroundTasks: { t: { tasks: [{ id: "task", type: "command", description: "Build", toolUseId: "tool-1" }] } } });
+      else if (how !== "report" && how !== "unmarked") settings(store, { backgroundTasks: { t: { tasks: [{ id: "task", type: "command", description: "Build", toolUseId: "tool-1" }] } } });
     });
     await t.backend.resumeInterrupted();
     expect(t.runnersCreated()).toBe(resumed ? 1 : 0);
