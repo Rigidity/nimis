@@ -30,24 +30,11 @@ Building needs `file` and `desktop-file-utils`, which Mint also includes. Keep N
 
 **Coming from a checkout** — Quit the running Nimis, install, then open Nimis from the menu. Both use the same settings and threads in `~/.config/nimis`, so nothing is copied or lost. Install from the branch you were running or a newer one: older code may not work with a newer database. Once Nimis is installed, Settings, `relaunch_nimis` and `pnpm run relaunch` all update the installed app, including from a checkout.
 
+**Coming from a version that used npm** — It can't update itself. [Upgrade it from a checkout once](upgrade-from-npm.md).
+
 **Updates** — As [on a Mac](install-macos.md), Nimis builds the branch from the Git remote it was installed from, on this computer. It checks a copy of the finished package against the checksum you approved, quits, checks it again and swaps it in. If the new version doesn't start, the previous one comes back. If an update is cut off, by a power cut say, the next start from the menu goes back to the version before it. Database changes persist either way. `~/.nimis/app/launch.log` has the details. Unlike a Mac, Linux has no signing identity for the app, so the checksum shows that the package is the one you approved, not who built it. Only build trusted code.
 
 **Uninstall** — Quit Nimis and delete `~/.local/opt/nimis` and `~/.local/share/applications/nimis.desktop`. Settings and threads stay in `~/.config/nimis`. Remove the sandbox profile with `sudo apparmor_parser -R /etc/apparmor.d/nimis-electron && sudo rm /etc/apparmor.d/nimis-electron` unless you still run Nimis from a checkout. `~/.cache/nimis-packaging` holds the downloaded AppImage tools.
-
-## Upgrade a version that used npm
-
-Versions from before Nimis moved to pnpm update themselves with `npm ci`. Updating one to `main` from Settings or a thread now fails with an npm error about a missing `package-lock.json`. Nothing changes and Nimis keeps running. Upgrade it once from a new checkout of the repository it was installed from, which needs [pnpm 12](#prerequisites):
-
-```sh
-git clone https://github.com/Rigidity/nimis.git nimis-upgrade
-cd nimis-upgrade
-pnpm install --frozen-lockfile
-pnpm run relaunch main
-```
-
-Leave Nimis open or quit it first. The last command builds `main` and asks you to confirm, unless **Automatic relaunches** is **Approve**. It then quits Nimis, which stops every session, replaces the app and opens it again. Your settings, threads and sandbox profile stay. A Nimis that runs from a slot, not installed, upgrades the same way. From then on Settings and threads update it as before, and you can delete the checkout.
-
-**Going back** — To return to a version from before pnpm, run `pnpm run relaunch <branch>` in that checkout with a branch that has it, or its full commit ID, or enter the branch in Settings. It's built with npm, which comes with Node. Database changes stay, so an older version may not work with your threads. If the command warns about that, it stops unless you add `--force`. To come forward again, repeat the upgrade.
 
 ## Electron's sandbox in a checkout
 

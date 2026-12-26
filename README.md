@@ -43,6 +43,8 @@ pnpm run dev
 
 On Linux, follow [Nimis on Linux](docs/linux.md) to install it as an app or run it from a checkout.
 
+If your Nimis is from before it moved to pnpm, it can't update itself. [Upgrade it once by hand](docs/upgrade-from-npm.md).
+
 ### Your first thread
 
 1. Choose **Add project** and pick a local Git repository.

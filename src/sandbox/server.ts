@@ -50,15 +50,13 @@ import { FakeReadAloud } from "./fakeReadAloud";
 import { KokoroReadAloud } from "../main/readAloud";
 import { WhisperCppSpeech } from "../main/speech";
 import { stopWhenIdle } from "./idle";
+import { scriptArgs } from "../main/scriptArgs";
 import { listenOnFreePort, lockFolder, portFree } from "./instance";
 
 const root = resolve(import.meta.dirname, "../..");
 const DEFAULT_PORT = 4791;
-// pnpm passes on the `--` npm used to need before arguments, after the script's own `--fake`, say. It
-// would end the options here.
-const argv = process.argv.slice(2).filter((arg) => arg !== "--");
 const { values: args } = parseArgs({
-  args: argv,
+  args: scriptArgs(),
   options: {
     fake: { type: "boolean", default: process.env.NIMIS_FAKE_AGENT === "1" },
     "fake-github": { type: "boolean", default: false },

@@ -4,6 +4,10 @@ Commands, layout and tooling for working on Nimis itself.
 
 In a checkout whose packages npm installed, delete `node_modules` before the first `pnpm install`. pnpm leaves some of npm's packages in place.
 
+Put arguments straight after a command, as in `pnpm test src/main/db.test.ts`. Unlike npm, pnpm passes a `--` before them on to the script.
+
+pnpm refuses a package published in the last day, in CI and when Nimis updates itself too. `pnpm add <package>@<version>` lists one you ask for exactly in `pnpm-workspace.yaml`, so commit that file with `pnpm-lock.yaml`.
+
 | Command | What it does |
 | --- | --- |
 | `pnpm run sandbox:fake` | Serve the UI at the printed URL with a scripted agent that uses no tokens. |

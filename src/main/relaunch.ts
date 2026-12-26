@@ -108,7 +108,7 @@ const SESSION_VALUES: Record<string, string> = { GIT_EDITOR: "true", COREPACK_EN
 
 /**
  * The environment for anything nimis starts to build or launch itself: without what Electron and
- * npm set for this process, which would make a child run as plain Node, load a dev server's URL,
+ * npm or pnpm set for this process, which would make a child run as plain Node, load a dev server's URL,
  * or pick up the npm script this process was started by. Nor what a session set for `pnpm run relaunch`,
  * which every thread of the new nimis would take as its own.
  */
@@ -117,7 +117,7 @@ export function cleanEnv(): NodeJS.ProcessEnv {
   const inSession = !!(env.CLAUDECODE || env.CODEX_CI || env.CODEX_THREAD_ID);
   for (const key of Object.keys(env)) {
     if (inSession && key in SESSION_VALUES && env[key] === SESSION_VALUES[key]) delete env[key];
-    if (key.startsWith("ELECTRON_") || key.startsWith("npm_") || key.startsWith("NIMIS_LAUNCH_") || SESSION_ENV.test(key)) delete env[key];
+    if (key.startsWith("ELECTRON_") || /^(npm_|pnpm_config_|PNPM_SCRIPT_)/.test(key) || key.startsWith("NIMIS_LAUNCH_") || SESSION_ENV.test(key)) delete env[key];
   }
   return env;
 }
@@ -384,7 +384,9 @@ async function buildUnlocked(o: BuildOptions): Promise<BuiltApp> {
   const usesPnpm = existsSync(join(dir, "pnpm-lock.yaml")) || !existsSync(join(dir, "package-lock.json"));
   const pm = usesPnpm ? await pnpmCommand(dir, run) : "npm";
   const lockfile = join(dir, usesPnpm ? "pnpm-lock.yaml" : "package-lock.json");
-  const hash = existsSync(lockfile) ? createHash("sha256").update(readFileSync(lockfile)).digest("hex") : "";
+  // pnpm's settings also decide what's installed, and how.
+  const inputs = [lockfile, join(dir, "pnpm-workspace.yaml")].filter((file) => existsSync(file));
+  const hash = inputs.length ? createHash("sha256").update(inputs.map((file) => readFileSync(file, "utf8")).join("\0")).digest("hex") : "";
   const modules = join(dir, "node_modules");
   const installed = join(modules, ".nimis-lockfile-hash");
   if (!existsSync(installed) || readFileSync(installed, "utf8") !== hash) {

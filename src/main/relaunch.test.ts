@@ -207,6 +207,11 @@ esac
     const changed: string[] = [];
     await buildBranch(options(root, source, {}, changed));
     expect(changed).toEqual([PNPM_INSTALL, "pnpm run build"]);
+
+    commit(source, "pnpm-workspace.yaml", "nodeLinker: hoisted\n", "Change pnpm's settings");
+    const settings: string[] = [];
+    await buildBranch(options(root, source, {}, settings));
+    expect(settings).toEqual([PNPM_INSTALL, "pnpm run build"]);
   });
 
   it("installs again after an install that failed", async () => {
@@ -386,15 +391,20 @@ describe("running commands", () => {
   it("runs without Electron's variables", async () => {
     process.env.ELECTRON_RUN_AS_NODE = "1";
     process.env.npm_lifecycle_event = "start";
+    vi.stubEnv("pnpm_config_verify_deps_before_run", "false");
+    vi.stubEnv("PNPM_SCRIPT_SRC_DIR", "/checkout");
+    vi.stubEnv("PNPM_HOME", "/pnpm");
     const lines: string[] = [];
     try {
       await loginShell('echo "[$ELECTRON_RUN_AS_NODE][$npm_lifecycle_event]"', tempDir(), (l) => lines.push(l));
       const env = cleanEnv();
       expect(env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+      expect([env.pnpm_config_verify_deps_before_run, env.PNPM_SCRIPT_SRC_DIR, env.PNPM_HOME]).toEqual([undefined, undefined, "/pnpm"]);
       expect(env.PATH).toBe(process.env.PATH);
     } finally {
       delete process.env.ELECTRON_RUN_AS_NODE;
       delete process.env.npm_lifecycle_event;
+      vi.unstubAllEnvs();
     }
     expect(lines).toEqual(["[][]"]);
   });
