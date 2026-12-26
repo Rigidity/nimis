@@ -21,10 +21,10 @@ async function setup() {
     createStartUpPageContainer: () => 0,
     onEvenHubEvent(fn: typeof event) { event = fn; },
     onDeviceStatusChanged(fn: typeof status) { status = fn; },
-    textContainerUpgrade: vi.fn(async () => true),
+    textContainerUpgrade: vi.fn(async (_value: { content: string }) => true),
     audioControl,
   };
-  await connect(bridge as never, ask, text => { screen = text; }, { setInterval, addEventListener() {} } as never);
+  const close = await connect(bridge as never, ask, text => { screen = text; }, { setInterval, addEventListener() {} } as never);
   const settle = () => vi.advanceTimersByTimeAsync(0);
   const tap = async () => {
     await vi.advanceTimersByTimeAsync(400);
@@ -44,7 +44,7 @@ async function setup() {
     expect(screen).toMatch(/^Listening/);
     expect(ask).not.toHaveBeenCalled();
   };
-  return { ask, tap, speak, listen, settle, audioControl, screen: () => screen, status, event, finish: (r: Result) => finish(r) };
+  return { ask, tap, speak, listen, settle, audioControl, close: close!, display: bridge.textContainerUpgrade, screen: () => screen, status, event, finish: (r: Result) => finish(r) };
 }
 
 afterEach(() => vi.useRealTimers());
@@ -116,4 +116,59 @@ it("stops a late open, reconnects off, and refuses phone audio or stale frames",
   await vi.advanceTimersByTimeAsync(6100);
   expect(g.screen()).toMatch(/^Off/);
   expect(g.ask).not.toHaveBeenCalled();
+});
+
+it("keeps speech begun under Asking stop-only until the glasses acknowledge the reply", async () => {
+  const g = await setup();
+  await g.listen();
+  await g.speak(2600);
+  let deliver!: (ok: boolean) => void;
+  g.display.mockReturnValueOnce(new Promise(done => { deliver = done; }));
+  g.finish({ reply: "Unfinished. " + "Long partial reply ".repeat(20) });
+  await g.settle();
+  const content = g.display.mock.calls.at(-1)![0].content;
+  expect(content).toMatch(/^Listening.*\nUnfinished\..*\.\.\.$/);
+  const bytes = tone(2300);
+  const feed = (audioPcm: Uint8Array) => g.event({ audioEvent: { source: "glasses", audioPcm } });
+  feed(bytes.subarray(0, 18000));
+  deliver(true);
+  await g.settle();
+  feed(bytes.subarray(18000));
+  expect(g.ask.mock.calls[1][1]).toBe(true);
+});
+
+it("refuses noisy teaching and waits for the second instruction to reach the glasses", async () => {
+  const g = await setup();
+  await g.tap();
+  const feed = (bytes: Uint8Array) => g.event({ audioEvent: { source: "glasses", audioPcm: bytes } });
+  feed(pcm16(new Float32Array(51_200).fill(0.1)));
+  await g.settle();
+  expect(g.screen()).toContain("Pause music");
+  let acknowledge!: (ok: boolean) => void;
+  g.display.mockReturnValueOnce(new Promise(done => { acknowledge = done; }));
+  await g.speak(500);
+  await g.speak(1500);
+  expect(g.screen()).toContain("Teach 2/2");
+  acknowledge(true);
+  await g.settle();
+  await g.speak(1500);
+  expect(g.screen()).toContain('Say "Hey Nimis"');
+  expect(g.ask).not.toHaveBeenCalled();
+});
+
+it("ignores unknown system events, deduplicates taps, and bounds a stuck shutdown on Forget", async () => {
+  const g = await setup();
+  g.event({ sysEvent: {}, jsonData: { eventType: 99 } });
+  expect(g.audioControl).not.toHaveBeenCalled();
+  g.event({ textEvent: { containerID: 1, eventType: 0 } });
+  g.event({ sysEvent: { eventType: 0 } });
+  await g.settle();
+  expect(g.audioControl).toHaveBeenCalledTimes(1);
+  g.audioControl.mockReturnValueOnce(new Promise(() => {}));
+  const closing = g.close();
+  await vi.advanceTimersByTimeAsync(5100);
+  expect(await closing).toBe(false);
+  expect(g.screen()).toContain("Exit plugin");
+  await g.tap();
+  expect(g.audioControl).toHaveBeenCalledTimes(2);
 });

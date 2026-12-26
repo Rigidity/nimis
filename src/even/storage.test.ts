@@ -19,6 +19,10 @@ it("remembers a connection only for the packaged computer, restores both phrases
   expect(saved?.wake).toHaveLength(42);
   expect(saved?.wake[0][0]).toBeCloseTo(0.35);
   expect(saved?.stop[0][0]).toBeCloseTo(-0.2);
+  expect(await forget(host, true)).toBe(true);
+  expect(await savedKey(host, origin)).toBe(key);
+  expect(await loadPatterns(host)).toBeUndefined();
+  await savePatterns(host, { wake, stop });
   expect(await forget(host)).toBe(true);
   expect(await savedKey(host, origin)).toBe("");
   expect(await loadPatterns(host)).toBeUndefined();

@@ -37,7 +37,8 @@ export async function loadPatterns(host: Storage): Promise<Templates | undefined
   return { wake: decode(wake), stop: decode(stop) };
 }
 
-export async function forget(host: Storage) {
-  const cleared = await Promise.all([connection, patterns].map(key => host.setLocalStorage(key, "")));
+export async function forget(host: Storage, keepToken = false) {
+  const keys = keepToken ? [patterns] : [connection, patterns];
+  const cleared = await Promise.all(keys.map(key => host.setLocalStorage(key, "")));
   return cleared.every(Boolean);
 }
