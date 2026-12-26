@@ -215,6 +215,11 @@ describe("updates from GitHub", () => {
     ["background work one started before the user answered its question", false, "answered", true],
     ["one sent just before the report of the user's background work", true, "before report", true],
     ["one sent after the user's background work was stopped", true, "after stopped", false],
+    ["one sent once the user's background work had ended during a turn, before its report", true, "between", true],
+    ["one sent between the reports of two pieces of the user's background work", true, "between two", true],
+    ["one sent once the user's background work was reported", true, "after report", false],
+    ["one steered into a turn the session started by itself", true, "woken", true],
+    ["one in which the user refused a command", true, "denied", true],
     ["a conflict on the thread's own PR after one", true, "conflict", true],
     ["a re-review by the thread after one", true, "review", true],
   ] as const)("resumes only the user's work: %s", async (_, busy, how, resumed) => {
@@ -297,6 +302,31 @@ describe("updates from GitHub", () => {
         answered("news");
         store.appendEvent("t", { kind: "task", change: "ended", taskId: "mine", toolId: "mine", ...(how === "after stopped" && { status: "stopped" }) } as never);
         update("more news");
+      }
+      if (how === "between" || how === "between two" || how === "after report") {
+        answered("news");
+        say("again");
+        ended("mine");
+        if (how === "between two") ended("mine too");
+        answered("again");
+        if (how !== "between") {
+          work("next");
+          answered();
+        }
+        if (how === "after report") {
+          say("thanks");
+          answered("thanks");
+        }
+        update("more news");
+      }
+      if (how === "woken") {
+        answered("news");
+        work("next");
+        store.appendEvent("t", { kind: "user", text: "more", uuid: "more", watchUpdates: [{ github: news("CI failed on main"), warning: true }] });
+      }
+      if (how === "denied") {
+        work();
+        store.appendEvent("t", { kind: "denied", toolUseId: "tool-1" });
       }
       if (how === "conflict" || how === "review") {
         answered("news");

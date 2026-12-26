@@ -135,6 +135,9 @@ function isUpdate(event: Extract<ThreadEvent, { kind: "user" }>): boolean {
 export function onlyGithubUpdates(events: StoredEvent[], midTurn: boolean, tasks: { toolUseId?: string }[]): boolean {
   // What the turn under way is on, if one is, or is about to be.
   let turn: "update" | "other" | undefined;
+  // How many turns, with the one under way, may still report the user's background work that ended: each piece
+  // is reported in the turn it ended in or a later one the session starts by itself, and others can come between.
+  let due = 0;
   // The other messages no result has answered yet (see unansweredMessages).
   const own = new Set<string>();
   const answer = (uuids: string[] = []) => uuids.filter((uuid) => own.delete(uuid)).length > 0;
@@ -144,7 +147,7 @@ export function onlyGithubUpdates(events: StoredEvent[], midTurn: boolean, tasks
   const madeOnOne = (toolId?: string) => toolId !== undefined && calls.has(toolId);
   for (const { event } of events) {
     if (event.kind === "user" && isUpdate(event)) turn ??= "update";
-    else if (event.kind === "user" || event.kind === "user-answer") {
+    else if (event.kind === "user" || event.kind === "user-answer" || event.kind === "denied") {
       if (event.kind === "user") own.add(event.uuid ?? "");
       calls.clear();
       turn = "other";
@@ -155,18 +158,27 @@ export function onlyGithubUpdates(events: StoredEvent[], midTurn: boolean, tasks
       turn = (event.turnEnded ? lost.length > 0 : turn === "update") && !own.size && lost.every((t) => madeOnOne(callOf.get(t.id))) ? "update" : "other";
     } else if (event.kind === "rolled-back" || event.kind === "error" && event.during === "setup") {
       own.clear();
+      due = 0;
       turn = undefined;
     } else if (event.kind === "turn-end" && !event.agent || event.kind === "error" && (event.cutOff || event.closes)) {
       // Other errors are only notices.
       answer(event.kind === "error" ? event.closes : event.answers);
       if (event.kind === "turn-end") own.delete("");
-      turn = own.size ? "other" : undefined;
+      if (due) due--;
+      turn = own.size || due ? "other" : undefined;
     } else if (event.kind === "task" && event.change === "started") callOf.set(event.taskId, event.toolId);
     else if (event.kind === "task" && event.change === "ended") {
-      // The session starts a turn by itself to report work that ended, unless it was stopped or tidied away.
-      if (turn || event.status !== "stopped" && !event.reason) turn = turn !== "other" && madeOnOne(event.toolId ?? callOf.get(event.taskId)) ? "update" : "other";
-    } else if (event.kind === "reply" && (event.agent ? calls.has(event.agent) : turn === "update")) {
-      for (const block of event.blocks) if (block.type === "tool") calls.add(block.id);
+      // Nothing is reported of work that was stopped or tidied away.
+      if (event.status === "stopped" || event.reason) continue;
+      if (madeOnOne(event.toolId ?? callOf.get(event.taskId))) turn ??= "update";
+      else {
+        due = Math.max(due, 1) + 1;
+        turn = "other";
+      }
+    } else if (event.kind === "reply") {
+      // A turn that nothing here led to can be one the user had the agent schedule.
+      if (!event.agent) turn ??= "other";
+      if (event.agent ? calls.has(event.agent) : turn === "update") for (const block of event.blocks) if (block.type === "tool") calls.add(block.id);
     }
   }
   return !own.size && (turn === "update" || !midTurn) && tasks.every((t) => madeOnOne(t.toolUseId));
