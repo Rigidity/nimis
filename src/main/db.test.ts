@@ -445,6 +445,61 @@ describe("Store", () => {
     expect(db.claimConflict("a/b#6", "later")).toBe(true);
   });
 
+  it("lifts only the stops a message answers, never older pauses", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+    dirs.push(dir);
+    const file = join(dir, "nimis.db");
+    const old = new Store(file, MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.includes("CREATE TABLE conflict_stops"))));
+    old.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });
+    for (const id of ["old", "a", "b"]) old.insertThread({
+      id, projectId: "p", title: id, titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp", worktreePath: null,
+      branch: null, sessionId: null, provider: "claude", model: "claude-opus-5-5", permissionMode: "auto", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
+    });
+    old["db"].exec("INSERT INTO conflict_holds VALUES ('old'); INSERT INTO conflict_resolution(pr, paused) VALUES (pr_key('a/b#1'), 1)");
+    old["db"].close();
+    const db = new Store(file);
+    const link = (threadId: string, number: number, role: "implementing" | "reviewing" = "implementing") => db.saveLink({ id: `${threadId}${number}`, threadId, kind: "github-pr", ref: `A/b#${number}`, role, source: "user",
+      title: null, url: null, state: "open", pr: null, createdAt: 1, updatedAt: 1, dismissed: false });
+    const paused = (number: number) => !!db["db"].prepare("SELECT paused FROM conflict_resolution WHERE pr = pr_key(?)").get("a/b#" + number)?.paused;
+    link("old", 1);
+    // A stop now doesn't tell why it was paused or held before.
+    db.holdConflictLinks("old", { by: "old", at: 10 });
+    db.pauseConflict("a/b#1", true, 10);
+    db.inheritConflictHold("old", "a/b#2");
+    link("old", 2);
+    expect(db.resumeStoppedConflicts("old", 20)).toEqual([]);
+    expect([paused(1), paused(2)]).toEqual([true, true]);
+    // Resumed by hand, a PR of a thread held back then follows later stops as any other.
+    db.pauseConflict("a/b#1", false);
+    db.holdConflictLinks("old", { by: "old", at: 30 });
+    db.pauseConflict("a/b#1", true, 30);
+    // The latest of several stops counts, for PRs it takes on later too.
+    db.holdConflictLinks("old", { by: "old", at: 20 });
+    expect(db.resumeStoppedConflicts("old", 25)).toEqual([]);
+    expect(db.conflictStoppedAt("old")).toBe(30);
+    expect(db.resumeStoppedConflicts("old", 40)).toEqual(["a/b#1"]);
+
+    for (const number of [4, 5]) link("a", number);
+    link("a", 6, "reviewing");
+    link("b", 5);
+    // b is also held by a's stop, which a message to a lifts, unlike its own.
+    db.holdConflictLinks("a", { by: "a", at: 10 });
+    for (const by of ["a", "b"]) db.holdConflictLinks("b", { by, at: 10 });
+    db.inheritConflictHold("a", "a/b#4");
+    for (const number of [5, 6]) db.pauseConflict("a/b#" + number, true, 10);
+    db["db"].exec("UPDATE conflict_resolution SET attempts = 2, blocked = 1 WHERE pr = pr_key('a/b#4')");
+    expect(db.resumeStoppedConflicts("a", 10)).toEqual([]);
+    expect(db.resumeStoppedConflicts("a", 11)).toEqual(["a/b#4"]);
+    expect([paused(4), paused(5), paused(6)]).toEqual([false, true, true]);
+    expect(db.getThread("a")!.links.find(l => l.ref === "A/b#4")!.conflictResolution).toEqual({ paused: false, attempts: 2, blocked: true });
+    expect(db["db"].prepare("SELECT * FROM conflict_stops").all()).toEqual([{ thread_id: "b", stopped_by: "b", stopped_at: 10 }]);
+    db.inheritConflictHold("a", "a/b#7");
+    expect(paused(7)).toBe(false);
+    db.updateThread("b", { settledAt: 12 });
+    expect(db.resumeStoppedConflicts("a", 13)).toEqual(["a/b#5"]);
+    db["db"].close();
+  });
+
   it("preserves explicit opt-outs and bounds a conflict across restarts and pauses", () => {
     const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
     dirs.push(dir);

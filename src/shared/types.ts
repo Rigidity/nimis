@@ -516,7 +516,8 @@ export interface ThreadLink {
   pr: PrStatus | null;
   /** Automatic re-review: last head sent or baselined, empty until first seen, absent when off. */
   reviewHead?: string;
-  conflictResolution?: { paused: boolean; attempts: number; blocked: boolean };
+  /** `stopped`: a stop paused it, so the user's next message to this thread or the stopped one can resume it. */
+  conflictResolution?: { paused: boolean; stopped?: true; attempts: number; blocked: boolean };
   /** GitHub said it still conflicts after the last automatic attempt, so it's left to the user. */
   conflictGivenUp?: true;
   createdAt: number;

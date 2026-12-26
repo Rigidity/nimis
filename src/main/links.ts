@@ -26,6 +26,40 @@ export function holdsPrWork(text: string): boolean {
   return /^(?:stop|hold|pause|do not push|don['’]t push|stop resolving conflicts|pause conflict resolution)[.!]?$/i.test(ownRequest(text));
 }
 
+const LEAD_IN = "\\W*(?:(?:ok(?:ay)?|alright|yes|yeah|yep|no|nah|oh|hmm|great|good|perfect|cool|fine|well|right|whoa|hey|sorry|claude|codex|please|pls|just|actually|so|now|thanks|let's|i said|i think|i want to|(?:can|could|would|will) you|can we|(?:we|you) (?:can|should|must|need to|have to)|i (?:need|want) you to)\\b\\W*)*";
+const OPENS_WITH_STOP = new RegExp(`^${LEAD_IN}(?:(?:stop|hold|pause|wait|halt|cancel|abort|quit|enough|that(?:'s| is) (?:enough|all|it)|forget it|everyone stop|hang on|one (?:sec|second|moment)|not (?:yet|now)|no more|do nothing|never ?mind|nvm|leave (?:it|this|that) (?:alone|for now))\\b`
+  + "|(?:don't|dont|do not) (?:(?:do|touch|start|run|change|make) (?:any|it\\b|that\\b|this\\b)|resume|continue|proceed|go|work|commit|rebase|merge|push)|(?:no|nope|don't|dont|do not|leave it|thanks|thank you|thx)[.!\\s]*$)", "i");
+const NOT = "(?:(?:don't|dont|do not|never|shouldn't|should not|mustn't|must not)(?: need to| want you to)?|no need to)";
+// Not "fix it when users don't push the button".
+const SUBJECT = "(?<!\\b(?:we|they|users|people) )";
+const CONFLICTS = "(?:(?:the|any|these|those|merge|base|automatic|pr) ){0,3}conflicts?";
+const FIX = "(?:resolv|fix|merg|handl|touch|resum)\\w* ";
+const REFUSES_FIXES = new RegExp([
+  // Not a rule about where, what or when to push, like "never push to main".
+  `${SUBJECT}\\b(?:${NOT} (?:\\w+ or )?push|(?:without|no|avoid) pushing)\\b(?! (?:(?:(?:it|this|anything|directly|straight) )*(?:to|on) (?:the )?\`?(?:origin[/ ])?(?:main|master)\\b|-|(?:the |any )?(?:secrets|credentials|\\.env)\\b|(?:it )?(?:without (?:running|testing)|until (?:(?:the|all|ci|unit|tests?|checks?|build|lint) )+(?:pass|succeed|is|are))))`,
+  "\\bno push(?=[.,;!]|$| (?:yet|please|for)\\b)",
+  "\\bconflict resolution (?:paused|off)\\b",
+  // Not "make sure there are no conflicts".
+  `\\bno (?:(?:merge|base|automatic|pr) )*conflict (?:resolution|resolving|fixing)\\b|\\bno (?:resolving|fixing|merging|handling|touching) ${CONFLICTS}\\b`,
+  `${SUBJECT}\\b(?:${NOT}|i'll|i will) (?:try to |automatically |auto-?)?${FIX}${CONFLICTS}\\b`,
+  `(?<!${NOT} )\\b(?:stop|pause|avoid|leave|ignore|skip|disable|turn off) (?:trying to |automatically )?(?:${FIX})?${CONFLICTS}\\b`,
+].join("|"), "i");
+/** Commands that give the agent no work. */
+const INFO_COMMAND = /^\/(?:clear|compact|context|cost|help|status|usage)(?:\s|$)/i;
+const plain = (text: string) => ownRequest(text).replaceAll("’", "'");
+
+/** Whether a message rules out resolving conflicts, or pushing, which that does, for the work to come too. A question doesn't. */
+export const refusesFixes = (text: string): boolean => REFUSES_FIXES.test(plain(text)) && !plain(text).endsWith("?");
+
+/**
+ * Whether a message gives a thread work, which lifts a stop. Lifting one can start paid turns, so one that
+ * opens by asking to stop or wait never does, whatever follows: words can't tell "stop, thanks" from "stop, fix this".
+ */
+export function givesWork(text: string): boolean {
+  const words = plain(text);
+  return !OPENS_WITH_STOP.test(words) && !REFUSES_FIXES.test(words) && !INFO_COMMAND.test(words);
+}
+
 /** States of a linked issue or PR. One that isn't known yet (null) is in neither. */
 export const OPEN_STATES = new Set<string | null>(["open", "draft"]);
 export const DONE_STATES = new Set<string | null>(["merged", "closed"]);
