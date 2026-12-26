@@ -3,7 +3,9 @@ import { useState } from "react";
 import { desktopName, type DesktopState, type LinkedQuestion } from "@shared/desktop";
 import type { CardItem } from "../cardAnswer";
 import type { DraftStore } from "../drafts";
-import { QuestionCard } from "../QuestionCard";
+import { useOpenCard } from "../QuestionCard";
+import { useKept } from "./keep";
+import { SavedQuestion } from "./Questions";
 import { Card, Section } from "./parts";
 
 export function linkedQuestions(peers: readonly DesktopState[], failed: boolean, refresh: () => void, draftsFor: (peer: DesktopState) => DraftStore) {
@@ -16,26 +18,40 @@ export function linkedQuestions(peers: readonly DesktopState[], failed: boolean,
     needs: items.filter(q => !q.body.decided || q.stage === "soon").length,
     unavailable: failed ? "linked computers" : missing.join(", "),
     cards: available.map(peer => peer.questions!.length > 0 && (
-      <Section key={peer.trustId} title={"Questions from " + desktopName(peer)} count={peer.questions!.length}>
-        <Card>{peer.questions!.map(q => <LinkedCard key={q.id} peer={peer} question={q} drafts={draftsFor(peer)} refresh={refresh} />)}</Card>
-      </Section>
+      <LinkedSection key={peer.trustId} peer={peer} drafts={draftsFor(peer)} refresh={refresh} />
     )),
   };
 }
 
-function LinkedCard({ peer, question, drafts, refresh }: { peer: DesktopState; drafts: DraftStore; question: LinkedQuestion; refresh: () => void }) {
+type LinkedProps = { peer: DesktopState; drafts: DraftStore; refresh: () => void };
+
+function LinkedSection(props: LinkedProps) {
+  const { peer } = props;
+  const questions = peer.questions!;
+  const kept = useKept<string | null>(`linked:${peer.trustId}:open`, null);
+  const open = useOpenCard(questions.map(q => q.id), kept);
+  return (
+    <Section title={"Questions from " + desktopName(peer)} count={questions.length}>
+      <Card>{questions.map(q => <LinkedCard key={q.id} {...props} question={q} open={open === q.id}
+        onToggle={() => kept[1](open === q.id ? "" : q.id)} />)}</Card>
+    </Section>
+  );
+}
+
+function LinkedCard({ peer, question, drafts, refresh, open, onToggle }: LinkedProps & {
+  question: LinkedQuestion; open: boolean; onToggle: () => void;
+}) {
   const [sent, setSent] = useState<string>();
   const { receipt, unanswered, ...row } = question;
   const item: CardItem = {
     ...row, state: { is: "open" }, threadId: null, projectId: null, toolUseId: null, leadId: null,
-    answer: null, closed: null, held: null, unconfirmed: false, updatedAt: row.createdAt, reply: unanswered || row.body.reply ? { asked: "", answer: row.body.reply ?? null } : null,
+    answer: null, closed: null, unconfirmed: false, updatedAt: row.createdAt, reply: unanswered || row.body.reply ? { asked: "", answer: row.body.reply ?? null } : null,
   };
-  const submit = async (response: { choice: string | null; note: string } | { askBack: string }) => {
+  const submit = async (response: { choice: string | null; note: string }) => {
     try {
       const { answerDelivery } = await window.nimis.desktop({ op: "answerLinked", device: peer.device!, trustId: peer.trustId!, answer: { receipt, response } });
-      const saved = "askBack" in response ? "Question saved" : "Answer saved";
-      if (answerDelivery === "saved") toast.warning(`${saved} on ${desktopName(peer)}. Resume the thread there to send it.`, { duration: Infinity, closeButton: true });
-      if (answerDelivery === "unsent") toast.warning(`${saved} on ${desktopName(peer)} but the thread couldn’t receive it. Open the dashboard there to resend it.`, { duration: Infinity, closeButton: true });
+      if (answerDelivery === "saved") toast.warning(`Reply saved on ${desktopName(peer)}. Resume the thread there to send it.`, { duration: Infinity, closeButton: true });
+      if (answerDelivery === "unsent") toast.warning(`Reply saved on ${desktopName(peer)} but the thread couldn’t receive it. Open the dashboard there to resend it.`, { duration: Infinity, closeButton: true });
       setSent(receipt);
       return true;
     } finally {
@@ -43,7 +59,5 @@ function LinkedCard({ peer, question, drafts, refresh }: { peer: DesktopState; d
     }
   };
   if (sent === receipt) return <p role="status" className="p-4 text-sm">Saved on {desktopName(peer)}.</p>;
-  return <QuestionCard item={item} store={drafts} actions={{
-    answer: (_, response) => submit(response), askBack: (_, askBack) => submit({ askBack }),
-  }} />;
+  return <SavedQuestion item={item} store={drafts} open={open} onToggle={onToggle} actions={{ answer: (_, response) => submit(response) }} />;
 }

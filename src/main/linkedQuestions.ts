@@ -13,13 +13,12 @@ export function linkedQuestions(store: Store, threads: Thread[], trust: string, 
   const visible = new Set(threads.map(t => t.id));
   const rows: { id: string; row: LinkedQuestion }[] = [];
   for (const item of store.dashboard.open()) {
-    if (!isQuestion(item) || item.state !== "open" || item.held || !item.threadId || !visible.has(item.threadId)
+    if (!isQuestion(item) || item.state !== "open" || !item.threadId || !visible.has(item.threadId)
       || store.getValue(questionSource(item.threadId)) !== trust) continue;
     const { body, threadTitle, projectName, createdAt, revision, stage, outdated, pr } = item;
     // Keep references to other threads and the history of earlier answers on the owner.
-    const asked = item.answer?.kind === "ask-back" && item.answer;
-    const unanswered = !!asked && asked.revision === revision;
-    const reply = asked && !unanswered ? body.reply : undefined;
+    const unanswered = item.answer?.kind === "ask-back" && item.answer.revision === revision;
+    const reply = item.answer?.choice === null && item.answer.revision !== revision ? body.reply : undefined;
     const decided = body.decided && { ...body.decided, reliedOnBy: body.decided.reliedOnBy.map(({ label }) => ({ label })) };
     const row = {
       // A draft belongs to the pairing across owner restarts. Only a current grant may submit it.
@@ -34,10 +33,7 @@ export function linkedQuestions(store: Store, threads: Thread[], trust: string, 
 
 export const linkedAnswer = z.strictObject({
   receipt: z.string().length(64),
-  response: z.union([
-    z.strictObject({ choice: z.string().nullable(), note: z.string().max(DASHBOARD_LIMITS.answer) }),
-    z.strictObject({ askBack: z.string().max(DASHBOARD_LIMITS.answer) }),
-  ]),
+  response: z.strictObject({ choice: z.string().nullable(), note: z.string().max(DASHBOARD_LIMITS.answer) }),
 });
 
 export const changedQuestion = "This question changed, was answered or is no longer shared. Check the owning computer.";

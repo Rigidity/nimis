@@ -44,8 +44,8 @@ const askShape = {
   held: line(MAX.held).optional().describe("What waits for the answer. Required unless decidedForNow."),
   carryingOn: line(MAX.held).optional().describe("What you'll do meanwhile, if anything."),
   pr: z.string().trim().min(1).optional().describe("The pull request it's about: a URL, owner/repo#12, or #12 if your thread has it linked. Defaults to the only one your thread is implementing."),
-  itemId: z.string().trim().min(1).optional().describe("Update this item of yours instead: to reword it, ask what's still open, or answer what the user asked back."),
-  reply: z.string().trim().min(1).max(MAX.reply).optional().describe("With itemId: your answer to what the user asked back."),
+  itemId: z.string().trim().min(1).optional().describe("Update this item of yours instead: to reword it, ask what's still open, or answer what the user wrote instead of choosing."),
+  reply: z.string().trim().min(1).max(MAX.reply).optional().describe("With itemId: your answer to what the user wrote instead of choosing."),
   decidedForNow: z.strictObject({
     costNow: line(MAX.cost).describe('What changing it takes now, like "One short turn".'),
     costLater: line(MAX.cost).optional().describe("What it takes once `until` has happened. Required unless until is never."),
@@ -172,7 +172,7 @@ export class DashboardAgents {
     return this.result(dashboard.add({ body, ...this.backend.dashboard.about(caller), pr, toolUseId }, this.now()), warning);
   }
 
-  /** Native Codex questions have no recommendation or decision, like questions put off with Answer later. */
+  /** Native Codex questions have no recommendation or decision, like a question the user could once put off. */
   routeOptional(self: string, block: ReplyBlock): ReplyBlock | ReplyBlock[] {
     if (block.type !== "text" || !block.optionalQuestions?.length) return block;
     let caller: Thread;
@@ -188,7 +188,7 @@ export class DashboardAgents {
     const blocks: ReplyBlock[] = echo ? [] : [{ type: "text", text: block.text }];
     for (const q of questions) {
       const text = questionList([q]);
-      // Preserve long native prompts like Answer later. The shorter ask_user schema is for composing
+      // Keep long native prompts whole. The shorter ask_user schema is for composing
       // new questions, not for importing a question that Codex has already asked.
       const labels = (q.options ?? []).map(flat);
       const body: QuestionBody = {
@@ -248,7 +248,7 @@ export class DashboardAgents {
 
   private limit(caller: Thread, body: QuestionBody): string | undefined {
     const most = caller.assistant ? MAX_ASKED_ASSISTANT : MAX_ASKED;
-    const open = this.backend.dashboard.openOf(caller.id).filter((i) => !i.held && !i.body.decided === !body.decided);
+    const open = this.backend.dashboard.openOf(caller.id).filter((i) => !i.body.decided === !body.decided);
     if (open.length < most) return;
     return `You have ${open.length} ${body.decided ? "choices made for now" : "questions"} open, the most a thread can. Combine some, or withdraw what matters less with close_item: ${open.map((i) => `"${i.body.question}" (${i.id})`).join("; ")}.`
       + (body.decided ? "" : " One you can't go on without can be asked with your native question tool.");
@@ -304,7 +304,7 @@ export class DashboardAgents {
   }
 
   private listed(self: string, item: DashboardItem) {
-    const { id, body, state, threadId, threadTitle, projectName, pr, closed, held, outdated, unconfirmed, stage } = item;
+    const { id, body, state, threadId, threadTitle, projectName, pr, closed, outdated, unconfirmed, stage } = item;
     // The latest answer can be to an earlier wording.
     const answer = item.answer && (state === "asked-back" || (item.answer.kind !== "ask-back" && item.answer.revision === item.revision)) ? item.answer : null;
     const about = body.kind === "question" ? {
@@ -316,7 +316,7 @@ export class DashboardAgents {
       itemId: id, kind: body.kind, state, ...about, ...(pr && { pr }), project: projectName,
       ...(threadId === self ? { yours: true } : { thread: threadTitle, threadId }),
       ...(answer && { [answer.kind === "ask-back" ? "userAsks" : "userSaid"]: saidShortly(answer), ...(answer.delivery !== "sent" && { threadToldYet: false }) }),
-      ...(held && { onHold: true }), ...(outdated && { outdated }), ...(unconfirmed && { unconfirmed }), ...(closed && { closed: closed.reason }),
+      ...(outdated && { outdated }), ...(unconfirmed && { unconfirmed }), ...(closed && { closed: closed.reason }),
     };
   }
 

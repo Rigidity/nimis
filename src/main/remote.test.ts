@@ -45,6 +45,7 @@ async function setup(options: { approvalThread?: (id: string) => string | undefi
     reorderThreads: vi.fn(),
     readAttachment: vi.fn(),
     sendQueuedMessage: vi.fn(),
+    dashboardReply: vi.fn(() => "sent"),
     sendMessage: vi.fn((threadId: unknown, text: unknown) => ({ threadId, text })),
     openThreadIn: vi.fn(() => undefined),
     addProject: vi.fn(() => null),
@@ -103,7 +104,8 @@ describe("RemoteAccess", () => {
   it.each([
     ["getEvents", { version: "v", seq: 4, count: 4 }, { version: "v", events: [] }],
     ["toolOutput", 4, "output"],
-  ] as const)("reads nothing with %s for a thread hidden from a page, or after its pairing ended", async (name, arg, answer) => {
+    ["dashboardReply", { target: { version: "v" }, text: "Continue" }, "sent"],
+  ] as const)("refuses %s for a thread hidden from a page, or after its pairing ended", async (name, arg, answer) => {
     const env = await setup();
     const hidden = new Set<string>();
     vi.spyOn(env.store, "isLocalOnly").mockImplementation(id => hidden.has(id));
@@ -1432,10 +1434,6 @@ it("finds an approval's thread itself, not from a list", async () => {
   expect((await call(env, "answerQuestion", ["a-hidden", {}], cookie)).ok).toBe(false);
   expect(env.calls.resolveApproval).not.toHaveBeenCalled();
   expect(env.calls.answerQuestion).not.toHaveBeenCalled();
-  const later = ((env.calls as unknown as Record<string, unknown>).answerQuestionLater = vi.fn());
-  expect((await call(env, "answerQuestionLater", ["a-hidden"], cookie)).ok).toBe(false);
-  expect(later).not.toHaveBeenCalled();
-  expect((await call(env, "answerQuestionLater", ["a-shown"], cookie)).ok).toBe(true);
 });
 
 it("says which device a dashboard answer came from, whatever the page says", async () => {
@@ -1444,11 +1442,9 @@ it("says which device a dashboard answer came from, whatever the page says", asy
   await paired(env, "Tablet");
   const cookie = await paired(env, "My phone");
   const calls = env.calls as unknown as Record<string, unknown>;
-  for (const name of ["answerDashboardItem", "keepDashboardItems", "askBackDashboardItem"]) {
-    const fn = (calls[name] = vi.fn(() => null));
-    expect((await call(env, name, [{ id: "a", client: "page", device: "The Mac" }], cookie)).ok, name).toBe(true);
-    expect(fn, name).toHaveBeenCalledWith({ id: "a", client: "page", device: "The Mac" }, "My phone");
-  }
+  const answer = (calls.answerDashboardItem = vi.fn(() => null));
+  expect((await call(env, "answerDashboardItem", [{ id: "a", client: "page", device: "The Mac" }], cookie)).ok).toBe(true);
+  expect(answer).toHaveBeenCalledWith({ id: "a", client: "page", device: "The Mac" }, "My phone");
 });
 
 it("doesn't tell a paired device that a project holds private threads", async () => {

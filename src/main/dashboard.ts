@@ -4,14 +4,13 @@
 import { questionSource } from "./linkedQuestions";
 import { randomUUID } from "node:crypto";
 import {
-  DASHBOARD_LIMITS, holdTarget, isQuestion, QUESTION_MODES,
-  type DashboardAnswer, type DashboardAnswerInput, type DashboardAskBackInput, type DashboardItem, type DashboardKeepInput, type DashboardReply,
-  type DashboardResult, type DashboardSnapshot, type QuestionBody, type QuestionItem, type QuestionMode,
+  DASHBOARD_LIMITS, isQuestion, QUESTION_MODES,
+  type DashboardAnswer, type DashboardAnswerInput, type DashboardItem, type DashboardReply,
+  type DashboardResult, type DashboardSnapshot, type QuestionItem, type QuestionMode,
 } from "@shared/dashboard";
-import { questionsIn } from "@shared/questions";
 import { isUndone } from "@shared/rollback";
-import { NO_PROJECT, type ApprovalRequest, type BackendEvent, type Thread, type ThreadLink } from "@shared/types";
-import { answeredLater, answersMessage, dashboardContext, notAnsweredNote, reliedOnNote, saidShortly, type Told } from "./dashboardText";
+import { NO_PROJECT, type BackendEvent, type Thread, type ThreadLink } from "@shared/types";
+import { answersMessage, dashboardContext, notAnsweredNote, reliedOnNote, saidShortly, type Told } from "./dashboardText";
 import { isPending, type NewAnswer } from "./dashboardStore";
 import { prIdentity } from "@shared/workDecision";
 import type { Store } from "./db";
@@ -61,9 +60,6 @@ export interface DashboardHost {
   autoSettle(threadId: string): void;
   /** Starts a thread on this message, which can be `hidden` from linked desktops. Reports it through `delivered`. */
   createThread(projectId: string, text: string, title: string, answers: DashboardReply[], hidden: boolean): Promise<Thread>;
-  approval(id: string): ApprovalRequest | undefined;
-  /** Ends a native question unanswered, with this message to its agent. */
-  putOff(approvalId: string, message: string): void;
   /** Starts the thread an agent suggested (see DashboardNotes.start). */
   startSuggestion(id: string): Promise<Thread>;
 }
@@ -98,7 +94,7 @@ export class Dashboard {
   snapshot(): DashboardSnapshot {
     const { dashboard } = this.store;
     this.tidy();
-    return { items: dashboard.open().map(this.shown), closed: dashboard.closed().map(this.shown), holds: dashboard.holds() };
+    return { items: dashboard.open().map(this.shown), closed: dashboard.closed().map(this.shown) };
   }
 
   /** Folds away choices nobody reviewed in time, and forgets old closed items. */
@@ -125,18 +121,6 @@ export class Dashboard {
 
   // What the user does
 
-  hold(target: string, held: boolean, note?: string): void {
-    const [, kind, id] = /^(item|pr):(.+)$/.exec(String(target)) ?? [];
-    if (!id) throw new Error("Choose an item or PR to hold.");
-    const key = kind === "pr" ? holdTarget.pr(id) : holdTarget.item(id);
-    if (held) {
-      if (note !== undefined && (typeof note !== "string" || note.length > DASHBOARD_LIMITS.note)) throw new Error("That note is too long.");
-      if (kind === "item" ? this.store.dashboard.get(id)?.state !== "open" : !/^[^/\s]+\/[^/\s#]+#\d+$/.test(id)) throw new Error("Only an open item or a PR can be put on hold.");
-      this.store.dashboard.hold(key, note?.trim() || null, this.host.now());
-    } else this.store.dashboard.release(key);
-    this.changed();
-  }
-
   /**
    * Puts away an outcome, suggestion or note. A question needs an answer, or its agent to withdraw it. One
    * being changed can go once its thread stopped without confirming that, and an answer can if it wasn't sent.
@@ -146,7 +130,7 @@ export class Dashboard {
     if (!item) return;
     const unsent = item.answer?.delivery === "unsent";
     if (item.state === "closed" && !unsent) return;
-    if (item.body.kind === "question" && item.state !== "closed" && !(item.state === "changing" && (item.unconfirmed || unsent))) throw new Error("Answer this question, or put it on hold.");
+    if (item.body.kind === "question" && item.state !== "closed" && !(item.state === "changing" && (item.unconfirmed || unsent))) throw new Error("Answer this question first.");
     this.store.dashboard.close(id, "dismissed", this.host.now());
     this.changed();
   }
@@ -188,18 +172,6 @@ export class Dashboard {
     return this.record(input, { kind: "answer", choice: input.choice, note: asText(input.note, DASHBOARD_LIMITS.answer, "Your answer"), replaces: input.replaces }, device, input.client);
   }
 
-  keep({ items, client }: DashboardKeepInput, device?: string): DashboardResult[] {
-    const bodies = items.map(({ id }) => this.question(id).body);
-    if (bodies.some((body) => !body.decided)) throw new Error("Only a choice made for now can be kept.");
-    return items.map((item, i) => this.record(item, { kind: "answer", choice: bodies[i].recommended, note: asText(item.note, DASHBOARD_LIMITS.answer, "Your note") }, device, client));
-  }
-
-  askBack(input: DashboardAskBackInput, device?: string): DashboardResult {
-    const note = asText(input.text, DASHBOARD_LIMITS.answer, "Your question");
-    if (!note) throw new Error("Write what you want to ask.");
-    return this.record(input, { kind: "ask-back", choice: null, note }, device, input.client);
-  }
-
   /** Saves what the user said before anything is sent, so that nothing after this can lose it. */
   private record({ id, revision }: { id: string; revision: number }, said: Omit<NewAnswer, "device" | "client">, device?: string, client?: string): DashboardResult {
     const { stage, state } = this.store.dashboard.get(id) ?? {};
@@ -231,6 +203,7 @@ export class Dashboard {
     this.checkCurrent(item);
     if (answer.delivery === "unsent") {
       this.store.dashboard.takeOut(item.id);
+      this.store.dashboard.saidAgain(answerId, this.host.now());
       this.deliver(answer);
       this.changed();
     }
@@ -264,27 +237,6 @@ export class Dashboard {
       this.starting.delete(id);
       this.changed();
     }
-  }
-
-  /** "Answer later": moves a native question's questions here and lets its thread carry on. */
-  answerLater(approvalId: string): DashboardItem[] {
-    const request = this.host.approval(approvalId);
-    if (!request) throw new Error("This question was already answered or cancelled.");
-    const questions = questionsIn(request.toolName, request.input);
-    if (!questions) throw new Error("Only a question can be answered later.");
-    if (request.agentId) throw new Error("A sub-agent asks this and can't wait for the answer. Answer it in its thread.");
-    const thread = this.host.thread(request.threadId);
-    const about = this.about(thread);
-    const items = questions.map(({ question, header, options, multiSelect }) => {
-      const body: QuestionBody = {
-        kind: "question", question, context: header, options: options.map(({ label, description }) => ({ label, consequence: description })), ...(multiSelect && { multiSelect }),
-        recommended: null, why: null, held: null, carryingOn: null, decided: null,
-      };
-      return this.store.dashboard.add({ body, ...about, toolUseId: request.toolUseId }, this.host.now());
-    });
-    this.host.putOff(approvalId, answeredLater(items.map((i) => i.id)));
-    this.changed();
-    return items;
   }
 
   /** What an item keeps of the thread it's from. */

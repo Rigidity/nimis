@@ -59,6 +59,15 @@ export function questionsIn(toolName: string, input: unknown): Question[] | null
   return toolName === QUESTION_TOOL ? questionsOf(input) : null;
 }
 
+/** What one call's questions are about, in a line: a single one itself, else the agent's label for each ("Format and Columns"). */
+export function questionsTitle(questions: readonly Question[]): string {
+  const [first] = questions;
+  const labels = [...new Set(questions.map((q) => q.header.trim()))];
+  if (questions.length === 1) return first.question;
+  if (!labels.every(Boolean)) return `${first.question} and ${questions.length - 1} more`;
+  return labels.length === 1 ? labels[0] : `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}`;
+}
+
 /** One question's answer as the user gave it: the options picked, and their own text ("Other"). */
 export interface QuestionChoice {
   picked: string[];
@@ -73,6 +82,17 @@ export function answerText(question: Question, choice: QuestionChoice | undefine
   const picked = question.options.map((o) => o.label).filter((label) => choice.picked.includes(label));
   const parts = question.multiSelect ? [...picked, ...(other ? [other] : [])] : other ? [other] : picked.slice(0, 1);
   return parts.join(", ");
+}
+
+/**
+ * Every question's answer, "" where there's none yet. What the user `said` about the whole call answers each question
+ * they left, or goes with the last one if they answered them all.
+ */
+export function answersWith(questions: readonly Question[], choices: ReadonlyMap<string, QuestionChoice>, said: string): QuestionAnswers {
+  const words = said.trim();
+  const given = questions.map((q) => answerText(q, choices.get(q.question)));
+  const all = given.every(Boolean);
+  return Object.fromEntries(questions.map((q, i) => [q.question, !given[i] ? words : words && all && i === given.length - 1 ? `${given[i]} — ${words}` : given[i]]));
 }
 
 /**
@@ -98,11 +118,8 @@ export function checkAnswers(input: unknown, answers: unknown): QuestionAnswers 
 /** The message Claude gets when a thread watching its thread dismisses its questions (see Approvals.answerForThread). */
 export const DISMISSED_BY_THREAD = "The thread watching yours dismissed your questions without answering them. Carry on as best you can, or ask the user in your reply.";
 
-/** How answeredLater starts, which an agent gets when the user puts its questions off. */
+/** What an agent got when the user put its questions off, before they could answer in their own words. */
 export const PUT_OFF = "The user will answer this later, from the dashboard.";
 /** What a sub-agent's question got in the sleep mode older versions had. */
 const USER_AWAY = "The user is away and can't answer.";
 export const isPutOff = (result: string): boolean => result.startsWith(PUT_OFF) || result.startsWith(USER_AWAY);
-
-/** The message Claude gets when the user dismisses its questions without answering them. */
-export const DISMISSED_MESSAGE = "The user dismissed your questions without answering them. Don't ask them again unless they want you to; carry on, or ask them in your reply.";

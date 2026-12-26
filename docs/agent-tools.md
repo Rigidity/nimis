@@ -84,7 +84,7 @@ The other requests in the table ignore this setting.
 | Read a project's code | `search_code`, `read_code`, `git_log` | The remote default branch, as last fetched |
 | [Start and message threads](#starting-and-steering-threads) | `create_thread`, `send_message`, `watch_thread`, `unwatch_thread` | New threads get at most the agent's own permission mode |
 | Stop work | `interrupt_thread`, `stop_task` | For another thread’s turn, choose `pauseQueue: false` to let waiting messages run or `true` to hold them. Another thread's background task: when you ask |
-| Change a queue | `edit_queued`, `remove_queued`, `move_queued`, `resume_queue` | Its own messages and pauses. Others, including [a pause of yours](conversations.md#pausing-a-queue-yourself): when you ask |
+| Change a queue | `edit_queued`, `remove_queued`, `move_queued`, `resume_queue` | Its own messages and pauses. Others, including [a pause of yours](conversations.md#pausing-a-queue-yourself): when you ask. Nobody else can rewrite what you wrote on the [dashboard](dashboard.md#replying-from-the-dashboard) |
 | Answer requests | `answer_approval`, `answer_question` | See [who can approve what](#who-can-approve-what) |
 | Finish work | `complete_worker`, `settle_thread`, `unsettle_thread`, `rename_thread` | See [settling](#snoozing-and-settling) |
 | Snooze | `snooze_thread`, `unsnooze_thread` | A thread with higher permissions: when you ask |
@@ -95,7 +95,7 @@ The other requests in the table ignore this setting.
 | [Schedule work](#schedules) | `list_schedules`, `preview_schedule`, `create_schedule`, `update_schedule`, `set_schedule_paused`, `run_schedule_now`, `delete_schedule` | Its own schedules. Others: when you ask, except `run_schedule_now` |
 | [Take turns at builds](#build-slots) | `request_slot`, `release_slot`, `list_slots`, `prioritize_slot` | Outside Bypass, moving a request to the front or releasing another thread's slot asks you, unless you asked for it |
 | Track tasks | `list_checklist`, `edit_checklist` | Its own [checklist](assistant.md#checklists-and-thread-instructions) only |
-| [Add to the dashboard](dashboard.md) | `mark_ready`, `share_outcome`, `suggest_work` | Which of its own and its workers' PRs are ready for you, with a note, and its results. Up to five suggestions at once. This computer only |
+| [Add to the dashboard](dashboard.md) | `mark_ready`, `share_outcome`, `suggest_work` | Which of its own and its workers' PRs are ready for you, with a note, and results with one to four next steps you can send back to their thread. Results without a next step stay in chat. Up to five suggestions at once. This computer only |
 | Reach you | `notify_user`, [`wake_user`](assistant.md#wake-up-alarms) | Needs phone notifications or wake-up alarms set up |
 | [Ask on your dashboard](#asking-on-your-dashboard) | `ask_user`, `list_dashboard`, `close_item` | Its own items, and closing those of threads it coordinates. This computer only |
 | [Settings and themes](#settings-and-themes) | `change_settings`, `get_themes`, `change_theme` | Changes: when you ask |
@@ -250,7 +250,7 @@ Whether an agent stops, asks here or decides cheap things itself is [your choice
 
 `ask_user` and `close_item` don't ask for permission first, because they only save text in Nimis and send messages between your threads. They still ask from a subagent, in Plan mode, and when a rule of yours or a safety check says so. In Plan mode, `ask_user` can only update a question that's already on the dashboard, such as to reply when you ask something back. The agent asks you anything new directly.
 
-The dashboard covers threads on this computer. Agents can't ask through it for threads on [linked computers](linked-devices.md), which have dashboards of their own. While any thread is hidden from them, or once you've deleted a hidden one, a thread you start with an answer or from a suggestion is hidden too, because its title says what was asked or suggested. It stays hidden until you show it.
+Agents manage dashboard questions on the computer running their thread. For work started from a [linked computer](dashboard.md#linked-computers), you can also answer there when sharing is available. While any thread is hidden from them, or once you've deleted a hidden one, a thread you start with an answer or from a suggestion is hidden too, because its title says what was asked or suggested. It stays hidden until you show it.
 
 ## The browser
 

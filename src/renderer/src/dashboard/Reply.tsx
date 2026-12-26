@@ -1,0 +1,70 @@
+import { useState } from "react";
+import { toast } from "sonner";
+import { DASHBOARD_LIMITS } from "@shared/dashboard";
+import type { ReplyInput, ReplyTarget } from "@shared/dashboardReview";
+import type { Thread } from "@shared/types";
+import { Button } from "@/components/ui/button";
+import { errorText, UNREACHABLE } from "../errors";
+import { ReplyField } from "../ReplyField";
+import { useKeptDraft } from "./keep";
+import { cannotReply } from "./model";
+import { JustOpened } from "./parts";
+
+/**
+ * Says anything about an item to its thread, at once, as the user's own message: the agent works out whether that's
+ * a question, a change or a merge. `choices` are the answers an agent offers, sent with one tap. `viewing` is the PR of a stack that's open while they write. `leaves`: its row goes once the agent starts on it.
+ */
+export function Reply({ thread, target, choices, viewing, leaves, placeholder }: {
+  thread: Thread;
+  target: ReplyTarget;
+  choices?: readonly string[];
+  viewing?: string;
+  leaves?: boolean;
+  placeholder: string;
+}) {
+  // A pull request can change stacks, sections and threads while the user types.
+  const items = "ref" in target ? [target.ref] : "stack" in target ? target.stack.map((pr) => pr.ref)
+    : ["outcome" in target ? target.outcome : "suggestion" in target ? target.suggestion : thread.id];
+  const revision = JSON.stringify([target, choices]);
+  const [draft, write] = useKeptDraft(items.map((item) => `reply:${item}`), { revision, text: "" });
+  // They reply to what they opened, even if they began writing after it changed: "Ship it" is about the commit they
+  // read. Only a thread's version also moves by itself, such as once its report is loaded.
+  const seen = "version" in target && !draft.text ? revision : draft.revision;
+  const text = draft.text.trim();
+  const changed = !!draft.text && seen !== revision;
+  const excess = text.length - DASHBOARD_LIMITS.answer;
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<{ text: string; failed?: true }>();
+  const send = async (words: Pick<ReplyInput, "text" | "choice">) => {
+    if (busy || (!words.text && !words.choice)) return;
+    setBusy(true);
+    setStatus(undefined);
+    try {
+      const result = await window.nimis.dashboardReply(thread.id, { target, ...words, ...(viewing && { viewing }) });
+      const sent = result === "sent" ? "Sent" : result === "queued" ? "Added to the agent’s queue" : "Added to the agent’s queue, which is paused until you resume it in the thread";
+      // Its row stays as it is, unlike another's, which moves or goes.
+      if (!leaves && ("ref" in target || "stack" in target || "suggestion" in target)) setStatus({ text: `${sent}: “${words.text}”` });
+      else toast.success(`${sent}.`);
+      write({ revision, text: "" });
+    } catch (err) {
+      // Without a connection, whether it was sent isn't known. Any other error is a refusal.
+      const reason = errorText(err);
+      setStatus({ text: reason === UNREACHABLE ? "It may not have been sent. Check the thread before trying again." : `Not sent. ${reason}`, failed: true });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const unavailable = cannotReply(thread);
+  if (unavailable) return <p className="text-sm">{unavailable}</p>;
+  return <div className="min-w-0 flex-1 basis-72 space-y-2 text-sm wrap-anywhere">
+    {!!choices?.length && <JustOpened key={revision}><div className="flex flex-wrap gap-2">
+      {choices.map(choice => <Button key={choice} size="sm" variant="outline" className="h-auto min-h-8 max-w-full py-1.5 text-left whitespace-normal wrap-anywhere"
+        disabled={busy || !!draft.text} onClick={() => void send({ text: "", choice })}>{choice}</Button>)}
+    </div></JustOpened>}
+    <ReplyField label={`Reply to ${thread.title}`} placeholder={placeholder} value={draft.text} busy={busy} invalid={excess > 0} ready={!!text && !changed && excess <= 0}
+      onChange={value => write({ revision: seen, text: value })} onSend={() => void send({ text })} />
+    {excess > 0 ? <p role="alert" className="text-destructive">Shorten this by {excess} {excess === 1 ? "character" : "characters"} to send it.</p>
+      : changed && <p className="text-warning" role="status">This changed since you opened it. <Button size="sm" variant="outline" disabled={busy || !text} onClick={() => { write({ revision, text: draft.text }); void send({ text }); }}>Send anyway</Button></p>}
+    {status && <p role={status.failed ? "alert" : "status"} className={status.failed ? "text-destructive" : "line-clamp-2 text-xs text-muted-foreground"}>{status.text}</p>}
+  </div>;
+}

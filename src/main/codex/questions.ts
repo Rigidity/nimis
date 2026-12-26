@@ -18,6 +18,7 @@ export const inputInstructions = (step: QuestionMode = "ask"): string => (step =
 const schema = z.object({
   questions: z.array(z.object({
     question: z.string(),
+    header: z.string().optional().describe('What it asks about, in a word or two, like "Format". With several questions, these are the title the user sees.'),
     options: z.array(z.string()).describe("Distinct choices, or an empty array for free text."),
   })).min(1).max(4),
 });
@@ -38,8 +39,8 @@ export function codexQuestions(input: unknown) {
 export function blockingQuestions(args: unknown) {
   const parsed = schema.safeParse(args);
   if (!parsed.success) return null;
-  return codexQuestions({ questions: parsed.data.questions.map(({ question, options }) => ({
-    question, options: options.map(label => ({ label })),
+  return codexQuestions({ questions: parsed.data.questions.map(({ question, header, options }) => ({
+    question, header, options: options.map(label => ({ label })),
   })) });
 }
 

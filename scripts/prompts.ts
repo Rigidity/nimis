@@ -16,7 +16,7 @@ import { nimisMcp } from "../src/main/mcp";
 import { memoryContext } from "../src/main/memory";
 import { LEFTOVER_NOTE, lostTasksNote, relaunchedNote, RESUME_NUDGE } from "../src/main/resume";
 import { compactionSeed, continueConversation, handoffSeed, lostSessionSeed, providerSeed, rollbackNote, toolHistory, upgradeSeed, workState } from "../src/main/rotation";
-import { sessionPrompt, type AgentTool } from "../src/main/runner";
+import { REPORT_NOTES, sessionPrompt, type AgentTool } from "../src/main/runner";
 import { sidePrompt } from "../src/main/sideChat";
 import { slotFreedNote, SLOTS_RESUME_NOTE } from "../src/main/slots";
 import { renderTitlePrompt, threadSections, TITLE_PROMPT } from "../src/main/titler";
@@ -27,7 +27,7 @@ import { HEADLINE_PROMPT } from "../src/shared/headline";
 import { handoffInNote, handoffOutNote, historicalReviewPushMessages, prActivityMessage, reviewPushMessage } from "../src/shared/notices";
 import { inputInstructions } from "../src/main/codex/questions";
 import { questionGuidance, questionsChanged } from "../src/shared/questionGuidance";
-import { DISMISSED_BY_THREAD, DISMISSED_MESSAGE } from "../src/shared/questions";
+import { DISMISSED_BY_THREAD } from "../src/shared/questions";
 import { withSenderNote } from "../src/shared/threadRefs";
 import type { Thread, ThreadLink } from "../src/shared/types";
 import { frameWatchNote } from "../src/shared/watchNote";
@@ -127,12 +127,14 @@ export function renderPrompts(): string {
     cwds: ["<parent folder>"], threadId: "thread", seq: 1, sessionId: "session", messageUuid: "message", commit: "abcdef0", files: ["<attached files>/folder/file"],
   } })));
   shared.push(entry("Codex instruction replacement", "main/codex/runner", restatement("<current instructions>")));
-  shared.push(entry("Dismissed questions", "shared/questions", DISMISSED_MESSAGE, DISMISSED_BY_THREAD));
+  shared.push(entry("Dismissed questions", "shared/questions", DISMISSED_BY_THREAD));
 
   const assistant = section("Assistant");
   const instructionsForAssistant = sessionPrompt({ ...worker, assistant: true });
+  const common = sessionPrompt(worker).replace("\n\n" + REPORT_NOTES, "") + "\n\n";
+  if (!instructionsForAssistant.startsWith(common)) throw new Error("The assistant's instructions don't start with what every thread gets, so they'd be listed twice.");
   assistant.push("### Coordination", link("src/main/assistant.ts"), numbered("B",
-    instructionsForAssistant.replace(sessionPrompt(worker) + "\n\n", "").replaceAll(",\n", ", ")));
+    instructionsForAssistant.slice(common.length).replaceAll(",\n", ", ")));
   assistant.push(entry("Asking on the dashboard, as assistants do by default", "shared/questionGuidance", questionGuidance("decide", true).replace(questionGuidance("decide", false) + "\n\n", "")));
   assistant.push(entry("New assistant home", "main/assistant", ASSISTANT_BRIEFING));
   const lookup = lookupAgent("model");

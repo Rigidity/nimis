@@ -108,7 +108,7 @@ export type DesktopAction =
   | { op: "state"; have?: string[] }
   | { op: "view"; device: string; trustId: string }
   | { op: "answerLinked"; device: string; trustId: string; answer: {
-      receipt: string; response: { choice: string | null; note: string } | { askBack: string };
+      receipt: string; response: { choice: string | null; note: string };
     } }
   | { op: "endRolling"; id: string }
   | { op: "lan"; enabled: boolean; discovery: boolean; manual?: string }

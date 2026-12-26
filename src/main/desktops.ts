@@ -1282,9 +1282,7 @@ export class Desktops {
             .find(({ row }) => row.receipt === receipt);
           requireThat(match, changedQuestion);
           const target = { id: match.id, revision: match.row.revision };
-          const result = "askBack" in response
-            ? this.backend.dashboard.askBack({ ...target, text: response.askBack }, desktopName(p))
-            : this.backend.dashboard.answer({ ...target, ...response }, desktopName(p));
+          const result = this.backend.dashboard.answer({ ...target, ...response }, desktopName(p));
           requireThat(result.status === "done", changedQuestion);
           return { answerDelivery: result.item.answer?.delivery };
         }

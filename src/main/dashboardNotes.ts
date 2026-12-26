@@ -14,6 +14,9 @@ import type { DefineTool } from "./mcp";
 /** Most suggestions on the page at once. */
 export const MAX_SUGGESTIONS = 5;
 
+/** How long marking a PR waits for GitHub, which it can do without. */
+const GITHUB_WAIT = 10_000;
+
 const text = (max: number) => z.string().trim().min(1).max(max);
 /** For a field that's one line, which the schema can't turn it into. */
 const oneLine = (text: string) => text.replace(/\s+/g, " ");
@@ -24,6 +27,7 @@ const readyShape = {
   changed: note.optional().describe("What the whole PR changes, for a user who has seen none of it yet, in a sentence or two. Not what your latest step did."),
   tested: note.optional().describe("What was tested, and what wasn't. A PR that's ready needs this and changed."),
   lookClosely: note.optional().describe('What you\'re unsure about or want checked, and where, in a few words, like "rounding on refunds".'),
+  stackTitle: text(DASHBOARD_LIMITS.label).optional().describe('For a PR in a stack: what the whole stack does, in a few words, like "CSV import". It titles the stack, so don\'t repeat one PR\'s title. Needed once, for a PR on top of another. Give it again only to change it.'),
   notReady: text(DASHBOARD_LIMITS.why).optional().describe("Why it isn't ready, instead of the fields above, like \"the refund case is untested\" or \"it conflicts with main\"."),
 };
 const suggestShape = {
@@ -34,6 +38,8 @@ const suggestShape = {
 };
 
 const outcomeShape = {
+  choices: z.array(text(DASHBOARD_LIMITS.title).regex(/^(?!\/)[^\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]+$/u)).min(1).max(4)
+    .describe('One to four distinct next steps, like "Add CSV export" or "Compare Excel support". Each button sends exactly those words to this thread. No tool approvals.'),
   title: text(DASHBOARD_LIMITS.title).describe('What came of it, in one line, like "CSV is the best export format for us".'),
   text: text(DASHBOARD_LIMITS.outcome).describe("The result in Markdown, complete without this conversation: what was done or found, then what's left."),
 };
@@ -56,16 +62,25 @@ export class DashboardNotes {
   /** Writes the one note a PR has, for the thread doing the work, whether that's `self` or a thread it looks after. */
   async markReady(self: string, args: ReadyArgs): Promise<DashboardItem> {
     const links = await this.linkContext(this.backend.activeCaller(self, true).projectId);
-    const caller = this.backend.activeCaller(self, true);
-    const { thread, link } = this.implementer(caller, mustLinkTarget(args.pr, links));
+    const find = () => this.implementer(this.backend.activeCaller(self, true), mustLinkTarget(args.pr, links));
+    let { thread, link } = find();
     const missing = (["changed", "tested"] as const).filter((field) => args[field] === undefined);
     if (args.notReady === undefined && missing.length) throw new Error(`Give ${missing.join(" and ")} for a PR that's ready, or notReady for one that isn't.`);
-    const body: ReadyBody = {
-      kind: "ready", changed: args.changed ?? null, tested: args.tested ?? null, lookClosely: args.lookClosely ?? null, notReady: args.notReady ? oneLine(args.notReady) : null,
-    };
+    // A PR opened just now may not have been looked at yet, so it isn't known whether it's in a stack.
+    if (args.notReady === undefined && !args.stackTitle && link.pr?.below === undefined) {
+      await Promise.race([this.backend.refreshLinks(thread.id), new Promise((resolve) => setTimeout(resolve, GITHUB_WAIT).unref())]);
+      ({ thread, link } = find());
+    }
     const { dashboard } = this.store;
     // Bringing back a note the user put away can leave two. The page shows the newest.
-    const before = named(dashboard.open(), "ready").findLast((i) => i.pr && prIdentity(i.pr) === prIdentity(link.ref));
+    const noteOn = (ref: string) => named(dashboard.open(), "ready").findLast((i) => i.pr && prIdentity(i.pr) === prIdentity(ref));
+    const before = noteOn(link.ref);
+    const below = link.pr?.below ? noteOn(link.ref.replace(/\d+$/, String(link.pr.below))) : undefined;
+    const stack = args.stackTitle ? { title: oneLine(args.stackTitle), at: this.now() } : before?.body.stack ?? below?.body.stack;
+    if (args.notReady === undefined && link.pr?.below && !stack) throw new Error(`Give stackTitle too, a few words on what the whole stack does, like "CSV import". ${link.ref} is on top of #${link.pr.below}, and the user sees the stack under that title.`);
+    const body: ReadyBody = {
+      kind: "ready", changed: args.changed ?? null, tested: args.tested ?? null, lookClosely: args.lookClosely ?? null, notReady: args.notReady ? oneLine(args.notReady) : null, ...(stack && { stack }),
+    };
     const item = before ? dashboard.reword(before.id, body, this.now()) : dashboard.add({ body, ...this.about(thread), leadId: thread.id === self ? thread.parentId : self, pr: link.ref }, this.now());
     this.backend.dashboard.changed();
     return item;
@@ -106,9 +121,11 @@ export class DashboardNotes {
     return item;
   }
 
-  shareOutcome(self: string, { title: rawTitle, text }: OutcomeArgs): DashboardItem {
+  shareOutcome(self: string, { title: rawTitle, text, choices }: OutcomeArgs): DashboardItem {
     const caller = this.backend.activeCaller(self, true);
-    const body: OutcomeBody = { kind: "outcome", title: oneLine(rawTitle), text };
+    const steps = choices.map(oneLine);
+    if (new Set(steps.map(step => step.toLowerCase())).size !== steps.length) throw new Error("Give different next steps.");
+    const body: OutcomeBody = { kind: "outcome", title: oneLine(rawTitle), text, choices: steps };
     const { dashboard } = this.store;
     const before = named(dashboard.open(), "outcome").find((i) => i.threadId === self && same(i.body.title, body.title));
     const item = before ? dashboard.reword(before.id, body, this.now()) : dashboard.add({ body, ...this.about(caller), leadId: caller.parentId }, this.now());
@@ -170,7 +187,7 @@ export function dashboardNoteTools(define: DefineTool, mustProject: (backend: Ba
     }),
     share_outcome: define({
       description:
-        "Put a finished result or answer on the user's dashboard when it's too long for a short reply. Mostly for an assistant or a thread that coordinates others. " +
+        "Share a result only when the user can act on it here. Give concrete choices they can send back to you in one tap. Leave reports with no next step in chat. " +
         "Nimis already lists merged PRs and a finished thread's final reply, so don't repeat those. The same title replaces yours.",
       shape: outcomeShape,
       run: ({ backend, self }, args) => ({ itemId: backend.notes.shareOutcome(self, args).id }),

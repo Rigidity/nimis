@@ -157,21 +157,21 @@ An agent can ask you something and carry on with work that doesn't depend on the
 
 When a thread asks on the dashboard, optional Codex questions go there too. They can have just a question and choices, with no recommendation. Questions stay in chat with an explanation if the thread has reached its [question limit](agent-tools.md), choices are indistinguishable, or the text looks like it includes a credential, identifier or commit hash. For work started from a [linked computer](dashboard.md#linked-computers), you can also answer on the computer that started it or its paired phone when both computers support dashboard questions.
 
-- **Answer** with a choice, your own words or both. The answer goes to the thread that asked, even if it's busy or snoozed. Settling the thread puts away its unanswered questions, and **Bring back** on the card returns one.
-- **Ask back** if you need to know something first. The agent answers on the card and asks again.
-- **Put on hold**, in the card's **⋯** menu, sets it aside. **Bring back** undoes that.
+Pick a choice, write anything in the field under it, or both, then press Enter or the arrow. Select a choice again to clear it. It goes to the thread that asked, even if it's busy or snoozed. The agent works out what your words mean. If you ask something back, it answers on the card and asks again. If you say you'd rather not decide, or not yet, it takes that into account.
 
-An agent can also go ahead with a choice it made for now. Its card says what changing it costs, and when that gets harder. **Keep it** starts no turn unless you add a note or changing it is about to get harder. Picking something else tells the thread to redo that part, and the card says **Being changed** until the agent says it's done. If the thread finishes without saying so, the card warns you, and **Put away** closes it.
+Settling the thread puts away its unanswered questions, and **Bring back** on the card returns one.
+
+An agent can also go ahead with a choice it made for now. Its card says what changing it costs, and when that gets harder. Picking the same choice keeps it, which starts no turn unless you add a note or changing it is about to get harder. Picking something else tells the thread to redo that part, and the card says **Being changed** until the agent says it's done. If the thread finishes without saying so, the card warns you, and **Put away** closes it.
 
 You can change an answer later with **Change**. If the agent rewords a question after you've read it, nothing is sent until you select **I've read it** or pick one of the new choices. If you answer on two devices, the first answer counts and the other device shows it. What you've typed stays on that device until it's sent.
 
 If the thread's queue is paused, the card says the answer will be sent when you resume. When an answer can't be sent, the card says why and offers **Send** or **Start a thread for this**. **Put away** gives up on it instead. If the agent closed a question because you answered it in the chat, the card quotes you, and **Undo** opens it again.
 
-**Answer later**, on a question that has stopped a thread, turns it into one of these cards and lets the agent carry on. Anything you'd picked or typed goes along. A sub-agent's question can't be put off.
+A question that stops the thread looks the same, and takes a choice, your own words or both. With several questions at once, what you write answers those you didn't pick a choice for. The agent gets it straight away and carries on, so to put a question off or skip it, say so.
 
 [Asking on your dashboard](agent-tools.md#asking-on-your-dashboard) says how agents use this.
 
-This works for threads on the computer you're using, or the one your phone is paired with. Threads on [linked computers](linked-devices.md) don't show these cards or offer **Answer later**. Use that computer for them.
+This works for threads on the computer you're using, or the one your phone is paired with. Threads on [linked computers](linked-devices.md) don't show these cards. Use that computer for them.
 
 ## Tasks without a project
 

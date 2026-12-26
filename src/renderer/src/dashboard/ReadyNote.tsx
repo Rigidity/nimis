@@ -1,8 +1,7 @@
 import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
 import { showError } from "../errors";
 import { timeAgoPhrase } from "../time";
-import type { ReadyNote as Note } from "./notes";
+import type { ReadyNote as Note } from "@shared/dashboard";
 
 /** Puts away what an agent wrote, and offers to bring it back. `done` says what happened. */
 export async function putAway(id: string, done: string): Promise<void> {
@@ -14,26 +13,26 @@ export async function putAway(id: string, done: string): Promise<void> {
   }
 }
 
-/** An agent's note on a PR, in full, above its thread's report. `pr` names the PR where its row doesn't. */
-export function ReadyNote({ note, pr }: { note: Note; pr?: string }) {
-  const { changed, tested, lookClosely, notReady } = note.body;
-  const lines = notReady ? [["Not ready", notReady]] : [["Changed", changed], ["Tested", tested], ["Look closely", lookClosely]];
+/** What an agent wrote about a PR that's ready, for one without a description. */
+export function NoteLines({ note: { body: { changed, tested, lookClosely } } }: { note: Note }) {
   return (
-    <div className="flex flex-col gap-2 border-t px-3.5 py-3">
-      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm select-text">
-        {lines.map(([label, text]) => text && (
-          <div key={label} className="contents">
-            <dt className="text-muted-foreground">{label}</dt>
-            <dd className="whitespace-pre-line wrap-anywhere">{text}</dd>
-          </div>
-        ))}
-      </dl>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <p className="min-w-0 flex-1 text-xs text-muted-foreground">Agent's note{pr && ` on ${pr}`}, {timeAgoPhrase(note.updatedAt)}</p>
-        <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => void putAway(note.id, notReady ? "Note put away." : "Taken off the list.")}>
-          {notReady ? "Put note away" : "Take off this list"}
-        </Button>
-      </div>
+    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm select-text">
+      {[["Changed", changed], ["Tested", tested], ["Look closely", lookClosely]].map(([label, text]) => text && (
+        <div key={label} className="contents">
+          <dt className="text-muted-foreground">{label}</dt>
+          <dd className="whitespace-pre-line wrap-anywhere">{text}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/** Why an agent says that a PR isn't ready, above its thread's report. */
+export function ReadyNote({ note, pr }: { note: Note; pr: string }) {
+  return (
+    <div className="flex flex-col gap-2 px-3.5 py-3">
+      <p className="text-sm whitespace-pre-line wrap-anywhere select-text"><span className="text-muted-foreground">Not ready</span> {note.body.notReady}</p>
+      <p className="text-xs text-muted-foreground">Agent's note on {pr}, {timeAgoPhrase(note.updatedAt)}</p>
     </div>
   );
 }

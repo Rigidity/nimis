@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answerText, checkAnswers, type Question, questionsIn, questionsOf } from "./questions";
+import { answersWith, answerText, checkAnswers, type Question, questionsIn, questionsOf, questionsTitle } from "./questions";
 
 const options = [
   { label: "A", description: "First" },
@@ -8,6 +8,14 @@ const options = [
 ];
 const single: Question = { question: "Which one?", header: "Pick", options, multiSelect: false };
 const multi: Question = { question: "Which ones?", header: "Many", options, multiSelect: true };
+
+it("titles several questions by the agent's labels for them, if each has one", () => {
+  expect(questionsTitle([single])).toBe("Which one?");
+  expect(questionsTitle([single, multi])).toBe("Pick and Many");
+  expect(questionsTitle([single, multi, { ...single, question: "How?", header: "Way" }])).toBe("Pick, Many and Way");
+  expect(questionsTitle([single, { ...multi, header: "Pick" }])).toBe("Pick");
+  expect(questionsTitle([single, { ...multi, header: " " }])).toBe("Which one? and 1 more");
+});
 
 describe("questionsOf", () => {
   it("reads an AskUserQuestion call's questions", () => {
@@ -65,4 +73,13 @@ describe("checkAnswers", () => {
     expect(() => checkAnswers(input, ["A", "B"])).toThrow(/object/);
     expect(() => checkAnswers({ command: "ls" }, {})).toThrow(/isn't a question/);
   });
+});
+
+it("puts what was said about a whole call with the questions left, else with the last answer", () => {
+  const ask = (question: string): Question => ({ question, header: "", multiSelect: false, options: [{ label: "A", description: "" }] });
+  const questions = [ask("one"), ask("two")];
+  const a = { picked: ["A"], other: "" };
+  expect(answersWith(questions, new Map([["one", a]]), "")).toEqual({ one: "A", two: "" });
+  expect(answersWith(questions, new Map([["one", a]]), " later ")).toEqual({ one: "A", two: "later" });
+  expect(answersWith(questions, new Map([["one", a], ["two", a]]), "soon")).toEqual({ one: "A", two: "A — soon" });
 });

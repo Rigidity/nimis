@@ -723,7 +723,7 @@ export type ThreadEvent =
    * `fromNimis`: Nimis wrote it (an update, a note about a PR, a new session's first message), so the
    * timeline may summarize it. Unset on history from before it was recorded.
    */
-  | { kind: "user"; text: string; plainNames?: number[]; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; requeued?: true; fromUser?: true; sentAt?: number; directEdit?: true; delegatedBy?: string; scheduled?: ScheduledInput; fromNimis?: true; dashboardAnswers?: import("./dashboard").DashboardReply[] }
+  | { kind: "user"; text: string; plainNames?: number[]; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; requeued?: true; fromUser?: true; sentAt?: number; directEdit?: true; /** When the user last changed its text in the queue. */ editedAt?: number; delegatedBy?: string; scheduled?: ScheduledInput; fromNimis?: true; dashboardAnswers?: import("./dashboard").DashboardReply[] }
   /** The session started (or resumed): its id, to resume it later, and the model it reported. */
   | { kind: "session"; sessionId: string; model: string | null; toolsRefreshed?: boolean }
   /**
@@ -771,8 +771,8 @@ export type ThreadEvent =
    * restart doesn't send them again.
    */
   | { kind: "error"; text: string; during?: "setup"; closes?: string[]; restoredSeqs?: number[]; /** It cut work off, rather than being a notice. */ cutOff?: true; /** Work Nimis no longer does, so nothing waits to be continued. */ gone?: true }
-  /** The user denied this tool call (with or without a reason). */
-  | { kind: "denied"; toolUseId: string }
+  /** The user denied this tool call. `reason` is what they wrote with it, if anything. */
+  | { kind: "denied"; toolUseId: string; reason?: string }
   /**
    * An approval or question answered without the user: by the "Risky actions in Bypass" setting,
    * with `asleep` by the sleep mode older versions had, or with `byThread` by the agent of a thread watching this one
@@ -2221,26 +2221,23 @@ export interface NimisApi {
   getAssistantInstructions(assistantId: string): Promise<string | null>;
   /** The checklist and linked Macs' watches of the assistant whose thread this is. Read-only. */
   getAssistantTracking(threadId: string): Promise<import("./checklist").AssistantTracking>;
+  dashboardDescription(target: import("./dashboardReview").ReviewTarget): Promise<import("./dashboardReview").Description>;
   /** The dashboard's saved items for threads on this computer. Read it again on "dashboard-changed". */
   getDashboard(): Promise<import("./dashboard").DashboardSnapshot>;
+  /** The pairs of ready PRs Git finds a conflict between, as pairRevision has them. One that's missing may not have been checked. */
+  readyConflicts(): Promise<string[]>;
   /** Answers a question or, with `replaces`, changes an answer. Saved before it's sent to the thread. `device` is the paired device's name, which remote access fills in, here and below. */
   answerDashboardItem(input: import("./dashboard").DashboardAnswerInput, device?: string): Promise<import("./dashboard").DashboardResult>;
-  /** Keeps choices made for now. One result for each, in order. */
-  keepDashboardItems(input: import("./dashboard").DashboardKeepInput, device?: string): Promise<import("./dashboard").DashboardResult[]>;
-  /** Asks the agent something about its question, which stays unanswered. */
-  askBackDashboardItem(input: import("./dashboard").DashboardAskBackInput, device?: string): Promise<import("./dashboard").DashboardResult>;
   /** Tries again to send an answer that couldn't be (AnswerDelivery "unsent"). */
   resendDashboardAnswer(answerId: string): Promise<import("./dashboard").DashboardItem>;
-  /** Puts an item or PR on hold, or brings it back. `target` comes from holdTarget. */
-  holdOnDashboard(target: string, held: boolean, note?: string): Promise<void>;
   /** Puts away an outcome, suggestion or ready note, an answer that wasn't sent, or a change its thread never confirmed. */
   dismissDashboardItem(id: string): Promise<void>;
   /** Undoes a close from chat, with the thread's settling, or by dismissDashboardItem. */
   reopenDashboardItem(id: string): Promise<import("./dashboard").DashboardItem>;
   /** Starts a thread for a suggestion, or for an answer with no thread left to take it. */
   startDashboardItem(id: string): Promise<Thread>;
-  /** "Answer later": moves a waiting native question to the dashboard, so its thread carries on. One item for each question in it. */
-  answerQuestionLater(approvalId: string): Promise<import("./dashboard").DashboardItem[]>;
+  /** Sends the user's reply to a dashboard item to its thread, as their own message with the item quoted. */
+  dashboardReply(threadId: string, input: import("./dashboardReview").ReplyInput): Promise<import("./dashboardReview").ReplySent>;
   /** How the thread's agent asks, or null to follow Settings.questionModes. */
   setQuestionMode(threadId: string, mode: import("./dashboard").QuestionMode | null): Promise<void>;
   /** An update of the Coding preset that the user hasn't compared with their edited copy, if there is one. */
@@ -2396,7 +2393,7 @@ export interface NimisApi {
   /** The last thing the thread's own agent said, or the error that cut its turn off. Null if a message came after. */
   latestReply(threadId: string): Promise<import("./dashboardPage").LatestReply | null>;
   /** The user has looked at the thread, so it no longer needs their attention for what it last finished. */
-  markThreadSeen(threadId: string, silentReplySeq?: number): Promise<void>;
+  markThreadSeen(threadId: string, seen?: number | { attentionAt: number }): Promise<void>;
   pendingApprovals(): Promise<ApprovalRequest[]>;
   resolveApproval(id: string, allow: boolean, message?: string): Promise<void>;
   /**

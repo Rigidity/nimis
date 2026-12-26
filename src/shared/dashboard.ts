@@ -60,11 +60,11 @@ export interface QuestionBody {
   question: string;
   /** Why it came up, readable without the conversation. */
   context: string;
-  /** What the agent answers to what the user asked back, once it asks again. */
+  /** What the agent answers to what the user wrote instead of choosing, once it asks again. */
   reply?: string | null;
   /** Empty for a native question without any, which takes only the user's own words. */
   options: DashboardOption[];
-  /** Several can be picked. Only from a native question. */
+  /** Several can be picked. Only in items saved before native questions stayed in their thread. */
   multiSelect?: true;
   /** The label of the option the agent recommends, with the reason. With `decided`, the one it chose. Null for a native question, which has none. */
   recommended: string | null;
@@ -84,11 +84,15 @@ export interface ReadyBody {
   tested: string | null;
   lookClosely: string | null;
   notReady: string | null;
+  /** What the whole stack it's in does, as given at `at`. The last one given for any of a stack's PRs is the stack's title on the page. */
+  stack?: { title: string; at: number };
 }
 
 /** Something an agent finished or found out, in Markdown, to be read here instead of in its thread. */
 export interface OutcomeBody {
   kind: "outcome";
+  /** The complete messages offered to the user. Absent on older results. */
+  choices?: string[];
   title: string;
   text: string;
 }
@@ -200,31 +204,32 @@ export interface DashboardItem<B extends DashboardBody = DashboardBody> {
   unconfirmed: boolean;
   /** The latest answer or question back. */
   answer: DashboardAnswer | null;
-  held: { at: number; note: string | null } | null;
   closed: { at: number; reason: DashboardCloseReason; note: string | null } | null;
   createdAt: number;
   /** When its wording last changed. */
   updatedAt: number;
 }
 
+export type ReadyNote = DashboardItem<ReadyBody>;
+
+/** Each PR's note, by prIdentity. */
+export function notesByPr(items: readonly DashboardItem[]): Map<string, ReadyNote> {
+  const notes = new Map<string, ReadyNote>();
+  for (const item of items) {
+    const key = item.state === "open" && item.body.kind === "ready" && item.pr && prIdentity(item.pr);
+    if (key) notes.set(key, item as ReadyNote);
+  }
+  return notes;
+}
+
 export type QuestionItem = DashboardItem<QuestionBody>;
 export const isQuestion = (item: DashboardItem): item is QuestionItem => item.body.kind === "question";
 
-/** A PR the user put aside, saved here so every device agrees. Items carry their own (DashboardItem.held). */
-export interface DashboardHold {
-  /** See holdTarget. */
-  target: string;
-  note: string | null;
-  at: number;
-}
-
 export interface DashboardSnapshot {
-  /** Everything not closed, held items included, oldest first. */
+  /** Everything not closed, oldest first. */
   items: DashboardItem[];
   /** Closed ones, newest first, up to MAX_CLOSED_SHOWN and any older ones whose answer their thread hasn't got. */
   closed: DashboardItem[];
-  /** PRs on hold. */
-  holds: DashboardHold[];
 }
 
 export const MAX_CLOSED_SHOWN = 100;
@@ -244,16 +249,6 @@ export interface DashboardAnswerInput extends DashboardSender {
   replaces?: string;
 }
 
-export interface DashboardAskBackInput extends DashboardSender {
-  id: string;
-  revision: number;
-  text: string;
-}
-
-export interface DashboardKeepInput extends DashboardSender {
-  items: { id: string; revision: number; note?: string }[];
-}
-
 /**
  * `done`: saved, and `item` shows where it stands. Otherwise nothing changed: `answered` (someone
  * answered or changed it first), `reworded` (the agent changed it since that revision) or `closed`
@@ -263,11 +258,6 @@ export interface DashboardResult {
   status: "done" | "answered" | "reworded" | "closed";
   item: DashboardItem;
 }
-
-export const holdTarget = {
-  item: (id: string) => `item:${id}`,
-  pr: (ref: string) => `pr:${prIdentity(ref)}`,
-};
 
 /** Whether GitHub shows nothing left to do on a linked PR: open, checks passed or none, and nothing asked for. What GitHub hasn't said counts against it. Says nothing about its thread, or about the PR it may be stacked on. */
 export function prReady(link: Pick<ThreadLink, "kind" | "state" | "pr">): boolean {

@@ -205,10 +205,12 @@ it("reports a saved but unsent answer without sending the folder name", async ()
 
 it("shows the current reply after asking back and suppresses it after an unanswered follow-up", async () => {
   const { b, x, thread, item, answer, questions } = await work();
-  await x.ui({ ...answer, answer: { ...answer.answer, response: { askBack: "How long?" } } });
+  await x.ui({ ...answer, answer: { ...answer.answer, response: { choice: null, note: "How long?" } } });
   await waitFor(() => b.statusOf(thread.id) === "idle" && b.store.dashboard.get(item.id)?.revision === 2, "reply");
   await x.poll();
   expect(questions()![0].body.reply).toContain("account");
+  expect(JSON.stringify(questions())).not.toContain("How long?");
+  // A question back from before the single reply field, left unanswered.
   b.store.dashboard.answer(item.id, 2, { kind: "ask-back", choice: null, note: "Really?", device: null, client: null }, Date.now());
   b.store.dashboard.returnToUser(item.id);
   await x.poll();

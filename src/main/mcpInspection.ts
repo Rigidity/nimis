@@ -78,6 +78,7 @@ function visibleText(payload: string, shared?: Shared) {
 function cutFromHidden(backend: Backend) {
   const known = new Map<string, boolean>();
   const check = ({ threadId, seq }: MessageRef) => {
+    if (seq === null) return true; // Something on the dashboard, with no message to read in full.
     try {
       const [row] = backend.inspectionWindow(threadId, seq + 1);
       const source = row?.seq === seq && row.payload && visibleText(row.payload);

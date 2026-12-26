@@ -837,15 +837,13 @@ export class CodexRunner implements AgentRunner {
       throw new CodexRpcError("Invalid questions. Stop dependent work until the user answers.", -32602);
     const decision = await this.approve(requestId, p, QUESTION_TOOL, { questions });
     const given = decision.allow && isObj(decision.input.answers) ? decision.input.answers : {};
-    const later = !decision.allow && decision.later ? decision.message : undefined;
     const answers: Json = Object.create(null);
     for (const [i, q] of raw.entries()) {
       const text = given[questions[i].question];
-      // Its answers are all Codex takes, so one says that it's still to come.
-      answers[String(q.id)] = { answers: later ? [later] : typeof text === "string" && text ? [text] : [] };
+      answers[String(q.id)] = { answers: typeof text === "string" && text ? [text] : [] };
     }
     // Native questions have no dynamicToolCall completion to close the timeline row.
-    if (decision.allow || later) this.emitInOrder(p.threadId, () => this.events.requestResult(p.threadId, String(p.itemId ?? requestId), later ?? "Answers submitted."));
+    if (decision.allow) this.emitInOrder(p.threadId, () => this.events.requestResult(p.threadId, String(p.itemId ?? requestId), "Answers submitted."));
     return { answers };
   }
 
@@ -859,7 +857,6 @@ export class CodexRunner implements AgentRunner {
       const questions = blockingQuestions(p.arguments);
       if (!questions) return failed("Provide distinct questions and choices. No answers received.");
       const decision = await this.approve(requestId, { ...p, itemId: p.callId }, QUESTION_TOOL, { questions });
-      if (!decision.allow && decision.later) return toolResponse({ content: [{ type: "text", text: decision.message }] });
       if (!decision.allow || !decision.input.answers) return failed("No answers received. Stop dependent work until the user answers.");
       return toolResponse({ content: [{ type: "text", text: JSON.stringify(decision.input.answers) }] });
     }

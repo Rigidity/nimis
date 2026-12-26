@@ -1,8 +1,10 @@
+import { followUpVersion } from "@shared/dashboardPage";
+import { remoteCallAllowed } from "./remote";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
 import type { LinkRecord } from "./links";
-import { type DashboardBody, MAX_CLOSED_SHOWN, prReady } from "@shared/dashboard";
+import { DASHBOARD_LIMITS, type DashboardBody, MAX_CLOSED_SHOWN, prReady } from "@shared/dashboard";
 import { NO_PROJECT, type Thread } from "@shared/types";
 import { createHandlers } from "./api";
 import { MAX_SUGGESTIONS } from "./dashboardNotes";
@@ -51,6 +53,51 @@ it("keeps one note per PR, under the thread that did the work whoever writes it"
   expect(t.items()).toHaveLength(1);
   saw("merged", "Tax line");
   expect(t.items()).toEqual([]);
+});
+
+it("has an agent name a stack once, for the first PR on top of another", async () => {
+  const t = await setUp();
+  const pr = (below: number | null) => ({ pr: { below } as never });
+  t.link(t.lead, "acme/app#1", pr(null));
+  t.link(t.worker, "acme/app#2", pr(1));
+  t.link(t.worker, "acme/app#3", pr(2));
+  const mark = (n: number, extra: object = {}) => t.call(t.lead, "mark_ready", { ...note, pr: `acme/app#${n}`, ...extra });
+  const titles = () => Object.fromEntries(t.items().map((i) => [i.pr!.slice(-1), i.body.kind === "ready" ? i.body.stack?.title : null]));
+  await mark(1);
+  await expect(mark(2)).rejects.toThrow("Give stackTitle too");
+  await mark(2, { stackTitle: "CSV\n import" });
+  await mark(3);
+  expect(titles()).toEqual({ 1: undefined, 2: "CSV import", 3: "CSV import" });
+  // Saying why one isn't ready needs none, and keeps what it had.
+  await t.call(t.lead, "mark_ready", { pr: "acme/app#2", notReady: "a test is missing" });
+  await mark(3, { stackTitle: "Imports" });
+  const given = t.items().find((i) => i.pr === "acme/app#3")!.body;
+  await mark(3);
+  expect(titles()).toEqual({ 1: undefined, 2: "CSV import", 3: "Imports" });
+  expect(t.items().find((i) => i.pr === "acme/app#3")!.body).toEqual(given);
+});
+
+it("looks at GitHub before marking a PR it hasn't seen, and marks it anyway if that fails", async () => {
+  const t = await setUp();
+  t.github.put("acme/app", { kind: "github-pr", number: 2, title: "Quotes", state: "open",
+    status: { head: "second", checks: "passing", failed: [], running: 0, review: null, unresolved: 0, conflicts: false, below: 1 } });
+  t.link(t.worker, "acme/app#2");
+  const mark = (extra: object = {}) => t.call(t.worker, "mark_ready", { ...note, pr: "acme/app#2", ...extra });
+  await expect(mark()).rejects.toThrow("Give stackTitle too");
+  t.link(t.worker, "acme/app#3");
+  t.github.failWith = new Error("offline");
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  onTestFinished(() => warn.mockRestore());
+  await t.call(t.worker, "mark_ready", { ...note, pr: "acme/app#3" });
+  expect(t.items()).toMatchObject([{ pr: "acme/app#3" }]);
+  // Nor does GitHub hanging hold it up.
+  t.link(t.worker, "acme/app#4");
+  vi.spyOn(t.backend, "refreshLinks").mockReturnValue(new Promise(() => {}));
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  onTestFinished(() => void vi.useRealTimers());
+  const marked = t.backend.notes.markReady(t.worker, { ...note, pr: "acme/app#4" });
+  await vi.advanceTimersByTimeAsync(10_000);
+  await expect(marked).resolves.toMatchObject({ pr: "acme/app#4" });
 });
 
 it("keeps a marked PR ready across a restart, before GitHub answers again and while it works out conflicts", async () => {
@@ -154,7 +201,7 @@ it("refuses a note that's incomplete, or on a PR that isn't the caller's to desc
 
 it("puts a result on the dashboard, and replaces its own by title", async () => {
   const t = await setUp();
-  const share = (self: string, title: string, text = "Use CSV.") => t.call(self, "share_outcome", { title, text });
+  const share = (self: string, title: string, text = "Use CSV.") => t.call(self, "share_outcome", { title, text, choices: ["Add export"] });
   const { itemId } = await share(t.lead, "Export formats compared");
   expect(await share(t.lead, "export formats\ncompared", "Use JSON.")).toEqual({ itemId });
   expect(t.changes()).toBe(2);
@@ -300,4 +347,199 @@ it("sends the phone a line about what waits once quiet hours end", async () => {
   t.backend["phoneDigest"].refresh();
   await waitFor(() => sent.length === 1, "the line");
   expect(sent).toEqual(["1 question waiting, 1 thread waiting for permission"]);
+});
+
+it("requires distinct visible next steps without hidden commands or messages", async () => {
+  const t = await setUp();
+  for (const choices of [undefined, [], [" "], ["Add CSV", "add  csv"], ["/compact"], ["Show\u202esample"], ["a".repeat(121)], ["\u3164"], ["\u2800"], ["Export", "Export\uFE0F"], ["a", "b", "c", "d", "e"], [{ label: "Show", prompt: "push" }]]) {
+    await expect(t.call(t.lead, "share_outcome", { title: "Export", text: "CSV", choices })).rejects.toThrow();
+  }
+  expect(t.items()).toEqual([]);
+  const choices = ["Export CSV", "Show samples", "Explain JSON", "Compare formats"];
+  await t.call(t.lead, "share_outcome", { title: "Export", text: "CSV", choices });
+  expect(t.items()[0].body).toMatchObject({ choices });
+});
+
+it("checks the origin and result revision before delivering one visible choice once", async () => {
+  const t = await setUp();
+  const share = (choice: string) => t.call(t.lead, "share_outcome", { title: "Export", text: "CSV", choices: [choice] });
+  const { itemId: id } = await share("Add CSV");
+  const { dashboardReply } = createHandlers(t.backend, {} as never);
+  expect(remoteCallAllowed("dashboardReply")).toBe(true);
+  const send = (revision: number, choice: string, thread = t.lead) => dashboardReply(thread, { target: { outcome: id, revision }, text: "", choice });
+  await share("Show sample");
+  expect(() => send(1, "Show sample")).toThrow(/changed/);
+  expect(() => send(1, "Add CSV")).toThrow(/changed/);
+  expect(() => send(2, "Add CSV")).toThrow(/changed/);
+  expect(() => send(2, "Show sample", t.worker)).toThrow(/changed/);
+  expect(send(2, "Show sample")).toBe("sent");
+  expect(() => send(2, "Show sample")).toThrow();
+  expect(t.items()).toEqual([]);
+  const last = t.backend.getEvents(t.lead).map(e => e.event).findLast(e => e.kind === "user");
+  expect(last).toMatchObject({ text: expect.stringContaining('"Show sample"'), fromNimis: true });
+  expect(last).not.toHaveProperty("fromUser");
+});
+
+it.each([false, true])("honors a selected hold immediately (queued: %s)", async queued => {
+  const t = await setUp();
+  t.link(t.worker, "acme/app#12");
+  const choice = queued ? "Pause conflict resolution on acme/app#12" : "Do not push";
+  const { itemId: id } = await t.call(t.lead, "share_outcome", { title: "Changes", text: "Ready", choices: [choice] });
+  if (queued) t.backend["sendNimisNote"](t.lead, "slow");
+  expect(t.thread(t.worker)!.links[0].conflictResolution?.paused).not.toBe(true);
+  expect(t.backend.dashboardReply(t.lead, { target: { outcome: id, revision: 1 }, text: "", choice })).toBe(queued ? "queued" : "sent");
+  expect(t.thread(t.worker)!.links[0].conflictResolution?.paused).toBe(true);
+  const origin = queued ? t.store.listQueue(t.lead)[0].origin : t.backend.getEvents(t.lead).findLast(e => e.event.kind === "user")?.event;
+  expect(origin).toMatchObject({ fromNimis: true });
+});
+
+it("accepts a written reply on a legacy result and keeps it available on failure", async () => {
+  const t = await setUp();
+  const { itemId: id } = await t.call(t.lead, "share_outcome", { title: "Export", text: "CSV", choices: ["Show sample"] });
+  t.store.dashboard.reword(id, { kind: "outcome", title: "Export", text: "CSV" }, Date.now());
+  const send = (text: string) => t.backend.dashboardReply(t.lead, { target: { outcome: id, revision: 2 }, text });
+  expect(() => send("  ")).toThrow();
+  expect(t.items()).toHaveLength(1);
+  expect(send("Show three rows")).toBe("sent");
+  expect(t.backend.getEvents(t.lead).map(e => e.event).findLast(e => e.kind === "user")).toMatchObject({ text: expect.stringMatching(/, dashboard\)\]\n> Export\n>\n> CSV\n\nShow three rows$/), fromUser: true });
+  expect(t.items()).toEqual([]);
+});
+
+it("sends a reply about suggested work to the thread that suggested it, once, and leaves it there", async () => {
+  const t = await setUp();
+  const suggest = (prompt: string) => t.call(t.worker, "suggest_work", { project: t.project.id, title: "Add dates", why: "Guests ask for it.", prompt });
+  const { itemId: suggestion } = await suggest("Add a date picker.");
+  const send = (revision: number, text: string, thread = t.worker) => t.backend.dashboardReply(thread, { target: { suggestion, revision }, text });
+  expect([send(1, "Only for hosts"), send(1, "Only for hosts")]).toEqual(["sent", "sent"]);
+  const said = t.backend.getEvents(t.worker).map(e => e.event).filter(e => e.kind === "user" && e.fromUser && e.text.includes("Only for hosts"));
+  expect(said).toMatchObject([{ text: expect.stringMatching(/, dashboard\)\]\n> Suggested work: Add dates\n>\n> Guests ask for it\.\n>\n> Add a date picker\.\n\nOnly for hosts$/) }]);
+  expect(t.items()).toHaveLength(1);
+  expect(() => send(1, "Hi", t.lead)).toThrow(/changed/);
+  await suggest("Add a date picker for hosts.");
+  expect(() => send(1, "And guests")).toThrow(/changed/);
+  t.backend.dashboard.dismiss(suggestion);
+  expect(() => send(2, "And guests")).toThrow(/put away/);
+});
+
+it("a late report read from another device cannot dismiss new attention", async () => {
+  const t = await setUp();
+  const api = createHandlers(t.backend, {} as never);
+  t.store.updateThread(t.worker, { attentionAt: 12 });
+  api.markThreadSeen(t.worker, { attentionAt: 10 });
+  expect(t.thread(t.worker)?.attentionAt).toBe(12);
+  t.store.updateThread(t.worker, { status: "awaiting-approval" });
+  api.markThreadSeen(t.worker, { attentionAt: 12 });
+  expect(t.thread(t.worker)?.attentionAt).toBe(12);
+  t.store.updateThread(t.worker, { status: "idle" });
+  api.markThreadSeen(t.worker, { attentionAt: 12 });
+  expect(t.thread(t.worker)?.attentionAt).toBeNull();
+});
+
+it("a report cannot restart changed work, reopen a settled thread or turn a second tap into queued work", async () => {
+  const t = await setUp();
+  const send = (version: string) => t.backend.dashboardReply(t.worker, { target: { version }, text: "Continue" });
+  const version = () => followUpVersion(t.thread(t.worker)!);
+  const before = version();
+  t.store.updateThread(t.worker, { activityAt: 42 });
+  expect(() => send(before)).toThrow(/changed/);
+  expect(t.store.listQueue(t.worker)).toEqual([]);
+  t.store.updateThread(t.worker, { settledAt: 1 });
+  expect(() => send(before)).toThrow(/changed/);
+  expect(() => send(version())).toThrow(/changed/);
+  t.store.updateThread(t.worker, { settledAt: null, status: "running" });
+  expect(() => send(version())).toThrow(/changed/);
+  t.store.updateThread(t.worker, { status: "error", error: "API Error: 529 Overloaded" });
+  const failed = version();
+  expect(send(failed)).toBe("sent");
+  expect(t.backend.getEvents(t.worker).findLast(({ event }) => event.kind === "user")?.event).toMatchObject({ text: expect.stringMatching(/stopped on an error: API Error: 529 Overloaded.*Continue$/s) });
+  expect(() => send(failed)).toThrow(/changed/);
+  expect(t.store.listQueue(t.worker)).toEqual([]);
+});
+
+it("refuses a reply its thread can't take now, or that says too much or two things at once", async () => {
+  const t = await setUp();
+  const said = () => t.backend.getEvents(t.worker).filter(({ event }) => event.kind === "user").length;
+  const before = said();
+  const version = () => ({ version: followUpVersion(t.thread(t.worker)!) });
+  type Input = Parameters<typeof t.backend.dashboardReply>[1];
+  const refused = (input: Partial<Input>, why: RegExp) => {
+    expect(() => t.backend.dashboardReply(t.worker, { target: version(), text: "Continue", ...input })).toThrow(why);
+    expect([t.store.listQueue(t.worker), said()]).toEqual([[], before]);
+  };
+  t.store.updateThread(t.worker, { snoozedUntil: Date.now() + 60_000 });
+  refused({}, /changed/);
+  t.store.updateThread(t.worker, { snoozedUntil: null });
+  const tasks = vi.spyOn(t.backend as unknown as { hasActiveTasks: () => boolean }, "hasActiveTasks").mockReturnValue(true);
+  refused({}, /changed/);
+  tasks.mockRestore();
+  for (const busy of ["pendingStops", "resumes", "handoffs"] as const) {
+    const has = vi.spyOn(t.backend[busy as never] as Map<string, unknown>, "has").mockReturnValue(true);
+    refused({}, /changed/);
+    has.mockRestore();
+  }
+  refused({ text: "a".repeat(DASHBOARD_LIMITS.answer + 1) }, /message/);
+  refused({ text: "", choice: "Add CSV" }, /next step/);
+  const { itemId: outcome } = await t.call(t.worker, "share_outcome", { title: "Export", text: "CSV", choices: ["Add CSV"] });
+  refused({ target: { outcome, revision: 1 }, text: "Add it", choice: "Add CSV" }, /next step/);
+  refused({ target: { outcome, revision: 1 }, text: "", choice: "Merge everything" }, /changed/);
+  refused({ target: {} as never }, /Choose one item/);
+});
+
+it("queues a result choice only once behind a working agent", async () => {
+  const t = await setUp();
+  const choice = "Compare formats";
+  const { itemId: id } = await t.call(t.lead, "share_outcome", { title: "Export", text: "CSV", choices: [choice] });
+  t.backend.sendUserMessage(t.lead, "slow");
+  const input = { target: { outcome: id, revision: 1 }, text: "", choice };
+  expect(t.backend.dashboardReply(t.lead, input)).toBe("queued");
+  expect(() => t.backend.dashboardReply(t.lead, input)).toThrow();
+  expect(t.store.listQueue(t.lead)).toMatchObject([{ origin: { fromNimis: true }, text: expect.stringContaining(choice) }]);
+});
+
+it("gets a reply or chosen step through the user's own pause of an idle thread's queue, and says when a busy one holds it", async () => {
+  const t = await setUp();
+  const share = async (title: string) => (await t.call(t.lead, "share_outcome", { title, text: "CSV", choices: ["Compare formats"] })).itemId as string;
+  const send = (outcome: string, words: object) => t.backend.dashboardReply(t.lead, { target: { outcome, revision: 1 }, text: "", ...words });
+  const [first, second, third] = [await share("One"), await share("Two"), await share("Three")];
+  await waitFor(() => t.statusOf(t.lead) === "idle", "idle");
+  t.backend.pauseForUser(t.lead);
+  expect(send(first, { choice: "Compare formats" })).toBe("sent");
+  await waitFor(() => t.statusOf(t.lead) === "idle", "its turn");
+  expect(send(second, { text: "slow" })).toBe("sent");
+  expect(send(third, { choice: "Compare formats" })).toBe("paused");
+  await waitFor(() => t.statusOf(t.lead) === "idle", "its turn");
+  expect(t.store.listQueue(t.lead)).toHaveLength(1);
+});
+
+it("says that a chosen next step is the user's choice, sent at once or from the queue, and lets no agent rewrite one", async () => {
+  const t = await setUp();
+  const send = vi.spyOn(t.backend["runners"].get(t.lead)!, "send");
+  const choose = async (choice: string) => {
+    const { itemId: id } = await t.call(t.lead, "share_outcome", { title: choice, text: "CSV", choices: [choice] });
+    return t.backend.dashboardReply(t.lead, { target: { outcome: id, revision: 1 }, text: "", choice });
+  };
+  const told = () => JSON.stringify(send.mock.calls.at(-1));
+  expect(await choose("Take it slow")).toBe("sent");
+  expect(told()).toContain("The user's choice from the dashboard.");
+  t.backend["sendNimisNote"](t.lead, "slow");
+  expect(await choose("Add CSV")).toBe("queued");
+  const queue = t.backend.getQueue(t.lead).items;
+  const item = queue.at(-1)!;
+  expect(() => t.backend.changeAgentQueue(t.worker, { threadId: t.lead, messageId: item.id, revision: t.backend["queueRevisions"].get(t.lead)! },
+    { kind: "edit", text: item.text.replace("Add CSV", "Merge everything"), userRequested: true })).toThrow(/only they can change it/);
+  await waitFor(() => t.statusOf(t.lead) === "idle" && !t.backend.getQueue(t.lead).items.length, "idle");
+  expect(told()).toContain("Add CSV");
+  expect(told()).toContain("The user's choice from the dashboard.");
+});
+
+it("doesn't queue duplicate paid follow-ups behind a message being edited", async () => {
+  const { backend, worker, thread, statusOf } = await setUp();
+  backend.sendUserMessage(worker, "slow");
+  backend.sendUserMessage(worker, "first");
+  const [head] = backend.getQueue(worker).items;
+  backend.updateQueuedMessage(head.id, { editor: "w", editing: true });
+  await waitFor(() => statusOf(worker) === "idle", "held queue");
+  const input = { target: { version: followUpVersion(thread(worker)!) }, text: "Continue" };
+  for (let i = 0; i < 2; i++) expect(() => backend.dashboardReply(worker, input)).toThrow(/queue/);
+  expect(backend.getQueue(worker).items.map(m => m.id)).toEqual([head.id]);
 });
