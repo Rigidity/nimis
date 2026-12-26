@@ -387,7 +387,7 @@ describe("who hears of the checks", () => {
     expect(s.t.backend.getQueue(s.self).items).toHaveLength(1);
     // Queued, or held while it's snoozed. Stopping its turn leaves the queue paused.
     if (snoozed) s.t.backend.snoozeThread(s.self, 60);
-    await s.t.backend.interruptThread(s.self);
+    await s.t.backend.interruptThread(s.self, { pauseQueue: true });
     await waitFor(() => s.t.statusOf(s.self) === "idle", "stopped");
     expect((await s.call("settle_thread", { threadId: s.self, userRequested: true }, other)).text).toBe("Settled.\nCleared:\n- 1 undelivered watch update dropped.");
     expect(s.t.backend.getQueue(s.self).items).toEqual([]);

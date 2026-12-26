@@ -506,17 +506,16 @@ describe("turns", () => {
     expect(afterStart.filter((s) => s === "idle")).toHaveLength(1);
   });
 
-  it("Stop drops a steered follow-up the agent hasn't read, rather than letting it run", async () => {
+  it("Stop and pause closes an unread steer and holds later input", async () => {
     const t = await localThread("slow one");
     await waitFor(() => t.statusOf(t.created.id) === "running", "the turn to start");
     await t.steer(t.created.id, "slow follow-up");
     t.backend.sendMessage(t.created.id, "later");
-    await t.backend.interruptThread(t.created.id);
+    await t.backend.interruptThread(t.created.id, { pauseQueue: true });
     await waitFor(() => t.results(t.created.id).length === 1, "the stopped turn");
     expect(t.statusOf(t.created.id)).toBe("idle");
     expect(t.results(t.created.id)[0]).toMatchObject({ ok: false });
     expect(t.results(t.created.id)[0].answers).toHaveLength(2);
-    // Had the follow-up run, its success would have resumed the queue as well.
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(t.results(t.created.id)).toHaveLength(1);
     expect(t.eventKinds(t.created.id)).not.toContain("reply");

@@ -155,6 +155,8 @@ export interface DesktopDirectory extends Omit<DesktopView, "work"> {
 export interface DesktopConversation {
   /** The owning desktop accepts plain names with a draft. */
   acceptsPlainNames?: true;
+  /** Older owners only understand interrupt, which also pauses the queue. */
+  canStopTurn?: true;
   legacyPermissions?: boolean;
   legacyPolicyChange?: boolean;
   /** Owner-issued read receipt for a completed assistant reply without an inbox timestamp. */
@@ -183,7 +185,7 @@ export type DesktopRequest =
       | { kind: "sidebar"; command: SidebarAction }
       | { kind: "create"; text: string; workspace: "worktree" | "local" }
       | { kind: "send" | "queue" | "steer"; text: string; plainNames?: number[] }
-      | { kind: "interrupt" | "resume" }
+      | { kind: "interrupt" | "stopTurn" | "resume" }
     ));
 
 /** What a paired watch of finished, failed or stopped hears differently from a local one (see Desktops.pairedWatchNews). */

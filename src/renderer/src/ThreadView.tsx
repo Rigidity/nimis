@@ -1,4 +1,4 @@
-import { CLEANUP_QUEUED, NO_PROJECT } from "@shared/types";
+import { CLEANUP_QUEUED, NO_PROJECT, TURN_BOUNDARY_KINDS } from "@shared/types";
 import { useCodexModels } from "./codexModels";
 import { AlarmClock, AlarmClockOff, ArrowRightLeft, Bot, ChevronDown, CircleCheck, Cpu, Ellipsis, FileDiff, GitBranch, GitFork, GitPullRequestArrow, Globe, HardDrive, MessageCircleQuestion, MessageSquare, Pencil, Sparkles, Trash2, TriangleAlert, Undo2 } from "lucide-react";
 import { memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -370,13 +370,14 @@ export const ThreadView = memo(function ThreadView({
   }, [canCompose]);
 
   // A queued turn can replace the current one without an idle render.
-  const lastMessage = events.findLast(({ event }) => event.kind === "user" || event.kind === "turn-end")?.seq;
+  const lastMessage = events.findLast(({ event }) => !("agent" in event && event.agent) &&
+    TURN_BOUNDARY_KINDS.includes(event.kind))?.seq ?? 0;
   useEffect(() => {
     if (!busy || panels.shown !== "chat" || !chat.current || !composer.current) return;
     return listenForStop(chat.current, composer.current, () => {
       const id = toast("Press Esc again to stop this turn", { position: "top-center" });
       return () => toast.dismiss(id);
-    }, () => void interruptThread(thread.id));
+    }, () => void interruptThread(thread.id, false, lastMessage));
   }, [busy, panels.shown, thread.id, lastMessage]);
 
   // Typing anywhere else in the thread goes to the composer, or in the side chat to its own box, so you don't have to click it first.
@@ -407,7 +408,7 @@ export const ThreadView = memo(function ThreadView({
   }, []);
   // What the command palette can do here, kept current as the browser panel opens and closes.
   useEffect(() => {
-    commands.current = { threadId: thread.id, rename: () => setRenaming(true), switchProvider: setSwitchingTo, browserAction: togglePanel(panelState, "browser").action, toggleBrowser: () => toggle("browser") };
+    commands.current = { threadId: thread.id, turnBoundary: lastMessage, rename: () => setRenaming(true), switchProvider: setSwitchingTo, browserAction: togglePanel(panelState, "browser").action, toggleBrowser: () => toggle("browser") };
   });
   useEffect(
     () => () => {
@@ -607,6 +608,7 @@ export const ThreadView = memo(function ThreadView({
             <div className="shrink-0 pb-5 max-md:pb-3">
             <Profiler id="composer" onRender={onProfilerRender}>
             <Composer
+              turnBoundary={lastMessage}
               activeSettings={thread.activeSettings} permissionChange={thread.permissionChange}
               model={thread.model} provider={thread.provider} sessionId={thread.sessionId}
               threadId={thread.id}

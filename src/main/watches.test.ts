@@ -1534,7 +1534,7 @@ describe("thread watches", () => {
     t.backend.sendMessage(t.self, "slow waiting");
     t.backend.sendMessage(worker, "hold me");
     await waitFor(() => t.queued(t.self).length === 1, "queued report");
-    await t.backend.interruptThread(t.self);
+    await t.backend.interruptThread(t.self, { pauseQueue: true });
     await waitFor(() => t.statusOf(t.self) === "idle", "stopped");
     t.backend.snoozeThread(worker, 60);
     expect(t.queued(t.self)).toEqual([]);
@@ -1558,13 +1558,80 @@ describe("thread watches", () => {
     t.backend.sendMessage(t.self, "slow waiting");
     t.backend.sendMessage(worker, "hold me");
     await waitFor(() => t.queued(t.self).length === 1, "queued report");
-    await t.backend.interruptThread(t.self);
+    await t.backend.interruptThread(t.self, { pauseQueue: true });
     await waitFor(() => t.statusOf(t.self) === "idle", "stopped");
     t.backend.snoozeThread(worker, 60);
     expect(t.backend.getQueue(t.self)).toMatchObject({ items: [], paused: expect.stringMatching(/stopped/) });
     if (how === "unwatched") t.backend.unwatchThread(t.self, worker);
     else await t.backend.deleteThread(worker, false);
     expect(t.backend.getQueue(t.self).paused).toBeNull();
+    t.backend.shutdown();
+  });
+
+  it.each([true, false])("Stop and pause holds a report still gathering (restart %s)", async restart => {
+    const t = await setUp(restart ? 60_000 : 500);
+    const worker = await t.start();
+    t.backend.watchThread(t.self, worker, ALL);
+    t.runners[0]["timeScale"] = 1000;
+    t.backend.sendMessage(t.self, "slow waiting");
+    t.backend.sendMessage(worker, "report");
+    await waitFor(() => t.backend["watchDelivery"].gathering(t.self), "pending batch");
+    await t.backend.interruptThread(t.self, { pauseQueue: true });
+    await waitFor(() => t.statusOf(t.self) === "idle", "stopped");
+    expect(t.backend.getQueue(t.self)).toMatchObject({ paused: expect.stringMatching(/stopped/), items: [] });
+    if (restart) await t.backend.shutdown();
+    const u = restart ? await makeBackend(t.dir, { github: t.github }) : t;
+    if (restart) await u.backend.resumeInterrupted();
+    else t.runners[0]["timeScale"] = 0.02;
+    await waitFor(() => u.queued(t.self).length === 1, "report queued");
+    expect(u.backend.getQueue(t.self).paused).toMatch(/stopped/);
+    u.backend.resumeQueue(t.self);
+    await waitFor(() => !u.queued(t.self).length && u.statusOf(t.self) === "idle", "report sent");
+    expect(u.backend.getEvents(t.self).filter(({ event }) => event.kind === "user" && watchNoteLines(event.text) !== null)).toHaveLength(1);
+    u.backend.shutdown();
+  });
+
+  it("lets only the pause owner resume a watch-only queue before the worker wakes", async () => {
+    const t = await setUp(5);
+    const worker = await t.start();
+    const owner = await t.start();
+    t.backend.watchThread(t.self, worker, ALL);
+    t.runners[0]["timeScale"] = 1000;
+    t.backend.sendMessage(t.self, "slow waiting");
+    t.backend.sendMessage(worker, "hold me");
+    await waitFor(() => t.queued(t.self).length === 1, "queued report");
+    t.backend.snoozeThread(worker, 60);
+    const threadId = t.self;
+    expect((await t.call("interrupt_thread", { threadId, pauseQueue: true }, owner)).error).toBe(false);
+    await waitFor(() => t.statusOf(threadId) === "idle", "stopped");
+    expect(t.backend.getQueue(threadId)).toMatchObject({ heldUpdates: true, items: [] });
+    const { revision, pauseNotice } = JSON.parse((await t.call("get_queue", { threadId }, owner)).text);
+    expect(pauseNotice).toContain("Watch updates are waiting.");
+    expect(revision).toEqual(expect.any(String));
+    expect((await t.call("resume_queue", { threadId, revision }, worker)).error).toBe(true);
+    expect((await t.call("resume_queue", { threadId, revision }, owner)).error).toBe(false);
+    expect(t.backend.getQueue(threadId).paused).toBeNull();
+    expect(t.notes(threadId)).toEqual([]);
+    expect(t.thread(worker)?.snoozedUntil).not.toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("withdrawing a held update during Stop and pause keeps the next message paused", async () => {
+    const t = await setUp(5);
+    const worker = await t.start();
+    t.backend.watchThread(t.self, worker, ALL);
+    t.runners[0]["timeScale"] = 1000;
+    t.backend.sendMessage(t.self, "slow waiting");
+    t.backend.sendMessage(worker, "hold me");
+    await waitFor(() => t.queued(t.self).length === 1, "queued report");
+    t.backend.snoozeThread(worker, 60);
+    expect(t.backend["watchDelivery"].holdsFor(t.self)).toBe(true);
+    const stopping = t.backend.interruptThread(t.self, { pauseQueue: true });
+    t.backend.unwatchThread(t.self, worker);
+    t.backend.sendMessage(t.self, "waiting");
+    await stopping;
+    await waitFor(() => t.statusOf(t.self) === "idle", "stopped");
+    expect(t.backend.getQueue(t.self)).toMatchObject({ paused: expect.stringMatching(/stopped/), items: [{ text: "waiting" }] });
     t.backend.shutdown();
   });
 
@@ -1575,8 +1642,8 @@ describe("thread watches", () => {
     t.backend.sendMessage(t.self, "slow work");
     await waitFor(() => t.statusOf(t.self) === "running", "the watcher's slow turn");
     t.backend.sendMessage(t.self, "queued");
-    // Stopping a turn pauses what's queued behind it.
-    await t.backend.interruptThread(t.self);
+    // Stop and pause holds what is queued behind it.
+    await t.backend.interruptThread(t.self, { pauseQueue: true });
     await waitFor(() => t.statusOf(t.self) === "idle" && t.backend.getQueue(t.self).paused !== null, "the stop");
     t.backend.sendMessage(worker, "more");
     await waitFor(() => t.queued(t.self).length === 2, "the note in the queue");
@@ -1659,10 +1726,10 @@ describe("thread watches", () => {
     t.backend.sendMessage(a, "slow work");
     t.backend.sendMessage(b, "slow work");
     await waitFor(() => t.statusOf(a) === "running" && t.statusOf(b) === "running", "the slow turns");
-    expect((await t.call("interrupt_thread", { threadId: a })).text).toMatch(/Stopped/);
+    expect((await t.call("interrupt_thread", { pauseQueue: false, threadId: a })).text).toMatch(/Requested a stop/);
     expect((await t.call("settle_thread", { threadId: b })).text).toMatch(/Pending work/);
     expect(t.thread(b)?.settledAt).toBeNull();
-    await t.call("interrupt_thread", { threadId: b });
+    await t.call("interrupt_thread", { pauseQueue: false, threadId: b });
     await waitFor(() => t.notes(other).some((n) => n.includes(`(${a}) stopped`)), "the other watcher's note");
     await sleep(100);
     expect(t.notes(t.self)).toHaveLength(before);

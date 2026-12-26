@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { referenceText, replyBlock } from "@shared/messageRefs";
-import type { QueuedMessage, ThreadQueue } from "@shared/types";
+import { SESSION_CHECK_PAUSE, type QueuedMessage, type ThreadQueue } from "@shared/types";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { Missing } from "./firstLoad";
 import { QueuePanel } from "./QueuePanel";
@@ -23,6 +23,15 @@ const panel = () => {
   const element = createElement(QueuePanel, { threadId: "t", codex: false, busy: false, canSend: true, onError: () => {} });
   return renderToStaticMarkup(createElement(TooltipProvider, null, element));
 };
+
+it("shows Resume for an empty session safety hold without claiming there are waiting updates", () => {
+  const html = render(0, SESSION_CHECK_PAUSE);
+  expect(html).toContain(SESSION_CHECK_PAUSE);
+  expect(html).toContain("Resume");
+  expect(html).not.toContain("Updates waiting");
+  expect(render(1, SESSION_CHECK_PAUSE)).not.toContain("send individual messages");
+  expect(render(0, "The turn was stopped.")).toBe("");
+});
 
 it("scrolls a long queue in a list of its own, under a header that stays put", () => {
   const html = render(16, "You stopped the turn.");

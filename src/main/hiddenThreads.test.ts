@@ -128,7 +128,7 @@ it("gives a linked desktop nothing of a hidden thread, by any route", async () =
   const named = (text: string, id: string) => text.replaceAll(id, "ID");
   const calls: [NimisToolName, Record<string, unknown>][] = [
     ["get_thread", {}], ["get_events", {}], ["search_thread", { query: WORDS }], ["get_queue", {}], ["get_changes", {}], ["list_tasks", {}],
-    ["send_message", { text: "hi" }], ["watch_thread", { events: ["finished"] }], ["interrupt_thread", {}], ["settle_thread", { userRequested: true }],
+    ["send_message", { text: "hi" }], ["watch_thread", { events: ["finished"] }], ["interrupt_thread", { pauseQueue: true }], ["settle_thread", { userRequested: true }],
     ["rename_thread", { title: "Mine" }],
   ];
   for (const [name, args] of calls) {

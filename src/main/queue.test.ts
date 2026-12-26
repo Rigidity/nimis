@@ -254,7 +254,7 @@ describe("message queue", () => {
     const t = await busyThread();
     t.backend.sendMessage(t.id, "one");
     t.backend.sendMessage(t.id, "two");
-    await t.backend.interruptThread(t.id); // Pauses the queue, so both stay.
+    await t.backend.interruptThread(t.id, { pauseQueue: true }); // Pauses the queue, so both stay.
     await t.idle();
     await t.backend.sendQueuedMessage(t.items()[1].id, "now");
     await waitFor(() => t.results(t.id).length === 2, "the sent message's turn");
@@ -264,10 +264,55 @@ describe("message queue", () => {
     expect(t.queued(t.id)).toEqual(["one"]);
   });
 
-  it("Stop pauses the queue; a typed message goes straight away, and resuming sends the rest", async () => {
+  it.each([true, false])("finishes the stopped turn before sending waiting and concurrent messages once (pause %s)", async pauseQueue => {
+    const t = await busyThread();
+    t.backend.sendUserMessage(t.id, "one");
+    const stop = t.backend.interruptThread(t.id, { pauseQueue });
+    t.backend.sendMessage(t.id, "two");
+    await stop;
+    if (pauseQueue) {
+      await t.idle();
+      expect(t.userTexts()).toEqual(["slow one"]);
+      expect(t.queued(t.id)).toEqual(["one", "two"]);
+      t.backend.resumeQueue(t.id);
+    }
+    await waitFor(() => t.results(t.id).length === 3, "both messages");
+    expect(t.userTexts()).toEqual(["slow one", "one", "two"]);
+    expect(t.paused()).toBeNull();
+    expect(t.eventKinds(t.id).filter(k => k === "interrupted")).toHaveLength(1);
+  });
+
+  it("holds a concurrent send even if the last item was removed during Stop and pause", async () => {
+    const t = await busyThread();
+    t.backend.sendMessage(t.id, "remove me");
+    const stop = t.backend.interruptThread(t.id, { pauseQueue: true });
+    t.backend.removeQueuedMessage(t.items()[0].id);
+    t.backend.sendUserMessage(t.id, "later");
+    await stop;
+    await t.idle();
+    expect(t.paused()).toMatch(/stopped/);
+    expect(t.queued(t.id)).toEqual(["later"]);
+  });
+
+  it("Stop preserves an earlier explicit pause across a fresh turn", async () => {
+    const t = await busyThread();
+    t.backend.sendUserMessage(t.id, "held");
+    await t.backend.interruptThread(t.id, { pauseQueue: true });
+    await t.idle();
+    t.backend.sendUserMessage(t.id, "slow fresh");
+    await t.backend.interruptThread(t.id);
+    await t.idle();
+    expect(t.queued(t.id)).toEqual(["held"]);
+    expect(t.paused()).toMatch(/stopped/);
+    t.backend.resumeQueue(t.id);
+    await waitFor(() => t.results(t.id).length === 3, "manual resume");
+    expect(t.userTexts()).toEqual(["slow one", "slow fresh", "held"]);
+  });
+
+  it("Stop and pause holds the queue; a typed message goes straight away, and resuming sends the rest", async () => {
     const t = await busyThread();
     t.backend.sendMessage(t.id, "queued");
-    await t.backend.interruptThread(t.id);
+    await t.backend.interruptThread(t.id, { pauseQueue: true });
     await t.idle();
     await new Promise((r) => setTimeout(r, 100));
     expect(t.queued(t.id)).toEqual(["queued"]);
@@ -371,9 +416,9 @@ describe("message queue", () => {
     it.each(["a Stop", "a Stop by an agent", "a Stop just after it"])("stays paused after %s", async (how) => {
       const t = await failed();
       if (how !== "a Stop just after it") t.backend.sendMessage(t.id, "slow");
-      await t.backend.interruptThread(t.id, how === "a Stop by an agent" ? "agent" : undefined);
+      await t.backend.interruptThread(t.id, { pauseQueue: true, fromThread: how === "a Stop by an agent" ? "agent" : undefined });
       await waitFor(() => t.statusOf(t.id) !== "running", "stopped");
-      const why = how === "a Stop just after it" ? /^A turn failed\.$/ : /^You stopped the turn\.$/;
+      const why = how === "a Stop just after it" ? /^A turn failed\.$/ : /^The turn was stopped\.$/;
       expect(t.paused()).toMatch(why);
       await staysPaused(t, t.id, why);
       t.backend.resumeQueue(t.id);
@@ -419,6 +464,23 @@ describe("message queue", () => {
       t.backend.shutdown();
     });
 
+    it("a rejected Send now cannot undo an overlapping Stop on a failed queue", async () => {
+      const t = await failed();
+      t.backend.sendMessage(t.id, "slow");
+      await waitFor(() => t.statusOf(t.id) === "running", "running");
+      let reject!: (err: Error) => void;
+      vi.spyOn(t.runners.at(-1)!, "interrupt").mockResolvedValue()
+        .mockImplementationOnce(() => new Promise<void>((_, no) => { reject = no; }));
+      const sending = t.backend.sendQueuedMessage(t.items()[1].id, "now");
+      await t.backend.interruptThread(t.id);
+      reject(new Error("Send now refused"));
+      await expect(sending).rejects.toThrow("Send now refused");
+      feedSdk(t.backend, t.id, { type: "result", subtype: "success", is_error: false });
+      expect(t.queued(t.id)).toEqual(["one", "two"]);
+      expect(t.paused()).toMatch(/continues/);
+      t.backend.shutdown();
+    });
+
     it("stays paused after a session that ended partway through a turn", async () => {
       const t = await failed();
       t.backend.sendMessage(t.id, "slow");
@@ -441,7 +503,7 @@ describe("message queue", () => {
       const first = await busyThread();
       first.backend.sendMessage(first.id, "one");
       first.backend.sendMessage(first.id, "two");
-      await first.backend.interruptThread(first.id);
+      await first.backend.interruptThread(first.id, { pauseQueue: true });
       await first.idle();
       await first.backend.shutdown();
       let fail = true;
@@ -543,7 +605,7 @@ describe("message queue", () => {
 
     it.each(["a Stop", "settling", "the usage limit"])("stays paused across a restart after %s", async (how) => {
       const first = await failed();
-      if (how === "a Stop") await first.backend.interruptThread(first.id);
+      if (how === "a Stop") await first.backend.interruptThread(first.id, { pauseQueue: true });
       else if (how === "settling") await first.backend.settleThread(first.id);
       else await reachUsageLimit(first);
       first.backend.shutdown();
@@ -605,7 +667,7 @@ describe("message queue", () => {
 
   it("an empty queue isn't paused, so later messages still go by themselves", async () => {
     const t = await busyThread();
-    await t.backend.interruptThread(t.id);
+    await t.backend.interruptThread(t.id, { pauseQueue: true });
     await t.idle();
     t.backend.sendMessage(t.id, "slow again");
     t.backend.sendMessage(t.id, "after");
@@ -706,20 +768,81 @@ describe("message queue", () => {
     expect(second.backend.getQueue(id).paused).toMatch(guard === "disabled" ? /off/ : /again/);
   });
 
-  it.each(["keep", "remove", "resume"])("keeps an unacknowledged Stop across quit (%s the queue)", async (action) => {
+  it("clears an empty pause when recovery holds only a display-only watch report", async () => {
+    const first = await busyThread("use a tool");
+    const { id } = first;
+    await waitFor(() => first.backend.pendingApprovals().length === 1, "approval");
+    first.backend.shutdown();
+    const t = await makeBackend(first.dir);
+    const report = { text: "From Nimis: Updates", uuid: "report" };
+    t.store.appendEvent(id, { ...report, kind: "user", watchUpdates: [{ github: "report", warning: false }] });
+    t.backend["resumes"].get(id)!.held.push(report);
+    await t.backend.interruptThread(id, { pauseQueue: true });
+    await t.backend.resumeInterrupted();
+    expect(t.backend.getQueue(id)).toMatchObject({ paused: null, items: [] });
+    expect(t.backend.getEvents(id).at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringContaining("watch updates") });
+    expect(t.runners).toHaveLength(0);
+  });
+
+  it("keeps a fresh user command intact when stopping recovery without granting authorship to other inputs", async () => {
+    const first = await busyThread("use a tool");
+    const { id } = first;
+    await waitFor(() => first.backend.pendingApprovals().length === 1, "approval");
+    first.backend.shutdown();
+    const t = await makeBackend(first.dir);
+    t.backend.sendUserMessage(id, "/review");
+    t.backend.sendMessage(id, "/other");
+    await t.backend.interruptThread(id, { pauseQueue: true });
+    await t.backend.resumeInterrupted();
+    const items = t.backend.getQueue(id).items;
+    expect(items.map(m => !!m.fromUser)).toEqual([true, false]);
+    const send = vi.spyOn(FakeRunner.prototype, "send");
+    try {
+      t.backend.resumeQueue(id);
+      await waitFor(() => send.mock.calls.length >= 1, "command");
+      expect(claudeContent(send.mock.calls[0][0])).toBe("/review");
+    } finally {
+      send.mockRestore();
+      t.backend.shutdown();
+    }
+  });
+
+  it("Stop and pause restores input entered during recovery once, even across a second restart", async () => {
+    const first = await busyThread("use a tool");
+    const { id } = first;
+    await waitFor(() => first.backend.pendingApprovals().length === 1, "approval");
+    first.backend.shutdown();
+    const second = await makeBackend(first.dir);
+    second.backend.sendUserMessage(id, "held");
+    await second.backend.interruptThread(id, { pauseQueue: true });
+    await second.backend.resumeInterrupted();
+    expect(second.runners).toHaveLength(0);
+    expect(second.queued(id)).toEqual(["held"]);
+    second.backend.shutdown();
+    const third = await makeBackend(first.dir);
+    await third.backend.resumeInterrupted();
+    expect(third.runners).toHaveLength(0);
+    expect(third.backend.getQueue(id).paused).toMatch(/stopped/);
+    third.backend.resumeQueue(id);
+    await waitFor(() => third.results(id).length === 1, "resumed turn");
+    expect(third.queued(id)).toEqual([]);
+    expect(third.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" && !event.requeued ? [event.text] : [])).toEqual(["use a tool", "held"]);
+  });
+
+  it.each(["keep", "remove", "resume", "turn only"])("keeps an unacknowledged Stop across quit (%s the queue)", async (action) => {
     const first = await busyThread("use a tool");
     const { id } = first;
     await waitFor(() => first.backend.pendingApprovals().length === 1, "approval");
     first.backend.sendMessage(id, "later");
     first.runners[0].interrupt = async () => {};
-    await first.backend.interruptThread(id);
+    await first.backend.interruptThread(id, { pauseQueue: action !== "turn only" });
     if (action === "remove") first.backend.removeQueuedMessage(first.items()[0].id);
     if (action === "resume") first.backend.resumeQueue(id);
     first.backend.shutdown();
     const second = await makeBackend(first.dir);
     await second.backend.resumeInterrupted();
     expect(second.eventKinds(id)).not.toContain("resumed");
-    if (action === "resume") {
+    if (action === "resume" || action === "turn only") {
       await waitFor(() => second.results(id).length === 1, "the queued follow-up");
       expect(second.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" ? [event.text] : [])).toEqual(["use a tool", "later"]);
     } else {
@@ -736,7 +859,7 @@ describe("message queue", () => {
     first.backend.sendMessage(id, "later");
     if (action === "settle") await first.backend.settleThread(id);
     else {
-      await first.backend.interruptThread(id);
+      await first.backend.interruptThread(id, { pauseQueue: true });
       await first.idle();
       // The latest turn no longer records the stop.
       first.backend.sendMessage(id, "separate turn");
@@ -802,11 +925,35 @@ describe("message queue", () => {
     expect(second.results(first.id)).toHaveLength(3);
   });
 
-  it("Stop while a message is being sent now keeps it queued and sends nothing", async () => {
+  it("a late Send now rejection cannot cancel a retry of the same row on another turn", async () => {
+    const t = await busyThread();
+    t.backend.sendMessage(t.id, "urgent");
+    const [item] = t.items();
+    let reject!: (err: Error) => void;
+    vi.spyOn(t.runners[0], "interrupt").mockImplementationOnce(() => new Promise<void>((_, no) => { reject = no; }));
+    const first = t.backend.sendQueuedMessage(item.id, "now");
+    await t.backend.interruptThread(t.id, { pauseQueue: true });
+    await t.idle();
+    t.backend.sendMessage(t.id, "slow again");
+    await waitFor(() => t.statusOf(t.id) === "running", "fresh turn");
+    vi.mocked(t.runners[0].interrupt).mockResolvedValueOnce();
+    const retry = t.backend.sendQueuedMessage(item.id, "now");
+    reject(new Error("Old request refused"));
+    await expect(first).rejects.toThrow("Old request refused");
+    await retry;
+    expect(t.items()[0].sending).toBe(true);
+    feedSdk(t.backend, t.id, { type: "result", subtype: "success", is_error: false });
+    await waitFor(() => t.userTexts().includes("urgent"), "retried message");
+    expect(t.userTexts()).toEqual(["slow one", "slow again", "urgent"]);
+    expect(t.items()).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("Stop and pause while a message is being sent now keeps it queued and sends nothing", async () => {
     const t = await busyThread();
     t.backend.sendMessage(t.id, "urgent");
     const sending = t.backend.sendQueuedMessage(t.items()[0].id, "now");
-    await t.backend.interruptThread(t.id);
+    await t.backend.interruptThread(t.id, { pauseQueue: true });
     await sending;
     await t.idle();
     await new Promise((r) => setTimeout(r, 100));
@@ -854,7 +1001,7 @@ describe("message queue", () => {
     const t = await busyThread();
     t.backend.sendMessage(t.id, "one");
     t.backend.sendMessage(t.id, "two");
-    await t.backend.interruptThread(t.id);
+    await t.backend.interruptThread(t.id, { pauseQueue: true });
     await t.idle();
     await t.backend.sendQueuedMessage(t.items()[0].id, "steer");
     await waitFor(() => t.results(t.id).length === 2, "its turn");
