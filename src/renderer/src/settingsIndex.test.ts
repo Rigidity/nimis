@@ -70,6 +70,8 @@ describe("findSettings", () => {
     ["update app", "Run from a branch"],
     ["from a branch", "Run from a branch"],
     ["glasses", "Even G2 glasses"],
+    ["hey even", "Even G2 glasses"],
+    ["custom agent", "Even G2 glasses"],
     ["hey nimis", "Even Hub"],
     ["visual studio code", "Editor"],
     ["stop asking for permission", "Permissions for new threads"],

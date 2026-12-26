@@ -155,7 +155,7 @@ export const SETTINGS_SECTIONS = [
       { row: "Linked computers", words: "link desktops pair another mac laptop sync lan bonjour network code pairing connect second add" },
       { row: "Hide threads from other computers", words: "private privacy linked desktops visibility share" },
       { row: "Voice shortcut", label: "Siri voice shortcut", words: "iphone phone hands-free airpods token", needs: "assistant" },
-      { row: "Even G2 glasses", words: "smart ar token wearable copy replies ntfy", needs: "assistant" },
+      { row: "Even G2 glasses", words: "hey even custom agent smart ar token wearable copy replies ntfy", needs: "assistant" },
       { row: "Even Hub", words: "hey nimis g2 glasses private plugin token" },
     ],
   },

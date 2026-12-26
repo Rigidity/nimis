@@ -373,8 +373,8 @@ function RemoteTokenCard({ kind, title, intro, details, warning, tokenLabel, set
   warning: string;
   tokenLabel: string;
   setup: (state: RemoteAccessState) => ReactNode;
-  /** More rows for the card once a token has been made, after the token's. */
-  children?: ReactNode;
+  /** Shared settings below the card can depend on more than one token. */
+  children?: (state: RemoteAccessState) => ReactNode;
 }) {
   const [state, setState] = useState<RemoteAccessState | null>(null);
   const [made, setMade] = useState<{ token: string; createdAt: number } | null>(null);
@@ -416,7 +416,7 @@ function RemoteTokenCard({ kind, title, intro, details, warning, tokenLabel, set
   const stored = state[kind];
   const token = made && stored?.createdAt === made.createdAt ? made.token : null;
 
-  return (
+  const card = (
     <Card className="gap-0 py-0">
       <SettingRow
         title={title}
@@ -451,9 +451,9 @@ function RemoteTokenCard({ kind, title, intro, details, warning, tokenLabel, set
           </div>
         </div>
       )}
-      {stored && children}
     </Card>
   );
+  return <>{card}{children?.(state)}</>;
 }
 
 /**
@@ -501,7 +501,7 @@ export function VoiceShortcutCard({ recipient }: { recipient?: string }) {
  * Settings → Devices: Even G2 glasses' token (see NimisApi.createGlassesToken). Even AI's Custom agent
  * sends what's asked after "Hey Even" to the assistant over remote access and shows the reply.
  */
-export function GlassesCard({ recipient, children }: { recipient?: string; children?: ReactNode }) {
+export function GlassesCard({ recipient }: { recipient?: string }) {
   return (
     <RemoteTokenCard
       kind="glasses"
@@ -541,13 +541,11 @@ export function GlassesCard({ recipient, children }: { recipient?: string; child
           </>
         );
       }}
-    >
-      {children}
-    </RemoteTokenCard>
+    />
   );
 }
 
-export function HubCard({ recipient }: { recipient?: string }) {
+export function HubCard({ recipient, children }: { recipient?: string; children: (state: RemoteAccessState) => ReactNode }) {
   return (
     <RemoteTokenCard
       kind="hub"
@@ -563,6 +561,8 @@ export function HubCard({ recipient }: { recipient?: string }) {
       warning="Turn on Remote access above so the plugin can reach Nimis."
       tokenLabel="Even Hub token"
       setup={() => <p>Paste into the Nimis plugin in Even Hub on your phone. Check that it shows this computer’s HTTPS address first. Keep the token private.</p>}
-    />
+    >
+      {children}
+    </RemoteTokenCard>
   );
 }
