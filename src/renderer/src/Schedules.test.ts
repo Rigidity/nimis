@@ -3,10 +3,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { Settings } from "@shared/types";
-import { drafts, openDraftKey, scheduleDraftKey } from "./drafts";
+import { drafts, DraftStore, openDraftKey, scheduleDraftKey } from "./drafts";
 import { readForm, writeForm } from "./keptForm";
 import { newSlot, SchedulesView } from "./Schedules";
-import { NEW_THREAD, newDraft, withoutBriefing } from "./scheduleDraft";
+import { dropBriefings, NEW_THREAD, newDraft } from "./scheduleDraft";
 
 const settings = { defaultModel: "claude-opus-5-5", defaultPermissionMode: "auto", defaultEffort: "medium", providers: ["claude"] } as Settings;
 
@@ -36,11 +36,25 @@ it("shows a briefing form that was open as an ordinary new schedule", () => {
   expect(html).toContain('value="Evening briefing"');
 });
 
-it("starts a new thread from a kept form that was a briefing, whatever thread was picked before", () => {
+it("drops the Briefing box from every kept form, and starts a new thread from one it was ticked in, whatever thread was picked before", () => {
+  const items = new Map<string, string>();
+  const store = new DraftStore(() => ({
+    get length() { return items.size; }, key: (i) => [...items.keys()][i] ?? null,
+    getItem: (key) => items.get(key) ?? null, setItem: (key, value) => void items.set(key, value), removeItem: (key) => void items.delete(key),
+  }));
   const initial = newDraft("p", settings);
-  const kept = (briefing: boolean) => writeForm(initial, { ...initial, target: "t", prompt: "typed", briefing } as typeof initial, true);
-  const form = readForm(initial, withoutBriefing(kept(true)));
-  expect(form).toEqual({ ...initial, prompt: "typed", target: NEW_THREAD });
-  expect(readForm(initial, withoutBriefing(kept(false))).target).toBe("t");
-  expect(withoutBriefing("")).toBe("");
+  const keep = (slot: string, briefing?: boolean) =>
+    store.set(scheduleDraftKey(slot), writeForm(initial, { ...initial, target: "t", prompt: "typed", ...(briefing !== undefined && { briefing }) }, true));
+  keep("new:Morning briefing", true);
+  keep("saved", true);
+  keep("new", false);
+  keep("plain");
+  store.set("thread:t", "{\"fields\":{\"briefing\":true}}");
+  store.set(scheduleDraftKey("broken"), "{");
+  dropBriefings(store);
+  const read = (slot: string) => readForm(initial, store.get(scheduleDraftKey(slot)));
+  for (const slot of ["new:Morning briefing", "saved"]) expect(read(slot)).toEqual({ ...initial, prompt: "typed", target: NEW_THREAD });
+  for (const slot of ["new", "plain"]) expect(read(slot)).toEqual({ ...initial, prompt: "typed", target: "t" });
+  expect(store.get("thread:t")).toBe("{\"fields\":{\"briefing\":true}}");
+  expect(store.get(scheduleDraftKey("broken"))).toBe("{");
 });

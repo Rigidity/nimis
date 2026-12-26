@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { Schedule } from "@shared/types";
+import { withSenderNote } from "@shared/threadRefs";
 import { NIMIS_NOTE, watchNote } from "@shared/watchNote";
 import { type BackendTestOptions, makeBackend, makeRepo, tempDir, waitFor } from "../test/helpers";
 import { hours, night } from "../test/quietHours";
@@ -479,6 +480,7 @@ describe("briefings", () => {
 
   it("pauses those that would still run, however they were timed, says which, and leaves every other schedule alone", async () => {
     let before: Record<string, unknown>[] = [];
+    const kept = ["daily", "delegated", "for a worker", "follow-up", "off", "once next_run_at", "once delegated_next_run_at", "once assistant_check_at", "once delegated_check_at", "once off", "unconfirmed"];
     const t = await upgraded(BRIEFINGS, (db, store) => {
       project(db, "app", "off", 1);
       db.exec("UPDATE projects SET name = 'Harbor'");
@@ -490,6 +492,10 @@ describe("briefings", () => {
       schedule(db, store, "for a worker", "briefing = 1, next_run_at = NULL, delegated_check_at = 9");
       schedule(db, store, "follow-up", "briefing = 1, next_run_at = NULL, assistant_check_at = 9");
       schedule(db, store, "off", "briefing = 1, paused = 1, next_run_at = NULL");
+      for (const column of ["next_run_at", "delegated_next_run_at", "assistant_check_at", "delegated_check_at"]) {
+        schedule(db, store, `once ${column}`, `briefing = 1, next_run_at = NULL, ${column} = 9`, { kind: "once", at: 9 });
+      }
+      schedule(db, store, "once off", "briefing = 1, paused = 1, next_run_at = NULL", { kind: "once", at: 9 });
       schedule(db, store, "unconfirmed", "briefing = 1, next_run_at = NULL, delegated_check_at = -1");
       schedule(db, store, "plain", "next_run_at = 9e14");
       schedule(db, store, "plain follow-up", "next_run_at = NULL, assistant_check_at = 9e14");
@@ -497,12 +503,12 @@ describe("briefings", () => {
       before = db.prepare("SELECT * FROM schedules WHERE briefing = 0 ORDER BY id").all() as Record<string, unknown>[];
     }, { backend: { scheduleTimer: false } });
     expect(t.backend.removedFeatures()).toEqual([{ feature: "briefings",
-      schedules: ["daily", "delegated", "for a worker", "follow-up", "off", "unconfirmed"].map((name) => ({ name, project: "Harbor" })) }]);
+      schedules: kept.map((name) => ({ name, project: "Harbor" })) }]);
     const now = raw(t);
     expect(now.filter((s) => String(s.id).startsWith("plain"))).toEqual(before);
     expect(now.find((s) => s.id === "for a worker")!.delegated_check_at).toBe(-1);
-    for (const id of ["daily", "delegated", "for a worker", "follow-up", "off", "unconfirmed"]) {
-      expect(now.find((s) => s.id === id)).toMatchObject({ paused: 1, briefing: 0, next_run_at: null, delegated_next_run_at: null, assistant_check_at: null, prompt: "Brief me.", last_thread_id: "last" });
+    for (const id of kept) {
+      expect(now.find((s) => s.id === id)).toMatchObject({ paused: 1, briefing: 0, next_run_at: null, delegated_next_run_at: null, assistant_check_at: null, prompt: "Brief me.", last_thread_id: "last", updated_at: id.endsWith("off") ? 1 : 2 });
     }
     for (const id of ["done", "done by a worker"]) expect(now.find((s) => s.id === id)).toMatchObject({ paused: 0, briefing: 0 });
     expect(t.store.getValue("briefingThreads")).toBeNull();
@@ -535,7 +541,7 @@ describe("briefings", () => {
     t.backend.shutdown();
   });
 
-  it("drops one still waiting in a queue and says so, unless the user edited it", async () => {
+  it("drops one still waiting in a queue and says so, but nothing the user or another agent wrote", async () => {
     const t = await upgraded(BRIEFINGS, (db, store) => {
       project(db, "app", "off", 1);
       thread(store, "assistant");
@@ -545,9 +551,11 @@ describe("briefings", () => {
       store.enqueue({ ...queued, id: "b", text: queued.text + " And CI." });
       db.exec("UPDATE queued_messages SET direct_edit = 1 WHERE id = 'b'");
       store.enqueue({ ...queued, id: "c", text: "Check the build." });
+      store.enqueue({ ...queued, id: "d", fromUser: true, origin: undefined });
+      store.enqueue({ ...queued, id: "e", text: withSenderNote(queued.text, "lead"), origin: undefined });
       settings(store, { queuePauses: { reasons: { assistant: "Paused." }, stopping: [], failuresLift: true } });
     });
-    expect(t.backend.getQueue("assistant").items.map(({ id }) => id)).toEqual(["b", "c"]);
+    expect(t.backend.getQueue("assistant").items.map(({ id }) => id)).toEqual(["b", "c", "d", "e"]);
     expect(t.backend.removedFeatures()).toEqual([{ feature: "briefings", schedules: [{ name: "queued", project: "app" }] }]);
     expect(t.backend.listSchedules()).toMatchObject([{ id: "queued", paused: true }]);
     t.backend.shutdown();
@@ -560,16 +568,22 @@ describe("briefings", () => {
     ["one the user edited while it waited", "edited", context, "", true],
     ["one being set up", "setting-up", context, "", false],
     ["one the user wrote in since", "running", context, "And fix the login", true],
+    ["the user's turn that one was steered into", "steered", context, "", true],
+    ["an agent's message that quotes one", "quoted", context, "", true],
+    ["the user's message that quotes one", "typed", context, "", true],
     ["an ordinary schedule's run", "running", "", "", true],
   ] as const)("resumes only what isn't a briefing: %s", async (_, status, added, wrote, resumed) => {
     const t = await upgraded(BRIEFINGS, (db, store) => {
       project(db, "app", "off", 1);
-      thread(store, "t", status === "edited" ? "running" : "idle");
-      if (status !== "edited") db.exec(`UPDATE threads SET status = '${status}'`);
-      store.appendEvent("t", { kind: "user", uuid: "a", scheduled: { id: "s", name: "Morning briefing" }, text: "Brief me." + added, ...(status === "edited" && { directEdit: true }) });
+      const cutOff = ["edited", "steered", "quoted", "typed"].includes(status);
+      thread(store, "t", cutOff ? "running" : "idle");
+      if (!cutOff) db.exec(`UPDATE threads SET status = '${status}'`);
+      if (status === "steered") store.appendEvent("t", { kind: "user", uuid: "first", text: "Fix the login" });
+      store.appendEvent("t", { kind: "user", uuid: "a", text: "Brief me." + added, ...(status === "edited" && { directEdit: true }),
+        ...(status === "quoted" ? { delegatedBy: "lead" } : status === "typed" ? { fromUser: true } : { scheduled: { id: "s", name: "Morning briefing" } }) });
       if (status === "idle") {
         store.appendEvent("t", { kind: "reply", blocks: [{ type: "tool", id: "tool", name: "Bash", input: { command: "make" } }] });
-        store.appendEvent("t", { kind: "turn-end" } as never);
+        store.appendEvent("t", { kind: "turn-end", answers: ["a"] } as never);
         settings(store, { backgroundTasks: { t: { tasks: [{ id: "task", type: "command", description: "Build", toolUseId: "tool" }] } } });
       }
       if (wrote) store.appendEvent("t", { kind: "user", uuid: "b", text: wrote, fromUser: true });

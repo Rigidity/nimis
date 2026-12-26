@@ -28,7 +28,7 @@ import { useKeptForm } from "./keptForm";
 import { LoadFailure } from "./LoadFailure";
 import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
 import { OptionSelect } from "./OptionSelect";
-import { draftFrom, draftInput, draftNextRun, draftRouteError, moveDraft, NEW_THREAD, newDraft, REPEATS, type ScheduleDraft, withoutBriefing } from "./scheduleDraft";
+import { draftFrom, draftInput, draftNextRun, draftRouteError, dropBriefings, moveDraft, NEW_THREAD, newDraft, REPEATS, type ScheduleDraft } from "./scheduleDraft";
 import { clockTime, timeAgoPhrase, timeUntil, useMinuteTick } from "./time";
 
 /** Every schedule, kept current from the backend's schedules-changed events, and why they couldn't be loaded. */
@@ -129,7 +129,7 @@ export function SchedulesView({
     if (next || editing) setEditing(next);
   }
   useEffect(() => {
-    for (const key of drafts.keys()) if (key.startsWith(scheduleDraftKey(""))) drafts.save(key, { text: withoutBriefing(drafts.get(key)) });
+    dropBriefings();
     closeUntouched();
     return closeUntouched;
   }, []);

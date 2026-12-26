@@ -4,6 +4,7 @@ import { NO_PROJECT, permissionWithin, type Thread } from "@shared/types";
 import { cronPreset, nextRunOrError, pendingScheduleCheck, presetCron, type RepeatPreset, type ScheduleWhen } from "@shared/schedule";
 import type { EffortLevel, PermissionMode, Project, Schedule, ScheduleInput, ScheduleRoute, Settings, Workspace } from "@shared/types";
 import { newThreadDefaults } from "@shared/projectDefaults";
+import { type DraftStore, drafts, scheduleDraftKey } from "./drafts";
 
 export type Repeat = "idle" | "once" | RepeatPreset["kind"];
 
@@ -124,14 +125,18 @@ export function newDraft(projectId: string, settings: Settings, now = Date.now()
   };
 }
 
-/** A kept form from a version with briefings (see writeForm). One that was one started a new thread, whatever thread was picked before that. */
-export function withoutBriefing(kept: string): string {
-  try {
-    const form = JSON.parse(kept);
-    const { briefing, ...fields } = form.fields;
-    return briefing === true ? JSON.stringify({ ...form, fields: { ...fields, target: NEW_THREAD } }) : kept;
-  } catch {
-    return kept;
+/** Drops the Briefing box from forms kept by older versions (see writeForm). One it was ticked in started a new thread, whatever thread was picked before that. */
+export function dropBriefings(store: DraftStore = drafts): void {
+  for (const key of store.keys()) {
+    if (!key.startsWith(scheduleDraftKey(""))) continue;
+    try {
+      const form = JSON.parse(store.get(key));
+      if (!("briefing" in form.fields)) continue;
+      const { briefing, ...fields } = form.fields;
+      store.save(key, { text: JSON.stringify({ ...form, fields: { ...fields, ...(briefing && { target: NEW_THREAD }) } }) });
+    } catch {
+      // Not a form that can be read, so it opens as a new one.
+    }
   }
 }
 
