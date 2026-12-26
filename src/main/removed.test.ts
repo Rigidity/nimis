@@ -194,6 +194,8 @@ describe("updates from GitHub", () => {
     ["the user's background work, cut off with a turn on one", true, "before", true],
     ["what the user answered during one", true, "answer", true],
     ["a report of the user's background work that ended during one", true, "report", true],
+    ["one during which the user's background work ended", true, "during", true],
+    ["one during which its own background work ended", true, "own during", false],
     ["the user's turn that one was steered into", true, "steered", true],
     ["a report of background work one started", true, "own report", false],
     ["background work one started", false, "after", false],
@@ -213,7 +215,7 @@ describe("updates from GitHub", () => {
       say("build it");
       if (how !== "steered") store.appendEvent("t", { kind: "turn-end" } as never);
       const ended = (toolId: string) => store.appendEvent("t", { kind: "task", change: "ended", taskId: toolId, toolId } as never);
-      if (["before", "report", "from report", "both", "mine again"].includes(how)) work("mine");
+      if (["before", "report", "from report", "both", "mine again", "during"].includes(how)) work("mine");
       if (how === "earlier") {
         update("earlier news");
         work();
@@ -231,6 +233,11 @@ describe("updates from GitHub", () => {
         store.appendEvent("t", { kind: "resumed", uuid: "r", covers: [], turnEnded: true, lostTasks: [{ id: "lost", type: "command", description: "Build" }] });
         work();
         store.appendEvent("t", { kind: "turn-end" } as never);
+      }
+      if (how === "during") ended("mine");
+      if (how === "own during") {
+        work();
+        ended("tool-1");
       }
       if (how === "both") {
         work();

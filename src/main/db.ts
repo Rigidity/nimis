@@ -3207,7 +3207,7 @@ export class Store {
   /** Whether the thread's last work was cut off for good, being something Nimis no longer does. */
   lastTurnGone(threadId: string): boolean {
     const row = this.db.prepare(`SELECT json_extract(json, '$.gone') AS gone FROM events WHERE thread_id = ? AND json_extract(json, '$.agent') IS NULL
-      AND json_extract(json, '$.kind') IN ('user', 'error', 'interrupted', 'turn-end')${this.notUndone(threadId)} ORDER BY seq DESC LIMIT 1`).get(threadId);
+      AND (json_extract(json, '$.kind') IN ('user', 'interrupted', 'turn-end') OR json_extract(json, '$.cutOff') = 1)${this.notUndone(threadId)} ORDER BY seq DESC LIMIT 1`).get(threadId);
     return row?.gone === 1;
   }
 

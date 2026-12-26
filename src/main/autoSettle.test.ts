@@ -159,6 +159,7 @@ describe("auto-settle", () => {
     t.github.setState("acme/app", t.pr(id).number, "merged");
     const next = await makeBackend(t.dir, { github: t.github });
     await next.backend.resumeInterrupted();
+    next.store.appendEvent(id, { kind: "error", text: "Only a notice." });
     await next.backend.refreshLinks();
     expect(next.thread(id)!.links.map((l) => l.state)).toEqual(["merged"]);
     expect(next.thread(id)!.settledAt).toBeNull();

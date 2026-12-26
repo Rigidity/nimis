@@ -147,9 +147,10 @@ export function onlyGithubUpdates(events: StoredEvent[], midTurn: boolean, tasks
     // Other errors are only notices.
     else if (event.kind === "interrupted" || event.kind === "error" && (event.cutOff || event.closes)) open = report = false;
     // The session starts a turn by itself to report work that ended, which can be several pieces.
-    else if (event.kind === "task" && event.change === "ended" && !open) {
-      turn = (turn || !report) && event.toolId !== undefined && calls.has(event.toolId);
-      report = true;
+    // Work of the user's that ends during a turn on an update may be reported in it.
+    else if (event.kind === "task" && event.change === "ended") {
+      turn = (turn || !open && !report) && calls.has(event.toolId ?? callOf.get(event.taskId) ?? "");
+      report ||= !open;
     } else if (event.kind === "reply" && turn) for (const block of event.blocks) if (block.type === "tool") calls.add(block.id);
   }
   return (turn || !midTurn) && tasks.every((t) => t.toolUseId !== undefined && calls.has(t.toolUseId));
