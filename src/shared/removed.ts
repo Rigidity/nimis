@@ -24,6 +24,13 @@ export type RemovedFeature = {
   feature: "snippets";
   /** All of them, which are kept nowhere else, with the project's name for one offered only there. */
   snippets: Snippet[];
+} | {
+  /** Automatic re-reviews posting their findings on the PR. */
+  feature: "re-review-posts";
+} | {
+  /** Choosing how full the assistant's context gets before it hands off, for someone who had chosen less than it is now. */
+  feature: "handoff-percent";
+  percent: number;
 };
 
 /** A saved message the user could insert into a reply. */

@@ -629,3 +629,18 @@ it("says nothing about snippets to anyone who had none", async () => {
   expect(t.backend.removedFeatures()).toEqual([]);
   t.backend.shutdown();
 });
+
+it.each([
+  ["posting on and a lower percentage", { postReReviews: true, assistantRotationPercent: 50 }, true, [{ feature: "re-review-posts" }, { feature: "handoff-percent", percent: 50 }]],
+  ["handoff off", { postReReviews: false, assistantRotationPercent: null }, false, []],
+  ["the percentage it is now", { assistantRotationPercent: 75 }, true, []],
+  ["one from before the cap", { assistantRotationPercent: 95 }, true, []],
+  ["neither ever changed", {}, true, []],
+])("keeps the assistant's handoff on or off, and tells whoever is affected: %s", async (_, before, on, told) => {
+  const t = await upgraded("'removed:re-review-posts'", (_db, store) => settings(store, { notifyPrActivity: true, resolveConflicts: false, ...before }));
+  expect(t.backend.removedFeatures()).toEqual(told);
+  expect(t.backend.getSettings()).toMatchObject({ assistantHandoff: on, notifyPrActivity: true, resolveConflicts: false });
+  expect(t.store.getValue("postReReviews")).toBeNull();
+  expect(t.store.getValue("assistantRotationPercent")).toBeNull();
+  t.backend.shutdown();
+});

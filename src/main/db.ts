@@ -660,6 +660,19 @@ const SNIPPETS_GONE = `
   DELETE FROM templates WHERE kind = 'snippet';
 `;
 
+/**
+ * Two settings are gone, and whoever they change something for is told (see removed.ts): re-reviews no longer
+ * post on the PR, and the assistant's handoff is only on, at 75%, or off. Off stays off.
+ */
+const SETTINGS_TRIMMED = `
+  INSERT INTO settings (key, value)
+    SELECT 'removed:re-review-posts', json_object('feature', 're-review-posts') FROM settings WHERE key = 'postReReviews' AND value = 'true'
+    UNION ALL SELECT 'removed:handoff-percent', json_object('feature', 'handoff-percent', 'percent', CAST(value AS INTEGER))
+      FROM settings WHERE key = 'assistantRotationPercent' AND json_type(value) IN ('integer', 'real') AND CAST(value AS INTEGER) < 75
+    UNION ALL SELECT 'assistantHandoff', iif(value = 'null', 'false', 'true') FROM settings WHERE key = 'assistantRotationPercent';
+  DELETE FROM settings WHERE key IN ('postReReviews', 'assistantRotationPercent');
+`;
+
 /** Schema migrations, in order. Append new ones; never edit one that has shipped. */
 export const MIGRATIONS = [
   `CREATE TABLE projects (
@@ -1191,6 +1204,7 @@ export const MIGRATIONS = [
   UPDATES_FROM_GITHUB_GONE,
   BRIEFINGS_GONE,
   SNIPPETS_GONE,
+  SETTINGS_TRIMMED,
 ];
 
 /**

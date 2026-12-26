@@ -647,9 +647,7 @@ export class LinkStatus {
     if (this.conflicts.mustWait(threadId) || this.settling.aboutToSettle(threadId) || !this.host.canTakeNote(thread)) return;
 
     const pushes = changes.map(({ link, head }) => `- ${link.ref}: ${link.reviewHead} -> ${head}`);
-    // A thread in plan mode can't post, so it only reports.
-    const text = reviewPushMessage(pushes, this.host.settings().postReReviews && thread.permissionMode !== "plan");
-    this.host.startReview(threadId, text, changes);
+    this.host.startReview(threadId, reviewPushMessage(pushes), changes);
   }
 
   /**

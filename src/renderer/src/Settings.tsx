@@ -42,12 +42,13 @@ import { useLoadOnce } from "./firstLoad";
 import { LoadFailure } from "./LoadFailure";
 import { scrollToStart } from "./scrollToStart";
 import { githubState, reReviewRules } from "./linkView";
+import { PR_PROBLEMS, type PrProblemsChoice, prProblemsChoice, prProblemsPatch } from "./prProblems";
 import { defaultAssistantHome } from "./assistantHome";
 import { AssistantCard, GlassesCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
 import { AssistantMemory } from "./AssistantMemory";
 import { CUSTOM_APP, openAppOptions } from "@shared/openIn";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { Autosave, useEdits } from "./settingsDraft";
+import { Autosave, settingGroup, useEdits } from "./settingsDraft";
 import { AutosaveStatus } from "./AutosaveStatus";
 import { addSnoozeLength } from "./snoozeLengths";
 import { EffortSelect, ModelSelect, PermissionSelect, SettingRow, SettingWarning } from "./FormParts";
@@ -246,14 +247,12 @@ export function SettingsView({
   };
   useEffect(() => destinations.flush, [section]);
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => {
-    const group = key === "editorCommand" ? "editor" : key === "terminalCommand" ? "terminal"
-      : ["providers", "defaultModel", "utilityModel"].includes(key) ? "models" : key;
     // Never activate a half-typed command, notification destination or token.
     const leaveField = ["editorCommand", "terminalCommand", "jiraSite", "worktreesDir", "clonesDir"].includes(key);
     preferences.edit(settings, key, value, async (patch, base) => {
       if (patch.worktreesDir !== undefined && !patch.worktreesDir.trim()) throw new Error("Enter a worktrees folder.");
       await syncSettings(patch, base);
-    }, group, leaveField ? null : typeof value === "string" ? 400 : 0);
+    }, settingGroup(key), leaveField ? null : typeof value === "string" ? 400 : 0);
   };
   const narrow = useNarrow();
   const scroller = useRef<HTMLDivElement>(null);
@@ -430,40 +429,23 @@ export function SettingsView({
               <Checkbox id="auto-settle-merged" checked={draft.autoSettleMerged} onCheckedChange={(v) => set("autoSettleMerged", v === true)} />
             </SettingRow>
             <SettingRow
-              id="resolve-conflicts"
-              title="Resolve base conflicts automatically"
-              description="Up to three paid turns per conflict on existing and new implementation PRs, even while awaiting review."
-              details="Uses the implementing thread’s permissions. Persists across restarts and new sessions. Pause or resume from the PR menu. Stopping a thread pauses it there, in threads it started and on PRs it follows. Your next message there that isn’t a stop, even a question, resumes it, except in threads stopped on their own, on PRs it only follows and on PRs you paused yourself. Turning this off prevents future attempts. Stop a running turn separately."
-              compact
+              id="pr-problems"
+              title="PR problems"
+              description="On PRs your threads are implementing: fix conflicts with the base branch, and tell threads about failed checks and reviews. Both start paid turns. A thread that another one started only gets conflicts to fix."
+              details={<>
+                <p>A PR’s status stays visible whatever you choose.</p>
+                <p><strong>Fixing conflicts</strong> takes up to three paid turns per conflict with the base branch, with the thread’s own permissions, even while the PR awaits review. Assistants and threads in Plan mode don’t get any. Pause or resume it for one PR from the PR’s menu. Stopping a thread pauses it there, in threads it started and on PRs it follows. Your next message there that isn’t a stop, even a question, resumes it, except in threads stopped on their own, on PRs it only follows and on PRs you paused yourself. Turning it off prevents future attempts. Stop a running turn separately.</p>
+                <p><strong>Telling threads</strong> sends the thread a message, which starts a turn, when checks fail, a reviewer requests changes or new review comments arrive. It covers PRs opened from the thread’s branch or marked as implementing. A thread that started another can set a paid follow-up budget for its PR instead, three turns by default, which works even when this is off. Send that thread new instructions to cancel it.</p>
+              </>}
             >
-              <Checkbox id="resolve-conflicts" checked={draft.resolveConflicts} onCheckedChange={(v) => set("resolveConflicts", v === true)} />
-            </SettingRow>
-            <SettingRow
-              id="notify-pr-activity"
-              title="Tell threads about PR problems"
-              description="For standalone threads. A parent can separately set a paid follow-up budget for each PR assignment. The default is three turns."
-              details={
-                <>
-                  <p>
-                    For PRs a standalone thread is implementing (opened from its branch, or marked as implementing): when checks fail, a reviewer requests changes or new review comments arrive, Nimis sends the thread a message about it. Each message starts a turn.
-                  </p>
-                  <p>PR status stays visible either way. Delegated follow-up can use plan usage even when this is off. Send new instructions to the worker to cancel future turns.</p>
-                </>
-              }
-              compact
-            >
-              <Checkbox id="notify-pr-activity" checked={draft.notifyPrActivity} onCheckedChange={(v) => set("notifyPrActivity", v === true)} />
+              <OptionSelect<PrProblemsChoice> id="pr-problems" label="PR problems" options={[...PR_PROBLEMS]} value={prProblemsChoice(draft)}
+                onChange={(choice) => {
+                  const next = prProblemsPatch(choice);
+                  set("resolveConflicts", next.resolveConflicts);
+                  set("notifyPrActivity", next.notifyPrActivity);
+                }} />
             </SettingRow>
             <ReReviewSettings threads={threads} />
-            <SettingRow
-              id="post-re-reviews"
-              title="Let re-reviews post on the PR"
-              description="Automatic re-reviews post their findings as PR comments or a review, as well as reporting in the thread."
-              details="They post with your gh login and are told (an instruction, not an enforced limit) to only comment or request changes, never approve, merge or push. Threads in plan mode only report. Off, they only report in the thread."
-              compact
-            >
-              <Checkbox id="post-re-reviews" checked={draft.postReReviews} onCheckedChange={(v) => set("postReReviews", v === true)} />
-            </SettingRow>
             <SettingRow
               id="commit-instructions"
               title="Commit and PR writing"
@@ -761,20 +743,13 @@ export function SettingsView({
             <Heading>All assistants</Heading>
             <Card className="gap-0 py-0">
               <SettingRow
+                id="assistant-handoff"
                 title="Automatic handoff"
-                description="Start a fresh session between turns at this context limit. Worker threads keep their sessions."
+                description="Start a fresh session between turns once 75% of the context is used. Worker threads keep their sessions."
                 details={<p>The fresh session picks up from the assistant’s notes, watches and checklist and the latest messages, quoted as they were. Work you already asked for carries on, including PRs you told it to ship. It goes after any of the assistant’s turns, once that turn and its background work are done; messages and news waiting for it go to the fresh session. Compaction stays as the fallback if context fills during a long turn. For Claude the percentage is of the 200k tokens Claude Code compacts at, whatever the model’s window. New session clears temporary defaults. Holds and review requirements still apply.</p>}
+                compact
               >
-                <OptionSelect
-                  label="Automatic handoff"
-                  options={[
-                    { value: "off", label: "Off" },
-                    ...[...new Set([50, 60, 70, 75, draft.assistantRotationPercent ?? 75])].sort((a, b) => a - b)
-                      .map(p => ({ value: String(p), label: `At ${p}% context` })),
-                  ]}
-                  value={String(draft.assistantRotationPercent ?? "off")}
-                  onChange={(v) => set("assistantRotationPercent", v === "off" ? null : Number(v))}
-                />
+                <Checkbox id="assistant-handoff" checked={draft.assistantHandoff} onCheckedChange={(v) => set("assistantHandoff", v === true)} />
               </SettingRow>
             </Card>
           </>

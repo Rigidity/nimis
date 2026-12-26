@@ -18,19 +18,19 @@ const boundary = (pre: number, post?: number) => sdk({ type: "system", subtype: 
 
 describe("showIdleCompactNotice", () => {
   it("does not suggest paid compaction before a possible Codex tool handoff", () => {
-    expect(showIdleCompactNotice("codex", true, null)).toBe(false);
-    expect(showIdleCompactNotice("codex", false, null)).toBe(false);
+    expect(showIdleCompactNotice("codex", true, false)).toBe(false);
+    expect(showIdleCompactNotice("codex", false, false)).toBe(false);
   });
 
   it("only suggests compacting the assistant when rotation is explicitly off", () => {
     expect(showIdleCompactNotice("claude", true, undefined)).toBe(false);
-    expect(showIdleCompactNotice("claude", true, 75)).toBe(false);
-    expect(showIdleCompactNotice("claude", true, null)).toBe(true);
+    expect(showIdleCompactNotice("claude", true, true)).toBe(false);
+    expect(showIdleCompactNotice("claude", true, false)).toBe(true);
   });
 
   it("keeps worker suggestions independent of assistant rotation", () => {
-    expect(showIdleCompactNotice("claude", false, 75)).toBe(true);
-    expect(showIdleCompactNotice("claude", false, null)).toBe(true);
+    expect(showIdleCompactNotice("claude", false, true)).toBe(true);
+    expect(showIdleCompactNotice("claude", false, false)).toBe(true);
   });
 });
 

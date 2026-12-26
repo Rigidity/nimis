@@ -132,9 +132,9 @@ describe("the thread on screen's commands", () => {
     expect(ids(input({ currentThread: thread("as", { assistant: true }) }), "This thread")).toEqual(["snooze", "new-session", "mode", "effort", "model", "open-editor", "open-terminal", "open-finder"]);
   });
 
-  it.each([75, null])("keeps manual assistant compaction with rotation set to %s", (assistantRotationPercent) => {
+  it.each([true, false])("keeps manual assistant compaction with automatic handoff %s", (assistantHandoff) => {
     const currentThread = thread("a", { sessionId: "s", assistant: true });
-    const settings = { assistantRotationPercent } as Settings;
+    const settings = { assistantHandoff } as Settings;
     expect(ids(input({ currentThread, settings }), "This thread")).toContain("compact");
   });
 

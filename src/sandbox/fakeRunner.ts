@@ -646,7 +646,7 @@ export class FakeRunner implements AgentRunner {
 
       const ciTrigger = (Object.keys(CI_TRIGGERS) as (keyof typeof CI_TRIGGERS)[]).find((w) => lower.includes(w));
       const prTrigger = (Object.keys(PR_TRIGGERS) as (keyof typeof PR_TRIGGERS)[]).find((w) => lower.includes(w));
-      if (lower.includes("bigcontext")) this.contextTokens = Math.max(this.contextTokens, 140_000);
+      if (lower.includes("bigcontext")) this.contextTokens = Math.max(this.contextTokens, 160_000);
       if (batch[0]?.compact) {
         // Claude Code runs it as a command: no reply, only the compaction.
         await this.compact("manual", wait);
@@ -1162,7 +1162,7 @@ export class FakeRunner implements AgentRunner {
 
 /** The fake's context before any conversation: the system prompt, tools and CLAUDE.md. */
 const FAKE_BASE_CONTEXT = 14_000;
-/** The model the fake's replies say they came from, and its context window: `bigcontext` fills 70% of it. */
+/** The model the fake's replies say they came from, and its context window: `bigcontext` fills 80% of it. */
 const FAKE_MODEL = "fake-agent";
 const FAKE_CONTEXT_WINDOW = 200_000;
 
