@@ -160,7 +160,7 @@ function StorageHeader({ description, storage, children }: { description: string
   return (
     <div className="flex items-start gap-6 px-4.5 py-4">
       <div className="min-w-0 flex-1">
-        <div className="font-medium">Disk usage</div>
+        <h3 className="font-medium">Disk usage</h3>
         <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>
         {report && (
           <p className="mt-1.5 text-xs">
@@ -224,8 +224,8 @@ function FreeSpace({ changed }: { changed: unknown }) {
 }
 
 /**
- * Everything Nimis keeps on disk, in one card for Settings: a bar and a key of the parts, then what can be
- * cleared or removed and what takes the most, each opening to its list. Measures when shown, in the background.
+ * Everything Nimis keeps on disk, in one card for Settings: what can be cleared or removed first, then
+ * a bar and a key of what there is, and what takes the most. Lists open under their headings. Measures when shown, in the background.
  */
 export function StorageSettings({
   id,
@@ -256,6 +256,8 @@ export function StorageSettings({
       <StorageHeader description="What Nimis keeps on this computer. Measured in the background and kept for 10 minutes." storage={storage}>
         <FreeSpace changed={report} />
       </StorageHeader>
+      <BuildOutputPart threads={threads} refreshed={refreshed} onOpenThread={onOpenThread} onCleared={() => (storage.reload(), setCleared((n) => n + 1))} />
+      <WorktreesPart cleared={cleared} refreshed={refreshed} projects={projects} onOpenThread={onOpenThread} onRemoved={storage.reload} />
       {!report ? (
         <Placeholder error={storage.error} className="border-t px-4.5 py-4" />
       ) : (
@@ -287,8 +289,6 @@ export function StorageSettings({
           </p>
         </div>
       )}
-      <BuildOutputPart threads={threads} refreshed={refreshed} onOpenThread={onOpenThread} onCleared={() => (storage.reload(), setCleared((n) => n + 1))} />
-      <WorktreesPart cleared={cleared} refreshed={refreshed} projects={projects} onOpenThread={onOpenThread} onRemoved={storage.reload} />
       {largest.length > 0 && (
         <DiskPart title="Largest threads" summary="Including dependencies, images and attachments">
           <ThreadList items={largest} threads={threads} onOpenThread={onOpenThread} />

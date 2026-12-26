@@ -84,7 +84,7 @@ Links to local text files and images in replies open in Nimis, with **Show in fo
 
 ## Linking with your other computers
 
-[Linked devices](linked-devices.md) work as they do between Macs, over LAN or Tailscale. With a firewall on (`ufw`), allow the LAN port and Bonjour from your network:
+[Linked computers](linked-devices.md) work as they do between Macs, over LAN or Tailscale. With a firewall on (`ufw`), allow the LAN port and Bonjour from your network:
 
 ```sh
 sudo ufw allow from 192.168.0.0/16 to any port 4781 proto tcp

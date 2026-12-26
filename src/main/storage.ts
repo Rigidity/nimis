@@ -281,7 +281,7 @@ const BUCKETS: Record<StorageBucketId, { label: string; description: string }> =
   orphans: { label: "Other worktree folders", description: "Folders in the worktrees folder that no thread uses: worktrees left behind by deleted threads, say." },
   images: { label: "Images and attachments", description: "Screenshots and images from tool calls, files attached to messages, and themes' backgrounds. Deleted with their thread or theme." },
   database: { label: "Database", description: "Threads, their messages and tool calls, settings and schedules." },
-  voice: { label: "Voice input models", description: "The whisper models voice input transcribes with, downloaded the first time it's used." },
+  voice: { label: "Dictation models", description: "The whisper models dictation uses, downloaded the first time it's used." },
   "read-aloud": { label: "Read aloud model", description: "The Kokoro voice model replies are read with, downloaded the first time it's used." },
   relaunch: { label: "Relaunch builds", description: "Builds of Nimis that threads relaunched into, with their dependencies." },
   assistant: { label: "Assistant home", description: "The assistant's own folder: its notes and briefing." },

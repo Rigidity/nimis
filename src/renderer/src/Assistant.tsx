@@ -18,6 +18,7 @@ import { LoadFailure } from "./LoadFailure";
 import { keepRequest, keptRequest } from "./requestedSession";
 import { timeAgoPhrase } from "./time";
 import { AssistantBrowserProfileRow } from "./AssistantBrowserProfileRow";
+import { AssistantMemory } from "./AssistantMemory";
 import { ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
 
 /**
@@ -25,7 +26,7 @@ import { ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
  * there, says where it lives and opens it.
  */
 
-export function AssistantCard({ settings, assistant, home, homeId, homeName, additional, onOpenThread, onAdd, memory, children }: {
+export function AssistantCard({ settings, assistant, home, homeId, homeName, additional, onOpenThread, onAdd, children }: {
   homeId?: string;
   homeName?: string;
   additional: boolean;
@@ -35,9 +36,7 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
   onOpenThread: (threadId: string) => void;
   /** Sets up another assistant, when that's offered here. */
   onAdd?: () => void;
-  /** The row for its memory, after its instructions. */
-  memory?: ReactNode;
-  /** More rows for an assistant that's set up, before resetting it. */
+  /** More rows, for what's kept outside it. */
   children?: ReactNode;
 }) {
   const [nameOverride, setName] = useState<string>();
@@ -101,12 +100,12 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
         <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => setEdit({ draft: asDraft("") })}>Blank</Button>
         <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => setEdit(takePreset(edit, asDraft(ASSISTANT_INSTRUCTIONS)))}>Coding</Button>
       </div>
-      {draft !== undefined && draft !== saved && <p className="mb-2 text-xs text-muted-foreground" role="status">{requested ? "These changes are saved with the next session you start here." : "Switching assistants discards unsaved instructions."}</p>}
+      {draft !== undefined && draft !== saved && <p className="mb-2 text-xs text-muted-foreground" role="status">{requested ? "These changes are saved with the next session you start here." : assistant ? "Not saved yet. Start a new session below to save them. Leaving this page discards them." : "Leaving this page discards unsaved instructions."}</p>}
       {presetUpdate && homeId && saved !== undefined && draft !== "" &&
         <CodingPresetUpdate {...{ saved, edit, setEdit }} saving={presetUpdate === "saving"} disabled={creating} onKeep={() => void keepMine(homeId)} />}
       <Textarea aria-label="Assistant instructions" className="max-h-56 min-h-24" maxLength={MAX_INSTRUCTIONS} value={instructions ?? ""} disabled={creating || instructions === undefined} onChange={event => editInstructions(event.target.value)} />
       {assistant && home && <p className="mt-2 text-xs text-muted-foreground wrap-anywhere">
-        Its home folder is <code className="select-all">{home}</code>. Change the briefing there (CLAUDE.md and AGENTS.md) to change how it works. Its notes are there too.
+        Its home folder is <code className="select-all">{home}</code>. Its briefing there (CLAUDE.md and AGENTS.md) also shapes how it works, and its notes are kept there.
       </p>}
     </SettingRow>
   );
@@ -167,7 +166,9 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
           </div>
         </SettingRow>
         {editor}
-        {memory}
+        <SettingRow title="Memory" description="Your preferences for how this assistant works, and its notes and files." compact>
+          <AssistantMemory inSettings assistantId={assistant.projectId} threadId={assistant.id} openThread={onOpenThread} />
+        </SettingRow>
         <SettingRow
           title="New session"
           description={`Now on ${providerLabel(assistant.provider)}. Keeps history, notes, checklist, watches and holds. Pick another agent’s model to switch. The new session uses ${permissionModeLabel(assistant.permissionMode)}.`}
@@ -257,6 +258,7 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
           <Input id="assistant-folder" className="font-mono text-xs" value={folder} onChange={(e) => setFolder(e.target.value)} />
         </SettingRow>
       )}
+      {children}
       <div className="flex justify-end border-t px-4.5 py-3">
         <Button size="sm" onClick={() => void create()} disabled={creating || !name.trim() || (settings.assistantProfiles && instructions === undefined)}>
           <Sparkles /> Set up the assistant
@@ -461,12 +463,12 @@ export function VoiceShortcutCard({ recipient }: { recipient?: string }) {
       intro="Talk to the assistant through Siri, even with your phone locked: a Shortcut sends what you say and reads the reply aloud."
       details={
         <>
-          <p>It reaches Nimis through remote access, so turn that on (Settings → Devices) and reach it from your phone through Tailscale.</p>
+          <p>It reaches Nimis through remote access, so turn that on above and reach it from your phone through Tailscale.</p>
           <p>The Shortcut waits up to 50 seconds for the reply. When the assistant takes longer, Siri says so, and the reply comes as a phone notification once it's done (when phone notifications are set up).</p>
           <p>The token only sends messages to the assistant; it can't do anything else in Nimis.</p>
         </>
       }
-      warning="Remote access is off, so the shortcut can't reach Nimis. Turn it on in Settings → Devices."
+      warning="Remote access is off, so the shortcut can't reach Nimis. Turn on Remote access above."
       tokenLabel="Voice token"
       setup={(state) => (
         <>
@@ -502,12 +504,12 @@ export function GlassesCard({ recipient, children }: { recipient?: string; child
       intro="Ask the assistant with “Hey Even”, even with your phone locked: Even AI's Custom agent sends the question to Nimis and shows the reply on the glasses."
       details={
         <>
-          <p>It reaches Nimis through remote access, so turn that on (Settings → Devices) and reach it from your phone through Tailscale.</p>
+          <p>It reaches Nimis through remote access, so turn that on above and reach it from your phone through Tailscale.</p>
           <p>Nimis asks the assistant for a short, plain reply and cuts anything longer so the glasses can show it. When the assistant takes more than 50 seconds, the glasses say so, and the reply comes as a phone notification once it's done (when phone notifications are set up).</p>
           <p>The token only sends questions to the assistant; it can't do anything else in Nimis.</p>
         </>
       }
-      warning="Remote access is off, so the glasses can't reach Nimis. Turn it on in Settings → Devices."
+      warning="Remote access is off, so the glasses can't reach Nimis. Turn on Remote access above."
       tokenLabel="Glasses token"
       setup={(state) => {
         const { address, known } = phoneAddress(state, "/even");

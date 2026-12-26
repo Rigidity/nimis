@@ -51,7 +51,7 @@ export function WorktreesPart({
   /** Goes up to list and measure them again, if they've been listed. */
   refreshed: number;
   /** After worktrees were removed or pruned, so the storage overview can measure again. */
-  onRemoved?: () => void;
+  onRemoved: () => void;
 }) {
   const [list, setList] = useState<DiskWorktree[] | null>(null);
   const [sizes, setSizes] = useState<Sizes>({});
@@ -62,28 +62,28 @@ export function WorktreesPart({
   const scanId = useRef(0);
   useEffect(() => () => void scanId.current++, []);
 
-  /** Measures `items`; `refresh` measures them again rather than take what the storage overview measured lately. */
-  const measure = async (items: DiskWorktree[], id: number, refresh: boolean) => {
+  /** Gets the sizes of `items`, from what the storage report measured or is measuring where it has. */
+  const measure = async (items: DiskWorktree[], id: number) => {
     await mapLimit(
       items.filter((w) => !w.missing),
       MEASURE_AT_ONCE,
       async ({ path }) => {
         if (id !== scanId.current) return;
-        const size = await window.nimis.measureWorktree(path, refresh).catch(() => "failed" as const);
+        const size = await window.nimis.measureWorktree(path).catch(() => "failed" as const);
         if (id === scanId.current) setSizes((s) => ({ ...s, [path]: size }));
       },
     );
   };
 
   useEffect(() => {
-    if (cleared && list) void measure(list, scanId.current, false);
+    if (cleared && list) void measure(list, scanId.current);
   }, [cleared]);
   useEffect(() => {
     if (refreshed && list) void scan(true);
   }, [refreshed]);
 
-  /** Lists the worktrees again; `remeasure` measures them all again too, not just ones not measured yet. */
-  const scan = async (remeasure: boolean) => {
+  /** Lists the worktrees again; `afresh` gets all their sizes again too, not just ones not known yet. */
+  const scan = async (afresh: boolean) => {
     const id = ++scanId.current;
     setScanning(true);
     try {
@@ -91,12 +91,11 @@ export function WorktreesPart({
       if (id !== scanId.current) return;
       setList(found);
       // After a removal, the others' sizes haven't changed: keep them rather than measure them all again.
-      const known: Sizes = remeasure ? {} : Object.fromEntries(found.flatMap((w) => (sizes[w.path] ? [[w.path, sizes[w.path]]] : [])));
+      const known: Sizes = afresh ? {} : Object.fromEntries(found.flatMap((w) => (sizes[w.path] ? [[w.path, sizes[w.path]]] : [])));
       setSizes(known);
       void measure(
         found.filter((w) => !known[w.path]),
         id,
-        remeasure,
       );
     } catch (err) {
       showError(err);
@@ -124,7 +123,7 @@ export function WorktreesPart({
     if (failed.length) toast.error(`Not removed: ${failed.join("; ")}`);
     setWorking(false);
     void scan(false);
-    if (removed) onRemoved?.();
+    if (removed) onRemoved();
   };
 
   const prune = async () => {
@@ -132,7 +131,7 @@ export function WorktreesPart({
     try {
       const { pruned } = await window.nimis.pruneMissingWorktrees();
       toast.success(pruned ? `git forgot ${worktreeCount(pruned)} whose folders were gone.` : "There was nothing to prune.");
-      if (pruned) onRemoved?.();
+      if (pruned) onRemoved();
     } catch (err) {
       showError(err);
     }

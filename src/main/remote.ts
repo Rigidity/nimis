@@ -37,11 +37,11 @@ const CONFIG_KEY = "remoteAccess";
 const VOICE_KEY = "remoteVoice";
 /** Dictation is a few sentences; a voice request is refused past this. */
 const MAX_VOICE_BODY = 16 * 1024;
-const REFUSED_VOICE_TOKEN = "Nimis didn't accept this shortcut's token. Make a new one in Nimis: Settings, Voice, Voice shortcut.";
+const REFUSED_VOICE_TOKEN = "Nimis didn't accept this shortcut's token. Make a new one in Nimis: Settings, Devices, Voice shortcut.";
 const GLASSES_KEY = "remoteGlasses";
 /** Even sends only the current question, but other OpenAI-style clients may send some history. */
 const MAX_GLASSES_BODY = 64 * 1024;
-const REFUSED_GLASSES_TOKEN = "Nimis didn't accept this token. Make a new one in Nimis: Settings, Voice, Even G2 glasses.";
+const REFUSED_GLASSES_TOKEN = "Nimis didn't accept this token. Make a new one in Nimis: Settings, Devices, Even G2 glasses.";
 /**
  * The glasses' Custom agent reportedly posts to exactly the URL it's given, while OpenAI-style clients
  * add `/v1/models` or `/chat/completions` to a base. So `/even`, with or without either, is served:

@@ -8313,7 +8313,7 @@ export class Backend {
     return found;
   }
 
-  /** See NimisApi.measureWorktree. Shares getStorage's cache, so the two cards in Settings measure each worktree once. */
+  /** See NimisApi.measureWorktree. Shares getStorage's cache, so Settings' disk usage measures each worktree once. */
   async measureWorktree(path: string, refresh = false): Promise<WorktreeSize> {
     const { entry, missing } = await this.diskWorktree(path);
     if (missing) return { bytes: 0, buildBytes: 0 };

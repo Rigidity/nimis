@@ -103,8 +103,8 @@ describe("SidebarToggle", () => {
     expect(html(true)).toMatch(/aria-label="Sidebar" aria-expanded="false"/);
   });
 
-  it("marks what waits on linked devices only while the sidebar is hidden", () => {
-    expect(html(true, 2)).toContain('aria-label="Sidebar, 2 updates on linked devices"');
+  it("marks what waits on linked computers only while the sidebar is hidden", () => {
+    expect(html(true, 2)).toContain('aria-label="Sidebar, 2 updates on linked computers"');
     expect(html(true, 2)).toContain("bg-info");
     expect(html(false, 2)).not.toContain("bg-info");
     expect(html(true, 0)).not.toContain("bg-info");

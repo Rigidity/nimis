@@ -11,7 +11,7 @@ export function DiskPart({ title, summary, action, onOpen, children }: {
   children: ReactNode;
 }) {
   return (
-    <Collapsible className="@container border-t" onOpenChange={(open) => open && onOpen?.()}>
+    <Collapsible className="border-t" onOpenChange={(open) => open && onOpen?.()}>
       <div className="flex items-center gap-3 px-4.5 py-3">
         <CollapsibleTrigger className="group flex min-w-0 flex-1 items-start gap-2 rounded-sm text-left">
           <ChevronRight className="mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-90" />

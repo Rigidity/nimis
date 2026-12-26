@@ -1,11 +1,28 @@
-import { createElement } from "react";
+import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
+import type { DesktopState } from "@shared/desktop";
 import type { Project, Settings, Thread } from "@shared/types";
 import type { SettingsSection } from "./Settings";
 
 // Rendering to text has no store to subscribe to, only what's in it.
 vi.mock("react", async (original) => ({ ...await original<typeof import("react")>(), useSyncExternalStore: (_: unknown, get: () => unknown) => get() }));
+/** The menus and checkboxes last rendered, by their label or id. */
+const controls = new Map<string, { value: unknown; change: (value: never) => void }>();
+vi.mock("./OptionSelect", async (original) => ({
+  ...await original<typeof import("./OptionSelect")>(),
+  OptionSelect: (p: { label: string; value: unknown; onChange: () => void }) => { controls.set(p.label, { value: p.value, change: p.onChange }); return null; },
+}));
+vi.mock("@/components/ui/checkbox", () => ({
+  Checkbox: (p: { id: string; checked: unknown; onCheckedChange: () => void }) => { controls.set(p.id, { value: p.checked, change: p.onCheckedChange }); return null; },
+}));
+// These load what they show, so here they only say they're on the page, and what's inside them.
+vi.mock("./RemoteAccess", () => ({ RemoteAccessCard: () => "[remote access]" }));
+vi.mock("./Assistant", async (original) => ({
+  ...await original<typeof import("./Assistant")>(),
+  VoiceShortcutCard: () => "[Siri]",
+  GlassesCard: ({ children }: { children: ReactNode }) => ["[glasses]", children],
+}));
 vi.mock("./httpBridge", () => ({ viaHttp: vi.fn(() => false) }));
 const listens = { addEventListener() {}, removeEventListener() {} };
 beforeEach(() => void vi.stubGlobal("window", { nimis: {}, ...listens, matchMedia: () => ({ matches: false, ...listens }) }));
@@ -25,13 +42,17 @@ const assistant = (id: string) => ({
   permissionMode: "auto", status: "idle", links: [], settledAt: null,
 }) as unknown as Thread;
 
+const local = { device: "", id: "0123456789", localName: "Desk", features: [], jobs: [], projects: [], lan: { enabled: false, discovery: false, addresses: [], discovered: [] } } as unknown as DesktopState;
+const saves = vi.fn(async (_patch?: Partial<Settings>) => saved);
+
 /** What the page shows before anything loads, and the names of the settings on it. */
-async function page(section: SettingsSection, settings: Partial<Settings> = {}, assistants: string[] = [], homes = assistants) {
+async function page(section: SettingsSection, settings: Partial<Settings> = {}, assistants: string[] = [], homes = assistants, threads: Thread[] = []) {
   const { SettingsView } = await import("./Settings");
   const nothing = () => {};
+  controls.clear();
   const html = renderToStaticMarkup(createElement(SettingsView, {
-    section, settings: { ...saved, ...settings }, projects: homes.map(home), threads: assistants.map(assistant), onPlan: true, usage: {} as never,
-    syncSettings: async () => saved, desktops: { state: undefined, error: "", refresh: nothing }, onSection: nothing, onOpenThread: nothing,
+    section, settings: { ...saved, ...settings }, projects: homes.map(home), threads: [...assistants.map(assistant), ...threads], onPlan: true, usage: {} as never,
+    syncSettings: saves, desktops: { state: local, error: "", refresh: nothing }, onSection: nothing, onOpenThread: nothing,
     onOpenPeer: nothing, onOpenProject: nothing, onOpenUsageHistory: nothing,
   }));
   return { html, rows: [...html.matchAll(/data-slot="label"[^>]*>([^<]+)</g)].map((m) => m[1].replaceAll("&#x27;", "'")) };
@@ -45,6 +66,12 @@ it("lists each page's settings in order", async () => {
   expect((await page("github")).rows).toEqual([
     "Link issues and PRs automatically", "Settle threads when their PRs are done", "PR problems", "Commit and PR writing", "Jira site",
   ]);
+  const reviewer = { id: "r", title: "Reviewer", settledAt: null, links: [{ id: "l", threadId: "r", ref: "acme/app#1", kind: "github-pr", role: "reviewing", reviewHead: "abcdef123" }] } as unknown as Thread;
+  expect((await page("github", {}, [], [], [reviewer])).rows).toContain("Re-review on push");
+  expect((await page("appearance")).rows).toEqual(["Background image", "Tool calls", "Intermediate text", "Load web images automatically"]);
+  const devices = await page("remote-access", {}, ["a"]);
+  expect(devices.html).toMatch(/\[remote access\].*Linked computers.*Allow encrypted LAN connections.*Link a computer.*Hide threads.*\[Siri\].*\[glasses\].*Copy glasses replies/s);
+  expect((await page("remote-access")).html).not.toContain("[glasses]");
   expect((await page("usage")).rows).toEqual([
     "Stop a provider's work near its weekly limit", "Usage history", "Choose workers' models by task", "Take turns at heavy builds and tests",
     "Risky actions in Bypass", "Automatic relaunches",
@@ -56,8 +83,26 @@ it("lists each page's settings in order", async () => {
   expect(storage.rows).toEqual(["Clean up settled threads", "Clear idle build output"]);
   // One card for all of it, which "Free up space" goes to.
   expect(storage.html.match(/Disk usage/g)).toHaveLength(1);
+  // What frees space comes first in it.
   expect((await page("disk")).html).toBe(storage.html);
-  expect(storage.html).toMatch(/id="section-disk".*Disk usage.*Build output.*Worktrees/s);
+  expect(storage.html).toMatch(/id="section-disk".*Disk usage.*Build output.*Worktrees.*Calculating/s);
+});
+
+it("shows and saves the settings that moved", async () => {
+  const check = async (section: SettingsSection, control: string, settings: Partial<Settings>, shown: unknown, choice: unknown, sent: Partial<Settings>) => {
+    await page(section, settings, ["a"]);
+    expect(controls.get(control)?.value, control).toBe(shown);
+    saves.mockClear();
+    controls.get(control)!.change(choice as never);
+    await vi.waitFor(() => expect(saves.mock.calls[0]?.[0], control).toEqual(sent));
+  };
+  await check("usage", "Heavy builds and tests", { buildSlots: 2 }, "2", "3", { buildSlots: 3 });
+  await check("usage", "Risky actions in Bypass", { bypassAsks: "reject" }, "reject", "ask", { bypassAsks: "ask" });
+  await check("assistant", "assistant-handoff", { assistantHandoff: false }, false, true, { assistantHandoff: true });
+  await check("assistant", "Routine updates", { routineUpdates: { a: "silent", b: "alert" } }, "silent", "highlight", { routineUpdates: { a: "highlight", b: "alert" } });
+  await check("remote-access", "hide-from-computers", { hideFromComputers: true }, true, false, { hideFromComputers: false });
+  const phone = { ntfyTopic: "https://ntfy.sh/a", alertPreview: true };
+  await check("remote-access", "glasses-phone-replies", { ...phone, glassesPhoneReplies: true }, true, false, { glassesPhoneReplies: false });
 });
 
 it("shows the phone notification token once there's an address", async () => {
@@ -79,7 +124,8 @@ it("offers a choice of assistants only when there's something to choose", async 
   expect(two.rows).toEqual(["Assistant", ...one]);
   expect(two.html).toContain("Applies to all assistants.");
   expect(two.html).not.toContain("Add another assistant");
+  const setup = ["Name", "Instructions", "Model", "Permissions", "Home folder", "Automatic handoff"];
   // A home whose assistant was deleted can be set up again, or another added.
-  expect((await page("assistant", {}, [], ["a"])).rows).toEqual(["Assistant", "Name", "Instructions", "Model", "Permissions", "Home folder"]);
-  expect((await page("assistant")).rows).toEqual(["Name", "Instructions", "Model", "Permissions", "Home folder"]);
+  expect((await page("assistant", {}, [], ["a"])).rows).toEqual(["Assistant", ...setup]);
+  expect((await page("assistant")).rows).toEqual(setup);
 });

@@ -45,7 +45,6 @@ import { githubState, reReviewRules } from "./linkView";
 import { PR_PROBLEMS, type PrProblemsChoice, prProblemsChoice, prProblemsPatch } from "./prProblems";
 import { defaultAssistantHome } from "./assistantHome";
 import { AssistantCard, GlassesCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
-import { AssistantMemory } from "./AssistantMemory";
 import { CUSTOM_APP, openAppOptions } from "@shared/openIn";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Autosave, settingGroup, useEdits } from "./settingsDraft";
@@ -103,7 +102,7 @@ const SETTINGS_SECTIONS = [
   { id: "notifications", label: "Notifications", icon: Bell, description: "Desktop alerts, phone notifications, quiet hours and alarms." },
   { id: "assistant", label: "Assistant", icon: Sparkles, description: "Instructions, memory, new sessions, handoffs and updates." },
   { id: "github", label: "Pull requests", icon: GitPullRequest, description: "Links, settling, PR problems, re-reviews, PR writing and Jira." },
-  { id: "usage", label: "Limits and approvals", icon: Gauge, description: "Weekly limits, workers' models, builds, risky actions and relaunches." },
+  { id: "usage", label: "Limits and approvals", icon: Gauge, description: "Weekly limits, usage history, workers' models, builds, risky actions and relaunches." },
   { id: "voice", label: "Voice", icon: Mic, description: "Dictation and read aloud." },
   { id: "storage", label: "Storage and updates", icon: HardDrive, description: "Cleanup, disk usage and running from a branch." },
   { id: "remote-access", label: "Devices", icon: Smartphone, description: "Phone access, linked computers, Siri and Even G2 glasses." },
@@ -536,9 +535,9 @@ export function SettingsView({
                 description={draft.bypassAsks === "approve"
                   ? <SettingWarning>Threads can leave the sandbox, change protected files or delete your home folder or filesystem root without asking.</SettingWarning>
                   : draft.bypassAsks === "reject"
-                    ? <SettingWarning>Threads that need one of these calls are refused, and have to work around it or stop.</SettingWarning>
+                    ? <SettingWarning>Threads can’t leave the sandbox, change protected files or make wide deletions. They have to work around it or stop.</SettingWarning>
                     : "Leaving the sandbox, changing protected files and wide deletions. You or a watcher with bypass permissions can approve them."}
-                details="Ask waits for you or a watcher, including the assistant. Approve allows even wide deletions. Reject denies them immediately. Your ask rules, hooks, organization limits and in-person requests still apply."
+                details="Ask waits for you or a watcher, including the assistant. Approve allows them all, even wide deletions. Reject denies them all immediately. Your ask rules, hooks, organization limits and in-person requests still apply."
               >
                 <OptionSelect label="Risky actions in Bypass" options={BYPASS_ASKS} value={draft.bypassAsks} onChange={(v) => set("bypassAsks", v)} />
               </SettingRow>
@@ -724,7 +723,7 @@ export function SettingsView({
         return (
           <>
             {/* With one assistant that's set up, there's nothing to pick. */}
-            {settings.assistantProfiles && (homes.length > 1 || (homes.length === 1 && !assistant)) && <Card className="gap-0 py-0">
+            {settings.assistantProfiles && homes.length > (assistant ? 1 : 0) && <Card className="gap-0 py-0">
               <SettingRow title="Assistant" description="Each assistant is pinned above your projects and keeps its own history.">
                 <OptionSelect label="Assistant" value={selected} onChange={selectHome}
                   options={[...homes.map(p => {
@@ -735,12 +734,7 @@ export function SettingsView({
             </Card>}
             {(selected === "new" || home) && <AssistantCard key={assistant?.id ?? selected} settings={settings} assistant={assistant} home={home?.path}
               homeId={home?.id} homeName={home?.name} additional={!home && !!homes.length} onOpenThread={onOpenThread}
-              onAdd={settings.assistantProfiles && homes.length === 1 ? add : undefined}
-              memory={assistant && (
-                <SettingRow title="Memory" description="Your preferences for how this assistant works, and its notes and files." compact>
-                  <AssistantMemory key={assistant.id} inSettings assistantId={assistant.projectId} threadId={assistant.id} openThread={onOpenThread} />
-                </SettingRow>
-              )}>
+              onAdd={settings.assistantProfiles && homes.length === 1 ? add : undefined}>
               <SettingRow
                 id="assistant-handoff"
                 title="Automatic handoff"
