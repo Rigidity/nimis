@@ -258,7 +258,6 @@ it("closes the stream when the page is left, not when it's hidden, and reconnect
   }
 });
 
-
 it("prompts for browser projects, forwards every other call by its own name and propagates errors", async () => {
   const prompt = vi.fn().mockReturnValueOnce(null).mockReturnValueOnce("  ").mockReturnValueOnce("~/code/app");
   const post = vi.fn(async (url: string) => Response.json(url));

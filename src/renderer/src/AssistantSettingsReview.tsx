@@ -234,7 +234,7 @@ export function CreationEditor({ preview, name, setName, draft, setDraft, busy, 
       <p className="text-sm">{providerLabel(preview.provider)} · {preview.model} · {preview.effort} effort · {permissionModeLabel("plan")}. {permissionModeDescription("plan", preview.provider)}
         {" "}It can read registered project code and eligible messages and replies in other threads, including other assistants.
         Separate browser profile. Provider tools keep their own account access.
-        Local memory saving is on by default. Automatic recall from connected accounts stays off unless separately enabled. Creation starts no session or schedule. Future messages may incur charges.</p>
+        Local memory saving is on by default. Creation starts no session or schedule. Future messages may incur charges.</p>
       <label className="text-sm font-semibold">Name
         <Input disabled={busy} maxLength={100} value={name} onChange={e => setName(e.target.value)} />
       </label>

@@ -1080,10 +1080,8 @@ for (const path of ["server", "direct"] as const) {
     expect(await pending).toEqual({ action: "accept", values: { count: "2" } });
     expect((await answer("3")).isError).toBe(true);
     expect(t.backend.pendingForms(self, worker)).toEqual([]);
-    for (const [check, bypassAsks] of [
-      ["check", "ask"], ["wide-removal", "ask"], ["sandbox", "ask"],
-    ] as const) {
-      await t.backend.updateSettings({ bypassAsks });
+    await t.backend.updateSettings({ bypassAsks: "ask" });
+    for (const check of ["check", "wide-removal", "sandbox"] as const) {
       const decision = t.sessions.get(worker)!.requestApproval("Read", {}, check, undefined, new AbortController().signal,
         undefined, check, false);
       const [{ id: approvalId }] = t.backend.pendingApprovals();
@@ -1095,7 +1093,13 @@ for (const path of ["server", "direct"] as const) {
       expect((await allow()).isError).toBeFalsy();
       expect(await decision).toMatchObject({ allow: true });
     }
+    // A bypass watcher can't allow a check from a thread that isn't in bypass itself.
     t.store.updateThread(worker, { permissionMode: "auto" });
+    const outside = t.sessions.get(worker)!.requestApproval("Read", {}, "outside", undefined, controller.signal, undefined, "check", false);
+    const [{ id: outsideId }] = t.backend.pendingApprovals();
+    expect((await invoke("answer_approval", { threadId: worker, approvalId: outsideId, allow: true, userRequested: true })).isError).toBe(true);
+    t.backend.resolveApproval(outsideId, false);
+    expect(await outside).toMatchObject({ allow: false });
     t.store.updateThread(worker, { permissionMode: "bypassPermissions" });
     // Even a bypass peer cannot override protected requests under Approve.
     await t.backend.updateSettings({ bypassAsks: "approve" });

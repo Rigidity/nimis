@@ -36,7 +36,7 @@ An agent can propose a new assistant, an instructions, preference or profile cha
 
 In **Settings → Assistant**, choose the assistant's embedded browser profile, on the computer or from a paired phone. Switching to another browser profile asks you to confirm. Turning it off doesn't. Outside bypass, review agent proposals to switch profiles on the computer.
 
-Nimis no longer connects MCP accounts itself. Add the server to Claude Code (`claude mcp add`) or Codex (`codex mcp add`) instead, and threads on that agent can use it.
+Nimis no longer connects MCP accounts itself. Add the server to the agent itself instead: `claude mcp add --scope user` for Claude Code in every project, or `codex mcp add` for Codex.
 
 ## Automatic handoff
 

@@ -62,7 +62,6 @@ A watching thread can deny everything else in the table, except a form that asks
 - **Ask rules and hooks** are ones you set up in Claude Code to be asked about certain calls.
 - **Safety checks** are Claude Code's own, for calls such as deleting your home folder or editing protected files.
 - **Sandbox checks** are for calls that reach outside the files and network the thread may use.
-- **Classifier checks** come from Claude Code's automatic review of a call to an account you connected.
 
 In Bypass, **Settings → Usage and limits → Safety and sandbox checks in bypass mode** decides what happens to safety and sandbox checks:
 

@@ -1200,7 +1200,7 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
-  it.each(["grant_work_mode", "end_work_mode"])("rejects cached %s calls in a resumed session", async name => {
+  it.each([["nimis", "grant_work_mode"], ["nimis", "end_work_mode"], ["linked_mcp", "call_tool"]])("rejects cached %s %s calls in a resumed session", async (namespace, name) => {
     const t = await makeProject();
     const owner = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
     const { runner, server, approvals } = setup({ thread: { sessionId: "codex-thread" }, nimis: nimisMcp(t.backend, owner.id) });
@@ -1209,7 +1209,7 @@ describe("CodexRunner", () => {
     await tick();
     expect(server.last("thread/resume")).toMatchObject({ threadId: "codex-thread" });
     const response = await server.request("item/tool/call", { threadId: "codex-thread", turnId: "current",
-      namespace: "nimis", tool: name, callId: "obsolete", arguments: {} }).answer;
+      namespace, tool: name, callId: "obsolete", arguments: {} }).answer;
     expect(response).toMatchObject({ result: { success: false } });
     expect(JSON.stringify(response)).toContain("no tool named " + name);
     expect(approvals).toHaveLength(0);
