@@ -6,9 +6,15 @@ import { RemovedFeatures } from "./RemovedNotice";
 
 const text = (removed: RemovedFeature[]) => renderToStaticMarkup(createElement(RemovedFeatures, { removed })).replace(/<[^>]+>/g, " ");
 
-it("says where Beads tasks are now, and which projects used them", () => {
-  const both = text([{ feature: "beads", projects: ["demo", "site"], links: 3 }]);
-  expect(both).toContain("Your tasks are untouched, in each project’s .beads folder.");
-  expect(both).toContain("It was on for demo and site. 3 threads were linked to a task");
-  expect(text([{ feature: "beads", projects: ["demo"], links: 0 }])).not.toContain("linked");
+it("says where Beads tasks are now, which projects used them and which threads were linked", () => {
+  const both = text([{ feature: "beads", projects: ["demo", "site"], links: [{ thread: "Fix login", task: "demo-1" }] }]);
+  expect(both).toContain("Your tasks are safe in each project’s folder");
+  expect(both).toContain("You had this on in demo and site.");
+  expect(both).toContain("Fix login (demo-1)");
+  expect(text([{ feature: "beads", projects: ["demo"], links: [] }])).not.toContain("linked");
+  expect(text([{ feature: "beads", projects: [], links: [{ thread: "Fix login", task: "demo-1" }] }])).not.toContain("You had this on");
+});
+
+it("shows nothing for a feature only a newer Nimis knows it removed", () => {
+  expect(text([{ feature: "later" } as unknown as RemovedFeature]).trim()).toBe("");
 });

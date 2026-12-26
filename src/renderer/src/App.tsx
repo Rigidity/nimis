@@ -65,7 +65,6 @@ import { SIDEBAR_ID, sidebarShortcutApplies, SidebarToggle, useSidebarHidden } f
 import { DEFAULT_QUESTION_MODES } from "@shared/dashboard";
 import { QuestionDefaults } from "./QuestionMode";
 import { dropPlace, EditLengths, HideDefault, MacRows, RenameOpenThreadsButton } from "./Sidebar";
-import { OptionSelect } from "./OptionSelect";
 import { ProjectThreadDefaults } from "./ProjectThreadDefaults";
 import { useBackendState } from "./state";
 import { useNarrow } from "./narrow";

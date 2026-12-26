@@ -8,7 +8,6 @@ import {
   type ApprovalRequest,
   snoozeLabel,
   modelLabel,
-  type Project,
   type ProviderUsage,
   type Settings,
   type TaskCounts,

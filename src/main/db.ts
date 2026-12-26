@@ -1103,8 +1103,9 @@ export const MIGRATIONS = [
   `INSERT INTO settings (key, value)
      SELECT 'removed:beads', json_object('feature', 'beads',
        'projects', (SELECT json_group_array(name) FROM (SELECT name FROM projects WHERE beads <> 'off' ORDER BY position)),
-       'links', (SELECT count(*) FROM threads WHERE bead_id IS NOT NULL AND project_id IN (SELECT id FROM projects WHERE beads <> 'off')))
-     WHERE EXISTS (SELECT 1 FROM projects WHERE beads <> 'off');`,
+       'links', (SELECT json_group_array(json_object('thread', title, 'task', bead_id))
+         FROM (SELECT title, bead_id FROM threads WHERE bead_id IS NOT NULL AND privacy = 'ordinary' ORDER BY updated_at DESC)))
+     WHERE EXISTS (SELECT 1 FROM projects WHERE beads <> 'off') OR EXISTS (SELECT 1 FROM threads WHERE bead_id IS NOT NULL AND privacy = 'ordinary');`,
 ];
 
 /**

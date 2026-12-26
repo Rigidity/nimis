@@ -2619,11 +2619,12 @@ export interface NimisApi {
   updateTemplate(id: string, input: Partial<TemplateInput>): Promise<PromptTemplate>;
   deleteTemplate(id: string, expectedUpdatedAt?: number): Promise<void>;
 
-  /** Running nimis from a branch; null where it isn't possible (the real-agent sandbox, or an app not run from a git checkout). */
-  relaunchInfo(): Promise<RelaunchInfo | null>;
   /** What updates removed while the user was using it, until they've read about it. */
   removedFeatures(): Promise<import("./removed").RemovedFeature[]>;
   dismissRemovedFeatures(features: import("./removed").RemovedFeature["feature"][]): Promise<void>;
+
+  /** Running nimis from a branch; null where it isn't possible (the real-agent sandbox, or an app not run from a git checkout). */
+  relaunchInfo(): Promise<RelaunchInfo | null>;
   /** Starts building `branch` from the remote; progress arrives as relaunch-updated events. */
   buildForRelaunch(branch: string): Promise<void>;
   /** Quits and starts the build that's ready. Rejects if it has a warning other than `confirmed`, the one the user agreed to. */

@@ -3009,7 +3009,7 @@ export class Backend {
   }
 
   private followUpProposal(self: string, primaryId: string, change: FollowUp): AssistantProposal {
-    const { projectId, threadId, delivery, briefing, prompt, when } = change;
+    const { projectId, threadId, briefing, prompt, when } = change;
     const unavailable = "Assistant follow-up unavailable. Check the owner, project, destination and timing.";
     const resolve = () => {
       const { home, target: owner } = this.settingsTarget(self, primaryId);

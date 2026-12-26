@@ -941,26 +941,24 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
   const caller = (call: AgentToolCall): Caller => ({ backend, self: threadId, call });
   const entries = Object.entries(TOOLS) as [NimisToolName, ToolDef<z.ZodRawShape>][];
   return {
-    server: () => {
-      return {
-        name: NIMIS_SERVER,
-        instructions: INSTRUCTIONS,
-        // A relaunch builds for minutes and then waits for the user; Claude Code would move a call that
-        // long to the background, ending the turn before the answer.
-        keepInForeground: true,
-        tools: entries.filter(([name]) => {
-          // Opt-in: a session started while build slots are off doesn't hear of them.
-          return !(name in slots) || backend.getSettings().buildSlots !== null;
-        }).map(([name, d]) => ({
-          name,
-          description: d.description,
-          shape: d.shape,
-          readOnly: d.readOnly,
-          destructive: d.destructive,
-          run: (args, call) => runTool(d, caller(call ?? {}), args),
-        })),
-      };
-    },
+    server: () => ({
+      name: NIMIS_SERVER,
+      instructions: INSTRUCTIONS,
+      // A relaunch builds for minutes and then waits for the user; Claude Code would move a call that
+      // long to the background, ending the turn before the answer.
+      keepInForeground: true,
+      tools: entries.filter(([name]) => {
+        // Opt-in: a session started while build slots are off doesn't hear of them.
+        return !(name in slots) || backend.getSettings().buildSlots !== null;
+      }).map(([name, d]) => ({
+        name,
+        description: d.description,
+        shape: d.shape,
+        readOnly: d.readOnly,
+        destructive: d.destructive,
+        run: (args, call) => runTool(d, caller(call ?? {}), args),
+      })),
+    }),
     call: async (name, input, call = {}) => {
       const d: ToolDef<z.ZodRawShape> | undefined = TOOLS[name];
       // A session resumed from before a tool was removed (Codex keeps its original tool set) may still call it.
