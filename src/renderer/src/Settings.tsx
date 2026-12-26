@@ -48,7 +48,7 @@ import { AssistantCard, GlassesCard, PhoneNotificationsCard, VoiceShortcutCard }
 import { AssistantMemory } from "./AssistantMemory";
 import { CUSTOM_APP, openAppOptions } from "@shared/openIn";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { Autosave, useEdits } from "./settingsDraft";
+import { Autosave, settingGroup, useEdits } from "./settingsDraft";
 import { AutosaveStatus } from "./AutosaveStatus";
 import { addSnoozeLength } from "./snoozeLengths";
 import { EffortSelect, ModelSelect, PermissionSelect, SettingRow, SettingWarning } from "./FormParts";
@@ -247,15 +247,12 @@ export function SettingsView({
   };
   useEffect(() => destinations.flush, [section]);
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => {
-    const group = key === "editorCommand" ? "editor" : key === "terminalCommand" ? "terminal"
-      : ["providers", "defaultModel", "utilityModel"].includes(key) ? "models"
-      : ["resolveConflicts", "notifyPrActivity"].includes(key) ? "prProblems" : key;
     // Never activate a half-typed command, notification destination or token.
     const leaveField = ["editorCommand", "terminalCommand", "jiraSite", "worktreesDir", "clonesDir"].includes(key);
     preferences.edit(settings, key, value, async (patch, base) => {
       if (patch.worktreesDir !== undefined && !patch.worktreesDir.trim()) throw new Error("Enter a worktrees folder.");
       await syncSettings(patch, base);
-    }, group, leaveField ? null : typeof value === "string" ? 400 : 0);
+    }, settingGroup(key), leaveField ? null : typeof value === "string" ? 400 : 0);
   };
   const narrow = useNarrow();
   const scroller = useRef<HTMLDivElement>(null);
@@ -436,9 +433,9 @@ export function SettingsView({
               title="PR problems"
               description="On PRs your threads are implementing: fix conflicts with the base branch, and tell threads about failed checks and reviews. Both start paid turns. A thread that another one started only gets conflicts to fix."
               details={<>
+                <p>A PR’s status stays visible whatever you choose.</p>
                 <p><strong>Fixing conflicts</strong> takes up to three paid turns per conflict with the base branch, with the thread’s own permissions, even while the PR awaits review. Assistants and threads in Plan mode don’t get any. Pause or resume it for one PR from the PR’s menu. Stopping a thread pauses it there, in threads it started and on PRs it follows. Your next message there that isn’t a stop, even a question, resumes it, except in threads stopped on their own, on PRs it only follows and on PRs you paused yourself. Turning it off prevents future attempts. Stop a running turn separately.</p>
                 <p><strong>Telling threads</strong> sends the thread a message, which starts a turn, when checks fail, a reviewer requests changes or new review comments arrive. It covers PRs opened from the thread’s branch or marked as implementing. A thread that started another can set a paid follow-up budget for its PR instead, three turns by default, which works even when this is off. Send that thread new instructions to cancel it.</p>
-                <p>A PR’s status stays visible either way.</p>
               </>}
             >
               <OptionSelect<PrProblemsChoice> id="pr-problems" label="PR problems" options={[...PR_PROBLEMS]} value={prProblemsChoice(draft)}
