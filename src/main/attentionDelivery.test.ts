@@ -360,7 +360,7 @@ it.each([
   old.setSetting("deferredPhoneUpdates", { topic, attempts: 0, retryAt: 0, entries: results.slice(0, 3).map(({ id, eventId }) =>
     ({ line: "news of " + id, origin: { thread: id, held: mode, assistantId: null, stamp: eventId, turn: old.lastInputSequence(id), urgent: false, deferred: false, priority: "default" } })) });
   old.updateThread(seen, { attentionAt: null });
-  old["db"].exec(`PRAGMA user_version = ${MIGRATIONS.findIndex(m => m.includes("sleepLeftWaiting"))}`);
+  old["db"].exec(MIGRATIONS.find(m => m.includes("sleepLeftWaiting"))!);
   old["db"].close();
 
   const timers = vi.spyOn(globalThis, "setTimeout");
@@ -418,7 +418,7 @@ it("answers nothing for the user once updated from sleep mode, even with safety 
   await t.backend.shutdown();
   const old = new Store(join(t.dir, "nimis.db"));
   old.setSetting("sleepingSince", 1);
-  old["db"].exec(`PRAGMA user_version = ${MIGRATIONS.findIndex(m => m.includes("sleepLeftWaiting"))}`);
+  old["db"].exec(MIGRATIONS.find(m => m.includes("sleepLeftWaiting"))!);
   old["db"].close();
   const next = await makeBackend(t.dir);
   const waiting = ["use a tool", "question", "safety"];

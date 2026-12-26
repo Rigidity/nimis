@@ -1142,6 +1142,20 @@ describe("PR conflicts", () => {
       await t.backend.shutdown();
     });
 
+    it("stays paused on threads a stopped one started once the user rules pushing out there", async () => {
+      const t = await setUp(true);
+      await t.backend.interruptThread(t.parent!);
+      await say(t, t.parent!, "Fix the docs, but please don't push");
+      await later();
+      await say(t, t.parent!, "Carry on");
+      const kept = { paused: true, attempts: 0, blocked: false };
+      expect(t.link(t.id, t.ref)?.conflictResolution).toEqual(kept);
+      // And on PRs they take on later.
+      await t.backend.addLink(t.id, "https://github.com/acme/app/pull/99", "implementing");
+      expect(t.link(t.id, "acme/app#99")?.conflictResolution).toEqual(kept);
+      await t.backend.shutdown();
+    });
+
     it.each(["later", "before its coordinator's next message"])("still waits for a message to a thread cut off %s, after lifting a stop", async when => {
       const t = await setUp(true);
       const cutOff = () => t.backend["cutOff"](t.id, "Cut off");
