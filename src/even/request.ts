@@ -26,7 +26,7 @@ export async function post(key: string, pcm: Float32Array, stopOnly: boolean, si
     }
     return { error: "Unexpected response. Check Nimis." };
   } catch {
-    return { error: "Can't reach Nimis. Check Tailscale and Remote access." };
+    return { error: pcm.length ? "No reply. Check Nimis before repeating." : "Can't reach Nimis. Check Tailscale and Remote access." };
   } finally {
     clearTimeout(timeout);
     signal.removeEventListener("abort", cancel);

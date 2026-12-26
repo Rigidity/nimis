@@ -16,6 +16,14 @@ it("sends stop checks only to the stop endpoint, without cookies or redirects", 
   expect(send).toHaveBeenCalledTimes(2);
 });
 
+it("warns against repeating a possibly delivered question after a connection loss", async () => {
+  vi.stubGlobal("HUB_ORIGIN", "https://computer.example");
+  vi.stubGlobal("fetch", async () => { throw new Error("offline"); });
+  const signal = new AbortController().signal;
+  expect(await post("test", new Float32Array(8000), false, signal)).toEqual({ error: expect.stringContaining("before repeating") });
+  expect(await post("test", new Float32Array(), false, signal)).toEqual({ error: expect.stringContaining("Tailscale") });
+});
+
 it("turns malformed connection and audio responses into recoverable errors", async () => {
   vi.stubGlobal("HUB_ORIGIN", "https://computer.example");
   for (const value of [null, 42, { message: "bad proxy" }, { reply: "wrong status" }]) {

@@ -193,6 +193,21 @@ it.each(["case", "removed", "background"])("stops on %s and requires a fresh tap
   expect(g.ask).toHaveBeenCalledTimes(1);
 });
 
+it("allows a fresh tap out of the case on hosts that never report wear", async () => {
+  const g = await setup();
+  await g.listen();
+  g.status(DeviceStatus.fromJson({ connectType: "connected", isInCase: true }));
+  await g.settle();
+  await g.tap();
+  expect(g.audioControl).toHaveBeenLastCalledWith(false);
+  g.status(DeviceStatus.fromJson({ connectType: "disconnected" }));
+  g.status(DeviceStatus.fromJson({ connectType: "connected", isInCase: false }));
+  await g.settle();
+  expect(g.screen()).toContain("Tap to start");
+  await g.tap();
+  expect(g.screen()).toMatch(/^Waiting/);
+});
+
 it("detects steady background noise below the speech threshold", async () => {
   const g = await setup();
   await g.tap();

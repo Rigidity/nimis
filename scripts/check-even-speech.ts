@@ -9,7 +9,7 @@ import { STOP_DISTANCE, WAKE_DISTANCE } from "../src/even/conversation";
 
 const dir = mkdtempSync(join(tmpdir(), "nimis-speech-"));
 const file = join(dir, "test.wav");
-function synth(voice: string, text: string, speed = 170) {
+function synth(voice: string, text: string, speed = 170, teaching = false) {
   execFileSync("/usr/bin/say", ["-v", voice, "-r", String(speed), "--file-format=WAVE", "--data-format=LEI16@16000", "-o", file, text]);
   const wav = readFileSync(file);
   const start = wav.indexOf("data") + 8;
@@ -18,15 +18,15 @@ function synth(voice: string, text: string, speed = 170) {
   for (let i = 0; i < samples.length - 16000; i++) samples[i] = wav.readInt16LE(start + 2 * i) / 32768;
   const events = new VoiceActivity({endSilenceMs:500, minLevel:0.006}).push(samples);
   const end = events.filter(e => e.type === "end");
-  return end.length === 1 ? phrase(end[0].pcm) : null;
+  return end.length === 1 ? phrase(end[0].pcm, teaching) : null;
 }
 
 try {
   const negatives = ["hey", "hey Nina", "hey Dennis", "hey Nimbus", "hey Siri", "hey Even", "did you miss", "hey mister", "the name is", "my name is", "any news", "he knows", "thank you", "where are my keys", "time for dinner", "turn it off", "please keep going", "shall we go", "yes please", "nice weather", "just a second", "good morning", "what time is it", "I'll see you later", "the meeting starts at nine", "I think we should go to the store", "leave the package by the door", "stop listening"];
   let wakes = 0, stops = 0, positives = 0, falseWakes = 0, background = 0;
   for (const voice of ["Samantha", "Daniel", "Karen", "Moira", "Aman", "Fred"]) {
-    const wake = synth(voice, "Hey Nimis");
-    const stop = synth(voice, "stop listening");
+    const wake = synth(voice, "Hey Nimis", 170, true);
+    const stop = synth(voice, "stop listening", 170, true);
     if (!wake || !stop) throw new Error("Couldn't teach " + voice);
     const rates = [135, 150, 160, 180, 195, 210];
     if (distance(wake, stop) < STOP_DISTANCE) throw new Error("Indistinct training for " + voice);
