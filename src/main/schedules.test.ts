@@ -4,6 +4,7 @@ import type { PlanUsage, ScheduleInput } from "@shared/types";
 import { resetFakeUsage } from "../sandbox/fakeRunner";
 import { withhold, makeBackend, makeProject, waitFor, legacyPrivateAssistant, rerunPermissionUpgrade } from "../test/helpers";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
+import { BRIEFING_CONTEXT_START } from "./resume";
 import { Store } from "./db";
 import { readAssistantBrowser, saveAssistantBrowser } from "./assistantBrowser";
 
@@ -88,11 +89,15 @@ describe("schedules", () => {
     again.backend.shutdown();
   });
 
-  it.each([0, 1])("goes on with an assistant's follow-ups after a turn on an update from GitHub was cut off, %i restarts later", async (later) => {
+  it.each([
+    [{ text: "CI failed", fromUpdates: true }, 0],
+    [{ text: "CI failed", fromUpdates: true }, 1],
+    [{ text: `Brief me.\n\n${BRIEFING_CONTEXT_START}` }, 0],
+  ] as const)("goes on with an assistant's follow-ups after a turn on what Nimis no longer does was cut off (%o, %i restarts later)", async (input, later) => {
     const t = await owned();
     const s = t.backend.createSchedule({ ...t.task, when: { kind: "cron", cron: "@hourly" } });
     t.backend.shutdown();
-    t.store.appendEvent(t.owner.id, { kind: "user", text: "CI failed", uuid: "news", fromUpdates: true } as never);
+    t.store.appendEvent(t.owner.id, { kind: "user", uuid: "gone", ...input } as never);
     t.store.updateThread(t.owner.id, { status: "running" });
     const restart = () => makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: t.now } });
     if (later) await (await restart()).backend.shutdown();

@@ -19,7 +19,6 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -73,6 +72,10 @@ function whenText(s: Schedule): string {
 
 /** Which editor is open: a schedule's by its id, or a new one's. Each keeps its own unsaved form. */
 const NEW_SLOT = "new";
+/** The last two are what someone typed after pressing a briefing button, which older versions had: now an ordinary new schedule. */
+const NEW_SLOTS = [NEW_SLOT, "new:Morning briefing", "new:Evening briefing"];
+/** The form New schedule opens: one with something typed in it, if any. */
+export const newSlot = () => NEW_SLOTS.find(slot => drafts.get(scheduleDraftKey(slot))) ?? NEW_SLOT;
 const OPEN_KEY = openDraftKey("schedules");
 const WHEN_FIELDS = ["repeat", "onceAt", "time", "minute", "weekday", "cron"] as const;
 
@@ -116,8 +119,7 @@ export function SchedulesView({
   const [editing, setEditing] = useState<{ slot: string; id: string | null; initial: ScheduleDraft } | null>(null);
   const begin = (slot: string) => {
     const project = projects.find(p => p.id === defaultProjectId);
-    // One left open for a briefing, which older versions had, keeps what was typed as an ordinary new schedule.
-    if (slot === NEW_SLOT || slot.startsWith(NEW_SLOT + ":")) return { slot, id: null, initial: newDraft(defaultProjectId, settings, Date.now(), project) };
+    if (NEW_SLOTS.includes(slot)) return { slot, id: null, initial: newDraft(defaultProjectId, settings, Date.now(), project) };
     // Not until the schedules have loaded.
     const saved = schedules?.find(s => s.id === slot);
     return saved ? { slot, id: slot, initial: draftFrom(saved) } : null;
@@ -142,7 +144,7 @@ export function SchedulesView({
     >
       {editing === null ? (
         <div>
-          <Button size="sm" onClick={() => setOpen(NEW_SLOT)}>
+          <Button size="sm" onClick={() => setOpen(newSlot())}>
             <Plus /> New schedule
           </Button>
         </div>

@@ -420,7 +420,6 @@ export class LinkStatus {
       settledClosures.set(link.id, item);
     }
 
-    // A PR an agent named there can be mistyped, which says nothing about the threads'.
     const dashboardPrs = only || linkedOnly ? [] : this.host.dashboardPrs();
     for (const { ref, cwd } of dashboardPrs) {
       const pr = parseGitHubRef(ref);
