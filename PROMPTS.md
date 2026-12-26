@@ -2112,7 +2112,7 @@ Only on explicit request (userRequested), except the model or effort of an idle 
 
 ### mark_ready
 
-List a PR as ready on the user's dashboard once they can review or merge it, with a plain note. None counts as ready without this, even if it's green on GitHub. Mark every PR of a stack that can be reviewed: one is listed only while those below it are ready too, each linked to an open thread here. GitHub calls a stacked PR mergeable even if it conflicts with the default branch, so check that yourself. A marked PR stays listed whatever its thread does next, unless GitHub shows something left to do, like a failing check or an unresolved comment. So if you go back to work on it or it stops being ready, call this again with notReady and it's back in progress. It approves nothing.
+List a PR as ready on the user's dashboard once they can review or merge it, with a plain note. None counts as ready without this, even if it's green on GitHub. Mark every PR of a stack that can be reviewed: one is listed only while those below it are ready too, each linked to a visible open worker on this or a linked computer. GitHub calls a stacked PR mergeable even if it conflicts with the default branch, so check that yourself. A marked PR stays listed whatever its thread does next, unless GitHub shows something left to do, like a failing check or an unresolved comment. So if you go back to work on it or it stops being ready, call this again with notReady and it's back in progress. It approves nothing.
 
 - `pr` — The pull request: a URL, owner/repo#12, or #12 in your project.
 - `changed` — What the whole PR changes, for a user who has seen none of it yet, in a sentence or two. Not what your latest step did.

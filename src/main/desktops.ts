@@ -105,7 +105,6 @@ type Peer = Pair & {
   directory?: DesktopDirectory;
   readyPrs?: DesktopState["readyPrs"];
   readyOwners?: [string, string][];
-  readyOffers?: Set<number>;
   confirmed?: string[];
   prompted?: string[];
   /** Renewed whenever the directory is replaced, so a window that has this one isn't sent it again. */
@@ -160,7 +159,7 @@ const prNewsReply = z.object({
   active: z.array(uuid).optional(), error: z.string().optional(), verbosePr: z.string().optional(), applied: z.number().optional(), tookOver: z.boolean().optional(),
 });
 /** PR news this Mac found for a watch on another Mac, kept until that Mac acknowledges it. */
-type PrNewsItem = { reminder?: string; decisionOnly?: true; seq: number; watcher: string; thread: string; key: string; event: PrEvent; news: Extract<WatchNews, { ref: string }> };
+type PrNewsItem = { replaced?: true; reminder?: string; decisionOnly?: true; seq: number; watcher: string; thread: string; key: string; event: PrEvent; news: Extract<WatchNews, { ref: string }> };
 /** A waitingFor item from the owning Mac: its own reasons, or an older Mac's verdict. */
 type PairedWaiting = ReturnType<Backend["answerReasons"]> & { form?: unknown };
 export type PairedTarget = { p: Peer; thread: Thread; device: string };
@@ -586,6 +585,9 @@ export class Desktops {
         this.setDirectory(p, unchanged ? current : directory);
         if (!unchanged) { p.readyPrs = readyPrs; p.readyOwners = owners; p.confirmed = confirmed; p.prompted = prompted; }
         p.directoryStamp = stamp;
+        if (!unchanged && p.readyOwners?.length) {
+          this.readyState(p, this.readyHomes([...this.peers.values()].filter(peer => peer.online)), true);
+        }
       }
     }).finally(() => { delete p.refreshing; });
   }
@@ -615,7 +617,7 @@ export class Desktops {
     const hide = next?.hidePreviews && !p.directory?.hidePreviews;
     if (next !== p.directory) p.directoryKey = next && randomUUID();
     p.directory = next;
-    if (!next) { p.readyPrs = undefined; p.readyOwners = undefined; p.readyOffers = undefined; p.confirmed = undefined; p.prompted = undefined; }
+    if (!next) { p.readyPrs = undefined; p.readyOwners = undefined; p.confirmed = undefined; p.prompted = undefined; }
     this.rememberTitles(p.device, next);
     const alerts = new Map<string, string>();
     // Only release on a fresh authorized snapshot. Remember announced stamps
@@ -1008,9 +1010,13 @@ export class Desktops {
         requireThat(p.device === a.device && p.online && p.directory?.control && this.state().peers?.find(v => v.device === p.device)?.readyPrs?.some(r => r.dismiss === a.dismiss && r.dismiss),
           "This list changed. Check the owning computer.");
         await this.send(p, "human", { op: "dismissReady", device: p.device, dismiss: a.dismiss });
-        // A poll already in flight can predate the dismissal.
-        await p.refreshing;
-        await this.refreshDirectory(p);
+        // The owner confirmed success. A stale poll or a failed refresh
+        // cannot undo the dismissal or make that action safe to retry.
+        const invalidate = () => { p.readyPrs = p.readyPrs?.filter(row => row.dismiss !== a.dismiss); };
+        invalidate();
+        await p.refreshing?.catch(() => {});
+        invalidate();
+        await this.refreshDirectory(p).catch(() => { p.readyPrs = undefined; p.directoryStamp = undefined; });
         return {};
       }
       case "endRolling":
@@ -1273,7 +1279,11 @@ export class Desktops {
               if (revision) changes[t.id] = revision;
             }
             const ready = body.ready === true ? linkedReady(this.store, directory.threads, host.grant, host.control) : undefined;
-            const readyPrs = ready?.items.map(i => i.row);
+            // Never export a local duplicate through a third computer when
+            // the elected home disconnects. The directory can be the first
+            // reader after a fresh poll, before any window asks for state.
+            const remote = ready?.items.length ? this.readyHomes([...this.peers.values()].filter(peer => peer.online)).homes : undefined;
+            const readyPrs = ready?.items.map(i => i.row).filter(row => !remote?.get(prIdentity(row.ref)!));
             const owners = ready?.owners;
             const confirmed = ready && host.control ? directory.threads.flatMap(t => t.links.filter(l => this.backend.confirmedOwner(l)).map(l => l.id)) : undefined;
             const prompted = confirmed && directory.threads.flatMap(t => t.links.flatMap(l =>
@@ -1968,20 +1978,21 @@ export class Desktops {
     return Object.values(this.data.prNews ?? {}).some(items => items.some(i => i.reminder === receipt));
   }
 
-  /** Revalidate a queued request against the live control link. */
-  readyConfirmation(watcher: string, id: string, ref: string, head: string, seq: number) {
+  // A fresh offer is valid only during synchronous report delivery. If the
+  // report queues, leave the decision to the worker’s next fresh observation.
+  private offer?: { watcher: string; thread: string; confirm(): void };
+
+  readyConfirmation(watcher: string, id: string, ref: string, head: string) {
+    const offer = this.offer;
+    if (!offer || offer.watcher !== watcher || offer.thread !== id) return;
     const w = this.pairedWatch(watcher, id);
     const p = w && this.peers.get(w.device);
-    if (!p || !this.agentReady(p) || !p.readyOffers?.has(seq) || (w.verbosePr && w.verbosePr !== ref) ||
+    if (!p || !this.agentReady(p) || (w.verbosePr && w.verbosePr !== ref) ||
         (!w.events.includes("pr-ci") && w.follow?.ref !== ref) || this.hasReadyDecision(prIdentity(ref)!)) return;
     const t = p.directory!.threads.find(t => t.id === id);
-    if (!t || t.settledAt !== null || t.snoozedUntil !== null || !t.links.some(l => l.ref === ref && l.pr?.head === head &&
-        l.role === "implementing" && l.state === "open" && !l.conflictResolution?.paused)) return;
-    return () => {
-      p.readyOffers?.delete(seq);
-      ((this.data.readyAcks ??= {})[p.device] ??= []).push(seq);
-      this.save();
-    };
+    if (t && t.settledAt === null && t.snoozedUntil === null && t.links.some(l => l.ref === ref && l.pr?.head === head &&
+        l.pr.checks === "passing" && !l.pr.running && !l.pr.failed.length &&
+        l.role === "implementing" && l.state === "open" && !l.conflictResolution?.paused)) return offer.confirm;
   }
 
   /** Agent callers get references on control links only, never human dismissal tokens. */
@@ -2702,12 +2713,8 @@ export class Desktops {
     const gen = ++sent.gen;
     sent.registered = true;
     this.save();
-    // Keep an offered decision on the owner until its CI report leaves the
-    // queue. Each poll rechecks the worker's holds without enqueuing it twice.
-    const queued = new Set(watches.flatMap(w => this.backend.queuedReady(w.watcher, w.thread)));
-    const previous = this.data.prAcks?.[p.device] ?? [];
-    const ack = previous.filter(seq => !queued.has(seq));
-    const readyAck = this.data.readyAcks?.[p.device]?.filter(seq => ack.includes(seq));
+    const ack = this.data.prAcks?.[p.device] ?? [];
+    const readyAck = this.data.readyAcks?.[p.device];
     const reply = prNewsReply.parse(await this.send(p, "human", { op: "prNews", device: p.device, gen, ack, watches,
       ...(p.readyPrs && { readyAck }),
       ...(change && { check: { follow: change.follow, watcher: change.check.watcher, thread: change.check.thread } }) }));
@@ -2723,19 +2730,21 @@ export class Desktops {
         if (w.device === p.device && w.follow && !reply.active.includes(w.follow.key)) delete w.follow;
       }
     }
-    if (this.data.readyAcks) this.data.readyAcks[p.device] = (this.data.readyAcks[p.device] ?? []).filter(seq => !ack.includes(seq));
-    p.readyOffers = new Set(reply.items.flatMap(item => item.askReady ? [item.seq] : []));
-    const acked: number[] = [];
+    const acked: number[] = [], delivered: number[] = [];
     for (const item of reply.items) {
       const w = this.pairedWatch(item.watcher, item.thread);
       // News a watch no longer wants is dropped. News a snoozed watcher can't take yet comes again.
       if (w?.device === p.device && w.prKey === item.key && w.events.includes(item.event)) {
         if (item.decisionOnly && (!w.follow || !this.backend.canTakeReadyNow(item.watcher, w.follow.ref))) continue;
-        if (!previous.includes(item.seq) && !this.backend.pairedWatchNote(item.watcher, item.line, item.askReady ? item.seq : undefined)) continue;
+        if (item.askReady) this.offer = { watcher: item.watcher, thread: item.thread, confirm: () => delivered.push(item.seq) };
+        try {
+          if (!this.backend.pairedWatchNote(item.watcher, item.line)) continue;
+        } finally { this.offer = undefined; }
       }
       acked.push(item.seq);
     }
     (this.data.prAcks ??= {})[p.device] = acked;
+    (this.data.readyAcks ??= {})[p.device] = delivered;
     // A refused change can leave the owner a watch it had: restate once more even then.
     sent.registered = watches.length > 0 || acked.length > 0;
     this.save();
@@ -2816,7 +2825,7 @@ export class Desktops {
         if (item.reminder && request.readyAck?.includes(item.seq)) this.store.setSetting(item.reminder, item.thread);
         return false;
       }
-      if (!w || this.backend.desktopView.hidden(item.thread) || ("head" in item.news && w.verbosePr && w.verbosePr !== item.news.ref)) return false;
+      if (item.replaced || !w || this.backend.desktopView.hidden(item.thread) || ("head" in item.news && w.verbosePr && w.verbosePr !== item.news.ref)) return false;
       // As locally, news waits while the watched thread is snoozed, and is rechecked before it's sent.
       if (this.backend.getThread(item.thread)?.snoozedUntil != null) return true;
       const line = this.backend.currentPrNews(item.thread, item.news);
@@ -2860,7 +2869,14 @@ export class Desktops {
         let list = (this.data.prNews ??= {})[device] ?? [];
         // Only the latest CI or review status per PR is useful, and the same change once, as in a local batch.
         if (decisionOnly && list.some(item => same(item) && "head" in item.news && "head" in news && item.news.head === news.head)) continue;
-        if ("head" in news) list = list.filter(item => !same(item));
+        // Preserve the receipt for an offer that may already have reached
+        // the lead before a rerun. Retire it on the next acknowledgement.
+        if ("head" in news) list = list.filter(item => {
+          if (!same(item)) return true;
+          if (!item.reminder) return false;
+          item.replaced = true;
+          return true;
+        });
         else if (list.some(item => same(item) && JSON.stringify(item.news) === JSON.stringify(news))) continue;
         list.push({ seq: this.data.prSeq = (this.data.prSeq ?? 0) + 1, watcher: w.watcher, thread: threadId, key: w.key, event, news, ...(decisionOnly && { decisionOnly: true }) });
         this.data.prNews[device] = list.slice(-PR_NEWS_MAX);
@@ -3074,7 +3090,7 @@ export class Desktops {
     } catch (e) {
       p.online = false;
       p.readyPrs = undefined;
-      p.readyOwners = undefined; p.readyOffers = undefined; p.confirmed = undefined; p.prompted = undefined;
+      p.readyOwners = undefined; p.confirmed = undefined; p.prompted = undefined;
       p.directoryStamp = undefined;
       if (this.data.discovery) this.refreshBrowse();
       p.error = message(e);

@@ -54,6 +54,7 @@ it("shares one live note over loopback, revalidates concurrent actions and refre
   expect(state().readyPrs).toEqual([]);
   expect(b.backend.dashboard.snapshot().items).toEqual([]);
   b.backend.dashboard.reopen(t.item.id);
+  expect(b.store.getValue("dismissedReady:" + ref)).toBeFalsy();
   await x.poll();
   expect(state().readyPrs).toHaveLength(1);
   await y.ui({ op: "lan", enabled: false, discovery: false });
@@ -206,6 +207,8 @@ it("picks one home for two independent marks and keeps its decision after dismis
   await viewer.poll();
   expect(viewer.state().readyPrs).toBeUndefined();
   expect(viewer.state().readyElsewhere).toEqual([ref]);
+  await home.poll();
+  expect(home.state().readyPrs).toEqual([]);
   const elsewhere = new Set<string>();
   viewer.pairedReady(elsewhere);
   expect(elsewhere.has(ref)).toBe(true);
@@ -290,7 +293,25 @@ it.each(["user", "agent"] as const)("elects one coordinator for %s links before 
     t.github.setStatus("acme/app", 12, { checks: "passing", running: 0 });
     await t.backend.refreshLinks();
   }));
-  await waitFor(() => [a,b].every((t,i) => t.backend.getEvents(workers[i].lead).filter(e => e.event.kind === "user").length > 1), "both CI reports");
+  await waitFor(() => [a, b].every((t, i) => t.backend.getEvents(workers[i].lead).filter(e => e.event.kind === "user").length > 1), "both CI reports");
   const receipts = [a, b].flatMap(t => t.store.getValue<string>("readyReminder:" + ref + ":first") ?? []);
   expect(receipts).toEqual([workers.map(w => w.id).sort()[0]]);
+});
+
+it("reports success after the owner dismisses even if the immediate refresh fails", async () => {
+  const { b, x } = await setup();
+  const t = await worker(b);
+  await x.poll();
+  const { device, trustId, readyPrs } = x.state();
+  const transport = x.transport;
+  x.transport = async (url, channel, auth, body) => {
+    if ((body as { op?: string }).op === "directory") throw new Error("offline");
+    return transport(url, channel, auth, body);
+  };
+  await x.ui({ op: "dismissReady", trustId: trustId!, device: device!, dismiss: readyPrs![0].dismiss! });
+  expect(b.store.dashboard.get(t.item.id)?.closed?.reason).toBe("dismissed");
+  expect(x.state().readyPrs).toBeUndefined();
+  x.transport = transport;
+  await x.poll();
+  expect(x.state().readyPrs).toEqual([]);
 });

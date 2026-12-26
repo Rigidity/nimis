@@ -153,10 +153,12 @@ function openPrs({ threads, tasks, live, notes, elsewhere }: Pick<DashboardInput
     if (!workers.length) workers = linked;
     if (workers.some(({ thread }) => !thread.assistant)) workers = workers.filter(({ thread }) => !thread.assistant);
     const shown = workers.filter(({ thread }) => isListed(thread));
-    const { thread } = (shown.length ? shown : workers).reduce((a, b) => (recentActivity(b.thread) > recentActivity(a.thread) ? b : a));
+    const mark = notes?.get(key);
+    const owner = linked.find(l => l.thread.id === mark?.threadId);
+    const note = mark?.threadId && !owner ? undefined : mark;
+    const { thread } = owner ?? (shown.length ? shown : workers).reduce((a, b) => (recentActivity(b.thread) > recentActivity(a.thread) ? b : a));
     // Each thread keeps its own copy: the newest is what GitHub said last.
     const { link } = linked.reduce((a, b) => (b.link.updatedAt > a.link.updatedAt ? b : a));
-    const note = notes?.get(key);
     return {
       key, thread, link, note,
       blocker: prBlocker(link) ?? unmarked(notes, note),

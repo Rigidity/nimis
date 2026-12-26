@@ -585,3 +585,15 @@ it("resolves a linked worker’s decision before deriving unread reports, stale 
   elsewhere.set(ref, false);
   expect(show({ threads, elsewhere }).ready).toEqual([]);
 });
+
+it("keeps a mark on its own worker when another thread links the PR", () => {
+  const ref = "acme/web#1";
+  const owner = thread("owner", { links: [link(ref)] });
+  const other = thread("other", { links: [link(ref)], activityAt: 99 });
+  const notes = new Map([[ref, { ...note(), threadId: owner.id }]]);
+  const ready = (extra: Partial<Thread>) => show({ threads: [{ ...owner, ...extra }, other], notes }).ready;
+  expect(ready({})).toMatchObject([{ thread: { id: owner.id } }]);
+  expect(ready({ snoozedUntil: 100 })).toEqual([]);
+  expect(ready({ settledAt: 1 })).toEqual([]);
+  expect(ready({ links: [] })).toEqual([]);
+});

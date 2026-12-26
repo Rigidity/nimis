@@ -899,11 +899,11 @@ export class Backend {
   }
 
   /** Delivers it as local watch news is: behind a paused queue, or added to a note already waiting. False to retry. */
-  pairedWatchNote(watcherId: string, text: string, askReady?: number) {
+  pairedWatchNote(watcherId: string, text: string) {
     const state = this.pairedWatcher(watcherId);
     if (state !== "ready") return state === "drop";
     try {
-      this.watchDelivery.deliverWatchNews(watcherId, [text], askReady);
+      this.watchDelivery.deliverWatchNews(watcherId, [text]);
       return true;
     } catch {
       return false;
@@ -6331,9 +6331,9 @@ export class Backend {
       for (const row of stored?.watchUpdates ?? []) {
         if (!("rollup" in row) || row.rollup?.kind !== "ci") continue;
         const { ref, head } = row.rollup;
-        if (row.pairedDecision) {
-          const confirm = this.desktops.readyConfirmation(threadId, row.id, ref, head, row.pairedDecision);
-          if (!confirm || !this.canRequestReady(threadId) || this.memoryHolds(ref, [threadId])) continue;
+        const confirm = this.desktops.readyConfirmation(threadId, row.id, ref, head);
+        if (confirm) {
+          if (!this.canRequestReady(threadId) || this.memoryHolds(ref, [threadId])) continue;
           pairedReceipts.push(confirm);
           // @prompt Paired PR readiness reminder
           readiness += `${NIMIS_NOTE} No readiness decision is on the dashboard for ${ref} at ${head}. Verify checks and review, then have the linked worker use mark_ready or explain what remains with notReady. Passing alone is insufficient. No other work is authorized.\n\n`;
@@ -9363,7 +9363,7 @@ export class Backend {
         || link.conflictResolution?.paused || this.quitting || this.launching) return;
     const receipt = "readyReminder:" + key + ":" + head;
     if (this.store.getValue(receipt) || (!paired && this.desktops.pendingReady(receipt)) || this.store.getValue("dismissedReady:" + key) || this.desktops.hasReadyDecision(key)
-        || !this.linkStatus.passingOwner(link) || this.store.dashboard.open({ pr: ref }).some(i => i.body.kind === "ready")
+        || !this.linkStatus.passingOwner(link) || this.store.dashboard.open({ pr: ref }).some(i => i.body.kind === "ready" && this.notes.activeOwner(i))
         || this.store.dashboard.holds().some(h => h.target === "pr:" + key)) return;
 
     const available = (t: Thread) => this.readyAvailable(t);
@@ -9413,11 +9413,6 @@ export class Backend {
     const t = this.eligibleWatcher(id);
     return !!t && this.canRequestReady(id) && this.readyAvailable(t) && t.status === "idle" && !this.memoryHolds(ref, [id])
       && !this.checkingSessions.has(id) && !this.awaitingPrReport(id) && !this.holdingForHandoff(id);
-  }
-
-  queuedReady(watcher: string, thread: string) {
-    return this.store.listQueue(watcher).flatMap(m => this.watchDelivery.note(m.id)?.reports?.flatMap(r =>
-      r.update?.id === thread && r.update.pairedDecision ? [r.update.pairedDecision] : []) ?? []);
   }
 
   private remindReady(observed: ThreadLink) {

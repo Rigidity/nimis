@@ -66,15 +66,18 @@ export class DashboardNotes {
     const { dashboard } = this.store;
     // Old versions could bring back a second note. The page shows the newest.
     const before = named(dashboard.open(), "ready").findLast((i) => i.pr && prIdentity(i.pr) === prIdentity(link.ref));
-    if (before?.threadId && before.threadId !== thread.id) {
-      const owner = this.backend.getThread(before.threadId);
-      if (owner?.settledAt === null && owner.links.some(l => l.kind === "github-pr" && l.role === "implementing" && prIdentity(l.ref) === prIdentity(link.ref))) {
-        throw new Error("Another worker owns the readiness note for this PR. Ask that worker to update it.");
-      }
+    if (before && before.threadId !== thread.id && this.activeOwner(before)) {
+      throw new Error("Another worker owns the readiness note for this PR. Ask that worker to update it.");
     }
     const item = dashboard.markReady(before, { body, ...this.about(thread), leadId: thread.id === self ? thread.parentId : self, pr: link.ref }, this.now());
     this.backend.dashboard.changed();
     return item;
+  }
+
+  activeOwner(item: DashboardItem) {
+    const owner = item.threadId && this.backend.getThread(item.threadId);
+    return !!owner && owner.settledAt === null && owner.links.some(l =>
+      l.kind === "github-pr" && l.role === "implementing" && prIdentity(l.ref) === prIdentity(item.pr));
   }
 
   /** The open thread here that's doing the PR's work, and its link to it. */
@@ -164,7 +167,7 @@ export function dashboardNoteTools(define: DefineTool, mustProject: (backend: Ba
     mark_ready: define({
       description:
         "List a PR as ready on the user's dashboard once they can review or merge it, with a plain note. None counts as ready without this, even if it's green on GitHub. " +
-        "Mark every PR of a stack that can be reviewed: one is listed only while those below it are ready too, each linked to an open thread here. " +
+        "Mark every PR of a stack that can be reviewed: one is listed only while those below it are ready too, each linked to a visible open worker on this or a linked computer. " +
         "GitHub calls a stacked PR mergeable even if it conflicts with the default branch, so check that yourself. " +
         "A marked PR stays listed whatever its thread does next, unless GitHub shows something left to do, like a failing check or an unresolved comment. " +
         "So if you go back to work on it or it stops being ready, call this again with notReady and it's back in progress. It approves nothing.",

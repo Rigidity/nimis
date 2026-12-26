@@ -3929,7 +3929,7 @@ it("forgets an offline Mac's thread titles when it comes back no longer sharing 
   expect(JSON.stringify(a.store.getValue<{ knownThreads?: unknown }>("pairedDesktops.v1")?.knownThreads ?? {})).not.toContain(worker.id);
 });
 
-it.each(["pr-ci", "followPr", "dismissed", "held", "disconnect", "queued"])("rechecks the paired coordinator reminder through %s without a paid worker turn", async mode => {
+it.each(["pr-ci", "followPr", "dismissed", "held", "disconnect", "queued"])("routes paired reminders through %s and only acknowledges actual delivery", async mode => {
   const { a, b, x, y, sessions } = await setup();
   const { call, lead } = await pairedLead(a, sessions);
   const runner = a.backend["runners"].get(lead.id)!;
@@ -3965,23 +3965,18 @@ it.each(["pr-ci", "followPr", "dismissed", "held", "disconnect", "queued"])("rec
       b.backend.dashboard.dismiss(item.id);
     } else if (mode === "held") b.backend.dashboard.hold("pr:" + ref, true);
     else if (mode === "disconnect") x.transport = async () => { throw new Error("offline"); };
-    await x.poll();
+    if (mode !== "held") await x.poll();
     expect(a.queued(lead.id)).toHaveLength(1);
     finish();
     await waitFor(() => send.mock.calls.length > 0, "queued report");
     x.transport = transport;
     await x.poll();
-    if (mode === "queued") {
-      expect(send.mock.calls[0][0].preferences).toContain("No readiness decision");
-      expect(receipt()).toBe(id);
-      return;
-    }
     expect(send.mock.calls[0][0].preferences ?? "").not.toContain("No readiness decision");
     expect(receipt()).toBeFalsy();
     if (mode === "held") b.backend.dashboard.hold("pr:" + ref, false);
     for (const since of b.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
     await b.backend.refreshLinks(id);
-    expect(receipt()).toBe(mode === "dismissed" ? undefined : id);
+    expect(receipt()).toBe(mode === "dismissed" ? null : id);
     return;
   }
   if (mode === "pr-ci") {
@@ -3992,7 +3987,14 @@ it.each(["pr-ci", "followPr", "dismissed", "held", "disconnect", "queued"])("rec
     y.transport = async () => { throw new Error("offline"); };
     await y.poll();
     y.transport = transport;
+    // A rerun replaces the report while the acknowledgement is in flight.
+    b.github.setStatus("acme/app", 1, { checks: "failing" });
+    await b.backend.refreshLinks(id);
     a.store.updateThread(lead.id, { permissionMode: "plan" });
+    await x.poll();
+    expect(receipt()).toBe(id);
+    b.github.setStatus("acme/app", 1, { checks: "passing" });
+    await b.backend.refreshLinks(id);
   }
   for (const since of b.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
   await b.backend.refreshLinks(id);
