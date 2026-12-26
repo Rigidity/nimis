@@ -34,6 +34,7 @@ export const WAITS_ON_DASHBOARD = "It waits for the user's answer on the dashboa
 /** How each message about the dashboard starts, which is how linked desktops tell them (see DesktopView.messageText). */
 const STARTS = {
   // @prompt Dashboard message openings
+  nextStep: `${NIMIS_NOTE} the user chose this next step on the dashboard (agent’s wording)`,
   replied: `${NIMIS_NOTE} the user replied from the dashboard.`,
   passedOn: `${NIMIS_NOTE} another thread passed on the user's answer.`,
   reliedOn: `${NIMIS_NOTE} the user changed a choice that your work was said to rely on`,
@@ -47,6 +48,8 @@ const FROM_DASHBOARD = /"from":\s*"dashboard"/;
 export const quotesDashboard = (text: string): boolean =>
   [...Object.values(STARTS), WAITS_ON_DASHBOARD].some((said) => text.includes(said)) || FROM_DASHBOARD.test(text);
 export const isDashboardNote = (text: string): boolean => Object.values(STARTS).some((start) => text.startsWith(start));
+
+export const chosenStep = (choice: string) => `${STARTS.nextStep}: ${JSON.stringify(choice)}`;
 
 /** What the turn on a message with these answers is told it comes from. */
 export const answersSource = (answers: readonly Pick<DashboardAnswer, "kind">[]): string =>

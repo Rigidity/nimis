@@ -310,6 +310,7 @@ describe("finished work", () => {
     const { ready, progress } = show({ threads, notes: new Map() });
     expect(ready).toMatchObject([{ id: "report:a", kind: "report", unread: true, stopped: false, prs: "#1 not marked ready, #2 checks failed" }]);
     expect(progress).toEqual([]);
+    expect(ready[0]).toMatchObject({ step: { label: "Fix checks", message: expect.stringContaining("acme/web#2") } });
     // Beside another PR of its that was marked.
     const two = [thread("a", { attentionAt: 5, links: [link("acme/web#1"), link("acme/web#3")] })];
     expect(ids(show({ threads: two, notes: new Map([["acme/web#3", note()]]) }).ready)).toEqual(["report:a", "pr:acme/web#3"]);
@@ -369,7 +370,9 @@ describe("finished work", () => {
     const threads = [thread("lead", { status: "running" }), thread("w", { attentionAt: 5 })];
     const { ready, progress } = show({ threads, live: known(threads, { w: ["lead"] }) });
     expect(ready).toEqual([]);
-    expect(progress.find((p) => p.thread.id === "w")?.text).toBe("Finished, coordinated by Title lead");
+    expect(progress.find((p) => p.thread.id === "w")).toMatchObject({ text: "Finished, coordinated by Title lead", followUp: true });
+    expect(show({ threads: [thread("w")] }).progress[0].followUp).toBe(true);
+    expect(show({ threads: [thread("w")], asking: new Set(["w"]) }).progress[0].followUp).toBeUndefined();
   });
 
   it("lists it after all when its coordinator can't report it", () => {
@@ -576,12 +579,13 @@ describe("a PR is ready only when an agent marked it", () => {
 it("offers PR help while idle and leaves pending checks, stack waits and ongoing work alone", () => {
   const action = (extra: Partial<PrStatus>, status: Thread["status"] = "idle", unmarked = false) => {
     const t = thread("a", { status, links: [link("acme/web#1", { pr: pr(extra) })] });
-    return show({ threads: [t], ...(unmarked && { notes: new Map() }) }).progress[0]?.actionable;
+    const step = show({ threads: [t], ...(unmarked && { notes: new Map() }) }).progress[0]?.followUp;
+    return step === true ? undefined : step?.message;
   };
   for (const blocker of [{ checks: "failing" }, { conflicts: true }, { unresolved: 1 }, { review: "changes-requested" }] as const) {
-    expect(action(blocker)?.ref).toBe("acme/web#1");
+    expect(action(blocker)).toContain("acme/web#1");
     expect(action(blocker, "running")).toBeUndefined();
   }
-  expect(action({}, "idle", true)?.ref).toBe("acme/web#1");
+  expect(action({}, "idle", true)).toContain("acme/web#1");
   for (const waiting of [{ checks: "pending" }, { below: 2 }, { conflicts: null }] as const) expect(action(waiting)).toBeUndefined();
 });

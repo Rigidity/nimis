@@ -6,6 +6,7 @@ import type { CardItem } from "../cardAnswer";
 import { cardActions, type SavedCards } from "../dashboardItems";
 import { githubState } from "../linkView";
 import { LoadFailure } from "../LoadFailure";
+import { RoleReviewProviders } from "../Templates";
 import { projectLabels } from "../threadTree";
 import { useNow } from "../time";
 import { keptScroll, SCROLLER } from "./keep";
@@ -94,7 +95,9 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
             {failed && <LoadFailure text={`Couldn't check for finished work. Threads that just finished are in In progress. ${failed}`} retry={retry} />}
             {saved.failed && <LoadFailure text={`Couldn't load agents' latest questions, notes, results and suggestions.${snapshot ? "" : " Pull requests marked ready are in In progress."} ${saved.failed}`} retry={saved.retry} />}
             {nothing && !unknown && <Nothing working={model.progress.filter((p) => p.working).length} linked={linked} />}
-            <Waiting items={model.waiting} asked={asked} actions={actions} nameOf={nameOf} onOpen={onOpen} />
+            <RoleReviewProviders.Provider value={settings?.providers}>
+              <Waiting items={model.waiting} asked={asked} actions={actions} nameOf={nameOf} onOpen={onOpen} />
+            </RoleReviewProviders.Provider>
             {cards && <DecidedForNow items={cards.decided} nameOf={nameOf} actions={actions} />}
             <Ready items={model.ready} outcomes={shared} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
             <Suggestions items={suggested} nameOf={nameOf} onOpen={onOpen} />

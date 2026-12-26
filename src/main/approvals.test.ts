@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createHandlers } from "./api";
 import { buildItems, toolCallState } from "../renderer/src/timelineItems";
 import { makeProject, waitFor } from "../test/helpers";
 
@@ -61,6 +62,7 @@ describe("approvals", () => {
     const [request] = t.backend.pendingApprovals();
     t.backend.resolveApproval(request.id, false);
     t.backend.resolveApproval(request.id, true);
+    expect(() => createHandlers(t.backend, {} as never).resolveApproval(request.id, false)).toThrow(/already answered/);
     await waitFor(() => t.statusOf(t.created.id) === "idle", "the turn to finish");
     expect(t.backend.getEvents(t.created.id).filter((e) => e.event.kind === "denied")).toHaveLength(1);
   });

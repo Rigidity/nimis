@@ -15,7 +15,7 @@ import { DashboardButton } from "./DashboardButton";
 import { needsYou, type WaitingItem } from "./model";
 import type { ReadyNote } from "./notes";
 import { prDetail } from "./Ready";
-import { Waiting } from "./Waiting";
+import { StoppedRow, Waiting } from "./Waiting";
 
 const state = vi.hoisted(() => ({ live: null as unknown, failed: null as string | null, showing: undefined as boolean | undefined, report: {} as object }));
 vi.mock("./useDashboardLive", () => ({ useDashboardLive: (_key: string, showing: boolean) => ((state.showing = showing), { live: state.live, failed: state.failed, retry() {} }) }));
@@ -54,6 +54,18 @@ it("shows what a permission is for, without allowing it before review", () => {
   const buttons = page.match(/<button.*?<\/button>/gs) ?? [];
   expect(buttons.at(-1)).toContain(">Review<");
   expect(page).not.toMatch(/>Allow<|>Deny</);
+});
+
+it("shows the full input only for the reviewed request and closes on replacement", () => {
+  const command = "echo " + "x".repeat(2000) + " complete";
+  const render = (id: string) => html(createElement(StoppedRow, {
+    item: { ...permission, kind: "permission", requests: [{ id, threadId: "p", toolUseId: "call", toolName: "Bash", reason: "Check input", input: { command } }] },
+    project: "web", onOpen: vi.fn(), reviewing: "r", review: vi.fn(),
+  }));
+  const shown = render("r");
+  expect(shown).toContain(command);
+  expect(shown).toMatch(/Check input.*>Deny<.*>Allow</s);
+  expect(render("next")).not.toMatch(/>Allow<|>Deny<|<pre/);
 });
 
 it("opens only the question that has waited longest", () => {

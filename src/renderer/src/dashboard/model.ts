@@ -18,6 +18,15 @@ import { STATUS, statusLabel, type TONE } from "../status";
 import { recentActivity } from "../threadTree";
 import type { ReadyNote } from "./notes";
 
+export interface NextStep {
+  label: string;
+  message: string;
+}
+
+export const retry = { label: "Retry", message: "Retry the task from where you left off." };
+export const resume = { label: "Continue", message: "Continue the interrupted task from where you left off." };
+export const fixConflict = (ref: string) => ({ label: "Retry fix", message: `Try resolving the merge conflict on ${ref} again.` });
+
 /** Something that has stopped a thread until the user acts. */
 export type WaitingItem =
   /** The agent's own question, answered here through the thread's usual form. */
@@ -47,7 +56,7 @@ export type ReadyItem =
    * Finished work with no open PR or with one no agent has said anything about, or work that was `stopped` before it
    * finished. `unread` turns false once it's opened here, and it stays until it's closed. `prs` says why its open PRs aren't ready.
    */
-  | { kind: "report"; id: string; thread: Thread; since: number; unread: boolean; stopped: boolean; prs: string };
+  | { kind: "report"; id: string; thread: Thread; since: number; unread: boolean; stopped: boolean; step?: NextStep; prs: string };
 
 export interface ProgressItem {
   id: string;
@@ -55,9 +64,8 @@ export interface ProgressItem {
   text: string;
   tone?: keyof typeof TONE;
   working: boolean;
-  stopped: boolean;
-  /** A PR its agent can move forward now, unless a question is already waiting. */
-  actionable?: ThreadLink;
+  /** A written reply, with suggested instructions when there's work to resume. */
+  followUp?: true | NextStep;
   /** Agents' notes that say its open PRs aren't ready. */
   notes: ReadyNote[];
   /** It finished something the user hasn't read. */
@@ -122,6 +130,21 @@ interface OpenPr {
   forgottenBy: readonly Thread[];
   /** The open PR it's stacked on, by prIdentity. */
   below?: string;
+}
+
+/** Prefer a specific fix over checking readiness, even if a different PR came first. */
+function prStep(blocked: OpenPr[], notes: DashboardInput["notes"]): NextStep | undefined {
+  let check: NextStep | undefined;
+  for (const { link, note } of blocked) {
+    const { pr, ref, state } = link;
+    if (pr?.conflicts) return fixConflict(ref);
+    if (pr?.checks === "failing") return { label: "Fix checks", message: `Investigate and fix the failing checks on ${ref}.` };
+    if (pr?.review === "changes-requested" || pr?.unresolved) return { label: "Address review", message: `Address outstanding review feedback on ${ref}.` };
+    if (state === "draft" || (prReady(link) && notes && (!note || note.body.notReady))) {
+      check ??= { label: "Check readiness", message: `Check what remains on ${ref} and report back. ${state === "draft" ? "Keep it a draft." : "Update its dashboard readiness."}` };
+    }
+  }
+  return check;
 }
 
 /** What agents' notes say against listing a PR as ready; null when one marked it. */
@@ -253,10 +276,11 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     // A coordinator may still mark one, but only while it works.
     const heard = forgotten.length ? leads.some((lead) => isBusy(lead, tasks)) : leads.length > 0;
     const cutOff = live?.open[thread.id]?.stopped ?? null;
+    const step = cutOff ? resume : prStep(blocked, notes);
     const toRead = finished && !heard && !asked && (forgotten.length > 0 || (thread.assistant ? cutOff : !thread.links.some(isOpenPr))) && (unread || reading === `report:${thread.id}`);
     // Until it's known how it ended, it's in progress, so a failed refresh hides nothing.
     if (toRead && cutOff !== null) {
-      ready.push({ kind: "report", id: `report:${thread.id}`, thread, since: recentActivity(thread), unread, stopped: cutOff, prs: refsOf([...new Set([...blocked, ...forgotten])]) });
+      ready.push({ kind: "report", id: `report:${thread.id}`, thread, since: recentActivity(thread), unread, stopped: cutOff, step, prs: refsOf([...new Set([...blocked, ...forgotten])]) });
       continue;
     }
     const held = blocked.flatMap(({ note }) => (note?.body.notReady ? [note] : []));
@@ -264,10 +288,8 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     // An assistant is always there, so without a PR of its own it's only listed while it's doing something, waits or failed.
     if (finished && !blocked.length && (own.length ? !asked && cutOff === false : thread.assistant)) continue;
     const [text, tone] = progressText(thread, working, refsOf(blocked), leads[0], !!cutOff, asked);
-    const actionable = finished && !asked && blocked.find(({ link, note }) =>
-      link.state === "draft" || link.pr?.conflicts || link.pr?.checks === "failing" || link.pr?.review === "changes-requested"
-      || link.pr?.unresolved || (prReady(link) && notes && (!note || note.body.notReady)))?.link;
-    progress.push({ stopped: !!cutOff, actionable: actionable || undefined, id: `progress:${thread.id}`, thread, text, tone, working, unread, notes: held });
+    const followUp = finished && !asked ? step ?? true : thread.status === "error" && !working ? retry : undefined;
+    progress.push({ followUp, id: `progress:${thread.id}`, thread, text, tone, working, unread, notes: held });
   }
   const place = new Map(projects.map((p, i) => [p.id, i]));
   progress.sort((a, b) => (place.get(a.thread.projectId) ?? projects.length) - (place.get(b.thread.projectId) ?? projects.length) || Number(b.working) - Number(a.working));

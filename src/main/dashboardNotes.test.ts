@@ -373,3 +373,15 @@ it("queues a result choice only once behind a working agent", async () => {
   expect(() => t.backend.dashboardFollowUp(t.lead, input)).toThrow();
   expect(t.store.listQueue(t.lead)).toMatchObject([{ origin: { fromNimis: true }, text: expect.stringContaining(choice) }]);
 });
+
+it("doesn't queue duplicate paid follow-ups behind a message being edited", async () => {
+  const { backend, worker, thread, statusOf } = await setUp();
+  backend.sendUserMessage(worker, "slow");
+  backend.sendUserMessage(worker, "first");
+  const [head] = backend.getQueue(worker).items;
+  backend.updateQueuedMessage(head.id, { editor: "w", editing: true });
+  await waitFor(() => statusOf(worker) === "idle", "held queue");
+  const input = { version: followUpVersion(thread(worker)!), text: "Continue" };
+  for (let i = 0; i < 2; i++) expect(() => backend.dashboardFollowUp(worker, input)).toThrow(/queue/);
+  expect(backend.getQueue(worker).items.map(m => m.id)).toEqual([head.id]);
+});

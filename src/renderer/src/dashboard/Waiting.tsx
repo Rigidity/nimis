@@ -9,9 +9,9 @@ import type { CardActions } from "../QuestionCard";
 import { QuestionForm } from "../Question";
 import { PendingApproval } from "../Timeline";
 import { settleThread } from "../threadActions";
-import { fixConflict, FollowUp, retry } from "./FollowUp";
+import { FollowUp } from "./FollowUp";
 import { timeAgoPhrase } from "../time";
-import { type NameOf, permissionText, type WaitingItem } from "./model";
+import { fixConflict, type NameOf, permissionText, retry, type WaitingItem } from "./model";
 import { Card, Groups, JustOpened, Row, Section } from "./parts";
 import { isOpen, SavedQuestion, useOpenItem } from "./Questions";
 
@@ -46,7 +46,7 @@ export function Waiting({ items, asked, actions, nameOf, onOpen }: {
   );
 }
 
-function StoppedRow({ item, project, onOpen, reviewing, review }: { reviewing?: string; review: (id?: string) => void; item: Exclude<WaitingItem, { kind: "question" }>; project: string; onOpen: (threadId: string) => void }) {
+export function StoppedRow({ item, project, onOpen, reviewing, review }: { reviewing?: string; review: (id?: string) => void; item: Exclude<WaitingItem, { kind: "question" }>; project: string; onOpen: (threadId: string) => void }) {
   const { thread, since } = item;
   // Only expose the first decision. A replacement must be deliberately opened, even on a double tap.
   const key = item.kind === "permission" ? item.requests[0].id : item.kind === "conflict" ? item.link.id : item.id;

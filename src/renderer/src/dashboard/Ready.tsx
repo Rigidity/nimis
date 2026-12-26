@@ -8,7 +8,6 @@ import { shortRef } from "../linkView";
 import { timeAgoPhrase } from "../time";
 import { arrange, type NameOf, type ReadyItem } from "./model";
 import { noteLine, type Outcome } from "./notes";
-import { resume } from "./FollowUp";
 import { Outcomes } from "./Outcomes";
 import { Card, Groups, Row, Section } from "./parts";
 import { ReadyNote } from "./ReadyNote";
@@ -70,9 +69,9 @@ function ReadyRow({ item, project, open, onToggle, context }: { item: ReadyItem;
         note={open ? undefined : thread.headline?.text}
         open={open}
         onToggle={onToggle}
-        toggleLabel={open ? "Close" : item.stopped ? "Continue" : "Reply"}
+        toggleLabel={open ? "Close" : item.step?.label ?? "Reply"}
       >
-        <Report thread={thread} context={context} settle followUp={item.stopped ? resume : true} />
+        <Report thread={thread} context={context} settle followUp={item.step ?? true} />
       </Row>
     );
   }

@@ -17,7 +17,7 @@ let failed: string | null = null;
 const retry = vi.hoisted(() => ({ live: vi.fn(), saved: vi.fn() }));
 vi.mock("./useDashboardLive", () => ({ useDashboardLive: () => ({ live, failed: failed && "Timed out.", retry: retry.live }) }));
 vi.mock("../openChanges", () => ({ openChanges: vi.fn() }));
-vi.mock("./useReport", () => ({ useReport: () => ({ failed: null, retry: vi.fn() }) }));
+vi.mock("./useReport", () => ({ useReport: () => ({ failed: null, reply: null, retry: vi.fn() }) }));
 vi.mock("./keep", async (original) => ({ ...await original<object>(), useKept: (key: string, initial: unknown) => [key.startsWith("fold:") || initial, vi.fn()] }));
 
 /** The page's buttons, by their label. */
@@ -149,4 +149,13 @@ it("opens a ready PR's thread with its changes", () => {
   expect(context.onOpen).toHaveBeenCalledWith("t");
   // By the thread's own link, which the changes panel looks it up by.
   expect(openChanges).toHaveBeenCalledWith("t", "Acme/Web#1");
+});
+
+it("keeps a written reply available after reading an idle report without a suggested action", () => {
+  for (const attentionAt of [1, null]) {
+    const worker = { ...threads[0], links: [], attentionAt };
+    const { progress } = dashboard({ projects, threads: [worker], waiting: [], tasks: {}, live: null, notes: new Map() });
+    const row = renderToStaticMarkup(createElement(InProgress, { items: progress, tasks: {}, reading: progress[0].id, context, nameOf: () => "web", setReading: vi.fn() }));
+    expect(row).toContain("Reply to thread");
+  }
 });

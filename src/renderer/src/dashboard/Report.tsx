@@ -9,7 +9,8 @@ import { LoadFailure } from "../LoadFailure";
 import { openChanges } from "../openChanges";
 import { settleThread } from "../threadActions";
 import { Timestamp } from "../Timestamp";
-import { FollowUp, type NextStep } from "./FollowUp";
+import { FollowUp } from "./FollowUp";
+import type { NextStep } from "./model";
 import { useReport } from "./useReport";
 
 /** What the page's reports are shown with, the same for each. */

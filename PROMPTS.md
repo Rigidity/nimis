@@ -1399,6 +1399,7 @@ if (!said) throw new Error("note must copy the user's own words exactly, in whol
 [`src/main/dashboardText.ts`](src/main/dashboardText.ts)
 
 ~~~~ts
+nextStep: `${NIMIS_NOTE} the user chose this next step on the dashboard (agent’s wording)`,
 replied: `${NIMIS_NOTE} the user replied from the dashboard.`,
 passedOn: `${NIMIS_NOTE} another thread passed on the user's answer.`,
 reliedOn: `${NIMIS_NOTE} the user changed a choice that your work was said to rely on`,

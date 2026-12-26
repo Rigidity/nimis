@@ -17,7 +17,7 @@ import { recapLine } from "./recapLine";
 import { Dashboard, type DashboardHost } from "./dashboard";
 import { DashboardAgents } from "./dashboardAgents";
 import { DashboardNotes } from "./dashboardNotes";
-import { answersSource } from "./dashboardText";
+import { answersSource, chosenStep } from "./dashboardText";
 import type { AssistantTracking, ChecklistChange, ChecklistItem } from "@shared/checklist";
 import { STALE_DECISION, prIdentity, workDecision, type DecisionResponse, type PrAssignment } from "@shared/workDecision";
 import { notificationOrigin } from "../shared/notificationOrigin";
@@ -5330,6 +5330,10 @@ export class Backend {
       throw new Error("The thread changed. Check its current state before sending.");
     }
     this.checkCanSend(thread);
+    // A held queue head can leave a thread idle. Enqueueing behind it wouldn't invalidate a second tap.
+    if (!outcome && !this.queuePaused.has(threadId) && this.store.listQueue(threadId).length) {
+      throw new Error("Messages are already waiting. Check this thread’s queue before sending.");
+    }
     const choice = outcome?.choice;
     if (outcome) {
       const item = this.store.dashboard.get(outcome.id);
@@ -5344,7 +5348,7 @@ export class Backend {
     // A suggested step is the agent's wording. Never run it as a slash command or attribute it to the user.
     if (!choice) this.prInput(threadId, text, { direct: true });
     const id = choice
-      ? this.deliverMessage(threadId, `The user chose this next step on the dashboard (agent's wording): ${JSON.stringify(choice)}`, { note: true, unsnooze: true })
+      ? this.deliverMessage(threadId, chosenStep(choice), { note: true, unsnooze: true })
       : this.deliverMessage(threadId, text, { direct: true, fromUser: true, unsnooze: true });
     if (!id) throw new Error("Enter a message.");
     if (outcome) this.dashboard.dismiss(outcome.id);

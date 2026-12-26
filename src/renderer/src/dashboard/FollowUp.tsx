@@ -7,17 +7,9 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { errorText, UNREACHABLE } from "../errors";
 import { useKept } from "./keep";
+import type { NextStep } from "./model";
 import type { Outcome } from "./notes";
 import { JustOpened } from "./parts";
-
-export interface NextStep {
-  label: string;
-  message: string;
-}
-
-export const retry = { label: "Retry", message: "Retry the task from where you left off." };
-export const resume = { label: "Continue", message: "Continue the interrupted task from where you left off." };
-export const fixConflict = (ref: string) => ({ label: "Retry fix", message: `Try resolving the merge conflict on ${ref} again.` });
 
 /** Send to the same conversation as the composer. Never silently carry a draft over to changed work. */
 export function FollowUp({ thread, outcome, step }: { thread: Thread; outcome?: Outcome; step?: NextStep }) {
@@ -37,6 +29,7 @@ export function FollowUp({ thread, outcome, step }: { thread: Thread; outcome?: 
         outcome: outcome && { id: outcome.id, revision: outcome.revision, choice },
       });
       write({ target, text: "" });
+      setBusy(false);
       toast.success(result === "sent" ? "Sent to the thread." : "Queued in the thread.");
     } catch (err) {
       const reason = errorText(err);

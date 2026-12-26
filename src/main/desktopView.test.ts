@@ -4,6 +4,7 @@ import { expect, it, onTestFinished } from "vitest";
 import type { ApprovalRequest, ScheduledInput, Thread, ThreadEvent } from "@shared/types";
 import { referenceText, replyBlock } from "@shared/messageRefs";
 import { WATCHER_ANSWER, withSenderNote } from "@shared/threadRefs";
+import { followUpVersion } from "@shared/dashboardPage";
 import { frameWatchNote } from "@shared/watchNote";
 import { makeProject, waitFor } from "../test/helpers";
 import { briefingContext, MAX_LISTED_THREADS } from "./briefing";
@@ -255,4 +256,21 @@ it.each(["mark_ready", "share_outcome", "suggest_work"])("takes a waiting %s cal
   seen({ kind: "reply", blocks: [{ type: "tool", id: "w", name: "mcp__nimis__get_thread", input: { threadId: open.id } }] });
   const text = JSON.stringify({ waitingFor: [{ tool: `Nimis · ${name}`, call: TITLE }] });
   expect(seen({ kind: "tool-results", results: [{ toolId: "w", text, isError: false }] })).toMatchObject({ results: [{ text: HIDDEN_NOTE }] });
+});
+
+it("keeps a hidden name out of a coordinator’s dashboard choice in the queue and conversation", async () => {
+  const { backend, thread, open, view } = await fixture();
+  const choice = `Continue ${TITLE}`;
+  const { id, revision } = backend.notes.shareOutcome(open.id, { title: "Next steps", text: "Done.", choices: [choice] });
+  backend.sendUserMessage(open.id, "slow");
+  expect(backend.dashboardFollowUp(open.id, {
+    version: followUpVersion(thread(open.id)!), outcome: { id, revision, choice }, text: "",
+  })).toBe("queued");
+  const queue = backend.getQueue(open.id);
+  expect(queue.items[0].text).toContain(TITLE);
+  expect(view.queue(queue).items[0].text).not.toContain(TITLE);
+  await waitFor(() => !backend.getQueue(open.id).items.length, "dispatch");
+  const message = backend.getEvents(open.id).findLast(e => e.event.kind === "user")!;
+  expect(message.event).toMatchObject({ text: expect.stringContaining(TITLE) });
+  expect(JSON.stringify(view.event(message))).not.toContain(TITLE);
 });

@@ -255,7 +255,10 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     latestReply: (threadId: string) => backend.latestReply(threadId),
     markThreadSeen: (threadId: string, silentReplySeq?: number) => backend.markThreadSeen(threadId, silentReplySeq),
     pendingApprovals: () => backend.pendingApprovals(),
-    resolveApproval: (id: string, allow: boolean, message?: string) => backend.resolveApproval(id, allow, message),
+    resolveApproval: (id: string, allow: boolean, message?: string) => {
+      if (!backend.pendingApprovals().some(request => request.id === id)) throw new Error("This request was already answered or cancelled.");
+      backend.resolveApproval(id, allow, message);
+    },
     answerQuestion: (id: string, answers: Record<string, string>) => backend.answerQuestion(id, answers),
     liveTasks: () => backend.liveTasks(),
     stopTask: (threadId: string, taskId: string) => backend.stopTask(threadId, taskId),
