@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { DesktopState } from "@shared/desktop";
-import type { Project, Settings, Thread } from "@shared/types";
+import type { Project, RemoteAccessState, Settings, Thread } from "@shared/types";
 import { findSettings, SETTINGS_SECTIONS, type SettingsSection } from "./settingsIndex";
 
 // Rendering to text has no store to subscribe to, only what's in it.
@@ -20,11 +20,14 @@ vi.mock("@/components/ui/checkbox", () => ({
 }));
 // These load what they show, so here they only say they're on the page, and what's inside them.
 vi.mock("./RemoteAccess", () => ({ RemoteAccessCard: () => "[remote access]" }));
+const token = { createdAt: 1, lastUsedAt: null };
+let tokens: Pick<RemoteAccessState, "glasses" | "hub">;
+beforeEach(() => { tokens = { glasses: token, hub: null }; });
 vi.mock("./Assistant", async (original) => ({
   ...await original<typeof import("./Assistant")>(),
   VoiceShortcutCard: () => "[Siri]",
-  HubCard: () => "[Even Hub]",
-  GlassesCard: ({ children }: { children: ReactNode }) => ["[glasses]", children],
+  GlassesCard: () => "[glasses]",
+  HubCard: ({ children }: { children: (state: typeof tokens) => ReactNode }) => ["[Even Hub]", children(tokens)],
 }));
 vi.mock("./httpBridge", () => ({ viaHttp: vi.fn(() => false) }));
 const listens = { addEventListener() {}, removeEventListener() {} };
@@ -70,7 +73,7 @@ it("lists each page's settings in order", async () => {
   expect((await page("github", {}, [], [], [reviewer])).rows).toContain("Re-review on push");
   expect((await page("appearance")).rows).toEqual(["Background image", "Tool calls", "Intermediate text", "Load web images automatically"]);
   const devices = await page("remote-access", {}, ["a"]);
-  expect(devices.html).toMatch(/\[remote access\].*Linked computers.*Allow encrypted LAN connections.*Link a computer.*Hide threads.*\[Siri\].*\[glasses\].*Copy glasses replies.*\[Even Hub\]/s);
+  expect(devices.html).toMatch(/\[remote access\].*Linked computers.*Allow encrypted LAN connections.*Link a computer.*Hide threads.*\[Siri\].*\[glasses\].*\[Even Hub\].*Copy glasses replies/s);
   const noAssistant = await page("remote-access");
   expect(noAssistant.html).not.toContain("[glasses]");
   expect(noAssistant.html).toMatch(/Ask the assistant.*\[Even Hub\]/s);
@@ -81,6 +84,16 @@ it("lists each page's settings in order", async () => {
   expect(storage.html.match(/>Disk usage</g)).toHaveLength(1);
   // What frees space comes first in it.
   expect(storage.html).toMatch(/data-setting="Disk usage".*Disk usage.*Build output.*Worktrees.*Calculating/s);
+});
+
+it("shows one shared phone-copy switch whenever either glasses token exists", async () => {
+  for (const glasses of [null, token]) {
+    for (const hub of [null, token]) {
+      tokens = { glasses, hub };
+      const { rows } = await page("remote-access", {}, ["a"]);
+      expect(rows.filter(row => row === "Copy glasses replies to your phone")).toHaveLength(glasses || hub ? 1 : 0);
+    }
+  }
 });
 
 it("shows and saves the settings that moved", async () => {

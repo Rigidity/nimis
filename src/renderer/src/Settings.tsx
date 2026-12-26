@@ -710,22 +710,26 @@ export function SettingsView({
             {threads.some(t => t.assistant) && (
               <>
                 <VoiceShortcutCard recipient={assistantRecipient} />
-                <GlassesCard recipient={assistantRecipient}>
+                <GlassesCard recipient={assistantRecipient} />
+              </>
+            )}
+            <HubCard recipient={assistantRecipient}>
+              {({ glasses, hub }) => (glasses || hub) && (
+                <Card className="gap-0 py-0">
                   <SettingRow
                     id="glasses-phone-replies"
                     title="Copy glasses replies to your phone"
                     description={glassesPhoneBlocked
-                      ?? "Send an ntfy notification for replies shown on the glasses. Late replies are sent either way."}
+                      ?? "Send an ntfy notification for replies to “Hey Even” and “Hey Nimis”. Late replies are sent either way."}
                     details="Copies use the title “Nimis”. To hear them on AirPods, enable Announce Notifications for ntfy on your iPhone."
                     compact
                   >
                     <Checkbox id="glasses-phone-replies" checked={draft.glassesPhoneReplies && !glassesPhoneBlocked} disabled={!!glassesPhoneBlocked}
                       onCheckedChange={(v) => set("glassesPhoneReplies", v === true)} />
                   </SettingRow>
-                </GlassesCard>
-              </>
-            )}
-            <HubCard recipient={assistantRecipient} />
+                </Card>
+              )}
+            </HubCard>
           </>
         );
       case "assistant": {
