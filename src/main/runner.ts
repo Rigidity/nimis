@@ -73,8 +73,8 @@ export type ApprovalDecision = { allow: true; input: Record<string, unknown> } |
 
 /** In bypass, the safety setting also covers sandbox exceptions. */
 export type SafetyCheck = "check" | "wide-removal" | "sandbox";
-/** Rules allow explicit delegation. Linked classifiers allow peers in bypass only. */
-export type UserOnly = boolean | "rule" | "classifier";
+/** Rules allow explicit delegation. */
+export type UserOnly = boolean | "rule";
 
 /** A tool's result, shaped as MCP shapes one: text and images, flagged when the call failed. */
 export interface AgentToolResult {
@@ -114,7 +114,7 @@ export interface ToolServer {
 }
 
 export function sessionServers(hooks: RunnerHooks): ToolServer[] {
-  return [hooks.nimis.server(), ...(hooks.browser ? [hooks.browser] : []), ...(hooks.linked ? [hooks.linked] : [])];
+  return [hooks.nimis.server(), ...(hooks.browser ? [hooks.browser] : [])];
 }
 
 export interface RunnerHooks {
@@ -145,7 +145,7 @@ export interface RunnerHooks {
     safetyCheck?: SafetyCheck | null,
     /**
      * Set when only the user should answer (see UserOnly): "rule" when the call matched one of their own ask
-     * rules or hooks, true for managed or in-person requests, "classifier" for linked classifier asks.
+     * rules or hooks, true for managed or in-person requests.
      * A thread watching this one can deny either, and allow a "rule" one only when the user asked it to.
      */
     userOnly?: UserOnly,
@@ -167,7 +167,6 @@ export interface RunnerHooks {
   nimis: NimisMcp;
   /** Tools that drive the thread's embedded browser (see browserTools.ts), if the host has one. */
   browser?: ToolServer;
-  linked?: ToolServer;
   /** Native assignments already displayed in the session being resumed. */
   codexChildren?(sessionId: string): Iterable<ThreadEvent>;
   /** Codex registers dynamic tools only when creating a session. */

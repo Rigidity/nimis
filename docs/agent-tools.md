@@ -50,7 +50,6 @@ You can answer any request in Nimis, and nearly all of them from a paired phone.
 | A call one of your own ask rules or hooks stopped | Only when you ask it to |
 | The same, if the call may also need a safety check[^hidden] | No |
 | A safety or sandbox check, in a Bypass thread | Only if the watching thread is in Bypass too |
-| A classifier check on a linked account's tool, in a Bypass thread | Only if the watching thread is in Bypass too |
 | Any of those checks in another mode | No |
 | A schedule change or a relaunch of Nimis | No |
 | A limit your organization set, or a call that needs you in person | No |

@@ -2323,10 +2323,6 @@ export interface NimisApi {
   inspectReplyMemory(assistantId: string, threadId: string, seq: number): Promise<import("./memory").ReplyMemory | null>;
   getAssistantBrowserProfile(assistantId: string, primaryId: string): Promise<import("./assistantBrowser").AssistantBrowserSettings>;
   setAssistantBrowserProfile(assistantId: string, primaryId: string, revision: number, profile: import("./assistantBrowser").AssistantBrowserProfile): Promise<import("./assistantBrowser").AssistantBrowserSettings>;
-  connectAssistantCalendar(home: string, primary: string, revision: number, attempt: string, input: import("./assistantIntegrations").CalendarConnection): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
-  cancelAssistantCalendarConnection(primary: string, attempt: string): Promise<void>;
-  disconnectAssistantCalendar(home: string, primary: string, revision: number, choiceId: string): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
-  getAssistantIntegrationAccess(home: string, primary: string): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
   /** The full text the assistant gets, with the current Coding preset if its saved copy follows it. */
   getAssistantInstructions(assistantId: string): Promise<string | null>;
   /** The checklist and linked Macs' watches of the assistant whose thread this is. Read-only. */

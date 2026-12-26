@@ -321,7 +321,7 @@ export class Approvals {
   private userOnlyBlocked(callerMode: PermissionMode, pending: PendingApproval, userRequested = false): string | null {
     const { request, userOnly, safetyCheck } = pending;
     const reserved = isScheduleMutation(request.toolName) || request.toolName === RELAUNCH_TOOL;
-    if (!reserved && ((safetyCheck && !userOnly) || userOnly === "classifier")
+    if (!reserved && safetyCheck && !userOnly
       && this.host.thread(request.threadId).permissionMode === "bypassPermissions") {
       return callerMode === "bypassPermissions"
         ? null : "This check requires a watcher with bypass permissions.";
@@ -340,7 +340,6 @@ export class Approvals {
   private userOnlyReason({ request, safetyCheck, userOnly }: PendingApproval): string | null {
     // @prompt User-only approval reasons
     if (safetyCheck === "sandbox") return "it goes beyond the thread's sandbox";
-    if (userOnly === "classifier") return "a linked account classifier asked outside bypass mode";
     if (safetyCheck === "wide-removal") return "it removes the filesystem root, the home folder or another top-level path";
     if (safetyCheck) return "it's one of Claude Code's safety checks, which the user decides";
     if (isScheduleMutation(request.toolName)) return "changing a schedule can commit future usage or remove planned work";

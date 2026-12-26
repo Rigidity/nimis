@@ -193,13 +193,6 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     inspectReplyMemory: (assistantId, threadId, seq) => backend.inspectReplyMemory(assistantId, threadId, seq),
     getAssistantBrowserProfile: (...args) => backend.getAssistantBrowserProfile(...args),
     setAssistantBrowserProfile: (...args) => backend.setAssistantBrowserProfile(...args),
-    // The user confirms in Nimis, on the Mac or a paired phone, before the token is sent.
-    connectAssistantCalendar: (home, primary, revision, attempt, { confirmed, ...input }) =>
-      backend.integrations.connectCalendar(home, primary, revision, attempt, input, async () => confirmed === true),
-    cancelAssistantCalendarConnection: (primary, attempt) => backend.integrations.cancelCalendarConnection(primary, attempt),
-    disconnectAssistantCalendar: (home, primary, revision, choiceId) =>
-      backend.integrations.disconnectCalendar(home, primary, revision, choiceId),
-    getAssistantIntegrationAccess: (home, primary) => backend.integrations.settingsAccess(home, primary),
     getAssistantMemory: (...args) => backend.getAssistantMemory(...args),
     changeAssistantMemory: (...args) => backend.changeAssistantMemory(...args),
     getAssistantPreferences: (...args) => backend.getAssistantPreferences(...args),

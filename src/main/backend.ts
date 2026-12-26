@@ -1,12 +1,10 @@
 import { eventSentAt, sentNote } from "./agentTime";
 import { followUpEdit, type FollowUp, type RequestedFollowUp } from "./scheduleTools";
 import { isDeepStrictEqual } from "node:util";
-import { eligiblePrimary } from "./managedAccounts";
 import { insideFolder, withinFolder } from "./insideFolder";
 import { ASSISTANT_INSTRUCTIONS, CODING_PRESET_VERSION } from "@shared/assistantPreset";
 import { DesktopAttention, checkRoutineUpdates, eligible } from "./attentionDelivery";
 import { completedAssistant, hiddenPreview, routineUpdates } from "@shared/attention";
-import { AssistantIntegrations } from "./assistantIntegrations";
 import { asPlainText, withoutMentions } from "@shared/mentions";
 import { isOrdinary } from "@shared/privacy";
 import { removeIncognitoLeftovers } from "./incognitoLeftovers";
@@ -803,7 +801,6 @@ type PendingMessage = Pick<Unanswered, "uuid" | "userMessages"> & {
 };
 
 export class Backend {
-  readonly integrations: AssistantIntegrations;
   /** What linked desktops may see of this one's threads. */
   readonly desktopView: DesktopView;
   readonly desktops: Desktops;
@@ -1306,8 +1303,6 @@ export class Backend {
     this.linkStatus = new LinkStatus(store, this.githubAsker, this.threadLinks, this.conflicts, this.followUps, this.watchDelivery, this.settling, this.checkWatches, options, this.linkStatusHost());
     this.desktopView = new DesktopView(store);
     this.desktops = new Desktops(this, store, options.desktopUpdates, options.desktopLoopback, this.emit);
-    this.integrations = new AssistantIntegrations(store, this, id =>
-      this.changingPermissions.has(id) || this.deleting.has(id) || this.managingAssistant === id);
     this.attention = new DesktopAttention(store, () => this.getSettings(), () => this.pendingApprovals(),
       this.desktops, this.emit, (id, reason) => this.quietTurn(id, reason));
     this.phoneDigest = new PhoneDigest(store, () => this.getSettings(), () => this.now(), options.fetch,
@@ -2906,7 +2901,7 @@ export class Backend {
     return this.localProposalCaller(t) && !t.assistantDisabled && t.settledAt === null
       && !this.changingPermissions.has(t.id) && !this.deleting.has(t.id) && this.managingAssistant !== t.id
       && !this.resumes.has(t.id) && !this.pendingStops.has(t.id) && this.rotation?.id !== t.id
-      && (!t.assistant || (!!t.assistantId && eligiblePrimary(t, t.assistantId) && this.store.getAssistantThread(t.assistantId)?.id === t.id));
+      && (!t.assistant || (!!t.assistantId && t.projectId === t.assistantId && this.store.getAssistantThread(t.assistantId)?.id === t.id));
   }
 
   private availableForSettings(t: Thread) {
@@ -4876,7 +4871,6 @@ export class Backend {
     try {
       if (action === "enable" || action === "disable") {
         if (action === "disable") {
-          this.integrations.invalidatePermissions(id);
           this.cancelHeadline(id);
           await Promise.all([this.stopRunner(id), this.sideChats.close(id)]);
         }
@@ -6552,7 +6546,6 @@ export class Backend {
             ? Promise.resolve({ allow: true, input })
             : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly)
               .finally(() => this.slotRuns.decided(threadId, toolUseId)),
-        linked: this.integrations.server(threadId, () => this.runners.get(threadId) === created),
         browser: this.options.browser && access && browserTools(threadId, access.partition, this.options.browser, () => {
           if (this.runners.get(threadId) !== created) return;
           const current = this.browserAccess(threadId);
@@ -7648,7 +7641,6 @@ export class Backend {
     const change = { pending };
     this.changingPermissions.set(threadId, change);
     this.store.invalidateProposals(threadId);
-    if (thread.assistant) this.integrations.invalidatePermissions(threadId);
     try {
       await this.applyPermissionMode(thread, mode);
     } finally {
@@ -8577,7 +8569,6 @@ export class Backend {
         this.store.setSetting(this.store.assistantKey("assistantPreferences", thread.projectId), { revision: readPreferences(this.store, thread.projectId).revision + 1, items: [] });
       });
     } else this.store.deleteThread(threadId);
-    if (thread.assistant) this.integrations.forgetPrimary(threadId);
     if (thread.projectId === NO_PROJECT) {
       // Never recursively delete files the user or the agent may have saved.
       try {

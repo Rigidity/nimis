@@ -860,9 +860,6 @@ export class CodexRunner implements AgentRunner {
     const server = this.servers.find((s) => s.name === namespace) ?? (namespace === null ? this.servers.find((s) => s.tools.some((t) => t.name === name)) : undefined);
     const tool = server?.tools.find((t) => t.name === name);
     if (!server || !tool) return failed(`There's no tool named ${name}.`);
-    // Native children use their own turn IDs inside the active parent turn.
-    if (server === this.hooks.linked && (!this.liveTurn ||
-        (p.threadId === this.threadId && p.turnId != null && p.turnId !== this.turnId))) return failed("Linked call outside the current turn.");
     // A child thread or late call must never act on the current turn's message from the user.
     const turnBound = (args: unknown) => server.name === "nimis" && (name === "stop_task" || needsCurrentTurn(name, args));
     const stale = (args: unknown) => turnBound(args)
@@ -878,7 +875,7 @@ export class CodexRunner implements AgentRunner {
     const fullName = mcpName(server.name, tool.name);
     // Plan asks before mutating tools. Auto and Bypass skip routine prompts.
     // Relaunch has its own policy after preparation, including in Plan.
-    if (fullName !== RELAUNCH_TOOL && server !== this.hooks.linked && !tool.readOnly && this.mode === "plan") {
+    if (fullName !== RELAUNCH_TOOL && !tool.readOnly && this.mode === "plan") {
       const decision = await this.approve(requestId, { itemId: p.callId, threadId: p.threadId }, fullName, args);
       if (!decision.allow) return failed(decision.message);
       if (stale(args) || stale(decision.input)) return failed("The turn changed during approval.");
@@ -887,7 +884,7 @@ export class CodexRunner implements AgentRunner {
     // Aborted as an approval is: when Codex settles the request some other way, the turn ends or the session stops.
     const controller = new AbortController();
     this.approvals.set(requestId, controller);
-    if (turnBound(args) || server === this.hooks.linked) this.turnBoundCalls.add(controller);
+    if (turnBound(args)) this.turnBoundCalls.add(controller);
     try {
       const toolUseId = typeof p.callId === "string" ? this.events.toolId(p.threadId, p.callId) : undefined;
       return toolResponse(await tool.run(args, { ...(toolUseId ? { toolUseId } : {}), signal: controller.signal }));

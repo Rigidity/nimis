@@ -165,7 +165,7 @@ export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: 
               Access starts on the next message after the current turn, approvals and background tasks finish.</p>}
           <p>Existing schedules routed through this assistant, including worker roles, will pause when due.
             Recreate them to use the new setting, even if you switch back.</p>
-          <p>Workers do not inherit this profile. Other browsers, provider tools and linked accounts stay unchanged.</p>
+          <p>Workers do not inherit this profile. Other browsers and provider tools stay unchanged.</p>
         </> : field === "name" ? <p>The assistant’s display name changes immediately. Its folder and session stay the same.</p> :
           <>
             <p className="break-all">Proposed selection · {providerLabel(nextProvider)} · {field === "model" ? value : model ?? "Default"} · {field === "effort" ? value : effort} effort · {permissionModeLabel(nextMode)}</p>
@@ -189,10 +189,10 @@ export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: 
               <p className="font-medium">{widening && "Increases permissions. "}{accessDescription(nextProvider, nextMode, preview.bypassAsks)}</p>
               {nextProvider === "codex" && (nextMode === "auto" || nextMode === "bypassPermissions") &&
                 <p>Codex skips routine MCP tool prompts, including for actions outside the workspace. Required user decisions still apply.</p>}
-              <p>Provider tools keep their own access. Linked MCP tools remain available on request in every mode, including Plan, without a separate Nimis prompt.</p>
+              <p>Provider tools keep their own access.</p>
             </>}
           </>}
-        {field !== "browserProfile" && <p>Linked accounts and browser profile stay unchanged.</p>}
+        {field !== "browserProfile" && <p>The browser profile stays unchanged.</p>}
         {(field === "model" || field === "effort") &&
           <p>Scheduled worker roles owned by this assistant inherit its model and effort, which can change unattended costs. A change during worker setup can pause the schedule.</p>}
         {(switching || field === "permissionMode") &&
@@ -233,7 +233,7 @@ export function CreationEditor({ preview, name, setName, draft, setDraft, busy, 
         : "Your default assistant stays the same."} Visible on paired devices. Other threads can send it messages. Those on this computer can also read its conversation.</p>
       <p className="text-sm">{providerLabel(preview.provider)} · {preview.model} · {preview.effort} effort · {permissionModeLabel("plan")}. {permissionModeDescription("plan", preview.provider)}
         {" "}It can read registered project code and eligible messages and replies in other threads, including other assistants.
-        It can use linked MCP accounts on request. Separate browser profile. Provider tools keep their own account access.
+        Separate browser profile. Provider tools keep their own account access.
         Local memory saving is on by default. Automatic recall from connected accounts stays off unless separately enabled. Creation starts no session or schedule. Future messages may incur charges.</p>
       <label className="text-sm font-semibold">Name
         <Input disabled={busy} maxLength={100} value={name} onChange={e => setName(e.target.value)} />

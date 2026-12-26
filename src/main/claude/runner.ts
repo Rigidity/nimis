@@ -92,8 +92,6 @@ interface AskDetails {
   decisionReasonType?: string;
   decisionReasonCode?: string;
   requiresUserInteraction?: boolean;
-  planFloorAskOnly?: boolean;
-  serverPolicyAskOnly?: boolean;
   matchedAskRule?: unknown;
   askRuleSource?: string;
 }
@@ -344,16 +342,8 @@ export class ClaudeRunner implements AgentRunner {
         spawnClaudeCodeProcess: (options) => spawnClaudeCode({ ...options, env: { ...options.env, ...hooks.env } }, this.stderr, hooks.track),
         canUseTool: (toolName, input, options) => {
           const { signal, decisionReason, toolUseID, agentID } = options;
-          const { decisionReasonType, planFloorAskOnly, serverPolicyAskOnly }: AskDetails = options;
-          const linked = hooks.linked?.tools.some(t => toolName === "mcp__linked_mcp__" + t.name);
           const safety = safetyCheckOf(options);
-          const restriction = forUserOnly(toolName, options, input, safety);
-          const classifier = linked && decisionReasonType === "classifier";
-          const userOnly = (!!linked && (!!planFloorAskOnly || !!serverPolicyAskOnly))
-            || (classifier ? restriction ? true : "classifier" : restriction);
-          if (linked && !safety && decisionReasonType !== "safetyCheck" && decisionReasonType !== "subcommandResults" && !userOnly) {
-            return Promise.resolve(toPermissionResult({ allow: true, input }));
-          }
+          const userOnly = forUserOnly(toolName, options, input, safety);
           return hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID, safety, userOnly).then(toPermissionResult);
         },
       },

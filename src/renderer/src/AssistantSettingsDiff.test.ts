@@ -48,7 +48,7 @@ it.each([true, false])("explains the reviewed new home and access (first %s)", f
   })));
   for (const text of ["Create an assistant", "/new/folder", "home-id", "primary-id", "Edited", "Updated",
     first ? "first assistant" : "default assistant stays", "test-model", "high effort", "Plan. Read-only sandbox with network access",
-    "registered project code", "eligible messages and replies in other threads, including other assistants", "Those on this computer can also read its conversation", "linked MCP accounts on request", "Separate browser profile", "Provider tools", "Local memory saving is on by default", "Automatic recall from connected accounts stays off", "paired devices",
+    "registered project code", "eligible messages and replies in other threads, including other assistants", "Those on this computer can also read its conversation", "Separate browser profile", "Provider tools", "Local memory saving is on by default", "Automatic recall from connected accounts stays off", "paired devices",
     "Blank", "Coding", "Restore proposal", "Cancel proposal", "Approve and create"]) expect(html).toContain(text);
 });
 
@@ -159,7 +159,7 @@ it("shows provider-specific widening, effective permissions and the active Codex
     expect(profileMarkup({ ...edit, provider, bypassAsks: "reject" }, "bypassPermissions")).toContain("Settings · Reject");
   }
   const html = profileMarkup(edit, "bypassPermissions");
-  for (const text of ["Increases permissions", "Approve", "allows deletion of the home folder", "Approve increased permissions", "Linked MCP tools remain available", "including Plan, without a separate Nimis prompt", "Schedules tied"]) {
+  for (const text of ["Increases permissions", "Approve", "allows deletion of the home folder", "Approve increased permissions", "Schedules tied"]) {
     expect(html).toContain(text);
   }
   const codex = profileMarkup({ ...edit, provider: "codex", activeTurn: true }, "bypassPermissions");
