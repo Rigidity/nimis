@@ -133,13 +133,21 @@ it.skipIf(!planned)("lets Auto write to the folders the user's Codex settings ad
   const dir = realpathSync(tempDir());
   const [extra, tmp] = [join(dir, "extra"), join(dir, "tmp")];
   for (const path of [extra, tmp]) mkdirSync(path);
-  const { t, commands, results } = await codexProject(["[sandbox_workspace_write]", `writable_roots = [${JSON.stringify(extra)}]`]);
+  const { t, commands, requests, results } = await codexProject(["[sandbox_workspace_write]", `writable_roots = [${JSON.stringify(extra)}]`]);
   vi.stubEnv("TMPDIR", tmp);
-  commands.push(`/bin/test -w ${extra}`, `/bin/test -w ${dir}`);
+  const checks = [`/bin/test -w ${extra}`, `/bin/test -w ${dir}`];
+  commands.push(...checks);
   const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "inspect", workspace: "local", provider: "codex", model: MODEL, permissionMode: "auto" });
-  await waitFor(() => t.statusOf(id) === "idle", "auto turn", 30_000);
-  expect(results()).toMatchObject([{ exit_code: 0 }, { exit_code: 1 }]);
-  await reloadConfig(t, id);
+  for (const turn of ["first", "reloaded"]) {
+    if (turn === "reloaded") {
+      await reloadConfig(t, id);
+      requests.length = 0;
+      commands.push(...checks);
+      t.backend.sendMessage(id, "inspect again");
+    }
+    await waitFor(() => t.statusOf(id) === "idle", turn + " turn", 30_000);
+    expect(results()).toMatchObject([{ exit_code: 0 }, { exit_code: 1 }]);
+  }
   await t.backend.shutdown();
 }, 60_000);
 
