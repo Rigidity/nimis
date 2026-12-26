@@ -730,7 +730,7 @@ export function App() {
         </div>
       )}
 
-      <RemovedNotice />
+      <RemovedNotice projects={projects} />
       <PerfOverlay context={() => `${threads.filter((t) => isBusy(t.status)).length} of ${threads.length} threads working, ${view.kind} view.`} />
 
       <Profiler id="palette" onRender={onProfilerRender}>

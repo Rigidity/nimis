@@ -8,15 +8,15 @@ const untouched = "Work on Beads issue app-2. Follow this repository’s instruc
 it("finds what was typed about Beads tasks, and forgets only that", () => {
   const others = { "new:p": "a new thread", "new:p:octo/demo#1": "an issue", "role:new:p": "{}", "thread:t": "a reply", "fork:t:3": "a fork", [`new:${NO_PROJECT}`]: "general" };
   const items = new Map(Object.entries({ ...others, "new:p:app-1": "Do app-1, and be careful", "role:new:p:app-1": "{}", "new:p:app-2": untouched,
-    "bead:p": JSON.stringify({ fields: { title: "Fix the login" } }), "open:bead:p": "new", "bead:q": JSON.stringify({ fields: { priority: 1 } }) })
+    "bead:p": JSON.stringify({ fields: { title: "Fix the login", priority: 0 } }), "open:bead:p": "new", "bead:q": JSON.stringify({ fields: { priority: 1 } }) })
     .map(([key, text]) => [DRAFT_PREFIX + key, text]));
   const storage = { get length() { return items.size; }, key: (i: number) => [...items.keys()][i] ?? null, getItem: (k: string) => items.get(k) ?? null,
     setItem: (k: string, v: string) => void items.set(k, v), removeItem: (k: string) => void items.delete(k) };
   const store = new DraftStore(() => storage);
   const found = beadDrafts(store);
   expect(found).toEqual([
-    { key: "new:p:app-1", task: "app-1", text: "Do app-1, and be careful" },
-    { key: "bead:p", text: "Fix the login" },
+    { key: "new:p:app-1", projectId: "p", task: "app-1", text: "Do app-1, and be careful" },
+    { key: "bead:p", projectId: "p", text: "Fix the login (P0)" },
   ]);
   forgetBeadDrafts(found, store);
   expect(beadDrafts(store)).toEqual([]);

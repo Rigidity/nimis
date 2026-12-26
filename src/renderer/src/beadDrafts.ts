@@ -6,11 +6,12 @@ const prompt = (id: string) => `Work on Beads issue ${id}. Follow this repositor
 Inspect ${id} with show_bead and verify it is ready and unassigned. Use Nimis change_bead to claim it atomically before starting (bd update --claim, links this thread). Stop and report if unavailable or the claim is denied or unconfirmed.
 Use the registered project database for all task changes. Link follow-ups with discovered-from:${id}. Validate the work and report remaining issues. Close with change_bead only if completed, still yours and allowed by repository policy. Follow the user’s instructions for commits, pushes and remote sync.`;
 
-/** The title in a kept form for a new task (see writeForm). */
-function newTitle(kept: string): string {
+/** The title in a kept form for a new task (see writeForm), with its priority if that was chosen. */
+function newTask(kept: string): string {
   try {
-    const { title } = JSON.parse(kept).fields;
-    return typeof title === "string" ? title.trim() : "";
+    const { title, priority } = JSON.parse(kept).fields;
+    if (typeof title !== "string" || !title.trim()) return "";
+    return title.trim() + (typeof priority === "number" ? ` (P${priority})` : "");
   } catch {
     return "";
   }
@@ -18,6 +19,7 @@ function newTitle(kept: string): string {
 
 export interface BeadDraft {
   key: string;
+  projectId: string;
   /** The task a thread was to be started for; undefined for a task not created yet. */
   task?: string;
   text: string;
@@ -26,10 +28,10 @@ export interface BeadDraft {
 /** The unsent prompts for tasks' threads, unless they're as Nimis wrote them, and the titles of tasks not created yet. */
 export function beadDrafts(store: DraftStore = drafts): BeadDraft[] {
   return store.keys().flatMap((key) => {
-    if (/^bead:[^:]+$/.test(key)) return { key, text: newTitle(store.get(key)) };
     // A GitHub issue's has a "#".
-    const task = /^new:[^:]+:([^#]+)$/.exec(key)?.[1];
-    return task ? { key, task, text: store.get(key).trim() } : [];
+    const [, projectId, task] = /^bead:([^:]+)$/.exec(key) ?? /^new:([^:]+):([^#]+)$/.exec(key) ?? [];
+    if (!projectId) return [];
+    return { key, projectId, task, text: task ? store.get(key).trim() : newTask(store.get(key)) };
   }).filter(({ text, task }) => text && (!task || text !== prompt(task)));
 }
 
