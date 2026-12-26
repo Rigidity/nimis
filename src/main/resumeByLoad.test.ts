@@ -273,13 +273,14 @@ describe("after Nimis stopped unexpectedly", () => {
     expect(t.notes[0].message).toContain("left 2 threads");
   });
 
-  it.each(["turn only", "agent pause", "repeated crash"])("holds waiting work after a crash during Stop if the old session may still run (%s)", async mode => {
+  it.each(["turn only", "manual pause", "agent pause", "repeated crash"])("holds waiting work after a crash during Stop if the old session may still run (%s)", async mode => {
     const processSystem = Object.assign(new FakeProcesses([]), { list: () => Promise.reject(new Error("no ps")) });
     const before = mode === "repeated crash" ? [30] : [];
     const t = await start([{ id: "a" }], { crashed: true, processSystem, before }, store => {
       store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "a", provider: "claude" }]);
-      const pause = mode === "turn only" ? { reasons: {} } : { reasons: { a: "The turn was stopped." }, agents: { a: "peer" } };
-      store.setSetting("queuePauses", { ...pause, stopping: ["a"], failuresLift: true });
+      const reasons = mode === "turn only" ? {} : { a: "The turn was stopped." };
+      const agents = mode === "agent pause" || mode === "repeated crash" ? { a: "peer" } : {};
+      store.setSetting("queuePauses", { reasons, agents, stopping: ["a"], failuresLift: true });
       store.enqueue({ id: "q", threadId: "a", text: "next", attachments: [], createdAt: 0 });
     });
     await t.backend.resumeInterrupted();
@@ -295,12 +296,39 @@ describe("after Nimis stopped unexpectedly", () => {
     expect(t.queued("a")).toEqual([]);
   });
 
-  it.each([true, false])("keeps paired Resume behind the startup session check (clear %s)", async clear => {
+  function pendingSessionCheck(clear: boolean) {
     let finish!: () => void;
     const processSystem = new FakeProcesses([]);
     vi.spyOn(processSystem, "list").mockImplementationOnce(() => new Promise((resolve, reject) => {
       finish = () => clear ? resolve([]) : reject(new Error("no ps"));
     }));
+    return { processSystem, finish: () => finish() };
+  }
+
+  it.each([true, false])("keeps the first paired watch update behind the startup session check (clear %s)", async clear => {
+    const { processSystem, finish } = pendingSessionCheck(clear);
+    const t = await start([{ id: "a" }], { crashed: true, processSystem }, store => {
+      store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "a", provider: "claude" }]);
+      store.setSetting("queuePauses", { reasons: {}, stopping: ["a"], failuresLift: true });
+    });
+    const accepted = t.backend.pairedWatchNote("a", "worker finished");
+    const waiting = t.queued("a");
+    finish();
+    await t.backend.resumeInterrupted();
+    expect(accepted).toBe(true);
+    expect(waiting).toEqual([expect.stringContaining("worker finished")]);
+    if (!clear) {
+      expect(t.started()).toEqual([]);
+      expect(t.queued("a")).toEqual(waiting);
+      expect(t.backend.getQueue("a").paused).toContain("earlier session");
+      t.backend.resumeQueue("a");
+    }
+    await waitFor(() => t.started().length === 1, "watch delivery");
+    expect(t.queued("a")).toEqual([]);
+  });
+
+  it.each([true, false])("keeps paired Resume behind the startup session check (clear %s)", async clear => {
+    const { processSystem, finish } = pendingSessionCheck(clear);
     const t = await start([{ id: "a" }], { crashed: true, processSystem }, store => {
       store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "a", provider: "claude" }]);
       store.setSetting("queuePauses", { reasons: { a: "The turn was stopped." }, agents: { a: "peer" }, stopping: ["a"], failuresLift: true });

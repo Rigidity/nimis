@@ -1427,8 +1427,6 @@ export class Backend {
     for (const id of new Set([...this.startupQueues, ...this.watchDelivery.held.map(r => r.watcher)])) {
       const thread = store.getThread(id);
       if (!thread) continue;
-      // A watch report can wake before we know whether the previous session stopped.
-      if (this.checkingSessions.has(id)) this.startupQueues.add(id);
       this.queueRevisions.set(id, randomUUID());
       let reason = pauses?.reasons[id];
       // An older version run since can have kept a pause that lifts, whatever stopped the thread there.
@@ -1452,6 +1450,8 @@ export class Backend {
       const agent = pauses?.agents?.[id];
       if (agent && !notResumed) this.queuePausedBy.set(id, agent);
     }
+    // Even the first watch update to an empty queue must wait for the previous session to stop.
+    for (const id of this.checkingSessions) this.startupQueues.add(id);
     // Background tasks that were running when nimis quit, which ended with their sessions.
     const lost = store.getValue<Record<string, RecordedTasks>>(BACKGROUND_TASKS_KEY) ?? {};
     // Sessions don't survive an app restart. A turn that was cut off waits for resumeInterrupted();
@@ -6378,7 +6378,7 @@ export class Backend {
   /** Stops a thread's queue sending by itself, if anything is queued, saying why. */
   private pauseQueue(threadId: string, reason: string, fromThread?: string): void {
     // The first reason stands (a Stop, say, is why a session ending after it left the queue paused),
-    // unless it was a failure that lifts, or its agent must yield to a startup safety hold.
+    // unless it was a failure that lifts, or a Stop must yield to a startup safety warning.
     // Hold even an empty queue while Stop and pause is landing. Messages may arrive
     // before the provider acknowledges the stop, including just before a restart.
     if (reason === QUEUE_PAUSED.stopped) this.markStopping(threadId, fromThread);
@@ -6386,7 +6386,8 @@ export class Backend {
     // Only the original interrupt can grant control. A subsequent Stop or system pause
     // revokes it even though the first reason remains visible.
     const current = this.queuePaused.get(threadId);
-    if (!current || lifts(current) || (reason === QUEUE_PAUSED.uncleared && this.queuePausedBy.has(threadId))) {
+    const warn = reason === QUEUE_PAUSED.uncleared && (current === QUEUE_PAUSED.stopped || this.queuePausedBy.has(threadId));
+    if (!current || lifts(current) || warn) {
       this.queuePaused.set(threadId, reason);
     }
     if (!current && fromThread && !this.pendingStops.get(threadId)?.manual) this.queuePausedBy.set(threadId, fromThread);
