@@ -270,9 +270,8 @@ esac
       chmodSync(left, 0o500);
     };
     block();
-    const freed = setTimeout(() => chmodSync(left, 0o700), 300);
-    await buildBranch(options(root, source));
-    clearTimeout(freed);
+    // Freed only once the build has got to deleting it.
+    await buildBranch(options(root, source, { onStep: (step) => void (step === "Installing dependencies" && setTimeout(() => chmodSync(left, 0o700), 300)) }));
     expect(existsSync(left)).toBe(false);
 
     block();
