@@ -1,7 +1,7 @@
 // What reaches the user's phone during quiet hours and while its thread sleeps: always what they asked
 // to be told, and what's urgent.
 import { expect, it, vi } from "vitest";
-import { makeProject, waitFor } from "../test/helpers";
+import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { hours, night } from "../test/quietHours";
 import { nimisMcp } from "./mcp";
 import { RESUME_NUDGE } from "./resume";
@@ -113,4 +113,55 @@ it("leaves wake alarms and voice replies alone", async () => {
   expect(await t.backend.askAssistant("slow", { waitMs: 5 })).toMatch(/send the answer/);
   await waitFor(() => t.fetch.mock.calls.length === 1, "the late reply");
   await t.backend.shutdown();
+});
+
+it("sends only the latest low priority update of a thread that wakes, as low as it was", async () => {
+  const t = await atNight();
+  await t.backend.updateSettings({ phoneQuietHours: { ...hours, enabled: false } });
+  t.backend.snoozeThread(t.assistant, 60);
+  for (const message of ["old", "current"]) await t.backend.notifyUser(t.assistant, { message, priority: "low" });
+  t.backend.unsnoozeThread(t.assistant);
+  await waitFor(() => t.fetch.mock.calls.length === 1, "the message");
+  expect(JSON.parse(String(t.fetch.mock.calls[0][1]?.body))).toMatchObject({ priority: 2, message: "current" });
+  await t.backend.shutdown();
+});
+
+it("holds even a flood of urgent updates of a sleeping thread, without crowding out another's, and drops them once it's written to", async () => {
+  const t = await atNight();
+  const other = (await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "hello" })).id;
+  t.backend.sendUserMessage(t.assistant, "hello");
+  await t.done();
+  await waitFor(() => t.statusOf(other) === "idle", "the other thread");
+  t.backend.snoozeThread(t.assistant, 60);
+  for (let i = 0; i < 101; i++) await t.backend.notifyUser(t.assistant, { message: "old " + i, priority: "high" });
+  await t.backend.notifyUser(other, { message: "Report" }, true);
+  expect(t.messages()).toEqual([]);
+  await t.backend.updateSettings({ phoneQuietHours: { ...hours, enabled: false } });
+  await waitFor(() => t.messages().length === 1, "the other thread's message");
+  expect(t.messages()[0]).toContain("Report");
+  expect(t.messages()[0]).not.toContain("old");
+  t.backend.sendUserMessage(t.assistant, "go on");
+  await t.done(2);
+  t.backend["phoneDigest"].refresh();
+  expect(t.messages()).toHaveLength(1);
+  await t.backend.shutdown();
+});
+
+it("splits the recap by who's asleep, and sends the rest after a restart once they wake", async () => {
+  const t = await atNight();
+  const other = (await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "hello" })).id;
+  await waitFor(() => t.statusOf(other) === "idle", "the other thread");
+  await t.backend.notifyUser(t.assistant, { message: "pending assistant" }, true);
+  t.backend.snoozeThread(t.assistant, 60);
+  await t.backend.notifyUser(other, { message: "Report" }, true);
+  await t.backend.updateSettings({ phoneQuietHours: { ...hours, enabled: false } });
+  await waitFor(() => t.messages().length === 1, "the recap");
+  expect(t.messages()[0]).not.toContain("pending assistant");
+  await t.backend.shutdown();
+  const next = await makeBackend(t.dir, { backend: { fetch: t.fetch, now: () => t.clock.now } });
+  expect(t.messages()).toHaveLength(1);
+  next.backend.unsnoozeThread(t.assistant);
+  await waitFor(() => t.messages().length === 2, "the assistant's");
+  expect(t.messages()[1]).toBe("pending assistant");
+  await next.backend.shutdown();
 });

@@ -4,6 +4,7 @@ import { NO_PROJECT, permissionWithin, type Thread } from "@shared/types";
 import { cronPreset, nextRunOrError, pendingScheduleCheck, presetCron, type RepeatPreset, type ScheduleWhen } from "@shared/schedule";
 import type { EffortLevel, PermissionMode, Project, Schedule, ScheduleInput, ScheduleRoute, Settings, Workspace } from "@shared/types";
 import { newThreadDefaults } from "@shared/projectDefaults";
+import { type DraftStore, drafts, scheduleDraftKey } from "./drafts";
 
 export type Repeat = "idle" | "once" | RepeatPreset["kind"];
 
@@ -41,8 +42,6 @@ export interface ScheduleDraft {
   weekday: number;
   /** For custom. */
   cron: string;
-  /** A briefing: a new thread each time, told what changed since the last one, its reply sent to the phone. */
-  briefing: boolean;
 }
 
 export function draftRouteError(
@@ -59,7 +58,6 @@ export function draftRouteError(
       (saved.primaryId !== owner.id || saved.provider !== owner.provider || current.permissionMode !== owner.permissionMode))) {
     return "The assistant or its access changed. Restore the original settings or create a new schedule.";
   }
-  if (draft.briefing) return null;
   if (!target) return draft.target === NEW_THREAD ? null : "Choose an active thread.";
   if (saved && current.threadId === target.id && saved.targetMode !== target.permissionMode) {
     return "Thread permissions changed. Restore the original mode or create a new schedule.";
@@ -124,29 +122,22 @@ export function newDraft(projectId: string, settings: Settings, now = Date.now()
     minute: 0,
     weekday: 1,
     cron: "0 9 * * 1-5",
-    briefing: false,
   };
 }
 
-export const BRIEFINGS = [
-  {
-    name: "Morning briefing",
-    time: "09:00",
-    prompt: "Short morning briefing. Lead with blockers and decisions, then PRs, CI and releases. Include source URLs and flag stale or unavailable information. Report here only, without taking action.",
-  },
-  {
-    name: "Evening briefing",
-    time: "18:00",
-    prompt: "Short evening briefing. Lead with outcomes and decisions, then progress, PRs, CI, releases and blockers. Include source URLs and flag stale or unavailable information. Report here only, without taking action.",
-  },
-];
-
-export function briefingDraft(projectId: string, settings: Settings, briefing: (typeof BRIEFINGS)[number], project?: Pick<Project, "defaults">): ScheduleDraft {
-  // A briefing only reports, so it runs in the project's folder rather than a worktree of its own each time.
-  const draft = { ...newDraft(projectId, settings, Date.now(), project), ...briefing, workspace: "local" as const, briefing: true };
-  const when = draftWhen(draft);
-  if (when?.kind === "cron") draft.cron = when.cron;
-  return draft;
+/** Drops the Briefing box from forms kept by older versions (see writeForm). One it was ticked in started a new thread, whatever thread was picked before that. */
+export function dropBriefings(store: DraftStore = drafts): void {
+  for (const key of store.keys()) {
+    if (!key.startsWith(scheduleDraftKey(""))) continue;
+    try {
+      const form = JSON.parse(store.get(key));
+      if (!("briefing" in form.fields)) continue;
+      const { briefing, ...fields } = form.fields;
+      store.save(key, { text: JSON.stringify({ ...form, fields: { ...fields, ...(briefing && { target: NEW_THREAD }) } }) });
+    } catch {
+      // Not a form that can be read, so it opens as a new one.
+    }
+  }
 }
 
 /** The form for editing a schedule. */
@@ -162,7 +153,6 @@ export function draftFrom(s: Schedule, now = Date.now()): ScheduleDraft {
     model: s.model,
     permissionMode: s.permissionMode,
     effort: s.effort,
-    briefing: s.briefing,
     onceAt: toLocalInput(s.when.kind === "once" ? s.when.at : now + 3_600_000),
     time: "09:00",
     minute: 0,
@@ -205,9 +195,9 @@ export function draftWhen(d: ScheduleDraft): ScheduleWhen | null {
 
 /** When the form's schedule would next run, or why it can't: a time that's passed, or a cron expression that won't do. */
 export function draftNextRun(d: ScheduleDraft, now = Date.now(), current?: Schedule): { at: number } | { error: string } {
-  if (d.route && (d.target === NEW_THREAD || d.briefing) && (d.route.condition === "attention" || d.route.delivery === "thread"))
+  if (d.route && d.target === NEW_THREAD && (d.route.condition === "attention" || d.route.delivery === "thread"))
     return { error: "Choose a watched thread, or use Ready with assistant or worker delivery." };
-  if (d.repeat === "idle" && (d.briefing || d.target === NEW_THREAD)) return { error: "Turn off Briefing and choose an existing thread." };
+  if (d.repeat === "idle" && d.target === NEW_THREAD) return { error: "Choose an existing thread." };
   const input = current && draftInput(d);
   const pending = current && input && pendingScheduleCheck(current, input);
   if (pending != null) return { at: pending };
@@ -225,11 +215,10 @@ export function draftInput(d: ScheduleDraft): ScheduleInput | null {
     name: d.name,
     prompt: d.prompt,
     when,
-    threadId: d.briefing || d.target === NEW_THREAD ? null : d.target,
+    threadId: d.target === NEW_THREAD ? null : d.target,
     workspace: d.projectId === NO_PROJECT ? "local" : d.workspace,
     model: d.model,
     permissionMode: d.permissionMode,
     effort: d.effort,
-    briefing: d.briefing,
   };
 }

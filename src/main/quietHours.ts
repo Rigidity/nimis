@@ -146,7 +146,7 @@ export class PhoneDigest {
     return true;
   }
 
-  // A tool or briefing can queue its message before the result gets an unread
+  // A tool can queue its message before the result gets an unread
   // stamp. Bind it before the UI can mark the result seen or dismiss its alert.
   bindResult(thread: string, at: number): void {
     if (!this.batch) return;

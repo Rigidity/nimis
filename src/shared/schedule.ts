@@ -4,7 +4,7 @@ import type { Schedule, ScheduleInput } from "./types";
 
 export function sameScheduleTask(current: Schedule, input: ScheduleInput): boolean {
   return current.threadId === input.threadId && current.projectId === input.projectId &&
-    current.prompt === input.prompt.trim() && current.briefing === !!input.briefing &&
+    current.prompt === input.prompt.trim() &&
     current.route?.primaryId === input.route?.primaryId && current.route?.assistantId === input.route?.assistantId &&
     (current.route?.delivery !== "worker" || current.workspace === input.workspace) &&
     current.route?.roleId === input.route?.roleId && current.route?.condition === input.route?.condition && current.route?.delivery === input.route?.delivery;

@@ -28,6 +28,11 @@ it("lists the updates from GitHub that hadn't arrived", () => {
   expect(text([{ feature: "github-updates", projects: [], waiting: [] }])).not.toMatch(/Projects that used it|hadn’t reached/);
 });
 
+it("lists the paused briefings and says what resuming one does", () => {
+  const all = text([{ feature: "briefings", schedules: [{ name: "Morning briefing", project: "demo" }, { name: "Releases", project: "site" }] }]);
+  expect(all).toMatch(/These are paused.*Morning briefing \(demo\).*Releases \(site\).*sends only its prompt/);
+});
+
 it("offers unsent text to copy, even after another device dismissed the notice", () => {
   const told = toTell([], typed);
   expect(told).toEqual([{ feature: "beads", projects: [], links: [] }]);

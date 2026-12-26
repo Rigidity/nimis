@@ -35,7 +35,6 @@ export const followUp = followUpEdit.extend({
   delivery: z.enum(["assistant", "thread", "worker"]),
   roleId: z.string().min(1).optional().describe("Shared role ID for worker delivery only."),
   workspace: regular.shape.workspace,
-  briefing: z.boolean().optional().describe("Include project changes. Requires a repository and no watched thread."),
 });
 export type FollowUp = z.infer<typeof followUp>;
 

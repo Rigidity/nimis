@@ -60,10 +60,6 @@ Upgrading preserves conversation history, watches, checklists and paused conflic
 
 When upgrading from assistant goals or tracked work, watches and PR links continue to represent active work. Other unfinished items move to the responsible coordinator’s private checklist. Former grants expire. Goal workers stay stopped with queued messages waiting for you, and the Codex assistant starts a fresh session to pick up the current tools.
 
-## Briefings
-
-**Schedules → Morning briefing** or **Evening briefing** opens a schedule draft with the **Briefing** box ticked. Set its time, project and prompt, then save. Each run starts a new thread in the project's folder. Nimis adds what it recorded since the project's previous briefing of either kind, or the last 24 hours before the first: threads waiting on you, other thread activity, and linked issues and PRs with their CI and review state and links. It says when GitHub status is stale or unavailable, so the briefing can tell unknown from unchanged. Nimis doesn't track releases, so the agent checks them itself. When phone notifications are set up, the briefing's reply goes to your phone once, or a short notice if its turn failed or was stopped. If it can't be sent, Nimis tries three more times over about six minutes, unless you read it in Nimis or Nimis quits first. If only ntfy's answer was lost, it can arrive twice. During phone quiet hours it waits for the quiet hours recap. A briefing cut off by quitting Nimis isn't sent. Times follow the computer's time zone. Pause a briefing to turn it off. Briefings are set up in the app only, not through MCP.
-
 ## Wake-up alarms
 
 On Linux the sound needs a player program and the voice needs Read aloud's model. See [Run on Linux](linux.md#wake-up-alarm).

@@ -171,6 +171,9 @@ const schedules = scheduleTools(def);
 export function receiveSchedule(backend: Backend, self: string, name: string, args: Record<string, unknown>) {
   if (!Object.hasOwn(schedules, name)) throw new Error("Unknown schedule tool.");
   const d: ToolDef<z.ZodRawShape> = schedules[name as keyof typeof schedules];
+  // Versions that had briefings can say it isn't one. Asking for one is refused.
+  const { briefing, ...asked } = (args.input ?? {}) as Record<string, unknown>;
+  if (briefing === false) args = { ...args, input: asked };
   const parsed = z.strictObject(d.shape).parse(args);
   if (parsed.device !== undefined) throw new Error("Unexpected destination.");
   const input = (parsed.input ?? parsed) as Record<string, unknown>;

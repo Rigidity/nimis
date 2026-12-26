@@ -37,7 +37,7 @@ export function describeInput(input: InputOrigin): InputDisplay | null {
   const sent = parseSenderNote(input.text);
   const body = sent?.text ?? input.text;
   if (input.scheduled) {
-    // Its first line, with the rest (a briefing's whole context, say) under Details.
+    // Its first line, with the rest under Details.
     const { name } = input.scheduled;
     return {
       kind: "notice", heading: name ? `Schedule · ${name}` : "Scheduled message",

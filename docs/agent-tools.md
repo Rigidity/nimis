@@ -174,6 +174,8 @@ These are schedules that go through an assistant (`primaryId`). A follow-up repo
 
 Scheduled prompts are sent as plain text, including the ones you write. `/compact` can't be scheduled.
 
+To get a result on your phone, ask for that in the prompt, and say so if it should wait for your quiet hours to end. That needs phone notifications, and doesn't work in Plan mode.
+
 ## Build slots
 
 Several full builds or test runs at once can slow the computer down. Turn on **Settings → Storage and maintenance → Take turns at heavy builds and tests** and choose how many may run at once. Sessions that start after that get the slot tools.

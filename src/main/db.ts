@@ -622,6 +622,33 @@ const UPDATES_FROM_GITHUB_GONE = `
     WHERE key = 'deferredPhoneUpdates' AND json_type(value, '$.entries') = 'array';
 `;
 
+/** Messages of briefings waiting in a queue, but not those the user edited, or anything else that quotes one. */
+const QUEUED_BRIEFINGS = `queued_messages WHERE from_user = 0 AND direct_edit = 0
+  AND instr(text, 'From Nimis: what it recorded in this project for the briefing.') > 0
+  AND json_extract(origin, '$.scheduled') IS NOT NULL`;
+/** Briefings someone still has: paused, recurring, due (wherever that's kept) or waiting in a queue. Not those that ran once. */
+const KEPT_BRIEFING = `s.briefing = 1 AND (s.paused = 1 OR s.cron IS NOT NULL
+  OR COALESCE(NULLIF(s.delegated_check_at, -1), s.assistant_check_at, s.delegated_next_run_at, s.next_run_at) IS NOT NULL
+  OR s.id IN (SELECT json_extract(origin, '$.scheduled.id') FROM ${QUEUED_BRIEFINGS}))`;
+
+/**
+ * Briefings are gone. Each that someone still has is paused, so it can't go on as a plain prompt without
+ * what it was given, and they're told which (see removed.ts).
+ */
+const BRIEFINGS_GONE = `
+  INSERT INTO settings (key, value)
+    SELECT 'removed:briefings', json_object('feature', 'briefings',
+      'schedules', json((SELECT json_group_array(json_object('name', name, 'project', project)) FROM (
+        SELECT s.name, p.name AS project FROM schedules s JOIN projects p ON p.id = s.project_id WHERE ${KEPT_BRIEFING} ORDER BY s.created_at))))
+    WHERE EXISTS (SELECT 1 FROM schedules s WHERE ${KEPT_BRIEFING});
+  UPDATE schedules AS s SET paused = 1, next_run_at = NULL, delegated_next_run_at = NULL, assistant_check_at = NULL,
+      delegated_check_at = CASE WHEN delegated_check_at IS NOT NULL THEN -1 END, updated_at = updated_at + 1
+    WHERE paused = 0 AND ${KEPT_BRIEFING};
+  UPDATE schedules SET briefing = 0;
+  DELETE FROM ${QUEUED_BRIEFINGS};
+  DELETE FROM settings WHERE key = 'briefingThreads';
+`;
+
 /** Schema migrations, in order. Append new ones; never edit one that has shipped. */
 export const MIGRATIONS = [
   `CREATE TABLE projects (
@@ -1151,6 +1178,7 @@ export const MIGRATIONS = [
      PRIMARY KEY (thread_id, stopped_by)
    ) WITHOUT ROWID;`,
   UPDATES_FROM_GITHUB_GONE,
+  BRIEFINGS_GONE,
 ];
 
 /**
@@ -1648,8 +1676,6 @@ function toSchedule(r: Row): Schedule {
     ...(r.creator != null && { creatorId: String(r.creator) }),
     ...(r.skipped_at != null && { skippedAt: Number(r.skipped_at) }),
     lastError: (r.last_error as string | null) ?? null,
-    briefing: r.briefing === 1,
-    briefedAt: (r.briefed_at as number | null) ?? null,
     createdAt: r.created_at as number,
     updatedAt: r.updated_at as number,
   };
@@ -3676,9 +3702,9 @@ export class Store {
     this.db
       .prepare(
         `INSERT OR REPLACE INTO schedules (id, project_id, name, prompt, run_at, cron, thread_id, workspace, model, permission_mode, effort,
-           paused, idle_check_at, next_run_at, delegated_next_run_at, last_run_at, last_thread_id, last_error, skipped_at, briefing, briefed_at, created_at, updated_at,
+           paused, idle_check_at, next_run_at, delegated_next_run_at, last_run_at, last_thread_id, last_error, skipped_at, created_at, updated_at,
            assistant_home, assistant_primary, assistant_delivery, assistant_condition, assistant_access_revision, assistant_target_mode, assistant_provider, assistant_check_at, assistant_role_id, delegated_check_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         s.id,
@@ -3700,8 +3726,6 @@ export class Store {
         s.lastThreadId,
         s.lastError,
         s.skippedAt ?? null,
-        s.briefing ? 1 : 0,
-        s.briefedAt,
         s.createdAt,
         s.updatedAt,
         route?.assistantId ?? null,
