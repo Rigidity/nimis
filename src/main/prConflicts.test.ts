@@ -1478,15 +1478,18 @@ describe("PR conflicts", () => {
       await t.backend.shutdown();
     });
 
-    it.each(["delivered", "undelivered", "undelivered with another message", "unknown"])("goes on in Codex unless messages have to be checked first (instructions %s)", async how => {
+    it.each(["delivered", "undelivered", "undelivered with another message", "undelivered with a copy the user sent", "unknown", "unknown with a surviving session"])("goes on in Codex unless messages have to be checked first (instructions %s)", async how => {
       const first = await attempting({ provider: "codex" });
       const { id } = first;
       await first.backend.shutdown();
       if (how.endsWith("message")) first.store.appendEvent(id, { kind: "user", text: "and this", uuid: "later" });
       const instructions = first.store.listEvents(id).findLast(({ event }) => event.kind === "user" && event.text.includes("Attempt 1/3"))!.event as { uuid: string };
-      const received = new Set(how === "unknown" ? [] : [how === "delivered" ? instructions.uuid : "earlier"]);
+      const copied = (instructions as { text?: string }).text!;
+      if (how.endsWith("the user sent")) first.store.appendEvent(id, { kind: "user", text: copied, uuid: "later", fromUser: true });
+      const received = new Set(how.startsWith("unknown") ? [] : [how === "delivered" ? instructions.uuid : "earlier"]);
       const t = await makeBackend(first.dir, { github: first.github, backend: { readTranscript: async () => ({ received, compactedAt: null, codex: {} }) } });
       const sent = vi.spyOn(FakeRunner.prototype, "send");
+      if (how.endsWith("surviving session")) t.backend["leftovers"] = Promise.resolve({ crashed: false, stopped: new Set([id]), uncleared: new Set<string>() });
       await t.backend.resumeInterrupted();
       if (how === "delivered" || how === "undelivered") {
         expect(sent.mock.calls.map(([input]) => input.text)).toEqual([expect.stringContaining(how === "delivered" ? "still the same attempt" : "Attempt 1/3")]);
@@ -1494,10 +1497,10 @@ describe("PR conflicts", () => {
         expect(errors(t, id)).toEqual([]);
       } else {
         expect(t.runnersCreated()).toBe(0);
-        expect(errors(t, id).at(-1)).toMatch(how === "unknown" ? /^Nimis quit during this turn\. The interrupted turn.*unfinished rebase or merge/ : /restored 1 message .*unfinished rebase or merge/);
+        expect(errors(t, id).at(-1)).toMatch(how.startsWith("unknown") ? /^Nimis quit during this turn\. .*The interrupted turn.*unfinished rebase or merge/ : /restored 1 message .*unfinished rebase or merge/);
         // Nimis's own instructions aren't queued, where sending them would start an uncounted attempt.
-        expect(t.queued(id)).toEqual(how === "unknown" ? [] : ["and this"]);
-        expect(!!t.backend.getQueue(id).paused).toBe(how !== "unknown");
+        expect(t.queued(id)).toEqual(how.startsWith("unknown") ? [] : [how.endsWith("the user sent") ? copied : "and this"]);
+        expect(!!t.backend.getQueue(id).paused).toBe(!how.startsWith("unknown"));
       }
       expect(state(t, id)).toMatchObject({ attempts: 1, blocked: true });
       await t.backend.shutdown();

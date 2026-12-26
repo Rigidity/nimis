@@ -2085,7 +2085,7 @@ export class Backend {
     if (codex && plan && unanswered && plan.resend.length) {
       // Display-only watch updates lack the live routing metadata needed to revalidate delivery.
       // A conflict's instructions would start an attempt that isn't counted if they were sent from the queue.
-      const restored = this.restoreInputs(events, plan.resend.filter(m => !this.conflicts.isInstructions(threadId, m.text)));
+      const restored = this.restoreInputs(events, plan.resend).filter(m => !(m.origin?.fromNimis && this.conflicts.isInstructions(threadId, m.text)));
       const inputs = restored.filter(m => !m.report);
       const skippedReports = inputs.length !== restored.length;
       const unknown = transcript.codex?.unidentifiedThrough;
@@ -2104,7 +2104,7 @@ export class Backend {
           this.queuePaused.set(threadId, text);
           this.saveQueuePauses();
         } else if (skippedReports) this.pauseQueue(threadId, "Check interrupted watch updates before continuing.");
-        let notice = count ? `Nimis restored ${count} message${count === 1 ? "" : "s"} to the front of the queue. ${text}` : "";
+        let notice = count ? `Nimis restored ${count} message${count === 1 ? "" : "s"} to the front of the queue. ${text}` : skippedReports ? "" : QUIT_MID_TURN;
         if (skippedReports) notice = "Check the interrupted watch updates above. Nimis could not revalidate them for replay." + (notice ? " " + notice : "");
         if (this.stillRunning.has(threadId)) notice += " " + SESSION_OUTLIVED_QUIT;
         const followUps = inputs.filter(m => held.has(m.uuid)).length;
@@ -2308,7 +2308,7 @@ export class Backend {
   }
 
   private holdResume(threadId: string, notice: string, closes: string[], restored: ReturnType<Backend["restoreInputs"]>): void {
-    const event = this.store.holdInterrupted(threadId, this.conflictCutOff(threadId, notice || QUIT_MID_TURN), closes, restored);
+    const event = this.store.holdInterrupted(threadId, this.conflictCutOff(threadId, notice), closes, restored);
     this.requeuedAnswers(threadId);
     this.dropResume(threadId);
     this.lastTurnStopped.add(threadId);
