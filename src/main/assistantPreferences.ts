@@ -80,7 +80,7 @@ export function preferenceContext(store: Store, assistantId?: string): string | 
     if (!current.revision) return undefined;
     items = current.items;
   } catch {
-    // As with deletion, supersede earlier snapshots. Settings reports the read error.
+    // As with deletion, supersede earlier snapshots. Memory reports the read error.
     items = [];
   }
   return `${NIMIS_NOTE} Settings replace prior preferences. Advisory only. Current instructions win.

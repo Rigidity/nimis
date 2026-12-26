@@ -1,6 +1,6 @@
 import { NO_PROJECT } from "@shared/types";
 import { Autosave, useEdits } from "./settingsDraft";
-import { AssistantPreferences } from "./AssistantPreferences";
+import { AssistantPreferences, hasPreferenceDraft } from "./AssistantPreferences";
 import { useNow } from "./time";
 import { AutosaveStatus } from "./AutosaveStatus";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -51,7 +51,7 @@ function Notebook({ assistantId, threadId, busy, setBusy, openThread }: { assist
   const [memory, setMemory] = useState<Memory>();
   const now = useNow(!!memory?.entries.some(e => e.note?.expiresOn), 30_000);
   const [error, setError] = useState("");
-  const [section, setSection] = useState<typeof sections[number]>("Notes");
+  const [section, setSection] = useState<typeof sections[number]>(() => !noteEdits.get().patch.item && hasPreferenceDraft(threadId) ? "Preferences" : "Notes");
   const [filter, setFilter] = useState("");
   const scope = projects.has(filter) ? filter : "";
   const [query, setQuery] = useState("");
@@ -113,9 +113,9 @@ function Notebook({ assistantId, threadId, busy, setBusy, openThread }: { assist
     {s}{s === "Files" && memory && " · " + memory.entries.filter(e => e.source).length}
   </Button>);
   // Kept apart from the notes, so they're here even when those can't be read.
-  if (section === "Preferences" && !draft) return <>
+  if (section === "Preferences") return <>
     <div className="flex flex-wrap items-center gap-1">{tabs}</div>
-    <AssistantPreferences assistantId={assistantId} threadId={threadId} />
+    <AssistantPreferences assistantId={assistantId} threadId={threadId} busy={busy} setBusy={setBusy} />
   </>;
   if (!memory) return <><div className="flex flex-wrap items-center gap-1">{tabs}</div><p>{error || "Loading memory…"}</p></>;
   const projectName = (id?: string | null) => !id ? "General" : projects.get(id) ?? "Missing project";

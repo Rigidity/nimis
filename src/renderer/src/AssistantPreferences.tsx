@@ -8,12 +8,17 @@ import { Textarea } from "@/components/ui/textarea";
 import { errorText, showError } from "./errors";
 
 // Indexes are meaningful only at a particular revision. Keep that revision with
-// an outstanding edit even if Settings is closed and reopened.
+// an outstanding edit even if Memory is closed and reopened.
 type PreferenceEdit = { index: number; text: string; revision: { value: number } };
 const drafts = new Map<string, Autosave<{ item: PreferenceEdit }>>();
+/** New preferences not added yet, by thread, so that switching tabs or closing Memory keeps them. */
+const unadded = new Map<string, string>();
+
+/** Whether a preference is still being written, so Memory opens on it. */
+export const hasPreferenceDraft = (threadId: string) => unadded.has(threadId) || !!drafts.get(threadId)?.get().patch.item;
 
 /** The Preferences section of the assistant's Memory. */
-export function AssistantPreferences({ assistantId, threadId }: { assistantId: string; threadId: string }) {
+export function AssistantPreferences({ assistantId, threadId, busy, setBusy }: { assistantId: string; threadId: string; busy: boolean; setBusy: (value: boolean) => void }) {
   const edits = drafts.get(threadId) ?? new Autosave<{ item: PreferenceEdit }>(showError);
   drafts.set(threadId, edits);
   const { patch, pending, errors } = useEdits(edits);
@@ -23,11 +28,10 @@ export function AssistantPreferences({ assistantId, threadId }: { assistantId: s
   const applyList = (value: Preferences) =>
     setList(current => current && current.revision > value.revision ? current : value);
   const [error, setError] = useState("");
-  const [editing, setEditing] = useState<number | "new" | null>(patch.item?.index ?? null);
-  const [draft, setDraft] = useState(patch.item?.text ?? "");
+  const [editing, setEditing] = useState<number | "new" | null>(patch.item?.index ?? (unadded.has(threadId) ? "new" : null));
+  const [draft, setDraft] = useState(patch.item?.text ?? unadded.get(threadId) ?? "");
   const [removal, setRemoving] = useState<{ index: number; revision: number } | null>(null);
   const removing = removal && removal.revision === list?.revision ? removal.index : null;
-  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -47,6 +51,7 @@ export function AssistantPreferences({ assistantId, threadId }: { assistantId: s
     setBusy(true);
     try {
       applyList(await window.nimis.changeAssistantPreference(list.revision, change, assistantId));
+      if (change.action === "add") unadded.delete(threadId);
       setEditing(null);
       setRemoving(null);
       setDraft("");
@@ -63,6 +68,7 @@ export function AssistantPreferences({ assistantId, threadId }: { assistantId: s
 
   const changeText = (text: string) => {
     setDraft(text);
+    if (editing === "new") unadded.set(threadId, text);
     if (!list || typeof editing !== "number") return;
     const item = { index: editing, text, revision: revision.current };
     edits.edit({}, "item", item, async ({ item }) => {
@@ -81,12 +87,13 @@ export function AssistantPreferences({ assistantId, threadId }: { assistantId: s
       <div className="flex flex-wrap items-center justify-end gap-2">
         <span className="mr-auto text-xs text-muted-foreground">{draft.length}/{MAX_PREFERENCE_LENGTH}</span>
         {editing === "new" ? <>
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(null)}>Cancel</Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => { unadded.delete(threadId); setEditing(null); }}>Cancel</Button>
           <Button size="sm" disabled={busy || !draft.trim()} onClick={() => void save({ action: "add", text: draft })}>Add</Button>
         </> : <>
           <AutosaveStatus queue={edits} />
           {!!errors.length && <Button size="sm" variant="outline" onClick={() => {
             edits.takeFailed();
+            unadded.set(threadId, draft);
             setEditing("new");
             void window.nimis.getAssistantPreferences(assistantId).then(applyList, showError);
           }}>Keep as new</Button>}

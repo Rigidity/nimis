@@ -2996,7 +2996,7 @@ export class Backend {
           || !EFFORT_LEVELS.some(e => e.value === effort)
           || (first && (readPreferences(this.store).items.length || this.store.getValue("assistantDisabled")
             || this.store.listChecklist(null).length))) {
-        throw new Error("Assistant setup unavailable. Cancel and review setup in Settings.");
+        throw new Error("Assistant setup unavailable. Cancel and set it up in Settings → Assistant.");
       }
       this.checkAssistantFolder(folder);
       return { action: "create", name: change.name, preset: change.preset, draft, home, primaryId,
