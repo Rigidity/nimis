@@ -443,7 +443,7 @@ export function SettingsView({
               id="resolve-conflicts"
               title="Resolve base conflicts automatically"
               description="Up to three paid turns per conflict on existing and new implementation PRs, even while awaiting review."
-              details="Uses the implementing thread’s permissions. Persists across restarts and new sessions. Pause or resume from the PR menu. Turning this off prevents future attempts. Stop a running turn separately."
+              details="Uses the implementing thread’s permissions. Persists across restarts and new sessions. Pause or resume from the PR menu. Stopping a thread pauses it there and in threads it started, until your next message that gives that thread work. Threads stopped on their own and PRs you paused yourself stay paused. Turning this off prevents future attempts. Stop a running turn separately."
               compact
             >
               <Checkbox id="resolve-conflicts" checked={draft.resolveConflicts} onCheckedChange={(v) => set("resolveConflicts", v === true)} />

@@ -856,6 +856,22 @@ it("a paired user can stop only this turn and a stale stop cannot reach the next
   await expect(call({ ...stop, operation: randomUUID() })).rejects.toThrow(/changed/);
 });
 
+it("a paired user's stop pauses conflict resolution, and only their next work resumes it", async () => {
+  const { x, y, a } = await setup(true);
+  const { id } = await a.backend.createThread({ projectId: a.project.id, prompt: "first", workspace: "local" });
+  await a.backend.addLink(id, "https://github.com/acme/app/pull/1", "implementing");
+  const { call, read } = await share(x, y, "control");
+  const state = () => a.store.getThread(id)!.links[0].conflictResolution;
+  await call({ kind: "stopTurn", id, revision: (await read(id)).revision, operation: randomUUID() });
+  feedSdk(a.backend, id, { type: "result", subtype: "error_during_execution", is_error: true });
+  expect(state()).toMatchObject({ paused: true, stopped: true });
+  for (const [text, paused] of [["please stop", true], ["Fix the tests", false]] as const) {
+    const { revision, delivery } = await read(id);
+    await call({ kind: delivery === "queue" ? "steer" : "send", id, revision, operation: randomUUID(), text });
+    expect(state()?.paused).toBe(paused);
+  }
+});
+
 it("creates a host worktree, reads tools and diffs, and answers a question over pinned TLS", async () => {
   const { x, y, a, b } = await setup(true);
   const { call, read, target } = await share(y, x, "control");

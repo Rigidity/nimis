@@ -196,8 +196,7 @@ function LinkChip({ link, repo }: { link: ThreadLink; repo: string | null }) {
                 <span>
                   Resolve base conflicts
                   <span className="block text-xs text-muted-foreground">
-                    {link.conflictResolution?.attempts === 3 ? "Limit reached. Resolve manually." :
-                      `Uses paid turns when enabled in Settings → GitHub and Jira. ${3 - (link.conflictResolution?.attempts ?? 0)} attempts left.`}
+                    {conflictNote(link.conflictResolution)}
                   </span>
                 </span>
               </DropdownMenuCheckboxItem>
@@ -737,4 +736,14 @@ export function TextWithLinks({ text }: { text: string }) {
       <TextWithRefs text={rest} render={(part) => textWithItems(part, jiraSites).map((item, i) => (typeof item === "string" ? item : <UrlChip key={i} item={item} />))} />
     </div>
   );
+}
+
+/** What the PR menu says about resolving the PR's conflicts. */
+export function conflictNote(state: ThreadLink["conflictResolution"]): string {
+  const { attempts = 0, blocked, paused, stopped } = state ?? {};
+  if (attempts === 3) return "Limit reached. Resolve manually.";
+  const why = !paused ? "" : !stopped ? "Paused until you turn it on here. "
+    : blocked ? "Paused by a stop here or in a related thread. Check the last attempt, then turn it on here to allow a retry. "
+      : "Paused by a stop here or in a related thread. Turn it on here, or give this thread new work. ";
+  return `${why}Uses paid turns when enabled in Settings → GitHub and Jira. ${3 - attempts} attempts left.`;
 }

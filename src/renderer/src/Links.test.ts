@@ -3,7 +3,7 @@ import { type ComponentProps, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { describe, expect, it, vi } from "vitest";
-import { LinksContext, RESPONSE_COMPONENTS, SettledImage } from "./Links";
+import { conflictNote, LinksContext, RESPONSE_COMPONENTS, SettledImage } from "./Links";
 
 /** The text of each chip a reply's markdown renders as, with the spaces between its parts collapsed. */
 function chips(markdown: string): string[] {
@@ -12,6 +12,14 @@ function chips(markdown: string): string[] {
   );
   return [...html.matchAll(/<a [^>]*>(.*?)<\/a>/g)].map((m) => m[1].replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim());
 }
+
+it.each([
+  [undefined, /^Uses paid turns .* 3 attempts left\.$/],
+  [{ paused: true, attempts: 1, blocked: false }, /^Paused until you turn it on here\. Uses paid turns .* 2 attempts left\.$/],
+  [{ paused: true, stopped: true as const, attempts: 0, blocked: false }, /^Paused by a stop .* give this thread new work\. Uses paid turns/],
+  [{ paused: true, stopped: true as const, attempts: 1, blocked: true }, /^Paused by a stop .* allow a retry\. Uses paid turns/],
+  [{ paused: true, stopped: true as const, attempts: 3, blocked: true }, /^Limit reached/],
+])("says why a PR's conflicts are paused and what resumes them (%#)", (state, note) => expect(conflictNote(state)).toMatch(note));
 
 describe("ResponseLink", () => {
   it("shows a link written as its own ref once, however it's written", () => {

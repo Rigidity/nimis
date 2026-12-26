@@ -151,8 +151,10 @@ import {
   mustLinkTarget,
   normalizeJiraSite,
   parseGitHubRef,
+  givesWork,
   holdsPrWork,
   ownRequest,
+  refusesFixes,
   scopedConflictPause,
   createdPr,
 } from "./links";
@@ -824,7 +826,7 @@ export class Backend {
     if (isSettingUp(this.mustThread(id).status)) this.setupCutOff(id, "The paired desktop cancelled setup.");
     const t = this.mustThread(id);
     if (this.handoffs.has(id) || this.deleting.has(id)) throw new Error("Worker is changing. Check it before stopping.");
-    this.conflicts.holdConflicts(id, false);
+    this.conflicts.holdConflicts(id, false, Date.now());
     this.cancelPrRoutes(id);
     if (this.resumes.has(id)) this.stopResume(id, "Stopped by the paired desktop before resuming.", "peer");
     else this.pauseQueue(id, QUEUE_PAUSED.stopped, "peer");
@@ -3870,7 +3872,7 @@ export class Backend {
     if ((fromThread || request?.pairedDevice) && !recheckSchedule && !fork && workspace === "worktree") {
       this.workerReviews.assign(id);
     }
-    if (holdsPrWork(assignment)) this.store.holdConflictLinks(id);
+    if (holdsPrWork(assignment)) this.store.holdConflictLinks(id, refusesFixes(assignment) ? null : { by: id, at: Date.now() });
     // Links the creator gave take the place of what detection would find in the prompt.
     if (explicitLinks) this.threadLinks.saveLinks(id, explicitLinks, input.fromUser && !fromThread ? "user" : "agent");
     // Example links in role instructions and other threads' links in a briefing aren't assignment targets.
@@ -5494,6 +5496,7 @@ export class Backend {
   private sendNow(threadId: string, text: string, attachments: MessageAttachment[],
     { fromThread, delegatedBy, source, welcome, fromUser, plainNames, note, ownNews, watch, scheduled, steer = false, overrideUsageStop }: { overrideUsageStop?: boolean; ownNews?: boolean; fromThread?: string; delegatedBy?: string; source?: string; watch?: WatchItem[]; steer?: boolean; welcome?: boolean; fromUser?: boolean; plainNames?: number[]; note?: boolean; scheduled?: ScheduledInput } = {}): string {
     const uuid = randomUUID();
+    if (fromUser && givesWork(text)) this.conflicts.resumeStopped(threadId, Date.now());
     const fromUpdates = this.updatesOnly(threadId, { fromThread: fromThread ?? delegatedBy, watch, note, ownNews, scheduled }) && this.startsQuiet(threadId);
     this.appendEvent(threadId, { kind: "user", text, uuid, ...(fromUpdates && { fromUpdates }), ...(delegatedBy && { delegatedBy }), ...watchFields(watch), ...(welcome && { welcome }), ...(fromUser && { fromUser }), ...(plainNames && { plainNames }), ...(scheduled && { scheduled }), ...((note || watch || welcome) && { fromNimis: true as const }), ...withAttachments(attachments) });
     this.sendRecorded(threadId, text, attachments, uuid, steer, source ?? (watch || note || welcome ? "Automated input." : undefined), overrideUsageStop);
@@ -6135,7 +6138,10 @@ export class Backend {
   /** Takes a message off the queue and sends it (see sendNow). */
   private dispatchQueued(item: StoredQueuedMessage, steer = false): void {
     const { threadId, text, attachments, id } = item;
-    if (this.queueAuthors.get(id) !== WATCH_AUTHOR && !this.onlyAnswers(item.origin, text)) this.prInput(threadId, text, { dispatch: true, direct: !!item.fromUser });
+    const sentAt = item.origin?.sentAt ?? item.createdAt;
+    if (this.queueAuthors.get(id) !== WATCH_AUTHOR && !this.onlyAnswers(item.origin, text)) this.prInput(threadId, text, { dispatch: true, direct: !!item.fromUser, sentAt });
+    // One sent before a stop doesn't lift it.
+    if (item.fromUser && givesWork(text)) this.conflicts.resumeStopped(threadId, sentAt);
     // checkAttention normally coalesces consecutive turns. Before a direct
     // follow-up takes over, preserve the assistant's preceding handoff.
     if ((item.fromUser || item.directEdit) && this.attentionChecks.has(threadId) && !this.hasDelegatedTasks(threadId)) {
@@ -6149,7 +6155,7 @@ export class Backend {
     const author = this.queuedAuthor(id);
     const reports = this.watchDelivery.note(id)?.reports;
     const fromUpdates = this.queuedFromUpdates(item) && this.startsQuiet(threadId);
-    const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...(fromUpdates && { fromUpdates }), ...(author?.agentMessage && { delegatedBy: author.sender }), ...watchFields(reports), ...(item.fromUser && { fromUser: true as const }), ...(item.origin?.plainNames && { plainNames: item.origin.plainNames }), sentAt: item.origin?.sentAt ?? item.createdAt, ...(item.directEdit && { directEdit: true as const }), ...(!item.directEdit && item.origin?.scheduled && { scheduled: item.origin.scheduled }), ...(!item.directEdit && (item.origin?.fromNimis || reports) && { fromNimis: true as const }), ...(item.origin?.dashboard && { dashboardAnswers: item.origin.dashboard }), ...withAttachments(attachments) });
+    const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...(fromUpdates && { fromUpdates }), ...(author?.agentMessage && { delegatedBy: author.sender }), ...watchFields(reports), ...(item.fromUser && { fromUser: true as const }), ...(item.origin?.plainNames && { plainNames: item.origin.plainNames }), sentAt, ...(item.directEdit && { directEdit: true as const }), ...(!item.directEdit && item.origin?.scheduled && { scheduled: item.origin.scheduled }), ...(!item.directEdit && (item.origin?.fromNimis || reports) && { fromNimis: true as const }), ...(item.origin?.dashboard && { dashboardAnswers: item.origin.dashboard }), ...withAttachments(attachments) });
     // Keep live attribution only. A queue entry cannot carry immediate delivery authority.
     // @prompt Queued delivery
     const source = author?.agentMessage ? `Queued message from thread ${author.sender}.` : reports ? "Automated input." : item.origin?.dashboard ? answersSource(item.origin.dashboard) : undefined;
@@ -7454,7 +7460,7 @@ export class Backend {
       throw new Error("The turn changed. Check the thread before stopping it.");
     }
     this.unfinishedExits.get(threadId)?.();
-    this.conflicts.holdConflicts(threadId, !fromThread);
+    this.conflicts.holdConflicts(threadId, !fromThread, Date.now());
     this.cancelPrRoutes(threadId);
     this.noteStoppedBy(threadId, fromThread);
     // A later Stop still revokes another agent's right to resume. It never lifts the hold.
@@ -8061,6 +8067,7 @@ export class Backend {
     return () => {
       this.dashboard.unsettled(threadId);
       this.watching.refreshWatchingAssistant(this.store.watchersOf(threadId));
+      this.conflicts.reapplyStop(threadId);
       refresh();
     };
   }
@@ -9846,7 +9853,7 @@ export class Backend {
     return !!origin?.dashboard && !holdsPrWork(text) && !scopedConflictPause(text);
   }
 
-  private prInput(threadId: string, text: string, { dispatch = false, direct = false }: { dispatch?: boolean; direct?: boolean } = {}): void {
+  private prInput(threadId: string, text: string, { dispatch = false, direct = false, sentAt = Date.now() }: { dispatch?: boolean; direct?: boolean; sentAt?: number } = {}): void {
     // Pause on receipt, before a reused implementer can start another paid
     // attempt while the owner is queued or processing the withdrawal.
     const scoped = direct && !dispatch && scopedConflictPause(text);
@@ -9859,13 +9866,17 @@ export class Backend {
       const owner = this.store.getThread(threadId);
       if (!owner) return;
       const { pr } = scoped;
-      const items = this.prAssignments(threadId).filter(item => prIdentity(item.pr) === pr);
-      if (items.length) this.conflicts.pauseConflict(pr);
+      // Its own, or one of a thread it started, which its stop pauses too.
+      const threads = new Set([threadId, ...this.store.descendants(threadId).map(t => t.id)]);
+      const own = this.store.conflictOwners(pr, true).some(id => threads.has(id));
+      if (own || this.prAssignments(threadId).some(item => prIdentity(item.pr) === pr)) this.conflicts.pauseConflict(pr);
       this.withdrawFollowUp(threadId, pr, []);
       return;
     }
+    // Said of a thread that's stopped, it keeps conflicts paused past the next message too.
+    if (!hold && direct && !dispatch && refusesFixes(text)) this.conflicts.keepStopped(threadId);
     if (!hold) return;
-    this.conflicts.holdConflicts(threadId, direct);
+    this.conflicts.holdConflicts(threadId, direct, refusesFixes(text) ? null : sentAt);
     this.invalidateDelivery(threadId);
     for (const { id } of this.store.descendants(threadId)) this.cancelPrRoutes(id);
   }

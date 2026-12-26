@@ -62,7 +62,7 @@ export class PrConflicts {
   private heldTurns = new Map<string, number>();
 
   constructor(
-    private store: Pick<Store, "claimConflict" | "conflictOwners" | "descendants" | "finalReply" | "finishConflict" | "getLink" | "getThread" | "getValue" | "holdConflictLinks" | "lastEventSequence" | "lastSuccessfulEnd" | "lastTurnCutOff" | "listMessageEvents" | "listQueue" | "listThreads" | "noMessageSince" | "pauseConflict" | "setSetting" | "stoppedSinceMessage">,
+    private store: Pick<Store, "claimConflict" | "conflictOwners" | "conflictStoppedAt" | "descendants" | "finalReply" | "finishConflict" | "getLink" | "getThread" | "getValue" | "holdConflictLinks" | "lastEventSequence" | "lastSuccessfulEnd" | "lastTurnCutOff" | "listMessageEvents" | "listQueue" | "listThreads" | "noMessageSince" | "pauseConflict" | "resumeStoppedConflicts" | "setSetting" | "stoppedSinceMessage">,
     private delivery: Pick<WatchDelivery, "tellWatchers">,
     private host: PrConflictsHost,
   ) {}
@@ -91,10 +91,39 @@ export class PrConflicts {
     if (on) await this.host.refreshLinks(threadId);
   }
 
-  /** Stops nimis having the PR's conflicts resolved, or allows it again. */
-  pauseConflict(ref: string, paused = true): void {
-    this.store.pauseConflict(ref, paused);
+  /** Stops nimis having the PR's conflicts resolved, or allows it again. `stoppedAt` as in Store.pauseConflict. */
+  pauseConflict(ref: string, paused = true, stoppedAt: number | null = null): void {
+    this.store.pauseConflict(ref, paused, stoppedAt);
     this.conflictPaused(ref);
+  }
+
+  /**
+   * The user gave the thread work at `sentAt`, which resumes what earlier stops paused of its own PRs, and what
+   * its own stop paused of those of threads it started. Threads stopped on their own and PRs paused in any other way stay so.
+   */
+  resumeStopped(id: string, sentAt: number): void {
+    for (const ref of this.store.resumeStoppedConflicts(id, sentAt)) this.conflictPaused(ref);
+  }
+
+  /** Has a stop that holds the thread outlast its next message, there and on threads it started. */
+  keepStopped(id: string): void {
+    if (this.store.conflictStoppedAt(id) !== null) return this.holdWorkerConflicts(id);
+    // Only its PRs are paused after a stop of a thread that follows them.
+    for (const link of this.store.getThread(id)?.links ?? []) {
+      if (link.role === "implementing" && link.conflictResolution?.stopped) this.pauseConflict(link.ref);
+    }
+  }
+
+  /** Pauses the PRs of a thread that's open again if a stop still holds it, since they can have been resumed while it was settled. */
+  reapplyStop(id: string): void {
+    const stoppedAt = this.store.conflictStoppedAt(id);
+    if (stoppedAt !== null) this.pauseLinks(id, stoppedAt);
+  }
+
+  private pauseLinks(id: string, stoppedAt: number | null): void {
+    for (const link of this.store.getThread(id)?.links ?? []) {
+      if (link.kind === "github-pr" && link.role === "implementing") this.pauseConflict(link.ref, true, stoppedAt);
+    }
   }
 
   private conflictPaused(ref: string): void {
@@ -106,37 +135,35 @@ export class PrConflicts {
     return !!owner && (owner === worker || this.store.getThread(worker)?.parentId === owner);
   }
 
-  private holdAssignmentConflicts(item: PrAssignment, direct: boolean): void {
+  private holdAssignmentConflicts(item: PrAssignment, direct: boolean, stoppedAt: number | null): void {
     if (direct) {
-      this.pauseConflict(item.pr);
+      this.pauseConflict(item.pr, true, stoppedAt);
       return;
     }
     // A watch alone cannot give a coordinator control of a different
     // coordinator's workers. Direct Holds still cover reused workers.
     const owns = (id: string) => this.ownsConflictWork(item.ownerId, id);
     const implementers = this.store.conflictOwners(item.pr, true);
-    if (implementers.length && implementers.every(owns)) this.pauseConflict(item.pr);
+    if (implementers.length && implementers.every(owns)) this.pauseConflict(item.pr, true, stoppedAt);
   }
 
   /**
    * Stops nimis having conflicts resolved for the thread, the workers it started and the PRs assigned to it.
    * Unless the user asked for it (`direct`), only for assigned PRs that nobody else's workers implement.
+   * `stoppedAt` as in Store.pauseConflict.
    */
-  holdConflicts(id: string, direct: boolean): void {
+  holdConflicts(id: string, direct: boolean, stoppedAt: number | null): void {
     // A coordinator can reuse standalone workers. Only expand a hold
     // through its own notebook, never through another worker’s assignments.
-    for (const item of this.host.prAssignments(id)) this.holdAssignmentConflicts(item, direct);
-    this.holdWorkerConflicts(id);
+    for (const item of this.host.prAssignments(id)) this.holdAssignmentConflicts(item, direct, stoppedAt);
+    this.holdWorkerConflicts(id, stoppedAt);
   }
 
   /** Stops nimis having the thread, or any it started, resolve conflicts. */
-  holdWorkerConflicts(id: string): void {
-    for (const thread of [this.store.getThread(id), ...this.store.descendants(id).map(t => this.store.getThread(t.id))]) {
-      if (!thread) continue;
-      this.store.holdConflictLinks(thread.id);
-      for (const link of thread.links) {
-        if (link.kind === "github-pr" && link.role === "implementing") this.pauseConflict(link.ref);
-      }
+  holdWorkerConflicts(id: string, stoppedAt: number | null = null): void {
+    for (const thread of [id, ...this.store.descendants(id).map(t => t.id)]) {
+      this.store.holdConflictLinks(thread, stoppedAt === null ? null : { by: id, at: stoppedAt });
+      this.pauseLinks(thread, stoppedAt);
     }
   }
 

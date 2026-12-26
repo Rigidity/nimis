@@ -7,6 +7,8 @@ import {
   linksInBranch,
   linksInToolCall,
   linksInPrompt,
+  givesWork,
+  refusesFixes,
   holdsPrWork,
   scopedConflictPause,
   mayLink,
@@ -35,6 +37,25 @@ it("reads what a message that quotes another asks for from its own words", () =>
   const pr = "https://github.com/acme/app/pull/12";
   expect(refs(withSenderNote(`Look into ${referenceText(quote(`Opened ${pr}`))}`, "id"))).toEqual([]);
   expect(refs(withSenderNote(`Finish ${pr}`, "id"))).toHaveLength(1);
+});
+
+it("tells messages that give work from ones that stop it, erring towards a stop", () => {
+  for (const text of ["stop", "Hold.", "please stop", "Stop it now!", "ok, hold on a sec", "wait", "Wait, stop!", "hang on", "not yet", "quit", "never mind", "thanks", "Thank you!",
+    "stop, please", "stop, thanks", "Stop. Wait.", "Stop and wait for me", "Stop what you're doing", "Hold on, I need to think", "Stop. Don't do anything else until I'm back.", "Stop, I'll do it myself", "could you stop please",
+    "Let's stop here", "You can stop now", "I need you to stop", "yes, stop", "No, stop, don’t touch it", "don't start anything", "no more changes please", "Stop. Fix the build first.",
+    "Don’t push yet", "dont push", "don't commit or push", "Fix the tests, but do not push", "Fix the tests without pushing", "pause conflict resolution", "Stop resolving conflicts on acme/app#4",
+    "Please stop resolving conflicts", "stop fixing the merge conflicts", "Fix the tests but don't resolve any conflicts", "Leave the conflicts alone", "Turn off conflict resolution", "no conflict resolution please", "skip the conflicts", "no pushing",
+    "Don't make any more changes", "don't proceed", "you need to stop", "Claude, stop", "hmm, wait", "do nothing for now", "that's all for now", "Is conflict resolution paused?", "I'll resolve the conflicts myself",
+    "don't resume conflict resolution", "Keep conflict resolution paused", "/compact", "/compact keep the plan", "/context",
+    "no", "Nope.", "don't", "please don't", "not now", "We should stop", "I think you should stop", "I want to stop here for today", "Can we stop?", "no need to resolve conflicts, just fix the tests", "no merge conflict resolution", "no fixing conflicts", "don't push to the feature branch", "Do the docs, I'll handle the merge conflicts"])
+    expect([text, givesWork(text)]).toEqual([text, false]);
+  for (const text of ["", "continue", "yes", "ok, go ahead", "please push", "don't stop", "Rerun the tests, then stop the server", "No, use the other file", "Thanks, now fix the tests", "Don't use mocks", "Don't change the API, just fix the tests", "Never push to main, but fix the tests", "Leave it as a draft and fix the lint", "no, fix the conflicts", "/review-loop",
+    "Resolve the conflicts", "Why did the build stop?", "Push it and fix the conflicts", "I need you to fix the build", "Fix the tests and never push directly to the main branch", "Fix it, but don't push to `main`", "Fix it and don't push to origin main", "Fix it, never push --force", "Fix it, but don't push the .env file",
+    "Rebase and make sure there are no conflicts", "Merge main in so there are no conflicts, then push", "Check there are no merge conflicts and finish the tests", "Fix it and leave no conflicts", "There are no merge conflicts, ship it", "Fix the bug where we don't handle conflicts", "Make sure the branches don't conflict", "Don't leave any conflicts behind", "Don't ignore the conflicts"])
+    expect([text, givesWork(text)]).toEqual([text, true]);
+  // Refusals last, unlike a stop.
+  expect(["stop", "Hold!", "pause", "Is conflict resolution paused?", "don't stop resolving conflicts", "Make sure there are no conflicts"].filter(refusesFixes)).toEqual([]);
+  expect(["do not push", "Don't push.", "stop resolving conflicts", "pause conflict resolution"].every(refusesFixes)).toBe(true);
 });
 
 describe("parseGitHubRemote", () => {

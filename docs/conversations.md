@@ -115,7 +115,7 @@ Messages sent while a thread works wait in its queue and go one at a time. A pau
 
 **Stop** ends the current turn. Waiting messages can start the next turn immediately, using the thread’s current settings and usage. Pressing Escape twice does the same. Neither action releases an existing pause.
 
-For **Stop and pause**, open Stop options beside the Stop button or use the command palette. This ends the turn and holds waiting messages and watch updates for **Resume**. Messages that arrive while the turn is stopping wait too. If nothing is waiting when the turn ends, future messages go through as usual. Neither choice cancels every background task.
+For **Stop and pause**, open Stop options beside the Stop button or use the command palette. This ends the turn and holds waiting messages and watch updates for **Resume**. Messages that arrive while the turn is stopping wait too. If nothing is waiting when the turn ends, future messages go through as usual. Neither choice cancels every background task. Both pause [conflict resolution](github.md#automatic-base-conflict-resolution) in the thread and those it started, until your next message that gives it work, which can start paid turns there. Threads stopped on their own and PRs you paused yourself stay paused.
 
 When an agent stops a worker or queues a message there, the result tells it if the queue is paused and whether a successful turn will release the messages. It can check again with `get_queue`. Restarting Nimis ends the sender's control over individual messages, even if it still owns the pause.
 
