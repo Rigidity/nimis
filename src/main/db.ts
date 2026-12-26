@@ -622,9 +622,10 @@ const UPDATES_FROM_GITHUB_GONE = `
     WHERE key = 'deferredPhoneUpdates' AND json_type(value, '$.entries') = 'array';
 `;
 
-/** Messages of briefings waiting in a queue, unless the user edited them since, or another agent only quoted one. */
+/** Messages of briefings waiting in a queue, but not those the user edited, their answers to questions or another agent's message that quote one. */
 const QUEUED_BRIEFINGS = `queued_messages WHERE from_user = 0 AND direct_edit = 0
   AND instr(text, 'From Nimis: what it recorded in this project for the briefing.') > 0
+  AND json_extract(origin, '$.dashboard') IS NULL
   AND NOT (json_extract(origin, '$.scheduled') IS NULL AND text LIKE '%(Sent by another Nimis thread, id %.)')`;
 /** Briefings someone still has: paused, recurring, due (wherever that's kept) or waiting in a queue. Not those that ran once. */
 const KEPT_BRIEFING = `s.briefing = 1 AND (s.paused = 1 OR s.cron IS NOT NULL

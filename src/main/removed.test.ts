@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import type { DashboardReply } from "@shared/dashboard";
 import type { Schedule } from "@shared/types";
 import { withSenderNote } from "@shared/threadRefs";
 import { NIMIS_NOTE, watchNote } from "@shared/watchNote";
@@ -468,6 +469,7 @@ describe("updates from GitHub", () => {
 
 describe("briefings", () => {
   const BRIEFINGS = "'removed:briefings'";
+  const reply: DashboardReply = { answerId: "a", itemId: "i", kind: "answer", question: "Which one?", answer: "The first" };
   const at = Date.now() - 60_000;
   /** A schedule as an older version saved it; `more` sets columns today's Nimis no longer writes. */
   const schedule = (db: Store["db"], store: Store, id: string, more: string, when: Schedule["when"] = { kind: "cron", cron: "0 9 * * *" }) => {
@@ -553,9 +555,10 @@ describe("briefings", () => {
       store.enqueue({ ...queued, id: "c", text: "Check the build." });
       store.enqueue({ ...queued, id: "d", fromUser: true, origin: undefined });
       store.enqueue({ ...queued, id: "e", text: withSenderNote(queued.text, "lead"), origin: undefined });
+      store.enqueue({ ...queued, id: "f", origin: { dashboard: [reply] } });
       settings(store, { queuePauses: { reasons: { assistant: "Paused." }, stopping: [], failuresLift: true } });
     });
-    expect(t.backend.getQueue("assistant").items.map(({ id }) => id)).toEqual(["b", "c", "d", "e"]);
+    expect(t.backend.getQueue("assistant").items.map(({ id }) => id)).toEqual(["b", "c", "d", "e", "f"]);
     expect(t.backend.removedFeatures()).toEqual([{ feature: "briefings", schedules: [{ name: "queued", project: "app" }] }]);
     expect(t.backend.listSchedules()).toMatchObject([{ id: "queued", paused: true }]);
     t.backend.shutdown();
@@ -572,16 +575,17 @@ describe("briefings", () => {
     ["an agent's message that quotes one", "quoted", context, "", true],
     ["an agent's message that quotes one, sent from the queue after a restart", "noted", context, "", true],
     ["the user's message that quotes one", "typed", context, "", true],
+    ["the user's answer that quotes one", "answered", context, "", true],
     ["an ordinary schedule's run", "running", "", "", true],
   ] as const)("resumes only what isn't a briefing: %s", async (_, status, added, wrote, resumed) => {
     const t = await upgraded(BRIEFINGS, (db, store) => {
       project(db, "app", "off", 1);
-      const cutOff = ["edited", "steered", "quoted", "noted", "typed"].includes(status);
+      const cutOff = ["edited", "steered", "quoted", "noted", "typed", "answered"].includes(status);
       thread(store, "t", cutOff ? "running" : "idle");
       if (!cutOff) db.exec(`UPDATE threads SET status = '${status}'`);
       if (status === "steered") store.appendEvent("t", { kind: "user", uuid: "first", text: "Fix the login" });
       store.appendEvent("t", { kind: "user", uuid: "a", text: status === "noted" ? withSenderNote("Brief me." + added, "lead") : "Brief me." + added, ...(status === "edited" && { directEdit: true }),
-        ...(status === "quoted" ? { delegatedBy: "lead" } : status === "typed" ? { fromUser: true } : status === "noted" ? {} : { scheduled: { id: "s", name: "Morning briefing" } }) });
+        ...(status === "quoted" ? { delegatedBy: "lead" } : status === "typed" ? { fromUser: true } : status === "noted" ? {} : status === "answered" ? { dashboardAnswers: [reply] } : { scheduled: { id: "s", name: "Morning briefing" } }) });
       if (status === "idle") {
         store.appendEvent("t", { kind: "reply", blocks: [{ type: "tool", id: "tool", name: "Bash", input: { command: "make" } }] });
         store.appendEvent("t", { kind: "turn-end", answers: ["a"] } as never);
