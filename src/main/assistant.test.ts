@@ -58,6 +58,18 @@ describe("assistant guidance", () => {
     expect(skill).toContain("report missing independent coverage by focus, reason and SHAs");
   });
 
+  it("brings in security and usability reviewers from round one when the work needs them", () => {
+    const dir = join(import.meta.dirname, "../../.claude/skills/review-loop");
+    const skill = readFileSync(join(dir, "SKILL.md"), "utf8");
+    const template = readFileSync(join(dir, "references/reviewer-brief.md"), "utf8");
+    expect(skill).toContain("Before round one decide which special focuses the work needs");
+    expect(skill).toContain("Changes to permissions or privacy need security");
+    expect(skill).toContain("Features people interact with need usability");
+    expect(skill).toContain("Repeat them every round like any required focus");
+    expect(template).toContain("- **Security**");
+    expect(template).toContain("- **Usability**");
+  });
+
   const guidance = ASSISTANT_INSTRUCTIONS.replace(/\s+/g, " ");
 
   it("handles simple questions and quick checks directly without treating all questions as quick", () => {
