@@ -22,6 +22,7 @@ import { BuildOutputPart } from "./BuildOutput";
 import { RemovalNotes, SettledBadge, WorktreesPart } from "./DiskCleanup";
 import { DiskPart } from "./DiskPart";
 import { errorText, showError } from "./errors";
+import { SHOWN_SETTING } from "./FormParts";
 import { bucketShares, buildLabel, largestThreads, measuredLabel, projectTotals, sizeLabel, STORAGE_POLL_MS, stopMeasuring, visibleBuckets } from "./storageView";
 import { useMinuteTick } from "./time";
 
@@ -228,13 +229,11 @@ function FreeSpace({ changed }: { changed: unknown }) {
  * a bar and a key of what there is, and what takes the most. Lists open under their headings. Measures when shown, in the background.
  */
 export function StorageSettings({
-  id,
   projects,
   threads,
   onOpenThread,
   onOpenProject,
 }: {
-  id: string;
   projects: Project[];
   threads: Thread[];
   onOpenThread: (threadId: string) => void;
@@ -252,7 +251,7 @@ export function StorageSettings({
   const perProject = report ? projectTotals(report.threads, projects) : [];
   const largest = report ? largestThreads(report.threads, LARGEST) : [];
   return (
-    <Card id={id} tabIndex={-1} className="scroll-mt-14 gap-0 py-0">
+    <Card data-setting="Disk usage" className={cn("gap-0 py-0", SHOWN_SETTING)}>
       <StorageHeader description="What Nimis keeps on this computer. Measured in the background and kept for 10 minutes." storage={storage}>
         <FreeSpace changed={report} />
       </StorageHeader>

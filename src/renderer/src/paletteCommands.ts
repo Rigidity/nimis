@@ -57,6 +57,7 @@ import { hostPlatform } from "./hostPlatform";
 import { rankBy, rankThreads, type ThreadTier } from "./paletteSearch";
 import { type PanelAction, panelActionLabel } from "./panelLayout";
 import { perfMonitorEnabled, togglePerfMonitor } from "./perfMonitor";
+import { findSettings, saysWords, type SettingsSection } from "./settingsIndex";
 import type { Shortcut } from "./shortcuts";
 import {
   autoSettleDefault,
@@ -174,6 +175,8 @@ export interface PaletteInput {
   templates: readonly PromptTemplate[];
   openDashboard: () => void;
   openSettings: () => void;
+  /** Settings, at what a search found. */
+  openSetting: (section: SettingsSection, setting?: { row: string }) => void;
   /** Settings' Assistant section, to set one up. */
   openAssistantSettings: () => void;
   openUsageHistory: () => void;
@@ -231,8 +234,25 @@ function rootGroups(input: PaletteInput): PaletteGroup[] {
         run: () => input.openThread(thread.id),
       })),
     });
+    // Settings go below the commands and open threads that say what's typed, and above what only happens to have the letters.
+    if (tier === "open") {
+      const says = groups.findLastIndex((g) => g.items.some((i) => saysWords(input.search, [i.label, ...(i.keywords ?? [])].join(" "))));
+      groups.splice(says + 1, 0, { heading: "Settings", items: settingItems(input) });
+    }
   }
   return groups;
+}
+
+/** The settings found by two letters or more. One letter finds too many. */
+function settingItems({ search, settings, threads, openSetting }: PaletteInput): PaletteItem[] {
+  if (!settings || search.trim().length < 2) return [];
+  return findSettings(search, { settings, threads })
+    // These have a command under Go to.
+    .filter((s) => s.id !== "usage:Usage history")
+    .map(({ id, label, hint, icon, section, row }) => ({
+      id: `setting:${id}`, label, hint, icon, focuses: true,
+      run: () => openSetting(section, row === undefined ? undefined : { row }),
+    }));
 }
 
 /** What can be done to the thread on screen. Rename and the browser need its view. */

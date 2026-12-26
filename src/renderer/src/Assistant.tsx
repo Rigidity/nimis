@@ -418,6 +418,7 @@ function RemoteTokenCard({ kind, title, intro, details, warning, tokenLabel, set
     <Card className="gap-0 py-0">
       <SettingRow
         title={title}
+        setting={kind === "voice" ? "Voice shortcut" : "Even G2 glasses"}
         description={stored ? `Made ${timeAgoPhrase(stored.createdAt)}, ${stored.lastUsedAt ? `last used ${timeAgoPhrase(stored.lastUsedAt)}` : "not used yet"}.` : intro}
         details={details}
       >

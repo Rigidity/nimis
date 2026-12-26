@@ -44,6 +44,8 @@ export function CommandPalette(props: {
   templates: readonly PromptTemplate[];
   openDashboard: () => void;
   openSettings: () => void;
+  /** Settings, at what a search found. */
+  openSetting: PaletteInput["openSetting"];
   /** Settings' Assistant section, to set one up. */
   openAssistantSettings: () => void;
   openUsageHistory: () => void;
@@ -90,6 +92,7 @@ export function CommandPalette(props: {
     templates: props.templates,
     openDashboard: props.openDashboard,
     openSettings: props.openSettings,
+    openSetting: props.openSetting,
     openAssistantSettings: props.openAssistantSettings,
     openUsageHistory: props.openUsageHistory,
     sidebar: props.sidebar,
@@ -169,7 +172,7 @@ export function CommandPalette(props: {
           <CommandInput
             value={search}
             onValueChange={setSearch}
-            placeholder={page ? pageTitle(page, props.templates) : "Search threads and commands…"}
+            placeholder={page ? pageTitle(page, props.templates) : "Search threads, commands and settings…"}
             onKeyDown={(e) => {
               if (e.key === "Backspace" && !search && page) {
                 e.preventDefault();

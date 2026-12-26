@@ -1,9 +1,10 @@
+import { readFileSync } from "node:fs";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { DesktopState } from "@shared/desktop";
 import type { Project, Settings, Thread } from "@shared/types";
-import type { SettingsSection } from "./Settings";
+import { SETTINGS_SECTIONS, type SettingsSection } from "./settingsIndex";
 
 // Rendering to text has no store to subscribe to, only what's in it.
 vi.mock("react", async (original) => ({ ...await original<typeof import("react")>(), useSyncExternalStore: (_: unknown, get: () => unknown) => get() }));
@@ -82,10 +83,9 @@ it("lists each page's settings in order", async () => {
   const storage = await page("storage");
   expect(storage.rows).toEqual(["Clean up settled threads", "Clear idle build output"]);
   // One card for all of it, which "Free up space" goes to.
-  expect(storage.html.match(/Disk usage/g)).toHaveLength(1);
+  expect(storage.html.match(/>Disk usage</g)).toHaveLength(1);
   // What frees space comes first in it.
-  expect((await page("disk")).html).toBe(storage.html);
-  expect(storage.html).toMatch(/id="section-disk".*Disk usage.*Build output.*Worktrees.*Calculating/s);
+  expect(storage.html).toMatch(/data-setting="Disk usage".*Disk usage.*Build output.*Worktrees.*Calculating/s);
 });
 
 it("shows and saves the settings that moved", async () => {
@@ -131,4 +131,17 @@ it("offers a choice of assistants only when there's something to choose", async 
   // A home whose assistant was deleted can be set up again, or another added.
   expect((await page("assistant", {}, [], ["a"])).rows).toEqual(["Assistant", ...setup]);
   expect((await page("assistant")).rows).toEqual(setup);
+});
+
+it("can search for every setting on every page, by the name the page gives it", async () => {
+  const reviewer = { id: "r", title: "Reviewer", settledAt: null, links: [{ id: "l", threadId: "r", ref: "acme/app#1", kind: "github-pr", role: "reviewing", reviewHead: "abcdef123" }] } as unknown as Thread;
+  // These load before they show, so a page rendered to text doesn't have them.
+  const loaded = ["Run from a branch", "Remote access", "Listen on", "Port", "Voice shortcut", "Even G2 glasses"];
+  for (const { id, settings } of SETTINGS_SECTIONS) {
+    const { html } = await page(id, { ntfyTopic: "https://ntfy.sh/a" }, ["a"], ["a"], [reviewer]);
+    const shown = [...html.matchAll(/data-setting="([^"]+)"/g)].map((m) => m[1].replaceAll("&#x27;", "'"));
+    expect(shown, id).toEqual(settings.map((s) => s.row).filter((row) => !loaded.includes(row)));
+  }
+  const source = ["Settings", "RemoteAccess", "Assistant"].map((file) => readFileSync(new URL(`./${file}.tsx`, import.meta.url), "utf8")).join();
+  for (const row of loaded) expect(source, row).toContain(`"${row}"`);
 });

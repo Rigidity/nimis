@@ -50,6 +50,7 @@ function input(patch: Partial<PaletteInput> = {}): PaletteInput {
     templates: [],
     openDashboard: vi.fn(),
     openSettings: vi.fn(),
+    openSetting: vi.fn(),
     openAssistantSettings: vi.fn(),
     openUsageHistory: vi.fn(),
     sidebar: { hidden: false, toggle: vi.fn() },
@@ -344,5 +345,41 @@ describe("templates", () => {
     expect(paletteGroups(input({ page: "template:missing" }))).toEqual([]);
     expect(pageTitle("template:g", [template("g", { name: "Review" })])).toBe("Start “Review” in…");
     expect(pageTitle("snooze", [])).toBe("Snooze for…");
+  });
+});
+
+describe("settings", () => {
+  const settings = { providers: ["claude"], voiceModel: "turbo", readAloud: true, ntfyTopic: "", ntfyToken: "" } as unknown as Settings;
+
+  it("are found by everyday words, and open at the setting", () => {
+    const i = input({ settings, search: "microphone" });
+    const group = paletteGroups(i).find((g) => g.heading === "Settings")!;
+    expect(group.items[0]).toMatchObject({ label: "Dictation", hint: "Voice", focuses: true });
+    group.items[0].run!();
+    expect(i.openSetting).toHaveBeenCalledWith("voice", { row: "Dictation" });
+    const page = paletteGroups(input({ settings, search: "devices" })).find((g) => g.heading === "Settings")!.items[0];
+    expect(page.label).toBe("Devices");
+  });
+
+  it("aren't listed before two letters are typed, or before they've loaded", () => {
+    expect(headings(input({ settings }))).not.toContain("Settings");
+    expect(headings(input({ settings, search: "m" }))).not.toContain("Settings");
+    expect(headings(input({ search: "microphone" }))).not.toContain("Settings");
+  });
+
+  it("come after commands and open threads that say what's typed, and before what only has its letters", () => {
+    const threads = (title: string) => [thread("a", { title, links: [] }), thread("b", { title: "Dark mode", settledAt: 1, links: [] })];
+    const order = (title: string) => headings(input({ settings, search: "dark mode", threads: threads(title) })).filter((h) => ["Settings", "Threads", "Settled"].includes(h));
+    expect(order("Fix dark mode")).toEqual(["Threads", "Settings", "Settled"]);
+    expect(order("Drop the stark model")).toEqual(["Settings", "Threads", "Settled"]);
+    const first = (search: string) => headings(input({ settings, search, currentThread: thread("a", { links: [] }) }))[0];
+    expect(first("model")).toBe("This thread");
+    // "Hide from other computers" has the letters of "disk".
+    expect(first("disk")).toBe("Settings");
+  });
+
+  it("don't repeat Usage history, which has a command", () => {
+    const labels = paletteGroups(input({ settings, search: "usage history" })).flatMap((g) => g.items.map((x) => x.label));
+    expect(labels.filter((l) => l === "Usage history")).toHaveLength(1);
   });
 });

@@ -39,6 +39,9 @@ export function FormPage({ title, subtitle, children }: { title: string; subtitl
   );
 }
 
+/** What a search can show (see showSetting), named by `data-setting`: how far from the top it stops, and how it's marked. */
+export const SHOWN_SETTING = "scroll-mt-24 focus:rounded-lg focus:bg-accent focus:outline-2 focus:-outline-offset-2";
+
 /**
  * One labelled setting inside a card. `description` is a line or two; `details`, the fine print,
  * opens from an info button beside the title, so it doesn't take up the page.
@@ -51,9 +54,12 @@ export function SettingRow({
   children,
   stacked,
   compact,
+  setting = title,
 }: {
   id?: string;
   title: string;
+  /** What a search calls it (see settingsIndex.ts), when its title says more than that. */
+  setting?: string;
   description?: ReactNode;
   details?: ReactNode;
   children: ReactNode;
@@ -64,7 +70,7 @@ export function SettingRow({
 }) {
   return (
     // The row's own width decides whether the control fits beside the text: a card can be narrow in a wide window.
-    <div className="@container not-first:border-t">
+    <div data-setting={setting} className={cn("@container not-first:border-t", SHOWN_SETTING)}>
       <div
         className={cn(
           "flex gap-6 px-4.5 py-3.5",
