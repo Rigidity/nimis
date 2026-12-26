@@ -11,6 +11,8 @@ import { Groups, JustOpened } from "./parts";
 import { useKept } from "./keep";
 import { SavedQuestion } from "./Questions";
 import { Report } from "./Report";
+import { linkedQuestions } from "./LinkedQuestions";
+import type { DesktopState } from "@shared/desktop";
 import { DashboardButton } from "./DashboardButton";
 import { needsYou, type WaitingItem } from "./model";
 import type { ReadyNote } from "./notes";
@@ -331,4 +333,22 @@ it("starts a group open when it takes in what's being read", () => {
   const groups = (open: string | null, id: string) => html(createElement(Groups<{ id: string }>, { id, groups: [group], open, children: (item) => item.id }));
   expect(groups("report:a", "one")).toContain('aria-expanded="true"');
   expect(groups("report:b", "two")).toContain('aria-expanded="false"');
+});
+
+it("labels linked questions, counts them once and hides stale actions while disconnected", () => {
+  const peer = { name: "Studio", device: "abcdef123", trustId: "trust", online: true,
+    questions: [saved("booking"), choice("email", "soon")].map(item => ({ ...item, receipt: "r" })) } as DesktopState;
+  const render = (online: boolean, failed = false) => {
+    const questions = linkedQuestions([{ ...peer, online }], failed, vi.fn());
+    return { ...questions, text: html(createElement("main", null, questions.cards)) };
+  };
+  const page = render(true);
+  expect(page).toMatchObject({ waiting: 1, decided: 1, needs: 2 });
+  expect(page.text).toContain("Questions from Studio");
+  expect(page.text.match(/Keep booking\?/g)).toHaveLength(1);
+  expect(page.text).toContain("Ask back");
+  expect(page.text).not.toContain("More for this question");
+  expect(render(false)).toMatchObject({ needs: 0, unavailable: expect.stringContaining("offline") });
+  expect(render(true, true).text).not.toContain("Keep booking");
+  expect(toCard(saved("booking", { linkedOrigin: true }), { paired: false, client: "me" }).projectName).toContain("This computer");
 });

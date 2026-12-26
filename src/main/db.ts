@@ -2719,7 +2719,7 @@ export class Store {
     // The memory note, one a former private assistant left, goes with it. Also called inside replaceAssistant's transaction.
     this.db.exec("SAVEPOINT delete_thread");
     try {
-      this.db.prepare("DELETE FROM settings WHERE key IN (?, ?)").run("pairedLead:" + id, privateMemoryKey(id));
+      this.db.prepare("DELETE FROM settings WHERE key IN (?, ?, ?)").run("pairedLead:" + id, "questionSource:" + id, privateMemoryKey(id));
       this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
     } catch (error) {
       this.db.exec("ROLLBACK TO delete_thread");
@@ -3790,7 +3790,7 @@ export class Store {
 
   getSettings(defaults: Settings): Settings {
     const out = { ...defaults } as Record<string, unknown>;
-    for (const r of this.db.prepare("SELECT key, value FROM settings WHERE key NOT GLOB 'privateAssistantMemory:*' AND key NOT GLOB 'pairedLead:*'").all()) {
+    for (const r of this.db.prepare("SELECT key, value FROM settings WHERE key NOT GLOB 'privateAssistantMemory:*' AND key NOT GLOB 'pairedLead:*' AND key NOT GLOB 'questionSource:*'").all()) {
       const row = r as Row;
       if ((row.key as string) in out) out[row.key as string] = JSON.parse(row.value as string);
     }

@@ -68,7 +68,7 @@ To choose for one thread, use **When it has a question** in its menu. Scheduled 
 
 With the last two, agents are still told to wait for your answer on anything destructive, public or hard to reverse, on spending, accounts, credentials, security and privacy, and on anything you told them to ask about. In Plan mode a thread always stops and asks. Permissions and safety checks don't change.
 
-A running thread hears about a change with the next message it gets, unless that's a slash command. A thread led from a linked computer always stops and asks, because dashboard questions don't reach the thread leading it.
+A running thread hears about a change with the next message it gets, unless that's a slash command.
 
 ## The morning recap
 
@@ -76,6 +76,10 @@ If you use [phone notifications](github.md#alerts) with quiet hours, one line ar
 
 ## Linked computers
 
-Agents' questions, notes, results and suggestions stay on the computer their thread runs on. How agents ask is set separately on each computer.
+When you or an agent start work on another [linked computer](linked-devices.md), its question setting applies. Work you start uses **Threads you start**. Work an agent or schedule starts uses **Assistant, agents and schedules**. Threads already set to stop and ask keep that setting.
 
-The dashboard lists only the computer you're using, or the one your phone is paired with. Under the title is how many threads on [linked computers](linked-devices.md) need you, unread ones included. The sidebar lists them.
+On current versions with control access, open dashboard questions and choices made for now appear on both computers and their paired phones. **Questions from** names the computer running the thread. Answer there or on the computer that started it. The computer running the thread accepts the first answer to the current wording. You can also ask back. To hold a question or change an answer, use the computer running the thread. Only an explicit answer counts.
+
+While disconnected, use the dashboard on the computer running the work. The other list refreshes when the connection returns. If sending fails, check there before trying again. Hidden threads stay private. Older links use questions in chat for delegated work. Notes, results and suggestions stay with the thread.
+
+Under the title is how many threads on [linked computers](linked-devices.md) need you, unread ones included. The sidebar lists them.

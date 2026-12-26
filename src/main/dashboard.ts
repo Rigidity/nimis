@@ -1,6 +1,7 @@
 // The dashboard's backend half (see src/shared/dashboard.ts): what the user does there, and getting
 // their answers to the threads that asked. dashboardAgents.ts has the agents' half.
 
+import { questionSource } from "./linkedQuestions";
 import { randomUUID } from "node:crypto";
 import {
   DASHBOARD_LIMITS, holdTarget, isQuestion, QUESTION_MODES,
@@ -33,8 +34,8 @@ export interface DashboardHost {
   now(): number;
   update(id: string, patch: Partial<Thread>): void;
   emit(event: BackendEvent): void;
-  /** Whether a thread on a linked computer leads this one. */
-  ledElsewhere(id: string): boolean;
+  /** Whether the initiating computer can only receive questions in chat. */
+  needsNative(id: string): boolean;
   /** Why the thread can't be sent anything, now or once it's free, or null. */
   unreachable(id: string): string | null;
   /** The message with answers that waits in the thread's queue, untouched, if there is one. */
@@ -97,7 +98,11 @@ export class Dashboard {
   snapshot(): DashboardSnapshot {
     const { dashboard } = this.store;
     this.tidy();
-    return { items: dashboard.open().map(this.shown), closed: dashboard.closed().map(this.shown), holds: dashboard.holds() };
+    const items = dashboard.open().map(this.shown);
+    for (const item of items) {
+      if (isQuestion(item) && item.threadId && this.store.getValue(questionSource(item.threadId))) item.linkedOrigin = true;
+    }
+    return { items, closed: dashboard.closed().map(this.shown), holds: dashboard.holds() };
   }
 
   /** Folds away choices nobody reviewed in time, and forgets old closed items. */
@@ -171,7 +176,7 @@ export class Dashboard {
 
   /** Throws if the thread can't ask that way. */
   checkMode(threadId: string, mode: QuestionMode | null): void {
-    if (mode !== "ask" && this.host.ledElsewhere(threadId)) throw new Error("A thread on a linked computer leads this one, so it always stops and asks. Its questions only get there that way.");
+    if (mode !== "ask" && this.host.needsNative(threadId)) throw new Error("A linked computer leads this thread and can only receive questions in chat. Check its version and control access.");
   }
 
   setMode(threadId: string, mode: QuestionMode | null): void {

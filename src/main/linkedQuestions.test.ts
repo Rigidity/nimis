@@ -1,0 +1,154 @@
+import { randomUUID } from "node:crypto";
+import { expect, it, onTestFinished } from "vitest";
+import type { DesktopAction, DesktopResponse } from "@shared/desktop";
+import { FakeSpeech } from "../sandbox/fakeSpeech";
+import { waitFor } from "../test/helpers";
+import { call, freePort, pair } from "../test/pairedClient";
+import { setup } from "../test/pairedDesktops";
+import { createHandlers } from "./api";
+import { PairedThreads } from "./pairedThreads";
+import { RemoteAccess, type CallTable } from "./remote";
+
+async function work(agent = false) {
+  const { a, b, x, y, sessions } = await setup();
+  await b.backend.updateSettings({ questionModes: { own: agent ? "ask" : "dashboard", agents: agent ? "decide" : "ask" } });
+  const { device, trustId, directory } = x.state();
+  const destination = { device: device!, trustId: trustId! };
+  if (agent) {
+    const lead = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
+    await waitFor(() => sessions.has(lead.id), "lead active");
+    const result = await sessions.get(lead.id)!.nimis.call("create_thread", {
+      device, project: b.project.id, workspace: "local", prompt: "askuser", watch: [],
+    });
+    expect(result.isError, result.content[0].text).toBeFalsy();
+  } else {
+    await x.ui({ op: "thread", ...destination, grant: directory!.grant, request: {
+      kind: "create", operation: randomUUID(), id: b.project.id, text: "askuser", workspace: "local", revision: directory!.defaults.revision,
+    } });
+  }
+  const [thread] = b.backend.listThreads();
+  await waitFor(() => b.statusOf(thread.id) === "idle", "question");
+  const [item] = b.backend.dashboard.snapshot().items;
+  expect(item).toMatchObject({ linkedOrigin: true, threadId: thread.id, state: "open" });
+  expect(thread).toMatchObject({ startedByAgent: agent, questionMode: null });
+  expect(b.backend.questionStep(thread)).toBe(agent ? "decide" : "dashboard");
+  await x.poll();
+  const questions = () => x.state().questions;
+  expect(questions()).toHaveLength(1);
+  const [row] = questions()!;
+  expect(row.body).toEqual(item.body);
+  expect(JSON.stringify(row)).not.toContain(item.id);
+  expect(x.state("agent").questions).toBeUndefined();
+  expect(a.backend.dashboard.snapshot().items).toEqual([]);
+  const answer = { op: "answerLinked", ...destination, answer: {
+    receipt: row.receipt, response: { choice: row.body.options[0].label, note: "From the linked dashboard" },
+  } } satisfies DesktopAction;
+  const answers = () => b.store.dashboard.answers(item.id);
+  const delivered = () => b.backend.getEvents(thread.id).filter(({ event }) => event.kind === "user" && event.dashboardAnswers?.length);
+  return { a, b, x, y, item, row, answer, thread, questions, answers, delivered };
+}
+
+it("takes the first answer on the owner and closes both dashboards, even if the response is lost", async () => {
+  const { x, b, item, answer, answers, delivered, questions } = await work(true);
+  const wire = x.transport;
+  x.transport = async (...args) => {
+    const result = await wire(...args);
+    if (args[1] === "human") throw new Error("lost response");
+    return result;
+  };
+  await expect(x.ui(answer)).rejects.toThrow();
+  expect(answers()).toHaveLength(1);
+  x.transport = wire;
+  await expect(x.ui(answer)).rejects.toThrow(/changed|answered/);
+  expect(b.backend.dashboard.answer({ id: item.id, revision: 1, choice: null, note: "Too late" }).status).toBe("answered");
+  await waitFor(() => delivered().length === 1, "one answer");
+  await x.poll();
+  expect(questions()).toEqual([]);
+  expect(answers()).toHaveLength(1);
+  expect(delivered()).toHaveLength(1);
+  expect(b.backend.dashboard.snapshot().items).toHaveLength(0);
+});
+
+it("serializes concurrent desktop answers without overwriting the winner", async () => {
+  const { x, b, item, answer, answers, delivered, questions } = await work();
+  const remote = x.ui(answer);
+  const local = b.backend.dashboard.answer({ id: item.id, revision: 1, choice: null, note: "Local" });
+  const accepted = await remote.then(() => true, () => false);
+  expect(accepted).toBe(local.status !== "done");
+  await waitFor(() => delivered().length === 1, "delivery");
+  expect(answers()).toHaveLength(1);
+  await x.poll();
+  expect(questions()).toEqual([]);
+});
+
+it("only accepts a currently visible question on the same controlling grant and revision", async () => {
+  const { a, b, x, y, thread, item, answer, questions, answers } = await work();
+  await expect(x.ui({ ...answer, answer: { ...answer.answer, response: { choice: null, note: " " } } })).rejects.toThrow();
+  await expect(x.ui({ ...answer, trustId: "other" })).rejects.toThrow();
+  b.backend.setHideFromComputers(thread.id, true);
+  await expect(x.ui(answer)).rejects.toThrow(/changed/);
+  await x.poll();
+  expect(questions()).toEqual([]);
+  b.backend.setHideFromComputers(thread.id, false);
+  await x.poll();
+  const peer = y["peers"].get(x.state().id)!;
+  peer.host = new PairedThreads(b.backend, b.store, false);
+  await expect(x.ui(answer)).rejects.toThrow(/Control/);
+  peer.host = new PairedThreads(b.backend, b.store, true);
+  await expect(x.ui(answer)).rejects.toThrow(/changed/);
+  await x.poll();
+  const current = { ...answer, answer: { ...answer.answer, receipt: questions()![0].receipt } };
+  b.store.dashboard.reword(item.id, { ...questions()![0].body, question: "Keep it forever?" }, Date.now(), null);
+  await expect(x.ui(current)).rejects.toThrow(/changed/);
+  await x.poll();
+  expect(questions()![0].revision).toBe(2);
+  expect(answers()).toEqual([]);
+  expect(a.store.dashboard.any()).toBe(false);
+});
+
+it("hides offline rows, restores them on reconnect, and falls back for older callers without changing stored choices", async () => {
+  const { x, y, b, thread, answer, questions, answers } = await work(true);
+  const wire = x.transport;
+  x.transport = async () => { throw new Error("offline"); };
+  await x.poll();
+  expect(questions()).toBeUndefined();
+  await expect(x.ui(answer)).rejects.toThrow();
+  x.transport = wire;
+  await x.poll();
+  expect(questions()).toHaveLength(1);
+  const peer = y["peers"].get(x.state().id)!;
+  peer.acceptsQuestions = false;
+  expect(b.backend.questionStep(thread)).toBe("ask");
+  expect(() => b.backend.dashboard.setMode(thread.id, "dashboard")).toThrow(/linked computer/);
+  await expect(x.ui(answer)).rejects.toThrow(/Control/);
+  b.backend.dashboard.setMode(thread.id, "ask");
+  await x.poll();
+  expect(b.backend.questionStep(b.thread(thread.id)!)).toBe("ask");
+  b.backend.dashboard.setMode(thread.id, null);
+  expect(b.backend.questionStep(b.thread(thread.id)!)).toBe("decide");
+  expect(answers()).toEqual([]);
+});
+
+it("lets an authenticated phone answer through the initiating computer without sharing the directory", async () => {
+  const { a: { backend, store }, x, answer, answers, delivered } = await work();
+  const handlers = createHandlers(backend, {
+    pickDirectory: async () => null, openPath: async () => {}, launch: async () => {}, speech: new FakeSpeech(() => {}),
+  });
+  const remote = new RemoteAccess({
+    store, serveApp: (_req, res) => res.end(), onChange: () => {}, proposal: id => backend.remoteProposal(id), approvalThread: id => backend.approvalThread(id),
+  });
+  onTestFinished(() => remote.stop());
+  await remote.start(handlers as unknown as CallTable);
+  const port = await freePort();
+  await remote.update({ enabled: true, port });
+  const phone = { base: `http://127.0.0.1:${port}` };
+  const cookie = (await pair(phone, remote.startPairing().pairing!.code)).headers.get("set-cookie")!.split(";")[0];
+  const response: DesktopResponse = await (await call(phone, "desktop", [{ op: "state" }], cookie)).json();
+  expect(response.state!.peers![0].directory).toBeUndefined();
+  expect(response.state!.peers![0].questions).toEqual(x.state().questions);
+  expect((await call(phone, "desktop", [answer])).ok).toBe(false);
+  expect((await call(phone, "desktop", [answer], cookie)).ok).toBe(true);
+  await waitFor(() => delivered().length === 1, "phone answer");
+  expect(answers()).toMatchObject([{ note: "From the linked dashboard" }]);
+  expect(x.state().questions).toEqual([]);
+});

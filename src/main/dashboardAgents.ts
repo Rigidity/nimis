@@ -5,7 +5,7 @@
 
 import { z } from "zod";
 import {
-  DASHBOARD_LIMITS as MAX, isQuestion, questionMode,
+  DASHBOARD_LIMITS as MAX, isQuestion,
   type DashboardItem, type QuestionBody, type QuestionItem,
 } from "@shared/dashboard";
 import { hasCredential } from "@shared/credentialMarkers";
@@ -145,7 +145,7 @@ export class DashboardAgents {
     const caller = this.backend.activeCaller(self, adds);
     const before = args.itemId === undefined ? null : this.own(self, args.itemId);
     if (args.reply && !before) throw new Error("reply goes with the itemId of the question it's about.");
-    const mode = questionMode(caller, this.backend.getSettings());
+    const mode = caller.permissionMode === "plan" ? "ask" : this.backend.questionStep(caller);
     const asked = !!args.userRequested;
     // @prompt Question setting refusals
     if (mode === "ask" && !asked && !before) {
@@ -181,7 +181,7 @@ export class DashboardAgents {
     } catch {
       return block; // Plan mode or late output from a session winding down.
     }
-    if (caller.provider !== "codex" || this.store.isLocalOnly(self) || questionMode(caller, this.backend.getSettings()) === "ask") return block;
+    if (caller.provider !== "codex" || caller.permissionMode === "plan" || this.store.isLocalOnly(self) || this.backend.questionStep(caller) === "ask") return block;
     const questions = block.optionalQuestions;
     const pr = this.onlyPr(caller);
     const echo = !block.text.trim() || block.text.trim() === questionList(questions);

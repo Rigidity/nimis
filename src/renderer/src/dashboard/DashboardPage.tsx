@@ -21,6 +21,7 @@ import { useDashboardLive } from "./useDashboardLive";
 import { Waiting } from "./Waiting";
 
 export interface DashboardProps {
+  questions?: ReturnType<typeof import("./LinkedQuestions").linkedQuestions>;
   /** In the sidebar's order, the assistants' homes and "no project" included. */
   projects: readonly Project[];
   threads: readonly Thread[];
@@ -46,7 +47,7 @@ export interface DashboardProps {
  * The page to come back to: what waits for the user, what's ready to look at and, folded, the rest.
  * Each part is its own component, and shows nothing while it's empty.
  */
-export function DashboardPage({ projects, threads, waiting, saved, tasks, settings, loadRemoteImages, loaded, failure, linked, visit, onOpen }: DashboardProps) {
+export function DashboardPage({ questions, projects, threads, waiting, saved, tasks, settings, loadRemoteImages, loaded, failure, linked, visit, onOpen }: DashboardProps) {
   const { live, failed, retry } = useDashboardLive(useMemo(() => liveKey(threads), [threads]), loaded);
   const [reading, setReading] = useState<string | null>(null);
   const { cards, snapshot } = saved;
@@ -77,7 +78,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
     if (visit) page.current?.querySelector("h1")?.focus({ preventScroll: true });
   }, [visit]);
 
-  const counts = { waiting: model.waiting.length + (cards?.waiting.length ?? 0), decided: cards?.decided.length ?? 0, ready: model.ready.length + shared.length };
+  const counts = { waiting: model.waiting.length + (cards?.waiting.length ?? 0) + (questions?.waiting ?? 0), decided: (cards?.decided.length ?? 0) + (questions?.decided ?? 0), ready: model.ready.length + shared.length };
   const nothing = !counts.waiting && !counts.decided && !counts.ready;
   const folds = cards ? foldedCards(cards, live?.since ?? null) : [];
   const unknown = failed !== null || saved.failed !== null;
@@ -87,6 +88,9 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
         <header>
           <h1 tabIndex={-1} className="text-xl font-semibold tracking-tight">Dashboard</h1>
           <p role="status" className="mt-1 text-muted-foreground">{!loaded && failure ? "" : !ready ? "Loading…" : !(unknown && nothing) && summary(counts, linked)}</p>
+          {questions?.unavailable && <p role="status" className="mt-1 text-sm text-muted-foreground wrap-anywhere">
+            Can’t check questions on {questions.unavailable}.
+          </p>}
         </header>
         {!loaded && failure}
         {ready && (
@@ -95,6 +99,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
             {saved.failed && <LoadFailure text={`Couldn't load agents' latest questions, notes, results and suggestions.${snapshot ? "" : " Pull requests marked ready are in In progress."} ${saved.failed}`} retry={saved.retry} />}
             {nothing && !unknown && <Nothing working={model.progress.filter((p) => p.working).length} linked={linked} />}
             <Waiting items={model.waiting} asked={asked} actions={actions} nameOf={nameOf} onOpen={onOpen} />
+            {questions?.cards}
             {cards && <DecidedForNow items={cards.decided} nameOf={nameOf} actions={actions} />}
             <Ready items={model.ready} outcomes={shared} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
             <Suggestions items={suggested} nameOf={nameOf} onOpen={onOpen} />

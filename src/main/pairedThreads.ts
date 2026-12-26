@@ -104,7 +104,7 @@ export class PairedThreads {
     return thread && this.b.desktopView.thread(thread);
   }
 
-  async handle(input: unknown, recheck: () => void): Promise<DesktopResponse> {
+  async handle(input: unknown, recheck: () => void, questionTrust?: string): Promise<DesktopResponse> {
     const a: DesktopRequest = request.parse(input);
     const b = this.b;
     const id = a.id;
@@ -121,7 +121,7 @@ export class PairedThreads {
       check();
       checkCommand(a.text, providerOfModel(b.newThreadDefaults(id).defaultModel), false, false);
       if (id === NO_PROJECT && a.workspace !== "local") throw new Error("Choose a project for a worktree.");
-      const thread = await b.createThread({ projectId: id, prompt: a.text, workspace: a.workspace, hideFromComputers: false, fromUser: true }, undefined, [], check);
+      const thread = await b.createThread({ projectId: id, prompt: a.text, workspace: a.workspace, hideFromComputers: false, fromUser: true }, undefined, [], check, undefined, { questionTrust });
       return { created: thread.id };
     }
     const thread = this.shared(id);

@@ -90,9 +90,10 @@ function useLeavesFocus<T extends HTMLElement>(itemId: string, sent?: RefObject<
  * it. `onDone` is for answering one that's no longer open, once that's sent or cancelled. `onClose` folds
  * the card back into its line. It fills its parent, which draws the box around it.
  */
-export function QuestionCard({ item, actions, onDone, onClose }: {
+export function QuestionCard({ item, actions, onDone, onClose, store = drafts }: {
   item: CardItem;
-  actions: CardActions;
+  store?: typeof drafts;
+  actions: Pick<CardActions, "answer" | "askBack" | "openThread"> & Partial<Pick<CardActions, "hold">>;
   onDone?: () => void;
   onClose?: () => void;
 }) {
@@ -102,7 +103,7 @@ export function QuestionCard({ item, actions, onDone, onClose }: {
   const form = useLeavesFocus<HTMLFormElement>(item.id, submitted);
   const heading = useRef<HTMLHeadingElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
-  const [raw] = useDraft(itemDraftKey(item.id));
+  const [raw] = useDraft(itemDraftKey(item.id), store);
   // What was sent before. A question back isn't an answer to start from.
   const sent = "answer" in item.state ? item.state.answer : undefined;
   const earlier = sent?.kind === "ask-back" ? undefined : sent;
@@ -126,7 +127,7 @@ export function QuestionCard({ item, actions, onDone, onClose }: {
     focusLeft = null;
   }, []);
 
-  const change = (next: Partial<typeof draft>) => saveCardDraft(item, { ...draft, ...next }, earlier);
+  const change = (next: Partial<typeof draft>) => saveCardDraft(item, { ...draft, ...next }, earlier, store);
   /** Writing goes on through a change of wording. Only this, or picking one of the new choices, takes it as read. */
   const accept = (next: Partial<typeof draft> = {}) => {
     versionsRead.set(item.id, item.revision);
@@ -148,7 +149,7 @@ export function QuestionCard({ item, actions, onDone, onClose }: {
     if (done) finish();
   };
   const finish = () => {
-    drafts.set(itemDraftKey(item.id), "");
+    store.set(itemDraftKey(item.id), "");
     versionsRead.delete(item.id);
     onDone?.();
   };
@@ -169,7 +170,7 @@ export function QuestionCard({ item, actions, onDone, onClose }: {
             {earlier ? "Changing your answer" : decided ? "Decided for now" : "Waiting for you"}
           </Badge>
           <span className="flex min-w-0 gap-1"><span className="truncate">{[item.projectName, item.threadTitle].filter(Boolean).join(" · ")}</span><span className="shrink-0">· {timeAgo(item.createdAt)}</span></span>
-          {!onDone && (
+          {!onDone && actions.hold && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button type="button" variant="ghost" size="icon-xs" className="ml-auto text-muted-foreground pointer-coarse:size-9" aria-label="More for this question">
@@ -177,7 +178,7 @@ export function QuestionCard({ item, actions, onDone, onClose }: {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem disabled={sending} onSelect={() => void run(() => actions.hold(item, true))}>
+                <DropdownMenuItem disabled={sending} onSelect={() => void run(() => actions.hold!(item, true))}>
                   <Pause /> Put on hold
                 </DropdownMenuItem>
               </DropdownMenuContent>
@@ -201,6 +202,7 @@ export function QuestionCard({ item, actions, onDone, onClose }: {
           </div>
         )}
       </div>
+      {!item.reply && body.reply && <p className="text-sm whitespace-pre-wrap">Reply from the agent: {body.reply}</p>}
       {item.reply && (
         <dl className="flex flex-col gap-0.5 rounded-md border px-3 py-2 text-[13px]">
           <dt className="text-muted-foreground">You asked: {item.reply.asked}</dt>
@@ -304,7 +306,7 @@ function Options({ item: { body }, earlier, picked, questionId, disabled, onPick
   ) : <RadioGroup {...box} disabled={disabled} value={picked[0] ?? ""} onValueChange={(label) => onPick([label])}>{rows}</RadioGroup>;
 }
 
-function OpenThread({ item, actions }: { item: CardItem; actions: CardActions }) {
+function OpenThread({ item, actions }: { item: CardItem; actions: Pick<CardActions, "openThread"> }) {
   const { openThread } = actions;
   if (!item.threadId || !openThread) return null;
   return <Button type="button" variant="ghost" className="ml-auto px-2 text-muted-foreground pointer-coarse:h-11 max-md:order-last max-md:ml-0" onClick={() => openThread(item.threadId!)}>Open thread</Button>;

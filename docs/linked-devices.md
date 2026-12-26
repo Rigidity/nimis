@@ -51,6 +51,8 @@ It doesn't stop work already running there, delete anything it copied, or change
 
 ## Using threads on another computer
 
+For work started on one computer from another, [dashboard questions](dashboard.md#linked-computers) can be answered on either computer or its paired phone when both are up to date and share control.
+
 Click a linked computer's thread to open it. You can read its whole history, send messages, answer its requests and see its changes.
 
 - **Start one** with the **+** beside a project in that computer's section, or choose the computer under **Run on**. Check **Run on** first: the new-thread page can open on the computer you last used for that repository. The thread uses the project's defaults on that computer, or else that computer's own.

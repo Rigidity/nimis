@@ -19,7 +19,13 @@ export interface DesktopJob {
   pending?: string;
   error?: string;
 }
+/** A live question from the owning computer. Both identifiers are scoped to this grant. */
+export type LinkedQuestion = Pick<import("./dashboard").QuestionItem,
+  "id" | "revision" | "body" | "threadTitle" | "projectName" | "createdAt" | "stage" | "outdated" | "pr"> & { receipt: string };
+
 export interface DesktopState {
+  /** Human dashboard only, including a paired phone without access to the full directory. */
+  questions?: LinkedQuestion[];
   /** Per-device views. The top-level peer fields support the original two-Mac API. */
   peers?: DesktopState[];
   name?: string;
@@ -99,6 +105,9 @@ export type DesktopAction =
   /** `have` lists the directoryKeys of the directories the asker holds, which come back without the directory. */
   | { op: "state"; have?: string[] }
   | { op: "view"; device: string; trustId: string }
+  | { op: "answerLinked"; device: string; trustId: string; answer: {
+      receipt: string; response: { choice: string | null; note: string } | { askBack: string };
+    } }
   | { op: "endRolling"; id: string }
   | { op: "lan"; enabled: boolean; discovery: boolean; manual?: string }
   | { op: "invite"; local: string; remote: string; address?: string }
@@ -133,6 +142,7 @@ export type SidebarAction =
   | { action: "unsnooze" | "settle" | "unsettle" | "regenerate" };
 
 export interface DesktopDirectory extends Omit<DesktopView, "work"> {
+  questions?: LinkedQuestion[];
   /** Older hosts omit sidebar. View-only hosts omit mutation revisions. */
   sidebar?: {
     revisions?: Record<string, string>;
