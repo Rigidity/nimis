@@ -868,7 +868,7 @@ export class Backend {
     const id = t.id;
     if (this.quitting || this.deleting.has(id) || this.resumes.has(id) || this.handoffs.has(id)
       || this.pendingStops.has(id) || this.forcing.has(id) || isSettingUp(t.status)) return null;
-    return isBusy(t.status) || (!queue.paused && queue.items.length > 0) ? "queue" : "send";
+    return isBusy(t.status) || this.checkingSessions.has(id) || (!queue.paused && queue.items.length > 0) ? "queue" : "send";
   }
 
   desktopTasks(id: string) {
@@ -899,7 +899,7 @@ export class Backend {
     const queue = this.getQueue(id);
     if (!this.activeWatcher(t) || t.snoozedUntil != null || queue.paused || queue.items.length || this.forcing.has(id)
       || this.store.stoppedSinceMessage(id) || this.lastTurnStopped.has(id) || this.hasPendingApproval(id) || this.handoffs.has(id)
-      || this.resumes.has(id) || this.pendingStops.has(id) || isSettingUp(t.status) || t.status === "error") {
+      || this.resumes.has(id) || this.checkingSessions.has(id) || this.pendingStops.has(id) || isSettingUp(t.status) || t.status === "error") {
       throw new Error("Worker unavailable for steering.");
     }
     const steer = this.canSteerTurn(t);
@@ -1356,7 +1356,7 @@ export class Backend {
     // Before anything is resumed (see recoverWork): two sessions must never work in one thread at once.
     this.leftovers = this.processes.sweep().catch((err) => {
       console.warn(`[nimis] Couldn't stop the sessions an earlier Nimis left running: ${errorMessage(err)}`);
-      return { crashed: false, stopped: new Set<string>(), uncleared: new Set<string>() };
+      return { crashed: false, stopped: new Set<string>(), uncleared: new Set(this.checkingSessions) };
     });
     if (options.dataDir) void removeIncognitoLeftovers(options.dataDir, this.processes).catch((err) => {
       console.warn(`[nimis] Couldn't delete the temporary files an Incognito conversation left: ${errorMessage(err)}`);
@@ -5504,14 +5504,19 @@ export class Backend {
     const thread = this.mustThread(threadId);
     // Only composer input may wait for a worktree. Steers and automated sends still require it.
     const queueForSetup = thread.workspace === "worktree" && isSettingUp(thread.status) && how.fromUser && !how.steer;
-    this.checkCanSend(thread, queueForSetup);
+    // Even a thread with no turn to resume can have a surviving process. Keep the input
+    // in the startup queue until recovery decides, before recording a turn or making a runner.
+    const checking = this.checkingSessions.has(threadId);
+    if (checking && this.queuePaused.get(threadId) !== QUEUE_PAUSED.uncleared) this.checkCanQueue(thread, queueForSetup);
+    else this.checkCanSend(thread, queueForSetup);
+    const queueForSweep = checking && !this.resumes.has(threadId);
     const { text: trimmed, plainNames } = trimMessage({ text, plainNames: how.plainNames });
     if (!trimmed && !uploads?.length) return null;
     if (isCompactCommand(trimmed) && !capabilities(thread.provider).compact) throw new Error(`${providerLabel(thread.provider)} threads can't be compacted.`);
     // send_message takes the override; the paired lead's steering doesn't (see steerDesktopWorker).
     this.checkUsageStop(thread.provider, fromThread, how.delegated && fromThread !== "peer" ? "overrideUsageStop without delivery or pr" : undefined);
     const attachments = saveAttachments(this.images, threadId, uploads);
-    if (how.fromUser) this.resumeAtOnce(threadId);
+    if (how.fromUser && !queueForSweep) this.resumeAtOnce(threadId);
     // A note from Nimis itself isn't new input on the thread's PR work.
     if (!how.watch && !how.direct && !how.note) this.prInput(threadId, trimmed, { direct: how.fromUser });
     // Writing to a settled thread means you're back on it, and to one about to settle, that it isn't
@@ -5525,11 +5530,11 @@ export class Backend {
     }
     // Whatever it is waits for the user, who may not have seen yet that the files are from two turns.
     const stuck = this.rollbacks.stuck(threadId);
-    if (how.steer && !stuck) return this.sendNow(threadId, trimmed, attachments, { ...how, plainNames, delegatedBy });
+    if (how.steer && !stuck && !queueForSweep) return this.sendNow(threadId, trimmed, attachments, { ...how, plainNames, delegatedBy });
     const hasQueued = this.store.listQueue(threadId).length > 0;
     const waiting = hasQueued && !this.queuePaused.has(threadId);
     // During the assistant's switch to a new session, messages wait for the new one (see startNewSession).
-    if (how.enqueue || stuck || queueForSetup || waiting || (how.watch && this.awaitingPrReport(threadId)) || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))
+    if (how.enqueue || stuck || queueForSetup || queueForSweep || waiting || (how.watch && this.awaitingPrReport(threadId)) || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))
       || (how.watch && this.holdingForHandoff(threadId))) {
       // News held for a handoff (see holdingForHandoff) waited on purpose, so anything else goes ahead of
       // it so that a withdrawal reaches the session before a turn on that news.
@@ -5538,6 +5543,7 @@ export class Backend {
       const origin = { ...(plainNames && { plainNames }), ...(how.targetPr && { targetPr: how.targetPr }), ...(how.enqueue && thread.snoozedUntil !== null && { waitForWake: true }), ...(how.scheduled && { scheduled: how.scheduled }), ...(how.note && { fromNimis: true as const }),
         ...(this.updatesOnly(threadId, how) && { fromUpdates: true as const }) };
       this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now(), ...(how.fromUser && { fromUser: true }), ...(Object.keys(origin).length && { origin }) });
+      if (queueForSweep && how.fromUser) this.resumeAtOnce(threadId);
       if (how.enqueue && !this.queuePaused.has(threadId) &&
           ((!this.inTurn(threadId) && this.lastTurnStopped.has(threadId)) || this.store.stoppedSinceMessage(threadId)))
         this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
@@ -5635,7 +5641,12 @@ export class Backend {
   /** Throws if a message can't be sent to the thread now. */
   private checkCanSend(thread: Thread, queueForSetup = false): void {
     this.checkCanQueue(thread, queueForSetup);
-    if (this.queuePaused.get(thread.id) === QUEUE_PAUSED.uncleared) throw new Error(QUEUE_PAUSED.uncleared);
+    this.checkSessionReady(thread.id);
+  }
+
+  private checkSessionReady(id: string): void {
+    if (this.queuePaused.get(id) === QUEUE_PAUSED.uncleared) throw new Error(QUEUE_PAUSED.uncleared);
+    if (this.checkingSessions.has(id)) throw new Error("Nimis is checking the earlier session. Wait for startup to finish.");
   }
 
   /** Watch news can wait and Resume can release it even when starting a new session is unsafe. */
@@ -5836,7 +5847,7 @@ export class Backend {
     if (local && delivery === "idleOnly") this.checkIdleSender(self, threadId);
     if (!this.activeWatcher(target)) throw new Error("Not sent. The worker is about to settle.");
     const held = target.snoozedUntil !== null ? "The worker is snoozed." : this.forcing.has(threadId) ? "The worker is switching to a queued message."
-      : this.handoffs.has(threadId) ? "The worker is switching sessions." : this.interrupted.has(threadId) ? "The worker is stopping." : this.resumes.has(threadId) ? "The worker is resuming after a restart."
+      : this.handoffs.has(threadId) ? "The worker is switching sessions." : this.interrupted.has(threadId) ? "The worker is stopping." : this.resumes.has(threadId) || this.checkingSessions.has(threadId) ? "The worker is resuming after a restart."
       : target.status === "idle" && (this.lastTurnStopped.has(threadId) || this.store.stoppedSinceMessage(threadId)) ? "The worker's last turn was stopped."
       // A steer into running work waits behind a paused queue without being asked to.
       : this.queuePaused.has(threadId) && (userRequested || delivery === "idleOnly" || !isBusy(target.status)) ? "The worker's queue is paused." : null;
@@ -6657,6 +6668,8 @@ export class Backend {
       // An earlier nimis's session for the thread may still be running until the startup sweep has stopped it.
       const create = () => {
         try {
+          // A settled sweep promise alone is no guarantee the old session stopped.
+          this.checkSessionReady(threadId);
           return this.createRunner(thread, hooks);
         } catch (err) {
           void this.checkSwitch(threadId);
