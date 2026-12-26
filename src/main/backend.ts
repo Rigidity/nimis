@@ -1480,7 +1480,7 @@ export class Backend {
       const waitedOnTasks = lost[t.id]?.turnEnded === true && t.status === "running";
       const midTurn = isBusy(t.status) && !waitedOnTasks;
       if (t.settledAt === null && (midTurn || tasks.length) && onlyGithubUpdates(store.listEvents(t.id), midTurn, tasks)) {
-        this.cutOff(t.id, `${midTurn ? QUIT_MID_TURN : QUIT_WITH_TASKS} It was on an update from GitHub, which Nimis no longer sends, so it wasn't resumed. Send a message to carry on.`);
+        this.cutOff(t.id, `${midTurn ? QUIT_MID_TURN : QUIT_WITH_TASKS} It was on an update from GitHub, which Nimis no longer sends, so it wasn't resumed. Send a message to carry on.`, [], true);
         continue;
       }
       if (midTurn) {
@@ -1543,7 +1543,8 @@ export class Backend {
     const stopped = (id: string) => this.interrupted.has(id) || this.pendingStops.has(id) ||
       this.store.stoppedSinceMessage(id) || (this.lastTurnStopped.has(id) && !this.inTurn(id));
     // Stopping a pending resume leaves an error rather than an interrupted event across launches.
-    const finished = (t: Thread) => (t.assistant && !this.store.lastInputSequence(t.id)) || this.store.lastTurnSucceeded(t.id);
+    const finished = (t: Thread) => (t.assistant && !this.store.lastInputSequence(t.id)) || this.store.lastTurnSucceeded(t.id)
+      || this.store.lastTurnGone(t.id);
     const available = (t: Thread) => this.activeWatcher(t) && this.getSettings().providers.includes(t.provider);
     this.scheduler = new Scheduler(
       store,
@@ -1664,11 +1665,12 @@ export class Backend {
    * Marks where a turn cut off by a quit ended and leaves the thread idle. The error keeps the
    * timeline from treating the turn's unfinished tool calls as live during the next turn.
    */
-  private cutOff(threadId: string, text: string, keep: string[] = []): void {
-    this.endTurnWithError(threadId, this.conflictCutOff(threadId, text), keep, true);
+  private cutOff(threadId: string, text: string, keep: string[] = [], gone = false): void {
+    this.endTurnWithError(threadId, this.conflictCutOff(threadId, text), keep, true, gone);
     // A turn a quit cut off, and that wasn't resumed, never finished: like a stopped one, it needs a
-    // look before the thread settles on its own (see Settling.autoSettle).
-    this.lastTurnStopped.add(threadId);
+    // look before the thread settles on its own (see Settling.autoSettle). Not one on something Nimis no
+    // longer does: the thread's other work, such as its follow-ups, goes on.
+    if (!gone) this.lastTurnStopped.add(threadId);
     // A thread already in error (a delete that went partway, say) says so rather than looking ready.
     const before = this.store.getThread(threadId);
     if (before?.status !== "error") {
@@ -1696,12 +1698,12 @@ export class Backend {
    * are unanswered, except `keep`, which are being sent again) are closed, so no later restart
    * resumes them.
    */
-  private endTurnWithError(threadId: string, text: string, keep: string[] = [], cutOff = false): void {
+  private endTurnWithError(threadId: string, text: string, keep: string[] = [], cutOff = false, gone = false): void {
     this.conflicts.finishConflict(threadId, false);
     // Like a failed turn's, a cut-off turn's passing remarks aren't where the thread got to.
     this.dropTurnHeadline(threadId);
     const closes = (unansweredMessages(this.store.listEvents(threadId)) ?? []).map((m) => m.uuid).filter((uuid) => !keep.includes(uuid));
-    const stored = this.appendEvent(threadId, { kind: "error", text, ...(closes.length ? { closes } : {}), ...(cutOff && { cutOff }) });
+    const stored = this.appendEvent(threadId, { kind: "error", text, ...(closes.length ? { closes } : {}), ...(cutOff && { cutOff }), ...(gone && { gone }) });
     if (stored) this.turns.end(threadId, stored.seq, this.hasActiveTasks(threadId));
     this.dashboard.unread(closes);
   }

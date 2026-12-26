@@ -3204,6 +3204,13 @@ export class Store {
     return this.lastSuccessfulEnd(threadId) !== undefined;
   }
 
+  /** Whether the thread's last work was cut off for good, being something Nimis no longer does. */
+  lastTurnGone(threadId: string): boolean {
+    const row = this.db.prepare(`SELECT json_extract(json, '$.gone') AS gone FROM events WHERE thread_id = ? AND json_extract(json, '$.agent') IS NULL
+      AND json_extract(json, '$.kind') IN ('user', 'error', 'interrupted', 'turn-end')${this.notUndone(threadId)} ORDER BY seq DESC LIMIT 1`).get(threadId);
+    return row?.gone === 1;
+  }
+
   // listMessageEvents skips tools and their results. Text before more work
   // (or accompanying a tool call) is progress, not a final answer.
   finalReply(id: string, end: number | undefined, last = this.listMessageEvents(id, 1)[0]) {

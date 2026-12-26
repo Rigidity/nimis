@@ -88,6 +88,23 @@ describe("schedules", () => {
     again.backend.shutdown();
   });
 
+  it.each([0, 1])("goes on with an assistant's follow-ups after a turn on an update from GitHub was cut off, %i restarts later", async (later) => {
+    const t = await owned();
+    const s = t.backend.createSchedule({ ...t.task, when: { kind: "cron", cron: "@hourly" } });
+    t.backend.shutdown();
+    t.store.appendEvent(t.owner.id, { kind: "user", text: "CI failed", uuid: "news", fromUpdates: true } as never);
+    t.store.updateThread(t.owner.id, { status: "running" });
+    const restart = () => makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: t.now } });
+    if (later) await (await restart()).backend.shutdown();
+    t.advance(HOUR);
+    const next = await restart();
+    await next.backend.runDueSchedules();
+    expect(next.store.getSchedule(s.id)).toMatchObject({ paused: false, lastError: null, lastThreadId: t.owner.id });
+    await waitFor(() => next.statusOf(t.owner.id) === "idle", "the follow-up");
+    expect(next.backend.getEvents(t.owner.id).filter(({ event }) => event.kind === "user")).toHaveLength(2);
+    next.backend.shutdown();
+  });
+
   it("keeps an explicit provider for a custom model and hides in-flight recovery claims", async () => {
     const t = await roleSchedule();
     t.store.updateThread(t.owner.id, { model: "custom-model" });
