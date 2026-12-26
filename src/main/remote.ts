@@ -1000,14 +1000,15 @@ export class RemoteAccess {
       if (!pcm.length) return sendJson(res, 200, { ready: true });
       if (pcm.length < 6400 || pcm.length % 2) return fail(400, "Invalid audio.");
       timer = setTimeout(expire, 30_000);
-      const text = heardText(await transcribe(pcm.toString("base64")) as string);
+      const transcript = await transcribe(pcm.toString("base64")) as string;
       const current = valid();
       if (!current) return fail(401, "Connection turned off.");
       if (!voiceEnabled()) return fail(503, "Enable Voice input in Nimis.");
       const target = this.options.store.getAssistantThread();
       if (target?.id !== assistant.id || target.assistantDisabled) return fail(503, "Check default assistant.");
       this.used(HUB_KEY, current);
-      if (/\bstop[\W_]*listen(?:ing|in)?\b/i.test(text)) return sendJson(res, 200, { stop: true });
+      if (/\bstop[\W_]*listen(?:ing|in)?\b/i.test(transcript)) return sendJson(res, 200, { stop: true });
+      const text = heardText(transcript);
       if (stopOnly || !text) return sendJson(res, 200, { ignored: true });
       if (text.length > 2000) return fail(413, "Try a shorter question.");
       clearTimeout(timer);

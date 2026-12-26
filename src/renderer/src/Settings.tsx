@@ -706,9 +706,9 @@ export function SettingsView({
                 <Checkbox id="hide-from-computers" checked={draft.hideFromComputers} onCheckedChange={(v) => set("hideFromComputers", v === true)} />
               </SettingRow>
             </Card>
+            <Heading>Ask the assistant</Heading>
             {threads.some(t => t.assistant) && (
               <>
-                <Heading>Ask the assistant</Heading>
                 <VoiceShortcutCard recipient={assistantRecipient} />
                 <GlassesCard recipient={assistantRecipient}>
                   <SettingRow
