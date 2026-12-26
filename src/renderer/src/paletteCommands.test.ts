@@ -162,6 +162,10 @@ describe("the thread on screen's commands", () => {
     const queue = { threadId: "a", items: [], paused: null };
     expect(queueLabel("running", queue)).toBe("Pause queue");
     expect(queueLabel("idle", queue)).toBeUndefined();
+    // A search must not put the one that stops the turn first.
+    for (const search of ["queue", "pause", "pause queue"]) {
+      expect(ids(input({ search, currentThread: thread("a", { status: "running" }), view: { ...view("a"), queue } }), "This thread")[0], search).toBe("queue");
+    }
     expect(queueLabel("idle", { ...queue, paused: USER_PAUSE })).toBe("Resume queue");
 
     const snoozed = ids(input({ currentThread: thread("a", { snoozedUntil: 1 }) }), "This thread");

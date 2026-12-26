@@ -267,7 +267,7 @@ it("distinguishes simultaneous resumed Codex reviewer decisions on a paired desk
 
 import { sharedProject, RunOn, PeerQueue, PeerNotice } from "./PairedConversation";
 import type { DesktopState } from "@shared/desktop";
-import type { Project } from "@shared/types";
+import { type Project, USER_PAUSE } from "@shared/types";
 
 it("joins only unique GitHub identities and makes remote-only projects, attention and targets visible", () => {
   const local = { id: "local", name: "demo", githubRepo: "org/demo" } as Project;
@@ -311,6 +311,10 @@ it("shows pending and paused work even when the host grants view only", () => {
   const running = (pause?: () => void) => renderToStaticMarkup(createElement(PeerQueue, { queue: { ...queue, paused: null }, machine: "Studio", pause }));
   expect(running()).not.toContain("<button");
   expect(running(() => {})).toContain("Pause queue");
+  // The user's own pause isn't a warning.
+  const own = renderToStaticMarkup(createElement(PeerQueue, { queue: { ...queue, items: [], paused: USER_PAUSE }, machine: "Studio", resume: () => {} }));
+  expect(own).toMatch(/You paused the queue.*Resume queue/);
+  expect(own).not.toContain("text-warning");
 });
 
 it("explains offline retry without offering an ineffective refresh action", () => {

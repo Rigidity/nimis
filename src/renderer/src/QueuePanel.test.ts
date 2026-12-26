@@ -41,7 +41,7 @@ it("offers to pause a queue that's sending, and shows the user's own pause even 
   const held = render(2, USER_PAUSE);
   expect(held).toMatch(/Paused · 2 queued.*These wait until you resume.*Resume<\/button>/);
   expect(held).not.toMatch(/Pause<\/button>|text-warning/);
-  expect(render(0, USER_PAUSE)).toMatch(/Paused<.*Messages wait until you resume.*Resume<\/button>/);
+  expect(render(0, USER_PAUSE)).toMatch(/Paused<.*Messages from agents and Nimis wait until you resume.*Resume<\/button>/);
 });
 
 it("tells when the next message went before the pause", () => {

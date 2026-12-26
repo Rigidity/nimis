@@ -6,9 +6,8 @@ import { SESSION_CHECK_PAUSE, USER_PAUSE, type QueuedMessage, type ThreadQueue }
 export function queueHint(queue: ThreadQueue, busy: boolean, canSend = true, waiting?: string): { text: string; tone: "muted" | "warning" } {
   if (queue.paused === SESSION_CHECK_PAUSE) return { text: queue.paused, tone: "warning" };
   if (queue.paused === USER_PAUSE) {
-    const yours = busy ? "" : " New ones from you still go straight away.";
-    const held = queue.items.length ? "These wait" : queue.heldUpdates ? "They wait" : "Messages wait";
-    return { text: `${busy ? "This turn will finish. " : ""}${held} until you resume.${yours}`, tone: "muted" };
+    const held = queue.items.length ? "These wait" : queue.heldUpdates ? "They wait" : busy ? "Messages wait" : "Messages from agents and Nimis wait";
+    return { text: `${busy ? "This turn will finish. " : ""}${held} until you resume.`, tone: "muted" };
   }
   if (queue.paused) return { text: `Paused: ${queue.paused} Automatic delivery is paused.${canSend ? " You can still send individual messages." : ""}`, tone: "warning" };
   if (queue.items.some((m) => m.sending)) return { text: "Stopping the current turn to send a message…", tone: "muted" };

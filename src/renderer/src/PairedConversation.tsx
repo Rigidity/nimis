@@ -22,6 +22,7 @@ import {
   type FileChange,
   turnSource,
   type TurnChanges,
+  USER_PAUSE,
 } from "@shared/types";
 import { changeScope } from "./changeRefresh";
 import { providerLabel, providerOfModel } from "@shared/providers";
@@ -256,7 +257,7 @@ export function PeerQueue({
         </details>
       )}
       {queue.paused && (
-        <div className="text-xs text-warning">
+        <div className={cn("text-xs", queue.paused === USER_PAUSE ? "text-muted-foreground" : "text-warning")}>
           {queue.paused}{" "}
           {hasQueueActions(queue) && resume && (
             <Button size="xs" variant="outline" disabled={disabled} onClick={resume}>
