@@ -35,8 +35,8 @@ const SPEECH_MODEL_FILES: Record<SpeechModel, { file: string; language: string }
 const MODELS_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
 
 export const INSTALL_HINT = process.platform === "darwin"
-  ? "Voice input needs whisper.cpp. Install it by running brew install whisper-cpp in Terminal, then try again."
-  : "Voice input needs whisper.cpp. Install it with Homebrew (brew install whisper-cpp), or build whisper.cpp and put whisper-server on your PATH, then try again.";
+  ? "Dictation needs whisper.cpp. Install it by running brew install whisper-cpp in Terminal, then try again."
+  : "Dictation needs whisper.cpp. Install it with Homebrew (brew install whisper-cpp), or build whisper.cpp and put whisper-server on your PATH, then try again.";
 
 /** How long the model stays in memory after it was last used. */
 const IDLE_MS = 10 * 60_000;
@@ -109,7 +109,7 @@ export class WhisperCppSpeech implements SpeechEngine {
       try {
         res = await fetch(`http://127.0.0.1:${port}/inference`, { method: "POST", body: form, signal: loaded.abort.signal });
       } catch (err) {
-        if (loaded.abort.signal.aborted) throw new Error(String(loaded.abort.signal.reason?.message ?? "Voice input was stopped."));
+        if (loaded.abort.signal.aborted) throw new Error(String(loaded.abort.signal.reason?.message ?? "Dictation was stopped."));
         throw new Error(`Transcription failed: ${errorMessage(err)}`);
       }
       const body = (await res.json().catch(() => ({}))) as { text?: string; error?: string };
@@ -123,7 +123,7 @@ export class WhisperCppSpeech implements SpeechEngine {
 
   close(): void {
     this.closed = true;
-    this.unload(new Error("Voice input was stopped."));
+    this.unload(new Error("Dictation was stopped."));
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = null;
   }
@@ -131,11 +131,11 @@ export class WhisperCppSpeech implements SpeechEngine {
   /** The server for `model`, started if it isn't running (replacing one for another model). Throws if whisper.cpp isn't installed. */
   private load(model: SpeechModel): Loaded {
     if (this.loaded?.model === model) return this.loaded;
-    if (this.closed) throw new Error("Voice input was stopped.");
+    if (this.closed) throw new Error("Dictation was stopped.");
     const server = this.findServer();
     // Reported by state(), which looks again each time, rather than kept: it ends when whisper.cpp is installed.
     if (!server) throw new Error(INSTALL_HINT);
-    this.unload(new Error("The voice input model was changed in Settings."));
+    this.unload(new Error("The dictation model was changed in Settings."));
     const loaded: Loaded = { model, abort: new AbortController(), pending: 0, ready: Promise.resolve(0) };
     this.loaded = loaded;
     loaded.ready = this.start(loaded, server);
@@ -226,7 +226,7 @@ export class WhisperCppSpeech implements SpeechEngine {
       this.idleTimer = null;
       // Not while something waits on it, or while it's still downloading or loading: that would start it over.
       if (this.loaded?.pending || this.current.status === "downloading" || this.current.status === "loading") return this.touch();
-      this.unload(new Error("Voice input was unloaded."));
+      this.unload(new Error("Dictation was unloaded."));
     }, this.options.idleMs ?? IDLE_MS);
     this.idleTimer.unref();
   }

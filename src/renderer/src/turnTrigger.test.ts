@@ -32,10 +32,10 @@ describe("what started a turn", () => {
       .toEqual({ kind: "notice", heading: "Schedule · Morning check", rows: ["check my PRs"] });
     expect(describeInput({ text: withSenderNote("check my PRs", "owner"), scheduled: { id: "s", name: null } }))
       .toEqual({ kind: "notice", heading: "Scheduled message", rows: ["check my PRs"], sender: "owner" });
-    // A briefing's whole context stays under Details, behind its first line.
-    const briefing = "Brief me on my threads.\n\nThreads:\n" + Array.from({ length: 40 }, (_, i) => `- Thread ${i}: replied at length`).join("\n");
-    expect(describeInput({ text: briefing, scheduled: { id: "s", name: "Morning briefing" } }))
-      .toEqual({ kind: "notice", heading: "Schedule · Morning briefing", rows: ["Brief me on my threads."] });
+    // A long prompt stays under Details, behind its first line.
+    const prompt = "Check on my threads.\n\nThreads:\n" + Array.from({ length: 40 }, (_, i) => `- Thread ${i}: replied at length`).join("\n");
+    expect(describeInput({ text: prompt, scheduled: { id: "s", name: "Morning check" } }))
+      .toEqual({ kind: "notice", heading: "Schedule · Morning check", rows: ["Check on my threads."] });
   });
 
   it("shows messages from other threads and the paired desktop lead by sender", () => {

@@ -37,11 +37,11 @@ const CONFIG_KEY = "remoteAccess";
 const VOICE_KEY = "remoteVoice";
 /** Dictation is a few sentences; a voice request is refused past this. */
 const MAX_VOICE_BODY = 16 * 1024;
-const REFUSED_VOICE_TOKEN = "Nimis didn't accept this shortcut's token. Make a new one in Nimis: Settings, Voice, Voice shortcut.";
+const REFUSED_VOICE_TOKEN = "Nimis didn't accept this shortcut's token. Make a new one in Nimis: Settings, Devices, Voice shortcut.";
 const GLASSES_KEY = "remoteGlasses";
 /** Even sends only the current question, but other OpenAI-style clients may send some history. */
 const MAX_GLASSES_BODY = 64 * 1024;
-const REFUSED_GLASSES_TOKEN = "Nimis didn't accept this token. Make a new one in Nimis: Settings, Voice, Even G2 glasses.";
+const REFUSED_GLASSES_TOKEN = "Nimis didn't accept this token. Make a new one in Nimis: Settings, Devices, Even G2 glasses.";
 /**
  * The glasses' Custom agent reportedly posts to exactly the URL it's given, while OpenAI-style clients
  * add `/v1/models` or `/chat/completions` to a base. So `/even`, with or without either, is served:
@@ -146,6 +146,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   removeQueuedMessage: "queued",
   reorderQueue: "id",
   sendQueuedMessage: "queued",
+  pauseQueue: "id",
   resumeQueue: "id",
   interruptThread: "id",
   setPermissionMode: "id",
@@ -805,7 +806,7 @@ export class RemoteAccess {
       // see the thread titles an offline one last shared (`known`).
       if (call[1] === "desktop") return serveCall(req, res, async (action) => {
         const { op } = action as { op: string };
-        if (!["state", "human", "view", "cancel", "answerLinked"].includes(op)) throw new Error("Use the desktop app for linked device settings.");
+        if (!["state", "human", "view", "cancel", "answerLinked"].includes(op)) throw new Error("Use the desktop app for linked computer settings.");
         const result = await fn(action) as import("@shared/desktop").DesktopResponse;
         if (result.state) {
           const clean = (s: import("@shared/desktop").DesktopState) => {
@@ -1002,7 +1003,7 @@ export class RemoteAccess {
     const typed = normalizeCode(form.get("code") ?? "");
     if (!pairing || pairing.expiresAt <= this.now() || !sameText(typed, pairing.code)) {
       if (pairing && --pairing.triesLeft <= 0) this.endPairing();
-      return sendPairPage(res, 401, "That code isn't right, or it's no longer valid. Get a new one in Nimis (on the computer running it or a paired device): Settings → Remote access → Pair a device.");
+      return sendPairPage(res, 401, "That code isn't right, or it's no longer valid. Get a new one in Nimis (on the computer running it or a paired device): Settings → Devices → Pair a device.");
     }
 
     this.endPairing(false);
@@ -1070,7 +1071,7 @@ function sendPairPage(res: ServerResponse, status: number, error: string | null)
 <body>
 <form method="post" action="/pair">
   <h1>Pair with Nimis</h1>
-  <p>In Nimis, on the computer running it or a device already paired, open Settings → Remote access and choose Pair a device, then enter the code it shows.</p>
+  <p>In Nimis, on the computer running it or a device already paired, open Settings → Devices and choose Pair a device, then enter the code it shows.</p>
   ${error ? `<p class="error">${error}</p>` : ""}
   <label>Pairing code <input id="code" name="code" required autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX" maxlength="12" autofocus></label>
   <label>Name this device <input name="name" maxlength="${MAX_DEVICE_NAME}" placeholder="My phone"></label>

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import type { Settings } from "@shared/types";
 import { errorText } from "./errors";
 
 /** A write was acknowledged, so Retry must only repeat its refresh. */
@@ -127,6 +128,17 @@ export class Autosave<T extends object> {
   }
 
   constructor(private onBackgroundError?: (error: string) => void) {}
+}
+
+/** The settings saved in one write, because one without the other could be a choice nobody made. */
+export function settingGroup(key: keyof Settings): string {
+  switch (key) {
+    case "editorCommand": return "editor";
+    case "terminalCommand": return "terminal";
+    case "providers": case "defaultModel": case "utilityModel": return "models";
+    case "resolveConflicts": case "notifyPrActivity": return "prProblems";
+    default: return key;
+  }
 }
 
 export function useEdits<T extends object>(queue: Autosave<T>) {

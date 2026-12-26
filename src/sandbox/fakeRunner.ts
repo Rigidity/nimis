@@ -8,7 +8,6 @@ import { PATCH_TOOL } from "@shared/tools";
 import { CodexEvents } from "../main/codex/events";
 import { liveClaudeEvents } from "../main/claude/events";
 import { isNimisNote } from "@shared/watchNote";
-import { BRIEFING_CONTEXT_START } from "../main/briefing";
 import { RESUME_NUDGE, type Transcript } from "../main/resume";
 import { HANDOFF_INCOMING } from "../main/rotation";
 import type { AgentInput, AgentRunner, InterruptOptions, RunnerHooks, SafetyCheck } from "../main/runner";
@@ -53,7 +52,7 @@ export interface FakeRunnerOptions {
  *              says what they answered, or that they dismissed them
  * - "safety"   runs two commands that trip Claude Code's safety checks in every mode, as the real CLI's
  *              do in "Bypass": a write to a git hook, then `rm -rf ~/` (a "wide removal").
- *              The "Safety and sandbox checks in bypass mode" setting answers them in "Bypass"
+ *              The "Risky actions in Bypass" setting answers them in "Bypass"
  * - "agent"    runs two sub-agents at once: "Survey the repo" in the foreground, which starts a nested
  *              one, and "Check the test setup" in the background, whose Bash call needs approval in
  *              Auto. The turn ends once the foreground one is done; the background
@@ -558,11 +557,10 @@ export class FakeRunner implements AgentRunner {
         abort.signal.addEventListener("abort", () => (clearTimeout(t), reject(new Error("interrupted"))), { once: true });
       });
     // nimis's own notes (a PR's checks failed, say) get a plain echo, whatever trigger words they happen to contain.
-    // A briefing's context (see briefingContext) quotes other threads, whose words would set off triggers here.
     // After an automatic handoff, Nimis's seed comes ahead of the message itself (see continueConversation).
     const incoming = isNimisNote(text) && text.includes(HANDOFF_INCOMING) ? text.slice(text.lastIndexOf(HANDOFF_INCOMING) + HANDOFF_INCOMING.length) : text;
     // Paths of attached files are left out: a temporary folder's random name can hold a trigger word.
-    const lower = isNimisNote(incoming) ? "" : incoming.split(BRIEFING_CONTEXT_START)[0].replace(/^- \/.*$/gm, "").toLowerCase();
+    const lower = isNimisNote(incoming) ? "" : incoming.replace(/^- \/.*$/gm, "").toLowerCase();
     // Except news that a thread it watches waits for approvals: it approves them, as a coordinator would.
     const approvals = isNimisNote(incoming) ? [...incoming.matchAll(/\(([\w-]+)\) is waiting for approval (\S+) to use/g)].map((m) => ({ threadId: m[1]!, approvalId: m[2]! })) : [];
     let steps = 1;
@@ -648,7 +646,7 @@ export class FakeRunner implements AgentRunner {
 
       const ciTrigger = (Object.keys(CI_TRIGGERS) as (keyof typeof CI_TRIGGERS)[]).find((w) => lower.includes(w));
       const prTrigger = (Object.keys(PR_TRIGGERS) as (keyof typeof PR_TRIGGERS)[]).find((w) => lower.includes(w));
-      if (lower.includes("bigcontext")) this.contextTokens = Math.max(this.contextTokens, 140_000);
+      if (lower.includes("bigcontext")) this.contextTokens = Math.max(this.contextTokens, 160_000);
       if (batch[0]?.compact) {
         // Claude Code runs it as a command: no reply, only the compaction.
         await this.compact("manual", wait);
@@ -1164,7 +1162,7 @@ export class FakeRunner implements AgentRunner {
 
 /** The fake's context before any conversation: the system prompt, tools and CLAUDE.md. */
 const FAKE_BASE_CONTEXT = 14_000;
-/** The model the fake's replies say they came from, and its context window: `bigcontext` fills 70% of it. */
+/** The model the fake's replies say they came from, and its context window: `bigcontext` fills 80% of it. */
 const FAKE_MODEL = "fake-agent";
 const FAKE_CONTEXT_WINDOW = 200_000;
 

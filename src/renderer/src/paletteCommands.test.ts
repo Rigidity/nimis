@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PromptTemplate } from "@shared/templates";
-import { permissionModes, type Project, type Settings, type Thread } from "@shared/types";
+import { permissionModes, USER_PAUSE, type Project, type Settings, type Thread } from "@shared/types";
 import { type PaletteInput, pageTitle, paletteGroups, shortcutCommand, type ThreadCommands } from "./paletteCommands";
 
 const host = vi.hoisted(() => ({ platform: "darwin" }));
@@ -28,7 +28,7 @@ function thread(id: string, patch: Partial<Thread> = {}): Thread {
 const projects = [{ id: "p1", name: "web" } as Project, { id: "p2", name: "api" } as Project];
 
 function view(threadId: string, browserAction: ThreadCommands["browserAction"] = "show"): ThreadCommands {
-  return { threadId, rename: vi.fn(), switchProvider: vi.fn(), browserAction, toggleBrowser: vi.fn() };
+  return { threadId, queue: null, rename: vi.fn(), switchProvider: vi.fn(), browserAction, toggleBrowser: vi.fn() };
 }
 
 function input(patch: Partial<PaletteInput> = {}): PaletteInput {
@@ -50,7 +50,7 @@ function input(patch: Partial<PaletteInput> = {}): PaletteInput {
     templates: [],
     openDashboard: vi.fn(),
     openSettings: vi.fn(),
-    openAssistantSettings: vi.fn(),
+    openSetting: vi.fn(),
     openUsageHistory: vi.fn(),
     sidebar: { hidden: false, toggle: vi.fn() },
     ...patch,
@@ -95,7 +95,7 @@ describe("places to go", () => {
     const i = input();
     expect(ids(i, "Go to")).toContain("assistant-setup");
     item(i, "assistant-setup")!.run?.();
-    expect(i.openAssistantSettings).toHaveBeenCalled();
+    expect(i.openSetting).toHaveBeenCalledWith("assistant");
     const assistant = thread("as", { assistant: true });
     const there = input({ threads: [assistant, thread("a")], currentThread: thread("a") });
     expect(ids(there, "Go to")).not.toContain("assistant-setup");
@@ -132,9 +132,9 @@ describe("the thread on screen's commands", () => {
     expect(ids(input({ currentThread: thread("as", { assistant: true }) }), "This thread")).toEqual(["snooze", "new-session", "mode", "effort", "model", "open-editor", "open-terminal", "open-finder"]);
   });
 
-  it.each([75, null])("keeps manual assistant compaction with rotation set to %s", (assistantRotationPercent) => {
+  it.each([true, false])("keeps manual assistant compaction with automatic handoff %s", (assistantHandoff) => {
     const currentThread = thread("a", { sessionId: "s", assistant: true });
-    const settings = { assistantRotationPercent } as Settings;
+    const settings = { assistantHandoff } as Settings;
     expect(ids(input({ currentThread, settings }), "This thread")).toContain("compact");
   });
 
@@ -156,6 +156,18 @@ describe("the thread on screen's commands", () => {
     expect(ids(waiting, "This thread")).toContain("stop-pause");
     expect(ids(input({ currentThread: thread("a") }), "This thread")).not.toContain("stop-pause");
     expect(item(waiting, "snooze")?.disabled).toBeFalsy();
+
+    // The queue can be paused ahead of the first message, while there's something for it to wait for.
+    const queueLabel = (status: Thread["status"], queue: ThreadCommands["queue"]) => item(input({ currentThread: thread("a", { status }), view: { ...view("a"), queue } }), "queue")?.label;
+    const queue = { threadId: "a", items: [], paused: null };
+    expect(queueLabel("running", queue)).toBe("Pause queue");
+    expect(queueLabel("idle", queue)).toBeUndefined();
+    // A search must not put the one that stops the turn first.
+    for (const search of ["queue", "pause", "pause queue"]) {
+      expect(ids(input({ search, currentThread: thread("a", { status: "running" }), view: { ...view("a"), queue } }), "This thread")[0], search).toBe("queue");
+    }
+    expect(queueLabel("idle", { ...queue, paused: USER_PAUSE })).toBe("Resume queue");
+    expect(queueLabel("running", { ...queue, paused: "A turn failed.", lifts: true })).toBe("Pause queue");
 
     const snoozed = ids(input({ currentThread: thread("a", { snoozedUntil: 1 }) }), "This thread");
     expect(snoozed).toContain("unsnooze");
@@ -329,8 +341,8 @@ describe("templates", () => {
     expect(i.newThreadFromTemplate).toHaveBeenCalledWith("p1", "g");
   });
 
-  it("leave out snippets, and are found by name", () => {
-    const i = input({ templates: [template("b", { name: "Fix flaky test" }), template("a", { name: "Review a PR" }), template("s", { kind: "snippet", name: "Review notes" })] });
+  it("leave out worker roles, and are found by name", () => {
+    const i = input({ templates: [template("b", { name: "Fix flaky test" }), template("a", { name: "Review a PR" }), template("s", { kind: "role", name: "Review notes" })] });
     expect(ids(i, "Templates")).toEqual(["template:b", "template:a"]);
     expect(ids({ ...i, search: "review" }, "Templates")).toEqual(["template:a"]);
   });
@@ -344,5 +356,49 @@ describe("templates", () => {
     expect(paletteGroups(input({ page: "template:missing" }))).toEqual([]);
     expect(pageTitle("template:g", [template("g", { name: "Review" })])).toBe("Start “Review” in…");
     expect(pageTitle("snooze", [])).toBe("Snooze for…");
+  });
+});
+
+describe("settings", () => {
+  const settings = { providers: ["claude"], voiceModel: "turbo", readAloud: true, ntfyTopic: "", ntfyToken: "" } as unknown as Settings;
+
+  it("are found by everyday words, and open at the setting", () => {
+    const i = input({ settings, search: "microphone" });
+    const group = paletteGroups(i).find((g) => g.heading === "Settings")!;
+    expect(group.items[0]).toMatchObject({ label: "Dictation", hint: "Voice", focuses: true });
+    group.items[0].run!();
+    expect(i.openSetting).toHaveBeenCalledWith("voice", { row: "Dictation" });
+    const page = paletteGroups(input({ settings, search: "devices" })).find((g) => g.heading === "Settings")!.items[0];
+    expect(page.label).toBe("Devices");
+  });
+
+  it("aren't listed before two letters are typed, or before they've loaded", () => {
+    expect(headings(input({ settings }))).not.toContain("Settings");
+    expect(headings(input({ settings, search: "m" }))).not.toContain("Settings");
+    expect(headings(input({ search: "microphone" }))).not.toContain("Settings");
+  });
+
+  it("come after commands and open threads that say what's typed, and before what only has its letters", () => {
+    const threads = (title: string) => [thread("a", { title, links: [] }), thread("b", { title: "Dark mode", settledAt: 1, links: [] })];
+    const order = (title: string, search = "dark mode") => headings(input({ settings, search, threads: threads(title) })).filter((h) => ["Settings", "Threads", "Settled"].includes(h));
+    expect(order("Fix dark mode")).toEqual(["Threads", "Settings", "Settled"]);
+    expect(order("Drop the stark model")).toEqual(["Settings", "Threads", "Settled"]);
+    const first = (search: string) => headings(input({ settings, search, currentThread: thread("a", { links: [] }) }))[0];
+    expect(first("model")).toBe("This thread");
+    // A thread found by its project's name.
+    expect(order("Fix the login", "web")).toEqual(["Threads", "Settings", "Settled"]);
+    // "Hide from other computers" has the letters of "disk".
+    expect(first("disk")).toBe("Settings");
+  });
+
+  it("are only the ones that fit best", () => {
+    const group = paletteGroups(input({ settings, search: "pr" })).find((g) => g.heading === "Settings")!;
+    expect(group.items).toHaveLength(6);
+    expect(group.items.map((i) => i.label)).toContain("PR problems");
+  });
+
+  it("don't repeat Usage history, which has a command", () => {
+    const labels = paletteGroups(input({ settings, search: "usage history" })).flatMap((g) => g.items.map((x) => x.label));
+    expect(labels.filter((l) => l === "Usage history")).toHaveLength(1);
   });
 });

@@ -63,7 +63,7 @@ A watching thread can deny everything else in the table, except a form that asks
 - **Safety checks** are Claude Code's own, for calls such as deleting your home folder or editing protected files.
 - **Sandbox checks** are for calls that reach outside the files and network the thread may use.
 
-In Bypass, **Settings → Usage and limits → Safety and sandbox checks in bypass mode** decides what happens to safety and sandbox checks:
+In Bypass, **Settings → Limits and approvals → Risky actions in Bypass** decides what happens to safety and sandbox checks:
 
 - **Ask** (the default) waits for you or a watching thread in Bypass.
 - **Approve** allows them all, even deleting your home folder.
@@ -84,7 +84,7 @@ The other requests in the table ignore this setting.
 | Read a project's code | `search_code`, `read_code`, `git_log` | The remote default branch, as last fetched |
 | [Start and message threads](#starting-and-steering-threads) | `create_thread`, `send_message`, `watch_thread`, `unwatch_thread` | New threads get at most the agent's own permission mode |
 | Stop work | `interrupt_thread`, `stop_task` | For another thread’s turn, choose `pauseQueue: false` to let waiting messages run or `true` to hold them. Another thread's background task: when you ask |
-| Change a queue | `edit_queued`, `remove_queued`, `move_queued`, `resume_queue` | Its own messages and pauses. Others: when you ask |
+| Change a queue | `edit_queued`, `remove_queued`, `move_queued`, `resume_queue` | Its own messages and pauses. Others, including [a pause of yours](conversations.md#pausing-a-queue-yourself): when you ask |
 | Answer requests | `answer_approval`, `answer_question` | See [who can approve what](#who-can-approve-what) |
 | Finish work | `complete_worker`, `settle_thread`, `unsettle_thread`, `rename_thread` | See [settling](#snoozing-and-settling) |
 | Snooze | `snooze_thread`, `unsnooze_thread` | A thread with higher permissions: when you ask |
@@ -101,7 +101,7 @@ The other requests in the table ignore this setting.
 | [Settings and themes](#settings-and-themes) | `change_settings`, `get_themes`, `change_theme` | Changes: when you ask |
 | [Propose assistant changes and worker roles](assistant.md#proposals) | `propose_assistant_settings`, `propose_worker_role` | Outside Bypass, you review them first |
 | Check usage | `get_usage` | |
-| Relaunch Nimis | `relaunch_nimis` | Follows **Settings → Usage and limits → Automatic relaunches** |
+| Relaunch Nimis | `relaunch_nimis` | Follows **Settings → Limits and approvals → Automatic relaunches** |
 
 Codex sessions keep the tools they started with. Start a new thread to get newer ones.
 
@@ -136,7 +136,7 @@ Two labels matter when reading:
 
 ## Choosing workers' models
 
-Turn on **Settings → Usage and limits → Choose workers' models by task** to rank up to four models, each with an effort, for simple tasks and for complex ones, and to limit which models and efforts workers may use. It's off by default.
+Turn on **Settings → Limits and approvals → Choose workers' models by task** to rank up to four models, each with an effort, for simple tasks and for complex ones, and to limit which models and efforts workers may use. It's off by default.
 
 While it's on, an agent that starts a thread says whether the task is simple or complex, and why. Nimis runs the first choice whose provider has room:
 
@@ -174,9 +174,11 @@ These are schedules that go through an assistant (`primaryId`). A follow-up repo
 
 Scheduled prompts are sent as plain text, including the ones you write. `/compact` can't be scheduled.
 
+To get a result on your phone, ask for that in the prompt, and say so if it should wait for your quiet hours to end. That needs phone notifications, and doesn't work in Plan mode.
+
 ## Build slots
 
-Several full builds or test runs at once can slow the computer down. Turn on **Settings → Storage and maintenance → Take turns at heavy builds and tests** and choose how many may run at once. Sessions that start after that get the slot tools.
+Several full builds or test runs at once can slow the computer down. Turn on **Settings → Limits and approvals → Take turns at heavy builds and tests** and choose how many may run at once. Sessions that start after that get the slot tools.
 
 - A slot covers one build or test run, which can chain commands. An agent asks for a slot once it has a command to run, runs it itself, then asks again for the next one.
 - Nimis frees the slot once a command of 5 seconds or longer has ended and nothing else the agent started after getting the slot is still running, in the background included. Shorter commands, such as `git status`, don't use up the slot. A call to another MCP server can, as it may be the build.

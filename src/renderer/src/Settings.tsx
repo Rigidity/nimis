@@ -1,7 +1,7 @@
 import { ROUTINE_UPDATES } from "@shared/attention";
 import { notificationOrigin } from "@shared/notificationOrigin";
 import { signsBuild } from "@shared/packageSeal";
-import { Bell, ChevronRight, FileText, Gauge, GitPullRequest, HardDrive, Palette, Mic, Plus, SlidersHorizontal, Smartphone, Sparkles, X } from "lucide-react";
+import { ChevronRight, Plus, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
   CLEANUP_DELAYS,
@@ -40,15 +40,16 @@ import { enabledModel, PROVIDER_IDS, type ProviderId, providerLabel, providerOfM
 import { showError } from "./errors";
 import { useLoadOnce } from "./firstLoad";
 import { LoadFailure } from "./LoadFailure";
-import { scrollToStart } from "./scrollToStart";
+import { findSettings, SETTINGS_SECTIONS, type SettingsSection, type ShowSetting } from "./settingsIndex";
+import { SettingsSearch } from "./SettingsSearch";
+import { settingOn, showSetting } from "./showSetting";
 import { githubState, reReviewRules } from "./linkView";
+import { PR_PROBLEMS, type PrProblemsChoice, prProblemsChoice, prProblemsPatch } from "./prProblems";
 import { defaultAssistantHome } from "./assistantHome";
 import { AssistantCard, GlassesCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
-import { AssistantMemory } from "./AssistantMemory";
-import { AssistantPreferencesCard } from "./AssistantPreferences";
 import { CUSTOM_APP, openAppOptions } from "@shared/openIn";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { Autosave, useEdits } from "./settingsDraft";
+import { Autosave, settingGroup, useEdits } from "./settingsDraft";
 import { AutosaveStatus } from "./AutosaveStatus";
 import { addSnoozeLength } from "./snoozeLengths";
 import { EffortSelect, ModelSelect, PermissionSelect, SettingRow, SettingWarning } from "./FormParts";
@@ -56,12 +57,9 @@ import { StorageSettings } from "./Storage";
 import { DesktopSettings, type DesktopPoll } from "./Desktops";
 import { OptionSelect, withCurrent } from "./OptionSelect";
 import { QuestionSettings } from "./QuestionMode";
-import { useBackendState } from "./state";
-import { useNarrow } from "./narrow";
+import { touchScreen, useNarrow } from "./narrow";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { RemoteAccessCard } from "./RemoteAccess";
-import { type PromptTemplate } from "@shared/templates";
-import { TemplatesSettings } from "./Templates";
 import { voiceShortcutLabel } from "./voice";
 import { useSpeechState } from "./VoiceInput";
 import { ReadAloudDeviceSettings, useReadAloudState } from "./ReadAloud";
@@ -99,25 +97,8 @@ export function LengthsDialog({ settings, syncSettings, close }: { settings: Set
   );
 }
 
-/** The parts of the Settings page, in the order its side menu lists them. */
-const SETTINGS_SECTIONS = [
-  { id: "general", label: "General", icon: SlidersHorizontal, description: "Providers, new threads, questions, apps, startup, names and folders." },
-  { id: "appearance", label: "Appearance", icon: Palette, description: "Themes, tool calls, progress messages and web images." },
-  { id: "notifications", label: "Notifications", icon: Bell, description: "Desktop alerts, phone notifications, quiet hours and alarms." },
-  { id: "assistant", label: "Assistant", icon: Sparkles, description: "Preferences, memory, updates and handoffs." },
-  { id: "github", label: "GitHub and Jira", icon: GitPullRequest, description: "Links, settling, PR follow-up, re-reviews and PR writing." },
-  { id: "usage", label: "Usage and limits", icon: Gauge, description: "Weekly limits, workers' models, bypass checks and relaunches." },
-  { id: "templates", label: "Templates", icon: FileText, description: "Templates, snippets and worker roles." },
-  { id: "voice", label: "Voice", icon: Mic, description: "Dictation, read aloud, Siri and Even G2 glasses." },
-  { id: "storage", label: "Storage and maintenance", icon: HardDrive, description: "Cleanup, disk use, build turns and relaunching." },
-  { id: "remote-access", label: "Remote access", icon: Smartphone, description: "Use Nimis from your phone or another computer. Changes apply at once." },
-] as const;
-
-/** A section, or a part of one to scroll to. */
-export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]["id"] | "disk";
-
-export function Heading({ children, id }: { children: string; id?: string }) {
-  return <h3 id={id} className="mt-2 scroll-mt-14 text-sm font-semibold">{children}</h3>;
+export function Heading({ children }: { children: string }) {
+  return <h3 className="mt-2 text-sm font-semibold">{children}</h3>;
 }
 
 type TimelinePreferences = Pick<Settings, "collapseToolCalls" | "intermediateText">;
@@ -205,12 +186,10 @@ export function SettingsView({
   settings,
   onPlan,
   syncSettings,
-  syncTemplate,
   usage,
-  templates,
   projects,
   threads,
-  section,
+  view,
   onSection,
   onOpenThread,
   onOpenPeer,
@@ -223,18 +202,20 @@ export function SettingsView({
   settings: Settings;
   onPlan: boolean;
   syncSettings: SyncSettings;
-  syncTemplate: ReturnType<typeof useBackendState>["syncTemplate"];
   usage: ProviderUsage;
-  templates: PromptTemplate[];
   projects: Project[];
-  /** The section to show, from the view; none shows General, or on a phone the list of sections. */
-  section?: SettingsSection;
-  onSection: (section: SettingsSection | undefined) => void;
+  /**
+   * The section to show; none shows General, or on a phone the list of sections. `show` is what a search
+   * found there. A new object each time, so going somewhere again goes there again.
+   */
+  view: { section?: SettingsSection; show?: ShowSetting };
+  onSection: (section: SettingsSection, show?: ShowSetting) => void;
   onOpenThread: (threadId: string) => void;
   onOpenPeer: (id: string, trustId: string) => void;
   onOpenProject: (projectId: string) => void;
   onOpenUsageHistory: () => void;
 }) {
+  const { section } = view;
   const defaultHome = defaultAssistantHome(projects, settings);
   /** The assistant the voice shortcut and the glasses ask. */
   const assistantRecipient = threads.find(t => t.assistant && !t.assistantDisabled && t.projectId === defaultHome)?.title;
@@ -255,33 +236,61 @@ export function SettingsView({
   };
   useEffect(() => destinations.flush, [section]);
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => {
-    const group = key === "editorCommand" ? "editor" : key === "terminalCommand" ? "terminal"
-      : ["providers", "defaultModel", "utilityModel"].includes(key) ? "models" : key;
     // Never activate a half-typed command, notification destination or token.
     const leaveField = ["editorCommand", "terminalCommand", "jiraSite", "worktreesDir", "clonesDir"].includes(key);
     preferences.edit(settings, key, value, async (patch, base) => {
       if (patch.worktreesDir !== undefined && !patch.worktreesDir.trim()) throw new Error("Enter a worktrees folder.");
       await syncSettings(patch, base);
-    }, group, leaveField ? null : typeof value === "string" ? 400 : 0);
+    }, settingGroup(key), leaveField ? null : typeof value === "string" ? 400 : 0);
   };
   const narrow = useNarrow();
   const scroller = useRef<HTMLDivElement>(null);
+  const page = useRef<HTMLDivElement>(null);
   const speech = useSpeechState();
   const readAloud = useReadAloudState();
   const hours = draft.phoneQuietHours;
   const invalidHours = hours.enabled && (!hours.start || !hours.end || hours.start === hours.end);
-  const active = section === "disk" ? "storage" : section ?? (narrow ? null : "general");
+  const active = section ?? (narrow ? null : "general");
+  const [query, setQuery] = useState("");
+  const context = { settings, threads };
+  const exact = findSettings(query, context);
+  const found = exact.length ? exact : findSettings(query, context, true);
+  const searchField = useRef<HTMLInputElement>(null);
+  /** Where the search in here went last, which keeps what's typed. */
+  const picked = useRef<ShowSetting>(undefined);
   useEffect(() => {
     const list = scroller.current;
-    if (!list) return;
+    if (!list || !page.current) return;
     list.scrollTo({ top: 0 });
-    const heading = section && list.querySelector('#section-' + section);
-    if (heading) scrollToStart(list, heading);
-  }, [section, active]);
+    // A phone's back button returns to what was found too.
+    if (!(narrow && !section) && !(view.show && view.show === picked.current)) setQuery("");
+    if (view.show) {
+      const { row } = view.show;
+      // It may need an assistant that's set up, which the one chosen or being added isn't.
+      const exists = (id: string | undefined) => threads.some((t) => t.assistantId && t.assistantId === id);
+      if (section === "assistant" && row && !settingOn(page.current, row)) selectHome((id) => (exists(id) ? id : exists(defaultHome) ? undefined : threads.find((t) => t.assistantId)?.assistantId ?? id));
+      return showSetting(list, page.current, row);
+    }
+    // Opened by its shortcut or button, it's ready to type in. On a touch screen that would bring up the keyboard.
+    if (!section && !narrow && !touchScreen()) searchField.current?.focus();
+  }, [view]);
   useEffect(() => { void syncSettings().catch(showError); }, []);
   useEffect(() => preferences.flush, [active]);
 
   const current = SETTINGS_SECTIONS.find((s) => s.id === active);
+  const search = (
+    <SettingsSearch
+      query={query}
+      onQuery={setQuery}
+      found={found}
+      onPick={({ section, show }) => {
+        picked.current = show;
+        onSection(section, show);
+      }}
+      field={searchField}
+      className={narrow ? undefined : "mb-3"}
+    />
+  );
 
   const content = (() => {
     if (!current) return null;
@@ -321,24 +330,27 @@ export function SettingsView({
                 <Checkbox id="resume-on-launch" checked={draft.resumeOnLaunch} onCheckedChange={(v) => set("resumeOnLaunch", v === true)} />
               </SettingRow>
             </Card>
-            <Heading>Names and folders</Heading>
+            <Heading>Names and summaries</Heading>
             <Card className="gap-0 py-0">
               <SettingRow
                 id="auto-title"
                 title="Name threads automatically"
-                description="The utility model names each thread, and renames it as the work moves on."
+                description="Give each thread a name, and a new one as its work moves on."
                 details="Names you set yourself are never changed. Regenerating a name works either way."
                 compact
               >
                 <Checkbox id="auto-title" checked={draft.autoTitle} onCheckedChange={(v) => set("autoTitle", v === true)} />
               </SettingRow>
               <SettingRow
-                title="Utility model"
-                description="Names threads, and writes headlines and spoken summaries for the assistant's replies."
+                title="Model for names and summaries"
+                description="Names threads, sums up the assistant's replies, and writes commits and PRs."
                 details="A fast, cheap model is enough. Each assistant reply uses one small call for its headline. On a plan, its use counts toward that provider's limits."
               >
-                <ModelSelect label="Utility model" value={draft.utilityModel} onChange={(v) => set("utilityModel", v)} providers={draft.providers} />
+                <ModelSelect label="Model for names and summaries" value={draft.utilityModel} onChange={(v) => set("utilityModel", v)} providers={draft.providers} />
               </SettingRow>
+            </Card>
+            <Heading>Branches and folders</Heading>
+            <Card className="gap-0 py-0">
               <SettingRow id="branch-prefix" title="Branch prefix" description="Added to the start of each new worktree branch name.">
                 <Input id="branch-prefix" className="font-mono text-xs" value={draft.branchPrefix} onChange={(e) => set("branchPrefix", e.target.value)} />
               </SettingRow>
@@ -409,7 +421,7 @@ export function SettingsView({
                 id="wake-alarms"
                 title="Allow wake-up alarms"
                 description="Ask the assistant or a thread to “wake me when all three builds pass.” Alternating tones and a short spoken reason repeat until you choose Stop alarm."
-                details="Allows agents to ring via wake_user independently of ordinary alerts. Only preset phrases are spoken. Sound reaches full app volume in about 30 seconds. Keep Nimis running and your computer awake and audible. Unlock to stop. Sends a high-priority backup to the phone topic above if configured."
+                details="Allows agents to ring via wake_user independently of ordinary alerts. Only preset phrases are spoken. Sound reaches full app volume in about 30 seconds. Keep Nimis running and your computer awake and audible. Unlock to stop. Sends a high-priority backup to the phone notification address above, if there is one."
               >
                 <Checkbox id="wake-alarms" checked={draft.wakeAlarms} onCheckedChange={(v) => set("wakeAlarms", v === true)} />
               </SettingRow>
@@ -439,45 +451,28 @@ export function SettingsView({
               <Checkbox id="auto-settle-merged" checked={draft.autoSettleMerged} onCheckedChange={(v) => set("autoSettleMerged", v === true)} />
             </SettingRow>
             <SettingRow
-              id="resolve-conflicts"
-              title="Resolve base conflicts automatically"
-              description="Up to three paid turns per conflict on existing and new implementation PRs, even while awaiting review."
-              details="Uses the implementing thread’s permissions. Persists across restarts and new sessions. Pause or resume from the PR menu. Stopping a thread pauses it there, in threads it started and on PRs it follows. Your next message there that isn’t a stop, even a question, resumes it, except in threads stopped on their own, on PRs it only follows and on PRs you paused yourself. Turning this off prevents future attempts. Stop a running turn separately."
-              compact
+              id="pr-problems"
+              title="PR problems"
+              description="On PRs your threads are implementing: fix conflicts with the base branch, and tell threads about failed checks and reviews. Both start paid turns. A thread that another one started only gets conflicts to fix."
+              details={<>
+                <p>A PR’s status stays visible whatever you choose.</p>
+                <p><strong>Fixing conflicts</strong> takes up to three paid turns per conflict with the base branch, with the thread’s own permissions, even while the PR awaits review. Assistants and threads in Plan mode don’t get any. Pause or resume it for one PR from the PR’s menu. Stopping a thread pauses it there, in threads it started and on PRs it follows. Your next message there that isn’t a stop, even a question, resumes it, except in threads stopped on their own, on PRs it only follows and on PRs you paused yourself. Turning it off prevents future attempts. Stop a running turn separately.</p>
+                <p><strong>Telling threads</strong> sends the thread a message, which starts a turn, when checks fail, a reviewer requests changes or new review comments arrive. It covers PRs opened from the thread’s branch or marked as implementing. A thread that started another can set a paid follow-up budget for its PR instead, three turns by default, which works even when this is off. Send that thread new instructions to cancel it.</p>
+              </>}
             >
-              <Checkbox id="resolve-conflicts" checked={draft.resolveConflicts} onCheckedChange={(v) => set("resolveConflicts", v === true)} />
-            </SettingRow>
-            <SettingRow
-              id="notify-pr-activity"
-              title="Tell threads about PR problems"
-              description="For standalone threads. A parent can separately set a paid follow-up budget for each PR assignment. The default is three turns."
-              details={
-                <>
-                  <p>
-                    For PRs a standalone thread is implementing (opened from its branch, or marked as implementing): when checks fail, a reviewer requests changes or new review comments arrive, Nimis sends the thread a message about it. Each message starts a turn.
-                  </p>
-                  <p>PR status stays visible either way. Delegated follow-up can use plan usage even when this is off. Send new instructions to the worker to cancel future turns.</p>
-                </>
-              }
-              compact
-            >
-              <Checkbox id="notify-pr-activity" checked={draft.notifyPrActivity} onCheckedChange={(v) => set("notifyPrActivity", v === true)} />
+              <OptionSelect<PrProblemsChoice> id="pr-problems" label="PR problems" options={[...PR_PROBLEMS]} value={prProblemsChoice(draft)}
+                onChange={(choice) => {
+                  const next = prProblemsPatch(choice);
+                  set("resolveConflicts", next.resolveConflicts);
+                  set("notifyPrActivity", next.notifyPrActivity);
+                }} />
             </SettingRow>
             <ReReviewSettings threads={threads} />
             <SettingRow
-              id="post-re-reviews"
-              title="Let re-reviews post on the PR"
-              description="Automatic re-reviews post their findings as PR comments or a review, as well as reporting in the thread."
-              details="They post with your gh login and are told (an instruction, not an enforced limit) to only comment or request changes, never approve, merge or push. Threads in plan mode only report. Off, they only report in the thread."
-              compact
-            >
-              <Checkbox id="post-re-reviews" checked={draft.postReReviews} onCheckedChange={(v) => set("postReReviews", v === true)} />
-            </SettingRow>
-            <SettingRow
               id="commit-instructions"
               title="Commit and PR writing"
-              description="Your instructions for the commit messages and PRs the utility model writes for a thread's Commit & PR."
-              details="Added to the model's own guidance, and followed over it. The repository's PR template, if it has one, shapes the description too. You edit the text before anything is committed or pushed."
+              description="Your instructions for the commit messages and PRs that a thread's Commit & PR button writes."
+              details="The model for names and summaries, in Settings → General, writes them. Your instructions are added to its own guidance, and followed over it. The repository's PR template, if it has one, shapes the description too. You edit the text before anything is committed or pushed."
               stacked
             >
               <Textarea
@@ -518,7 +513,7 @@ export function SettingsView({
                 }
                 details={
                   onPlan &&
-                  "Each provider's threads stop, sub-agents and all, and none of its work starts (your messages, agents' messages and threads, and naming if the utility model is its) until its limit resets or you raise or turn off this setting. Usage is reported in whole points, so it can stop a point late."
+                  "Each provider's threads stop, sub-agents and all, and none of its work starts (your messages, agents' messages and threads, and names and summaries if its model writes them) until its limit resets or you raise or turn off this setting. Usage is reported in whole points, so it can stop a point late."
                 }
               >
                 <OptionSelect
@@ -537,24 +532,40 @@ export function SettingsView({
               </SettingRow>
             </Card>
             <WorkerModelsCard rules={draft.workerModels} providers={draft.providers} usage={usage} stopPercent={draft.usageStopPercent} onChange={(v) => set("workerModels", v)} />
+            <Card className="gap-0 py-0">
+              <SettingRow
+                id="build-slots"
+                title="Take turns at heavy builds and tests"
+                description="Threads ask Nimis for a slot for each full build or test run, and wait while all slots are in use or memory is short, so the machine stays responsive."
+                details="Top-level threads, including the assistant, and threads answering you directly go first. Other delegated threads catch up after waiting 10 minutes. A slot is freed when a run of 5 seconds or longer ends and nothing else started with the slot still runs, when its thread releases it, or when its turn ends and no background task started with it still runs. A thread that asks again within 10 minutes of its run ending or releasing its slot goes ahead of the line once. While memory is short, no run starts beside another, and none starts at all while it's critically short. Turning slots on applies to sessions that start afterwards."
+              >
+                <OptionSelect
+                  id="build-slots"
+                  label="Heavy builds and tests"
+                  options={BUILD_SLOT_OPTIONS}
+                  value={draft.buildSlots === null ? "off" : String(draft.buildSlots)}
+                  onChange={(v) => set("buildSlots", v === "off" ? null : Number(v))}
+                />
+              </SettingRow>
+            </Card>
             <Heading>Approvals</Heading>
             <Card className="gap-0 py-0">
               <SettingRow
-                title="Safety and sandbox checks in bypass mode"
+                title="Risky actions in Bypass"
                 description={draft.bypassAsks === "approve"
                   ? <SettingWarning>Threads can leave the sandbox, change protected files or delete your home folder or filesystem root without asking.</SettingWarning>
                   : draft.bypassAsks === "reject"
-                    ? <SettingWarning>Threads that need one of these calls are refused, and have to work around it or stop.</SettingWarning>
-                    : "You or a watcher with bypass permissions can approve these requests."}
-                details="Ask waits for you or a watcher, including the assistant. Approve allows even wide deletions. Reject immediately denies safety and sandbox requests. Your ask rules, hooks, organization limits and in-person requests still apply."
+                    ? <SettingWarning>Threads can’t leave the sandbox, change protected files or make wide deletions. They have to work around it or stop.</SettingWarning>
+                    : "Leaving the sandbox, changing protected files and wide deletions. You or a watcher with bypass permissions can approve them."}
+                details="Ask waits for you or a watcher, including the assistant. Approve allows them all, even wide deletions. Reject denies them all immediately. Your ask rules, hooks, organization limits and in-person requests still apply."
               >
-                <OptionSelect label="Safety and sandbox checks in bypass mode" options={BYPASS_ASKS} value={draft.bypassAsks} onChange={(v) => set("bypassAsks", v)} />
+                <OptionSelect label="Risky actions in Bypass" options={BYPASS_ASKS} value={draft.bypassAsks} onChange={(v) => set("bypassAsks", v)} />
               </SettingRow>
               <SettingRow
                 title="Automatic relaunches"
                 description={draft.relaunchPolicy === "approve"
                   ? <SettingWarning>Any thread or CLI request can stop all sessions, sign and run new code and apply database changes without confirmation.</SettingWarning>
-                  : "Applies to threads and the command line. You can always relaunch in Storage and maintenance."}
+                  : "Applies to threads and the command line. You can always relaunch in Settings → Storage and updates."}
                 details="Choose Never to block thread and CLI requests. Ask requires confirmation. Approve includes builds and skips confirmation even with database warnings."
               >
                 <OptionSelect label="Automatic relaunches" options={RELAUNCH_POLICIES} value={draft.relaunchPolicy} onChange={(v) => set("relaunchPolicy", v)} />
@@ -562,8 +573,6 @@ export function SettingsView({
             </Card>
           </>
         );
-      case "templates":
-        return <TemplatesSettings syncTemplate={syncTemplate} templates={templates} projects={projects.filter((p) => !p.assistant)} providers={settings.providers} />;
       case "storage":
         return (
           <>
@@ -597,36 +606,17 @@ export function SettingsView({
                 />
               </SettingRow>
             </Card>
-            <Heading id="section-disk">Disk use</Heading>
             <StorageSettings projects={projects} threads={threads} onOpenThread={onOpenThread} onOpenProject={onOpenProject} />
-            <Heading>Builds</Heading>
-            <Card className="gap-0 py-0">
-              <SettingRow
-                id="build-slots"
-                title="Take turns at heavy builds and tests"
-                description="Threads ask Nimis for a slot for each full build or test run, and wait while all slots are in use or memory is short, so the machine stays responsive."
-                details="Top-level threads, including the assistant, and threads answering you directly go first. Other delegated threads catch up after waiting 10 minutes. A slot is freed when a run of 5 seconds or longer ends and nothing else started with the slot still runs, when its thread releases it, or when its turn ends and no background task started with it still runs. A thread that asks again within 10 minutes of its run ending or releasing its slot goes ahead of the line once. While memory is short, no run starts beside another, and none starts at all while it's critically short. Turning slots on applies to sessions that start afterwards."
-              >
-                <OptionSelect
-                  id="build-slots"
-                  label="Heavy builds and tests"
-                  options={BUILD_SLOT_OPTIONS}
-                  value={draft.buildSlots === null ? "off" : String(draft.buildSlots)}
-                  onChange={(v) => set("buildSlots", v === "off" ? null : Number(v))}
-                />
-              </SettingRow>
-            </Card>
             <RelaunchCard />
           </>
         );
       case "voice":
         return (
           <>
-            <Heading>Voice input · All devices</Heading>
             <Card className="gap-0 py-0">
               <SettingRow
                 id="voice-model"
-                title="Transcription model"
+                title="Dictation"
                 description={
                   <>
                     Click the microphone to start or stop dictation, or hold {voiceShortcutLabel()} while speaking.
@@ -647,7 +637,7 @@ export function SettingsView({
                   </>
                 }
               >
-                <OptionSelect id="voice-model" label="Voice input" options={VOICE_MODELS} value={draft.voiceModel} onChange={(v) => set("voiceModel", v)} />
+                <OptionSelect id="voice-model" label="Dictation" options={VOICE_MODELS} value={draft.voiceModel} onChange={(v) => set("voiceModel", v)} />
               </SettingRow>
               {draft.voiceModel !== "off" && (
                 <SettingRow
@@ -665,7 +655,7 @@ export function SettingsView({
                 </SettingRow>
               )}
             </Card>
-            <Heading>Read aloud · All devices</Heading>
+            <Heading>Read aloud</Heading>
             <Card className="gap-0 py-0">
               <SettingRow
                 id="read-aloud"
@@ -697,9 +687,28 @@ export function SettingsView({
                 <Card className="gap-0 py-0"><ReadAloudDeviceSettings /></Card>
               </>
             )}
+          </>
+        );
+      case "remote-access":
+        return (
+          <>
+            <RemoteAccessCard />
+            <Heading>Linked computers</Heading>
+            <DesktopSettings pair={desktops} threads={threads} openThread={onOpenThread} openPeer={onOpenPeer} />
+            <Card className="gap-0 py-0">
+              <SettingRow
+                id="hide-from-computers"
+                title="Hide threads from other computers"
+                description="Linked computers can't see or reach threads on this one. Your phone still can."
+                details="Covers lists, messages, notifications and agents there, and applies to every thread without its own choice. A thread's right-click menu can hide or show that thread alone. Threads that a hidden thread starts or schedules, and forks of one, begin hidden too. A thread started from another computer stays visible there. Assistants are never hidden. A browser paired through remote access counts as a phone, even on another computer."
+                compact
+              >
+                <Checkbox id="hide-from-computers" checked={draft.hideFromComputers} onCheckedChange={(v) => set("hideFromComputers", v === true)} />
+              </SettingRow>
+            </Card>
             {threads.some(t => t.assistant) && (
               <>
-                <Heading>Assistant connections · All devices</Heading>
+                <Heading>Ask the assistant</Heading>
                 <VoiceShortcutCard recipient={assistantRecipient} />
                 <GlassesCard recipient={assistantRecipient}>
                   <SettingRow
@@ -718,24 +727,6 @@ export function SettingsView({
             )}
           </>
         );
-      case "remote-access":
-        return (
-          <>
-            <DesktopSettings pair={desktops} threads={threads} openThread={onOpenThread} openPeer={onOpenPeer} />
-            <Card className="gap-0 py-0">
-              <SettingRow
-                id="hide-from-computers"
-                title="Hide threads from other computers"
-                description="Linked desktops can't see or reach threads on this one. Your phone still can."
-                details="Covers lists, messages, notifications and agents there, and applies to every thread without its own choice. A thread's right-click menu can hide or show that thread alone. Threads that a hidden thread starts or schedules, and forks of one, begin hidden too. A thread started from another computer stays visible there. Assistants are never hidden. A browser paired through remote access counts as a phone, even on another computer."
-                compact
-              >
-                <Checkbox id="hide-from-computers" checked={draft.hideFromComputers} onCheckedChange={(v) => set("hideFromComputers", v === true)} />
-              </SettingRow>
-            </Card>
-            <RemoteAccessCard />
-          </>
-        );
       case "assistant": {
         const homes = projects.filter(p => p.assistant);
         const primary = defaultHome;
@@ -744,9 +735,15 @@ export function SettingsView({
         const assistants = threads.filter(t => t.assistantId);
         const assistant = assistants.find(t => t.assistantId === selected);
         const label = (id: string, title: string) => `${title} · ${id.slice(0, 8)}`;
+        const add = () => {
+          selectHome("new");
+          // The button that was clicked is gone, so go on from the first field.
+          requestAnimationFrame(() => document.getElementById("assistant-name")?.focus());
+        };
         return (
           <>
-            {settings.assistantProfiles && !!homes.length && <Card className="gap-0 py-0">
+            {/* With one assistant that's set up, there's nothing to pick. */}
+            {settings.assistantProfiles && homes.length > (assistant ? 1 : 0) && <Card className="gap-0 py-0">
               <SettingRow title="Assistant" description="Each assistant is pinned above your projects and keeps its own history.">
                 <OptionSelect label="Assistant" value={selected} onChange={selectHome}
                   options={[...homes.map(p => {
@@ -756,35 +753,25 @@ export function SettingsView({
               </SettingRow>
             </Card>}
             {(selected === "new" || home) && <AssistantCard key={assistant?.id ?? selected} settings={settings} assistant={assistant} home={home?.path}
-              homeId={home?.id} homeName={home?.name} additional={!home && !!homes.length} onOpenThread={onOpenThread} />}
-            {(assistant || !homes.length || selected === primary) && <AssistantPreferencesCard key={`preferences-${assistant?.id}`} assistantId={assistant?.assistantId} threadId={assistant?.id} />}
-            {assistant?.assistantId && <Card className="gap-0 py-0">
-              <SettingRow id="routine-updates" title="Routine updates" description="When this assistant finishes. Requests for input and urgent messages always alert."
-                details="Alert uses your enabled alerts and lets replies auto-read. Highlight only marks unread results in the sidebar. Silent keeps them in the thread.">
-                <OptionSelect id="routine-updates" label="Routine updates" options={[...ROUTINE_UPDATES]} value={draft.routineUpdates[assistant.assistantId] ?? "alert"}
-                  onChange={value => set("routineUpdates", { ...draft.routineUpdates, [assistant.assistantId!]: value })} />
-              </SettingRow>
-            </Card>}
-            {assistant && <Card className="p-4 text-sm"><AssistantMemory key={assistant.id} assistantId={assistant.projectId} threadId={assistant.id} openThread={onOpenThread} /></Card>}
-            <Heading>All assistants</Heading>
-            <Card className="gap-0 py-0">
+              homeId={home?.id} homeName={home?.name} additional={!home && !!homes.length} onOpenThread={onOpenThread}
+              onAdd={settings.assistantProfiles && homes.length === 1 ? add : undefined}>
               <SettingRow
+                id="assistant-handoff"
                 title="Automatic handoff"
-                description="Start a fresh session between turns at this context limit. Worker threads keep their sessions."
+                description={`Start a fresh session between turns once 75% of the context is used.${homes.length > (home ? 1 : 0) ? " Applies to all assistants." : ""} Worker threads keep their sessions.`}
                 details={<p>The fresh session picks up from the assistant’s notes, watches and checklist and the latest messages, quoted as they were. Work you already asked for carries on, including PRs you told it to ship. It goes after any of the assistant’s turns, once that turn and its background work are done; messages and news waiting for it go to the fresh session. Compaction stays as the fallback if context fills during a long turn. For Claude the percentage is of the 200k tokens Claude Code compacts at, whatever the model’s window. New session clears temporary defaults. Holds and review requirements still apply.</p>}
+                compact
               >
-                <OptionSelect
-                  label="Automatic handoff"
-                  options={[
-                    { value: "off", label: "Off" },
-                    ...[...new Set([50, 60, 70, 75, draft.assistantRotationPercent ?? 75])].sort((a, b) => a - b)
-                      .map(p => ({ value: String(p), label: `At ${p}% context` })),
-                  ]}
-                  value={String(draft.assistantRotationPercent ?? "off")}
-                  onChange={(v) => set("assistantRotationPercent", v === "off" ? null : Number(v))}
-                />
+                <Checkbox id="assistant-handoff" checked={draft.assistantHandoff} onCheckedChange={(v) => set("assistantHandoff", v === true)} />
               </SettingRow>
-            </Card>
+              {assistant?.assistantId && (
+                <SettingRow id="routine-updates" title="Routine updates" description="When this assistant finishes. Requests for input and urgent messages always alert."
+                  details="Alert uses your enabled alerts and lets replies auto-read. Highlight only marks unread results in the sidebar. Silent keeps them in the thread.">
+                  <OptionSelect id="routine-updates" label="Routine updates" options={[...ROUTINE_UPDATES]} value={draft.routineUpdates[assistant.assistantId] ?? "alert"}
+                    onChange={value => set("routineUpdates", { ...draft.routineUpdates, [assistant.assistantId!]: value })} />
+                </SettingRow>
+              )}
+            </AssistantCard>}
           </>
         );
       }
@@ -803,9 +790,10 @@ export function SettingsView({
       {/* Beside the sidebar in a small window, the sections go in rows above the open one, which needs the width. */}
       <div className="mx-auto flex w-full max-w-236 xl:max-w-242 items-start gap-10 px-6 pt-13 pb-10 max-xl:gap-4 @max-[680px]/settings:flex-col @max-[680px]/settings:items-stretch max-md:px-4 max-md:pt-4">
         {!narrow && (
-          <nav aria-label="Settings sections" className="sticky top-13 w-54 shrink-0 @max-[680px]/settings:static @max-[680px]/settings:w-full">
+          <nav aria-label="Settings sections" className="sticky top-13 -mx-1 max-h-[calc(100dvh-4rem)] w-56 shrink-0 overflow-y-auto px-1 @max-[680px]/settings:max-h-none @max-[680px]/settings:static @max-[680px]/settings:w-auto">
             <h1 className="mb-4 px-2.5 text-xl font-semibold tracking-tight">Settings</h1>
-            <ul className="flex flex-col gap-0.5 @max-[680px]/settings:flex-row @max-[680px]/settings:flex-wrap">
+            {search}
+            {!query.trim() && <ul className="flex flex-col gap-0.5 @max-[680px]/settings:flex-row @max-[680px]/settings:flex-wrap">
               {SETTINGS_SECTIONS.map(({ id, label, icon: Icon }) => (
                 <li key={id}>
                   <button
@@ -822,14 +810,14 @@ export function SettingsView({
                   </button>
                 </li>
               ))}
-            </ul>
+            </ul>}
           </nav>
         )}
-        <div className="flex min-w-0 flex-1 flex-col gap-4">
+        <div ref={page} className="flex min-w-0 flex-1 flex-col gap-4">
           {current ? (
             <>
               <header>
-                <h2 className="text-xl font-semibold tracking-tight">{current.label}</h2>
+                <h2 className="w-fit scroll-mt-14 text-xl font-semibold tracking-tight">{current.label}</h2>
                 <p className="mt-0.5 text-xs text-muted-foreground">{current.id === "remote-access" && "Changes apply at once. "}Shared across devices unless marked otherwise.</p>
               </header>
               {content}
@@ -837,7 +825,8 @@ export function SettingsView({
           ) : (
             <>
               <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
-              <Card className="gap-0 py-0">
+              {search}
+              {!query.trim() && <Card className="gap-0 py-0">
                 <ul>
                   {SETTINGS_SECTIONS.map(({ id, label, icon: Icon, description }) => (
                     <li key={id} className="not-first:border-t">
@@ -854,7 +843,7 @@ export function SettingsView({
                     </li>
                   ))}
                 </ul>
-              </Card>
+              </Card>}
             </>
           )}
           <div className={cn("space-y-1 rounded-md p-2", (pending || errors.length || phone.pending || phone.errors.length) && "sticky bottom-2 bg-background")}>
@@ -901,7 +890,7 @@ function AlarmTest() {
   };
 
   return (
-    <SettingRow title="Test on this computer" description="Can get loud. Check your output and remove headphones first. No phone notification.">
+    <div className="flex justify-end border-t px-4.5 py-3">
       {running ? (
         <Button size="sm" variant="destructive" onClick={() => void test(false).catch(showError)}>Stop test</Button>
       ) : (
@@ -923,12 +912,12 @@ function AlarmTest() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </SettingRow>
+    </div>
   );
 }
 
 /**
- * The providers new threads can run with. Turning one off moves the default and utility models to a
+ * The providers new threads can run with. Turning one off moves the default model and the one for names to a
  * provider that's on; its threads keep running.
  */
 function ProvidersCard({ draft, set }: { draft: Settings; set: <K extends keyof Settings>(key: K, value: Settings[K]) => void }) {

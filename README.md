@@ -25,7 +25,7 @@ In **Settings → Appearance → Timeline**, use the **Tool calls** dropdown to 
 - **[A dashboard](docs/dashboard.md)** that Nimis opens on: questions to answer, pull requests that are ready, and finished work to read, across every project.
 - **A Changes panel and a built-in browser** in every thread, for reviewing the diff (the whole branch's, or [one turn's](docs/turn-changes.md)) and trying out a local web app.
 - **GitHub and Jira links.** Start threads from a project's GitHub issues. Threads track their pull requests and tickets, can watch CI and reviews, and can resolve base conflicts automatically.
-- **An assistant** that hands work to other threads, follows it until the PR is merged, remembers notes and preferences, and can send morning and evening briefings.
+- **An assistant** that hands work to other threads, follows it until the PR is merged and remembers notes and preferences.
 - **Schedules** for one-off and recurring prompts.
 - **Phone access and voice.** Use Nimis from a paired phone, get notifications through [ntfy](https://ntfy.sh), and talk to the assistant hands-free. Speech-to-text and text-to-speech run on the computer (whisper.cpp and Kokoro) once you turn them on in **Settings → Voice**.
 - **Linked computers.** Link the computers you own to see and continue each other's threads.
@@ -58,8 +58,9 @@ Claude Code is on by default. To use Codex, sign in to the Codex CLI and turn it
 
 ### Next steps
 
+- **Find a setting** by typing everyday words, such as “dark mode” or “microphone”, in the search box in Settings or in the command palette (⌘K, Ctrl+K on Linux). Choosing one opens its page and marks it. This covers the computer you have open, not settings on [linked computers](docs/linked-devices.md).
 - **Set up the assistant** in **Settings → Assistant**. It can split a large request across several threads and report back when they're done.
-- **Pair your phone** in **Settings → Remote access**. Turn it on and make it reachable over Tailscale, either with **Tailnet** or with **This computer only** behind `tailscale serve` (which gives the HTTPS address that voice needs). Open that address on your phone, choose **Pair a device** on the computer and enter the code on the phone. A paired device can run commands on your computer through threads, so pair only your own. For notifications, set an ntfy topic in **Settings → Notifications**.
+- **Pair your phone** in **Settings → Devices**. Turn it on and make it reachable over Tailscale, either with **Tailnet** or with **This computer only** behind `tailscale serve` (which gives the HTTPS address that voice needs). Open that address on your phone, choose **Pair a device** on the computer and enter the code on the phone. A paired device can run commands on your computer through threads, so pair only your own. For notifications, set a **Phone notification address (ntfy)** in **Settings → Notifications**.
 - **Start a thread without a project** from **No project → +** in the sidebar, for tasks that don't need a repository.
 
 ## Learn more
@@ -68,7 +69,7 @@ The [documentation index](docs/README.md) lists every page:
 
 - [The dashboard](docs/dashboard.md): what waits for you and what's ready to look at
 - [Conversations](docs/conversations.md): importing terminal sessions, switching providers, rolling back, side chats and threads without a project
-- [The assistant](docs/assistant.md): memory, preferences, handoffs, briefings and wake-up alarms
+- [The assistant](docs/assistant.md): memory, preferences, handoffs and wake-up alarms
 - [Voice](docs/voice.md): hands-free conversations, read aloud and Even G2 glasses
 - [Pull requests, issues and watches](docs/github.md): links, starting threads from issues, Commit & PR, re-reviews, conflict resolution, alerts and snoozing
 - [Linked computers](docs/linked-devices.md)

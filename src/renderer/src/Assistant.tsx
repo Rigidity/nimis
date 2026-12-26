@@ -1,4 +1,4 @@
-import { BellRing, Copy, Glasses, KeyRound, Mic, RotateCcw, Sparkles } from "lucide-react";
+import { BellRing, Copy, Glasses, KeyRound, Mic, Plus, RotateCcw, Sparkles } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { providerLabel, providerOfModel } from "@shared/providers";
 import { permissionModeLabel, type PermissionMode, type PresetUpdate, type RemoteAccessState, type Settings, type Thread } from "@shared/types";
@@ -18,6 +18,7 @@ import { LoadFailure } from "./LoadFailure";
 import { keepRequest, keptRequest } from "./requestedSession";
 import { timeAgoPhrase } from "./time";
 import { AssistantBrowserProfileRow } from "./AssistantBrowserProfileRow";
+import { AssistantMemory } from "./AssistantMemory";
 import { ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
 
 /**
@@ -25,7 +26,19 @@ import { ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
  * there, says where it lives and opens it.
  */
 
-export function AssistantCard({ settings, assistant, home, homeId, homeName, additional, onOpenThread }: { homeId?: string; homeName?: string; additional: boolean; settings: Settings; assistant: Thread | undefined; home: string | undefined; onOpenThread: (threadId: string) => void }) {
+export function AssistantCard({ settings, assistant, home, homeId, homeName, additional, onOpenThread, onAdd, children }: {
+  homeId?: string;
+  homeName?: string;
+  additional: boolean;
+  settings: Settings;
+  assistant: Thread | undefined;
+  home: string | undefined;
+  onOpenThread: (threadId: string) => void;
+  /** Sets up another assistant, when that's offered here. */
+  onAdd?: () => void;
+  /** More rows, for what's kept outside it. */
+  children?: ReactNode;
+}) {
   const [nameOverride, setName] = useState<string>();
   const name = nameOverride ?? homeName ?? (additional ? "" : "Assistant");
   const [creating, setCreating] = useState(false);
@@ -87,10 +100,13 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
         <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => setEdit({ draft: asDraft("") })}>Blank</Button>
         <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => setEdit(takePreset(edit, asDraft(ASSISTANT_INSTRUCTIONS)))}>Coding</Button>
       </div>
-      {draft !== undefined && draft !== saved && <p className="mb-2 text-xs text-muted-foreground" role="status">{requested ? "These changes are saved with the next session you start here." : "Switching assistants discards unsaved instructions."}</p>}
+      {draft !== undefined && draft !== saved && <p className="mb-2 text-xs text-muted-foreground" role="status">{requested ? "These changes are saved with the next session you start here." : assistant ? "Not saved yet. Start a new session below to save them. Leaving this page or switching assistants discards them." : "Leaving this page or switching assistants discards unsaved instructions."}</p>}
       {presetUpdate && homeId && saved !== undefined && draft !== "" &&
         <CodingPresetUpdate {...{ saved, edit, setEdit }} saving={presetUpdate === "saving"} disabled={creating} onKeep={() => void keepMine(homeId)} />}
       <Textarea aria-label="Assistant instructions" className="max-h-56 min-h-24" maxLength={MAX_INSTRUCTIONS} value={instructions ?? ""} disabled={creating || instructions === undefined} onChange={event => editInstructions(event.target.value)} />
+      {assistant && home && <p className="mt-2 text-xs text-muted-foreground wrap-anywhere">
+        Its home folder is <code className="select-all">{home}</code>. Its briefing there (CLAUDE.md and AGENTS.md) also shapes how it works, and its notes are kept there.
+      </p>}
     </SettingRow>
   );
   const [model, setModel] = useState(settings.defaultModel);
@@ -150,6 +166,9 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
           </div>
         </SettingRow>
         {editor}
+        <SettingRow title="Memory" description="Your preferences for how this assistant works, and its notes and files." compact>
+          <AssistantMemory inSettings assistantId={assistant.projectId} threadId={assistant.id} openThread={onOpenThread} />
+        </SettingRow>
         <SettingRow
           title="New session"
           description={`Now on ${providerLabel(assistant.provider)}. Keeps history, notes, checklist, watches and holds. Pick another agent’s model to switch. The new session uses ${permissionModeLabel(assistant.permissionMode)}.`}
@@ -169,11 +188,7 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
         </SettingRow>
         {ownHome && <AssistantBrowserProfileRow key={JSON.stringify([assistant.assistantId, assistant.id])}
           assistantId={ownHome} primaryId={assistant.id} />}
-        <SettingRow title="Home folder" description="Its briefing (CLAUDE.md and AGENTS.md) and its notes. Change the briefing to change how it works.">
-          <span className="block truncate font-mono text-xs" title={home}>
-            {home}
-          </span>
-        </SettingRow>
+        {children}
         <SettingRow stacked title="Reset or delete" description={erasure}>
           <p className="text-xs text-muted-foreground">Both copy CLAUDE.md and AGENTS.md to a fresh folder, skipping linked files. Old notes stay on disk. Provider records are unchanged.</p>
           <div className="my-2.5 flex flex-wrap gap-2">
@@ -198,7 +213,8 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
-        <div className="flex justify-end border-t px-4.5 py-3">
+        <div className="flex flex-wrap justify-end gap-2 border-t px-4.5 py-3">
+          {onAdd && <Button size="sm" variant="outline" onClick={onAdd}><Plus /> Add another assistant</Button>}
           <Button size="sm" onClick={() => onOpenThread(assistant.id)}>
             <Sparkles /> Open the assistant
           </Button>
@@ -242,6 +258,7 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
           <Input id="assistant-folder" className="font-mono text-xs" value={folder} onChange={(e) => setFolder(e.target.value)} />
         </SettingRow>
       )}
+      {children}
       <div className="flex justify-end border-t px-4.5 py-3">
         <Button size="sm" onClick={() => void create()} disabled={creating || !name.trim() || (settings.assistantProfiles && instructions === undefined)}>
           <Sparkles /> Set up the assistant
@@ -265,11 +282,13 @@ export function PhoneNotificationsCard({ topic, token, hours, invalidHours, onTo
   onHours: (v: Settings["phoneQuietHours"]) => void;
 }) {
   const [sending, setSending] = useState(false);
+  // Clearing one that has no address mustn't take the field away before it's left, which is when it's saved.
+  const [hadToken] = useState(!!token);
   const test = async () => {
     setSending(true);
     try {
       const saved = await window.nimis.getSettings();
-      if (saved.ntfyTopic !== topic || saved.ntfyToken !== token) throw new Error("Check the saved topic and token before testing.");
+      if (saved.ntfyTopic !== topic || saved.ntfyToken !== token) throw new Error("Check the saved address and token before testing.");
       await window.nimis.testNotification(saved.ntfyTopic, saved.ntfyToken);
       toast.success("Sent. It should be on your phone now.");
     } catch (err) {
@@ -282,8 +301,8 @@ export function PhoneNotificationsCard({ topic, token, hours, invalidHours, onTo
     <Card className="gap-0 py-0">
       <SettingRow
         id="ntfy-topic"
-        title="ntfy topic"
-        description="Enter a topic to send alerts and test delivery. Subscribe to the same topic in the ntfy app."
+        title="Phone notification address (ntfy)"
+        description="Alerts go to this ntfy topic. Subscribe to the same one in the ntfy app on your phone."
         details={
           <>
             <p>Any active thread with permission to send notifications can use this topic, even without an assistant. Messages can include details about your work.</p>
@@ -294,15 +313,17 @@ export function PhoneNotificationsCard({ topic, token, hours, invalidHours, onTo
       >
         <Input id="ntfy-topic" className="font-mono text-xs" placeholder="https://ntfy.sh/your-topic" value={topic} onChange={(e) => onTopic(e.target.value)} />
       </SettingRow>
-      <SettingRow id="ntfy-token" title="Access token" description="Only for a topic that needs one. Switching servers clears the token.">
-        <Input id="ntfy-token" type="password" className="font-mono text-xs" value={token} onChange={(e) => onToken(e.target.value)} />
-      </SettingRow>
+      {(topic.trim() || token || hadToken) && (
+        <SettingRow id="ntfy-token" title="Access token" description="Only for an address that needs one. Switching servers clears the token.">
+          <Input id="ntfy-token" type="password" className="font-mono text-xs" value={token} onChange={(e) => onToken(e.target.value)} />
+        </SettingRow>
+      )}
       <SettingRow
         compact
         id="quiet-hours"
         title="Phone quiet hours"
         description="Save routine updates for one recap. Decisions still come through. Approved wake alarms always do."
-        details="Uses your computer’s local time. Changing or clearing the topic discards pending updates."
+        details="Uses your computer’s local time. Changing or clearing the address discards pending updates."
       >
         <Checkbox id="quiet-hours" checked={hours.enabled} onCheckedChange={v => onHours({ ...hours, enabled: v === true })} />
       </SettingRow>
@@ -352,7 +373,7 @@ function RemoteTokenCard({ kind, title, intro, details, warning, tokenLabel, set
   warning: string;
   tokenLabel: string;
   setup: (state: RemoteAccessState) => ReactNode;
-  /** More rows for the card, after the token's. */
+  /** More rows for the card once a token has been made, after the token's. */
   children?: ReactNode;
 }) {
   const [state, setState] = useState<RemoteAccessState | null>(null);
@@ -397,6 +418,7 @@ function RemoteTokenCard({ kind, title, intro, details, warning, tokenLabel, set
     <Card className="gap-0 py-0">
       <SettingRow
         title={title}
+        setting={kind === "voice" ? "Voice shortcut" : "Even G2 glasses"}
         description={stored ? `Made ${timeAgoPhrase(stored.createdAt)}, ${stored.lastUsedAt ? `last used ${timeAgoPhrase(stored.lastUsedAt)}` : "not used yet"}.` : intro}
         details={details}
       >
@@ -427,13 +449,13 @@ function RemoteTokenCard({ kind, title, intro, details, warning, tokenLabel, set
           </div>
         </div>
       )}
-      {children}
+      {stored && children}
     </Card>
   );
 }
 
 /**
- * Settings → Voice: the voice shortcut's token (see NimisApi.createVoiceToken). A Siri Shortcut
+ * Settings → Devices: the voice shortcut's token (see NimisApi.createVoiceToken). A Siri Shortcut
  * sends what the user says to the assistant over remote access and reads its reply aloud.
  */
 export function VoiceShortcutCard({ recipient }: { recipient?: string }) {
@@ -444,12 +466,12 @@ export function VoiceShortcutCard({ recipient }: { recipient?: string }) {
       intro="Talk to the assistant through Siri, even with your phone locked: a Shortcut sends what you say and reads the reply aloud."
       details={
         <>
-          <p>It reaches Nimis through remote access, so turn that on (Settings → Remote access) and reach it from your phone through Tailscale.</p>
+          <p>It reaches Nimis through remote access, so turn that on above and reach it from your phone through Tailscale.</p>
           <p>The Shortcut waits up to 50 seconds for the reply. When the assistant takes longer, Siri says so, and the reply comes as a phone notification once it's done (when phone notifications are set up).</p>
           <p>The token only sends messages to the assistant; it can't do anything else in Nimis.</p>
         </>
       }
-      warning="Remote access is off, so the shortcut can't reach Nimis. Turn it on in Settings → Remote access."
+      warning="Remote access is off, so the shortcut can't reach Nimis. Turn on Remote access above."
       tokenLabel="Voice token"
       setup={(state) => (
         <>
@@ -474,7 +496,7 @@ export function VoiceShortcutCard({ recipient }: { recipient?: string }) {
 }
 
 /**
- * Settings → Voice: Even G2 glasses' token (see NimisApi.createGlassesToken). Even AI's Custom agent
+ * Settings → Devices: Even G2 glasses' token (see NimisApi.createGlassesToken). Even AI's Custom agent
  * sends what's asked after "Hey Even" to the assistant over remote access and shows the reply.
  */
 export function GlassesCard({ recipient, children }: { recipient?: string; children?: ReactNode }) {
@@ -485,12 +507,12 @@ export function GlassesCard({ recipient, children }: { recipient?: string; child
       intro="Ask the assistant with “Hey Even”, even with your phone locked: Even AI's Custom agent sends the question to Nimis and shows the reply on the glasses."
       details={
         <>
-          <p>It reaches Nimis through remote access, so turn that on (Settings → Remote access) and reach it from your phone through Tailscale.</p>
+          <p>It reaches Nimis through remote access, so turn that on above and reach it from your phone through Tailscale.</p>
           <p>Nimis asks the assistant for a short, plain reply and cuts anything longer so the glasses can show it. When the assistant takes more than 50 seconds, the glasses say so, and the reply comes as a phone notification once it's done (when phone notifications are set up).</p>
           <p>The token only sends questions to the assistant; it can't do anything else in Nimis.</p>
         </>
       }
-      warning="Remote access is off, so the glasses can't reach Nimis. Turn it on in Settings → Remote access."
+      warning="Remote access is off, so the glasses can't reach Nimis. Turn on Remote access above."
       tokenLabel="Glasses token"
       setup={(state) => {
         const { address, known } = phoneAddress(state, "/even");

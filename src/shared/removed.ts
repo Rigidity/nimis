@@ -16,6 +16,24 @@ export type RemovedFeature = {
   projects: string[];
   /** Those that hadn't reached the assistant, a line each. */
   waiting: string[];
+} | {
+  feature: "briefings";
+  /** Those saved, now paused, with their project's name. */
+  schedules: { name: string; project: string }[];
+} | {
+  feature: "snippets";
+  /** All of them, which are kept nowhere else, with the project's name for one offered only there. */
+  snippets: Snippet[];
+} | {
+  /** Automatic re-reviews posting their findings on the PR. */
+  feature: "re-review-posts";
+} | {
+  /** Choosing how full the assistant's context gets before it hands off, for someone who had chosen less than it is now. */
+  feature: "handoff-percent";
+  percent: number;
 };
+
+/** A saved message the user could insert into a reply. */
+export type Snippet = { name: string; project: string | null; text: string };
 
 export const REMOVED_KEY = "removed:";

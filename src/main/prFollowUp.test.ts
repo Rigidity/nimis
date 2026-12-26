@@ -525,6 +525,15 @@ describe("delegated PR follow-up", () => {
     u.backend.shutdown();
   });
 
+  it("can be assigned during a turn whose own queue the user paused, but not to a worker they paused", async () => {
+    const t = await assigned();
+    t.backend.pauseForUser(t.parent);
+    expect(await t.watch()).toMatchObject({ error: false });
+    t.backend.pauseForUser(t.worker);
+    expect(await t.watch()).toMatchObject({ error: true, text: expect.stringMatching(/paused on/) });
+    t.backend.shutdown();
+  });
+
   it("rejects delegation by another watcher without affecting the original route", async () => {
     const t = await assigned();
     const other = await t.start();

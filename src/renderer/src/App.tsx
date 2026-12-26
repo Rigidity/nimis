@@ -71,12 +71,12 @@ import { NewThread } from "./NewThread";
 import { ThreadView } from "./ThreadView";
 import { useSwipeBack } from "./swipeBack";
 import { phoneBack } from "./phoneBack";
-import { templatesFor } from "@shared/templates";
 import { useMinuteTick } from "./time";
 import { type MessageFocus } from "./Timeline";
 import { SearchField, SearchResults, useSearch } from "./Search";
 import { resultMessage } from "./searchView";
-import { Heading, LengthsDialog, type SettingsSection, SettingsView } from "./Settings";
+import { Heading, LengthsDialog, SettingsView } from "./Settings";
+import type { SettingsSection, ShowSetting } from "./settingsIndex";
 import { useReadAloudCleanup } from "./ReadAloud";
 import { HISTORY_SUBTITLES, type HistoryTab, UsageHistoryView } from "./UsageHistoryView";
 import { ComputerStats } from "./ComputerStats";
@@ -108,8 +108,11 @@ export type View =
   | { kind: "new-thread"; projectId: string; workspace?: Workspace; request: number; issue?: string; templateId?: string; fork?: { threadId: string; seq: number } }
   | { kind: "project-tasks"; projectId: string }
   | { kind: "project-settings"; projectId: string }
-  /** `section` is the part of the page to show. Without one, it's General, or on a phone the list of sections. */
-  | { kind: "settings"; section?: SettingsSection }
+  /**
+   * `section` is the page to show. Without one, it's General, or on a phone the list of them. `show` is
+   * what a search found there.
+   */
+  | { kind: "settings"; section?: SettingsSection; show?: ShowSetting }
   | { kind: "schedules" }
   | PeerView
   | { kind: "usage-history"; provider: HistoryTab };
@@ -315,13 +318,10 @@ export function App() {
     if (settingsReason) showError(settingsReason);
   }, [settingsReason]);
   const listsFailure = listsMissing && <LoadFailure text={`Couldn't load your projects and threads. ${listsMissing.reason}`} retry={listsMissing.retry} />;
-  const openTemplateSettings = () => setView({ kind: "settings", section: "templates" });
   // Stable: ThreadView is memoized.
-  const openStorageSettings = useCallback(() => setView({ kind: "settings", section: "disk" }), []);
+  const openStorageSettings = useCallback(() => setView({ kind: "settings", section: "storage", show: { row: "Disk usage" } }), []);
   useDiskWarning(openStorageSettings);
   useFailedUpdateNotice();
-  // Memoized, so the open thread's view only re-renders when they change.
-  const threadSnippets = useMemo(() => templatesFor(templates, "snippet", currentThread?.projectId ?? null), [templates, currentThread?.projectId]);
 
   // The app's keyboard shortcuts (see shortcuts.ts), read through a ref so the listener stays put.
   const onShortcut = useRef<(e: KeyboardEvent) => void>(() => {});
@@ -609,7 +609,6 @@ export function App() {
             onFork={forkThread}
             onOpenThread={openThreadAt}
             onOpenStorage={openStorageSettings}
-            snippets={threadSnippets}
           />
         )}
         {!!connected.length && view.kind === "new-thread" && !view.fork && !view.issue && !view.templateId &&
@@ -643,7 +642,8 @@ export function App() {
             templates={templates}
             templatesLoaded={templatesLoaded}
             retryTemplates={retryTemplates}
-            onManageTemplates={openTemplateSettings}
+            syncTemplate={syncTemplate}
+            projects={registered}
             settings={settings}
             usage={usage}
             upsertThread={upsertThread}
@@ -687,14 +687,12 @@ export function App() {
           <SettingsView
             settings={settings}
             onPlan={Object.keys(usage).length > 0}
-            syncTemplate={syncTemplate}
             syncSettings={syncSettings}
             usage={usage}
-            templates={templates}
             projects={registered}
             threads={threads}
-            section={view.section}
-            onSection={(section) => setView({ kind: "settings", section })}
+            view={view}
+            onSection={(section, show) => setView({ kind: "settings", section, show })}
             onOpenThread={(threadId) => setView({ kind: "thread", threadId })}
             onOpenPeer={(id, trustId) => showPeer(id, false, trustId)}
             desktops={pair}
@@ -755,7 +753,7 @@ export function App() {
         newThreadFromTemplate={newThreadFromTemplate}
         templates={templates}
         openSettings={() => setView({ kind: "settings" })}
-        openAssistantSettings={() => setView({ kind: "settings", section: "assistant" })}
+        openSetting={(section, show) => setView({ kind: "settings", section, show })}
         openUsageHistory={() => setView({ kind: "usage-history", provider: settings?.providers[0] ?? "claude" })}
         sidebar={narrow ? null : sidebarHidden}
       />
@@ -831,7 +829,7 @@ function ProjectSettings({
           />
         </SettingRow>
       </Card>
-      <Heading id="project-new-threads">New threads</Heading>
+      <Heading>New threads</Heading>
       <ProjectThreadDefaults value={patch.defaults ?? project.defaults ?? {}} settings={settings} onChange={value => set("defaults", value)} />
       <AutosaveStatus queue={queue} />
 

@@ -39,7 +39,7 @@ export function parseNotice(text: string): Notice | null {
   const posting = body.startsWith("Re-review to post");
   if (posting || body.startsWith("Read-only re-review")) {
     const pushes = body.split("\n\n")[0].split("\n").slice(1);
-    if (!pushes.length || (note !== reviewPushMessage(pushes, posting) && (posting || !historicalReviewPushMessages(pushes).includes(note)))) return null;
+    if (!pushes.length || (note !== reviewPushMessage(pushes) && !historicalReviewPushMessages(pushes).includes(note))) return null;
     const rows: string[] = [];
     for (const push of pushes) {
       const match = /^- ([\w.-]+\/[\w.-]+)#(\d+): ([\da-f]+) -> ([\da-f]+)$/.exec(push);

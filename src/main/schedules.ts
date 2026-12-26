@@ -76,10 +76,6 @@ export interface ScheduleHost {
   sendMessage(threadId: string, text: string, owner?: string, scheduled?: ScheduledInput): void;
   /** The texts of the messages waiting in a thread's queue. */
   queued(threadId: string): string[];
-  /** For a briefing: what changed in the project since `since` (null before its first), to add to its prompt. */
-  briefingContext(projectId: string, since: number | null): string;
-  /** Exclude the thread from later briefings. Only named briefings also deliver to the phone. */
-  briefingStarted(threadId: string, name: string | null): void;
 }
 
 /** A schedule's thread was deleted: every run would fail the same way, so the schedule is paused. */
@@ -223,7 +219,7 @@ export class Scheduler {
         // An assistant follow-up runs with its assistant's current model and effort, so its stored ones would mislead.
         workspace: s.workspace, ...(!s.route && { model: s.model, effort: s.effort }),
         ...(s.route && { primaryId: s.route.primaryId, delivery: s.route.delivery, condition: s.route.condition,
-          roleId: s.route.roleId, briefing: s.briefing, launching: !!s.launching }),
+          roleId: s.route.roleId, launching: !!s.launching }),
         ...(s.skippedAt ? { skippedAt: s.skippedAt } : {}),
         ...(s.lastError?.startsWith("Skipped") ? { skipped: true } : {}),
       };
@@ -491,12 +487,9 @@ export class Scheduler {
   /** Throws unless the input makes a schedule that can run, and returns it tidied. */
   private check(input: ScheduleInput, previous?: Schedule, delegation?: Delegation, rebind = false) {
     if (!isOrdinary(input) || !isOrdinary(input.when)) throw new Error("Schedules require ordinary conversations.");
-    if (input.projectId === NO_PROJECT && input.briefing) throw new Error("Briefings require a project.");
     if (input.route === undefined && input.when.kind !== "idle" && input.projectId !== NO_PROJECT && this.store.getProject(input.projectId)?.assistant !== false) throw new Error("Unknown project.");
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("A schedule needs a prompt to send.");
-    const briefing = input.briefing === true;
-    if (briefing && input.threadId !== null) throw new Error("A briefing starts a new thread each time.");
     if (input.route === undefined && input.when.kind !== "idle" && input.threadId !== null) {
       const thread = this.host.getThread(input.threadId);
       if (!thread || thread.assistant || !isOrdinary(thread) || thread.projectId !== input.projectId) throw new Error("That thread isn't in this project any more. Pick another, or start a new thread each time.");
@@ -514,8 +507,8 @@ export class Scheduler {
     if (startsWithCompact(prompt)) throw new Error("Cannot schedule compaction.");
     const name = input.name.trim() || ownWords(prompt).trim().split("\n")[0].slice(0, 60);
     const { projectId, threadId, workspace, permissionMode, effort } = input;
-    const checked: Omit<ScheduleInput, "route"> & Pick<Schedule, "route"> & { briefing: boolean } = {
-      ...(route && { route }), projectId, threadId, workspace: projectId === NO_PROJECT ? "local" : workspace, permissionMode, effort, name, prompt, when, model: input.model.trim(), briefing,
+    const checked: Omit<ScheduleInput, "route"> & Pick<Schedule, "route"> = {
+      ...(route && { route }), projectId, threadId, workspace: projectId === NO_PROJECT ? "local" : workspace, permissionMode, effort, name, prompt, when, model: input.model.trim(),
     };
     return { checked, role: binding?.role };
   }
@@ -545,7 +538,6 @@ export class Scheduler {
       lastRunAt: null,
       lastThreadId: null,
       lastError: null,
-      briefedAt: null,
       createdAt: now,
       updatedAt: now,
     };
@@ -578,7 +570,6 @@ export class Scheduler {
     const missed = !current.route && current.paused && current.when.kind === "cron" && nextRun(current.when, current.updatedAt);
     const schedule: Schedule = { ...current, ...checked, nextRunAt,
       ...(!current.skippedAt && missed && missed <= now ? { skippedAt: missed } : {}),
-      ...(current.route && changedTask && { briefedAt: null }),
       ...(changedTask && { skippedAt: undefined, lastError: null, lastRunAt: null, lastThreadId: null }),
       updatedAt: Math.max(now, current.updatedAt + 1) };
     if (delegated) this.unique(checked, id, current.creatorId);
@@ -656,7 +647,6 @@ export class Scheduler {
         recipient = binding.owner;
         const context = target ? `thread ${target.id}` : `project ${s.projectId}`;
         prompt += `\n\n${FOLLOW_UP_FOR}${context}.`;
-        if (s.briefing) prompt += "\n\n" + this.host.briefingContext(s.projectId, s.briefedAt);
       } else if (target) {
         recipient = target;
         if (binding) prompt += `\n\nScheduled follow-up owned by assistant thread ${binding.owner.id}.`;
@@ -707,10 +697,9 @@ export class Scheduler {
       }
       this.running.delete(s.id);
       if (this.stopped) return;
-      if (s.briefing) this.host.briefingStarted(recipient.id, null);
     } else this.host.sendMessage(recipient.id, prompt, s.creatorId && sender(s.creatorId), scheduledInput(s));
     const delivered = { lastThreadId: recipient.id, lastError: null,
-      nextRunAt: s.when.kind === "cron" ? safeNextRun(s, this.host.now()) : null, ...(s.briefing && { briefedAt: now }) };
+      nextRunAt: s.when.kind === "cron" ? safeNextRun(s, this.host.now()) : null };
     if (binding?.role) this.record(s.id, delivered);
     else this.store.saveSchedule({ ...claim, ...delivered });
   }
@@ -817,8 +806,7 @@ export class Scheduler {
     } finally {
       this.running.delete(s.id);
     }
-    // The next briefing reports what changed since this one started.
-    this.record(s.id, { skippedAt: undefined, lastRunAt: at, lastThreadId: thread.id, lastError: null, ...(s.briefing ? { briefedAt: at } : {}) });
+    this.record(s.id, { skippedAt: undefined, lastRunAt: at, lastThreadId: thread.id, lastError: null });
     return thread;
   }
 
@@ -833,12 +821,9 @@ export class Scheduler {
     if (s.threadId !== null && !this.host.getThread(s.threadId)) throw new ThreadGoneError();
     if (delegation && !delegation.owner.startsWith("paired:") && !this.host.getThread(delegation.owner)) throw new Error("Skipped: creator deleted. Recreate this schedule in Nimis.");
     if (delegation) recheck();
-    const own = s.briefing ? `${s.prompt}\n\n${this.host.briefingContext(s.projectId, this.lastBriefing(s.projectId))}` : s.prompt;
-    const prompt = delegation && delegation.owner !== s.threadId ? withSenderNote(own, sender(delegation.owner)) : own;
+    const prompt = delegation && delegation.owner !== s.threadId ? withSenderNote(s.prompt, sender(delegation.owner)) : s.prompt;
     if (s.threadId === null) {
-      const thread = await this.host.createThread({ projectId: s.projectId, prompt, workspace: s.workspace, model: s.model, permissionMode: s.permissionMode, effort: s.effort }, scheduledInput(s), delegation?.owner, delegation ? recheck : undefined, s.creatorId, action);
-      if (s.briefing) this.host.briefingStarted(thread.id, s.name);
-      return thread;
+      return this.host.createThread({ projectId: s.projectId, prompt, workspace: s.workspace, model: s.model, permissionMode: s.permissionMode, effort: s.effort }, scheduledInput(s), delegation?.owner, delegation ? recheck : undefined, s.creatorId, action);
     }
     const thread = this.host.getThread(s.threadId);
     if (!thread) throw new ThreadGoneError();
@@ -848,13 +833,6 @@ export class Scheduler {
     if (delegation && (thread.status !== "idle" || this.host.queued(thread.id).length)) throw new Error("Skipped: scheduled target is busy. Run again when it is idle.");
     this.host.sendMessage(thread.id, prompt, delegation && sender(delegation.owner), scheduledInput(s));
     return thread;
-  }
-
-  /** When any briefing in the project last ran, so a morning briefing picks up where the evening one left off; null before the first. */
-  private lastBriefing(projectId: string): number | null {
-    let last: number | null = null;
-    for (const o of this.list()) if (!o.route && o.briefing && o.projectId === projectId && o.briefedAt !== null && (last === null || o.briefedAt > last)) last = o.briefedAt;
-    return last;
   }
 
   /** Saves how a run went on the schedule as it is now (it may have been changed or deleted meanwhile). */

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
-import { isScheduleMutation, nimisMcp, type NimisToolName } from "./mcp";
+import { isScheduleMutation, nimisMcp, type NimisToolName, receiveSchedule } from "./mcp";
 import type { PermissionMode, ScheduleInput } from "@shared/types";
 
 async function fixture() {
@@ -160,6 +160,20 @@ it("never leaves a delegated message in a busy target's queue", async () => {
   await t.due(s.nextRunAt);
   expect(t.backend.listSchedules()[0].lastError).toMatch(/busy/);
   expect(t.backend.getQueue(threadId).items).toHaveLength(0);
+});
+
+it("skips a delegated message while the user has paused the idle target's queue", async () => {
+  const t = await fixture();
+  const threadId = await t.thread();
+  const s = await t.call("create_schedule", { ...t.create, input: { ...t.input, threadId } });
+  t.backend.pauseForUser(threadId);
+  await t.due(s.nextRunAt);
+  const [skipped] = t.backend.listSchedules();
+  expect(skipped.lastError).toMatch(/user paused/);
+  expect(t.backend.getQueue(threadId).items).toHaveLength(0);
+  t.backend.resumeQueue(threadId);
+  await t.due(skipped.nextRunAt!);
+  expect(t.backend.listSchedules()[0]).toMatchObject({ lastThreadId: threadId, lastError: null });
 });
 
 it("keeps delegated work out of the previous scheduler's due query", async () => {
@@ -574,4 +588,17 @@ it("changes the user's own schedules and creates idle follow-ups only with userR
   const plan = nimisMcp(t.backend, await t.thread("plan"));
   const refused = await plan.call("set_schedule_paused", { ...revision(t.backend.listSchedules().find((s) => s.id === follow.id)!), paused: true, userRequested: true });
   expect(refused.content[0].text).toMatch(/plan mode/);
+});
+
+it("takes a follow-up that an older linked computer says isn't a briefing, and refuses a briefing", async () => {
+  const t = await fixture();
+  const primary = await t.backend.createAssistant({ permissionMode: "auto" });
+  const input = { name: "Watch", projectId: t.projectId, threadId: null, prompt: "Report", primaryId: primary.id, when: t.input.when,
+    workspace: "local", condition: "ready", delivery: "assistant" };
+  const ask = (briefing: boolean) => receiveSchedule(t.backend, t.owner, "create_schedule", { requestId: "old", input: { ...input, briefing } });
+  expect(() => ask(true)).toThrow(/briefing/);
+  expect(t.backend.listSchedules()).toEqual([]);
+  await ask(false);
+  expect(t.backend.listSchedules()).toMatchObject([{ name: "Watch" }]);
+  t.backend.shutdown();
 });

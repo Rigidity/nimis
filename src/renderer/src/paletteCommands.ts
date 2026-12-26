@@ -1,4 +1,4 @@
-import { NO_PROJECT } from "@shared/types";
+import { NO_PROJECT, queueHeld } from "@shared/types";
 // What the ⌘K command palette lists: the open thread's commands, places to go, new threads and every
 // thread, filtered by what's typed. Kept free of React so it can be tested; CommandPalette.tsx draws it.
 
@@ -22,12 +22,14 @@ import {
   Globe,
   HardDrive,
   LayoutDashboard,
+  OctagonPause,
   type LucideIcon,
   Monitor,
   MonitorOff,
   PanelLeft,
   Pause,
   Pencil,
+  Play,
   RotateCcw,
   Settings as SettingsIcon,
   Shield,
@@ -48,6 +50,7 @@ import {
   type Settings,
   snoozeLabel,
   type Thread,
+  type ThreadQueue,
   type Workspace,
 } from "@shared/types";
 import { capabilities, type ProviderId, providerLabel } from "@shared/providers";
@@ -57,6 +60,7 @@ import { hostPlatform } from "./hostPlatform";
 import { rankBy, rankThreads, type ThreadTier } from "./paletteSearch";
 import { type PanelAction, panelActionLabel } from "./panelLayout";
 import { perfMonitorEnabled, togglePerfMonitor } from "./perfMonitor";
+import { findSettings, saysWords, type SettingsSection, type ShowSetting } from "./settingsIndex";
 import type { Shortcut } from "./shortcuts";
 import {
   autoSettleDefault,
@@ -76,6 +80,7 @@ import {
   switchChoice,
   threadAutoSettles,
   threadHidden,
+  toggleQueue,
   unsettleThread,
   unsnoozeThread,
 } from "./threadActions";
@@ -84,6 +89,8 @@ import {
 export interface ThreadCommands {
   threadId: string;
   turnBoundary?: number;
+  /** The thread's queue, once it has loaded. */
+  queue: ThreadQueue | null;
   rename: () => void;
   /** Asks to continue the thread on another provider. */
   switchProvider: (to: ProviderId) => void;
@@ -170,12 +177,12 @@ export interface PaletteInput {
   newThread: (projectId: string, workspace: Workspace) => void;
   /** Opens the new thread page filled in from a template, keeping the page's own workspace unless the template sets one. */
   newThreadFromTemplate: (projectId: string, templateId: string) => void;
-  /** Every template and snippet. */
+  /** Every template and worker role. */
   templates: readonly PromptTemplate[];
   openDashboard: () => void;
   openSettings: () => void;
-  /** Settings' Assistant section, to set one up. */
-  openAssistantSettings: () => void;
+  /** A page of Settings, or what a search found there. */
+  openSetting: (section: SettingsSection, show?: ShowSetting) => void;
   openUsageHistory: () => void;
   /** The sidebar, or null on a phone, where it can't be hidden. */
   sidebar: { hidden: boolean; toggle: () => void } | null;
@@ -231,8 +238,24 @@ function rootGroups(input: PaletteInput): PaletteGroup[] {
         run: () => input.openThread(thread.id),
       })),
     });
+    // Settings go below the commands and open threads that say what's typed, in their project's name too,
+    // and above what only happens to have the letters.
+    if (tier === "open") {
+      const says = groups.findLastIndex((g) => g.items.some((i) => saysWords(input.search, [i.label, ...(i.keywords ?? []), i.thread ? i.hint : ""].join(" "))));
+      groups.splice(says + 1, 0, { heading: "Settings", items: settingItems(input) });
+    }
   }
   return groups;
+}
+
+/** The settings that fit best, once two letters are typed. Settings' own search lists them all. */
+function settingItems({ search, settings, threads, openSetting }: PaletteInput): PaletteItem[] {
+  if (!settings || search.trim().length < 2) return [];
+  return findSettings(search, { settings, threads })
+    // It has a command under Go to.
+    .filter((s) => s.id !== "usage:Usage history")
+    .slice(0, 6)
+    .map(({ id, label, hint, icon, section, show }) => ({ id: `setting:${id}`, label, hint, icon, focuses: true, run: () => openSetting(section, show) }));
 }
 
 /** What can be done to the thread on screen. Rename and the browser need its view. */
@@ -240,9 +263,15 @@ function threadItems(t: Thread, { view, titling, compacting, settings, codexMode
   const items: PaletteItem[] = [];
   if (view) items.push({ id: "rename", label: "Rename thread", icon: Pencil, focuses: true, run: view.rename });
   if (!t.assistant) items.push({ id: "regenerate", label: "Regenerate name", icon: Sparkles, disabled: titling.has(t.id), run: () => void regenerateTitle(t.id) });
+  // Also with nothing queued yet, while there's a turn or setup for messages to wait for. Ahead of Stop and pause, which the same search finds.
+  if (view && (view.queue?.paused || view.queue?.items.length || isBusy(t.status) || isSettingUp(t.status))) {
+    const { queue } = view;
+    items.push({ id: "queue", label: queueHeld(queue) ? "Resume queue" : "Pause queue", keywords: ["hold", "messages", "waiting", "continue", "unpause"],
+      icon: queueHeld(queue) ? Play : Pause, run: () => void toggleQueue(t.id, queue) });
+  }
   if (isBusy(t.status)) items.push(
     { id: "stop", label: "Stop current turn", keywords: ["interrupt", "cancel"], icon: Square, run: () => void interruptThread(t.id, false, view?.turnBoundary) },
-    { id: "stop-pause", label: "Stop and pause queue", keywords: ["interrupt", "cancel"], icon: Pause, run: () => void interruptThread(t.id, true, view?.turnBoundary) },
+    { id: "stop-pause", label: "Stop and pause queue", keywords: ["interrupt", "cancel"], icon: OctagonPause, run: () => void interruptThread(t.id, true, view?.turnBoundary) },
   );
   // Only a conversation that has started has anything to compact; one running would take /compact as its next message.
   else if (capabilities(t.provider).compact && t.sessionId && t.settledAt === null && !isSettingUp(t.status) && !compacting.has(t.id)) {
@@ -323,7 +352,7 @@ function goToItems(input: PaletteInput): PaletteItem[] {
     if (assistant.id !== input.currentThread?.id) items.push({ id: assistants.length === 1 ? "assistant" : `assistant-${assistant.id}`, label: assistants.length === 1 ? "Open the assistant" : `Open assistant · ${assistant.title}`, keywords: ["jarvis", "talk", "delegate"], icon: Sparkles, focuses: true, run: () => input.openThread(assistant.id) });
   }
   if (!assistants.length) {
-    items.push({ id: "assistant-setup", label: "Set up the assistant", keywords: ["jarvis", "talk", "delegate"], icon: Sparkles, focuses: true, run: input.openAssistantSettings });
+    items.push({ id: "assistant-setup", label: "Set up the assistant", keywords: ["jarvis", "talk", "delegate"], icon: Sparkles, focuses: true, run: () => input.openSetting("assistant") });
   }
   items.push({ id: "settings", label: "Settings", keywords: ["preferences", "options"], icon: SettingsIcon, shortcut: "settings", focuses: true, run: input.openSettings });
   items.push({ id: "usage-history", label: "Usage history", keywords: ["cost", "spend", "limit", "plan"], icon: ChartColumn, focuses: true, run: input.openUsageHistory });

@@ -73,6 +73,8 @@ import {
   type ThreadLink,
   type ThreadQueue,
   hasQueueActions,
+  USER_PAUSE,
+  holdsEmptyQueue,
   SESSION_CHECK_PAUSE,
   autoSettles,
   hiddenFromComputers,
@@ -163,7 +165,7 @@ import { isNimisNote, NIMIS_NOTE, watchNoteLines } from "@shared/watchNote";
 import { parsePrReport } from "@shared/notices";
 import { PhoneDigest, checkHours, quietNow } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
-import { omittedAssignments, CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, providerSeed, workState, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, lostSessionSeed, recentMessages, toolHistory, upgradeSeed, userMessagesSince } from "./rotation";
+import { omittedAssignments, CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, providerSeed, workState, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, HANDOFF_PERCENT, handoffSeed, lostSessionSeed, recentMessages, toolHistory, upgradeSeed, userMessagesSince } from "./rotation";
 import { automaticNoteUpdates, changeMemory, clearAssistantMemory, getMemory, inspectMemory, memoryContext, type MemoryReceipt, savedHolds } from "./memory";
 import { changePreference, preferenceContext, profileValue, readPreferences, type SettingsChange } from "./assistantPreferences";
 import type { SettingsToolChange } from "./settingsTool";
@@ -177,7 +179,6 @@ import { parseReply } from "@shared/speakable";
 import type { DashboardLive, LatestReply } from "@shared/dashboardPage";
 import { lastLook, latestReply } from "./dashboardPage";
 import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline } from "@shared/headline";
-import { briefingContext, withoutBriefingContext } from "./briefing";
 import type { WatchEvent, WatchNews } from "./watches";
 import type { RemovedFeature } from "@shared/removed";
 import { ASK_USER_TOOL, CLOSE_ITEM_TOOL, COMPLETE_WORKER_TOOL, nimisMcp, RELAUNCH_TOOL } from "./mcp";
@@ -230,7 +231,7 @@ import { type CpuTimes, MachineMonitor, type MemorySystem, realCpuTimes, realMem
 import { ResumePace, stoppedAgain } from "./resumePace";
 import { hasSavedJobs, IdleSessions } from "./idleSessions";
 import { DevServerWatch, lsofPorts, type PortLister } from "./devServers";
-import { commandOf, coveredInputs, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, onlyGithubUpdates, planResume, RESUME_NUDGE, type Transcript, type ResumePlan, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
+import { commandOf, coveredInputs, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, onlyGoneWork, GONE_WORK, planResume, RESUME_NUDGE, type Transcript, type ResumePlan, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { type SlotAnswer, SlotQueue, SLOTS_RESUME_NOTE } from "./slots";
 import { SlotRuns } from "./slotRuns";
 import { applyPlanUsage, type Calibration, calibrate, claudeReadAgainst, estimateShares, turnCost, withoutReadings } from "./usage";
@@ -401,6 +402,8 @@ const START_OVER = " Delete the thread and start a new one.";
 /** Why a thread's queue stopped sending by itself (see ThreadQueue.paused). */
 const QUEUE_PAUSED = {
   uncleared: SESSION_CHECK_PAUSE,
+  /** Outlasts everything but a Resume, even an empty queue. Only the uncleared hold takes its place, which needs a Resume too. */
+  user: USER_PAUSE,
   disabled: "Resuming interrupted threads is off.",
   repeated: "The resumed turn was interrupted again.",
   stopped: "The turn was stopped.",
@@ -421,13 +424,6 @@ const lifts = (reason: string | undefined) => reason === QUEUE_PAUSED.failed || 
 const usagePaused = (provider: ProviderId) => `Nimis stopped ${providerLabel(provider)}'s threads at the weekly usage limit set in Settings.`;
 /** Why a queue waits after its thread moved to `provider`. */
 const movedPause = (provider: ProviderId) => `The thread moved to ${providerLabel(provider)}. Resume to send these.`;
-/** Where the ids of the threads briefing schedules started are kept, newest last, to leave them out of later briefings; and how many. */
-const BRIEFING_THREADS_KEY = "briefingThreads";
-const MAX_BRIEFING_THREADS_KEPT = 100;
-/** The most of a briefing's reply that goes to the phone. */
-const BRIEFING_PUSH_CHARS = 1000;
-/** The waits before trying again to send a briefing to the phone, which ntfy can refuse or miss for a moment. */
-const BRIEFING_RETRY_MS = [15_000, 60_000, 5 * 60_000];
 
 function legacyPrReport(text: string, direct: boolean, attachments?: readonly unknown[]): boolean {
   return !direct && !attachments?.length && /^From [Nn]imis: (?:Checks failed on |New review comments on )?PR [\w.-]+\/[\w.-]+#\d+/.test(text);
@@ -474,8 +470,6 @@ export interface BackendOptions extends LinkStatusOptions {
   backgroundCommandWaitMs?: number;
   /** How long a new thread's fetch may take. */
   baseFetchMs?: number;
-  /** How long to wait before each new try at sending a briefing to the phone. */
-  briefingRetryMs?: number[];
   /** Tests shorten the four-second window for routine watch news. */
   watchBatchMs?: number;
   /** Overrides PARTIAL_INTERVAL_MS. */
@@ -553,7 +547,7 @@ const HEADLINE_WAIT_MS = 3_000;
 const MAX_COMMIT_INSTRUCTIONS = 4000;
 
 export const DEFAULT_SETTINGS: Settings = {
-  assistantRotationPercent: 75,
+  assistantHandoff: true,
   providers: [DEFAULT_PROVIDER],
   branchPrefix: "nimis/",
   worktreesDir: join(homedir(), ".nimis", "worktrees"),
@@ -583,7 +577,6 @@ export const DEFAULT_SETTINGS: Settings = {
   hideFromComputers: false,
   notifyPrActivity: false,
   resolveConflicts: true,
-  postReReviews: false,
   snoozeMinutes: [...DEFAULT_SNOOZE_MINUTES],
   routineUpdates: {},
   alertPreview: true,
@@ -799,7 +792,8 @@ export class Backend {
     const reason = !retry && !this.inTurn(id) ? "no active turn"
       : this.pendingStops.has(id) ? "stop in progress"
       : this.hasPendingApproval(id) ? "waiting for approval or input"
-      : this.queuePaused.has(id) ? "queue paused"
+      // The user's own pause lets the turn carry on, and holds what's sent to the thread (see deliverMessage).
+      : this.queuePaused.has(id) && !this.pausedByUser(id) ? "queue paused"
       : t.snoozedUntil != null ? "snoozed"
       : this.store.stoppedSinceMessage(id) || this.lastTurnStopped.has(id) ? "last turn stopped"
       : !this.activeWatcher(t) ? "session inactive" : null;
@@ -1076,8 +1070,8 @@ export class Backend {
   /** The relaunch a thread asked for that this start is, waiting for that thread to be resumed; `fellBack`: the new code didn't start. */
   private relaunched: { record: RelaunchRecord; fellBack: boolean } | null;
   /**
-   * Why each thread's queue stopped sending by itself. An uncleared session needs Resume even
-   * when the queue empties. A successful turn releases ordinary failures (see lifts).
+   * Why each thread's queue stopped sending by itself. An uncleared session and the user's own pause
+   * need Resume even when the queue empties. A successful turn releases ordinary failures (see lifts).
    */
   private queuePaused = new Map<string, string>();
   /** A manual stop prevents an overlapping agent interrupt from claiming the pause. */
@@ -1161,14 +1155,6 @@ export class Backend {
   private stoppedBy = new Map<string, string>();
   /** Threads being settled while they worked, until the attention check that follows: their watchers hear they were stopped. */
   private cutShort = new Set<string>();
-  /**
-   * Briefing threads whose first turn hasn't ended yet, with their schedule's name (see
-   * deliverBriefing). In memory only: a briefing cut off by a quit is never sent, since a later turn
-   * in its thread isn't the briefing.
-   */
-  private pendingBriefings = new Map<string, string>();
-  /** Briefing threads whose reply is still being sent to the phone, until the user reads it. */
-  private unsentBriefings = new Set<string>();
   /** Asks GitHub, backing off when it can't. */
   private githubAsker: GitHubAsker;
   /** Threads' links and projects' GitHub repositories (see threadLinks.ts), and what GitHub says about them (see linkStatus.ts). */
@@ -1398,8 +1384,9 @@ export class Backend {
     this.startupQueues = new Set(store.threadsWithQueue());
     this.quitBefore = store.getValue<boolean>(QUITTING_KEY) === true;
     store.setSetting(QUITTING_KEY, false);
-    const safetyHolds = startupThreads.filter(t => pauses?.reasons[t.id] === QUEUE_PAUSED.uncleared).map(t => t.id);
-    for (const id of new Set([...this.startupQueues, ...this.watchDelivery.held.map(r => r.watcher), ...safetyHolds])) {
+    // These hold even a queue with nothing in it.
+    const emptyHolds = startupThreads.filter(t => holdsEmptyQueue(pauses?.reasons[t.id])).map(t => t.id);
+    for (const id of new Set([...this.startupQueues, ...this.watchDelivery.held.map(r => r.watcher), ...emptyHolds])) {
       const thread = store.getThread(id);
       if (!thread) continue;
       this.queueRevisions.set(id, randomUUID());
@@ -1482,8 +1469,9 @@ export class Backend {
       const midTurn = isBusy(t.status) && !waitedOnTasks;
       // One the user stopped says so below, and waits for them.
       const halted = midTurn ? pauses?.stopping.includes(t.id) : lost[t.id]?.stopped || store.stoppedSinceMessage(t.id);
-      if (t.settledAt === null && !halted && (midTurn || tasks.length) && onlyGithubUpdates(store.listEvents(t.id), midTurn, tasks)) {
-        this.cutOff(t.id, `${midTurn ? QUIT_MID_TURN : QUIT_WITH_TASKS} It was on an update from GitHub, which Nimis no longer sends, so it wasn't resumed. Send a message to carry on.`, [], true);
+      const gone = t.settledAt === null && !halted && (midTurn || tasks.length) ? onlyGoneWork(store.listEvents(t.id), midTurn, tasks) : null;
+      if (gone) {
+        this.cutOff(t.id, `${midTurn ? QUIT_MID_TURN : QUIT_WITH_TASKS} It was on ${GONE_WORK[gone]}, so it wasn't resumed. Send a message to carry on.`, [], true);
         continue;
       }
       if (midTurn) {
@@ -1521,7 +1509,8 @@ export class Backend {
       }
       // A setup that was cut off waits for resumeInterrupted() to set the thread up again.
       if (isSettingUp(t.status)) {
-        if (!store.listQueue(t.id).length && onlyGithubUpdates(store.listEvents(t.id), true, [])) this.setupCutOff(t.id, `${QUIT_MID_SETUP} It was for an update from GitHub, which Nimis no longer sends, so it wasn't set up again.${START_OVER}`);
+        const gone = store.listQueue(t.id).length ? null : onlyGoneWork(store.listEvents(t.id), true, []);
+        if (gone) this.setupCutOff(t.id, `${QUIT_MID_SETUP} It was for ${GONE_WORK[gone]}, so it wasn't set up again.${START_OVER}`);
         else if (resumeOnLaunch && !resumedBefore.has(t.id)) this.setupResumes.add(t.id);
         else if (resumeOnLaunch) this.setupCutOff(t.id, `${QUIT_MID_SETUP} Its setup had already been restarted once after Nimis quit, so it wasn't restarted again.${START_OVER}`);
         else this.setupCutOff(t.id, QUIT_MID_SETUP);
@@ -1604,11 +1593,10 @@ export class Backend {
           // A queued message loses its delegation and could run later under different permissions.
           if (owner && this.changingPermissions.has(threadId)) throw new Error("Scheduled target is changing permissions.");
           if (owner && (this.handoffs.has(threadId) || this.resumes.has(threadId))) throw new Error("Scheduled target is switching sessions.");
+          if (owner && this.pausedByUser(threadId)) throw new Error("Skipped: the user paused the scheduled target's queue. Run again once they resume it.");
           this.deliverMessage(threadId, text, { fromThread: owner, unsnooze: false, source: "Scheduled input.", scheduled });
         },
         queued: (threadId) => this.store.listQueue(threadId).map((m) => m.text),
-        briefingContext: (projectId, since) => this.briefingContext(projectId, since),
-        briefingStarted: (threadId, name) => this.briefingStarted(threadId, name),
       },
       options.scheduleTimer !== false,
     );
@@ -2044,7 +2032,8 @@ export class Backend {
         const count = inputs.length;
         if (count) {
           this.queuePausedBy.delete(threadId);
-          this.queuePaused.set(threadId, text);
+          // The user's own pause stays theirs, even once these are removed. The notice below says this too.
+          if (!this.pausedByUser(threadId)) this.queuePaused.set(threadId, text);
           this.saveQueuePauses();
         } else if (skippedReports) this.pauseQueue(threadId, "Check interrupted watch updates before continuing.");
         let notice = count ? `Nimis restored ${count} message${count === 1 ? "" : "s"} to the front of the queue. ${text}` : skippedReports ? "" : QUIT_MID_TURN;
@@ -2527,9 +2516,6 @@ export class Backend {
       assistantProfiles: true,
       relaunchPolicy: RELAUNCH_POLICIES.find(o => o.value === settings.relaunchPolicy)?.value ?? "ask",
       wakeAlarms: settings.wakeAlarms === true,
-      // Thresholds above the cap were allowed before handoffs had to come ahead of Claude Code's compaction.
-      assistantRotationPercent: typeof settings.assistantRotationPercent === "number"
-        ? Math.min(settings.assistantRotationPercent, MAX_HANDOFF_PERCENT) : settings.assistantRotationPercent,
       providers,
       // "" meant "Claude Code's default", which is no longer offered. A model of a provider that's off gives way to one that's on.
       defaultModel: enabledModel(settings.defaultModel || DEFAULT_SETTINGS.defaultModel, providers, "defaultModel"),
@@ -2560,11 +2546,7 @@ export class Backend {
 
   async updateSettings(patch: Partial<Settings>, base?: Partial<Settings>): Promise<Settings> {
     if (patch.defaultPermissionMode !== undefined) patch = { ...patch, defaultPermissionMode: parsePermissionMode(patch.defaultPermissionMode) };
-    const rotation = patch.assistantRotationPercent;
-    if (rotation !== undefined && rotation !== null && !(Number.isInteger(rotation) && rotation >= 1 && rotation <= MAX_HANDOFF_PERCENT)) {
-      throw new Error(`Automatic handoff must be a whole percentage from 1 to ${MAX_HANDOFF_PERCENT}, or off.`);
-    }
-    for (const key of ["resolveConflicts", "postReReviews", "hideFromComputers"] as const) {
+    for (const key of ["resolveConflicts", "notifyPrActivity", "assistantHandoff", "hideFromComputers"] as const) {
       if (patch[key] !== undefined && typeof patch[key] !== "boolean") throw new Error("Choose on or off.");
     }
     if (patch.commitInstructions !== undefined && !(typeof patch.commitInstructions === "string" && patch.commitInstructions.length <= MAX_COMMIT_INSTRUCTIONS)) {
@@ -2666,13 +2648,13 @@ export class Backend {
       if (jiraSite === null) throw new Error(`"${patch.jiraSite}" isn't a Jira site. Use its address, like "https://acme.atlassian.net".`);
       patch = { ...patch, jiraSite };
     }
-    if (patch.resolveConflicts !== undefined) this.conflicts.dropCheck();
+    if (patch.resolveConflicts !== undefined && patch.resolveConflicts !== current.resolveConflicts) this.conflicts.dropCheck();
     for (const [key, value] of Object.entries(patch)) {
       if (key in DEFAULT_SETTINGS) this.store.setSetting(key, value);
     }
     if (patch.routineUpdates || patch.alertPreview !== undefined ||
         patch.phoneQuietHours || patch.ntfyTopic !== undefined || patch.ntfyToken !== undefined) this.phoneDigest.refresh(patch.ntfyTopic);
-    if (rotation !== undefined || patch.providers) {
+    if (patch.assistantHandoff !== undefined || patch.providers) {
       this.rotation?.controller.abort();
       // A due handoff checks again against the new setting, and lets news it held go if it's off.
       this.pokeRotation();
@@ -2724,7 +2706,7 @@ export class Backend {
     if (!this.inTurn(id)) throw new Error("The turn ended before the change could be applied.");
   }
 
-  // Templates and snippets
+  // Templates and worker roles
 
   listTemplates(): PromptTemplate[] {
     return this.store.listTemplates();
@@ -2741,7 +2723,7 @@ export class Backend {
   updateTemplate(id: string, { plainNames: names, ...input }: Partial<TemplateInput>): PromptTemplate {
     const existing = this.store.getTemplate(id);
     if (!existing) throw new Error("That template no longer exists.");
-    if (input.kind !== undefined && input.kind !== existing.kind && (existing.kind === "role" || input.kind === "role")) {
+    if (input.kind !== undefined && input.kind !== existing.kind) {
       throw new Error("Create a separate worker role.");
     }
     const { plainNames: _, ...fields } = existing;
@@ -2761,13 +2743,13 @@ export class Backend {
     this.emit({ type: "templates-changed" });
   }
 
-  /** The input as it's stored, or why it can't be: only the fields the API takes, trimmed, with a snippet's presets cleared. */
+  /** The input as it's stored, or why it can't be: only the fields the API takes, trimmed. */
   private checkTemplate(input: TemplateInput): TemplateInput {
-    const what = input?.kind === "role" ? "role" : input?.kind === "snippet" ? "snippet" : "template";
-    if (input?.kind !== "template" && input?.kind !== "snippet" && input?.kind !== "role") throw new Error(`"${String(input?.kind)}" isn't a kind of template.`);
+    const what = input?.kind;
+    if (what !== "template" && what !== "role") throw new Error(`"${String(input?.kind)}" isn't a kind of template.`);
     const name = typeof input.name === "string" ? input.name.trim() : "";
     if (!name) throw new Error(`Give the ${what} a name.`);
-    if (typeof input.text !== "string" || !input.text.trim()) throw new Error(`Write the ${what}'s ${what === "snippet" ? "message" : "prompt"}.`);
+    if (typeof input.text !== "string" || !input.text.trim()) throw new Error(`Write the ${what}'s prompt.`);
     const projectId = input.projectId ?? null;
     if (projectId !== null && !(typeof projectId === "string" && this.store.getProject(projectId))) throw new Error("That project no longer exists.");
     if (input.kind === "role") {
@@ -2775,7 +2757,6 @@ export class Backend {
       const allowed = ["kind", "projectId", "name", "text", "workspace", "permissionMode", "model", "effort", "id", "createdAt", "updatedAt"];
       if (Object.keys(input).some(key => !allowed.includes(key))) throw new Error("Unsupported worker role setting.");
     }
-    if (what === "snippet") return { kind: "snippet", projectId, name, text: input.text, workspace: null, permissionMode: null, model: null, effort: null };
     // A preset left out is the same as null: keep the composer's choice.
     const oneOf = <T>(value: T | null | undefined, allowed: readonly T[], label: string): T | null => {
       if (value == null || allowed.includes(value)) return value ?? null;
@@ -2902,12 +2883,12 @@ export class Backend {
   }
 
   private followUpInput(request: RequestedFollowUp) {
-    const { primaryId, projectId, threadId, delivery, roleId, condition, briefing, workspace, name, prompt, when } = request;
+    const { primaryId, projectId, threadId, delivery, roleId, condition, workspace, name, prompt, when } = request;
     const owner = this.store.getThread(primaryId);
     const target = threadId === null ? undefined : this.store.getThread(threadId);
     if (!owner?.assistant || !owner.assistantId || (threadId !== null && !target)) throw new Error("Follow-up destination unavailable.");
     return {
-      name, prompt, when, projectId, threadId, briefing, workspace,
+      name, prompt, when, projectId, threadId, workspace,
       permissionMode: owner.permissionMode, effort: owner.effort,
       model: delivery === "worker" ? threadModel({ provider: owner.provider, model: owner.model ?? undefined }, this.getSettings()).model
         : owner.model ?? PROVIDERS[owner.provider].defaultModel,
@@ -2916,7 +2897,7 @@ export class Backend {
   }
 
   private followUpProposal(self: string, primaryId: string, change: FollowUp): AssistantProposal {
-    const { projectId, threadId, briefing, prompt, when } = change;
+    const { projectId, threadId, prompt, when } = change;
     const unavailable = "Assistant follow-up unavailable. Check the owner, project, destination and timing.";
     const resolve = () => {
       const { home, target: owner } = this.settingsTarget(self, primaryId);
@@ -2959,7 +2940,7 @@ export class Backend {
       return {
         worktreeRoot, parent: existing && [existing, scheduleDirectory(existing)],
         preview, accessRevision, setupScript, ownerFolder: scheduleDirectory(owner.cwd),
-        projectFolder: projectId !== NO_PROJECT && (role || briefing || allocating) ? scheduleDirectory(project.path) : undefined,
+        projectFolder: projectId !== NO_PROJECT && (role || allocating) ? scheduleDirectory(project.path) : undefined,
         watchedFolder: target && !allocating ? scheduleDirectory(target.cwd) : undefined,
       };
     };
@@ -3016,7 +2997,7 @@ export class Backend {
           || !EFFORT_LEVELS.some(e => e.value === effort)
           || (first && (readPreferences(this.store).items.length || this.store.getValue("assistantDisabled")
             || this.store.listChecklist(null).length))) {
-        throw new Error("Assistant setup unavailable. Cancel and review setup in Settings.");
+        throw new Error("Assistant setup unavailable. Cancel and set it up in Settings → Assistant.");
       }
       this.checkAssistantFolder(folder);
       return { action: "create", name: change.name, preset: change.preset, draft, home, primaryId,
@@ -3172,7 +3153,7 @@ export class Backend {
         throw new Error("Assistant settings changed. Cancel and request a new proposal.");
       }
       if (change.action === "add" && prefs.items.length >= MAX_PREFERENCES) {
-        throw new Error("Preferences are full. Cancel this proposal, remove a preference in Settings, then request a new proposal.");
+        throw new Error("Preferences are full. Cancel this proposal, remove a preference in Memory, then request a new proposal.");
       }
       const index = "index" in change ? change.index : undefined;
       const before = change.action === "instructions" ? this.getAssistantInstructions(home) ?? ASSISTANT_INSTRUCTIONS
@@ -3483,7 +3464,7 @@ export class Backend {
     this.emit({ type: "assignments-changed" });
     // Its schedules went with it.
     this.scheduler.changed();
-    // Its own templates and snippets went with it.
+    // Its own templates and roles went with it.
     this.emit({ type: "templates-changed" });
   }
 
@@ -3782,8 +3763,8 @@ export class Backend {
     if (holdsPrWork(assignment)) this.store.holdConflictLinks(id, refusesFixes(assignment) ? null : { by: id, at: Date.now() });
     // Links the creator gave take the place of what detection would find in the prompt.
     if (explicitLinks) this.threadLinks.saveLinks(id, explicitLinks, input.fromUser && !fromThread ? "user" : "agent");
-    // Example links in role instructions and other threads' links in a briefing aren't assignment targets.
-    else this.threadLinks.detectLinks(id, () => linksInPrompt(withoutBriefingContext(assignment)));
+    // Example links in role instructions aren't assignment targets.
+    else this.threadLinks.detectLinks(id, () => linksInPrompt(assignment));
     if (input.fromUser && !fromThread) this.prInput(id, prompt, { direct: true });
     if (input.fromUser || (lead && !recheckSchedule))
       this.desktops.remember(this.withGitHubRepo(project).githubRepo);
@@ -3878,7 +3859,7 @@ export class Backend {
     // @prompt Missing, suppressed or deferred phone delivery
     if (news && routineUpdates(settings, thread) !== "alert") return "Phone alert suppressed by the user's Routine updates setting. Do not resend.";
     if (!settings.alertPreview) n = { message: hiddenPreview, priority: n.priority };
-    if (!ntfyTopic) throw new Error("The user hasn't set up phone notifications (an ntfy topic in Settings → Notifications), so this can't reach them. Say it in your reply instead.");
+    if (!ntfyTopic) throw new Error("The user hasn't set up phone notifications (Settings → Notifications), so this can't reach them. Say it in your reply instead.");
     const unfinished = this.inTurn(fromThread) || this.hasActiveTasks(fromThread);
     if (!immediate && this.phoneDigest.defer(n, fromThread, routine, unfinished, userRequested)) {
       return thread.snoozedUntil === null ? "Queued for the quiet hours recap. Do not resend." : "Queued until unsnoozed. Do not resend.";
@@ -3889,99 +3870,10 @@ export class Backend {
     return overrode ? "Sent now despite quiet hours. Settings unchanged." : "Sent.";
   }
 
-  /**
-   * What changed in a project since the previous briefing, for a briefing schedule's prompt (see
-   * briefingContext). Leaves out the assistant and the threads earlier briefings started.
-   */
-  private briefingContext(projectId: string, since: number | null): string {
-    const project = this.store.getProject(projectId);
-    const briefings = new Set(this.store.getValue<string[]>(BRIEFING_THREADS_KEY) ?? []);
-    const threads = this.store.listThreads(projectId).filter((t) => !t.assistant && t.snoozedUntil === null && !briefings.has(t.id) && !this.deleting.has(t.id));
-    return briefingContext({
-      projectName: project?.name ?? "this project",
-      since,
-      now: this.now(),
-      threads: threads.map(t => t.provider === "codex" && t.status === "idle" && this.hasActiveTasks(t.id)
-        ? { ...t, status: "running" } : t),
-      github: { unavailable: this.githubAsker.unavailable, checkedAt: this.linkStatus.checkedAt },
-    });
-  }
-
-  private briefingStarted(threadId: string, name: string | null): void {
-    const earlier = (this.store.getValue<string[]>(BRIEFING_THREADS_KEY) ?? []).slice(-(MAX_BRIEFING_THREADS_KEPT - 1));
-    this.store.setSetting(BRIEFING_THREADS_KEY, [...earlier, threadId]);
-    if (name === null) return;
-    this.pendingBriefings.set(threadId, name);
-    // Its first turn may already be over (a quick agent, or a failed start), before this was known.
-    const thread = this.store.getThread(threadId);
-    if (thread && !isBusy(thread.status) && !isSettingUp(thread.status) && !(thread.status === "idle" && this.hasActiveTasks(threadId))) this.deliverBriefing(threadId);
-  }
-
-  /**
-   * Called once a thread is done (see checkAttention): its turn is over and so is any background work
-   * it started. For a briefing's thread the first time, however its turn ended, sends its final reply to the phone (or a short notice when there's none: it failed, was
-   * stopped or never started), as routine news that waits for the quiet hours recap during quiet
-   * hours. Later turns in the thread send nothing, and neither does a briefing cut off by a quit.
-   */
-  private deliverBriefing(threadId: string): void {
-    const name = this.pendingBriefings.get(threadId);
-    const thread = this.store.getThread(threadId);
-    if (name === undefined) return;
-    this.pendingBriefings.delete(threadId);
-    // Stopped because it's being deleted, or nimis is quitting: there's nothing to tell.
-    if (!thread || this.deleting.has(threadId) || this.quitting) return;
-    const { ntfyTopic } = this.getSettings();
-    if (!ntfyTopic) return;
-    const reply = this.firstTurnReply(threadId);
-    const project = this.destinationName(thread.projectId);
-    const n: Notification = {
-      title: project ? `${name} · ${project}` : name,
-      message: reply ? clip(reply, BRIEFING_PUSH_CHARS) : "The briefing didn't finish with a reply. Open Nimis to see what happened.",
-    };
-    const waits = [...(this.options.briefingRetryMs ?? BRIEFING_RETRY_MS)];
-    const input = this.store.lastInputSequence(threadId);
-    this.unsentBriefings.add(threadId);
-    const send = (): void => {
-      // Read in Nimis meanwhile, or followed by another message: it's old news on the phone.
-      if (!this.unsentBriefings.has(threadId) || this.quitting || !this.store.hasThread(threadId) || this.deleting.has(threadId)
-          || this.store.lastInputSequence(threadId) !== input) return void this.unsentBriefings.delete(threadId);
-      this.phoneUpdate(threadId, n, true).then(() => this.unsentBriefings.delete(threadId), (err: unknown) => {
-        console.warn(`[nimis] Couldn't send a briefing to the phone: ${errorMessage(err)}`);
-        const wait = waits.shift();
-        if (wait === undefined) this.unsentBriefings.delete(threadId);
-        else setTimeout(send, wait).unref();
-      });
-    };
-    send();
-  }
-
-  /**
-   * How a thread's first message was answered: the last turn-end of its own before the user's next
-   * message (the session may take more turns by itself to report background work), and whether that
-   * next message has been sent, which closes the answer. A message steered into the first turn, before
-   * it ended, is part of it.
-   */
-  private firstAnswer(threadId: string): { end: StoredEvent | undefined; closed: boolean } {
-    const events = this.store.listEvents(threadId);
-    const own = (e: StoredEvent) => e.event.kind === "turn-end" && !e.event.agent;
-    const first = events.findIndex(own);
-    if (first < 0) return { end: undefined, closed: false };
-    const next = events.findIndex((e, i) => i > first && e.event.kind === "user");
-    return { end: events.slice(first, next < 0 ? undefined : next).findLast(own), closed: next >= 0 };
-  }
-
-  /** The final reply that answered a thread's first message (see firstAnswer), if its turn succeeded with one; else "". */
-  private firstTurnReply(threadId: string): string {
-    const { end } = this.firstAnswer(threadId);
-    if (end?.event.kind !== "turn-end" || !end.event.ok) return "";
-    const last = this.store.listMessageEvents(threadId, 1, end.seq)[0];
-    return this.store.finalReply(threadId, end.seq, last) !== undefined ? replyText(last.event).trim() : "";
-  }
-
   /** Sends a test notification to `topic`, for the user checking Settings before saving them. */
   async testNotification(topic: string, token: string): Promise<void> {
     const url = normalizeNtfyTopic(topic);
-    if (!url) throw new Error(url === "" ? "Enter an ntfy topic first." : `That isn't an ntfy topic. Use its address, like "https://ntfy.sh/your-topic", or just the topic's name; a user name and password go in the access token.`);
+    if (!url) throw new Error(url === "" ? "Enter a phone notification address first." : `That isn't an ntfy topic. Use its address, like "https://ntfy.sh/your-topic", or just the topic's name; a user name and password go in the access token.`);
     await sendNtfy(url, token, { title: "Nimis", message: "Notifications from your assistant will show up like this." }, this.options.fetch);
   }
 
@@ -4252,7 +4144,7 @@ export class Backend {
    * which hears them after its seed. Neither does a watched worker's approval: the seed lists each
    * awake watched thread with its state. Snoozed reports wait for wake.
    */
-  private rotationReady(id: string, sessionId: string, model: string, percent: number, phase: "idle" | "stopped" = "idle"): boolean {
+  private rotationReady(id: string, sessionId: string, model: string, phase: "idle" | "stopped" = "idle"): boolean {
     if (this.quitting) return false;
     const t = this.store.getThread(id);
     // While stopping, the handoff itself holds any newly queued input.
@@ -4264,17 +4156,15 @@ export class Backend {
       && !this.lastTurnStopped.has(id) && !this.hasPendingApproval(id)
       && !this.resumes.has(id) && !this.compacting.has(id)
       && !this.forcing.has(id) && this.canTakeNote(t)
-      && this.getSettings().providers.includes(t.provider) && this.getSettings().assistantRotationPercent === percent;
+      && this.getSettings().providers.includes(t.provider) && this.getSettings().assistantHandoff;
   }
 
-  /** The handoff threshold the assistant's context is past, if it's past it (see rotation.ts). */
-  private handoffPercent(provider: ProviderId, tokens: number, capacity: number): number | null {
-    const percent = this.getSettings().assistantRotationPercent;
+  /** Whether the assistant's context is full enough to hand off (see rotation.ts). */
+  private pastHandoff(provider: ProviderId, tokens: number, capacity: number): boolean {
     // Claude Code compacts on its own near 200k tokens even in a larger window, so measure against that.
     const window = provider === "claude" ? Math.min(capacity, CLAUDE_COMPACT_WINDOW) : capacity;
-    if (!percent || !Number.isSafeInteger(tokens) || !Number.isSafeInteger(capacity)
-      || tokens <= 0 || tokens > capacity || tokens * 100 < percent * window) return null;
-    return percent;
+    return this.getSettings().assistantHandoff && Number.isSafeInteger(tokens) && Number.isSafeInteger(capacity)
+      && tokens > 0 && tokens <= capacity && tokens * 100 >= HANDOFF_PERCENT * window;
   }
 
   /**
@@ -4286,7 +4176,7 @@ export class Backend {
   private noteRotationDue(id: string, tokens: number, capacity: number, answers: readonly string[]): void {
     const t = this.store.getThread(id);
     if (!t?.assistant || !t.sessionId || this.quitting) return;
-    if (this.handoffPercent(t.provider, tokens, capacity) === null) {
+    if (!this.pastHandoff(t.provider, tokens, capacity)) {
       this.clearRotationDue(id, false);
       return;
     }
@@ -4366,7 +4256,7 @@ export class Backend {
   }
 
   /**
-   * Hands the assistant over to a fresh session once its context passes the user's threshold, between
+   * Hands the assistant over to a fresh session once its context passes HANDOFF_PERCENT, between
    * turns (see noteRotationDue): never mid-turn, with work running in the background, or while it waits
    * on an answer of its own. The new session starts with the next message, seeded ahead of it.
    */
@@ -4375,8 +4265,7 @@ export class Backend {
     if (!due || this.quitting) return;
     const t = this.store.getThread(id);
     if (!t?.assistant || t.sessionId !== due.sessionId || !t.model) return this.clearRotationDue(id);
-    const percent = this.handoffPercent(t.provider, due.tokens, due.capacity);
-    if (percent === null) return this.clearRotationDue(id);
+    if (!this.pastHandoff(t.provider, due.tokens, due.capacity)) return this.clearRotationDue(id);
     const { sessionId, provider, model } = t;
     const seq = this.store.lastEventSequence(id);
     // Each reason once, not on every change while it lasts.
@@ -4401,14 +4290,14 @@ export class Backend {
     if (this.rotation?.id === id) return;
     if (this.rotation) return defer("another handoff");
     if (this.now() < this.nextRotation) return defer("cooling down");
-    if (!this.rotationReady(id, sessionId, model, percent)) return defer("the assistant is busy");
+    if (!this.rotationReady(id, sessionId, model)) return defer("the assistant is busy");
     if (this.store.continuity(id)?.pending) return defer("previous handoff not delivered yet");
     const abort = new AbortController();
     this.rotation = { id, controller: abort };
     try {
       const { recent, earlier } = this.handoffHistory(id, seq);
       // @prompt Missing history during rotation
-      const seed = handoffSeed(percent, recent, earlier);
+      const seed = handoffSeed(recent, earlier);
       // @endprompt
       this.nextRotation = this.now() + HANDOFF_COOLDOWN_MS;
       // Reuse the manual switch's queue barrier: input arriving now waits for the new session. Keep
@@ -4417,10 +4306,10 @@ export class Backend {
       this.putNewsLast(id);
       try {
         await this.stopForHandoff(id);
-        if (!abort.signal.aborted && this.rotationReady(id, sessionId, model, percent, "stopped")
+        if (!abort.signal.aborted && this.rotationReady(id, sessionId, model, "stopped")
           && this.store.rotateAssistant(id, sessionId, seq, seed)) {
           // Nothing else in the timeline says the conversation moved on to a fresh session.
-          this.appendEvent(id, { kind: "handoff", percent });
+          this.appendEvent(id, { kind: "handoff", percent: HANDOFF_PERCENT });
           this.clearRotationDue(id);
           this.emitThread(id);
         }
@@ -4654,9 +4543,10 @@ export class Backend {
     if (why) this.update(threadId, { status: "error", error: why });
   }
 
-  /** Replaces an ordinary pause without clearing a startup safety hold. */
+  /** Replaces an ordinary pause without clearing a startup safety hold or the user's own pause. */
   private repauseQueue(threadId: string, reason: string): void {
-    if (this.queuePaused.get(threadId) === QUEUE_PAUSED.uncleared) return;
+    // What it holds the queue for can still have changed (see getQueue).
+    if (holdsEmptyQueue(this.queuePaused.get(threadId))) return this.emitQueue(threadId);
     this.clearQueuePause(threadId);
     this.pauseQueue(threadId, reason);
   }
@@ -5204,7 +5094,7 @@ export class Backend {
     if (duringSetup) {
       const thread = this.mustThread(threadId);
       if (!isSettingUp(thread.status) && (thread.status === "error" || this.lastTurnStopped.has(threadId)
-        || this.pendingStops.has(threadId) || this.queuePaused.has(threadId))) {
+        || this.pendingStops.has(threadId) || (this.queuePaused.has(threadId) && !this.pausedByUser(threadId)))) {
         throw new Error("Follow-up not sent. Check the thread before trying again.");
       }
     }
@@ -5214,7 +5104,8 @@ export class Backend {
 
   /**
    * Sends a message, or queues it while the thread is busy. It's also queued behind messages already
-   * waiting (one held for editing, say), unless the queue is paused: then it goes straight away.
+   * waiting (one held for editing, say), unless the queue is paused: then it goes straight away, or if
+   * the user paused it themselves, only their own does.
    * `fromThread` is the thread whose agent sent it through nimis's tools; the user's own messages have none.
    */
   sendMessage(threadId: string, text: string, fromThread?: string, uploads?: AttachmentUpload[]): void {
@@ -5263,7 +5154,7 @@ export class Backend {
     const stuck = this.rollbacks.stuck(threadId);
     if (how.steer && !stuck && !queueForSweep) return this.sendNow(threadId, trimmed, attachments, { ...how, plainNames, delegatedBy });
     const hasQueued = this.store.listQueue(threadId).length > 0;
-    const waiting = hasQueued && !this.queuePaused.has(threadId);
+    const waiting = (hasQueued && !this.queuePaused.has(threadId)) || (this.pausedByUser(threadId) && !how.fromUser);
     // During the assistant's switch to a new session, messages wait for the new one (see startNewSession).
     if (how.enqueue || stuck || queueForSetup || queueForSweep || waiting || (how.watch && this.awaitingPrReport(threadId)) || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))
       || (how.watch && this.holdingForHandoff(threadId))) {
@@ -5356,7 +5247,9 @@ export class Backend {
     if (reason === QUEUE_PAUSED.uncleared) return "The queue is paused. " + SESSION_CHECK_PAUSE + " Resume requires a user request and may start paid work.";
     if (reason === QUEUE_PAUSED.stopped && this.pendingStops.has(threadId) && !this.queueWaiting(threadId))
       return "Messages queued while stopping will wait for Resume.";
-    const notice = lifts(reason)
+    const notice = reason === QUEUE_PAUSED.user
+      ? "The user paused the queue. Everything but new messages of their own waits until they resume it. Resuming can start paid work, so only do it if they ask."
+      : lifts(reason)
       ? "The queue is paused until a turn succeeds or the queue is resumed."
       : "The queue is paused. A successful turn won't resume it. Resuming the queue can start paid work.";
     return this.hasWaitingUpdates(threadId)
@@ -5402,10 +5295,14 @@ export class Backend {
 
   getQueue(threadId: string): ThreadQueue {
     const forcing = this.forcing.get(threadId)?.id;
+    const reason = this.queuePaused.get(threadId) ?? null;
+    // Resuming would run what waits on half-restored files, which the user's own pause mustn't hide.
+    const halfway = reason === QUEUE_PAUSED.user && this.queueWaiting(threadId) && this.rollbacks.stuck(threadId);
     return {
       threadId,
       items: this.store.listQueue(threadId).map((m) => ({ ...m, editor: this.queueEditing.get(m.id) ?? null, sending: m.id === forcing })),
-      paused: this.rollbacks.pauseReason(threadId, this.queuePaused.get(threadId) ?? null),
+      paused: this.rollbacks.pauseReason(threadId, halfway ? HALF_ROLLED_BACK : reason),
+      ...(reason && lifts(reason) && { lifts: true as const }),
       ...(this.queuePaused.has(threadId) && this.hasWaitingUpdates(threadId) && { heldUpdates: true }),
       holdingForHandoff: this.holdingForHandoff(threadId),
     };
@@ -5415,7 +5312,7 @@ export class Backend {
     if (paired === undefined) this.activeCaller(self, true);
     const target = this.controlTarget(self, threadId, false, {}, paired);
     const blocked = target.snoozedUntil !== null ? "The worker is snoozed." : this.resumes.has(threadId) ? "The worker is resuming after a restart."
-      : this.workerBusy(target);
+      : this.workerBusy(target) ?? (this.pausedByUser(threadId) ? "The user paused the worker's queue." : null);
     if (blocked) throw new Error(`Not sent. ${blocked} A one-turn usage override needs an idle, awake thread with an empty queue.`);
     this.checkCanSend(target);
     this.prInput(threadId, text, {});
@@ -5874,15 +5771,29 @@ export class Backend {
     }
   }
 
+  /** See NimisApi.pauseQueue. */
+  pauseForUser(threadId: string): ThreadQueue {
+    this.mustThread(threadId);
+    this.pauseQueue(threadId, QUEUE_PAUSED.user);
+    return this.getQueue(threadId);
+  }
+
+  private pausedByUser(threadId: string): boolean {
+    return this.queuePaused.get(threadId) === QUEUE_PAUSED.user;
+  }
+
   /** Lets a paused queue send by itself again, starting now if the thread is free. Takes back a settled thread. */
   resumeQueue(threadId: string): void {
     const thread = this.mustThread(threadId);
     if (!this.queuePaused.has(threadId)) return;
     if (this.checkingSessions.has(threadId)) throw new Error("Nimis is checking the earlier session. Refresh the queue before resuming.");
-    this.checkCanQueue(thread);
-    this.checkUsageStop(thread.provider);
-    if (thread.settledAt !== null) this.unsettleThread(threadId);
-    if (thread.snoozedUntil !== null) this.unsnoozeThread(threadId);
+    // Switching off the user's own pause with nothing waiting sends nothing, so the thread stays as it is.
+    if (!this.pausedByUser(threadId) || this.queueWaiting(threadId)) {
+      this.checkCanQueue(thread, this.pausedByUser(threadId) && isSettingUp(thread.status));
+      this.checkUsageStop(thread.provider);
+      if (thread.settledAt !== null) this.unsettleThread(threadId);
+      if (thread.snoozedUntil !== null) this.unsnoozeThread(threadId);
+    }
     this.startupQueues.delete(threadId);
     this.clearQueuePause(threadId);
     this.restorePrQueue(threadId);
@@ -6065,12 +5976,13 @@ export class Backend {
     // Hold even an empty queue while Stop and pause is landing. Messages may arrive
     // before the provider acknowledges the stop, including just before a restart.
     if (reason === QUEUE_PAUSED.stopped) this.markStopping(threadId, fromThread);
-    if (reason !== QUEUE_PAUSED.uncleared && !this.pendingStops.has(threadId) && !this.resumes.get(threadId)?.held.length && !this.queueWaiting(threadId)) return;
+    if (!holdsEmptyQueue(reason) && !this.pendingStops.has(threadId) && !this.resumes.get(threadId)?.held.length && !this.queueWaiting(threadId)) return;
     // Only the original interrupt can grant control. A subsequent Stop or system pause
     // revokes it even though the first reason remains visible.
     const current = this.queuePaused.get(threadId);
-    // A safety warning takes precedence even over older Stop wording ("You stopped the turn.").
-    if (!current || lifts(current) || reason === QUEUE_PAUSED.uncleared) {
+    // A safety warning takes precedence even over older Stop wording ("You stopped the turn."), and the user's own pause
+    // over everything else, since other pauses can lift by themselves or be an agent's to resume.
+    if (!current || lifts(current) || (holdsEmptyQueue(reason) && current !== QUEUE_PAUSED.uncleared)) {
       this.queuePaused.set(threadId, reason);
     }
     if (!current && fromThread && !this.pendingStops.get(threadId)?.manual) this.queuePausedBy.set(threadId, fromThread);
@@ -6112,7 +6024,7 @@ export class Backend {
   /** A batch timer or a message arriving before the stop lands can still fill an empty queue. */
   private clearEmptyPause(id: string): boolean {
     const reason = this.queuePaused.get(id);
-    if (!reason || reason === QUEUE_PAUSED.uncleared || this.pendingStops.has(id) || this.queueWaiting(id)) return false;
+    if (!reason || holdsEmptyQueue(reason) || this.pendingStops.has(id) || this.queueWaiting(id)) return false;
     this.clearQueuePause(id);
     return true;
   }
@@ -8440,7 +8352,7 @@ export class Backend {
     return found;
   }
 
-  /** See NimisApi.measureWorktree. Shares getStorage's cache, so the two cards in Settings measure each worktree once. */
+  /** See NimisApi.measureWorktree. Shares getStorage's cache, so Settings' disk usage measures each worktree once. */
   async measureWorktree(path: string, refresh = false): Promise<WorktreeSize> {
     const { entry, missing } = await this.diskWorktree(path);
     if (missing) return { bytes: 0, buildBytes: 0 };
@@ -8893,8 +8805,8 @@ export class Backend {
     const utility = this.utilityModel();
     // A push to an open PR has nothing to write.
     if (!write || (pr && !state.uncommitted)) return { ...draft, ...fallback, note: null };
-    if (!this.titler.complete) return { ...draft, ...fallback, note: "The utility model isn't available, so these start from the thread's title." };
-    if (this.stopped(utility.provider)) return { ...draft, ...fallback, note: "The utility model's provider is stopped at its usage limit, so these start from the thread's title." };
+    if (!this.titler.complete) return { ...draft, ...fallback, note: "The model for names and summaries isn't available, so these start from the thread's title." };
+    if (this.stopped(utility.provider)) return { ...draft, ...fallback, note: "The provider of the model for names and summaries is stopped at its usage limit, so these start from the thread's title." };
     const project = this.store.getProject(thread.projectId);
     const context = buildTitleContext(thread, project?.name ?? "", liveEvents(this.store.listEvents(threadId)), false);
     const input = commitPrInput(threadSections(context).join("\n\n"), await changeSummary(cwd, state), await prTemplate(cwd), this.getSettings().commitInstructions);
@@ -8906,10 +8818,10 @@ export class Backend {
       const reply = await this.titler.complete(COMMIT_PR_PROMPT, input, abort.signal, utility);
       this.countTitleCost(threadId, utility.provider, reply.costUsd);
       const written = parseCommitPrReply(reply.text);
-      const note = !written.commitMessage || !written.title ? "The utility model left part of this out, so that part starts from the thread's title." : null;
+      const note = !written.commitMessage || !written.title ? "The model left part of this out, so that part starts from the thread's title." : null;
       return { ...draft, commitMessage: written.commitMessage || fallback.commitMessage, title: written.title || fallback.title, body: written.body, note };
     } catch (err) {
-      return { ...draft, ...fallback, note: `The utility model couldn't write these (${errorMessage(abort.signal.reason ?? err)}), so they start from the thread's title.` };
+      return { ...draft, ...fallback, note: `The model for names and summaries couldn't write these (${errorMessage(abort.signal.reason ?? err)}), so they start from the thread's title.` };
     } finally {
       clearTimeout(timer);
       this.commitPrCalls.delete(abort);
@@ -9268,7 +9180,6 @@ export class Backend {
   private linkStatusHost(): LinkStatusHost {
     return {
       settings: () => this.getSettings(),
-      now: () => this.now(),
       quitting: () => this.quitting,
       deleting: (id) => this.deleting.has(id),
       setBranch: (id, branch, updatedAt) => this.update(id, { branch, updatedAt }),
@@ -9590,6 +9501,7 @@ export class Backend {
       superseded: (owner, worker, ref) => this.decisionSuperseded(owner, worker, ref),
       editing: (messageId) => this.queueEditing.has(messageId),
       queuePaused: (id) => this.queuePaused.has(id),
+      pausedByUser: (id) => this.pausedByUser(id),
       handingOff: (id) => this.handoffs.has(id),
       resuming: (id) => this.resumes.has(id),
       hasPendingApproval: (id) => this.hasPendingApproval(id),
@@ -10086,8 +9998,6 @@ export class Backend {
       this.stoppedBy.delete(threadId);
       const thread = this.store.getThread(threadId);
       if (!thread || this.quitting || this.deleting.has(threadId)) return;
-      // A message queued during a briefing starts at once, but the briefing is done: it needn't wait.
-      if (thread.status === "running" && this.pendingBriefings.has(threadId) && !this.hasActiveTasks(threadId) && this.firstAnswer(threadId).closed) this.deliverBriefing(threadId);
       if (thread.status !== "idle" && thread.status !== "error") return;
       // Its turn is over, but work it started in the background still runs: it isn't done until that
       // ends (see backgroundWorkEnded). A failed turn needs a look now.
@@ -10103,7 +10013,6 @@ export class Backend {
         // check still quotes this reply. Keep its origin until then.
         return;
       }
-      this.deliverBriefing(threadId);
       // The thread that stopped or settled it knows.
       const news = this.watchDelivery.turnNews(thread, cutShort);
       const route = this.followUps.get(threadId);
@@ -10167,7 +10076,6 @@ export class Backend {
       if (thread && thread.attentionAt === null && completedAssistant(thread) &&
           this.store.lastEventSequence(threadId) === silentReplySeq && !this.inTurn(threadId) && !this.hasActiveTasks(threadId)) {
         this.phoneDigest.seen(threadId);
-        this.unsentBriefings.delete(threadId);
       }
       return;
     }
@@ -10175,7 +10083,6 @@ export class Backend {
     if (approval) this.desktops.dismiss(threadId, "approval:" + approval.id);
     if (thread && (thread.status === "idle" || thread.status === "error") && !this.inTurn(threadId) && !this.hasActiveTasks(threadId)) {
       this.phoneDigest.seen(threadId);
-      this.unsentBriefings.delete(threadId);
     }
     if (thread?.attentionAt != null) this.update(threadId, { attentionAt: null, updatedAt: thread.updatedAt });
   }

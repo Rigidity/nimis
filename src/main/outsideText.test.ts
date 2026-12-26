@@ -300,7 +300,7 @@ it("doesn't compact from a schedule, including one saved earlier", async () => {
   };
   for (const prompt of [input.prompt, withSenderNote("/compact now", id)]) {
     expect(() => t.backend.createSchedule({ ...input, prompt })).toThrow("Cannot schedule compaction.");
-    expect(() => t.backend.createSchedule({ ...input, prompt, threadId: null, briefing: true })).toThrow("Cannot schedule compaction.");
+    expect(() => t.backend.createSchedule({ ...input, prompt, threadId: null })).toThrow("Cannot schedule compaction.");
   }
   const saved = t.backend.createSchedule({ ...input, prompt: "hello" });
   t.store.saveSchedule({ ...t.store.getSchedule(saved.id)!, prompt: "/compact" });

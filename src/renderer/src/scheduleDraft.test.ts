@@ -1,7 +1,7 @@
 import { NO_PROJECT } from "@shared/types";
 import { describe, expect, it } from "vitest";
 import type { Schedule, Settings } from "@shared/types";
-import { briefingDraft, BRIEFINGS, draftFrom, draftInput, draftNextRun, draftRouteError, fromLocalInput, moveDraft, NEW_THREAD, newDraft, toLocalInput } from "./scheduleDraft";
+import { draftFrom, draftInput, draftNextRun, draftRouteError, fromLocalInput, moveDraft, NEW_THREAD, newDraft, toLocalInput } from "./scheduleDraft";
 
 const settings = { defaultModel: "claude-opus-5-5", defaultPermissionMode: "auto", defaultEffort: "medium", providers: ["claude", "codex"] } as Settings;
 const now = new Date(2026, 11, 10, 8, 30).getTime();
@@ -22,8 +22,6 @@ const schedule = (when: Schedule["when"], threadId: string | null = null): Sched
   lastRunAt: null,
   lastThreadId: null,
   lastError: null,
-  briefing: false,
-  briefedAt: null,
   createdAt: 0,
   updatedAt: 0,
 });
@@ -81,7 +79,6 @@ describe("schedule drafts", () => {
     expect(draftInput(d)).toMatchObject({ threadId: "target", when: { kind: "idle" } });
     expect(draftNextRun(d, now)).toEqual({ at: now + 60_000 });
     expect(draftNextRun({ ...d, target: NEW_THREAD }, now)).toHaveProperty("error");
-    expect(draftNextRun({ ...d, briefing: true }, now)).toHaveProperty("error");
   });
 
   it("keeps the worktree default when switching a general task to a repository", () => {
@@ -98,22 +95,6 @@ describe("schedule drafts", () => {
     expect(draftInput(d)).toBeNull(); // no prompt yet
     expect(draftInput({ ...d, prompt: "go" })).toMatchObject({ threadId: null, when: { kind: "cron", cron: "0 9 * * 1-5" } });
     expect(draftNextRun(d, now)).toEqual({ at: new Date(2026, 11, 10, 9).getTime() });
-  });
-
-  it.each([
-    [0, "Morning briefing", "0 9 * * 1-5"],
-    [1, "Evening briefing", "0 18 * * 1-5"],
-  ] as const)("previews preset %i as an editable %s", (index, name, cron) => {
-    const draft = briefingDraft("p", settings, BRIEFINGS[index]);
-    expect(draft.prompt).toContain(name.toLowerCase());
-    expect(draftInput(draft)).toMatchObject({ projectId: "p", name, threadId: null, workspace: "local", briefing: true, when: { kind: "cron", cron } });
-    // A briefing always starts a new thread, whatever the form held before it was one.
-    expect(draftInput({ ...draft, target: "t1" })?.threadId).toBeNull();
-    expect(draftInput({ ...draft, target: "t1", briefing: false })?.threadId).toBe("t1");
-    expect(draftInput({ ...draft, repeat: "custom" })?.when).toEqual({ kind: "cron", cron });
-    draft.prompt = "Edited";
-    draft.time = "15:30";
-    expect(draftInput(draft)).toMatchObject({ prompt: "Edited", when: { kind: "cron", cron: "30 15 * * 1-5" } });
   });
 
   it("reads datetime-local values in local time, both ways", () => {
@@ -136,7 +117,6 @@ describe("schedule drafts", () => {
       expect(draftInput(d)).toMatchObject({ when, threadId: "t1", model: "claude-haiku-5-5", permissionMode: "auto", effort: "high" });
     }
     expect(draftFrom(schedule({ kind: "cron", cron: "0 9 * * 5" }), now)).toMatchObject({ repeat: "weekly", weekday: 5, time: "09:00" });
-    expect(draftInput(draftFrom({ ...schedule({ kind: "cron", cron: "0 9 * * *" }), briefing: true }, now))).toMatchObject({ briefing: true, threadId: null });
   });
 
   it("says why it can't run: a time that's passed, a missing date or a broken cron expression", () => {
@@ -154,8 +134,6 @@ describe("project defaults in schedules", () => {
   it("starts a new schedule from the project's defaults, else the global ones", () => {
     expect(newDraft("p", settings, now)).toMatchObject({ workspace: "worktree", model: "claude-opus-5-5", permissionMode: "auto", effort: "medium" });
     expect(newDraft("p", settings, now, fast)).toMatchObject({ workspace: "local", model: "claude-haiku-5-5", permissionMode: "auto", effort: "low" });
-    // A briefing still runs in the project folder.
-    expect(briefingDraft("p", settings, BRIEFINGS[0], careful)).toMatchObject({ workspace: "local", permissionMode: "plan" });
   });
 
   it("moves untouched choices to the new project's defaults and keeps the user's", () => {

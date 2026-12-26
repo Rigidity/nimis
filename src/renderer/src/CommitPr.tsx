@@ -167,7 +167,7 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
           ) : error ? (
             "Nothing was committed or pushed."
           ) : (
-            reopened ? "Checking the branch…" : "Writing the commit message and PR with the utility model…"
+            reopened ? "Checking the branch…" : "Writing the commit message and PR…"
           )}
         </DialogDescription>
         {draft?.note && <p role="status" className="text-xs text-muted-foreground">{draft.note}</p>}

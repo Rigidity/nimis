@@ -106,7 +106,7 @@ export function AppearanceSettings() {
           </SettingRow>
         </Card>
       )}
-      <Card className="gap-0 py-0">
+      <Card data-setting="Theme" className="gap-0 py-0">
         <RadioGroup aria-label="Theme" value={choice} onValueChange={(next) => void pickTheme(next).catch(showError)} className="gap-0">
           {options.map(({ choice: value, name, description, palettes, theme }) => (
             <div key={value} className="flex items-center gap-3 px-4.5 py-3 not-first:border-t">

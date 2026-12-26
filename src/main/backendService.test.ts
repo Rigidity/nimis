@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_READ_ALOUD_VOICE, NO_PROJECT, type BackendEvent, type Project, type RemoteAccessState, type Thread } from "@shared/types";
+import { DEFAULT_READ_ALOUD_VOICE, NO_PROJECT, USER_PAUSE, type BackendEvent, type Project, type RemoteAccessState, type Thread } from "@shared/types";
 import { call, events as pairedEvents, freePort, pair } from "../test/pairedClient";
 import type { Store } from "./db";
 import { withhold, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
@@ -107,6 +107,19 @@ describe("the backend service", () => {
     await waitFor(() => t.db.listQueue(id).length === 0, "next turn");
     expect((await request("interruptThread", id, true, current)).ok).toBe(false);
     expect(t.db.listEvents(id).filter(({ event }) => event.kind === "user" && event.text === "slow next")).toHaveLength(1);
+  });
+
+  it("pauses and resumes a queue from a phone while the turn runs", async () => {
+    const t = start();
+    const { id } = await finishedThread(t);
+    const { request } = await pairPhone(t);
+    await t.service.handlers.sendMessage(id, "slow one");
+    await t.service.handlers.sendMessage(id, "next");
+    expect(await (await request("pauseQueue", id)).json()).toMatchObject({ paused: USER_PAUSE, items: [{ text: "next" }] });
+    await waitFor(() => t.db.getThread(id)?.status === "idle", "the turn");
+    expect(t.db.listQueue(id)).toHaveLength(1);
+    expect((await request("resumeQueue", id)).ok).toBe(true);
+    await waitFor(() => t.db.listQueue(id).length === 0, "the queue");
   });
 
   it("speaks the alarm in Read aloud's voice, only while that's on and downloaded", async () => {

@@ -267,7 +267,7 @@ it("distinguishes simultaneous resumed Codex reviewer decisions on a paired desk
 
 import { sharedProject, RunOn, PeerQueue, PeerNotice } from "./PairedConversation";
 import type { DesktopState } from "@shared/desktop";
-import type { Project } from "@shared/types";
+import { type Project, USER_PAUSE } from "@shared/types";
 
 it("joins only unique GitHub identities and makes remote-only projects, attention and targets visible", () => {
   const local = { id: "local", name: "demo", githubRepo: "org/demo" } as Project;
@@ -301,12 +301,16 @@ it("shows pending and paused work even when the host grants view only", () => {
     ],
   };
   const render = (control: boolean) => renderToStaticMarkup(createElement(PeerQueue, {
-    queue, machine: "Studio", resume: control ? () => {} : undefined,
+    queue, machine: "Studio", running: false, resume: control ? () => {} : undefined,
   }));
   expect(render(false)).toMatch(/2 queued.*Studio.*follow up.*Sending.*notes.txt.*Being edited.*User stopped/);
   expect(render(false)).not.toContain("/private");
   expect(render(false)).not.toContain("<button");
   expect(render(true)).toContain("Resume queue");
+  // The user's own pause isn't a warning.
+  const own = renderToStaticMarkup(createElement(PeerQueue, { queue: { ...queue, items: [], paused: USER_PAUSE }, machine: "Studio", running: true, resume: () => {} }));
+  expect(own).toMatch(/You paused the queue. This turn finishes, then the queue waits..*Resume queue/);
+  expect(own).not.toContain("text-warning");
 });
 
 it("explains offline retry without offering an ineffective refresh action", () => {
@@ -738,11 +742,11 @@ it("shows desktop work in Settings on a Remote access client too", () => {
     pair: { state, error: "", refresh() {} }, threads: [], openThread() {}, openPeer() {},
   }));
   const phone = settings({ ...base, peers: [base], jobs: [job] });
-  expect(phone).toContain("Manage linked devices in the desktop app.");
+  expect(phone).toContain("Manage linked computers in the desktop app.");
   expect(phone).toContain("Desktop work");
   expect(phone).toContain("Cancel work");
   const desk = settings({ ...base, localName: "Desk", peers: [base], jobs: [job] });
-  expect(desk).toContain("Linked devices");
+  expect(desk).toContain("Allow encrypted LAN connections");
   expect(desk).toContain("Desktop work");
 });
 

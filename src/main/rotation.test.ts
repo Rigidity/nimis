@@ -230,7 +230,7 @@ describe("automatic assistant handoff", () => {
     expect(extra(codexAssistant, codexWorker)).toEqual([...notes].sort());
     expect(extra(codexWorker, codexAssistant)).toEqual([]);
     // The Claude handoff carries the same guidance and the same notes.
-    const claude = guidance(continueConversation(handoffSeed(75, recent, earlier), [], "", true));
+    const claude = guidance(continueConversation(handoffSeed(recent, earlier), [], "", true));
     expect(extra(codexAssistant, claude)).toEqual([...facts, "Consult your checklist as needed."].sort());
     expect(extra(claude, codexAssistant)).toEqual([
       "Automatic handoff: your last session's context passed 75% of its window, so Nimis moved you to a fresh session between turns.",
@@ -239,7 +239,7 @@ describe("automatic assistant handoff", () => {
       "The same conversation continues with fresh context.",
     ].sort());
     // Seeds are templates; mcpQueue.test.ts covers real direct and delegated labels.
-    for (const seed of [toolHistory(recent, earlier, false), toolHistory(recent, earlier, true), compactionSeed(recent), handoffSeed(75, recent, earlier)]) {
+    for (const seed of [toolHistory(recent, earlier, false), toolHistory(recent, earlier, true), compactionSeed(recent), handoffSeed(recent, earlier)]) {
       expect(seed).toContain(HISTORY_RULE);
       expect(seed).toContain(recent);
     }
@@ -398,7 +398,7 @@ describe("automatic assistant handoff", () => {
 
   it("switches at 75% between turns, shows it in the timeline and resumes after restart without a synthetic turn", async () => {
     const t = await setup();
-    expect(t.backend.getSettings().assistantRotationPercent).toBe(75);
+    expect(t.backend.getSettings().assistantHandoff).toBe(true);
     t.send("Reply briefly");
     await waitFor(() => !!t.store.continuity(t.id), "handoff");
     expect(t.thread(t.id)?.sessionId).toBeNull();
@@ -558,22 +558,21 @@ describe("automatic assistant handoff", () => {
     t.backend.shutdown();
   });
 
-  it("validates, saves and disables the threshold", async () => {
+  it("can be turned off, which survives a restart", async () => {
     const t = await setup();
-    for (const assistantRotationPercent of [0, 76, 80, 101, 1.2, NaN]) await expect(t.backend.updateSettings({ assistantRotationPercent })).rejects.toThrow(/Automatic handoff/);
-    await t.backend.updateSettings({ assistantRotationPercent: 75 });
+    await expect(t.backend.updateSettings({ assistantHandoff: 50 as unknown as boolean })).rejects.toThrow(/on or off/);
     t.metric.tokens = 740;
     t.send("hello");
     await t.done(1);
     expect(t.store.continuity(t.id)).toBeNull();
-    await t.backend.updateSettings({ assistantRotationPercent: null });
+    await t.backend.updateSettings({ assistantHandoff: false });
     t.metric.tokens = 900;
     t.send("again");
     await t.done(2);
     expect(t.store.continuity(t.id)).toBeNull();
     t.backend.shutdown();
     const u = await setup(t.dir);
-    expect(u.backend.getSettings().assistantRotationPercent).toBeNull();
+    expect(u.backend.getSettings().assistantHandoff).toBe(false);
     u.backend.shutdown();
   });
 
@@ -712,7 +711,7 @@ describe("automatic assistant handoff", () => {
     t.backend.shutdown();
   });
 
-  it("measures Claude sessions against the 200k tokens Claude Code compacts at, and caps a stored threshold", async () => {
+  it("measures Claude sessions against the 200k tokens Claude Code compacts at", async () => {
     const t = await setup();
     expect(t.thread(t.id)?.provider).toBe("claude");
     Object.assign(t.metric, { tokens: 140_000, capacity: 1_000_000 });
@@ -722,9 +721,6 @@ describe("automatic assistant handoff", () => {
     t.metric.tokens = 151_000;
     t.send("again");
     await waitFor(() => !!t.store.continuity(t.id), "handoff at 75% of 200k");
-    // A threshold saved before the cap reads as the cap.
-    t.store.setSetting("assistantRotationPercent", 95);
-    expect(t.backend.getSettings().assistantRotationPercent).toBe(75);
     t.backend.shutdown();
   });
 
@@ -1045,7 +1041,7 @@ describe("automatic assistant handoff", () => {
     // The limit passes with the work still running.
     clock.offset = HANDOFF_HOLD_MS + 1000;
     expect(t.backend.getQueue(t.id).holdingForHandoff).toBe(false);
-    await t.backend.updateSettings({ assistantRotationPercent: 70 });
+    await t.backend.updateSettings({ assistantHandoff: true });
     await waitFor(() => t.heard.length === 2, "held news released");
     expect(shown()).toMatchObject({ items: [], holdingForHandoff: false });
     t.backend.shutdown();
@@ -1074,7 +1070,7 @@ describe("automatic assistant handoff", () => {
     await holdNews(t);
     clock.offset = offset;
     // Recheck against the moved clock while keeping the handoff due.
-    await t.backend.updateSettings({ assistantRotationPercent: 70 });
+    await t.backend.updateSettings({ assistantHandoff: true });
     await waitFor(() => t.heard.length === 2, "held news released", 1000);
     expect(t.heard[1]).toMatch(/^From Nimis: Updates[\s\S]*said: step one/);
     expect(t.store.continuity(t.id)).toBeNull();
@@ -1146,7 +1142,7 @@ describe("automatic assistant handoff", () => {
   it("lets held news go when the handoff is turned off", async () => {
     const t = await setup(undefined, { watchBatchMs: 5 });
     await holdNews(t);
-    await t.backend.updateSettings({ assistantRotationPercent: null });
+    await t.backend.updateSettings({ assistantHandoff: false });
     await waitFor(() => t.heard.length === 2, "news delivered");
     expect(t.events.some(e => e.type === "tasks-changed" && e.threadId === t.id && e.taskIds.length === 0)).toBe(false);
     expect(t.heard[1]).toMatch(/said: step one/);

@@ -12,8 +12,8 @@ import type { PrAssignment } from "@shared/workDecision";
 import type { WatchDisplay } from "@shared/watchUpdate";
 import { withoutHiddenRefs } from "@shared/messageRefs";
 import { FOLLOW_UP_FOR, FORKED_FROM, parseSenderNote, WATCHER_ANSWER, WATCHER_DENIAL } from "@shared/threadRefs";
-import { BRIEFING_CONTEXT_START } from "./briefing";
 import { promptStart, type Store } from "./db";
+import { BRIEFING_CONTEXT_START } from "./resume";
 import { frameWatchNote, isNimisNote, watchNoteLines } from "@shared/watchNote";
 import { DASHBOARD_TOOL_NAMES, isDashboardNote, quotesDashboard, WAITS_ON_DASHBOARD } from "./dashboardText";
 
@@ -42,7 +42,7 @@ export const othersWorking = (n: number): string => (n === 0 ? "No other thread 
 /** How many threads there are, as a relaunch's approval and list_projects give it, which tells of hidden ones. */
 const WORKING = / (?:No other thread is|\d+ other threads? (?:is|are)) working(?=[;.])/;
 const ACTIVE = /("activeThreads":\s*)\d+/g;
-/** What a briefing says of the threads past the ones it lists. */
+/** What a briefing, from when Nimis made them, says of the threads past the ones it lists. */
 const UNLISTED = /^- … and \d+ more\.$/gm;
 const REQUEST = /^(Nimis · [\w ]+): "[\s\S]*"$/;
 const FORK = new RegExp(`^${FORKED_FROM}[\\s\\S]*”\\.`);
@@ -110,7 +110,7 @@ export class DesktopView {
   queue(q: ThreadQueue): ThreadQueue {
     // Only these fields: a stored item also has where it came from, which can be a hidden thread's schedule.
     // Linked desktops don't show holdingForHandoff, and it would change the revision their actions check.
-    return { threadId: q.threadId, paused: q.paused, ...(q.heldUpdates && { heldUpdates: true }), items: q.items.map(({ id, threadId, text, attachments, position, createdAt, editor, sending, origin }) =>
+    return { threadId: q.threadId, paused: q.paused, ...(q.lifts && { lifts: true }), ...(q.heldUpdates && { heldUpdates: true }), items: q.items.map(({ id, threadId, text, attachments, position, createdAt, editor, sending, origin }) =>
       ({ id, threadId, text: this.hidesAnswers(origin?.dashboard) ? HIDDEN_ANSWERS : this.messageText(this.quotes(text)), attachments, position, createdAt, editor, sending })) };
   }
 

@@ -18,7 +18,7 @@ import { DEFAULT_WORKER_MODELS } from "@shared/workerModels";
 import * as desktopLan from "./desktopLan";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import type { RunnerHooks } from "./runner";
-import type { RelaunchInfo, Thread } from "@shared/types";
+import { USER_PAUSE, type RelaunchInfo, type Thread } from "@shared/types";
 
 async function legacy() {
   const { a, b, sessions } = await unpaired(false);
@@ -738,8 +738,8 @@ it("defaults to decisions only and enforces off, view, interaction, renewed gran
   const args = [approvals[0].id, true];
   await expect(x.ui({ ...decision, args })).rejects.toThrow(/View only/);
   await expect(call({ kind: "queue", operation: randomUUID(), id, revision, text: "try" })).rejects.toThrow(/View only/);
-  await expect(call({ kind: "interrupt", operation: randomUUID(), id, revision })).rejects.toThrow(/View only/);
-  expect(b.queued(id)).toEqual([]);
+  for (const kind of ["interrupt", "pause", "resume"] as const) await expect(call({ kind, operation: randomUUID(), id, revision })).rejects.toThrow(/View only/);
+  expect(b.backend.getQueue(id)).toMatchObject({ paused: null, items: [] });
   const granted = await share(y, x, "control");
   await expect(read(id)).rejects.toThrow(/access changed/);
   await expect(x.ui({ ...decision, grant: target.grant, args })).rejects.toThrow(/access changed/);
@@ -854,6 +854,46 @@ it("a paired user can stop only this turn and a stale stop cannot reach the next
   expect(a.backend.getEvents(id).filter(({ event }) => event.kind === "user" && event.text === "later")).toHaveLength(1);
   await expect(call(stop)).rejects.toThrow(/Already attempted/);
   await expect(call({ ...stop, operation: randomUUID() })).rejects.toThrow(/changed/);
+});
+
+it("a paired user can pause the queue while the turn runs, whatever has moved on since, and resume it then too", async () => {
+  const { x, y, a } = await setup(true);
+  const { id } = await a.backend.createThread({ projectId: a.project.id, prompt: "first", workspace: "local" });
+  const { call, read } = await share(x, y, "control");
+  a.backend.sendUserMessage(id, "next");
+  a.backend.sendUserMessage(id, "last");
+  const { canPauseQueue, revision } = await read(id);
+  expect(canPauseQueue).toBe(true);
+  const done = () => feedSdk(a.backend, id, { type: "result", subtype: "success", is_error: false });
+  done();
+  // The turn ended before the pause got there: it holds the rest, and shows what has gone.
+  const { queue } = await call({ kind: "pause", id, revision, operation: randomUUID() });
+  expect(queue).toMatchObject({ paused: USER_PAUSE, items: [{ text: "last" }] });
+  done();
+  expect(a.queued(id)).toEqual(["last"]);
+  a.backend.sendUserMessage(id, "slow");
+  await call({ kind: "resume", id, revision: (await read(id)).revision, operation: randomUUID() });
+  expect(a.backend.getQueue(id)).toMatchObject({ paused: null, items: [{ text: "last" }] });
+  done();
+  expect(a.queued(id)).toEqual([]);
+  expect(a.backend.getEvents(id).flatMap(({ event }) => (event.kind === "user" ? [event.text] : []))).toEqual(["first", "next", "slow", "last"]);
+  // A failed turn's pause would lift, so it says that it can still be made to last.
+  a.backend.sendUserMessage(id, "held");
+  feedSdk(a.backend, id, { type: "result", subtype: "error_during_execution", is_error: true });
+  expect((await read(id)).queue).toMatchObject({ lifts: true, items: [{ text: "held" }] });
+});
+
+it("a paired user can pause and resume the queue while nothing can be sent yet", async () => {
+  const { x, y, a } = await setup(true);
+  const { id } = await a.backend.createThread({ projectId: a.project.id, prompt: "first", workspace: "worktree" });
+  const { call, read } = await share(x, y, "control");
+  const { delivery, revision } = await read(id);
+  expect(delivery).toBeNull();
+  expect((await call({ kind: "pause", id, revision, operation: randomUUID() })).queue).toMatchObject({ paused: USER_PAUSE });
+  const paused = await read(id);
+  expect(paused.delivery).toBeNull();
+  await call({ kind: "resume", id, revision: paused.revision, operation: randomUUID() });
+  expect(a.backend.getQueue(id).paused).toBeNull();
 });
 
 it("a paired user's stop pauses conflict resolution, and only their next work resumes it", async () => {

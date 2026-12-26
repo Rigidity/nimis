@@ -3,7 +3,7 @@
 
 import { type OpenApps, openedNote, type OpenTarget } from "@shared/openIn";
 import { otherProvider, type ProviderId } from "@shared/providers";
-import { autoSettles, hiddenFromComputers, COMPACT_COMMAND, DEFAULT_SETTLE_MERGED, DEFAULT_SNOOZE_MINUTES, type EffortLevel, type PermissionMode, type Settings, type Thread } from "@shared/types";
+import { autoSettles, hiddenFromComputers, COMPACT_COMMAND, DEFAULT_SETTLE_MERGED, DEFAULT_SNOOZE_MINUTES, type EffortLevel, type PermissionMode, queueHeld, type Settings, type Thread, type ThreadQueue } from "@shared/types";
 import { toast } from "sonner";
 import { showError } from "./errors";
 import { hostPlatform } from "./hostPlatform";
@@ -62,6 +62,22 @@ export const startNewSession = (threadId: string) =>
   window.nimis.startNewSession(threadId).then(() => void toast("Starting a new assistant session."), showError);
 
 export const regenerateTitle = (threadId: string) => window.nimis.regenerateTitle(threadId).catch(showError);
+/** Says so if the queue's next message went just before the user paused it. `after`: the queue as the pause left it. */
+export function tellIfGone(before: ThreadQueue | null | undefined, after: ThreadQueue) {
+  const next = before?.items[0];
+  if (next && !after.items.some((m) => m.id === next.id)) toast.info("The next message had already gone. The queue is paused behind it.");
+}
+
+/** Pauses the queue without stopping the turn, or resumes it. `queue`: as the user sees it. */
+export async function toggleQueue(threadId: string, queue: ThreadQueue | null) {
+  try {
+    if (queueHeld(queue)) await window.nimis.resumeQueue(threadId);
+    else tellIfGone(queue, await window.nimis.pauseQueue(threadId));
+  } catch (err) {
+    showError(err);
+  }
+}
+
 export const interruptThread = (threadId: string, pauseQueue: boolean, seenThrough?: number) => window.nimis.interruptThread(threadId, pauseQueue, seenThrough).catch(showError);
 
 /** Has Claude Code summarize the thread's conversation so far, as /compact does, to shrink its context. */

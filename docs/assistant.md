@@ -1,12 +1,12 @@
 # The assistant
 
-The assistant is a long-running thread with its own home folder, memory and coordination duties. Set one up in **Settings → Assistant**.
+The assistant is a long-running thread with its own home folder, memory and coordination duties. Set one up in **Settings → Assistant**. To run more than one, choose **Add another assistant** there. A menu to pick between them shows once you have two.
 
 Other threads on the same desktop, including other assistants, can [read and search its messages](agent-tools.md#reading-other-threads). Its memory, home folder, queue and approvals stay its own.
 
 ## Memory
 
-Open **Memory** in the assistant thread header. Use **Add note** for general context, or choose a project and optionally link a conversation. Search and filter all saved notes together. Older notes keep their links, dates and reasons. Edit global preferences in **Settings → Assistant**.
+Open **Memory** in the assistant thread header. Use **Add note** for general context, or choose a project and optionally link a conversation. Search and filter all saved notes together. Older notes keep their links, dates and reasons. Its **Preferences** section says [how you like the assistant to work](#preferences). **Settings → Assistant** opens Memory too.
 
 **Automatic saving** starts on for each home. With it on, edits to existing notes save as you type and manual session changes ask the outgoing assistant to update its notes. Turn it off to require **Save changes** and skip that outgoing request. The setting takes effect on the next turn and survives a restart. Nimis also asks the assistant to write notes only on explicit request. That instruction cannot restrict filesystem tools, cancel work already in progress or change provider retention.
 
@@ -22,11 +22,13 @@ Nimis keeps notes and overrides with the assistant home project in its local dat
 
 **Settings → Assistant → Instructions** shows the full text an assistant gets. Start from **Blank** or the **Coding** preset, which improves with Nimis updates. Add your own lines after the preset and each new session gets the latest preset with your lines kept. If you edit the preset itself, your copy stays exactly as you saved it. After an update, Settings shows what the new preset would change so you can use it or keep yours. Copies saved by earlier versions of Nimis work the same way. If a new session is called off before it saves your changes, for example because you stopped it or Nimis restarted, the thread says so and Settings shows the changes again on the device you made them on, unless you saved others since.
 
+The path of the assistant's home folder is under the instructions. Its `CLAUDE.md` and `AGENTS.md` there also say how it works.
+
 ## Preferences
 
-Use **Settings → Assistant → Personal preferences** to add, edit or delete up to 12 entries of 300 characters each. This global list lives in local SQLite. The assistant receives it as advisory context with its next message, including after restart or a handoff. Current instructions take priority. Preferences never authorize actions. Keep secrets, temporary grants and task notes out of this list.
+Use **Memory → Preferences** to add, edit or delete up to 12 entries of 300 characters each. Each assistant has its own list, kept in local SQLite apart from its notes: a full or unreadable Memory doesn’t affect it. The assistant receives it as advisory context with its next message, including after restart or a handoff. Current instructions take priority. Preferences never authorize actions. Keep secrets, temporary grants and task notes out of this list.
 
-Nimis leaves existing Markdown notes in place. The assistant is instructed to ignore old preferences there and retain task context and restrictions. Re-enter any preferences you want to keep in Settings. Deleting an entry changes future context but cannot erase earlier provider transcripts.
+Nimis leaves existing Markdown notes in place. The assistant is instructed to ignore old preferences there and retain task context and restrictions. Re-enter any you want to keep in **Preferences**. Deleting an entry changes future context but cannot erase earlier provider transcripts.
 
 ### Proposals
 
@@ -40,7 +42,7 @@ Nimis no longer connects MCP accounts itself. Add the server to the agent itself
 
 ## Automatic handoff
 
-In **Settings → Assistant → Automatic handoff**, choose a context threshold (75% by default, at most 75%) or Off. Only the assistant hands off. After each of its finished turns (answering you, a thread's news, a nudge, or nothing; not a new session's welcome or `/compact`), Nimis compares the latest request's input tokens with the provider's reported context window. For Claude it uses at most 200k tokens, where Claude Code compacts on its own (at about 83%) even with a larger window, so the cap leaves a turn's worth of margin for the handoff to come first; compaction stays as the fallback when a long turn fills the context before it ends. Once they pass the threshold, Nimis stops the session between turns, before anything queued starts another turn, and starts a fresh one with the next message, instead of leaving the conversation to compaction. Queued messages, news and nudges don't hold it up: they wait for the new session and reach it once, after its seed. Nor does a watched thread waiting on an approval: the seed lists it with that state. It waits only while the assistant is in a turn, has its own approval waiting, has work running in the background, or hasn't yet delivered an earlier handoff's seed, and goes as soon as that clears. While it waits on background work, news of the threads it watches waits too, for up to 10 minutes, rather than starting another turn on the full context. Nothing else is held: a message from you or a thread, or a note from Nimis (such as one saying you put work on hold), goes at once, ahead of the held news. The queue above the composer says when news is held for this. Missing readings defer it too.
+**Settings → Assistant → Automatic handoff** is on by default. Only the assistant hands off, at 75% of its context. After each of its finished turns (answering you, a thread's news, a nudge, or nothing; not a new session's welcome or `/compact`), Nimis compares the latest request's input tokens with the provider's reported context window. For Claude it uses at most 200k tokens, where Claude Code compacts on its own (at about 83%) even with a larger window, so 75% leaves a turn's worth of margin for the handoff to come first; compaction stays as the fallback when a long turn fills the context before it ends. Past 75%, Nimis stops the session between turns, before anything queued starts another turn, and starts a fresh one with the next message, instead of leaving the conversation to compaction. Queued messages, news and nudges don't hold it up: they wait for the new session and reach it once, after its seed. Nor does a watched thread waiting on an approval: the seed lists it with that state. It waits only while the assistant is in a turn, has its own approval waiting, has work running in the background, or hasn't yet delivered an earlier handoff's seed, and goes as soon as that clears. While it waits on background work, news of the threads it watches waits too, for up to 10 minutes, rather than starting another turn on the full context. Nothing else is held: a message from you or a thread, or a note from Nimis (such as one saying you put work on hold), goes at once, ahead of the held news. The queue above the composer says when news is held for this. Missing readings defer it too.
 
 The fresh session's first message carries a short note from Nimis, the watch list and the latest messages quoted verbatim (up to 16 of them, labeled by who sent them). Nothing is summarized by a model, so the handoff costs no extra calls and loses nothing it quotes. To preserve restrictions, automatic handoff and compaction can include up to 40 earlier direct messages and answers (16,000 characters), quoted whole. Nimis flags missing history. Work you already asked for carries on, including PRs you told it to ship. **New session** starts a separate conversation and retains the private checklist, watches, notes and pauses. Temporary defaults and earlier merge instructions expire.
 
@@ -60,10 +62,6 @@ Upgrading preserves conversation history, watches, checklists and paused conflic
 
 When upgrading from assistant goals or tracked work, watches and PR links continue to represent active work. Other unfinished items move to the responsible coordinator’s private checklist. Former grants expire. Goal workers stay stopped with queued messages waiting for you, and the Codex assistant starts a fresh session to pick up the current tools.
 
-## Briefings
-
-**Schedules → Morning briefing** or **Evening briefing** opens a schedule draft with the **Briefing** box ticked. Set its time, project and prompt, then save. Each run starts a new thread in the project's folder. Nimis adds what it recorded since the project's previous briefing of either kind, or the last 24 hours before the first: threads waiting on you, other thread activity, and linked issues and PRs with their CI and review state and links. It says when GitHub status is stale or unavailable, so the briefing can tell unknown from unchanged. Nimis doesn't track releases, so the agent checks them itself. When phone notifications are set up, the briefing's reply goes to your phone once, or a short notice if its turn failed or was stopped. If it can't be sent, Nimis tries three more times over about six minutes, unless you read it in Nimis or Nimis quits first. If only ntfy's answer was lost, it can arrive twice. During phone quiet hours it waits for the quiet hours recap. A briefing cut off by quitting Nimis isn't sent. Times follow the computer's time zone. Pause a briefing to turn it off. Briefings are set up in the app only, not through MCP.
-
 ## Wake-up alarms
 
 On Linux the sound needs a player program and the voice needs Read aloud's model. See [Run on Linux](linux.md#wake-up-alarm).
@@ -79,6 +77,6 @@ Before relying on an alarm, use **Test Alarm** in Notifications on the computer.
 
 Alternating tones start at 25% app gain and rise to full app gain in about 30 seconds. A short spoken explanation repeats between groups of tones. The agent selects a preset phrase such as “The tests passed.” The private thread title and message stay on screen. If the computer can’t prepare speech promptly the tones continue alone. Select **Stop alarm**, press Escape in the alarm window or close it to acknowledge all displayed requests. The alarm window works even if the workspace is closed.
 
-Concurrent requests share one sound loop and the first spoken reason. Each request ID rings only once per app run. A configured ntfy topic receives one generic high-priority backup when Nimis accepts a new request, even if local playback fails. Server acceptance cannot confirm phone delivery.
+Concurrent requests share one sound loop and the first spoken reason. Each request ID rings only once per app run. Your phone notification address, if you set one, receives one generic high-priority backup when Nimis accepts a new request, even if local playback fails. Server acceptance cannot confirm phone delivery.
 
 Keep Nimis running and the computer awake with an audible output. A locked but awake computer can play sound. Unlock it to stop the alarm. Sleep suspends work and playback, and can delay the phone backup too. Quitting or restarting ends an active alarm. Nimis doesn't wake the computer, change mute or volume, redirect headphones, or control music. Check the output level before leaving. Neither the agent nor the player can verify that you heard it.

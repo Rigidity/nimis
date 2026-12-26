@@ -200,7 +200,7 @@ export function useBackendState() {
     }
     return saved;
   };
-  /** Every template and snippet, global and per project. */
+  /** Every template and worker role, global and per project. */
   const [templates, setTemplates] = useState<PromptTemplate[]>([]);
   const [templateStatus, setTemplateStatus] = useState<"loading" | "loaded" | "failed">("loading");
   const templateRead = useRef<Promise<PromptTemplate[]> | null>(null);

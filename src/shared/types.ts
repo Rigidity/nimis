@@ -39,7 +39,7 @@ export const PERMISSION_MODES: { value: PermissionMode; label: string }[] = [
 export function permissionModeDescription(mode: PermissionMode, provider?: ProviderId): string {
   if (mode === "bypassPermissions") {
     if (provider === "codex") return "Full system and network access. Sandbox requests follow Settings.";
-    return "Skips normal permission prompts. Safety and sandbox checks follow Settings." + (provider ? "" : " Codex gets full system and network access.");
+    return "Skips normal permission prompts. Risky actions follow Settings." + (provider ? "" : " Codex gets full system and network access.");
   }
   const claude = mode === "plan" ? "Claude can explore in read-only mode." : "Claude uses its classifier to decide which actions need approval.";
   const codex = mode === "plan" ? "Read-only sandbox with network access. Codex can ask to go beyond it."
@@ -774,7 +774,7 @@ export type ThreadEvent =
   /** The user denied this tool call (with or without a reason). */
   | { kind: "denied"; toolUseId: string }
   /**
-   * An approval or question answered without the user: by the "Safety and sandbox checks in bypass mode" setting,
+   * An approval or question answered without the user: by the "Risky actions in Bypass" setting,
    * with `asleep` by the sleep mode older versions had, or with `byThread` by the agent of a thread watching this one
    * (see answer_approval).
    */
@@ -978,8 +978,11 @@ export interface ThreadQueue {
   /**
    * Why the queue stopped sending by itself (the user stopped a turn, a turn failed, the thread settled),
    * or null while it sends each message once the thread is free. A failure's pause lifts once a turn succeeds.
+   * USER_PAUSE if the user switched it on themselves.
    */
   paused: string | null;
+  /** The pause ends by itself once a turn succeeds, so the user can still choose to pause the queue. */
+  lifts?: true;
   /** Pending watch updates can keep a pause alive without visible message rows. */
   heldUpdates?: boolean;
   /** Its thread updates wait for the assistant's background work, to reach a fresh session (see Backend.holdingForHandoff). */
@@ -989,9 +992,18 @@ export interface ThreadQueue {
 /** Persisted even without queue rows. Only Resume clears this startup safety hold. */
 export const SESSION_CHECK_PAUSE = "Check that the earlier session stopped before resuming the queue.";
 
+/** The user paused the queue without stopping the turn. It holds an empty queue too, until they resume it. Saved, so don't reword it. */
+export const USER_PAUSE = "You paused the queue.";
+
+/** Whether a pause for this reason also holds an empty queue. Only Resume ends it. */
+export const holdsEmptyQueue = (reason: string | null | undefined) => reason === SESSION_CHECK_PAUSE || reason === USER_PAUSE;
+
+/** Whether the user can resume the queue rather than pause it. A pause that lifts by itself can still be made to last. */
+export const queueHeld = (queue: ThreadQueue | null | undefined) => !!queue?.paused && !queue.lifts;
+
 /** Show the same queue controls and issue a revision even when there are no visible messages. */
 export function hasQueueActions(queue: ThreadQueue): boolean {
-  return queue.items.length > 0 || !!queue.heldUpdates || queue.paused === SESSION_CHECK_PAUSE;
+  return queue.items.length > 0 || !!queue.heldUpdates || holdsEmptyQueue(queue.paused);
 }
 
 /**
@@ -1131,8 +1143,8 @@ export interface Settings {
   clearBuildAfterHours: number | null;
   /** Pick up threads that were working when nimis quit, without waiting for a message. */
   resumeOnLaunch: boolean;
-  /** Assistant only: the context percentage at which it hands off to a fresh session. null turns automatic handoff off. */
-  assistantRotationPercent: number | null;
+  /** Assistant only: hand off to a fresh session once its context is HANDOFF_PERCENT full (see src/main/rotation.ts). */
+  assistantHandoff: boolean;
   /**
    * The Jira site tickets open on, like "https://acme.atlassian.net", or "" while unknown. nimis
    * fills it in from the first Atlassian URL it sees.
@@ -1155,11 +1167,6 @@ export interface Settings {
    */
   notifyPrActivity: boolean;
   resolveConflicts: boolean;
-  /**
-   * Let automatic re-review turns post their findings on the PR as comments or a review (never an
-   * approval). Off by default, when they report only in the thread. They never push either way.
-   */
-  postReReviews: boolean;
   /** The lengths a thread can be snoozed for, in minutes, shortest first. */
   snoozeMinutes: number[];
   /** Play a sound when a thread needs the user (it finished, failed or wants an approval). */
@@ -1322,20 +1329,12 @@ export interface Schedule {
   /** First missed occurrence on resume, until the next dispatch. */
   skippedAt?: number;
   creatorId?: string;
-  /**
-   * A briefing: each run starts a new thread with what changed in the project since the previous
-   * briefing added to the prompt, and its reply goes to the phone (held for the quiet hours recap
-   * during quiet hours) when a notification topic is set.
-   */
-  briefing: boolean;
-  /** When the last briefing run started, which the next one reports changes since; null before the first. */
-  briefedAt: number | null;
   createdAt: number;
   updatedAt: number;
 }
 
-/** What the user sets on a schedule. An empty name is filled in from the prompt. Not a briefing unless `briefing` says so. */
-export type ScheduleInput = Pick<Schedule, "projectId" | "name" | "prompt" | "when" | "threadId" | "workspace" | "model" | "permissionMode" | "effort"> & { briefing?: boolean; route?: ScheduleRoute };
+/** What the user sets on a schedule. An empty name is filled in from the prompt. */
+export type ScheduleInput = Pick<Schedule, "projectId" | "name" | "prompt" | "when" | "threadId" | "workspace" | "model" | "permissionMode" | "effort"> & { route?: ScheduleRoute };
 
 export interface CodexHistory {
   /** Observed requests grouped by turn and minute for local calendar boundaries. Cached input and reasoning are already included. */
@@ -1988,7 +1987,7 @@ export type BackendEvent =
   | ({ type: "tasks-changed"; threadId: string } & LiveTasks)
   | { type: "projects-changed" }
   | { type: "project-collapse-changed"; projectId: string; collapsed: boolean }
-  /** A template or snippet was added, changed or deleted, or went with its project. */
+  /** A template or worker role was added, changed or deleted, or went with its project. */
   | { type: "templates-changed" }
   | { type: "codex-tokens-updated" }
   | { type: "usage-updated"; provider: ProviderId; usage: PlanUsage }
@@ -2289,6 +2288,11 @@ export interface NimisApi {
   reorderQueue(threadId: string, ids: string[]): Promise<void>;
   /** "steer" sends it into the running turn, which reads it after its current step; "now" stops the turn first. */
   sendQueuedMessage(id: string, how: QueueSend): Promise<void>;
+  /**
+   * Holds the thread's queue, even an empty one, until resumeQueue. The turn that's running carries on.
+   * Returns the queue as it is then, since its next message can have gone just before.
+   */
+  pauseQueue(threadId: string): Promise<ThreadQueue>;
   /** Lets a paused queue send by itself again, starting now if the thread is free. */
   resumeQueue(threadId: string): Promise<void>;
   interruptThread(threadId: string, pauseQueue: boolean, seenThrough?: number): Promise<void>;
@@ -2563,7 +2567,7 @@ export interface NimisApi {
    */
   setThemeImage(choice: ThemeChoice, data: string | null, device?: string): Promise<ThemeState>;
 
-  /** Every template and snippet, global and per project. */
+  /** Every template and worker role, global and per project. */
   listTemplates(): Promise<PromptTemplate[]>;
   reviewAssistantSettings(id: string): Promise<import("./assistantPreferences").AssistantSettingsPreview>;
   cancelAssistantSettings(id: string): Promise<void>;

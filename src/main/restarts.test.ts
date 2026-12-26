@@ -5,7 +5,7 @@ import { codexInput } from "./codex/events";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import type { StoredEvent, Thread, ThreadEvent } from "@shared/types";
+import { type StoredEvent, type Thread, type ThreadEvent, USER_PAUSE } from "@shared/types";
 import { buildItems, currentTurnStart } from "../renderer/src/timelineItems";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { commit, crash, isAlive, makeBackend, makeProject, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
@@ -720,6 +720,18 @@ describe("resuming after a restart", () => {
     await second.backend.resumeInterrupted();
     await finishTurn(second, "t");
     expect(resumes(second, "t")).toEqual([{ kind: "resumed", covers: [], resends: ["c"] }]);
+  });
+
+  it("keeps the user's own queue pause when unverified Codex messages go back to the queue", async () => {
+    const { dir, store } = cutOffThreads([{ id: "t", provider: "codex" }]);
+    store.setSetting("queuePauses", { reasons: { t: USER_PAUSE }, stopping: [], failuresLift: true });
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(), compactedAt: null }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.runnerThreads).toHaveLength(0);
+    expect(t.backend.getQueue("t")).toMatchObject({ paused: USER_PAUSE, items: [{ text: "hello" }] });
+    t.backend.removeQueuedMessage(t.backend.getQueue("t").items[0].id);
+    expect(t.backend.getQueue("t").paused).toBe(USER_PAUSE);
+    t.backend.shutdown();
   });
 
   it("does not replay a completed Codex compaction or nudge the model after restart", async () => {

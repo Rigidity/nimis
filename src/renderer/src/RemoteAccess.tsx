@@ -26,7 +26,7 @@ function parsePort(text: string): number {
 
 const ports = new Autosave<{ port: string }>(showError);
 
-/** Settings → Remote access: turning it on, where it listens, pairing a device and revoking them. Changes apply at once. */
+/** Settings → Devices: turning it on, where it listens, pairing a device and revoking them. Changes apply at once. */
 export function RemoteAccessCard() {
   const [state, setState] = useState<RemoteAccessState | null>(null);
   /** Why remote access's state couldn't be loaded. */
@@ -35,7 +35,7 @@ export function RemoteAccessCard() {
   const [thisDevice, setThisDevice] = useState<string | null>();
   /** A change that would cut this device off, waiting for the user to confirm it. */
   const [cutOff, setCutOff] = useState<{ title: string; description: string; confirm: string; action: () => Promise<RemoteAccessState> } | null>(null);
-  const { patch } = useEdits(ports);
+  const { patch, pending, errors } = useEdits(ports);
   const [proposed, setProposed] = useState<string>();
   const port = proposed ?? patch.port ?? String(state?.port ?? "");
   const [busy, setBusy] = useState(false);
@@ -120,7 +120,7 @@ export function RemoteAccessCard() {
       <SettingRow
         id="remote-enabled"
         title="Remote access"
-        description="Follow threads, reply and answer approvals from devices you pair. Pair only your own: a paired device can run commands on the computer running Nimis through threads."
+        description="Use Nimis from your phone or another browser: follow threads, reply and answer approvals. Pair only your own devices: a paired device can run commands on the computer running Nimis through threads."
         compact
       >
         <Checkbox id="remote-enabled" checked={state.enabled} disabled={busy} onCheckedChange={(v) => update({ enabled: v === true })} />
@@ -148,7 +148,7 @@ export function RemoteAccessCard() {
         <Input id="remote-port" inputMode="numeric" className="font-mono text-xs" value={port}
           onChange={e => changePort(e.target.value)} onBlur={confirmPort}
           onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }} disabled={busy} />
-        {thisDevice ? <p className="mt-1 text-xs text-muted-foreground">Changing ports disconnects this device. Confirm when leaving the field.</p> : <AutosaveStatus queue={ports} />}
+        {thisDevice ? <p className="mt-1 text-xs text-muted-foreground">Changing ports disconnects this device. Confirm when leaving the field.</p> : (pending || errors.length > 0) && <AutosaveStatus queue={ports} />}
       </SettingRow>
       {state.enabled && (
         <div className="flex flex-col gap-3 border-t px-4.5 py-4 text-sm">

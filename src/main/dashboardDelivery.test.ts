@@ -1593,17 +1593,6 @@ it("takes away the note on a PR that merged after its thread settled, and starts
   expect(t.store.dashboard.get(idea)!.closed!.reason).toBe("started");
 });
 
-it("takes GitHub's word for threads' PRs as fresh when a choice names one it can't find", async () => {
-  const hub = new FakeGitHub();
-  const t = await setup({ github: hub });
-  t.add(await t.start(), decided, { pr: "acme/mistyped#1" });
-  vi.spyOn(console, "warn").mockImplementation(() => {});
-  const query = vi.spyOn(hub, "query").mockRejectedValue(new Error("Could not resolve to a Repository."));
-  await t.backend.refreshLinks();
-  expect(query.mock.calls.map(([q]) => q.repo)).toEqual(["acme/mistyped"]);
-  expect(t.backend["linkStatus"].checkedAt).not.toBeNull();
-});
-
 it("asks GitHub about PRs of open items whose threads are settled or gone", async () => {
   const hub = new FakeGitHub();
   hub.put("acme/harbor", { kind: "github-pr", number: 1, title: "Photos", state: "merged" } as never);

@@ -17,11 +17,11 @@ This page covers:
 - [Hide threads from other computers](#hide-threads-from-other-computers)
 - [How links are secured](#how-links-are-secured)
 
-To use Nimis from a phone, pair it under **Settings → Remote access** instead.
+To use Nimis from a phone, pair it under **Settings → Devices** instead.
 
 ## Linking two computers
 
-Use the same recent version of Nimis on both. Everything here is in **Settings → Remote access**, mostly under **Linked devices**, in the desktop app.
+Use the same recent version of Nimis on both. Everything here is in **Settings → Devices**, mostly under **Linked computers**, in the desktop app.
 
 1. **Give them a way to connect.** Use either or both:
    - **Your own network:** turn on **Allow encrypted LAN connections on port 4781** on both. If a computer has several addresses, choose the one the other can reach under **This computer's LAN address**.
@@ -56,7 +56,7 @@ For work started on one computer from another, [dashboard questions](dashboard.m
 Click a linked computer's thread to open it. You can read its whole history, send messages, answer its requests and see its changes.
 
 - **Start one** with the **+** beside a project in that computer's section, or choose the computer under **Run on**. Check **Run on** first: the new-thread page can open on the computer you last used for that repository. The thread uses the project's defaults on that computer, or else that computer's own.
-- **Send:** **Queue** waits for the current work to finish, **Steer** adds to it, **Stop** ends just the turn, and **Stop and pause** also holds waiting messages. If the owning computer runs an older version, only Stop and pause is available. An older client’s Stop still pauses the queue. If Codex can't take a message mid-turn, it can start another turn with it there.
+- **Send:** **Queue** waits for the current work to finish, **Steer** adds to it, **Stop** ends just the turn, and **Stop and pause** also holds waiting messages. **Pause queue** [holds them](conversations.md#pausing-a-queue-yourself) without stopping the turn. If the owning computer runs an older version, some of these are missing. On the oldest, only Stop and pause is available. An older client’s Stop still pauses the queue. If Codex can't take a message mid-turn, it can start another turn with it there.
 - **Changes** shows the files as they are on that computer. Choose **Refresh changes** to check again. It can also show [one turn's changes](turn-changes.md).
 - **Unsent text** is kept until you close the Nimis window, quit Nimis on this computer or the link is removed. The other computer restarting doesn't clear it.
 
@@ -134,7 +134,7 @@ Apart from `list_threads`, tools that aren't in this table or in the next sectio
 An agent can start work on another computer in two ways:
 
 - **`create_thread` with `device`** starts an ordinary thread there. The agent watches it, and every tool in the table works on it.
-- **`manage_desktop_work`** starts a tracked assignment in a new worktree, listed here under **Linked devices → Desktop work** with **View worker** and **Cancel work**. The agent checks on it with `desktop_work`, which gives open assignments and the 10 latest results in full. For older ones it gives the status and thread, and the rest when asked for by ID. The worker can't start threads or hand the work on.
+- **`manage_desktop_work`** starts a tracked assignment in a new worktree, listed here under **Linked computers → Desktop work** with **View worker** and **Cancel work**. The agent checks on it with `desktop_work`, which gives open assignments and the 10 latest results in full. For older ones it gives the status and thread, and the rest when asked for by ID. The worker can't start threads or hand the work on.
 
 Before you leave assignments running:
 
@@ -150,7 +150,7 @@ Before each run of a schedule that an agent on another computer made, Nimis chec
 
 ## Hide threads from other computers
 
-Right-click a thread and check **Hide from other computers**, or use the command palette. To hide every thread that has no choice of its own, existing ones included, turn on **Settings → Remote access → Hide threads from other computers**. It's off by default. You can also ask an agent to hide or show a thread, or to start one hidden.
+Right-click a thread and check **Hide from other computers**, or use the command palette. To hide every thread that has no choice of its own, existing ones included, turn on **Settings → Devices → Hide threads from other computers**. It's off by default. You can also ask an agent to hide or show a thread, or to start one hidden.
 
 | Where | What changes |
 | --- | --- |
@@ -171,7 +171,7 @@ Hiding takes effect within seconds. A computer that's offline can show the threa
 
 ### What others can still see
 
-Nimis leaves a hidden thread out of what it writes itself in visible threads, such as links between threads, watch updates, sender notes, briefings and its own tools' calls and results. While you have hidden threads, it also leaves out counts and names that would give them away, such as how many threads are working and what [merged PRs took](github.md#what-merged-prs-took).
+Nimis leaves a hidden thread out of what it writes itself in visible threads, such as links between threads, watch updates, sender notes and its own tools' calls and results. While you have hidden threads, it also leaves out counts and names that would give them away, such as how many threads are working and what [merged PRs took](github.md#what-merged-prs-took).
 
 It can't do that for everything:
 

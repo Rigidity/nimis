@@ -1,16 +1,16 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { referenceText, replyBlock } from "@shared/messageRefs";
-import { SESSION_CHECK_PAUSE, type QueuedMessage, type ThreadQueue } from "@shared/types";
+import { SESSION_CHECK_PAUSE, USER_PAUSE, type QueuedMessage, type ThreadQueue } from "@shared/types";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { Missing } from "./firstLoad";
 import { QueuePanel } from "./QueuePanel";
 import { queueEdits } from "./queueEdits";
+import { queueHint } from "./queueView";
 
 let queue: ThreadQueue | null;
 let missing: Missing | null = null;
-vi.mock("./state", async (original) => ({ ...(await original<object>()), useQueueLoad: () => ({ queue, missing }) }));
 
 const render = (count: number, paused: string | null = null, text?: string) => {
   const items = Array.from({ length: count }, (_, i): QueuedMessage => ({
@@ -19,8 +19,8 @@ const render = (count: number, paused: string | null = null, text?: string) => {
   queue = { threadId: "t", items, paused };
   return panel();
 };
-const panel = () => {
-  const element = createElement(QueuePanel, { threadId: "t", codex: false, busy: false, canSend: true, onError: () => {} });
+const panel = (canSend = true) => {
+  const element = createElement(QueuePanel, { threadId: "t", load: { queue, missing }, codex: false, busy: false, canSend, onError: () => {} });
   return renderToStaticMarkup(createElement(TooltipProvider, null, element));
 };
 
@@ -31,6 +31,39 @@ it("shows Resume for an empty session safety hold without claiming there are wai
   expect(html).not.toContain("Updates waiting");
   expect(render(1, SESSION_CHECK_PAUSE)).not.toContain("send individual messages");
   expect(render(0, "The turn was stopped.")).toBe("");
+});
+
+it("offers to pause a queue that's sending, and shows the user's own pause even with nothing queued", () => {
+  expect(render(0)).toBe("");
+  const sending = render(2);
+  expect(sending).toMatch(/2 queued.*Pause<\/button>/);
+  expect(sending).not.toContain("Resume");
+  const held = render(2, USER_PAUSE);
+  expect(held).toMatch(/Paused · 2 queued.*Waiting until you resume.*Resume<\/button>/);
+  expect(held).not.toMatch(/Pause<\/button>|text-warning/);
+  expect(render(0, USER_PAUSE)).toMatch(/Paused<.*Messages from agents and Nimis wait until you resume.*Resume<\/button>/);
+});
+
+it("offers to keep a pause that would lift by itself", () => {
+  const items = [{ id: "m", threadId: "t", text: "hi", attachments: [], createdAt: 1, position: 1, editor: null, sending: false }];
+  queue = { threadId: "t", items, paused: "A turn failed.", lifts: true };
+  expect(panel()).toMatch(/Keep paused<\/button>.*Resume<\/button>/);
+  expect(render(1, "The turn was stopped.")).not.toMatch(/Keep paused|Pause<\/button>/);
+});
+
+it("can resume the user's own pause while nothing can be sent yet, but no other", () => {
+  render(1, USER_PAUSE);
+  expect(panel(false)).toMatch(/<button(?![^>]* disabled="")[^>]*aria-label="Resume queue"/);
+  render(1, "The turn was stopped.");
+  expect(panel(false)).not.toMatch(/<button(?![^>]* disabled="")[^>]*aria-label="Resume queue"/);
+});
+
+it("says only what's true of the user's pause during setup and while sending now", () => {
+  render(1, USER_PAUSE);
+  expect(queueHint(queue!, true, true).text).toBe("This turn finishes, then the queue waits.");
+  expect(queueHint(queue!, true, false).text).toBe("Waiting until you resume.");
+  queue!.items[0].sending = true;
+  expect(queueHint(queue!, true).text).toMatch(/Stopping the current turn/);
 });
 
 it("scrolls a long queue in a list of its own, under a header that stays put", () => {
@@ -75,7 +108,7 @@ it("shows answers from question cards as what the user said, until the message i
   const said = (question: string, answer: string) => ({ answerId: question, itemId: question, kind: "answer" as const, question, answer });
   const show = (more: Partial<QueuedMessage>) => {
     queue = { ...queue!, items: [{ ...queue!.items[0]!, origin: { dashboard: [said("Hide it?", "Yes"), said("Which one?", "Both")] }, ...more }] };
-    return renderToStaticMarkup(createElement(TooltipProvider, null, createElement(QueuePanel, { threadId: "t", codex: false, busy: false, canSend: true, onError: () => {} })));
+    return renderToStaticMarkup(createElement(TooltipProvider, null, createElement(QueuePanel, { threadId: "t", load: { queue, missing }, codex: false, busy: false, canSend: true, onError: () => {} })));
   };
   expect(show({})).toContain("Hide it? → Yes\nWhich one? → Both");
   expect(show({ text: "Never mind", directEdit: true })).toContain("Never mind");

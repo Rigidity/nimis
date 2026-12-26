@@ -51,9 +51,12 @@ export function SettingRow({
   children,
   stacked,
   compact,
+  setting = title,
 }: {
   id?: string;
   title: string;
+  /** Its `row` in settingsIndex.ts, by which a search shows it, when the title says more than that. */
+  setting?: string;
   description?: ReactNode;
   details?: ReactNode;
   children: ReactNode;
@@ -64,7 +67,7 @@ export function SettingRow({
 }) {
   return (
     // The row's own width decides whether the control fits beside the text: a card can be narrow in a wide window.
-    <div className="@container not-first:border-t">
+    <div data-setting={setting} className="@container not-first:border-t">
       <div
         className={cn(
           "flex gap-6 px-4.5 py-3.5",
@@ -97,7 +100,7 @@ function SettingDetails({ title, children }: { title: string; children: ReactNod
           <Info className="size-3.5" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-80 text-xs leading-relaxed text-muted-foreground [&_p+p]:mt-1.5">
+      <PopoverContent align="start" className="max-h-(--radix-popover-content-available-height) w-80 overflow-y-auto text-xs leading-relaxed text-muted-foreground [&_p+p]:mt-1.5">
         {children}
       </PopoverContent>
     </Popover>
