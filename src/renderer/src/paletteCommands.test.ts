@@ -329,8 +329,8 @@ describe("templates", () => {
     expect(i.newThreadFromTemplate).toHaveBeenCalledWith("p1", "g");
   });
 
-  it("leave out snippets, and are found by name", () => {
-    const i = input({ templates: [template("b", { name: "Fix flaky test" }), template("a", { name: "Review a PR" }), template("s", { kind: "snippet", name: "Review notes" })] });
+  it("leave out worker roles, and are found by name", () => {
+    const i = input({ templates: [template("b", { name: "Fix flaky test" }), template("a", { name: "Review a PR" }), template("s", { kind: "role", name: "Review notes" })] });
     expect(ids(i, "Templates")).toEqual(["template:b", "template:a"]);
     expect(ids({ ...i, search: "review" }, "Templates")).toEqual(["template:a"]);
   });

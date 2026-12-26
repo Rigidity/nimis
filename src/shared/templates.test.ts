@@ -41,9 +41,9 @@ describe("templatesFor", () => {
   });
 
   it("offers the global ones and the project's own, of the kind asked for, in the order given", () => {
-    const all = [t("b", {}), t("A", { projectId: "p1" }), t("c", { projectId: "p2" }), t("snip", { kind: "snippet" })];
+    const all = [t("b", {}), t("A", { projectId: "p1" }), t("c", { projectId: "p2" }), t("role", { kind: "role" })];
     expect(templatesFor(all, "template", "p1").map((x) => x.id)).toEqual(["b", "A"]);
-    expect(templatesFor(all, "snippet", "p1").map((x) => x.id)).toEqual(["snip"]);
+    expect(templatesFor(all, "role", "p1").map((x) => x.id)).toEqual(["role"]);
   });
 });
 

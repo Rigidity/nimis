@@ -441,7 +441,7 @@ function ScheduleEditor({
             roles.length ? <OptionSelect label="Worker role" value={role?.id ?? "none"}
             options={[{ value: "none", label: "Choose a role" }, ...roles.map(r => ({ value: r.id, label: `${r.name} · ${r.id.slice(0, 8)}` }))]}
             onChange={id => set("route", { ...route, roleId: id === "none" ? undefined : id })} /> :
-            <p className="text-xs">Create a shared role in Settings first.</p>}
+            <p className="text-xs">There are none yet. To make one, open New thread, then its templates menu, and choose Manage templates and roles.</p>}
         </SettingRow>}
       </>}
       {(worker || (!route && draft.target === NEW_THREAD)) && (

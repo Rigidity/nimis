@@ -601,3 +601,31 @@ describe("briefings", () => {
     t.backend.shutdown();
   });
 });
+
+it("moves snippets into the notice, and leaves templates and roles alone", async () => {
+  const t = await upgraded("'removed:snippets'", (db) => {
+    project(db, "demo", "off", 1);
+    const add = db.prepare("INSERT INTO templates (id, kind, project_id, name, text, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, 1)");
+    add.run("s1", "snippet", null, "tests", 'Run the {{which}} "tests"\n  twice');
+    add.run("s2", "snippet", "demo", "Ship", "Ship it");
+    add.run("t1", "template", null, "Review", "Review #{{pr}}");
+    add.run("r1", "role", "demo", "Reader", "Read");
+  });
+  const gone = { feature: "snippets", snippets: [{ name: "Ship", project: "demo", text: "Ship it" }, { name: "tests", project: null, text: 'Run the {{which}} "tests"\n  twice' }] };
+  expect(t.backend.removedFeatures()).toEqual([gone]);
+  expect(t.backend.listTemplates().map((x) => x.id)).toEqual(["r1", "t1"]);
+  // Theirs even if the project goes first.
+  t.store.deleteProject("demo");
+  expect(t.backend.removedFeatures()).toEqual([gone]);
+  t.backend.dismissRemovedFeatures(["snippets"]);
+  expect(t.backend.removedFeatures()).toEqual([]);
+  t.backend.shutdown();
+});
+
+it("says nothing about snippets to anyone who had none", async () => {
+  const t = await upgraded("'removed:snippets'", (db) => {
+    db.exec("INSERT INTO templates (id, kind, name, text, created_at, updated_at) VALUES ('t1', 'template', 'Review', 'Review', 1, 1)");
+  });
+  expect(t.backend.removedFeatures()).toEqual([]);
+  t.backend.shutdown();
+});

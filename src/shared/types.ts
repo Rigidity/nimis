@@ -1975,7 +1975,7 @@ export type BackendEvent =
   | ({ type: "tasks-changed"; threadId: string } & LiveTasks)
   | { type: "projects-changed" }
   | { type: "project-collapse-changed"; projectId: string; collapsed: boolean }
-  /** A template or snippet was added, changed or deleted, or went with its project. */
+  /** A template or worker role was added, changed or deleted, or went with its project. */
   | { type: "templates-changed" }
   | { type: "codex-tokens-updated" }
   | { type: "usage-updated"; provider: ProviderId; usage: PlanUsage }
@@ -2550,7 +2550,7 @@ export interface NimisApi {
    */
   setThemeImage(choice: ThemeChoice, data: string | null, device?: string): Promise<ThemeState>;
 
-  /** Every template and snippet, global and per project. */
+  /** Every template and worker role, global and per project. */
   listTemplates(): Promise<PromptTemplate[]>;
   reviewAssistantSettings(id: string): Promise<import("./assistantPreferences").AssistantSettingsPreview>;
   cancelAssistantSettings(id: string): Promise<void>;

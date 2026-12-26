@@ -2,19 +2,34 @@
 
 import { type ReactNode, useEffect, useState } from "react";
 import { toast } from "sonner";
-import type { RemovedFeature } from "@shared/removed";
+import type { RemovedFeature, Snippet } from "@shared/removed";
 import type { Project } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { type BeadDraft, beadDrafts, forgetBeadDrafts } from "./beadDrafts";
 import { copyText } from "./copyText";
+import { saveAs } from "./saveAs";
 import { showError } from "./errors";
 import { TextWithLinks } from "./Links";
 import { focusDialog } from "./PrivateThreads";
+import { forgetUnsavedSnippet, snippetsFile, unsavedSnippet } from "./snippets";
 
 const list = (names: string[]) => new Intl.ListFormat("en").format(names);
 
 type Unsent = BeadDraft & { project?: string };
+
+const copy = (text: string) => void copyText(text).then(() => toast.success("Copied"), showError);
+
+/** Something the user wrote that goes with the notice, to copy. */
+function Written({ what, text }: { what: string; text: string }) {
+  return <div className="rounded-md border p-2">
+    <div className="flex items-center justify-between gap-2">
+      <span className="font-medium text-foreground">{what}</span>
+      <Button size="sm" variant="ghost" aria-label={`Copy: ${what}`} onClick={() => copy(text)}>Copy</Button>
+    </div>
+    <p className="whitespace-pre-wrap">{text}</p>
+  </div>;
+}
 
 /** What it was called, and what the user should know now. Nothing for one a newer Nimis removed, before going back to this one. */
 function explain(removed: RemovedFeature, unsent: Unsent[]): { title: string; text: ReactNode } | undefined {
@@ -27,13 +42,7 @@ function explain(removed: RemovedFeature, unsent: Unsent[]): { title: string; te
             <p>You hadn’t sent this yet:</p>
             {unsent.map(({ key, project, task, text }) => {
               const what = `${task ? `Thread for ${task}` : "New task"}${project ? ` in ${project}` : ""}`;
-              return <div key={key} className="rounded-md border p-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium text-foreground">{what}</span>
-                  <Button size="sm" variant="ghost" aria-label={`Copy: ${what}`} onClick={() => void copyText(text).then(() => toast.success("Copied"), showError)}>Copy</Button>
-                </div>
-                <p className="whitespace-pre-wrap">{text}</p>
-              </div>;
+              return <Written key={key} what={what} text={text} />;
             })}
           </>}
           <p>Your tasks are safe in each project’s folder, but Nimis no longer shows or syncs them. To see, change or sync them, use Beads there with its bd command, or ask a thread to.</p>
@@ -69,13 +78,35 @@ function explain(removed: RemovedFeature, unsent: Unsent[]): { title: string; te
           <p>To get the result on your phone, ask for that in the prompt, and take out “Report here only, without taking action” if it’s there. If it should wait for your quiet hours to end, say that too. A schedule in Plan mode can’t message your phone.</p>
         </>,
       };
+    case "snippets":
+      return {
+        title: "Snippets",
+        text: <>
+          <p>Nimis no longer has saved messages to insert into a reply. Yours are below. Copy or save any you want to keep, because closing this notice with the button deletes them.</p>
+          <p>To start threads from one, make it a template: open New thread, then its templates menu, and choose Manage templates and roles.</p>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" onClick={() => saveAs("nimis-snippets.md", new Blob([snippetsFile(removed.snippets)], { type: "text/markdown" }))}>Save all as a file</Button>
+            <Button size="sm" variant="outline" onClick={() => copy(snippetsFile(removed.snippets))}>Copy all</Button>
+          </div>
+          {removed.snippets.map(({ name, project, text }, i) => <Written key={i} what={name + (project ? ` (${project})` : "")} text={text} />)}
+        </>,
+      };
   }
 }
 
-/** What to tell on this device: also about Beads, dismissed on another one, while there's text typed here to copy. */
-export function toTell(removed: RemovedFeature[], unsent: Unsent[]): RemovedFeature[] {
+/** What to tell on this device: also about Beads or snippets, dismissed on another one, while there's text typed here to copy. */
+export function toTell(removed: RemovedFeature[], unsent: Unsent[], unsaved?: Snippet): RemovedFeature[] {
   const known = removed.filter((r) => explain(r, unsent));
-  return unsent.length && !known.some((r) => r.feature === "beads") ? [...known, { feature: "beads", projects: [], links: [] }] : known;
+  if (unsent.length && !known.some((r) => r.feature === "beads")) known.push({ feature: "beads", projects: [], links: [] });
+  if (!unsaved) return known;
+  if (!known.some((r) => r.feature === "snippets")) known.push({ feature: "snippets", snippets: [] });
+  return known.map((r) => (r.feature === "snippets" ? { ...r, snippets: [...r.snippets, unsaved] } : r));
+}
+
+/** What the button that dismisses it does: it says so where that deletes something. */
+export function dismissLabel(removed: RemovedFeature[], unsent: Unsent[]): string {
+  const lost = [unsent.length > 0 && "unsent text", removed.some((r) => r.feature === "snippets") && "snippets"].filter((x) => x !== false);
+  return lost.length ? `Delete ${list(lost)}${lost.length > 1 ? "," : ""} and close` : "Got it";
 }
 
 export function RemovedFeatures({ removed, unsent = [] }: { removed: RemovedFeature[]; unsent?: Unsent[] }) {
@@ -91,18 +122,20 @@ export function RemovedFeatures({ removed, unsent = [] }: { removed: RemovedFeat
 export async function dismissNotice(removed: RemovedFeature[], unsent: BeadDraft[]): Promise<void> {
   await window.nimis.dismissRemovedFeatures(removed.map((r) => r.feature));
   forgetBeadDrafts(unsent);
+  if (removed.some((r) => r.feature === "snippets")) forgetUnsavedSnippet();
 }
 
 export function RemovedNotice({ projects }: { projects: Project[] }) {
   const [unsent] = useState(() => beadDrafts());
+  const [unsaved] = useState(() => unsavedSnippet());
   const [removed, setRemoved] = useState<RemovedFeature[]>([]);
   const [open, setOpen] = useState(true);
   useEffect(() => {
     // Nothing to say if Nimis can't be reached: it asks again once it can.
-    const load = () => void window.nimis.removedFeatures().then((all) => setRemoved(toTell(all, unsent)), () => {});
+    const load = () => void window.nimis.removedFeatures().then((all) => setRemoved(toTell(all, unsent, unsaved)), () => {});
     load();
     return window.nimis.onEvent((e) => { if (e.type === "resync") load(); });
-  }, [unsent]);
+  }, [unsent, unsaved]);
   // Closed any other way, it shows again the next time Nimis opens.
   const dismiss = () => {
     setOpen(false);
@@ -112,10 +145,10 @@ export function RemovedNotice({ projects }: { projects: Project[] }) {
     <DialogContent className="max-h-[85dvh] grid-rows-[auto_minmax(0,1fr)_auto]" onOpenAutoFocus={focusDialog}>
       <DialogHeader>
         <DialogTitle>Removed in this update</DialogTitle>
-        <DialogDescription>You were using {removed.length === 1 ? "something Nimis no longer has" : "some things Nimis no longer has"}.{unsent.length > 0 && " Copy any unsent text below that you want to keep."}</DialogDescription>
+        <DialogDescription>You were using {removed.length === 1 ? "something Nimis no longer has" : "some things Nimis no longer has"}.{dismissLabel(removed, unsent) !== "Got it" && " Copy anything below that you want to keep."}</DialogDescription>
       </DialogHeader>
       <RemovedFeatures removed={removed} unsent={unsent.map((u) => ({ ...u, project: projects.find((p) => p.id === u.projectId)?.name }))} />
-      <DialogFooter><Button onClick={dismiss}>{unsent.length ? "Delete unsent text and close" : "Got it"}</Button></DialogFooter>
+      <DialogFooter><Button onClick={dismiss}>{dismissLabel(removed, unsent)}</Button></DialogFooter>
     </DialogContent>
   </Dialog>;
 }

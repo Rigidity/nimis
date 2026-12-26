@@ -40,7 +40,7 @@ export function CommandPalette(props: {
   newThread: (projectId: string, workspace: Workspace) => void;
   /** Opens the new thread page filled in from a template. */
   newThreadFromTemplate: (projectId: string, templateId: string) => void;
-  /** Every template and snippet. */
+  /** Every template and worker role. */
   templates: readonly PromptTemplate[];
   openDashboard: () => void;
   openSettings: () => void;

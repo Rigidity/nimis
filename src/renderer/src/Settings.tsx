@@ -59,8 +59,6 @@ import { useBackendState } from "./state";
 import { useNarrow } from "./narrow";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { RemoteAccessCard } from "./RemoteAccess";
-import { type PromptTemplate } from "@shared/templates";
-import { TemplatesSettings } from "./Templates";
 import { voiceShortcutLabel } from "./voice";
 import { useSpeechState } from "./VoiceInput";
 import { ReadAloudDeviceSettings, useReadAloudState } from "./ReadAloud";
@@ -106,7 +104,6 @@ const SETTINGS_SECTIONS = [
   { id: "assistant", label: "Assistant", icon: Sparkles, description: "Instructions, memory, updates and handoffs." },
   { id: "github", label: "GitHub and Jira", icon: GitPullRequest, description: "Links, settling, PR follow-up, re-reviews and PR writing." },
   { id: "usage", label: "Usage and limits", icon: Gauge, description: "Weekly limits, workers' models, bypass checks and relaunches." },
-  { id: "templates", label: "Templates", icon: FileText, description: "Templates, snippets and worker roles." },
   { id: "voice", label: "Voice", icon: Mic, description: "Dictation, read aloud, Siri and Even G2 glasses." },
   { id: "storage", label: "Storage and maintenance", icon: HardDrive, description: "Cleanup, disk use, build turns and relaunching." },
   { id: "remote-access", label: "Remote access", icon: Smartphone, description: "Use Nimis from your phone or another computer. Changes apply at once." },
@@ -204,9 +201,7 @@ export function SettingsView({
   settings,
   onPlan,
   syncSettings,
-  syncTemplate,
   usage,
-  templates,
   projects,
   threads,
   section,
@@ -222,9 +217,7 @@ export function SettingsView({
   settings: Settings;
   onPlan: boolean;
   syncSettings: SyncSettings;
-  syncTemplate: ReturnType<typeof useBackendState>["syncTemplate"];
   usage: ProviderUsage;
-  templates: PromptTemplate[];
   projects: Project[];
   /** The section to show, from the view; none shows General, or on a phone the list of sections. */
   section?: SettingsSection;
@@ -561,8 +554,6 @@ export function SettingsView({
             </Card>
           </>
         );
-      case "templates":
-        return <TemplatesSettings syncTemplate={syncTemplate} templates={templates} projects={projects.filter((p) => !p.assistant)} providers={settings.providers} />;
       case "storage":
         return (
           <>

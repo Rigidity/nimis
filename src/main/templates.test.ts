@@ -20,7 +20,7 @@ const input = (patch: Partial<TemplateInput> = {}): TemplateInput => ({
   ...patch,
 });
 
-describe("templates and snippets", () => {
+describe("templates and worker roles", () => {
   it("keeps names in existing roles as plain text across the upgrade", () => {
     const file = join(tempDir(), "nimis.db");
     const old = new Store(file, MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.includes("ADD COLUMN plain_names"))));
@@ -88,18 +88,12 @@ describe("templates and snippets", () => {
     expect(changes()).toBe(3);
   });
 
-  it("keep no presets on a snippet", async () => {
-    const t = await makeProject();
-    const s = t.backend.createTemplate(input({ kind: "snippet", name: "Tests", text: "Run the tests", workspace: "local", effort: "max" }));
-    expect(s).toMatchObject({ kind: "snippet", workspace: null, permissionMode: null, model: null, effort: null });
-  });
-
   it("refuse what can't be used, and store nothing", async () => {
     const t = await makeProject();
     expect(() => t.backend.createTemplate(input({ name: "  " }))).toThrow(/name/);
     expect(() => t.backend.createTemplate(input({ text: "\n" }))).toThrow(/prompt/);
-    expect(() => t.backend.createTemplate(input({ kind: "snippet", text: "" }))).toThrow(/message/);
-    expect(() => t.backend.createTemplate(input({ kind: "other" as "template" }))).toThrow(/kind/);
+    // Snippets are gone; a page left open from before the update may still send one.
+    expect(() => t.backend.createTemplate(input({ kind: "snippet" as "template" }))).toThrow(/kind/);
     expect(() => t.backend.createTemplate(input({ projectId: "gone" }))).toThrow(/project/);
     expect(() => t.backend.createTemplate(input({ permissionMode: "yolo" as "auto" }))).toThrow(/permission mode/);
     expect(() => t.backend.createTemplate(input({ effort: "huge" as "max" }))).toThrow(/effort/);

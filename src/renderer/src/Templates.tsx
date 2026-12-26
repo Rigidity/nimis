@@ -1,19 +1,18 @@
 import { Autosave, useEdits } from "./settingsDraft";
 import { AutosaveStatus } from "./AutosaveStatus";
 import { modelPickerOpen, useCodexModels } from "./codexModels";
-// Templates and snippets: the new-thread composer's template menu, the thread composer's snippet
-// menu, the dialog that fills in a template's {{placeholders}}, and the Settings card that edits them.
+// Templates and worker roles: the new-thread composer's menu of them, the dialog that fills in a
+// template's {{placeholders}}, and the one that manages them all.
 
 import { toast } from "sonner";
-import { FileText, MessageSquareQuote, Pencil, Plus, Trash2 } from "lucide-react";
-import { createContext, type FormEvent, type ReactNode, useContext, useRef, useState } from "react";
+import { FileText, Pencil, Plus, Trash2 } from "lucide-react";
+import { createContext, type FormEvent, useContext, useRef, useState } from "react";
 import { type ApprovalRequest, EFFORT_LEVELS, modelOptions, permissionModeLabel, permissionModes, permissionWithin, providerOfModel, type Project, WORKSPACES } from "@shared/types";
 import type { ProviderId } from "@shared/providers";
 import { editedNames, plainNames } from "@shared/plainNames";
 import { duplicateRole, ROLE_CONTEXT, roleSummary, exportRoleSettings, fillTemplate, presetSummary, type PromptTemplate, type TemplateInput, type TemplateKind, templateFields } from "@shared/templates";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
@@ -28,7 +27,7 @@ import { useKeptForm } from "./keptForm";
 import { OptionSelect } from "./OptionSelect";
 
 /**
- * Using a template or snippet: `fill` hands its text to `done` at once when it has no placeholders,
+ * Using a template: `fill` hands its text to `done` at once when it has no placeholders,
  * and otherwise asks for them first in a dialog, which the component must render. `returnFocus`
  * takes the focus once the dialog closes, filled or not; otherwise it would go back to the menu
  * the template was picked from, which the Enter that filled it can open again.
@@ -86,7 +85,7 @@ function FillDialog({
             <Button type="button" variant="outline" onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit">{pending?.template.kind === "snippet" ? "Insert" : "Use template"}</Button>
+            <Button type="submit">Use template</Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -95,36 +94,20 @@ function FillDialog({
 }
 
 /**
- * A composer button that opens a menu. Once an item is picked, the focus goes to `returnFocus` (the
- * composer) rather than back to the button, where the next Enter would open the menu again. Closing
- * it without a pick (Escape) hands it back to the button as usual.
+ * The new-thread composer's menu of templates for the project, with a way to manage them. Once an item
+ * is picked, the focus goes to `returnFocus` (the composer) rather than back to the button, where the
+ * next Enter would open the menu again. Closing it without a pick (Escape) hands it back to the button.
  */
-function ComposerMenu({
-  icon,
-  label,
-  tooltip,
-  disabled,
-  className,
-  returnFocus,
-  children,
-}: {
-  icon: ReactNode;
-  label: string;
-  tooltip: string;
-  disabled?: boolean;
-  className: string;
-  returnFocus: () => void;
-  /** The menu's items; each calls `picked` from its onSelect. */
-  children: (picked: () => void) => ReactNode;
-}) {
-  const picked = useRef(false);
+export function TemplateMenu(props: { templates: PromptTemplate[]; onPick: (t: PromptTemplate) => void; onManage: () => void; returnFocus: () => void; disabled?: boolean }) {
+  const picked = useRef<"template" | "manage">(undefined);
+  const tooltip = "Start from a template or worker role";
   return (
-    <DropdownMenu onOpenChange={(open) => open && (picked.current = false)}>
+    <DropdownMenu onOpenChange={(open) => open && (picked.current = undefined)}>
       <Tooltip>
         <TooltipTrigger asChild>
           <DropdownMenuTrigger asChild>
-            <PromptInputButton className="rounded-full text-muted-foreground" aria-label={tooltip} disabled={disabled}>
-              {icon}
+            <PromptInputButton className="rounded-full text-muted-foreground" aria-label={tooltip} disabled={props.disabled}>
+              <FileText />
             </PromptInputButton>
           </DropdownMenuTrigger>
         </TooltipTrigger>
@@ -132,88 +115,53 @@ function ComposerMenu({
       </Tooltip>
       <DropdownMenuContent
         align="end"
-        className={className}
+        className="w-72"
         onCloseAutoFocus={(e) => {
           if (!picked.current) return;
           e.preventDefault();
-          returnFocus();
+          // The dialog for managing them takes the focus itself.
+          if (picked.current === "template") props.returnFocus();
         }}
       >
-        <DropdownMenuLabel className="text-xs text-muted-foreground">{label}</DropdownMenuLabel>
-        {children(() => (picked.current = true))}
+        <DropdownMenuLabel className="text-xs text-muted-foreground">Templates</DropdownMenuLabel>
+        {props.templates.length === 0 ? (
+          <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">None for this project yet.</DropdownMenuLabel>
+        ) : (
+          props.templates.map((t) => {
+            const summary = presetSummary(t);
+            return (
+              <DropdownMenuItem
+                key={t.id}
+                className="flex-col items-start gap-0"
+                onSelect={() => {
+                  picked.current = "template";
+                  props.onPick(t);
+                }}
+              >
+                <span className="w-full truncate">{t.kind === "role" && "Role · "}{t.name}</span>
+                {summary && <span className="w-full truncate text-xs text-muted-foreground">{summary}</span>}
+              </DropdownMenuItem>
+            );
+          })
+        )}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          onSelect={() => {
+            picked.current = "manage";
+            props.onManage();
+          }}
+        >
+          <Pencil /> Manage templates and roles…
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
-/** The new-thread composer's menu of templates for the project, with a way to Settings to make them. */
-export function TemplateMenu(props: { templates: PromptTemplate[]; onPick: (t: PromptTemplate) => void; onManage: () => void; returnFocus: () => void; disabled?: boolean }) {
-  return (
-    <ComposerMenu icon={<FileText />} label="Templates" tooltip="Start from a template or worker role" disabled={props.disabled} className="w-72" returnFocus={props.returnFocus}>
-      {(picked) => (
-        <>
-          {props.templates.length === 0 ? (
-            <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">None for this project yet.</DropdownMenuLabel>
-          ) : (
-            props.templates.map((t) => {
-              const summary = presetSummary(t);
-              return (
-                <DropdownMenuItem
-                  key={t.id}
-                  className="flex-col items-start gap-0"
-                  onSelect={() => {
-                    picked();
-                    props.onPick(t);
-                  }}
-                >
-                  <span className="w-full truncate">{t.kind === "role" && "Role · "}{t.name}</span>
-                  {summary && <span className="w-full truncate text-xs text-muted-foreground">{summary}</span>}
-                </DropdownMenuItem>
-              );
-            })
-          )}
-          <DropdownMenuSeparator />
-          {/* Leaves the page, so there's nothing to hand the focus back to. */}
-          <DropdownMenuItem
-            onSelect={() => {
-              picked();
-              props.onManage();
-            }}
-          >
-            <Pencil /> Manage templates and roles…
-          </DropdownMenuItem>
-        </>
-      )}
-    </ComposerMenu>
-  );
-}
+export type SyncTemplate = (id: string, patch: Partial<TemplateInput>) => Promise<void>;
 
-/** The thread composer's menu of snippets to insert. Nothing when the project has none. */
-export function SnippetMenu(props: { snippets: PromptTemplate[]; onPick: (t: PromptTemplate) => void; returnFocus: () => void; disabled?: boolean }) {
-  if (!props.snippets.length) return null;
-  return (
-    <ComposerMenu icon={<MessageSquareQuote />} label="Snippets" tooltip="Insert a snippet" disabled={props.disabled} className="w-64" returnFocus={props.returnFocus}>
-      {(picked) =>
-        props.snippets.map((s) => (
-          <DropdownMenuItem
-            key={s.id}
-            onSelect={() => {
-              picked();
-              props.onPick(s);
-            }}
-          >
-            <span className="truncate">{s.name}</span>
-          </DropdownMenuItem>
-        ))
-      }
-    </ComposerMenu>
-  );
-}
-
-/** The Settings card that lists, adds, edits and deletes templates and snippets. Each change is saved at once. */
-type SyncTemplate = (id: string, patch: Partial<TemplateInput>) => Promise<void>;
-
-export function TemplatesSettings({ templates, projects, providers, syncTemplate }: { syncTemplate: SyncTemplate; templates: PromptTemplate[]; projects: Project[]; providers: readonly ProviderId[] }) {
+/** Lists, adds, edits and deletes templates and worker roles. Each change is saved at once. */
+export function TemplatesDialog({ templates, projects, providers, syncTemplate, onClose, returnFocus }: { syncTemplate: SyncTemplate; templates: PromptTemplate[]; projects: Project[]; providers: readonly ProviderId[]; onClose: () => void; returnFocus: () => void }) {
   const [editing, setEditing] = useState<{ id: string | null; input: TemplateInput; slot?: string } | null>(null);
   const [confirmation, setDeleting] = useState<PromptTemplate | null>(null);
   const deleting = templates.find(t => t.id === confirmation?.id && t.updatedAt === confirmation.updatedAt);
@@ -224,22 +172,19 @@ export function TemplatesSettings({ templates, projects, providers, syncTemplate
   const section = (kind: TemplateKind) => {
     const items = templates.filter((t) => t.kind === kind);
     return (
-      <div className="px-4.5 py-4 not-first:border-t">
+      <div className="px-4 py-4 not-first:border-t sm:px-6">
         <div className="flex items-start gap-6">
           <div className="min-w-0 flex-1">
-            <div className="font-medium">{kind === "role" ? "Worker roles" : kind === "template" ? "Templates" : "Snippets"}</div>
+            <div className="font-medium">{kind === "role" ? "Worker roles" : "Templates"}</div>
             <p className="mt-0.5 text-xs text-muted-foreground">
               {kind === "role" ? (
                 <>Shared with threads and assistants. Pick a role in Templates for a fresh worker. Changes affect future launches only. Duplicate keeps local text and clears the permission preset. Export copies a sanitized template with workspace, built-in model and effort. Names, instructions and grants are omitted.</>
-              ) : <>{kind === "template" ? (
+              ) : (
                 <>
                   A prompt to start a thread from, with the settings it should run with. Pick one from the new thread page or the command palette; you can still edit it before
-                  starting.
+                  starting. Write <code className="rounded border bg-muted px-1 font-mono text-[11px]">{"{{pr}}"}</code> for something to fill in each time.
                 </>
-              ) : (
-                <>A saved message to insert into a thread's reply box, from the speech-bubble button beside the paperclip.</>
-              )}{" "}
-              Write <code className="rounded border bg-muted px-1 font-mono text-[11px]">{"{{pr}}"}</code> for something to fill in each time.</>}
+              )}
             </p>
           </div>
           <Button variant="outline" size="sm" onClick={() => setEditing({ id: null, input: blank(kind), slot: kind })}>
@@ -279,11 +224,22 @@ export function TemplatesSettings({ templates, projects, providers, syncTemplate
 
   return (
     <>
-      <Card id="templates" className="gap-0 py-0">
-        {section("template")}
-        {section("snippet")}
-        {section("role")}
-      </Card>
+      <Dialog open onOpenChange={(open) => !open && onClose()}>
+        <DialogContent className="max-h-[90dvh] grid-rows-[auto_minmax(0,1fr)] gap-0 p-0 sm:max-w-2xl"
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            returnFocus();
+          }}>
+          <DialogHeader className="border-b px-4 py-4 pr-12 sm:px-6 sm:pr-12">
+            <DialogTitle>Templates and roles</DialogTitle>
+            <DialogDescription>Saved prompts to start threads from, and shared instructions for workers.</DialogDescription>
+          </DialogHeader>
+          <div className="overflow-y-auto text-sm">
+            {section("template")}
+            {section("role")}
+          </div>
+        </DialogContent>
+      </Dialog>
       {editing && <TemplateEditor syncTemplate={syncTemplate} slot={editing.slot} key={editing.id ?? "new"} id={editing.id} initial={live ?? editing.input} missing={!!editing.id && !live} projects={projects} providers={providers} onClose={() => setEditing(null)} />}
       <AlertDialog open={!!deleting} onOpenChange={(open) => !open && setDeleting(null)}>
         <AlertDialogContent>
@@ -366,7 +322,6 @@ function TemplateEditor({ slot, id, initial, missing, projects, providers, onClo
     else setCreated(d => ({ ...d, [key]: value }));
   };
   const isRole = draft.kind === "role";
-  const isTemplate = draft.kind !== "snippet";
   const fields = templateFields(draft.text);
   const previousMode = review?.previous?.permissionMode;
   const disabledModel = review && draft.model && !providers.includes(providerOfModel(draft.model));
@@ -406,7 +361,7 @@ function TemplateEditor({ slot, id, initial, missing, projects, providers, onClo
               {review ? "Review shared worker role" : (id === null ? "New" : "Edit") + " " + draft.kind}
             </DialogTitle>
             <DialogDescription>
-              {isRole ? "Shared instructions. Keep secrets out. Default fields use the launch settings." : isTemplate ? "Fills in the new thread page's prompt and settings. Settings left at Default keep what the page has." : "Inserted where the cursor is in a thread's reply box."}
+              {isRole ? "Shared instructions. Keep secrets out. Default fields use the launch settings." : "Fills in the new thread page's prompt and settings. Settings left at Default keep what the page has."}
             </DialogDescription>
           </DialogHeader>
           {review && <div className="space-y-1 text-sm">
@@ -431,7 +386,7 @@ function TemplateEditor({ slot, id, initial, missing, projects, providers, onClo
                 Name
               </Label>
               <Input id="template-name" autoFocus value={typedName ?? draft.name} onBlur={() => setTypedName(undefined)}
-                onChange={e => { setTypedName(e.target.value); set("name", e.target.value); }} placeholder={isTemplate ? "Review a PR" : "Run the tests"} />
+                onChange={e => { setTypedName(e.target.value); set("name", e.target.value); }} placeholder="Review a PR" />
             </div>
             <div className="flex flex-col gap-1.5">
               <Label className="text-xs text-muted-foreground">Offered in</Label>
@@ -445,7 +400,7 @@ function TemplateEditor({ slot, id, initial, missing, projects, providers, onClo
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="template-text" className="text-xs text-muted-foreground">
-              {isRole ? "Instructions" : isTemplate ? "Prompt" : "Message"}
+              {isRole ? "Instructions" : "Prompt"}
             </Label>
             <Textarea
               id="template-text"
@@ -455,20 +410,18 @@ function TemplateEditor({ slot, id, initial, missing, projects, providers, onClo
                 if (draft.plainNames?.length) set("plainNames", editedNames(draft, e.target.value, e.target.selectionStart));
                 set("text", e.target.value);
               }}
-              placeholder={isRole ? "Compare primary sources and cite each finding." : isTemplate ? "Review PR #{{pr}} and take it through the review loop." : "Run the tests and fix anything that fails."}
+              placeholder={isRole ? "Compare primary sources and cite each finding." : "Review PR #{{pr}} and take it through the review loop."}
             />
             <p className={cn("text-xs text-muted-foreground", !fields.length && "opacity-80")}>
               {isRole ? "Instructions are used literally before the task." : fields.length ? <>Asks for: {fields.join(", ")}</> : <>Write {"{{name}}"} for something to fill in each time it's used.</>}
             </p>
           </div>
-          {isTemplate && (
-            <div className="grid grid-cols-2 gap-3">
-              {preset("Where it runs", draft.workspace, WORKSPACES, (v) => set("workspace", v))}
-              {preset("Permission mode", draft.permissionMode, permissionModes(draft.model ? providerOfModel(draft.model) : undefined), (v) => set("permissionMode", v))}
-              {preset("Model", draft.model, modelOptions(draft.model, providers, codexModels), (v) => set("model", v), providers.includes("codex") ? modelPickerOpen : undefined)}
-              {preset("Reasoning effort", draft.effort, EFFORT_LEVELS, (v) => set("effort", v))}
-            </div>
-          )}
+          <div className="grid grid-cols-2 gap-3">
+            {preset("Where it runs", draft.workspace, WORKSPACES, (v) => set("workspace", v))}
+            {preset("Permission mode", draft.permissionMode, permissionModes(draft.model ? providerOfModel(draft.model) : undefined), (v) => set("permissionMode", v))}
+            {preset("Model", draft.model, modelOptions(draft.model, providers, codexModels), (v) => set("model", v), providers.includes("codex") ? modelPickerOpen : undefined)}
+            {preset("Reasoning effort", draft.effort, EFFORT_LEVELS, (v) => set("effort", v))}
+          </div>
           {isRole && <div className="space-y-1 text-xs text-muted-foreground">
             <p className="break-words">{roleSummary(draft)}</p>
             <p>{ROLE_CONTEXT}</p>
