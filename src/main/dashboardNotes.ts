@@ -64,7 +64,7 @@ export class DashboardNotes {
     const links = await this.linkContext(this.backend.activeCaller(self, true).projectId);
     const { dashboard } = this.store;
     // Bringing back a note the user put away can leave two. The page shows the newest.
-    const noteOn = (ref: string) => named(dashboard.open(), "ready").findLast((i) => i.pr && prIdentity(i.pr) === prIdentity(ref));
+    const noteOn = (ref: string) => named(dashboard.open({ pr: ref }), "ready").at(-1);
     const target = mustLinkTarget(args.pr, links);
     const find = () => this.implementer(this.backend.activeCaller(self, true), target, noteOn(target.ref)?.threadId);
     let { thread, link } = find();

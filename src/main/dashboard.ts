@@ -128,8 +128,10 @@ export class Dashboard {
    * Puts away an outcome, suggestion or note. A question needs an answer, or its agent to withdraw it. One
    * being changed can go once its thread stopped without confirming that, and an answer can if it wasn't sent.
    */
-  dismiss(id: string): void {
+  dismiss(id: string, revision?: number): void {
     const item = this.store.dashboard.get(id);
+    if (revision !== undefined && (item?.revision !== revision || item.state === "closed"))
+      throw Error("This note changed. Check the dashboard again.");
     if (!item) return;
     const unsent = item.answer?.delivery === "unsent";
     if (item.state === "closed" && !unsent) return;

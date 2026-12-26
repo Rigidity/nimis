@@ -22,6 +22,8 @@ export interface DesktopJob {
 export interface LinkedReady {
   readyAt?: number;
   missingBase?: boolean;
+  noChecks?: boolean;
+  reviewRequired?: boolean;
   snoozed?: boolean;
   ref: string;
   title: string;

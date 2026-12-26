@@ -569,7 +569,7 @@ it("counts a stack across computers once and addresses replies only to its selec
   const peer = { trustId: "trust", device: "12345678", name: "Studio", online: true,
     directory: { control: true, threads: [idle("linked")] },
     readyPrs: [{ ref: "acme/web#2", title: "Middle", threadId: "linked", below: 1, dismiss: "token" }] } as unknown as import("@shared/desktop").DesktopState;
-  const { reviews: groups, stuck } = dashboard({ linked: linkedPrs([peer], [], false).rows, projects: [], threads, waiting: [], tasks: {}, live: live(threads),
+  const { reviews: groups, stuck } = dashboard({ linked: linkedPrs([peer], false).rows, projects: [], threads, waiting: [], tasks: {}, live: live(threads),
     notes: notesByPr(items), elsewhere: new Map([["acme/web#2", true]]) });
   expect(stuck).toEqual([]);
   expect(groups.map(g => g.prs.map(p => p.id))).toEqual([["pr:acme/web#1", "pr:acme/web#2", "pr:acme/web#3"]]);
@@ -587,7 +587,7 @@ it.each(["failing", "pending"] as const)("keeps a %s local child with its ready 
   top.links[0].pr!.checks = checks;
   const peer = { online: true, readyPrs: [{ ref: "acme/web#1", title: "Base", threadId: "linked", below: null }] } as unknown as import("@shared/desktop").DesktopState;
   const result = dashboard({ projects: [], threads: [top], waiting: [], tasks: {}, live: live([top]),
-    notes: notesByPr([marked("acme/web#2", top.id)]), linked: linkedPrs([peer], [], false).rows, elsewhere: new Map([["acme/web#1", true]]) });
+    notes: notesByPr([marked("acme/web#2", top.id)]), linked: linkedPrs([peer], false).rows, elsewhere: new Map([["acme/web#1", true]]) });
   expect(result.reviews).toMatchObject([{ prs: [{ id: "pr:acme/web#1" }, { id: "pr:acme/web#2", blocker: expect.stringContaining("checks") }] }]);
   expect([result.stuck, result.progress]).toEqual([[], []]);
   const drawn = reviewsOpen([top], STACK, undefined, { reviews: result.reviews, stuck: result.stuck, paired: true });

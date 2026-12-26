@@ -9044,7 +9044,7 @@ export class Backend {
       const number = Number(/\/pull\/(\d+)/.exec(link?.url ?? "")?.[1]);
       if (!link?.url || !number) throw new CommitPrError(`${pushed}, but gh didn't say which PR it opened.`, output);
       // Linked as implementing, as an agent's own `gh pr create` is.
-      this.threadLinks.saveLinks(threadId, [{ ...link, title, state: request.draft ? "draft" : "open" }], "auto");
+      this.threadLinks.saveLinks(threadId, [{ ...link, created: true, title, state: request.draft ? "draft" : "open" }], "auto");
       return { commit, pr: { url: link.url, number, created: true } };
     } finally {
       this.committing.delete(key);

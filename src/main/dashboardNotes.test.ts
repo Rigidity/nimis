@@ -42,6 +42,7 @@ it("keeps one note per PR, under the thread that did the work whoever writes it"
   expect(t.items()).toMatchObject([{ id: itemId, threadId: t.worker, leadId: t.lead, pr: "Acme/App#12", revision: 1,
     body: { kind: "ready", ...note, lookClosely: "rounding on refunds", notReady: null } }]);
   expect(await t.call(t.lead, "mark_ready", { pr: "#12", notReady: "the refund case\n is still wrong" })).toMatchObject({ itemId });
+  expect(() => t.backend.dashboard.dismiss(itemId, 1)).toThrow(/changed/);
   expect(t.items()).toMatchObject([{ id: itemId, threadId: t.worker, revision: 2, body: { notReady: "the refund case is still wrong", changed: null } }]);
   expect(t.changes()).toBe(2);
   // As the next look at GitHub finds it.

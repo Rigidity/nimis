@@ -78,7 +78,7 @@ export function Ready({ reviews, paired = false, onPeer, items, stuck, outcomes,
         const issues = prs.filter(p => p.kind === "pr" && p.blocker).length;
         return <Fold key={id} id={id} icon={<Layers className="text-info" />} title={title ?? "Stack"} count={`${title ? "stack " : ""}of ${prs.length}`}
           open={open} onToggle={() => setReading(open ? null : id)}
-          summary={dotted(issues > 0 && <Problem>{issues} blocked</Problem>, conflicted(prs.filter(p => p.kind === "pr")), prs.map(p => p.kind === "pr" ? p.link.ref : p.row.ref).join(", "), ...computers)}>
+          summary={dotted(issues > 0 && <Problem>{issues} blocked</Problem>, conflicted(prs.filter(p => p.kind === "pr")), ...stackDetail(prs), prs.map(p => p.kind === "pr" ? p.link.ref : p.row.ref).join(", "), ...computers)}>
           <p className="px-3 py-2 text-xs text-muted-foreground">Each reply goes to the worker for the selected PR only.</p>
           {prs.map(member)}
         </Fold>;
@@ -148,11 +148,11 @@ export function prDetail({ link, basedOn, blocker }: ReviewPr): string {
 }
 
 /** What a closed stack says is unusual about its PRs' checks and reviews. */
-export function stackDetail(prs: readonly ReviewPr[]): string[] {
+export function stackDetail(prs: readonly (ReviewPr | LinkedPr)[]): string[] {
   const some = (n: number, all: string, one: string) => !n ? [] : [n === prs.length ? all : `${n} of ${prs.length} ${one}`];
   return [
-    ...some(prs.filter(p => p.link.pr && !p.link.pr.checks).length, "no checks", "without checks"),
-    ...some(prs.filter(p => p.link.pr?.review === "review-required").length, "review required", "need a review"),
+    ...some(prs.filter(p => p.kind === "linked" ? p.row.noChecks : p.link.pr && !p.link.pr.checks).length, "no checks", "without checks"),
+    ...some(prs.filter(p => p.kind === "linked" ? p.row.reviewRequired : p.link.pr?.review === "review-required").length, "review required", "need a review"),
   ];
 }
 
@@ -220,7 +220,7 @@ function ReadyRow({ paired, item, stack, conflicts, project, open, onToggle, con
       web={{ url: `https://github.com/${link.ref.replace("#", "/pull/")}`, label: `View ${ref} on GitHub` }}
     >
       <Review item={item} member={stack.some(p => p.kind === "linked")} inStack={stack.length > 1} context={context} />
-      {paired && item.note && !item.blocker && <Button size="sm" variant="ghost" onClick={() => void putAway(item.note!.id, `Removed ${ref} from dashboards.`)}>Take off this list</Button>}
+      {paired && item.note && !item.blocker && <Button size="sm" variant="ghost" onClick={() => void putAway(item.note!.id, `Removed ${ref} from dashboards.`, item.note!.revision)}>Take off this list</Button>}
     </Row>
   );
 }

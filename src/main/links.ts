@@ -82,6 +82,8 @@ export interface FoundLink {
    * nimis itself removed (see mergeLink). A read never is (see existingOnly).
    */
   upgrades?: boolean;
+  /** A successful creation receipt in this thread, never a mention, read or edit. */
+  created?: boolean;
   /**
    * The thread only read the item (`gh pr view`, an MCP read), which says nothing about what it works
    * on: this fills in details (a title, a state, an issue turning out to be a PR) on a link the thread
@@ -419,14 +421,15 @@ function stackCreatedPrs(result: string, args: string[]): FoundLink[] {
   const state = args.includes("--open") ? "open" : args.includes("--auto") ? "draft" : undefined;
   const receipt = /^[ \t]*✓ Created PR #([1-9]\d*) \(https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/\1\) for \S+[ \t]*$/gm;
   return Array.from(stripVTControlCharacters(result).matchAll(receipt), ([, number, repo]) => ({
-    ...githubLink(repo, "github-pr", number), role: "implementing", upgrades: true, state,
+    ...githubLink(repo, "github-pr", number), role: "implementing", upgrades: true, created: true, state,
   }));
 }
 
 function ghCommandLinks(command: string, result: string, ctx: LinkContext): FoundLink[] {
   const links: FoundLink[] = [];
   const submissions: string[][] = [];
-  for (const words of shellCommands(command)) {
+  const commands = shellCommands(command);
+  for (const words of commands) {
     // gh must be the command itself (after any VAR=value assignments), not an argument to echo, say.
     const at = words.findIndex((w) => !/^\w+=/.test(w));
     if (at < 0 || !(words[at] === "gh" || words[at].endsWith("/gh"))) continue;
@@ -442,7 +445,12 @@ function ghCommandLinks(command: string, result: string, ctx: LinkContext): Foun
     if (group === "pr" && sub === "create") {
       const pr = createdPr(result);
       // A PR just opened is open, or a draft: knowing that lets a merge seen later count as one.
-      if (pr) links.push({ ...pr, state: hasFlag(words.slice(at + 3), "-d", "--draft") ? "draft" : "open" });
+      const args = words.slice(at + 3);
+      // A URL elsewhere in the output can be another command's. Require
+      // the final create command's own receipt before scheduling a turn.
+      const created = words === commands.at(-1) && !hasFlag(args, "-h", "--help", "--dry-run")
+        && stripVTControlCharacters(result).trim().split(/\r?\n/).at(-1) === pr?.url;
+      if (pr) links.push({ ...pr, created, state: hasFlag(args, "-d", "--draft") ? "draft" : "open" });
       continue;
     }
     // `gh issue develop --list` only lists an issue's branches; its -l is --list, not --label.
@@ -715,8 +723,9 @@ const ISSUE_READ_TOOL = /^(?:get_issue|issue_read)/;
 function githubMcpLinks(tool: string, input: Record<string, unknown>, result: string): FoundLink[] {
   // Exact names: create_pull_request_review and update_pull_request_branch are review work.
   if (tool === "create_pull_request") {
-    const pr = createdPr(result);
-    return pr ? [{ ...pr, ...githubDetails(result) }] : [];
+    const url = parseJson(result.trim())?.html_url;
+    const pr = createdPr(typeof url === "string" ? url : result);
+    return pr ? [{ ...pr, created: !!url && url === pr.url, ...githubDetails(result) }] : [];
   }
   const { owner, repo } = input;
   const pr = input.pullNumber ?? input.pull_number;

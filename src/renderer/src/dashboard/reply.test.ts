@@ -223,6 +223,8 @@ it("warns about uncertain linked delivery and never resends or falls back locall
   type("Ship it");
   field({ paired });
   buttons.get("Send")!();
+  state.slots = [];
+  await vi.waitFor(() => expect(toast.error).toHaveBeenCalledWith("Delivery unconfirmed. Check Studio before trying again."));
   await vi.waitFor(() => expect(field({ paired })).toContain("Delivery unconfirmed. Check Studio before trying again."));
   expect(delivered).toEqual(["Ship it"]);
   expect(api.dashboardReply).not.toHaveBeenCalled();

@@ -530,7 +530,7 @@ export class LinkStatus {
           // A link another agent can set on an arbitrary thread isn't
           // authorization for an automatic turn on that thread.
           const mine = ownPrs.has(link.ref.toLowerCase()) || link.source === "user" ||
-            (link.source === "agent" && this.store.getValue("ownLink:" + link.id));
+            this.store.getValue("ownLink:" + link.id);
           if (mine && link.kind === "github-pr" && link.role === "implementing" && observation?.state === "open" && observation.pr?.head)
             this.confirmed.set(link.id, observation.pr.head);
           else this.confirmed.delete(link.id);

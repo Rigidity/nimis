@@ -383,6 +383,14 @@ describe("gh commands", () => {
     ]);
   });
 
+  it("only confirms a create receipt, never another command's URL or a dry run", () => {
+    const url = "https://github.com/acme/app/pull/13";
+    expect(bash("git push && gh pr create --fill", url)[0].created).toBe(true);
+    for (const command of ["gh pr create --dry-run", "gh pr create && gh pr view 13", "gh pr edit 13"]) {
+      expect(bash(command, url)[0].created).toBeFalsy();
+    }
+  });
+
   it("links every PR gh stack submit created, skipping existing layers and unrelated output", () => {
     // Creation line recorded in #120.
     const output = [
@@ -479,7 +487,7 @@ describe("MCP calls", () => {
   it("links the PR create_pull_request opened", () => {
     const result = JSON.stringify({ html_url: "https://github.com/o/r/pull/5", title: "New", state: "open", draft: false });
     expect(mcp("mcp__github__create_pull_request", { owner: "o", repo: "r", title: "New" }, result).links).toMatchObject([
-      { kind: "github-pr", ref: "o/r#5", role: "implementing", upgrades: true, title: "New", state: "open" },
+      { kind: "github-pr", ref: "o/r#5", role: "implementing", upgrades: true, created: true, title: "New", state: "open" },
     ]);
   });
 

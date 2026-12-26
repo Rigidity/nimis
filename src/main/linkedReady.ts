@@ -39,6 +39,7 @@ export function linkedReady(store: Store, visible: Thread[], grant: string, cont
     const row: LinkedReady = {
       readyAt: item.updatedAt, ref: link.ref, title: link.title ?? link.ref, threadId: thread.id,
       below: link.pr.below, into: link.pr.into,
+      noChecks: link.pr.checks === null, reviewRequired: link.pr.review === "review-required",
       snoozed: thread.snoozedUntil !== null || undefined,
       note: store.hasHiddenThreads() || thread.snoozedUntil !== null ? undefined : item.body,
       dismiss: control && thread.snoozedUntil === null ? createHash("sha256").update(JSON.stringify([grant, item.id, item.revision, mergeRevision(link)])).digest("hex") : undefined,

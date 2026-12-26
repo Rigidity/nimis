@@ -92,8 +92,12 @@ export function Reply({ thread, target, choices, viewing, leaves, placeholder, p
     } catch (err) {
       // Without a connection, whether it was sent isn't known. Any other error is a refusal.
       const reason = errorText(err);
-      if (paired) setStatus({ failed: true, text: `${reason} · Delivery unconfirmed. Check ${paired.device} before trying again.` });
-      else setStatus({ text: reason === UNREACHABLE ? "It may not have been sent. Check the thread before trying again." : `Not sent. ${reason}`, failed: true });
+      if (paired) {
+        // A disconnect can remove the entire row before this reply settles.
+        const warning = `Delivery unconfirmed. Check ${paired.device} before trying again.`;
+        toast.error(warning);
+        setStatus({ failed: true, text: `${reason} · ${warning}` });
+      } else setStatus({ text: reason === UNREACHABLE ? "It may not have been sent. Check the thread before trying again." : `Not sent. ${reason}`, failed: true });
     } finally {
       setBusy(false);
     }

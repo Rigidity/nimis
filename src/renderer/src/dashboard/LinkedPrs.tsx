@@ -12,10 +12,11 @@ import { timeAgoPhrase } from "../time";
 import { Row } from "./parts";
 import { NoteLines } from "./ReadyNote";
 
-export function linkedPrs(peers: readonly DesktopState[], local: readonly string[], failed: boolean) {
+export function linkedPrs(peers: readonly DesktopState[], failed: boolean) {
   const missing: string[] = [];
   const rows: LinkedPr[] = [];
-  const seen = new Set(local.map(prIdentity));
+  const seen = new Set<string>();
+  const bases = new Set<string>();
   for (const peer of peers) {
     const why = failed ? "couldn’t refresh" : !peer.online ? "offline" : peer.peerSharing === "off" ? "thread sharing off"
       : !peer.readyPrs ? "update Nimis there or check thread sharing" : null;
@@ -23,6 +24,7 @@ export function linkedPrs(peers: readonly DesktopState[], local: readonly string
       missing.push(`${desktopName(peer)} — ${why}`);
       continue;
     }
+    for (const ref of peer.readyBases ?? []) bases.add(ref);
     for (const row of peer.readyPrs ?? []) {
       const key = prIdentity(row.ref);
       if (!key || seen.has(key) || !parseGitHubRef(row.ref)) continue;
@@ -31,7 +33,7 @@ export function linkedPrs(peers: readonly DesktopState[], local: readonly string
         basedOn: row.below ? key.replace(/\d+$/, String(row.below)) : undefined });
     }
   }
-  return { rows, missing };
+  return { rows, missing, bases };
 }
 
 export function LinkedRow({ item: { peer, row }, open, onToggle, onThread }: {
@@ -55,7 +57,8 @@ export function LinkedRow({ item: { peer, row }, open, onToggle, onThread }: {
     return sent;
   };
   return <Row icon={<GitPullRequest className="text-success" />} title={row.title}
-    detail={[device, row.ref, row.below ? `Merge after #${row.below}` : row.into && `merges into ${row.into}`, row.readyAt && `ready ${timeAgoPhrase(row.readyAt)}`].filter(Boolean).join(" · ")}
+    detail={[device, row.ref, row.below ? `Merge after #${row.below}` : row.into && `merges into ${row.into}`,
+      row.noChecks && "no checks", row.reviewRequired && "review required", row.readyAt && `ready ${timeAgoPhrase(row.readyAt)}`].filter(Boolean).join(" · ")}
     open={open} onToggle={() => { setConfirm(""); onToggle(); }}
     onOpen={thread && onThread && (() => onThread(peer.trustId!, row.threadId))}
     web={{ url: githubLink(repo, "github-pr", number).url, label: `View ${row.ref} on GitHub` }}>

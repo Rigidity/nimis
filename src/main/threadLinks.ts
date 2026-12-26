@@ -12,6 +12,7 @@ import {
   type FoundLink,
   githubLink,
   type LinkContext,
+  type LinkRecord,
   linksInToolCall,
   mayLink,
   mergeLink,
@@ -107,10 +108,19 @@ export class ThreadLinks {
       }
     }
     if (found.kind === "jira" && found.url) this.learnJiraSite(normalizeJiraSite(found.url));
+    const previous = this.store.findLink(threadId, found.ref);
     const link = this.saveLinks(threadId, [{ ...found, role }], source)[0];
     if (!link) throw new Error("Unknown thread.");
-    if (source === "agent") this.store.setSetting("ownLink:" + link.id, caller === threadId);
+    if (source === "agent") this.confirmAgentLink(link.id, link.role, caller === threadId, previous);
     return link;
+  }
+
+  // Another agent cannot grant or revoke authority to spend a turn by
+  // repeating a live implementing link. A restored or changed link is new.
+  private confirmAgentLink(id: string, role: LinkRole, self: boolean, previous?: LinkRecord) {
+    const same = previous && !previous.dismissed && previous.role === role;
+    if (!self && same && previous.source !== "user") return;
+    this.store.setSetting("ownLink:" + id, role === "implementing" && (self || !!same));
   }
 
   /** The links create_thread was given, parsed; throws on the first target that isn't one. */
@@ -158,7 +168,7 @@ export class ThreadLinks {
   setLinkRole(threadId: string, linkId: string, role: LinkRole, source: Exclude<LinkSource, "auto"> = "user", caller?: string): void {
     const link = this.mustLink(threadId, linkId);
     if (link.dismissed) throw new Error("That link was removed from the thread.");
-    if (source === "agent") this.store.setSetting("ownLink:" + linkId, caller === threadId);
+    if (source === "agent") this.confirmAgentLink(linkId, role, caller === threadId, link);
     if (link.role === role && link.source === source) return;
     this.host.linkChanged(threadId);
     this.conflicts.dropCheck();
@@ -207,6 +217,7 @@ export class ThreadLinks {
       const { record, change } = mergeLink(existing, f, source, { id: randomUUID(), threadId, now });
       // A read only fills in a link the thread already has (see FoundLink.existingOnly).
       if (!record || record.dismissed) return [];
+      if (f.created && record.role === "implementing") this.store.setSetting("ownLink:" + record.id, true);
       if (change) {
         this.store.saveLink(record);
         if (record.kind === "github-pr" && record.role === "implementing" &&

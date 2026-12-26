@@ -4,9 +4,10 @@ import { timeAgoPhrase } from "../time";
 import type { ReadyNote as Note } from "@shared/dashboard";
 
 /** Puts away what an agent wrote, and offers to bring it back. `done` says what happened. */
-export async function putAway(id: string, done: string): Promise<void> {
+export async function putAway(id: string, done: string, revision?: number): Promise<void> {
   try {
-    await window.nimis.dismissDashboardItem(id);
+    if (revision === undefined) await window.nimis.dismissDashboardItem(id);
+    else await window.nimis.dismissDashboardItem(id, revision);
     toast(done, { action: { label: "Undo", onClick: () => void window.nimis.reopenDashboardItem(id).catch(showError) } });
   } catch (err) {
     showError(err);

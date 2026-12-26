@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { linksInToolCall } from "./links";
 import { busyWith, ghProject } from "../test/ghProject";
 import { makeBackend, waitFor } from "../test/helpers";
 
@@ -76,6 +77,28 @@ it("respects pauses, missing authority, either decision and a dismissal even aft
   expect(t.reminders()).toEqual([]);
 });
 
+it("keeps the newest legacy note and honors a prior dismissal after history expires", async () => {
+  const t = await fixture();
+  const { dashboard } = t.store;
+  const first = await t.backend.notes.markReady(t.worker, { pr: t.ref, changed: "Feature", tested: "Tests" });
+  dashboard.close(first.id, "dismissed", t.now());
+  expect(t.store.getValue("dismissedReady:" + t.ref)).toBeFalsy();
+  const other = { ...first, pr: "acme/app#88", threadId: t.worker };
+  dashboard.add(other, t.now());
+  const newest = dashboard.add(other, t.now() + 1);
+  await t.backend.shutdown();
+  let now = t.now() + 2;
+  const again = await makeBackend(t.dir, { github: t.github, backend: { now: () => now } });
+  expect(again.store.dashboard.open().map(i => i.id)).toEqual([newest.id]);
+  again.store.dashboard.prune(now + 1);
+  expect(again.store.getValue("dismissedReady:" + t.ref)).toBe(t.worker);
+  t.pass();
+  await again.backend.refreshLinks();
+  now += 60_001;
+  await again.backend.refreshLinks();
+  expect(again.runnersCreated()).toBe(0);
+});
+
 it("uses the existing watch delivery to the coordinator and spends no extra worker turn", async () => {
   const t = await fixture();
   const lead = await t.start("lead", "local");
@@ -105,6 +128,25 @@ it("won't revive removed links or ask about reviews, drafts, failed or running c
   t.backend.removeLink(t.worker, id);
   await twice();
   expect(t.reminders()).toEqual([]);
+});
+
+it.each(["create", "stack"])("recognizes a %s receipt outside a worktree", async mode => {
+  let now = Date.now();
+  const t = await ghProject({ now: () => now });
+  const worker = await t.start(mode === "create" ? "openpr" : "stack", "local");
+  if (mode === "stack") {
+    t.github.put("acme/app", { kind: "github-pr", number: 7, title: "Lower layer", state: "open" });
+    const { links } = linksInToolCall({ name: "Bash", input: { command: "gh stack submit --open" } },
+      "✓ Created PR #7 (https://github.com/acme/app/pull/7) for feature/base", { repo: "acme/app", jiraSite: "" });
+    t.backend["threadLinks"].saveLinks(worker, links, "auto");
+  }
+  const { ref, number } = t.pr(worker);
+  expect(t.link(worker, ref)?.source).toBe("auto");
+  t.github.setStatus("acme/app", number, { head: "first", checks: "passing", running: 0 });
+  await t.backend.refreshLinks();
+  now += 60_001;
+  await t.backend.refreshLinks();
+  expect(t.store.getValue("readyReminder:" + ref + ":first")).toBe(worker);
 });
 
 it("waits for real ownership before a numbered lookup can trigger any work", async () => {
@@ -199,6 +241,9 @@ it("does not start a paid turn on another agent's link, even when it sets the ro
   expect(t.store.getValue("readyReminder:" + ref + ":first")).toBeFalsy();
   expect(t.results(worker)).toHaveLength(1);
   await t.backend.addLink(worker, ref, "implementing", "agent", worker);
+  // An unchanged link or role from another agent cannot revoke the worker's confirmation.
+  await t.backend.addLink(worker, ref, "implementing", "agent", lead);
+  t.backend.setLinkRole(worker, link.id, "implementing", "agent", lead);
   await twice();
   await waitFor(() => t.results(worker).length === 2, "worker accepted the PR");
 });
