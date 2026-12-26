@@ -1045,7 +1045,7 @@ const ItemList = memo(function ItemList({
         return (
           <TimelineMessage key={item.key} from="assistant" className="group/reply max-w-full" data-seq={seq} quotable={quotable(seq)}>
             {(actions) => <>
-            <div className="contents" data-quotable>
+            <div className="flex min-w-0 flex-col gap-2" data-quotable>
             {item.text && <MessageContent className="w-full">
               {onDashboard ? <span className="text-sm text-muted-foreground">Asked on the dashboard</span>
                 : <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{item.text}</MessageResponse>}

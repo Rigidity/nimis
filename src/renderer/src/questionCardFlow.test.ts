@@ -567,6 +567,8 @@ it("shows choices once in local read-only chats", () => {
   const html = timeline([{ kind: "reply", blocks: [{ type: "text", text: "Which?\n- Blue\n- Green\n\nWhy?", optionalQuestions: [{ title: "Which?", options: ["Blue", "Green"] }, { title: "Why?" }] }] }]);
   expect(html.match(/Which\?/g)).toHaveLength(1);
   expect(html.match(/data-quotable/g)).toHaveLength(1);
+  // ScrollToMessage draws a ring on this child, so it needs a box of its own.
+  expect(html).not.toMatch(/class="[^"]*\bcontents\b[^"]*" data-quotable/);
   expect(html).toMatch(/data-quotable="true".*Which\?.*Why\?/);
   expect(html).toContain("<li>Blue</li><li>Green</li>");
   const rejected = timeline([{ kind: "reply", blocks: [{ type: "text", text: "This question stayed in chat.", dashboardQuestionId: null, optionalQuestions: [{ title: "Which?" }] }] }]);
