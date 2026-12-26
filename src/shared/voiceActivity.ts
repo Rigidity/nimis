@@ -93,6 +93,12 @@ export class VoiceActivity {
     return this.utterance !== null;
   }
 
+  /** True while an utterance or a potential onset is crossing a permission boundary.
+   * Check before dropping quiet pre-roll so a phrase in progress isn't split. */
+  get detectingSpeech(): boolean {
+    return this.speaking || this.loud.includes(true);
+  }
+
   /**
    * Takes louder, longer speech to start an utterance, while the assistant is speaking. An utterance
    * already going on carries on.

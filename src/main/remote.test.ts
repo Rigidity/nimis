@@ -1026,6 +1026,19 @@ describe("RemoteAccess", () => {
       expect(env.voice).toHaveBeenCalledTimes(1);
     });
 
+    it.each(["Voice off", "different assistant"])("rechecks before dispatch after %s", async change => {
+      const env = await hub();
+      const pending = deferredText();
+      env.transcribe.mockReturnValueOnce(pending.promise);
+      const response = env.post();
+      await waitFor(() => env.transcribe.mock.calls.length === 1, "transcribing");
+      if (change === "Voice off") Object.assign(env.calls, { getSettings: () => ({ voiceModel: "off" }) });
+      else vi.mocked(env.store.getAssistantThread).mockReturnValue({ id: "another" } as ReturnType<Store["getAssistantThread"]>);
+      pending.resolve("Late question");
+      expect((await response).status).toBe(503);
+      expect(env.voice).not.toHaveBeenCalled();
+    });
+
     it("times out without dispatching even when Whisper finishes later", async () => {
       const env = await hub();
       const pending = deferredText();

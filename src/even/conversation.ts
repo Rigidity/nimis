@@ -1,5 +1,5 @@
 import type { Templates } from "./storage";
-import { VoiceActivity } from "../shared/voiceActivity";
+import { rms, VoiceActivity } from "../shared/voiceActivity";
 import { distance, phrase, type Phrase } from "./phrase";
 
 // Separate thresholds: a false wake exposes nearby speech. A false stop
@@ -18,7 +18,8 @@ export class Conversation {
   private busy = false;
   private stopping = false;
   private duringAnswer = false;
-  private protectedSamples = 0;
+  private protectedAudio = false;
+  private quietNeeded = 0;
   private teachingSamples = 0;
   listening = false;
 
@@ -32,7 +33,8 @@ export class Conversation {
     this.session.abort();
     this.session = new AbortController();
     this.activity.reset();
-    this.protectedSamples = this.teachingSamples = 0;
+    this.protectedAudio = false;
+    this.quietNeeded = this.teachingSamples = 0;
     this.busy = this.stopping = this.duringAnswer = this.listening = false;
   }
 
@@ -43,14 +45,20 @@ export class Conversation {
   }
 
   feed(pcm: Float32Array, displayPending: boolean) {
-    // VoiceActivity includes 400 ms of pre-roll. Speech that started while
-    // Asking was visible stays stop-only even if the answer appears mid-word.
-    const restricted = this.busy || displayPending;
-    if (restricted) this.protectedSamples = 6400;
-    const stopOnly = restricted || this.protectedSamples > 0;
-    if (!restricted) this.protectedSamples = Math.max(0, this.protectedSamples - pcm.length);
+    if (this.quietNeeded > 0) {
+      this.quietNeeded = rms(pcm) < 0.005 ? this.quietNeeded - pcm.length : 8000;
+      if (this.quietNeeded <= 0) this.wait("Ready. Say the phrase now.");
+      return;
+    }
+    // A reply may appear mid-utterance. Drop quiet pre-roll at that boundary
+    // but keep speech already starting under Asking restricted through its end.
+    if (this.busy || displayPending) this.protectedAudio = true;
+    else if (this.protectedAudio && !this.activity.detectingSpeech) {
+      this.activity.reset();
+      this.protectedAudio = false;
+    }
     for (const event of this.activity.push(pcm)) {
-      if (event.type === "start") this.duringAnswer = stopOnly || this.busy;
+      if (event.type === "start") this.duringAnswer = this.protectedAudio || this.busy;
       if (event.type === "discard" && !this.stop) return this.wait("Too short. Repeat in quiet.");
       if (event.type !== "end") continue;
       const sample = phrase(event.pcm, !this.stop);
@@ -79,7 +87,8 @@ export class Conversation {
       void this.send(event.pcm, this.duringAnswer, this.session.signal);
     }
     if (!this.stop && this.activity.speaking && (this.teachingSamples += pcm.length) > 48_000) {
-      this.wait("Too noisy. Pause music and repeat.");
+      this.wait("Too noisy. Pause music. Wait for Ready.");
+      this.quietNeeded = 8000;
     }
   }
 
@@ -95,6 +104,7 @@ export class Conversation {
     else this.busy = false;
     if ("error" in result) return this.wait(result.error);
     if ("stop" in result) return this.wait("Stopped");
+    if (stopOnly && !this.busy) this.draw("Listening  /  Tap for Off\nPlease repeat your question");
     if (!stopOnly) this.draw("Listening  /  Tap for Off\n" + ("reply" in result ? result.reply : "Please repeat"));
   }
 }

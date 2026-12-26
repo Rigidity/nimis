@@ -21,7 +21,8 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
 
   if (cancelled?.aborted) return;
   let closed = false, online = true, opening = false, operation = 0;
-  let state: "Off" | "Starting" | "Active" | "Stopping" | "Stop failed" = "Off";
+  let state: "Off" | "Checking" | "Starting" | "Active" | "Stopping" | "Stop failed" = "Off";
+  let offSince = -Infinity;
   let lastFrame = 0, lastTap = -Infinity, lastLate = -Infinity, requested = 0;
   let latest = "", delivered = "", drawing = 0, lastTick = Date.now();
   let render = 0, pendingSince = 0;
@@ -65,6 +66,7 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
       draw(closed ? "Stop unconfirmed. Exit plugin." : "Stop failed  /  Tap to retry\nExit if mic stays on");
     } else if (!opening) {
       state = "Off";
+      offSince = Date.now();
       draw("Off  /  Tap to start\n" + reason);
     }
   }
@@ -95,6 +97,10 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
       delivered = "";
       if (state === "Active" || state === "Starting") void off("Display timed out");
     }
+    if (state === "Checking" && Date.now() - lastLate > 1000) {
+      state = "Off";
+      draw("Off  /  Tap to start");
+    }
     if (state === "Active" && expired()) void off("Audio paused");
     if (state === "Starting" && Date.now() - requested > 15000) void off("Start timed out");
     if (state === "Stopping" && Date.now() - requested > 5000) {
@@ -108,9 +114,15 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
   bridge.onEvenHubEvent(({ audioEvent, sysEvent, textEvent, jsonData }) => {
     const now = Date.now();
     if (audioEvent?.audioPcm.byteLength) {
-      if (state === "Off") {
-        if (now - lastLate > 1000) void off("Late audio. Wait before tapping.");
+      if ((state === "Off" || state === "Checking") && audioEvent.source === AudioInputSource.Glasses) {
         lastLate = now;
+        if (now - offSince > 1000) {
+          state = "Stop failed";
+          draw(closed ? "Audio after stop. Exit plugin." : "Audio after stop!\nTap to retry stop or exit");
+        } else if (state !== "Checking") {
+          state = "Checking";
+          draw("Checking stop...\nWait for Off");
+        }
       }
       if (state !== "Active") return;
       if (expired()) return void off("Audio paused");
@@ -128,12 +140,13 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
     // Only accept an explicit click on our text container as an alternative.
     if (sysEvent?.imuData) return;
     if (!sysEvent && !(textEvent?.containerID === target.containerID && textEvent.eventType === E.CLICK_EVENT)) return;
-    if (sysEvent && sysEvent.eventType === undefined && (jsonData?.eventType != null || jsonData?.Event_Type != null)) return;
+    if (sysEvent && sysEvent.eventType === undefined &&
+        Object.keys(jsonData ?? {}).some(key => !/^event_?source$/i.test(key))) return;
     switch (sysEvent?.eventType ?? E.CLICK_EVENT) {
       case E.CLICK_EVENT:
         if (closed || !online || now - lastTap < 350) return;
         lastTap = now;
-        if (state === "Off" && !opening && now - lastLate > 1500) void start();
+        if (state === "Off" && !opening) void start();
         else if (state !== "Stopping") void off("Tap");
         break;
       case E.DOUBLE_CLICK_EVENT:

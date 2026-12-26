@@ -14,7 +14,17 @@ export async function post(key: string, pcm: Float32Array, stopOnly: boolean, si
       headers: { authorization: "Bearer " + key, "content-type": "application/octet-stream" },
       body: pcm16(pcm).buffer as ArrayBuffer,
     });
-    return await response.json();
+    const data: unknown = await response.json();
+    if (data && typeof data === "object") {
+      if (!response.ok && "error" in data && typeof data.error === "string") return { error: data.error };
+      if (response.ok && !pcm.length && "ready" in data && data.ready === true) return { ready: true };
+      if (response.ok && pcm.length) {
+        if ("stop" in data && data.stop === true) return { stop: true };
+        if ("ignored" in data && data.ignored === true) return { ignored: true };
+        if (!stopOnly && "reply" in data && typeof data.reply === "string") return { reply: data.reply };
+      }
+    }
+    return { error: "Unexpected response. Check Nimis." };
   } catch {
     return { error: "Can't reach Nimis. Check Tailscale and Remote access." };
   } finally {
