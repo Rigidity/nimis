@@ -63,7 +63,7 @@ function explain(removed: RemovedFeature, unsent: Unsent[]): { title: string; te
       return {
         title: "Briefings",
         text: <>
-          <p>Nimis no longer puts together what changed in a project for a briefing, or sends one to your phone. These are paused, and nothing else about them has changed:</p>
+          <p>Nimis no longer puts together what changed in a project for a briefing, or sends one to your phone. These are paused, and any run still waiting to start was dropped:</p>
           <ul className="list-disc pl-5">{removed.schedules.map(({ name, project }, i) => <li key={i}>{name} ({project})</li>)}</ul>
           <p>You’ll find them in Schedules, to delete or resume. A resumed one sends only its prompt, so say there what to look up.</p>
           <p>To get the result on your phone, ask for that in the prompt, and take out “Report here only, without taking action” if it’s there. If it should wait for your quiet hours to end, say that too. A schedule in Plan mode can’t message your phone.</p>

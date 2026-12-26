@@ -570,17 +570,18 @@ describe("briefings", () => {
     ["one the user wrote in since", "running", context, "And fix the login", true],
     ["the user's turn that one was steered into", "steered", context, "", true],
     ["an agent's message that quotes one", "quoted", context, "", true],
+    ["an agent's message that quotes one, sent from the queue after a restart", "noted", context, "", true],
     ["the user's message that quotes one", "typed", context, "", true],
     ["an ordinary schedule's run", "running", "", "", true],
   ] as const)("resumes only what isn't a briefing: %s", async (_, status, added, wrote, resumed) => {
     const t = await upgraded(BRIEFINGS, (db, store) => {
       project(db, "app", "off", 1);
-      const cutOff = ["edited", "steered", "quoted", "typed"].includes(status);
+      const cutOff = ["edited", "steered", "quoted", "noted", "typed"].includes(status);
       thread(store, "t", cutOff ? "running" : "idle");
       if (!cutOff) db.exec(`UPDATE threads SET status = '${status}'`);
       if (status === "steered") store.appendEvent("t", { kind: "user", uuid: "first", text: "Fix the login" });
-      store.appendEvent("t", { kind: "user", uuid: "a", text: "Brief me." + added, ...(status === "edited" && { directEdit: true }),
-        ...(status === "quoted" ? { delegatedBy: "lead" } : status === "typed" ? { fromUser: true } : { scheduled: { id: "s", name: "Morning briefing" } }) });
+      store.appendEvent("t", { kind: "user", uuid: "a", text: status === "noted" ? withSenderNote("Brief me." + added, "lead") : "Brief me." + added, ...(status === "edited" && { directEdit: true }),
+        ...(status === "quoted" ? { delegatedBy: "lead" } : status === "typed" ? { fromUser: true } : status === "noted" ? {} : { scheduled: { id: "s", name: "Morning briefing" } }) });
       if (status === "idle") {
         store.appendEvent("t", { kind: "reply", blocks: [{ type: "tool", id: "tool", name: "Bash", input: { command: "make" } }] });
         store.appendEvent("t", { kind: "turn-end", answers: ["a"] } as never);
