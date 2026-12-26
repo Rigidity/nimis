@@ -40,7 +40,6 @@ export const Composer = memo(function Composer({
   textareaRef,
   voice,
   readAloud,
-  asleep,
   assistant,
   snippets,
   dropZone,
@@ -63,8 +62,6 @@ export const Composer = memo(function Composer({
   voice: boolean;
   /** Whether Read aloud is on in Settings. */
   readAloud: boolean;
-  /** Whether sleep mode holds notifications. */
-  asleep: boolean;
   assistant: boolean;
   /** The snippets offered in the thread's project. */
   snippets: PromptTemplate[];
@@ -158,7 +155,7 @@ export const Composer = memo(function Composer({
           <ComposerOptions model={model} activeSettings={activeSettings} permissionChange={permissionChange} provider={provider} threadId={threadId} permissionMode={permissionMode} effort={effort} />
           <div className="ml-auto flex min-w-0 flex-wrap justify-end items-center gap-1">
             {readAloud && !conversing && <AutoReadButton />}
-            {assistant && voice && <VoiceConversationControl threadId={threadId} busy={busy} waiting={waiting} readAloud={readAloud} asleep={asleep} disabled={!canSend} />}
+            {assistant && voice && <VoiceConversationControl threadId={threadId} busy={busy} waiting={waiting} readAloud={readAloud} disabled={!canSend} />}
             <VoiceInput assistant={assistant} enabled={voice && !conversing} disabled={!canSend || guard.sending} context={{ threadId }} draftKey={threadDraftKey(threadId)} onText={insertIntoDraft(textareaRef, draft, setDraft)} />
             <SnippetMenu snippets={snippets} onPick={insertSnippet} returnFocus={focusComposer} disabled={!canSend || guard.sending} />
             <AttachButton disabled={!canSend || guard.sending} />

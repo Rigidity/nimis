@@ -152,9 +152,9 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
         },
       };
     },
-    dismissed: (id, stamp, exact) => {
-      if (id.startsWith("paired/")) backend?.desktops.dismissRemote(id, stamp);
-      else if (stamp) backend?.desktops.dismiss(id, stamp, exact);
+    dismissed: (id, stamp) => {
+      if (id.startsWith("paired/")) backend?.desktops.dismissRemote(id);
+      else if (stamp) backend?.desktops.dismiss(id, stamp);
     },
     inBackground,
     // The backend can raise alerts while it starts, before it's assigned (DEFAULT_SETTINGS has notifications off).
@@ -184,7 +184,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
     launchedFor: config.launchedFor,
     fellBackAt: config.fellBackAt,
     // Its UI comes from electron-vite's dev server, which goes when it quits.
-    cannotRestart: config.rendererUrl ? "Nimis is running from `npm run dev`, so it can't start itself again as it is. Restart `npm run dev` instead, or relaunch into a branch." : undefined,
+    cannotRestart: config.rendererUrl ? "Nimis is running from `pnpm run dev`, so it can't start itself again as it is. Restart `pnpm run dev` instead, or relaunch into a branch." : undefined,
   });
   backend = makeBackend(store, emit, {
     elicit: main.elicit, wake: main.wake, browser: main.browser, imagesDir: join(config.userData, "images"), dataDir: config.userData, runDir: config.runRoot, relauncher, desktopUpdates: relauncher,

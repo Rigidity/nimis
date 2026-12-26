@@ -1,4 +1,3 @@
-import { linkedFixture } from "../test/linkedFixture";
 import { MAX_PREFERENCES } from "@shared/assistantPreferences";
 import { legacyPair } from "../test/legacyPair";
 import { PROVIDERS } from "@shared/providers";
@@ -112,7 +111,6 @@ it("uses saved instructions when resuming or starting a session and leaves the l
 });
 
 const slots = ["request_slot", "release_slot", "list_slots", "prioritize_slot"];
-const beads = ["list_beads", "show_bead", "link_bead", "change_bead"];
 
 it("offers the entire registry with identical schemas and safety hints for equivalent scope", async () => {
   const t = await fixture();
@@ -122,25 +120,10 @@ it("offers the entire registry with identical schemas and safety hints for equiv
   });
   for (const buildSlots of [null, 1]) {
     await t.backend.updateSettings({ buildSlots });
-    for (const access of ["off", "read", "write"] as const) {
-      // The actual assistant home has no repository. Supply equivalent project access
-      // to exercise all registration branches, then check the real home separately.
-      const scoped = vi.spyOn(t.backend, "beadAccess").mockReturnValue(access === "off" ? undefined : { ...t.project, beads: access });
-      try {
-        const ordinary = describe(t.ordinary);
-        expect(describe(t.assistant)).toEqual(ordinary);
-        const expected = NIMIS_TOOL_NAMES.filter(name =>
-          (!slots.includes(name) || buildSlots !== null) &&
-          (!beads.includes(name) || (access !== "off" && (access === "write" || name !== "change_bead"))));
-        expect(ordinary.map(tool => tool.name).sort()).toEqual(expected.sort());
-      } finally {
-        scoped.mockRestore();
-      }
-    }
+    const ordinary = describe(t.ordinary);
+    expect(describe(t.assistant)).toEqual(ordinary);
+    expect(ordinary.map(tool => tool.name).sort()).toEqual(NIMIS_TOOL_NAMES.filter(name => !slots.includes(name) || buildSlots !== null).sort());
   }
-  t.store.updateProject(t.project.id, { beads: "write" });
-  expect(describe(t.ordinary).map(tool => tool.name).sort()).toEqual([...NIMIS_TOOL_NAMES].sort());
-  expect(describe(t.assistant).map(tool => tool.name).sort()).toEqual(NIMIS_TOOL_NAMES.filter(n => !beads.includes(n)).sort());
 });
 
 it.each(["ordinary", "assistant"] as const)("preserves provider prompts for shared changes by %s", async role => {
@@ -626,9 +609,6 @@ for (const path of ["server", "direct"] as const) {
   it.each(["ordinary", "assistant"] as const)(`${path} creates only a fresh, reviewed Plan assistant for %s`, async role => {
     const t = await fixture();
     const { backend, store } = t;
-    const { destinations, traffic, sent } = linkedFixture(backend.integrations.accounts, t.home, t.assistant);
-    onTestFinished(() => { vi.unstubAllGlobals(); });
-    const previous = backend.integrations.settingsAccess(t.home, t.assistant);
     await backend.updateSettings({ defaultPermissionMode: "bypassPermissions", defaultEffort: "high" });
     const updates = { ...backend.getSettings().assistantUpdates, assistantId: t.home, projects: { [t.project.id]: { ...DEFAULT_PROJECT_UPDATES, enabled: true } } };
     store.setSetting("assistantUpdates", updates);
@@ -669,15 +649,7 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.getSettings().assistantUpdates).toEqual(updates);
     expect(backend.getAssistantInstructions(home)).toBe("Edited instructions");
     expect(backend.getAssistantBrowserProfile(home, primaryId).profile).toBe("home");
-    expect(backend.integrations.settingsAccess(home, primaryId)).toEqual({ revision: 0, available: [] });
-    expect(backend.integrations.settingsAccess(t.home, t.assistant)).toEqual(previous);
     expect(backend.getAssistantMemory(home)).toMatchObject({ automaticSaving: true, entries: [] });
-    expect(traffic).toEqual([]);
-    const linked = backend.integrations.server(primaryId, () => true)!;
-    const linkedResult = await linked.tools[2].run({ connection: destinations[0].id, tool: "read_document", arguments: "{}" });
-    expect(linkedResult.isError).toBeFalsy();
-    expect(sent).toEqual(["Bearer test-a"]);
-    expect(backend.getAssistantMemory(home).entries).toEqual([]);
   });
 
   it.each(["ordinary", "assistant"] as const)(`${path} rechecks the %s caller for creation without a target`, async role => {
@@ -713,7 +685,7 @@ for (const path of ["server", "direct"] as const) {
     }
   });
 
-  it.each(["ordinary", "assistant"] as const)(`${path} reviews one profile field for %s without changing linked accounts`, async role => {
+  it.each(["ordinary", "assistant"] as const)(`${path} reviews one profile field for %s`, async role => {
     const t = await profileFixture();
     const { backend, store } = t;
     const self = t[role];
@@ -723,16 +695,6 @@ for (const path of ["server", "direct"] as const) {
     const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
     const invoke = (args: Record<string, unknown>) => path === "direct" ? mcp.call("propose_assistant_settings", args) : tool.run(args);
     const request = (field: string, value: string) => invoke(profile(primary, field, value));
-    const service = backend.integrations;
-    const { destinations, traffic } = linkedFixture(service.accounts, home, primary);
-    onTestFinished(() => { vi.unstubAllGlobals(); });
-    const original = service.settingsAccess(home, primary);
-    expect(original.available).toHaveLength(2);
-    const linked = () => service.server(primary, () => true)!.tools[2].run({
-      connection: destinations[0].id, tool: "edit", arguments: "{}",
-    });
-    expect((await linked()).isError).toBeFalsy();
-    traffic.length = 0;
     const settings = profile(primary, "name", "New");
     for (const args of [
       { ...settings, primaryId: null }, { ...settings, primaryId: home }, { ...settings, primaryId: t.ordinary },
@@ -780,9 +742,6 @@ for (const path of ["server", "direct"] as const) {
     backend.reviewAssistantSettings(change.id);
     await backend.approveAssistantSettings(change.id, "alternate");
     expect((await browser).isError).toBeFalsy();
-    expect(service.settingsAccess(home, primary)).toEqual(original);
-    expect(traffic).toEqual([]);
-    expect((await linked()).isError).toBeFalsy();
     expect(backend.getAssistantInstructions(home)).toBe("Original");
     expect(store.getThread(t.assistant)?.title).not.toBe("Local edit");
   });
@@ -1105,13 +1064,10 @@ for (const path of ["server", "direct"] as const) {
     expect(await pending).toEqual({ action: "accept", values: { count: "2" } });
     expect((await answer("3")).isError).toBe(true);
     expect(t.backend.pendingForms(self, worker)).toEqual([]);
-    for (const [check, bypassAsks] of [
-      ["check", "ask"], ["wide-removal", "ask"], ["sandbox", "ask"],
-      ["classifier", "ask"], ["classifier", "approve"], ["classifier", "reject"],
-    ] as const) {
-      await t.backend.updateSettings({ bypassAsks });
+    await t.backend.updateSettings({ bypassAsks: "ask" });
+    for (const check of ["check", "wide-removal", "sandbox"] as const) {
       const decision = t.sessions.get(worker)!.requestApproval("Read", {}, check, undefined, new AbortController().signal,
-        undefined, check === "classifier" ? null : check, check === "classifier" ? "classifier" : false);
+        undefined, check, false);
       const [{ id: approvalId }] = t.backend.pendingApprovals();
       const allow = () => invoke("answer_approval", { threadId: worker, approvalId, allow: true, userRequested: true });
       expect(t.backend.allowBlocked(self, approvalId)).toBeNull();
@@ -1121,14 +1077,13 @@ for (const path of ["server", "direct"] as const) {
       expect((await allow()).isError).toBeFalsy();
       expect(await decision).toMatchObject({ allow: true });
     }
+    // A bypass watcher can't allow a check from a thread that isn't in bypass itself.
     t.store.updateThread(worker, { permissionMode: "auto" });
-    const linked = t.sessions.get(worker)!.requestApproval("mcp__linked_mcp__call_tool", {}, "outside", undefined,
-      controller.signal, undefined, null, "classifier");
-    const [outside] = t.backend.pendingApprovals();
-    expect(t.backend.allowBlocked(self, outside.id)).toMatch(/classifier/);
-    expect((await invoke("answer_approval", { threadId: worker, approvalId: outside.id, allow: true, userRequested: true })).isError).toBe(true);
-    t.backend.resolveApproval(outside.id, false);
-    expect(await linked).toMatchObject({ allow: false });
+    const outside = t.sessions.get(worker)!.requestApproval("Read", {}, "outside", undefined, controller.signal, undefined, "check", false);
+    const [{ id: outsideId }] = t.backend.pendingApprovals();
+    expect((await invoke("answer_approval", { threadId: worker, approvalId: outsideId, allow: true, userRequested: true })).isError).toBe(true);
+    t.backend.resolveApproval(outsideId, false);
+    expect(await outside).toMatchObject({ allow: false });
     t.store.updateThread(worker, { permissionMode: "bypassPermissions" });
     // Even a bypass peer cannot override protected requests under Approve.
     await t.backend.updateSettings({ bypassAsks: "approve" });
@@ -1235,9 +1190,8 @@ for (const path of ["server", "direct"] as const) {
 
     async function invoke(name: NimisToolName, args: Record<string, unknown> = {}, denial?: RegExp) {
       const tool = tools.server().tools.find(tool => tool.name === name);
-      // Even disabled Beads tools can arrive from a cached session.
-      if (!tool && !beads.includes(name)) throw new Error(`Missing ${name} for ${role}`);
-      const result = path === "direct" || !tool
+      if (!tool) throw new Error(`Missing ${name} for ${role}`);
+      const result = path === "direct"
         ? await tools.call(name, args)
         : await tool.run(z.object(tool.shape).parse(args));
       const part = result.content[0];
@@ -1300,7 +1254,7 @@ for (const path of ["server", "direct"] as const) {
     await invoke("get_usage");
     // Settings: shown to either role, changed only on the user's request, never the usage stop or relaunch policy.
     const shown = JSON.parse(await invoke("change_settings"));
-    expect(shown).toMatchObject({ wakeAlarms: backend.getSettings().wakeAlarms, attentionMode: "normal" });
+    expect(shown).toMatchObject({ wakeAlarms: backend.getSettings().wakeAlarms });
     await invoke("change_settings", { wakeAlarms: !shown.wakeAlarms }, /userRequested/);
     expect(backend.getSettings().wakeAlarms).toBe(shown.wakeAlarms);
     // The server path parses like a provider that strips unknown keys; both providers reject them first (runner tests).
@@ -1308,11 +1262,15 @@ for (const path of ["server", "direct"] as const) {
       await invoke("change_settings", { usageStopPercent: 50, userRequested: true }, /usageStopPercent/);
       await invoke("change_settings", { workerModels: { ...DEFAULT_WORKER_MODELS, enabled: true }, userRequested: true }, /workerModels/);
       await invoke("change_settings", { relaunchPolicy: "assistant", userRequested: true }, /relaunchPolicy/);
+      // Sessions from before an update can still know the settings of the modes Nimis had.
+      await invoke("change_settings", { attentionMode: "focus", userRequested: true }, /attentionMode/);
+      await invoke("change_settings", { sleepMode: true, userRequested: true }, /sleepMode/);
+      await invoke("change_settings", { beads: "write", userRequested: true }, /beads/);
     }
-    expect(JSON.parse(await invoke("change_settings", { wakeAlarms: !shown.wakeAlarms, attentionMode: "focus", userRequested: true })))
-      .toMatchObject({ wakeAlarms: !shown.wakeAlarms, attentionMode: "focus" });
-    expect(JSON.parse(await invoke("change_settings", { threadId, autoSettle: false, projectId: project, beads: "read", userRequested: true })))
-      .toMatchObject({ beads: "read", thread: { threadId, autoSettle: false } });
+    expect(JSON.parse(await invoke("change_settings", { wakeAlarms: !shown.wakeAlarms, userRequested: true })))
+      .toMatchObject({ wakeAlarms: !shown.wakeAlarms });
+    expect(JSON.parse(await invoke("change_settings", { threadId, autoSettle: false, userRequested: true })))
+      .toMatchObject({ thread: { threadId, autoSettle: false } });
     // How threads ask is the user's to choose, as a default or for one thread.
     await invoke("change_settings", { agentQuestions: "ask" }, /userRequested/);
     expect(JSON.parse(await invoke("change_settings", { agentQuestions: "dashboard", threadId, questions: "decide", userRequested: true })))
@@ -1325,7 +1283,7 @@ for (const path of ["server", "direct"] as const) {
       .toMatchObject({ hideThreadsByDefault: true, thread: { threadId, hideFromComputers: true } });
     await invoke("change_settings", { hideThreadsByDefault: false, userRequested: true });
     expect(JSON.parse(await invoke("change_settings", { threadId, hideFromComputers: false, userRequested: true })).thread).toMatchObject({ hideFromComputers: false });
-    await invoke("change_settings", { wakeAlarms: shown.wakeAlarms, attentionMode: "normal", threadId, autoSettle: true, projectId: project, beads: "off", userRequested: true });
+    await invoke("change_settings", { wakeAlarms: shown.wakeAlarms, threadId, autoSettle: true, userRequested: true });
     // Themes: read by either role, changed only on the user's request, and never with anything but colors.
     const palette = { background: "#101418", text: "#e8eef4", accent: "#4cc2ff" };
     expect(JSON.parse(await invoke("get_themes"))).toMatchObject({ showing: "system", themes: [] });
@@ -1444,10 +1402,6 @@ for (const path of ["server", "direct"] as const) {
     expect(JSON.parse(await invoke("wake_user", { requestId: "enabled", message: "test" })).alarm).toBe("started");
     expect(t.wake).toHaveBeenCalledTimes(1);
     await invoke("relaunch_nimis", {}, /desktop app/);
-    await invoke("list_beads", { view: "ready" }, /disabled/);
-    await invoke("show_bead", { id: "test-1" }, /disabled/);
-    await invoke("link_bead", { id: null }, /disabled/);
-    await invoke("change_bead", { change: { action: "create", title: "test" } }, /disabled/);
 
     for (const [name, args] of [
       ["read_code", { path: "README.md" }], ["search_code", { query: "hi" }], ["git_log", {}],
@@ -1622,7 +1576,8 @@ for (const path of ["server", "direct"] as const) {
     expect(JSON.parse(await invoke("edit_checklist", { update: [{ id: added[0].id, text: "Start docs now" }] })))
       .toEqual({ added: [], updated: [{ ...added[0], text: "Start docs now" }], removed: [], total: 1 });
     expect(listed(await invoke("list_checklist"))).toEqual(["Start docs now"]);
-    for (const name of ["grant_work_mode", "end_work_mode", "track_work", "list_work", "close_work"]) {
+    for (const name of ["grant_work_mode", "end_work_mode", "track_work", "list_work", "close_work",
+      "list_beads", "show_bead", "link_bead", "change_bead"]) {
       expect(t.session(self).server().tools.map(tool => tool.name)).not.toContain(name);
       const result = await t.session(self).call(name as NimisToolName, { id: "w1", words: "ship docs", mode: "ship" });
       expect(result.isError).toBe(true);
@@ -1648,12 +1603,14 @@ for (const path of ["server", "direct"] as const) {
     await backend.updateSettings({ ntfyTopic: "https://example.invalid/parity" });
     expect(await invoke("notify_user", { message: "test" })).toBe("Sent.");
     expect(t.fetch).toHaveBeenCalled();
-    const beforeFocus = t.fetch.mock.calls.length;
-    await backend.updateSettings({ attentionMode: "focus", alertPreview: false });
+    const beforeQuiet = t.fetch.mock.calls.length;
+    const clock = (hours: number) => new Date(Date.now() + hours * 3_600_000).toTimeString().slice(0, 5);
+    const night = { enabled: true, start: clock(-1), end: clock(1) };
+    await backend.updateSettings({ phoneQuietHours: night, alertPreview: false });
     expect(await invoke("notify_user", { message: "held", routine: true })).toMatch(/Queued/);
-    expect(t.fetch.mock.calls.length).toBe(beforeFocus);
-    await backend.updateSettings({ attentionMode: "normal" });
-    expect(t.fetch.mock.calls.length).toBe(beforeFocus + 1);
+    expect(t.fetch.mock.calls.length).toBe(beforeQuiet);
+    await backend.updateSettings({ phoneQuietHours: { ...night, enabled: false } });
+    expect(t.fetch.mock.calls.length).toBe(beforeQuiet + 1);
     expect(JSON.stringify(t.fetch.mock.calls.at(-1))).not.toContain("held");
     await backend.updateSettings({ alertPreview: true });
     if (role === "ordinary") backend.watchThread(other, self, ["needs-input"]);
@@ -1809,33 +1766,6 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.pendingApprovals()).toEqual([]);
     expect(t.thread(threadId)?.snoozedUntil).toBeNull();
     expect(JSON.parse(await invoke("unsnooze_thread", target)).changed).toBe(false);
-
-    // Sleep mode widens what Auto threads may do, so the user's request isn't enough: they confirm turning it on.
-    await invoke("change_settings", { sleepMode: true }, /userRequested/);
-    await decide(invoke("change_settings", { sleepMode: true, userRequested: true }, /not approved/), false);
-    expect(JSON.parse(await decide(invoke("change_settings", { sleepMode: true, userRequested: true }), true))).toMatchObject({ sleepMode: true });
-    // Asleep, an assistant and an ordinary thread get the same answers.
-    const mode = t.thread(self)!.permissionMode;
-    t.store.updateThread(self, { permissionMode: "auto" });
-    const asks = (toolName: string, safety: "check" | null, signal: AbortSignal) =>
-      t.sessions.get(self)!.requestApproval(toolName, {}, toolName, undefined, signal, undefined, safety);
-    expect(await asks("Bash", null, new AbortController().signal)).toMatchObject({ allow: true });
-    expect(await asks("mcp__nimis__wake_user", null, new AbortController().signal)).toMatchObject({ allow: true });
-    const kept = new AbortController();
-    const risky = asks("Bash", "check", kept.signal);
-    expect(backend.pendingApprovals()).toMatchObject([{ threadId: self, toolName: "Bash" }]);
-    kept.abort();
-    expect(await risky).toMatchObject({ allow: false });
-    // Its checks follow the setting for bypass.
-    await backend.updateSettings({ bypassAsks: "approve" });
-    expect(await asks("Bash", "check", new AbortController().signal)).toMatchObject({ allow: true });
-    await backend.updateSettings({ bypassAsks: "ask" });
-    await invoke("change_settings", { sleepNotifications: true }, /userRequested/);
-    for (const sleepNotifications of [true, false]) {
-      expect(JSON.parse(await invoke("change_settings", { sleepNotifications, userRequested: true }))).toMatchObject({ sleepMode: true, sleepNotifications });
-    }
-    t.store.updateThread(self, { permissionMode: mode });
-    expect(JSON.parse(await invoke("change_settings", { sleepMode: false, userRequested: true }))).toMatchObject({ sleepMode: false });
 
     await decide(invoke("quiet_updates", { minutes: 1 }, /approve/), false);
     expect(backend.getSettings().assistantUpdatesQuietUntil).toBeNull();
@@ -2893,7 +2823,6 @@ for (const path of ["server", "direct"] as const) {
     for (const invalidate of [
       () => backend.updateSettings({ worktreesDir: join(project.path, "other-root") }),
       () => store.updateProject(project.id, { setupScript: "second" }),
-      () => store.updateProject(project.id, { beads: "write" }),
       () => backend.updateTemplate(worker.id, { ...worker, text: "Changed" }),
       () => backend.setAssistantBrowserProfile(t.home, assistant, 0, "off"),
       () => backend.setEffort(assistant, "high"),

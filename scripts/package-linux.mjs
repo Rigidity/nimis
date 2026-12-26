@@ -45,7 +45,7 @@ rmSync(out, { recursive: true, force: true });
 const [folder] = await packager({
   dir: process.cwd(), out, asar: false, name: "Nimis", executableName: "nimis", platform: "linux", arch: "x64",
   electronVersion: electronVersion(),
-  // The checksums npm installed, pinned by the lockfile, rather than the ones published beside the download.
+  // The checksums pnpm installed, pinned by the lockfile, rather than the ones published beside the download.
   download: { checksums: JSON.parse(readFileSync("node_modules/electron/checksums.json", "utf8")) },
   ignore,
 });

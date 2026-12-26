@@ -27,8 +27,7 @@ describe("PR conflicts", () => {
     t.backend.shutdown();
   });
 
-  it.each([[true, false], [false, false], [true, true], [false, true]])(
-    "rechecks the owner's PR conflict on a receiving Mac (unread %s, owner switches modes %s)", async (unread, switchMode) => {
+  it.each([true, false])("doesn't alert a linked Mac for a PR conflict that was over before it looked (unread %s)", async unread => {
     const owner = await ghProject();
     const receiver = await makeProject();
     for (const t of [owner, receiver]) t.store.setSetting("remoteAccess", { enabled: true });
@@ -39,61 +38,43 @@ describe("PR conflicts", () => {
     await b.ui({ op: "pair", invite: invite! });
     await a.ui({ op: "approve", fingerprint: a.state().pending!.fingerprint });
     await owner.backend.updateSettings({ resolveConflicts: false });
-    await receiver.backend.updateSettings({ attentionMode: "focus" });
     const id = await owner.start("openpr");
     const { number } = owner.pr(id);
     await owner.backend.refreshLinks(id);
     if (!unread) owner.backend.markThreadSeen(id);
-    if (switchMode) {
-      await b.poll();
-      await owner.backend.updateSettings({ attentionMode: "focus" });
-    }
     owner.github.setStatus("acme/app", number, { conflicts: true });
     await owner.backend.refreshLinks(id);
-    await b.poll();
-    expect(b.state().directory?.threads.find(t => t.id === id)?.attentionAt).toBeTruthy();
-    expect(receiver.events.some(e => e.type === "paired-attention")).toBe(false);
+    expect(owner.thread(id)!.attentionAt).toBeTruthy();
     owner.github.setStatus("acme/app", number, { conflicts: false });
     await owner.backend.refreshLinks(id);
-    if (switchMode) await owner.backend.updateSettings({ attentionMode: "normal" });
-    await receiver.backend.updateSettings({ attentionMode: "normal" });
     await b.poll();
     expect(receiver.events.filter(e => e.type === "paired-attention")).toHaveLength(unread ? 1 : 0);
     await Promise.all([owner.backend.shutdown(), receiver.backend.shutdown()]);
   });
 
   it.each([true, false])("retains an unread result through a PR conflict (resolved %s)", async resolved => {
-    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
-    const t = await ghProject({ fetch });
-    await t.backend.updateSettings({ attentionMode: "focus", ntfyTopic: "test", resolveConflicts: false });
+    const t = await ghProject();
+    await t.backend.updateSettings({ resolveConflicts: false });
     const id = await t.start("openpr");
     const { number } = t.pr(id);
     await t.backend.refreshLinks(id);
     const result = t.thread(id)!.attentionAt;
     expect(result).not.toBeNull();
-    await t.backend.notifyUser(id, { message: "ready" }, true);
     for (const conflicts of resolved ? [true, false] : [true]) {
       t.github.setStatus("acme/app", number, { conflicts });
       await t.backend.refreshLinks(id);
       expect(t.thread(id)!.attentionAt).toBe(result);
     }
-    await t.backend.updateSettings({ attentionMode: "normal" });
-    const alerts = t.events.filter(e => e.type === "thread-attention");
-    expect(alerts).toHaveLength(1);
-    expect(alerts[0].recap).toContain("ready for review");
-    expect(alerts[0].recap?.includes("PR conflict")).toBe(!resolved);
-    expect(t.backend.attention.paired(t.thread(id)!, String(result), t.backend.getSettings())).toBe("recap");
-    expect(fetch).toHaveBeenCalledOnce();
+    expect(t.backend.attention.paired(t.thread(id)!, String(result), t.backend.getSettings())).toBe(true);
     await t.backend.shutdown();
   });
 
-  it.each([true, false])("rechecks held PR conflicts before catch-up and reconnect (resolved before exit %s)", async before => {
+  it("offers linked Macs a PR conflict only while it lasts, and again when it's back", async () => {
     const t = await ghProject();
     const id = await t.start("openpr");
     const { number } = t.pr(id);
     await t.backend.refreshLinks(id);
     t.backend.markThreadSeen(id);
-    await t.backend.updateSettings({ attentionMode: "focus" });
     const change = async (conflicts: boolean) => {
       t.github.setStatus("acme/app", number, { conflicts });
       await t.backend.refreshLinks(id);
@@ -101,15 +82,11 @@ describe("PR conflicts", () => {
     const paired = () => t.backend.attention.paired(t.thread(id)!, String(t.thread(id)!.attentionAt), t.backend.getSettings());
     await change(true);
     expect(t.thread(id)!.attentionAt).not.toBeNull();
-    if (before) await change(false);
-    await t.backend.updateSettings({ attentionMode: "normal" });
-    expect(t.events.filter(e => e.type === "thread-attention" && e.reason === "pr-conflict")).toHaveLength(before ? 0 : 1);
-    if (!before) {
-      expect(paired()).toBe("recap");
-      await change(false);
-    }
+    expect(t.events.filter(e => e.type === "thread-attention" && e.reason === "pr-conflict")).toHaveLength(1);
+    expect(paired()).toBe(true);
+    await change(false);
     expect(paired()).toBe(false);
-    // A recurrence before opening the thread is a new alert in Normal.
+    // A recurrence before opening the thread is a new alert.
     const previous = t.thread(id)!.attentionAt;
     await change(true);
     expect(t.thread(id)!.attentionAt).not.toBe(previous);
@@ -1019,8 +996,279 @@ describe("PR conflicts", () => {
       t.conflict(t.ref);
       await t.refresh();
       expect(t.link(t.id, t.ref)?.conflictResolution).toMatchObject({ paused: true, attempts: 0 });
+      if (how === "deleting") {
+        // Not a stop, so more work doesn't lift it.
+        await say(t, t.id, "Fix the tests");
+        await t.refresh();
+        expect(t.link(t.id, t.ref)?.conflictResolution).toEqual({ paused: true, attempts: 0, blocked: false });
+      }
       await t.backend.setConflictResolution(t.id, t.link(t.id, t.ref)!.id, true);
       expect(t.attempts(t.ref)).toBe(1);
+      await t.backend.shutdown();
+    });
+
+    it.each([false, true])("resumes on a PR a stopped thread only follows with work for the thread implementing it (refused first=%s)", async refused => {
+      const t = await setUp(false);
+      const follower = await t.start("coordinate", "local");
+      const state = () => t.link(t.id, t.ref)?.conflictResolution;
+      t.backend.watchThread(follower, t.id, ["finished"]);
+      await t.backend.interruptThread(follower);
+      await later();
+      await say(t, follower, "Carry on");
+      expect(state()).toMatchObject({ paused: true, stopped: true });
+      if (refused) await say(t, t.id, "Fix the docs, but please don't push");
+      await say(t, t.id, "Run the linter");
+      expect(state()).toEqual(refused ? { paused: true, attempts: 0, blocked: false } : undefined);
+      await t.backend.shutdown();
+    });
+
+    it("keeps one PR paused that the user names to the stopped thread that started its thread", async () => {
+      const t = await setUp(true, { watch: false });
+      await t.backend.interruptThread(t.parent!);
+      await say(t, t.parent!, `Pause conflict resolution on ${t.ref}`);
+      await say(t, t.parent!, "Fix the docs");
+      expect(t.link(t.id, t.ref)?.conflictResolution).toEqual({ paused: true, attempts: 0, blocked: false });
+      await t.backend.shutdown();
+    });
+
+    it("only holds back a thread told not to push if it's stopped", async () => {
+      const t = await setUp(false);
+      await say(t, t.id, "Fix the docs, but please don't push");
+      expect(t.link(t.id, t.ref)?.conflictResolution?.paused).not.toBe(true);
+      await t.backend.shutdown();
+    });
+
+    /** Sends what the user typed and waits for its turn. */
+    const say = async (t: Pick<Awaited<ReturnType<typeof setUp>>, "backend" | "results" | "statusOf">, id: string, text: string) => {
+      const turns = t.results(id).length;
+      t.backend.sendUserMessage(id, text);
+      await waitFor(() => t.results(id).length > turns && t.statusOf(id) === "idle", "the turn on " + text);
+    };
+
+    /** Until the clock has moved on, so that what comes next is later. */
+    const later = () => new Promise(resolve => setTimeout(resolve, 5));
+
+    it.each([false, true])("waits after a Stop for the user's next work, not for anything else sent (restart=%s)", async restart => {
+      const before = await setUp(true);
+      const { id, ref } = before;
+      await before.backend.interruptThread(id);
+      before.conflict(ref);
+      await before.refresh();
+      expect(before.link(id, ref)?.conflictResolution).toEqual({ paused: true, stopped: true, attempts: 0, blocked: false });
+      if (restart) await before.backend.shutdown();
+      const t = restart ? await makeBackend(before.dir, { github: before.github }) : before;
+      if (restart) await t.backend.resumeInterrupted();
+      const state = () => t.thread(id)!.links.find(l => l.ref === ref)!.conflictResolution;
+      for (const text of ["hold", "stop, please"]) await say(t, id, text);
+      const others = [
+        () => t.backend.sendMessage(id, "Fix the tests", before.parent),
+        // Which mustn't make it last past the user's next message either.
+        () => t.backend.sendMessage(id, "Fix the docs, but don't push", before.parent),
+        // Neither a thread nor the user sent these: a schedule, say.
+        () => t.backend.sendMessage(id, "Run the nightly checks"),
+        () => t.backend["sendAnswers"](id, "answer", "Fix the tests", []),
+        () => t.backend["deliverMessage"](id, "CI passed", { note: true, unsnooze: false }),
+        () => t.backend["deliverMessage"](id, "A thread finished", { watch: [], unsnooze: false }),
+      ];
+      for (const send of others) {
+        const turns = t.results(id).length;
+        send();
+        await waitFor(() => t.results(id).length > turns && t.statusOf(id) === "idle", "the turn");
+        await t.backend.refreshLinks(id);
+        expect(state()).toMatchObject({ paused: true, stopped: true, attempts: 0 });
+      }
+      await say(t, id, "Now fix the tests");
+      expect(state()?.stopped).toBeUndefined();
+      await t.backend.refreshLinks(id);
+      expect(state()).toMatchObject({ paused: false, attempts: 1 });
+      await t.backend.shutdown();
+    });
+
+    it.each(["by hand", "for one PR", "by a standing instruction", "by one in other words after a Stop", "by hand after a Stop", "before reasons were kept"])("stays paused %s through a Stop and more work", async how => {
+      const t = await setUp(false);
+      if (how === "for one PR") await t.backend.interruptThread(t.id);
+      const linkId = t.link(t.id, t.ref)!.id;
+      if (how === "by hand after a Stop") await t.backend.interruptThread(t.id);
+      if (how.startsWith("by hand")) await t.backend.setConflictResolution(t.id, linkId, false);
+      if (how === "for one PR") await say(t, t.id, `Pause conflict resolution on ${t.ref}`);
+      if (how === "by a standing instruction") await say(t, t.id, "Don't push");
+      if (how === "by one in other words after a Stop") {
+        await t.backend.interruptThread(t.id);
+        await say(t, t.id, "Fix the docs, but please don't push");
+        await say(t, t.id, "Run the linter");
+      }
+      if (how === "before reasons were kept") t.store["db"].prepare("INSERT INTO conflict_resolution(pr, paused) VALUES (pr_key(?), 1)").run(t.ref);
+      await t.backend.interruptThread(t.id);
+      await say(t, t.id, "Now fix the tests");
+      t.conflict(t.ref);
+      await t.refresh();
+      expect(t.link(t.id, t.ref)?.conflictResolution).toEqual({ paused: true, attempts: 0, blocked: false });
+      await t.backend.setConflictResolution(t.id, linkId, true);
+      expect(t.attempts(t.ref)).toBe(1);
+      await t.backend.shutdown();
+    });
+
+    it("resumes on threads a stopped one started with the user's message to either, but not on one stopped by itself", async () => {
+      const t = await setUp(true);
+      const state = () => t.link(t.id, t.ref)?.conflictResolution;
+      const stopped = { paused: true, stopped: true, attempts: 0 };
+      await t.backend.interruptThread(t.parent!);
+      t.conflict(t.ref);
+      await say(t, t.parent!, "hold");
+      await t.refresh();
+      expect(state()).toMatchObject(stopped);
+      await say(t, t.id, "Now fix the tests");
+      expect(state()?.paused).not.toBe(true);
+
+      await t.backend.interruptThread(t.id);
+      await t.backend.interruptThread(t.parent!);
+      await later();
+      await say(t, t.parent!, "Carry on");
+      await t.refresh();
+      expect(state()).toMatchObject(stopped);
+      await say(t, t.id, "Now fix the build");
+      expect(state()?.paused).not.toBe(true);
+
+      await t.backend.interruptThread(t.parent!);
+      expect(state()).toMatchObject(stopped);
+      await later();
+      const seen = t.events.length;
+      t.backend.sendUserMessage(t.parent!, "Carry on");
+      expect(state()?.paused).not.toBe(true);
+      expect(t.events.slice(seen).some(e => e.type === "thread-updated" && e.thread.id === t.id && e.thread.links[0].conflictResolution?.paused !== true)).toBe(true);
+      await waitFor(() => t.statusOf(t.parent!) === "idle", "the coordinator");
+      await t.refresh();
+      expect(t.attempts(t.ref)).toBe(1);
+      await t.backend.shutdown();
+    });
+
+    it("stays paused on threads a stopped one started once the user rules pushing out there", async () => {
+      const t = await setUp(true);
+      await t.backend.interruptThread(t.parent!);
+      await say(t, t.parent!, "Fix the docs, but please don't push");
+      await later();
+      await say(t, t.parent!, "Carry on");
+      const kept = { paused: true, attempts: 0, blocked: false };
+      expect(t.link(t.id, t.ref)?.conflictResolution).toEqual(kept);
+      // And on PRs they take on later.
+      await t.backend.addLink(t.id, "https://github.com/acme/app/pull/99", "implementing");
+      expect(t.link(t.id, "acme/app#99")?.conflictResolution).toEqual(kept);
+      await t.backend.shutdown();
+    });
+
+    it.each(["later", "before its coordinator's next message"])("still waits for a message to a thread cut off %s, after lifting a stop", async when => {
+      const t = await setUp(true);
+      const cutOff = () => t.backend["cutOff"](t.id, "Cut off");
+      if (when === "later") {
+        await t.backend.interruptThread(t.id);
+        await later();
+        await say(t, t.id, "Now fix the tests");
+        cutOff();
+      } else {
+        await t.backend.interruptThread(t.parent!);
+        cutOff();
+        await later();
+        await say(t, t.parent!, "Carry on");
+      }
+      expect(t.link(t.id, t.ref)?.conflictResolution?.paused).not.toBe(true);
+      t.conflict(t.ref);
+      await t.refresh();
+      expect(t.attempts(t.ref)).toBe(0);
+      await say(t, t.id, "Now fix the build");
+      await t.refresh();
+      expect(t.attempts(t.ref)).toBe(1);
+      await t.backend.shutdown();
+    });
+
+    it("waits on a stopped thread that's open again after another resumed its PR", async () => {
+      const t = await setUp(false);
+      const other = await t.start("hello", "local");
+      await t.backend.addLink(other, t.ref, "implementing");
+      await t.backend.interruptThread(t.id);
+      await later();
+      await say(t, other, "Fix the tests");
+      expect(t.link(t.id, t.ref)?.conflictResolution?.paused).toBe(true);
+      await t.backend.settleThread(t.id);
+      await say(t, other, "Fix the build");
+      expect(t.link(t.id, t.ref)?.conflictResolution?.paused).not.toBe(true);
+      await t.backend.settleThread(other);
+      t.backend.unsettleThread(t.id);
+      t.conflict(t.ref);
+      await t.refresh();
+      expect(t.link(t.id, t.ref)?.conflictResolution).toMatchObject({ paused: true, stopped: true, attempts: 0 });
+      await t.backend.shutdown();
+    });
+
+    it("waits through queued messages that aren't the user's new work", async () => {
+      const t = await setUp(true);
+      const state = () => t.link(t.id, t.ref)?.conflictResolution;
+      const busy = async (queue: () => void) => {
+        t.backend.sendMessage(t.id, "slow", t.parent);
+        await waitFor(() => t.statusOf(t.id) === "running", "the slow turn");
+        queue();
+        const items = t.store.listQueue(t.id);
+        await t.backend.sendQueuedMessage(items[0].id, "now");
+        await waitFor(() => !t.store.listQueue(t.id).length && t.statusOf(t.id) === "idle", "the queue");
+        return items.length;
+      };
+      await t.backend.interruptThread(t.id);
+      await later();
+      expect(await busy(() => {
+        t.backend.sendMessage(t.id, "Fix the tests", t.parent);
+        t.backend.sendMessage(t.id, "Run the nightly checks");
+        t.backend["deliverMessage"](t.id, "CI passed", { note: true, unsnooze: false });
+        t.backend.sendUserMessage(t.id, "ok, hold on a sec");
+      })).toBe(4);
+      expect(state()).toMatchObject({ paused: true, stopped: true });
+      await busy(() => t.backend.sendUserMessage(t.id, "Fix the tests"));
+      expect(state()?.paused).not.toBe(true);
+      await t.backend.shutdown();
+    });
+
+    it.each(["an agent's stop", "a linked desktop's stop", "being started on hold", "being started with a refusal"])("resumes with the user's work after %s, unless that ruled it out", async how => {
+      const t = await setUp(true);
+      let id = t.id;
+      if (how === "an agent's stop") {
+        // The coordinator stops itself, and with it the PR it follows on the thread it started.
+        t.backend.watchThread(t.parent!, id, ["pr"]);
+        await t.backend.interruptThread(t.parent!, { fromThread: t.parent });
+      } else if (how === "a linked desktop's stop") await t.backend.stopDesktopWorker(id);
+      else {
+        id = await t.start(how === "being started on hold" ? "hold" : "do not push", "local");
+        await t.backend.addLink(id, t.ref, "implementing");
+      }
+      const state = () => t.link(id, t.ref)?.conflictResolution;
+      const stays = how === "being started with a refusal";
+      expect(state()).toEqual({ paused: true, ...(!stays && { stopped: true }), attempts: 0, blocked: false });
+      await later();
+      await say(t, id, "Fix the tests");
+      expect(!!state()?.paused).toBe(stays);
+      await t.backend.shutdown();
+    });
+
+    it("goes by when queued messages were sent, not when their turns start", async () => {
+      const t = await setUp(false);
+      const state = () => t.link(t.id, t.ref)?.conflictResolution;
+      const drained = () => waitFor(() => !t.backend.getQueue(t.id).items.length && t.statusOf(t.id) === "idle", "the queue");
+      t.backend.sendUserMessage(t.id, "slow");
+      await waitFor(() => t.statusOf(t.id) === "running", "the slow turn");
+      t.backend.sendUserMessage(t.id, "Then fix the tests");
+      await later();
+      await t.backend.interruptThread(t.id);
+      await drained();
+      expect(state()).toMatchObject({ paused: true, stopped: true });
+      const release = holdNextTurn(t.runners.at(-1)!);
+      t.backend.sendUserMessage(t.id, "Fix the tests");
+      expect(state()?.paused).not.toBe(true);
+      await later();
+      for (const text of ["stop", "Fix the build instead"]) {
+        t.backend.sendUserMessage(t.id, text);
+        await later();
+      }
+      expect(state()?.paused).toBe(true);
+      release();
+      await drained();
+      expect(state()?.paused).not.toBe(true);
       await t.backend.shutdown();
     });
 

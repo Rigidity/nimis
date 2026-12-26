@@ -221,12 +221,6 @@ export class SlotQueue {
     this.pump();
   }
 
-  /** Reading the queue for display mustn't ask the scheduler to check memory. */
-  waitingThreads(): string[] {
-    // A thread keeping its place between requests can be doing other work.
-    return this.ordered().filter(w => w.answer).map(w => w.threadId);
-  }
-
   /** Who holds slots and who waits, in the order they'll be granted, with why each waits. */
   state(): SlotState {
     const limit = this.limit();

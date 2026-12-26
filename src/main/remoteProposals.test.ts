@@ -260,8 +260,8 @@ it("sends the waiting notice whatever the routine updates choice, without detail
   await waitFor(() => t.fetch.mock.calls.length === 3, "hidden notice");
   expect(notices()[2]).toContain(hiddenPreview);
   expect(notices()[2]).not.toContain("proposal");
-  // The assistant's own proposals are announced, even with its routine updates silent, in Focus.
-  await t.backend.updateSettings({ alertPreview: true, attentionMode: "focus", routineUpdates: { [t.home]: "silent" } });
+  // The assistant's own proposals are announced, even with its routine updates silent.
+  await t.backend.updateSettings({ alertPreview: true, routineUpdates: { [t.home]: "silent" } });
   await settle(t.propose("propose_assistant_settings", { primaryId: t.assistant, change: { action: "add", text: "Draft" } }, t.assistant));
   await waitFor(() => t.fetch.mock.calls.length === 4, "assistant notice");
 });

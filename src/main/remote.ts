@@ -89,24 +89,14 @@ export type CallTable = Record<string, (...args: unknown[]) => unknown>;
  * Which calls a paired device may make. Every call is listed, so a new one is a type error until it's
  * decided. Paired devices can manage remote access, relaunch Nimis, review, edit, apply or cancel
  * assistant settings and worker role proposals ("proposal": scoped to the proposal's thread), and manage
- * an assistant's integrations (its browser profile and managed MCP accounts: "home" checks both
- * the home and the primary thread). Reply memory inspection and placement of the native browser view
- * stay on the originating Mac.
+ * an assistant's browser profile ("home" checks both the home and the primary thread). Reply memory
+ * inspection and placement of the native browser view stay on the originating Mac.
  */
 export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" | "image" | "reorder" | "proposal" } = {
   listProjects: true,
   addProject: true,
-  projectBeads: "id",
-  projectBead: "id",
-  editBead: "id",
   projectIssues: "id",
   projectIssue: "id",
-  beadSetup: "id",
-  initializeBeads: "id",
-  beadSyncStatus: "id",
-  syncBeads: "id",
-  listBeads: "id",
-  linkBead: "id",
   updateProject: "id",
   removeProject: "id",
   toggleProjectCollapsed: "id",
@@ -134,10 +124,6 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   changeAssistantMemory: true,
   getAssistantBrowserProfile: "home",
   setAssistantBrowserProfile: "home",
-  connectAssistantCalendar: "home",
-  cancelAssistantCalendarConnection: "id",
-  disconnectAssistantCalendar: "home",
-  getAssistantIntegrationAccess: "home",
   getAssistantPreferences: true,
   changeAssistantPreference: true,
   assistantFolder: true,
@@ -198,7 +184,6 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   dashboardLive: true,
   latestReply: "id",
   markThreadSeen: "id",
-  dismissAlert: "id",
   pendingApprovals: true,
   resolveApproval: true,
   answerQuestion: true,
@@ -254,6 +239,8 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   createTemplate: true,
   updateTemplate: true,
   deleteTemplate: true,
+  removedFeatures: true,
+  dismissRemovedFeatures: true,
   relaunchInfo: true,
   buildForRelaunch: true,
   relaunch: true,
@@ -602,9 +589,6 @@ export class RemoteAccess {
   broadcast(event: BackendEvent): void {
     // open-thread is a notification clicked on the Mac, which opens the thread there.
     if (event.type === "open-thread" || event.type === "paired-attention" || (event.type === "paired-clear" && event.threadId.startsWith("paired/")) || this.streams.size === 0) return;
-    if (event.type === "thread-attention" && event.members) {
-      event = { ...event, members: event.members.filter(m => !m.threadId.startsWith("paired/")) };
-    }
     if (localEvent(event, this.options.store)) return;
     if (event.type === "thread-partial") {
       for (const [res, { texts }] of this.streams) this.writeTo(res, eventData(packPartial(texts, event)));
@@ -820,9 +804,8 @@ export class RemoteAccess {
       // see the thread titles an offline one last shared (`known`).
       if (call[1] === "desktop") return serveCall(req, res, async (action) => {
         const { op } = action as { op: string };
-        if (!["state", "human", "view", "stats", "cancel"].includes(op)) throw new Error("Use the desktop app for linked device settings.");
+        if (!["state", "human", "view", "cancel"].includes(op)) throw new Error("Use the desktop app for linked device settings.");
         const result = await fn(action) as import("@shared/desktop").DesktopResponse;
-        if (op === "stats" && !this.authenticate(req)) throw new Error("Device no longer paired.");
         if (result.state) {
           const clean = (s: import("@shared/desktop").DesktopState) => {
             const { localName, lastUsed, checkRemovals, sharing, directory, directoryKey, known, peers, pending, joining, inviteId, inviteExpires, ...safe } = s;
@@ -840,7 +823,6 @@ export class RemoteAccess {
         const first = args[0];
         const hidden = (id: unknown) => typeof id === "string" && (store.isLocalOnly(id) || store.isPrivateHome(id));
         const scope = REMOTE_CALLS[name as ApiCall];
-        if (name === "dismissAlert" && (typeof first !== "string" || first.startsWith("paired/"))) throw new Error("Unavailable.");
         if ((scope === "id" && hidden(first)) ||
             (scope === "home" && (hidden(first) || hidden(args[1]))) ||
             (scope === "image" && hidden(args[1])) ||
@@ -1144,7 +1126,7 @@ export function serveStatic(root: string): (req: IncomingMessage, res: ServerRes
   };
 }
 
-/** Serves the UI from a running dev server (electron-vite's), for nimis started with `npm run dev`. */
+/** Serves the UI from a running dev server (electron-vite's), for nimis started with `pnpm run dev`. */
 export function proxyTo(origin: string): (req: IncomingMessage, res: ServerResponse) => void {
   return (req, res) => {
     void fetch(new URL(req.url ?? "/", origin)).then(

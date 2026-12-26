@@ -32,7 +32,7 @@ Claude Code or Codex may still ask before a tool runs, whatever Nimis allows.
 These rules hold in every mode:
 
 - **A thread can't hand out more than it has.** Threads it starts and schedules it makes run at its own permission mode or lower.
-- **Your request is the decision.** When you ask an agent for something Nimis otherwise leaves to you, it passes `userRequested` and Nimis doesn't ask again. Nimis takes the agent's word that you asked. Turning on [sleep mode](github.md#sleep-mode) outside Bypass is an exception: you approve that too. The tables below say where that applies.
+- **Your request is the decision.** When you ask an agent for something Nimis otherwise leaves to you, it passes `userRequested` and Nimis doesn't ask again. Nimis takes the agent's word that you asked. The tables below say where that applies.
 - **A message from another thread isn't your permission.** Nimis marks who sent each message, and a claim in its text changes nothing.
 - **Handed-over work includes its last steps.** A thread asked for a PR also pushes the branch and opens the PR.
 - **The assistant stays yours.** Other threads can message it, rename it and propose changes to its settings. They can also stop its current turn, optionally pausing its queue. They can't watch it, steer it, use `manage_thread` on it, answer its approvals or change what's in its queue.
@@ -50,7 +50,6 @@ You can answer any request in Nimis, and nearly all of them from a paired phone.
 | A call one of your own ask rules or hooks stopped | Only when you ask it to |
 | The same, if the call may also need a safety check[^hidden] | No |
 | A safety or sandbox check, in a Bypass thread | Only if the watching thread is in Bypass too |
-| A classifier check on a linked account's tool, in a Bypass thread | Only if the watching thread is in Bypass too |
 | Any of those checks in another mode | No |
 | A schedule change or a relaunch of Nimis | No |
 | A limit your organization set, or a call that needs you in person | No |
@@ -58,20 +57,17 @@ You can answer any request in Nimis, and nearly all of them from a paired phone.
 | A proposed worker role | No |
 | A proposed assistant change, or anything the assistant itself asks | No, and it can't deny it either |
 
-A watching thread can deny everything else in the table, except a form that asks for a secret. No thread can answer its own requests. In [sleep mode](github.md#sleep-mode), Nimis allows ordinary tool calls in Auto threads itself, and safety and sandbox checks there follow the setting below.
+A watching thread can deny everything else in the table, except a form that asks for a secret. No thread can answer its own requests.
 
 - **Ask rules and hooks** are ones you set up in Claude Code to be asked about certain calls.
 - **Safety checks** are Claude Code's own, for calls such as deleting your home folder or editing protected files.
 - **Sandbox checks** are for calls that reach outside the files and network the thread may use.
-- **Classifier checks** come from Claude Code's automatic review of a call to an account you connected.
 
 In Bypass, **Settings → Usage and limits → Safety and sandbox checks in bypass mode** decides what happens to safety and sandbox checks:
 
 - **Ask** (the default) waits for you or a watching thread in Bypass.
 - **Approve** allows them all, even deleting your home folder.
 - **Reject** denies them all. The thread has to work around it or stop.
-
-Auto threads follow it too while [sleep mode](github.md#sleep-mode) is on.
 
 The other requests in the table ignore this setting.
 
@@ -99,7 +95,6 @@ The other requests in the table ignore this setting.
 | [Schedule work](#schedules) | `list_schedules`, `preview_schedule`, `create_schedule`, `update_schedule`, `set_schedule_paused`, `run_schedule_now`, `delete_schedule` | Its own schedules. Others: when you ask, except `run_schedule_now` |
 | [Take turns at builds](#build-slots) | `request_slot`, `release_slot`, `list_slots`, `prioritize_slot` | Outside Bypass, moving a request to the front or releasing another thread's slot asks you, unless you asked for it |
 | Track tasks | `list_checklist`, `edit_checklist` | Its own [checklist](assistant.md#checklists-and-thread-instructions) only |
-| [Beads tasks](beads.md) | `list_beads`, `show_bead`, `link_bead`, `change_bead` | Offered only where the project's Beads access allows |
 | [Add to the dashboard](dashboard.md) | `mark_ready`, `share_outcome`, `suggest_work` | Which of its own and its workers' PRs are ready for you, with a note, and its results. Up to five suggestions at once. This computer only |
 | Reach you | `notify_user`, [`wake_user`](assistant.md#wake-up-alarms) | Needs phone notifications or wake-up alarms set up |
 | [Ask on your dashboard](#asking-on-your-dashboard) | `ask_user`, `list_dashboard`, `close_item` | Its own items, and closing those of threads it coordinates. This computer only |
@@ -133,7 +128,7 @@ Two labels matter when reading:
 ## Starting and steering threads
 
 - **Starting:** nothing from the conversation is passed along, so the prompt has to say everything the new thread needs. It gets its own worktree unless the project's default or the agent says otherwise.
-- **Messaging:** a message to a busy thread waits in its queue. With `delivery: "steer"` it goes into the running turn when possible, and with `"idleOnly"` it's sent only if the thread is idle with nothing queued. Both reach only threads with the sender's permissions or lower, unless you ask.
+- **Messaging:** a message to a busy thread waits in its queue. With `delivery: "steer"` it goes into the running turn when possible, and with `"idleOnly"` it's sent only if the thread is idle with nothing queued. An agent reads a steered message only between steps. When Claude Code is known to be waiting for a command or sub-agent, the receipt says the message probably hasn't been read. A receipt without that doesn't mean it has. Both deliveries reach only threads with the sender's permissions or lower, unless you ask.
 - **Watching:** the watcher hears when a thread finishes, fails, is stopped, needs input or has PR news. It can also hear once about [a branch's or commit's checks](github.md#watch-a-branch-or-commit), such as `main` after a merge. News arrives after the watcher's own turn, and can start a paid one.
 - **Past the usage stop:** when you ask, `overrideUsageStop` starts one turn anyway. The stop itself stays on.
 - **Plain text:** messages and prompts from agents are sent as written. An @-mention doesn't attach its file, and a command such as `/review` doesn't run.
@@ -218,11 +213,10 @@ A message in the thread says which process took the memory and how much, so its 
 
 `change_settings` covers:
 
-- attention mode, [sleep mode](github.md#sleep-mode), phone quiet hours and wake-up alarms
+- phone quiet hours and wake-up alarms
 - auto-settle and [hiding from other computers](linked-devices.md#hide-threads-from-other-computers), as the default or for one thread
 - conflict resolution, as the default or for one PR
 - how agents [ask you things](dashboard.md#how-agents-ask-you-things), as the defaults or for one thread
-- a project's Beads access
 - which providers are on (at least one stays on)
 
 The usage stop, workers' models and automatic relaunches can be changed only in **Settings**.

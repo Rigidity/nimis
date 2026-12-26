@@ -153,7 +153,7 @@ export class PairedThreads {
       return response;
     }
     // Silent replies have no inbox timestamp. Bind their acknowledgement to
-    // this grant and the exact turn, even if the mode has since changed.
+    // this grant and the exact turn, even if its Routine updates have since changed.
     const replyReceipt = this.control && thread.attentionAt === null && completedAssistant(thread)
       ? revision(this.grant, id, thread.activityAt, this.store.desktopTurnBoundary(id)) : undefined;
     if (a.kind === "dismiss" || a.kind === "seen") {

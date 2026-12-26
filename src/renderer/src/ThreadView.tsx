@@ -8,7 +8,6 @@ import {
   type ApprovalRequest,
   snoozeLabel,
   modelLabel,
-  type Project,
   type ProviderUsage,
   type Settings,
   type TaskCounts,
@@ -44,10 +43,8 @@ import { Label } from "@/components/ui/label";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { attentionMode } from "@shared/attention";
 import { agentName, capabilities, type ProviderId, providerLabel } from "@shared/providers";
 import { showError } from "./errors";
-import { Beads } from "./Beads";
 import { LinkChips, LinksContext } from "./Links";
 import { jiraSites } from "./linkView";
 import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
@@ -140,7 +137,6 @@ export const ThreadView = memo(function ThreadView({
   automaticReading,
   repo,
   projectPath,
-  beads,
   titling,
   compacting,
   approvals,
@@ -159,7 +155,6 @@ export const ThreadView = memo(function ThreadView({
   thread: Thread;
   acknowledgeReply: boolean;
   automaticReading: boolean;
-  beads: Project["beads"];
   /** The project's GitHub repository, which links' refs are shown relative to. */
   repo: string | null;
   /** The project's folder, to tell a thread that runs in another without a worktree of its own (see main/sessionImport.ts). */
@@ -500,7 +495,6 @@ export const ThreadView = memo(function ThreadView({
             {thread.assistantId && <AssistantMemory key={thread.id} assistantId={thread.assistantId} threadId={thread.id} openThread={onOpenThread} />}
             {thread.assistant && <AssistantTracking thread={thread} />}
             {family && <ForkLinks family={family} onOpenThread={onOpenThread} />}
-            {beads && beads !== "off" && <Beads key={thread.id} thread={thread} />}
             {thread.projectId !== NO_PROJECT && <LinkChips threadId={thread.id} links={thread.links} repo={repo} />}
           </div>
         </div>
@@ -623,7 +617,6 @@ export const ThreadView = memo(function ThreadView({
               assistant={thread.assistant}
               voice={!!settings && settings.voiceModel !== "off"}
               readAloud={!!settings?.readAloud}
-              asleep={!!settings && attentionMode(settings) === "sleep"}
               snippets={snippets}
               dropZone={chat}
               quotes={quotes}

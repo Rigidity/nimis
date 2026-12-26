@@ -764,11 +764,9 @@ describe("schedules", () => {
     t.store["db"].prepare("UPDATE schedules SET assistant_access_revision = ? WHERE id = ?").run("7:0:home", s.id);
     t.store.setSetting("integrationGrants:" + JSON.stringify([t.owner.projectId, t.owner.id]), { revision: 1, grants: [crypto.randomUUID()] });
     expect(() => t.backend.setSchedulePaused(s.id, false)).not.toThrow();
-    t.backend.integrations.accounts.connect(t.owner.projectId, t.owner.id, "https://example.invalid/mcp", "test-token",
-      { service: "custom", serverId: "example.invalid", accountId: "work" });
     t.advance(MINUTE);
     await t.backend.runDueSchedules();
-    await waitFor(() => t.results(t.owner.id).length === 1, "scheduled delivery after linking");
+    await waitFor(() => t.results(t.owner.id).length === 1, "scheduled delivery");
     expect(t.store.getSchedule(s.id)?.lastThreadId).toBe(t.owner.id);
     expect(t.backend.getEvents(t.first.id)).toEqual([]);
     await t.backend.shutdown();

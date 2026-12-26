@@ -9,7 +9,6 @@ import { EFFORT_LEVELS, NO_PROJECT, WORKSPACES, generalTasks } from "@shared/typ
 // same code the real session does, through `NimisMcp.call`.
 
 import { settingsProposal } from "./assistantPreferences";
-import { beadTools } from "./beads";
 import { managementTools } from "./mcpManagement";
 import { createRequest, live, scheduleTools, updateRequest } from "./scheduleTools";
 import { MAX_CHECKLIST, MAX_CHECKLIST_TEXT } from "@shared/checklist";
@@ -48,7 +47,6 @@ export const NIMIS_SERVER = "nimis";
 /** The name the relaunch tool has in a session; the backend lets the session call it without asking, since it asks itself. */
 export const RELAUNCH_TOOL = `mcp__${NIMIS_SERVER}__relaunch_nimis` satisfies `mcp__nimis__${NimisToolName}`;
 export const COMPLETE_WORKER_TOOL = `mcp__${NIMIS_SERVER}__complete_worker` satisfies `mcp__nimis__${NimisToolName}`;
-export const WAKE_TOOL = `mcp__${NIMIS_SERVER}__wake_user` satisfies `mcp__nimis__${NimisToolName}`;
 export const ASK_USER_TOOL = `mcp__${NIMIS_SERVER}__ask_user` satisfies `mcp__nimis__${NimisToolName}`;
 export const CLOSE_ITEM_TOOL = `mcp__${NIMIS_SERVER}__close_item` satisfies `mcp__nimis__${NimisToolName}`;
 /** The assistant's quick read-only lookups, which its lookup helper has and nothing else (see lookupAgent). */
@@ -168,7 +166,6 @@ export type WorkerArgs = z.infer<z.ZodObject<typeof workerShape>>;
 // The ones create_thread lists first, in the order agents read them.
 const { overrideUsageStop: overrideArg, roleId: roleArg, prompt: promptArg, ...laterWorkerArgs } = workerShape;
 
-const beads = beadTools(def);
 const schedules = scheduleTools(def);
 
 // Only this registry can run for a paired schedule call. Never route again on the receiver.
@@ -249,7 +246,6 @@ const TOOLS = {
       return { assignment, ...(args.userRequested && args.action === "start" && { note: "On the user's request, this made your thread the active assignment's lead if it wasn't already. No second worker started." }) };
     },
   }),
-  ...beads,
   ...schedules,
   propose_assistant_settings: def({
     description: "Propose one assistant change. For create use primaryId null, a name and blank or coding preset, with optional extra instructions. Creates a fresh home in Plan mode using the configured model. For an existing assistant replace instructions, add, edit or delete a preference (zero-based index), or use profile for one name, model ID, effort, permissionMode or browserProfile. Switching browser profiles can expose saved logins to this assistant. Propose provider switches and Codex permission increases from another thread while the assistant is idle. Switching providers requests a new session that may spend usage. Bypass applies immediately. Otherwise the user reviews on this computer or a paired phone (browser switches only here). One proposal waits until decided or turn end. Never include secrets. Use automaticSaving for local memory saving only. Use followUp for a new assistant-owned schedule. For requested schedules including assistant follow-ups use create_schedule directly. No grants or visibility changes.",
@@ -559,7 +555,7 @@ const TOOLS = {
 
   answer_approval: def({
     description:
-      'Answer a watched needs-input request, on this or a paired desktop, using the user’s instructions. Check get_thread for canAllow and whyNot. Only the user can approve or cancel assistant settings proposals. Allow a request raised by the user’s own ask rules or hooks only when the user asked (userRequested). Bypass watchers may allow linked classifier asks from bypass threads. For safety and sandbox checks in bypass, Ask lets bypass watchers approve. Approve and Reject answer immediately. Schedule changes, relaunches, organization limits and in-person requests can only be denied. Deny to dismiss questions.',
+      'Answer a watched needs-input request, on this or a paired desktop, using the user’s instructions. Check get_thread for canAllow and whyNot. Only the user can approve or cancel assistant settings proposals. Allow a request raised by the user’s own ask rules or hooks only when the user asked (userRequested). For safety and sandbox checks in bypass, Ask lets bypass watchers approve. Approve and Reject answer immediately. Schedule changes, relaunches, organization limits and in-person requests can only be denied. Deny to dismiss questions.',
     shape: {
       threadId: z.string().describe("The id of the thread whose approval it is."),
       approvalId: z.string().describe("The approval's id, from the news about it or get_thread's waitingFor."),
@@ -620,8 +616,8 @@ const TOOLS = {
         "Make the message understandable aloud without its title. Include project, task and outcome or decision.",
       ),
       title: z.string().max(80).optional().describe("The project and task in a few words."),
-      userRequested: userAsked("Send now despite focus or quiet hours. Snooze and sleep mode still apply."),
-      routine: z.boolean().optional().describe("Routine news waits during quiet hours. Leave false for blockers, questions, replies and urgent alerts. High priority is never routine. In a turn only GitHub updates led to, everything waits during quiet hours. News held by focus mode waits for quiet hours to end too. Snooze holds all priorities."),
+      userRequested: userAsked("Send now despite quiet hours. Snooze still applies."),
+      routine: z.boolean().optional().describe("Routine news waits during quiet hours. Leave false for blockers, questions, replies and urgent alerts. High priority is never routine. In a turn only GitHub updates led to, everything waits during quiet hours. Snooze holds all priorities."),
       priority: z.enum(NOTIFY_PRIORITIES).optional().describe('"high" for something that needs them soon, "low" for news that can wait. Default "default".'),
     },
     run: ({ backend, self }, { message, title, priority, routine, userRequested }) =>
@@ -638,14 +634,13 @@ const TOOLS = {
   }),
   change_settings: def({
     description:
-      "Show Nimis settings, or change them when the user asked (userRequested): sleep mode, attention mode, phone quiet hours, wake alarms, auto-settle and hiding from other computers (the default or a thread's), conflict resolution (the default or a PR's), how agents ask the user things (the defaults or a thread's), a project's Beads access and which providers are on. Call with no changes to read them. The usage stop and relaunch policy stay in Settings.",
+      "Show Nimis settings, or change them when the user asked (userRequested): phone quiet hours, wake alarms, auto-settle and hiding from other computers (the default or a thread's), conflict resolution (the default or a PR's), how agents ask the user things (the defaults or a thread's) and which providers are on. Call with no changes to read them. The usage stop and relaunch policy stay in Settings.",
     shape: {
       ...settingsChangeShape,
       userRequested: userAsked("Required to change anything."),
     },
     thisDesktopOnly: "Each desktop keeps its own settings.",
-    run: ({ backend, self, call }, { userRequested, projectId, ...change }) =>
-      backend.changeSettingsFor(self, { ...change, ...(projectId !== undefined && { projectId: mustProject(backend, projectId).id }) }, userRequested, call.signal),
+    run: ({ backend, self, call }, { userRequested, ...change }) => backend.changeSettingsFor(self, change, userRequested, call.signal),
   }),
   ...themeTools(def, userAsked),
   answer_question: def({
@@ -920,7 +915,7 @@ export function unsupportedActionField(name: string, input: unknown) {
 const strictTools = new Set<ToolDef<z.ZodRawShape>>([
   ...strictActions.map(name => TOOLS[name]),
   TOOLS.snooze_thread, TOOLS.unsnooze_thread, TOOLS.edit_checklist,
-  TOOLS.propose_assistant_settings, TOOLS.propose_worker_role, TOOLS.quiet_updates, TOOLS.change_settings, ...Object.values(slots), ...Object.values(beads),
+  TOOLS.propose_assistant_settings, TOOLS.propose_worker_role, TOOLS.quiet_updates, TOOLS.change_settings, ...Object.values(slots),
 ]);
 const scheduleDefinitions = new Map<ToolDef<z.ZodRawShape>, string>(Object.entries(schedules).map(([name, tool]) => [tool, name]));
 
@@ -946,30 +941,24 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
   const caller = (call: AgentToolCall): Caller => ({ backend, self: threadId, call });
   const entries = Object.entries(TOOLS) as [NimisToolName, ToolDef<z.ZodRawShape>][];
   return {
-    server: () => {
-      const thread = backend.getThread(threadId);
-      const access = thread && backend.beadAccess(threadId, thread)?.beads;
-      return {
-        name: NIMIS_SERVER,
-        instructions: INSTRUCTIONS,
-        // A relaunch builds for minutes and then waits for the user; Claude Code would move a call that
-        // long to the background, ending the turn before the answer.
-        keepInForeground: true,
-        tools: entries.filter(([name]) => {
-          // Opt-in: a session started while build slots are off doesn't hear of them.
-          if (name in slots) return backend.getSettings().buildSlots !== null;
-          if (!(name in beads)) return true;
-          return !!access && (name !== "change_bead" || access === "write");
-        }).map(([name, d]) => ({
-          name,
-          description: d.description,
-          shape: d.shape,
-          readOnly: d.readOnly,
-          destructive: d.destructive,
-          run: (args, call) => runTool(d, caller(call ?? {}), args),
-        })),
-      };
-    },
+    server: () => ({
+      name: NIMIS_SERVER,
+      instructions: INSTRUCTIONS,
+      // A relaunch builds for minutes and then waits for the user; Claude Code would move a call that
+      // long to the background, ending the turn before the answer.
+      keepInForeground: true,
+      tools: entries.filter(([name]) => {
+        // Opt-in: a session started while build slots are off doesn't hear of them.
+        return !(name in slots) || backend.getSettings().buildSlots !== null;
+      }).map(([name, d]) => ({
+        name,
+        description: d.description,
+        shape: d.shape,
+        readOnly: d.readOnly,
+        destructive: d.destructive,
+        run: (args, call) => runTool(d, caller(call ?? {}), args),
+      })),
+    }),
     call: async (name, input, call = {}) => {
       const d: ToolDef<z.ZodRawShape> | undefined = TOOLS[name];
       // A session resumed from before a tool was removed (Codex keeps its original tool set) may still call it.
@@ -1193,7 +1182,6 @@ function threadDetails(backend: Backend, t: Thread, self: string) {
     permissionMode: t.permissionMode,
     costUsd: usd(t.costUsd),
     lastActivity: new Date(t.updatedAt).toISOString(),
-    ...(t.id === self && backend.beadAccess(self) && { beadId: t.beadId }),
     links: t.links.map(linkDetails),
     ...watchDetails(backend, t.id),
     prFollowUp: backend.prFollowUp(t.id),

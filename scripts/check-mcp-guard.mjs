@@ -20,7 +20,7 @@ try {
 const paths = [
   // Authorization spans shared helpers, providers and backend tests. Include new files by default.
   "scripts/check-mcp-guard.mjs", "src/main", "src/shared", "src/test", "src/sandbox/fakeRunner.ts",
-  "package.json", "vitest.config.*", "renderer.vite.ts", "tsconfig.node.json",
+  "package.json", "pnpm-workspace.yaml", "vitest.config.*", "renderer.vite.ts", "tsconfig.node.json",
   "AGENTS.md", "CLAUDE.md", "MCP-PARITY.md", ".claude/skills/review-loop", ".github",
 ];
 const changed = git("diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", base, head, "--", ...paths)

@@ -5,6 +5,7 @@ import { plainNames } from "@shared/plainNames";
 import { ownWords } from "@shared/messageRefs";
 import { parseSenderNote } from "@shared/threadRefs";
 import { prIdentity } from "@shared/workDecision";
+import { REMOVED_KEY, type RemovedFeature } from "@shared/removed";
 import type { TurnSnapshot } from "./turnSnapshots";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, renameSync, rmSync } from "node:fs";
@@ -1093,6 +1094,29 @@ export const MIGRATIONS = [
        WHERE s.key = 'pairedDesktops.v1');`,
   // When the user said they didn't give an answer (taken_back 1). NULL if that was before this was kept.
   `ALTER TABLE dashboard_answers ADD COLUMN denied_at INTEGER;`,
+  // Focus and sleep mode are gone. The desktop alerts they held now count as held by quiet hours, which lets
+  // each out once Nimis is up. Without their settings, adding a mode again couldn't find itself switched on.
+  `DELETE FROM settings WHERE key IN ('attentionMode', 'sleepingSince', 'sleepAlerts', 'sleepLeftWaiting');
+   UPDATE settings SET value = replace(replace(value, '"held"', '"quiet"'), '"released"', '"immediate"') WHERE key = 'desktopAttention';`,
+  // Beads tasks are gone from Nimis. Whoever had them on is told (see removed.ts). Nothing reads projects.beads
+  // or threads.bead_id any more; they're kept so that no one's links are destroyed. Electron's SQLite
+  // takes a subquery's list for text without json().
+  `INSERT INTO settings (key, value)
+     SELECT 'removed:beads', json_object('feature', 'beads',
+       'projects', json((SELECT json_group_array(name) FROM (SELECT name FROM projects WHERE beads <> 'off' ORDER BY position))),
+       'links', json((SELECT json_group_array(json_object('thread', title, 'task', bead_id))
+         FROM (SELECT title, bead_id FROM threads WHERE bead_id IS NOT NULL AND privacy = 'ordinary' ORDER BY updated_at DESC))))
+     WHERE EXISTS (SELECT 1 FROM projects WHERE beads <> 'off') OR EXISTS (SELECT 1 FROM threads WHERE bead_id IS NOT NULL AND privacy = 'ordinary');`,
+  // Which stops hold a thread: its own and those of threads that started it (stopped_by), so a message to one
+  // lifts only that. A PR's stopped_at is the last stop that paused it, or NULL for any other pause, like one
+  // by hand, and for all from before this was kept, whose reasons aren't known.
+  `ALTER TABLE conflict_resolution ADD COLUMN stopped_at INTEGER;
+   CREATE TABLE conflict_stops (
+     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+     stopped_by TEXT NOT NULL,
+     stopped_at INTEGER NOT NULL,
+     PRIMARY KEY (thread_id, stopped_by)
+   ) WITHOUT ROWID;`,
 ];
 
 /**
@@ -1338,7 +1362,6 @@ function toProject(r: Row): Project {
     id: r.id as string,
     name: r.name as string,
     path: r.path as string,
-    beads: r.beads as Project["beads"],
     setupScript: r.setup_script as string,
     position: r.position as number,
     collapsed: r.collapsed === 1,
@@ -1391,7 +1414,7 @@ function toLink(r: Row): LinkRecord {
     title: (r.title as string | null) ?? null,
     state: (r.state as string | null) ?? null,
     ...(r.attempts != null && { conflictResolution: {
-      paused: !!r.paused, attempts: Number(r.attempts), blocked: !!r.blocked,
+      paused: !!r.paused, ...(r.stopped_at != null && { stopped: true as const }), attempts: Number(r.attempts), blocked: !!r.blocked,
     } }),
     ...(!!r.escalated && { conflictGivenUp: true as const }),
     ...(typeof r.review_head === "string" && { reviewHead: r.review_head }),
@@ -1453,7 +1476,6 @@ function toThread(r: Row, links: ThreadLink[]): Thread {
     id: r.id as string,
     projectId: r.project_id as string,
     title: r.title as string,
-    beadId: (r.bead_id as string | null) ?? null,
     titleSource: r.title_source as TitleSource,
     titledAtTurn: r.titled_at_turn as number,
     status: r.status as ThreadStatus,
@@ -1540,7 +1562,6 @@ const SESSION_COLUMNS = ["provider", "model", "effort", "session_id", "cost_usd"
 // A thread's provider changes only with its session (see switchProvider), so it isn't one of the columns an update can change.
 const THREAD_COLUMNS: Record<keyof Omit<Thread, "privacy" | "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "assistantId" | "activeSettings" | "permissionChange" | "listeningPorts" | "resumeWait" | "watchedThreadIds" | "assistantDisabled" | "headline" | "startedByAgent">, string> = {
   title: "title",
-  beadId: "bead_id",
   titleSource: "title_source",
   titledAtTurn: "titled_at_turn",
   status: "status",
@@ -1855,10 +1876,9 @@ export class Store {
     }
   }
 
-  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads" | "defaults">>): void {
+  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "defaults">>): void {
     if (this.isPrivateHome(id)) throw new Error("Project not found.");
     if (patch.name !== undefined) this.db.prepare("UPDATE projects SET name = ? WHERE id = ?").run(patch.name, id);
-    if (patch.beads !== undefined) this.db.prepare("UPDATE projects SET beads = ? WHERE id = ?").run(patch.beads, id);
     if (patch.setupScript !== undefined)
       this.db.prepare("UPDATE projects SET setup_script = ? WHERE id = ?").run(patch.setupScript, id);
     if (patch.defaults !== undefined) {
@@ -2818,14 +2838,22 @@ export class Store {
 
   // Links
 
-  holdConflictLinks(id: string): void {
-    this.db.prepare("INSERT OR IGNORE INTO conflict_holds SELECT id FROM threads WHERE id = ?").run(id);
+  /** Has PRs the thread takes on later be paused too, for good or, for a stop (of thread `by`), until it's lifted (see resumeStoppedConflicts). */
+  holdConflictLinks(id: string, stop: { by: string; at: number } | null): void {
+    if (!stop) this.db.prepare("INSERT OR IGNORE INTO conflict_holds SELECT id FROM threads WHERE id = ?").run(id);
+    else this.db.prepare(`INSERT INTO conflict_stops SELECT id, ?, ? FROM threads WHERE id = ?
+      ON CONFLICT DO UPDATE SET stopped_at = max(stopped_at, excluded.stopped_at)`).run(stop.by, stop.at, id);
+  }
+
+  /** When the thread was last held by a stop that hasn't been lifted. */
+  conflictStoppedAt(id: string): number | null {
+    return this.db.prepare("SELECT max(stopped_at) AS at FROM conflict_stops WHERE thread_id = ?").get(id)!.at as number | null;
   }
 
   inheritConflictHold(id: string, ref: string): void {
-    this.db.prepare(`INSERT INTO conflict_resolution(pr, paused)
-      SELECT pr_key(?), 1 FROM conflict_holds WHERE thread_id = ?
-      ON CONFLICT(pr) DO UPDATE SET paused = 1`).run(ref, id);
+    if (this.db.prepare("SELECT 1 FROM conflict_holds WHERE thread_id = ?").get(id)) return this.pauseConflict(ref, true);
+    const stoppedAt = this.conflictStoppedAt(id);
+    if (stoppedAt !== null) this.pauseConflict(ref, true, stoppedAt);
   }
 
   conflictOwners(ref: string, includeSettled = false): string[] {
@@ -2834,10 +2862,34 @@ export class Store {
       .all(ref, Number(includeSettled)).map(row => String(row.thread_id));
   }
 
-  pauseConflict(ref: string, paused: boolean): void {
-    this.db.prepare(`INSERT INTO conflict_resolution(pr, paused) VALUES (pr_key(?), ?)
+  /** `stoppedAt` is when the stop that pauses it was, which can be lifted (see resumeStoppedConflicts). Null for any other pause, which stays and outlasts a stop. */
+  pauseConflict(ref: string, paused: boolean, stoppedAt: number | null = null): void {
+    // max() of a NULL is NULL.
+    this.db.prepare(`INSERT INTO conflict_resolution(pr, paused, stopped_at) VALUES (pr_key(?), ?, ?)
       ON CONFLICT(pr) DO UPDATE SET paused = excluded.paused,
-      blocked = CASE WHEN excluded.paused THEN blocked ELSE 0 END`).run(ref, Number(paused));
+      stopped_at = CASE WHEN paused THEN max(stopped_at, excluded.stopped_at) ELSE excluded.stopped_at END,
+      blocked = CASE WHEN excluded.paused THEN blocked ELSE 0 END`).run(ref, Number(paused), stoppedAt);
+  }
+
+  /**
+   * Lifts stops from before `sentAt`, when the user gave the thread work: every one that holds the thread, and its
+   * own on threads it started. Their PRs resume, unless an open thread implementing one is held by another stop.
+   * Keeps PRs' attempts and blocks. Forgets those without any, since a PR with a record counts as one the user
+   * resumed, which starts attempts even after a turn that was cut off. Returns the PRs resumed.
+   */
+  resumeStoppedConflicts(id: string, sentAt: number): string[] {
+    const lifted = this.db.prepare("DELETE FROM conflict_stops WHERE (thread_id = ? OR stopped_by = ?) AND stopped_at < ? RETURNING thread_id").all(id, id, sentAt);
+    const implementing = "kind = 'github-pr' AND role = 'implementing' AND dismissed = 0";
+    // The thread's own PRs may also be paused by a stop of one following them, which leaves no stop here.
+    const resumed = this.db.prepare(`UPDATE conflict_resolution SET paused = 0, stopped_at = NULL
+      WHERE paused AND stopped_at < ?
+        AND pr IN (SELECT pr_key(ref) FROM thread_links WHERE thread_id IN (SELECT value FROM json_each(?)) AND ${implementing})
+        AND pr NOT IN (SELECT pr_key(ref) FROM thread_links JOIN conflict_stops USING (thread_id) JOIN threads ON threads.id = thread_id
+          WHERE privacy = 'ordinary' AND settled_at IS NULL AND ${implementing})
+      RETURNING pr`).all(sentAt, JSON.stringify([id, ...lifted.map(row => row.thread_id)])).map(row => String(row.pr));
+    this.db.prepare(`DELETE FROM conflict_resolution WHERE pr IN (SELECT value FROM json_each(?))
+      AND attempts = 0 AND NOT blocked AND NOT escalated AND worker IS NULL`).run(JSON.stringify(resumed));
+    return resumed;
   }
 
   resetConflict(ref: string): boolean {
@@ -3742,6 +3794,16 @@ export class Store {
       .prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
       .run(key, JSON.stringify(value));
     if (key === "hideFromComputers") this.hiddenIds = undefined;
+  }
+
+  /** What updates removed while the user was using it, for the notice that says so. */
+  removedFeatures(): RemovedFeature[] {
+    const rows = this.db.prepare("SELECT value FROM settings WHERE key GLOB ? ORDER BY rowid").all(REMOVED_KEY + "*") as Row[];
+    return rows.map((r) => JSON.parse(r.value as string) as RemovedFeature);
+  }
+
+  dismissRemovedFeatures(features: string[]): void {
+    for (const feature of features) this.db.prepare("DELETE FROM settings WHERE key = ?").run(REMOVED_KEY + feature);
   }
 
   /** Saves several values, or none of them if one can't be saved. */

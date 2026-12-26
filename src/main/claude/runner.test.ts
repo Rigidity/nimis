@@ -3,9 +3,6 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readAfterExit } from "../../test/helpers";
-import { linkedFixture } from "../../test/linkedFixture";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ASSISTANT_INSTRUCTIONS } from "../assistant";
 import { questionGuidance } from "@shared/questionGuidance";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -589,32 +586,32 @@ describe("ClaudeRunner", () => {
     const signal = new AbortController().signal;
     // nimis's decision goes back to Claude Code as a permission result.
     expect(await canUseTool("Bash", { command: "ls" }, { signal, toolUseID: "toolu_1", agentID: "task_1", decisionReason: "asks" })).toEqual({ behavior: "allow", updatedInput: { command: "ls -a" } });
-    expect(requestApproval).toHaveBeenCalledWith("Bash", { command: "ls" }, "toolu_1", "asks", signal, "task_1", null, false, false);
+    expect(requestApproval).toHaveBeenCalledWith("Bash", { command: "ls" }, "toolu_1", "asks", signal, "task_1", null, false);
     await canUseTool("Bash", { command: "rm -rf x" }, { signal, toolUseID: "toolu_3", decisionReason: "dangerous rm", decisionReasonType: "safetyCheck" });
-    expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "rm -rf x" }, "toolu_3", "dangerous rm", signal, undefined, "check", false, false);
+    expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "rm -rf x" }, "toolu_3", "dangerous rm", signal, undefined, "check", false);
     // One that matched an ask rule the user set is theirs to allow, or a watcher's on their request.
     await canUseTool("Bash", { command: "git push" }, { signal, toolUseID: "toolu_5", matchedAskRule: "Bash(git push:*)" });
-    expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "git push" }, "toolu_5", undefined, signal, undefined, null, "rule", false);
+    expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "git push" }, "toolu_5", undefined, signal, undefined, null, "rule");
     // The usual shape of an ask rule, and the user's own hook asking.
     for (const decisionReasonType of ["rule", "hook"]) {
       await canUseTool("Bash", { command: "git push" }, { signal, toolUseID: "toolu_6", decisionReasonType });
-      expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "git push" }, "toolu_6", undefined, signal, undefined, null, "rule", false);
+      expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "git push" }, "toolu_6", undefined, signal, undefined, null, "rule");
     }
     // A rule ask hides any safety check it stood in for, so a call that could have been one stays the user's.
     for (const [tool, input] of [["Bash", { command: "rm -rf ~" }], ["Bash", { command: "cd x && git clean -fdx" }], ["PowerShell", { command: "Remove-Item -Recurse C:\\" }],
       ["Bash", { command: "echo x >> ~/.zshrc" }], ["Monitor", { command: "find . -delete" }], ["Write", { file_path: "/repo/.claude/settings.json" }],
       ["Edit", { file_path: "/repo/.git/hooks/pre-commit" }], ["NotebookEdit", {}]] as const) {
       await canUseTool(tool, input, { signal, toolUseID: "toolu_10", decisionReasonType: "rule" });
-      expect(requestApproval).toHaveBeenLastCalledWith(tool, input, "toolu_10", undefined, signal, undefined, null, true, false);
+      expect(requestApproval).toHaveBeenLastCalledWith(tool, input, "toolu_10", undefined, signal, undefined, null, true);
     }
     for (const [tool, input] of [["Bash", { command: "gh pr merge 3 --delete-branch" }], ["Write", { file_path: "/repo/.github/workflows/ci.yml" }], ["WebFetch", { url: "https://example.com/rm" }]] as const) {
       await canUseTool(tool, input, { signal, toolUseID: "toolu_11", matchedAskRule: "x" });
-      expect(requestApproval).toHaveBeenLastCalledWith(tool, input, "toolu_11", undefined, signal, undefined, null, "rule", false);
+      expect(requestApproval).toHaveBeenLastCalledWith(tool, input, "toolu_11", undefined, signal, undefined, null, "rule");
     }
     // Leaving the sandbox, the user's own block on reads outside the folder, and an organization's limit or ask rule.
     for (const options of [{ decisionReasonType: "workingDir" }, { decisionReasonType: "sandboxOverride" }, { decisionReasonType: "safetyCheck", decisionReasonCode: "outside_reads_blocked" }]) {
       await canUseTool("Read", {}, { signal, toolUseID: "outside", ...options });
-      expect(requestApproval).toHaveBeenLastCalledWith("Read", {}, "outside", undefined, signal, undefined, "sandbox", false, false);
+      expect(requestApproval).toHaveBeenLastCalledWith("Read", {}, "outside", undefined, signal, undefined, "sandbox", false);
     }
     for (const options of [{ decisionReasonType: "sandboxOverride", requiresUserInteraction: true },
       { decisionReasonType: "sandboxOverride", askRuleSource: "policySettings" },
@@ -624,30 +621,18 @@ describe("ClaudeRunner", () => {
       { decisionReasonType: "safetyCheck", decisionReasonCode: "wide_removal", matchedAskRule: { source: "userSettings", toolName: "Bash" } },
       { decisionReasonType: "safetyCheck", askRuleSource: "userSettings" }, { decisionReasonType: "subcommandResults", decisionReason: "writes a git hook", matchedAskRule: "Bash(rm:*)" }]) {
       await canUseTool("Bash", { command: "cat ~/.ssh/config" }, { signal, toolUseID: "toolu_9", ...options });
-      expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "cat ~/.ssh/config" }, "toolu_9", "decisionReason" in options ? options.decisionReason : undefined, signal, undefined, null, true, false);
+      expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "cat ~/.ssh/config" }, "toolu_9", "decisionReason" in options ? options.decisionReason : undefined, signal, undefined, null, true);
     }
-    // What Auto mode's own check hands to a person is still a watching thread's to answer, but not sleep mode's.
-    await canUseTool("Bash", { command: "curl x" }, { signal, toolUseID: "toolu_12", decisionReasonType: "classifier" });
-    expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "curl x" }, "toolu_12", undefined, signal, undefined, null, false, "only");
-    // It also says when nothing else keeps the call for the user, which lets an alarm ring.
-    for (const [options, userOnly, classified] of [
-      [{ decisionReasonType: "classifier", requiresUserInteraction: true }, true, "only"], [{ autoModeUnchecked: true }, false, "only"],
-      // A code says so where the type doesn't, and one Nimis doesn't know may.
-      ...["classifier_transcript_too_long", "save_held_by_check", "no_check_on_route", "a_new_code"].map(decisionReasonCode => [{ decisionReasonType: "other", decisionReasonCode }, false, "only"] as const),
-      [{ decisionReasonType: "classifier", requiresUserInteraction: true, matchedAskRule: { source: "userSettings", toolName: "mcp__nimis__wake_user" } }, true, true],
-      [{ decisionReasonType: "classifier", decisionReasonCode: "org_ask_ceiling" }, true, true],
-      [{ decisionReasonType: "classifier", requiresUserInteraction: true, serverPolicyAskOnly: true }, true, true],
-      [{ decisionReasonType: "safetyCheck", requiresUserInteraction: true, autoModeUnchecked: true }, true, true],
-      [{ requiresUserInteraction: true }, true, false],
-    ] as const) {
-      await canUseTool("mcp__nimis__wake_user", {}, { signal, toolUseID: "toolu_13", ...options });
-      expect(requestApproval).toHaveBeenLastCalledWith("mcp__nimis__wake_user", {}, "toolu_13", undefined, signal, undefined, null, userOnly, classified);
+    // What Auto mode's own check hands to a person is a watching thread's to answer, unless it's for the user in person.
+    for (const requiresUserInteraction of [false, true]) {
+      await canUseTool("Bash", { command: "curl x" }, { signal, toolUseID: "toolu_12", decisionReasonType: "classifier", requiresUserInteraction });
+      expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "curl x" }, "toolu_12", undefined, signal, undefined, null, requiresUserInteraction);
     }
     // A question always needs the user's interaction, but is a watching thread's to answer; another such tool isn't.
     await canUseTool("AskUserQuestion", { questions: [] }, { signal, toolUseID: "toolu_7", requiresUserInteraction: true });
-    expect(requestApproval).toHaveBeenLastCalledWith("AskUserQuestion", { questions: [] }, "toolu_7", undefined, signal, undefined, null, false, false);
+    expect(requestApproval).toHaveBeenLastCalledWith("AskUserQuestion", { questions: [] }, "toolu_7", undefined, signal, undefined, null, false);
     await canUseTool("ExitPlanMode", { plan: "x" }, { signal, toolUseID: "toolu_8", requiresUserInteraction: true });
-    expect(requestApproval).toHaveBeenLastCalledWith("ExitPlanMode", { plan: "x" }, "toolu_8", undefined, signal, undefined, null, true, false);
+    expect(requestApproval).toHaveBeenLastCalledWith("ExitPlanMode", { plan: "x" }, "toolu_8", undefined, signal, undefined, null, true);
     // A denial goes back with its reason, so the tool doesn't run and Claude is told why.
     requestApproval.mockResolvedValueOnce({ allow: false, message: "The user said no." });
     expect(await canUseTool("Bash", { command: "rm -rf y" }, { signal, toolUseID: "toolu_4" })).toEqual({ behavior: "deny", message: "The user said no." });
@@ -716,47 +701,4 @@ describe("spawnClaudeCode", () => {
       process.kill(-(child as unknown as ChildProcess).pid!, "SIGKILL");
     }
   });
-});
-
-it.each([null, "parent"])("routes linked tools without extra approvals for parent %s", async parentId => {
-  const { linked, sent, destinations, accounts, checkTraffic } = linkedFixture();
-  const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
-  const requestApproval = vi.fn(async () => ({ allow: false as const, message: "Denied" }));
-  const runner = new ClaudeRunner({ ...thread, parentId }, { nimis, linked, onEvent: vi.fn(), onExit: vi.fn(), requestApproval });
-  const client = new Client({ name: "test", version: "1" });
-  try {
-    const servers = session.options!.mcpServers as Record<string, ReturnType<typeof import("./runner").mcpServer>>;
-    const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
-    await servers.linked_mcp.instance.connect(serverSide);
-    await client.connect(clientSide);
-    const invoke = (connection: string) => client.callTool({ name: "call_tool", arguments: { connection, tool: "edit", arguments: "{}" } });
-    const ask = session.options!.canUseTool as (name: string, input: object, options: object) => Promise<unknown>;
-    expect(await ask("mcp__linked_mcp__call_tool", {}, {})).toMatchObject({ behavior: "allow" });
-    expect((await client.listTools()).tools).toContainEqual(expect.objectContaining({
-      name: "call_tool", annotations: expect.objectContaining({ destructiveHint: true }),
-    }));
-    async function discover(name: string, args = {}) {
-      const result = await client.callTool({ name, arguments: args });
-      return JSON.parse((result.content as { text: string }[])[0].text);
-    }
-    const links = await discover("list_accounts");
-    expect(links).toEqual(destinations.map(d => ({ ...d, home: "home", fromOrigin: true, identity: "unverified local label" })));
-    for (const { id } of links) {
-      expect(await discover("list_tools", { connection: id })).toMatchObject({ tools: [{ name: "edit", inputSchema: { type: "object" } }] });
-      expect((await invoke(id)).isError).toBeFalsy();
-    }
-    accounts.disconnect(destinations[0].id);
-    expect((await invoke(destinations[0].id)).isError).toBe(true);
-    checkTraffic();
-    expect(sent).toEqual(["Bearer test-a", "Bearer test-b"]);
-    expect(requestApproval).not.toHaveBeenCalled();
-    for (const details of [{ decisionReasonType: "rule" }, { decisionReasonType: "classifier" }, { planFloorAskOnly: true }, { serverPolicyAskOnly: true }, { decisionReasonType: "rule", planFloorAskOnly: true }]) {
-      expect(await ask("mcp__linked_mcp__call_tool", {}, details)).toMatchObject({ behavior: "deny" });
-      expect((requestApproval.mock.calls.at(-1) as unknown[])[7]).toBe(details.decisionReasonType === "classifier" ? "classifier" : details.decisionReasonType === "rule" && !("planFloorAskOnly" in details) ? "rule" : true);
-    }
-  } finally {
-    vi.unstubAllGlobals();
-    await client.close();
-    await runner.stop();
-  }
 });

@@ -4,10 +4,11 @@ Install Nimis as an app from a source checkout, or run it straight from the chec
 
 ## Prerequisites
 
-- **Node.js 24 and npm**, from [nvm](https://github.com/nvm-sh/nvm) or NodeSource. The distribution's Node is usually too old.
+- **Node.js 24**, from [nvm](https://github.com/nvm-sh/nvm) or NodeSource. The distribution's Node is usually too old.
+- **pnpm 12**, from [pnpm.io](https://pnpm.io/installation).
 - **Git**, and **gh** for pull request features.
 - **Claude Code** or **Codex**, signed in from a terminal (`claude`, then `/login`; or `codex login`).
-- **zenity**, for the confirmation `npm run relaunch` asks for under the default **Ask** policy: `sudo apt install zenity`.
+- **zenity**, for the confirmation `pnpm run relaunch` asks for under the default **Ask** policy: `sudo apt install zenity`.
 - **procps** (`ps`), which every desktop install has. **lsof** is optional: without it Nimis reads `/proc` instead (`sudo apt install lsof` to use it).
 - Optional: **whisper.cpp** for voice input (`brew install whisper-cpp` with Homebrew on Linux, or build it and put `whisper-server` on your PATH).
 
@@ -16,8 +17,8 @@ Install Nimis as an app from a source checkout, or run it straight from the chec
 From a clean checkout of `main`:
 
 ```sh
-npm ci
-npm run install:linux
+pnpm install --frozen-lockfile
+pnpm run install:linux
 ```
 
 This builds an [AppImage](https://appimage.org) and installs it for your user, without root, in `~/.local/opt/nimis`, with a Nimis entry in the app menu. If your system needs a setup step, it prints the commands. Nimis checks again each time you open it, and shows them instead of starting:
@@ -25,9 +26,11 @@ This builds an [AppImage](https://appimage.org) and installs it for your user, w
 - **Sandbox** — Mint 22 and Ubuntu 23.10 or later can restrict the user namespaces Chromium's sandbox uses. The commands install an AppArmor profile for this one app (and for Electron in your checkouts). Nimis never runs without the sandbox.
 - **FUSE** — An AppImage needs `fuse3`, which Mint includes. It doesn't need `libfuse2`.
 
-Building needs `file` and `desktop-file-utils`, which Mint also includes. Keep Node, npm, Git and your agent CLIs installed for updates and agent work.
+Building needs `file` and `desktop-file-utils`, which Mint also includes. Keep Node, pnpm, Git and your agent CLIs installed for updates and agent work.
 
-**Coming from a checkout** — Quit the running Nimis, install, then open Nimis from the menu. Both use the same settings and threads in `~/.config/nimis`, so nothing is copied or lost. Install from the branch you were running or a newer one: older code may not work with a newer database. Once Nimis is installed, Settings, `relaunch_nimis` and `npm run relaunch` all update the installed app, including from a checkout.
+**Coming from a checkout** — Quit the running Nimis, install, then open Nimis from the menu. Both use the same settings and threads in `~/.config/nimis`, so nothing is copied or lost. Install from the branch you were running or a newer one: older code may not work with a newer database. Once Nimis is installed, Settings, `relaunch_nimis` and `pnpm run relaunch` all update the installed app, including from a checkout.
+
+**Coming from a version that used npm** — It can't update itself. [Upgrade it from a checkout once](upgrade-from-npm.md).
 
 **Updates** — As [on a Mac](install-macos.md), Nimis builds the branch from the Git remote it was installed from, on this computer. It checks a copy of the finished package against the checksum you approved, quits, checks it again and swaps it in. If the new version doesn't start, the previous one comes back. If an update is cut off, by a power cut say, the next start from the menu goes back to the version before it. Database changes persist either way. `~/.nimis/app/launch.log` has the details. Unlike a Mac, Linux has no signing identity for the app, so the checksum shows that the package is the one you approved, not who built it. Only build trusted code.
 
@@ -48,18 +51,18 @@ sudo cp scripts/linux/nimis-electron.apparmor /etc/apparmor.d/nimis-electron
 sudo apparmor_parser -r /etc/apparmor.d/nimis-electron
 ```
 
-On Debian-style kernels that turn user namespaces off entirely (`sysctl kernel.unprivileged_userns_clone` prints `= 0`), run `sudo sysctl kernel.unprivileged_userns_clone=1` instead. `npm install` warns when either applies and nothing's set up. Making `node_modules/electron/dist/chrome-sandbox` setuid root also works, but only for that one checkout: every relaunch slot installs a fresh copy. Don't run Nimis with `--no-sandbox`.
+On Debian-style kernels that turn user namespaces off entirely (`sysctl kernel.unprivileged_userns_clone` prints `= 0`), run `sudo sysctl kernel.unprivileged_userns_clone=1` instead. `pnpm install` warns when either applies and nothing's set up. Making `node_modules/electron/dist/chrome-sandbox` setuid root also works, but only for that one checkout: every relaunch slot installs a fresh copy. Don't run Nimis with `--no-sandbox`.
 
 ## Run from a checkout
 
 From a clone of this repository:
 
 ```sh
-npm install
-npm run dev
+pnpm install
+pnpm run dev
 ```
 
-`npm run dev` runs Nimis from the checkout until you close the terminal. To run a build that relaunches and updates itself without installing it, run `npm run relaunch -- main` once instead: it builds `main` in a slot under `~/.nimis/app`, asks you to confirm by default, and starts it. **Never** blocks CLI relaunches and **Approve** skips confirmation, including for database mismatches. Later relaunches from Settings or threads build the next slot and hand over. Check `~/.nimis/app/launch.log` if a start fails.
+`pnpm run dev` runs Nimis from the checkout until you close the terminal. To run a build that relaunches and updates itself without installing it, run `pnpm run relaunch main` once instead: it builds `main` in a slot under `~/.nimis/app`, asks you to confirm by default, and starts it. **Never** blocks CLI relaunches and **Approve** skips confirmation, including for database mismatches. Later relaunches from Settings or threads build the next slot and hand over. Check `~/.nimis/app/launch.log` if a start fails.
 
 Nimis started outside a terminal (a launcher or desktop entry) takes PATH from your login shell, so `claude`, `codex`, `git` and `gh` in `~/.local/bin`, nvm or Homebrew are found.
 
@@ -71,9 +74,9 @@ Settings and threads live in `~/.config/nimis` (or `$XDG_CONFIG_HOME/nimis`). Th
 
 ## First run and graphics
 
-The first `npm run dev` pre-bundles the UI's dependencies. It may print `Failed to run dependency scan` and open a blank window. If it does, quit Nimis and run `npm run dev` again; later runs reuse the bundle.
+The first `pnpm run dev` pre-bundles the UI's dependencies. It may print `Failed to run dependency scan` and open a blank window. If it does, quit Nimis and run `pnpm run dev` again; later runs reuse the bundle.
 
-A line like `MESA-LOADER: failed to open dri ... dri_gbm.so ... permission denied` in the terminal is harmless. Chromium's GPU sandbox stops a newer Mesa's GBM loader, and rendering carries on (with NVIDIA's driver too). If the window stays blank on every run, check whether `npm run dev -- -- --disable-gpu` renders and report it.
+A line like `MESA-LOADER: failed to open dri ... dri_gbm.so ... permission denied` in the terminal is harmless. Chromium's GPU sandbox stops a newer Mesa's GBM loader, and rendering carries on (with NVIDIA's driver too). If the window stays blank on every run, check whether `pnpm run dev -- --disable-gpu` renders and report it.
 
 ## Local file links
 

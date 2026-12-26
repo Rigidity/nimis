@@ -22,7 +22,7 @@ import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import type { ImageMediaType } from "../attachments";
 import { outputRead } from "../processOutput";
 import type { Transcript } from "../resume";
-import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type Classified, type InterruptOptions, type RunnerHooks, type SessionThread, sessionServers, sessionPrompt, TURN_BOUND_TOOLS, needsCurrentTurn, type SafetyCheck, type ToolServer, type UserOnly } from "../runner";
+import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type InterruptOptions, type RunnerHooks, type SessionThread, sessionServers, sessionPrompt, TURN_BOUND_TOOLS, needsCurrentTurn, type SafetyCheck, type ToolServer, type UserOnly } from "../runner";
 import { settingsProposal } from "../assistantPreferences";
 import { unsupportedActionField } from "../mcp";
 import { settingsChangeRequest } from "../settingsTool";
@@ -92,9 +92,6 @@ interface AskDetails {
   decisionReasonType?: string;
   decisionReasonCode?: string;
   requiresUserInteraction?: boolean;
-  autoModeUnchecked?: boolean;
-  planFloorAskOnly?: boolean;
-  serverPolicyAskOnly?: boolean;
   matchedAskRule?: unknown;
   askRuleSource?: string;
 }
@@ -132,22 +129,6 @@ export function forUserOnly(toolName: string, options: AskDetails, input: Record
   // An ask rule names only the first rule that matched and hides any safety check its ask took the place
   // of, so a call that could have tripped one stays the user's.
   return mayHideCheck(toolName, input) ? true : "rule";
-}
-
-// The reasons with a code of their own that aren't about Auto mode's check.
-const OTHER_CODES = new Set(["outside_reads_blocked", "wide_removal", "org_ask_ceiling"]);
-
-/**
- * What Auto mode's own check has to do with an ask. Its asks also count as needing the user in person. Some say so
- * only by their code, like one over a conversation too long to check (classifier_transcript_too_long), and Claude
- * Code adds codes. So one Nimis doesn't know counts too.
- */
-function classifiedAsk(toolName: string, options: AskDetails, input: Record<string, unknown>): Classified {
-  const code = options.decisionReasonCode;
-  if (options.decisionReasonType !== "classifier" && !options.autoModeUnchecked && (code === undefined || OTHER_CODES.has(code))) return false;
-  const own = { ...options, requiresUserInteraction: false };
-  const reserved = safetyCheckOf(own) || own.planFloorAskOnly || own.serverPolicyAskOnly || forUserOnly(toolName, own, input);
-  return reserved ? true : "only";
 }
 
 const SHELLS = new Set(["Bash", "PowerShell", "Monitor"]);
@@ -361,17 +342,9 @@ export class ClaudeRunner implements AgentRunner {
         spawnClaudeCodeProcess: (options) => spawnClaudeCode({ ...options, env: { ...options.env, ...hooks.env } }, this.stderr, hooks.track),
         canUseTool: (toolName, input, options) => {
           const { signal, decisionReason, toolUseID, agentID } = options;
-          const { decisionReasonType, planFloorAskOnly, serverPolicyAskOnly }: AskDetails = options;
-          const linked = hooks.linked?.tools.some(t => toolName === "mcp__linked_mcp__" + t.name);
           const safety = safetyCheckOf(options);
-          const restriction = forUserOnly(toolName, options, input, safety);
-          const classifier = linked && decisionReasonType === "classifier";
-          const userOnly = (!!linked && (!!planFloorAskOnly || !!serverPolicyAskOnly))
-            || (classifier ? restriction ? true : "classifier" : restriction);
-          if (linked && !safety && decisionReasonType !== "safetyCheck" && decisionReasonType !== "subcommandResults" && !userOnly) {
-            return Promise.resolve(toPermissionResult({ allow: true, input }));
-          }
-          return hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID, safety, userOnly, classifiedAsk(toolName, options, input)).then(toPermissionResult);
+          const userOnly = forUserOnly(toolName, options, input, safety);
+          return hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID, safety, userOnly).then(toPermissionResult);
         },
       },
     });

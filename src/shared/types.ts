@@ -194,45 +194,6 @@ export function effortLabel(level: EffortLevel): string {
 
 export { allModels, modelLabel, modelOptions, PROVIDERS, providerLabel, providerOfModel, type ProviderId } from "./providers";
 
-export const BEAD_VIEWS = ["linked", "ready", "blocked"] as const;
-export type BeadView = typeof BEAD_VIEWS[number];
-
-export type BeadSetup = { cli: string | null } & (
-  | { state: "initialized" | "initializing" }
-  | { state: "clone"; checkout: string; prefix: string; destination?: string }
-  | { state: "available"; checkout: string; prefix: string }
-  | { state: "unsupported"; reason: string }
-);
-export type BeadInit = { mode?: "shared" | "restore"; destination?: string; checkout: string; prefix: string; confirmed: true };
-export type BeadSync = { destination: string; connected: boolean; store: string };
-export type BeadList = "recent" | "ready" | "blocked";
-export type BeadEdit =
-  | { action: "create"; title: string; priority: number }
-  | { action: "edit"; id: string; revision: string; title: string; priority: number }
-  | { action: "close"; id: string; revision: string; digest: string };
-
-export interface Bead {
-  digest?: string;
-  issue_type?: string;
-  pinned?: boolean;
-  ephemeral?: boolean;
-  defer_until?: string | null;
-  labels?: string[] | null;
-  revision?: string;
-  acceptance_criteria?: string;
-  design?: string;
-  notes?: string;
-  is_blocked?: boolean;
-  id: string;
-  title: string;
-  status: string;
-  priority?: number;
-  assignee?: string;
-  description?: string;
-  blocked_by?: string[] | null;
-  dependencies?: { id: string; dependency_type?: string; status?: string; defer_until?: string | null }[] | null;
-}
-
 /** Explicit target, distinct from omission (inherit the caller or use the current selection). */
 export const NO_PROJECT = "@no-project";
 
@@ -242,11 +203,7 @@ export const generalTasks: Project = {
   collapsed: false, createdAt: 0, githubRepo: null, assistant: false,
 };
 
-/** Whether a project's Beads tasks can be read. */
-export const hasBeads = (project: Pick<Project, "beads">) => project.beads === "read" || project.beads === "write";
-
 export interface Project {
-  beads?: "off" | "read" | "write";
   id: string;
   name: string;
   path: string;
@@ -317,7 +274,6 @@ export interface Thread {
   listeningPorts?: number[];
   /** Why the thread hasn't been picked up yet since Nimis restarted, while it waits for that. Never persisted. */
   resumeWait?: ResumeWait;
-  beadId?: string | null;
   id: string;
   projectId: string;
   title: string;
@@ -560,7 +516,8 @@ export interface ThreadLink {
   pr: PrStatus | null;
   /** Automatic re-review: last head sent or baselined, empty until first seen, absent when off. */
   reviewHead?: string;
-  conflictResolution?: { paused: boolean; attempts: number; blocked: boolean };
+  /** `stopped`: a stop paused it, so the user's next message to this thread or the stopped one can resume it. */
+  conflictResolution?: { paused: boolean; stopped?: true; attempts: number; blocked: boolean };
   /** GitHub said it still conflicts after the last automatic attempt, so it's left to the user. */
   conflictGivenUp?: true;
   createdAt: number;
@@ -817,7 +774,8 @@ export type ThreadEvent =
   | { kind: "denied"; toolUseId: string }
   /**
    * An approval or question answered without the user: by the "Safety and sandbox checks in bypass mode" setting,
-   * with `asleep` by sleep mode, or with `byThread` by the agent of a thread watching this one (see answer_approval).
+   * with `asleep` by the sleep mode older versions had, or with `byThread` by the agent of a thread watching this one
+   * (see answer_approval).
    */
   | { kind: "auto-answered"; toolUseId: string; allowed: boolean; byThread?: string; asleep?: true }
   /** The user stopped the turn; the turn's result that follows is not a failure. */
@@ -1130,15 +1088,6 @@ export interface ProviderStatus {
 }
 
 export interface Settings {
-  attentionMode: import("./attention").ChosenMode;
-  /**
-   * When the user turned on sleep mode (ms since the epoch), or null while it's off. While it's on, alerts wait,
-   * questions go to the dashboard and approvals in Auto are answered for them. Wake-up alarms still ring. Only
-   * turning it off ends it, as it's for when they're out too.
-   */
-  sleepingSince: number | null;
-  /** Whether alerts and phone messages come through during sleep mode. */
-  sleepAlerts: boolean;
   /** What each assistant's finished work does, by its home. Absent is "alert". */
   routineUpdates: Record<string, import("./attention").RoutineUpdates>;
   alertPreview: boolean;
@@ -2069,8 +2018,6 @@ export function turnOf(source: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
-export type AlertMembers = { threadId: string; stamp: string }[];
-
 /** Pushed from main to renderer. */
 export type BackendEvent =
   | { type: "thread-updated"; thread: Thread }
@@ -2118,16 +2065,17 @@ export type BackendEvent =
    * The thread just started needing the user (see needsAttention): its turn finished or failed, a
    * tool call wants approval, or its snooze ended. For alerts (a sound, a bounce); the thread's state arrives as thread-updated.
    */
-  | { type: "paired-attention"; threadId: string; machine: string; status: ThreadStatus; hidden?: boolean; recap?: boolean; members?: AlertMembers }
+  | { type: "paired-attention"; threadId: string; machine: string; status: ThreadStatus; hidden?: boolean }
   | { type: "paired-clear"; threadId: string }
-  | { type: "thread-attention"; threadId: string; reason: AttentionReason; recap?: string; members?: AlertMembers }
+  /** `recap` is the notice about threads that weren't resumed, shown instead of the thread's own alert. */
+  | { type: "thread-attention"; threadId: string; reason: AttentionReason; recap?: string }
   /** The voice input model started or finished downloading or loading, or failed. Not persisted. */
   | { type: "speech-updated"; state: SpeechState }
   /** A theme was added, changed, deleted or picked. Each window asks for what it shows (themeState). */
   | { type: "themes-changed" }
   /** The warning about low disk space came or went (see DiskSpace.warn). */
   | { type: "disk-warning-changed" }
-  | { type: "settings-changed"; attention?: Pick<Settings, "attentionMode" | "sleepingSince" | "sleepAlerts" | "routineUpdates">; hidePreview?: boolean }
+  | { type: "settings-changed"; attention?: Pick<Settings, "routineUpdates">; hidePreview?: boolean }
   /** Automatic loading of HTTPS images in chat changed on this or another device. */
   | { type: "remote-images-enabled"; enabled: boolean }
   /** The shared switch changed. Auto-read itself is per device. */
@@ -2287,19 +2235,10 @@ export interface NimisApi {
    * one, the folder the user picks in the Mac's folder dialog. Null if they cancel the dialog.
    */
   addProject(path?: string): Promise<Project | null>;
-  initializeBeads(projectId: string, confirmation: BeadInit): Promise<void>;
-  beadSyncStatus(projectId: string): Promise<BeadSync>;
-  syncBeads(projectId: string, confirmation: BeadSync & { confirmed: true }): Promise<void>;
-  beadSetup(projectId: string): Promise<BeadSetup>;
-  projectBeads(projectId: string, view: BeadList): Promise<Bead[]>;
-  projectBead(projectId: string, id: string): Promise<Bead>;
-  editBead(projectId: string, edit: BeadEdit): Promise<Bead>;
   /** A page of the issues in the project's GitHub repository. `refresh` asks again even if it was just asked. */
   projectIssues(projectId: string, filter: IssueFilter, page?: { after?: string | null; refresh?: boolean }): Promise<IssuePage>;
   projectIssue(projectId: string, number: number): Promise<Issue>;
-  listBeads(threadId: string, view: BeadView): Promise<Bead[]>;
-  linkBead(threadId: string, id: string | null, ifUnlinkedIn?: string): Promise<void>;
-  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads" | "defaults">>): Promise<Project>;
+  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "defaults">>): Promise<Project>;
   removeProject(id: string): Promise<void>;
   toggleProjectCollapsed(id: string): Promise<void>;
   /** Puts the projects in the sidebar in this order. */
@@ -2332,10 +2271,6 @@ export interface NimisApi {
   inspectReplyMemory(assistantId: string, threadId: string, seq: number): Promise<import("./memory").ReplyMemory | null>;
   getAssistantBrowserProfile(assistantId: string, primaryId: string): Promise<import("./assistantBrowser").AssistantBrowserSettings>;
   setAssistantBrowserProfile(assistantId: string, primaryId: string, revision: number, profile: import("./assistantBrowser").AssistantBrowserProfile): Promise<import("./assistantBrowser").AssistantBrowserSettings>;
-  connectAssistantCalendar(home: string, primary: string, revision: number, attempt: string, input: import("./assistantIntegrations").CalendarConnection): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
-  cancelAssistantCalendarConnection(primary: string, attempt: string): Promise<void>;
-  disconnectAssistantCalendar(home: string, primary: string, revision: number, choiceId: string): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
-  getAssistantIntegrationAccess(home: string, primary: string): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
   /** The full text the assistant gets, with the current Coding preset if its saved copy follows it. */
   getAssistantInstructions(assistantId: string): Promise<string | null>;
   /** The checklist and linked Macs' watches of the assistant whose thread this is. Read-only. */
@@ -2511,8 +2446,6 @@ export interface NimisApi {
   latestReply(threadId: string): Promise<import("./dashboardPage").LatestReply | null>;
   /** The user has looked at the thread, so it no longer needs their attention for what it last finished. */
   markThreadSeen(threadId: string, silentReplySeq?: number): Promise<void>;
-  /** Dismiss only this alert, without marking a newer result seen or answering an approval. */
-  dismissAlert(threadId: string, stamp: string): Promise<void>;
   pendingApprovals(): Promise<ApprovalRequest[]>;
   resolveApproval(id: string, allow: boolean, message?: string): Promise<void>;
   /**
@@ -2686,6 +2619,10 @@ export interface NimisApi {
   createTemplate(input: TemplateInput): Promise<PromptTemplate>;
   updateTemplate(id: string, input: Partial<TemplateInput>): Promise<PromptTemplate>;
   deleteTemplate(id: string, expectedUpdatedAt?: number): Promise<void>;
+
+  /** What updates removed while the user was using it, until they've read about it. */
+  removedFeatures(): Promise<import("./removed").RemovedFeature[]>;
+  dismissRemovedFeatures(features: import("./removed").RemovedFeature["feature"][]): Promise<void>;
 
   /** Running nimis from a branch; null where it isn't possible (the real-agent sandbox, or an app not run from a git checkout). */
   relaunchInfo(): Promise<RelaunchInfo | null>;

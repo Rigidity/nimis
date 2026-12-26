@@ -50,7 +50,6 @@ export function VoiceConversationControl({
   busy,
   waiting,
   readAloud,
-  asleep,
   disabled,
 }: {
   threadId: string;
@@ -59,8 +58,6 @@ export function VoiceConversationControl({
   waiting: boolean;
   /** Whether Read aloud is on in Settings: replies are spoken only then. */
   readAloud: boolean;
-  /** Whether sleep mode holds notifications: then only replies to the user are spoken. */
-  asleep: boolean;
   disabled?: boolean;
 }) {
   const [silent, setSilent] = useState(false);
@@ -113,7 +110,6 @@ export function VoiceConversationControl({
       onError: (err) => showError(err),
     });
     c.setSpeech(readAloud);
-    c.setAnswersOnly(asleep);
     conversation.current = c;
     c.setBusy(busy, waiting);
     // Kept off the React tree: the conversation outlives renders, and only ends when it's stopped.
@@ -130,7 +126,6 @@ export function VoiceConversationControl({
   };
 
   useEffect(() => conversation.current?.setSpeech(readAloud && !silent), [readAloud, silent]);
-  useEffect(() => conversation.current?.setAnswersOnly(asleep), [asleep]);
   useEffect(() => conversation.current?.setBusy(busy, waiting), [busy, waiting]);
 
   // Leaving the thread (or the composer) ends the conversation.

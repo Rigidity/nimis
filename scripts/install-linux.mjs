@@ -141,7 +141,7 @@ if (mode === "apply") {
       // An install that was cut off may lack these.
       installLauncher();
       installMenuEntry();
-      throw Error(`${app} already exists. Use npm run relaunch to update it.`);
+      throw Error(`${app} already exists. Use pnpm run relaunch to update it.`);
     }
   } else {
     if (!before) throw Error(`Nimis isn't installed in ${app}`);

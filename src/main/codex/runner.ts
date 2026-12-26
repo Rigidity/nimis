@@ -7,7 +7,8 @@ import { answers, parseForm } from "@shared/elicitation";
 import { plainNames } from "@shared/plainNames";
 import { isOrdinary } from "@shared/privacy";
 import { BackgroundTerminals } from "./terminals";
-import { createHash } from "node:crypto";
+import { homedir } from "node:os";
+import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { z } from "zod";
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
@@ -19,21 +20,30 @@ import { NIMIS_NOTE } from "../prActivity";
 import type { Transcript } from "../resume";
 import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResult, type ApprovalDecision, type InterruptOptions, type RunnerHooks, type SessionThread, sessionServers, type ToolServer, sessionPrompt, needsCurrentTurn } from "../runner";
 import { CodexEvents, codexItemKey, codexInput, codexText, isObj, type Json, mcpName, initialLimitReport, shellCommand, toolBlock } from "./events";
-import { CodexConnection, CodexRpcError, processTransport, type TransportFactory } from "./rpc";
+import { CodexConnection, CodexRpcError, processTransport, supportsProfile, type TransportFactory } from "./rpc";
 
-/**
- * Whether a request in Auto is certainly to go beyond the sandbox. A command that matches one of the user's own Codex
- * rules can ask too. Codex then proposes no rule that would allow it, so one without a proposal may be theirs.
- */
-const leavesSandbox = (name: string, p: Json): boolean => name === "RequestPermissions" || name === "ApplyPatch"
-  || (name === "Bash" && (isObj(p.networkApprovalContext) || Array.isArray(p.proposedExecpolicyAmendment)));
+const PLAN_UNAVAILABLE = "Codex couldn't confirm read-only Plan mode. Update Codex and try again.";
+
+// The legacy read-only sandbox can run saved user and trusted project commands outside it.
+// A profile with a denied read keeps those commands sandboxed. Keep the sign-in file private
+// and use a fresh name so another config layer can't extend the profile with writes.
+// Codex rejects profiles without a default sandbox when it reloads a session's config, which fails
+// every turn once config.toml changes. The sandbox each session and turn asks for wins over this one.
+// A default_permissions here would drop the user's own sandbox_workspace_write folders from Auto.
+function planConfig(name: string) {
+  const auth = join(process.env.CODEX_HOME || join(homedir(), ".codex"), "auth.json");
+  return {
+    [`permissions.${name}`]: { filesystem: { ":root": "read", [auth]: "deny" }, network: { enabled: true } },
+    sandbox_mode: "read-only",
+  };
+}
 
 /**
  * How Codex is told to ask and sandbox in each of nimis's permission modes. `writableRoots` are the
  * folders its commands may write outside a read-only mode: the thread's folder, and the git folders it
  * commits to (see gitDirs).
  */
-export function codexPolicy(mode: PermissionMode, writableRoots: string[]): { approvalPolicy: string; sandbox: string; sandboxPolicy: Json } {
+export function codexPolicy(mode: PermissionMode, writableRoots: string[], profile: string | null) {
   // Claude Code's commands reach the network; Codex's do the same, so a thread behaves alike on either.
   const workspace = { type: "workspaceWrite", writableRoots, networkAccess: true, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
   switch (mode) {
@@ -41,7 +51,8 @@ export function codexPolicy(mode: PermissionMode, writableRoots: string[]): { ap
       // Works in the worktree without asking; asks to go beyond it.
       return { approvalPolicy: "on-request", sandbox: "workspace-write", sandboxPolicy: workspace };
     case "plan":
-      return { approvalPolicy: "on-request", sandbox: "read-only", sandboxPolicy: { type: "readOnly", networkAccess: true } };
+      if (!profile) throw new Error(PLAN_UNAVAILABLE);
+      return { approvalPolicy: "on-request", permissions: profile };
     case "bypassPermissions":
       return { approvalPolicy: "never", sandbox: "danger-full-access", sandboxPolicy: { type: "dangerFullAccess" } };
   }
@@ -170,6 +181,7 @@ export class CodexRunner implements AgentRunner {
   private model: string | null;
   private effort: EffortLevel;
   private mode: PermissionMode;
+  private planProfile: string | null | undefined;
   private turnMode: PermissionMode | null = null;
   activeSettings: Thread["activeSettings"];
   private servers: ToolServer[];
@@ -213,9 +225,12 @@ export class CodexRunner implements AgentRunner {
   }
 
   private async start(conn: CodexConnection): Promise<string> {
-    await conn.initialize();
+    const server = await conn.initialize();
+    // Older servers can silently ignore turn/start's permissions field and keep the previous
+    // turn's sandbox. Only offer Plan on versions supporting the tested profile behavior.
+    this.planProfile = supportsProfile(server, "plan") ? `nimis_plan_${randomBytes(16).toString("hex")}` : null;
     this.writableRoots = this.thread.projectId === NO_PROJECT ? [this.thread.cwd] : [this.thread.cwd, ...(await this.findGitDirs(this.thread.cwd))];
-    const policy = codexPolicy(this.mode, this.writableRoots);
+    const policy = codexPolicy(this.mode, this.writableRoots, this.planProfile);
     const instructions = developerInstructions(this.servers, this.thread);
     const fingerprint = createHash("sha256").update(instructions).digest("hex").slice(0, 16);
     const known = this.hooks.sessionInstructions;
@@ -223,8 +238,9 @@ export class CodexRunner implements AgentRunner {
       cwd: this.thread.cwd,
       ...(this.model && { model: this.model }),
       approvalPolicy: policy.approvalPolicy,
-      sandbox: policy.sandbox,
-      config: { "features.default_mode_request_user_input": true },
+      ...(policy.permissions ? { permissions: policy.permissions } : { sandbox: policy.sandbox }),
+      // A later turn can switch to Plan without restarting the server.
+      config: { "features.default_mode_request_user_input": true, ...(this.planProfile && planConfig(this.planProfile)) },
       developerInstructions: instructions,
     };
     // A resumed or forked Codex session keeps its original tools and ignores any others it's given.
@@ -251,6 +267,8 @@ export class CodexRunner implements AgentRunner {
     }
     const thread = isObj(result) && isObj(result.thread) ? result.thread : {};
     if (fork) checkFork(result, fork, common.cwd);
+    if (policy.permissions && (!isObj(result.activePermissionProfile) || result.activePermissionProfile.id !== policy.permissions ||
+      !isObj(result.sandbox) || result.sandbox.type !== "readOnly")) throw new Error(PLAN_UNAVAILABLE);
     const threadId = typeof thread.id === "string" ? thread.id : resume ? this.thread.sessionId : null;
     if (!threadId) throw new Error("Codex's app server started a thread without an id.");
     if (this.stopped || this.exited) throw new Error("Codex stopped during startup.");
@@ -289,9 +307,14 @@ export class CodexRunner implements AgentRunner {
     return this.liveTurn && this.events.compactRequested === null && this.turnMode === this.mode;
   }
 
-  async composerCommands() {
+  // Closing the server would drop any skill lookup still waiting in the composer.
+  private skillLookups = 0;
+
+  async composerCommands(timeoutMs?: number) {
     if (!this.conn || !this.threadId) return [];
-    const result = await this.conn.request("skills/list", { cwds: [this.thread.cwd] });
+    this.skillLookups++;
+    const result = await this.conn.request("skills/list", { cwds: [this.thread.cwd] }, undefined, timeoutMs)
+      .finally(() => this.skillLookups--);
     if (!isObj(result) || !Array.isArray(result.data)) return [];
     return result.data.flatMap(entry => {
       if (!isObj(entry) || !Array.isArray(entry.skills)) return [];
@@ -342,7 +365,7 @@ export class CodexRunner implements AgentRunner {
     this.startingInput = item.uuid;
     this.turnMode = this.mode;
     const threadId = this.threadId;
-    const policy = codexPolicy(this.mode, this.writableRoots);
+    const policy = codexPolicy(this.mode, this.writableRoots, this.planProfile ?? null);
     const compact = !!item.input.compact && !item.input.images.length;
     // Compaction accepts no turn settings. Don't claim it uses the next turn's choices.
     if (compact) this.events.compactRequested = item.uuid;
@@ -356,7 +379,7 @@ export class CodexRunner implements AgentRunner {
       ...(this.model && { model: this.model }),
       effort: this.effort,
       approvalPolicy: policy.approvalPolicy,
-      sandboxPolicy: policy.sandboxPolicy,
+      ...(policy.permissions ? { permissions: policy.permissions } : { sandboxPolicy: policy.sandboxPolicy }),
       cwd: this.thread.cwd,
     });
     const request = compact ? conn.request("thread/compact/start", { threadId }) : start();
@@ -451,6 +474,7 @@ export class CodexRunner implements AgentRunner {
 
   async setPermissionMode(mode: PermissionMode): Promise<PermissionMode> {
     // Codex takes the policy with each turn, so it applies from the next one.
+    if (mode === "plan" && this.planProfile === null) throw new Error(PLAN_UNAVAILABLE);
     this.mode = mode;
     return mode;
   }
@@ -493,7 +517,7 @@ export class CodexRunner implements AgentRunner {
   }
 
   get canClose(): boolean {
-    return !this.hadSubagents && !!this.terminals?.none;
+    return !this.skillLookups && !this.hadSubagents && !!this.terminals?.none;
   }
 
   async stop(): Promise<void> {
@@ -771,12 +795,11 @@ export class CodexRunner implements AgentRunner {
     // Never forward its input using the previous assignment's authority.
     const reviewer = this.held && this.deferredTraffic.length ? undefined : this.events.reviewerId(p.threadId);
     const sandbox = name === "RequestPermissions" && this.mode === "bypassPermissions";
-    const auto = this.mode === "auto" && (this.turnId === null || this.turnMode === "auto");
     const userOnly = !sandbox && name !== QUESTION_TOOL && (name === "RequestPermissions" ||
       this.mode === "auto" || this.mode === "plan" || (this.turnId !== null && (this.turnMode === "auto" || this.turnMode === "plan")));
     return this.hooks
       .requestApproval(name, input, toolUseId, typeof p.reason === "string" ? p.reason : undefined, controller.signal,
-        external ? reviewer ?? "external" : undefined, sandbox || (auto && leavesSandbox(name, p)) ? "sandbox" : null, userOnly)
+        external ? reviewer ?? "external" : undefined, sandbox ? "sandbox" : null, userOnly)
       .then((decision) => {
         if (typeof p.threadId === "string" && p.threadId !== this.threadId) {
           // Standalone permission requests have no item completion. A withdrawn
@@ -843,9 +866,6 @@ export class CodexRunner implements AgentRunner {
     const server = this.servers.find((s) => s.name === namespace) ?? (namespace === null ? this.servers.find((s) => s.tools.some((t) => t.name === name)) : undefined);
     const tool = server?.tools.find((t) => t.name === name);
     if (!server || !tool) return failed(`There's no tool named ${name}.`);
-    // Native children use their own turn IDs inside the active parent turn.
-    if (server === this.hooks.linked && (!this.liveTurn ||
-        (p.threadId === this.threadId && p.turnId != null && p.turnId !== this.turnId))) return failed("Linked call outside the current turn.");
     // A child thread or late call must never act on the current turn's message from the user.
     const turnBound = (args: unknown) => server.name === "nimis" && (name === "stop_task" || needsCurrentTurn(name, args));
     const stale = (args: unknown) => turnBound(args)
@@ -861,7 +881,7 @@ export class CodexRunner implements AgentRunner {
     const fullName = mcpName(server.name, tool.name);
     // Plan asks before mutating tools. Auto and Bypass skip routine prompts.
     // Relaunch has its own policy after preparation, including in Plan.
-    if (fullName !== RELAUNCH_TOOL && server !== this.hooks.linked && !tool.readOnly && this.mode === "plan") {
+    if (fullName !== RELAUNCH_TOOL && !tool.readOnly && this.mode === "plan") {
       const decision = await this.approve(requestId, { itemId: p.callId, threadId: p.threadId }, fullName, args);
       if (!decision.allow) return failed(decision.message);
       if (stale(args) || stale(decision.input)) return failed("The turn changed during approval.");
@@ -870,7 +890,7 @@ export class CodexRunner implements AgentRunner {
     // Aborted as an approval is: when Codex settles the request some other way, the turn ends or the session stops.
     const controller = new AbortController();
     this.approvals.set(requestId, controller);
-    if (turnBound(args) || server === this.hooks.linked) this.turnBoundCalls.add(controller);
+    if (turnBound(args)) this.turnBoundCalls.add(controller);
     try {
       const toolUseId = typeof p.callId === "string" ? this.events.toolId(p.threadId, p.callId) : undefined;
       return toolResponse(await tool.run(args, { ...(toolUseId ? { toolUseId } : {}), signal: controller.signal }));

@@ -856,6 +856,22 @@ it("a paired user can stop only this turn and a stale stop cannot reach the next
   await expect(call({ ...stop, operation: randomUUID() })).rejects.toThrow(/changed/);
 });
 
+it("a paired user's stop pauses conflict resolution, and only their next work resumes it", async () => {
+  const { x, y, a } = await setup(true);
+  const { id } = await a.backend.createThread({ projectId: a.project.id, prompt: "first", workspace: "local" });
+  await a.backend.addLink(id, "https://github.com/acme/app/pull/1", "implementing");
+  const { call, read } = await share(x, y, "control");
+  const state = () => a.store.getThread(id)!.links[0].conflictResolution;
+  await call({ kind: "stopTurn", id, revision: (await read(id)).revision, operation: randomUUID() });
+  feedSdk(a.backend, id, { type: "result", subtype: "error_during_execution", is_error: true });
+  expect(state()).toMatchObject({ paused: true, stopped: true });
+  for (const [text, paused] of [["please stop", true], ["Fix the tests", false]] as const) {
+    const { revision, delivery } = await read(id);
+    await call({ kind: delivery === "queue" ? "steer" : "send", id, revision, operation: randomUUID(), text });
+    expect(!!state()?.paused).toBe(paused);
+  }
+});
+
 it("creates a host worktree, reads tools and diffs, and answers a question over pinned TLS", async () => {
   const { x, y, a, b } = await setup(true);
   const { call, read, target } = await share(y, x, "control");
@@ -1451,6 +1467,17 @@ it("says why a paired worker can't take a message now, and queues it on request"
   expect(await call("send_message", send)).toMatchObject({ error: true, text: expect.stringMatching(/The worker is snoozed\..*pass userRequested/) });
   const queued = await call("send_message", { ...send, userRequested: true });
   expect(JSON.parse(queued.text)).toMatchObject({ status: "Queued", reason: expect.stringMatching(/^Not steered\. The worker is snoozed\./) });
+});
+
+it("tells a paired sender when a steer waits for a command", async () => {
+  const { a, b, x, sessions } = await setup();
+  const { call } = await pairedLead(a, sessions);
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "slow", fromUser: true });
+  await waitFor(() => b.statusOf(worker.id) === "running", "worker running");
+  await x.poll();
+  b.backend["tasks"].set(worker.id, new Map([["build", { active: true, backgrounded: false, parent: null, type: "command" } as never]]));
+  const sent = await call("send_message", { threadId: worker.id, text: "Use the dev build", delivery: "steer", userRequested: true });
+  expect(sent.text).toMatch(/Steering requested.*not read yet/);
 });
 
 it("applies a requested usage exception to one paid turn on the paired host", async () => {

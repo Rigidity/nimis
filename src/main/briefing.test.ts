@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { replyText, type ScheduleInput, type Thread, type ThreadLink } from "@shared/types";
 import { join } from "node:path";
 import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
+import { hours, night } from "../test/githubUpdate";
 import { withSenderNote } from "@shared/threadRefs";
 import { briefingContext, MAX_LISTED_THREADS, STALE_GITHUB_MS, withoutBriefingContext } from "./briefing";
 import { linksInPrompt } from "./links";
@@ -151,14 +152,14 @@ describe("briefing schedules", () => {
     t.backend.shutdown();
   });
 
-  it("drops a briefing seen after the phone update was queued during focus", async () => {
-    const t = await setUp();
-    await t.backend.updateSettings({ attentionMode: "focus", ntfyTopic: "nimis-test" });
+  it("drops a briefing seen after quiet hours held its phone update", async () => {
+    const t = await setUp(night);
+    await t.backend.updateSettings({ ntfyTopic: "nimis-test", phoneQuietHours: hours });
     const result = await t.backend.runScheduleNow(t.backend.createSchedule(t.input()).id);
     await waitFor(() => !!t.thread(result.id)?.attentionAt, "briefing unread");
     expect(t.store.getValue("deferredPhoneUpdates")).toBeTruthy();
     t.backend.markThreadSeen(result.id);
-    await t.backend.updateSettings({ attentionMode: "normal" });
+    await t.backend.updateSettings({ phoneQuietHours: { ...hours, enabled: false } });
     expect(t.sent).toEqual([]);
     await t.backend.shutdown();
   });

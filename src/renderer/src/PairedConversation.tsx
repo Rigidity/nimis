@@ -1,5 +1,4 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { loadHint, useComputerStats } from "./computerStats";
 import { Monitor } from "lucide-react";
 import { toast } from "sonner";
 import { CodeBlock } from "@/components/ai-elements/code-block";
@@ -36,7 +35,7 @@ import { Timeline } from "./Timeline";
 import { resumeWaitText } from "./status";
 import { useWindowFocused } from "./alerts";
 
-export type PeerView = { kind: "peer"; trustId: string; id: string; create?: boolean; from?: "dashboard" };
+export type PeerView = { kind: "peer"; trustId: string; id: string; create?: boolean };
 
 // Names and checkout paths aren't repository identities. Ambiguous clones
 // remain separate so there's never a guessed destination for new work.
@@ -65,7 +64,7 @@ export function RunOn({
   here: (id: string) => void;
   there: (id: string, trust: string) => void;
 }) {
-  const hint = loadHint(useComputerStats());
+
   return (
     <label className="mx-auto flex max-w-full items-center gap-2 px-4 pt-4 text-sm md:pt-10">
       Run on
@@ -80,27 +79,22 @@ export function RunOn({
       >
         {local.map((p) => (
           <option key={p.id} value={"local/" + p.id}>
-            This computer · {p.name} · {hint}
+            This computer · {p.name}
           </option>
         ))}
         {remoteId && !peers.some(p => p.trustId === trustId && p.directory?.projects.some(item => item.id === remoteId)) &&
           <option disabled value={trustId + "/" + remoteId}>Project unavailable on {desktopName(peers.find(p => p.trustId === trustId) ?? {})}</option>}
-        {peers.map(state => <PeerOptions key={state.trustId} state={state} />)}
+        {peers.map(state => (
+          <optgroup key={state.trustId} label={desktopName(state)}>
+            {state.directory?.projects.filter(p => !p.assistant).map(p => (
+              <option key={p.id} disabled={!state.online || !state.directory?.control} value={state.trustId + "/" + p.id}>
+                {desktopName(state)} · {p.name} {p.githubRepo ?? ""}{!state.directory?.control ? " (view only)" : ""}
+              </option>
+            ))}
+          </optgroup>
+        ))}
       </select>
     </label>
-  );
-}
-
-function PeerOptions({ state }: { state: DesktopState }) {
-  const hint = loadHint(useComputerStats(state));
-  return (
-    <optgroup label={desktopName(state)}>
-      {state.directory?.projects.filter(p => !p.assistant).map(p => (
-        <option key={p.id} disabled={!state.online || !state.directory?.control} value={state.trustId + "/" + p.id}>
-          {desktopName(state)} · {p.name} {p.githubRepo ?? ""}{!state.directory?.control ? " (view only)" : ""} · {hint}
-        </option>
-      ))}
-    </optgroup>
   );
 }
 

@@ -4,7 +4,7 @@ Follow [shared project rules](AGENTS.md). See [README](README.md) for setup and 
 
 ## Checks
 
-Run `npm run typecheck`, `npm run build` and only the tests for what you touched, e.g. `npm test -- src/main/db.test.ts`. CI runs the full suite on Linux for every PR, and on macOS only the tests that mention the platform until the PR is merged. Run all of `npm test` locally only after changing shared test helpers or wide-reaching backend code, as other agents share this computer.
+Run `pnpm run typecheck`, `pnpm run build` and only the tests for what you touched, e.g. `pnpm test src/main/db.test.ts`. CI runs the full suite on Linux for every PR, and on macOS only the tests that mention the platform until the PR is merged. Run all of `pnpm test` locally only after changing shared test helpers or wide-reaching backend code, as other agents share this computer.
 
 Run servers, sandboxes and other long commands with your tool's background option, never `&` or `nohup`, so they are tracked and cleaned up.
 
@@ -15,7 +15,7 @@ Vitest helpers in src/test use disposable repositories and databases. Keep user 
 For all visual checks and screenshots use a fresh [sandbox](src/sandbox/README.md) per revision.
 
 ```sh
-review_dir=$(mktemp -d) && NIMIS_FAKE_AGENT=0 npm run sandbox -- --dir "$review_dir"
+review_dir=$(mktemp -d) && NIMIS_FAKE_AGENT=0 pnpm run sandbox --dir "$review_dir"
 ```
 
 Confirm real Claude Code and the temporary path. Use the printed loopback URL in a clean browser and the disposable demo. Use normal app flows, real data and the actual models under review. Never stage evidence. Keep mocks and sandbox:fake separate for nonvisual checks.

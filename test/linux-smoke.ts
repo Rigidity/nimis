@@ -1,6 +1,6 @@
 // Linux CI smoke: starts the built app from this checkout under a disposable profile (NIMIS_SMOKE_DIR),
 // checks relaunch would recognize it and its backend as the database's owners, hands over to a new
-// start of the checkout through the launcher relaunch uses for slots (no slot is built), then quits. Run after `npm run build`, under a display:
+// start of the checkout through the launcher relaunch uses for slots (no slot is built), then quits. Run after `pnpm run build`, under a display:
 //   xvfb-run -a node_modules/.bin/tsx test/linux-smoke.ts
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";

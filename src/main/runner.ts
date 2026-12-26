@@ -73,8 +73,8 @@ export type ApprovalDecision = { allow: true; input: Record<string, unknown> } |
 
 /** In bypass, the safety setting also covers sandbox exceptions. */
 export type SafetyCheck = "check" | "wide-removal" | "sandbox";
-/** Rules allow explicit delegation. Linked classifiers allow peers in bypass only. */
-export type UserOnly = boolean | "rule" | "classifier";
+/** Rules allow explicit delegation. */
+export type UserOnly = boolean | "rule";
 
 /** A tool's result, shaped as MCP shapes one: text and images, flagged when the call failed. */
 export interface AgentToolResult {
@@ -114,14 +114,8 @@ export interface ToolServer {
 }
 
 export function sessionServers(hooks: RunnerHooks): ToolServer[] {
-  return [hooks.nimis.server(), ...(hooks.browser ? [hooks.browser] : []), ...(hooks.linked ? [hooks.linked] : [])];
+  return [hooks.nimis.server(), ...(hooks.browser ? [hooks.browser] : [])];
 }
-
-/**
- * Claude's Auto mode check wants a person to look at a call, as after it blocked several in a row, or couldn't run.
- * "only" when nothing else keeps the call for the user, such as a rule or limit of theirs.
- */
-export type Classified = boolean | "only";
 
 export interface RunnerHooks {
   elicit?: (form: import("@shared/elicitation").Form, signal: AbortSignal) => Promise<import("@shared/elicitation").Reply>;
@@ -151,11 +145,10 @@ export interface RunnerHooks {
     safetyCheck?: SafetyCheck | null,
     /**
      * Set when only the user should answer (see UserOnly): "rule" when the call matched one of their own ask
-     * rules or hooks, true for managed or in-person requests, "classifier" for linked classifier asks.
+     * rules or hooks, true for managed or in-person requests.
      * A thread watching this one can deny either, and allow a "rule" one only when the user asked it to.
      */
     userOnly?: UserOnly,
-    classified?: Classified,
   ): Promise<ApprovalDecision>;
   /**
    * Something to tell the agent now that a tool call has returned or a task has changed, if anything: the main one, or the
@@ -174,7 +167,6 @@ export interface RunnerHooks {
   nimis: NimisMcp;
   /** Tools that drive the thread's embedded browser (see browserTools.ts), if the host has one. */
   browser?: ToolServer;
-  linked?: ToolServer;
   /** Native assignments already displayed in the session being resumed. */
   codexChildren?(sessionId: string): Iterable<ThreadEvent>;
   /** Codex registers dynamic tools only when creating a session. */
@@ -218,7 +210,7 @@ export interface InterruptOptions {
 /** One live agent session for a thread. Each provider has its own; the sandbox can swap in a fake. */
 export interface AgentRunner {
   readonly activeSettings?: Thread["activeSettings"];
-  composerCommands?(): Promise<import("../shared/types").ProviderCommand[]>;
+  composerCommands?(timeoutMs?: number): Promise<import("../shared/types").ProviderCommand[]>;
   /** False keeps agent corrections in the backend queue, where Stop can pause them. */
   readonly canSteer?: boolean;
   /**
@@ -269,7 +261,7 @@ export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner,
   );
   const later = (call: (runner: AgentRunner) => Promise<void> | void) => real.then((runner) => (runner ? call(runner) : undefined));
   return {
-    composerCommands: async () => active?.composerCommands?.() ?? [],
+    composerCommands: async timeoutMs => active?.composerCommands?.(timeoutMs) ?? [],
     get activeSettings() { return active?.activeSettings; },
     get canClose() { return active?.canClose; },
     get canSteer() { return !!active && !stopped && active.canSteer !== false; },

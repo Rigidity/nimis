@@ -1,6 +1,5 @@
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ChosenMode } from "@shared/attention";
 import { tempDir } from "../test/helpers";
 import { Store } from "./db";
 import { checkHours, lastQuietEnd, PhoneDigest, quietNow } from "./quietHours";
@@ -50,12 +49,27 @@ it("doesn't let what quiet hours held replace a sleeping thread's own message", 
   const { store } = queue as unknown as { store: Store };
   store.updateThread("worker", { snoozedUntil: at(23) });
   queue.defer({ message: "Your own", priority: "high" }, "worker", false);
-  queue.defer({ message: "From an update", priority: "high" }, "worker", false, undefined, false, "message");
+  queue.defer({ message: "From an update", priority: "high" }, "worker", false, false, "message");
   queue.refresh();
   store.updateThread("worker", { snoozedUntil: null });
   vi.setSystemTime(at(9));
   queue.refresh();
   expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).message)).toEqual(["Your own\nFrom an update"]);
+  queue.close();
+});
+
+it("drops a held routine message once its assistant's routine updates no longer alert, not an urgent one", () => {
+  const { settings, start, fetch } = setup();
+  const queue = start();
+  const { store } = queue as unknown as { store: Store };
+  const thread = { ...store.getThread("worker")!, assistantId: "home" };
+  vi.spyOn(store, "getThread").mockReturnValue(thread);
+  queue.defer({ message: "Routine" }, "worker", true, true);
+  queue.defer({ message: "Urgent", priority: "high" }, "worker", false, true, "message");
+  Object.assign(settings, { routineUpdates: { home: "silent" } });
+  vi.setSystemTime(at(9));
+  queue.refresh();
+  expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).message)).toEqual(["Urgent"]);
   queue.close();
 });
 
@@ -65,9 +79,9 @@ it("keeps the latest turn's message through an update's turn, not one from befor
   const { store } = queue as unknown as { store: Store };
   const input = (uuid: string) => store.appendEvent("worker", { kind: "user", text: "hello", uuid });
   input("one");
-  queue.defer({ message: "Superseded" }, "worker", true, undefined, true);
+  queue.defer({ message: "Superseded" }, "worker", true, true);
   input("two");
-  queue.defer({ message: "Latest" }, "worker", true, undefined, true);
+  queue.defer({ message: "Latest" }, "worker", true, true);
   queue.keep("worker");
   input("update");
   vi.setSystemTime(at(9));
@@ -99,8 +113,8 @@ it("limits how many held or requested messages a sleeping thread keeps", () => {
     const queue = start();
     const { store } = queue as unknown as { store: Store };
     store.updateThread("worker", { snoozedUntil: at(23) });
-    for (let i = 0; i < 100; i++) queue.defer({ message: `Update ${i}` }, "worker", true, undefined, false, updates, asked);
-    expect(() => queue.defer({ message: "One more" }, "worker", true, undefined, false, updates, asked)).toThrow(/recap full/);
+    for (let i = 0; i < 100; i++) queue.defer({ message: `Update ${i}` }, "worker", true, false, updates, asked);
+    expect(() => queue.defer({ message: "One more" }, "worker", true, false, updates, asked)).toThrow(/recap full/);
     queue.close();
   }
 });
@@ -290,12 +304,12 @@ it("honors a saved topic removal even if reads fail until the topic is restored"
   queue.close();
 });
 
-it.each([true, false])("reauthorizes legacy quiet hours entries through Focus and drops untraceable content (seen %s)", seen => {
+it.each([true, false])("reauthorizes legacy quiet hours entries and drops untraceable content (seen %s)", seen => {
   const { settings, fetch } = setup();
   const store = withSource();
   const key = "deferredPhoneUpdates";
   const batch = { topic: settings.ntfyTopic, attempts: 0, retryAt: 0, extra: 2 };
-  const phone = { ...settings, phoneQuietHours: { ...overnight, enabled: false }, attentionMode: "focus" as "focus" | "normal" };
+  const phone = { ...settings, phoneQuietHours: { ...overnight, enabled: false } };
   const start = () => new PhoneDigest(store, () => phone, Date.now, fetch);
   store.setSetting(key, { ...batch, lines: ["unknown"] });
   start().close();
@@ -305,10 +319,8 @@ it.each([true, false])("reauthorizes legacy quiet hours entries through Focus an
     { line: "unknown", origin: null },
     { line: "known", origin: { thread: "worker", turn: 0, urgent: false, deferred: false, priority: "default" } },
   ] });
-  start().close();
   expect(fetch).not.toHaveBeenCalled();
   if (seen) store.updateThread("worker", { attentionAt: null });
-  phone.attentionMode = "normal";
   start().close();
   expect(fetch).toHaveBeenCalledTimes(seen ? 0 : 1);
   if (!seen) expect(JSON.parse(String(fetch.mock.calls[0][1]?.body)).message).toBe("known");
@@ -320,7 +332,7 @@ describe("the dashboard's line", () => {
 
   function withLine(line: string | null = "2 questions waiting") {
     const db = join(tempDir(), "test.db");
-    const settings = { phoneQuietHours: { ...overnight }, ntfyTopic: "https://example.invalid/test", ntfyToken: "", attentionMode: "normal" as ChosenMode, sleepingSince: null as number | null, alertPreview: true };
+    const settings = { phoneQuietHours: { ...overnight }, ntfyTopic: "https://example.invalid/test", ntfyToken: "", alertPreview: true };
     const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
     const state = { line };
     vi.useFakeTimers({ now: on(1, 21) });
@@ -394,7 +406,7 @@ describe("the dashboard's line", () => {
     const { start, fetch } = withLine();
     const queue = start();
     vi.setSystemTime(on(1, 23));
-    queue.defer({ message: "Parser finished" }, "worker", true, undefined, true);
+    queue.defer({ message: "Parser finished" }, "worker", true, true);
     fetch.mockRejectedValueOnce(new Error("offline"));
     vi.setSystemTime(on(2, 8));
     await vi.advanceTimersByTimeAsync(5 * 60_000);
@@ -406,26 +418,12 @@ describe("the dashboard's line", () => {
     const { start, fetch, settings } = withLine();
     const queue = start();
     vi.setSystemTime(on(1, 23));
-    queue.defer({ message: "Parser finished" }, "worker", true, undefined, true);
+    queue.defer({ message: "Parser finished" }, "worker", true, true);
     settings.ntfyTopic = "https://example.invalid/another";
     queue.refresh(settings.ntfyTopic);
     vi.setSystemTime(on(2, 8));
     await vi.advanceTimersByTimeAsync(60_000);
     expect(sent(fetch)).toMatchObject([{ topic: "another", message: "2 questions waiting" }]);
-    queue.close();
-  });
-
-  it("waits for the user to get up when they sleep past quiet hours", async () => {
-    const { start, fetch, settings } = withLine();
-    settings.sleepingSince = on(1, 21);
-    const queue = start();
-    vi.setSystemTime(on(2, 9));
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(fetch).not.toHaveBeenCalled();
-    settings.sleepingSince = null;
-    queue.refresh();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(sent(fetch)).toMatchObject([{ message: "2 questions waiting" }]);
     queue.close();
   });
 
@@ -466,27 +464,10 @@ describe("the dashboard's line", () => {
     queue.close();
   });
 
-  it("says nothing after Focus about what came up during it", async () => {
-    const { start, fetch, settings, state } = withLine(null);
-    const queue = start();
-    settings.attentionMode = "focus";
-    vi.setSystemTime(on(2, 8));
-    await vi.advanceTimersByTimeAsync(60_000);
-    state.line = "1 question waiting";
-    settings.attentionMode = "normal";
-    await vi.advanceTimersByTimeAsync(60 * 60_000);
-    expect(fetch).not.toHaveBeenCalled();
-    queue.close();
-  });
-
-  it("waits for Focus to end, hides its text when previews are off, and retries a failure", async () => {
+  it("hides its text when previews are off, and retries a failure", async () => {
     const { start, fetch, settings } = withLine();
     const queue = start();
-    settings.attentionMode = "focus";
     vi.setSystemTime(on(2, 8));
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(fetch).not.toHaveBeenCalled();
-    settings.attentionMode = "normal";
     settings.alertPreview = false;
     fetch.mockRejectedValueOnce(new Error("offline"));
     await vi.advanceTimersByTimeAsync(30_000);

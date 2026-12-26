@@ -381,10 +381,9 @@ function stubNotifier(thread: Partial<Thread> = {}, alertPreview = true) {
 }
 
 describe("Notifier", () => {
-  it.each([false, true])("withdraws a snooze reminder when a newer result replaces it (grouped %s)", grouped => {
+  it("withdraws a snooze reminder when a newer result replaces it", () => {
     const s = stubNotifier();
-    s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "snooze-ended",
-      ...(grouped && { recap: "Reminder", members: [{ threadId: "t", stamp: "wake/1" }] }) });
+    s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "snooze-ended" });
     expect(s.open()).toHaveLength(1);
     s.notifier.handle({ type: "thread-updated", thread: { ...s.state.thread, attentionAt: 2 } });
     expect(s.open()).toHaveLength(0);
@@ -393,14 +392,12 @@ describe("Notifier", () => {
   it.each([true, false])("only opens assistant settings for review (preview %s)", preview => {
     const s = stubNotifier({ status: "awaiting-approval", attentionAt: null }, preview);
     s.state.pending = [{ ...s.req("proposal", ""), assistantProposal: true, input: {} }];
-    for (const recap of [undefined, "Waiting for input"]) {
-      s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "approval", recap });
-      const alert = s.open()[0];
-      expect(alert.spec.actions).toEqual(["Open"]);
-      expect(alert.spec.body).toBe(preview ? recap ?? "Open Nimis on this computer or a paired phone to edit, approve or cancel." : "Open Nimis for an update.");
-      alert.action(0);
-    }
-    expect(s.opened).toEqual(["t", "t"]);
+    s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "approval" });
+    const alert = s.open()[0];
+    expect(alert.spec.actions).toEqual(["Open"]);
+    expect(alert.spec.body).toBe(preview ? "Open Nimis on this computer or a paired phone to edit, approve or cancel." : "Open Nimis for an update.");
+    alert.action(0);
+    expect(s.opened).toEqual(["t"]);
     expect(s.answered).toEqual([]);
     expect(s.state.pending).toHaveLength(1);
   });
@@ -575,7 +572,7 @@ it("opens paired alerts only on their Mac and never offers a local approval acti
   await t.backend.shutdown();
 });
 
-it("keeps previews and decision buttons off shared screens, including paired and catch-up alerts", async () => {
+it("keeps previews and decision buttons off shared screens, including paired and recap alerts", async () => {
   const t = await withNotifier();
   await t.backend.updateSettings({ alertPreview: false });
   const a = await thread(t, "use a tool");
@@ -584,7 +581,7 @@ it("keeps previews and decision buttons off shared screens, including paired and
   expect(t.open()[0].spec).toMatchObject(hidden);
   t.open()[0].action(0);
   expect(t.backend.pendingApprovals()).toHaveLength(1);
-  t.notifier.handle({ type: "thread-attention", threadId: a.id, reason: "approval", recap: "private" });
+  t.notifier.handle({ type: "thread-attention", threadId: a.id, reason: "failed", recap: "private" });
   expect(t.open()[0].spec).toMatchObject(hidden);
   const paired = { type: "paired-attention", machine: "name", status: "idle", threadId: "paired/trust/other" } as const;
   t.notifier.handle(paired);
@@ -592,26 +589,28 @@ it("keeps previews and decision buttons off shared screens, including paired and
   t.notifier.handle({ type: "settings-changed" });
   expect(t.open().at(-1)?.spec.threadId).toBe(paired.threadId);
   await t.backend.updateSettings({ alertPreview: true });
-  t.notifier.handle({ ...paired, hidden: true, recap: true });
+  t.notifier.handle({ ...paired, hidden: true });
   expect(t.open().at(-1)?.spec).toMatchObject(hidden);
+  t.notifier.handle({ type: "thread-attention", threadId: a.id, reason: "failed", recap: "2 threads" });
+  expect(t.open().find(n => n.spec.threadId === a.id)?.spec).toMatchObject({ title: "Nimis · Threads not resumed", body: "2 threads" });
   t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
   await t.backend.shutdown();
 });
 
-it("dismissing a desktop recap also removes all matching pending phone items", async () => {
+it("dismissing a desktop alert also removes the matching pending phone item, and no other", async () => {
   let notifier: Notifier | undefined;
-  let dismiss: (() => void) | undefined;
-  const sent: unknown[] = [];
+  const dismiss: (() => void)[] = [];
+  const sent: string[] = [];
   const t = await makeProject({
     onEvent: e => notifier?.handle(e),
     backend: {
       now: () => new Date(2026, 0, 1, 23).getTime(),
-      fetch: async (_, init) => { sent.push(init?.body); return new Response(); },
+      fetch: async (_, init) => { sent.push(String(init?.body)); return new Response(); },
     },
   });
-  await t.backend.updateSettings({ attentionMode: "focus", alertNotify: true, ntfyTopic: "test", phoneQuietHours: hours });
+  await t.backend.updateSettings({ alertNotify: true, ntfyTopic: "test", phoneQuietHours: hours });
   notifier = new Notifier({
-    show: (_, handlers) => { dismiss = handlers.dismiss; return { close() {} }; },
+    show: (_, handlers) => { dismiss.push(handlers.dismiss); return { close() {} }; },
     dismissed: (id, stamp) => t.backend.desktops.dismiss(id, stamp!),
     settings: () => t.backend.getSettings(), inBackground: () => true,
     thread: id => t.thread(id), headlineReady: async () => null, quietTurn: () => false, projectName: () => "demo", pendingApprovals: () => [],
@@ -622,36 +621,10 @@ it("dismissing a desktop recap also removes all matching pending phone items", a
     await waitFor(() => !!t.thread(a.id)?.attentionAt, "result");
     await t.backend.notifyUser(a.id, { message: prompt }, true);
   }
-  await t.backend.updateSettings({ attentionMode: "normal" });
-  dismiss!();
+  await waitFor(() => dismiss.length === 2, "both alerts");
+  dismiss[0]!();
   await t.backend.updateSettings({ phoneQuietHours: { ...hours, enabled: false } });
-  expect(sent).toEqual([]);
-  await t.backend.shutdown();
-});
-
-it("removes stale grouped previews when a later member is seen", async () => {
-  const t = await withNotifier();
-  await t.backend.updateSettings({ attentionMode: "focus" });
-  for (const prompt of ["first", "second"]) {
-    const a = await thread(t, prompt);
-    await waitFor(() => !!t.thread(a.id)?.attentionAt, "result");
-  }
-  await t.backend.updateSettings({ attentionMode: "normal" });
-  expect(t.open()).toHaveLength(1);
-  const other = t.backend.listThreads().find(a => a.id !== t.open()[0].spec.threadId)!;
-  t.backend.markThreadSeen(other.id);
-  expect(t.open()).toEqual([]);
-  await t.backend.shutdown();
-});
-
-it("keeps failure status in the catch-up without including the error text", async () => {
-  const t = await withNotifier();
-  await t.backend.updateSettings({ attentionMode: "focus" });
-  const created = await thread(t, "fail", "bypassPermissions");
-  await waitFor(() => !!t.thread(created.id)?.attentionAt, "held failure");
-  await t.backend.updateSettings({ attentionMode: "normal" });
-  expect(t.events.find(e => e.type === "thread-attention")?.reason).toBe("failed");
-  expect(t.open()[0].spec.body).toBe(t.thread(created.id)!.title + " — failed");
+  expect(sent.map((body) => JSON.parse(body).message)).toEqual(["two"]);
   await t.backend.shutdown();
 });
 
@@ -832,4 +805,18 @@ describe("the assistant's written headline", () => {
     expect(t.shown.map((n) => n.spec.body)).toEqual(["Open Nimis for an update."]);
     await t.backend.shutdown();
   });
+});
+
+it.each(["highlight", "silent"] as const)("alerts for an assistant's request though its routine updates are %s", async choice => {
+  const t = await withNotifier();
+  const { id, projectId } = await t.backend.createAssistant({ permissionMode: "auto" });
+  await t.backend.updateSettings({ routineUpdates: { [projectId]: choice } });
+  t.backend.sendUserMessage(id, "use a tool");
+  await waitFor(() => t.backend.pendingApprovals().length > 0, "the approval");
+  const [approval] = t.backend.pendingApprovals();
+  expect(t.events.filter(e => e.type === "thread-attention")).toMatchObject([{ threadId: id, reason: "approval" }]);
+  expect(t.backend.attention.paired(t.thread(id)!, "approval:" + approval!.id, t.backend.getSettings())).toBe(true);
+  expect(t.open()).toMatchObject([{ spec: { threadId: id } }]);
+  t.backend.resolveApproval(approval!.id, false);
+  await t.backend.shutdown();
 });

@@ -7,7 +7,6 @@ import { openPresets, type OpenTarget } from "@shared/openIn";
 import type { TemplateInput } from "@shared/templates";
 import type {
   AttachmentUpload,
-  BeadView,
   BrowserNavigation,
   BrowserRect,
   BrowserViewport,
@@ -165,18 +164,9 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       const picked = await host.pickDirectory();
       return picked ? backend.addProject(picked) : null;
     },
-    projectBeads: (projectId, view) => backend.projectBeads(projectId, view),
-    projectBead: (projectId, id) => backend.projectBead(projectId, id),
-    editBead: (projectId, edit) => backend.editBead(projectId, edit),
     projectIssues: (projectId, filter, page) => backend.projectIssues(projectId, filter, page),
     projectIssue: (projectId, number) => backend.projectIssue(projectId, number),
-    beadSetup: (projectId) => backend.beadSetup(projectId),
-    initializeBeads: (projectId, confirmation) => backend.initializeBeads(projectId, confirmation),
-    beadSyncStatus: (projectId) => backend.beadSyncStatus(projectId),
-    syncBeads: (projectId, confirmation) => backend.syncBeads(projectId, confirmation),
-    listBeads: (threadId: string, view: BeadView) => backend.listBeads(threadId, view),
-    linkBead: (threadId, id, ifUnlinkedIn) => backend.linkBead(threadId, id, undefined, ifUnlinkedIn),
-    updateProject: (id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads" | "defaults">>) => backend.updateProject(id, patch),
+    updateProject: (id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "defaults">>) => backend.updateProject(id, patch),
     removeProject: (id: string) => backend.removeProject(id),
     toggleProjectCollapsed: (id: string) => backend.toggleProjectCollapsed(id),
     reorderProjects: (ids: string[]) => backend.reorderProjects(ids),
@@ -193,13 +183,6 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     inspectReplyMemory: (assistantId, threadId, seq) => backend.inspectReplyMemory(assistantId, threadId, seq),
     getAssistantBrowserProfile: (...args) => backend.getAssistantBrowserProfile(...args),
     setAssistantBrowserProfile: (...args) => backend.setAssistantBrowserProfile(...args),
-    // The user confirms in Nimis, on the Mac or a paired phone, before the token is sent.
-    connectAssistantCalendar: (home, primary, revision, attempt, { confirmed, ...input }) =>
-      backend.integrations.connectCalendar(home, primary, revision, attempt, input, async () => confirmed === true),
-    cancelAssistantCalendarConnection: (primary, attempt) => backend.integrations.cancelCalendarConnection(primary, attempt),
-    disconnectAssistantCalendar: (home, primary, revision, choiceId) =>
-      backend.integrations.disconnectCalendar(home, primary, revision, choiceId),
-    getAssistantIntegrationAccess: (home, primary) => backend.integrations.settingsAccess(home, primary),
     getAssistantMemory: (...args) => backend.getAssistantMemory(...args),
     changeAssistantMemory: (...args) => backend.changeAssistantMemory(...args),
     getAssistantPreferences: (...args) => backend.getAssistantPreferences(...args),
@@ -270,11 +253,6 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     dashboardLive: (looking: boolean) => backend.dashboardLive(looking === true),
     latestReply: (threadId: string) => backend.latestReply(threadId),
     markThreadSeen: (threadId: string, silentReplySeq?: number) => backend.markThreadSeen(threadId, silentReplySeq),
-    dismissAlert: (id, stamp) => {
-      if (typeof id !== "string" || typeof stamp !== "string" || !stamp) throw new Error("Invalid alert.");
-      if (id.startsWith("paired/")) backend.desktops.dismissRemote(id, stamp);
-      else backend.desktops.dismiss(id, stamp, true);
-    },
     pendingApprovals: () => backend.pendingApprovals(),
     resolveApproval: (id: string, allow: boolean, message?: string) => backend.resolveApproval(id, allow, message),
     answerQuestion: (id: string, answers: Record<string, string>) => backend.answerQuestion(id, answers),
@@ -388,6 +366,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     updateTemplate: (id: string, input: Partial<TemplateInput>) => backend.updateTemplate(id, input),
     deleteTemplate: (id: string, expectedUpdatedAt?: number) => backend.deleteTemplate(id, expectedUpdatedAt),
 
+    removedFeatures: () => backend.removedFeatures(),
+    dismissRemovedFeatures: (features) => backend.dismissRemovedFeatures(features),
     relaunchInfo: () => host.relaunch?.info() ?? Promise.resolve(null),
     buildForRelaunch: (branch: string) => host.relaunch?.build(branch) ?? noRelaunch(),
     relaunch: (confirmed: string | null, macSeal?: string) => host.relaunch?.relaunch(confirmed, macSeal) ?? noRelaunch(),

@@ -52,11 +52,10 @@ export function FollowUpEditor({ preview, draft, setDraft, busy, save, cancel }:
           {ROLE_CONTEXT}</p>
       </>}
       {route.delivery !== "assistant" && <p>Recipient uses the {input.projectId === NO_PROJECT ? "individual thread" : "shared project"} browser profile, independent of the owner’s browser.</p>}
-      {preview.beads && <p>Recipient’s current Beads access · {preview.beads}</p>}
       <p>{accessDescription(recipient?.provider ?? route.provider, recipient?.permissionMode ?? input.permissionMode, preview.bypassAsks)}</p>
       <p>Delivery uses the recipient’s ordinary access and can act on signed-in accounts.
         This does not grant new permissions.</p>
-      <p>Runs can use linked accounts on request and spend usage unattended{repeating && " on every recurrence"}.
+      <p>Runs can spend usage unattended{repeating && " on every recurrence"}.
         Manage or cancel this user-owned follow-up in Schedules. It can run after the proposing thread closes.
         Changes to the owner’s browser, provider or permissions can pause it.</p>
     </div>

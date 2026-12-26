@@ -1,9 +1,8 @@
 import { attentionStamp } from "./attentionDelivery";
-import { attentionMode } from "@shared/attention";
 import { isOrdinary } from "@shared/privacy";
 import { STALE_DECISION } from "@shared/workDecision";
 import { createHash, randomBytes, randomUUID, createHmac, timingSafeEqual } from "node:crypto";
-import { desktopName, STATS_FEATURE, PAIRED_TEXT_MAX, PAIRED_TURN_NEWS, type DesktopDirectory, type ThreadAccess } from "@shared/desktop";
+import { desktopName, PAIRED_TEXT_MAX, PAIRED_TURN_NEWS, type DesktopDirectory, type ThreadAccess } from "@shared/desktop";
 import { PairedThreads } from "./pairedThreads";
 import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection";
 import { wakeTimes } from "./agentTime";
@@ -11,7 +10,7 @@ import { type AddProjectCall, PROJECT_FEATURE, LEAD_FEATURE, SCHEDULE_FEATURE, t
 import type { addProject } from "./mcp";
 import { WATCH_EVENTS, ASSISTANT_UNWATCHED, WATCH_CIRCLE, newsEvent, type WatchNews } from "./watches";
 import { PERMISSION_VALUES, isBusy, type TaskCounts, type Thread } from "@shared/types";
-import { needsAttention, type AlertMembers, type BackendEvent } from "@shared/types";
+import { needsAttention, type BackendEvent } from "@shared/types";
 import { z } from "zod";
 import type { Backend } from "./backend";
 import type { Store } from "./db";
@@ -27,18 +26,6 @@ import { checkMember, digest, parseGroup, removalProof, member, members, mergeGr
   sharedSecret, signedChange, type Group, type Keys, type Member } from "./deviceGroup";
 
 const uuid = z.string().uuid();
-const bytes = z.number().nonnegative();
-const percent = z.number().min(0).max(100).nullable();
-const statsReply = z.object({
-  cpu: percent,
-  ram: z.object({ used: bytes, total: bytes.positive() }).nullable(),
-  disk: z.object({ free: bytes, total: bytes.positive() }).nullable(),
-  details: z.object({
-    io: z.object({ read: bytes, write: bytes }).nullable(),
-    busiest: z.array(z.object({ id: uuid, cpu: percent, ram: bytes })).max(5).nullable(),
-    waiting: z.array(uuid),
-  }).optional(),
-});
 const invitation = z.strictObject({
   group: z.string().length(64),
   signing: z.string(),
@@ -247,7 +234,7 @@ function forOlder(response: DesktopResponse, features: string[]): DesktopRespons
   }) };
 }
 
-const capabilities = [STATS_FEATURE, "work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, TURN_ONLY_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE, SCHEDULE_FEATURE, LEAD_FEATURE, WORKER_MODEL_FEATURE, PROVIDER_FEATURE, PROJECT_FEATURE, ROLLBACK_FEATURE, IMPORT_FEATURE];
+const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, TURN_ONLY_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE, SCHEDULE_FEATURE, LEAD_FEATURE, WORKER_MODEL_FEATURE, PROVIDER_FEATURE, PROJECT_FEATURE, ROLLBACK_FEATURE, IMPORT_FEATURE];
 const token = (secret: string, channel: string, to: string) =>
   createHmac("sha256", secret)
     .update(channel + "/" + to)
@@ -546,7 +533,6 @@ export class Desktops {
     const settings = this.backend.getSettings();
     const dismissed: Record<string, string> = {};
     const wakes: Record<string, string> = {};
-    const recaps: Record<string, true> = {};
     for (const t of directory.threads) {
       const wake = this.data.wakes?.[t.id];
       if (wake) wakes[t.id] = wake;
@@ -554,11 +540,9 @@ export class Desktops {
       if (previous) dismissed[t.id] = previous;
       if (!needsAttention(t)) continue;
       const base = attentionStamp(t, directory.approvals);
-      const delivery = this.backend.attention.paired(t, base, settings);
-      if (!delivery) dismissed[t.id] = alertStamp(base, wake);
-      else if (delivery === "recap") recaps[t.id] = true;
+      if (!this.backend.attention.paired(t, base, settings)) dismissed[t.id] = alertStamp(base, wake);
     }
-    return { ...directory, dismissed, wakes, recaps, hidePreviews: !settings.alertPreview };
+    return { ...directory, dismissed, wakes, hidePreviews: !settings.alertPreview };
   }
 
   // A lead must not re-arm paid work after newer instructions arrived on the
@@ -573,7 +557,7 @@ export class Desktops {
     return new Map([...this.peers.values()].flatMap(p => p.inputs ? [[p.device, p.inputs] as const] : []));
   }
 
-  // A mode switch and the ordinary pairing poll can overlap. Share their
+  // Starting a thread there and the ordinary pairing poll can overlap. Share their
   // directory request so an older response cannot overwrite a newer one.
   private refreshDirectory(p: Peer): Promise<void> {
     const requested = ++this.ticks;
@@ -594,28 +578,6 @@ export class Desktops {
     }).finally(() => { delete p.refreshing; });
   }
 
-  private readonly reconnecting = new Set<Peer>();
-
-  private collectHeld(peers: Iterable<Peer>) {
-    const members: AlertMembers = [];
-    for (const p of peers) {
-      if (this.enabled() && this.peers.get(p.device) === p && p.online && p.directory) this.setDirectory(p, p.directory, members);
-    }
-    return members;
-  }
-
-  // An owner may have just released a suppressed batch. Refresh all online
-  // authorized directories before combining with local results.
-  async prepareCatchUp() {
-    const fresh = new Set<Peer>();
-    await Promise.allSettled([...this.peers.values()].map(async p => {
-      if (!p.directory || !p.online) return;
-      await this.refreshDirectory(p);
-      fresh.add(p);
-    }));
-    return () => this.collectHeld(fresh);
-  }
-
   /**
    * Keep the titles of a Mac's ordinary threads from its last directory, across going offline and
    * restarts, so chips can still name them. Gone with the directory once access ends or it's unlinked.
@@ -628,7 +590,7 @@ export class Desktops {
     else delete this.data.knownThreads?.[device];
     this.save();
   }
-  private setDirectory(p: Peer, next: DesktopDirectory | undefined, collect?: AlertMembers) {
+  private setDirectory(p: Peer, next: DesktopDirectory | undefined) {
     if (next) {
       for (const defaults of [next.defaults, ...Object.values(next.defaults.projects ?? {})]) {
         if (upgradePermissionMode(defaults.mode) !== defaults.mode) {
@@ -648,8 +610,6 @@ export class Desktops {
     const trust = this.trustId(p);
     const previous = this.data.announced?.[trust] ?? {};
     const announced: Record<string, string> = {};
-    const settings = this.backend.getSettings();
-    const mode = attentionMode(settings);
     const events: BackendEvent[] = [];
     for (const t of next?.threads ?? []) {
       if (!isOrdinary(t)) continue;
@@ -657,29 +617,16 @@ export class Desktops {
       const stamp = alertStamp(attentionStamp(t, next!.approvals), next!.wakes?.[t.id]);
       // Policy can temporarily suppress an already announced result. Keep the
       // receipt until the underlying stamp changes, even if the banner closes.
-      const held = previous[t.id] === "held/" + stamp;
-      if (held || previous[t.id] === stamp) announced[t.id] = previous[t.id];
+      if (previous[t.id] === stamp) announced[t.id] = stamp;
       if (!needsAttention(t) || t.assistantDisabled || next!.dismissed?.[t.id] === stamp || this.data.pendingDismissals?.[p.device]?.[t.id] === stamp) continue;
-      const group = next!.recaps?.[t.id];
-      const routine = t.status !== "awaiting-approval";
       if (previous[t.id] === stamp) {
         if (hide && p.alerts.has(id)) this.emit?.({ type: "paired-clear", threadId: id });
         alerts.set(id, stamp);
         continue;
       }
-      if (mode === "sleep" || (mode === "focus" && (routine || group))) {
-        announced[t.id] = "held/" + stamp;
-        continue;
-      }
-      if ((held || group) && !collect) {
-        announced[t.id] = "held/" + stamp;
-        this.reconnecting.add(p);
-        continue;
-      }
       announced[t.id] = stamp;
       alerts.set(id, stamp);
-      if (held || group) collect!.push({ threadId: id, stamp });
-      else events.push({
+      events.push({
         type: "paired-attention", threadId: id, machine: desktopName(p), status: t.status,
         ...(next!.hidePreviews && { hidden: true }),
       });
@@ -721,11 +668,11 @@ export class Desktops {
     this.save();
     this.emit?.({ type: "paired-clear", threadId: id });
   }
-  dismissRemote(id: string, expected?: string) {
+  dismissRemote(id: string) {
     const [, trust, thread] = id.split("/");
     const p = this.byTrust(trust);
     const stamp = p?.alerts.get(id);
-    if (p && stamp && (!expected || expected === stamp) && this.data.group) {
+    if (p && stamp && this.data.group) {
       const pending = (this.data.pendingDismissals ??= {})[p.device] ??= {};
       pending[thread] = stamp;
       this.save();
@@ -816,7 +763,7 @@ export class Desktops {
     const request = body as { op?: string; action?: string; request?: { kind?: string } };
     const retryable = channel === "hello" || channel === "sync" ||
       (channel === "management" && request.action === "health") ||
-      (channel === "human" && (request.op === "stats" || request.op === "view" || request.op === "directory" || request.op === "prNews" ||
+      (channel === "human" && (request.op === "view" || request.op === "directory" || request.op === "prNews" ||
         (request.op === "thread" && ["read", "changes", "diff"].includes(request.request?.kind ?? "")) ||
         (request.op === "agent" && READ_KINDS.includes(request.request?.kind ?? ""))));
     const forReceipt = (c: Command) => {
@@ -908,18 +855,6 @@ export class Desktops {
         p.host = access === "view" || access === "control" ? new PairedThreads(this.backend, this.store, access === "control") : undefined;
         this.save();
         return {};
-      }
-      case "stats": {
-        const details = a.details === true;
-        if (a.peer === undefined) return { stats: await this.backend.computerStats(details, false) };
-        const p = this.check(this.peers.get(a.peer.device));
-        const sharing = p.peerSharing, grant = p.directory?.grant, boot = p.boot;
-        requireThat(this.trustId(p) === a.peer.trustId && p.online && p.features.includes(STATS_FEATURE) && sharing && sharing !== "off",
-          "Computer stats unavailable.");
-        const result = await this.send(p, "human", { op: "stats", device: p.device, details, grant });
-        requireThat(p.online && p.features.includes(STATS_FEATURE) && sharing === p.peerSharing && grant === p.directory?.grant && boot === p.boot,
-          "Desktop access changed.");
-        return { stats: statsReply.parse(result.stats) };
       }
       case "thread": {
         const p = this.check(this.peers.get(a.device));
@@ -1219,7 +1154,7 @@ export class Desktops {
     const p = this.check(known);
     requireThat(boot === this.boot || (channel === "management" && body.action === "health"), "Desktop access changed. Refresh after restart.");
     if (channel === "work" || (channel === "management" && body.action !== "health") ||
-        (channel === "human" && !["stats", "view", "directory", "dismiss", "prNews"].includes(body.op) &&
+        (channel === "human" && !["view", "directory", "dismiss", "prNews"].includes(body.op) &&
           !["diff", "changes", "seen", ...READ_KINDS].includes(body.request?.kind))) {
       requireThat(!p.attempted.has(nonce), "Already attempted. Check the owning computer.");
       p.attempted.add(nonce);
@@ -1287,15 +1222,6 @@ export class Desktops {
           requireThat(p.host && body.device === this.data.id, "Thread sharing is disabled on the owning computer.");
           requireThat(p.host.control, "View only on the owning computer.");
           return this.prNewsFor(p.device, prNewsRequest.parse(body));
-        }
-        if (body.op === "stats") {
-          const host = p.host, sharing = p.sharing;
-          requireThat(body.device === this.data.id && sharing !== "off", "Thread sharing is disabled on the owning computer.");
-          requireThat(body.grant === undefined || body.grant === host?.grant, "Thread access changed.");
-          const stats = await this.backend.computerStats(body.details === true, true);
-          this.check(p);
-          requireThat(host === p.host && sharing === p.sharing, "Thread access changed.");
-          return { stats };
         }
         if (body.op === "directory" || body.op === "thread") {
           const host = p.host;
@@ -2968,15 +2894,6 @@ export class Desktops {
     } finally {
       p.polling = false;
       this.schedule(p, p.online ? 4000 : 15000);
-      // Peers that were offline at mode exit may reconnect in the same poll.
-      if (this.reconnecting.size && ![...this.peers.values()].some(peer => peer.polling)) {
-        const members = this.collectHeld(this.reconnecting);
-        this.reconnecting.clear();
-        if (members.length) this.emit?.({
-          type: "paired-attention", threadId: members[0].threadId, machine: "Nimis", status: "idle",
-          hidden: true, recap: true, members,
-        });
-      }
     }
   }
 }

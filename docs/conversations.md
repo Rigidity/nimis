@@ -101,13 +101,21 @@ Usage includes what each answer cost, except one you stop in Claude Code, which 
 
 They work on a paired phone too. A linked computer's thread has side chats only on that computer. Agents can't use them.
 
+## What a thread is waiting on
+
+While an agent runs a command or another tool for more than a couple of seconds, the end of the chat names it and says how long it has been running, on the computer it runs on, a linked one or a phone. If replies hide the agent's progress messages, its latest one shows there instead.
+
+Messages steered in meanwhile appear right away, but Claude only reads them once that finishes or moves to the background, as Claude Code does with a command that passes its time limit. The chat says so. Codex can stop waiting for a long command, so for Codex the chat doesn't say when it will read them.
+
+**Stop** ends the turn, and discards steered messages the agent hasn't read, so send them again if they still matter. **Send now** on a queued message stops the turn too, but keeps them.
+
 ## When a queue pauses
 
 Messages sent while a thread works wait in its queue and go one at a time. A paused queue says why, and new messages to the idle thread still go straight away, unless a rollback stopped partway or Nimis couldn’t verify that an earlier session stopped.
 
 **Stop** ends the current turn. Waiting messages can start the next turn immediately, using the thread’s current settings and usage. Pressing Escape twice does the same. Neither action releases an existing pause.
 
-For **Stop and pause**, open Stop options beside the Stop button or use the command palette. This ends the turn and holds waiting messages and watch updates for **Resume**. Messages that arrive while the turn is stopping wait too. If nothing is waiting when the turn ends, future messages go through as usual. Neither choice cancels every background task.
+For **Stop and pause**, open Stop options beside the Stop button or use the command palette. This ends the turn and holds waiting messages and watch updates for **Resume**. Messages that arrive while the turn is stopping wait too. If nothing is waiting when the turn ends, future messages go through as usual. Neither choice cancels every background task. Both pause [conflict resolution](github.md#automatic-base-conflict-resolution) in the thread, those it started and on PRs it follows. Your next message there, even a question, resumes it, which can start paid turns. There are [exceptions](github.md#automatic-base-conflict-resolution), like a message that’s a stop and PRs you paused yourself.
 
 When an agent stops a worker or queues a message there, the result tells it if the queue is paused and whether a successful turn will release the messages. It can check again with `get_queue`. Restarting Nimis ends the sender's control over individual messages, even if it still owns the pause.
 

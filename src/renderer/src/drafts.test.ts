@@ -42,7 +42,7 @@ it("restores role presets when the template arrives after the draft and respects
 
 it("keeps explicit Plan and Worktree overrides with the saved role revision after remount", () => {
   const storage = memoryStorage();
-  const key = "role:" + newThreadDraftKey("project", "bead");
+  const key = "role:" + newThreadDraftKey("project", "octo/demo#1");
   const role = { kind: "role", id: "r", projectId: null, name: "Read", text: "Read", workspace: "local",
     permissionMode: "bypassPermissions", model: null, effort: "high", createdAt: 1, updatedAt: 2 } as const;
   const manual = { workspace: "worktree", permissionMode: "auto", model: "model", effort: "low" } as const;
@@ -123,10 +123,10 @@ describe("DraftStore", () => {
     expect(restored.get(key)).toBe("general");
   });
 
-  it("keeps project and Beads drafts separate until the project is removed", () => {
+  it("keeps project and issue drafts separate until the project is removed", () => {
     const storage = memoryStorage();
     const store = new DraftStore(() => storage);
-    const keys = [undefined, "app-1", "app-2"].map(id => newThreadDraftKey("p", id));
+    const keys = [undefined, "octo/demo#1", "octo/demo#2"].map(id => newThreadDraftKey("p", id));
     keys.forEach((key, i) => store.set(key, String(i)));
     const restored = new DraftStore(() => storage);
     expect(keys.map(key => restored.get(key))).toEqual(["0", "1", "2"]);
