@@ -82,7 +82,7 @@ function explain(removed: RemovedFeature, unsent: Unsent[]): { title: string; te
       return {
         title: "Snippets",
         text: <>
-          <p>Nimis no longer has saved messages to insert into a reply. Yours are below. Copy or save any you want to keep, because closing this notice with the button deletes them.</p>
+          <p>Nimis no longer has saved messages to insert into a reply. Yours are below. Copy or save any you want to keep, because Nimis deletes them once you dismiss this notice. It comes back each time Nimis opens until then.</p>
           <p>To start threads from one, make it a template: open New thread, then its templates menu, and choose Manage templates and roles.</p>
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="outline" onClick={() => saveAs("nimis-snippets.md", new Blob([snippetsFile(removed.snippets)], { type: "text/markdown" }))}>Save all as a file</Button>
@@ -103,10 +103,12 @@ export function toTell(removed: RemovedFeature[], unsent: Unsent[], unsaved?: Sn
   return known.map((r) => (r.feature === "snippets" ? { ...r, snippets: [...r.snippets, unsaved] } : r));
 }
 
+const DISMISS = "Got it";
+
 /** What the button that dismisses it does: it says so where that deletes something. */
 export function dismissLabel(removed: RemovedFeature[], unsent: Unsent[]): string {
   const lost = [unsent.length > 0 && "unsent text", removed.some((r) => r.feature === "snippets") && "snippets"].filter((x) => x !== false);
-  return lost.length ? `Delete ${list(lost)}${lost.length > 1 ? "," : ""} and close` : "Got it";
+  return lost.length ? `Delete ${list(lost)}${lost.length > 1 ? "," : ""} and close` : DISMISS;
 }
 
 export function RemovedFeatures({ removed, unsent = [] }: { removed: RemovedFeature[]; unsent?: Unsent[] }) {
@@ -141,14 +143,19 @@ export function RemovedNotice({ projects }: { projects: Project[] }) {
     setOpen(false);
     dismissNotice(removed, unsent).catch(showError);
   };
+  const label = dismissLabel(removed, unsent);
+  const deletes = label !== DISMISS;
   return <Dialog open={open && removed.length > 0} onOpenChange={setOpen}>
     <DialogContent className="max-h-[85dvh] grid-rows-[auto_minmax(0,1fr)_auto]" onOpenAutoFocus={focusDialog}>
       <DialogHeader>
         <DialogTitle>Removed in this update</DialogTitle>
-        <DialogDescription>You were using {removed.length === 1 ? "something Nimis no longer has" : "some things Nimis no longer has"}.{dismissLabel(removed, unsent) !== "Got it" && " Copy anything below that you want to keep."}</DialogDescription>
+        <DialogDescription>You were using {removed.length === 1 ? "something Nimis no longer has" : "some things Nimis no longer has"}.{deletes && " Copy anything below that you want to keep."}</DialogDescription>
       </DialogHeader>
       <RemovedFeatures removed={removed} unsent={unsent.map((u) => ({ ...u, project: projects.find((p) => p.id === u.projectId)?.name }))} />
-      <DialogFooter><Button onClick={dismiss}>{dismissLabel(removed, unsent)}</Button></DialogFooter>
+      <DialogFooter>
+        {deletes && <Button variant="outline" onClick={() => setOpen(false)}>Not now</Button>}
+        <Button variant={deletes ? "destructive" : "default"} onClick={dismiss}>{label}</Button>
+      </DialogFooter>
     </DialogContent>
   </Dialog>;
 }

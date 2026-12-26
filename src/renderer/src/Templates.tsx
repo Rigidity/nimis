@@ -166,6 +166,14 @@ export function TemplatesDialog({ templates, projects, providers, syncTemplate, 
   const [confirmation, setDeleting] = useState<PromptTemplate | null>(null);
   const deleting = templates.find(t => t.id === confirmation?.id && t.updatedAt === confirmation.updatedAt);
   const live = templates.find(t => t.id === editing?.id);
+  // The dialogs opened from here have no trigger of their own to give the focus back to.
+  const opener = useRef<HTMLElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const refocus = (e: Event) => {
+    e.preventDefault();
+    // A deleted one's button is gone.
+    (opener.current?.isConnected ? opener.current : list.current)?.focus();
+  };
   const projectName = (id: string | null) => (id === null ? "All projects" : (projects.find((p) => p.id === id)?.name ?? ""));
   const blank = (kind: TemplateKind): TemplateInput => ({ kind, projectId: null, name: "", text: "", workspace: null, permissionMode: null, model: null, effort: null });
 
@@ -178,7 +186,7 @@ export function TemplatesDialog({ templates, projects, providers, syncTemplate, 
             <div className="font-medium">{kind === "role" ? "Worker roles" : "Templates"}</div>
             <p className="mt-0.5 text-xs text-muted-foreground">
               {kind === "role" ? (
-                <>Shared with threads and assistants. Pick a role in Templates for a fresh worker. Changes affect future launches only. Duplicate keeps local text and clears the permission preset. Export copies a sanitized template with workspace, built-in model and effort. Names, instructions and grants are omitted.</>
+                <>Instructions shared by threads, assistants and schedules for the workers they start. Changes affect future workers only. Duplicate leaves out the permission mode. Export copies only the workspace, built-in model and effort.</>
               ) : (
                 <>
                   A prompt to start a thread from, with the settings it should run with. Pick one from the new thread page or the command palette; you can still edit it before
@@ -234,15 +242,15 @@ export function TemplatesDialog({ templates, projects, providers, syncTemplate, 
             <DialogTitle>Templates and roles</DialogTitle>
             <DialogDescription>Saved prompts to start threads from, and shared instructions for workers.</DialogDescription>
           </DialogHeader>
-          <div className="overflow-y-auto text-sm">
+          <div ref={list} tabIndex={-1} className="overflow-y-auto text-sm outline-none" onClickCapture={(e) => (opener.current = (e.target as Element).closest("button"))}>
             {section("template")}
             {section("role")}
           </div>
         </DialogContent>
       </Dialog>
-      {editing && <TemplateEditor syncTemplate={syncTemplate} slot={editing.slot} key={editing.id ?? "new"} id={editing.id} initial={live ?? editing.input} missing={!!editing.id && !live} projects={projects} providers={providers} onClose={() => setEditing(null)} />}
+      {editing && <TemplateEditor syncTemplate={syncTemplate} slot={editing.slot} key={editing.id ?? "new"} id={editing.id} initial={live ?? editing.input} missing={!!editing.id && !live} projects={projects} providers={providers} onClose={() => setEditing(null)} onCloseAutoFocus={refocus} />}
       <AlertDialog open={!!deleting} onOpenChange={(open) => !open && setDeleting(null)}>
-        <AlertDialogContent>
+        <AlertDialogContent onCloseAutoFocus={refocus}>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete “{deleting?.name}”?</AlertDialogTitle>
             <AlertDialogDescription>Threads already started from it aren't affected.</AlertDialogDescription>
@@ -298,9 +306,9 @@ export function RoleReview({ id, proposal }: RoleReviewProps) {
   );
 }
 
-function TemplateEditor({ slot, id, initial, missing, projects, providers, onClose, syncTemplate, review }: {
+function TemplateEditor({ slot, id, initial, missing, projects, providers, onClose, onCloseAutoFocus, syncTemplate, review }: {
   /** Where a new template is kept until it's created or cancelled. */
-  slot?: string; review?: { id: string; previous?: PromptTemplate; cancel: () => void }; missing: boolean; syncTemplate?: SyncTemplate; id: string | null; initial: TemplateInput; projects: Project[]; providers: readonly ProviderId[]; onClose: () => void }) {
+  slot?: string; review?: { id: string; previous?: PromptTemplate; cancel: () => void }; missing: boolean; syncTemplate?: SyncTemplate; id: string | null; initial: TemplateInput; projects: Project[]; providers: readonly ProviderId[]; onClose: () => void; onCloseAutoFocus?: (e: Event) => void }) {
   const codexModels = useCodexModels();
   const [created, setCreated] = useState(() => review ? { ...initial, plainNames: plainNames(initial.text) } : initial);
   const kept = useKeptForm(templateDraftKey(slot ?? "none"), initial);
@@ -354,7 +362,7 @@ function TemplateEditor({ slot, id, initial, missing, projects, providers, onClo
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg" onCloseAutoFocus={onCloseAutoFocus}>
         <form onSubmit={review ? e => { e.preventDefault(); e.stopPropagation(); } : save} className="flex flex-col gap-4">
           <DialogHeader>
             <DialogTitle>

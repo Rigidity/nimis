@@ -61,7 +61,7 @@ it("deletes unsent text only once Nimis has forgotten the notice", async () => {
 const snippets = { feature: "snippets", snippets: [{ name: "Tests", project: null, text: "Run the {{which}} tests\n  twice" }, { name: "Ship", project: "demo", text: "# Ship it" }] } satisfies RemovedFeature;
 
 it("gives back snippets to copy or save, and says that dismissing the notice deletes them", () => {
-  expect(text([snippets])).toMatch(/deletes them.*Save all as a file.*Copy all.*Tests.*Copy.*Run the \{\{which\}\} tests\n {2}twice.*Ship \(demo\).*# Ship it/s);
+  expect(text([snippets])).toMatch(/deletes them once you dismiss.*Save all as a file.*Copy all.*Tests.*Copy.*Run the \{\{which\}\} tests\n {2}twice.*Ship \(demo\).*# Ship it/s);
   expect(snippetsFile(snippets.snippets)).toBe("# Nimis snippets\n\n## Tests\n\nRun the {{which}} tests\n  twice\n\n## Ship (demo)\n\n# Ship it\n");
   expect(dismissLabel([beads], [])).toBe("Got it");
   expect(dismissLabel([beads], typed)).toBe("Delete unsent text and close");
