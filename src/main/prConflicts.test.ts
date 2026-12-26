@@ -1066,6 +1066,7 @@ describe("PR conflicts", () => {
         () => t.backend.sendMessage(id, "Fix the docs, but don't push", before.parent),
         // Neither a thread nor the user sent these: a schedule, say.
         () => t.backend.sendMessage(id, "Run the nightly checks"),
+        () => t.backend["sendAnswers"](id, "answer", "Fix the tests", []),
         () => t.backend["deliverMessage"](id, "CI passed", { note: true, unsnooze: false }),
         () => t.backend["deliverMessage"](id, "A thread finished", { watch: [], unsnooze: false }),
       ];
@@ -1302,7 +1303,7 @@ describe("PR conflicts", () => {
       const other = await t.start("hello", "local");
       const link = t.link(t.id, t.ref)!;
       await expect(t.backend.setConflictResolution(other, link.id, false)).rejects.toThrow(/Unknown link/);
-      expect(t.link(t.id, t.ref)?.conflictResolution?.paused).not.toBe(true);
+      expect(t.link(t.id, t.ref)?.conflictResolution).toBeUndefined();
       await t.backend.shutdown();
     });
 
