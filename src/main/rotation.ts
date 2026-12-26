@@ -18,11 +18,11 @@ import { truncate } from "./titler";
 export const CLAUDE_COMPACT_WINDOW = 200_000;
 
 /**
- * The highest handoff threshold. Claude Code compacts at about 83% of its 200k (the window less its
+ * How full the assistant's context gets before it hands off. Claude Code compacts at about 83% of its 200k (the window less its
  * output reserve and a buffer), and one turn on a full context can add well over 10k tokens, so a
  * handoff that checks between turns needs this much margin to come first.
  */
-export const MAX_HANDOFF_PERCENT = 75;
+export const HANDOFF_PERCENT = 75;
 
 /** How long a due handoff may hold the assistant's queued input while it waits (see Backend.holdingForHandoff). queueHint names it. */
 export const HANDOFF_HOLD_MS = 10 * 60_000;
@@ -155,8 +155,8 @@ export function omittedAssignments(entries: StoredEvent[]): string {
 // @endprompt
 
 /** What the fresh session hears ahead of its first message (see Backend.maybeRotate and startTurn). */
-export function handoffSeed(percent: number, recent: string, earlier = ""): string {
-  return freshSessionSeed(`Automatic handoff: your last session's context passed ${percent}% of its window, so Nimis moved you to a fresh session between turns.`, recent, earlier);
+export function handoffSeed(recent: string, earlier = ""): string {
+  return freshSessionSeed(`Automatic handoff: your last session's context passed ${HANDOFF_PERCENT}% of its window, so Nimis moved you to a fresh session between turns.`, recent, earlier);
 }
 
 /**

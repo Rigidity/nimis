@@ -154,7 +154,7 @@ export function renderPrompts(): string {
   sessions.push(entry("Manual handoff", "shared/notices", handoffOutNote("<model>"), handoffInNote([]),
     handoffInNote([{ id: "<id>", title: "<title>", project: "<project>", status: "<status>" }], false, ["owner/repo@main"])));
   sessions.push(entry("Rotation and compaction", "main/rotation",
-    continueConversation(handoffSeed(75, "<recent>", "<earlier>"), [], "<message>", true), handoffSeed(75, ""), compactionSeed("<history>")));
+    continueConversation(handoffSeed("<recent>", "<earlier>"), [], "<message>", true), handoffSeed(""), compactionSeed("<history>")));
   const moved = { cwd: "<folder>", branch: "<branch>" };
   sessions.push(entry("Rolled back", "main/rotation", rollbackNote(["<commit>"], ["<file>"])));
   sessions.push(entry("Side chat question", "main/sideChat", sidePrompt({ cwd: "<folder>", status: "running" }, [{ question: "<earlier question>", answer: "<earlier answer>" }], "<question>"), sidePrompt({ cwd: "<folder>", status: "awaiting-approval" }, [], "<question>"), sidePrompt({ cwd: "<folder>", status: "idle" }, [], "<question>")));

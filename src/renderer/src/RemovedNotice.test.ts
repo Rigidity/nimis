@@ -34,6 +34,11 @@ it("lists the paused briefings and says what resuming one does", () => {
   expect(all).toMatch(/These are paused.*Morning briefing \(demo\).*Releases \(site\).*sends only its prompt/);
 });
 
+it("says what changed for re-reviews that posted and an earlier handoff", () => {
+  expect(text([{ feature: "re-review-posts" }])).toMatch(/no longer post.*report it in their thread/);
+  expect(text([{ feature: "handoff-percent", percent: 50 }])).toMatch(/at 50% of its context.*now does at 75%.*use more of your plan/);
+});
+
 it("offers unsent text to copy, even after another device dismissed the notice", () => {
   const told = toTell([], typed);
   expect(told).toEqual([{ feature: "beads", projects: [], links: [] }]);

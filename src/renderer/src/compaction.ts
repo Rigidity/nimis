@@ -16,8 +16,8 @@ export const LARGE_CONTEXT_TOKENS = 100_000;
 
 /** The cache expiry estimate applies to Claude. A cold Codex session may instead
  * hand off to current tools, leaving any paid compaction behind. */
-export function showIdleCompactNotice(provider: ProviderId, assistant: boolean, rotationPercent: number | null | undefined): boolean {
-  return provider === "claude" && (!assistant || rotationPercent === null);
+export function showIdleCompactNotice(provider: ProviderId, assistant: boolean, handsOff: boolean | undefined): boolean {
+  return provider === "claude" && (!assistant || handsOff === false);
 }
 
 export type ContextSize = {

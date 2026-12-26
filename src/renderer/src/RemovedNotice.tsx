@@ -91,6 +91,16 @@ function explain(removed: RemovedFeature, unsent: Unsent[]): { title: string; te
           {removed.snippets.map(({ name, project, text }, i) => <Written key={i} what={name + (project ? ` (${project})` : "")} text={text} />)}
         </>,
       };
+    case "re-review-posts":
+      return {
+        title: "Re-reviews posting on the PR",
+        text: <p>Automatic re-reviews no longer post what they find on the pull request. They report it in their thread, where you can ask for it to be posted.</p>,
+      };
+    case "handoff-percent":
+      return {
+        title: "Choosing when the assistant hands off",
+        text: <p>Your assistant started a fresh session at {removed.percent}% of its context. It now does at 75%, so each session gets longer, and long ones can use more of your plan per message. You can still turn this off, or start a new session yourself, in Settings → Assistant.</p>,
+      };
   }
 }
 

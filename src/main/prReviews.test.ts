@@ -502,36 +502,6 @@ describe("PR checks and reviews", () => {
     t.backend.shutdown();
   });
 
-  it("asks re-reviews to post on the PR, never push, only with postReReviews on", async () => {
-    const t = await reviewProject();
-    await t.backend.updateSettings({ postReReviews: true });
-    await t.enable(5);
-    t.push(5, "base");
-    await t.refresh();
-    t.push(5, "next");
-    await t.refresh();
-    await waitFor(() => t.notes().length === 1, "posting re-review");
-    expect(t.notes()[0]).toMatch(/^From Nimis: Re-review to post .*acme\/app#5: base -> next.*Post new findings on the PR.*Never approve, merge, push/s);
-    await waitFor(() => t.statusOf(t.id) === "idle", "re-review");
-    // Turned off again, the next re-review only reports.
-    await t.backend.updateSettings({ postReReviews: false });
-    t.push(5, "last");
-    await t.refresh();
-    await waitFor(() => t.notes().length === 2, "read-only re-review");
-    expect(t.notes()[1]).toMatch(/^From Nimis: Read-only re-review .*acme\/app#5: next -> last/s);
-    expect(t.notes()[1]).not.toContain("Post new findings");
-    await waitFor(() => t.statusOf(t.id) === "idle", "second re-review");
-    // A thread in plan mode can't post, so it only reports even with posting on.
-    await t.backend.updateSettings({ postReReviews: true });
-    t.store.updateThread(t.id, { permissionMode: "plan" });
-    t.push(5, "planned");
-    await t.refresh();
-    await waitFor(() => t.notes().length === 3, "plan-mode re-review");
-    expect(t.notes()[2]).toMatch(/^From Nimis: Read-only re-review .*acme\/app#5: last -> planned/s);
-    await waitFor(() => t.statusOf(t.id) === "idle", "third re-review");
-    t.backend.shutdown();
-  });
-
   it("baselines opted-in PRs, batches pushes and reports the review to finished watchers", async () => {
     const t = await reviewProject();
     const watcher = await t.start("hello", "local");

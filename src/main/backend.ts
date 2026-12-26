@@ -162,7 +162,7 @@ import { isNimisNote, NIMIS_NOTE, watchNoteLines } from "@shared/watchNote";
 import { parsePrReport } from "@shared/notices";
 import { PhoneDigest, checkHours, quietNow } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
-import { omittedAssignments, CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, providerSeed, workState, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, lostSessionSeed, recentMessages, toolHistory, upgradeSeed, userMessagesSince } from "./rotation";
+import { omittedAssignments, CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, providerSeed, workState, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, HANDOFF_PERCENT, handoffSeed, lostSessionSeed, recentMessages, toolHistory, upgradeSeed, userMessagesSince } from "./rotation";
 import { automaticNoteUpdates, changeMemory, clearAssistantMemory, getMemory, inspectMemory, memoryContext, type MemoryReceipt, savedHolds } from "./memory";
 import { changePreference, preferenceContext, profileValue, readPreferences, type SettingsChange } from "./assistantPreferences";
 import type { SettingsToolChange } from "./settingsTool";
@@ -542,7 +542,7 @@ const HEADLINE_WAIT_MS = 3_000;
 const MAX_COMMIT_INSTRUCTIONS = 4000;
 
 export const DEFAULT_SETTINGS: Settings = {
-  assistantRotationPercent: 75,
+  assistantHandoff: true,
   providers: [DEFAULT_PROVIDER],
   branchPrefix: "nimis/",
   worktreesDir: join(homedir(), ".nimis", "worktrees"),
@@ -572,7 +572,6 @@ export const DEFAULT_SETTINGS: Settings = {
   hideFromComputers: false,
   notifyPrActivity: false,
   resolveConflicts: true,
-  postReReviews: false,
   snoozeMinutes: [...DEFAULT_SNOOZE_MINUTES],
   routineUpdates: {},
   alertPreview: true,
@@ -2507,9 +2506,6 @@ export class Backend {
       assistantProfiles: true,
       relaunchPolicy: RELAUNCH_POLICIES.find(o => o.value === settings.relaunchPolicy)?.value ?? "ask",
       wakeAlarms: settings.wakeAlarms === true,
-      // Thresholds above the cap were allowed before handoffs had to come ahead of Claude Code's compaction.
-      assistantRotationPercent: typeof settings.assistantRotationPercent === "number"
-        ? Math.min(settings.assistantRotationPercent, MAX_HANDOFF_PERCENT) : settings.assistantRotationPercent,
       providers,
       // "" meant "Claude Code's default", which is no longer offered. A model of a provider that's off gives way to one that's on.
       defaultModel: enabledModel(settings.defaultModel || DEFAULT_SETTINGS.defaultModel, providers, "defaultModel"),
@@ -2540,11 +2536,7 @@ export class Backend {
 
   async updateSettings(patch: Partial<Settings>, base?: Partial<Settings>): Promise<Settings> {
     if (patch.defaultPermissionMode !== undefined) patch = { ...patch, defaultPermissionMode: parsePermissionMode(patch.defaultPermissionMode) };
-    const rotation = patch.assistantRotationPercent;
-    if (rotation !== undefined && rotation !== null && !(Number.isInteger(rotation) && rotation >= 1 && rotation <= MAX_HANDOFF_PERCENT)) {
-      throw new Error(`Automatic handoff must be a whole percentage from 1 to ${MAX_HANDOFF_PERCENT}, or off.`);
-    }
-    for (const key of ["resolveConflicts", "postReReviews", "hideFromComputers"] as const) {
+    for (const key of ["resolveConflicts", "notifyPrActivity", "assistantHandoff", "hideFromComputers"] as const) {
       if (patch[key] !== undefined && typeof patch[key] !== "boolean") throw new Error("Choose on or off.");
     }
     if (patch.commitInstructions !== undefined && !(typeof patch.commitInstructions === "string" && patch.commitInstructions.length <= MAX_COMMIT_INSTRUCTIONS)) {
@@ -2652,7 +2644,7 @@ export class Backend {
     }
     if (patch.routineUpdates || patch.alertPreview !== undefined ||
         patch.phoneQuietHours || patch.ntfyTopic !== undefined || patch.ntfyToken !== undefined) this.phoneDigest.refresh(patch.ntfyTopic);
-    if (rotation !== undefined || patch.providers) {
+    if (patch.assistantHandoff !== undefined || patch.providers) {
       this.rotation?.controller.abort();
       // A due handoff checks again against the new setting, and lets news it held go if it's off.
       this.pokeRotation();
@@ -4140,7 +4132,7 @@ export class Backend {
    * which hears them after its seed. Neither does a watched worker's approval: the seed lists each
    * awake watched thread with its state. Snoozed reports wait for wake.
    */
-  private rotationReady(id: string, sessionId: string, model: string, percent: number, phase: "idle" | "stopped" = "idle"): boolean {
+  private rotationReady(id: string, sessionId: string, model: string, phase: "idle" | "stopped" = "idle"): boolean {
     if (this.quitting) return false;
     const t = this.store.getThread(id);
     // While stopping, the handoff itself holds any newly queued input.
@@ -4152,17 +4144,15 @@ export class Backend {
       && !this.lastTurnStopped.has(id) && !this.hasPendingApproval(id)
       && !this.resumes.has(id) && !this.compacting.has(id)
       && !this.forcing.has(id) && this.canTakeNote(t)
-      && this.getSettings().providers.includes(t.provider) && this.getSettings().assistantRotationPercent === percent;
+      && this.getSettings().providers.includes(t.provider) && this.getSettings().assistantHandoff;
   }
 
-  /** The handoff threshold the assistant's context is past, if it's past it (see rotation.ts). */
-  private handoffPercent(provider: ProviderId, tokens: number, capacity: number): number | null {
-    const percent = this.getSettings().assistantRotationPercent;
+  /** Whether the assistant's context is full enough to hand off (see rotation.ts). */
+  private pastHandoff(provider: ProviderId, tokens: number, capacity: number): boolean {
     // Claude Code compacts on its own near 200k tokens even in a larger window, so measure against that.
     const window = provider === "claude" ? Math.min(capacity, CLAUDE_COMPACT_WINDOW) : capacity;
-    if (!percent || !Number.isSafeInteger(tokens) || !Number.isSafeInteger(capacity)
-      || tokens <= 0 || tokens > capacity || tokens * 100 < percent * window) return null;
-    return percent;
+    return this.getSettings().assistantHandoff && Number.isSafeInteger(tokens) && Number.isSafeInteger(capacity)
+      && tokens > 0 && tokens <= capacity && tokens * 100 >= HANDOFF_PERCENT * window;
   }
 
   /**
@@ -4174,7 +4164,7 @@ export class Backend {
   private noteRotationDue(id: string, tokens: number, capacity: number, answers: readonly string[]): void {
     const t = this.store.getThread(id);
     if (!t?.assistant || !t.sessionId || this.quitting) return;
-    if (this.handoffPercent(t.provider, tokens, capacity) === null) {
+    if (!this.pastHandoff(t.provider, tokens, capacity)) {
       this.clearRotationDue(id, false);
       return;
     }
@@ -4254,7 +4244,7 @@ export class Backend {
   }
 
   /**
-   * Hands the assistant over to a fresh session once its context passes the user's threshold, between
+   * Hands the assistant over to a fresh session once its context passes HANDOFF_PERCENT, between
    * turns (see noteRotationDue): never mid-turn, with work running in the background, or while it waits
    * on an answer of its own. The new session starts with the next message, seeded ahead of it.
    */
@@ -4263,8 +4253,7 @@ export class Backend {
     if (!due || this.quitting) return;
     const t = this.store.getThread(id);
     if (!t?.assistant || t.sessionId !== due.sessionId || !t.model) return this.clearRotationDue(id);
-    const percent = this.handoffPercent(t.provider, due.tokens, due.capacity);
-    if (percent === null) return this.clearRotationDue(id);
+    if (!this.pastHandoff(t.provider, due.tokens, due.capacity)) return this.clearRotationDue(id);
     const { sessionId, provider, model } = t;
     const seq = this.store.lastEventSequence(id);
     // Each reason once, not on every change while it lasts.
@@ -4289,14 +4278,14 @@ export class Backend {
     if (this.rotation?.id === id) return;
     if (this.rotation) return defer("another handoff");
     if (this.now() < this.nextRotation) return defer("cooling down");
-    if (!this.rotationReady(id, sessionId, model, percent)) return defer("the assistant is busy");
+    if (!this.rotationReady(id, sessionId, model)) return defer("the assistant is busy");
     if (this.store.continuity(id)?.pending) return defer("previous handoff not delivered yet");
     const abort = new AbortController();
     this.rotation = { id, controller: abort };
     try {
       const { recent, earlier } = this.handoffHistory(id, seq);
       // @prompt Missing history during rotation
-      const seed = handoffSeed(percent, recent, earlier);
+      const seed = handoffSeed(recent, earlier);
       // @endprompt
       this.nextRotation = this.now() + HANDOFF_COOLDOWN_MS;
       // Reuse the manual switch's queue barrier: input arriving now waits for the new session. Keep
@@ -4305,10 +4294,10 @@ export class Backend {
       this.putNewsLast(id);
       try {
         await this.stopForHandoff(id);
-        if (!abort.signal.aborted && this.rotationReady(id, sessionId, model, percent, "stopped")
+        if (!abort.signal.aborted && this.rotationReady(id, sessionId, model, "stopped")
           && this.store.rotateAssistant(id, sessionId, seq, seed)) {
           // Nothing else in the timeline says the conversation moved on to a fresh session.
-          this.appendEvent(id, { kind: "handoff", percent });
+          this.appendEvent(id, { kind: "handoff", percent: HANDOFF_PERCENT });
           this.clearRotationDue(id);
           this.emitThread(id);
         }

@@ -1126,8 +1126,8 @@ export interface Settings {
   clearBuildAfterHours: number | null;
   /** Pick up threads that were working when nimis quit, without waiting for a message. */
   resumeOnLaunch: boolean;
-  /** Assistant only: the context percentage at which it hands off to a fresh session. null turns automatic handoff off. */
-  assistantRotationPercent: number | null;
+  /** Assistant only: hand off to a fresh session once its context is HANDOFF_PERCENT full (see src/main/rotation.ts). */
+  assistantHandoff: boolean;
   /**
    * The Jira site tickets open on, like "https://acme.atlassian.net", or "" while unknown. nimis
    * fills it in from the first Atlassian URL it sees.
@@ -1150,11 +1150,6 @@ export interface Settings {
    */
   notifyPrActivity: boolean;
   resolveConflicts: boolean;
-  /**
-   * Let automatic re-review turns post their findings on the PR as comments or a review (never an
-   * approval). Off by default, when they report only in the thread. They never push either way.
-   */
-  postReReviews: boolean;
   /** The lengths a thread can be snoozed for, in minutes, shortest first. */
   snoozeMinutes: number[];
   /** Play a sound when a thread needs the user (it finished, failed or wants an approval). */
