@@ -86,7 +86,7 @@ if ! running; then
   recover
   exec 9>&-
   [ -z "$went_back" ] || notify-send Nimis "$went_back" 2>/dev/null
-  [ -x "$image" ] || fail "Nimis isn't in $app. Install it again from a checkout with: npm run install:linux"
+  [ -x "$image" ] || fail "Nimis isn't in $app. Install it again from a checkout with: pnpm run install:linux"
   problem=$(setup_problem) && fail "$problem"
 fi
 exec "$image" "$@"

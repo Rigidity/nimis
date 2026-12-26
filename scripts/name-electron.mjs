@@ -36,7 +36,7 @@ if (process.platform === "darwin") {
 }
 
 // Linux: Chromium's sandbox needs unprivileged user namespaces, or a setuid-root chrome-sandbox.
-// Ubuntu 23.10+ (and Mint 22) can block the first through AppArmor, and npm can't set up the second,
+// Ubuntu 23.10+ (and Mint 22) can block the first through AppArmor, and pnpm can't set up the second,
 // so Electron would refuse to start. Say how to fix it rather than leave a cryptic crash.
 if (process.platform === "linux") {
   const sandbox = join(dirname(fileURLToPath(import.meta.url)), "..", "node_modules", "electron", "dist", "chrome-sandbox");

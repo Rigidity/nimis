@@ -27,4 +27,4 @@ With Read and write saved, select **Turn on sync** in Project settings. Confirm 
 
 Beads uses `refs/dolt/data` and can create a helper branch named `__dolt_remote_info__`. Normal Git pushes do not synchronize tasks. Sync one checkout at a time to avoid concurrent uploads damaging shared history. Beads can resolve competing edits to the same field by keeping the latest value. Resolve remaining conflicts with bd before retrying. If an unconnected checkout already has a shared history on its remote, reconcile it with [the Beads CLI](https://github.com/steveyegge/beads/blob/v1.4.0/docs/getting-started/sync-setup.md) first. Check `bd dolt remote list` and verify both sides after a failed transfer. Sync was tested against disposable local Git remotes. GitHub transport is unverified.
 
-To test against an installed bd 1.4.0, run `NIMIS_TEST_BD=1 npm test -- src/main/beads.test.ts`. This uses a disposable clone and an isolated HOME.
+To test against an installed bd 1.4.0, run `NIMIS_TEST_BD=1 pnpm test src/main/beads.test.ts`. This uses a disposable clone and an isolated HOME.

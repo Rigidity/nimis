@@ -1,13 +1,14 @@
 /**
- * `npm run relaunch -- [branch] [--force]`: builds nimis from `branch` (default main) as it is on
+ * `pnpm run relaunch [branch] [--force]`: builds nimis from `branch` (default main) as it is on
  * this checkout's origin, then hands over from the running nimis to the build (see
  * relaunchFromCli in src/main/relaunch.ts). A running nimis is left alone if the build fails.
  */
 import { parseArgs } from "node:util";
 import { git } from "../src/main/git";
 import { defaultDatabasePath, defaultRunRoot, relaunchFromCli } from "../src/main/relaunch";
+import { scriptArgs } from "../src/main/scriptArgs";
 
-const { values, positionals } = parseArgs({ allowPositionals: true, options: { force: { type: "boolean", default: false } } });
+const { values, positionals } = parseArgs({ args: scriptArgs(), allowPositionals: true, options: { force: { type: "boolean", default: false } } });
 
 try {
   const source = await git(process.cwd(), "config", "--get", "remote.origin.url").catch(() => {

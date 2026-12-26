@@ -1,0 +1,7 @@
+# A flat node_modules, as npm made: Electron packaging copies node_modules as it is.
+nodeLinker: hoisted
+
+# Dependencies' install scripts that may run. esbuild's only checks the binary its platform package
+# already installed. Electron is downloaded by this project's own postinstall.
+allowBuilds:
+  esbuild: false

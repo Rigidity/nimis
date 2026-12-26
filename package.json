@@ -6,6 +6,7 @@
   "description": "A desktop orchestrator for Claude Code threads, projects and worktrees",
   "main": "out/main/index.js",
   "type": "module",
+  "packageManager": "pnpm@12.15.0",
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
@@ -19,10 +20,10 @@
     "prompts": "tsx scripts/prompts.ts",
     "test": "vitest run",
     "test:all": "node --test test/mac*.test.mjs test/linux*.test.mjs && vitest run",
-    "package:mac": "npm run build && node scripts/package-mac.mjs --sign",
-    "install:mac": "npm run package:mac && node scripts/install-mac.mjs install",
-    "package:linux": "npm run build && node scripts/package-linux.mjs",
-    "install:linux": "npm run package:linux && node scripts/install-linux.mjs install"
+    "package:mac": "pnpm run build && node scripts/package-mac.mjs --sign",
+    "install:mac": "pnpm run package:mac && node scripts/install-mac.mjs install",
+    "package:linux": "pnpm run build && node scripts/package-linux.mjs",
+    "install:linux": "pnpm run package:linux && node scripts/install-linux.mjs install"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.354",

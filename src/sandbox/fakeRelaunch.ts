@@ -23,7 +23,7 @@ export function fakeRelauncher(root: string, running: string, database: string, 
       o.onStep?.(step);
       await wait(1200);
     }
-    if (o.branch.includes("fail")) throw new Error(`\`npm run build\` failed (exit 1):\nsrc/main/backend.ts:12:3 - error TS2304: Cannot find name 'oops'.`);
+    if (o.branch.includes("fail")) throw new Error(`\`pnpm run build\` failed (exit 1):\nsrc/main/backend.ts:12:3 - error TS2304: Cannot find name 'oops'.`);
     const migrations = MIGRATIONS.map(migrationHash);
     return {
       dir: running,

@@ -402,8 +402,8 @@ function markReady(): void {
   if (hasStarted) tellBackend("started");
 }
 
-// `npm run relaunch` asks nimis to quit this way; quit as from the menu, so threads resume in the next one.
-// So does Ctrl-C on `npm run dev`, or a closed terminal: sessions run in process groups of their own,
+// `pnpm run relaunch` asks nimis to quit this way; quit as from the menu, so threads resume in the next one.
+// So does Ctrl-C on `pnpm run dev`, or a closed terminal: sessions run in process groups of their own,
 // which those signals don't reach, so nimis stops them on the way out.
 for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, () => app.quit());
 

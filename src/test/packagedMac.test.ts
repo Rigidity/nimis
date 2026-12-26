@@ -1,6 +1,6 @@
 // Builds and packages the Mac app as Settings does, starts it from the package and quits it. Runs in
 // CI's macOS job, and elsewhere only when asked, as it opens a Nimis window for a few seconds:
-//   NIMIS_TEST_PACKAGE=1 npm test -- src/test/packagedMac.test.ts
+//   NIMIS_TEST_PACKAGE=1 pnpm test src/test/packagedMac.test.ts
 // It packages the last commit in a temporary folder, without the checkout's uncommitted changes.
 
 import { execFile, spawn, type ChildProcess } from "node:child_process";
@@ -45,7 +45,7 @@ it.skipIf(process.platform !== "darwin" || !wanted)("starts the packaged Mac app
   await run("git", ["clone", "--quiet", checkout, source], root);
   // -c clones the files on APFS, which takes no space and little time.
   await run("cp", ["-Rc", join(checkout, "node_modules"), source]);
-  await run("npm", ["run", "build"]);
+  await run("pnpm", ["run", "build"]);
   // The page's script is minified, for phones, and keeps the function names that the error page and the
   // performance monitor show. The styles keep the -webkit- rules that only Safari needs.
   const assets = join(source, "out/renderer/assets");

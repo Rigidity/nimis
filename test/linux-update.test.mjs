@@ -203,7 +203,7 @@ test("installing again finishes an install that was cut off, and explains one it
   rmSync(entry);
   const second = run(["install"]);
   assert.equal(second.status, 1);
-  assert.match(second.stderr, /already exists\. Use npm run relaunch/);
+  assert.match(second.stderr, /already exists\. Use pnpm run relaunch/);
   assert.ok(existsSync(launcher) && existsSync(entry));
   appendFileSync(join(installed, "icon.png"), "damaged");
   const third = run(["install"]);

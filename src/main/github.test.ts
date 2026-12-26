@@ -378,7 +378,7 @@ esac`);
     expect((await one.gh.issue("cli/cli", 14929, signal)).issue).toMatchObject({ ref: "cli/cli#14929", body: "Text" });
   });
 
-  // Reads a public repository: NIMIS_TEST_GH=1 npm test -- src/main/github.test.ts
+  // Reads a public repository: NIMIS_TEST_GH=1 pnpm test src/main/github.test.ts
   it.runIf(process.env.NIMIS_TEST_GH)("asks the real GitHub for issues with queries it accepts", async () => {
     const gh = new GhCli();
     const page = await gh.issues({ repo: "cli/cli", state: "closed", mine: true, text: "", after: null }, signal);

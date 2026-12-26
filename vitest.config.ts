@@ -9,6 +9,9 @@ const local = !process.env.CI;
 // Raising a priority that's already lower isn't allowed.
 if (local && getPriority() < 10) setPriority(10);
 
+// Vitest drops the files and options after it, and would run every test.
+if (process.argv[2] === "run" && process.argv.includes("--")) throw new Error("Leave out the `--`, which pnpm passes on to Vitest: pnpm test <file>");
+
 export default defineConfig({
   resolve: rendererConfig.resolve,
   test: {

@@ -10,7 +10,8 @@ on:
       - electron.vite.config.ts
       - renderer.vite.ts
       - package.json
-      - package-lock.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
       - scripts/**
       - "!scripts/prompts.ts"
       - src/main/commands.ts
@@ -46,18 +47,20 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      # The version comes from packageManager in package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       # What a Mint desktop already has.
       - run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends desktop-file-utils fuse3 libglib2.0-bin x11-utils
       - name: Test the updater
         run: node --test test/linux-update.test.mjs
-      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: node node_modules/electron/install.js
       # Updates come from a local copy of this checkout, never from GitHub.
       - name: Use a local remote
         run: |
           git clone --quiet --bare . "$RUNNER_TEMP/origin.git"
           git remote set-url origin "$RUNNER_TEMP/origin.git"
-      - run: npm run install:linux
+      - run: pnpm run install:linux
       - name: Start, update and roll back
         run: xvfb-run -a node_modules/.bin/tsx test/linux-package.ts
       - name: Launch log
