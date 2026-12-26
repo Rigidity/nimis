@@ -53,7 +53,7 @@ export type Item = { at?: number } & (
   /** `attachments` are what the user attached to it. `sentAt`: when it was first sent, for one delivered later from the queue. */
   | ({ kind: "user"; key: string; text: string; sentAt?: number; watchUpdates?: import("@shared/watchUpdate").WatchDisplay[]; attachments?: MessageAttachment[] } & Omit<InputOrigin, "text">)
   | { kind: "reasoning"; key: string; text: string }
-  | { kind: "assistant-text"; key: string; text: string; phase?: string; dashboardQuestionId?: string; optionalQuestions?: Extract<ReplyBlock, { type: "text" }>["optionalQuestions"] }
+  | { kind: "assistant-text"; key: string; text: string; phase?: string; questionContext?: true; dashboardQuestionId?: string; optionalQuestions?: Extract<ReplyBlock, { type: "text" }>["optionalQuestions"] }
   | { kind: "tools"; key: string; tools: ToolItem[] }
   /** Events may be missing here (see Gaps). */
   | { kind: "gap"; key: string }
@@ -381,10 +381,12 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
           } else if (block.type === "text" && (block.text.trim() || block.optionalQuestions?.length)) {
             if (agent?.codex && !event.phase) agent.report = block.text;
             const { dashboardQuestionId } = block;
+            const next = event.blocks[i + 1];
+            const questionContext = !block.optionalQuestions && next?.type === "text" && next.optionalQuestions?.length;
             const optionalQuestions = dashboardQuestionId ? undefined : block.optionalQuestions;
             const text = optionalQuestions && block.text.trim() === questionList(optionalQuestions) ? "" : block.text;
             scope.push({ kind: "assistant-text", key: `${key}.${i}`, text, ...(event.phase && { phase: event.phase }),
-              ...(dashboardQuestionId && { dashboardQuestionId }), ...(optionalQuestions && { optionalQuestions }) });
+              ...(questionContext && { questionContext: true }), ...(dashboardQuestionId && { dashboardQuestionId }), ...(optionalQuestions && { optionalQuestions }) });
           } else if (block.type === "tool") {
             const id = block.id;
             const tool: ToolItem = { at, key: `${key}.${i}`, id, name: block.name, input: block.input, denied: denied.has(id) };
@@ -746,7 +748,7 @@ export type Activity = { kind: "activity"; key: string; at?: number; entries: En
 type Row = Exclude<Item, { kind: "tools" }> | Activity;
 
 function isProgress(item: Progress, live: boolean, beforeCall: boolean): boolean {
-  return item.kind === "reasoning" || (!item.dashboardQuestionId && !item.optionalQuestions?.length && !hasQuestion(item.text) &&
+  return item.kind === "reasoning" || (!item.questionContext && !item.dashboardQuestionId && !item.optionalQuestions?.length && !hasQuestion(item.text) &&
     item.phase !== "final_answer" && (live || beforeCall || item.phase === "commentary" || item.phase === "partial_answer"));
 }
 

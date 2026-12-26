@@ -1048,10 +1048,11 @@ const ItemList = memo(function ItemList({
               {onDashboard ? <span className="text-sm text-muted-foreground">Asked on the dashboard</span>
                 : <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{item.text}</MessageResponse>}
             </MessageContent>}
-            {item.optionalQuestions?.map(({ title, options }, i) => (
+            {item.optionalQuestions && <div className="contents" data-quotable={!item.text || undefined}>
+            {item.optionalQuestions.map(({ title, options }, i) => (
               <div key={i} className="flex flex-col gap-2 rounded-md border p-3 text-sm wrap-anywhere">
                 <span className="text-muted-foreground">Optional · Codex can continue</span>
-                <span data-quotable={!item.text || undefined}>{title}</span>
+                <span>{title}</span>
                 {!ctx.onDraftReply && !!options?.length && (
                   <ul className="list-disc pl-5">{options.map((option, j) => <li key={j}>{option}</li>)}</ul>
                 )}
@@ -1064,6 +1065,7 @@ const ItemList = memo(function ItemList({
                 {ctx.onDraftReply && <span className="text-xs text-muted-foreground">Adds to your draft. Review and send in the composer.</span>}
               </div>
             ))}
+            </div>}
             <ReplyActions at={item.at} seq={forkSeq} backTo={ctx.rollbackAnchors.get(item.key)} reply={reply} ctx={ctx}>{actions}</ReplyActions>
             </>}
           </TimelineMessage>
