@@ -178,3 +178,42 @@ it("steers the worker once when it has moved on to another PR", async () => {
   expect(sent.mock.calls.at(-1)?.[2]).toBe("next");
   expect(t.store.listQueue(t.worker)).toHaveLength(0);
 });
+
+it("does not start a paid turn on another agent's link, even when it sets the role", async () => {
+  let now = Date.now();
+  const t = await ghProject({ now: () => now });
+  const worker = await t.start("unrelated", "local");
+  const lead = await t.start("other", "local", "auto");
+  const ref = "acme/app#7";
+  t.github.put("acme/app", { kind: "github-pr", number: 7, title: "Work", state: "open",
+    status: { head: "first", checks: "passing", failed: [], running: 0, review: null, unresolved: 0 } });
+  const link = await t.backend.addLink(worker, ref, "reviewing", "agent", lead);
+  t.backend.setLinkRole(worker, link.id, "implementing", "agent", lead);
+  const twice = async () => {
+    await t.backend.refreshLinks();
+    now += 60_001;
+    await t.backend.refreshLinks();
+  };
+  await twice();
+  expect(t.store.getValue("readyReminder:" + ref + ":first")).toBeFalsy();
+  expect(t.results(worker)).toHaveLength(1);
+  await t.backend.addLink(worker, ref, "implementing", "agent", worker);
+  await twice();
+  await waitFor(() => t.results(worker).length === 2, "worker accepted the PR");
+});
+
+it("does not spend a worker turn when a busy lead has the passing report queued", async () => {
+  const t = await fixture();
+  const lead = await t.start("lead", "local");
+  t.backend.watchThread(lead, t.worker, ["pr-ci"]);
+  const runner = t.runners.at(-1)!;
+  vi.spyOn(runner, "send").mockImplementation(() => {});
+  t.backend.sendMessage(lead, "working");
+  runner["hooks"].onEvent({ type: "turn-start" });
+  t.pass();
+  await t.refresh();
+  await waitFor(() => t.store.listQueue(lead).some(m => m.text.includes("CI rollup passing")), "queued CI");
+  await t.refresh();
+  expect(t.reminders()).toEqual([]);
+  expect(t.store.getValue("readyReminder:" + t.ref + ":first")).toBeFalsy();
+});

@@ -62,8 +62,14 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
   }, [snapshot]);
   const model = useMemo(() => {
     const asking = new Set(cards?.waiting.flatMap((c) => (c.state.is === "open" && c.threadId) || []));
-    return dashboard({ projects, threads, waiting, tasks, live, asking, notes, reading });
-  }, [projects, threads, waiting, tasks, live, cards, notes, reading]);
+    const elsewhere = new Map<string, boolean>();
+    if (!peerError) for (const peer of peers) {
+      if (!peer.online || !peer.readyPrs) continue;
+      for (const ref of peer.readyElsewhere ?? []) elsewhere.set(ref, false);
+      for (const row of peer.readyPrs) elsewhere.set(prIdentity(row.ref)!, true);
+    }
+    return dashboard({ projects, threads, waiting, tasks, live, asking, notes, reading, elsewhere });
+  }, [projects, threads, waiting, tasks, live, cards, notes, reading, peers, peerError]);
   const holding = useRef(new Set<string>());
   const asked = useMemo(() => holdingFirst(cards?.waiting ?? [], threads, tasks, holding.current), [cards, threads, tasks]);
   const { nameOf, repoOf } = useMemo(() => {
@@ -83,10 +89,8 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
     if (visit) page.current?.querySelector("h1")?.focus({ preventScroll: true });
   }, [visit]);
 
-  const elsewhere = new Set(peerError ? [] : peers.flatMap(p => p.online ? p.readyElsewhere ?? [] : []));
-  const local = model.ready.filter(item => item.kind !== "pr" || !elsewhere.has(prIdentity(item.link.ref)!));
-  const { rows, missing } = linkedPrs(peers, local.flatMap(item => item.kind === "pr" ? [item.link.ref] : []), peerError);
-  const counts = { waiting: model.waiting.length + (cards?.waiting.length ?? 0), decided: cards?.decided.length ?? 0, ready: local.length + shared.length + rows.length };
+  const { rows, missing } = linkedPrs(peers, model.ready.flatMap(item => item.kind === "pr" ? [item.link.ref] : []), peerError);
+  const counts = { waiting: model.waiting.length + (cards?.waiting.length ?? 0), decided: cards?.decided.length ?? 0, ready: model.ready.length + shared.length + rows.length };
   const nothing = !counts.waiting && !counts.decided && !counts.ready;
   const folds = cards ? foldedCards(cards, live?.since ?? null) : [];
   const unknown = failed !== null || saved.failed !== null;
@@ -97,7 +101,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
           <h1 tabIndex={-1} className="text-xl font-semibold tracking-tight">Dashboard</h1>
           <p role="status" className="mt-1 text-muted-foreground">{!loaded && failure ? "" : !ready ? "Loading…" : !(unknown && nothing) && summary(counts, linked)}</p>
           {(missing.length > 0 || peerError) && <p role="status" className="mt-1 text-sm text-muted-foreground wrap-anywhere">
-            Ready PRs missing from {missing.join(", ") || "linked computers — couldn’t refresh"}.
+            Can’t check ready PRs on {missing.join(", ") || "linked computers — couldn’t refresh"}.
           </p>}
         </header>
         {!loaded && failure}
@@ -108,7 +112,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
             {nothing && !unknown && <Nothing working={model.progress.filter((p) => p.working).length} linked={linked} />}
             <Waiting items={model.waiting} asked={asked} actions={actions} nameOf={nameOf} onOpen={onOpen} />
             {cards && <DecidedForNow items={cards.decided} nameOf={nameOf} actions={actions} />}
-            <Ready items={local} paired={peers.length > 0} linked={rows} onThread={onPeer} outcomes={shared} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
+            <Ready items={model.ready} paired={peers.length > 0} linked={rows} onThread={onPeer} outcomes={shared} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
             <Suggestions items={suggested} nameOf={nameOf} onOpen={onOpen} />
             {(model.progress.length > 0 || model.done.length > 0 || folds.length > 0) && (
               <Card>

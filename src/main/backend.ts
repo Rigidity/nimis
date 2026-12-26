@@ -899,11 +899,11 @@ export class Backend {
   }
 
   /** Delivers it as local watch news is: behind a paused queue, or added to a note already waiting. False to retry. */
-  pairedWatchNote(watcherId: string, text: string) {
+  pairedWatchNote(watcherId: string, text: string, askReady = false) {
     const state = this.pairedWatcher(watcherId);
     if (state !== "ready") return state === "drop";
     try {
-      this.watchDelivery.deliverWatchNews(watcherId, [text]);
+      this.watchDelivery.deliverWatchNews(watcherId, [text], askReady && this.canRequestReady(watcherId));
       return true;
     } catch {
       return false;
@@ -6299,6 +6299,7 @@ export class Backend {
       const suffix = input.text.slice(prefix.length + stored.text.length);
       input.plainNames = joinMessage([prefix, stored, suffix], "").plainNames ?? [];
     }
+    const readyReceipts = new Set<string>();
     if (compact) input.compact = true;
     else {
       const withdrawal = workNotice?.trimEnd() === text ? "" : workNotice ?? "";
@@ -6331,12 +6332,16 @@ export class Backend {
         const { ref, head } = row.rollup;
         const worker = this.getThread(row.id);
         const link = worker?.links.find(l => l.ref === ref && l.pr?.head === head);
-        if (worker && link) readiness += this.remindReady(link, threadId);
+        const prompt = link && this.readyPrompt(link);
+        if (!prompt || readyReceipts.has(prompt.receipt) || !prompt.leads.some(t => t.id === threadId)) continue;
+        readiness += prompt.text;
+        readyReceipts.add(prompt.receipt);
       }
       input.preferences = (withdrawal + questions + personal + (dashboard?.text ?? "") + readiness) || undefined;
     }
     this.idleSessions.used(runner);
     runner.send(input, uuid, steer ? "next" : undefined);
+    for (const receipt of readyReceipts) this.store.setSetting(receipt, true);
     // The agent reads a message only once its tool call returns, so don't leave it waiting for a slot.
     this.slots.interrupt(threadId);
   }
@@ -9335,7 +9340,7 @@ export class Backend {
 
   /** Only a fresh passing observation or an existing CI report can prompt a decision.
    * Check holds again at delivery. Never queue a reminder that might outlive this head. */
-  private remindReady(observed: ThreadLink, reportingTo?: string): string {
+  private readyPrompt(observed: ThreadLink, paired = false) {
     const { ref, threadId, id } = observed;
     const key = prIdentity(ref)!;
     const worker = this.getThread(threadId);
@@ -9344,23 +9349,23 @@ export class Backend {
     const head = status?.head;
     if (!worker || !link || !head || observed.pr?.head !== head || link.kind !== "github-pr" || link.role !== "implementing"
         || link.state !== "open" || status.checks !== "passing" || status.running || status.failed.length
-        || link.conflictResolution?.paused || this.quitting || this.launching) return "";
+        || link.conflictResolution?.paused || this.quitting || this.launching) return;
     const receipt = "readyReminder:" + key + ":" + head;
-    if (this.store.getValue(receipt) || this.store.getValue("dismissedReady:" + key) || this.desktops.hasReadyDecision(key)
-        || this.store.dashboard.dismissedReady(ref) || this.store.dashboard.open({ pr: ref }).some(i => i.body.kind === "ready")
-        || this.store.dashboard.holds().some(h => h.target === "pr:" + key)) return "";
+    if (this.store.getValue(receipt) || (!paired && this.desktops.pendingReady(receipt)) || this.store.getValue("dismissedReady:" + key) || this.desktops.hasReadyDecision(key)
+        || !this.linkStatus.passingOwner(link) || this.store.dashboard.open({ pr: ref }).some(i => i.body.kind === "ready")
+        || this.store.dashboard.holds().some(h => h.target === "pr:" + key)) return;
 
     const available = (t: Thread) => this.activeWatcher(t) && this.canTakeNote(t) && this.getSettings().providers.includes(t.provider)
       && !this.conflicts.mustWait(t.id) && !this.forcing.has(t.id)
       && !this.resumes.has(t.id) && !this.handoffs.has(t.id) && !this.rollbacks.stuck(t.id)
       && !this.store.listQueue(t.id).length && !this.hasPendingApproval(t.id) && !this.dashboard.waitingOn(t.id).length
       && (this.canSteerTurn(t) || (t.status === "idle" && !this.inTurn(t.id) && !this.pending.has(t.id) && !this.hasActiveTasks(t.id)));
-    if (!available(worker) || this.memoryHolds(ref, [threadId])) return "";
+    if (!available(worker) || this.memoryHolds(ref, [threadId]) || this.desktops.otherReadyWorker(worker, key, head)) return;
     const watchers = this.store.watchersOf(threadId, true);
     // A coordinator can also have the same PR linked. Don't let it bypass
     // a paused worker or spend a turn before the worker's own CI watch.
     if (this.store.watching(threadId).some(w => this.getThread(w.threadId)?.links.some(l =>
-        l.role === "implementing" && prIdentity(l.ref) === key))) return "";
+        l.role === "implementing" && prIdentity(l.ref) === key))) return;
     const leads = watchers.filter(w => (!w.verbosePr || w.verbosePr === ref) && (w.events.includes("finished") || w.events.includes("pr-ci")))
       .flatMap(w => this.getThread(w.threadId) ?? [])
       .filter(t => t.permissionMode !== "plan" && this.activeWatcher(t) && !this.conflicts.mustWait(t.id) && !this.memoryHolds(ref, [t.id]));
@@ -9369,18 +9374,46 @@ export class Backend {
       "Check the current PR, required checks and review status. Use mark_ready if ready for the user, or give notReady with what remains. " +
       "Passing CI alone is insufficient. This is only a status check and grants no further work.\n\n";
     // @endprompt
-    if (reportingTo) {
-      if (reportingTo === threadId ? worker.permissionMode === "plan" : !leads.some(t => t.id === reportingTo)) return "";
-      this.store.setSetting(receipt, true);
-      return text;
-    }
+    return { worker, receipt, text, leads, available, key, head };
+  }
+
+  passingOwner(link: ThreadLink) {
+    return this.linkStatus.passingOwner(link);
+  }
+
+  /** A paired watcher has no local implementing link. Its report can ask it to
+   * coordinate the decision on the worker's computer, never to claim ownership. */
+  pairedReadyReceipt(id: string, ref: string, head: string) {
+    const link = this.getThread(id)?.links.find(l => l.ref === ref && l.pr?.head === head);
+    return link && this.readyPrompt(link, true)?.receipt;
+  }
+
+  canRequestReady(id: string) {
+    const t = this.eligibleWatcher(id);
+    return !!t && t.permissionMode !== "plan" && !this.conflicts.mustWait(id) && !this.queuePaused.has(id) && !this.isLocalOnly(id);
+  }
+
+  private remindReady(observed: ThreadLink) {
+    const prompt = this.readyPrompt(observed);
+    if (!prompt) return;
+    const { worker, receipt, text, leads, available, key, head } = prompt;
+    const threadId = worker.id;
+    // A CI report already waiting for this coordinator will carry the prompt.
+    if (leads.some(t => this.store.listQueue(t.id).some(m => this.watchDelivery.note(m.id)?.reports?.some(r =>
+      r.update?.id === threadId && r.status?.kind === "pr-ci" && r.status.ref === observed.ref && r.status.head === head)))) return;
     // Prefer a running coordinator, then an already running worker. When both
     // are idle a single notice to the lead avoids a worker turn plus a report.
     const lead = leads.find(t => this.canSteerTurn(t) && available(t))
       ?? (!this.canSteerTurn(worker) || worker.permissionMode === "plan" ? leads.find(available) : undefined);
     const recipient = lead ?? worker;
     const steer = this.canSteerTurn(recipient);
-    if (recipient.permissionMode === "plan" || (!lead && !steer && this.store.getValue("readyBudget:" + threadId + ":" + key))) return "";
+    if (!lead && !steer && this.store.getValue("readyBudget:" + threadId + ":" + key)) {
+      // A paired follow-up can have a budget but no CI subscription. Route a
+      // decision request to its existing PR watcher without waking the worker.
+      if (this.followUps.get(threadId)?.paired) this.desktops.remotePrNews(threadId, { kind: "pr-ci", ref: observed.ref, head }, true);
+      return;
+    }
+    if (recipient.permissionMode === "plan") return;
     // Name the worker in cross-thread notices so DesktopView can redact them
     // if it is hidden later. Its own thread needs no reference.
     const message = lead ? text.trim() + " Worker thread " + threadId + "." : text.trim();
@@ -9388,10 +9421,10 @@ export class Backend {
       this.sendNow(recipient.id, message, [], { note: true, steer });
     } catch (error) {
       this.failPrTurn(recipient.id, error);
-      return "";
+      return;
     }
     this.store.setSetting(receipt, true);
-    return "";
+    return;
   }
 
   private dashboardHost(): DashboardHost {
@@ -9564,8 +9597,10 @@ export class Backend {
       hasActiveTasks: (id) => this.hasActiveTasks(id),
       canTakeNote: (thread) => this.canTakeNote(thread),
       send: (id, text, passing) => {
-        const reminder = passing && this.remindReady(passing, id);
-        this.sendNow(id, reminder ? reminder + text : text, [], { note: true });
+        const prompt = passing && this.readyPrompt(passing);
+        const ask = prompt && prompt.worker.permissionMode !== "plan";
+        this.sendNow(id, ask ? prompt.text + text : text, [], { note: true });
+        if (ask) this.store.setSetting(prompt.receipt, true);
       },
       turnFailed: (id, err) => this.failPrTurn(id, err),
       rejoin: (id) => this.snoozing.rejoin(id),

@@ -82,7 +82,11 @@ export class Dashboard {
   /** Items a thread is being started for, so a second tap doesn't start another. */
   private starting = new Set<string>();
 
-  constructor(private readonly store: Store, private readonly host: DashboardHost) {}
+  constructor(private readonly store: Store, private readonly host: DashboardHost) {
+    store.dashboard.normalizeReady((key, owner) => {
+      if (!store.getValue(key)) store.setSetting(key, owner);
+    }, host.now());
+  }
 
   /** Tells every page to read the dashboard again. */
   changed(): void {
@@ -148,11 +152,6 @@ export class Dashboard {
     // Closed items age out. Taking a PR off the list must outlast that history.
     if (item.body.kind === "ready" && item.pr) {
       this.store.setSetting("dismissedReady:" + prIdentity(item.pr), this.store.dashboard.author(id));
-      // Older versions could leave an earlier mark under the one being dismissed.
-      for (const other of this.store.dashboard.open({ pr: item.pr })) {
-        if (other.body.kind === "ready" && other.threadId === item.threadId && other.id !== id && other.createdAt <= item.createdAt)
-          this.store.dashboard.close(other.id, "dismissed", this.host.now());
-      }
     }
     this.store.dashboard.close(id, "dismissed", this.host.now());
     this.changed();

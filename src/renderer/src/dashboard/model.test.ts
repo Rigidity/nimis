@@ -572,3 +572,16 @@ describe("a PR is ready only when an agent marked it", () => {
     expect([ready, progress.map((p) => p.text)]).toEqual([[], ["Stopped · #1 couldn't check if it's marked ready"]]);
   });
 });
+
+it("resolves a linked worker’s decision before deriving unread reports, stale blockers and stack status", () => {
+  const ref = "acme/web#7";
+  const threads = [thread("lead", { attentionAt: 1, links: [link(ref)] })];
+  const elsewhere = new Map([[ref, true]]);
+  for (const notes of [new Map(), new Map([[ref, note("Old blocker")]])]) {
+    expect(show({ threads, notes, elsewhere })).toMatchObject({ ready: [], progress: [] });
+  }
+  threads.push(thread("top", { links: [link("acme/web#8", { pr: pr({ below: 7 }) })] }));
+  expect(ids(show({ threads, elsewhere }).ready)).toEqual(["pr:acme/web#8"]);
+  elsewhere.set(ref, false);
+  expect(show({ threads, elsewhere }).ready).toEqual([]);
+});

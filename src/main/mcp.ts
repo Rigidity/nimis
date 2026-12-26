@@ -809,7 +809,7 @@ const TOOLS = {
     },
     thisDesktopOnly: LINKS_THERE,
     run: async ({ backend, self }, args) => {
-      const link = await backend.addLink(args.threadId ?? self, args.target, args.role, "agent");
+      const link = await backend.addLink(args.threadId ?? self, args.target, args.role, "agent", self);
       return linkDetails(link);
     },
   }),
@@ -833,7 +833,7 @@ const TOOLS = {
     run: async ({ backend, self }, args) => {
       const threadId = args.threadId ?? self;
       const link = await backend.findLink(threadId, args.link);
-      backend.setLinkRole(threadId, link.id, args.role, "agent");
+      backend.setLinkRole(threadId, link.id, args.role, "agent", self);
       return `${link.ref} is now ${args.role}.`;
     },
   }),

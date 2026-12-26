@@ -1712,6 +1712,14 @@ const before = said ? `Earlier in this side chat:\n\n${said}\n\n` : "";
 return `${note}\n\n${before}Side question: ${question}`;
 ~~~~
 
+### Paired PR readiness reminder
+
+[`src/main/watchDelivery.ts`](src/main/watchDelivery.ts)
+
+~~~~ts
+if (askReady) for (const item of items) item.line += " No readiness decision is on the dashboard. Verify checks and review, then have the linked worker use mark_ready or explain what remains with notReady. Passing alone is insufficient. No other work is authorized.";
+~~~~
+
 ### Spoken summary input and truncation
 
 [`src/shared/brief.ts`](src/shared/brief.ts)

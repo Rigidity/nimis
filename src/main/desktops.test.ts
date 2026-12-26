@@ -3928,3 +3928,32 @@ it("forgets an offline Mac's thread titles when it comes back no longer sharing 
   expect(restarted.state().peers![0]).not.toHaveProperty("known");
   expect(JSON.stringify(a.store.getValue<{ knownThreads?: unknown }>("pairedDesktops.v1")?.knownThreads ?? {})).not.toContain(worker.id);
 });
+
+it.each(["pr-ci", "followPr"])("prompts the paired coordinator once through %s without a paid worker turn", async mode => {
+  const { a, b, x, sessions } = await setup();
+  const { call, inbox } = await pairedLead(a, sessions);
+  const { id } = await b.backend.createThread({ projectId: b.project.id, workspace: "local", permissionMode: "auto", prompt: "work" });
+  await waitFor(() => b.statusOf(id) === "idle", "worker");
+  const ref = "acme/app#1";
+  b.github.put("acme/app", { kind: "github-pr", number: 1, title: "Change", state: "open",
+    status: { head: "a", checks: "pending", running: 1, conflicts: false, unresolved: 0, review: null, failed: [] } });
+  await b.backend.addLink(id, ref, "implementing");
+  await b.backend.refreshLinks(id);
+  await x.poll();
+  const options = mode === "pr-ci" ? { events: ["pr-ci"] }
+    : { events: ["finished", "failed", "stopped", "needs-input", "pr"], followPr: ref, userRequested: true };
+  const result = await call("watch_thread", { threadId: id, ...options });
+  expect(result.error, result.text).toBe(false);
+  b.github.setStatus("acme/app", 1, { checks: "passing", running: 0 });
+  await b.backend.refreshLinks(id);
+  await x.poll();
+  for (const since of b.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
+  await b.backend.refreshLinks(id);
+  await x.poll();
+  await x.poll();
+  await b.backend.refreshLinks(id);
+  await x.poll();
+  expect(inbox().filter(line => line.includes("No readiness decision"))).toHaveLength(1);
+  expect(b.store.getValue("readyReminder:" + ref + ":a")).toBe(true);
+  expect(b.backend.getEvents(id).filter(e => e.event.kind === "user")).toHaveLength(1);
+});

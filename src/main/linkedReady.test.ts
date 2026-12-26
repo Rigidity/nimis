@@ -202,3 +202,22 @@ it("picks one home for two independent marks and keeps its decision after dismis
   expect(viewer.state().readyPrs).toEqual([]);
   expect(home.state().readyPrs).toEqual([]);
 });
+
+it("elects a single worker before either linked computer has a decision", async () => {
+  const { a, b, x, y, hold } = await setup();
+  hold.a = false;
+  const ids = await Promise.all([a, b].map(async t => {
+    const { id } = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "work", permissionMode: "auto" });
+    await waitFor(() => t.statusOf(id) === "idle", "worker");
+    t.github.put("acme/app", { kind: "github-pr", number: 12, title: "Change", state: "open",
+      status: { head: "first", checks: "passing", failed: [], running: 0, review: null, unresolved: 0, conflicts: false, below: null } });
+    await t.backend.addLink(id, ref, "implementing");
+    await t.backend.refreshLinks();
+    for (const since of t.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
+    return id;
+  }));
+  await Promise.all([x.poll(), y.poll()]);
+  await Promise.all([a.backend.refreshLinks(), b.backend.refreshLinks()]);
+  const reminders = [a, b].flatMap((t, i) => t.backend.getEvents(ids[i]).filter(e => e.event.kind === "user" && e.event.text.includes("No readiness decision")));
+  expect(reminders).toHaveLength(1);
+});

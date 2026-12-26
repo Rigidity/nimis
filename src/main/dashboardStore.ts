@@ -199,10 +199,21 @@ export class DashboardStore {
       AND (SELECT a.delivery FROM dashboard_answers a WHERE a.item_id = i.id AND a.taken_back = 0 ORDER BY a.rowid DESC LIMIT 1) IN ('unsent', 'saved', 'queued')`).filter((i) => !listed.has(i.id))];
   }
 
-  /** A dismissal from before readiness reminders shipped still counts. */
-  dismissedReady(ref: string): boolean {
-    return !!this.db.prepare(`SELECT 1 FROM dashboard_items WHERE close_reason = 'dismissed'
-      AND pr_key(pr) = pr_key(?) AND json_extract(body, '$.kind') = 'ready'`).get(ref);
+  /** Older versions could re-open a superseded note. Keep the one the page
+   * showed, and save past dismissals before history ages out. */
+  normalizeReady(save: (key: string, owner: string) => void, now: number) {
+    const seen = new Set<string>();
+    for (const item of this.open().reverse()) {
+      if (item.body.kind !== "ready" || !item.pr) continue;
+      const key = prIdentity(item.pr)!;
+      if (seen.has(key)) this.close(item.id, "withdrawn", now);
+      seen.add(key);
+    }
+    for (const row of this.db.prepare(`SELECT pr_key(pr) AS ref, thread_id FROM dashboard_items
+        WHERE close_reason = 'dismissed' AND pr IS NOT NULL AND json_extract(body, '$.kind') = 'ready'
+        ORDER BY closed_at DESC, rowid DESC`).all()) {
+      save("dismissedReady:" + row.ref, String(row.thread_id));
+    }
   }
 
   /** Every suggestion ever made for the project, whatever became of it, newest first. */

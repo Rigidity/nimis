@@ -693,13 +693,18 @@ export class WatchDelivery {
   }
 
   /** Only grow the untouched tail, so news never jumps over a queued message. */
-  deliverWatchNews(watcherId: string, incoming: WatchItem[] | string[]): void {
+  deliverWatchNews(watcherId: string, incoming: WatchItem[] | string[], askReady = false): void {
     const last = this.store.listQueue(watcherId).at(-1);
     const previous = last && this.host.queuedAsNews(last.id) && !last.attachments.length &&
       !this.host.editing(last.id) && this.host.sending(watcherId) !== last.id
       ? this.queuedWatches.get(last.id) : undefined;
     const append = last && previous?.reports && previous.hash === watchDigest(last.text);
     const items = incoming.map(item => typeof item === "string" ? legacyReport(item) : item);
+    // Preserve the parsed rollup for queue management and display. The agent
+    // receives the full line, including this request from the worker's host.
+    // @prompt Paired PR readiness reminder
+    if (askReady) for (const item of items) item.line += " No readiness decision is on the dashboard. Verify checks and review, then have the linked worker use mark_ready or explain what remains with notReady. Passing alone is insufficient. No other work is authorized.";
+    // @endprompt
     const reports = compactReports(append ? [...previous.reports!, ...items] : items);
     const text = frameWatchNote(reports.map(item => item.line));
     const stopped = this.host.usageStopped(watcherId);
