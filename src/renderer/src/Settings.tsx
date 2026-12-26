@@ -46,7 +46,7 @@ import { settingOn, showSetting } from "./showSetting";
 import { githubState, reReviewRules } from "./linkView";
 import { PR_PROBLEMS, type PrProblemsChoice, prProblemsChoice, prProblemsPatch } from "./prProblems";
 import { defaultAssistantHome } from "./assistantHome";
-import { AssistantCard, GlassesCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
+import { AssistantCard, GlassesCard, HubCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
 import { CUSTOM_APP, openAppOptions } from "@shared/openIn";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Autosave, settingGroup, useEdits } from "./settingsDraft";
@@ -723,6 +723,7 @@ export function SettingsView({
                       onCheckedChange={(v) => set("glassesPhoneReplies", v === true)} />
                   </SettingRow>
                 </GlassesCard>
+                <HubCard recipient={assistantRecipient} />
               </>
             )}
           </>

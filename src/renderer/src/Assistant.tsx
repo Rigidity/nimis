@@ -366,7 +366,7 @@ function phoneAddress(state: RemoteAccessState, path: string): { address: string
  * (from another window, say), with `setup` saying where it goes. Until remote access's state has loaded, nothing shows but why it couldn't.
  */
 function RemoteTokenCard({ kind, title, intro, details, warning, tokenLabel, setup, children }: {
-  kind: "voice" | "glasses";
+  kind: "voice" | "glasses" | "hub";
   title: string;
   intro: string;
   details: ReactNode;
@@ -388,6 +388,8 @@ function RemoteTokenCard({ kind, title, intro, details, warning, tokenLabel, set
 
   const calls = kind === "voice"
     ? { create: () => window.nimis.createVoiceToken(), revoke: () => window.nimis.revokeVoiceToken() }
+    : kind === "hub"
+    ? { create: () => window.nimis.createHubToken(), revoke: () => window.nimis.revokeHubToken() }
     : { create: () => window.nimis.createGlassesToken(), revoke: () => window.nimis.revokeGlassesToken() };
   const run = async (action: () => Promise<void>) => {
     setBusy(true);
@@ -445,7 +447,7 @@ function RemoteTokenCard({ kind, title, intro, details, warning, tokenLabel, set
           </div>
           <div>
             {setup(state)}
-            <p className="mt-1.5 text-xs text-muted-foreground">Use the address your phone reaches Nimis at: your computer's tailscale serve address, or the Tailnet address remote access shows.</p>
+            {kind !== "hub" && <p className="mt-1.5 text-xs text-muted-foreground">Use the address your phone reaches Nimis at: your computer's tailscale serve address, or the Tailnet address remote access shows.</p>}
           </div>
         </div>
       )}
@@ -542,5 +544,24 @@ export function GlassesCard({ recipient, children }: { recipient?: string; child
     >
       {children}
     </RemoteTokenCard>
+  );
+}
+
+export function HubCard({ recipient }: { recipient?: string }) {
+  return (
+    <RemoteTokenCard
+      kind="hub"
+      title={recipient ? `Even Hub · ${recipient}` : "Even Hub · Default assistant unavailable"}
+      intro="Private G2 plugin for “Hey Nimis”. Anyone with this token can speak to your default assistant with its usual permissions."
+      details={
+        <>
+          <p>Install the private Nimis plugin for this computer’s HTTPS address. Turn on Remote access and Voice input. This token is separate from Hey Even.</p>
+          <p>Waiting checks your taught phrase on the phone and uses battery. A false wake can send nearby speech to this computer. Listening sends speech for local transcription and the text goes to your assistant. Tap to turn the mic off.</p>
+        </>
+      }
+      warning="Turn on Settings → Remote access so the plugin can reach Nimis."
+      tokenLabel="Even Hub token"
+      setup={() => <p>Paste into the Nimis plugin in Even Hub on your phone. Check that it shows this computer’s HTTPS address first. Keep the token private.</p>}
+    />
   );
 }

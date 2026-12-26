@@ -9,6 +9,7 @@
   "packageManager": "pnpm@12.15.0",
   "scripts": {
     "dev": "electron-vite dev",
+    "even": "node scripts/pack-even.mjs",
     "build": "electron-vite build",
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
@@ -52,6 +53,8 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@evenrealities/even_hub_sdk": "0.0.16",
+    "@evenrealities/evenhub-cli": "0.3.2",
     "@tailwindcss/vite": "4.3.5",
     "@types/mdast": "4.0.4",
     "@types/node": "24.19.4",

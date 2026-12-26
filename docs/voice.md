@@ -21,3 +21,34 @@ The token only reaches `/even`, an OpenAI-style chat completions endpoint. A POS
 The glasses have no speaker. To hear replies on AirPods, set up phone notifications (Settings → Notifications), tick **Copy glasses replies to your phone** under Even G2 glasses (off by default, and shown once the glasses have a token), and on the iPhone turn on **Settings → Notifications → Announce Notifications** for ntfy. Each reply the glasses get in time then also goes to your phone notification address, as the same short text titled "Nimis", so Siri can read it with the phone locked; slower replies still go once, as above. It's sent only when alert previews are on; phone quiet hours don't hold it, since you just asked. A failed turn's notice is sent like a reply, but the endpoint's refusals and errors aren't. Sending happens in the background, so ntfy being slow or down never delays the glasses.
 
 Even's own documentation wasn't available to check against. The app version, menu names and request format follow community reports (the app posts `{"model": "openclaw", "messages": [{"role": "user", "content": "..."}]}` with a bearer token to exactly the configured URL, doesn't stream, and shows about 400–500 characters), so the endpoint accepts several URL forms and parses requests tolerantly.
+
+### Private Even Hub plugin for “Hey Nimis”
+
+This experiment uses the G2 microphone while the plugin is open. It doesn't replace Hey Even. The two connections have separate tokens. Both ask the default assistant on the computer you connect to, with its normal permissions, model usage and phone notification settings. Linked desktops aren't destinations.
+
+**Before you start** use a version of Nimis with this feature, set up the default assistant and enable Voice input. Try dictation once to finish the local Whisper download. Turn on Remote access and make sure your phone reaches this computer through its HTTPS Tailscale Serve address.
+
+1. In [Even Hub](https://evenhub.evenrealities.com/) upload your own `Nimis.ehpk` under **My projects → Upload package**. Check **Private** in Builds. Leave it private. The package includes your computer's address, which Even receives when you upload it. It contains no token.
+2. On the same account in the Even app (2.2.10 or later), choose **Even Hub → Me → Apps → Private builds → Nimis → Install**. Open it from the phone. Check the computer address.
+3. In Nimis **Settings → Voice → Even Hub**, make a token. Paste it in the plugin and tap **Connect**. A connection check runs with no audio. Even Hub stores the token on the phone for this computer. Treat it as app storage, with no guarantee of keychain protection. Choose **Forget token and phrases** in the plugin to clear the saved connection and teach again. **New token** and **Turn off** revoke it. Anyone with the token can ask your assistant to act.
+4. Tap a temple and allow the glasses microphone. In a quiet room, follow the teaching prompts, saying each phrase alone and pausing. The plugin learns the sounds you give it, even if they are the wrong words. You only teach once if the phone saves the patterns.
+
+**Waiting** keeps the glasses mic on and checks the phrase on your phone. No waiting audio leaves it. Say **Hey Nimis**, pause, and wait for **Listening** before asking a short question. Pause for half a second to send it. Listening sends speech to this computer for local transcription. Text goes to your assistant and its normal history and model provider. The glasses show a short preview, the phone shows the longer answer. During **Asking**, speech is checked only for stopping. Wait for the reply before asking another question.
+
+Say **Stop listening** to go back to Waiting. The plugin checks this locally and the computer checks Whisper's text too. A tap requests **Off**, closing this plugin's mic. Check for Off, retry if stopping failed, and exit if it still fails. A tap from Off goes back to Waiting. Stopping can't recall messages already delivered. After a disconnect, long pause or loss of audio the plugin tries to stop. Tap again after reconnecting, or reopen from the phone if it closed. If Nimis is unreachable, check Tailscale, Remote access and Voice input before trying again. Requests aren't replayed.
+
+**Reliability** is unproven on hardware. Waiting costs battery. Nearby voices can wake it, and recognition can miss the stop command or send a mistranscription. Use it somewhere private. A locked phone can suspend the plugin, leaving stale status. See Even's [background limits](https://hub.evenrealities.com/docs/build/background-lifecycle) and [private testing guide](https://hub.evenrealities.com/docs/test/private-testing).
+
+**Five-minute check** with the glasses on
+
+1. Tap on, teach, talk normally and check that Waiting stays on.
+2. Say “Hey Nimis”, wait for Listening, ask “What is two plus two?” and read the answer. Ask a follow-up.
+3. Say “Stop listening”. Check for Waiting and no stop message in the assistant. Wake again and repeat the stop while Asking.
+4. Tap off, say “Hey Nimis” and check it stays Off. Tap back on and wake again.
+5. Stop listening, lock the phone for 30 seconds and try waking it. Unlock, check the status and tap off. Note any frozen display, missed taps, false wakes or unexpected messages.
+
+#### Build a private package
+
+With the repository dependencies installed, run `pnpm run even https://computer.example.com` with your exact HTTPS origin, without a trailing slash. Only the local `dist/even/` folder holds the generated manifest, page and package. Rebuild if the address changes. Keep these out of source control. The [network permission](https://hub.evenrealities.com/docs/build/networking) lists just that origin. The desktop currently expects an opaque local-file WebView origin (`null`). The installed host needs verification. A different origin will fail the connection check. Don't loosen CORS globally.
+
+The token authenticates only POSTs to `/even/audio` and its stop-only path `/even/audio/stop`. Cookies are ignored. Audio is 16 kHz mono PCM16, capped at 20 seconds including padding, with 8 seconds for upload, 30 seconds for transcription and 55 for an answer. One transcription and one assistant request may run at a time, with 12 authenticated requests per rolling minute. Even Hub stores compact acoustic templates on the phone. No separate recording or transcript log is created. On macOS, `pnpm exec tsx scripts/check-even-speech.ts` exercises the matcher with synthetic voices.
