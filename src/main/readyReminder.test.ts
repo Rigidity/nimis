@@ -223,6 +223,8 @@ it("doesn't steer a budgeted worker on unrelated work after cancellation", async
   const t = await fixture();
   t.pass();
   await t.refresh();
+  t.github.put("acme/app", { kind: "github-pr", number: 98, title: "Other work", state: "open" });
+  expect(await t.backend.addLink(t.worker, "acme/app#98", "implementing")).toMatchObject({ kind: "github-pr" });
   t.store.setSetting("readyBudget:" + t.worker + ":" + t.ref, true);
   const runner = t.runners.at(-1)!;
   const sent = vi.spyOn(runner, "send").mockImplementation(() => {});

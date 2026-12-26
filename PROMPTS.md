@@ -1394,7 +1394,7 @@ return [
   threadId !== to && `worked on in thread ${threadId}`,
   known.length > 0 && `also worked on in ${known.filter(id => id !== to).map(id => `thread ${id}`).concat(known.includes(to) ? ["this thread"] : []).join(", ")}`,
   below && !prs.some(p => p.ref === ref.replace(/\d+$/, String(below))) && `on top of #${below}`,
-  !note ? "not marked ready" : note.notReady && `marked not ready: “${oneLine(note.notReady)}”`,
+  !note ? (mark?.body.notReady ? "marked not ready" : "not marked ready") : note.notReady && `marked not ready: “${oneLine(note.notReady)}”`,
   items.some(i => isQuestion(i) && !i.body.decided && (prIdentity(i.pr) === ref || (!i.pr && i.threadId === threadId))) && "a question about it is still open on their dashboard",
 ].filter(Boolean).join(" · ");
 ~~~~

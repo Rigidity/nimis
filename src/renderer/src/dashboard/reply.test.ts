@@ -15,7 +15,7 @@ vi.mock("react", async original => ({ ...await original<object>(), useState: (in
   if (!(at in state.slots)) state.slots[at] = typeof initial === "function" ? initial() : initial;
   return [state.slots[at], (value: unknown) => { state.slots[at] = typeof value === "function" ? value(state.slots[at]) : value; }];
 }, useEffect: (run: () => unknown, deps: unknown[]) => { state.effects.push({ run, deps: JSON.stringify(deps) }); } }));
-vi.mock("./keep", () => ({ useKeptDraft: ([key]: string[], initial: unknown) => {
+vi.mock("./keep", () => ({ hasKeptDraft: (key: string) => state.kept.has(key), useKeptDraft: ([key]: string[], initial: unknown) => {
   if (!state.kept.has(key)) state.kept.set(key, initial);
   return [state.kept.get(key), (value: unknown) => state.kept.set(key, value)];
 } }));
@@ -240,6 +240,8 @@ it("keeps selected member drafts separate if a linked member disappears and retu
   expect(buttons.has("Send anyway")).toBe(false);
   expect(buttons.has("Send")).toBe(false);
   type("Ship both");
+  expect(field({ target: a })).not.toContain("Send anyway");
+  expect(buttons.has("Send")).toBe(true);
   for (const item of [a, b]) {
     field({ member: true, target: item });
     expect(buttons.has("Send")).toBe(true);
@@ -262,4 +264,11 @@ it("follows a slow paired send when the row closes and reopens", async () => {
   resolve("sent");
   await vi.waitFor(() => expect(field({ paired })).toContain("Sent: “Check this”"));
   expect(buttons.has("Send")).toBe(false);
+  state.slots = [];
+  state.kept.clear();
+  const reopened = { paired, target: target("new mark") };
+  expect(field(reopened)).not.toContain("Sent:");
+  fields.at(-1)!("New question");
+  expect(field(reopened)).not.toContain("Send anyway");
+  expect(buttons.has("Send")).toBe(true);
 });

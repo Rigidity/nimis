@@ -6,7 +6,7 @@ import type { Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { errorText, UNREACHABLE } from "../errors";
 import { ReplyField } from "../ReplyField";
-import { useKeptDraft } from "./keep";
+import { hasKeptDraft, useKeptDraft } from "./keep";
 import { cannotReply } from "./model";
 import { JustOpened } from "./parts";
 
@@ -26,7 +26,12 @@ function useReply(keys: string[], revision: string, remote?: string) {
   const [draft, write] = useKeptDraft(keys, { revision, text: "" });
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<Delivery["status"]>();
-  const read = () => remote ? deliveries.get(remote) : undefined;
+  const read = () => {
+    const delivery = remote ? deliveries.get(remote) : undefined;
+    // Reopening a newer mark starts fresh unless a draft or send survives.
+    return delivery && !delivery.busy && !delivery.draft.text && delivery.draft.revision !== revision
+      ? undefined : delivery;
+  };
   const current = useSyncExternalStore(subscribe, read, read);
   if (!remote) return { draft, write, busy, setBusy, status, setStatus };
 
@@ -62,8 +67,11 @@ export function Reply({ thread, target, choices, viewing, leaves, placeholder, p
     : ["outcome" in target ? target.outcome : "suggestion" in target ? target.suggestion : thread.id];
   const revision = JSON.stringify([target, choices]);
   const remote = paired && JSON.stringify([paired.trust, thread.id, items[0]]);
+  // When the last linked sibling merges, keep a draft for this PR
+  // separate from any earlier draft about the whole stack.
+  const single = "ref" in target && (member || hasKeptDraft(`member:${target.ref}`));
   const { draft, write, busy, setBusy, status, setStatus } = useReply(
-    items.map(item => remote ?? (member ? `member:${item}` : `reply:${item}`)), revision, remote);
+    items.map(item => remote ?? (single ? `member:${item}` : `reply:${item}`)), revision, remote);
   // They reply to what they opened, even if they began writing after it changed: "Ship it" is about the commit they
   // read. Only a thread's version also moves by itself, such as once its report is loaded.
   const seen = "version" in target && !draft.text ? revision : draft.revision;

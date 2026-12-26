@@ -4,6 +4,8 @@ import { flushSync } from "react-dom";
 /** What's folded and which card is open, kept while the page is away (a thread is open), so coming back finds it as it was. */
 const kept = new Map<string, unknown>();
 
+export const hasKeptDraft = (key: string) => kept.has(key);
+
 /** useState whose value outlives the component, by `key`, until the window reloads. */
 export function useKept<T>(key: string, initial: T): [T, (value: T) => void] {
   const [value, set] = useState<T>(() => (kept.has(key) ? (kept.get(key) as T) : initial));

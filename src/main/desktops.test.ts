@@ -3936,7 +3936,7 @@ it("forgets an offline Mac's thread titles when it comes back no longer sharing 
   expect(JSON.stringify(a.store.getValue<{ knownThreads?: unknown }>("pairedDesktops.v1")?.knownThreads ?? {})).not.toContain(worker.id);
 });
 
-it.each(["pr-ci", "followPr", "other decision", "coordinator hold", "coordinator dismissal", "coordinator", "ci hold", "ci dismissal", "dismissed", "held", "disconnect", "queued"])("routes paired reminders through %s and only acknowledges actual delivery", async mode => {
+it.each(["pr-ci", "revoke", "followPr", "other decision", "coordinator hold", "coordinator dismissal", "coordinator", "ci hold", "ci dismissal", "dismissed", "held", "disconnect", "queued"])("routes paired reminders through %s and only acknowledges actual delivery", async mode => {
   const { a, b, x, y, sessions } = await setup();
   const { call, lead } = await pairedLead(a, sessions);
   const runner = a.backend["runners"].get(lead.id)!;
@@ -3964,7 +3964,7 @@ it.each(["pr-ci", "followPr", "other decision", "coordinator hold", "coordinator
   };
   if (mode === "ci dismissal") await dismissOnLead();
   if (mode === "ci hold") a.store["db"].prepare("INSERT INTO dashboard_holds (target, at) VALUES (?, 1)").run("pr:" + ref);
-  if (mode === "pr-ci" || mode === "ci hold" || mode === "ci dismissal" || follow) {
+  if (mode === "pr-ci" || mode === "revoke" || mode === "ci hold" || mode === "ci dismissal" || follow) {
     finish();
     await waitFor(() => a.statusOf(lead.id) === "idle", "lead");
   }
@@ -3999,6 +3999,16 @@ it.each(["pr-ci", "followPr", "other decision", "coordinator hold", "coordinator
     if (mode === "other decision") expect(decision).toHaveBeenCalledWith(ref);
     expect(send).not.toHaveBeenCalled();
     decision.mockRestore();
+    return;
+  }
+  if (mode === "revoke") {
+    expect(send.mock.calls[0][0].preferences).toContain("No readiness decision");
+    expect(receipt()).toBeFalsy();
+    await y.ui({ op: "revoke", trustId: y.state().trustId! });
+    expect(receipt()).toBe(id);
+    for (const since of b.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
+    await b.backend.refreshLinks(id);
+    expect(b.backend.getEvents(id).filter(e => e.event.kind === "user")).toHaveLength(1);
     return;
   }
   if (mode !== "pr-ci" && !follow) {

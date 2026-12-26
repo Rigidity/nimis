@@ -451,6 +451,7 @@ export class Desktops {
     // @endprompt
     this.endPairedWatches(p, why);
     this.backend.reconcileFollows(p.device, new Set());
+    this.retireOffers(this.data.prNews?.[p.device]);
     for (const pr of [this.data.prWatches, this.data.prApplied, this.data.prNews, this.data.prSent, this.data.prAcks, this.data.readyAcks, this.data.superseded, this.data.decidedLinks]) if (pr) delete pr[p.device];
     if (this.data.migration?.device === p.device) delete this.data.migration;
     for (const j of this.data.jobs)
@@ -609,6 +610,13 @@ export class Desktops {
     else delete this.data.knownThreads?.[device];
     this.save();
   }
+  // A local prerequisite may have changed since the owner last polled.
+  private checkReadyRow(p: Peer, mark: string, worker?: string) {
+    const rows = this.state().peers?.find(v => v.device === p.device)?.readyPrs;
+    requireThat(mark && rows?.some(r => r.dismiss === mark && (worker === undefined || r.threadId === worker)),
+      "This list changed. Check the owning computer.");
+  }
+
   private clearReady(p: Peer) {
     p.readyPrs = undefined;
     p.readyOwners = undefined;
@@ -879,8 +887,12 @@ export class Desktops {
         const access = z.enum(["off", "view", "control", "legacy"]).parse(a.access);
         this.data.pair.sharing = p.sharing = access;
         // Without control, the other Mac's watchers get no PR news here, and none is kept for them.
-        if (access !== "control") this.backend.reconcileFollows(p.device, new Set());
-        if (access !== "control") for (const pr of [this.data.prWatches, this.data.prNews]) if (pr) delete pr[p.device];
+        if (access !== "control") {
+          this.backend.reconcileFollows(p.device, new Set());
+          this.retireOffers(this.data.prNews?.[p.device]);
+          delete this.data.prWatches?.[p.device];
+          delete this.data.prNews?.[p.device];
+        }
         p.host = access === "view" || access === "control" ? new PairedThreads(this.backend, this.store, access === "control") : undefined;
         this.save();
         return {};
@@ -890,6 +902,10 @@ export class Desktops {
         requireThat(a.trustId === this.trustId(p), "Pairing changed. Reopen the paired thread.");
         requireThat(p.online && p.features.includes("threads/1") && p.directory?.grant === a.grant,
           "Offline or access changed. Reopen the paired thread.");
+        if (a.request.kind === "replyReady") {
+          requireThat(p.directory?.control, "View only. Reply on the owning computer.");
+          this.checkReadyRow(p, a.request.mark, a.request.id);
+        }
         const result = await this.send(p, "human", a);
         requireThat(p.directory?.grant === a.grant, "Access changed. Check the owning computer.");
         const thread: Thread | undefined = result.conversation?.thread;
@@ -1019,8 +1035,8 @@ export class Desktops {
       }
       case "dismissReady": {
         const p = this.check(this.byTrust(a.trustId));
-        requireThat(p.device === a.device && p.online && p.directory?.control && this.state().peers?.find(v => v.device === p.device)?.readyPrs?.some(r => r.dismiss === a.dismiss && r.dismiss),
-          "This list changed. Check the owning computer.");
+        requireThat(p.device === a.device && p.online && p.directory?.control, "This list changed. Check the owning computer.");
+        this.checkReadyRow(p, a.dismiss);
         await this.send(p, "human", { op: "dismissReady", device: p.device, dismiss: a.dismiss });
         // The owner confirmed success. A stale poll or a failed refresh
         // cannot undo the dismissal or make that action safe to retry.
@@ -2033,6 +2049,12 @@ export class Desktops {
     return false;
   }
 
+  // When an offer is irretrievably discarded, delivery can no longer be
+  // confirmed. Avoid a second paid turn. Only local worker IDs survive.
+  private retireOffers(items: PrNewsItem[] = []) {
+    for (const item of items) if (item.reminder) this.store.setSetting(item.reminder, item.thread);
+  }
+
   pendingReady(receipt: string) {
     // The report may have reached its watcher just before a disconnect.
     return Object.values(this.data.prNews ?? {}).some(items => items.some(i => i.reminder === receipt));
@@ -2987,7 +3009,8 @@ export class Desktops {
         });
         else if (list.some(item => same(item) && JSON.stringify(item.news) === JSON.stringify(news))) continue;
         list.push({ seq: this.data.prSeq = (this.data.prSeq ?? 0) + 1, watcher: w.watcher, thread: threadId, key: w.key, event, news, ...(decisionOnly && { decisionOnly: true }) });
-        this.data.prNews[device] = list.slice(-PR_NEWS_MAX);
+        if (list.length > PR_NEWS_MAX) this.retireOffers(list.splice(0, list.length - PR_NEWS_MAX));
+        this.data.prNews[device] = list;
         if (decisionOnly) { this.save(); return true; }
         changed = true;
       }

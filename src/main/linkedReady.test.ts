@@ -251,14 +251,23 @@ it("resolves split stacks on both computers and blocks the top after dismissing 
   const { a, b, x, y, hold } = await setup();
   hold.a = false;
   const base = await worker(a);
-  await worker(b, 13, 12);
+  const top = await worker(b, 13, 12);
   const poll = () => Promise.all([x.poll(), y.poll()]);
   await poll();
   expect(x.state().readyPrs?.map(r => r.ref)).toEqual(["acme/app#13"]);
   expect(y.state().readyPrs?.map(r => r.ref)).toEqual([ref]);
   expect(x.pairedReady().map(r => r.pr)).toEqual(["acme/app#13"]);
-  const { device, trustId, readyPrs } = x.state();
+  await poll(); // The top's owner has now seen the base.
+  const { device, trustId, readyPrs, directory } = x.state();
+  const action = { op: "thread" as const, device: device!, trustId: trustId!, grant: directory!.grant };
+  const { conversation } = await x.ui({ ...action, request: { kind: "read", id: top.id, after: 0 } });
+  const mark = readyPrs![0].dismiss!;
+  expect(mark).toBeTruthy();
   a.backend.dashboard.dismiss(base.item.id);
+  // The owner still sees the base. Refuse before forwarding the reply.
+  await expect(x.ui({ ...action, request: { kind: "replyReady", id: top.id, mark, text: "Go",
+    revision: conversation!.revision, operation: crypto.randomUUID() } })).rejects.toThrow(/changed/);
+  expect(b.backend.getEvents(top.id).filter(e => e.event.kind === "user")).toHaveLength(1);
   await poll();
   expect(x.state().readyPrs).toEqual([]);
   expect(y.state().readyPrs).toEqual([]);
