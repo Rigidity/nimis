@@ -10,12 +10,15 @@ import { arrange, type NameOf, type ReadyItem } from "./model";
 import { noteLine, type Outcome } from "./notes";
 import { Outcomes } from "./Outcomes";
 import { Card, Groups, Row, Section } from "./parts";
+import { LinkedPrs, type LinkedPr } from "./LinkedPrs";
 import { ReadyNote } from "./ReadyNote";
 import { Report, type ReportContext } from "./Report";
 
 /** Ready to look at: PRs an agent marked ready, finished work that hasn't been read, and results agents shared. */
-export function Ready({ items, outcomes, threads, nameOf, reading, setReading, context }: {
+export function Ready({ items, linked = [], onThread, outcomes, threads, nameOf, reading, setReading, context }: {
   items: readonly ReadyItem[];
+  linked?: LinkedPr[];
+  onThread?: (trust: string, id: string) => void;
   outcomes: readonly Outcome[];
   threads: readonly Thread[];
   nameOf: NameOf;
@@ -24,15 +27,16 @@ export function Ready({ items, outcomes, threads, nameOf, reading, setReading, c
   setReading: (id: string | null) => void;
   context: ReportContext;
 }) {
-  if (!items.length && !outcomes.length) return null;
+  if (!items.length && !outcomes.length && !linked.length) return null;
   const { listed, groups } = arrange(items, nameOf);
   const show = (item: ReadyItem) => (
     <ReadyRow key={item.id} item={item} project={nameOf(item.thread.projectId)} open={reading === item.id} onToggle={() => setReading(reading === item.id ? null : item.id)} context={context} />
   );
   return (
-    <Section title="Ready to look at" count={items.length + outcomes.length}>
+    <Section title="Ready to look at" count={items.length + outcomes.length + linked.length}>
       {listed.length > 0 && <Card>{listed.map(show)}</Card>}
       <Groups id="ready" groups={groups} open={reading} summary={(group) => readySummary(group, context.repoOf)}>{show}</Groups>
+      <LinkedPrs rows={linked} onThread={onThread} />
       <Outcomes items={outcomes} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
     </Section>
   );

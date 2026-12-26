@@ -19,7 +19,20 @@ export interface DesktopJob {
   pending?: string;
   error?: string;
 }
+export interface LinkedReady {
+  ref: string;
+  title: string;
+  threadId: string;
+  below: number | null;
+  into?: string;
+  note?: import("./dashboard").ReadyBody;
+  /** Only on controlling links. Identifies this revision under this grant. */
+  dismiss?: string;
+}
+
 export interface DesktopState {
+  /** Absent while offline, on an older version or without thread sharing. */
+  readyPrs?: LinkedReady[];
   /** Per-device views. The top-level peer fields support the original two-Mac API. */
   peers?: DesktopState[];
   name?: string;
@@ -100,6 +113,7 @@ export type DesktopAction =
   /** `have` lists the directoryKeys of the directories the asker holds, which come back without the directory. */
   | { op: "state"; have?: string[] }
   | { op: "view"; device: string; trustId: string }
+  | { op: "dismissReady"; device: string; trustId: string; dismiss: string }
   | { op: "endRolling"; id: string }
   | { op: "lan"; enabled: boolean; discovery: boolean; manual?: string }
   | { op: "invite"; local: string; remote: string; address?: string }

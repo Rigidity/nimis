@@ -2,6 +2,7 @@ import { attentionStamp } from "./attentionDelivery";
 import { isOrdinary } from "@shared/privacy";
 import { STALE_DECISION } from "@shared/workDecision";
 import { createHash, randomBytes, randomUUID, createHmac, timingSafeEqual } from "node:crypto";
+import { linkedReady } from "./linkedReady";
 import { desktopName, PAIRED_TEXT_MAX, PAIRED_TURN_NEWS, type DesktopDirectory, type ThreadAccess } from "@shared/desktop";
 import { PairedThreads } from "./pairedThreads";
 import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection";
@@ -101,6 +102,7 @@ type Peer = Pair & {
   host?: PairedThreads;
   peerSharing?: ThreadAccess;
   directory?: DesktopDirectory;
+  readyPrs?: DesktopState["readyPrs"];
   /** Renewed whenever the directory is replaced, so a window that has this one isn't sent it again. */
   directoryKey?: string;
   inputs?: { boot: string; changes: Record<string, string> };
@@ -563,7 +565,7 @@ export class Desktops {
     const requested = ++this.ticks;
     const current = p.directory;
     const have = current && p.directoryStamp;
-    return p.refreshing ??= this.send(p, "human", { op: "directory", device: p.device, have }).then(({ directory, unchanged, stamp, inputs, schedules }) => {
+    return p.refreshing ??= this.send(p, "human", { op: "directory", device: p.device, have, ready: true }).then(({ directory, readyPrs, unchanged, stamp, inputs, schedules }) => {
       this.check(p);
       this.rememberSchedules(p, schedules);
       p.inputs = inputs;
@@ -573,6 +575,7 @@ export class Desktops {
         p.directoryStamp = undefined;
         // Even an unchanged one is gone through again: what to alert about also depends on this Mac.
         this.setDirectory(p, unchanged ? current : directory);
+        if (!unchanged) p.readyPrs = readyPrs;
         p.directoryStamp = stamp;
       }
     }).finally(() => { delete p.refreshing; });
@@ -603,6 +606,7 @@ export class Desktops {
     const hide = next?.hidePreviews && !p.directory?.hidePreviews;
     if (next !== p.directory) p.directoryKey = next && randomUUID();
     p.directory = next;
+    if (!next) p.readyPrs = undefined;
     this.rememberTitles(p.device, next);
     const alerts = new Map<string, string>();
     // Only release on a fresh authorized snapshot. Remember announced stamps
@@ -691,6 +695,7 @@ export class Desktops {
     const peers = [...this.peers.values()].map((p): DesktopState => {
       const online = !!this.enabled() && p.online;
       return {
+        ...(!owner && online && { readyPrs: p.readyPrs }),
         ...(!owner && { sharing: p.sharing ?? "legacy", peerSharing: p.peerSharing,
           directory: online && !have?.includes(p.directoryKey!) ? p.directory : undefined, directoryKey: online ? p.directoryKey : undefined, path: p.path, trustId: this.trustId(p),
           ...(!online && this.data.knownThreads?.[p.device] && { known: this.data.knownThreads[p.device] }) }),
@@ -988,6 +993,16 @@ export class Desktops {
         this.cancel(job);
         return {};
       }
+      case "dismissReady": {
+        const p = this.check(this.byTrust(a.trustId));
+        requireThat(p.device === a.device && p.online && p.directory?.control && p.readyPrs?.some(r => r.dismiss === a.dismiss && r.dismiss),
+          "This list changed. Check the owning computer.");
+        await this.send(p, "human", { op: "dismissReady", device: p.device, dismiss: a.dismiss });
+        // A poll already in flight can predate the dismissal.
+        await p.refreshing;
+        await this.refreshDirectory(p);
+        return {};
+      }
       case "endRolling":
         requireThat(a.id && a.id === this.data.rolling?.id, "Rolling update changed.");
         this.data.rolling = undefined;
@@ -1223,6 +1238,15 @@ export class Desktops {
           requireThat(p.host.control, "View only on the owning computer.");
           return this.prNewsFor(p.device, prNewsRequest.parse(body));
         }
+        if (body.op === "dismissReady") {
+          const host = p.host;
+          requireThat(host?.control && body.device === this.data.id, "Control sharing disabled.");
+          const visible = this.backend.desktopView.threads(this.backend.pollThreads());
+          const match = linkedReady(this.store, visible, host.grant, true).find(i => i.row.dismiss === body.dismiss);
+          requireThat(match, "This PR changed or is no longer ready. Check its current status.");
+          this.backend.dashboard.dismiss(match.id);
+          return {};
+        }
         if (body.op === "directory" || body.op === "thread") {
           const host = p.host;
           requireThat(host && body.device === this.data.id, "Thread sharing is disabled on the owning computer.");
@@ -1233,8 +1257,9 @@ export class Desktops {
               const revision = this.inputChanges.get(t.id);
               if (revision) changes[t.id] = revision;
             }
-            const stamp = digest(directory);
-            return { ...(body.have === stamp ? { unchanged: true } : { directory }), stamp, ...(host.control && { schedules: this.scheduleOwners(p), inputs: { boot: this.boot, changes } }) };
+            const readyPrs = body.ready === true ? linkedReady(this.store, directory.threads, host.grant, host.control).map(i => i.row) : undefined;
+            const stamp = readyPrs ? digest([directory, readyPrs]) : digest(directory);
+            return { ...(body.have === stamp ? { unchanged: true } : { directory, readyPrs }), stamp, ...(host.control && { schedules: this.scheduleOwners(p), inputs: { boot: this.boot, changes } }) };
           }
           const check = () => {
             this.check(p);
@@ -1839,6 +1864,12 @@ export class Desktops {
   private agentReady(p: Peer) {
     return this.enabled() && p.online && !!p.directory?.control && p.features.includes(AGENT_FEATURE);
   }
+  /** Agent callers get references on control links only, never human dismissal tokens. */
+  pairedReady() {
+    return [...this.peers.values()].filter(p => this.agentReady(p)).flatMap(p =>
+      (p.readyPrs ?? []).map(({ ref, threadId }) => ({ pr: ref, threadId, device: desktopName(p) })));
+  }
+
   /** Ordinary threads on online paired desktops that agents can reach, with their desktop's name. */
   pairedThreads() {
     return [...this.peers.values()].filter(p => this.agentReady(p)).flatMap(p => p.directory!.threads.filter(isOrdinary).map(t => ({
@@ -2889,6 +2920,8 @@ export class Desktops {
       }
     } catch (e) {
       p.online = false;
+      p.readyPrs = undefined;
+      p.directoryStamp = undefined;
       if (this.data.discovery) this.refreshBrowse();
       p.error = message(e);
     } finally {

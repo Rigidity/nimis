@@ -88,6 +88,8 @@ export interface LinkStatusHost {
   dashboardPrs(): { ref: string; cwd: string }[];
   /** How GitHub has one of them. */
   sawPr(link: Pick<ThreadLink, "kind" | "ref" | "state" | "pr">): void;
+  /** Recheck a passing head that has had time for existing CI watches to report. */
+  remindReady(link: ThreadLink): void;
   desktops(): Pick<Desktops, "reopenPrWatches">;
 }
 
@@ -116,6 +118,8 @@ export class LinkStatus {
    * these more often.
    */
   private inFlux = new Set<string>();
+  /** Give a watch, an ongoing review or a mark already on its way a full minute first. */
+  private passingSince = new Map<string, { head: string; at: number }>();
   /**
    * While GitHub is being asked, the links ("threadId lowercase-ref") changed meanwhile (detection saw
    * one merged, say): they know better than the answer, which is from before.
@@ -434,6 +438,7 @@ export class LinkStatus {
         if (t.status === "idle" && (asked.get(t.id)?.branchRepo || t.links.some(link => pollable(link)))) idle.set(t.id, this.store.lastEventSequence(t.id));
       }
     }
+    const passing: ThreadLink[] = [];
     const refreshed = new Set<string>();
     const conflicts: [Thread, ThreadLink][] = [];
     const answers = new Map<string, GitHubAnswer>();
@@ -520,6 +525,9 @@ export class LinkStatus {
         this.watchPrChanges(thread, saved, ownPrs);
         for (const link of saved) {
           const observation = latest.get(prIdentity(link.ref)!);
+          if (link.kind === "github-pr" && link.role === "implementing" && observation?.state === "open"
+              && observation.pr?.head && observation.pr.checks === "passing" && !observation.pr.running && !observation.pr.failed.length) passing.push(link);
+          else this.passingSince.delete(link.id);
           if (observation?.state === "closed") refreshed.add("closed:" + link.id);
           // An owner needs to hear about lost branch ownership even when only the PR number resolves.
           if (observation?.pr && revision === this.conflicts.revision) refreshed.add("observed:" + link.id);
@@ -604,6 +612,16 @@ export class LinkStatus {
       this.store.setSetting("heldConflictAlerts", [...alerts]);
     }
     this.settling.confirmOnWake(asked, refreshed);
+    for (const link of passing) {
+      const now = this.host.now();
+      const last = this.passingSince.get(link.id);
+      if (!last || last.head !== link.pr!.head) this.passingSince.set(link.id, { head: link.pr!.head!, at: now });
+      else if (now - last.at >= 60_000) this.host.remindReady(link);
+    }
+    if (!only) {
+      const current = new Set(passing.map(link => link.id));
+      for (const id of this.passingSince.keys()) if (!current.has(id)) this.passingSince.delete(id);
+    }
     this.delivery.releaseNews(refreshed);
     if (clearedBaseline) this.saveWatchBaselines();
     for (const [thread, link] of conflicts) await this.conflicts.checkConflict(thread, link, revision);

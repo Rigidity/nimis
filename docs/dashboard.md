@@ -34,6 +34,8 @@ Even then, it's held back until it's open and not a draft, its checks passed or 
 
 **Stacked pull requests** are listed together, so you can review the whole stack at once. One that's stacked on another is ready only when every pull request below it is ready too. They're listed from the bottom up, and each says which one merges first. If one below isn't ready, or no open thread on this computer works on it, those on top wait in In progress, each naming the one directly below it. If the thread of one below is snoozed, that one isn't listed, but still counts. A pull request that merges into some other branch than the repository's default one says so.
 
+When checks finish passing on an implementing PR with no readiness decision, Nimis asks the agent to check the review and use `mark_ready` or explain what remains. It asks once per commit, using an existing coordinator's CI report when possible. Otherwise it waits at least a minute and checks again. It can reach an agent mid-turn or start a paid turn on an idle thread. It respects pauses, stops, usage limits and dismissals. A reminder never marks a PR ready.
+
 **If an agent finishes without saying whether its pull request is ready**, the finished thread is in Ready to look at as a report you haven't read, with why the pull request isn't listed, such as "not marked ready" or "checks failed". That goes for a thread that another one coordinates too, unless the coordinator is still working. Once you've read and closed it, it's in In progress.
 
 Other open pull requests are in In progress with the reason, such as "checks failed", "not marked ready" or, when GitHub shows nothing wrong, what the agent says is missing. To remove one from Ready to look at yourself, open it and choose **Take off this list**. It then counts as not marked, and returns if an agent marks it again. A note goes when its pull request merges or closes.
@@ -76,6 +78,8 @@ If you use [phone notifications](github.md#alerts) with quiet hours, one line ar
 
 ## Linked computers
 
-Agents' questions, notes, results and suggestions stay on the computer their thread runs on. How agents ask is set separately on each computer.
+**Ready to look at** includes ready PRs from online [linked computers](linked-devices.md), each with its computer and full PR number. Update Nimis on both computers. A paired phone sees the same list as its computer. When a computer is offline, stops sharing threads or runs an older version, the heading says which list is missing. It comes back after a fresh check.
 
-The dashboard lists only the computer you're using, or the one your phone is paired with. Under the title is how many threads on [linked computers](linked-devices.md) need you, unread ones included. The sidebar lists them.
+Open a row to read the note or open the worker. **Review** goes to GitHub. With control, **Take off this list everywhere** dismisses the note on the computer doing the work. On view-only links, dismiss it there. If the note changed in the meantime, check the latest version. A merge, close, new blocker, dismissal or agent marking it no longer ready removes the row on the next refresh. There is no copy to maintain. When the computer has hidden threads, the note text stays there.
+
+The other sections, including questions, choices, results and suggestions, belong to the computer you're using. Each computer has its own settings for questions. Under the heading is how many threads on other computers need you, unread ones included. The sidebar lists them.

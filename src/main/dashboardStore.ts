@@ -199,6 +199,12 @@ export class DashboardStore {
       AND (SELECT a.delivery FROM dashboard_answers a WHERE a.item_id = i.id AND a.taken_back = 0 ORDER BY a.rowid DESC LIMIT 1) IN ('unsent', 'saved', 'queued')`).filter((i) => !listed.has(i.id))];
   }
 
+  /** A dismissal from before readiness reminders shipped still counts. */
+  dismissedReady(ref: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM dashboard_items WHERE close_reason = 'dismissed'
+      AND pr_key(pr) = pr_key(?) AND json_extract(body, '$.kind') = 'ready'`).get(ref);
+  }
+
   /** Every suggestion ever made for the project, whatever became of it, newest first. */
   suggestions(projectId: string): DashboardItem[] {
     return this.db.prepare(`${ITEMS} WHERE i.project_id = ? AND json_extract(i.body, '$.kind') = 'suggestion' ORDER BY i.rowid DESC`).all(projectId).map((r) => this.toItem(r));
@@ -289,6 +295,13 @@ export class DashboardStore {
   /** Brings an item back as it was worded: on the user, or on the agent if what the user last said is still to be dealt with. */
   reopen(id: string, now: number): DashboardItem {
     const before = this.must(id);
+    if (before.body.kind === "ready" && before.pr) {
+      // Undo must not resurrect a second note underneath a newer one. A
+      // dismissal offered before this undo must not dismiss it again either.
+      const current = this.open({ pr: before.pr }).findLast(i => i.body.kind === "ready");
+      if (current) return current;
+      this.db.prepare("UPDATE dashboard_items SET revision = revision + 1 WHERE id = ?").run(id);
+    }
     if (before.closed?.reason === "chat") this.db.prepare("UPDATE dashboard_answers SET taken_back = 1, denied_at = ? WHERE id = ?").run(now, before.answer!.id);
     const { answer, revision } = this.must(id);
     const last = answer?.revision === revision ? answer : null;

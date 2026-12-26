@@ -145,6 +145,15 @@ export class Dashboard {
     const unsent = item.answer?.delivery === "unsent";
     if (item.state === "closed" && !unsent) return;
     if (item.body.kind === "question" && item.state !== "closed" && !(item.state === "changing" && (item.unconfirmed || unsent))) throw new Error("Answer this question, or put it on hold.");
+    // Closed items age out. Taking a PR off the list must outlast that history.
+    if (item.body.kind === "ready" && item.pr) {
+      this.store.setSetting("dismissedReady:" + prIdentity(item.pr), true);
+      // Older versions could leave an earlier mark under the one being dismissed.
+      for (const other of this.store.dashboard.open({ pr: item.pr })) {
+        if (other.body.kind === "ready" && other.id !== id && other.createdAt <= item.createdAt)
+          this.store.dashboard.close(other.id, "dismissed", this.host.now());
+      }
+    }
     this.store.dashboard.close(id, "dismissed", this.host.now());
     this.changed();
   }

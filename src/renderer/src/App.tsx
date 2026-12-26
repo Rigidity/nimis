@@ -305,7 +305,7 @@ export function App() {
   // With nothing picked, a window wide enough for both shows the dashboard beside the sidebar.
   const atDashboard = view.kind === "dashboard" || (view.kind === "empty" && !narrow);
   /** Nothing to show there yet: how to start is more use. The dashboard is what says that saved items couldn't load. */
-  const welcome = atDashboard && loaded && threads.length === 0 && !saved.failed && nothingOpen(saved);
+  const welcome = atDashboard && loaded && !peers.length && !pair.error && threads.length === 0 && !saved.failed && nothingOpen(saved);
   /** Not while a reload is about to bring back a thread: that isn't a look at the dashboard. */
   const onDashboard = atDashboard && !welcome && !reopen;
   useSavedFailure(saved, onDashboard);
@@ -567,7 +567,8 @@ export function App() {
         )}
         {onDashboard && (
           <DashboardPage projects={allProjects} threads={threads} waiting={waiting} saved={saved} tasks={tasks} settings={settings} loadRemoteImages={loadRemoteImages}
-            loaded={loaded} failure={listsFailure} visit={view.kind === "dashboard" ? view.visit : undefined} linked={peers.length ? linkedCount : null} onOpen={openFromDashboard} />
+            loaded={loaded} failure={listsFailure} visit={view.kind === "dashboard" ? view.visit : undefined} linked={peers.length ? linkedCount : null}
+            peers={peers} peerError={!!pair.error} onPeer={(trustId, id) => setView({ kind: "peer", id, trustId, from: "dashboard" })} onOpen={openFromDashboard} />
         )}
         {atDashboard && reopen && listsFailure && <div className="m-auto p-5 text-sm">{listsFailure}</div>}
         {!settings && needsSettings && (

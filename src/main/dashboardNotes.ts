@@ -64,7 +64,7 @@ export class DashboardNotes {
       kind: "ready", changed: args.changed ?? null, tested: args.tested ?? null, lookClosely: args.lookClosely ?? null, notReady: args.notReady ? oneLine(args.notReady) : null,
     };
     const { dashboard } = this.store;
-    // Bringing back a note the user put away can leave two. The page shows the newest.
+    // Old versions could bring back a second note. The page shows the newest.
     const before = named(dashboard.open(), "ready").findLast((i) => i.pr && prIdentity(i.pr) === prIdentity(link.ref));
     const item = before ? dashboard.reword(before.id, body, this.now()) : dashboard.add({ body, ...this.about(thread), leadId: thread.id === self ? thread.parentId : self, pr: link.ref }, this.now());
     this.backend.dashboard.changed();

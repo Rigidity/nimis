@@ -13,6 +13,8 @@ import { dashboard, type WaitingItem } from "./model";
 import { notesByPr, outcomes, suggestions } from "./notes";
 import { Card } from "./parts";
 import { DecidedForNow, foldedCards, QuestionFolds } from "./Questions";
+import type { DesktopState } from "@shared/desktop";
+import { linkedPrs } from "./LinkedPrs";
 import { Ready } from "./Ready";
 import type { ReportContext } from "./Report";
 import { Done, InProgress } from "./Rest";
@@ -37,6 +39,9 @@ export interface DashboardProps {
   failure?: ReactNode;
   /** How much waits on linked computers, which this page doesn't list. Null without any. */
   linked: number | null;
+  peers?: readonly DesktopState[];
+  peerError?: boolean;
+  onPeer?: (trust: string, id: string) => void;
   /** Set, to a new number each time, when the user came here: the page takes the focus. Not when Nimis opens on it. */
   visit?: number;
   onOpen: (threadId: string) => void;
@@ -46,7 +51,7 @@ export interface DashboardProps {
  * The page to come back to: what waits for the user, what's ready to look at and, folded, the rest.
  * Each part is its own component, and shows nothing while it's empty.
  */
-export function DashboardPage({ projects, threads, waiting, saved, tasks, settings, loadRemoteImages, loaded, failure, linked, visit, onOpen }: DashboardProps) {
+export function DashboardPage({ projects, threads, waiting, saved, tasks, settings, loadRemoteImages, loaded, failure, linked, peers = [], peerError = false, onPeer, visit, onOpen }: DashboardProps) {
   const { live, failed, retry } = useDashboardLive(useMemo(() => liveKey(threads), [threads]), loaded);
   const [reading, setReading] = useState<string | null>(null);
   const { cards, snapshot } = saved;
@@ -77,7 +82,8 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
     if (visit) page.current?.querySelector("h1")?.focus({ preventScroll: true });
   }, [visit]);
 
-  const counts = { waiting: model.waiting.length + (cards?.waiting.length ?? 0), decided: cards?.decided.length ?? 0, ready: model.ready.length + shared.length };
+  const { rows, missing } = linkedPrs(peers, model.ready.flatMap(item => item.kind === "pr" ? [item.link.ref] : []), peerError);
+  const counts = { waiting: model.waiting.length + (cards?.waiting.length ?? 0), decided: cards?.decided.length ?? 0, ready: model.ready.length + shared.length + rows.length };
   const nothing = !counts.waiting && !counts.decided && !counts.ready;
   const folds = cards ? foldedCards(cards, live?.since ?? null) : [];
   const unknown = failed !== null || saved.failed !== null;
@@ -87,6 +93,9 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
         <header>
           <h1 tabIndex={-1} className="text-xl font-semibold tracking-tight">Dashboard</h1>
           <p role="status" className="mt-1 text-muted-foreground">{!loaded && failure ? "" : !ready ? "Loading…" : !(unknown && nothing) && summary(counts, linked)}</p>
+          {(missing.length > 0 || peerError) && <p role="status" className="mt-1 text-sm text-muted-foreground wrap-anywhere">
+            Ready PRs missing from {missing.join(", ") || "linked computers — couldn’t refresh"}.
+          </p>}
         </header>
         {!loaded && failure}
         {ready && (
@@ -96,7 +105,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
             {nothing && !unknown && <Nothing working={model.progress.filter((p) => p.working).length} linked={linked} />}
             <Waiting items={model.waiting} asked={asked} actions={actions} nameOf={nameOf} onOpen={onOpen} />
             {cards && <DecidedForNow items={cards.decided} nameOf={nameOf} actions={actions} />}
-            <Ready items={model.ready} outcomes={shared} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
+            <Ready items={model.ready} linked={rows} onThread={onPeer} outcomes={shared} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
             <Suggestions items={suggested} nameOf={nameOf} onOpen={onOpen} />
             {(model.progress.length > 0 || model.done.length > 0 || folds.length > 0) && (
               <Card>
