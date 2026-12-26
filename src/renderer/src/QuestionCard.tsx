@@ -140,7 +140,8 @@ export function QuestionCard({ item, actions, who, onDone, store = drafts }: {
         throw error;
       }
     });
-    if (done) finish();
+    // The row may have reopened and saved a new draft while the owner was answering.
+    if (done && store.get(itemDraftKey(item.id)) === raw) finish();
   };
   const finish = () => {
     store.set(itemDraftKey(item.id), "");
