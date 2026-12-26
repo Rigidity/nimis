@@ -2092,6 +2092,8 @@ export interface RemoteAccessState {
   voice: { createdAt: number; lastUsedAt: number | null } | null;
   /** Even G2 glasses' token, when one has been made (see NimisApi.createGlassesToken). */
   glasses: { createdAt: number; lastUsedAt: number | null } | null;
+  /** Dedicated Even Hub audio token. Never interchangeable with the Custom agent. */
+  hub: { createdAt: number; lastUsedAt: number | null } | null;
   /** The id of the paired device that asked, when a paired device asked (never in events, which every device gets). */
   thisDevice?: string;
 }
@@ -2642,6 +2644,8 @@ export interface NimisApi {
   createGlassesToken(): Promise<{ token: string; state: RemoteAccessState }>;
   /** Turns the glasses' token off. */
   revokeGlassesToken(): Promise<RemoteAccessState>;
+  createHubToken(): Promise<{ token: string; state: RemoteAccessState }>;
+  revokeHubToken(): Promise<RemoteAccessState>;
 
   /** The main process's and the machine's numbers since the last call, for the performance monitor. */
   perfStats(): Promise<MainPerfStats>;
