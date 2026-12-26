@@ -228,13 +228,11 @@ function FreeSpace({ changed }: { changed: unknown }) {
  * a bar and a key of what there is, and what takes the most. Lists open under their headings. Measures when shown, in the background.
  */
 export function StorageSettings({
-  id,
   projects,
   threads,
   onOpenThread,
   onOpenProject,
 }: {
-  id: string;
   projects: Project[];
   threads: Thread[];
   onOpenThread: (threadId: string) => void;
@@ -252,7 +250,7 @@ export function StorageSettings({
   const perProject = report ? projectTotals(report.threads, projects) : [];
   const largest = report ? largestThreads(report.threads, LARGEST) : [];
   return (
-    <Card id={id} tabIndex={-1} className="scroll-mt-14 gap-0 py-0">
+    <Card data-setting="Disk usage" tabIndex={-1} className="gap-0 py-0">
       <StorageHeader description="What Nimis keeps on this computer. Measured in the background and kept for 10 minutes." storage={storage}>
         <FreeSpace changed={report} />
       </StorageHeader>

@@ -44,8 +44,8 @@ export function CommandPalette(props: {
   templates: readonly PromptTemplate[];
   openDashboard: () => void;
   openSettings: () => void;
-  /** Settings' Assistant section, to set one up. */
-  openAssistantSettings: () => void;
+  /** A page of Settings, or what a search found there. */
+  openSetting: PaletteInput["openSetting"];
   openUsageHistory: () => void;
   sidebar: PaletteInput["sidebar"];
 }) {
@@ -90,7 +90,7 @@ export function CommandPalette(props: {
     templates: props.templates,
     openDashboard: props.openDashboard,
     openSettings: props.openSettings,
-    openAssistantSettings: props.openAssistantSettings,
+    openSetting: props.openSetting,
     openUsageHistory: props.openUsageHistory,
     sidebar: props.sidebar,
   };
@@ -155,7 +155,7 @@ export function CommandPalette(props: {
         }}
       >
         <DialogTitle className="sr-only">Command palette</DialogTitle>
-        <DialogDescription className="sr-only">Jump to a thread, start one, or run a command.</DialogDescription>
+        <DialogDescription className="sr-only">Jump to a thread, start one, run a command or find a setting.</DialogDescription>
         {/* Filtered in paletteCommands.ts, so open threads stay above snoozed and settled ones. cmdk's
             Ctrl+N/J/K/P list keys are off: off a Mac, Ctrl+N and Ctrl+K are the app's shortcuts. */}
         <Command
@@ -169,7 +169,7 @@ export function CommandPalette(props: {
           <CommandInput
             value={search}
             onValueChange={setSearch}
-            placeholder={page ? pageTitle(page, props.templates) : "Search threads and commands…"}
+            placeholder={page ? pageTitle(page, props.templates) : "Search threads, commands and settings…"}
             onKeyDown={(e) => {
               if (e.key === "Backspace" && !search && page) {
                 e.preventDefault();

@@ -1,7 +1,7 @@
 import { ROUTINE_UPDATES } from "@shared/attention";
 import { notificationOrigin } from "@shared/notificationOrigin";
 import { signsBuild } from "@shared/packageSeal";
-import { Bell, ChevronRight, Gauge, GitPullRequest, HardDrive, Palette, Mic, Plus, SlidersHorizontal, Smartphone, Sparkles, X } from "lucide-react";
+import { ChevronRight, Plus, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
   CLEANUP_DELAYS,
@@ -40,7 +40,9 @@ import { enabledModel, PROVIDER_IDS, type ProviderId, providerLabel, providerOfM
 import { showError } from "./errors";
 import { useLoadOnce } from "./firstLoad";
 import { LoadFailure } from "./LoadFailure";
-import { scrollToStart } from "./scrollToStart";
+import { findSettings, SETTINGS_SECTIONS, type SettingsSection, type ShowSetting } from "./settingsIndex";
+import { SettingsSearch } from "./SettingsSearch";
+import { settingOn, showSetting } from "./showSetting";
 import { githubState, reReviewRules } from "./linkView";
 import { PR_PROBLEMS, type PrProblemsChoice, prProblemsChoice, prProblemsPatch } from "./prProblems";
 import { defaultAssistantHome } from "./assistantHome";
@@ -55,7 +57,7 @@ import { StorageSettings } from "./Storage";
 import { DesktopSettings, type DesktopPoll } from "./Desktops";
 import { OptionSelect, withCurrent } from "./OptionSelect";
 import { QuestionSettings } from "./QuestionMode";
-import { useNarrow } from "./narrow";
+import { touchScreen, useNarrow } from "./narrow";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { RemoteAccessCard } from "./RemoteAccess";
 import { voiceShortcutLabel } from "./voice";
@@ -95,24 +97,8 @@ export function LengthsDialog({ settings, syncSettings, close }: { settings: Set
   );
 }
 
-/** The parts of the Settings page, in the order its side menu lists them. */
-const SETTINGS_SECTIONS = [
-  { id: "general", label: "General", icon: SlidersHorizontal, description: "Providers, new threads, questions, apps, startup, names and folders." },
-  { id: "appearance", label: "Appearance", icon: Palette, description: "Themes, tool calls, progress messages and web images." },
-  { id: "notifications", label: "Notifications", icon: Bell, description: "Desktop alerts, phone notifications, quiet hours and alarms." },
-  { id: "assistant", label: "Assistant", icon: Sparkles, description: "Instructions, memory, new sessions, handoffs and updates." },
-  { id: "github", label: "Pull requests", icon: GitPullRequest, description: "Links, settling, PR problems, re-reviews, PR writing and Jira." },
-  { id: "usage", label: "Limits and approvals", icon: Gauge, description: "Weekly limits, usage history, workers' models, builds, risky actions and relaunches." },
-  { id: "voice", label: "Voice", icon: Mic, description: "Dictation and read aloud." },
-  { id: "storage", label: "Storage and updates", icon: HardDrive, description: "Cleanup, disk usage and running from a branch." },
-  { id: "remote-access", label: "Devices", icon: Smartphone, description: "Phone access, linked computers, Siri and Even G2 glasses." },
-] as const;
-
-/** A section, or a part of one to scroll to. */
-export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]["id"] | "disk";
-
-export function Heading({ children, id }: { children: string; id?: string }) {
-  return <h3 id={id} className="mt-2 scroll-mt-14 text-sm font-semibold">{children}</h3>;
+export function Heading({ children }: { children: string }) {
+  return <h3 className="mt-2 text-sm font-semibold">{children}</h3>;
 }
 
 type TimelinePreferences = Pick<Settings, "collapseToolCalls" | "intermediateText">;
@@ -203,7 +189,7 @@ export function SettingsView({
   usage,
   projects,
   threads,
-  section,
+  view,
   onSection,
   onOpenThread,
   onOpenPeer,
@@ -218,14 +204,18 @@ export function SettingsView({
   syncSettings: SyncSettings;
   usage: ProviderUsage;
   projects: Project[];
-  /** The section to show, from the view; none shows General, or on a phone the list of sections. */
-  section?: SettingsSection;
-  onSection: (section: SettingsSection | undefined) => void;
+  /**
+   * The section to show; none shows General, or on a phone the list of sections. `show` is what a search
+   * found there. A new object each time, so going somewhere again goes there again.
+   */
+  view: { section?: SettingsSection; show?: ShowSetting };
+  onSection: (section: SettingsSection, show?: ShowSetting) => void;
   onOpenThread: (threadId: string) => void;
   onOpenPeer: (id: string, trustId: string) => void;
   onOpenProject: (projectId: string) => void;
   onOpenUsageHistory: () => void;
 }) {
+  const { section } = view;
   const defaultHome = defaultAssistantHome(projects, settings);
   /** The assistant the voice shortcut and the glasses ask. */
   const assistantRecipient = threads.find(t => t.assistant && !t.assistantDisabled && t.projectId === defaultHome)?.title;
@@ -255,22 +245,52 @@ export function SettingsView({
   };
   const narrow = useNarrow();
   const scroller = useRef<HTMLDivElement>(null);
+  const page = useRef<HTMLDivElement>(null);
   const speech = useSpeechState();
   const readAloud = useReadAloudState();
   const hours = draft.phoneQuietHours;
   const invalidHours = hours.enabled && (!hours.start || !hours.end || hours.start === hours.end);
-  const active = section === "disk" ? "storage" : section ?? (narrow ? null : "general");
+  const active = section ?? (narrow ? null : "general");
+  const [query, setQuery] = useState("");
+  const context = { settings, threads };
+  const exact = findSettings(query, context);
+  const found = exact.length ? exact : findSettings(query, context, true);
+  const searchField = useRef<HTMLInputElement>(null);
+  /** Where the search in here went last, which keeps what's typed. */
+  const picked = useRef<ShowSetting>(undefined);
   useEffect(() => {
     const list = scroller.current;
-    if (!list) return;
+    if (!list || !page.current) return;
     list.scrollTo({ top: 0 });
-    const heading = section && list.querySelector('#section-' + section);
-    if (heading) scrollToStart(list, heading);
-  }, [section, active]);
+    // A phone's back button returns to what was found too.
+    if (!(narrow && !section) && !(view.show && view.show === picked.current)) setQuery("");
+    if (view.show) {
+      const { row } = view.show;
+      // It may need an assistant that's set up, which the one chosen or being added isn't.
+      const exists = (id: string | undefined) => threads.some((t) => t.assistantId && t.assistantId === id);
+      if (section === "assistant" && row && !settingOn(page.current, row)) selectHome((id) => (exists(id) ? id : exists(defaultHome) ? undefined : threads.find((t) => t.assistantId)?.assistantId ?? id));
+      return showSetting(list, page.current, row);
+    }
+    // Opened by its shortcut or button, it's ready to type in. On a touch screen that would bring up the keyboard.
+    if (!section && !narrow && !touchScreen()) searchField.current?.focus();
+  }, [view]);
   useEffect(() => { void syncSettings().catch(showError); }, []);
   useEffect(() => preferences.flush, [active]);
 
   const current = SETTINGS_SECTIONS.find((s) => s.id === active);
+  const search = (
+    <SettingsSearch
+      query={query}
+      onQuery={setQuery}
+      found={found}
+      onPick={({ section, show }) => {
+        picked.current = show;
+        onSection(section, show);
+      }}
+      field={searchField}
+      className={narrow ? undefined : "mb-3"}
+    />
+  );
 
   const content = (() => {
     if (!current) return null;
@@ -586,7 +606,7 @@ export function SettingsView({
                 />
               </SettingRow>
             </Card>
-            <StorageSettings id="section-disk" projects={projects} threads={threads} onOpenThread={onOpenThread} onOpenProject={onOpenProject} />
+            <StorageSettings projects={projects} threads={threads} onOpenThread={onOpenThread} onOpenProject={onOpenProject} />
             <RelaunchCard />
           </>
         );
@@ -770,9 +790,10 @@ export function SettingsView({
       {/* Beside the sidebar in a small window, the sections go in rows above the open one, which needs the width. */}
       <div className="mx-auto flex w-full max-w-236 xl:max-w-242 items-start gap-10 px-6 pt-13 pb-10 max-xl:gap-4 @max-[680px]/settings:flex-col @max-[680px]/settings:items-stretch max-md:px-4 max-md:pt-4">
         {!narrow && (
-          <nav aria-label="Settings sections" className="sticky top-13 w-54 shrink-0 @max-[680px]/settings:static @max-[680px]/settings:w-full">
+          <nav aria-label="Settings sections" className="sticky top-13 -mx-1 max-h-[calc(100dvh-4rem)] w-56 shrink-0 overflow-y-auto px-1 @max-[680px]/settings:max-h-none @max-[680px]/settings:static @max-[680px]/settings:w-auto">
             <h1 className="mb-4 px-2.5 text-xl font-semibold tracking-tight">Settings</h1>
-            <ul className="flex flex-col gap-0.5 @max-[680px]/settings:flex-row @max-[680px]/settings:flex-wrap">
+            {search}
+            {!query.trim() && <ul className="flex flex-col gap-0.5 @max-[680px]/settings:flex-row @max-[680px]/settings:flex-wrap">
               {SETTINGS_SECTIONS.map(({ id, label, icon: Icon }) => (
                 <li key={id}>
                   <button
@@ -789,14 +810,14 @@ export function SettingsView({
                   </button>
                 </li>
               ))}
-            </ul>
+            </ul>}
           </nav>
         )}
-        <div className="flex min-w-0 flex-1 flex-col gap-4">
+        <div ref={page} className="flex min-w-0 flex-1 flex-col gap-4">
           {current ? (
             <>
               <header>
-                <h2 className="text-xl font-semibold tracking-tight">{current.label}</h2>
+                <h2 className="w-fit scroll-mt-14 text-xl font-semibold tracking-tight">{current.label}</h2>
                 <p className="mt-0.5 text-xs text-muted-foreground">{current.id === "remote-access" && "Changes apply at once. "}Shared across devices unless marked otherwise.</p>
               </header>
               {content}
@@ -804,7 +825,8 @@ export function SettingsView({
           ) : (
             <>
               <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
-              <Card className="gap-0 py-0">
+              {search}
+              {!query.trim() && <Card className="gap-0 py-0">
                 <ul>
                   {SETTINGS_SECTIONS.map(({ id, label, icon: Icon, description }) => (
                     <li key={id} className="not-first:border-t">
@@ -821,7 +843,7 @@ export function SettingsView({
                     </li>
                   ))}
                 </ul>
-              </Card>
+              </Card>}
             </>
           )}
           <div className={cn("space-y-1 rounded-md p-2", (pending || errors.length || phone.pending || phone.errors.length) && "sticky bottom-2 bg-background")}>

@@ -554,7 +554,7 @@ export function DesktopSettings({ pair, threads, openThread, openPeer }: {
   if (!s) return <p>{error}</p>;
   const work = <DesktopWork state={s} threads={threads} refresh={refresh} openThread={openThread} openPeer={openPeer} />;
   if (remoteClient(s)) return (
-    <Card className="gap-3 p-4 text-sm">
+    <Card data-setting="Linked computers" className="gap-3 p-4 text-sm">
       <p>Manage linked computers in the desktop app.</p>
       {work}
     </Card>
@@ -566,7 +566,7 @@ export function DesktopSettings({ pair, threads, openThread, openPeer }: {
     void run({ op: "lan", enabled, discovery });
   }
   return (
-    <Card className="gap-3 p-4 text-sm">
+    <Card data-setting="Linked computers" className="gap-3 p-4 text-sm">
       <p className="wrap-anywhere">This computer · {s.localName} · {s.id.slice(0, 8)}</p>
       {!!s.checkRemovals?.length && <p role="alert">This computer was removed. Check these removals on a remaining computer and repeat any that didn’t sync before linking again. {s.checkRemovals.join(", ")}</p>}
       {s.migrated && <p>Your existing pair upgraded automatically to full mutual access, replacing any earlier limits.</p>}
