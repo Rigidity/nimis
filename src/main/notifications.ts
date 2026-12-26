@@ -1,6 +1,6 @@
 import { hiddenPreview, routineUpdates } from "@shared/attention";
 import { isOrdinary } from "@shared/privacy";
-import { type ApprovalRequest, type AttentionReason, type BackendEvent, isBusy, needsAttention, type Settings, type Thread } from "@shared/types";
+import { type ApprovalRequest, type AttentionReason, type BackendEvent, needsAttention, type Settings, type Thread } from "@shared/types";
 import { questionsIn } from "@shared/questions";
 import { toolLabel, toolSubject } from "@shared/tools";
 import type { Handlers } from "./api";
@@ -36,8 +36,6 @@ export interface NotifierHost {
   settings(): Settings;
   /** The headline of the thread's latest reply, once it's written, or soon anyway. */
   headlineReady(threadId: string): Promise<Thread["headline"]>;
-  /** Whether quiet hours hold what the thread's current or last turn comes to. */
-  quietTurn(threadId: string): boolean;
   thread(threadId: string): Thread | undefined;
   projectName(projectId: string): string | undefined;
   pendingApprovals(): ApprovalRequest[];
@@ -125,8 +123,6 @@ export class Notifier {
   private shown = new Map<string, { notification: ShownNotification; hidden: boolean; approvalId: string | null; resultAt?: number | null }>();
   /** The assistant's finished turns waiting for their headline, by thread. */
   private waiting = new Map<string, symbol>();
-  /** Threads in a turn that quiet hours hold, or whose end isn't known yet. */
-  private quiet = new Set<string>();
 
   constructor(private host: NotifierHost) {}
 
@@ -171,18 +167,7 @@ export class Notifier {
       case "thread-updated": {
         const { thread } = event;
         // Nothing to take away, or about to be shown.
-        if (!this.shown.size && !this.waiting.size) {
-          this.quiet.clear();
-          break;
-        }
-        // A turn quiet hours hold alerts nobody yet, so what the user was last told still stands.
-        if (this.host.quietTurn(thread.id) && !thread.assistantDisabled && thread.settledAt === null && thread.snoozedUntil === null) {
-          if (isBusy(thread.status)) this.quiet.add(thread.id);
-          else if (thread.attentionAt !== null) this.quiet.delete(thread.id);
-          else if (!this.quiet.has(thread.id)) this.clear(thread.id);
-          break;
-        }
-        this.quiet.delete(thread.id);
+        if (!this.shown.size && !this.waiting.size) break;
         if (thread.assistantDisabled || !needsAttention(thread)) this.clear(thread.id);
         else {
           const resultAt = this.shown.get(thread.id)?.resultAt;
@@ -218,7 +203,6 @@ export class Notifier {
     // Seen, answered or replaced by other news of the thread since.
     if (this.waiting.get(threadId) !== wait) return;
     this.waiting.delete(threadId);
-    // As it was, since a turn quiet hours hold may have followed.
     this.notify(threadId, "finished", undefined, { ...thread, headline });
   }
 

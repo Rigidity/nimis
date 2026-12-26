@@ -137,13 +137,3 @@ it("takes a linked desktop's news into the paused queue", async () => {
   expect(t.backend.getQueue(t.self)).toMatchObject({ paused: expect.stringMatching(USAGE_PAUSE), items: [{}] });
   await t.backend.shutdown();
 });
-
-it("leaves an assistant's GitHub updates in their own outbox at a usage stop", async () => {
-  const t = await setUp();
-  const assistant = (await t.backend.createAssistant({ permissionMode: "bypassPermissions" })).id;
-  await t.reachLimit();
-  const { deliver } = t.backend["assistantUpdater"]["host" as never] as { deliver(id: string, items: unknown[]): void };
-  expect(() => deliver(assistant, [{ key: "a", line: "GitHub acme/app: new issue #1 Title", urgent: false }])).toThrow(STOPPED);
-  expect(t.backend.getQueue(assistant).items).toEqual([]);
-  await t.backend.shutdown();
-});

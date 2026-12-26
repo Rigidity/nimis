@@ -37,7 +37,6 @@ interface CheckWatch {
   lookedAt: number;
   /** How the checks ended, and when a look first found that. */
   ended?: { how: Ending; at: number };
-  fromUpdates?: true;
 }
 
 type Ending = "passed" | "failed" | "cancelled" | "gone";
@@ -51,8 +50,6 @@ export interface CheckWatchesHost {
   lookUp(query: GitHubQuery, cwd: string): Promise<GitHubAnswer>;
   /** Whether the thread takes news now: it's neither settled nor snoozed. */
   ready(id: string): boolean;
-  /** Whether only GitHub updates led to the thread's turn, so what it asks for stays as quiet. */
-  fromUpdates(id: string): boolean;
   /** Throws if the thread can't be told now. */
   deliver(id: string, items: WatchItem[]): void;
 }
@@ -124,7 +121,6 @@ export class CheckWatches {
     const { repo, ref } = parseTarget(target, await this.host.defaultRepo(owner));
     // A branch's name can look like a SHA.
     const expressions = /^[0-9a-f]{7,40}$/i.test(ref) ? [BRANCH + ref, ref] : [BRANCH + ref];
-    const fromUpdates = this.host.fromUpdates(owner);
     let commits: GitHubAnswer["commits"];
     try {
       ({ commits } = await this.host.lookUp({ repo, numbers: [], heads: [], commits: expressions }, this.store.getThread(owner)?.cwd ?? ""));
@@ -140,7 +136,7 @@ export class CheckWatches {
     const how = ending(found);
     const watch: CheckWatch = {
       owner, repo, expression: expression.startsWith(BRANCH) ? expression : found.oid, head: found.oid, waited: 0, waitedBefore: 0, lookedAt: now,
-      ...(how && { ended: { how, at: now } }), ...(fromUpdates && { fromUpdates }),
+      ...(how && { ended: { how, at: now } }),
     };
     const others = this.watches.filter((w) => w.owner !== owner || w.repo.toLowerCase() !== repo.toLowerCase() || w.expression !== watch.expression);
     if (others.filter((w) => w.owner === owner).length >= MAX_WATCHES) throw new Error(`You can watch the checks of at most ${MAX_WATCHES} branches and commits. Use unwatch_thread first.`);
@@ -175,7 +171,7 @@ export class CheckWatches {
       const how = this.look(watch, commit);
       if (!how) continue;
       const line = report(watch, how, commit);
-      const item: WatchItem = { checks: true, event: "finished", source: `checks:${label(watch)}`, key: line, line, urgent: how !== "passed", ...(watch.fromUpdates && { fromUpdates: true }) };
+      const item: WatchItem = { checks: true, event: "finished", source: `checks:${label(watch)}`, key: line, line, urgent: how !== "passed" };
       over.set(watch.owner, [...(over.get(watch.owner) ?? []), { watch, item }]);
     }
     for (const [owner, ended] of over) {

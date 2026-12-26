@@ -38,7 +38,6 @@ import { PAIRED_TEXT_MAX, PAIRED_TURN_NEWS } from "@shared/desktop";
 import { truncate } from "./titler";
 import { WAKE_REASONS } from "./wake";
 import { NOTIFY_PRIORITIES } from "./ntfy";
-import { MAX_QUIET_MS } from "./proactive";
 import { WATCH_EVENT_DESCRIPTIONS, WATCH_EVENTS, type WatchEvent } from "./watches";
 
 /** The server's name in `mcpServers`, and so the middle of its tools' names. */
@@ -617,20 +616,11 @@ const TOOLS = {
       ),
       title: z.string().max(80).optional().describe("The project and task in a few words."),
       userRequested: userAsked("Send now despite quiet hours. Snooze still applies."),
-      routine: z.boolean().optional().describe("Routine news waits during quiet hours. Leave false for blockers, questions, replies and urgent alerts. High priority is never routine. In a turn only GitHub updates led to, everything waits during quiet hours. Snooze holds all priorities."),
+      routine: z.boolean().optional().describe("Routine news waits during quiet hours. Leave false for blockers, questions, replies and urgent alerts. High priority is never routine. Snooze holds all priorities."),
       priority: z.enum(NOTIFY_PRIORITIES).optional().describe('"high" for something that needs them soon, "low" for news that can wait. Default "default".'),
     },
     run: ({ backend, self }, { message, title, priority, routine, userRequested }) =>
       backend.notifyUser(self, { message, title, priority }, routine, userRequested),
-  }),
-  quiet_updates: def({
-    description:
-      "Hold GitHub updates with direct user approval, or without it in bypass mode or when the user asked (userRequested). Deliver together on expiry or resume.",
-    shape: {
-      minutes: z.number().int().min(0).max(MAX_QUIET_MS / 60_000).describe("How long to hold them, in minutes; 0 to resume."),
-      userRequested: userAsked("Skips the approval."),
-    },
-    run: ({ backend, self, call }, { minutes, userRequested }) => backend.quietUpdates(self, minutes, call.signal, userRequested),
   }),
   change_settings: def({
     description:
@@ -915,7 +905,7 @@ export function unsupportedActionField(name: string, input: unknown) {
 const strictTools = new Set<ToolDef<z.ZodRawShape>>([
   ...strictActions.map(name => TOOLS[name]),
   TOOLS.snooze_thread, TOOLS.unsnooze_thread, TOOLS.edit_checklist,
-  TOOLS.propose_assistant_settings, TOOLS.propose_worker_role, TOOLS.quiet_updates, TOOLS.change_settings, ...Object.values(slots),
+  TOOLS.propose_assistant_settings, TOOLS.propose_worker_role, TOOLS.change_settings, ...Object.values(slots),
 ]);
 const scheduleDefinitions = new Map<ToolDef<z.ZodRawShape>, string>(Object.entries(schedules).map(([name, tool]) => [tool, name]));
 

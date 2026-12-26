@@ -9,7 +9,6 @@ import { insertLegacyEvent } from "../test/legacyEvents";
 import { APPLIED_MIGRATIONS_KEY, migrationHash, MIGRATIONS, Store } from "./db";
 import type { LinkRecord } from "./links";
 import { DEFAULT_SETTINGS } from "./backend";
-import { checkAssistantUpdates } from "./proactive";
 
 // Seed the shipped schema without relying on the current scheduler's write format.
 function insertLegacySchedule(store: Store, id: "timed" | "delegated" | "follow-up") {
@@ -45,19 +44,22 @@ describe("Store", () => {
   describe("with fewer settings", () => {
     const before = MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.includes("cleanUpAfterHours")));
     /** A database from before the migration with these settings saved, then upgraded. */
-    function upgrade(saved: Record<string, unknown>) {
+    function upgrade(saved: Record<string, unknown>, migrations = MIGRATIONS) {
       const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
       dirs.push(dir);
       const file = join(dir, "nimis.db");
       const old = new Store(file, before);
       for (const [key, value] of Object.entries(saved)) old.setSetting(key, value);
       old["db"].close();
-      const store = new Store(file);
+      const store = new Store(file, migrations);
       const settings = store.getSettings(DEFAULT_SETTINGS);
+      const updates = store.getValue<{ assistantId?: string; projects: Record<string, object> }>("assistantUpdates");
       const rows = store["db"].prepare("SELECT key FROM settings").all().map(row => String(row.key));
       store["db"].close();
-      return { settings, rows };
+      return { settings, updates, rows };
     }
+    /** What the GitHub choices became, before a later migration took them out. */
+    const updates = (saved: object) => upgrade({ assistantUpdates: saved }, MIGRATIONS.slice(0, before.length + 1)).updates!;
     const legacy = { enabled: true, intervalMinutes: 15, quietHours: "hold", ci: true, issues: true, assigned: true, reviewRequests: true, newPrs: true, prCommits: "reviewing" };
 
     it("leaves defaults as defaults", () => {
@@ -67,23 +69,21 @@ describe("Store", () => {
     });
 
     it("gives each watched project what it took from the app-wide GitHub choices", () => {
-      const { settings } = upgrade({ assistantUpdates: {
+      const inherited = { enabled: true, ci: true, issues: true, assigned: false, reviewRequests: true, newPrs: false, prCommits: "off" };
+      expect(updates({
         ...legacy, assistantId: "home", assigned: false, newPrs: false, prCommits: "off",
         projects: { inherits: {}, own: { enabled: false, ci: false, assigned: true, prCommits: "all" } },
-      } });
-      const inherited = { enabled: true, ci: true, issues: true, assigned: false, reviewRequests: true, newPrs: false, prCommits: "off" };
-      expect(settings.assistantUpdates).toEqual({
+      })).toEqual({
         assistantId: "home", intervalMinutes: 15,
         projects: { inherits: inherited, own: { ...inherited, enabled: false, ci: false, assigned: true, prCommits: "all" } },
       });
-      expect(checkAssistantUpdates(settings.assistantUpdates)).toEqual(settings.assistantUpdates);
     });
 
     it("keeps paused legacy watches off, and a hidden destination hidden", () => {
-      const { settings } = upgrade({ assistantUpdates: { ...legacy, enabled: false, assistantId: "", projects: { a: {}, b: { enabled: true } } } });
-      expect(settings.assistantUpdates.assistantId).toBe("");
-      expect(settings.assistantUpdates.projects).toMatchObject({ a: { enabled: false }, b: { enabled: true } });
-      expect(upgrade({ assistantUpdates: { ...legacy, projects: {} } }).settings.assistantUpdates).toEqual({ intervalMinutes: 15, projects: {} });
+      const paused = updates({ ...legacy, enabled: false, assistantId: "", projects: { a: {}, b: { enabled: true } } });
+      expect(paused.assistantId).toBe("");
+      expect(paused.projects).toMatchObject({ a: { enabled: false }, b: { enabled: true } });
+      expect(updates({ ...legacy, projects: {} })).toEqual({ intervalMinutes: 15, projects: {} });
     });
 
     it.each([
@@ -93,7 +93,7 @@ describe("Store", () => {
       ["all", true, "all"],
     ])("splits the older %s choice for PRs at either scope", (prs, newPrs, prCommits) => {
       const { newPrs: _new, prCommits: _commits, ...older } = legacy;
-      const projects = (updates: object) => upgrade({ assistantUpdates: updates }).settings.assistantUpdates.projects;
+      const projects = (saved: object) => updates(saved).projects;
       expect(projects({ ...older, prs, projects: { a: {} } }).a).toMatchObject({ newPrs, prCommits });
       expect(projects({ ...older, prs: prs === "all" ? "off" : "all", projects: { a: { prs } } }).a).toMatchObject({ newPrs, prCommits });
     });

@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import { autoReadAllowed, hiddenPreview } from "@shared/attention";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { nimisMcp } from "./mcp";
-import { hours, night, sendUpdate } from "../test/githubUpdate";
+import { hours, night } from "../test/quietHours";
 
 it.each(["ordinary", "assistant"])("keeps snooze and preview privacy for a requested %s alert", async role => {
   const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
@@ -236,12 +236,14 @@ it.each([false, true])("acknowledges a deferred decision independently of the si
   const t = await makeProject({ backend: { fetch, now: () => night } });
   const a = await t.backend.createAssistant({});
   await t.backend.updateSettings({ ntfyTopic: "test", phoneQuietHours: hours, routineUpdates: { [a.projectId]: "silent" } });
-  sendUpdate(t, a.id, "hello");
+  t.backend.sendUserMessage(a.id, "hello");
+  t.backend.snoozeThread(a.id, 60);
   await t.backend.notifyUser(a.id, { message: "decision" });
   await waitFor(() => !!t.results(a.id).length && t.statusOf(a.id) === "idle", "silent reply");
   expect(t.thread(a.id)?.attentionAt).toBeNull();
   if (seen) t.backend.markThreadSeen(a.id);
-  await t.backend.updateSettings({ phoneQuietHours: { ...hours, enabled: false } });
+  t.backend.unsnoozeThread(a.id);
+  t.backend["phoneDigest"].refresh();
   expect(fetch).toHaveBeenCalledTimes(seen ? 0 : 1);
   await t.backend.shutdown();
 });
@@ -280,7 +282,7 @@ it.each([false, true])("binds background completion at shutdown after an earlier
   await next.backend.shutdown();
 });
 
-it.each(["local", "stale", "control", "view"])("checks a %s read of a silent reply before quiet hours end", async via => {
+it.each(["local", "stale", "control", "view"])("checks a %s read of a silent reply before its thread wakes", async via => {
   const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
   const t = await makeProject({ backend: { fetch, now: () => night } });
   const { id, projectId } = await t.backend.createAssistant({});
@@ -290,7 +292,8 @@ it.each(["local", "stale", "control", "view"])("checks a %s read of a silent rep
   const read = async () => (await call({ kind: "read", id, after: 0 })).conversation!;
   const prior = await read();
   const previousSeq = t.store.lastEventSequence(id);
-  sendUpdate(t, id, "hello");
+  t.backend.sendUserMessage(id, "hello");
+  t.backend.snoozeThread(id, 60);
   await t.backend.notifyUser(id, { message: "pending" });
   await waitFor(() => !!t.results(id).length && t.statusOf(id) === "idle", "silent reply");
   expect(fetch).not.toHaveBeenCalled();
@@ -307,7 +310,8 @@ it.each(["local", "stale", "control", "view"])("checks a %s read of a silent rep
     expect(replyReceipt).toBeUndefined();
     await expect(call({ kind: "seen", id, at: "not-authorized", wake })).rejects.toThrow(/changed/);
   }
-  await t.backend.updateSettings({ phoneQuietHours: { ...hours, enabled: false } });
+  t.backend.unsnoozeThread(id);
+  t.backend["phoneDigest"].refresh();
   expect(fetch).toHaveBeenCalledTimes(via === "view" || via === "stale" ? 1 : 0);
   await t.backend.shutdown();
 });
@@ -373,12 +377,12 @@ it.each([
   expect(alerts()).toEqual([]);
   for (const run of waiting) run();
   expect(alerts()).toEqual([held]);
-  next.backend.attention.releaseQuiet();
+  next.backend.attention["releaseHeld"]();
   expect(alerts()).toEqual([held]);
   // Leaving the mode had already shown this one here, but a linked computer may not have heard of it.
   expect(next.backend.attention.paired(next.thread(released)!, results[3]!.eventId, next.backend.getSettings())).toBe(true);
   next.backend.unsnoozeThread(snoozed);
-  for (let i = 0; i < 2; i++) next.backend.attention.releaseQuiet();
+  for (let i = 0; i < 2; i++) next.backend.attention["releaseHeld"]();
   expect(alerts()).toEqual([held, snoozed]);
   await waitFor(() => fetch.mock.calls.length === 2, "the held phone messages");
   expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toMatchObject(

@@ -172,6 +172,6 @@ export class BrowserSpeaker implements AudioOutput {
 
 /** Tells a conversation what its thread writes. */
 export function followThread(c: Pick<VoiceConversation, "onPartial" | "onEvent">, threadId: string, e: BackendEvent): void {
-  if (e.type === "thread-partial" && e.threadId === threadId) c.onPartial(e.text, e.quiet);
+  if (e.type === "thread-partial" && e.threadId === threadId) c.onPartial(e.text);
   else if (e.type === "thread-event" && e.event.threadId === threadId) c.onEvent(e.event.event, e.event.seq);
 }

@@ -187,7 +187,7 @@ describe("nimis MCP server", () => {
       "wake_user",
       "list_checklist", "edit_checklist",
       "mark_ready", "share_outcome", "suggest_work",
-      "notify_user", "quiet_updates",
+      "notify_user",
       "change_settings",
       "get_themes", "change_theme",
       "answer_question",
@@ -973,14 +973,6 @@ describe("user-requested overrides", () => {
     await t.backend.settleThread(target);
     await freshTurn(t, low.id, t.self);
     expect(await text("snooze_thread", { threadId: target, minutes: 5, userRequested: true })).toMatch(/unavailable for agent control: it.s settled/);
-  });
-
-  it("quiets updates without an approval when the flag says the user asked", async () => {
-    const t = await setUp();
-    await agentTurn(t, t.self, await t.other());
-    await t.call("quiet_updates", { minutes: 30, userRequested: true });
-    expect(t.backend.pendingApprovals()).toHaveLength(0);
-    expect(t.backend.getSettings().assistantUpdatesQuietUntil).not.toBeNull();
   });
 
   it("adds needs-input to answer an approval the user asked about, keeping an existing watch's events", async () => {

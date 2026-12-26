@@ -387,18 +387,6 @@ describe("links", () => {
 });
 
 describe("link status", () => {
-  it("leaves only the PRs threads implement to their watches, so the assistant still hears about ones they only review", async () => {
-    const t = await ghProject();
-    const id = await t.start("hello", "local");
-    await t.backend.addLink(id, "https://github.com/acme/app/pull/1");
-    await t.backend.addLink(id, "https://github.com/acme/app/pull/2", "reviewing");
-    await t.backend.addLink(id, "https://github.com/acme/app/issues/3");
-    const linkedPrs = () => (t.backend as unknown as { assistantUpdater: { host: { linkedPrs(): Set<string> } } }).assistantUpdater.host.linkedPrs();
-    expect([...linkedPrs()]).toEqual(["acme/app#1"]);
-    await t.backend.settleThread(id);
-    expect([...linkedPrs()]).toEqual([]);
-  });
-
   it("resolves manual GitHub numbers before saving the link and keeps the requested role", async () => {
     const t = await ghProject();
     const id = await t.start("hello", "local");

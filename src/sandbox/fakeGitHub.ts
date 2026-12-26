@@ -3,7 +3,7 @@ import type { IssueSummary } from "@shared/issues";
 import type { BranchPr } from "@shared/types";
 import { demoIssues } from "./demoIssues";
 import type { IssuesQuery } from "../main/githubIssues";
-import type { ActivityAnswer, ActivityItem, ActivityQuery, BranchStatus, CommitChecks, GitHub, GitHubAnswer, GitHubItem, GitHubQuery, NewPr } from "../main/github";
+import type { CommitChecks, GitHub, GitHubAnswer, GitHubItem, GitHubQuery, NewPr } from "../main/github";
 
 /** An issue or PR in the fake GitHub; a PR may have a head branch, and checks and reviews. */
 export interface FakeItem extends Omit<GitHubItem, "pr"> {
@@ -13,8 +13,7 @@ export interface FakeItem extends Omit<GitHubItem, "pr"> {
   /** When it was opened and last changed (ms since the epoch); when it was put, if left out. */
   createdAt?: number;
   updatedAt?: number;
-  /** Whether the gh user is asked to review this PR, or assigned this issue. */
-  reviewRequested?: boolean;
+  /** Whether this issue is assigned to the gh user. */
   assigned?: boolean;
   /** An issue's text, labels and number of comments. */
   body?: string;
@@ -22,6 +21,12 @@ export interface FakeItem extends Omit<GitHubItem, "pr"> {
   comments?: number;
   /** A PR's checks and reviews, reported while it's open; none (no checks, no reviews) if left out. */
   status?: PrStatus;
+}
+
+/** A repository's default branch, at its latest commit, with that commit's checks. */
+export interface BranchStatus extends Pick<PrStatus, "checks" | "failed" | "running"> {
+  branch: string;
+  oid: string;
 }
 
 /** A PR with no checks and no reviews. */
@@ -58,8 +63,6 @@ export class FakeGitHub implements GitHub {
   private repos = new Map<string, Map<number, FakeItem>>();
   /** Every query it was asked, oldest first. */
   readonly queries: GitHubQuery[] = [];
-  /** Every activity query it was asked, oldest first. */
-  readonly activityQueries: ActivityQuery[] = [];
   /** Each repository's default branch, by lowercase "owner/repo"; one left out has no commits. */
   private branches = new Map<string, BranchStatus>();
   /** Repositories (lowercase) it answers about as GitHub does about ones the gh user can't read. */
@@ -122,34 +125,6 @@ export class FakeGitHub implements GitHub {
     const main = this.getBranch(repo);
     if (set !== undefined || !main || expression !== `refs/heads/${main.branch}`) return set ?? null;
     return { oid: main.oid, checks: main.checks, failed: main.failed.map((c) => c.name), cancelled: [], running: main.running };
-  }
-
-  async activity(q: ActivityQuery, signal: AbortSignal): Promise<ActivityAnswer> {
-    this.activityQueries.push(structuredClone(q));
-    await Promise.resolve();
-    signal.throwIfAborted();
-    if (this.failWith) throw this.failWith;
-    const answer: ActivityAnswer = { viewer: FAKE_VIEWER, repos: {}, reviewRequests: q.reviewRequests ? [] : null, assigned: q.assigned ? [] : null, ...(this.rateLimit ? { rateLimit: { ...this.rateLimit } } : {}) };
-    for (const repo of q.repos) {
-      // A repository it has nothing in is one GitHub can't read.
-      if (this.unreadable.has(repo.toLowerCase()) || (!this.repos.has(repo.toLowerCase()) && !this.branches.has(repo.toLowerCase()))) continue;
-      const items = [...(this.repos.get(repo.toLowerCase())?.values() ?? [])]
-        .filter((i) => i.state === "open" || i.state === "draft")
-        .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
-      const branch = this.branches.get(repo.toLowerCase());
-      answer.repos[repo.toLowerCase()] = {
-        main: branch ? structuredClone(branch) : null,
-        issues: byOpened(items.filter((i) => i.kind === "github-issue")).slice(0, 25).map((i) => activityItem(repo, i)),
-        newPrs: byOpened(items.filter((i) => i.kind === "github-pr")).slice(0, 25).map((i) => activityItem(repo, i)),
-        prs: items.filter((i) => i.kind === "github-pr").slice(0, 25).map((i) => activityItem(repo, i)),
-      };
-      for (const item of items) {
-        if (item.kind === "github-pr" && item.reviewRequested) answer.reviewRequests?.push(activityItem(repo, item));
-        if (item.kind === "github-issue" && item.assigned) answer.assigned?.push(activityItem(repo, item));
-      }
-    }
-    if (this.hold) await this.hold;
-    return answer;
   }
 
   /** Every page of issues it was asked for, oldest first. */
@@ -288,19 +263,6 @@ export class FakeGitHub implements GitHub {
   }
 }
 
-/** Items most recently opened first. */
-const byOpened = (items: FakeItem[]) => [...items].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
-
-/** An item as GitHub reports it in a repository's activity. */
-function activityItem(repo: string, item: FakeItem): ActivityItem {
-  const out: ActivityItem = { repo, number: item.number, title: item.title, url: `https://github.com/${repo}/${item.kind === "github-pr" ? "pull" : "issues"}/${item.number}`, author: item.author ?? FAKE_VIEWER, createdAt: item.createdAt ?? 0 };
-  if (item.kind === "github-pr") {
-    out.head = item.status?.head ?? null;
-    out.draft = item.state === "draft";
-  }
-  return out;
-}
-
 function issueOf(repo: string, i: FakeItem): IssueSummary {
   return {
     ref: `${repo}#${i.number}`, number: i.number, title: i.title, state: i.state === "closed" ? "closed" : "open", author: i.author ?? FAKE_VIEWER,
@@ -309,7 +271,7 @@ function issueOf(repo: string, i: FakeItem): IssueSummary {
 }
 
 /** An item as GitHub reports it: a PR's status only while it's open. */
-function plain({ head: _, status, author: _a, createdAt: _c, updatedAt: _u, reviewRequested: _r, assigned: _s, body: _b, labels: _l, comments: _n, ...item }: FakeItem): GitHubItem {
+function plain({ head: _, status, author: _a, createdAt: _c, updatedAt: _u, assigned: _s, body: _b, labels: _l, comments: _n, ...item }: FakeItem): GitHubItem {
   if (item.kind !== "github-pr") return item;
   return { ...item, pr: item.state === "open" || item.state === "draft" ? structuredClone(status ?? NO_STATUS) : null };
 }

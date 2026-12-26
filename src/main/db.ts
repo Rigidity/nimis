@@ -4,6 +4,7 @@ import { cleanProjectDefaults } from "@shared/projectDefaults";
 import { plainNames } from "@shared/plainNames";
 import { ownWords } from "@shared/messageRefs";
 import { parseSenderNote } from "@shared/threadRefs";
+import { isGithubUpdate } from "@shared/watchUpdate";
 import { prIdentity } from "@shared/workDecision";
 import { REMOVED_KEY, type RemovedFeature } from "@shared/removed";
 import type { TurnSnapshot } from "./turnSnapshots";
@@ -589,6 +590,39 @@ const FEWER_SETTINGS = `
     FROM settings WHERE key = 'attentionRules';
 `;
 
+/**
+ * The assistant's updates from GitHub are gone. Whoever had them on for a project is told, with any that
+ * hadn't reached the assistant (see removed.ts): those waiting to be sent, held for a snoozed assistant
+ * or in its queue. Dropping what was queued is up to WatchDelivery.restoreQueued. A phone message that
+ * quiet hours held because only an update led to it still goes out when they end.
+ */
+const UPDATES_FROM_GITHUB_GONE = `
+  WITH project(name) AS (
+    SELECT p.name FROM settings s, json_each(s.value, '$.projects') u JOIN projects p ON p.id = u.key
+      WHERE s.key = 'assistantUpdates' AND p.assistant = 0 AND u.value ->> '$.enabled' ORDER BY p.position),
+  waiting(line) AS (
+    SELECT i.value ->> '$.line' FROM settings s, json_each(s.value, '$.items') i WHERE s.key = 'assistantUpdatesOutbox'
+    UNION SELECT h.value ->> '$.line' FROM settings s, json_each(s.value) h
+      WHERE s.key = 'snoozedNews' AND h.value ->> '$.worker' = h.value ->> '$.watcher' AND h.value ->> '$.checks' IS NULL
+    UNION SELECT r.value ->> '$.line' FROM settings s, json_each(s.value) n JOIN queued_messages q ON q.id = n.key, json_each(n.value, '$.reports') r
+      WHERE s.key = 'watchQueue.v1' AND r.value ->> '$.github' IS NOT NULL)
+  INSERT INTO settings (key, value)
+    SELECT 'removed:github-updates', json_object('feature', 'github-updates',
+      'projects', json((SELECT json_group_array(name) FROM project)),
+      'waiting', json((SELECT json_group_array(line) FROM waiting WHERE line IS NOT NULL)))
+    WHERE EXISTS (SELECT 1 FROM project);
+  DELETE FROM settings WHERE key IN ('assistantUpdates', 'assistantUpdatesQuietUntil', 'assistantUpdatesMemory', 'assistantUpdatesOutbox')
+    OR key GLOB 'snoozedByUpdates:*';
+  UPDATE settings SET value = (SELECT json_group_array(json(h.value)) FROM json_each(settings.value) h
+      WHERE h.value ->> '$.worker' <> h.value ->> '$.watcher' OR h.value ->> '$.checks' IS NOT NULL)
+    WHERE key = 'snoozedNews' AND json_type(value) = 'array';
+  UPDATE settings SET value = json_set(value, '$.entries', json((SELECT json_group_array(json(
+      CASE WHEN e.value ->> '$.origin.quiet' THEN json_patch(e.value, iif(e.value ->> '$.origin.stamp' IS NULL,
+        '{"origin":{"held":"updates","asked":true,"turn":null}}', '{"origin":{"held":"updates","turn":null}}')) ELSE e.value END))
+      FROM json_each(settings.value, '$.entries') e)))
+    WHERE key = 'deferredPhoneUpdates' AND json_type(value, '$.entries') = 'array';
+`;
+
 /** Schema migrations, in order. Append new ones; never edit one that has shipped. */
 export const MIGRATIONS = [
   `CREATE TABLE projects (
@@ -1117,6 +1151,7 @@ export const MIGRATIONS = [
      stopped_at INTEGER NOT NULL,
      PRIMARY KEY (thread_id, stopped_by)
    ) WITHOUT ROWID;`,
+  UPDATES_FROM_GITHUB_GONE,
 ];
 
 /**
@@ -1341,7 +1376,6 @@ export interface QueuedOrigin {
   targetPr?: string;
   scheduled?: ScheduledInput;
   fromNimis?: true;
-  fromUpdates?: true;
   /** The user's answers from the dashboard it carries. */
   dashboard?: DashboardReply[];
   /**
@@ -2021,7 +2055,6 @@ export class Store {
       this.moveThreadToTop(id);
       if (home !== null && this.db.prepare(`DELETE FROM projects WHERE id = ? AND private_home = 1
           AND NOT EXISTS (SELECT 1 FROM threads WHERE project_id = ?)`).run(home, home).changes) {
-        this.forgetUpdateDestination(home);
         removedHome = home;
       }
       this.db.exec("COMMIT");
@@ -2421,7 +2454,7 @@ export class Store {
         const { seq, event } = storedEvent(id, row);
         return event.kind === "user" ? [{ ...event, seq, report: !!event.watchUpdates?.length,
           origin: { ...(event.plainNames && { plainNames: event.plainNames }), ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: true as const }),
-            ...(event.fromUpdates && { fromUpdates: true as const }), ...(event.dashboardAnswers && { dashboard: event.dashboardAnswers }) } }] : [];
+            ...(event.dashboardAnswers && { dashboard: event.dashboardAnswers }) } }] : [];
       });
       const restored = this.requeue(id, sent);
       this.db.prepare(`UPDATE threads SET provider = switched_from ->> '$.provider', model = COALESCE(?1, switched_from ->> '$.model'),
@@ -2639,12 +2672,6 @@ export class Store {
       .run(id);
   }
 
-  snoozedRefs(): Set<string> {
-    const rows = this.db.prepare(`SELECT DISTINCT ref FROM thread_links JOIN threads ON thread_id = threads.id
-      WHERE privacy = 'ordinary' AND snoozed_until IS NOT NULL AND dismissed = 0`).all();
-    return new Set(rows.map(row => prIdentity(String(row.ref))!));
-  }
-
   /** The snoozed threads and when each comes back, without loading the threads themselves. */
   snoozedThreads(): { id: string; snoozedUntil: number }[] {
     return this.db
@@ -2684,16 +2711,6 @@ export class Store {
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
-    }
-  }
-
-  /** GitHub updates never fall back to a destination that was private. */
-  private forgetUpdateDestination(id: string): void {
-    const updates = this.getValue<Settings["assistantUpdates"]>("assistantUpdates");
-    if (updates && (updates.assistantId === id || Object.hasOwn(updates.projects ?? {}, id))) {
-      if (updates.assistantId === id) updates.assistantId = "";
-      delete updates.projects?.[id];
-      this.setSetting("assistantUpdates", updates);
     }
   }
 
@@ -3028,10 +3045,11 @@ export class Store {
     return Number(this.db.prepare("SELECT seq FROM events WHERE thread_id = ? AND json_extract(json,'$.kind') = 'user' ORDER BY seq DESC LIMIT 1").get(threadId)?.seq ?? 0);
   }
 
-  /** Whether only GitHub updates led to the thread's latest input (see the "user" event): not once the user answered its question. */
-  lastInputFromUpdates(threadId: string): boolean {
-    return !!this.db.prepare(`SELECT json_extract(json, '$.fromUpdates') AS updates FROM events WHERE thread_id = ?
-      AND json_extract(json, '$.kind') IN ('user', 'user-answer')${this.notUndone(threadId)} ORDER BY seq DESC LIMIT 1`).get(threadId)?.updates;
+  /** Whether the last thing sent to the thread was an update from GitHub, which older versions told the assistant of by themselves. */
+  onGithubUpdates(threadId: string): boolean {
+    const row = this.db.prepare("SELECT json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user' ORDER BY seq DESC LIMIT 1").get(threadId) as Row | undefined;
+    const rows = row && (JSON.parse(row.json as string) as Extract<ThreadEvent, { kind: "user" }>).watchUpdates;
+    return !!rows?.length && rows.every((update) => "github" in update && isGithubUpdate(update.github));
   }
 
   /** How many messages the user has sent in a thread. */
@@ -3784,7 +3802,7 @@ export class Store {
   setSetting(key: string, value: unknown): void {
     for (const scope of this.proposalScopes) {
       if (((scope.kind === "profile" && (key === "providers" || key === "bypassAsks"))
-          || (scope.kind === "create" && ["defaultModel", "defaultEffort", "defaultPermissionMode", "providers", "worktreesDir", "assistantUpdates", "assistantPreferences", "assistantDisabled"].includes(key)))
+          || (scope.kind === "create" && ["defaultModel", "defaultEffort", "defaultPermissionMode", "providers", "worktreesDir", "assistantPreferences", "assistantDisabled"].includes(key)))
           && JSON.stringify(this.getValue(key)) !== JSON.stringify(value)) {
         this.proposalScopes.delete(scope);
       }

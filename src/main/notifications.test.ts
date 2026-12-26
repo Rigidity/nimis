@@ -5,7 +5,7 @@ import type { Handlers } from "./api";
 import type { RunnerHooks } from "./runner";
 import { describeApproval, type NotificationSpec, Notifier, type NotifierHost, ThreadOpener, withNotifications } from "./notifications";
 import { FakeTitler } from "../sandbox/fakeTitler";
-import { hours, sendUpdate } from "../test/githubUpdate";
+import { hours } from "../test/quietHours";
 import { makeProject, waitFor } from "../test/helpers";
 
 type Project = Awaited<ReturnType<typeof makeProject>>;
@@ -46,7 +46,6 @@ async function withNotifier(settings: { alertNotify: boolean } | null = { alertN
     settings: () => t.backend.getSettings(),
     thread: (id) => t.backend.getThread(id),
     headlineReady: (id) => t.backend.headlineReady(id),
-    quietTurn: (id) => t.backend.quietTurn(id),
     projectName: (id) => t.backend.destinationName(id),
     pendingApprovals: () => t.backend.pendingApprovals(),
     resolveApproval: (id, allow) => t.backend.resolveApproval(id, allow),
@@ -354,7 +353,6 @@ function stubNotifier(thread: Partial<Thread> = {}, alertPreview = true) {
   const state = {
     thread: { id: "t", projectId: "p", title: "Fix it", status: "idle", attentionAt: 1, settledAt: null, snoozedUntil: null, error: null, ...thread } as Thread,
     pending: [] as ApprovalRequest[],
-    quiet: false,
   };
   const { shown, show, open } = recorder();
   const answered: [string, boolean][] = [];
@@ -365,7 +363,6 @@ function stubNotifier(thread: Partial<Thread> = {}, alertPreview = true) {
     settings: () => ({ alertNotify: true, alertPreview }) as Settings,
     thread: (id) => (id === state.thread.id ? state.thread : undefined),
     headlineReady: async () => null,
-    quietTurn: () => state.quiet,
     projectName: () => "demo",
     pendingApprovals: () => state.pending,
     resolveApproval(id, allow) {
@@ -613,7 +610,7 @@ it("dismissing a desktop alert also removes the matching pending phone item, and
     show: (_, handlers) => { dismiss.push(handlers.dismiss); return { close() {} }; },
     dismissed: (id, stamp) => t.backend.desktops.dismiss(id, stamp!),
     settings: () => t.backend.getSettings(), inBackground: () => true,
-    thread: id => t.thread(id), headlineReady: async () => null, quietTurn: () => false, projectName: () => "demo", pendingApprovals: () => [],
+    thread: id => t.thread(id), headlineReady: async () => null, projectName: () => "demo", pendingApprovals: () => [],
     resolveApproval: () => {}, openThread: () => {},
   });
   for (const prompt of ["one", "two"]) {
@@ -626,19 +623,6 @@ it("dismissing a desktop alert also removes the matching pending phone item, and
   await t.backend.updateSettings({ phoneQuietHours: { ...hours, enabled: false } });
   expect(sent.map((body) => JSON.parse(body).message)).toEqual(["two"]);
   await t.backend.shutdown();
-});
-
-it("leaves a thread's notification up for a turn that quiet hours hold, until the thread is settled", () => {
-  const { notifier, state, open } = stubNotifier();
-  notifier.handle({ type: "thread-attention", threadId: "t", reason: "finished" });
-  const update = (patch: Partial<Thread>) => {
-    state.thread = { ...state.thread, ...patch };
-    notifier.handle({ type: "thread-updated", thread: state.thread });
-    return open().length;
-  };
-  state.quiet = true;
-  expect(update({ status: "running", attentionAt: null })).toBe(1);
-  expect(update({ settledAt: 2 })).toBe(0);
 });
 
 describe("the assistant's written headline", () => {
@@ -659,7 +643,7 @@ describe("the assistant's written headline", () => {
     const { shown, show, open } = recorder();
     notifier = new Notifier({
       show, inBackground: () => true, settings: () => t.backend.getSettings(), thread: (id) => t.backend.getThread(id),
-      headlineReady: (id) => t.backend.headlineReady(id), quietTurn: (id) => t.backend.quietTurn(id), projectName: () => "demo", pendingApprovals: () => t.backend.pendingApprovals(),
+      headlineReady: (id) => t.backend.headlineReady(id), projectName: () => "demo", pendingApprovals: () => t.backend.pendingApprovals(),
       resolveApproval: (id, allow) => t.backend.resolveApproval(id, allow), openThread: () => {},
     });
     const finish = async () => {
@@ -709,29 +693,6 @@ describe("the assistant's written headline", () => {
     t.write();
     await new Promise((r) => setTimeout(r, 50));
     expect(t.shown).toEqual([]);
-    await t.backend.shutdown();
-  });
-
-  it.each(["before", "after"])("stays about the user's own reply when a turn quiet hours hold starts %s it's shown", async (when) => {
-    const now = Date.now();
-    const time = (at: number) => new Date(at).toTimeString().slice(0, 5);
-    const t = await assistantNotifier();
-    await t.backend.updateSettings({ phoneQuietHours: { enabled: true, start: time(now - 3_600_000), end: time(now + 3_600_000) } });
-    await t.finish();
-    if (when === "after") {
-      t.write();
-      await waitFor(() => t.shown.length === 1, "the notification");
-    }
-    sendUpdate(t, t.id, "an update");
-    if (when === "before") t.write();
-    await waitFor(() => t.results(t.id).length === 2 && t.statusOf(t.id) === "idle" && !!t.thread(t.id)!.attentionAt, "the update's turn");
-    await waitFor(() => t.thread(t.id)!.headline?.source === "model", "its headline");
-    expect(t.shown.map((n) => n.spec.body)).toEqual(["Model: You said: hello"]);
-    expect(t.open()).toHaveLength(1);
-    // Dealt with either way.
-    if (when === "after") t.backend.snoozeThread(t.id, 10);
-    else t.backend.markThreadSeen(t.id);
-    expect(t.open()).toEqual([]);
     await t.backend.shutdown();
   });
 

@@ -90,7 +90,7 @@ Nimis reads these together with linked PRs, about once a minute, and reports onc
 
 ### Alerts
 
-Each computer alerts you by its own **Settings → Notifications**. Requests for your input and urgent phone messages always alert, except during quiet hours when [only a GitHub update led to them](assistant.md#updates-from-github). Under **Settings → Assistant → Routine updates**, choose what each assistant's finished work does.
+Each computer alerts you by its own **Settings → Notifications**. Requests for your input and urgent phone messages always alert. Under **Settings → Assistant → Routine updates**, choose what each assistant's finished work does.
 
 - **Alert** uses enabled alerts. Only these replies can auto-read on a device with automatic reading enabled.
 - **Highlight only** marks unread results in the sidebar.
@@ -100,7 +100,7 @@ Other threads use **Alert**.
 
 Turn off **Show alert previews** to hide notification details and lock screen playback metadata. The in-app player still shows the text being read. This does not mute speech.
 
-**Phone quiet hours**, in the same settings, save routine phone messages for one recap when they end. One is dropped if its thread has moved on since. Desktop alerts still come, except those only a GitHub update led to. To stop all desktop alerts, turn off **Show desktop notifications** and **Play a sound**. Automatic reading, hands-free conversations and wake-up alarms have their own switches. To silence the phone completely, turn off the ntfy app's notifications on it. That also silences the phone backup of wake-up alarms. To quiet one thread, [snooze it](#snoozing-a-thread).
+**Phone quiet hours**, in the same settings, save routine phone messages for one recap when they end. One is dropped if its thread has moved on since. Desktop alerts still come. To stop all desktop alerts, turn off **Show desktop notifications** and **Play a sound**. Automatic reading, hands-free conversations and wake-up alarms have their own switches. To silence the phone completely, turn off the ntfy app's notifications on it. That also silences the phone backup of wake-up alarms. To quiet one thread, [snooze it](#snoozing-a-thread).
 
 Held alerts and phone messages survive restart. Phone messages sent as routine updates follow **Routine updates**. Others, and high priority ones, always alert like requests. Changing phone topics discards the old backlog.
 

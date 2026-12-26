@@ -15,7 +15,6 @@ import { memoryNote } from "../src/main/commandMemory";
 import { slotGrantedNote } from "../src/main/mcpSlots";
 import { nimisMcp } from "../src/main/mcp";
 import { memoryContext } from "../src/main/memory";
-import { deliveryLines, observeRepo } from "../src/main/proactive";
 import { LEFTOVER_NOTE, lostTasksNote, relaunchedNote, RESUME_NUDGE } from "../src/main/resume";
 import { compactionSeed, continueConversation, handoffSeed, lostSessionSeed, providerSeed, rollbackNote, toolHistory, upgradeSeed, workState } from "../src/main/rotation";
 import { sessionPrompt, type AgentTool } from "../src/main/runner";
@@ -95,23 +94,6 @@ export function inlinePrompts(path: string, source: string) {
   }
   if (title) throw new Error(`Unclosed prompt in ${path}: ${title}`);
   return entries;
-}
-
-// Exercise the same activity formatter as the assistant without polling a repository.
-function githubUpdates() {
-  const repo = "owner/repo";
-  const item = (number: number) => ({ repo, number, title: "<title>", author: "<author>", url: null, createdAt: 1 });
-  const main = { branch: "main", oid: "abcdef0", checks: "passing" as const, failed: [], running: 0 };
-  const sources = { ci: true, assigned: true, issues: true, reviewRequests: true, newPrs: true, prCommits: "all" as const };
-  const changes = observeRepo(repo, {
-    ci: { outcome: "passing", oid: null }, assigned: [], issuesSince: 0, reviewRequests: [], prsSince: 0, heads: { 5: "before" },
-  }, {
-    main: { ...main, checks: "failing", failed: [{ name: "<check>", url: null, summary: null }] },
-    issues: [item(1)], newPrs: [{ ...item(2), draft: true }], prs: [{ ...item(5), head: "<head>" }],
-  }, { assigned: [item(3)], reviewRequests: [item(4)] }, sources, "viewer", new Set(), 1);
-  const recovery = observeRepo(repo, changes.memory, { main, issues: [], newPrs: [], prs: [] },
-    { assigned: [], reviewRequests: [] }, sources, "viewer", new Set(), 2);
-  return deliveryLines({ items: [...changes.items, ...recovery.items], dropped: 2, sent: [] }).join("\n");
 }
 
 export function renderPrompts(): string {
@@ -196,7 +178,6 @@ export function renderPrompts(): string {
   sessions.push(entry("Relaunch and fallback", "main/resume", relaunchedNote(relaunch, false), relaunchedNote({ ...relaunch, automatic: true, warning: "<warning>" }, false), relaunchedNote(relaunch, true)));
 
   const automation = section("Automation");
-  automation.push(entry("GitHub updates", "main/proactive", githubUpdates()));
   const ref = "owner/repo#1";
   const failed = [{ name: "<check>", summary: "<summary>", url: null }];
   const activity = { failed, newThreads: 2, changesRequested: true, conflicts: true };

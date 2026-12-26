@@ -1,5 +1,5 @@
 import { routineUpdates } from "@shared/attention";
-import { MAX_SNOOZE_MINUTES, type AttentionReason, type Settings, type Thread } from "@shared/types";
+import { MAX_SNOOZE_MINUTES, type Settings, type Thread } from "@shared/types";
 import { wakeTimes } from "./agentTime";
 import type { DesktopAttention } from "./attentionDelivery";
 import type { Store } from "./db";
@@ -7,8 +7,6 @@ import type { Desktops } from "./desktops";
 import type { PhoneDigest } from "./quietHours";
 import { MAX_TIMER_MS } from "./schedules";
 
-/** Before a thread's id: whether the snooze it's in (or was last) came of a GitHub update (see Backend.fromUpdates). */
-export const SNOOZED_BY_UPDATES = "snoozedByUpdates:";
 /** Before a thread's id: the last event of a result that came while it was snoozed, to call the user over about when it wakes. */
 export const SNOOZE_RESULT = "snoozeAttention:";
 
@@ -25,8 +23,6 @@ export interface SnoozingHost {
   deleting(id: string): boolean;
   inTurn(id: string): boolean;
   hasPendingApproval(id: string): boolean;
-  /** Whether quiet hours keep an alert for `reason` from the thread's turn quiet. */
-  quietTurn(id: string, reason: AttentionReason): boolean;
   /** When the thread's latest result came, for its attention mark. */
   resultTime(thread: Thread): number | null;
   update(id: string, patch: Partial<Thread>): void;
@@ -41,10 +37,8 @@ export interface SnoozingHost {
   drainQueue(id: string): void;
   /** Sends the updates held for these threads or about them, once GitHub was asked about their PRs. */
   catchUp(waking: ReadonlySet<string>): void;
-  /** The alert about the thread's result went out. */
-  alerted(id: string): void;
   attention(): Pick<DesktopAttention, "postponed" | "route">;
-  phoneDigest(): Pick<PhoneDigest, "bindResult" | "refresh" | "woke">;
+  phoneDigest(): Pick<PhoneDigest, "bindResult" | "refresh">;
   desktops(): Pick<Desktops, "renewAlert">;
 }
 
@@ -73,11 +67,8 @@ export class Snoozing {
     if (this.timer) clearTimeout(this.timer);
   }
 
-  /**
-   * Snoozes `target` as an agent asked, or wakes it with null. `fromUpdates` tells whether only GitHub
-   * updates led to it (see until).
-   */
-  change(target: Thread, timing: { minutes?: number; until?: number } | null, fromUpdates: () => boolean) {
+  /** Snoozes `target` as an agent asked, or wakes it with null. */
+  change(target: Thread, timing: { minutes?: number; until?: number } | null) {
     const threadId = target.id;
     const now = this.host.now();
     let until: number | null = null;
@@ -96,7 +87,7 @@ export class Snoozing {
       ? `Held updates and paid automatic work may resume${until === null ? "" : " sooner"}.` : undefined;
     if (changed) {
       if (until === null) this.unsnooze(threadId);
-      else this.until(threadId, until, fromUpdates());
+      else this.until(threadId, until);
     }
     return { threadId, changed, ...(note && { note }), ...(until === null ? { snoozedUntil: null } : wakeTimes(until)) };
   }
@@ -113,15 +104,13 @@ export class Snoozing {
     this.until(threadId, this.host.now() + Math.round(minutes * 60_000));
   }
 
-  /** `fromUpdates`: a turn only GitHub updates led to asked for it, so its end can't alert during quiet hours. */
-  until(threadId: string, until: number, fromUpdates = false): void {
+  until(threadId: string, until: number): void {
     const thread = this.host.thread(threadId);
     if (thread.settledAt !== null) throw new Error("A settled thread can't be snoozed. Unsettle it first.");
     if (this.host.deleting(threadId)) throw new Error("This thread is being deleted.");
     this.host.dropConflictCheck();
     this.host.holdFollowUps(threadId);
     // Snoozing isn't activity, so the thread keeps its age.
-    if (fromUpdates || this.store.getValue(SNOOZED_BY_UPDATES + threadId)) this.store.setSetting(SNOOZED_BY_UPDATES + threadId, fromUpdates || null);
     // A result from an earlier snooze that settling ended isn't this one's to tell. Changing the time keeps it.
     if (thread.snoozedUntil === null && this.store.getValue(SNOOZE_RESULT + threadId) !== null) this.store.setSetting(SNOOZE_RESULT + threadId, null);
     this.host.update(threadId, { snoozedUntil: until, updatedAt: thread.updatedAt });
@@ -165,18 +154,12 @@ export class Snoozing {
     }
     if (finished && attentionAt != null) this.host.phoneDigest().bindResult(id, attentionAt);
     this.host.update(id, { snoozedUntil: null, ...(attentionAt !== undefined && { attentionAt }), updatedAt: thread.updatedAt });
-    this.host.phoneDigest().woke(id);
-    // The snooze doesn't decide about a result that came during it.
-    if (finished && this.store.getValue(SNOOZED_BY_UPDATES + id) && !this.host.quietTurn(id, "finished")) this.store.setSetting(SNOOZED_BY_UPDATES + id, null);
-    const resumed = !writing && !approval && !finished && this.host.attention().postponed(thread, timeUp && !this.host.quietTurn(id, "snooze-ended"));
+    const resumed = !writing && !approval && !finished && this.host.attention().postponed(thread);
     if (!writing && !resumed && (approval || timeUp || finished)) {
       this.host.desktops().renewAlert(id);
-      // The user's own reminder comes even if quiet hours hold the request.
-      const reminder = timeUp && routine === "alert" && this.host.quietTurn(id, "approval") && !this.host.quietTurn(id, "snooze-ended");
-      const reason = approval ? reminder ? "snooze-ended" : "approval" : finished && thread.status === "error" ? "failed"
+      const reason = approval ? "approval" : finished && thread.status === "error" ? "failed"
         : timeUp ? "snooze-ended" : "finished";
       this.host.attention().route(id, reason);
-      if (finished) this.host.alerted(id);
     }
     this.host.resumeFollowUps(thread);
     this.resumingNews.add(id);

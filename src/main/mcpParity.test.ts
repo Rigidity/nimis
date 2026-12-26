@@ -5,7 +5,7 @@ import { DEFAULT_WORKER_MODELS } from "@shared/workerModels";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
-import { DEFAULT_PROJECT_UPDATES, NO_PROJECT, type Thread } from "@shared/types";
+import { NO_PROJECT, type Thread } from "@shared/types";
 // Every registered tool needs a real invocation below. There is no role allowlist or snapshot.
 import { expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
@@ -153,7 +153,6 @@ it.each(["ordinary", "assistant"] as const)("preserves provider prompts for shar
   expect(t.thread(args.threadId)?.snoozedUntil).toEqual(expect.any(Number));
   expect(t.backend.pendingApprovals()).toHaveLength(0);
   t.backend.unsnoozeThread(args.threadId);
-  await prompted(ask("quiet_updates", { minutes: 5 }));
   await prompted(ask("propose_assistant_settings"));
   await prompted(ask("propose_assistant_settings", {}, true));
   await prompted(ask("propose_worker_role"));
@@ -174,7 +173,7 @@ it.each(["ordinary", "assistant"] as const)("preserves provider prompts for shar
   const { slotId: own } = await t.backend.requestSlot(self, "test", null, signal);
   await prompted(ask("release_slot", { slotId: own }));
 
-  await prompted(hooks.requestApproval("mcp__nimis__quiet_updates", { minutes: 5 }, "call", undefined, signal, "helper"));
+  await prompted(hooks.requestApproval("mcp__nimis__snooze_thread", args, "call", undefined, signal, "helper"));
   await prompted(ask("snooze_thread", args));
   await prompted(ask("unsnooze_thread", args));
   // Like any ordinary tool prompt, a watching coordinator may answer it from the user's instructions.
@@ -254,10 +253,6 @@ it("keeps existing notes out of first creation", async () => {
   store.editChecklist(null, ["Existing work"], [], Date.now());
   await denyLegacySetup();
   store.editChecklist(null, [], [store.listChecklist(null)[0].id], Date.now());
-  const updates = backend.getSettings().assistantUpdates;
-  store.setSetting("assistantUpdates", { ...updates, projects: { [t.project.id]: { enabled: true } } });
-  await denyLegacySetup();
-  store.setSetting("assistantUpdates", updates);
   const pending = propose();
   const [{ id }] = backend.pendingApprovals();
   const preview = backend.reviewAssistantSettings(id);
@@ -610,8 +605,6 @@ for (const path of ["server", "direct"] as const) {
     const t = await fixture();
     const { backend, store } = t;
     await backend.updateSettings({ defaultPermissionMode: "bypassPermissions", defaultEffort: "high" });
-    const updates = { ...backend.getSettings().assistantUpdates, assistantId: t.home, projects: { [t.project.id]: { ...DEFAULT_PROJECT_UPDATES, enabled: true } } };
-    store.setSetting("assistantUpdates", updates);
     const mcp = t.session(t[role]);
     const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
     const propose = (args: Record<string, unknown> = creation) => path === "direct" ? mcp.call("propose_assistant_settings", args) : tool.run(args);
@@ -646,7 +639,6 @@ for (const path of ["server", "direct"] as const) {
       permissionMode: "plan", effort: "high", sessionId: null, status: "idle" });
     expect(t.sessions.has(primaryId)).toBe(false);
     expect(store.getAssistantHome()?.id).toBe(t.home);
-    expect(backend.getSettings().assistantUpdates).toEqual(updates);
     expect(backend.getAssistantInstructions(home)).toBe("Edited instructions");
     expect(backend.getAssistantBrowserProfile(home, primaryId).profile).toBe("home");
     expect(backend.getAssistantMemory(home)).toMatchObject({ automaticSaving: true, entries: [] });
@@ -1035,8 +1027,6 @@ for (const path of ["server", "direct"] as const) {
     expect(t.store.getTemplate(saved.id)?.text).toBe("Revise");
     expect((await invoke("propose_assistant_settings", { primaryId: t.assistant, change: { action: "add", text: "Concise" } })).isError).toBeFalsy();
     expect(t.backend.getAssistantPreferences(t.home).items).toEqual(["Concise"]);
-    expect((await invoke("quiet_updates", { minutes: 5 })).isError).toBeFalsy();
-    expect(t.backend.getSettings().assistantUpdatesQuietUntil).toBeGreaterThan(0);
     expect(t.backend.pendingApprovals()).toEqual([]);
     t.backend.watchThread(self, worker, ["needs-input"]);
     const elicit = t.sessions.get(worker)!.elicit!;
@@ -1767,16 +1757,6 @@ for (const path of ["server", "direct"] as const) {
     expect(t.thread(threadId)?.snoozedUntil).toBeNull();
     expect(JSON.parse(await invoke("unsnooze_thread", target)).changed).toBe(false);
 
-    await decide(invoke("quiet_updates", { minutes: 1 }, /approve/), false);
-    expect(backend.getSettings().assistantUpdatesQuietUntil).toBeNull();
-    expect(await decide(invoke("quiet_updates", { minutes: 1 }), true)).toMatch(/held until/);
-    expect(backend.getSettings().assistantUpdatesQuietUntil).toBeGreaterThan(0);
-
-    const resume = invoke("quiet_updates", { minutes: 0 });
-    expect(backend.pendingApprovals()[0].reason).toMatch(/resume.*GitHub/i);
-    await decide(resume, true);
-    expect(backend.getSettings().assistantUpdatesQuietUntil).toBeNull();
-
     const { slotId } = JSON.parse(await invoke("request_slot", { label: "test" }));
     expect(JSON.parse(await invoke("list_slots")).held[0]).toMatchObject({ threadId: self, interactive: true });
     const waiting = backend.requestSlot(threadId, "waiting", null);
@@ -1984,9 +1964,6 @@ for (const path of ["server", "direct"] as const) {
     expect(await invoke("settle_thread", { threadId: peer, userRequested: true })).toBe("Settled.\nLeft as is:\n- PR acme/app#77 is still open.");
     expect(t.thread(peer)?.links.map(l => l.state)).toEqual(["open"]);
     await invoke("unsettle_thread", { threadId: peer });
-    // The same turn lets it change shared settings without an approval.
-    await invoke("quiet_updates", { minutes: 0, userRequested: true });
-    expect(backend.pendingApprovals()).toHaveLength(0);
     // The flag carries the request in any turn, even one the user interrupted.
     await backend.interruptThread(self);
     await invoke("settle_thread", { threadId: peer, userRequested: true });

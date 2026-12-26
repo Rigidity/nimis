@@ -36,7 +36,7 @@ interface Held {
   // A conflict can temporarily share the stamp of a result already offered to
   // other Macs. Resolution must not take the result's alert back from them.
   prior?: "immediate";
-  // "quiet" waits for quiet hours to end, then takes the rule in force.
+  // An older version held the alert back as "quiet". It takes the rule in force once Nimis is up.
   disposition: "muted" | "immediate" | "quiet";
 }
 
@@ -51,12 +51,11 @@ function stillPending(t: Thread, entry: Held) {
 }
 
 const key = "desktopAttention";
-const QUIET_CHECK_MS = 30_000;
+const RELEASE_MS = 30_000;
 
 export class DesktopAttention {
   private entries: Record<string, Held>;
-  private quietTimer?: NodeJS.Timeout;
-  private closed = false;
+  private heldTimer?: NodeJS.Timeout;
 
   constructor(
     private store: Store,
@@ -64,37 +63,32 @@ export class DesktopAttention {
     private approvals: () => ApprovalRequest[],
     private desktops: Pick<Desktops, "dismissed">,
     private emit: (event: BackendEvent) => void,
-    /** Whether quiet hours hold what the thread's turn came to. */
-    private quiet: (threadId: string, reason: AttentionReason) => boolean,
   ) {
     this.entries = store.getValue(key) ?? {};
-    this.watchQuiet();
+    this.watchHeld();
   }
 
   close() {
-    this.closed = true;
-    clearTimeout(this.quietTimer);
+    clearTimeout(this.heldTimer);
   }
 
-  /** Rechecks local wall time while alerts wait, so sleep and clock changes don't matter. */
-  private watchQuiet() {
-    clearTimeout(this.quietTimer);
-    if (this.closed || !Object.values(this.entries).some(e => e.disposition === "quiet")) return;
-    this.quietTimer = setTimeout(() => this.releaseQuiet(), QUIET_CHECK_MS).unref();
+  private watchHeld() {
+    if (Object.values(this.entries).some(e => e.disposition === "quiet")) {
+      this.heldTimer = setTimeout(() => this.releaseHeld(), RELEASE_MS).unref();
+    }
   }
 
-  /** Alerts now for what waited out quiet hours, if it still needs the user. */
-  releaseQuiet() {
+  /** Alerts for what an older version held back, if it still needs the user, once its thread is awake. */
+  private releaseHeld() {
     for (const [id, entry] of Object.entries(this.entries)) {
       if (entry.disposition !== "quiet") continue;
       const t = this.store.getThread(id);
       if (t && eligible(this.store, t) && needsAttention({ ...t, snoozedUntil: null }) && stillPending(t, entry)
           && attentionStamp(t, this.approvals()) === entry.eventId && !this.desktops.dismissed(id, entry.eventId)) {
-        if (t.snoozedUntil !== null || this.quiet(id, entry.reason)) continue;
-        this.route(id, entry.reason);
+        if (t.snoozedUntil === null) this.route(id, entry.reason);
       } else this.clear(id);
     }
-    this.watchQuiet();
+    this.watchHeld();
   }
 
   private save() {
@@ -119,8 +113,7 @@ export class DesktopAttention {
     const t = this.store.getThread(id);
     if (!t || !eligible(this.store, t) || t.snoozedUntil !== null) return;
     const alerts = reason === "approval" || routineUpdates(this.settings(), t) === "alert";
-    const quiet = alerts && this.quiet(id, reason);
-    if (alerts && !quiet) {
+    if (alerts) {
       if (announce) this.emit({ type: "thread-attention", threadId: id, reason });
       if (reason !== "pr-conflict") return this.clear(id);
       // A Mac that was offline can still announce it later. Remember a conflict
@@ -129,20 +122,16 @@ export class DesktopAttention {
     }
     const eventId = attentionStamp(t, this.approvals());
     const previous = this.entries[id];
-    // A transient conflict is extra context for a held result. The result
-    // remains due even if the conflict clears before quiet hours end.
     let prior: Held["prior"];
     if (reason === "pr-conflict" && alreadyUnread) {
       if (previous?.eventId !== eventId) prior = "immediate";
       else if (previous.reason === "pr-conflict") prior = previous.prior;
-      else if (previous.disposition === "quiet") return;
     }
     this.entries[id] = {
       reason, prior, assistantId: t.assistantId ?? null, eventId,
-      disposition: quiet ? "quiet" : alerts ? "immediate" : "muted",
+      disposition: alerts ? "immediate" : "muted",
     };
     this.save();
-    if (quiet) this.watchQuiet();
   }
 
   nextDecision(id: string, resolved: string) {
@@ -167,10 +156,8 @@ export class DesktopAttention {
 
   // Snoozing an already unread result postpones its existing disposition.
   // A new result or a renewed approval instead takes the rule in force.
-  // Quiet hours keep the result they hold, but not the reminder of a snooze that's over.
-  postponed(thread: Thread, timeUp = false) {
+  postponed(thread: Thread) {
     const entry = this.entries[thread.id];
-    if (!entry || entry.eventId !== String(thread.attentionAt)) return false;
-    return entry.disposition === "muted" || (entry.disposition === "quiet" && !timeUp);
+    return entry?.eventId === String(thread.attentionAt) && entry.disposition === "muted";
   }
 }

@@ -1,20 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isBusy, replyText, type Settings, type Thread, type ThreadLink } from "@shared/types";
 import { compactReports, frameWatchNote, watchNoteLines } from "@shared/watchNote";
-import { parseWatchLine, type WorkerUpdate } from "@shared/watchUpdate";
-import { prIdentity } from "@shared/workDecision";
+import { isGithubUpdate, parseWatchLine, type WorkerUpdate } from "@shared/watchUpdate";
 import type { Approvals } from "./approvals";
 import type { Store, StoredQueuedMessage, ThreadWatch } from "./db";
 import type { Desktops } from "./desktops";
 import { OPEN_STATES } from "./links";
 import { type PrRoute, ROUTINE_PR_REPLY, routinePrReply } from "./prFollowUps";
-import { type AssistantUpdater, type UpdateItem, updateRef, updatesActive, updatesQuiet } from "./proactive";
 import type { Snoozing } from "./snoozing";
 import { newsEvent, type WatchEvent, type WatchNews, watchReport } from "./watches";
 
 export interface WatchItem {
   update?: WorkerUpdate;
-  github?: UpdateItem;
   legacyGoal?: string;
   status?: Extract<WatchNews, { head: string }>;
   event: WatchEvent;
@@ -23,8 +20,6 @@ export interface WatchItem {
   line: string;
   urgent: boolean;
   seq?: number;
-  /** The worker's turn came only from GitHub updates. */
-  fromUpdates?: true;
   /** What became of checks the thread itself watched (see checkWatches.ts): final, so it's never rechecked. */
   checks?: true;
 }
@@ -79,7 +74,7 @@ function legacyReport(line: string, sequences?: QueuedWatch["sequences"]): Watch
 }
 
 export function watchFields(reports?: WatchItem[]) {
-  if (!reports?.length || !(reports.every(item => item.update || item.github) || reports.some(item => item.checks))) return {};
+  if (!reports?.length || !(reports.every(item => item.update) || reports.some(item => item.checks))) return {};
   return { watchUpdates: reports.map(item => item.update ?? { github: item.line, warning: item.urgent }) };
 }
 
@@ -105,10 +100,6 @@ export interface WatchDeliveryHost {
   reportOrigin(id: string): { announced?: true; after?: number } | undefined;
   /** The assistant watching the thread hears of its result now, and needn't again. */
   setAnnounced(id: string): void;
-  /** Whether the user is still owed an alert about the thread's result. */
-  owesAlert(id: string): boolean;
-  /** Whether only GitHub updates led to the thread's turn, or to the sub-agent's work. */
-  fromUpdates(id: string, agentId?: string): boolean;
   /** Whether nimis has the thread resolve the PR's conflict itself. */
   handlesConflict(thread: Thread, link: ThreadLink): boolean;
   /**
@@ -142,7 +133,6 @@ export interface WatchDeliveryHost {
   /** The PR follow-up on the worker, if any. */
   followUp(worker: string): PrRoute | undefined;
   approvals(): Pick<Approvals, "get">;
-  assistantUpdater(): Pick<AssistantUpdater, "restoreItem" | "restoreRequest">;
   desktops(): Pick<Desktops, "remotePrNews">;
   snoozing(): Pick<Snoozing, "rejoin" | "resumeNews" | "resuming">;
 }
@@ -157,7 +147,7 @@ export class WatchDelivery {
   private watchNews = new Map<string, WatchBatch>();
 
   constructor(
-    private store: Pick<Store, "dequeue" | "enqueue" | "finalReply" | "getAssistantThread" | "getQueued" | "getThread" | "getValue" | "inputsSince" | "lastMessageAt" | "lastSuccessfulEnd" | "listMessageEvents" | "listQueue" | "setQueuedOrigin" | "setSetting" | "snoozedRefs" | "updateQueuedMessage" | "watchersOf" | "watching">,
+    private store: Pick<Store, "dequeue" | "enqueue" | "finalReply" | "getQueued" | "getThread" | "getValue" | "inputsSince" | "lastMessageAt" | "lastSuccessfulEnd" | "listMessageEvents" | "listQueue" | "setQueuedOrigin" | "setSetting" | "updateQueuedMessage" | "watchersOf" | "watching">,
     private host: WatchDeliveryHost,
   ) {}
 
@@ -168,7 +158,11 @@ export class WatchDelivery {
       const item = this.store.getQueued(id);
       if (!item || item.attachments.length || note.hash !== watchDigest(item.text)) continue;
       note.reports ??= watchNoteLines(item.text)?.map(line => legacyReport(line.slice(2), note.sequences));
-      if (note.reports) this.queuedWatches.set(id, note);
+      if (!note.reports) continue;
+      // An older version's updates from GitHub, which Nimis no longer sends.
+      const omit = note.reports.flatMap((row, index) => !row.update && !row.checks && isGithubUpdate(row.line) ? [index] : []);
+      if (omit.length) note.omit = [...new Set([...(note.omit ?? []), ...omit])];
+      this.queuedWatches.set(id, note);
     }
     for (const [id, note] of this.queuedWatches) {
       if (note.omit) this.releaseWatchNote(this.store.getQueued(id)!, note);
@@ -229,13 +223,6 @@ export class WatchDelivery {
     return this.store.getThread(watcher)?.snoozedUntil != null || this.store.getThread(worker)?.snoozedUntil != null;
   }
 
-  // Older versions could queue proactive GitHub lines behind a busy assistant.
-  // Only inspect the fixed prefix of an authenticated generated row.
-  private githubSource(line: string): string | undefined {
-    const match = /^GitHub ([\w.-]+\/[\w.-]+): (?:new issue|issue|new PR|you're asked to review PR|new commits on PR) #(\d+) /.exec(line);
-    return match ? prIdentity(match[1] + "#" + match[2]) : undefined;
-  }
-
   private saveHeld(rows: HeldNews[]): void {
     this.store.setSetting("snoozedNews", rows);
     const previous = new Set(this.heldNews.map(row => row.watcher));
@@ -256,7 +243,6 @@ export class WatchDelivery {
     const rows = this.heldNews.filter(row => row.watcher !== watcher || row.worker !== worker || row.source !== item.source);
     this.saveHeld([...rows, { ...item, watcher, worker, ref, seq, editorRow }]);
     // Held until after usage resets, it mustn't start a turn by itself then either (see deliverWatchNews).
-    // GitHub updates, held under the assistant's own id, go back to their outbox.
     if (worker !== watcher && this.host.usageStopped(watcher)) this.host.pauseForUsage(watcher);
   }
 
@@ -273,9 +259,8 @@ export class WatchDelivery {
 
   // Peel only matching rows from untouched generated notes. Edited messages
   // belong to the user, and unrelated rows retain their place in the queue.
-  holdQueuedUpdates(id: string, githubOnly = false): void {
+  holdQueuedUpdates(id: string): void {
     const changed = new Set<string>();
-    const refs = new Set(this.store.getThread(id)?.links.map(l => prIdentity(l.ref)));
     for (const [key, note] of this.queuedWatches) {
       const item = this.store.getQueued(key);
       if (!item || item.attachments.length || note.hash !== watchDigest(item.text)) continue;
@@ -283,15 +268,8 @@ export class WatchDelivery {
       const omit = new Set(note.omit);
       note.reports?.forEach((update, index) => {
         if (omit.has(index)) return;
-        // When switching recipients, leave worker reports and user messages in place.
-        if (githubOnly && (watcher !== id || update.update || (!update.github && !/^GitHub[ :]/.test(update.line)))) return;
         const worker = update.update?.id ?? watcher;
-        if (watcher !== id && worker !== id) {
-          if (update.update) return;
-          const github = update.github;
-          const ref = github ? updateRef(github) : this.githubSource(update.line);
-          if (!ref || !refs.has(ref)) return;
-        }
+        if (watcher !== id && worker !== id) return;
         if (update.source === "turn") {
           // Older generated notes lack provenance. Only keep a matching current result.
           if (update.seq === undefined) {
@@ -319,23 +297,6 @@ export class WatchDelivery {
     for (const watcher of changed) this.host.emitQueue(watcher);
   }
 
-  // The former recipient's snooze and reset must not delay or erase GitHub
-  // updates for the new recipient. A summary alone cannot be revalidated.
-  reclaimGithubReports(): void {
-    if (!this.heldNews.length) return;
-    const updates = this.host.settings().assistantUpdates;
-    const target = this.store.getAssistantThread(updates.assistantId);
-    const keep = this.heldNews.filter(row => {
-      if (row.checks || row.worker !== row.watcher || row.watcher === target?.id || (row.editorRow && this.host.editing(row.editorRow))) return true;
-      if (updatesActive(updates)) {
-        if (row.github) this.host.assistantUpdater().restoreItem(row.github);
-        else this.host.assistantUpdater().restoreRequest(row.line);
-      }
-      return false;
-    });
-    if (keep.length !== this.heldNews.length) this.saveHeld(keep);
-  }
-
   /** Whether the thread was sent anything after `seq`, all of it by the user. */
   private onlyUserSince(threadId: string, seq: number | undefined): boolean {
     const inputs = seq === undefined ? [] : this.store.inputsSince(threadId, seq);
@@ -348,9 +309,6 @@ export class WatchDelivery {
     if (!this.heldNews.length || this.host.quitting() || this.host.snoozing().resuming || this.host.launching()) return;
     const deliver = new Map<string, HeldNews[]>();
     const subscriptions = new Map<string, ThreadWatch[]>();
-    const asleep = this.store.snoozedRefs();
-    const settings = this.host.settings();
-    const quiet = updatesQuiet(settings, this.host.now());
     const keep: HeldNews[] = [];
     for (const row of this.heldNews) {
       const { worker, watcher, event, status, source, ref, key } = row;
@@ -367,16 +325,6 @@ export class WatchDelivery {
       }
       if (row.checks) {
         // Nothing to recheck.
-      } else if (worker === watcher) {
-        if (!updatesActive(settings.assistantUpdates)) continue;
-        if (row.github ? this.host.assistantUpdater().restoreItem(row.github) : this.host.assistantUpdater().restoreRequest(row.line)) continue;
-        // Summaries have no repository to recheck. Never send one to an old destination.
-        if (!this.host.eligibleWatcher(watcher) || this.store.getAssistantThread(settings.assistantUpdates.assistantId)?.id !== watcher) continue;
-        const ref = row.github ? undefined : this.githubSource(row.line);
-        if ((ref && asleep.has(ref)) || quiet) {
-          keep.push(row);
-          continue;
-        }
       } else {
         if (!subscriptions.has(watcher)) subscriptions.set(watcher, this.store.watching(watcher));
         const watch = subscriptions.get(watcher)!.find(w => w.threadId === worker);
@@ -426,8 +374,8 @@ export class WatchDelivery {
     }
     for (const [watcher, rows] of deliver) {
       try {
-        this.deliverWatchNews(watcher, rows.map(({ event, source, key, line, urgent, seq, status, update, github, legacyGoal, fromUpdates, checks }) =>
-          ({ event, source, key, line, urgent, seq, status, update, github, legacyGoal, fromUpdates, checks })));
+        this.deliverWatchNews(watcher, rows.map(({ event, source, key, line, urgent, seq, status, update, legacyGoal, checks }) =>
+          ({ event, source, key, line, urgent, seq, status, update, legacyGoal, checks })));
       } catch {
         keep.push(...rows);
       }
@@ -457,7 +405,6 @@ export class WatchDelivery {
       this.host.snoozing().rejoin(row.worker);
     }
     this.saveHeld(this.heldNews);
-    this.reclaimGithubReports();
     queueMicrotask(() => this.host.snoozing().resumeNews());
   }
 
@@ -651,11 +598,7 @@ export class WatchDelivery {
       // A task stopping without a report can repeat the attention check
       // after the original batch has already been delivered.
       if (assistantOnly && news.kind === "finished") this.host.setAnnounced(threadId);
-      // A turn on an update can end with a result of the user's own, which the watcher hears of as theirs too.
-      const fromUpdates = !(source === "turn" && this.host.owesAlert(threadId))
-        && this.host.fromUpdates(threadId, "approvalId" in news ? this.host.approvals().get(news.approvalId)?.agentId : undefined);
-      const item = { event, source, key, line: report?.line ?? "", update: report?.update, urgent, seq, status: "head" in news ? news : undefined,
-        ...(fromUpdates && { fromUpdates }) };
+      const item = { event, source, key, line: report?.line ?? "", update: report?.update, urgent, seq, status: "head" in news ? news : undefined };
       if (durable || thread.snoozedUntil !== null || snoozed.has(watcherId)
         || this.heldNews.some(r => r.worker === threadId && r.watcher === watcherId && r.source === source)) {
         this.hold(watcherId, threadId, item);

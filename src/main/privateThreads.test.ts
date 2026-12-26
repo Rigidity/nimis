@@ -9,7 +9,7 @@ import { NO_PROJECT, type CreateThreadInput, type Thread } from "@shared/types";
 import { legacyPrivateAssistant, legacyPrivateChat, makeBackend, makeProject, sh, tempDir, waitFor, withhold } from "../test/helpers";
 import { MIGRATIONS, Store } from "./db";
 import { removeIncognitoLeftovers } from "./incognitoLeftovers";
-import { hours, night } from "../test/githubUpdate";
+import { hours, night } from "../test/quietHours";
 import { nimisMcp } from "./mcp";
 import { THREAD_UNAVAILABLE } from "./mcpInspection";
 import { PairedThreads } from "./pairedThreads";

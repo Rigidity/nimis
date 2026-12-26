@@ -190,12 +190,7 @@ describe("the backend service", () => {
     vi.spyOn(backend, "headlineReady").mockResolvedValue(headline);
     await t.service.handlers.sendMessage(id, "hello");
     await waitFor(() => t.notifications.size === 1, "the notification");
-    const shown = [...t.notifications];
-    expect(shown[0]![1].body).toBe("Written");
-    vi.spyOn(backend, "quietTurn").mockReturnValue(true);
-    await t.service.handlers.sendMessage(id, "slow");
-    expect(backend.getThread(id)).toMatchObject({ status: "running", attentionAt: null });
-    expect([...t.notifications]).toEqual(shown);
+    expect([...t.notifications][0]![1].body).toBe("Written");
   });
 
   it("dismisses only the matching approval notification without answering the request", async () => {

@@ -43,80 +43,30 @@ function setup() {
   return { settings, start, fetch };
 }
 
-it("doesn't let what quiet hours held replace a sleeping thread's own message", () => {
-  const { start, fetch } = setup();
-  const queue = start();
-  const { store } = queue as unknown as { store: Store };
-  store.updateThread("worker", { snoozedUntil: at(23) });
-  queue.defer({ message: "Your own", priority: "high" }, "worker", false);
-  queue.defer({ message: "From an update", priority: "high" }, "worker", false, false, "message");
-  queue.refresh();
-  store.updateThread("worker", { snoozedUntil: null });
-  vi.setSystemTime(at(9));
-  queue.refresh();
-  expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).message)).toEqual(["Your own\nFrom an update"]);
-  queue.close();
-});
-
 it("drops a held routine message once its assistant's routine updates no longer alert, not an urgent one", () => {
   const { settings, start, fetch } = setup();
   const queue = start();
   const { store } = queue as unknown as { store: Store };
   const thread = { ...store.getThread("worker")!, assistantId: "home" };
-  vi.spyOn(store, "getThread").mockReturnValue(thread);
+  const read = vi.spyOn(store, "getThread").mockReturnValue({ ...thread, snoozedUntil: at(23) });
   queue.defer({ message: "Routine" }, "worker", true, true);
-  queue.defer({ message: "Urgent", priority: "high" }, "worker", false, true, "message");
+  queue.defer({ message: "Urgent", priority: "high" }, "worker", false, true);
   Object.assign(settings, { routineUpdates: { home: "silent" } });
+  read.mockReturnValue(thread);
   vi.setSystemTime(at(9));
   queue.refresh();
   expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).message)).toEqual(["Urgent"]);
   queue.close();
 });
 
-it("keeps the latest turn's message through an update's turn, not one from before it", () => {
-  const { start, fetch } = setup();
+it("limits how many requested messages a sleeping thread keeps", () => {
+  const { start } = setup();
   const queue = start();
   const { store } = queue as unknown as { store: Store };
-  const input = (uuid: string) => store.appendEvent("worker", { kind: "user", text: "hello", uuid });
-  input("one");
-  queue.defer({ message: "Superseded" }, "worker", true, true);
-  input("two");
-  queue.defer({ message: "Latest" }, "worker", true, true);
-  queue.keep("worker");
-  input("update");
-  vi.setSystemTime(at(9));
-  queue.refresh();
-  expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).message)).toEqual(["Latest"]);
-  queue.close();
-});
-
-it("keeps an urgent message for when its thread wakes, through an update's turn", () => {
-  const { start, fetch } = setup();
-  const queue = start();
-  const { store } = queue as unknown as { store: Store };
-  store.appendEvent("worker", { kind: "user", text: "hello", uuid: "one" });
   store.updateThread("worker", { snoozedUntil: at(23) });
-  queue.defer({ message: "Blocked", priority: "high" }, "worker", false);
-  queue.keep("worker");
-  store.appendEvent("worker", { kind: "user", text: "hello", uuid: "update" });
-  queue.refresh();
-  expect(fetch).not.toHaveBeenCalled();
-  store.updateThread("worker", { snoozedUntil: null });
-  queue.refresh();
-  expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).message)).toEqual(["Blocked"]);
+  for (let i = 0; i < 100; i++) queue.defer({ message: `Update ${i}` }, "worker", true, false, true);
+  expect(() => queue.defer({ message: "One more" }, "worker", true, false, true)).toThrow(/recap full/);
   queue.close();
-});
-
-it("limits how many held or requested messages a sleeping thread keeps", () => {
-  for (const [updates, asked] of [["message", false], [undefined, true]] as const) {
-    const { start } = setup();
-    const queue = start();
-    const { store } = queue as unknown as { store: Store };
-    store.updateThread("worker", { snoozedUntil: at(23) });
-    for (let i = 0; i < 100; i++) queue.defer({ message: `Update ${i}` }, "worker", true, false, updates, asked);
-    expect(() => queue.defer({ message: "One more" }, "worker", true, false, updates, asked)).toThrow(/recap full/);
-    queue.close();
-  }
 });
 
 it("persists the recap and retry delay across restarts, then clears acknowledged updates", async () => {

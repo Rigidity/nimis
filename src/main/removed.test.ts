@@ -1,16 +1,19 @@
 // What an update says about a feature it removed, and to whom.
+import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { expect, it } from "vitest";
-import { makeBackend, tempDir } from "../test/helpers";
+import { describe, expect, it, vi } from "vitest";
+import { watchNote } from "@shared/watchNote";
+import { type BackendTestOptions, makeBackend, tempDir, waitFor } from "../test/helpers";
+import { hours, night } from "../test/quietHours";
 import { MIGRATIONS, Store } from "./db";
 
 /** A database from just before the migration that contains `sql`, filled by `fill`, then opened by today's Nimis. */
-async function upgraded(sql: string, fill: (db: Store["db"]) => void) {
+async function upgraded(sql: string, fill: (db: Store["db"], store: Store) => void, options?: BackendTestOptions) {
   const dir = tempDir();
   const old = new Store(join(dir, "nimis.db"), MIGRATIONS.slice(0, MIGRATIONS.findIndex((m) => m.includes(sql))));
-  fill(old["db"]);
+  fill(old["db"], old);
   old["db"].close();
-  return makeBackend(dir);
+  return makeBackend(dir, options);
 }
 
 const project = (db: Store["db"], id: string, beads: string, position: number) =>
@@ -60,4 +63,129 @@ it("deletes nothing but notices", async () => {
   t.backend.dismissRemovedFeatures(["branchPrefix", "", "beads"]);
   expect(t.backend.getSettings().branchPrefix).toBe("mine/");
   t.backend.shutdown();
+});
+
+describe("updates from GitHub", () => {
+  const UPDATES = "'removed:github-updates'";
+  const settings = (store: Store, values: Record<string, unknown>) => Object.entries(values).forEach(([key, value]) => store.setSetting(key, value));
+  const enabled = { enabled: true, ci: true, issues: true };
+  const news = (what: string) => `GitHub acme/app: ${what}`;
+  const thread = (store: Store, id: string, status: "idle" | "running" = "idle") => store.insertThread({
+    id, projectId: "app", title: id, titleSource: "user", titledAtTurn: 0, status, workspace: "local", cwd: tempDir(),
+    worktreePath: null, branch: null, sessionId: null, provider: "claude", model: "sonnet", permissionMode: "auto",
+    effort: "medium", costUsd: 0, error: null, createdAt: 1, updatedAt: 1,
+  });
+  const row = (line: string, more: object = {}) => ({ event: "finished", source: "github", key: line, line, urgent: false, ...more });
+  /** Queues a note of `rows` for the thread, as an older version saved it. */
+  const queue = (store: Store, id: string, threadId: string, rows: ReturnType<typeof row>[]) => {
+    const text = watchNote(rows.map(r => r.line));
+    store.enqueue({ id, threadId, text, attachments: [], createdAt: 1 });
+    return { [id]: { hash: createHash("sha256").update(text).digest("hex"), reports: rows } };
+  };
+  const inputs = (t: Awaited<ReturnType<typeof upgraded>>, id: string) =>
+    t.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" ? [event] : []);
+
+  it("tells whoever had them on, with what hadn't arrived, and forgets the rest", async () => {
+    const t = await upgraded(UPDATES, (db, store) => {
+      project(db, "second", "off", 2);
+      project(db, "app", "off", 1);
+      project(db, "paused", "off", 3);
+      db.exec("UPDATE projects SET assistant = 0");
+      thread(store, "assistant");
+      thread(store, "worker");
+      settings(store, {
+        assistantUpdates: { assistantId: "", projects: { app: enabled, second: enabled, paused: { ...enabled, enabled: false }, gone: enabled } },
+        assistantUpdatesQuietUntil: 9e15,
+        assistantUpdatesMemory: { "acme/app": {} },
+        assistantUpdatesOutbox: { items: [{ key: "a", repo: "acme/app", urgent: false, line: news('new issue #3 "One"') }], dropped: 0, sent: [] },
+        "snoozedByUpdates:assistant": true,
+        snoozedNews: [
+          { ...row(news("CI failed on main"), { github: { key: "b" } }), worker: "assistant", watcher: "assistant" },
+          { ...row("Checks passed on main", { checks: true }), worker: "assistant", watcher: "assistant" },
+          { ...row("Thread report"), worker: "worker", watcher: "assistant" },
+        ],
+      });
+      db.exec("UPDATE threads SET snoozed_until = 9e15 WHERE id = 'assistant'");
+    });
+    expect(t.backend.removedFeatures()).toEqual([{ feature: "github-updates", projects: ["app", "second"],
+      waiting: [news("CI failed on main"), news('new issue #3 "One"')] }]);
+    expect(t.store["db"].prepare("SELECT key FROM settings WHERE key LIKE 'assistantUpdates%' OR key LIKE 'snoozedByUpdates%'").all()).toEqual([]);
+    expect(t.backend["watchDelivery"].held.map((r) => r.line)).toEqual(["Checks passed on main", "Thread report"]);
+    t.backend.shutdown();
+  });
+
+  it("says nothing to anyone who never turned them on", async () => {
+    const t = await upgraded(UPDATES, (db, store) => {
+      project(db, "app", "off", 1);
+      settings(store, { assistantUpdates: { assistantId: "", projects: { app: { ...enabled, enabled: false } } } });
+    });
+    expect(t.backend.removedFeatures()).toEqual([]);
+    expect(t.store.getValue("assistantUpdates")).toBeNull();
+    t.backend.shutdown();
+  });
+
+  it("starts no turn for those queued, and still sends what was queued with them", async () => {
+    const t = await upgraded(UPDATES, (db, store) => {
+      project(db, "app", "off", 1);
+      for (const id of ["only", "mixed"]) thread(store, id);
+      settings(store, {
+        assistantUpdates: { assistantId: "", projects: { app: enabled } },
+        "watchQueue.v1": {
+          ...queue(store, "one", "only", [row(news("CI failed on main"), { github: { key: "a" } })]),
+          ...queue(store, "two", "mixed", [row(news("new PR #4"), { github: { key: "b" } }), row("Checks passed on main", { checks: true })]),
+        },
+      });
+    });
+    await t.backend.resumeInterrupted();
+    await waitFor(() => inputs(t, "mixed").length > 0 && t.statusOf("mixed") === "idle", "the rest of the note");
+    expect(inputs(t, "mixed")).toMatchObject([{ watchUpdates: [{ github: "Checks passed on main" }] }]);
+    expect(inputs(t, "mixed")[0].text).not.toContain("new PR #4");
+    expect(inputs(t, "only")).toEqual([]);
+    expect(t.backend.getQueue("only").items).toEqual([]);
+    expect(t.backend.removedFeatures()).toMatchObject([{ waiting: [news("CI failed on main"), news("new PR #4")] }]);
+    t.backend.shutdown();
+  });
+
+  it("doesn't resume a turn that was only about one", async () => {
+    const t = await upgraded(UPDATES, (db, store) => {
+      project(db, "app", "off", 1);
+      for (const [id, watchUpdates] of [["news", [{ github: news("CI failed on main"), warning: true }]], ["asked", undefined]] as const) {
+        thread(store, id, "running");
+        store.appendEvent(id, { kind: "user", text: "do it", uuid: id, ...(watchUpdates && { watchUpdates: [...watchUpdates] }) });
+      }
+    });
+    await t.backend.resumeInterrupted();
+    await waitFor(() => t.backend.getEvents("asked").some(({ event }) => event.kind === "resumed") && t.statusOf("asked") === "idle", "the user's own turn");
+    expect(t.backend.getEvents("news").some(({ event }) => event.kind === "resumed")).toBe(false);
+    expect(t.backend.getEvents("news").at(-1)!.event).toMatchObject({ kind: "error", text: expect.stringContaining("which Nimis no longer sends") });
+    expect(t.statusOf("news")).toBe("idle");
+    t.backend.shutdown();
+  });
+
+  it("still sends the phone messages quiet hours held because of one, once they end", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
+    let clock = night;
+    const t = await upgraded(UPDATES, (db, store) => {
+      project(db, "app", "off", 1);
+      thread(store, "assistant");
+      const origin = { thread: "assistant", urgent: true, priority: "high", deferred: false, assistantId: null, turn: 0, quiet: true, updates: "github" };
+      settings(store, {
+        ntfyTopic: "https://example.invalid/test",
+        phoneQuietHours: hours,
+        deferredPhoneUpdates: { topic: "https://example.invalid/test", attempts: 0, retryAt: 0,
+          entries: [{ line: "Main is failing", origin }, { line: "Routine", origin: { ...origin, urgent: false, priority: "default", quiet: undefined, updates: undefined } }] },
+      });
+      // It went on to something else since.
+      store.appendEvent("assistant", { kind: "user", text: "hello" });
+    }, { backend: { fetch, now: () => clock } });
+    const digest = t.backend["phoneDigest"];
+    digest.refresh();
+    expect(fetch).not.toHaveBeenCalled();
+    clock += 10 * 60 * 60_000;
+    digest.refresh();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(String(fetch.mock.calls[0][1]?.body)).toContain("Main is failing");
+    expect(String(fetch.mock.calls[0][1]?.body)).not.toContain("Routine");
+    t.backend.shutdown();
+  });
 });

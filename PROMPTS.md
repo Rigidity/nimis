@@ -627,19 +627,6 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 ## Automation
 
-### GitHub updates
-
-[`src/main/proactive.ts`](src/main/proactive.ts)
-
-> GitHub owner/repo: CI on "main" is failing at abcdef0 (1 failed: "\<check\>").\
-> GitHub owner/repo: issue \#3 "\<title\>" by @\<author\> is assigned to you.\
-> GitHub owner/repo: new issue \#1 "\<title\>" by @\<author\>.\
-> GitHub owner/repo: you're asked to review PR \#4 "\<title\>" by @\<author\>.\
-> GitHub owner/repo: new PR \#2 "\<title\>" by @\<author\> (draft).\
-> GitHub owner/repo: new commits on PR \#5 "\<title\>" by @\<author\>, now at \<head\>.\
-> GitHub owner/repo: CI on "main" passes again at abcdef0.\
-> GitHub: 2 more updates not listed.
-
 ### Watch updates
 
 [`src/main/watches.ts`](src/main/watches.ts)
@@ -1073,8 +1060,7 @@ if (news && routineUpdates(settings, thread) !== "alert") return "Phone alert su
 if (!settings.alertPreview) n = { message: hiddenPreview, priority: n.priority };
 if (!ntfyTopic) throw new Error("The user hasn't set up phone notifications (an ntfy topic in Settings → Notifications), so this can't reach them. Say it in your reply instead.");
 const unfinished = this.inTurn(fromThread) || this.hasActiveTasks(fromThread);
-if (!immediate && this.phoneDigest.defer(n, fromThread, routine, unfinished,
-  !userRequested && this.fromUpdates(fromThread) ? hold : undefined, userRequested)) {
+if (!immediate && this.phoneDigest.defer(n, fromThread, routine, unfinished, userRequested)) {
   return thread.snoozedUntil === null ? "Queued for the quiet hours recap. Do not resend." : "Queued until unsnoozed. Do not resend.";
 }
 ~~~~
@@ -2195,7 +2181,7 @@ Notify an away user by phone about decisions, blockers or requested results.
 - `message` — Make the message understandable aloud without its title. Include project, task and outcome or decision.
 - `title` — The project and task in a few words.
 - `userRequested` — When the user asked for this. Send now despite quiet hours. Snooze still applies.
-- `routine` — Routine news waits during quiet hours. Leave false for blockers, questions, replies and urgent alerts. High priority is never routine. In a turn only GitHub updates led to, everything waits during quiet hours. Snooze holds all priorities.
+- `routine` — Routine news waits during quiet hours. Leave false for blockers, questions, replies and urgent alerts. High priority is never routine. Snooze holds all priorities.
 - `priority` — "high" for something that needs them soon, "low" for news that can wait. Default "default".
 
 ### press_key
@@ -2241,13 +2227,6 @@ Propose a shared role for future workers. Bypass saves immediately. Otherwise th
 - `role.replaceRoleId` — Replace a role from current_thread in the same scope. Omit to create.
 - `role.projectId` — Repository ID from list_projects or null for all projects.
 - `role.text` — Literal shared instructions. Keep secrets out.
-
-### quiet_updates
-
-Hold GitHub updates with direct user approval, or without it in bypass mode or when the user asked (userRequested). Deliver together on expiry or resume.
-
-- `minutes` — How long to hold them, in minutes; 0 to resume.
-- `userRequested` — When the user asked for this. Skips the approval.
 
 ### read_code
 
@@ -2594,7 +2573,7 @@ An assistant is a thread with specialized instructions and UX. Equivalent owners
 - Check worker completion with real temporary worktrees in `workerSettlement.test.ts`. Other suites cover restart, handoff, schedules, provider behavior and edited messages. A probe reaching one rejection path doesn't prove every branch. Inspect new authorization logic independently.
 - Check both delivery options in `mcpQueue.test.ts`. Exercise cross-project steering and idle-only delivery to reused local workers without a separate delivery prompt for either role. Keep provider permissions, private targets and queue ownership intact. Recheck queue and turn state.
 
-There is no role exception list. Private targets, project membership, ownership and enabled features matter. Keep existing explicit user choices scoped. Automatic relaunch policy covers all thread and CLI requests, including builds. See `relaunchTool.test.ts`. Dedicated instructions, helper, memory and proactive nudges do not grant tools.
+There is no role exception list. Private targets, project membership, ownership and enabled features matter. Keep existing explicit user choices scoped. Automatic relaunch policy covers all thread and CLI requests, including builds. See `relaunchTool.test.ts`. Dedicated instructions, helper and memory do not grant tools.
 
 ## Before adopting a change
 

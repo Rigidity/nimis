@@ -78,11 +78,6 @@ export class ThreadLinks {
     return this.githubRepos.get(path)?.repo ?? null;
   }
 
-  /** Resolves once the lookups under way are done. Never rejects. */
-  lookedUp(): Promise<unknown> {
-    return Promise.allSettled(this.githubRepoLookups.values());
-  }
-
   /** The thread's session ended, and its tool calls with it. */
   forgetCalls(threadId: string): void {
     this.linkCalls.delete(threadId);

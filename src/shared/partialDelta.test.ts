@@ -30,9 +30,7 @@ describe("streaming text sent to a paired device", () => {
     expect(unpackPartial(received, packed)).toEqual(partial("a", "Older text, and more"));
   });
 
-  it("leaves other events and marks alone", () => {
-    const sent = new Map([["a", "x"]]);
-    expect(unpackPartial(new Map([["a", "x"]]), packPartial(sent, { ...partial("a", "xy"), quiet: true }))).toEqual({ ...partial("a", "xy"), quiet: true });
+  it("leaves other events alone", () => {
     expect(unpackPartial(new Map(), { type: "resync" })).toEqual({ type: "resync" });
   });
 });

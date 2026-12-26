@@ -19,8 +19,7 @@ it("keeps both branches of inline messages and catches broken markers", () => {
 
 it("shows conditional instructions in the review copy", () => {
   for (const text of [
-    "You aren't watching any threads", "No recent messages", "passes again", "new commits on PR",
-    "you're asked to review PR", "is assigned to you", "Queued until unsnoozed", "Denied ${name}",
+    "You aren't watching any threads", "No recent messages", "Queued until unsnoozed", "Denied ${name}",
     "Latest reply:", "finished, not yet looked at", "Changed: owner/repo", "failed:",
     "Recovered input.", "Memory unavailable.", "resume unfinished work", "follow through on assigned work",
     "[Middle omitted]", "[The reply goes on.]",

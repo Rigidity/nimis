@@ -648,15 +648,12 @@ export class FakeRunner implements AgentRunner {
 
       const ciTrigger = (Object.keys(CI_TRIGGERS) as (keyof typeof CI_TRIGGERS)[]).find((w) => lower.includes(w));
       const prTrigger = (Object.keys(PR_TRIGGERS) as (keyof typeof PR_TRIGGERS)[]).find((w) => lower.includes(w));
-      const outsideTrigger = (Object.keys(OUTSIDE_TRIGGERS) as (keyof typeof OUTSIDE_TRIGGERS)[]).find((w) => lower.includes(w));
       if (lower.includes("bigcontext")) this.contextTokens = Math.max(this.contextTokens, 140_000);
       if (batch[0]?.compact) {
         // Claude Code runs it as a command: no reply, only the compaction.
         await this.compact("manual", wait);
       } else if (ciTrigger) {
         this.assistant([{ type: "text", text: await this.runCiTrigger(ciTrigger) }]);
-      } else if (outsideTrigger) {
-        this.assistant([{ type: "text", text: this.github ? `(In the fake GitHub, ${OUTSIDE_TRIGGERS[outsideTrigger](this.github)}.)` : "(No fake GitHub.)" }]);
       } else if (prTrigger) {
         steps++;
         const trigger = PR_TRIGGERS[prTrigger];
@@ -1350,48 +1347,6 @@ const CI_TRIGGERS: Record<"redci" | "greenci" | "changesreq" | "approvepr" | "co
   conflictpr: { say: "the base branch moved on and now conflicts with it", change: () => ({ conflicts: true }) },
   resolvepr: { say: "a new push resolved its conflicts with the base branch", change: (s) => ({ head: nextCommit(s.head), conflicts: false }) },
   stackpr: { say: "the PR opened just before it is now the one below it", change: (_, number) => ({ below: number - 1, into: "lower" }) },
-};
-
-/**
- * The fake agent's triggers for activity by other people in the fake repository, which the assistant
- * hears about when its updates watch the demo project: what each does, and says it did.
- */
-const OUTSIDE_TRIGGERS: Record<"mainred" | "maingreen" | "newissue" | "assignissue" | "newpr" | "reviewme" | "pushreview", (github: FakeGitHub) => string> = {
-  mainred: (github) => {
-    const oid = nextCommit(github.getBranch(github.repo)?.oid ?? null);
-    github.setBranch(github.repo, { branch: "main", oid, checks: "failing", running: 0, failed: [{ name: "test", url: null, summary: "3 tests failed" }, { name: "build", url: null, summary: null }] });
-    return `a push to main failed the \`test\` and \`build\` checks`;
-  },
-  maingreen: (github) => {
-    github.setBranch(github.repo, { branch: "main", oid: nextCommit(github.getBranch(github.repo)?.oid ?? null), checks: "passing", running: 0, failed: [] });
-    return "a push to main passed every check";
-  },
-  newissue: (github) => {
-    const number = github.nextNumber(github.repo);
-    github.put(github.repo, { kind: "github-issue", number, title: "Importer crashes on empty files", state: "open", author: "alice" });
-    return `@alice opened issue ${github.repo}#${number}`;
-  },
-  assignissue: (github) => {
-    const number = github.nextNumber(github.repo);
-    github.put(github.repo, { kind: "github-issue", number, title: "Document the export format", state: "open", author: "carol", assigned: true });
-    return `@carol opened issue ${github.repo}#${number} and assigned it to you`;
-  },
-  newpr: (github) => {
-    const number = github.nextNumber(github.repo);
-    github.put(github.repo, { kind: "github-pr", number, title: "Add CSV export", state: "open", author: "bob", status: { head: "c1", checks: "pending", failed: [], running: 1, review: "review-required", unresolved: 0, conflicts: false } });
-    return `@bob opened PR ${github.repo}#${number}`;
-  },
-  reviewme: (github) => {
-    const number = github.nextNumber(github.repo);
-    github.put(github.repo, { kind: "github-pr", number, title: "Cache parsed manifests", state: "open", author: "dana", reviewRequested: true, status: { head: "c1", checks: "passing", failed: [], running: 0, review: "review-required", unresolved: 0, conflicts: false } });
-    return `@dana opened PR ${github.repo}#${number} and asked you to review it`;
-  },
-  pushreview: (github) => {
-    const pr = [...Array(github.nextNumber(github.repo)).keys()].reverse().map((n) => github.get(github.repo, n)).find((i) => i?.reviewRequested && i.state === "open");
-    if (!pr) return `nothing happened: send "reviewme" first, for a PR you're asked to review`;
-    github.change(github.repo, pr.number, { status: { ...pr.status!, head: nextCommit(pr.status?.head ?? null) } });
-    return `@${pr.author} pushed new commits to PR ${github.repo}#${pr.number}`;
-  },
 };
 
 /** What a PR trigger's command printed, and the PR it merged or closed. */

@@ -89,8 +89,6 @@ export interface LinkStatusHost {
   dashboardPrs(): { ref: string; cwd: string }[];
   /** How GitHub has one of them. */
   sawPr(link: Pick<ThreadLink, "kind" | "ref" | "state" | "pr">): void;
-  /** Has the assistant's GitHub updates look again at what they were holding. */
-  wakeUpdater(): void;
   desktops(): Pick<Desktops, "reopenPrWatches">;
 }
 
@@ -739,11 +737,9 @@ export class LinkStatus {
       void this.refreshing.then(() => {
         if (this.host.quitting()) return;
         this.delivery.releaseNews();
-        this.host.wakeUpdater();
       });
     } else {
       this.delivery.releaseNews();
-      this.host.wakeUpdater();
     }
   }
 }

@@ -717,9 +717,8 @@ export type ThreadEvent =
    * `scheduled`: a schedule sent it (see Scheduler.run), by id and name as it was then.
    * `fromNimis`: Nimis wrote it (an update, a note about a PR, a new session's first message), so the
    * timeline may summarize it. Unset on history from before it was recorded.
-   * `fromUpdates`: only updates from GitHub led to it, however indirectly (see Backend.fromUpdates).
    */
-  | { kind: "user"; text: string; plainNames?: number[]; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; requeued?: true; fromUser?: true; sentAt?: number; directEdit?: true; delegatedBy?: string; scheduled?: ScheduledInput; fromNimis?: true; fromUpdates?: true; dashboardAnswers?: import("./dashboard").DashboardReply[] }
+  | { kind: "user"; text: string; plainNames?: number[]; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; requeued?: true; fromUser?: true; sentAt?: number; directEdit?: true; delegatedBy?: string; scheduled?: ScheduledInput; fromNimis?: true; dashboardAnswers?: import("./dashboard").DashboardReply[] }
   /** The session started (or resumed): its id, to resume it later, and the model it reported. */
   | { kind: "session"; sessionId: string; model: string | null; toolsRefreshed?: boolean }
   /**
@@ -727,9 +726,8 @@ export type ThreadEvent =
    * sub-agent's (the tool call that started it). `id` and `sessionId` identify it in its session,
    * where a fork is cut off. `contextTokens` is the size of the context the request that wrote it
    * sent, when the provider says. Codex supplies `phase` to distinguish commentary from a final answer.
-   * `quiet` as in "turn-end": it isn't read aloud.
    */
-  | { kind: "reply"; quiet?: true; directReportAt?: number; blocks: ReplyBlock[]; codexTurnId?: string; phase?: string; agent?: string; id?: string; sessionId?: string; contextTokens?: number }
+  | { kind: "reply"; directReportAt?: number; blocks: ReplyBlock[]; codexTurnId?: string; phase?: string; agent?: string; id?: string; sessionId?: string; contextTokens?: number }
   /** Results of tool calls, and (`texts`) anything else said to a sub-agent, such as its prompt. */
   | { kind: "tool-results"; results: ToolResult[]; agent?: string; texts?: string[]; beforeActivity?: boolean }
   /**
@@ -743,7 +741,6 @@ export type ThreadEvent =
    * "interrupted" event before it says so). `answers` are the uuids of the messages it answered,
    * undefined when the provider (an older Claude Code) doesn't say. `sessionCostUsd` is what the
    * session has cost so far at API list prices, and `turnCostUsd` what this turn did, when known.
-   * `quiet`: it came from GitHub updates during quiet hours, so nothing about it may alert the user.
    */
   | {
       kind: "turn-end";
@@ -761,7 +758,6 @@ export type ThreadEvent =
       context?: { tokens: number; capacity: number };
       turnCostUsd?: number;
       answers?: string[];
-      quiet?: true;
     }
   | { kind: "setup"; stream: "stdout" | "stderr" | "info"; text: string }
   /**
@@ -1217,60 +1213,6 @@ export interface Settings {
   phoneQuietHours: { enabled: boolean; start: string; end: string };
   /** Older hosts lack home-specific settings and ignore profile arguments. */
   assistantProfiles?: boolean;
-  /** What Nimis tells the assistant about the user's GitHub repositories, without being asked (see proactive.ts). */
-  assistantUpdates: AssistantUpdates;
-  /** Until when (ms since the epoch) those updates are held for one digest; null when they aren't. */
-  assistantUpdatesQuietUntil: number | null;
-}
-
-export type PrCommitScope = "off" | "reviewing" | "all";
-
-export const PR_COMMIT_SCOPES: readonly { value: PrCommitScope; label: string }[] = [
-  { value: "off", label: "Never" },
-  { value: "reviewing", label: "Only when my review is requested" },
-  { value: "all", label: "All PRs from others" },
-];
-
-/** How often, in minutes, the assistant's updates may check GitHub. */
-export const UPDATE_INTERVALS = [5, 10, 15, 30, 60] as const;
-
-/** What the assistant hears about from a watched repository. */
-export interface UpdateSources {
-  /** The default branch's CI starting to fail, and passing again. */
-  ci: boolean;
-  /** Issues other people open. */
-  issues: boolean;
-  /** Issues assigned to the user. */
-  assigned: boolean;
-  /** PRs the user is asked to review. */
-  reviewRequests: boolean;
-  newPrs: boolean;
-  prCommits: PrCommitScope;
-}
-
-/** One project's updates. Turned off, it keeps its choices. */
-export interface ProjectUpdates extends UpdateSources {
-  enabled: boolean;
-}
-
-/** What a project is watched for, once it's turned on, until the user picks. */
-export const DEFAULT_PROJECT_UPDATES: ProjectUpdates = {
-  enabled: false,
-  ci: true,
-  issues: true,
-  assigned: true,
-  reviewRequests: true,
-  newPrs: true,
-  prCommits: "reviewing",
-};
-
-export interface AssistantUpdates {
-  /** Omitted for the original home. An unavailable destination holds delivery. */
-  assistantId?: string;
-  /** How often GitHub is checked. */
-  intervalMinutes: number;
-  /** Absent projects are off. */
-  projects: Record<string, ProjectUpdates>;
 }
 
 /** A link a thread's creator names for it: a target as addLink takes it, and a role. */
@@ -2024,7 +1966,7 @@ export type BackendEvent =
   | { type: "thread-deleted"; threadId: string }
   | { type: "thread-event"; event: StoredEvent }
   /** Text Claude is writing right now (not persisted); null once the finished message arrives. */
-  | { type: "thread-partial"; threadId: string; text: string | null; quiet?: true }
+  | { type: "thread-partial"; threadId: string; text: string | null }
   /** A title is being generated for the thread (not persisted). */
   | { type: "thread-titling"; threadId: string; titling: boolean }
   /** The thread's session started or finished compacting its conversation (not persisted). */

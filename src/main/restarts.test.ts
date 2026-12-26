@@ -901,7 +901,7 @@ describe("resuming after a restart", () => {
     const { dir } = cutOffThreads([{ id: "t", provider: "codex", events: [
       { kind: "user", text: "check $nightly", uuid: "a", scheduled },
       // Two had already waited in the queue before, so they were sent earlier than recorded.
-      { kind: "user", text: "From Nimis: Private change request for acme/app#3 at abcdef1234. Confidential feedback (quoted): \"x\"", uuid: "b", fromNimis: true, fromUpdates: true, sentAt: sentAt - 120_000 },
+      { kind: "user", text: "From Nimis: Private change request for acme/app#3 at abcdef1234. Confidential feedback (quoted): \"x\"", uuid: "b", fromNimis: true, sentAt: sentAt - 120_000 },
       { kind: "user", text: "use $mine", uuid: "c", fromUser: true, sentAt: sentAt - 60_000 },
       { kind: "user", text: "$docs and $mine", uuid: "d", fromUser: true, plainNames: [0] },
     ] }]);
@@ -912,7 +912,7 @@ describe("resuming after a restart", () => {
     // Each keeps when it was first sent; only the automated ones keep where they came from.
     expect(t.store.listQueue("t").map(m => m.origin)).toEqual([
       { scheduled, sentAt: sent[0] },
-      { fromNimis: true, fromUpdates: true, sentAt: sent[1] },
+      { fromNimis: true, sentAt: sent[1] },
       { plainNames: [], sentAt: sent[2] },
       { plainNames: [0], sentAt: sent[3] },
     ]);

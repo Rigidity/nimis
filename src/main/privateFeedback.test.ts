@@ -56,9 +56,6 @@ it.each(["assistant", "ordinary"])("routes %s coordinator feedback once without 
   for (const patch of [{ head: "old" }, { worker: t.assistant.id }, { updatedAt: 0 }, { workerAt: 0 }]) {
     expect(() => t.backend.respondDecision({ ...request, target: { ...target, ...patch } })).toThrow();
   }
-  // What the user asks for is theirs, whatever the worker was last on (see Backend.fromUpdates).
-  t.backend["appendEvent"](t.worker.id, { kind: "user", text: "An update", uuid: "update", fromUpdates: true });
-  target.workerAt = t.thread(t.worker.id)!.updatedAt;
   t.backend.respondDecision(request);
   expect(t.userTexts(owner.id).join("")).not.toContain("Private edits");
   expect(t.userTexts(t.worker.id).at(-1)).toContain(request.text);

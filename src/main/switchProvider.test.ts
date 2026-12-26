@@ -332,14 +332,13 @@ describe("continuing a thread on another provider", { timeout: 60_000 }, () => {
     const file = { id: "f", name: "notes.txt", mediaType: "text/plain", size: 1 } as never;
     t.store.appendEvent(id, { kind: "user", text: "with a file", uuid: "1", fromUser: true, attachments: [file] });
     t.store.appendEvent(id, { kind: "user", text: "news", uuid: "2", watchUpdates: [{ github: "CI failed", warning: true }] });
-    t.store.appendEvent(id, { kind: "user", text: "from a thread", uuid: "3", delegatedBy: "lead", fromUpdates: true });
+    t.store.appendEvent(id, { kind: "user", text: "from a thread", uuid: "3", delegatedBy: "lead" });
     t.store.appendEvent(id, { kind: "user", text: "planned", uuid: "4", scheduled: "Nightly", fromNimis: true } as never);
     t.store.enqueue({ id: "later", threadId: id, text: "later", attachments: [], createdAt: Date.now() });
     (t.backend as unknown as { queuePaused: Map<string, string> }).queuePaused.set(id, "Paused");
     await t.backend.switchProvider(id, { provider: "claude" });
     const queue = t.backend.getQueue(id).items;
     expect(queue.map((m) => m.text)).toEqual(["with a file", "from a thread", "planned", "later"]);
-    expect(t.store.listQueue(id)[1].origin).toMatchObject({ fromUpdates: true });
     expect(t.store.listQueue(id)[2].origin).toMatchObject({ scheduled: "Nightly", fromNimis: true });
     expect(t.store.continuity(id)).toEqual(note);
     expect(queue[0]).toMatchObject({ fromUser: true, attachments: [file] });

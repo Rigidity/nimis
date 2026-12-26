@@ -161,7 +161,6 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
     settings: () => backend?.getSettings() ?? DEFAULT_SETTINGS,
     thread: (threadId) => backend?.getThread(threadId),
     headlineReady: async (threadId) => (await backend?.headlineReady(threadId)) ?? null,
-    quietTurn: (threadId) => !!backend?.quietTurn(threadId),
     projectName: (projectId) => backend?.destinationName(projectId),
     pendingApprovals: () => backend?.pendingApprovals() ?? [],
     resolveApproval: (id, allow) => backend?.resolveApproval(id, allow),

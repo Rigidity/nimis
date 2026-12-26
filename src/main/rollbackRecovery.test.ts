@@ -75,17 +75,14 @@ describe("around a rollback", { timeout: 90_000 }, () => {
     t.backend.sendUserMessage(id, "second");
     await t.idle(id, 2);
     expect(t.store.directInputAt(id)).toBeGreaterThan(first!);
-    t.store.appendEvent(id, { kind: "user", text: "CI failed", fromUpdates: true });
-    expect(t.store.lastInputFromUpdates(id)).toBe(true);
-    // What the backend remembers of a turn the session started on those updates.
-    const origin = t.backend as unknown as { reportOrigins: Map<string, object>; fromUpdates(id: string): boolean; directTurn(id: string): boolean };
-    origin.reportOrigins.set(id, { directAt: null, fromUpdates: true });
-    const told = () => [origin.fromUpdates(id), origin.directTurn(id)];
-    expect(told()).toEqual([true, false]);
+    t.store.appendEvent(id, { kind: "user", text: "CI failed" });
+    // What the backend remembers of a turn the session started by itself.
+    const origin = t.backend as unknown as { reportOrigins: Map<string, object>; directTurn(id: string): boolean };
+    origin.reportOrigins.set(id, { directAt: null });
+    expect(origin.directTurn(id)).toBe(false);
     await t.rollBack(id, t.points(id)[0].seq);
     expect(t.store.directInputAt(id)).toBe(first);
-    expect(t.store.lastInputFromUpdates(id)).toBe(false);
-    expect(told()).toEqual([false, true]);
+    expect(origin.directTurn(id)).toBe(true);
   });
 
   it("still counts the usage of undone turns toward their PRs", async () => {
