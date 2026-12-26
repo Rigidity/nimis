@@ -41,7 +41,7 @@ const context: ReportContext = { jiraSite: "", loadRemoteImages: false, repoOf: 
 const page = (written: DashboardItem[] | null, shown = threads) => {
   const snapshot = written && { items: written, closed: [], holds: [] };
   const saved: SavedCards = { snapshot, failed, retry: retry.saved, cards: snapshot && dashboardCards(snapshot, { client: "me", paired: false }, () => false) };
-  return renderToStaticMarkup(createElement(DashboardPage, { projects, threads: shown, waiting: [], saved, tasks: {}, settings: null, loadRemoteImages: false, loaded: true, linked: null, onOpen: vi.fn(), setSleep: vi.fn() }));
+  return renderToStaticMarkup(createElement(DashboardPage, { projects, threads: shown, waiting: [], saved, tasks: {}, settings: null, loadRemoteImages: false, loaded: true, linked: null, onOpen: vi.fn() }));
 };
 
 it("puts notes, results and suggestions on the page", () => {

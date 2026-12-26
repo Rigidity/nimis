@@ -817,7 +817,8 @@ export type ThreadEvent =
   | { kind: "denied"; toolUseId: string }
   /**
    * An approval or question answered without the user: by the "Safety and sandbox checks in bypass mode" setting,
-   * with `asleep` by sleep mode, or with `byThread` by the agent of a thread watching this one (see answer_approval).
+   * with `asleep` by the sleep mode older versions had, or with `byThread` by the agent of a thread watching this one
+   * (see answer_approval).
    */
   | { kind: "auto-answered"; toolUseId: string; allowed: boolean; byThread?: string; asleep?: true }
   /** The user stopped the turn; the turn's result that follows is not a failure. */
@@ -1130,15 +1131,6 @@ export interface ProviderStatus {
 }
 
 export interface Settings {
-  attentionMode: import("./attention").ChosenMode;
-  /**
-   * When the user turned on sleep mode (ms since the epoch), or null while it's off. While it's on, alerts wait,
-   * questions go to the dashboard and approvals in Auto are answered for them. Wake-up alarms still ring. Only
-   * turning it off ends it, as it's for when they're out too.
-   */
-  sleepingSince: number | null;
-  /** Whether alerts and phone messages come through during sleep mode. */
-  sleepAlerts: boolean;
   /** What each assistant's finished work does, by its home. Absent is "alert". */
   routineUpdates: Record<string, import("./attention").RoutineUpdates>;
   alertPreview: boolean;
@@ -2069,8 +2061,6 @@ export function turnOf(source: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
-export type AlertMembers = { threadId: string; stamp: string }[];
-
 /** Pushed from main to renderer. */
 export type BackendEvent =
   | { type: "thread-updated"; thread: Thread }
@@ -2118,16 +2108,17 @@ export type BackendEvent =
    * The thread just started needing the user (see needsAttention): its turn finished or failed, a
    * tool call wants approval, or its snooze ended. For alerts (a sound, a bounce); the thread's state arrives as thread-updated.
    */
-  | { type: "paired-attention"; threadId: string; machine: string; status: ThreadStatus; hidden?: boolean; recap?: boolean; members?: AlertMembers }
+  | { type: "paired-attention"; threadId: string; machine: string; status: ThreadStatus; hidden?: boolean }
   | { type: "paired-clear"; threadId: string }
-  | { type: "thread-attention"; threadId: string; reason: AttentionReason; recap?: string; members?: AlertMembers }
+  /** `recap` is the notice about threads that weren't resumed, shown instead of the thread's own alert. */
+  | { type: "thread-attention"; threadId: string; reason: AttentionReason; recap?: string }
   /** The voice input model started or finished downloading or loading, or failed. Not persisted. */
   | { type: "speech-updated"; state: SpeechState }
   /** A theme was added, changed, deleted or picked. Each window asks for what it shows (themeState). */
   | { type: "themes-changed" }
   /** The warning about low disk space came or went (see DiskSpace.warn). */
   | { type: "disk-warning-changed" }
-  | { type: "settings-changed"; attention?: Pick<Settings, "attentionMode" | "sleepingSince" | "sleepAlerts" | "routineUpdates">; hidePreview?: boolean }
+  | { type: "settings-changed"; attention?: Pick<Settings, "routineUpdates">; hidePreview?: boolean }
   /** Automatic loading of HTTPS images in chat changed on this or another device. */
   | { type: "remote-images-enabled"; enabled: boolean }
   /** The shared switch changed. Auto-read itself is per device. */
@@ -2511,8 +2502,6 @@ export interface NimisApi {
   latestReply(threadId: string): Promise<import("./dashboardPage").LatestReply | null>;
   /** The user has looked at the thread, so it no longer needs their attention for what it last finished. */
   markThreadSeen(threadId: string, silentReplySeq?: number): Promise<void>;
-  /** Dismiss only this alert, without marking a newer result seen or answering an approval. */
-  dismissAlert(threadId: string, stamp: string): Promise<void>;
   pendingApprovals(): Promise<ApprovalRequest[]>;
   resolveApproval(id: string, allow: boolean, message?: string): Promise<void>;
   /**

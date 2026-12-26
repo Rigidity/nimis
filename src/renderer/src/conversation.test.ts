@@ -18,7 +18,7 @@ describe("conversationReadings", () => {
 });
 
 it("tells the conversation its own thread's text, and whether quiet hours hold it", () => {
-  const c = { onPartial: vi.fn(), onEvent: vi.fn(), missed: vi.fn() };
+  const c = { onPartial: vi.fn(), onEvent: vi.fn() };
   followThread(c, "t", { type: "thread-partial", threadId: "t", text: "CI is", quiet: true });
   followThread(c, "t", { type: "thread-partial", threadId: "other", text: "No" });
   const event = { kind: "reply" as const, blocks: [], quiet: true as const };
@@ -26,7 +26,4 @@ it("tells the conversation its own thread's text, and whether quiet hours hold i
   followThread(c, "t", { type: "thread-event", event: { threadId: "other", seq: 5, at: 1, event } });
   expect(c.onPartial.mock.calls).toEqual([["CI is", true]]);
   expect(c.onEvent.mock.calls).toEqual([[event, 4]]);
-  expect(c.missed).not.toHaveBeenCalled();
-  followThread(c, "t", { type: "resync" });
-  expect(c.missed).toHaveBeenCalledOnce();
 });

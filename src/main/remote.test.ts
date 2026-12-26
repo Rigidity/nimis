@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackendEvent, RemoteAccessState } from "@shared/types";
 import { call, events, freePort, pair } from "../test/pairedClient";
-import { insertPrivate, makeBackend, tempDir, waitFor, legacyPrivateAssistant } from "../test/helpers";
+import { insertPrivate, makeBackend, tempDir, waitFor } from "../test/helpers";
 import { Store } from "./db";
 import { INSTANCE } from "./httpApi";
 import { GLASSES_REPLY_CHARS } from "./assistant";
@@ -28,7 +28,6 @@ async function setup(options: { approvalThread?: (id: string) => string | undefi
   });
   const calls = {
     desktop: vi.fn(() => ({ state: { online: true, localName: "desktop", checkRemovals: ["private"], lastUsed: { "private/history": "demo" }, directory: { grant: "private" }, sharing: "view", pending: { name: "private" }, peers: [{ device: "demo", directory: { grant: "private" }, directoryKey: "private", known: [{ id: "x", title: "private" }], sharing: "control" }] } })),
-    dismissAlert: vi.fn(),
     pendingApprovals: vi.fn(() => [{ id: "q", toolName: "AskUserQuestion" }]),
     answerQuestion: vi.fn(),
     listThreads: vi.fn((): unknown[] => []),
@@ -550,34 +549,18 @@ describe("RemoteAccess", () => {
     expect(env.calls.listProjects).not.toHaveBeenCalled();
   });
 
-  it("allows a paired phone to dismiss local alerts only", async () => {
-    const env = await setup();
-    await env.enable();
-    const cookie = await paired(env);
-    const hidden = legacyPrivateAssistant(env.store, "Local");
-    for (const id of [hidden.id, hidden.projectId, "paired/trust/id"]) {
-      expect((await call(env, "dismissAlert", [id, "1"], cookie)).status).not.toBe(200);
-    }
-    expect(env.calls.dismissAlert).not.toHaveBeenCalled();
-    expect((await call(env, "dismissAlert", ["t1", "1"], cookie)).status).toBe(200);
-    expect(env.calls.dismissAlert).toHaveBeenCalledWith("t1", "1");
-  });
-
-  it("keeps linked Mac alerts and their stamps out of phone catch-ups", async () => {
+  it("keeps linked Mac alerts off the phone", async () => {
     const env = await setup();
     await env.enable();
     const stream = await events(env, await paired(env));
     await waitFor(() => stream.text().includes("event: hello"), "the greeting");
     env.remote.broadcast({ type: "paired-clear", threadId: "paired/trust/other" });
     env.remote.broadcast({ type: "paired-clear", threadId: "t1" });
-    env.remote.broadcast({ type: "thread-attention", threadId: "t1", reason: "finished", recap: "Ready", members: [
-      { threadId: "t1", stamp: "local-result" }, { threadId: "paired/trust/other", stamp: "peer-result" },
-    ] });
-    await waitFor(() => stream.text().includes("thread-attention"), "the local catch-up");
+    env.remote.broadcast({ type: "paired-attention", threadId: "paired/trust/other", machine: "other", status: "idle" });
+    env.remote.broadcast({ type: "thread-attention", threadId: "t1", reason: "finished" });
+    await waitFor(() => stream.text().includes("thread-attention"), "the local alert");
     expect(stream.text()).toContain("paired-clear");
     expect(stream.text()).not.toContain("paired/trust/other");
-    expect(stream.text()).toContain("local-result");
-    expect(stream.text()).not.toContain("peer-result");
     stream.res.destroy();
   });
 

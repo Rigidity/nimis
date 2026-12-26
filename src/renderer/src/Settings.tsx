@@ -56,7 +56,6 @@ import { EffortSelect, ModelSelect, PermissionSelect, SettingRow, SettingWarning
 import { StorageSettings } from "./Storage";
 import { DesktopSettings, type DesktopPoll } from "./Desktops";
 import { OptionSelect, withCurrent } from "./OptionSelect";
-import { sleepAlertsSetter, SleepSetting, sleepSetter } from "./SleepMode";
 import { QuestionSettings } from "./QuestionMode";
 import { useBackendState } from "./state";
 import { useNarrow } from "./narrow";
@@ -375,17 +374,11 @@ export function SettingsView({
         return (
           <>
             <Card className="gap-0 py-0">
-              <SleepSetting settings={settings} setSleep={sleepSetter(syncSettings)} setAlerts={sleepAlertsSetter(syncSettings)} />
-              <SettingRow title="Attention mode" description="Focus batches routine updates until you switch modes. Decisions alert immediately."
-                details="Change routine updates for each assistant in Settings → Assistant. Phone quiet hours and thread snoozes still apply. Wake alarms are separate.">
-                <OptionSelect label="Attention mode" value={draft.attentionMode} onChange={mode => set("attentionMode", mode)}
-                  options={[{ value: "normal", label: "Normal" }, { value: "focus", label: "Focus" }]} />
-              </SettingRow>
               <SettingRow
                 id="alert-notify"
                 title="Show desktop notifications"
                 description="While you're in another app. Also bounces the Dock icon once, or flashes the taskbar button on Windows and Linux."
-                details="With previews on, approvals offer Allow and Deny when the full call fits, or Deny and Open otherwise. Questions, assistant settings proposals and catch-ups offer only Open. Opening the thread clears the notification."
+                details="With previews on, approvals offer Allow and Deny when the full call fits, or Deny and Open otherwise. Questions and assistant settings proposals offer only Open. Opening the thread clears the notification. Change routine updates for each assistant in Settings → Assistant."
                 compact
               >
                 <Checkbox id="alert-notify" checked={draft.alertNotify} onCheckedChange={(v) => set("alertNotify", v === true)} />
@@ -393,7 +386,7 @@ export function SettingsView({
               <SettingRow id="alert-sound" title="Play a sound" description="Only for threads you aren’t viewing." compact>
                 <Checkbox id="alert-sound" checked={draft.alertSound} onCheckedChange={(v) => set("alertSound", v === true)} />
               </SettingRow>
-              <SettingRow id="alert-preview" title="Show alert previews" description="Include details in desktop and phone alerts, including catch-ups. Turn off for shared screens. Read aloud has separate controls." compact>
+              <SettingRow id="alert-preview" title="Show alert previews" description="Include details in desktop and phone alerts, including recaps. Turn off for shared screens. Read aloud has separate controls." compact>
                 <Checkbox id="alert-preview" checked={draft.alertPreview} onCheckedChange={v => set("alertPreview", v === true)} />
               </SettingRow>
             </Card>
@@ -554,7 +547,7 @@ export function SettingsView({
                   : draft.bypassAsks === "reject"
                     ? <SettingWarning>Threads that need one of these calls are refused, and have to work around it or stop.</SettingWarning>
                     : "You or a watcher with bypass permissions can approve these requests."}
-                details="Ask waits for you or a watcher, including the assistant. Approve allows even wide deletions. Reject immediately denies safety and sandbox requests. Your ask rules, hooks, organization limits and in-person requests still apply. Linked account classifier requests still ask. Auto threads follow this too while sleep mode is on."
+                details="Ask waits for you or a watcher, including the assistant. Approve allows even wide deletions. Reject immediately denies safety and sandbox requests. Your ask rules, hooks, organization limits and in-person requests still apply. Linked account classifier requests still ask."
               >
                 <OptionSelect label="Safety and sandbox checks in bypass mode" options={BYPASS_ASKS} value={draft.bypassAsks} onChange={(v) => set("bypassAsks", v)} />
               </SettingRow>
@@ -769,7 +762,7 @@ export function SettingsView({
             {(assistant || !homes.length || selected === primary) && <AssistantPreferencesCard key={`preferences-${assistant?.id}`} assistantId={assistant?.assistantId} threadId={assistant?.id} />}
             {assistant?.assistantId && <Card className="gap-0 py-0">
               <SettingRow id="routine-updates" title="Routine updates" description="When this assistant finishes. Requests for input and urgent messages always alert."
-                details="Alert uses your enabled alerts, or one catch-up after Focus, and lets replies auto-read. Highlight only marks unread results in the sidebar. Silent keeps them in the thread. During phone quiet hours, whatever only a GitHub update led to waits.">
+                details="Alert uses your enabled alerts and lets replies auto-read. Highlight only marks unread results in the sidebar. Silent keeps them in the thread. During phone quiet hours, whatever only a GitHub update led to waits.">
                 <OptionSelect id="routine-updates" label="Routine updates" options={[...ROUTINE_UPDATES]} value={draft.routineUpdates[assistant.assistantId] ?? "alert"}
                   onChange={value => set("routineUpdates", { ...draft.routineUpdates, [assistant.assistantId!]: value })} />
               </SettingRow>

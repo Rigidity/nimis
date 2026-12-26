@@ -1,39 +1,21 @@
 import { toast } from "sonner";
-import { completedAssistant, hiddenPreview, includesApproval, recapPreview, replacedResult } from "@shared/attention";
+import { completedAssistant, hiddenPreview } from "@shared/attention";
 import { useEffect, useRef, useState } from "react";
 import { needsAttention, type BackendEvent, type Settings, type StoredEvent, type Thread } from "@shared/types";
 
-// Sonner also fires onDismiss for programmatic withdrawal. Only an explicit
-// dismissal of the current toast can acknowledge its outstanding alerts.
-type Recap = Extract<BackendEvent, { type: "thread-attention" | "paired-attention" }>;
-let visible: { event: Recap; detailed: boolean } | undefined;
+/** The thread that the notice about threads that weren't resumed is for, while it shows. */
+let shownFor: string | undefined;
 
-export function withdrawPreview() {
-  if (!visible) return;
-  visible = undefined;
-  toast.dismiss("attention-recap");
-}
-
-export function showCatchUp(event: BackendEvent, focused: boolean, preview: boolean) {
-  if (visible?.detailed && (event.type === "events-disconnected" || event.type === "resync")) withdrawPreview();
-  if (visible) {
-    if (event.type === "approval-resolved" && !includesApproval(visible.event.members, event.threadId, event.id)) return;
-    const gone = event.type === "thread-updated" && (event.thread.assistantDisabled || !needsAttention(event.thread) || replacedResult(visible.event.members, event.thread))
-      ? event.thread.id : event.type === "approval-resolved" || event.type === "thread-deleted" || event.type === "paired-clear" ? event.threadId : undefined;
-    if (gone && (visible.event.threadId === gone || visible.event.members?.some(m => m.threadId === gone))) withdrawPreview();
+export function showRecap(event: BackendEvent, focused: boolean, preview: boolean) {
+  const gone = event.type === "thread-updated" && (event.thread.assistantDisabled || !needsAttention(event.thread))
+    ? event.thread.id : event.type === "thread-deleted" || event.type === "paired-clear" ? event.threadId : undefined;
+  if (shownFor !== undefined && shownFor === gone) {
+    shownFor = undefined;
+    toast.dismiss("attention-recap");
   }
-  if (!focused || (event.type !== "thread-attention" && event.type !== "paired-attention") || !event.recap) return;
-  const description = preview && event.type === "thread-attention" ? recapPreview(event.recap, event.members) : hiddenPreview;
-  visible = { event, detailed: description !== hiddenPreview };
-  toast("Nimis · Catch-up", {
-    description, closeButton: true, duration: 10_000, id: "attention-recap",
-    onAutoClose: () => { if (visible?.event === event) visible = undefined; },
-    onDismiss: () => {
-      if (visible?.event !== event) return;
-      visible = undefined;
-      for (const member of event.members ?? []) void window.nimis.dismissAlert(member.threadId, member.stamp).catch(() => {});
-    },
-  });
+  if (!focused || event.type !== "thread-attention" || !event.recap) return;
+  shownFor = event.threadId;
+  toast("Nimis · Threads not resumed", { description: preview ? event.recap : hiddenPreview, closeButton: true, duration: 10_000, id: "attention-recap" });
 }
 
 let audio: AudioContext | null = null;
@@ -99,7 +81,7 @@ export function useAttentionAlerts(openThread: Thread | undefined, settings: Set
       window.nimis.onEvent((e) => {
         const { openThreadId, settings } = latest.current;
         const alert = e.type === "thread-attention" || e.type === "paired-attention";
-        showCatchUp(e, alert && document.hasFocus(), settings?.alertPreview === true);
+        showRecap(e, alert && document.hasFocus(), settings?.alertPreview === true);
         if (!alert) return;
         // Asked now rather than from state: the focus may have changed since the last render.
         if (e.threadId === openThreadId && document.hasFocus()) return;
@@ -107,10 +89,6 @@ export function useAttentionAlerts(openThread: Thread | undefined, settings: Set
       }),
     [],
   );
-
-  useEffect(() => {
-    if (!settings?.alertPreview && visible?.detailed) withdrawPreview();
-  }, [settings?.alertPreview]);
 
   // One waiting for an approval counts too: the desktop app takes its notification away (see withNotifications).
   const waiting = openThread && (openThread.attentionAt != null || openThread.status === "awaiting-approval");

@@ -76,50 +76,21 @@ An agent can also call `watch_thread` with `checks` to hear once when the checks
 
 Nimis reads these together with linked PRs, about once a minute, and reports once two looks in a row agree. A thread can watch 10 at a time. They cover every check, not just required ones. Names come from the first 100 GitHub lists, and an update about failed or unfinished checks says when there are more. The watch runs on the computer hosting the thread. Agents see theirs in `current_thread`, but the assistant's **Watching** count doesn't include them.
 
-### Attention modes
+### Alerts
 
-Choose **Normal** or **Focus** in **Settings → Notifications** on the computer hosting the work. Focus holds routine results until you switch modes. Requests for your input and urgent phone messages always alert, except during quiet hours when [only a GitHub update led to them](assistant.md#updates-from-github). Under **Settings → Assistant → Routine updates**, choose what each assistant's finished work does.
+Each computer alerts you by its own **Settings → Notifications**. Requests for your input and urgent phone messages always alert, except during quiet hours when [only a GitHub update led to them](assistant.md#updates-from-github). Under **Settings → Assistant → Routine updates**, choose what each assistant's finished work does.
 
-- **Alert** uses enabled alerts. In Focus, outstanding updates become one catch-up when you switch back. Only these replies can auto-read on a device with automatic reading enabled, and not during Focus.
+- **Alert** uses enabled alerts. Only these replies can auto-read on a device with automatic reading enabled.
 - **Highlight only** marks unread results in the sidebar.
 - **Silent** leaves results in the conversation.
 
-Requests still need an answer. Switching between Normal and Focus never approves one, and no mode authorizes a wake alarm. [Sleep mode](#sleep-mode) is separate and does approve some. Turn off **Show alert previews** to hide notification details and lock screen playback metadata. The in-app player still shows the text being read. This does not mute speech. Catch-ups are never read automatically.
+Other threads use **Alert**.
 
-Held desktop references and phone recaps survive restart. Phone messages sent as routine updates follow the routine rule. Other phone messages and high priority updates count as decisions. A catch-up waits for both the mode and phone quiet hours to end. Changing phone topics discards the old backlog. Linked computers check again on sync and use their own alert settings. Focus on the receiving computer can delay an alert further.
+Turn off **Show alert previews** to hide notification details and lock screen playback metadata. The in-app player still shows the text being read. This does not mute speech.
 
-### Sleep mode
+**Phone quiet hours**, in the same settings, save routine phone messages for one recap when they end. One is dropped if its thread has moved on since. Desktop alerts still come, except those only a GitHub update led to. To stop all desktop alerts, turn off **Show desktop notifications** and **Play a sound**. Automatic reading, hands-free conversations and wake-up alarms have their own switches. To silence the phone completely, turn off the ntfy app's notifications on it. That also silences the phone backup of wake-up alarms. To quiet one thread, [snooze it](#snoozing-a-thread).
 
-Turn it on when you go to bed or out, so agents don't stop for you or disturb you. Use the moon in the top bar, **Settings → Notifications**, the command palette, or ask an agent. While it's on, the top bar says **Sleep mode** and the dashboard says since when. **It stays on until you turn it off**, whatever you do in Nimis meanwhile. Your Normal or Focus choice is still there afterwards.
-
-| While it's on | What happens |
-| --- | --- |
-| Alerts and phone messages, urgent ones included | Held, then one catch-up when you turn it off, or when phone quiet hours end if that's later. A routine phone message is dropped if its thread has moved on, as in Focus. **Silent** and **Highlight only** assistants keep their rule |
-| [Wake-up alarms](assistant.md#wake-up-alarms) | Ring, with their phone backup, if you allow them in Settings |
-| Agents' questions | Go to [the dashboard](dashboard.md), and the agent carries on with what doesn't depend on the answer. Ones already open move there too |
-| Ordinary approvals in Auto threads | Allowed. The call is marked **Auto-approved** |
-| Safety and sandbox checks in Auto threads | Follow **Settings → Usage and limits → [Safety and sandbox checks in bypass mode](agent-tools.md#who-can-approve-what)**: they wait (**Ask**, the default), are allowed (**Approve**, even deleting your home folder) or are denied (**Reject**) |
-| Everything else that needs you | Waits |
-
-**Let notifications through** sends alerts and phone messages as usual, by your Normal or Focus choice and quiet hours. Use it when you're out but want to hear what happens. It's in the moon's card and under **Settings → Notifications**, and you can change it at any time. Turning it on also sends what was held, once any quiet hours end.
-
-These always wait:
-
-- your own ask rules, and limits your organization set
-- calls Claude's own check keeps blocking, or can't look at, and then asks you about
-- schedule changes, relaunches, proposals and changes to shared things, such as holding GitHub updates
-- approvals in Plan mode, and in threads that were already waiting for one when you turned sleep mode on, until you've answered it yourself. If Nimis restarts first, they wait until sleep mode is off
-- approvals and questions in threads led from a linked computer
-
-Nimis goes by what Claude Code says about a request, which doesn't always name everything behind it. If one of your hooks, or Claude's own check, stopped a call that also needed approval for another reason, Nimis may see only the other reason and answer it by that. Use a deny rule for what must never run.
-
-For a Codex thread in Auto, requests to change files outside its folder, for more permissions or for network access count as sandbox checks. So does a command Codex offers to always allow. Any other command waits, as one of your own Codex rules may have asked about it. Forms from Codex's MCP servers don't open. A watching thread can answer one within five minutes, else it's declined.
-
-An agent's `wake_user` call doesn't wait for approval in any permission mode, unless a safety check, your own ask rule or your organization's limit stops it.
-
-An agent can turn sleep mode on for you, but outside Bypass you approve that first.
-
-It covers one computer. Turn it on at each linked computer whose agents should carry on. This one holds alerts from the others while it's on.
+Held alerts and phone messages survive restart. Phone messages sent as routine updates follow **Routine updates**. Others, and high priority ones, always alert like requests. Changing phone topics discards the old backlog.
 
 ### Snoozing a thread
 

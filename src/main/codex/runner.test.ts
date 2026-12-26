@@ -1174,32 +1174,11 @@ describe("CodexRunner", () => {
     }
   });
 
-  it("says which asks in Auto are certainly to leave the sandbox, not one a rule of the user's may have caused", async () => {
-    const { server, runner, approvals } = setup({ thread: { permissionMode: "auto" } });
-    await tick();
-    runner.send({ text: "work", images: [] }, "m1");
-    await tick();
-    const ask = (kind: string, details: object) => server.request(`item/${kind}/requestApproval`, { threadId: "codex-thread", itemId: "x", ...details }).answer;
-    await ask("commandExecution", { command: "ls", reason: "Leave the sandbox?" });
-    await ask("commandExecution", { command: "ls", proposedExecpolicyAmendment: null, networkApprovalContext: null });
-    await ask("commandExecution", { command: "ls", proposedExecpolicyAmendment: ["ls"] });
-    await ask("commandExecution", { command: "ls", networkApprovalContext: { host: "example.com", protocol: "https" } });
-    await ask("fileChange", {});
-    await ask("permissions", { permissions: {} });
-    const sandbox = ["Bash", "Bash", "ApplyPatch", "RequestPermissions"].map((name) => [name, "sandbox", true]);
-    expect(approvals.map((a) => [a.name, a.safety, a.userOnly])).toEqual([["Bash", null, true], ["Bash", null, true], ...sandbox]);
-    // Plan's are the user's.
-    await runner.setPermissionMode("plan");
-    await ask("fileChange", {});
-    expect(approvals.at(-1)).toMatchObject({ safety: null, userOnly: true });
-    await runner.stop();
-  });
-
-  it("leaves a running Plan turn's asks to the user, though the next turn is in Auto", async () => {
+  it("leaves a running Plan turn's asks to the user, though the next turn is in Bypass", async () => {
     const { server, runner, approvals } = setup({ thread: { permissionMode: "plan" } });
     runner.send({ text: "work", images: [] }, "m1");
     await tick();
-    await runner.setPermissionMode("auto");
+    await runner.setPermissionMode("bypassPermissions");
     await server.request("item/fileChange/requestApproval", { threadId: "codex-thread", itemId: "x" }).answer;
     expect(approvals).toMatchObject([{ name: "ApplyPatch", safety: null, userOnly: true }]);
     await runner.stop();
@@ -1394,8 +1373,6 @@ describe("CodexRunner", () => {
       await tick();
       await server.request("item/tool/call", { threadId: "codex-thread", callId: "d1", namespace: "nimis", tool: "send_message", arguments: { threadId: "abc" } }).answer;
       expect(approvals.map((a) => a.name), permissionMode).toEqual(permissionMode === "plan" ? ["mcp__nimis__send_message"] : []);
-      // Sleep mode counts on this shape to let a Plan alarm ring (Approvals.alarmAnyway).
-      expect(approvals.every((a) => a.safety === null && a.userOnly === true)).toBe(true);
       await runner.stop();
     }
   });
@@ -2446,10 +2423,10 @@ describe("a Codex thread in the backend", () => {
     t.backend.shutdown();
   });
 
-  it("keeps Plan approvals manual during sleep and the stopped queue paused on leaving Plan", async () => {
+  it("keeps Plan approvals manual, and the stopped queue paused on leaving Plan", async () => {
     const server = new FakeCodexServer({ "turn/start": () => ({ turn: { id: "active" } }) });
     const { backend, id } = await steeringPeers(server, "plan");
-    await backend.updateSettings({ sleepingSince: 1, bypassAsks: "approve" });
+    await backend.updateSettings({ bypassAsks: "approve" });
     const threadId = "codex-thread";
     server.notify("turn/started", { threadId, turn: { id: "active" } });
     server.notify("item/started", { threadId, item: { type: "userMessage", clientId: server.last("turn/start")!.clientUserMessageId } });

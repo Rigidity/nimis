@@ -22,7 +22,7 @@ import { isAgentTool } from "@shared/tools";
 import { sameDay } from "./time";
 import { inputSummary, type InputOrigin } from "./turnTrigger";
 
-/** `asleep`: sleep mode allowed it. Else what the bypassAsks setting did. */
+/** `asleep`: the sleep mode older versions had allowed it. Else what the bypassAsks setting did. */
 export type AutoAnswer = "approved" | "rejected" | "asleep";
 
 export type ToolItem = {
@@ -37,7 +37,7 @@ export type ToolItem = {
   result?: { text: string; images: ToolImage[]; isError: boolean; leftOut?: { seq: number } };
   /** The user, or the bypassAsks setting, denied this call. */
   denied: boolean;
-  /** What answered this call without asking the user: the bypassAsks setting, or sleep mode. */
+  /** What answered this call without asking the user: the bypassAsks setting, or once sleep mode. */
   auto?: AutoAnswer;
   /** The thread whose agent answered this call's approval or question, as a watcher of this one may. */
   answeredBy?: string;

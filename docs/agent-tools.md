@@ -32,7 +32,7 @@ Claude Code or Codex may still ask before a tool runs, whatever Nimis allows.
 These rules hold in every mode:
 
 - **A thread can't hand out more than it has.** Threads it starts and schedules it makes run at its own permission mode or lower.
-- **Your request is the decision.** When you ask an agent for something Nimis otherwise leaves to you, it passes `userRequested` and Nimis doesn't ask again. Nimis takes the agent's word that you asked. Turning on [sleep mode](github.md#sleep-mode) outside Bypass is an exception: you approve that too. The tables below say where that applies.
+- **Your request is the decision.** When you ask an agent for something Nimis otherwise leaves to you, it passes `userRequested` and Nimis doesn't ask again. Nimis takes the agent's word that you asked. The tables below say where that applies.
 - **A message from another thread isn't your permission.** Nimis marks who sent each message, and a claim in its text changes nothing.
 - **Handed-over work includes its last steps.** A thread asked for a PR also pushes the branch and opens the PR.
 - **The assistant stays yours.** Other threads can message it, rename it and propose changes to its settings. They can also stop its current turn, optionally pausing its queue. They can't watch it, steer it, use `manage_thread` on it, answer its approvals or change what's in its queue.
@@ -58,7 +58,7 @@ You can answer any request in Nimis, and nearly all of them from a paired phone.
 | A proposed worker role | No |
 | A proposed assistant change, or anything the assistant itself asks | No, and it can't deny it either |
 
-A watching thread can deny everything else in the table, except a form that asks for a secret. No thread can answer its own requests. In [sleep mode](github.md#sleep-mode), Nimis allows ordinary tool calls in Auto threads itself, and safety and sandbox checks there follow the setting below.
+A watching thread can deny everything else in the table, except a form that asks for a secret. No thread can answer its own requests.
 
 - **Ask rules and hooks** are ones you set up in Claude Code to be asked about certain calls.
 - **Safety checks** are Claude Code's own, for calls such as deleting your home folder or editing protected files.
@@ -70,8 +70,6 @@ In Bypass, **Settings → Usage and limits → Safety and sandbox checks in bypa
 - **Ask** (the default) waits for you or a watching thread in Bypass.
 - **Approve** allows them all, even deleting your home folder.
 - **Reject** denies them all. The thread has to work around it or stop.
-
-Auto threads follow it too while [sleep mode](github.md#sleep-mode) is on.
 
 The other requests in the table ignore this setting.
 
@@ -218,7 +216,7 @@ A message in the thread says which process took the memory and how much, so its 
 
 `change_settings` covers:
 
-- attention mode, [sleep mode](github.md#sleep-mode), phone quiet hours and wake-up alarms
+- phone quiet hours and wake-up alarms
 - auto-settle and [hiding from other computers](linked-devices.md#hide-threads-from-other-computers), as the default or for one thread
 - conflict resolution, as the default or for one PR
 - how agents [ask you things](dashboard.md#how-agents-ask-you-things), as the defaults or for one thread

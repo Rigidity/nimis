@@ -67,7 +67,6 @@ import { DEFAULT_QUESTION_MODES } from "@shared/dashboard";
 import { QuestionDefaults } from "./QuestionMode";
 import { dropPlace, EditLengths, HideDefault, MacRows, RenameOpenThreadsButton } from "./Sidebar";
 import { OptionSelect } from "./OptionSelect";
-import { sleepAlertsSetter, SleepButton, sleepSetter } from "./SleepMode";
 import { ProjectThreadDefaults } from "./ProjectThreadDefaults";
 import { useBackendState } from "./state";
 import { useNarrow } from "./narrow";
@@ -391,7 +390,6 @@ export function App() {
   const goBack = () => (back.to === "dashboard" ? openDashboard() : setView({ kind: back.to === "sidebar" ? "empty" : back.to }));
   useSwipeBack(main, narrow && back.swipe, goBack);
 
-  const setSleep = sleepSetter(syncSettings);
   /** What waits on linked computers, which the dashboard only counts. */
   const linkedCount = linkedNeeds(macs, pair.limited, (trustId, id) => focused && view.kind === "peer" && view.trustId === trustId && !view.create && view.id === id);
   const activitySummary = <ActivitySummary threads={threads} projects={allProjects} tasks={tasks} onOpen={(threadId) => setView({ kind: "thread", threadId })} />;
@@ -399,7 +397,6 @@ export function App() {
     <>
       {/* On a phone the strip is over the sidebar, whose first row is the dashboard's. */}
       {!narrow && <DashboardButton needs={needs} current={atDashboard} onOpen={openDashboard} />}
-      {settings && <SleepButton settings={settings} setSleep={setSleep} setAlerts={sleepAlertsSetter(syncSettings)} />}
       {activitySummary}
       <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={(provider) => setView({ kind: "usage-history", provider })} />
     </>
@@ -571,7 +568,7 @@ export function App() {
           </div>
         )}
         {onDashboard && (
-          <DashboardPage projects={allProjects} threads={threads} waiting={waiting} saved={saved} tasks={tasks} settings={settings} setSleep={setSleep} loadRemoteImages={loadRemoteImages}
+          <DashboardPage projects={allProjects} threads={threads} waiting={waiting} saved={saved} tasks={tasks} settings={settings} loadRemoteImages={loadRemoteImages}
             loaded={loaded} failure={listsFailure} visit={view.kind === "dashboard" ? view.visit : undefined} linked={peers.length ? linkedCount : null} onOpen={openFromDashboard} />
         )}
         {atDashboard && reopen && listsFailure && <div className="m-auto p-5 text-sm">{listsFailure}</div>}
@@ -757,7 +754,6 @@ export function App() {
         tasks={tasks}
         attention={paletteOpen ? waiting.map((w) => w.thread) : []}
         openDashboard={openDashboard}
-        setSleep={setSleep}
         isSeen={isSeen}
         settings={settings}
         defaultProjectId={view.kind === "peer" ? null : defaultProjectId}

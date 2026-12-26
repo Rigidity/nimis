@@ -43,7 +43,6 @@ export function CommandPalette(props: {
   /** Every template and snippet. */
   templates: readonly PromptTemplate[];
   openDashboard: () => void;
-  setSleep: (on: boolean) => void;
   openSettings: () => void;
   /** Settings' Assistant section, to set one up. */
   openAssistantSettings: () => void;
@@ -90,7 +89,6 @@ export function CommandPalette(props: {
     newThreadFromTemplate: props.newThreadFromTemplate,
     templates: props.templates,
     openDashboard: props.openDashboard,
-    setSleep: props.setSleep,
     openSettings: props.openSettings,
     openAssistantSettings: props.openAssistantSettings,
     openUsageHistory: props.openUsageHistory,

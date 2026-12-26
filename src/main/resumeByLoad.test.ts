@@ -259,20 +259,6 @@ describe("after Nimis stopped unexpectedly", () => {
     await waitFor(() => t.events.some((e) => e.type === "thread-attention" && e.threadId === "a" && !e.recap), "its alert", 15_000);
   });
 
-  it("keeps that for the catch-up in sleep mode", async () => {
-    const t = await start([{ id: "a" }, { id: "b" }], { crashed: true, before: [30] }, (store) => {
-      store.setSetting("ntfyTopic", "https://ntfy.invalid/topic");
-      store.setSetting("sleepingSince", 1);
-    });
-    await t.backend.resumeInterrupted();
-    const alerts = () => t.events.filter((e) => e.type === "thread-attention");
-    expect([t.statusOf("a"), t.statusOf("b"), alerts()]).toEqual(["idle", "idle", []]);
-    await t.backend.updateSettings({ sleepingSince: null });
-    expect(alerts()).toMatchObject([{ recap: expect.stringMatching(/^b — .*\na — /) }]);
-    await vi.waitFor(() => expect(t.notes).toHaveLength(1));
-    expect(t.notes[0].message).toContain("left 2 threads");
-  });
-
   it.each(["turn only", "manual pause", "legacy pause", "agent pause", "repeated crash"])("holds waiting work after a crash during Stop if the old session may still run (%s)", async mode => {
     const processSystem = Object.assign(new FakeProcesses([]), { list: () => Promise.reject(new Error("no ps")) });
     const before = mode === "repeated crash" ? [30] : [];

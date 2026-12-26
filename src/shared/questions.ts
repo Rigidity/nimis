@@ -93,8 +93,8 @@ export const DISMISSED_BY_THREAD = "The thread watching yours dismissed your que
 
 /** How answeredLater starts, which an agent gets when the user puts its questions off. */
 export const PUT_OFF = "The user will answer this later, from the dashboard.";
-/** The same for a sub-agent's question in sleep mode, which nobody will answer. */
-export const USER_AWAY = "The user is away and can't answer.";
+/** What a sub-agent's question got in the sleep mode older versions had. */
+const USER_AWAY = "The user is away and can't answer.";
 export const isPutOff = (result: string): boolean => result.startsWith(PUT_OFF) || result.startsWith(USER_AWAY);
 
 /** The message Claude gets when the user dismisses its questions without answering them. */

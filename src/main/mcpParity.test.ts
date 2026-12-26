@@ -1300,7 +1300,7 @@ for (const path of ["server", "direct"] as const) {
     await invoke("get_usage");
     // Settings: shown to either role, changed only on the user's request, never the usage stop or relaunch policy.
     const shown = JSON.parse(await invoke("change_settings"));
-    expect(shown).toMatchObject({ wakeAlarms: backend.getSettings().wakeAlarms, attentionMode: "normal" });
+    expect(shown).toMatchObject({ wakeAlarms: backend.getSettings().wakeAlarms });
     await invoke("change_settings", { wakeAlarms: !shown.wakeAlarms }, /userRequested/);
     expect(backend.getSettings().wakeAlarms).toBe(shown.wakeAlarms);
     // The server path parses like a provider that strips unknown keys; both providers reject them first (runner tests).
@@ -1308,9 +1308,12 @@ for (const path of ["server", "direct"] as const) {
       await invoke("change_settings", { usageStopPercent: 50, userRequested: true }, /usageStopPercent/);
       await invoke("change_settings", { workerModels: { ...DEFAULT_WORKER_MODELS, enabled: true }, userRequested: true }, /workerModels/);
       await invoke("change_settings", { relaunchPolicy: "assistant", userRequested: true }, /relaunchPolicy/);
+      // Sessions from before an update can still know the settings of the modes Nimis had.
+      await invoke("change_settings", { attentionMode: "focus", userRequested: true }, /attentionMode/);
+      await invoke("change_settings", { sleepMode: true, userRequested: true }, /sleepMode/);
     }
-    expect(JSON.parse(await invoke("change_settings", { wakeAlarms: !shown.wakeAlarms, attentionMode: "focus", userRequested: true })))
-      .toMatchObject({ wakeAlarms: !shown.wakeAlarms, attentionMode: "focus" });
+    expect(JSON.parse(await invoke("change_settings", { wakeAlarms: !shown.wakeAlarms, userRequested: true })))
+      .toMatchObject({ wakeAlarms: !shown.wakeAlarms });
     expect(JSON.parse(await invoke("change_settings", { threadId, autoSettle: false, projectId: project, beads: "read", userRequested: true })))
       .toMatchObject({ beads: "read", thread: { threadId, autoSettle: false } });
     // How threads ask is the user's to choose, as a default or for one thread.
@@ -1325,7 +1328,7 @@ for (const path of ["server", "direct"] as const) {
       .toMatchObject({ hideThreadsByDefault: true, thread: { threadId, hideFromComputers: true } });
     await invoke("change_settings", { hideThreadsByDefault: false, userRequested: true });
     expect(JSON.parse(await invoke("change_settings", { threadId, hideFromComputers: false, userRequested: true })).thread).toMatchObject({ hideFromComputers: false });
-    await invoke("change_settings", { wakeAlarms: shown.wakeAlarms, attentionMode: "normal", threadId, autoSettle: true, projectId: project, beads: "off", userRequested: true });
+    await invoke("change_settings", { wakeAlarms: shown.wakeAlarms, threadId, autoSettle: true, projectId: project, beads: "off", userRequested: true });
     // Themes: read by either role, changed only on the user's request, and never with anything but colors.
     const palette = { background: "#101418", text: "#e8eef4", accent: "#4cc2ff" };
     expect(JSON.parse(await invoke("get_themes"))).toMatchObject({ showing: "system", themes: [] });
@@ -1648,12 +1651,14 @@ for (const path of ["server", "direct"] as const) {
     await backend.updateSettings({ ntfyTopic: "https://example.invalid/parity" });
     expect(await invoke("notify_user", { message: "test" })).toBe("Sent.");
     expect(t.fetch).toHaveBeenCalled();
-    const beforeFocus = t.fetch.mock.calls.length;
-    await backend.updateSettings({ attentionMode: "focus", alertPreview: false });
+    const beforeQuiet = t.fetch.mock.calls.length;
+    const clock = (hours: number) => new Date(Date.now() + hours * 3_600_000).toTimeString().slice(0, 5);
+    const night = { enabled: true, start: clock(-1), end: clock(1) };
+    await backend.updateSettings({ phoneQuietHours: night, alertPreview: false });
     expect(await invoke("notify_user", { message: "held", routine: true })).toMatch(/Queued/);
-    expect(t.fetch.mock.calls.length).toBe(beforeFocus);
-    await backend.updateSettings({ attentionMode: "normal" });
-    expect(t.fetch.mock.calls.length).toBe(beforeFocus + 1);
+    expect(t.fetch.mock.calls.length).toBe(beforeQuiet);
+    await backend.updateSettings({ phoneQuietHours: { ...night, enabled: false } });
+    expect(t.fetch.mock.calls.length).toBe(beforeQuiet + 1);
     expect(JSON.stringify(t.fetch.mock.calls.at(-1))).not.toContain("held");
     await backend.updateSettings({ alertPreview: true });
     if (role === "ordinary") backend.watchThread(other, self, ["needs-input"]);
@@ -1809,33 +1814,6 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.pendingApprovals()).toEqual([]);
     expect(t.thread(threadId)?.snoozedUntil).toBeNull();
     expect(JSON.parse(await invoke("unsnooze_thread", target)).changed).toBe(false);
-
-    // Sleep mode widens what Auto threads may do, so the user's request isn't enough: they confirm turning it on.
-    await invoke("change_settings", { sleepMode: true }, /userRequested/);
-    await decide(invoke("change_settings", { sleepMode: true, userRequested: true }, /not approved/), false);
-    expect(JSON.parse(await decide(invoke("change_settings", { sleepMode: true, userRequested: true }), true))).toMatchObject({ sleepMode: true });
-    // Asleep, an assistant and an ordinary thread get the same answers.
-    const mode = t.thread(self)!.permissionMode;
-    t.store.updateThread(self, { permissionMode: "auto" });
-    const asks = (toolName: string, safety: "check" | null, signal: AbortSignal) =>
-      t.sessions.get(self)!.requestApproval(toolName, {}, toolName, undefined, signal, undefined, safety);
-    expect(await asks("Bash", null, new AbortController().signal)).toMatchObject({ allow: true });
-    expect(await asks("mcp__nimis__wake_user", null, new AbortController().signal)).toMatchObject({ allow: true });
-    const kept = new AbortController();
-    const risky = asks("Bash", "check", kept.signal);
-    expect(backend.pendingApprovals()).toMatchObject([{ threadId: self, toolName: "Bash" }]);
-    kept.abort();
-    expect(await risky).toMatchObject({ allow: false });
-    // Its checks follow the setting for bypass.
-    await backend.updateSettings({ bypassAsks: "approve" });
-    expect(await asks("Bash", "check", new AbortController().signal)).toMatchObject({ allow: true });
-    await backend.updateSettings({ bypassAsks: "ask" });
-    await invoke("change_settings", { sleepNotifications: true }, /userRequested/);
-    for (const sleepNotifications of [true, false]) {
-      expect(JSON.parse(await invoke("change_settings", { sleepNotifications, userRequested: true }))).toMatchObject({ sleepMode: true, sleepNotifications });
-    }
-    t.store.updateThread(self, { permissionMode: mode });
-    expect(JSON.parse(await invoke("change_settings", { sleepMode: false, userRequested: true }))).toMatchObject({ sleepMode: false });
 
     await decide(invoke("quiet_updates", { minutes: 1 }, /approve/), false);
     expect(backend.getSettings().assistantUpdatesQuietUntil).toBeNull();

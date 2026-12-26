@@ -1,4 +1,4 @@
-import { rulesNow } from "@shared/attention";
+import { routineUpdates } from "@shared/attention";
 import { MAX_SNOOZE_MINUTES, type AttentionReason, type Settings, type Thread } from "@shared/types";
 import { wakeTimes } from "./agentTime";
 import type { DesktopAttention } from "./attentionDelivery";
@@ -43,7 +43,7 @@ export interface SnoozingHost {
   catchUp(waking: ReadonlySet<string>): void;
   /** The alert about the thread's result went out. */
   alerted(id: string): void;
-  attention(): Pick<DesktopAttention, "postponed" | "resume" | "route">;
+  attention(): Pick<DesktopAttention, "postponed" | "route">;
   phoneDigest(): Pick<PhoneDigest, "bindResult" | "refresh" | "woke">;
   desktops(): Pick<Desktops, "renewAlert">;
 }
@@ -157,8 +157,7 @@ export class Snoozing {
     const finished = !writing && pending !== null && pending === this.store.lastEventSequence(id) && !this.host.inTurn(id);
     if (pending !== null) this.store.setSetting(attention, null);
     const approval = this.host.hasPendingApproval(id);
-    const settings = this.host.settings();
-    const routine = rulesNow(settings, thread).routine;
+    const routine = routineUpdates(this.host.settings(), thread);
     let attentionAt: number | null | undefined;
     if (!approval) {
       if (finished) attentionAt = routine === "silent" ? null : this.host.resultTime(thread);
@@ -172,11 +171,10 @@ export class Snoozing {
     const resumed = !writing && !approval && !finished && this.host.attention().postponed(thread, timeUp && !this.host.quietTurn(id, "snooze-ended"));
     if (!writing && !resumed && (approval || timeUp || finished)) {
       this.host.desktops().renewAlert(id);
-      // Preserve the immediate timer reminder, but describe the actual result in a later digest.
       // The user's own reminder comes even if quiet hours hold the request.
-      const reminder = timeUp && routine === "immediate" && this.host.quietTurn(id, "approval") && !this.host.quietTurn(id, "snooze-ended");
+      const reminder = timeUp && routine === "alert" && this.host.quietTurn(id, "approval") && !this.host.quietTurn(id, "snooze-ended");
       const reason = approval ? reminder ? "snooze-ended" : "approval" : finished && thread.status === "error" ? "failed"
-        : timeUp && !(finished && routine === "digest") ? "snooze-ended" : "finished";
+        : timeUp ? "snooze-ended" : "finished";
       this.host.attention().route(id, reason);
       if (finished) this.host.alerted(id);
     }
@@ -192,7 +190,6 @@ export class Snoozing {
     this.resumingNews = new Set();
     // A held item may have moved or been removed while snoozed.
     for (const id of waking) this.host.drainQueue(id);
-    this.host.attention().resume(waking);
     this.host.phoneDigest().refresh();
     this.host.catchUp(waking);
   }

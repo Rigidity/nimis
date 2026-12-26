@@ -70,7 +70,7 @@ The [documentation index](docs/README.md) lists every page:
 - [Conversations](docs/conversations.md): importing terminal sessions, switching providers, rolling back, side chats and threads without a project
 - [The assistant](docs/assistant.md): memory, preferences, handoffs, briefings, GitHub updates and wake-up alarms
 - [Voice](docs/voice.md): hands-free conversations, read aloud and Even G2 glasses
-- [Pull requests, issues and watches](docs/github.md): links, starting threads from issues, Commit & PR, re-reviews, conflict resolution, attention modes, sleep mode and snoozing
+- [Pull requests, issues and watches](docs/github.md): links, starting threads from issues, Commit & PR, re-reviews, conflict resolution, alerts and snoozing
 - [Linked computers](docs/linked-devices.md)
 - [Beads tasks](docs/beads.md)
 - [Installing on macOS](docs/install-macos.md): signing, installing, updating and rollback

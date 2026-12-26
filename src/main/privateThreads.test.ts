@@ -9,6 +9,7 @@ import { NO_PROJECT, type CreateThreadInput, type Thread } from "@shared/types";
 import { legacyPrivateAssistant, legacyPrivateChat, makeBackend, makeProject, sh, tempDir, waitFor, withhold } from "../test/helpers";
 import { MIGRATIONS, Store } from "./db";
 import { removeIncognitoLeftovers } from "./incognitoLeftovers";
+import { hours, night } from "../test/githubUpdate";
 import { nimisMcp } from "./mcp";
 import { THREAD_UNAVAILABLE } from "./mcpInspection";
 import { PairedThreads } from "./pairedThreads";
@@ -141,9 +142,9 @@ describe("a withheld private thread", () => {
 
   it("sends nothing to the phone and stays out of other threads' recaps", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
-    const t = await makeProject({ backend: { fetch } });
+    const t = await makeProject({ backend: { fetch, now: () => night } });
     const { backend, project } = t;
-    await backend.updateSettings({ attentionMode: "focus", ntfyTopic: "test" });
+    await backend.updateSettings({ ntfyTopic: "test", phoneQuietHours: hours });
     const ordinary = await backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local", fromUser: true });
     await waitFor(() => t.results(ordinary.id).length === 1, "turn");
     const hidden = await finished(t, { prompt: "secretWord777" });
@@ -151,7 +152,7 @@ describe("a withheld private thread", () => {
     const seen = t.events.length;
     await backend.notifyUser(ordinary.id, { message: "visibleNote" }, true);
     await expect(backend.notifyUser(hidden.id, { message: "secretNote" }, true)).rejects.toThrow();
-    await backend.updateSettings({ attentionMode: "normal" });
+    await backend.updateSettings({ phoneQuietHours: { ...hours, enabled: false } });
     expect(JSON.stringify(fetch.mock.calls)).toContain("visibleNote");
     const shared = JSON.stringify([fetch.mock.calls, t.events.slice(seen).filter(e => !localEvent(e, t.store))]);
     for (const value of [hidden.id, "secretWord777", "secretNote"]) expect(shared).not.toContain(value);
