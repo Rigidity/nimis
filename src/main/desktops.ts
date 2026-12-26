@@ -144,7 +144,9 @@ const followRequest = z.strictObject({
 /** `asked` is the thread's pending requests (approvals, questions and forms) already known to the watch: each new one is needs-input news, as locally. */
 type PairedWatch = { reopened?: true; hold?: { key: string; source: "direct" | "indirect" }; follow?: { key: string; ref: string }; watcher: string; device: string; thread: string; events: string[]; seen?: string; input?: number; stoppedByWatcher?: boolean | number; verbosePr?: string; prKey?: string; asked?: string[] };
 /** A watch of a thread on the owning Mac for PR news, as the watcher's Mac states it (see Desktops.restatePr). */
-const prWatchRequest = z.strictObject({ readiness: z.union([z.literal(true), z.literal("lead")]).optional(), reopened: z.literal(true).optional(), hold: z.strictObject({ key: uuid, source: z.enum(["direct", "indirect"]) }).optional(), followKey: uuid.optional(), watcher: z.string().min(1).max(128), thread: z.string().min(1).max(128), key: z.string().uuid(),
+const prWatchRequest = z.strictObject({
+  quiet: z.array(z.string().max(256)).max(1000).optional(),
+  readiness: z.union([z.literal(true), z.literal("lead")]).optional(), reopened: z.literal(true).optional(), hold: z.strictObject({ key: uuid, source: z.enum(["direct", "indirect"]) }).optional(), followKey: uuid.optional(), watcher: z.string().min(1).max(128), thread: z.string().min(1).max(128), key: z.string().uuid(),
   events: z.array(z.enum(PR_EVENTS)).max(PR_EVENTS.length), verbosePr: z.string().min(1).max(256).optional() });
 type PrWatchRequest = z.infer<typeof prWatchRequest>;
 // The owning desktop alone adds the ref it accepted, even if a live check
@@ -189,6 +191,8 @@ type Journal = {
   readyAcks?: Record<string, number[]>;
   /** Only local item IDs and revisions shadowed by a preferred worker on this peer. */
   superseded?: Record<string, [string, number][]>;
+  /** Only local link IDs. Disconnects must not wake a duplicate implementer. */
+  decidedLinks?: Record<string, string[]>;
   /** Last known dependencies by destination, retained while offline and across restart. */
   schedules?: Record<string, { active: string[]; needed: string[] }>;
   keys?: Keys;
@@ -447,7 +451,7 @@ export class Desktops {
     // @endprompt
     this.endPairedWatches(p, why);
     this.backend.reconcileFollows(p.device, new Set());
-    for (const pr of [this.data.prWatches, this.data.prApplied, this.data.prNews, this.data.prSent, this.data.prAcks, this.data.readyAcks, this.data.superseded]) if (pr) delete pr[p.device];
+    for (const pr of [this.data.prWatches, this.data.prApplied, this.data.prNews, this.data.prSent, this.data.prAcks, this.data.readyAcks, this.data.superseded, this.data.decidedLinks]) if (pr) delete pr[p.device];
     if (this.data.migration?.device === p.device) delete this.data.migration;
     for (const j of this.data.jobs)
       if (j.device === p.device && !j.closed) {
@@ -586,7 +590,7 @@ export class Desktops {
         this.setDirectory(p, unchanged ? current : directory);
         if (!unchanged) { p.readyPrs = readyPrs; p.readyOwners = owners; p.confirmed = confirmed; p.prompted = prompted; }
         p.directoryStamp = stamp;
-        if (!unchanged && p.readyOwners?.length) {
+        if (!unchanged && p.readyOwners) {
           this.readyState(p, this.readyHomes([...this.peers.values()].filter(peer => peer.online)), true);
         }
       }
@@ -1940,12 +1944,24 @@ export class Desktops {
     const saved = this.data.superseded?.[p.device] ?? [];
     const keys = [...homes].flatMap(([key, home]) => home === p && local.latest.has(key) ? [key] : []);
     if (!online || !p.readyPrs) return { readyElsewhere: keys };
+    const decided = keys.map(key => local.latest.get(key)!.id);
+    // Persist the fact that our PR head was already prompted, without
+    // retaining a peer's name, titles or thread IDs.
+    if (p.prompted?.length) for (const t of p.directory?.threads ?? []) for (const l of t.links) {
+      if (!l.pr?.head || !p.prompted.includes(l.id)) continue;
+      const key = prIdentity(l.ref)!;
+      if (local.latest.get(key)?.pr?.head !== l.pr.head) continue;
+      const receipt = "readyReminder:" + key + ":" + l.pr.head;
+      if (!this.store.getValue(receipt)) this.store.setSetting(receipt, true);
+    }
     const superseded: [string, number][] = [];
     for (const key of keys) {
       const mark = local.marks.get(key);
       if (mark && local.owners.some(([ref]) => ref === key)) superseded.push([mark.id, mark.revision]);
     }
-    if (JSON.stringify(saved) !== JSON.stringify(superseded)) {
+    if (JSON.stringify(saved) !== JSON.stringify(superseded) ||
+        JSON.stringify(this.data.decidedLinks?.[p.device] ?? []) !== JSON.stringify(decided)) {
+      (this.data.decidedLinks ??= {})[p.device] = decided;
       (this.data.superseded ??= {})[p.device] = superseded;
       this.save();
     }
@@ -1966,15 +1982,19 @@ export class Desktops {
    * decision. Only controller links send confirmed link IDs. */
   otherReadyWorker(worker: Thread, key: string, head: string) {
     if (this.backend.desktopView.hidden(worker.id)) return false;
+    const local = worker.links.find(l => prIdentity(l.ref) === key);
+    if (!local) return false;
     for (const p of this.peers.values()) {
-      if (!this.agentReady(p) || !p.host?.control || !p.confirmed) continue;
+      if (!p.readyPrs && this.data.decidedLinks?.[p.device]?.includes(local.id)) return true;
+      if (this.data.prWatches?.[p.device]?.some(w => w.thread === worker.id && w.quiet?.includes(local.id))) return true;
+      if (!this.agentReady(p) || !p.confirmed) continue;
       for (const t of p.directory!.threads) {
         const link = t.links.find(l => l.kind === "github-pr" && l.role === "implementing" && prIdentity(l.ref) === key);
         if (!link || link.state !== "open" || link.pr?.head !== head) continue;
         if (p.prompted?.includes(link.id)) return true;
         // An existing CI watch can fire before the next directory poll.
         // Elect the confirmed owner even while checks are pending.
-        if (t.settledAt === null && t.snoozedUntil === null && t.permissionMode !== "plan" && readyRank(t) < readyRank(worker)
+        if (t.settledAt === null && t.snoozedUntil === null && t.permissionMode !== "plan" && (!p.host?.control || readyRank(t) < readyRank(worker))
             && p.confirmed.includes(link.id)) return true;
       }
     }
@@ -2556,6 +2576,7 @@ export class Desktops {
       permissionMode: this.backend.checkFollowLead(watcher, target.thread.id, followPr) });
     const grant = follow && { key: randomUUID(), ref: follow.followPr };
     const check: PrWatchRequest = { ...(hadPr && previous?.reopened && target.p.features.includes(LEAD_FEATURE) && { reopened: true }), followKey: grant?.key, watcher, thread: target.thread.id, key: hadPr && previous!.prKey ? previous!.prKey : randomUUID(), events: pr, ...(verbosePr !== undefined && { verbosePr }) };
+    if (target.p.readyPrs && !grant && events.includes("finished") && events.includes("pr")) check.readiness = "lead";
     let committed = false;
     if (grant) this.registering.add(grant.key);
     const reply = await this.restatePr(target.p, { check, follow, recheck, commit: verbose => {
@@ -2724,9 +2745,18 @@ export class Desktops {
       .map(w => ({ ...(p.features.includes(LEAD_FEATURE) && { reopened: w.reopened, followKey: w.follow?.key, hold: w.hold }), watcher: w.watcher, thread: w.thread, key: w.prKey ??= randomUUID(), events: [...new Set(w.events.filter(isPrEvent))], ...(w.verbosePr && { verbosePr: w.verbosePr }) }));
     if (change) watches = [...watches.filter(w => !(w.watcher === change.check.watcher && w.thread === change.check.thread)), change.check];
     // Strict older hosts must never receive a field they don't know.
-    if (p.readyPrs) for (const w of watches) if (this.backend.canRequestReady(w.watcher)) {
-      const current = this.pairedWatch(w.watcher, w.thread);
-      w.readiness = current && !current.follow && current.events.includes("finished") && current.events.includes("pr") ? "lead" : true;
+    if (p.readyPrs) {
+      // Return only the worker's own visible link IDs. A PR hold on the
+      // coordinator must also prevent the worker's paid fallback.
+      const holds = new Set(this.store.dashboard.holds().map(h => h.target));
+      for (const w of watches) {
+        const current = this.pairedWatch(w.watcher, w.thread);
+        if (!this.backend.canRequestReady(w.watcher)) delete w.readiness;
+        else if (w === change?.check) w.readiness ??= true;
+        else w.readiness = current && !current.follow && current.events.includes("finished") && current.events.includes("pr") ? "lead" : true;
+        if (holds.size) w.quiet = p.directory!.threads.find(t => t.id === w.thread)?.links.flatMap(l =>
+          l.kind === "github-pr" && holds.has("pr:" + prIdentity(l.ref)) ? [l.id] : []);
+      }
     }
     // Once nothing is left, one last restatement ends what p kept.
     const sent = (this.data.prSent ??= {})[p.device] ??= { gen: 0, registered: false };
@@ -2902,7 +2932,7 @@ export class Desktops {
         const same = (item: PrNewsItem) => !!item.decisionOnly === decisionOnly && item.key === w.key && item.event === event && item.news.ref.toLowerCase() === ref;
         let list = (this.data.prNews ??= {})[device] ?? [];
         // Only the latest CI or review status per PR is useful, and the same change once, as in a local batch.
-        if (decisionOnly && list.some(item => same(item) && "head" in item.news && "head" in news && item.news.head === news.head)) continue;
+        if (decisionOnly && list.some(item => same(item) && "head" in item.news && "head" in news && item.news.head === news.head)) return true;
         // Preserve the receipt for an offer that may already have reached
         // the lead before a rerun. Retire it on the next acknowledgement.
         if ("head" in news) list = list.filter(item => {

@@ -340,7 +340,27 @@ it("respects a decision on a view-only peer without exposing it through the agen
   await x.poll();
   expect(x.pairedReady()).toEqual([]);
   expect(x.hasReadyDecision(ref)).toBe(true);
+  x.transport = async () => { throw new Error("offline"); };
+  await x.poll();
   for (const since of a.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
   await a.backend.refreshLinks();
   expect(a.store.getValue("readyReminder:" + ref + ":first")).toBeFalsy();
+});
+
+it("keeps a one-way peer’s earlier reminder through disconnection", async () => {
+  const { a, b, hold } = await unpaired(false);
+  hold.a = false;
+  const { x, y } = await legacyPair(a, b);
+  await y.ui({ op: "sharing", access: "control", trustId: y.state().trustId! });
+  const [left, right] = await Promise.all([worker(a), worker(b)]);
+  a.store.dashboard.close(left.item.id, "withdrawn", Date.now());
+  b.store.dashboard.close(right.item.id, "withdrawn", Date.now());
+  for (const t of [a, b]) for (const since of t.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
+  await b.backend.refreshLinks();
+  await x.poll();
+  x.transport = async () => { throw new Error("offline"); };
+  await x.poll();
+  await a.backend.refreshLinks();
+  expect(a.backend.getEvents(left.id).filter(e => e.event.kind === "user")).toHaveLength(1);
+  expect(b.backend.getEvents(right.id).filter(e => e.event.kind === "user")).toHaveLength(2);
 });

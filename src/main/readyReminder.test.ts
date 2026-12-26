@@ -167,7 +167,8 @@ it("steers the worker once when it has moved on to another PR", async () => {
   const t = await fixture();
   t.pass();
   await t.refresh();
-  await t.backend.addLink(t.worker, "acme/app#98", "implementing");
+  t.github.put("acme/app", { kind: "github-pr", number: 98, title: "Other work", state: "open" });
+  expect(await t.backend.addLink(t.worker, "acme/app#98", "implementing")).toMatchObject({ kind: "github-pr" });
   const runner = t.runners.at(-1)!;
   const sent = vi.spyOn(runner, "send").mockImplementation(() => {});
   t.backend.sendMessage(t.worker, "work on #98");
