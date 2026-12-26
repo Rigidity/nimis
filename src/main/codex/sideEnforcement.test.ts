@@ -146,6 +146,9 @@ it.skipIf(process.platform !== "darwin" || !installedCodex("plan")).each([false,
     if (retained) console.info("Auto after Resume, saved and trusted project access checks:", results[1].exit_code, results[2].exit_code);
     const saved = retained ? expect.toBeOneOf([0, 1]) : expected;
     expect(results).toMatchObject([{ exit_code: 0, output: "hi\n" }, { exit_code: saved }, { exit_code: saved }, { exit_code: expected }]);
+    // Listing a session's MCP servers reloads its config, as a turn does after config.toml changes.
+    const { conn } = t.backend["runners"].get(id) as unknown as { conn: CodexConnection };
+    await conn.request("mcpServerStatus/list", { threadId: t.thread(id)!.sessionId });
     requests.length = 0;
   }
   expect(t.runnerThreads).toHaveLength(paused ? 1 : 2);

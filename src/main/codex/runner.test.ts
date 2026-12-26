@@ -63,6 +63,7 @@ function checkConfig(params: Record<string, unknown>) {
   expect(config).toEqual({
     "features.default_mode_request_user_input": true,
     [name]: { filesystem: { ":root": "read", [auth]: "deny" }, network: { enabled: true } },
+    default_permissions: name.slice("permissions.".length),
   });
   return name.slice("permissions.".length);
 }
