@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronUp, CornerDownRight, GripVertical, ListOrdered, Paperclip, Pause, Pencil, Play, SendHorizontal, TriangleAlert, X, Zap } from "lucide-react";
 import { type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { hasQueueActions, isCompactCommand, SESSION_CHECK_PAUSE, USER_PAUSE, ATTACHMENT_LIMIT_TEXT, type AttachmentInput, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, type QueuedMessage, type QueueSend } from "@shared/types";
+import { hasQueueActions, queueHeld, isCompactCommand, SESSION_CHECK_PAUSE, USER_PAUSE, ATTACHMENT_LIMIT_TEXT, type AttachmentInput, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, type QueuedMessage, type QueueSend } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
@@ -157,22 +157,30 @@ export function QueuePanel({ threadId, load: { queue, missing }, codex, busy, wa
       <div className="flex shrink-0 items-center gap-2 px-2 pt-0.5 pb-1.5 text-xs">
         <span className="flex shrink-0 items-center gap-1.5 font-medium text-foreground">
           {byUser ? <Pause className="size-3.5" /> : <ListOrdered className="size-3.5" />}
-          {byUser ? "Paused" : ""}{byUser && waits ? " · " : ""}{waits || (byUser ? "" : "Paused")}
+          {[byUser && "Paused", waits].filter(Boolean).join(" · ") || "Paused"}
         </span>
         <span className={cn("flex min-w-0 flex-1 items-center gap-1.5", hint.tone === "warning" ? "text-warning" : "text-muted-foreground")}>
           {hint.tone === "warning" && <TriangleAlert className="size-3.5 shrink-0" />}
-          <span className="min-w-0">{hint.text}</span>
+          <span role="status" className="min-w-0">{hint.text}</span>
         </span>
-        {queue.paused ? (
-          // The user's own pause can be switched off while the thread is being set up too.
-          <Button size="xs" variant="outline" className="shrink-0" disabled={!canSend && !byUser} onClick={() => void toggleQueue(threadId, queue)}>
-            <Play /> Resume
-          </Button>
-        ) : (
-          <Button size="xs" variant="outline" className="shrink-0" onClick={() => void toggleQueue(threadId, queue)}>
-            <Pause /> Pause
-          </Button>
-        )}
+        <div className="flex shrink-0 gap-1 max-md:flex-col">
+          {!queueHeld(queue) && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button size="xs" variant="outline" aria-label={queue.lifts ? "Keep queue paused" : "Pause queue"} onClick={() => void toggleQueue(threadId, queue)}>
+                  <Pause /> {queue.lifts ? "Keep paused" : "Pause"}
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{queue.lifts ? "Hold these even once a turn succeeds." : busy && canSend ? "Let this turn finish, then hold these." : "Hold these until you resume."}</TooltipContent>
+            </Tooltip>
+          )}
+          {queue.paused && (
+            // The user's own pause can be switched off while the thread is being set up too.
+            <Button size="xs" variant="outline" aria-label="Resume queue" disabled={!canSend && !byUser} onClick={() => void run(window.nimis.resumeQueue(threadId))}>
+              <Play /> Resume
+            </Button>
+          )}
+        </div>
       </div>
       {/* Scrolls by itself, without passing the scroll on at its ends. The padding keeps the drop line at either end from being clipped. */}
       <ol

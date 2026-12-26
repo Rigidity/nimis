@@ -7,7 +7,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import type { Missing } from "./firstLoad";
 import { QueuePanel } from "./QueuePanel";
 import { queueEdits } from "./queueEdits";
-import { nextHadGone } from "./queueView";
+import { nextHadGone, queueHint } from "./queueView";
 
 let queue: ThreadQueue | null;
 let missing: Missing | null = null;
@@ -39,9 +39,24 @@ it("offers to pause a queue that's sending, and shows the user's own pause even 
   expect(sending).toMatch(/2 queued.*Pause<\/button>/);
   expect(sending).not.toContain("Resume");
   const held = render(2, USER_PAUSE);
-  expect(held).toMatch(/Paused · 2 queued.*These wait until you resume.*Resume<\/button>/);
+  expect(held).toMatch(/Paused · 2 queued.*Queued messages wait until you resume.*Resume<\/button>/);
   expect(held).not.toMatch(/Pause<\/button>|text-warning/);
   expect(render(0, USER_PAUSE)).toMatch(/Paused<.*Messages from agents and Nimis wait until you resume.*Resume<\/button>/);
+});
+
+it("offers to keep a pause that would lift by itself", () => {
+  const items = [{ id: "m", threadId: "t", text: "hi", attachments: [], createdAt: 1, position: 1, editor: null, sending: false }];
+  queue = { threadId: "t", items, paused: "A turn failed.", lifts: true };
+  expect(panel()).toMatch(/Keep paused<\/button>.*Resume<\/button>/);
+  expect(render(1, "The turn was stopped.")).not.toMatch(/Keep paused|Pause<\/button>/);
+});
+
+it("says only what's true of the user's pause during setup and while sending now", () => {
+  render(1, USER_PAUSE);
+  expect(queueHint(queue!, true, true).text).toBe("This turn will finish. Queued messages wait until you resume.");
+  expect(queueHint(queue!, true, false).text).toBe("Queued messages wait until you resume.");
+  queue!.items[0].sending = true;
+  expect(queueHint(queue!, true).text).toMatch(/Stopping the current turn/);
 });
 
 it("tells when the next message went before the pause", () => {

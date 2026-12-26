@@ -1,7 +1,7 @@
 import { completedAssistant } from "@shared/attention";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { checkCommand, generalTasks, isBusy, NO_PROJECT, providerOfModel, turnSource } from "@shared/types";
+import { checkCommand, generalTasks, isBusy, NO_PROJECT, providerOfModel, turnSource, USER_PAUSE } from "@shared/types";
 import { newThreadDefaults } from "@shared/projectDefaults";
 import type { DesktopDirectory, DesktopRequest, DesktopResponse } from "@shared/desktop";
 import type { Backend } from "./backend";
@@ -194,7 +194,8 @@ export class PairedThreads {
     }
     // Holding the queue sends nothing, so it needn't be the turn the user saw. The queue it answers with shows what has gone.
     if (a.kind === "pause") return { queue: b.desktopView.queue(b.pauseForUser(id)) };
-    if (!delivery || a.revision !== stamp) throw new Error(changed);
+    // The user's own pause can be switched off while nothing can be sent yet, as on this computer.
+    if ((!delivery && !(a.kind === "resume" && queue.paused === USER_PAUSE)) || a.revision !== stamp) throw new Error(changed);
     if ("text" in a) checkCommand(a.text, thread.provider, !!thread.sessionId, false);
     switch (a.kind) {
       case "stopTurn":

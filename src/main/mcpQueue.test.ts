@@ -1418,5 +1418,11 @@ it("leaves the user's own pause to them, unless they ask, even with nothing queu
   // A message to the idle thread waits, and says so.
   expect(await t.send("more")).toMatchObject({ status: "Queued", pauseNotice: expect.stringMatching(/user paused/) });
   expect(t.queue()).toMatchObject({ paused: USER_PAUSE, items: [{}, {}] });
+  // Not even past the usage stop, which starts a turn at once.
+  for (const item of t.queue().items) backend.removeQueuedMessage(item.id);
+  const override = await t.tools.call("send_message", { threadId, text: "now", overrideUsageStop: true });
+  expect(override).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/queue is paused/) }] });
+  expect(t.statusOf(threadId)).toBe("idle");
+  expect(t.queue()).toMatchObject({ paused: USER_PAUSE, items: [] });
   backend.shutdown();
 });

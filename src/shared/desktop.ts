@@ -187,9 +187,8 @@ export type DesktopRequest =
       | { kind: "sidebar"; command: SidebarAction }
       | { kind: "create"; text: string; workspace: "worktree" | "local" }
       | { kind: "send" | "queue" | "steer"; text: string; plainNames?: number[] }
-      | { kind: "interrupt" | "stopTurn" | "resume" }
-      /** Answers with the queue as it is then (see NimisApi.pauseQueue). */
-      | { kind: "pause" }
+      /** `pause` answers with the queue as it is then (see NimisApi.pauseQueue). */
+      | { kind: "interrupt" | "stopTurn" | "pause" | "resume" }
     ));
 
 /** What a paired watch of finished, failed or stopped hears differently from a local one (see Desktops.pairedWatchNews). */

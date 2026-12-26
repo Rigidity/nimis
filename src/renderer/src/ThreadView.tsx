@@ -1,4 +1,4 @@
-import { CLEANUP_QUEUED, NO_PROJECT, TURN_BOUNDARY_KINDS } from "@shared/types";
+import { CLEANUP_QUEUED, NO_PROJECT, queueHeld, TURN_BOUNDARY_KINDS } from "@shared/types";
 import { useCodexModels } from "./codexModels";
 import { AlarmClock, AlarmClockOff, ArrowRightLeft, Bot, ChevronDown, CircleCheck, Cpu, Ellipsis, FileDiff, GitBranch, GitFork, GitPullRequestArrow, Globe, HardDrive, MessageCircleQuestion, MessageSquare, Pencil, Sparkles, Trash2, TriangleAlert, Undo2 } from "lucide-react";
 import { memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -416,11 +416,11 @@ export const ThreadView = memo(function ThreadView({
 
   const composerPlaceholder = () => {
     if (removing) return "Deleting this thread…";
-    if (settingUp) return "Queue a follow-up for after the first turn…";
+    if (settingUp && !queueHeld(queue)) return "Queue a follow-up for after the first turn…";
     if (stranded) return "This thread has no worktree to run in. Delete it and start a new thread.";
     if (thread.settledAt !== null) return "Reply to take this thread back from settled…";
     if (thread.snoozedUntil !== null && !busy) return "Reply to bring this thread back from snoozed…";
-    return busy ? `Queue a follow-up (sent once ${queue?.paused ? "the queue resumes" : "this turn ends"})…` : `Reply to ${agentName(thread.provider)}…`;
+    return busy || settingUp ? `Queue a follow-up (sent once ${queueHeld(queue) ? "the queue resumes" : "this turn ends"})…` : `Reply to ${agentName(thread.provider)}…`;
   };
 
   const remove = async () => {

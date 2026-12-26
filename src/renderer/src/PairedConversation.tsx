@@ -22,6 +22,7 @@ import {
   type FileChange,
   turnSource,
   type TurnChanges,
+  queueHeld,
   USER_PAUSE,
 } from "@shared/types";
 import { changeScope } from "./changeRefresh";
@@ -33,6 +34,7 @@ import { errorText, showError } from "./errors";
 import { type DraftStore, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { PairedSettings } from "./PendingSettings";
 import { Timeline } from "./Timeline";
+import { queueHint } from "./queueView";
 import { resumeWaitText } from "./status";
 import { tellIfGone } from "./threadActions";
 import { useWindowFocused } from "./alerts";
@@ -224,14 +226,14 @@ function ChangesList({ id, call, local, turn }: ChangesProps & { turn: TurnChang
 export function PeerQueue({
   queue,
   machine,
-  pause,
+  running,
   resume,
   disabled,
 }: {
   queue: ThreadQueue;
   machine: string;
-  /** Unset where it can't be paused by itself. */
-  pause?: () => void;
+  /** A turn is running. */
+  running: boolean;
   resume?: () => void;
   disabled?: boolean;
 }) {
@@ -258,18 +260,13 @@ export function PeerQueue({
       )}
       {queue.paused && (
         <div className={cn("text-xs", queue.paused === USER_PAUSE ? "text-muted-foreground" : "text-warning")}>
-          {queue.paused}{" "}
+          {queue.paused}{queue.paused === USER_PAUSE && " " + queueHint(queue, running).text}{" "}
           {hasQueueActions(queue) && resume && (
             <Button size="xs" variant="outline" disabled={disabled} onClick={resume}>
               Resume queue
             </Button>
           )}
         </div>
-      )}
-      {!queue.paused && pause && (
-        <Button size="xs" variant="outline" disabled={disabled} onClick={pause}>
-          Pause queue
-        </Button>
       )}
     </>
   );
@@ -427,10 +424,10 @@ export function PairedConversation({
       : "";
   const blocked = disabled || (!create && !current?.delivery);
   const canMessage = !blocked && !unavailable;
-  async function act(kind: "steer" | "stopTurn" | "interrupt" | "resume" | "send" | "queue" | "create") {
+  async function act(kind: "steer" | "stopTurn" | "interrupt" | "send" | "queue" | "create") {
     const stopping = kind === "stopTurn" || kind === "interrupt";
     if (blocked || (!stopping && !canMessage)) return;
-    if (!stopping && kind !== "resume") {
+    if (!stopping) {
       try {
         checkCommand(draft, thread?.provider ?? providerOfModel(start.model), !!thread?.sessionId, false);
       } catch (e) {
@@ -451,12 +448,12 @@ export function PairedConversation({
       const result = await call(
         kind === "create"
           ? { ...op, kind, workspace, text: draft }
-          : stopping || kind === "resume"
+          : stopping
             ? { ...op, kind }
             : { ...op, kind, ...message },
       );
       if (create && !result.created) throw new Error("No thread ID received.");
-      if (!stopping && kind !== "resume") write("");
+      if (!stopping) write("");
       if (result.created) {
         if (mounted.current) open(result.created);
         else toast.success("Started on " + machine);
@@ -469,13 +466,12 @@ export function PairedConversation({
       wait("");
     }
   }
-  /** Pausing twice does no harm, so an unconfirmed one needs no check before trying again. */
-  async function pause() {
-    if (blocked) return;
+  /** Neither does harm twice, so an unconfirmed one needs no check before trying again. */
+  async function switchQueue(kind: "pause" | "resume") {
     wait("yes");
     try {
-      const { queue: after } = await call({ kind: "pause", id, operation: crypto.randomUUID(), revision: current!.revision });
-      if (after) tellIfGone(queue, after);
+      const { queue: after } = await call({ kind, id, operation: crypto.randomUUID(), revision: current!.revision });
+      if (kind === "pause" && after) tellIfGone(queue, after);
     } catch (e) {
       showError(e);
     } finally {
@@ -601,9 +597,10 @@ export function PairedConversation({
             <PeerQueue
               queue={queue}
               machine={machine}
-              disabled={!canMessage || (busy && !current?.canPauseQueue)}
-              pause={control && current?.canPauseQueue && (busy || !!queue.items.length) ? () => void pause() : undefined}
-              resume={control ? () => void act("resume") : undefined}
+              running={!!busy}
+              // The user's own pause can be switched while nothing can be sent yet (during setup, say).
+              disabled={queue.paused === USER_PAUSE ? disabled : !canMessage || (busy && !current?.canPauseQueue)}
+              resume={control ? () => void switchQueue("resume") : undefined}
             />
           )}
           {control && (
@@ -632,6 +629,11 @@ export function PairedConversation({
                 onChange={(e) => write(e.target.value, undefined, e.target.selectionStart)}
               />
               <div className="flex flex-wrap justify-end gap-2">
+                {queue && current?.canPauseQueue && !queueHeld(queue) && (busy || isSettingUp(thread!.status) || !!queue.items.length) && (
+                  <Button size="sm" variant="outline" disabled={disabled} onClick={() => void switchQueue("pause")}>
+                    Pause queue
+                  </Button>
+                )}
                 {busy && current?.canStopTurn && (
                   <Button size="sm" variant="destructive" disabled={blocked} onClick={() => void act("stopTurn")}>
                     Stop

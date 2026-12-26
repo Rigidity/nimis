@@ -65,6 +65,8 @@ export interface PrFollowUpsHost {
   /** Whether the user has the queued message open in the editor. */
   editing(messageId: string): boolean;
   queuePaused(id: string): boolean;
+  /** The user paused the queue themselves, which lets a running turn carry on. */
+  pausedByUser(id: string): boolean;
   /** Whether the thread is switching to a new session. */
   handingOff(id: string): boolean;
   /** Whether the thread waits to be resumed after a restart. */
@@ -224,7 +226,8 @@ export class PrFollowUps {
       return t.id === worker || item.fromUser || item.directEdit || this.host.editing(item.id)
         || !news?.length || news.some(r => r.update?.id !== worker || r.event !== "finished");
     });
-    if (pending || this.host.queuePaused(t.id)) throw new Error("Queue pending or paused on " + t.id);
+    // The user's own pause lets the watcher's turn finish its work. Follow-ups still wait for it (see followBlocked).
+    if (pending || (this.host.queuePaused(t.id) && (t.id === worker || !this.host.pausedByUser(t.id)))) throw new Error("Queue pending or paused on " + t.id);
     if (this.host.handingOff(t.id)) throw new Error("Session switch in progress on " + t.id);
   }
 

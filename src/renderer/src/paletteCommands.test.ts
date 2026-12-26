@@ -167,6 +167,7 @@ describe("the thread on screen's commands", () => {
       expect(ids(input({ search, currentThread: thread("a", { status: "running" }), view: { ...view("a"), queue } }), "This thread")[0], search).toBe("queue");
     }
     expect(queueLabel("idle", { ...queue, paused: USER_PAUSE })).toBe("Resume queue");
+    expect(queueLabel("running", { ...queue, paused: "A turn failed.", lifts: true })).toBe("Pause queue");
 
     const snoozed = ids(input({ currentThread: thread("a", { snoozedUntil: 1 }) }), "This thread");
     expect(snoozed).toContain("unsnooze");

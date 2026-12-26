@@ -73,6 +73,7 @@ import {
   type ThreadQueue,
   hasQueueActions,
   USER_PAUSE,
+  holdsEmptyQueue,
   SESSION_CHECK_PAUSE,
   autoSettles,
   hiddenFromComputers,
@@ -1402,7 +1403,7 @@ export class Backend {
     this.quitBefore = store.getValue<boolean>(QUITTING_KEY) === true;
     store.setSetting(QUITTING_KEY, false);
     // These hold even a queue with nothing in it.
-    const emptyHolds = startupThreads.filter(t => [QUEUE_PAUSED.uncleared, QUEUE_PAUSED.user].includes(pauses?.reasons[t.id] ?? "")).map(t => t.id);
+    const emptyHolds = startupThreads.filter(t => holdsEmptyQueue(pauses?.reasons[t.id])).map(t => t.id);
     for (const id of new Set([...this.startupQueues, ...this.watchDelivery.held.map(r => r.watcher), ...emptyHolds])) {
       const thread = store.getThread(id);
       if (!thread) continue;
@@ -4659,7 +4660,8 @@ export class Backend {
 
   /** Replaces an ordinary pause without clearing a startup safety hold or the user's own pause. */
   private repauseQueue(threadId: string, reason: string): void {
-    if (this.queuePaused.get(threadId) === QUEUE_PAUSED.uncleared || this.pausedByUser(threadId)) return;
+    // What it holds the queue for can still have changed (see getQueue).
+    if (holdsEmptyQueue(this.queuePaused.get(threadId))) return this.emitQueue(threadId);
     this.clearQueuePause(threadId);
     this.pauseQueue(threadId, reason);
   }
@@ -5361,7 +5363,7 @@ export class Backend {
     if (reason === QUEUE_PAUSED.stopped && this.pendingStops.has(threadId) && !this.queueWaiting(threadId))
       return "Messages queued while stopping will wait for Resume.";
     const notice = reason === QUEUE_PAUSED.user
-      ? "The user paused the queue. Everything but their own messages waits until they resume it. Resuming can start paid work, so only do it if they ask."
+      ? "The user paused the queue. Everything but new messages of their own waits until they resume it. Resuming can start paid work, so only do it if they ask."
       : lifts(reason)
       ? "The queue is paused until a turn succeeds or the queue is resumed."
       : "The queue is paused. A successful turn won't resume it. Resuming the queue can start paid work.";
@@ -5408,10 +5410,14 @@ export class Backend {
 
   getQueue(threadId: string): ThreadQueue {
     const forcing = this.forcing.get(threadId)?.id;
+    const reason = this.queuePaused.get(threadId) ?? null;
+    // Resuming would run what waits on half-restored files, which the user's own pause mustn't hide.
+    const halfway = reason === QUEUE_PAUSED.user && this.queueWaiting(threadId) && this.rollbacks.stuck(threadId);
     return {
       threadId,
       items: this.store.listQueue(threadId).map((m) => ({ ...m, editor: this.queueEditing.get(m.id) ?? null, sending: m.id === forcing })),
-      paused: this.rollbacks.pauseReason(threadId, this.queuePaused.get(threadId) ?? null),
+      paused: this.rollbacks.pauseReason(threadId, halfway ? HALF_ROLLED_BACK : reason),
+      ...(reason && lifts(reason) && { lifts: true as const }),
       ...(this.queuePaused.has(threadId) && this.hasWaitingUpdates(threadId) && { heldUpdates: true }),
       holdingForHandoff: this.holdingForHandoff(threadId),
     };
@@ -5880,14 +5886,10 @@ export class Backend {
     }
   }
 
-  /** See NimisApi.pauseQueue. It takes the place of any other pause but the uncleared hold, since those can lift by themselves or be an agent's to resume. */
+  /** See NimisApi.pauseQueue. */
   pauseForUser(threadId: string): ThreadQueue {
     this.mustThread(threadId);
-    if (this.queuePaused.get(threadId) !== QUEUE_PAUSED.uncleared) this.queuePaused.set(threadId, QUEUE_PAUSED.user);
-    this.queuePausedBy.delete(threadId);
-    this.saveQueuePauses();
-    this.emitQueue(threadId);
-    this.answersPaused(threadId);
+    this.pauseQueue(threadId, QUEUE_PAUSED.user);
     return this.getQueue(threadId);
   }
 
@@ -6089,12 +6091,13 @@ export class Backend {
     // Hold even an empty queue while Stop and pause is landing. Messages may arrive
     // before the provider acknowledges the stop, including just before a restart.
     if (reason === QUEUE_PAUSED.stopped) this.markStopping(threadId, fromThread);
-    if (reason !== QUEUE_PAUSED.uncleared && !this.pendingStops.has(threadId) && !this.resumes.get(threadId)?.held.length && !this.queueWaiting(threadId)) return;
+    if (!holdsEmptyQueue(reason) && !this.pendingStops.has(threadId) && !this.resumes.get(threadId)?.held.length && !this.queueWaiting(threadId)) return;
     // Only the original interrupt can grant control. A subsequent Stop or system pause
     // revokes it even though the first reason remains visible.
     const current = this.queuePaused.get(threadId);
-    // A safety warning takes precedence even over older Stop wording ("You stopped the turn.").
-    if (!current || lifts(current) || reason === QUEUE_PAUSED.uncleared) {
+    // A safety warning takes precedence even over older Stop wording ("You stopped the turn."), and the user's own pause
+    // over everything else, since other pauses can lift by themselves or be an agent's to resume.
+    if (!current || lifts(current) || (holdsEmptyQueue(reason) && current !== QUEUE_PAUSED.uncleared)) {
       this.queuePaused.set(threadId, reason);
     }
     if (!current && fromThread && !this.pendingStops.get(threadId)?.manual) this.queuePausedBy.set(threadId, fromThread);
@@ -6136,7 +6139,7 @@ export class Backend {
   /** A batch timer or a message arriving before the stop lands can still fill an empty queue. */
   private clearEmptyPause(id: string): boolean {
     const reason = this.queuePaused.get(id);
-    if (!reason || reason === QUEUE_PAUSED.uncleared || reason === QUEUE_PAUSED.user || this.pendingStops.has(id) || this.queueWaiting(id)) return false;
+    if (!reason || holdsEmptyQueue(reason) || this.pendingStops.has(id) || this.queueWaiting(id)) return false;
     this.clearQueuePause(id);
     return true;
   }
@@ -9602,6 +9605,7 @@ export class Backend {
       superseded: (owner, worker, ref) => this.decisionSuperseded(owner, worker, ref),
       editing: (messageId) => this.queueEditing.has(messageId),
       queuePaused: (id) => this.queuePaused.has(id),
+      pausedByUser: (id) => this.pausedByUser(id),
       handingOff: (id) => this.handoffs.has(id),
       resuming: (id) => this.resumes.has(id),
       hasPendingApproval: (id) => this.hasPendingApproval(id),

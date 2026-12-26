@@ -981,6 +981,8 @@ export interface ThreadQueue {
    * USER_PAUSE if the user switched it on themselves.
    */
   paused: string | null;
+  /** The pause ends by itself once a turn succeeds, so the user can still choose to pause the queue. */
+  lifts?: true;
   /** Pending watch updates can keep a pause alive without visible message rows. */
   heldUpdates?: boolean;
   /** Its thread updates wait for the assistant's background work, to reach a fresh session (see Backend.holdingForHandoff). */
@@ -993,9 +995,15 @@ export const SESSION_CHECK_PAUSE = "Check that the earlier session stopped befor
 /** The user paused the queue without stopping the turn. It holds an empty queue too, until they resume it. Saved, so don't reword it. */
 export const USER_PAUSE = "You paused the queue.";
 
+/** Whether a pause for this reason also holds an empty queue. Only Resume ends it. */
+export const holdsEmptyQueue = (reason: string | null | undefined) => reason === SESSION_CHECK_PAUSE || reason === USER_PAUSE;
+
+/** Whether the user can resume the queue rather than pause it. A pause that lifts by itself can still be made to last. */
+export const queueHeld = (queue: ThreadQueue | null | undefined) => !!queue?.paused && !queue.lifts;
+
 /** Show the same queue controls and issue a revision even when there are no visible messages. */
 export function hasQueueActions(queue: ThreadQueue): boolean {
-  return queue.items.length > 0 || !!queue.heldUpdates || queue.paused === SESSION_CHECK_PAUSE || queue.paused === USER_PAUSE;
+  return queue.items.length > 0 || !!queue.heldUpdates || holdsEmptyQueue(queue.paused);
 }
 
 /**

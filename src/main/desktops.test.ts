@@ -738,8 +738,8 @@ it("defaults to decisions only and enforces off, view, interaction, renewed gran
   const args = [approvals[0].id, true];
   await expect(x.ui({ ...decision, args })).rejects.toThrow(/View only/);
   await expect(call({ kind: "queue", operation: randomUUID(), id, revision, text: "try" })).rejects.toThrow(/View only/);
-  await expect(call({ kind: "interrupt", operation: randomUUID(), id, revision })).rejects.toThrow(/View only/);
-  expect(b.queued(id)).toEqual([]);
+  for (const kind of ["interrupt", "pause", "resume"] as const) await expect(call({ kind, operation: randomUUID(), id, revision })).rejects.toThrow(/View only/);
+  expect(b.backend.getQueue(id)).toMatchObject({ paused: null, items: [] });
   const granted = await share(y, x, "control");
   await expect(read(id)).rejects.toThrow(/access changed/);
   await expect(x.ui({ ...decision, grant: target.grant, args })).rejects.toThrow(/access changed/);
@@ -877,6 +877,19 @@ it("a paired user can pause the queue while the turn runs, whatever has moved on
   done();
   expect(a.queued(id)).toEqual([]);
   expect(a.backend.getEvents(id).flatMap(({ event }) => (event.kind === "user" ? [event.text] : []))).toEqual(["first", "next", "slow", "last"]);
+});
+
+it("a paired user can pause and resume the queue while nothing can be sent yet", async () => {
+  const { x, y, a } = await setup(true);
+  const { id } = await a.backend.createThread({ projectId: a.project.id, prompt: "first", workspace: "worktree" });
+  const { call, read } = await share(x, y, "control");
+  const { delivery, revision } = await read(id);
+  expect(delivery).toBeNull();
+  expect((await call({ kind: "pause", id, revision, operation: randomUUID() })).queue).toMatchObject({ paused: USER_PAUSE });
+  const paused = await read(id);
+  expect(paused.delivery).toBeNull();
+  await call({ kind: "resume", id, revision: paused.revision, operation: randomUUID() });
+  expect(a.backend.getQueue(id).paused).toBeNull();
 });
 
 it("a paired user's stop pauses conflict resolution, and only their next work resumes it", async () => {

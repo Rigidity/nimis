@@ -301,19 +301,15 @@ it("shows pending and paused work even when the host grants view only", () => {
     ],
   };
   const render = (control: boolean) => renderToStaticMarkup(createElement(PeerQueue, {
-    queue, machine: "Studio", resume: control ? () => {} : undefined,
+    queue, machine: "Studio", running: false, resume: control ? () => {} : undefined,
   }));
   expect(render(false)).toMatch(/2 queued.*Studio.*follow up.*Sending.*notes.txt.*Being edited.*User stopped/);
   expect(render(false)).not.toContain("/private");
   expect(render(false)).not.toContain("<button");
   expect(render(true)).toContain("Resume queue");
-  // Only where the owner can pause it by itself.
-  const running = (pause?: () => void) => renderToStaticMarkup(createElement(PeerQueue, { queue: { ...queue, paused: null }, machine: "Studio", pause }));
-  expect(running()).not.toContain("<button");
-  expect(running(() => {})).toContain("Pause queue");
   // The user's own pause isn't a warning.
-  const own = renderToStaticMarkup(createElement(PeerQueue, { queue: { ...queue, items: [], paused: USER_PAUSE }, machine: "Studio", resume: () => {} }));
-  expect(own).toMatch(/You paused the queue.*Resume queue/);
+  const own = renderToStaticMarkup(createElement(PeerQueue, { queue: { ...queue, items: [], paused: USER_PAUSE }, machine: "Studio", running: true, resume: () => {} }));
+  expect(own).toMatch(/You paused the queue. This turn will finish. Queued messages wait until you resume..*Resume queue/);
   expect(own).not.toContain("text-warning");
 });
 

@@ -3,7 +3,7 @@
 
 import { type OpenApps, openedNote, type OpenTarget } from "@shared/openIn";
 import { otherProvider, type ProviderId } from "@shared/providers";
-import { autoSettles, hiddenFromComputers, COMPACT_COMMAND, DEFAULT_SETTLE_MERGED, DEFAULT_SNOOZE_MINUTES, type EffortLevel, type PermissionMode, type Settings, type Thread, type ThreadQueue } from "@shared/types";
+import { autoSettles, hiddenFromComputers, COMPACT_COMMAND, DEFAULT_SETTLE_MERGED, DEFAULT_SNOOZE_MINUTES, type EffortLevel, type PermissionMode, queueHeld, type Settings, type Thread, type ThreadQueue } from "@shared/types";
 import { toast } from "sonner";
 import { showError } from "./errors";
 import { hostPlatform } from "./hostPlatform";
@@ -71,7 +71,7 @@ export function tellIfGone(before: ThreadQueue | null | undefined, after: Thread
 /** Pauses the queue without stopping the turn, or resumes it. `queue`: as the user sees it. */
 export async function toggleQueue(threadId: string, queue: ThreadQueue | null) {
   try {
-    if (queue?.paused) await window.nimis.resumeQueue(threadId);
+    if (queueHeld(queue)) await window.nimis.resumeQueue(threadId);
     else tellIfGone(queue, await window.nimis.pauseQueue(threadId));
   } catch (err) {
     showError(err);

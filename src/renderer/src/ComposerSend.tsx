@@ -1,19 +1,19 @@
-import { ArrowUp, ChevronDown, ListOrdered, Pause, Play, Square } from "lucide-react";
+import { ArrowUp, ChevronDown, OctagonPause, Pause, Play, Square } from "lucide-react";
 import { PromptInputSubmit } from "@/components/ai-elements/prompt-input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useHasAttachments } from "./ComposerAttachments";
-import type { ThreadQueue } from "@shared/types";
+import { queueHeld, type ThreadQueue } from "@shared/types";
 import { interruptThread, toggleQueue } from "./threadActions";
 
-function StopButton({ onClick, label }: { onClick: () => void; label: string }) {
+function StopButton({ onClick, label, held }: { onClick: () => void; label: string; held: boolean }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <PromptInputSubmit status="streaming" type="button" variant="secondary" className="rounded-full bg-foreground text-background hover:bg-foreground/85" aria-label={label} onClick={onClick} />
       </TooltipTrigger>
-      <TooltipContent>{label}. Waiting messages can run next.</TooltipContent>
+      <TooltipContent>{label}. {held ? "Waiting messages stay paused." : "Waiting messages can run next."}</TooltipContent>
     </Tooltip>
   );
 }
@@ -22,13 +22,14 @@ function StopButton({ onClick, label }: { onClick: () => void; label: string }) 
 export function ComposerSend({ turnBoundary, queue, keepStop, threadId, busy, sending, canSend, hasText }: { turnBoundary?: number; queue: ThreadQueue | null; keepStop: boolean; threadId: string; busy: boolean; sending: boolean; canSend: boolean; hasText: boolean }) {
   const hasAttachments = useHasAttachments();
   const hasDraft = hasText || hasAttachments;
+  const held = queueHeld(queue);
   const showSend = !busy || (hasDraft && !sending);
   return (
     <>
       {busy && (
         <div className="flex items-center">
           {(!showSend || keepStop) && (
-            <StopButton label={sending ? "Stop the current turn (files keep copying)" : "Stop"} onClick={() => void interruptThread(threadId, false, turnBoundary)} />
+            <StopButton held={held} label={sending ? "Stop the current turn (files keep copying)" : "Stop"} onClick={() => void interruptThread(threadId, false, turnBoundary)} />
           )}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -45,7 +46,7 @@ export function ComposerSend({ turnBoundary, queue, keepStop, threadId, busy, se
                 </div>
               </DropdownMenuItem>
               <DropdownMenuItem className="items-start" onSelect={() => void interruptThread(threadId, true, turnBoundary)}>
-                <Pause className="mt-0.5" />
+                <OctagonPause className="mt-0.5" />
                 <div>
                   <div className="font-medium">Stop and pause</div>
                   <div className="text-xs text-muted-foreground">End this turn and hold waiting messages until Resume.</div>
@@ -53,11 +54,11 @@ export function ComposerSend({ turnBoundary, queue, keepStop, threadId, busy, se
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem className="items-start" onSelect={() => void toggleQueue(threadId, queue)}>
-                {queue?.paused ? <Play className="mt-0.5" /> : <ListOrdered className="mt-0.5" />}
+                {held ? <Play className="mt-0.5" /> : <Pause className="mt-0.5" />}
                 <div>
-                  <div className="font-medium">{queue?.paused ? "Resume queue" : "Pause queue"}</div>
+                  <div className="font-medium">{held ? "Resume queue" : "Pause queue"}</div>
                   <div className="text-xs text-muted-foreground">
-                    {queue?.paused ? "Send waiting messages once this turn ends." : "Let this turn finish, then hold waiting messages until Resume."}
+                    {held ? "Send waiting messages once this turn ends." : "Let this turn finish, then hold waiting messages until Resume."}
                   </div>
                 </div>
               </DropdownMenuItem>

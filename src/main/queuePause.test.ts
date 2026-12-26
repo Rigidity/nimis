@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { isSettingUp, USER_PAUSE, type BackendEvent } from "@shared/types";
+import { isSettingUp, SESSION_CHECK_PAUSE, USER_PAUSE, type BackendEvent } from "@shared/types";
 import { type BackendTestOptions, crash, makeBackend, makeProject, waitFor } from "../test/helpers";
-import { setup } from "../test/rollbackSetup";
+import { setup, write } from "../test/rollbackSetup";
 import type { Backend } from "./backend";
 
 type Side = Pick<Awaited<ReturnType<typeof makeBackend>>, "backend" | "statusOf" | "queued" | "results">;
@@ -240,6 +240,48 @@ describe("the user's own queue pause", () => {
     t.backend.sendUserMessage(id, "two", undefined, true);
     await waitFor(() => t.results(id).length === 2 && t.statusOf(id) === "idle", "the follow-up");
     expect(t.queued(id)).toEqual(["one"]);
+  });
+
+  it("offers to outlast a pause that lifts by itself, and leaves the earlier-session hold on", async () => {
+    const t = await busyThread("slow apierror");
+    t.backend.sendUserMessage(t.id, "held");
+    await waitFor(() => t.statusOf(t.id) === "error", "the failure");
+    expect(t.backend.getQueue(t.id).lifts).toBe(true);
+    expect(t.backend.pauseForUser(t.id)).not.toHaveProperty("lifts");
+    t.backend["pauseQueue"](t.id, SESSION_CHECK_PAUSE);
+    expect(t.backend.pauseForUser(t.id).paused).toBe(SESSION_CHECK_PAUSE);
+    expect(() => t.backend.sendUserMessage(t.id, "hello")).toThrow(SESSION_CHECK_PAUSE);
+  });
+
+  it("doesn't hide that a rollback stopped partway while messages wait, and is back once that's undone", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    await t.turn(id, write("a.txt", "two\n"));
+    t.backend.pauseForUser(id);
+    vi.spyOn(t.store, "rollBack").mockImplementationOnce(() => {
+      write("a.txt", "half")(t.cwd(id));
+      throw new Error("The disk is full.");
+    });
+    await expect(t.rollBack(id, t.points(id)[0].seq)).rejects.toThrow(/stopped partway/);
+    t.backend.sendUserMessage(id, "waits");
+    expect(t.backend.getQueue(id)).toMatchObject({ paused: expect.stringMatching(/stopped partway. Undo it first/), items: [{ text: "waits" }] });
+    t.backend.pauseForUser(id);
+    expect(t.backend.getQueue(id).paused).toMatch(/Undo it first/);
+    await t.undo(id);
+    expect(t.events.findLast((e) => e.type === "queue-updated")).toMatchObject({ queue: { paused: USER_PAUSE, items: [{ text: "waits" }] } });
+  });
+
+  it("holds what waits as a snooze runs out", async () => {
+    const t = await busyThread();
+    t.backend.pauseForUser(t.id);
+    await t.idle();
+    t.backend.sendMessage(t.id, "from another thread", t.id);
+    t.backend.snoozeThread(t.id, 60);
+    t.backend["store"].updateThread(t.id, { snoozedUntil: Date.now() - 1 });
+    t.backend["snoozing"].wakeDue();
+    expect(t.thread(t.id)?.snoozedUntil).toBeNull();
+    await settle();
+    expect(t.backend.getQueue(t.id)).toMatchObject({ paused: USER_PAUSE, items: [{ text: "from another thread" }] });
   });
 
   it("doesn't count as a halt for a thread leading work on a linked desktop", async () => {
