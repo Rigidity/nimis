@@ -33,8 +33,9 @@ function LinkedCard({ peer, question, drafts, refresh }: { peer: DesktopState; d
   const submit = async (response: { choice: string | null; note: string } | { askBack: string }) => {
     try {
       const { answerDelivery } = await window.nimis.desktop({ op: "answerLinked", device: peer.device!, trustId: peer.trustId!, answer: { receipt, response } });
-      if (answerDelivery === "saved") toast.warning(`Answer saved on ${desktopName(peer)}. Resume the thread there to send it.`, { duration: Infinity, closeButton: true });
-      if (answerDelivery === "unsent") toast.warning(`Answer saved on ${desktopName(peer)} but the thread couldn’t receive it. Open the dashboard there to resend it.`, { duration: Infinity, closeButton: true });
+      const saved = "askBack" in response ? "Question saved" : "Answer saved";
+      if (answerDelivery === "saved") toast.warning(`${saved} on ${desktopName(peer)}. Resume the thread there to send it.`, { duration: Infinity, closeButton: true });
+      if (answerDelivery === "unsent") toast.warning(`${saved} on ${desktopName(peer)} but the thread couldn’t receive it. Open the dashboard there to resend it.`, { duration: Infinity, closeButton: true });
       setSent(receipt);
       return true;
     } finally {

@@ -6,6 +6,7 @@ import { waitFor } from "../test/helpers";
 import { call, freePort, pair } from "../test/pairedClient";
 import { setup } from "../test/pairedDesktops";
 import { createHandlers } from "./api";
+import { questionSource } from "./linkedQuestions";
 import { PairedThreads } from "./pairedThreads";
 import { RemoteAccess, type CallTable } from "./remote";
 
@@ -295,4 +296,14 @@ it("keeps unrelated directory state when only the refresh after an answer fails"
   await x.poll();
   expect(questions()).toEqual([]);
   expect(answers()).toHaveLength(1);
+});
+
+it.each(["project", "thread"])("keeps the origin when reopening and forgets it on %s removal", async which => {
+  const { b, thread, item } = await work();
+  await b.backend.settleThread(thread.id);
+  expect(b.backend.dashboard.reopen(item.id)).toMatchObject({ linkedOrigin: true, state: "open" });
+  expect(b.store.getValue(questionSource(thread.id))).toBeTruthy();
+  if (which === "project") await b.backend.removeProject(b.project.id);
+  else await b.backend.deleteThread(thread.id, false);
+  expect(b.store.getValue(questionSource(thread.id))).toBeNull();
 });

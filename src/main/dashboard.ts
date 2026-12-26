@@ -98,11 +98,7 @@ export class Dashboard {
   snapshot(): DashboardSnapshot {
     const { dashboard } = this.store;
     this.tidy();
-    const items = dashboard.open().map(this.shown);
-    for (const item of items) {
-      if (isQuestion(item) && item.threadId && this.store.getValue(questionSource(item.threadId))) item.linkedOrigin = true;
-    }
-    return { items, closed: dashboard.closed().map(this.shown), holds: dashboard.holds() };
+    return { items: dashboard.open().map(this.shown), closed: dashboard.closed().map(this.shown), holds: dashboard.holds() };
   }
 
   /** Folds away choices nobody reviewed in time, and forgets old closed items. */
@@ -114,6 +110,7 @@ export class Dashboard {
 
   /** An answer in a queue that's paused waits for the user to resume it. */
   private shown = (item: DashboardItem): DashboardItem => {
+    if (isQuestion(item) && item.threadId && this.store.getValue(questionSource(item.threadId))) item.linkedOrigin = true;
     const { answer } = item;
     return answer?.delivery === "queued" && answer.messageId && this.host.queued(answer.messageId)?.paused
       ? { ...item, answer: { ...answer, delivery: "saved" } } : item;
@@ -158,7 +155,7 @@ export class Dashboard {
   reopen(id: string): DashboardItem {
     const item = this.store.dashboard.get(id);
     if (!item) throw new Error("That item is no longer on the dashboard.");
-    if (item.state !== "closed") return item;
+    if (item.state !== "closed") return this.shown(item);
     if (!["chat", "settled", "dismissed", "unreviewed"].includes(item.closed!.reason)) throw new Error("Change its answer instead.");
     const chat = item.closed!.reason === "chat";
     // What another thread took for an answer mustn't reach the one that asked.
@@ -171,7 +168,7 @@ export class Dashboard {
     // Its thread went ahead on an answer the user says they didn't give.
     if (chat && item.answer?.delivery === "sent" && isQuestion(open) && open.threadId) this.host.note(open.threadId, notAnsweredNote(open), true);
     this.changed();
-    return open;
+    return this.shown(open);
   }
 
   /** Throws if the thread can't ask that way. */

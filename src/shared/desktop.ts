@@ -19,7 +19,7 @@ export interface DesktopJob {
   pending?: string;
   error?: string;
 }
-/** A live question from the owning computer. Both identifiers are scoped to this grant. */
+/** A live question from the owning computer. The draft ID lasts for the pairing, the receipt for the current grant and wording. */
 export type LinkedQuestion = Pick<import("./dashboard").QuestionItem,
   "id" | "revision" | "body" | "threadTitle" | "projectName" | "createdAt" | "stage" | "outdated" | "pr"> & { receipt: string; unanswered?: boolean };
 
