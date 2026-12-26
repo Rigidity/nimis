@@ -306,6 +306,21 @@ it("doesn't steer a budgeted worker on unrelated work after cancellation", async
   expect(t.reminders()).toHaveLength(0);
 });
 
+it("never spends a standalone turn on a budgeted worker acting as coordinator", async () => {
+  const t = await fixture();
+  const lead = await t.start("coordinator", "local");
+  await t.backend.addLink(lead, t.ref, "implementing");
+  t.backend.watchThread(lead, t.worker, ["finished"]);
+  t.store.setSetting("readyBudget:" + lead + ":" + t.ref, true);
+  expect(t.backend.canTakeReadyNow(lead, t.ref)).toBe(false);
+  t.pass();
+  await t.refresh();
+  await t.refresh();
+  expect(t.reminders()).toHaveLength(1);
+  expect(t.store.getValue("readyReminder:" + t.ref + ":first")).toBe(t.worker);
+  expect(t.backend.getEvents(lead).filter(e => e.event.kind === "user" && e.event.text.includes("No readiness decision"))).toEqual([]);
+});
+
 it("a settled worker no longer blocks a coordinator that took on the PR", async () => {
   const t = await fixture();
   const former = await t.start("earlier work", "local");

@@ -3936,7 +3936,7 @@ it("forgets an offline Mac's thread titles when it comes back no longer sharing 
   expect(JSON.stringify(a.store.getValue<{ knownThreads?: unknown }>("pairedDesktops.v1")?.knownThreads ?? {})).not.toContain(worker.id);
 });
 
-it.each(["pr-ci", "revoke", "role change", "relink", "followPr", "other decision", "coordinator hold", "coordinator dismissal", "coordinator", "ci hold", "ci dismissal", "dismissed", "held", "disconnect", "queued"])("routes paired reminders through %s and only acknowledges actual delivery", async mode => {
+it.each(["pr-ci", "revoke", "role change", "relink", "followPr", "other decision", "coordinator hold", "coordinator dismissal", "coordinator budget", "coordinator", "ci hold", "ci dismissal", "dismissed", "held", "disconnect", "queued"])("routes paired reminders through %s and only acknowledges actual delivery", async mode => {
   const { a, b, x, y, sessions } = await setup();
   const { call, lead } = await pairedLead(a, sessions);
   const runner = a.backend["runners"].get(lead.id)!;
@@ -3949,7 +3949,7 @@ it.each(["pr-ci", "revoke", "role change", "relink", "followPr", "other decision
   await b.backend.addLink(id, ref, "implementing");
   await b.backend.refreshLinks(id);
   await x.poll();
-  const blocked = ["other decision", "coordinator hold", "coordinator dismissal"].includes(mode);
+  const blocked = ["other decision", "coordinator hold", "coordinator dismissal", "coordinator budget"].includes(mode);
   const reassigned = mode === "role change" || mode === "relink";
   const follow = mode === "followPr" || mode === "coordinator" || blocked || reassigned;
   const options = mode === "coordinator" || reassigned ? { events: ["pr", "finished"] } : !follow ? { events: ["pr-ci"] }
@@ -4012,6 +4012,7 @@ it.each(["pr-ci", "revoke", "role change", "relink", "followPr", "other decision
     if (mode === "other decision") decision.mockReturnValue(true);
     if (mode === "coordinator hold") a.store["db"].prepare("INSERT INTO dashboard_holds (target, at) VALUES (?, 1)").run("pr:" + ref);
     if (mode === "coordinator dismissal") await dismissOnLead();
+    if (mode === "coordinator budget") a.store.setSetting("readyBudget:" + lead.id + ":" + ref, true);
     for (const since of b.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
     for (let n = 0; n < 3; n++) {
       await b.backend.refreshLinks(id);

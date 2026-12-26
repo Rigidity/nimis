@@ -9571,7 +9571,8 @@ export class Backend {
   /** A decision-only report must not sit in a queue past a change to the PR. */
   canTakeReadyNow(id: string, ref: string) {
     const t = this.eligibleWatcher(id);
-    return !!t && this.canRequestReady(id) && this.readyAvailable(t) && t.status === "idle" && !this.memoryHolds(ref, [id])
+    return !!t && !this.store.getValue("readyBudget:" + id + ":" + prIdentity(ref))
+      && this.canRequestReady(id) && this.readyAvailable(t) && t.status === "idle" && !this.memoryHolds(ref, [id])
       && !this.checkingSessions.has(id) && !this.awaitingPrReport(id) && !this.holdingForHandoff(id);
   }
 
@@ -9590,8 +9591,10 @@ export class Backend {
     // Prefer a running coordinator, then an already running worker. When both
     // are idle a single notice to the lead avoids a worker turn plus a report.
     const budget = this.store.getValue("readyBudget:" + threadId + ":" + key);
-    const lead = leads.find(t => this.canSteerTurn(t) && available(t))
-      ?? (budget || !this.canSteerTurn(worker) || worker.permissionMode === "plan" ? leads.find(available) : undefined);
+    // A coordinator might also be a worker whose budget for this PR ended.
+    const eligible = leads.filter(t => !this.store.getValue("readyBudget:" + t.id + ":" + key));
+    const lead = eligible.find(t => this.canSteerTurn(t) && available(t))
+      ?? (budget || !this.canSteerTurn(worker) || worker.permissionMode === "plan" ? eligible.find(available) : undefined);
     const recipient = lead ?? worker;
     const steer = this.canSteerTurn(recipient);
     if (!lead) {
