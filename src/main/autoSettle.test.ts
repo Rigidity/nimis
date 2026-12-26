@@ -154,11 +154,12 @@ describe("auto-settle", () => {
     const id = await t.start("openpr");
     await t.backend.refreshLinks();
     await t.backend.shutdown();
-    t.store.appendEvent(id, { kind: "user", text: "New comment", uuid: "gone", fromUpdates: true } as never);
+    t.store.appendEvent(id, { kind: "user", text: "New issue", uuid: "gone", fromUpdates: true, watchUpdates: [{ github: "GitHub acme/app: new issue #5", warning: true }] } as never);
     t.store.updateThread(id, { status: "running" });
     t.github.setState("acme/app", t.pr(id).number, "merged");
     const next = await makeBackend(t.dir, { github: t.github });
     await next.backend.resumeInterrupted();
+    expect(next.store.lastTurnGone(id)).toBe(true);
     next.store.appendEvent(id, { kind: "error", text: "Only a notice." });
     await next.backend.refreshLinks();
     expect(next.thread(id)!.links.map((l) => l.state)).toEqual(["merged"]);
