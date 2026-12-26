@@ -1159,6 +1159,19 @@ it.each(["before", "after", "between"])("keeps Claude's failure hold when a stee
   backend.shutdown();
 });
 
+it("a refused Stop and pause keeps the queue held without reporting a stopped turn", async () => {
+  const t = await fixture();
+  const { backend, threadId } = t;
+  await t.send("waiting");
+  vi.spyOn(t.runners.get(threadId)!, "interrupt").mockRejectedValueOnce(new Error("refused"));
+  await expect(backend.interruptThread(threadId, { pauseQueue: true })).rejects.toThrow("refused");
+  expect(t.queue().paused).toMatch(/stop request failed/);
+  expect(t.statusOf(threadId)).toBe("running");
+  feedSdk(backend, threadId, { type: "result", subtype: "success", is_error: false });
+  expect(t.queue()).toMatchObject({ paused: expect.any(String), items: [{}] });
+  backend.shutdown();
+});
+
 it("a rejected Stop cannot turn a real failure into permission to run queued work", async () => {
   const t = await fixture();
   const { backend, threadId } = t;

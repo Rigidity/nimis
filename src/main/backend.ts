@@ -1162,7 +1162,7 @@ export class Backend {
    * The queued message each thread is sending now: its running turn was interrupted for it, and it's
    * sent once that turn's result arrives, so it comes after the stopped turn in the timeline.
    */
-  private forcing = new Map<string, string>();
+  private forcing = new Map<string, { id: string }>();
   /** First message carrying continuity, awaiting acknowledgement. */
   private continuityMessage = new Map<string, string>();
   private rotation?: { id: string; controller: AbortController };
@@ -5676,7 +5676,7 @@ export class Backend {
       items: this.store.queueMetadata(threadId, limit, offset).map((item) => ({
         ...item,
         editing: this.queueEditing.has(item.id),
-        sending: this.forcing.get(threadId) === item.id,
+        sending: this.forcing.get(threadId)?.id === item.id,
       })),
     };
   }
@@ -5700,7 +5700,7 @@ export class Backend {
   // Queue
 
   getQueue(threadId: string): ThreadQueue {
-    const forcing = this.forcing.get(threadId);
+    const forcing = this.forcing.get(threadId)?.id;
     return {
       threadId,
       items: this.store.listQueue(threadId).map((m) => ({ ...m, editor: this.queueEditing.get(m.id) ?? null, sending: m.id === forcing })),
@@ -6068,7 +6068,7 @@ export class Backend {
     const item = this.mustQueued(id);
     const holder = this.queueEditing.get(id);
     if (patch.editing === true) {
-      if (this.forcing.get(item.threadId) === id) throw new Error("This message is being sent now.");
+      if (this.forcing.get(item.threadId)?.id === id) throw new Error("This message is being sent now.");
       this.queueEditing.set(id, patch.editor);
     } else if (holder !== undefined && holder !== patch.editor) {
       if (patch.text !== undefined || patch.attachments !== undefined) throw new Error("This message is being edited in another window.");
@@ -6135,7 +6135,7 @@ export class Backend {
 
   /** After removal, forget the editor and any pause on a now empty queue. */
   private forgetQueuedItem(item: StoredQueuedMessage): void {
-    if (this.forcing.get(item.threadId) === item.id) {
+    if (this.forcing.get(item.threadId)?.id === item.id) {
       // Its turn was stopped for it, which was then withdrawn: the rest waits, as after a Stop.
       this.forcing.delete(item.threadId);
       this.pauseQueue(item.threadId, QUEUE_PAUSED.stopped);
@@ -6202,7 +6202,7 @@ export class Backend {
     this.checkUsageStop(thread.provider);
     this.checkCanSend(thread);
     const forcing = this.forcing.get(threadId);
-    if (forcing === id) return;
+    if (forcing?.id === id) return;
     if (forcing) throw new Error("Another message is already being sent now.");
     // Leave the original queue entry (and its attachments and owner) intact until Codex can take it.
     if (thread.provider === "codex" && how === "steer" && isBusy(thread.status)
@@ -6225,7 +6225,9 @@ export class Backend {
       this.sendQueued(item, how === "steer");
       return;
     }
-    this.forcing.set(threadId, id);
+    // A later turn can retry the very same row before this interrupt returns.
+    const attempt = { id };
+    this.forcing.set(threadId, attempt);
     // Nothing to stop yet, so giving up on the report turn sends this message, as a result would.
     if (this.onlyAwaitingOwnTurn(threadId)) {
       this.giveUpOwnTurn(threadId);
@@ -6237,7 +6239,7 @@ export class Backend {
     try {
       await runner.interrupt({ keepUnread: true });
     } catch (err) {
-      if (this.forcing.get(threadId) === id) {
+      if (this.forcing.get(threadId) === attempt) {
         this.forcing.delete(threadId);
         if (inTurn && !this.pendingStops.has(threadId)) this.interrupted.delete(threadId);
         this.emitQueue(threadId);
@@ -6246,7 +6248,7 @@ export class Backend {
     }
     // Busy with no turn: only a background sub-agent's approval was open, so no result is coming to
     // send the message, unless a turn has begun meanwhile. A Stop meanwhile leaves it queued.
-    if (inTurn || this.quitting || this.forcing.get(threadId) !== id || this.inTurn(threadId)) return;
+    if (inTurn || this.quitting || this.forcing.get(threadId) !== attempt || this.inTurn(threadId)) return;
     this.afterResult(threadId, false);
   }
 
@@ -7203,7 +7205,7 @@ export class Backend {
     const forcing = this.forcing.get(threadId);
     if (forcing) {
       this.forcing.delete(threadId);
-      const item = this.store.getQueued(forcing);
+      const item = this.store.getQueued(forcing.id);
       if (item) this.sendNext(item);
       return;
     }
@@ -7594,6 +7596,7 @@ export class Backend {
     this.conflicts.holdTurns(threadId);
     if (this.hasActiveTasks(threadId)) this.recordBackgroundTasks();
     // A Send now already in progress still goes first unless the queue was explicitly paused.
+    const priorPause = this.queuePaused.get(threadId);
     if (pauseQueue) {
       if (this.forcing.delete(threadId)) this.emitQueue(threadId);
       this.pauseQueue(threadId, QUEUE_PAUSED.stopped, fromThread);
@@ -7626,6 +7629,9 @@ export class Backend {
     } catch (err) {
       if (this.pendingStops.get(threadId) === stop) {
         if (!this.forcing.has(threadId)) this.interrupted.delete(threadId);
+        if ((!priorPause || lifts(priorPause)) && this.queuePaused.get(threadId) === QUEUE_PAUSED.stopped) {
+          this.queuePaused.set(threadId, "The stop request failed. Check whether the turn is still running.");
+        }
         this.endPendingStop(threadId);
       }
       throw err;
@@ -9718,6 +9724,8 @@ export class Backend {
       emit: (event) => this.emit(event),
       unreachable: (id) => this.unreachableFor(id),
       waiting: (threadId) => {
+        // A fresh answer can start a turn, but must not take paused answers along.
+        if (this.queuePaused.has(threadId)) return;
         const item = this.store.listQueue(threadId).find((m) => m.origin?.dashboard && !this.queueTouched(m));
         return item && { id: item.id, answers: item.origin!.dashboard! };
       },
@@ -9763,7 +9771,7 @@ export class Backend {
 
   /** Whether the user changed the message or has it open in an editor, or it's being sent now. */
   private queueTouched(item: StoredQueuedMessage): boolean {
-    return !!item.directEdit || this.queueEditing.has(item.id) || this.forcing.get(item.threadId) === item.id;
+    return !!item.directEdit || this.queueEditing.has(item.id) || this.forcing.get(item.threadId)?.id === item.id;
   }
 
   /** The thread's turn was stopped, or its session ended: answers sent into it, among the messages it closed, may not have been read. */
@@ -9775,13 +9783,17 @@ export class Backend {
   /** See DashboardHost.send. Everything goes through the queue, so that one message at most carries an answer. */
   private sendAnswers(threadId: string, id: string, text: string, dashboard: DashboardReply[]): void {
     const { settledAt, snoozedUntil } = this.mustThread(threadId);
+    const waiting = this.store.getQueued(id);
+    if (waiting) {
+      this.store.updateQueuedMessage(id, text, [], false, { ...waiting.origin, dashboard });
+      // Replacing one answer can rewrite the others in a paused batch.
+      if (this.queuePaused.has(threadId)) return this.emitQueue(threadId);
+    }
     this.resumeAtOnce(threadId);
     this.settling.answered(threadId);
     if (settledAt !== null) this.unsettleThread(threadId);
     if (snoozedUntil !== null) this.unsnoozeThread(threadId);
-    const waiting = this.store.getQueued(id);
-    if (waiting) this.store.updateQueuedMessage(id, text, [], false, { ...waiting.origin, dashboard });
-    else this.queueFirst({ id, threadId, text, attachments: [], createdAt: Date.now(), origin: { dashboard } });
+    if (!waiting) this.queueFirst({ id, threadId, text, attachments: [], createdAt: Date.now(), origin: { dashboard } });
     this.emitQueue(threadId);
     const thread = this.mustThread(threadId);
     if (this.rollbacks.stuck(threadId)) return this.pauseQueue(threadId, HALF_ROLLED_BACK);
@@ -9829,7 +9841,7 @@ export class Backend {
       editing: (messageId) => this.queueEditing.has(messageId),
       queuePaused: (id) => this.queuePaused.has(id),
       clearEmptyPause: (id) => { if (this.clearEmptyPause(id)) this.emitQueue(id); },
-      sending: (id) => this.forcing.get(id),
+      sending: (id) => this.forcing.get(id)?.id,
       resuming: (id) => this.resumes.has(id),
       emitQueue: (id) => this.emitQueue(id),
       forgetQueuedItem: (item) => this.forgetQueuedItem(item),

@@ -129,6 +129,26 @@ Only the lines after "> " and the choices they picked are the user's. Where thei
     expect([t.told(snoozed.id).length, t.told(settled.id).length]).toEqual([1, 1]);
   });
 
+  it.each([true, false])("keeps earlier answers paused when a fresh answer arrives (replacement %s)", async replace => {
+    const t = await setup();
+    const { thread, release } = await busy(t, false);
+    const a = t.add(thread);
+    const b = t.add(thread, { ...waiting, question: "Another question?" });
+    t.answer(a.id);
+    const previous = replace ? t.answer(b.id).item.answer!.id : undefined;
+    await t.backend.interruptThread(thread.id, { pauseQueue: true });
+    release();
+    await waitFor(() => t.statusOf(thread.id) === "idle", "stopped");
+    t.answer(b.id, "Keep it", "", previous);
+    await waitFor(() => t.statusOf(thread.id) === "idle", "fresh answer");
+    const told = () => t.told(thread.id).flatMap(m => m.dashboardAnswers!.map(reply => reply.itemId));
+    expect(told()).toEqual([b.id]);
+    expect(t.backend.getQueue(thread.id)).toMatchObject({ paused: expect.any(String), items: [{ origin: { dashboard: [{ itemId: a.id }] } }] });
+    t.backend.resumeQueue(thread.id);
+    await t.settled(thread.id);
+    expect(told()).toEqual([b.id, a.id]);
+  });
+
   it("starts a turn in an idle thread whose queue is paused, leaving the rest paused", async () => {
     const t = await setup();
     const { thread, release } = await busy(t, false);

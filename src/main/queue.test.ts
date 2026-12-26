@@ -886,6 +886,30 @@ describe("message queue", () => {
     expect(second.results(first.id)).toHaveLength(3);
   });
 
+  it("a late Send now rejection cannot cancel a retry of the same row on another turn", async () => {
+    const t = await busyThread();
+    t.backend.sendMessage(t.id, "urgent");
+    const [item] = t.items();
+    let reject!: (err: Error) => void;
+    vi.spyOn(t.runners[0], "interrupt").mockImplementationOnce(() => new Promise<void>((_, no) => { reject = no; }));
+    const first = t.backend.sendQueuedMessage(item.id, "now");
+    await t.backend.interruptThread(t.id, { pauseQueue: true });
+    await t.idle();
+    t.backend.sendMessage(t.id, "slow again");
+    await waitFor(() => t.statusOf(t.id) === "running", "fresh turn");
+    vi.mocked(t.runners[0].interrupt).mockResolvedValueOnce();
+    const retry = t.backend.sendQueuedMessage(item.id, "now");
+    reject(new Error("Old request refused"));
+    await expect(first).rejects.toThrow("Old request refused");
+    await retry;
+    expect(t.items()[0].sending).toBe(true);
+    feedSdk(t.backend, t.id, { type: "result", subtype: "success", is_error: false });
+    await waitFor(() => t.userTexts().includes("urgent"), "retried message");
+    expect(t.userTexts()).toEqual(["slow one", "slow again", "urgent"]);
+    expect(t.items()).toEqual([]);
+    t.backend.shutdown();
+  });
+
   it("Stop and pause while a message is being sent now keeps it queued and sends nothing", async () => {
     const t = await busyThread();
     t.backend.sendMessage(t.id, "urgent");
