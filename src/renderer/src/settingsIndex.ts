@@ -211,7 +211,7 @@ function score(query: string, label: string, words = ""): number {
   }
   // All of its name comes first, and "text to speech" isn't "speech to text".
   if (sum && typed.join(" ") === telling(inLabel).join(" ")) return sum + 10;
-  return all.length > 1 && ` ${others.join(" ")} `.includes(` ${all.join(" ")} `) ? sum + 1 : sum;
+  return all.length > 1 && [inLabel, others].some((words) => ` ${words.join(" ")} `.includes(` ${all.join(" ")} `)) ? sum + 1 : sum;
 }
 
 /** Whether `text` has every word typed, or the start of it. */

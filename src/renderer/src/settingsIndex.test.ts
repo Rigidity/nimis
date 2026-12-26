@@ -68,6 +68,7 @@ describe("findSettings", () => {
     ["pairing", "Remote access"],
     ["connect computer", "Linked computers"],
     ["update app", "Run from a branch"],
+    ["from a branch", "Run from a branch"],
     ["glasses", "Even G2 glasses"],
   ])("finds “%s” first", (query, label) => {
     expect(labels(query)[0]).toBe(label);
