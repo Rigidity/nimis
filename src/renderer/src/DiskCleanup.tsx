@@ -1,4 +1,4 @@
-import { FolderX, GitBranch, HardDrive, Lock, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
+import { FolderX, GitBranch, Lock, Trash2, TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { DiskWorktree, Project, WorktreeSize } from "@shared/types";
@@ -14,9 +14,9 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { DiskPart } from "./DiskPart";
 import { errorText, showError } from "./errors";
 import { useReturnFocus } from "./returnFocus";
 import { fileSize } from "./attachmentFiles";
@@ -33,20 +33,23 @@ type Sizes = Record<string, WorktreeSize | "failed">;
 type Confirm = { kind: BulkKind | "one"; items: DiskWorktree[]; kept: number };
 
 /**
- * Settings' disk cleanup: the worktrees nimis made or looks after, by project, with their size, their
- * thread and whether they hold work, and actions to remove the ones no thread has or whose thread is
- * settled, and to prune the ones whose folders are gone. Scans only when asked to.
+ * The worktrees part of Settings' disk usage: the ones nimis made or looks after, by project, with their
+ * size, their thread and whether they hold work, and actions to remove the ones no thread has or whose
+ * thread is settled, and to prune the ones whose folders are gone. Scans once it's opened.
  */
-export function DiskCleanupCard({
+export function WorktreesPart({
   projects,
   onOpenThread,
   onRemoved,
   cleared,
+  refreshed,
 }: {
   projects: Project[];
   onOpenThread: (threadId: string) => void;
   /** Changes when build output was cleared, so sizes are asked for again. */
   cleared: number;
+  /** Goes up to list and measure them again, if they've been listed. */
+  refreshed: number;
   /** After worktrees were removed or pruned, so the storage overview can measure again. */
   onRemoved?: () => void;
 }) {
@@ -75,6 +78,9 @@ export function DiskCleanupCard({
   useEffect(() => {
     if (cleared && list) void measure(list, scanId.current, false);
   }, [cleared]);
+  useEffect(() => {
+    if (refreshed && list) void scan(true);
+  }, [refreshed]);
 
   /** Lists the worktrees again; `remeasure` measures them all again too, not just ones not measured yet. */
   const scan = async (remeasure: boolean) => {
@@ -148,69 +154,71 @@ export function DiskCleanupCard({
   const total = list ? totalSize(list, sizes) : null;
 
   return (
-    <Card id="disk" tabIndex={-1} className="gap-0 py-0">
-      <div className="flex items-start gap-6 px-4.5 py-4">
-        <div className="min-w-0 flex-1">
-          <div className="font-medium">Worktrees on disk</div>
-          <p className="mt-0.5 text-xs text-muted-foreground">Removing one never loses work: uncommitted changes and unmerged branches are kept.</p>
-          {list && total && (
-            <p className="mt-1.5 text-xs">
+    <>
+      <DiskPart
+        title="Worktrees"
+        summary={
+          list && total ? (
+            <>
               {worktreeCount(list.length)} · {fileSize(total.bytes)}
-              {total.buildBytes > 0 && <span className="text-muted-foreground">, {fileSize(total.buildBytes)} of it build output and dependencies</span>}
-              {total.measuring ? <span className="text-muted-foreground"> · measuring…</span> : total.partial && <span className="text-muted-foreground"> · some couldn't be measured</span>}
-            </p>
-          )}
-        </div>
-        <Button variant="outline" size="sm" onClick={() => void scan(true)} disabled={busy}>
-          {list ? <RefreshCw className={cn(scanning && "animate-spin")} /> : <HardDrive />} {list ? "Refresh" : "Check disk usage"}
-        </Button>
-      </div>
-
-      {list && (
-        <>
-          <div className="flex flex-wrap gap-2 border-t px-4.5 py-3">
-            <Button variant="outline" size="sm" disabled={busy || !orphaned?.items.length} onClick={() => askBulk("orphaned")}>
-              <Trash2 /> Remove worktrees without a thread{orphaned?.items.length ? ` (${orphaned.items.length})` : ""}
-            </Button>
-            <Button variant="outline" size="sm" disabled={busy || !settled?.items.length} onClick={() => askBulk("settled")}>
-              <Trash2 /> Remove settled threads' worktrees{settled?.items.length ? ` (${settled.items.length})` : ""}
-            </Button>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span>
-                  <Button variant="outline" size="sm" disabled={busy || !missing.length} onClick={() => void prune()}>
-                    <FolderX /> Prune missing{missing.length ? ` (${missing.length})` : ""}
-                  </Button>
-                </span>
-              </TooltipTrigger>
-              <TooltipContent className="max-w-72">
-                Has git forget worktrees whose folders were deleted outside git (git worktree prune), in each project that has one. No files or branches are deleted.
-              </TooltipContent>
-            </Tooltip>
-          </div>
-          {list.length === 0 ? (
-            <p className="border-t px-4.5 py-4 text-sm text-muted-foreground">No worktrees on disk.</p>
-          ) : (
-            byProject(list, projects).map((group) => (
-              <div key={group.projectId} className="border-t px-4.5 py-3">
-                <div className="mb-2 text-xs font-medium text-muted-foreground">{group.project?.name ?? "Removed project"}</div>
-                <ul className="flex flex-col divide-y rounded-md border">
-                  {group.worktrees.map((w) => (
-                    <WorktreeRow
-                      key={w.path}
-                      worktree={w}
-                      size={sizes[w.path]}
-                      busy={busy}
-                      onOpenThread={onOpenThread}
-                      onRemove={() => setConfirm({ kind: "one", items: [w], kept: 0 })}
-                    />
-                  ))}
-                </ul>
-              </div>
-            ))
-          )}
-        </>
-      )}
+              {total.buildBytes > 0 && `, ${fileSize(total.buildBytes)} of it build output and dependencies`}
+              {total.measuring ? " · measuring…" : total.partial && " · some couldn't be measured"}
+            </>
+          ) : "Open to check which can go. Removing one never loses work."
+        }
+        onOpen={() => void (list || scanning || scan(false))}
+      >
+        {list ? (
+          <>
+            <p className="text-xs text-muted-foreground">Removing one never loses work: uncommitted changes and unmerged branches are kept.</p>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" size="sm" disabled={busy || !orphaned?.items.length} onClick={() => askBulk("orphaned")}>
+                <Trash2 /> Remove worktrees without a thread{orphaned?.items.length ? ` (${orphaned.items.length})` : ""}
+              </Button>
+              <Button variant="outline" size="sm" disabled={busy || !settled?.items.length} onClick={() => askBulk("settled")}>
+                <Trash2 /> Remove settled threads' worktrees{settled?.items.length ? ` (${settled.items.length})` : ""}
+              </Button>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span>
+                    <Button variant="outline" size="sm" disabled={busy || !missing.length} onClick={() => void prune()}>
+                      <FolderX /> Prune missing{missing.length ? ` (${missing.length})` : ""}
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent className="max-w-72">
+                  Has git forget worktrees whose folders were deleted outside git (git worktree prune), in each project that has one. No files or branches are deleted.
+                </TooltipContent>
+              </Tooltip>
+            </div>
+            {list.length === 0 ? (
+              <p className="text-xs text-muted-foreground">No worktrees on disk.</p>
+            ) : (
+              byProject(list, projects).map((group) => (
+                <div key={group.projectId}>
+                  <div className="mb-2 text-xs font-medium text-muted-foreground">{group.project?.name ?? "Removed project"}</div>
+                  <ul className="flex flex-col divide-y rounded-md border">
+                    {group.worktrees.map((w) => (
+                      <WorktreeRow
+                        key={w.path}
+                        worktree={w}
+                        size={sizes[w.path]}
+                        busy={busy}
+                        onOpenThread={onOpenThread}
+                        onRemove={() => setConfirm({ kind: "one", items: [w], kept: 0 })}
+                      />
+                    ))}
+                  </ul>
+                </div>
+              ))
+            )}
+          </>
+        ) : scanning ? (
+          <p className="text-xs text-muted-foreground">Checking…</p>
+        ) : (
+          <Button variant="outline" size="sm" className="self-start" onClick={() => void scan(false)}>Try again</Button>
+        )}
+      </DiskPart>
 
       <AlertDialog open={confirm !== null} onOpenChange={(open) => !open && setConfirm(null)}>
         <AlertDialogContent {...returnFocus}>
@@ -223,7 +231,7 @@ export function DiskCleanupCard({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </Card>
+    </>
   );
 }
 

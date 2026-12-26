@@ -1002,7 +1002,7 @@ export class RemoteAccess {
     const typed = normalizeCode(form.get("code") ?? "");
     if (!pairing || pairing.expiresAt <= this.now() || !sameText(typed, pairing.code)) {
       if (pairing && --pairing.triesLeft <= 0) this.endPairing();
-      return sendPairPage(res, 401, "That code isn't right, or it's no longer valid. Get a new one in Nimis (on the computer running it or a paired device): Settings → Remote access → Pair a device.");
+      return sendPairPage(res, 401, "That code isn't right, or it's no longer valid. Get a new one in Nimis (on the computer running it or a paired device): Settings → Devices → Pair a device.");
     }
 
     this.endPairing(false);
@@ -1070,7 +1070,7 @@ function sendPairPage(res: ServerResponse, status: number, error: string | null)
 <body>
 <form method="post" action="/pair">
   <h1>Pair with Nimis</h1>
-  <p>In Nimis, on the computer running it or a device already paired, open Settings → Remote access and choose Pair a device, then enter the code it shows.</p>
+  <p>In Nimis, on the computer running it or a device already paired, open Settings → Devices and choose Pair a device, then enter the code it shows.</p>
   ${error ? `<p class="error">${error}</p>` : ""}
   <label>Pairing code <input id="code" name="code" required autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX" maxlength="12" autofocus></label>
   <label>Name this device <input name="name" maxlength="${MAX_DEVICE_NAME}" placeholder="My phone"></label>

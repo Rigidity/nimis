@@ -178,7 +178,7 @@ Each computer has its own. To use or manage those of a [linked computer](linked-
 
 ## Clearing build output
 
-Worktrees of Rust projects can each hold many GB of build output while their PRs wait for review. **Settings → Storage and maintenance → Build output** lists how much each thread has, settled or not, and clears it for one thread or for all that aren't in use. The worktree, branch, changes and history stay. The next build starts from scratch.
+Worktrees of Rust projects can each hold many GB of build output while their PRs wait for review. **Settings → Storage and updates → Disk usage → Build output** lists how much each thread has, settled or not, and clears it for one thread or for all that aren't in use. The worktree, branch, changes and history stay. The next build starts from scratch. Below it, **Worktrees** lists each one with its size and whether it holds work, and removes the ones you no longer need without losing any. **Largest threads** and **By project** show where the space goes.
 
 Only what Cargo made is deleted: what it put in the `deps`, `build`, `incremental` and `.fingerprint` folders of each profile, in a real folder called `target` with the `CACHEDIR.TAG` Cargo writes. It's recognized by the names Cargo and rustc give things, with a hash in them. Everything else stays, ignored by Git or not:
 

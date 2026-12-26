@@ -59,7 +59,7 @@ Claude Code is on by default. To use Codex, sign in to the Codex CLI and turn it
 ### Next steps
 
 - **Set up the assistant** in **Settings → Assistant**. It can split a large request across several threads and report back when they're done.
-- **Pair your phone** in **Settings → Remote access**. Turn it on and make it reachable over Tailscale, either with **Tailnet** or with **This computer only** behind `tailscale serve` (which gives the HTTPS address that voice needs). Open that address on your phone, choose **Pair a device** on the computer and enter the code on the phone. A paired device can run commands on your computer through threads, so pair only your own. For notifications, set an ntfy topic in **Settings → Notifications**.
+- **Pair your phone** in **Settings → Devices**. Turn it on and make it reachable over Tailscale, either with **Tailnet** or with **This computer only** behind `tailscale serve` (which gives the HTTPS address that voice needs). Open that address on your phone, choose **Pair a device** on the computer and enter the code on the phone. A paired device can run commands on your computer through threads, so pair only your own. For notifications, set a **Phone notification address (ntfy)** in **Settings → Notifications**.
 - **Start a thread without a project** from **No project → +** in the sidebar, for tasks that don't need a repository.
 
 ## Learn more

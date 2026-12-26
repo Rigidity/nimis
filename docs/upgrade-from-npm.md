@@ -11,7 +11,7 @@ pnpm install --frozen-lockfile
 pnpm run relaunch main
 ```
 
-Leave Nimis open or quit it first. The last command builds `main` and asks you to confirm, unless **Settings → Usage and limits → Automatic relaunches** is **Approve**. If that's **Never**, choose **Ask** first. It then quits Nimis, which stops every session, replaces the app and opens it again. If the new version doesn't start, the installed old one comes back. Your settings and threads stay, as does the signing identity on a Mac or the sandbox profile on Linux.
+Leave Nimis open or quit it first. The last command builds `main` and asks you to confirm, unless **Settings → Limits and approvals → Automatic relaunches** is **Approve**. If that's **Never**, choose **Ask** first. It then quits Nimis, which stops every session, replaces the app and opens it again. If the new version doesn't start, the installed old one comes back. Your settings and threads stay, as does the signing identity on a Mac or the sandbox profile on Linux.
 
 A Nimis on Linux that runs from a relaunch slot instead of being installed upgrades the same way, but the old one doesn't come back by itself. Check `~/.nimis/app/launch.log` if the new one doesn't start.
 

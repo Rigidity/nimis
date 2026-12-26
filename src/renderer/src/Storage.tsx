@@ -1,8 +1,8 @@
 import { NO_PROJECT } from "@shared/types";
-import { HardDrive, LoaderCircle, RefreshCw, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { HardDrive, LoaderCircle, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import type { Project, StorageBucketId, StorageReport, StorageScope, StorageSize, Thread, ThreadStorage } from "@shared/types";
+import type { DiskSpace, Project, StorageBucketId, StorageReport, StorageScope, StorageSize, Thread, ThreadStorage } from "@shared/types";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -18,8 +18,9 @@ import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { fileSize } from "./attachmentFiles";
-import { BuildOutputCard } from "./BuildOutput";
-import { DiskCleanupCard, RemovalNotes, SettledBadge } from "./DiskCleanup";
+import { BuildOutputPart } from "./BuildOutput";
+import { RemovalNotes, SettledBadge, WorktreesPart } from "./DiskCleanup";
+import { DiskPart } from "./DiskPart";
 import { errorText, showError } from "./errors";
 import { bucketShares, buildLabel, largestThreads, measuredLabel, projectTotals, sizeLabel, STORAGE_POLL_MS, stopMeasuring, visibleBuckets } from "./storageView";
 import { useMinuteTick } from "./time";
@@ -152,14 +153,14 @@ function Size({ size, build, className }: { size: StorageSize; build?: boolean; 
   );
 }
 
-/** The card's header: what it's for, the total, when it was measured, and Refresh. */
-function StorageHeader({ title, description, storage }: { title: string; description: string; storage: StorageState }) {
+/** The card's header: what it's for, the total, when it was measured, `children`, and Refresh. */
+function StorageHeader({ description, storage, children }: { description: string; storage: StorageState; children?: ReactNode }) {
   const { report, error } = storage;
   const measured = report && measuredLabel(report.total);
   return (
     <div className="flex items-start gap-6 px-4.5 py-4">
       <div className="min-w-0 flex-1">
-        <div className="font-medium">{title}</div>
+        <div className="font-medium">Disk usage</div>
         <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>
         {report && (
           <p className="mt-1.5 text-xs">
@@ -168,6 +169,7 @@ function StorageHeader({ title, description, storage }: { title: string; descrip
             {measured && <span className="text-muted-foreground"> · {measured}</span>}
           </p>
         )}
+        {children}
         {report && error && <p className="mt-1 text-xs text-destructive">Couldn't update: {error}</p>}
       </div>
       <RefreshButton storage={storage} />
@@ -195,113 +197,121 @@ function ThreadList({ items, threads, onOpenThread }: { items: ThreadStorage[]; 
   );
 }
 
+/** How much room the disk has left, asked for again each minute and when `changed` does. */
+function FreeSpace({ changed }: { changed: unknown }) {
+  const [space, setSpace] = useState<DiskSpace | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const minute = useMinuteTick();
+  useEffect(() => {
+    let current = true;
+    window.nimis.getDiskSpace().then(
+      (left) => { if (current) setSpace(left), setError(null); },
+      (err) => { if (current) setError(errorText(err)); },
+    );
+    return () => { current = false; };
+  }, [changed, minute]);
+  if (error) return <p className="mt-1 text-xs text-destructive">Couldn't check free space: {error}</p>;
+  if (!space) return null;
+  return (
+    <p className={cn("mt-1 flex items-center gap-1.5 text-xs", space.low && "text-warning")}>
+      {space.low && <TriangleAlert className="size-3.5 shrink-0" />}
+      <span>
+        <span className="font-medium">{fileSize(space.free)} free</span> of {fileSize(space.total)}
+        {space.low && ". Space is running low."}
+      </span>
+    </p>
+  );
+}
+
 /**
- * Settings' overview of everything Nimis keeps on disk: a bar and a key of the parts, then each
- * project's threads and the largest threads. Measures when shown, in the background.
+ * Everything Nimis keeps on disk, in one card for Settings: a bar and a key of the parts, then what can be
+ * cleared or removed and what takes the most, each opening to its list. Measures when shown, in the background.
  */
-function StorageOverviewCard({
-  storage,
+export function StorageSettings({
+  id,
   projects,
   threads,
   onOpenThread,
   onOpenProject,
 }: {
-  storage: StorageState;
+  id: string;
   projects: Project[];
   threads: Thread[];
   onOpenThread: (threadId: string) => void;
   onOpenProject: (projectId: string) => void;
 }) {
+  const all = useStorage({ all: true });
+  /** How often build output was cleared, which changes the worktrees' sizes. */
+  const [cleared, setCleared] = useState(0);
+  const [refreshed, setRefreshed] = useState(0);
+  // Asked for first, so the parts find what they share with it being measured already.
+  const storage = { ...all, refresh: () => (all.refresh(), setRefreshed((n) => n + 1)) };
+  useReloadWhenThreadsChange(threads, storage.reload);
   const { report } = storage;
   const shares = report ? bucketShares(report.buckets) : [];
   const perProject = report ? projectTotals(report.threads, projects) : [];
   const largest = report ? largestThreads(report.threads, LARGEST) : [];
   return (
-    <Card className="gap-0 py-0">
-      <StorageHeader title="Disk usage" description="What Nimis keeps on this computer. Measured in the background and kept for 10 minutes." storage={storage} />
+    <Card id={id} tabIndex={-1} className="scroll-mt-14 gap-0 py-0">
+      <StorageHeader description="What Nimis keeps on this computer. Measured in the background and kept for 10 minutes." storage={storage}>
+        <FreeSpace changed={report} />
+      </StorageHeader>
       {!report ? (
         <Placeholder error={storage.error} className="border-t px-4.5 py-4" />
       ) : (
-        <>
-          <div className="border-t px-4.5 py-3">
-            <div className="mb-3 flex h-2.5 overflow-hidden rounded-full bg-muted" role="img" aria-label="Storage by part">
-              {shares.map(({ bucket, percent }) => (
-                <div key={bucket.id} className={cn("h-full", BUCKET_COLORS[bucket.id])} style={{ width: `${percent}%` }} title={`${bucket.label}: ${sizeLabel(bucket.size)}`} />
-              ))}
-            </div>
-            <ul className="flex flex-col gap-2.5">
-              {visibleBuckets(report.buckets).map((b) => (
-                <li key={b.id} className="flex items-start gap-2.5 text-xs">
-                  <span className={cn("mt-1 size-2.5 shrink-0 rounded-sm", BUCKET_COLORS[b.id])} aria-hidden />
-                  <div className="min-w-0 flex-1">
-                    <div className="font-medium">{b.label}</div>
-                    <div className="text-muted-foreground">{b.description}</div>
-                    {b.path && (
-                      <div className="truncate font-mono text-[11px] text-muted-foreground" title={b.path}>
-                        {b.path}
-                      </div>
-                    )}
-                  </div>
-                  <Size size={b.size} build />
-                </li>
-              ))}
-            </ul>
-            <p className="mt-3 text-xs text-muted-foreground">
-              Not counted: your projects' own folders, and the transcripts Claude Code and Codex keep in ~/.claude and ~/.codex.
-            </p>
+        <div className="border-t px-4.5 py-3">
+          <div className="mb-3 flex h-2.5 overflow-hidden rounded-full bg-muted" role="img" aria-label="Storage by part">
+            {shares.map(({ bucket, percent }) => (
+              <div key={bucket.id} className={cn("h-full", BUCKET_COLORS[bucket.id])} style={{ width: `${percent}%` }} title={`${bucket.label}: ${sizeLabel(bucket.size)}`} />
+            ))}
           </div>
-          {perProject.length > 0 && (
-            <div className="border-t px-4.5 py-3">
-              <div className="mb-2 text-xs font-medium text-muted-foreground">By project</div>
-              <ul className="flex flex-col divide-y rounded-md border">
-                {perProject.map(({ project, threads: count, size }) => (
-                  <li key={project.id} className="flex items-center gap-3 px-3 py-2 text-xs">
-                    <button type="button" className="min-w-0 flex-1 truncate text-left hover:underline" onClick={() => onOpenProject(project.id)}>
-                      {project.name}
-                    </button>
-                    <span className="shrink-0 text-muted-foreground">
-                      {count} thread{count === 1 ? "" : "s"}
-                    </span>
-                    <Size size={size} className="min-w-20" />
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-          {largest.length > 0 && (
-            <div className="border-t px-4.5 py-3">
-              <div className="mb-2 text-xs font-medium text-muted-foreground">Largest threads</div>
-              <ThreadList items={largest} threads={threads} onOpenThread={onOpenThread} />
-            </div>
-          )}
-        </>
+          <ul className="flex flex-col gap-2.5">
+            {visibleBuckets(report.buckets).map((b) => (
+              <li key={b.id} className="flex items-start gap-2.5 text-xs">
+                <span className={cn("mt-1 size-2.5 shrink-0 rounded-sm", BUCKET_COLORS[b.id])} aria-hidden />
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium">{b.label}</div>
+                  <div className="text-muted-foreground">{b.description}</div>
+                  {b.path && (
+                    <div className="truncate font-mono text-[11px] text-muted-foreground" title={b.path}>
+                      {b.path}
+                    </div>
+                  )}
+                </div>
+                <Size size={b.size} build />
+              </li>
+            ))}
+          </ul>
+          <p className="mt-3 text-xs text-muted-foreground">
+            Not counted: your projects' own folders, and the transcripts Claude Code and Codex keep in ~/.claude and ~/.codex.
+          </p>
+        </div>
+      )}
+      <BuildOutputPart threads={threads} refreshed={refreshed} onOpenThread={onOpenThread} onCleared={() => (storage.reload(), setCleared((n) => n + 1))} />
+      <WorktreesPart cleared={cleared} refreshed={refreshed} projects={projects} onOpenThread={onOpenThread} onRemoved={storage.reload} />
+      {largest.length > 0 && (
+        <DiskPart title="Largest threads" summary="Including dependencies, images and attachments">
+          <ThreadList items={largest} threads={threads} onOpenThread={onOpenThread} />
+        </DiskPart>
+      )}
+      {perProject.length > 0 && (
+        <DiskPart title="By project" summary={`${perProject.length} project${perProject.length === 1 ? "" : "s"} with threads`}>
+          <ul className="flex flex-col divide-y rounded-md border">
+            {perProject.map(({ project, threads: count, size }) => (
+              <li key={project.id} className="flex items-center gap-3 px-3 py-2 text-xs">
+                <button type="button" className="min-w-0 flex-1 truncate text-left hover:underline" onClick={() => onOpenProject(project.id)}>
+                  {project.name}
+                </button>
+                <span className="shrink-0 text-muted-foreground">
+                  {count} thread{count === 1 ? "" : "s"}
+                </span>
+                <Size size={size} className="min-w-20" />
+              </li>
+            ))}
+          </ul>
+        </DiskPart>
       )}
     </Card>
-  );
-}
-
-/** Disk use in Settings: build output to clear, the overview, then the worktrees that can be removed, which update the overview when they go. */
-export function StorageSettings({
-  projects,
-  threads,
-  onOpenThread,
-  onOpenProject,
-}: {
-  projects: Project[];
-  threads: Thread[];
-  onOpenThread: (threadId: string) => void;
-  onOpenProject: (projectId: string) => void;
-}) {
-  const storage = useStorage({ all: true });
-  /** How often build output was cleared, which changes the sizes of a scan below. */
-  const [cleared, setCleared] = useState(0);
-  useReloadWhenThreadsChange(threads, storage.reload);
-  return (
-    <>
-      <BuildOutputCard threads={threads} onOpenThread={onOpenThread} onCleared={() => (storage.reload(), setCleared((n) => n + 1))} />
-      <StorageOverviewCard storage={storage} projects={projects} threads={threads} onOpenThread={onOpenThread} onOpenProject={onOpenProject} />
-      <DiskCleanupCard cleared={cleared} projects={projects} onOpenThread={onOpenThread} onRemoved={storage.reload} />
-    </>
   );
 }
 
@@ -323,7 +333,6 @@ export function ProjectStorageCard({
   return (
     <Card className="gap-0 py-0">
       <StorageHeader
-        title="Disk usage"
         description="This project's threads: their worktrees, with dependencies and build output, and their images. The project's own folder isn't counted."
         storage={storage}
       />

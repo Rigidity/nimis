@@ -17,11 +17,11 @@ This page covers:
 - [Hide threads from other computers](#hide-threads-from-other-computers)
 - [How links are secured](#how-links-are-secured)
 
-To use Nimis from a phone, pair it under **Settings → Remote access** instead.
+To use Nimis from a phone, pair it under **Settings → Devices** instead.
 
 ## Linking two computers
 
-Use the same recent version of Nimis on both. Everything here is in **Settings → Remote access**, mostly under **Linked devices**, in the desktop app.
+Use the same recent version of Nimis on both. Everything here is in **Settings → Devices**, mostly under **Linked computers**, in the desktop app.
 
 1. **Give them a way to connect.** Use either or both:
    - **Your own network:** turn on **Allow encrypted LAN connections on port 4781** on both. If a computer has several addresses, choose the one the other can reach under **This computer's LAN address**.
@@ -132,7 +132,7 @@ Apart from `list_threads`, tools that aren't in this table or in the next sectio
 An agent can start work on another computer in two ways:
 
 - **`create_thread` with `device`** starts an ordinary thread there. The agent watches it, and every tool in the table works on it.
-- **`manage_desktop_work`** starts a tracked assignment in a new worktree, listed here under **Linked devices → Desktop work** with **View worker** and **Cancel work**. The agent checks on it with `desktop_work`, which gives open assignments and the 10 latest results in full. For older ones it gives the status and thread, and the rest when asked for by ID. The worker can't start threads or hand the work on.
+- **`manage_desktop_work`** starts a tracked assignment in a new worktree, listed here under **Linked computers → Desktop work** with **View worker** and **Cancel work**. The agent checks on it with `desktop_work`, which gives open assignments and the 10 latest results in full. For older ones it gives the status and thread, and the rest when asked for by ID. The worker can't start threads or hand the work on.
 
 Before you leave assignments running:
 
@@ -148,7 +148,7 @@ Before each run of a schedule that an agent on another computer made, Nimis chec
 
 ## Hide threads from other computers
 
-Right-click a thread and check **Hide from other computers**, or use the command palette. To hide every thread that has no choice of its own, existing ones included, turn on **Settings → Remote access → Hide threads from other computers**. It's off by default. You can also ask an agent to hide or show a thread, or to start one hidden.
+Right-click a thread and check **Hide from other computers**, or use the command palette. To hide every thread that has no choice of its own, existing ones included, turn on **Settings → Devices → Hide threads from other computers**. It's off by default. You can also ask an agent to hide or show a thread, or to start one hidden.
 
 | Where | What changes |
 | --- | --- |

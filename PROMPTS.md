@@ -1002,7 +1002,7 @@ const source = paired
 ~~~~ts
 if (news && routineUpdates(settings, thread) !== "alert") return "Phone alert suppressed by the user's Routine updates setting. Do not resend.";
 if (!settings.alertPreview) n = { message: hiddenPreview, priority: n.priority };
-if (!ntfyTopic) throw new Error("The user hasn't set up phone notifications (an ntfy topic in Settings → Notifications), so this can't reach them. Say it in your reply instead.");
+if (!ntfyTopic) throw new Error("The user hasn't set up phone notifications (Settings → Notifications), so this can't reach them. Say it in your reply instead.");
 const unfinished = this.inTurn(fromThread) || this.hasActiveTasks(fromThread);
 if (!immediate && this.phoneDigest.defer(n, fromThread, routine, unfinished, userRequested)) {
   return thread.snoozedUntil === null ? "Queued for the quiet hours recap. Do not resend." : "Queued until unsnoozed. Do not resend.";

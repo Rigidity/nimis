@@ -745,5 +745,5 @@ export function conflictNote(state: ThreadLink["conflictResolution"]): string {
   const why = !paused ? "" : !stopped ? "Paused until you turn it on here. "
     : blocked ? "Paused by a stop here or in a related thread. Check the last attempt, then turn it on here to allow a retry. "
       : "Paused by a stop here or in a related thread. Turn it on here, or send this thread any message that isn't a stop. ";
-  return `${why}Uses paid turns when PR problems, in Settings → GitHub and Jira, is set to fix them. ${3 - attempts} attempts left.`;
+  return `${why}Uses paid turns when PR problems, in Settings → Pull requests, is set to fix them. ${3 - attempts} attempts left.`;
 }
