@@ -97,28 +97,66 @@ it.skipIf(!installedCodex("side"))("only reads, whatever the user's settings and
   expect(probed()).toBe(false);
 }, 60_000);
 
-// On macOS access(2) observes the sandbox. Check writability without writing anything.
-it.skipIf(process.platform !== "darwin" || !installedCodex("plan")).each([false, true])("keeps saved and trusted project commands read-only in Plan (paused queue: %s)", async paused => {
+/** A project whose threads run the installed Codex, with the user's settings in a disposable folder. */
+async function codexProject(settings: string[] = []) {
   const t = await makeProject({ runner: (thread, hooks) => new CodexRunner(thread, hooks), backend: { findAgent: () => "/opt/codex" } });
-  // The only commands in this fixture are synchronous reads. No other process is involved.
+  // The only commands these tests run are synchronous reads. No other process is involved.
   vi.spyOn(t.backend["processes"], "mayRunShell").mockResolvedValue(false);
   const repo = realpathSync(t.repo);
   const home = join(t.dir, "codex");
   const { url, commands, requests } = await fakeModel();
   mkdirSync(join(home, "rules"), { recursive: true });
-  mkdirSync(join(repo, ".codex", "rules"), { recursive: true });
-  writeFileSync(join(home, "rules", "default.rules"), 'prefix_rule(pattern=["/bin/test", "-w", ".git"], decision="allow")\n');
-  writeFileSync(join(repo, ".codex", "rules", "project.rules"), 'prefix_rule(pattern=["/bin/test", "-w", ".codex"], decision="allow")\n');
   writeFileSync(join(home, "config.toml"), [
     'model_provider = "fake"', "[model_providers.fake]", 'name = "fake"', 'wire_api = "responses"',
     `base_url = "${url}/v1"`, "supports_websockets = false",
-    `[projects.${JSON.stringify(repo)}]`, 'trust_level = "trusted"',
+    `[projects.${JSON.stringify(repo)}]`, 'trust_level = "trusted"', ...settings,
   ].join("\n"));
   vi.stubEnv("NIMIS_CODEX", findCodex()!);
   vi.stubEnv("HOME", t.dir);
   vi.stubEnv("CODEX_HOME", home);
   onTestFinished(() => void vi.unstubAllEnvs());
   await t.backend.updateSettings({ providers: ["claude", "codex"] });
+  const results = () => requests.slice(1).map(body => JSON.parse(JSON.parse(body).input.at(-1).output.at(-1).text));
+  return { t, repo, home, commands, requests, results };
+}
+
+/** Lists the session's MCP servers, which reloads its config as a turn does after config.toml changes. */
+async function reloadConfig(t: Awaited<ReturnType<typeof makeProject>>, id: string) {
+  const { conn } = t.backend["runners"].get(id) as unknown as { conn: CodexConnection };
+  await conn.request("mcpServerStatus/list", { threadId: t.thread(id)!.sessionId });
+}
+
+const planned = process.platform === "darwin" && installedCodex("plan");
+
+it.skipIf(!planned)("lets Auto write to the folders the user's Codex settings add", async () => {
+  // Auto can always write to the temporary folder, so the added one is outside it.
+  const dir = realpathSync(tempDir());
+  const [extra, tmp] = [join(dir, "extra"), join(dir, "tmp")];
+  for (const path of [extra, tmp]) mkdirSync(path);
+  const { t, commands, requests, results } = await codexProject(["[sandbox_workspace_write]", `writable_roots = [${JSON.stringify(extra)}]`]);
+  vi.stubEnv("TMPDIR", tmp);
+  const checks = [`/bin/test -w ${extra}`, `/bin/test -w ${dir}`];
+  commands.push(...checks);
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "inspect", workspace: "local", provider: "codex", model: MODEL, permissionMode: "auto" });
+  for (const turn of ["first", "reloaded"]) {
+    if (turn === "reloaded") {
+      await reloadConfig(t, id);
+      requests.length = 0;
+      commands.push(...checks);
+      t.backend.sendMessage(id, "inspect again");
+    }
+    await waitFor(() => t.statusOf(id) === "idle", turn + " turn", 30_000);
+    expect(results()).toMatchObject([{ exit_code: 0 }, { exit_code: 1 }]);
+  }
+  await t.backend.shutdown();
+}, 60_000);
+
+// On macOS access(2) observes the sandbox. Check writability without writing anything.
+it.skipIf(!planned).each([false, true])("keeps saved and trusted project commands read-only in Plan (paused queue: %s)", async paused => {
+  const { t, repo, home, commands, requests, results } = await codexProject();
+  mkdirSync(join(repo, ".codex", "rules"), { recursive: true });
+  writeFileSync(join(home, "rules", "default.rules"), 'prefix_rule(pattern=["/bin/test", "-w", ".git"], decision="allow")\n');
+  writeFileSync(join(repo, ".codex", "rules", "project.rules"), 'prefix_rule(pattern=["/bin/test", "-w", ".codex"], decision="allow")\n');
   const checks = ["cat README.md", "/bin/test -w .git", "/bin/test -w .codex", "/bin/test -w ."];
   commands.push(...checks);
   const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "inspect", workspace: "local", provider: "codex", model: MODEL, permissionMode: "plan" });
@@ -138,14 +176,15 @@ it.skipIf(process.platform !== "darwin" || !installedCodex("plan")).each([false,
     await waitFor(() => t.statusOf(id) === "idle", mode + " turn", 30_000);
     expect(commands).toEqual([]);
     expect(requests).toHaveLength(1 + checks.length);
-    const results = requests.slice(1).map(body => JSON.parse(JSON.parse(body).input.at(-1).output.at(-1).text));
+    const found = results();
     const expected = mode === "plan" ? 1 : 0;
     // The paused queue keeps the old server. Auto must regain workspace access, but Codex
     // may keep saved commands sandboxed until that server is replaced.
     const retained = paused && mode === "auto";
-    if (retained) console.info("Auto after Resume, saved and trusted project access checks:", results[1].exit_code, results[2].exit_code);
+    if (retained) console.info("Auto after Resume, saved and trusted project access checks:", found[1].exit_code, found[2].exit_code);
     const saved = retained ? expect.toBeOneOf([0, 1]) : expected;
-    expect(results).toMatchObject([{ exit_code: 0, output: "hi\n" }, { exit_code: saved }, { exit_code: saved }, { exit_code: expected }]);
+    expect(found).toMatchObject([{ exit_code: 0, output: "hi\n" }, { exit_code: saved }, { exit_code: saved }, { exit_code: expected }]);
+    await reloadConfig(t, id);
     requests.length = 0;
   }
   expect(t.runnerThreads).toHaveLength(paused ? 1 : 2);
