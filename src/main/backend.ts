@@ -9346,14 +9346,13 @@ export class Backend {
         || link.state !== "open" || status.checks !== "passing" || status.running || status.failed.length
         || link.conflictResolution?.paused || this.quitting || this.launching) return "";
     const receipt = "readyReminder:" + key + ":" + head;
-    if (this.store.getValue(receipt) || this.store.getValue("dismissedReady:" + key)
+    if (this.store.getValue(receipt) || this.store.getValue("dismissedReady:" + key) || this.desktops.hasReadyDecision(key)
         || this.store.dashboard.dismissedReady(ref) || this.store.dashboard.open({ pr: ref }).some(i => i.body.kind === "ready")
         || this.store.dashboard.holds().some(h => h.target === "pr:" + key)) return "";
 
     const available = (t: Thread) => this.activeWatcher(t) && this.canTakeNote(t) && this.getSettings().providers.includes(t.provider)
-      && !this.interrupted.has(t.id) && !this.pendingStops.has(t.id) && !this.forcing.has(t.id) && !this.changingPermissions.has(t.id)
-      && !this.resumes.has(t.id) && !this.handoffs.has(t.id) && !this.lastTurnStopped.has(t.id)
-      && !this.store.stoppedSinceMessage(t.id) && !this.store.lastTurnCutOff(t.id) && !this.rollbacks.stuck(t.id)
+      && !this.conflicts.mustWait(t.id) && !this.forcing.has(t.id)
+      && !this.resumes.has(t.id) && !this.handoffs.has(t.id) && !this.rollbacks.stuck(t.id)
       && !this.store.listQueue(t.id).length && !this.hasPendingApproval(t.id) && !this.dashboard.waitingOn(t.id).length
       && (this.canSteerTurn(t) || (t.status === "idle" && !this.inTurn(t.id) && !this.pending.has(t.id) && !this.hasActiveTasks(t.id)));
     if (!available(worker) || this.memoryHolds(ref, [threadId])) return "";
@@ -9362,27 +9361,35 @@ export class Backend {
     // a paused worker or spend a turn before the worker's own CI watch.
     if (this.store.watching(threadId).some(w => this.getThread(w.threadId)?.links.some(l =>
         l.role === "implementing" && prIdentity(l.ref) === key))) return "";
-    const leads = watchers.filter(w => w.events.includes("finished") || w.events.includes("pr-ci"))
-      .flatMap(w => this.getThread(w.threadId) ?? []);
+    const leads = watchers.filter(w => (!w.verbosePr || w.verbosePr === ref) && (w.events.includes("finished") || w.events.includes("pr-ci")))
+      .flatMap(w => this.getThread(w.threadId) ?? [])
+      .filter(t => t.permissionMode !== "plan" && this.activeWatcher(t) && !this.conflicts.mustWait(t.id) && !this.memoryHolds(ref, [t.id]));
     // @prompt PR readiness reminder
     const text = `${NIMIS_NOTE} CI reports passing for ${ref} at ${head}. No readiness decision is on the dashboard. ` +
       "Check the current PR, required checks and review status. Use mark_ready if ready for the user, or give notReady with what remains. " +
       "Passing CI alone is insufficient. This is only a status check and grants no further work.\n\n";
     // @endprompt
     if (reportingTo) {
-      if (!leads.some(t => t.id === reportingTo)) return "";
+      if (reportingTo === threadId ? worker.permissionMode === "plan" : !leads.some(t => t.id === reportingTo)) return "";
       this.store.setSetting(receipt, true);
       return text;
     }
-    const lead = leads.find(t => this.canSteerTurn(t) && available(t));
+    // Prefer a running coordinator, then an already running worker. When both
+    // are idle a single notice to the lead avoids a worker turn plus a report.
+    const lead = leads.find(t => this.canSteerTurn(t) && available(t))
+      ?? (!this.canSteerTurn(worker) || worker.permissionMode === "plan" ? leads.find(available) : undefined);
     const recipient = lead ?? worker;
     const steer = this.canSteerTurn(recipient);
-    // Never start an extra paid worker turn outside a delegated follow-up budget.
-    if (!steer && this.prFollowUp(threadId)) return "";
+    if (recipient.permissionMode === "plan" || (!lead && !steer && this.store.getValue("readyBudget:" + threadId + ":" + key))) return "";
     // Name the worker in cross-thread notices so DesktopView can redact them
     // if it is hidden later. Its own thread needs no reference.
     const message = lead ? text.trim() + " Worker thread " + threadId + "." : text.trim();
-    this.sendNow(recipient.id, message, [], { note: true, steer });
+    try {
+      this.sendNow(recipient.id, message, [], { note: true, steer });
+    } catch (error) {
+      this.failPrTurn(recipient.id, error);
+      return "";
+    }
     this.store.setSetting(receipt, true);
     return "";
   }
@@ -9556,7 +9563,10 @@ export class Backend {
       inTurn: (id) => this.inTurn(id),
       hasActiveTasks: (id) => this.hasActiveTasks(id),
       canTakeNote: (thread) => this.canTakeNote(thread),
-      send: (id, text) => void this.sendNow(id, text, [], { note: true }),
+      send: (id, text, passing) => {
+        const reminder = passing && this.remindReady(passing, id);
+        this.sendNow(id, reminder ? reminder + text : text, [], { note: true });
+      },
       turnFailed: (id, err) => this.failPrTurn(id, err),
       rejoin: (id) => this.snoozing.rejoin(id),
       desktops: () => this.desktops,

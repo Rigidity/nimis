@@ -13,6 +13,7 @@ import { dashboard, type WaitingItem } from "./model";
 import { notesByPr, outcomes, suggestions } from "./notes";
 import { Card } from "./parts";
 import { DecidedForNow, foldedCards, QuestionFolds } from "./Questions";
+import { prIdentity } from "@shared/workDecision";
 import type { DesktopState } from "@shared/desktop";
 import { linkedPrs } from "./LinkedPrs";
 import { Ready } from "./Ready";
@@ -82,8 +83,10 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
     if (visit) page.current?.querySelector("h1")?.focus({ preventScroll: true });
   }, [visit]);
 
-  const { rows, missing } = linkedPrs(peers, model.ready.flatMap(item => item.kind === "pr" ? [item.link.ref] : []), peerError);
-  const counts = { waiting: model.waiting.length + (cards?.waiting.length ?? 0), decided: cards?.decided.length ?? 0, ready: model.ready.length + shared.length + rows.length };
+  const elsewhere = new Set(peerError ? [] : peers.flatMap(p => p.online ? p.readyElsewhere ?? [] : []));
+  const local = model.ready.filter(item => item.kind !== "pr" || !elsewhere.has(prIdentity(item.link.ref)!));
+  const { rows, missing } = linkedPrs(peers, local.flatMap(item => item.kind === "pr" ? [item.link.ref] : []), peerError);
+  const counts = { waiting: model.waiting.length + (cards?.waiting.length ?? 0), decided: cards?.decided.length ?? 0, ready: local.length + shared.length + rows.length };
   const nothing = !counts.waiting && !counts.decided && !counts.ready;
   const folds = cards ? foldedCards(cards, live?.since ?? null) : [];
   const unknown = failed !== null || saved.failed !== null;
@@ -105,7 +108,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
             {nothing && !unknown && <Nothing working={model.progress.filter((p) => p.working).length} linked={linked} />}
             <Waiting items={model.waiting} asked={asked} actions={actions} nameOf={nameOf} onOpen={onOpen} />
             {cards && <DecidedForNow items={cards.decided} nameOf={nameOf} actions={actions} />}
-            <Ready items={model.ready} linked={rows} onThread={onPeer} outcomes={shared} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
+            <Ready items={local} paired={peers.length > 0} linked={rows} onThread={onPeer} outcomes={shared} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
             <Suggestions items={suggested} nameOf={nameOf} onOpen={onOpen} />
             {(model.progress.length > 0 || model.done.length > 0 || folds.length > 0) && (
               <Card>

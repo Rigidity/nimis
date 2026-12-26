@@ -33,6 +33,8 @@ export interface LinkedReady {
 export interface DesktopState {
   /** Absent while offline, on an older version or without thread sharing. */
   readyPrs?: LinkedReady[];
+  /** A worker here owns these decisions, including any blocked or dismissed PRs. */
+  readyElsewhere?: string[];
   /** Per-device views. The top-level peer fields support the original two-Mac API. */
   peers?: DesktopState[];
   name?: string;

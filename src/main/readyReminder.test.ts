@@ -106,3 +106,59 @@ it("won't revive removed links or ask about reviews, drafts, failed or running c
   await twice();
   expect(t.reminders()).toEqual([]);
 });
+
+it("waits for real ownership before a numbered lookup can trigger any work", async () => {
+  let now = Date.now();
+  const t = await ghProject({ now: () => now });
+  const worker = await t.start("this broke our build, fixes #7", "local");
+  const ref = "acme/app#7";
+  t.github.put("acme/app", { kind: "github-pr", number: 7, title: "Other work", state: "open",
+    status: { head: "first", checks: "passing", failed: [], running: 0, review: null, unresolved: 0 } });
+  const twice = async () => {
+    await t.backend.refreshLinks();
+    now += 60_001;
+    await t.backend.refreshLinks();
+  };
+  await twice();
+  expect(t.link(worker, ref)).toMatchObject({ source: "auto", role: "implementing" });
+  expect(t.store.getValue("readyReminder:" + ref + ":first")).toBeFalsy();
+  expect(t.results(worker)).toHaveLength(1);
+  t.backend.setLinkRole(worker, t.link(worker, ref)!.id, "implementing");
+  await twice();
+  await waitFor(() => t.results(worker).length === 2, "authorized reminder");
+});
+
+it("keeps a Plan-only recipient pending and honors the coordinator's PR filter", async () => {
+  const t = await fixture();
+  const lead = await t.start("lead", "local");
+  t.store.updateThread(t.worker, { permissionMode: "plan" });
+  t.store.updateThread(lead, { permissionMode: "plan" });
+  const sent = vi.spyOn(t.runners.at(-1)!, "send");
+  t.backend.watchThread(lead, t.worker, ["pr-ci"]);
+  t.pass();
+  await t.refresh();
+  await waitFor(() => sent.mock.calls.length > 0 && t.statusOf(lead) === "idle", "CI delivery");
+  expect(sent.mock.calls[0][0].preferences ?? "").not.toContain("No readiness decision");
+  await t.refresh();
+  t.store.updateThread(lead, { permissionMode: "auto" });
+  t.store.setWatch(lead, t.worker, ["finished"], t.now(), "acme/app#987");
+  await t.refresh();
+  expect(sent).toHaveBeenCalledTimes(1);
+  expect(t.reminders()).toEqual([]);
+  t.store.updateThread(t.worker, { permissionMode: "auto" });
+  await t.refresh();
+  expect(t.reminders()).toHaveLength(1);
+});
+
+it.each(["create", "send"])("releases the worker on runner %s failure", async phase => {
+  const t = await fixture();
+  t.pass();
+  await t.refresh();
+  const fail = () => { throw new Error("runner broke"); };
+  if (phase === "create") {
+    await t.runners.at(-1)!.stop();
+    vi.spyOn(t.backend as unknown as { createRunner(): never }, "createRunner").mockImplementationOnce(fail);
+  } else vi.spyOn(t.runners.at(-1)!, "send").mockImplementationOnce(fail);
+  await t.refresh();
+  expect(t.statusOf(t.worker)).toBe("error");
+});

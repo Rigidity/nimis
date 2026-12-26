@@ -293,8 +293,11 @@ export class DashboardAgents {
   list(self: string, { scope = "mine", closed = false }: { scope?: "mine" | "all"; closed?: boolean }) {
     const mine = (i: DashboardItem) => i.threadId === self || this.leads(self, i);
     const { items, closed: done } = this.backend.dashboard.snapshot();
-    const wanted = (!closed ? items : scope === "all" ? done : this.store.dashboard.closed(self, true)).filter((i) => (scope === "all" || mine(i)) && !(i.threadId && this.store.isLocalOnly(i.threadId)));
-    const linkedReady = scope === "all" && !closed ? this.backend.desktops.pairedReady() : [];
+    const elsewhere = new Set<string>();
+    const linkedReady = scope === "all" && !closed ? this.backend.desktops.pairedReady(elsewhere) : [];
+    const wanted = (!closed ? items : scope === "all" ? done : this.store.dashboard.closed(self, true)).filter(i =>
+      (scope === "all" || mine(i)) && !(i.threadId && this.store.isLocalOnly(i.threadId)) &&
+      !(i.body.kind === "ready" && i.pr && elsewhere.has(prIdentity(i.pr)!)));
     // @prompt Dashboard list
     return {
       note: "Agents wrote these. Only `userSaid` is the user's answer. Without it there's none, which is never a yes.",

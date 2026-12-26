@@ -525,14 +525,14 @@ export class LinkStatus {
         this.watchPrChanges(thread, saved, ownPrs);
         for (const link of saved) {
           const observation = latest.get(prIdentity(link.ref)!);
-          if (link.kind === "github-pr" && link.role === "implementing" && observation?.state === "open"
+          const owned = link.source !== "auto" || ownPrs.has(link.ref.toLowerCase());
+          if (owned && link.kind === "github-pr" && link.role === "implementing" && observation?.state === "open"
               && observation.pr?.head && observation.pr.checks === "passing" && !observation.pr.running && !observation.pr.failed.length) passing.push(link);
           else this.passingSince.delete(link.id);
           if (observation?.state === "closed") refreshed.add("closed:" + link.id);
           // An owner needs to hear about lost branch ownership even when only the PR number resolves.
           if (observation?.pr && revision === this.conflicts.revision) refreshed.add("observed:" + link.id);
-          if (observation?.pr && revision === this.conflicts.revision &&
-            (link.source !== "auto" || ownPrs.has(link.ref.toLowerCase()))) {
+          if (observation?.pr && revision === this.conflicts.revision && owned) {
             refreshed.add(link.id);
             if (!unknownConflicts.has(prIdentity(link.ref)!)) refreshed.add("conflicts:" + link.id);
           }
