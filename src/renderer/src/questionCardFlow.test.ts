@@ -533,7 +533,7 @@ it("shows a thread's cards under the call that asked, or at the end when that is
   const noop = () => {};
   const chat = (items: ReturnType<typeof card>[]) => renderToStaticMarkup(createElement(Timeline, {
     threadId: "t", title: "Work", agent: "Claude", loaded: true, running: false, settingUp: false, compacting: false, readAloud: false, collapseToolCalls: "routine",
-    events: events.map((event, i) => ({ threadId: "t", seq: i + 1, at: 1, event })), approvals: [], forks: [], forkSeqs: new Set<number>(), loadOutput: async () => {},
+    events: events.map((event, i) => ({ threadId: "t", seq: i + 1, at: 1, event })), approvals: [], forks: [], forkSeqs: new Set([events.length]), loadOutput: async () => {},
     onFork: noop, onOpenLocal: noop, onOpenThread: noop, onError: noop, openAgent: null, onOpenAgent: noop, agentPanel: null, onReply: noop, asked: { items, actions: actions() },
   }));
   const under = chat([card()]);
@@ -548,6 +548,7 @@ it("shows a thread's cards under the call that asked, or at the end when that is
   events.push({ kind: "reply", blocks: [{ type: "text", text: "Some context." },
     { type: "text", text: "Hide it?", dashboardQuestionId: "q", optionalQuestions: [{ title: "Hide it?" }] }] });
   expect(chat([card()])).toContain("Some context.");
+  expect(chat([card()])).toMatch(/Asked on the dashboard.*Fork from here/);
   expect(chat([])).toContain("Hide it?");
   expect(chat([card()]).match(/Hide it\?/g)).toHaveLength(1);
 });

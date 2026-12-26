@@ -616,12 +616,13 @@ export const Timeline = memo(function Timeline({
   const atEnd = useRef(new Set<string>());
   const cards = useMemo(() => {
     if (!asked) return undefined;
-    const card = (item: CardItem) => (
-      <div key={item.id} className="rounded-lg border bg-card text-card-foreground"><ItemCard item={item} actions={asked.actions} /></div>
-    );
+    const shown = new Set<string>();
+    const card = (item: CardItem) => {
+      shown.add(item.id);
+      return <div key={item.id} className="rounded-lg border bg-card text-card-foreground"><ItemCard item={item} actions={asked.actions} /></div>;
+    };
     const { byCall, rest } = placeAsked(timeline, asked.items, from, (item) => unfinished(item) || atEnd.current.has(item.id));
     for (const { id } of rest) atEnd.current.add(id);
-    const shown = new Set([...rest, ...[...byCall.values()].flat()].map(item => item.id));
     return { shown, byCall: new Map([...byCall].map(([call, items]) => [call, items.map(card)])), rest: rest.map(card) };
   }, [asked, timeline, from]);
 
@@ -1036,7 +1037,7 @@ const ItemList = memo(function ItemList({
         );
       }
       case "assistant-text": {
-        if (item.dashboardQuestionId && shown?.has(item.dashboardQuestionId)) return null;
+        const onDashboard = item.dashboardQuestionId && shown?.has(item.dashboardQuestionId);
         const forkSeq = ctx.forkAnchors.get(item.key);
         const reply = ctx.readAnchors.get(item.key);
         const seq = Number.parseInt(item.key, 10);
@@ -1044,7 +1045,8 @@ const ItemList = memo(function ItemList({
           <TimelineMessage key={item.key} from="assistant" className="group/reply max-w-full" data-seq={seq} quotable={quotable(seq)}>
             {(actions) => <>
             <MessageContent data-quotable className="w-full">
-              <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{item.text}</MessageResponse>
+              {onDashboard ? <span className="text-sm text-muted-foreground">Asked on the dashboard</span>
+                : <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{item.text}</MessageResponse>}
             </MessageContent>
             {item.optionalQuestions?.map(({ title, options }, i) => (
               <div key={i} className="flex flex-col gap-2 rounded-md border p-3 text-sm wrap-anywhere">

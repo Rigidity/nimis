@@ -41,7 +41,7 @@ export function latestReply(store: Pick<Store, "listMessageEvents" | "lastTurnCu
   // Notices can follow the reply.
   const said = events.findLast((e) => e.event.kind !== "error");
   if (said?.event.kind !== "reply") return error && { at: last!.at, text: "", ...error };
-  const optional = said.event.blocks.flatMap(b => b.type === "text" && b.optionalQuestions && !b.dashboardQuestionId
+  const optional = said.event.blocks.flatMap(b => b.type === "text" && b.optionalQuestions && b.dashboardQuestionId === undefined
     && b.text.trim() !== questionList(b.optionalQuestions) ? b.optionalQuestions : []);
   return { at: said.at, text: replyText(said.event, "\n\n"), ...error, ...(optional.length && { optional }) };
 }

@@ -337,6 +337,10 @@ it("keeps optional Codex questions in chat for Ask and Plan even after the setti
   expect(t.backend.dashboard.snapshot().items).toHaveLength(2);
   expect(t.backend.latestReply(id)).toMatchObject({ text: "Which?\n- A\n- B" });
   expect(t.backend.latestReply(id)).not.toHaveProperty("optional");
+  const sensitive = "api  key=abcdef123456";
+  onEvent({ type: "record", event: { kind: "reply", blocks: [{ type: "text", text: sensitive, optionalQuestions: [{ title: sensitive }] }] } });
+  expect(t.backend.latestReply(id)).toEqual({ at: expect.any(Number), text: expect.stringContaining("private key") });
+  expect(t.backend.dashboard.snapshot().items).toHaveLength(2);
 });
 
 it("has threads led from a linked computer stop and ask, the only way their questions get there", async () => {

@@ -128,7 +128,11 @@ describe("ask_user", () => {
     ]);
     expect(t.store.dashboard.open({ threadId: id })).toHaveLength(max);
     t.backend.dashboard.hold(holdTarget.item(itemId), true);
-    expect(route("token=abcdef123456", "One more?")).toMatchObject([
+    expect(t.backend.dashboardAgents.routeOptional(id, { type: "text", text: "", optionalQuestions: [
+      { title: "Which?", options: ["Use blue", "Use  blue"] }, { title: "Use 0ac124b?" },
+    ] })).toMatchObject([{ text: expect.stringContaining("look the same") }, { text: expect.stringContaining("identifier") }]);
+    const long = "One more? " + "Longer native context. ".repeat(10).trim();
+    expect(route("token=abcdef123456", long)).toMatchObject([
       { text: expect.stringContaining("private"), optionalQuestions: [{ title: "token=abcdef123456" }] }, { dashboardQuestionId: expect.any(String) },
     ]);
     expect(t.store.dashboard.open({ threadId: id })).toHaveLength(max + 1);

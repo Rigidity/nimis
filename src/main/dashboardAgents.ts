@@ -187,17 +187,21 @@ export class DashboardAgents {
     const echo = !block.text.trim() || block.text.trim() === questionList(questions);
     const blocks: ReplyBlock[] = echo ? [] : [{ type: "text", text: block.text }];
     for (const q of questions) {
-      const { title, options } = q;
       const text = questionList([q]);
+      // Preserve long native prompts like Answer later. The shorter ask_user schema is for composing
+      // new questions, not for importing a question that Codex has already asked.
+      const labels = (q.options ?? []).map(flat);
       const body: QuestionBody = {
-        kind: "question", question: title, context: "", options: [...new Set(options)].map(label => ({ label, consequence: "" })),
+        kind: "question", question: flat(q.title), context: "", options: labels.map(label => ({ label, consequence: "" })),
         recommended: null, why: null, held: null, carryingOn: null, decided: null,
       };
       const twin = this.twin(self, body, pr);
-      const sensitive = hasCredential(text);
-      if (sensitive || (!twin && this.limit(caller, body))) {
-        const reason = sensitive ? "It may contain a private key or password." : "This thread has too many open questions.";
-        blocks.push({ type: "text", text: "This question stayed in chat. " + reason, optionalQuestions: [q] });
+      const reason = hasCredential(flat(text)) ? "It may contain a private key or password."
+        : UUID.test(text) || COMMIT.test(text) ? "It contains an identifier or commit hash."
+        : new Set(labels.map(normal)).size !== labels.length ? "Two choices look the same."
+        : !twin && this.limit(caller, body) ? "This thread has too many open questions." : null;
+      if (reason) {
+        blocks.push({ type: "text", text: "This question stayed in chat. " + reason, optionalQuestions: [q], dashboardQuestionId: null });
         continue;
       }
       const item = twin ?? this.store.dashboard.add({ body, ...this.backend.dashboard.about(caller), pr }, this.now());
