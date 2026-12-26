@@ -5345,10 +5345,11 @@ export class Backend {
     if (typeof text !== "string" || text.length > DASHBOARD_LIMITS.answer || (choice === undefined ? !text.trim() : !!text)) {
       throw new Error("Give a message or choose one next step.");
     }
-    // A suggested step is the agent's wording. Never run it as a slash command or attribute it to the user.
-    if (!choice) this.prInput(threadId, text, { direct: true });
+    // Honor "do not push" on receipt, even when queued. A choice is still the agent's wording:
+    // send as a note so it can't run a slash command or resume paused conflict work.
+    this.prInput(threadId, choice ?? text, { direct: true });
     const id = choice
-      ? this.deliverMessage(threadId, chosenStep(choice), { note: true, unsnooze: true })
+      ? this.deliverMessage(threadId, chosenStep(choice), { note: true, ownNews: true, unsnooze: true })
       : this.deliverMessage(threadId, text, { direct: true, fromUser: true, unsnooze: true });
     if (!id) throw new Error("Enter a message.");
     if (outcome) this.dashboard.dismiss(outcome.id);

@@ -147,6 +147,16 @@ it("says when nothing needs the user, and when part of it couldn't be loaded", (
   expect(stale).not.toMatch(/caught up|Nothing needs you/);
 });
 
+it("counts an unread coordinated report under In progress", () => {
+  const threads = [idle("worker", { attentionAt: 2 }), idle("lead")];
+  const latest = live(threads);
+  latest.open.worker.heardBy = ["lead"];
+  Object.assign(state, { live: latest, failed: null });
+  const drawn = page(threads);
+  expect(drawn).toContain("In progress · 1 follow-up");
+  expect(drawn).not.toContain("Nothing needs you");
+});
+
 it("draws each part, with a way to review a PR and read a report", () => {
   const threads = [idle("pr", { links: [link(1, "passing")] }), idle("done", { attentionAt: 1 }), idle("cut", { attentionAt: 1 }), idle("busy", { status: "running" }), idle("old", { settledAt: 5 })];
   Object.assign(state, { live: live(threads, ["cut"]), failed: null });

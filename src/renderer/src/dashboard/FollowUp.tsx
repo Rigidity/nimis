@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { toast } from "sonner";
 import { DASHBOARD_LIMITS } from "@shared/dashboard";
 import { followUpVersion } from "@shared/dashboardPage";
@@ -19,6 +19,7 @@ export function cannotReply(thread: Thread): string | undefined {
 /** Send to the same conversation as the composer. Never silently carry a draft over to changed work. */
 export function FollowUp({ thread, outcome, step }: { thread: Thread; outcome?: Outcome; step?: NextStep }) {
   const version = followUpVersion(thread);
+  const suggestion = useId();
   const target = JSON.stringify([version, outcome?.revision, step?.message]);
   const [draft, write] = useKept(`reply:${outcome?.id ?? thread.id}`, { target, text: "" });
   const changed = !!draft.text && draft.target !== target;
@@ -59,13 +60,15 @@ export function FollowUp({ thread, outcome, step }: { thread: Thread; outcome?: 
             className="h-auto min-h-9 max-w-full py-2 text-left whitespace-normal wrap-anywhere" disabled={busy || !!draft.text}
             onClick={() => void send(choice)}>{choice}</Button>)}
         </div>}
-        <Textarea aria-label={step ? "Custom instructions instead (optional)" : "Reply to thread"} placeholder={step?.message ?? (choices ? "Or write your own reply" : "Reply to thread")}
+        {step && <p id={suggestion} className="text-sm wrap-anywhere">{step.message}</p>}
+        <Textarea aria-label={step ? "Custom instructions instead (optional)" : "Reply to thread"} placeholder={step || choices ? "Or write your own reply" : "Reply to thread"}
           className="min-h-16" maxLength={DASHBOARD_LIMITS.answer} value={draft.text} disabled={busy}
           onChange={e => write({ target: changed ? draft.target : target, text: e.target.value })} />
         {changed ? <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
           This changed while you were writing.
           <Button size="sm" variant="outline" onClick={() => write({ target, text: draft.text })}>Use draft here</Button>
         </div> : <Button size="sm" className="self-start" variant={choices && !draft.text ? "outline" : "default"}
+          aria-describedby={step && !draft.text.trim() ? suggestion : undefined}
           disabled={busy || (!step && !draft.text.trim())} onClick={() => void send()}>
           {busy ? "Sending…" : !draft.text.trim() && step ? step.label : "Send reply"}
         </Button>}

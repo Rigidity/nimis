@@ -78,7 +78,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
     if (visit) page.current?.querySelector("h1")?.focus({ preventScroll: true });
   }, [visit]);
 
-  const followUps = model.progress.filter(p => p.followUp && p.followUp !== true).length;
+  const followUps = model.progress.filter(p => p.followUp && (p.unread || p.followUp !== true)).length;
   const counts = { followUps, waiting: model.waiting.length + (cards?.waiting.length ?? 0), decided: cards?.decided.length ?? 0, ready: model.ready.length + shared.length };
   const nothing = !counts.waiting && !counts.decided && !counts.ready && !followUps;
   const folds = cards ? foldedCards(cards, live?.since ?? null) : [];

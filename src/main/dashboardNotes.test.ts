@@ -337,6 +337,23 @@ it("checks the origin and result revision before delivering one visible choice o
   expect(last).not.toHaveProperty("fromUser");
 });
 
+it.each([false, true])("honors a selected hold immediately without inheriting GitHub-only alerts (queued: %s)", async queued => {
+  const t = await setUp();
+  t.link(t.worker, "acme/app#12");
+  const choice = queued ? "Pause conflict resolution on acme/app#12" : "Do not push";
+  const { itemId: id } = await t.call(t.lead, "share_outcome", { title: "Changes", text: "Ready", choices: [choice] });
+  t.backend["appendEvent"](t.lead, { kind: "user", text: "An update", uuid: "update", fromUpdates: true });
+  if (queued) t.backend["sendNimisNote"](t.lead, "slow");
+  expect(t.thread(t.worker)!.links[0].conflictResolution?.paused).not.toBe(true);
+  expect(t.backend.dashboardFollowUp(t.lead, {
+    version: followUpVersion(t.thread(t.lead)!), text: "", outcome: { id, revision: 1, choice },
+  })).toBe(queued ? "queued" : "sent");
+  expect(t.thread(t.worker)!.links[0].conflictResolution?.paused).toBe(true);
+  const origin = queued ? t.store.listQueue(t.lead)[0].origin : t.backend.getEvents(t.lead).findLast(e => e.event.kind === "user")?.event;
+  expect(origin).toMatchObject({ fromNimis: true });
+  expect(origin).not.toHaveProperty("fromUpdates");
+});
+
 it("accepts a written reply on a legacy result and keeps it available on failure", async () => {
   const t = await setUp();
   const { itemId: id } = await t.call(t.lead, "share_outcome", { title: "Export", text: "CSV", choices: ["Show sample"] });
