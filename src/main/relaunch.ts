@@ -334,9 +334,10 @@ export function lockRunFolder(root: string): () => void {
 }
 
 /**
- * Deletes a folder an earlier build left in a slot. With the system's rm: Electron's own fs takes an
- * .asar file, such as the one in Electron's package, for a folder, and never deletes it. Tries again for
- * a moment, in case what's left of an install that was cut off is still writing there.
+ * Deletes a folder an earlier build left in a slot. With the system's rm: inside Electron, fs.promises.rm
+ * takes an .asar file, such as the one in Electron's package, for a folder and always fails, and rmSync
+ * would hold up the backend. Tries again for a moment, in case what's left of an install that was cut off
+ * is still writing there.
  */
 async function clearFolder(dir: string): Promise<void> {
   for (let attempt = 1; ; attempt++) {

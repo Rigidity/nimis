@@ -227,8 +227,8 @@ esac
     expect(commands).toEqual([PNPM_INSTALL, "pnpm run build"]);
   });
 
-  // Electron's fs treats .asar files as folders, which plain Node can't show. CI runs this where it has downloaded Electron.
-  it.skipIf(!existsSync(join(repoRoot, "node_modules/electron/path.txt")))("replaces packages that include Electron's own when built inside Electron", () => {
+  // Electron's fs treats .asar files as folders, which plain Node can't show. CI sets NIMIS_TEST_ELECTRON where it has downloaded Electron, so there it can't be skipped.
+  it.skipIf(!process.env.NIMIS_TEST_ELECTRON && !existsSync(join(repoRoot, "node_modules/electron/path.txt")))("replaces packages that include Electron's own when built inside Electron", () => {
     const source = makeSource();
     const root = join(tempDir(), "app");
     const electron = join(repoRoot, "node_modules/electron");

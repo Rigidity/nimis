@@ -38,6 +38,8 @@ jobs:
         run: node node_modules/electron/install.js
       # The Vitest jobs skip this one, as they don't download Electron.
       - name: Replace a slot's packages from inside Electron
+        env:
+          NIMIS_TEST_ELECTRON: 1
         run: pnpm test src/main/relaunch.test.ts -t "inside Electron"
       # Ubuntu 24.04 restricts unprivileged user namespaces; set up as docs/linux.md says.
       - name: Allow Electron's sandbox
