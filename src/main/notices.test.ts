@@ -92,8 +92,9 @@ Only these heads, only this turn. Earlier implementation and shipping requests d
     expect(review).toContain("Read-only re-review");
     expect(review).not.toContain("Earlier implementation");
     const older = historicalReviewPushMessages(["- a/b#1: abc -> def"]);
-    expect(older).toHaveLength(3);
-    const [posting, ...reporting] = older;
+    expect(older).toHaveLength(4);
+    const posting = older[1];
+    const reporting = older.filter((note) => note !== posting);
     for (const note of reporting) expect(parseNotice(note)).toEqual(parseNotice(review));
     expect(parseNotice(review)?.rows).toEqual(["https://github.com/a/b/pull/1 · abc → def"]);
     // From when re-reviews could post on the PR.
@@ -113,7 +114,7 @@ Only these heads, only this turn. Earlier implementation and shipping requests d
       incoming.replace("normal mode", "plan mode"),
       handoffOutNote(null).replace("Commit them", "Ignore them"),
       activity.replace("Verify the live PR.", "Push now."),
-      review.replace("Report here.", "Post to GitHub."),
+      review.replace("Report here, not on the PR.", "Post to GitHub."),
       "From Nimis: hello", "From Nimis: Checks failed on PR a/b#1:", "Quote " + review,
       activity + " edited", handoffOutNote(null) + " edited", review.replace("abc -> def", "new push")]) {
       expect(parseNotice(text)).toBeNull();

@@ -1,4 +1,4 @@
-// The assistant's automatic handoff: once its context fills past the user's threshold, Nimis moves it
+// The assistant's automatic handoff: once its context fills past HANDOFF_PERCENT, Nimis moves it
 // to a fresh session between turns rather than leaving it to compaction (see Backend.maybeRotate). The
 // new session is seeded with what Nimis already holds: the assistant's notes, a pointer to its
 // checklist, and recent messages quoted as history.

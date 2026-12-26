@@ -523,7 +523,7 @@ describe("PR checks and reviews", () => {
     expect(t.notes()[0]).not.toContain("#7");
     expect(t.notes()[0]).toContain("Read-only re-review");
     expect(t.notes()[0]).toContain("Verify heads and prior findings");
-    expect(t.notes()[0]).toContain("Report here.");
+    expect(t.notes()[0]).toContain("Report here, not on the PR.");
     expect(t.notes()[0]).toContain("under 300 characters");
     expect(t.thread(t.id)?.permissionMode).toBe("auto");
     await t.refresh();

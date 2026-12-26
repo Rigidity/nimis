@@ -5,5 +5,8 @@ it("offers all four combinations of fixing conflicts and telling threads, and sh
   for (const resolveConflicts of [true, false]) for (const notifyPrActivity of [true, false]) {
     expect(prProblemsPatch(prProblemsChoice({ resolveConflicts, notifyPrActivity }))).toEqual({ resolveConflicts, notifyPrActivity });
   }
-  expect(new Set(PR_PROBLEMS.map((o) => o.value)).size).toBe(4);
+  const label = (resolveConflicts: boolean, notifyPrActivity: boolean) =>
+    PR_PROBLEMS.find((o) => o.value === prProblemsChoice({ resolveConflicts, notifyPrActivity }))!.label;
+  expect([label(true, true), label(true, false), label(false, true), label(false, false)])
+    .toEqual(["Fix conflicts and tell threads", "Fix conflicts only", "Tell threads only", "Neither"]);
 });

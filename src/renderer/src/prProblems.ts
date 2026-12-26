@@ -8,7 +8,7 @@ export const PR_PROBLEMS = [
   { value: "both", label: "Fix conflicts and tell threads", resolveConflicts: true, notifyPrActivity: true },
   { value: "conflicts", label: "Fix conflicts only", resolveConflicts: true, notifyPrActivity: false },
   { value: "tell", label: "Tell threads only", resolveConflicts: false, notifyPrActivity: true },
-  { value: "off", label: "Do nothing", resolveConflicts: false, notifyPrActivity: false },
+  { value: "off", label: "Neither", resolveConflicts: false, notifyPrActivity: false },
 ] as const;
 
 export type PrProblemsChoice = (typeof PR_PROBLEMS)[number]["value"];

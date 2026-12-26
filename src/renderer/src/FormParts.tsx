@@ -97,7 +97,7 @@ function SettingDetails({ title, children }: { title: string; children: ReactNod
           <Info className="size-3.5" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-80 text-xs leading-relaxed text-muted-foreground [&_p+p]:mt-1.5">
+      <PopoverContent align="start" className="max-h-(--radix-popover-content-available-height) w-80 overflow-y-auto text-xs leading-relaxed text-muted-foreground [&_p+p]:mt-1.5">
         {children}
       </PopoverContent>
     </Popover>

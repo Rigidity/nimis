@@ -2638,7 +2638,7 @@ export class Backend {
       if (jiraSite === null) throw new Error(`"${patch.jiraSite}" isn't a Jira site. Use its address, like "https://acme.atlassian.net".`);
       patch = { ...patch, jiraSite };
     }
-    if (patch.resolveConflicts !== undefined) this.conflicts.dropCheck();
+    if (patch.resolveConflicts !== undefined && patch.resolveConflicts !== current.resolveConflicts) this.conflicts.dropCheck();
     for (const [key, value] of Object.entries(patch)) {
       if (key in DEFAULT_SETTINGS) this.store.setSetting(key, value);
     }
