@@ -119,6 +119,7 @@ export class LinkStatus {
    */
   private inFlux = new Set<string>();
   /** Give a watch, an ongoing review or a mark already on its way a full minute first. */
+  private confirmed = new Map<string, string>();
   private passingSince = new Map<string, { head: string; at: number }>();
   /**
    * While GitHub is being asked, the links ("threadId lowercase-ref") changed meanwhile (detection saw
@@ -529,8 +530,10 @@ export class LinkStatus {
           // authorization for an automatic turn on that thread.
           const mine = ownPrs.has(link.ref.toLowerCase()) || link.source === "user" ||
             (link.source === "agent" && this.store.getValue("ownLink:" + link.id));
-          if (mine && link.kind === "github-pr" && link.role === "implementing" && observation?.state === "open"
-              && observation.pr?.head && observation.pr.checks === "passing" && !observation.pr.running && !observation.pr.failed.length) {
+          if (mine && link.kind === "github-pr" && link.role === "implementing" && observation?.state === "open" && observation.pr?.head)
+            this.confirmed.set(link.id, observation.pr.head);
+          else this.confirmed.delete(link.id);
+          if (this.confirmed.has(link.id) && observation?.pr?.head && observation.pr.checks === "passing" && !observation.pr.running && !observation.pr.failed.length) {
             const last = this.passingSince.get(link.id);
             if (last?.head !== observation.pr.head) this.passingSince.set(link.id, { head: observation.pr.head, at: this.host.now() });
             passing.push(link);
@@ -626,11 +629,16 @@ export class LinkStatus {
     }
     if (!only) {
       const current = new Set(passing.map(link => link.id));
+      for (const id of this.confirmed.keys()) if (!refreshed.has("observed:" + id)) this.confirmed.delete(id);
       for (const id of this.passingSince.keys()) if (!current.has(id)) this.passingSince.delete(id);
     }
     this.delivery.releaseNews(refreshed);
     if (clearedBaseline) this.saveWatchBaselines();
     for (const [thread, link] of conflicts) await this.conflicts.checkConflict(thread, link, revision);
+  }
+
+  confirmedOwner(link: ThreadLink) {
+    return !!link.pr?.head && this.confirmed.get(link.id) === link.pr.head;
   }
 
   passingOwner(link: ThreadLink) {

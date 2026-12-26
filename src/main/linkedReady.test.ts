@@ -151,17 +151,17 @@ it("transfers the mark to the new worker, uses the latest visible status and pro
   const first = await worker(b);
   await x.poll();
   const old = x.state().readyPrs![0];
+  await b.backend.settleThread(first.id);
   const next = await worker(b);
-  expect(next.item.id).toBe(first.item.id);
+  expect(next.item.id).not.toBe(first.item.id);
   expect(next.item.threadId).toBe(next.id);
   b.backend.setHideFromComputers(next.id, true);
   await x.poll();
   expect(x.state().readyPrs).toEqual([]);
   expect(x.state().readyElsewhere).toEqual([]);
   expect(x.hasReadyDecision(ref)).toBe(false);
-  await first.mark();
-  await x.poll();
-  expect(x.state().readyPrs![0].threadId).toBe(first.id);
+  b.backend.unsettleThread(first.id);
+  await expect(first.mark()).rejects.toThrow(/Another worker/);
   b.backend.setHideFromComputers(next.id, false);
   await next.mark();
   await x.poll();
@@ -206,6 +206,9 @@ it("picks one home for two independent marks and keeps its decision after dismis
   await viewer.poll();
   expect(viewer.state().readyPrs).toBeUndefined();
   expect(viewer.state().readyElsewhere).toEqual([ref]);
+  const elsewhere = new Set<string>();
+  viewer.pairedReady(elsewhere);
+  expect(elsewhere.has(ref)).toBe(true);
   viewer.transport = transport;
   await poll();
   expect(viewer.state().readyElsewhere).toEqual([ref]);
@@ -264,7 +267,7 @@ it("respects an earlier prompt when the second owner arrives later", async () =>
   expect(second.store.getValue(key)).toBeFalsy();
 });
 
-it("elects one coordinator when both CI watches fire before the next directory poll", async () => {
+it.each(["user", "agent"] as const)("elects one coordinator for %s links before the next directory poll", async source => {
   const { a, b, x, y, hold } = await setup();
   hold.a = false;
   const workers = await Promise.all([a, b].map(async t => {
@@ -277,16 +280,17 @@ it("elects one coordinator when both CI watches fire before the next directory p
     const lead = await start();
     t.github.put("acme/app", { kind: "github-pr", number: 12, title: "Change", state: "open",
       status: { head: "first", checks: "pending", failed: [], running: 1, review: null, unresolved: 0, conflicts: false, below: null } });
-    await t.backend.addLink(id, ref, "implementing");
+    await t.backend.addLink(id, ref, "implementing", source, id);
     await t.backend.refreshLinks();
     t.backend.watchThread(lead, id, ["pr-ci"]);
-    return id;
+    return { id, lead };
   }));
   await Promise.all([x.poll(), y.poll()]);
   await Promise.all([a, b].map(async t => {
     t.github.setStatus("acme/app", 12, { checks: "passing", running: 0 });
     await t.backend.refreshLinks();
   }));
+  await waitFor(() => [a,b].every((t,i) => t.backend.getEvents(workers[i].lead).filter(e => e.event.kind === "user").length > 1), "both CI reports");
   const receipts = [a, b].flatMap(t => t.store.getValue<string>("readyReminder:" + ref + ":first") ?? []);
-  expect(receipts).toEqual([workers.sort()[0]]);
+  expect(receipts).toEqual([workers.map(w => w.id).sort()[0]]);
 });

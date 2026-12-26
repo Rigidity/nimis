@@ -313,3 +313,14 @@ it("doesn't give a temporary watcher lasting close rights by rewording a worker'
   expect(t.items()[0].leadId).toBe(t.lead);
   await expect(t.call(watcher, "close_item", { itemId, as: "withdrawn", note: "done" })).rejects.toThrow(/coordinating/);
 });
+
+it("a second implementing link cannot take over an active worker’s note or gain permission to close it", async () => {
+  const t = await setUp();
+  const other = await t.start();
+  t.link(t.worker, "acme/app#12");
+  const { itemId } = await t.call(t.worker, "mark_ready", { ...note, pr: "#12" });
+  t.link(other, "acme/app#12");
+  await expect(t.call(other, "mark_ready", { ...note, pr: "#12" })).rejects.toThrow(/Another worker/);
+  await expect(t.call(other, "close_item", { itemId, as: "withdrawn", note: "done" })).rejects.toThrow(/coordinating/);
+  expect(t.items()[0].threadId).toBe(t.worker);
+});

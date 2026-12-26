@@ -66,6 +66,12 @@ export class DashboardNotes {
     const { dashboard } = this.store;
     // Old versions could bring back a second note. The page shows the newest.
     const before = named(dashboard.open(), "ready").findLast((i) => i.pr && prIdentity(i.pr) === prIdentity(link.ref));
+    if (before?.threadId && before.threadId !== thread.id) {
+      const owner = this.backend.getThread(before.threadId);
+      if (owner?.settledAt === null && owner.links.some(l => l.kind === "github-pr" && l.role === "implementing" && prIdentity(l.ref) === prIdentity(link.ref))) {
+        throw new Error("Another worker owns the readiness note for this PR. Ask that worker to update it.");
+      }
+    }
     const item = dashboard.markReady(before, { body, ...this.about(thread), leadId: thread.id === self ? thread.parentId : self, pr: link.ref }, this.now());
     this.backend.dashboard.changed();
     return item;

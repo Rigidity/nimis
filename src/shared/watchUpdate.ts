@@ -9,7 +9,7 @@ export interface WorkerUpdate {
   id: string;
   warning?: boolean;
   /** A request from the worker's computer to recheck readiness at delivery. */
-  pairedDecision?: true;
+  pairedDecision?: number;
   /** Eligible for exact repeat suppression while queued. */
   routine?: boolean;
   rollup?: { ref: string; head: string; kind: "ci" | "review" };

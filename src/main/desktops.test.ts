@@ -3929,7 +3929,7 @@ it("forgets an offline Mac's thread titles when it comes back no longer sharing 
   expect(JSON.stringify(a.store.getValue<{ knownThreads?: unknown }>("pairedDesktops.v1")?.knownThreads ?? {})).not.toContain(worker.id);
 });
 
-it.each(["pr-ci", "followPr", "dismissed"])("rechecks the paired coordinator reminder through %s without a paid worker turn", async mode => {
+it.each(["pr-ci", "followPr", "dismissed", "held", "disconnect", "queued"])("rechecks the paired coordinator reminder through %s without a paid worker turn", async mode => {
   const { a, b, x, y, sessions } = await setup();
   const { call, lead } = await pairedLead(a, sessions);
   const runner = a.backend["runners"].get(lead.id)!;
@@ -3947,21 +3947,41 @@ it.each(["pr-ci", "followPr", "dismissed"])("rechecks the paired coordinator rem
   const result = await call("watch_thread", { threadId: id, ...options });
   expect(result.error, result.text).toBe(false);
   const finish = () => feedSdk(a.backend, lead.id, { type: "result", subtype: "success", is_error: false });
-  if (mode !== "dismissed") {
+  if (mode === "pr-ci" || mode === "followPr") {
     finish();
     await waitFor(() => a.statusOf(lead.id) === "idle", "lead");
   }
   b.github.setStatus("acme/app", 1, { checks: "passing", running: 0 });
   await b.backend.refreshLinks(id);
   await x.poll();
-  if (mode === "dismissed") {
+  const receipt = () => b.store.getValue("readyReminder:" + ref + ":a");
+  if (mode !== "pr-ci" && mode !== "followPr") {
     expect(a.queued(lead.id)).toHaveLength(1);
-    const item = await b.backend.notes.markReady(id, { pr: ref, changed: "Change", tested: "Tests" });
-    b.backend.dashboard.dismiss(item.id);
     await x.poll();
+    expect(receipt()).toBeFalsy();
+    const transport = x.transport;
+    if (mode === "dismissed") {
+      const item = await b.backend.notes.markReady(id, { pr: ref, changed: "Change", tested: "Tests" });
+      b.backend.dashboard.dismiss(item.id);
+    } else if (mode === "held") b.backend.dashboard.hold("pr:" + ref, true);
+    else if (mode === "disconnect") x.transport = async () => { throw new Error("offline"); };
+    await x.poll();
+    expect(a.queued(lead.id)).toHaveLength(1);
     finish();
     await waitFor(() => send.mock.calls.length > 0, "queued report");
+    x.transport = transport;
+    await x.poll();
+    if (mode === "queued") {
+      expect(send.mock.calls[0][0].preferences).toContain("No readiness decision");
+      expect(receipt()).toBe(id);
+      return;
+    }
     expect(send.mock.calls[0][0].preferences ?? "").not.toContain("No readiness decision");
+    expect(receipt()).toBeFalsy();
+    if (mode === "held") b.backend.dashboard.hold("pr:" + ref, false);
+    for (const since of b.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
+    await b.backend.refreshLinks(id);
+    expect(receipt()).toBe(mode === "dismissed" ? undefined : id);
     return;
   }
   if (mode === "pr-ci") {

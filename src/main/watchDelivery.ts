@@ -693,7 +693,7 @@ export class WatchDelivery {
   }
 
   /** Only grow the untouched tail, so news never jumps over a queued message. */
-  deliverWatchNews(watcherId: string, incoming: WatchItem[] | string[], askReady = false): void {
+  deliverWatchNews(watcherId: string, incoming: WatchItem[] | string[], askReady?: number): void {
     const last = this.store.listQueue(watcherId).at(-1);
     const previous = last && this.host.queuedAsNews(last.id) && !last.attachments.length &&
       !this.host.editing(last.id) && this.host.sending(watcherId) !== last.id
@@ -702,7 +702,7 @@ export class WatchDelivery {
     const items = incoming.map(item => typeof item === "string" ? legacyReport(item) : item);
     // Keep readiness out of stored text. The check runs when the recipient
     // actually takes the report, including after a wait in the queue.
-    if (askReady) for (const item of items) if (item.update?.rollup?.kind === "ci") item.update.pairedDecision = true;
+    if (askReady) for (const item of items) if (item.update?.rollup?.kind === "ci") item.update.pairedDecision = askReady;
     const reports = compactReports(append ? [...previous.reports!, ...items] : items);
     const text = frameWatchNote(reports.map(item => item.line));
     const stopped = this.host.usageStopped(watcherId);
