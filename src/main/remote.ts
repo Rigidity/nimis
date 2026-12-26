@@ -973,7 +973,7 @@ export class RemoteAccess {
     const assistant = this.options.store.getAssistantThread();
     if (!assistant || assistant.assistantDisabled) return fail(503, "Enable the default assistant.");
     const voiceEnabled = () => (this.calls.getSettings() as { voiceModel: string }).voiceModel !== "off";
-    if (!voiceEnabled()) return fail(503, "Enable Voice input in Nimis.");
+    if (!voiceEnabled()) return fail(503, "Enable Dictation in Nimis → Settings → Voice.");
     const stopOnly = req.url!.endsWith("/stop");
     const now = this.now();
     this.hubStarts = this.hubStarts.filter(t => t > now - 60_000);
@@ -1003,7 +1003,7 @@ export class RemoteAccess {
       const transcript = await transcribe(pcm.toString("base64")) as string;
       const current = valid();
       if (!current) return fail(401, "Connection turned off.");
-      if (!voiceEnabled()) return fail(503, "Enable Voice input in Nimis.");
+      if (!voiceEnabled()) return fail(503, "Enable Dictation in Nimis → Settings → Voice.");
       const target = this.options.store.getAssistantThread();
       if (target?.id !== assistant.id || target.assistantDisabled) return fail(503, "Check default assistant.");
       this.used(HUB_KEY, current);
@@ -1024,7 +1024,7 @@ export class RemoteAccess {
         res.shouldKeepAlive = false;
         return fail(413, "Keep it under 20 seconds.");
       }
-      fail(503, answering ? "Check assistant in Nimis." : "Check Voice input in Nimis.");
+      fail(503, answering ? "Check assistant in Nimis." : "Check Dictation in Nimis → Settings → Voice.");
     } finally {
       clearTimeout(timer);
       if (answering) this.hubAnswering = false;

@@ -23,6 +23,7 @@ vi.mock("./RemoteAccess", () => ({ RemoteAccessCard: () => "[remote access]" }))
 vi.mock("./Assistant", async (original) => ({
   ...await original<typeof import("./Assistant")>(),
   VoiceShortcutCard: () => "[Siri]",
+  HubCard: () => "[Even Hub]",
   GlassesCard: ({ children }: { children: ReactNode }) => ["[glasses]", children],
 }));
 vi.mock("./httpBridge", () => ({ viaHttp: vi.fn(() => false) }));
@@ -69,8 +70,11 @@ it("lists each page's settings in order", async () => {
   expect((await page("github", {}, [], [], [reviewer])).rows).toContain("Re-review on push");
   expect((await page("appearance")).rows).toEqual(["Background image", "Tool calls", "Intermediate text", "Load web images automatically"]);
   const devices = await page("remote-access", {}, ["a"]);
-  expect(devices.html).toMatch(/\[remote access\].*Linked computers.*Allow encrypted LAN connections.*Link a computer.*Hide threads.*\[Siri\].*\[glasses\].*Copy glasses replies/s);
-  expect((await page("remote-access")).html).not.toContain("[glasses]");
+  expect(devices.html).toMatch(/\[remote access\].*Linked computers.*Allow encrypted LAN connections.*Link a computer.*Hide threads.*\[Siri\].*\[glasses\].*Copy glasses replies.*\[Even Hub\]/s);
+  const noAssistant = await page("remote-access");
+  expect(noAssistant.html).not.toContain("[glasses]");
+  expect(noAssistant.html).toMatch(/Ask the assistant.*\[Even Hub\]/s);
+  expect((await page("voice", {}, ["a"])).html).not.toContain("[Even Hub]");
   const storage = await page("storage");
   expect(storage.rows).toEqual(["Clean up settled threads", "Clear idle build output"]);
   // One card for all of it, which "Free up space" goes to.
@@ -128,7 +132,7 @@ const cards = (file: string) => readFileSync(new URL(`./${file}.tsx`, import.met
 const listed = (id: SettingsSection) => SETTINGS_SECTIONS.find((s) => s.id === id)!.settings as readonly { row: string; needs?: string }[];
 const shownOn = (html: string) => [...html.matchAll(/data-setting="([^"]+)"/g)].map((m) => m[1].replaceAll("&#x27;", "'"));
 // These load before they show, so a page rendered to text doesn't have them.
-const loaded = ["Run from a branch", "Remote access", "Listen on", "Port", "Voice shortcut", "Even G2 glasses"];
+const loaded = ["Run from a branch", "Remote access", "Listen on", "Port", "Voice shortcut", "Even G2 glasses", "Even Hub"];
 
 it("can search for the settings on every page, by the name the page gives them", async () => {
   // Shown only once the glasses have a token, and found with them.
@@ -142,7 +146,7 @@ it("can search for the settings on every page, by the name the page gives them",
   expect(remote).toEqual(["Remote access", "Listen on", "Port"]);
   expect(listed("remote-access").slice(0, 3).map((s) => s.row)).toEqual(remote);
   expect(titles(cards("Settings"))).toContain("Run from a branch");
-  expect(cards("Assistant")).toContain('setting={kind === "voice" ? "Voice shortcut" : "Even G2 glasses"}');
+  expect(cards("Assistant")).toContain('setting={kind === "voice" ? "Voice shortcut" : kind === "hub" ? "Even Hub" : "Even G2 glasses"}');
 });
 
 it("knows which settings show only once something else is set up", async () => {
