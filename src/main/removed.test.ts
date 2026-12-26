@@ -199,16 +199,19 @@ describe("updates from GitHub", () => {
     ["background work one started", false, "after", false],
     ["background work an earlier one started", false, "earlier", false],
     ["one an older version didn't mark", true, "unmarked", false],
+    ["background work the user's own report started after one", false, "from report", true],
+    ["a report of both the user's background work and one's", true, "both", true],
   ] as const)("resumes only the user's work: %s", async (_, busy, how, resumed) => {
     const t = await upgraded(UPDATES, (db, store) => {
       project(db, "app", "off", 1);
       thread(store, "t", busy ? "running" : "idle");
       const say = (text: string, more: object = {}) => store.appendEvent("t", { kind: "user", text, uuid: text, ...more });
-      const work = () => store.appendEvent("t", { kind: "reply", blocks: [{ type: "tool", id: "tool-1", name: "Bash", input: { command: "make" } }] });
+      const work = (id = "tool-1") => store.appendEvent("t", { kind: "reply", blocks: [{ type: "tool", id, name: "Bash", input: { command: "make" } }] });
       const update = (text: string) => say(text, { ...(how !== "unmarked" && how !== "steered" && { fromUpdates: true }), watchUpdates: [{ github: news("CI failed on main"), warning: true }] });
       say("build it");
       if (how !== "steered") store.appendEvent("t", { kind: "turn-end" } as never);
-      if (how === "before" || how === "report") work();
+      const ended = (toolId: string) => store.appendEvent("t", { kind: "task", change: "ended", taskId: toolId, toolId } as never);
+      if (["before", "report", "from report", "both"].includes(how)) work("mine");
       if (how === "earlier") {
         update("earlier news");
         work();
@@ -217,10 +220,22 @@ describe("updates from GitHub", () => {
       if (how === "after" || how === "own report") work();
       if (how === "report" || how === "own report") {
         store.appendEvent("t", { kind: "turn-end" } as never);
-        store.appendEvent("t", { kind: "task", change: "ended", taskId: "task", toolId: "tool-1" } as never);
+        ended(how === "report" ? "mine" : "tool-1");
+      }
+      if (how === "both") {
+        work();
+        store.appendEvent("t", { kind: "turn-end" } as never);
+        ended("mine");
+        ended("tool-1");
+      }
+      if (how === "from report") {
+        store.appendEvent("t", { kind: "turn-end" } as never);
+        ended("mine");
+        work();
+        store.appendEvent("t", { kind: "turn-end" } as never);
       }
       if (how === "answer") store.appendEvent("t", { kind: "user-answer", text: "Fix it" } as never);
-      else if (how === "before" || how === "after" || how === "earlier") settings(store, { backgroundTasks: { t: { tasks: [{ id: "task", type: "command", description: "Build", toolUseId: "tool-1" }] } } });
+      else if (!busy || how === "before") settings(store, { backgroundTasks: { t: { tasks: [{ id: "task", type: "command", description: "Build", toolUseId: how === "before" ? "mine" : "tool-1" }] } } });
     });
     await t.backend.resumeInterrupted();
     expect(t.runnersCreated()).toBe(resumed ? 1 : 0);

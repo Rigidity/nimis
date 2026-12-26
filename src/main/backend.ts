@@ -1479,7 +1479,9 @@ export class Backend {
       // Shown as working while it waited to be resumed for lost tasks when nimis quit or crashed: no turn was cut off.
       const waitedOnTasks = lost[t.id]?.turnEnded === true && t.status === "running";
       const midTurn = isBusy(t.status) && !waitedOnTasks;
-      if (t.settledAt === null && (midTurn || tasks.length) && onlyGithubUpdates(store.listEvents(t.id), midTurn, tasks)) {
+      // One the user stopped says so below, and waits for them.
+      const halted = midTurn ? pauses?.stopping.includes(t.id) : lost[t.id]?.stopped || store.stoppedSinceMessage(t.id);
+      if (t.settledAt === null && !halted && (midTurn || tasks.length) && onlyGithubUpdates(store.listEvents(t.id), midTurn, tasks)) {
         this.cutOff(t.id, `${midTurn ? QUIT_MID_TURN : QUIT_WITH_TASKS} It was on an update from GitHub, which Nimis no longer sends, so it wasn't resumed. Send a message to carry on.`, [], true);
         continue;
       }

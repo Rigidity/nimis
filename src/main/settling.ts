@@ -76,7 +76,7 @@ export class Settling {
   private restored: Set<string>;
 
   constructor(
-    private store: Pick<Store, "getThread" | "getValue" | "lastTurnSucceeded" | "listQueue" | "saveLink" | "setSetting" | "watching">,
+    private store: Pick<Store, "getThread" | "getValue" | "lastTurnGone" | "lastTurnSucceeded" | "listQueue" | "saveLink" | "setSetting" | "watching">,
     private host: SettlingHost,
   ) {
     this.waiting = new Set(store.getValue<string[]>("settleWaiting") ?? []);
@@ -362,7 +362,7 @@ export class Settling {
     const restored = this.restored.has(threadId);
     this.clear(threadId);
     // A failed or stopped turn needs a look, whatever happened to the PRs meanwhile.
-    if (thread.status === "error" || this.host.turnStopped(threadId) || (restored && !this.store.lastTurnSucceeded(threadId))) return;
+    if (thread.status === "error" || this.host.turnStopped(threadId) || this.store.lastTurnGone(threadId) || (restored && !this.store.lastTurnSucceeded(threadId))) return;
     this.host.appendEvent(threadId, { kind: "auto-settled", links: prs });
     this.settleQuietly(threadId);
   }
