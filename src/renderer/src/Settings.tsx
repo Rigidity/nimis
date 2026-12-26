@@ -814,7 +814,7 @@ export function SettingsView({
           {current ? (
             <>
               <header>
-                <h2 className="scroll-mt-14 text-xl font-semibold tracking-tight">{current.label}</h2>
+                <h2 className="w-fit scroll-mt-14 text-xl font-semibold tracking-tight">{current.label}</h2>
                 <p className="mt-0.5 text-xs text-muted-foreground">{current.id === "remote-access" && "Changes apply at once. "}Shared across devices unless marked otherwise.</p>
               </header>
               {content}
