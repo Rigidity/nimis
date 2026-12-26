@@ -27,11 +27,13 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      # The version comes from packageManager in package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Create disposable home
         run: echo "HOME=$(mktemp -d)" >> "$GITHUB_ENV"
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: npm run typecheck
-      - run: npm run build
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm run typecheck
+      - run: pnpm run build
       - name: Download Electron
         run: node node_modules/electron/install.js
       # Ubuntu 24.04 restricts unprivileged user namespaces; set up as docs/linux.md says.
@@ -59,10 +61,12 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      # The version comes from packageManager in package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Create disposable home
         run: echo "HOME=$(mktemp -d)" >> "$GITHUB_ENV"
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: npm test -- --shard=${{ matrix.shard }}
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm test --shard=${{ matrix.shard }}
 
   # GitHub runs few macOS jobs at once and they're slower, so a PR runs only the tests that depend on the
   # platform there. main runs them all.
@@ -82,18 +86,20 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      # The version comes from packageManager in package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Create disposable home
         run: echo "HOME=$(mktemp -d)" >> "$GITHUB_ENV"
       # Real bundle moves and rollback, with launches mocked. mac-signing signs a fixture.
       - name: Smoke test macOS updates
         run: node --test test/mac-update.test.mjs test/mac-signing.test.mjs
       # The app postinstall signs and registers Electron on macOS.
-      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: pnpm install --frozen-lockfile --ignore-scripts
       # Test files that mention the platform or read real processes, git's, which meet a case-insensitive disk,
       # and the one for Claude Code's sandbox.
       - name: Run platform-specific tests
         if: github.event_name == 'pull_request'
-        run: npm test -- src/main/git.test.ts src/main/claude/sideEnforcement.test.ts $(grep -rlE 'process\.platform|darwin|guardsTellCaseApart|realMemorySystem|realProcessSystem' src --include='*.test.ts')
+        run: pnpm test src/main/git.test.ts src/main/claude/sideEnforcement.test.ts $(grep -rlE 'process\.platform|darwin|guardsTellCaseApart|realMemorySystem|realProcessSystem' src --include='*.test.ts')
       - name: Run a third of all tests
         if: github.event_name != 'pull_request'
-        run: npm test -- --shard=${{ matrix.tests }}
+        run: pnpm test --shard=${{ matrix.tests }}

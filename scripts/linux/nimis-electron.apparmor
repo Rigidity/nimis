@@ -1,6 +1,6 @@
 # Lets Nimis run on systems that restrict unprivileged user namespaces (Ubuntu 23.10+ and
 # derivatives), so its Chromium sandbox can start: Electron from a checkout or relaunch slot, and the
-# app `npm run install:linux` installs.
+# app `pnpm run install:linux` installs.
 # Install: sudo cp scripts/linux/nimis-electron.apparmor /etc/apparmor.d/nimis-electron
 #          sudo apparmor_parser -r /etc/apparmor.d/nimis-electron
 # See docs/linux.md.

@@ -1143,7 +1143,7 @@ export function serveStatic(root: string): (req: IncomingMessage, res: ServerRes
   };
 }
 
-/** Serves the UI from a running dev server (electron-vite's), for nimis started with `npm run dev`. */
+/** Serves the UI from a running dev server (electron-vite's), for nimis started with `pnpm run dev`. */
 export function proxyTo(origin: string): (req: IncomingMessage, res: ServerResponse) => void {
   return (req, res) => {
     void fetch(new URL(req.url ?? "/", origin)).then(

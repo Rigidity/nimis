@@ -92,7 +92,7 @@ export interface BuildOptions {
   running?: string;
   onStep?: (step: string) => void;
   onLine?: (line: string) => void;
-  /** How npm runs; tests run it without a login shell. */
+  /** How pnpm runs; tests run it without a login shell. */
   run?: CommandRunner;
   /** How the build's migrations are read; tests stub it. */
   readMigrations?: (dir: string) => Promise<string[] | null>;
@@ -109,7 +109,7 @@ const SESSION_VALUES: Record<string, string> = { GIT_EDITOR: "true", COREPACK_EN
 /**
  * The environment for anything nimis starts to build or launch itself: without what Electron and
  * npm set for this process, which would make a child run as plain Node, load a dev server's URL,
- * or pick up the npm script this process was started by. Nor what a session set for `npm run relaunch`,
+ * or pick up the npm script this process was started by. Nor what a session set for `pnpm run relaunch`,
  * which every thread of the new nimis would take as its own.
  */
 export function cleanEnv(): NodeJS.ProcessEnv {
@@ -139,7 +139,7 @@ export function launchedFor(env: NodeJS.ProcessEnv): { id: string; fellBack: boo
 /** `now` if the launcher started this app again because an update failed, whoever asked for it; else null. */
 export const fellBackAt = (env: NodeJS.ProcessEnv, now = Date.now()): number | null => (env[LAUNCH_ENV.failedUpdate] === "1" ? now : null);
 
-/** Runs a command through the user's login shell, like setup scripts, so npm is on PATH even for an app started from Finder. */
+/** Runs a command through the user's login shell, like setup scripts, so pnpm is on PATH even for an app started from Finder. */
 export const loginShell: CommandRunner = (command, cwd, onLine) =>
   new Promise((resolve, reject) => {
     const child = spawn(process.env.SHELL || "/bin/sh", ["-lc", command], { cwd, env: cleanEnv() });
@@ -269,7 +269,7 @@ export async function buildBranch(o: BuildOptions): Promise<BuiltApp> {
 }
 
 /**
- * Takes the run folder for one build at a time, across processes (the app and `npm run relaunch`
+ * Takes the run folder for one build at a time, across processes (the app and `pnpm run relaunch`
  * would otherwise pick the same slot). A lock whose process is gone is taken over. Returns the release.
  */
 export function lockRunFolder(root: string): () => void {
@@ -356,20 +356,23 @@ async function buildUnlocked(o: BuildOptions): Promise<BuiltApp> {
   // but keep the installed packages.
   await git(dir, "clean", "-fdxq", "-e", "/node_modules");
 
-  const lockfile = join(dir, "package-lock.json");
+  // Branches from before the move to pnpm still have npm's lockfile, and build with npm.
+  const pm = existsSync(join(dir, "pnpm-lock.yaml")) || !existsSync(join(dir, "package-lock.json")) ? "pnpm" : "npm";
+  const lockfile = join(dir, pm === "pnpm" ? "pnpm-lock.yaml" : "package-lock.json");
   const hash = existsSync(lockfile) ? createHash("sha256").update(readFileSync(lockfile)).digest("hex") : "";
   const installed = join(dir, "node_modules", ".nimis-lockfile-hash");
   if (!existsSync(installed) || readFileSync(installed, "utf8") !== hash) {
     step("Installing dependencies");
     // Forget the last install first, so one that fails partway is redone next time.
     rmSync(installed, { force: true });
-    await run("npm ci --no-audit --no-fund", dir, line);
+    // Without a prompt, pnpm replaces a node_modules another package manager or version left.
+    await run(pm === "pnpm" ? "pnpm install --frozen-lockfile --config.confirm-modules-purge=false" : "npm ci --no-audit --no-fund", dir, line);
     mkdirSync(join(dir, "node_modules"), { recursive: true });
     writeFileSync(installed, hash);
   }
 
   step("Building");
-  await run("npm run build", dir, line);
+  await run(`${pm} run build`, dir, line);
   if (!existsSync(join(dir, "out", "main", "index.js"))) throw new Error(`Building ${o.branch} didn't produce out/main/index.js.`);
 
   let macSeal: string | undefined;
@@ -545,12 +548,12 @@ ${LAUNCH_ENV.fellBack}=1 exec "$4" "$5"
 
 /**
  * Starts the script $1 in the background with the other arguments, and exits. That leaves the launcher
- * nobody's child: as one of `npm run relaunch` in a thread, it would be stopped with that thread's
+ * nobody's child: as one of `pnpm run relaunch` in a thread, it would be stopped with that thread's
  * session as nimis quits (see SessionProcesses), and nothing would start nimis again.
  */
 const ORPHAN = 'launcher=$1; shift; /bin/sh -c "$launcher" "$@" &';
 
-/** What the running app records about itself, so `npm run relaunch` can ask it to quit. */
+/** What the running app records about itself, so `pnpm run relaunch` can ask it to quit. */
 export interface RunningApp {
   pid: number;
   dir: string;
@@ -590,7 +593,7 @@ export function confirmStarted(dir: string): void {
 
 /**
  * Records that `app` started (see writePidFile). Whether to go on and resume the threads: without the
- * record (on a full disk, say) an app works all the same, except that `npm run relaunch` can't ask it
+ * record (on a full disk, say) an app works all the same, except that `pnpm run relaunch` can't ask it
  * to quit. Not one a launcher is `watching`, which takes it for a build that doesn't start and replaces it.
  */
 export function recordStarted(root: string, app: RunningApp, watching: boolean): boolean {
@@ -710,7 +713,7 @@ export interface RelaunchFromCliOptions {
 }
 
 /**
- * `npm run relaunch`: builds the branch, then hands over from the running nimis to the build. The
+ * `pnpm run relaunch`: builds the branch, then hands over from the running nimis to the build. The
  * build is started by a detached launcher that waits for the running nimis to exit, which is then
  * asked to quit (SIGTERM, which it treats as a normal quit). Only a nimis that recorded itself in the
  * pid file is asked to; any other process with the database open (a build from before relaunching
@@ -823,7 +826,7 @@ export interface RelauncherOptions {
   /** Quits the app normally, so threads are left to resume in the new one. */
   quit: () => void;
   /**
-   * Why the running app can't be started again as it is, if it can't: one run by `npm run dev` loads
+   * Why the running app can't be started again as it is, if it can't: one run by `pnpm run dev` loads
    * its UI from a dev server that goes with it. Then it isn't a fallback for a build that won't start either.
    */
   cannotRestart?: string;
@@ -843,7 +846,7 @@ export interface RelauncherOptions {
   describeWorktree?: (path: string) => Promise<LocalCheckout>;
 }
 
-/** Checks a slot still holds the build it was said to: `npm run relaunch` may have built over it since. */
+/** Checks a slot still holds the build it was said to: `pnpm run relaunch` may have built over it since. */
 export async function verifyBuild(built: BuiltApp): Promise<void> {
   const commit = await git(built.dir, "rev-parse", "HEAD").catch(() => null);
   if (commit !== built.commit || !existsSync(join(built.dir, "out", "main", "index.js"))) {

@@ -1,5 +1,5 @@
-// Linux CI: takes the AppImage `npm run install:linux` installed through its real life: first start
-// from the menu entry, updates that fail, one that's cut off, and ones built in the app and by `npm run relaunch`.
+// Linux CI: takes the AppImage `pnpm run install:linux` installed through its real life: first start
+// from the menu entry, updates that fail, one that's cut off, and ones built in the app and by `pnpm run relaunch`.
 // It uses the real install and profile paths and sudo, so it only runs on GitHub's disposable runners:
 //   xvfb-run -a node_modules/.bin/tsx test/linux-package.ts
 import assert from "node:assert/strict";
@@ -320,9 +320,9 @@ close();
 await settled();
 updated("ci/in-app");
 
-step("Updates to a branch with npm run relaunch");
+step("Updates to a branch with pnpm run relaunch");
 const commit = publish("ci/update");
-execFileSync("npm", ["run", "relaunch", "--", "ci/update"], { stdio: "inherit" });
+execFileSync("pnpm", ["run", "relaunch", "--", "ci/update"], { stdio: "inherit" });
 pid = await started(commit, pid, 120);
 await settled();
 updated("ci/update");

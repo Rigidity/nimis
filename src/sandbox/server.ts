@@ -1,15 +1,15 @@
 // Browser sandbox: runs the real nimis backend in plain Node and serves the renderer to an
 // ordinary browser, so the UI can be driven by agent browsers without opening the Electron app.
 //
-//   npm run sandbox                 real Claude Code sessions (new threads default to Haiku)
-//   npm run sandbox -- --fake       scripted fake agent (no tokens; see fakeRunner.ts)
-//   npm run sandbox -- --fake-github   real sessions, with the fake GitHub's made-up issues and PRs
-//   npm run sandbox -- --fake --api-key   the fake acts like an API key login: no plan usage
-//   npm run sandbox -- --fake --speech-fail   voice input's model fails to download (see fakeSpeech.ts)
-//   npm run sandbox -- --fake --speech-missing   voice input acts as if whisper.cpp isn't installed
-//   npm run sandbox -- --fake --read-aloud-fail   Read aloud's model fails to download (see fakeReadAloud.ts)
-//   npm run sandbox -- --port 4800 --dir .sandbox-other
-//   npm run sandbox -- --keep-alive   don't stop after 30 unused minutes (see idle.ts)
+//   pnpm run sandbox                 real Claude Code sessions (new threads default to Haiku)
+//   pnpm run sandbox --fake       scripted fake agent (no tokens; see fakeRunner.ts)
+//   pnpm run sandbox --fake-github   real sessions, with the fake GitHub's made-up issues and PRs
+//   pnpm run sandbox --fake --api-key   the fake acts like an API key login: no plan usage
+//   pnpm run sandbox --fake --speech-fail   voice input's model fails to download (see fakeSpeech.ts)
+//   pnpm run sandbox --fake --speech-missing   voice input acts as if whisper.cpp isn't installed
+//   pnpm run sandbox --fake --read-aloud-fail   Read aloud's model fails to download (see fakeReadAloud.ts)
+//   pnpm run sandbox --port 4800 --dir .sandbox-other
+//   pnpm run sandbox --keep-alive   don't stop after 30 unused minutes (see idle.ts)
 //
 // All state (database, demo repo, worktrees) lives in the --dir folder, .sandbox by default.
 // Delete that folder to start over.
@@ -54,7 +54,10 @@ import { listenOnFreePort, lockFolder, portFree } from "./instance";
 
 const root = resolve(import.meta.dirname, "../..");
 const DEFAULT_PORT = 4791;
+// pnpm passes on the `--` npm used to need before arguments, which would end the options here.
+const argv = process.argv.slice(2);
 const { values: args } = parseArgs({
+  args: argv[0] === "--" ? argv.slice(1) : argv,
   options: {
     fake: { type: "boolean", default: process.env.NIMIS_FAKE_AGENT === "1" },
     "fake-github": { type: "boolean", default: false },
@@ -92,7 +95,7 @@ if ("owner" in folder) {
   // The URL is recorded once the other sandbox is listening, a few seconds after it takes the folder.
   const where = owner.url ? ` at ${owner.url}` : " and is still starting; run this again in a few seconds for its URL";
   console.error(`Another sandbox (pid ${owner.pid ?? "unknown"}) is already using ${dir}${where}.`);
-  console.error(`Use that one, or give this one its own data folder: npm run sandbox${args.fake ? ":fake" : ""} -- --dir .sandbox-<name>`);
+  console.error(`Use that one, or give this one its own data folder: pnpm run sandbox${args.fake ? ":fake" : ""} --dir .sandbox-<name>`);
   process.exit(1);
 }
 const { lock } = folder;

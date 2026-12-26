@@ -51,19 +51,19 @@ const repoRoot = resolve(import.meta.dirname, "../..");
 function makeSource(): string {
   const source = makeRepo(join(tempDir(), "source"));
   commit(source, ".gitignore", "node_modules/\nout/\n", "Ignore build output");
-  commit(source, "package-lock.json", '{"lockfileVersion":3}\n', "Add a lockfile");
+  commit(source, "pnpm-lock.yaml", "lockfileVersion: '9.0'\n", "Add a lockfile");
   sh(source, "branch", "feature");
   return source;
 }
 
-/** Stands in for npm: `npm ci` makes node_modules, `npm run build` writes out/main/index.js. Records each command. */
+/** Stands in for pnpm (or npm): installing makes node_modules, `run build` writes out/main/index.js. Records each command. */
 function fakeNpm(commands: string[], fail?: string): CommandRunner {
   return async (command, cwd, onLine) => {
     commands.push(command);
     onLine(`> ${command}`);
     if (fail && command.includes(fail)) throw new Error(`\`${command}\` failed (exit 1):\nboom`);
-    if (command.startsWith("npm ci")) mkdirSync(join(cwd, "node_modules"), { recursive: true });
-    if (command === "npm run build") {
+    if (command.startsWith("pnpm install") || command.startsWith("npm ci")) mkdirSync(join(cwd, "node_modules"), { recursive: true });
+    if (command === "pnpm run build" || command === "npm run build") {
       mkdirSync(join(cwd, "out", "main"), { recursive: true });
       writeFileSync(join(cwd, "out", "main", "index.js"), "");
     }
@@ -71,6 +71,7 @@ function fakeNpm(commands: string[], fail?: string): CommandRunner {
 }
 
 const HASHES = ["h1", "h2", "h3"];
+const PNPM_INSTALL = "pnpm install --frozen-lockfile --config.confirm-modules-purge=false";
 
 function options(root: string, source: string, overrides: Partial<BuildOptions> = {}, commands: string[] = []): BuildOptions {
   return { root, source, branch: "main", run: fakeNpm(commands), readMigrations: async () => HASHES, ...overrides };
@@ -85,9 +86,18 @@ describe("building a branch", () => {
     const built = await buildBranch(options(root, source, { onStep: (s) => steps.push(s) }, commands));
 
     expect(built).toEqual({ dir: join(root, "a"), branch: "main", commit: sh(source, "rev-parse", "main"), subject: "Add a lockfile", migrations: HASHES });
-    expect(existsSync(join(root, "a", "package-lock.json"))).toBe(true);
-    expect(commands).toEqual(["npm ci --no-audit --no-fund", "npm run build"]);
+    expect(existsSync(join(root, "a", "pnpm-lock.yaml"))).toBe(true);
+    expect(commands).toEqual([PNPM_INSTALL, "pnpm run build"]);
     expect(steps).toEqual(["Fetching", "Checking out main", "Installing dependencies", "Building", "Checking the database version"]);
+  });
+
+  it("builds a branch from before pnpm with npm", async () => {
+    const source = makeRepo(join(tempDir(), "source"));
+    commit(source, ".gitignore", "node_modules/\nout/\n", "Ignore build output");
+    commit(source, "package-lock.json", '{"lockfileVersion":3}\n', "Add a lockfile");
+    const commands: string[] = [];
+    await buildBranch(options(join(tempDir(), "app"), source, {}, commands));
+    expect(commands).toEqual(["npm ci --no-audit --no-fund", "npm run build"]);
   });
 
   it("builds the branch as it is on the source, not as it was when the slot last fetched", async () => {
@@ -112,7 +122,7 @@ describe("building a branch", () => {
 
     const again: string[] = [];
     await buildBranch(options(root, source, {}, again));
-    expect(again).toEqual(["npm run build"]);
+    expect(again).toEqual(["pnpm run build"]);
     expect(existsSync(join(root, "a", "stale.txt"))).toBe(false);
     expect(readFileSync(join(root, "a", "README.md"), "utf8")).toBe("hi\n");
     expect(existsSync(join(root, "a", "node_modules"))).toBe(true);
@@ -120,23 +130,23 @@ describe("building a branch", () => {
     // The last build's out/ is gone too, so a build that makes nothing doesn't pass for one that did.
     await expect(buildBranch(options(root, source, { run: async () => {} }))).rejects.toThrow("Building main didn't produce out/main/index.js.");
 
-    commit(source, "package-lock.json", '{"lockfileVersion":3,"packages":{}}\n', "Change the lockfile");
+    commit(source, "pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters: {}\n", "Change the lockfile");
     const changed: string[] = [];
     await buildBranch(options(root, source, {}, changed));
-    expect(changed).toEqual(["npm ci --no-audit --no-fund", "npm run build"]);
+    expect(changed).toEqual([PNPM_INSTALL, "pnpm run build"]);
   });
 
   it("installs again after an install that failed", async () => {
     const source = makeSource();
     const root = join(tempDir(), "app");
     await buildBranch(options(root, source));
-    commit(source, "package-lock.json", '{"lockfileVersion":3,"packages":{}}\n', "Change the lockfile");
-    await expect(buildBranch(options(root, source, { run: fakeNpm([], "npm ci") }))).rejects.toThrow();
+    commit(source, "pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters: {}\n", "Change the lockfile");
+    await expect(buildBranch(options(root, source, { run: fakeNpm([], "pnpm install") }))).rejects.toThrow();
     // Back to the lockfile the last good install was for: the failed one may have left node_modules half replaced.
     sh(source, "revert", "--no-edit", "HEAD");
     const commands: string[] = [];
     await buildBranch(options(root, source, {}, commands));
-    expect(commands).toEqual(["npm ci --no-audit --no-fund", "npm run build"]);
+    expect(commands).toEqual([PNPM_INSTALL, "pnpm run build"]);
   });
 
   it("checks out the approved full commit after main advances and rejects absent commits", async () => {
@@ -214,7 +224,7 @@ describe("building a branch", () => {
 
   it("fails when the build fails", async () => {
     const source = makeSource();
-    await expect(buildBranch(options(tempDir(), source, { run: fakeNpm([], "npm run build") }))).rejects.toThrow(/npm run build.*failed/);
+    await expect(buildBranch(options(tempDir(), source, { run: fakeNpm([], "pnpm run build") }))).rejects.toThrow(/pnpm run build.*failed/);
   });
 
   it("never builds into the running app or the last one launched", async () => {
@@ -437,7 +447,7 @@ describe("launching", () => {
   it("starts the build even when a thread's session started the launcher, and is stopped as the old app quits", async () => {
     const { dir, record } = fakeSlot();
     const old = spawn("sleep", ["90"]);
-    // What `npm run relaunch` does in a thread: it starts the launcher, then waits for the app to quit.
+    // What `pnpm run relaunch` does in a thread: it starts the launcher, then waits for the app to quit.
     const ready = join(tempDir(), "ready");
     const command = `import(${JSON.stringify(join(import.meta.dirname, "relaunch.ts"))}).then(async m => {
       await m.launchWhenExited(${JSON.stringify(tempDir())}, ${JSON.stringify(dir)}, ${old.pid});
@@ -1128,11 +1138,11 @@ describe("the app's relauncher", () => {
 
   it("reports a failed build, and has nothing to relaunch into", async () => {
     const t = relauncher(async () => {
-      throw new Error("`npm run build` failed (exit 2):\nnope");
+      throw new Error("`pnpm run build` failed (exit 2):\nnope");
     });
     await t.r.build("broken");
     await waitFor(() => t.states.at(-1)?.status === "failed", "the build to fail");
-    expect(t.states.at(-1)).toEqual({ status: "failed", branch: "broken", error: "`npm run build` failed (exit 2):\nnope" });
+    expect(t.states.at(-1)).toEqual({ status: "failed", branch: "broken", error: "`pnpm run build` failed (exit 2):\nnope" });
     await expect(t.r.relaunch(null)).rejects.toThrow("There's no build ready to relaunch into.");
     expect(t.quits()).toBe(0);
   });
@@ -1198,8 +1208,8 @@ describe("the app's relauncher", () => {
   });
 
   it("won't restart an app run from a dev server, nor fall back to one", async () => {
-    const t = relauncher(async (o) => built(o), undefined, { cannotRestart: "Nimis is running from `npm run dev`." });
-    await expect(t.r.prepare({ kind: "current" })).rejects.toThrow("Nimis is running from `npm run dev`.");
+    const t = relauncher(async (o) => built(o), undefined, { cannotRestart: "Nimis is running from `pnpm run dev`." });
+    await expect(t.r.prepare({ kind: "current" })).rejects.toThrow("Nimis is running from `pnpm run dev`.");
     const prepared = await t.r.prepare({ kind: "branch", branch: "main" });
     await t.r.relaunchInto(prepared, "r1");
     expect(t.launched).toEqual([{ dir: "/slot", pid: process.pid, fallback: null, relaunchId: "r1" }]);
@@ -1274,10 +1284,10 @@ describe("the app's relauncher", () => {
 
   it("reports a failed build to whoever prepared it, and to Settings", async () => {
     const t = relauncher(async () => {
-      throw new Error("`npm run build` failed");
+      throw new Error("`pnpm run build` failed");
     });
-    await expect(t.r.prepare({ kind: "branch", branch: "broken" })).rejects.toThrow("`npm run build` failed");
-    expect(t.states.at(-1)).toEqual({ status: "failed", branch: "broken", error: "`npm run build` failed" });
+    await expect(t.r.prepare({ kind: "branch", branch: "broken" })).rejects.toThrow("`pnpm run build` failed");
+    expect(t.states.at(-1)).toEqual({ status: "failed", branch: "broken", error: "`pnpm run build` failed" });
     expect(t.launched).toEqual([]);
   });
 

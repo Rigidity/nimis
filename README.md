@@ -32,14 +32,14 @@ In **Settings → Appearance → Timeline**, use the **Tool calls** dropdown to 
 
 ## Get started
 
-You need a Mac or a Linux computer with Git, Node.js 24 and npm, and [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or [Codex](https://github.com/openai/codex) signed in with your plan or an API key. From a clone of this repository, run:
+You need a Mac or a Linux computer with Git, Node.js 24 and [pnpm](https://pnpm.io/installation) 12, and [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or [Codex](https://github.com/openai/codex) signed in with your plan or an API key. From a clone of this repository, run:
 
 ```sh
-npm install
-npm run dev
+pnpm install
+pnpm run dev
 ```
 
-`npm run dev` opens the Nimis window. To install Nimis as a regular Mac app instead, follow [Installing on macOS](docs/install-macos.md).
+`pnpm run dev` opens the Nimis window. To install Nimis as a regular Mac app instead, follow [Installing on macOS](docs/install-macos.md).
 
 On Linux, follow [Nimis on Linux](docs/linux.md) to install it as an app or run it from a checkout.
 
