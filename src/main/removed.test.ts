@@ -220,6 +220,10 @@ describe("updates from GitHub", () => {
     ["one sent once the user's background work was reported", true, "after report", false],
     ["one steered into a turn the session started by itself", true, "woken", true],
     ["one in which the user refused a command", true, "denied", true],
+    ["a report from a worker one led to, once the user said something since", true, "led since", true],
+    ["a report from a worker one led to", true, "led", false],
+    ["one after a turn of the user's that waited for a sub-agent", true, "waited", false],
+    ["one during which the user's background work was reported as completed", true, "completed", true],
     ["a conflict on the thread's own PR after one", true, "conflict", true],
     ["a re-review by the thread after one", true, "review", true],
   ] as const)("resumes only the user's work: %s", async (_, busy, how, resumed) => {
@@ -324,6 +328,23 @@ describe("updates from GitHub", () => {
         work("next");
         store.appendEvent("t", { kind: "user", text: "more", uuid: "more", watchUpdates: [{ github: news("CI failed on main"), warning: true }] });
       }
+      if (how === "led since" || how === "led") {
+        answered("news");
+        if (how === "led since") {
+          say("Merge it when it's green");
+          answered("Merge it when it's green");
+        }
+        say("The worker finished", { fromUpdates: true, fromNimis: true, watchUpdates: [{ text: "Fix main finished", warning: false }] });
+      }
+      if (how === "waited") {
+        answered("news");
+        say("again");
+        store.appendEvent("t", { kind: "task", change: "started", taskId: "waited", toolId: "waited", background: false } as never);
+        ended("waited");
+        answered("again");
+        update("more news");
+      }
+      if (how === "completed") store.appendEvent("t", { kind: "task", change: "updated", taskId: "mine", toolId: "mine", status: "completed" } as never);
       if (how === "denied") {
         work();
         store.appendEvent("t", { kind: "denied", toolUseId: "tool-1" });

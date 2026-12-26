@@ -118,13 +118,16 @@ export function commandOf(events: StoredEvent[], toolUseId: string): string | un
   return undefined;
 }
 
-/** Whether the message is only updates from GitHub, or was sent because of one (`fromUpdates`). */
-function isUpdate(event: Extract<ThreadEvent, { kind: "user" }>): boolean {
-  if (event.fromUser) return false;
+/**
+ * Whether the message is only updates from GitHub ("update"), or was marked as sent because of one
+ * ("led"), as a report from a worker or checks one led to is.
+ */
+function isUpdate(event: Extract<ThreadEvent, { kind: "user" }>): "update" | "led" | null {
+  if (event.fromUser) return null;
   // Not marked by the versions before Dec 23, nor when one was steered into a turn on something else.
-  if (event.watchUpdates?.length) return "fromUpdates" in event || event.watchUpdates.every((u) => "github" in u && isGithubUpdate(u.github));
+  if (event.watchUpdates?.length && event.watchUpdates.every((u) => "github" in u && isGithubUpdate(u.github))) return "update";
   // What Nimis said of the thread's own PR (a conflict to fix, say) had the mark of the turn before it.
-  return "fromUpdates" in event && !event.fromNimis && !isNimisNote(event.text);
+  return "fromUpdates" in event && (event.watchUpdates?.length || !event.fromNimis && !isNimisNote(event.text)) ? "led" : null;
 }
 
 /**
@@ -141,15 +144,24 @@ export function onlyGithubUpdates(events: StoredEvent[], midTurn: boolean, tasks
   // The other messages no result has answered yet (see unansweredMessages).
   const own = new Set<string>();
   const answer = (uuids: string[] = []) => uuids.filter((uuid) => own.delete(uuid)).length > 0;
-  // The tool calls made on one since the user last said anything, which may be about them, and the call behind each task.
+  // Whether the user said anything since the last update. It may be about what that one led to, so that's theirs from then on.
+  let spoke = false;
+  // The tool calls made on one that they haven't said anything since, and the call behind each task.
   const calls = new Set<string>();
   const callOf = new Map<string, string | undefined>();
+  // The tasks a turn waits for, and those that ended.
+  const waitedFor = new Set<string>();
+  const over = new Set<string>();
   const madeOnOne = (toolId?: string) => toolId !== undefined && calls.has(toolId);
   for (const { event } of events) {
-    if (event.kind === "user" && isUpdate(event)) turn ??= "update";
-    else if (event.kind === "user" || event.kind === "user-answer" || event.kind === "denied") {
+    const update = event.kind === "user" && isUpdate(event);
+    if (update === "update" || update === "led" && !spoke) {
+      turn ??= "update";
+      spoke = false;
+    } else if (event.kind === "user" || event.kind === "user-answer" || event.kind === "denied") {
       if (event.kind === "user") own.add(event.uuid ?? "");
       calls.clear();
+      spoke = true;
       turn = "other";
     } else if (event.kind === "resumed") {
       if (answer(event.covers) && event.uuid) own.add(event.uuid);
@@ -166,10 +178,14 @@ export function onlyGithubUpdates(events: StoredEvent[], midTurn: boolean, tasks
       if (event.kind === "turn-end") own.delete("");
       if (due) due--;
       turn = own.size || due ? "other" : undefined;
-    } else if (event.kind === "task" && event.change === "started") callOf.set(event.taskId, event.toolId);
-    else if (event.kind === "task" && event.change === "ended") {
-      // Nothing is reported of work that was stopped or tidied away.
-      if (event.status === "stopped" || event.reason) continue;
+    } else if (event.kind === "task") {
+      if (event.change === "started") callOf.set(event.taskId, event.toolId);
+      if (event.background === false) waitedFor.add(event.taskId);
+      else if (event.background) waitedFor.delete(event.taskId);
+      if (event.change !== "ended" && event.status !== "completed" && event.status !== "failed" || over.has(event.taskId)) continue;
+      over.add(event.taskId);
+      // Nothing is reported later of work that was waited for, stopped or tidied away.
+      if (waitedFor.has(event.taskId) || event.status === "stopped" || event.reason) continue;
       if (madeOnOne(event.toolId ?? callOf.get(event.taskId))) turn ??= "update";
       else {
         due = Math.max(due, 1) + 1;
