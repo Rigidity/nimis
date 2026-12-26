@@ -32,7 +32,8 @@ export function SettingsSearch({ query, onQuery, found, onPick, field, className
       <div className="relative rounded-md border border-input focus-within:border-ring focus-within:ring-1 focus-within:ring-ring *:data-[slot=command-input-wrapper]:border-b-0 *:data-[slot=command-input-wrapper]:px-2.5">
         <CommandInput ref={field} value={query} onValueChange={onQuery} placeholder="Search settings" className="pr-7" />
         {query && (
-          <span className="absolute inset-y-0 right-1 flex items-center">
+          // Its Enter is its own, not the list's.
+          <span className="absolute inset-y-0 right-1 flex items-center" onKeyDown={(e) => e.key === "Enter" && e.stopPropagation()}>
             <IconButton label="Clear search" className="size-7" onClick={() => { onQuery(""); field.current?.focus(); }}><X /></IconButton>
           </span>
         )}

@@ -1,19 +1,22 @@
 import { scrollToStart } from "./scrollToStart";
 
-/** Puts the focus on `element`, which can take it only until it goes elsewhere, unless it always could. */
-function focusFor(element: HTMLElement, onBlur?: () => void) {
-  const lent = !element.hasAttribute("tabindex");
-  // With a tab stop of its own for good, every click on it would focus it.
-  if (lent) element.tabIndex = -1;
+/** The setting called `row` on a page, if it's there. */
+export const settingOn = (page: Element, row: string) => page.querySelector<HTMLElement>(`[data-setting="${CSS.escape(row)}"]`);
+
+/** Marks and names a setting while it has the focus. */
+function mark(setting: HTMLElement, name: string) {
+  setting.dataset.shown = "";
+  setting.setAttribute("role", "group");
+  setting.setAttribute("aria-label", name);
   const blurred = () => {
     // Still the focused one when only the window lost the focus.
-    if (document.activeElement === element) return;
-    element.removeEventListener("blur", blurred);
-    if (lent) element.removeAttribute("tabindex");
-    onBlur?.();
+    if (document.activeElement === setting) return;
+    setting.removeEventListener("blur", blurred);
+    delete setting.dataset.shown;
+    setting.removeAttribute("role");
+    setting.removeAttribute("aria-label");
   };
-  element.addEventListener("blur", blurred);
-  element.focus({ preventScroll: true });
+  setting.addEventListener("blur", blurred);
 }
 
 /**
@@ -25,17 +28,15 @@ function focusFor(element: HTMLElement, onBlur?: () => void) {
 export function showSetting(list: Element, page: Element, row?: string): () => void {
   let shown: HTMLElement | null = null;
   const place = () => {
-    const setting = row === undefined ? null : page.querySelector<HTMLElement>(`[data-setting="${CSS.escape(row)}"]`);
+    const setting = row === undefined ? null : settingOn(page, row);
     const found = setting ?? page.querySelector("h2");
     if (!found) return;
     if (found !== shown) {
       shown = found;
-      if (setting) {
-        setting.dataset.shown = "";
-        setting.role = "group";
-        setting.ariaLabel = row!;
-      }
-      focusFor(found, () => delete found.dataset.shown);
+      // It stays able to take the focus, so a dialog opened from here can give it back.
+      found.tabIndex = -1;
+      if (setting) mark(setting, row!);
+      found.focus({ preventScroll: true });
     }
     scrollToStart(list, found);
   };

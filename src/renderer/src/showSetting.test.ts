@@ -4,12 +4,15 @@ import { showSetting } from "./showSetting";
 /** As much of an element as showing a setting uses. */
 function element(top: number) {
   const listeners = new Map<string, () => void>();
-  const attributes = new Set<string>();
+  const attributes = new Map<string, string>();
+  const place = { top };
   const el = {
     dataset: {} as Record<string, string>,
-    hasAttribute: (name: string) => attributes.has(name),
+    place,
+    attributes,
+    setAttribute: (name: string, value: string) => void attributes.set(name, value),
     removeAttribute: (name: string) => void attributes.delete(name),
-    set tabIndex(_: number) { attributes.add("tabindex"); },
+    set tabIndex(_: number) { attributes.set("tabindex", "-1"); },
     addEventListener: (type: string, run: () => void) => void listeners.set(type, run),
     removeEventListener: (type: string) => void listeners.delete(type),
     focus: vi.fn(() => {
@@ -18,7 +21,7 @@ function element(top: number) {
       before?.blur();
     }),
     blur: () => listeners.get("blur")?.(),
-    getBoundingClientRect: () => ({ top }),
+    getBoundingClientRect: () => ({ ...place }),
   };
   return el;
 }
@@ -52,13 +55,20 @@ it("focuses and marks the setting, until the focus goes elsewhere", () => {
   const { list } = open("Port", { Port: port });
   expect(doc.activeElement).toBe(port);
   expect(port.dataset).toEqual({ shown: "" });
+  expect(Object.fromEntries(port.attributes)).toEqual({ tabindex: "-1", role: "group", "aria-label": "Port" });
   expect(list.scrollTop).toBe(290);
+  // A card above it loads.
+  port.place.top = 50;
+  grow();
+  expect(list.scrollTop).toBe(330);
+  expect(port.focus).toHaveBeenCalledOnce();
   // Only the window lost the focus.
   port.blur();
   expect(port.dataset).toEqual({ shown: "" });
   element(0).focus();
   expect(port.dataset).toEqual({});
-  expect(port.hasAttribute("tabindex")).toBe(false);
+  // It can take the focus back from a dialog.
+  expect([...port.attributes.keys()]).toEqual(["tabindex"]);
 });
 
 it("starts at the heading, and goes to a setting that loads late unless the user did something", () => {
@@ -76,12 +86,4 @@ it("starts at the heading, and goes to a setting that loads late unless the user
   grow();
   expect(doc.activeElement).toBe(second.heading);
   expect(input.size).toBe(0);
-});
-
-it("leaves a card that can always take the focus as it was", () => {
-  const card = element(0);
-  card.tabIndex = -1;
-  open("Disk usage", { "Disk usage": card });
-  element(0).focus();
-  expect(card.hasAttribute("tabindex")).toBe(true);
 });

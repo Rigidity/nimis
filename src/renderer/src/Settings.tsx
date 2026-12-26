@@ -42,7 +42,7 @@ import { useLoadOnce } from "./firstLoad";
 import { LoadFailure } from "./LoadFailure";
 import { findSettings, SETTINGS_SECTIONS, type SettingsSection, type ShowSetting } from "./settingsIndex";
 import { SettingsSearch } from "./SettingsSearch";
-import { showSetting } from "./showSetting";
+import { settingOn, showSetting } from "./showSetting";
 import { githubState, reReviewRules } from "./linkView";
 import { PR_PROBLEMS, type PrProblemsChoice, prProblemsChoice, prProblemsPatch } from "./prProblems";
 import { defaultAssistantHome } from "./assistantHome";
@@ -252,7 +252,9 @@ export function SettingsView({
   const invalidHours = hours.enabled && (!hours.start || !hours.end || hours.start === hours.end);
   const active = section ?? (narrow ? null : "general");
   const [query, setQuery] = useState("");
-  const found = findSettings(query, { settings, threads });
+  const context = { settings, threads };
+  const exact = findSettings(query, context);
+  const found = exact.length ? exact : findSettings(query, context, true);
   const searchField = useRef<HTMLInputElement>(null);
   /** Where the search in here went last, which keeps what's typed. */
   const picked = useRef<ShowSetting>(undefined);
@@ -263,10 +265,11 @@ export function SettingsView({
     // A phone's back button returns to what was found too.
     if (!(narrow && !section) && !(view.show && view.show === picked.current)) setQuery("");
     if (view.show) {
-      // Its rows need an assistant that's set up, which one being added isn't.
+      const { row } = view.show;
+      // It may need an assistant that's set up, which the one chosen or being added isn't.
       const exists = (id: string | undefined) => threads.some((t) => t.assistantId && t.assistantId === id);
-      if (section === "assistant") selectHome((id) => (exists(id) ? id : exists(defaultHome) ? undefined : threads.find((t) => t.assistantId)?.assistantId ?? id));
-      return showSetting(list, page.current, view.show.row);
+      if (section === "assistant" && row && !settingOn(page.current, row)) selectHome((id) => (exists(id) ? id : exists(defaultHome) ? undefined : threads.find((t) => t.assistantId)?.assistantId ?? id));
+      return showSetting(list, page.current, row);
     }
     // Opened by its shortcut or button, it's ready to type in. On a touch screen that would bring up the keyboard.
     if (!section && !narrow && !touchScreen()) searchField.current?.focus();

@@ -70,6 +70,15 @@ describe("findSettings", () => {
     ["update app", "Run from a branch"],
     ["from a branch", "Run from a branch"],
     ["glasses", "Even G2 glasses"],
+    ["visual studio code", "Editor"],
+    ["stop asking for permission", "Permissions for new threads"],
+    ["voice typing", "Dictation"],
+    ["bedtime", "Phone quiet hours"],
+    ["tailnet", "Remote access"],
+    ["second computer", "Linked computers"],
+    ["system prompt", "Assistant instructions"],
+    ["how much have I spent", "Usage history"],
+    ["check for updates", "Run from a branch"],
   ])("finds “%s” first", (query, label) => {
     expect(labels(query)[0]).toBe(label);
   });
@@ -100,6 +109,15 @@ describe("findSettings", () => {
     expect(find("vocabulary", { voiceModel: "off" })[0]).toMatchObject({ hint: "Turn on dictation first", section: "voice", show: { row: "Dictation" } });
     expect(find("vocabulary")[0]).toMatchObject({ hint: "Voice", show: { row: "Words to listen for" } });
     expect(find("access token", { ntfyTopic: "" })[0]).toMatchObject({ hint: "Add a notification address first", show: { row: "Phone notification address (ntfy)" } });
+  });
+
+  it("can settle for half the words, when nothing has them all", () => {
+    const loose = (query: string) => findSettings(query, { settings: all, threads: [assistant] }, true).map((s) => s.label);
+    expect(labels("banner that covers my screen")).toEqual([]);
+    expect(loose("banner covers")).toContain("Show desktop notifications");
+    expect(loose("dark zebra")).toContain("Theme");
+    expect(loose("dark zebra quilt")).toEqual([]);
+    expect(loose("zebra")).toEqual([]);
   });
 
   it("gives each result its own id", () => {

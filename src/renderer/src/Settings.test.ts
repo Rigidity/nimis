@@ -2,9 +2,10 @@ import { readFileSync } from "node:fs";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import type { DesktopState } from "@shared/desktop";
 import type { Project, Settings, Thread } from "@shared/types";
-import { SETTINGS_SECTIONS, type SettingsSection } from "./settingsIndex";
+import { findSettings, SETTINGS_SECTIONS, type SettingsSection } from "./settingsIndex";
 
 // Rendering to text has no store to subscribe to, only what's in it.
 vi.mock("react", async (original) => ({ ...await original<typeof import("react")>(), useSyncExternalStore: (_: unknown, get: () => unknown) => get() }));
@@ -129,7 +130,7 @@ const shownOn = (html: string) => [...html.matchAll(/data-setting="([^"]+)"/g)].
 // These load before they show, so a page rendered to text doesn't have them.
 const loaded = ["Run from a branch", "Remote access", "Listen on", "Port", "Voice shortcut", "Even G2 glasses"];
 
-it("can search for every setting on every page, by the name the page gives it", async () => {
+it("can search for the settings on every page, by the name the page gives them", async () => {
   // Shown only once the glasses have a token, and found with them.
   const found = "Copy glasses replies to your phone";
   for (const { id } of SETTINGS_SECTIONS) {
@@ -149,6 +150,16 @@ it("knows which settings show only once something else is set up", async () => {
     const shown = shownOn((await page(id, { voiceModel: "off", readAloud: false })).html);
     for (const { row, needs } of listed(id)) if (!loaded.includes(row)) expect(shown.includes(row), row).toBe(!needs);
   }
+});
+
+it("lists what a search found, or says there's nothing", async () => {
+  const { SettingsSearch } = await import("./SettingsSearch");
+  const show = (query: string, found: ReturnType<typeof findSettings>) => renderToStaticMarkup(createElement(TooltipProvider, null, createElement(SettingsSearch, { query, found, onQuery() {}, onPick() {}, field: { current: null } })));
+  const html = show("siri", findSettings("siri", { settings: saved, threads: [] }));
+  expect(html).toContain("1 found");
+  expect(html).toMatch(/role="option".*Siri voice shortcut.*Set up an assistant first/s);
+  expect(show("zebra", [])).toContain("No settings match");
+  expect(show("", [])).not.toMatch(/No settings match|Clear search/);
 });
 
 it("has a search field on every page, and on a phone above the list of pages", async () => {
