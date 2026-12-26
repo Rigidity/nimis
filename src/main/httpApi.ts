@@ -11,6 +11,10 @@ export class BodyTooLarge extends Error {}
 
 /** The request's body as text; throws BodyTooLarge past `limit` bytes. */
 export async function readBody(req: IncomingMessage, limit = Infinity): Promise<string> {
+  return (await readBytes(req, limit)).toString();
+}
+
+export async function readBytes(req: IncomingMessage, limit: number): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
@@ -18,7 +22,7 @@ export async function readBody(req: IncomingMessage, limit = Infinity): Promise<
     if (size > limit) throw new BodyTooLarge(`The request is larger than ${limit} bytes.`);
     chunks.push(chunk as Buffer);
   }
-  return Buffer.concat(chunks).toString();
+  return Buffer.concat(chunks);
 }
 
 /** Shorter answers than this aren't worth compressing. */

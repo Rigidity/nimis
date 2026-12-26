@@ -83,10 +83,14 @@ export class Conversation {
       }
       if (sample && distance(this.stop, sample) < STOP_DISTANCE) return this.wait("Stopped");
       if (event.pcm.length >= 20 * 16_000) return this.wait("Too long. Try a short question.");
-      if (this.stopping) return this.wait("Paused. Try again.");
+      if (this.stopping) return this.wait("Paused. Check Nimis before retrying.");
       void this.send(event.pcm, this.duringAnswer, this.session.signal);
     }
-    if (!this.stop && this.activity.speaking && (this.teachingSamples += pcm.length) > 48_000) {
+    // The adaptive speech threshold can rise above the wearer's voice
+    // in sustained background noise, without ever detecting speech.
+    if (this.stop) return;
+    this.teachingSamples = this.activity.speaking || rms(pcm) >= 0.005 ? this.teachingSamples + pcm.length : 0;
+    if (this.teachingSamples > 48_000) {
       this.wait("Too noisy. Pause music. Wait for Ready.");
       this.quietNeeded = 8000;
     }
@@ -102,9 +106,8 @@ export class Conversation {
     if (signal.aborted) return;
     if (stopOnly) this.stopping = false;
     else this.busy = false;
-    if ("error" in result) return this.wait(result.error);
+    if ("error" in result) return this.wait(stopOnly ? "Stop check failed. Check Nimis before retrying." : result.error);
     if ("stop" in result) return this.wait("Stopped");
-    if (stopOnly && !this.busy) this.draw("Listening  /  Tap for Off\nPlease repeat your question");
     if (!stopOnly) this.draw("Listening  /  Tap for Off\n" + ("reply" in result ? result.reply : "Please repeat"));
   }
 }
