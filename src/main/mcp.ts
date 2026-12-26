@@ -102,7 +102,7 @@ export type DefineTool = typeof def;
 /** How much of each message get_thread shows. */
 /** Sent with list_checklist, and with edit_checklist when an add leaves a long list. */
 // @prompt Checklist response
-const CHECKLIST_NOTE = "Your own open commitments only. Remove finished items. Keep background in your own notes if you may update them. Ask the user their decisions instead of listing them.";
+const CHECKLIST_NOTE = "Your own open commitments only. Remove finished items. Keep background in your own notes, if you have any and may update them. Ask the user their decisions instead of listing them.";
 // @endprompt
 const RECENT_MESSAGES = 6;
 const RECENT_CHARS = 400;
@@ -595,7 +595,7 @@ const TOOLS = {
     run: ({ backend, self }) => ({ note: CHECKLIST_NOTE, items: backend.listChecklist(self) }),
   }),
   edit_checklist: def({
-    description: "Keep only open commitments without a thread. Remove each once watched, linked, completed or dropped. Keep background in your own notes if you may update them. Ask the user their decisions with ask_user, or natively if that's your guidance. Applies all or nothing. Returns only what changed and the total.",
+    description: "Keep only open commitments without a thread. Remove each once watched, linked, completed or dropped. Keep background in your own notes, if you have any and may update them. Ask the user their decisions with ask_user, or natively if that's your guidance. Applies all or nothing. Returns only what changed and the total.",
     shape: {
       add: z.array(z.string().trim().min(1).max(MAX_CHECKLIST_TEXT)).max(20).optional().describe("New items, each one short line with the project."),
       update: z.array(z.object({ id: z.number().int(), text: z.string().trim().min(1).max(MAX_CHECKLIST_TEXT) })).max(MAX_CHECKLIST).optional().describe("Items to reword in place, with their full new text."),
