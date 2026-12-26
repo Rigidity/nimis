@@ -179,7 +179,6 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
   const agents = new Map<string, Subagent>();
   const byTask = new Map<string, Subagent>();
   const toolOwner = new Map<string, string | null>();
-  const calledAt = new Map<string, number>();
   const commands: TaskEvent[] = [];
   const tools = new Map<string, ToolItem>();
   const denied = new Set<string>();
@@ -384,13 +383,12 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
             scope.push({ kind: "assistant-text", key: `${key}.${i}`, text: block.text, ...(event.phase && { phase: event.phase }), ...(block.optionalQuestions && { optionalQuestions: block.optionalQuestions }) });
           } else if (block.type === "tool") {
             const id = block.id;
-            const tool: ToolItem = { key: `${key}.${i}`, id, name: block.name, input: block.input, denied: denied.has(id) };
+            const tool: ToolItem = { at, key: `${key}.${i}`, id, name: block.name, input: block.input, denied: denied.has(id) };
             const auto = autoAnswered.get(id);
             if (auto) tool.auto = auto;
             const by = answeredBy.get(id);
             if (by) tool.answeredBy = by;
             tools.set(id, tool);
-            calledAt.set(id, at);
             toolOwner.set(id, parent);
             pushTool(scope, tool, agent?.liveAfter);
             if (agent) {
@@ -454,12 +452,10 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         const agent = event.agent ? agentFor(event.agent, seq, at) : null;
         if (agent && !agent.ended) agent.lastAt = at;
         const toolUseId = event.toolId ?? null;
-        const call = event.change === "started" && toolUseId ? tools.get(toolUseId) : undefined;
-        const madeAt = call && calledAt.get(call.id);
+        const tool = toolUseId ? tools.get(toolUseId) : undefined;
         // Claude Code reports a command a few seconds into it.
-        if (call && madeAt !== undefined && at - madeAt > 10_000) call.startedAt = at;
+        if (event.change === "started" && tool?.at !== undefined && at - tool.at > 10_000) tool.startedAt = at;
         if (event.type === "command" && event.commandCwd !== undefined) {
-          const tool = toolUseId ? tools.get(toolUseId) : undefined;
           if (event.change === "started" && liveTasks?.has(event.taskId)) {
             commands.push(event);
           } else if (tool && event.change === "ended") {
@@ -789,6 +785,13 @@ export function runningCall({ items, agents }: Pick<Timeline, "items" | "agents"
       : `Running ${toolLabel(first.name)}${summary ? `: ${summary}` : ""}`;
     return { id: first.id, at: first.startedAt ?? first.at, text: running.length > 1 ? `${what} and ${running.length - 1} more` : what, calls: running.length, since };
   }
+}
+
+/** Notes in `allowed` when each call stops waiting for an approval, given those still `pending`: Infinity until then. */
+export function noteAllowed(allowed: Map<string, number>, pending: readonly { toolUseId: string }[], now: number): void {
+  const waiting = new Set(pending.map((a) => a.toolUseId));
+  for (const id of waiting) allowed.set(id, Infinity);
+  for (const [id, at] of allowed) if (at === Infinity && !waiting.has(id)) allowed.set(id, now);
 }
 
 /** Combine adjacent calls, reasoning and hidden progress messages. Keep original indices for history and live turn boundaries. */

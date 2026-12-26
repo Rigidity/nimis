@@ -266,7 +266,7 @@ it("tells the sender when a steer waits for a command", async () => {
   await quiet("one");
   task("build", "started", { background: false });
   const held = await receipt("two");
-  expect(held).toMatchObject({ status: "Steering requested", waiting: expect.stringMatching(/not read yet.*interrupt_thread.*discards unread steers/) });
+  expect(held).toMatchObject({ status: "Steering requested", waiting: expect.stringMatching(/not read yet.*interrupt_thread.*discards every unread steer.*again without delivery/) });
   // What the command is stays with the thread that runs it.
   expect(JSON.stringify(held)).not.toContain("Build it");
   t.targetSession.onEvent({ type: "record", event: { kind: "task", change: "updated", taskId: "build", background: true } });

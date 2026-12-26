@@ -3,7 +3,7 @@ import { withSenderNote } from "@shared/threadRefs";
 import { prActivityMessage } from "@shared/notices";
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { hasQuestion, unmountedApprovals, agentChain, buildItems, buildTimeline, compactedLabel, dayStarts, currentTurnStart, formatTokens, newlyRevealedTools, placeApprovals, placeAsked, resumedLabel, subagentStatus, toolCallOpen, toolCallState, toolRuns, timelineRows, progressStatus, runningCall, type ToolItem } from "./timelineItems";
+import { hasQuestion, unmountedApprovals, agentChain, buildItems, buildTimeline, compactedLabel, dayStarts, currentTurnStart, formatTokens, newlyRevealedTools, placeApprovals, placeAsked, resumedLabel, subagentStatus, toolCallOpen, toolCallState, toolRuns, timelineRows, progressStatus, noteAllowed, runningCall, type ToolItem } from "./timelineItems";
 import { fromSdk } from "../../test/sdkEvents";
 
 function stored(...events: ThreadEvent[]): StoredEvent[] {
@@ -107,6 +107,14 @@ describe("runningCall", () => {
     expect(at(5_000)).toBe(1000);
     expect(at(600_000)).toBe(600_000);
   });
+});
+
+it("notes when a call's approval was answered, once", () => {
+  const allowed = new Map<string, number>();
+  noteAllowed(allowed, [{ toolUseId: "a" }, { toolUseId: "b" }], 10);
+  noteAllowed(allowed, [{ toolUseId: "b" }], 20);
+  noteAllowed(allowed, [{ toolUseId: "b" }], 30);
+  expect([...allowed]).toEqual([["a", 20], ["b", Infinity]]);
 });
 
 describe("toolRuns", () => {

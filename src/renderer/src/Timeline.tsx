@@ -64,6 +64,7 @@ import {
   placeApprovals,
   placeAsked,
   progressStatus,
+  noteAllowed,
   runningCall,
   type RunningCall,
   resumedLabel,
@@ -624,13 +625,11 @@ export const Timeline = memo(function Timeline({
   }, [asked, timeline, from]);
 
   // A call that waited for an approval here counts from when it was allowed, not from when it was made.
-  const approved = useRef(new Set<string>());
-  for (const { toolUseId } of approvals) approved.current.add(toolUseId);
-  const call = useMemo(() => {
-    const found = running && !waiting ? runningCall(timeline, turnStart) : undefined;
-    // Codex stops waiting for a long command and may read messages before it ends.
-    return found && { ...found, ...(approved.current.has(found.id) && { at: undefined }), ...(agent === agentName("codex") && { since: 0 }) };
-  }, [timeline, turnStart, running, waiting, agent]);
+  const allowed = useRef(new Map<string, number>());
+  noteAllowed(allowed.current, approvals, Date.now());
+  const current = running && !waiting ? runningCall(timeline, turnStart) : undefined;
+  // Codex stops waiting for a long command and may read messages before it ends.
+  const call = current && { ...current, at: allowed.current.get(current.id) ?? current.at, ...(agent === agentName("codex") && { since: 0 }) };
 
   const { commands } = timeline;
   const [stopping, setStopping] = useState<string | null>(null);
@@ -826,7 +825,8 @@ function RunningCallStatus({ call: { at, text, calls, since }, named, children }
       {named ? children : (
         <div className="flex min-w-0 items-baseline gap-1.5">
           <Shimmer as="span" className="min-w-0 truncate" duration={1.6}>{text}</Shimmer>
-          <span className="shrink-0 tabular-nums">· {formatElapsed(now - start)}</span>
+          {/* The chat is a live region, which would read out every second. */}
+          <span aria-live="off" className="shrink-0 tabular-nums">· {formatElapsed(now - start)}</span>
         </div>
       )}
       {since > 0 && <div className="text-xs">The agent will read {since === 1 ? "the message above" : `the ${since} messages above`} once {calls === 1 ? "this finishes" : "these finish"}.</div>}

@@ -5737,7 +5737,7 @@ export class Backend {
       const held = [...(this.tasks.get(threadId)?.values() ?? [])].some((task) => !task.backgrounded && task.parent === null);
       // @prompt Steering receipt
       return { status: "Steering requested",
-        ...(held && { waiting: "Probably not read yet. A command or sub-agent is running, and the agent reads this only once it ends. interrupt_thread stops it but discards unread steers, so send them again after it." }),
+        ...(held && { waiting: "Probably not read yet. A command or sub-agent is running, and the agent reads this only once it ends. interrupt_thread stops it but discards every unread steer, other senders' too. Send yours again without delivery after that." }),
         fallback: "Delivery may be next. Verify with get_thread and get_queue before retrying unsent work.",
         ...(note && { note }) };
       // @endprompt
