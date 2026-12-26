@@ -89,7 +89,7 @@ export function DashboardPage({ questions, projects, threads, waiting, saved, ta
           <h1 tabIndex={-1} className="text-xl font-semibold tracking-tight">Dashboard</h1>
           <p role="status" className="mt-1 text-muted-foreground">{!loaded && failure ? "" : !ready ? "Loading…" : !(unknown && nothing) && summary(counts, linked)}</p>
           {questions?.unavailable && <p role="status" className="mt-1 text-sm text-muted-foreground wrap-anywhere">
-            Can’t check questions on {questions.unavailable}.
+            Can’t check questions on {questions.unavailable}. Check the dashboard there for earlier questions. New work may ask in chat.
           </p>}
         </header>
         {!loaded && failure}

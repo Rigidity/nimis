@@ -202,10 +202,9 @@ export function QuestionCard({ item, actions, onDone, onClose, store = drafts }:
           </div>
         )}
       </div>
-      {!item.reply && body.reply && <p className="text-sm whitespace-pre-wrap">Reply from the agent: {body.reply}</p>}
       {item.reply && (
         <dl className="flex flex-col gap-0.5 rounded-md border px-3 py-2 text-[13px]">
-          <dt className="text-muted-foreground">You asked: {item.reply.asked}</dt>
+          <dt className="text-muted-foreground">{item.reply.asked ? "You asked: " + item.reply.asked : "Reply from the agent"}</dt>
           <dd className="whitespace-pre-wrap">{item.reply.answer ?? "The agent stopped without answering that. You can still answer, or ask again."}</dd>
         </dl>
       )}

@@ -21,7 +21,7 @@ export interface DesktopJob {
 }
 /** A live question from the owning computer. Both identifiers are scoped to this grant. */
 export type LinkedQuestion = Pick<import("./dashboard").QuestionItem,
-  "id" | "revision" | "body" | "threadTitle" | "projectName" | "createdAt" | "stage" | "outdated" | "pr"> & { receipt: string };
+  "id" | "revision" | "body" | "threadTitle" | "projectName" | "createdAt" | "stage" | "outdated" | "pr"> & { receipt: string; unanswered?: boolean };
 
 export interface DesktopState {
   /** Human dashboard only, including a paired phone without access to the full directory. */
@@ -82,6 +82,7 @@ export interface DesktopUpdate {
   failed?: string;
 }
 export interface DesktopResponse {
+  answerUnsent?: boolean;
   missingThread?: true;
   directory?: DesktopDirectory;
   conversation?: DesktopConversation;

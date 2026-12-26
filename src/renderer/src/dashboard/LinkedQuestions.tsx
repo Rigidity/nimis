@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { useState } from "react";
 import { desktopName, type DesktopState, type LinkedQuestion } from "@shared/desktop";
 import type { CardItem } from "../cardAnswer";
@@ -11,7 +12,7 @@ const drafts = new DraftStore(() => undefined);
 export function linkedQuestions(peers: readonly DesktopState[], failed: boolean, refresh: () => void) {
   const available = peers.filter(p => !failed && p.online && p.questions && p.trustId && p.device);
   const items = available.flatMap(p => p.questions!);
-  const missing = peers.filter(p => !p.online || !p.questions).map(p => desktopName(p) + (!p.online ? " (offline)" : " (check version and access)"));
+  const missing = peers.filter(p => !p.online || !p.questions).map(p => desktopName(p) + (!p.online ? " (offline)" : " (check version, control and privacy)"));
   return {
     waiting: items.filter(q => !q.body.decided).length,
     decided: items.filter(q => q.body.decided).length,
@@ -27,21 +28,22 @@ export function linkedQuestions(peers: readonly DesktopState[], failed: boolean,
 
 function LinkedCard({ peer, question, refresh }: { peer: DesktopState; question: LinkedQuestion; refresh: () => void }) {
   const [sent, setSent] = useState<string>();
-  const { receipt, ...row } = question;
+  const { receipt, unanswered, ...row } = question;
   const item: CardItem = {
     ...row, state: { is: "open" }, threadId: null, projectId: null, toolUseId: null, leadId: null,
-    answer: null, closed: null, held: null, unconfirmed: false, updatedAt: row.createdAt, reply: null,
+    answer: null, closed: null, held: null, unconfirmed: false, updatedAt: row.createdAt, reply: unanswered || row.body.reply ? { asked: "", answer: row.body.reply ?? null } : null,
   };
   const submit = async (response: { choice: string | null; note: string } | { askBack: string }) => {
     try {
-      await window.nimis.desktop({ op: "answerLinked", device: peer.device!, trustId: peer.trustId!, answer: { receipt, response } });
+      const { answerUnsent } = await window.nimis.desktop({ op: "answerLinked", device: peer.device!, trustId: peer.trustId!, answer: { receipt, response } });
+      if (answerUnsent) toast.warning(`Answer saved on ${desktopName(peer)} but the thread couldn’t receive it. Open the dashboard there to resend it.`, { duration: Infinity, closeButton: true });
       setSent(receipt);
       return true;
     } finally {
       refresh();
     }
   };
-  if (sent === receipt) return <p role="status" className="p-4 text-sm">Sent to {desktopName(peer)}.</p>;
+  if (sent === receipt) return <p role="status" className="p-4 text-sm">Saved on {desktopName(peer)}.</p>;
   return <QuestionCard item={item} store={drafts} actions={{
     answer: (_, response) => submit(response), askBack: (_, askBack) => submit({ askBack }),
   }} />;

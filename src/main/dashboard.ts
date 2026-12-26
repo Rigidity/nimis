@@ -176,7 +176,7 @@ export class Dashboard {
 
   /** Throws if the thread can't ask that way. */
   checkMode(threadId: string, mode: QuestionMode | null): void {
-    if (mode !== "ask" && this.host.needsNative(threadId)) throw new Error("A linked computer leads this thread and can only receive questions in chat. Check its version and control access.");
+    if (mode !== "ask" && this.host.needsNative(threadId)) throw new Error("A linked computer leads this thread and can only receive questions in chat. Check versions, control access and privacy settings.");
   }
 
   setMode(threadId: string, mode: QuestionMode | null): void {

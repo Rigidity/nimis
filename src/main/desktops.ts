@@ -516,7 +516,9 @@ export class Desktops {
 
   canShareQuestions(trust: string) {
     const peer = this.byTrust(trust);
-    return !!(peer?.host?.control && peer.acceptsQuestions);
+    // Like DesktopView, suppress all dashboard prose if it could name private work,
+    // even after deletion. Checking for hidden IDs alone would miss names.
+    return !!(peer?.host?.control && peer.acceptsQuestions && !this.store.hasHiddenThreads());
   }
 
   private freshIdentity(resetListener = false) {
@@ -1008,10 +1010,10 @@ export class Desktops {
         requireThat(p.device === a.device && p.online && p.directory?.control &&
           p.directory.questions?.some(q => q.receipt === answer.receipt), changedQuestion);
         // Never retry a write after losing its response. The next directory settles what happened.
-        await this.send(p, "human", { op: "answerLinked", device: p.device, answer });
+        const { answerUnsent } = await this.send(p, "human", { op: "answerLinked", device: p.device, answer });
         await p.refreshing?.catch(() => {});
         await this.refreshDirectory(p).catch(() => { this.setDirectory(p, undefined); });
-        return {};
+        return { answerUnsent };
       }
       case "endRolling":
         requireThat(a.id && a.id === this.data.rolling?.id, "Rolling update changed.");
@@ -1252,10 +1254,10 @@ export class Desktops {
         }
         if (body.op === "answerLinked") {
           const host = p.host;
-          requireThat(host?.control && p.acceptsQuestions && body.device === this.data.id, "Control sharing disabled.");
+          requireThat(host && this.canShareQuestions(this.trustId(p)) && body.device === this.data.id, "Control or privacy settings changed. Check the owning computer.");
           const { receipt, response } = linkedAnswer.parse(body.answer);
           const visible = this.backend.desktopView.threads(this.backend.pollThreads());
-          const match = linkedQuestions(this.store, this.backend, visible, this.trustId(p), host.grant)
+          const match = linkedQuestions(this.store, visible, this.trustId(p), host.grant)
             .find(({ row }) => row.receipt === receipt);
           requireThat(match, changedQuestion);
           const target = { id: match.id, revision: match.row.revision };
@@ -1263,15 +1265,15 @@ export class Desktops {
             ? this.backend.dashboard.askBack({ ...target, text: response.askBack }, desktopName(p))
             : this.backend.dashboard.answer({ ...target, ...response }, desktopName(p));
           requireThat(result.status === "done", changedQuestion);
-          return {};
+          return { answerUnsent: result.item.answer?.delivery === "unsent" };
         }
         if (body.op === "directory" || body.op === "thread") {
           const host = p.host;
           requireThat(host && body.device === this.data.id, "Thread sharing is disabled on the owning computer.");
           if (body.op === "directory") {
             const directory = this.directory(host);
-            if (host.control && p.acceptsQuestions) {
-              directory.questions = linkedQuestions(this.store, this.backend, directory.threads, this.trustId(p), host.grant).map(q => q.row);
+            if (this.canShareQuestions(this.trustId(p))) {
+              directory.questions = linkedQuestions(this.store, directory.threads, this.trustId(p), host.grant).map(q => q.row);
             }
             const changes: Record<string, string> = {};
             for (const t of directory.threads) {
@@ -2935,6 +2937,13 @@ export class Desktops {
       }
     } catch (e) {
       p.online = false;
+      // A reconnect marks the peer online before sync and the first fresh directory.
+      // Keep known thread titles, but never revive stale questions during that gap.
+      if (p.directory?.questions) {
+        p.directory = { ...p.directory, questions: undefined };
+        p.directoryStamp = undefined;
+        p.directoryKey = randomUUID();
+      }
       if (this.data.discovery) this.refreshBrowse();
       p.error = message(e);
     } finally {
