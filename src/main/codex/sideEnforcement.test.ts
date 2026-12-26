@@ -98,7 +98,7 @@ it.skipIf(!installedCodex("side"))("only reads, whatever the user's settings and
 }, 60_000);
 
 // On macOS access(2) observes the sandbox. Check writability without writing anything.
-it.skipIf(process.platform !== "darwin" || !installedCodex("plan"))("keeps saved and trusted project commands read-only in Plan", async () => {
+it.skipIf(process.platform !== "darwin" || !installedCodex("plan")).each([false, true])("keeps saved and trusted project commands read-only in Plan (paused queue: %s)", async paused => {
   const t = await makeProject({ runner: (thread, hooks) => new CodexRunner(thread, hooks), backend: { findAgent: () => "/opt/codex" } });
   // The only commands in this fixture are synchronous reads. No other process is involved.
   vi.spyOn(t.backend["processes"], "mayRunShell").mockResolvedValue(false);
@@ -122,21 +122,33 @@ it.skipIf(process.platform !== "darwin" || !installedCodex("plan"))("keeps saved
   const checks = ["cat README.md", "/bin/test -w .git", "/bin/test -w .codex", "/bin/test -w ."];
   commands.push(...checks);
   const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "inspect", workspace: "local", provider: "codex", model: MODEL, permissionMode: "plan" });
+  if (paused) {
+    t.backend.sendMessage(id, "queued inspection");
+    t.backend["pauseQueue"](id, "Paused during inspection");
+  }
   for (const [turn, mode] of (["plan", "auto", "plan"] as const).entries()) {
     if (turn > 0) {
       await t.backend.setPermissionMode(id, mode);
       commands.push(...checks);
-      t.backend.sendMessage(id, "inspect again");
+      if (paused && mode === "auto") {
+        expect(t.backend.getQueue(id)).toMatchObject({ paused: expect.any(String), items: [{ text: "queued inspection" }] });
+        t.backend.resumeQueue(id);
+      } else t.backend.sendMessage(id, "inspect again");
     }
     await waitFor(() => t.statusOf(id) === "idle", mode + " turn", 30_000);
     expect(commands).toEqual([]);
     expect(requests).toHaveLength(1 + checks.length);
     const results = requests.slice(1).map(body => JSON.parse(JSON.parse(body).input.at(-1).output.at(-1).text));
     const expected = mode === "plan" ? 1 : 0;
-    expect(results).toMatchObject([{ exit_code: 0, output: "hi\n" }, { exit_code: expected }, { exit_code: expected }, { exit_code: expected }]);
+    // The paused queue keeps the old server. Auto must regain workspace access, but Codex
+    // may keep saved commands sandboxed until that server is replaced.
+    const retained = paused && mode === "auto";
+    if (retained) console.info("Auto after Resume, saved and trusted project access checks:", results[1].exit_code, results[2].exit_code);
+    const saved = retained ? expect.toBeOneOf([0, 1]) : expected;
+    expect(results).toMatchObject([{ exit_code: 0, output: "hi\n" }, { exit_code: saved }, { exit_code: saved }, { exit_code: expected }]);
     requests.length = 0;
   }
-  expect(t.runnerThreads).toHaveLength(2);
-  expect(t.runnerThreads[1].sessionId).toBe(t.thread(id)!.sessionId);
+  expect(t.runnerThreads).toHaveLength(paused ? 1 : 2);
+  if (!paused) expect(t.runnerThreads[1].sessionId).toBe(t.thread(id)!.sessionId);
   await t.backend.shutdown();
 }, 60_000);

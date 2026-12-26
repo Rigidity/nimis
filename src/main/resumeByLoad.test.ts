@@ -313,7 +313,7 @@ describe("after Nimis stopped unexpectedly", () => {
     });
     try {
       await t.backend.setPermissionMode("a", "auto");
-      expect(() => t.backend.resumeQueue("a")).toThrow(/checking the earlier session/);
+      await expect(t.backend.sendQueuedMessage("q", "now")).rejects.toThrow(/checking the earlier session/);
     } finally {
       finish();
       await t.backend.resumeInterrupted();
