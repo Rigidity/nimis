@@ -18,6 +18,11 @@ import { STATUS, statusLabel, type TONE } from "../status";
 import { recentActivity } from "../threadTree";
 import type { ReadyNote } from "./notes";
 
+export function cannotReply(thread: Thread): string | undefined {
+  if (thread.assistantDisabled) return "Turn on the assistant in Settings to reply.";
+  if (thread.workspace === "worktree" && !thread.worktreePath) return "No worktree to run in. Start a new thread in this project.";
+}
+
 export interface NextStep {
   label: string;
   message: string;
@@ -290,7 +295,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     // An assistant is always there, so without a PR of its own it's only listed while it works, waits, failed or was interrupted.
     if (finished && !blocked.length && (own.length ? !asked && cutOff === false : thread.assistant && !cutOff)) continue;
     const [text, tone] = progressText(thread, working, refsOf(blocked), leads[0], !!cutOff, asked);
-    const followUp = finished && !asked ? step ?? true : thread.status === "error" && !working ? retry : undefined;
+    const followUp = cannotReply(thread) ? undefined : finished && !asked ? step ?? true : thread.status === "error" && !working ? retry : undefined;
     progress.push({ followUp, id: `progress:${turn}`, thread, text, tone, working, unread, notes: held });
   }
   const place = new Map(projects.map((p, i) => [p.id, i]));

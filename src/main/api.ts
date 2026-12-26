@@ -253,7 +253,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     setConflictResolution: (threadId: string, linkId: string, on: boolean) => backend.setConflictResolution(threadId, linkId, on),
     dashboardLive: (looking: boolean) => backend.dashboardLive(looking === true),
     latestReply: (threadId: string) => backend.latestReply(threadId),
-    markThreadSeen: (threadId: string, silentReplySeq?: number) => backend.markThreadSeen(threadId, silentReplySeq),
+    markThreadSeen: (threadId, seen) => backend.markThreadSeen(threadId, seen),
     pendingApprovals: () => backend.pendingApprovals(),
     resolveApproval: (id: string, allow: boolean, message?: string) => {
       if (!backend.pendingApprovals().some(request => request.id === id)) throw new Error("This request was already answered or cancelled.");

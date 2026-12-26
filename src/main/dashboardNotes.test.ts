@@ -367,6 +367,16 @@ it("accepts a written reply on a legacy result and keeps it available on failure
   expect(t.items()).toEqual([]);
 });
 
+it("a late report read from another device cannot dismiss new attention", async () => {
+  const t = await setUp();
+  const api = createHandlers(t.backend, {} as never);
+  t.store.updateThread(t.worker, { attentionAt: 12 });
+  api.markThreadSeen(t.worker, { attentionAt: 10 });
+  expect(t.thread(t.worker)?.attentionAt).toBe(12);
+  api.markThreadSeen(t.worker, { attentionAt: 12 });
+  expect(t.thread(t.worker)?.attentionAt).toBeNull();
+});
+
 it("a report cannot restart changed work, reopen a settled thread or turn a second tap into queued work", async () => {
   const t = await setUp();
   const send = (version: string) => t.backend.dashboardFollowUp(t.worker, { version, text: "Continue" });

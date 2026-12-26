@@ -7,14 +7,9 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { errorText, UNREACHABLE } from "../errors";
 import { useKept } from "./keep";
-import type { NextStep } from "./model";
+import { cannotReply, type NextStep } from "./model";
 import type { Outcome } from "./notes";
 import { JustOpened } from "./parts";
-
-export function cannotReply(thread: Thread): string | undefined {
-  if (thread.assistantDisabled) return "Turn on the assistant in Settings to reply.";
-  if (thread.workspace === "worktree" && !thread.worktreePath) return "No worktree to run in. Start a new thread in this project.";
-}
 
 /** Send to the same conversation as the composer. Never silently carry a draft over to changed work. */
 export function FollowUp({ thread, outcome, step }: { thread: Thread; outcome?: Outcome; step?: NextStep }) {

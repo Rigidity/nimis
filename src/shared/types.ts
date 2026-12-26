@@ -2447,7 +2447,7 @@ export interface NimisApi {
   /** The last thing the thread's own agent said, or the error that cut its turn off. Null if a message came after. */
   latestReply(threadId: string): Promise<import("./dashboardPage").LatestReply | null>;
   /** The user has looked at the thread, so it no longer needs their attention for what it last finished. */
-  markThreadSeen(threadId: string, silentReplySeq?: number): Promise<void>;
+  markThreadSeen(threadId: string, seen?: number | { attentionAt: number }): Promise<void>;
   pendingApprovals(): Promise<ApprovalRequest[]>;
   resolveApproval(id: string, allow: boolean, message?: string): Promise<void>;
   /**

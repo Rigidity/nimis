@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { count } from "../activity";
 import { shortRef } from "../linkView";
 import { timeAgoPhrase } from "../time";
-import { arrange, type NameOf, type ReadyItem } from "./model";
+import { arrange, cannotReply, type NameOf, type ReadyItem } from "./model";
 import { noteLine, type Outcome } from "./notes";
 import { Outcomes } from "./Outcomes";
 import { Card, Groups, Row, Section } from "./parts";
@@ -69,7 +69,7 @@ function ReadyRow({ item, project, open, onToggle, context }: { item: ReadyItem;
         note={open ? undefined : thread.headline?.text}
         open={open}
         onToggle={onToggle}
-        toggleLabel={open ? "Close" : item.step?.label ?? "Reply"}
+        toggleLabel={open ? "Close" : cannotReply(thread) ? "Details" : item.step?.label ?? "Reply"}
       >
         <Report thread={thread} context={context} settle followUp={item.step ?? true} />
       </Row>

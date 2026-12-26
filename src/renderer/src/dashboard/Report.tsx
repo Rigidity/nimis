@@ -10,7 +10,7 @@ import { openChanges } from "../openChanges";
 import { settleThread } from "../threadActions";
 import { Timestamp } from "../Timestamp";
 import { FollowUp } from "./FollowUp";
-import type { NextStep } from "./model";
+import { cannotReply, type NextStep } from "./model";
 import { useReport } from "./useReport";
 
 /** What the page's reports are shown with, the same for each. */
@@ -54,6 +54,7 @@ export function ReportText({ text, at, projectId, threadId, links: linked = NO_L
 export function Report({ thread, context, settle, pr, followUp }: { followUp?: true | NextStep; thread: Thread; context: ReportContext; settle?: boolean; pr?: string }) {
   const { reply, failed, retry } = useReport(thread);
   const { onOpen } = context;
+  const unavailable = cannotReply(thread);
   // A thread that failed part way may have said something first.
   const error = reply?.error ?? (thread.status === "error" || !reply ? thread.error : null);
   return (
@@ -75,6 +76,7 @@ export function Report({ thread, context, settle, pr, followUp }: { followUp?: t
             </ReportText>
           )}
         </>}
+      {!followUp && settle && unavailable && <p className="text-sm">{unavailable}</p>}
       {followUp && reply !== undefined && !failed && <FollowUp thread={thread} step={followUp === true ? undefined : followUp} />}
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" variant="outline" onClick={() => onOpen(thread.id)}>Open thread</Button>

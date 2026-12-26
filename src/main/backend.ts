@@ -10414,9 +10414,12 @@ export class Backend {
   }
 
   /** The user has looked at the thread: what it last finished no longer needs them. */
-  markThreadSeen(threadId: string, silentReplySeq?: number): void {
+  markThreadSeen(threadId: string, seen?: number | { attentionAt: number }): void {
     const thread = this.store.getThread(threadId);
-    if (silentReplySeq !== undefined) {
+    // A delayed dashboard read must not clear attention for a newer report or approval.
+    if (typeof seen === "object" && (!seen || !thread || thread.attentionAt !== seen.attentionAt || isBusy(thread.status))) return;
+    if (typeof seen === "number") {
+      const silentReplySeq = seen;
       // A reconnect can show the previous reply while the owner has a new
       // result or pending approval. Never clear a banner on this path.
       if (thread && thread.attentionAt === null && completedAssistant(thread) &&

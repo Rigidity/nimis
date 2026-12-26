@@ -119,7 +119,12 @@ function bashCommand(name: string, input: unknown): string | undefined {
 
 /** Allow/Deny controls for a pending tool call. `who` makes the call: Claude, or one of its sub-agents. */
 function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?: string }) {
-  const api=useDecisionOwner();
+  const api = useDecisionOwner();
+  // Codex can request a decision before the file changes or command arrive.
+  const { changes } = request.input;
+  const missing = (request.toolName === "Bash" && !bashCommand(request.toolName, request.input)?.trim())
+    || (request.toolName === PATCH_TOOL && (!Array.isArray(changes) || !changes.length
+      || changes.some(c => !c?.path || (!c.diff && c.kind === "update" && !c.movePath))));
   const [reason, setReason] = useState("");
   const [sending, setSending] = useState(false);
   async function decide(allow: boolean) {
@@ -138,6 +143,7 @@ function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?:
         {who} wants to use {toolLabel(request.toolName)}
       </div>
       <pre tabIndex={0} className="max-h-64 overflow-auto text-xs whitespace-pre-wrap wrap-anywhere">{JSON.stringify(request.input, null, 2)}</pre>
+      {missing && <p className="text-sm">The full request is missing. Deny it and ask the agent to try again.</p>}
       {request.reason && <div className="-mt-1 text-xs text-muted-foreground">{request.reason}</div>}
       <div className="flex items-center gap-2">
         {!externalApproval(request) && (
@@ -146,9 +152,9 @@ function Approval({ request, who = "Claude" }: { request: ApprovalRequest; who?:
         <Button size="sm" variant="outline" className="text-destructive" disabled={sending} onClick={() => decide(false)}>
           Deny
         </Button>
-        <Button size="sm" disabled={sending} onClick={() => decide(true)}>
+        {!missing && <Button size="sm" disabled={sending} onClick={() => decide(true)}>
           Allow
-        </Button>
+        </Button>}
       </div>
     </div>
   );

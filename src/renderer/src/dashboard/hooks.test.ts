@@ -65,7 +65,7 @@ it("marks a thread as read once its report is there to read, not before", async 
   expect(api.markThreadSeen).not.toHaveBeenCalled();
   await settle();
   expect(run(() => useReport(thread())).reply?.text).toBe("Done.");
-  expect(api.markThreadSeen).toHaveBeenCalledExactlyOnceWith("t");
+  expect(api.markThreadSeen).toHaveBeenCalledExactlyOnceWith("t", { attentionAt: 5 });
 });
 
 it("leaves a thread unread when its report can't load", async () => {

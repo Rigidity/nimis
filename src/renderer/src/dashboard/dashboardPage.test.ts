@@ -68,6 +68,15 @@ it("shows the full input only for the reviewed request and closes on replacement
   expect(render("next")).not.toMatch(/>Allow<|>Deny<|<pre/);
 });
 
+it.each([["Bash", { command: "" }], ["ApplyPatch", { changes: [] }]] as const)("cannot allow an incomplete %s request", (toolName, input) => {
+  const page = html(createElement(StoppedRow, {
+    item: { ...permission, kind: "permission", requests: [{ id: "r", threadId: "p", toolUseId: "call", toolName, input }] },
+    project: "web", onOpen: vi.fn(), reviewing: "r", review: vi.fn(),
+  }));
+  expect(page).toMatch(/full request is missing.*>Deny<.*Open thread/s);
+  expect(page).not.toContain(">Allow<");
+});
+
 it("opens only the question that has waited longest", () => {
   const page = waiting([question("one", 1), question("two", 2)]);
   expect(page).toContain("First one");
@@ -145,6 +154,13 @@ it("says when nothing needs the user, and when part of it couldn't be loaded", (
   expect(stale).toContain("offline");
   expect(stale).toContain("In progress");
   expect(stale).not.toMatch(/caught up|Nothing needs you/);
+});
+
+it("explains an unavailable worktree without offering a retry", () => {
+  const failed = idle("gone", { workspace: "worktree", worktreePath: null, status: "error", attentionAt: 1 });
+  Object.assign(state, { live: live([failed]), failed: null });
+  expect(page([failed])).toContain(">Details<");
+  expect(page([{ ...failed, attentionAt: null }])).not.toMatch(/>Retry<|1 follow-up/);
 });
 
 it("counts an unread coordinated report under In progress", () => {

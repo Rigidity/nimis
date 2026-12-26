@@ -11,7 +11,7 @@ import { PendingApproval } from "../Timeline";
 import { settleThread } from "../threadActions";
 import { FollowUp } from "./FollowUp";
 import { timeAgoPhrase } from "../time";
-import { fixConflict, type NameOf, permissionText, retry, type WaitingItem } from "./model";
+import { cannotReply, fixConflict, type NameOf, permissionText, retry, type WaitingItem } from "./model";
 import { Card, Groups, JustOpened, Row, Section } from "./parts";
 import { isOpen, SavedQuestion, useOpenItem } from "./Questions";
 
@@ -64,7 +64,7 @@ export function StoppedRow({ item, project, onOpen, reviewing, review }: { revie
       note={!open && note}
       open={open}
       onToggle={() => review(open ? undefined : key)}
-      toggleLabel={open ? "Close" : step?.label ?? "Review"}
+      toggleLabel={open ? "Close" : step && cannotReply(thread) ? "Details" : step?.label ?? "Review"}
     >
       <JustOpened key={key}>
         {item.kind === "permission"
