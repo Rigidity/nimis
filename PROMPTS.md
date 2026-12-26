@@ -1639,6 +1639,17 @@ const saving = saved.automaticSaving === false
   : saved.automaticSaving ? "Automatic saving is on. Follow current memory restrictions.\n" : "";
 ~~~~
 
+### Base conflict resumed after a restart
+
+[`src/main/prConflicts.ts`](src/main/prConflicts.ts)
+
+~~~~ts
+return `The interrupted turn was resolving ${ref}'s conflict with its base branch. This is still the same attempt, and its instructions apply. ` +
+  "The worktree may be in an unfinished rebase or merge, or the result may already be committed or pushed. " +
+  "Before continuing or starting over, inspect git status, the log and any rebase or merge in progress, then the live PR, its head and its base, which may have moved. " +
+  "Lose no work from either side: don't abort, reset or force-push over anything you haven't checked.";
+~~~~
+
 ### Base conflict
 
 [`src/main/prConflicts.ts`](src/main/prConflicts.ts)

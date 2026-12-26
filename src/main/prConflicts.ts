@@ -54,7 +54,8 @@ export interface PrConflictsHost {
 
 /** Has threads resolve their PRs' conflicts with the base branch, and tells the user and coordinators of those they can't. */
 export class PrConflicts {
-  private conflictTurns = new Set<string>();
+  /** Threads on an attempt at a conflict, with the PR's key. One a restart cut off stays, still claimed, until it's resumed or given up. */
+  private conflictTurns = new Map<string, string>();
   private conflictRevision = 0;
   /** Links whose conflict was reported, so one Nimis turns out unable to resolve isn't reported again; until it clears. */
   private toldConflicts = new Set<string>();
@@ -62,13 +63,14 @@ export class PrConflicts {
   private heldTurns = new Map<string, number>();
 
   constructor(
-    private store: Pick<Store, "claimConflict" | "conflictOwners" | "conflictStoppedAt" | "descendants" | "finalReply" | "finishConflict" | "getLink" | "getThread" | "getValue" | "holdConflictLinks" | "lastEventSequence" | "lastSuccessfulEnd" | "lastTurnCutOff" | "listMessageEvents" | "listQueue" | "listThreads" | "noMessageSince" | "pauseConflict" | "resumeStoppedConflicts" | "setSetting" | "stoppedSinceMessage">,
+    private store: Pick<Store, "claimConflict" | "conflictOwners" | "conflictStoppedAt" | "conflictWorkers" | "descendants" | "finalReply" | "finishConflict" | "getLink" | "getThread" | "getValue" | "holdConflictLinks" | "lastEventSequence" | "lastSuccessfulEnd" | "lastTurnCutOff" | "listMessageEvents" | "listQueue" | "listThreads" | "noMessageSince" | "pauseConflict" | "resumeStoppedConflicts" | "setSetting" | "stoppedSinceMessage">,
     private delivery: Pick<WatchDelivery, "tellWatchers">,
     private host: PrConflictsHost,
   ) {}
 
-  /** Reads what was reported and held before a restart. */
+  /** Reads what was reported, held and under way before a restart. */
   restore(): void {
+    this.conflictTurns = new Map(this.store.conflictWorkers());
     this.heldTurns = new Map(this.store.getValue<[string, number][]>("heldPrTurns") ?? []);
     this.toldConflicts = new Set(this.store.getValue<string[]>("toldConflicts") ?? []);
   }
@@ -264,6 +266,53 @@ export class PrConflicts {
     if (this.toldConflicts.delete(linkId)) this.store.setSetting("toldConflicts", [...this.toldConflicts]);
   }
 
+  /** Gives up the attempts a restart cut off, but for those of threads that wait to be resumed. */
+  releaseCutOff(): void {
+    for (const id of [...this.conflictTurns.keys()]) if (!this.host.resuming(id)) this.finishConflict(id, false);
+  }
+
+  private attemptLink(id: string): ThreadLink | undefined {
+    return this.store.getThread(id)?.links.find(l => l.role === "implementing" && prIdentity(l.ref) === this.conflictTurns.get(id));
+  }
+
+  /** Whether the message is what started the attempt the thread is on. */
+  isInstructions(id: string, text: string): boolean {
+    return this.conflictTurns.has(id) && text.includes(" now conflicts with its base branch. Attempt ");
+  }
+
+  /** Why the thread's cut-off attempt at a conflict mustn't go on by itself, if so. Whether the PR still conflicts is for the agent to check. */
+  whyNotResumed(id: string): string | null {
+    if (!this.conflictTurns.has(id)) return null;
+    const thread = this.store.getThread(id);
+    const link = this.attemptLink(id);
+    if (!thread || !link) return "it no longer implements the PR";
+    if (link.conflictResolution?.paused || this.heldInMemory(link.ref, id)) return `resolving conflicts on ${link.ref} is paused`;
+    if (!this.host.settings().resolveConflicts) return "resolving conflicts is off in Settings";
+    return this.handlesConflict(thread, link) ? null : `Nimis can't have it resolve conflicts on ${link.ref} with its current permissions, provider or PR status`;
+  }
+
+  /** What an agent resumed in the middle of an attempt at a conflict is told, if it was on one. It goes on as the same attempt. */
+  resumeNote(id: string): string | null {
+    const ref = this.attemptLink(id)?.ref;
+    if (!ref) return null;
+    // @prompt Base conflict resumed after a restart
+    return `The interrupted turn was resolving ${ref}'s conflict with its base branch. This is still the same attempt, and its instructions apply. ` +
+      "The worktree may be in an unfinished rebase or merge, or the result may already be committed or pushed. " +
+      "Before continuing or starting over, inspect git status, the log and any rebase or merge in progress, then the live PR, its head and its base, which may have moved. " +
+      "Lose no work from either side: don't abort, reset or force-push over anything you haven't checked.";
+    // @endprompt
+  }
+
+  /** What to do about a turn that was cut off for good, if it was on a conflict. */
+  cutOffNote(id: string): string {
+    if (!this.conflictTurns.has(id)) return "";
+    const link = this.attemptLink(id);
+    const check = `The interrupted turn was resolving a merge conflict${link ? ` on ${link.ref}` : ""}, so check the worktree for an unfinished rebase or merge first.`;
+    if (!link) return check;
+    return `${check} ${link.conflictResolution?.attempts === 3 ? "That was the last of three attempts, so Nimis won't try again by itself."
+      : "Nimis won't try again by itself until you allow it from the PR menu."}`;
+  }
+
   // Only an unambiguous final retry report permits another attempt. Decisions,
   // interruptions and unrecognized replies remain blocked until user action.
   finishConflict(id: string, ok: boolean): void {
@@ -272,6 +321,19 @@ export class PrConflicts {
     const retry = ok && last && replyText(last.event)?.trim() === "CONFLICT_RETRY"
       && !!this.store.finalReply(id, this.store.lastSuccessfulEnd(id), last);
     if (this.store.finishConflict(id, !!retry)) this.host.emitThread(id);
+  }
+
+  /** Whether a hold the user had an assistant remember covers the thread's work on the PR. */
+  private heldInMemory(ref: string, id: string): boolean {
+    const scope = [id];
+    for (const item of this.host.prAssignments()) {
+      const samePr = prIdentity(item.pr) === prIdentity(ref);
+      if (!samePr && !item.threadIds.includes(id)) continue;
+      // The saved user Hold is authoritative, regardless of which coordinator
+      // watches the worker.
+      scope.push(...item.threadIds);
+    }
+    return this.host.memoryHolds(ref, scope);
   }
 
   /**
@@ -309,15 +371,7 @@ export class PrConflicts {
       const other = realPath(t.cwd);
       return other === root || other.startsWith(root + sep) || root.startsWith(other + sep);
     })) return;
-    const memoryScope = [id];
-    for (const item of this.host.prAssignments()) {
-      const samePr = prIdentity(item.pr) === prIdentity(ref);
-      if (!samePr && !item.threadIds.includes(id)) continue;
-      // The saved user Hold is authoritative, regardless of which coordinator
-      // watches the worker.
-      memoryScope.push(...item.threadIds);
-    }
-    if (this.host.memoryHolds(ref, memoryScope)) return;
+    if (this.heldInMemory(ref, id)) return;
     if (!root || !target || !status.head || risk || worker.cwd !== path || this.store.conflictOwners(ref).length !== 1 || worker.worktreePath !== snapshot.worktreePath
       || branch !== target.branch || (worker.branch && worker.branch !== branch) || head !== status.head
       || repo?.toLowerCase() !== target.repo.toLowerCase() || repo?.toLowerCase() !== parseGitHubRef(ref)?.repo.toLowerCase()) {
@@ -329,7 +383,7 @@ export class PrConflicts {
       return;
     }
     if (!this.store.claimConflict(ref, id)) return;
-    this.conflictTurns.add(id);
+    this.conflictTurns.set(id, prIdentity(ref)!);
     this.host.emitThread(id);
     const attempt = (state?.attempts ?? 0) + 1;
     // @prompt Base conflict

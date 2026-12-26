@@ -976,6 +976,8 @@ export class FakeRunner implements AgentRunner {
         });
         await wait(300);
         this.assistant([{ type: "text", text: ranBash && ranEdit ? "Done: the README is updated." : "OK, I skipped what you denied." }]);
+      } else if ((isNimisNote(incoming) && incoming.includes("now conflicts with its base branch. Attempt")) || incoming.includes("conflict with its base branch. This is still the same attempt")) {
+        this.assistant([{ type: "text", text: this.conflictReply }]);
       } else if (lower.includes("tool") || text.includes(RESUME_NUDGE)) {
         // A resume note picks the cut-off turn back up by running its tool call again, as Claude would.
         steps++;
@@ -1121,8 +1123,6 @@ export class FakeRunner implements AgentRunner {
           this.emit({ type: "stream_event", parent_tool_use_id: null, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: chunk } } });
         }
         this.assistant([{ type: "text", text: reply }]);
-      } else if (isNimisNote(incoming) && incoming.includes("now conflicts with its base branch. Attempt")) {
-        this.assistant([{ type: "text", text: this.conflictReply }]);
       } else if (isNimisNote(incoming) && incoming.endsWith("reply exactly PR_FOLLOWING.")) {
         this.assistant([{ type: "text", text: this.followUpReply }]);
       } else if (lower.includes("codeonly")) {

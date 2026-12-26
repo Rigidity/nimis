@@ -2903,10 +2903,9 @@ export class Store {
       WHERE NOT paused AND NOT blocked AND attempts < 3 AND worker IS NULL`).run(ref, worker).changes;
   }
 
-  recoverConflicts(): Set<string> {
-    const ids = this.db.prepare("SELECT worker FROM conflict_resolution WHERE worker IS NOT NULL").all();
-    if (ids.length) this.db.exec("UPDATE conflict_resolution SET worker = NULL, blocked = 1 WHERE worker IS NOT NULL");
-    return new Set(ids.map(r => String(r.worker)));
+  /** The threads with an attempt under way, each with its PR's key. */
+  conflictWorkers(): [string, string][] {
+    return this.db.prepare("SELECT worker, pr FROM conflict_resolution WHERE worker IS NOT NULL").all().map(r => [String(r.worker), String(r.pr)]);
   }
 
   escalateConflict(ref: string): boolean {

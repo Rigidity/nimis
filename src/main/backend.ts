@@ -1453,7 +1453,6 @@ export class Backend {
     const lost = store.getValue<Record<string, RecordedTasks>>(BACKGROUND_TASKS_KEY) ?? {};
     // Sessions don't survive an app restart. A turn that was cut off waits for resumeInterrupted();
     // when it can't be resumed, it's idle and resumes on the next message.
-    const interruptedConflicts = store.recoverConflicts();
     const freshCodex = new Set(store.getValue<string[]>(FRESH_CODEX_KEY) ?? []);
     // Read before any setup drops the ones no longer being created.
     const halfMade = store.getValue<PendingWorktrees>(PENDING_WORKTREES_KEY) ?? {};
@@ -1475,11 +1474,6 @@ export class Backend {
         } else if (isBusy(t.status) && !(turnEnded && t.status === "running")) {
           this.cutOff(t.id, QUIT_MID_TURN);
         } else if (tasks.length || t.status === "running") this.cutOff(t.id, QUIT_WITH_TASKS);
-        this.pauseQueue(t.id, QUEUE_PAUSED.stopped);
-        continue;
-      }
-      if (interruptedConflicts.has(t.id) && isBusy(t.status)) {
-        this.cutOff(t.id, "Automatic conflict resolution was interrupted. Check the worktree before resuming from the PR menu.");
         this.pauseQueue(t.id, QUEUE_PAUSED.stopped);
         continue;
       }
@@ -1547,6 +1541,7 @@ export class Backend {
         else this.setupCutOff(t.id, QUIT_MID_SETUP);
       }
     }
+    this.conflicts.releaseCutOff();
     for (const id of Object.keys(store.getValue<Record<string, boolean>>(NEW_SESSIONS_KEY) ?? {})) {
       this.newSessionCalledOff(id, "Nimis stopped before the assistant had updated its notes.");
     }
@@ -1733,7 +1728,7 @@ export class Backend {
    * timeline from treating the turn's unfinished tool calls as live during the next turn.
    */
   private cutOff(threadId: string, text: string, keep: string[] = []): void {
-    this.endTurnWithError(threadId, text, keep, true);
+    this.endTurnWithError(threadId, this.conflictCutOff(threadId, text), keep, true);
     // A turn a quit cut off, and that wasn't resumed, never finished: like a stopped one, it needs a
     // look before the thread settles on its own (see Settling.autoSettle).
     this.lastTurnStopped.add(threadId);
@@ -1744,6 +1739,19 @@ export class Backend {
       const lost = before?.status === "idle" && before.attentionAt === null;
       this.update(threadId, { status: "idle", ...(lost && { activityAt: Date.now() }) });
     }
+  }
+
+  /**
+   * If the turn cut off for good was on a PR's conflict, whose worktree may be partway through a rebase or
+   * merge, gives up the attempt and holds the queue. Returns the error to show.
+   */
+  private conflictCutOff(threadId: string, text: string): string {
+    const note = this.conflicts.cutOffNote(threadId);
+    if (!note) return text;
+    const { provider } = this.mustThread(threadId);
+    this.pauseQueue(threadId, this.stopped(provider) ? usagePaused(provider) : QUEUE_PAUSED.stopped, this.queuePausedBy.get(threadId));
+    this.conflicts.finishConflict(threadId, false);
+    return `${text.replace(/[^.!?]$/, "$&.")} ${note}`;
   }
 
   /**
@@ -2023,6 +2031,7 @@ export class Backend {
         reason = errorMessage(err);
       }
     }
+    reason ??= this.conflicts.whyNotResumed(threadId);
     // Read after the transcript, so messages sent meanwhile are included.
     const events = this.store.listEvents(threadId);
     let unanswered = reason ? null : unansweredMessages(events);
@@ -2075,7 +2084,8 @@ export class Backend {
     const ownTurn = !!plan && inOwnTurn(events);
     if (codex && plan && unanswered && plan.resend.length) {
       // Display-only watch updates lack the live routing metadata needed to revalidate delivery.
-      const restored = this.restoreInputs(events, plan.resend);
+      // A conflict's instructions would start an attempt that isn't counted if they were sent from the queue.
+      const restored = this.restoreInputs(events, plan.resend).filter(m => !(m.origin?.fromNimis && this.conflicts.isInstructions(threadId, m.text)));
       const inputs = restored.filter(m => !m.report);
       const skippedReports = inputs.length !== restored.length;
       const unknown = transcript.codex?.unidentifiedThrough;
@@ -2093,8 +2103,8 @@ export class Backend {
           this.queuePausedBy.delete(threadId);
           this.queuePaused.set(threadId, text);
           this.saveQueuePauses();
-        } else this.pauseQueue(threadId, "Check interrupted watch updates before continuing.");
-        let notice = count ? `Nimis restored ${count} message${count === 1 ? "" : "s"} to the front of the queue. ${text}` : "";
+        } else if (skippedReports) this.pauseQueue(threadId, "Check interrupted watch updates before continuing.");
+        let notice = count ? `Nimis restored ${count} message${count === 1 ? "" : "s"} to the front of the queue. ${text}` : skippedReports ? "" : QUIT_MID_TURN;
         if (skippedReports) notice = "Check the interrupted watch updates above. Nimis could not revalidate them for replay." + (notice ? " " + notice : "");
         if (this.stillRunning.has(threadId)) notice += " " + SESSION_OUTLIVED_QUIT;
         const followUps = inputs.filter(m => held.has(m.uuid)).length;
@@ -2156,6 +2166,8 @@ export class Backend {
     });
     let note = lostTasks ? lostTasksNote(lostTasks, turnEnded) : RESUME_NUDGE;
     if (leftover) note += `\n\n${LEFTOVER_NOTE}`;
+    const conflict = this.conflicts.resumeNote(threadId);
+    if (conflict) note += `\n\n${conflict}`;
     if (this.getSettings().buildSlots !== null) note += `\n\n${SLOTS_RESUME_NOTE}`;
     if (this.relaunched?.record.threadId === threadId) {
       note += `\n\n${relaunchedNote(this.relaunched.record, this.relaunched.fellBack)}`;
@@ -2296,7 +2308,7 @@ export class Backend {
   }
 
   private holdResume(threadId: string, notice: string, closes: string[], restored: ReturnType<Backend["restoreInputs"]>): void {
-    const event = this.store.holdInterrupted(threadId, notice, closes, restored);
+    const event = this.store.holdInterrupted(threadId, this.conflictCutOff(threadId, notice), closes, restored);
     this.requeuedAnswers(threadId);
     this.dropResume(threadId);
     this.lastTurnStopped.add(threadId);
@@ -8033,6 +8045,7 @@ export class Backend {
         // Settled before its session was resumed: it's done, so it isn't resumed, nor are messages held for it sent.
         const quit = this.quitNote(id);
         this.dropResume(id);
+        this.pauseQueue(id, QUEUE_PAUSED.settled);
         this.cutOff(id, `${quit} It was settled before it resumed.`);
       },
       linkChanged: (key) => this.linkStatus.changed(key),
