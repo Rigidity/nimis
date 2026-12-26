@@ -357,15 +357,15 @@ it("ends a busy chat with what's running, for how long and which messages wait f
 
   // The events are from 1970, so it has run for long.
   expect(text([one])).toMatch(/Running: Build the game· \d+m \d+s$/);
-  expect(text([one, steer])).toMatch(/\d+sThe agent will read the message above once this finishes\.$/);
-  expect(text([two, steer, steer])).toMatch(/Build the game and 1 more· .*the 2 messages above once these finish\.$/);
+  expect(text([one, steer])).toMatch(/\d+sThe agent will read the message above once this finishes or moves to the background\.$/);
+  expect(text([two, steer, steer])).toMatch(/Build the game and 1 more· .*the 2 messages above once these finish or move to the background\.$/);
   // Claude's name is shorter on its own computer.
   expect(text([one, steer], { agent: "Claude" })).toContain("The agent will read the message above");
   // Codex may read them sooner.
   expect(text([one, steer], { agent: "Codex" })).toMatch(/Running: Build the game· \d+m \d+s$/);
   // With progress messages hidden, the latest one stays, until newer messages follow it.
   expect(text([say, one], { intermediateText: "hide" })).toMatch(/Starting it\.$/);
-  expect(text([say, one, steer], { intermediateText: "hide" })).toMatch(/Running: Build the game· .*once this finishes\.$/);
+  expect(text([say, one, steer], { intermediateText: "hide" })).toMatch(/Running: Build the game· .*once this finishes or moves to the background\.$/);
   // Nothing is running while it waits for the user.
   const approval = { id: "x", threadId: "t", toolUseId: "a", toolName: "Bash", input: {} } as ApprovalRequest;
   expect(text([one, steer], { approvals: [approval] })).not.toMatch(/Running: |The agent will read/);

@@ -1453,6 +1453,17 @@ it("says why a paired worker can't take a message now, and queues it on request"
   expect(JSON.parse(queued.text)).toMatchObject({ status: "Queued", reason: expect.stringMatching(/^Not steered\. The worker is snoozed\./) });
 });
 
+it("tells a paired sender when a steer waits for a command", async () => {
+  const { a, b, x, sessions } = await setup();
+  const { call } = await pairedLead(a, sessions);
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "slow", fromUser: true });
+  await waitFor(() => b.statusOf(worker.id) === "running", "worker running");
+  await x.poll();
+  b.backend["tasks"].set(worker.id, new Map([["build", { active: true, backgrounded: false, parent: null, type: "command" } as never]]));
+  const sent = await call("send_message", { threadId: worker.id, text: "Use the dev build", delivery: "steer", userRequested: true });
+  expect(sent.text).toMatch(/Steering requested.*not read yet/);
+});
+
 it("applies a requested usage exception to one paid turn on the paired host", async () => {
   const { a, b, x, sessions } = await setup();
   const { call } = await pairedLead(a, sessions);

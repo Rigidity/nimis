@@ -804,17 +804,15 @@ function StreamingReply({ remotePartial, threadId, working, compacting, compact,
         {compacting ? "Compacting the conversation…" : "Working…"}
       </Shimmer>
     ) : null;
-  return call && working && !compacting ? <RunningCallStatus key={call.id} call={call} named={!!status}>{plain}</RunningCallStatus> : plain;
+  // A status already says what the agent is doing.
+  return call && working && !compacting && !status ? <RunningCallStatus key={call.id} call={call}>{plain}</RunningCallStatus> : plain;
 }
 
 /** How long a call runs before the end of the chat names it, so quick ones don't flash by. */
 const NAME_CALL_AFTER_MS = 2000;
 
-/**
- * What's running and for how long, and that the messages sent since wait for it. `children` stand in until
- * it has taken a moment, and in place of its name when they already say what the agent is doing (`named`).
- */
-function RunningCallStatus({ call: { at, text, calls, since }, named, children }: { call: RunningCall; named: boolean; children: ReactNode }) {
+/** What's running and for how long, and that the messages sent since wait for it. `children` until it has taken a moment. */
+function RunningCallStatus({ call: { at, text, calls, since }, children }: { call: RunningCall; children: ReactNode }) {
   const now = useNow(true);
   const [shown] = useState(Date.now);
   // Never after it was first shown, as a paired computer whose clock is ahead would have it.
@@ -822,14 +820,12 @@ function RunningCallStatus({ call: { at, text, calls, since }, named, children }
   if (now - start < NAME_CALL_AFTER_MS) return children;
   return (
     <div className="flex flex-col gap-0.5 text-sm text-muted-foreground">
-      {named ? children : (
-        <div className="flex min-w-0 items-baseline gap-1.5">
-          <Shimmer as="span" className="min-w-0 truncate" duration={1.6}>{text}</Shimmer>
-          {/* The chat is a live region, which would read out every second. */}
-          <span aria-live="off" className="shrink-0 tabular-nums">· {formatElapsed(now - start)}</span>
-        </div>
-      )}
-      {since > 0 && <div className="text-xs">The agent will read {since === 1 ? "the message above" : `the ${since} messages above`} once {calls === 1 ? "this finishes" : "these finish"}.</div>}
+      <div className="flex min-w-0 items-baseline gap-1.5">
+        <Shimmer as="span" className="min-w-0 truncate" duration={1.6}>{text}</Shimmer>
+        {/* The chat is a live region, which would read out every second. */}
+        <span aria-live="off" className="shrink-0 tabular-nums">· {formatElapsed(now - start)}</span>
+      </div>
+      {since > 0 && <div className="text-xs">The agent will read {since === 1 ? "the message above" : `the ${since} messages above`} once {calls === 1 ? "this finishes or moves" : "these finish or move"} to the background.</div>}
     </div>
   );
 }
