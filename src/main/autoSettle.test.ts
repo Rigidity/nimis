@@ -156,7 +156,7 @@ describe("auto-settle", () => {
     t.backend.sendMessage(id, "slow");
     await waitFor(() => t.statusOf(id) === "running", "the turn");
     t.backend.sendMessage(id, "next");
-    await t.backend.interruptThread(id);
+    await t.backend.interruptThread(id, { pauseQueue: true });
     await waitFor(() => t.statusOf(id) === "idle", "the stop");
     // Seen merged after the stop: the queued message is all that keeps it from being checked.
     t.github.setState("acme/app", t.pr(id).number, "merged");
@@ -378,7 +378,7 @@ describe("auto-settle", () => {
     await waitFor(() => t.statusOf(queued) === "running", "the turn");
     t.backend.sendMessage(queued, "slow, then more");
     expect(t.queued(queued)).toEqual(["slow, then more"]);
-    await t.backend.interruptThread(queued);
+    await t.backend.interruptThread(queued, { pauseQueue: true });
     await waitFor(() => t.results(queued).length === 2 && t.statusOf(queued) === "idle", "the stopped turn");
     t.github.setState("acme/app", number, "merged");
     await t.backend.refreshLinks();

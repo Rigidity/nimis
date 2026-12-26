@@ -83,7 +83,7 @@ describe("PR checks and reviews", () => {
     for (const n of [5, 6, 7]) await t.enable(n);
     t.backend.sendMessage(t.id, "slow");
     t.backend.sendMessage(t.id, "queued");
-    await t.backend.interruptThread(t.id);
+    await t.backend.interruptThread(t.id, { pauseQueue: true });
     await waitFor(() => t.statusOf(t.id) === "idle", "stopped");
     for (const n of [5, 6, 7]) t.push(n, "b");
     await t.refresh();
@@ -582,7 +582,7 @@ describe("PR checks and reviews", () => {
     await t.refresh();
     expect(t.queued(id)).toEqual([]);
     backend.sendMessage(id, "queued");
-    await backend.interruptThread(id);
+    await backend.interruptThread(id, { pauseQueue: true });
     await waitFor(() => t.statusOf(id) === "idle", "stopped");
     t.push(5, "c");
     await t.refresh();
@@ -748,7 +748,7 @@ describe("PR checks and reviews", () => {
     t.backend.sendMessage(id, "slow");
     await waitFor(() => t.statusOf(id) === "running", "the slow turn");
     t.backend.sendMessage(id, "queued");
-    await t.backend.interruptThread(id);
+    await t.backend.interruptThread(id, { pauseQueue: true });
     await waitFor(() => t.statusOf(id) === "idle", "the stop");
     const users = () => t.backend.getEvents(id).filter((e) => e.event.kind === "user").length;
     const before = users();

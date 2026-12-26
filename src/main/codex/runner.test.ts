@@ -1541,9 +1541,10 @@ describe("CodexRunner", () => {
     runner.send({ text: "hi", images: [] }, "m1");
     await tick();
     expect(server.count("turn/start")).toBe(1);
-    await runner.interrupt();
+    const stopping = runner.interrupt();
     expect(server.count("turn/interrupt")).toBe(0);
     respond();
+    await stopping;
     await tick();
     expect(server.last("turn/interrupt")).toEqual({ threadId: "codex-thread", turnId: "turn-z" });
     const stopped = server.request("mcpServer/elicitation/request", {
@@ -1653,13 +1654,14 @@ describe("CodexRunner", () => {
       completed("turn-1");
       await tick();
       expect(server.last("turn/start")).toMatchObject({ clientUserMessageId: "m2" });
-      await runner.interrupt();
+      const stopping = runner.interrupt();
       if (started) completed("turn-2");
       else refuse();
+      await stopping;
       await tick();
       await tick();
       expect(server.count("turn/start"), String(started)).toBe(2);
-      expect(records().flatMap((r) => (r.kind === "turn-end" ? r.answers : [])).sort(), String(started)).toEqual(started ? ["m3"] : ["m2", "m3"]);
+      expect(records().flatMap((r) => (r.kind === "turn-end" ? r.answers : [])).sort(), String(started)).toEqual(["m1", "m2", "m3"]);
       await runner.stop();
     }
   });
@@ -1674,7 +1676,7 @@ describe("CodexRunner", () => {
     for (const keepUnread of order) await runner.interrupt({ keepUnread });
     server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn-a", status: "interrupted" } });
     await tick();
-    expect(records().at(-1)).toMatchObject({ kind: "turn-end", answers: ["m2"] });
+    expect(records().at(-1)).toMatchObject({ kind: "turn-end", answers: ["m1", "m2"] });
     expect(server.count("turn/start")).toBe(1);
     await runner.stop();
   });
@@ -1788,8 +1790,9 @@ describe("CodexRunner", () => {
     server.handle("turn/start", () => new Promise((_, reject) => (fail = () => reject(new Error("Nope.")))));
     runner.send({ text: "a", images: [] }, "m1");
     await tick();
-    await runner.interrupt();
+    const stopping = runner.interrupt();
     fail();
+    await stopping;
     await tick();
     server.handle("turn/start", () => ({ turn: { id: "turn-b" } }));
     runner.send({ text: "b", images: [] }, "m2");
@@ -2533,7 +2536,72 @@ describe("a Codex thread in the backend", () => {
     t.backend.shutdown();
   });
 
-  it("keeps a startup steer in the backend queue so Stop pauses it", async () => {
+  it.each([true, false])("propagates a deferred Stop refusal and holds failed work (retry %s)", async retry => {
+    const server = new FakeCodexServer();
+    let start!: () => void;
+    server.handle("turn/start", () => new Promise(resolve => { start = () => resolve({ turn: { id: "startup" } }); }));
+    server.handle("turn/interrupt", () => { throw new Error("refused"); });
+    const { id, backend } = await steeringPeers(server);
+    backend.sendMessage(id, "waiting");
+    const stopping = backend.interruptThread(id);
+    start();
+    await expect(stopping).rejects.toThrow(/refused/);
+    if (retry) {
+      server.handle("turn/interrupt", () => ({}));
+      await backend.interruptThread(id);
+    }
+    expect(server.count("turn/interrupt")).toBe(retry ? 2 : 1);
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "startup", status: retry ? "interrupted" : "failed" } });
+    if (retry) {
+      await waitFor(() => server.count("turn/start") === 2, "next turn");
+      expect(backend.getQueue(id).items).toEqual([]);
+    } else {
+      await waitFor(() => backend.getThread(id)?.status === "error", "failure");
+      expect(backend.getQueue(id)).toMatchObject({ paused: expect.stringMatching(/continues/), items: [{ text: "waiting" }] });
+    }
+    backend.shutdown();
+  });
+
+  it("keeps a failure hold even when the interrupt rejects after the failed result", async () => {
+    const server = new FakeCodexServer();
+    server.handle("turn/start", () => ({ turn: { id: "active" } }));
+    let refuse!: () => void;
+    server.handle("turn/interrupt", () => new Promise((_, reject) => { refuse = () => reject(new Error("late")); }));
+    const { id, backend } = await steeringPeers(server);
+    backend.sendMessage(id, "waiting");
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "active" } });
+    const stopping = backend.interruptThread(id);
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "active", status: "failed" } });
+    await waitFor(() => backend.getThread(id)?.status === "error", "failure");
+    refuse();
+    await expect(stopping).rejects.toThrow(/late/);
+    expect(backend.getQueue(id)).toMatchObject({ paused: expect.stringMatching(/continues/), items: [{ text: "waiting" }] });
+    expect(server.count("turn/start")).toBe(1);
+    backend.shutdown();
+  });
+
+  it("a failed start before the user item leaves the queue waiting for successful recovery", async () => {
+    const server = new FakeCodexServer();
+    server.handle("turn/start", () => ({ turn: { id: "a" } }));
+    const t = await steeringPeers(server);
+    const { id, backend } = t;
+    backend.sendMessage(id, "waiting");
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "a" } });
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "a", status: "failed" } });
+    await waitFor(() => t.statusOf(id) === "error", "failure");
+    expect(backend.getQueue(id)).toMatchObject({ paused: expect.stringMatching(/continues/), items: [{ text: "waiting" }] });
+    backend.sendMessage(id, "recover");
+    await waitFor(() => server.count("turn/start") === 2, "recovery");
+    const clientId = server.last("turn/start")!.clientUserMessageId;
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "b" } });
+    server.notify("item/started", { threadId: "codex-thread", item: { type: "userMessage", id: "u", clientId, content: [] } });
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "b", status: "completed" } });
+    await waitFor(() => server.count("turn/start") === 3, "queued turn");
+    expect(backend.getQueue(id)).toMatchObject({ paused: null, items: [] });
+    backend.shutdown();
+  });
+
+  it.each([true, false])("honors the queue choice when stopped during startup (pause %s)", async pauseQueue => {
     const server = new FakeCodexServer();
     let respond!: () => void;
     server.handle("turn/start", () => new Promise(resolve => { respond = () => resolve({ turn: { id: "starting" } }); }));
@@ -2542,15 +2610,23 @@ describe("a Codex thread in the backend", () => {
     const receipt = await t.steer();
     const item = t.backend.getQueue(id).items[0];
     await expect(t.backend.sendQueuedMessage(item.id, "steer")).rejects.toThrow(/stays queued/);
-    await t.backend.interruptThread(id);
+    const stopping = t.backend.interruptThread(id, { pauseQueue });
     respond();
+    await stopping;
     await tick();
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "starting" } });
     server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "starting", status: "interrupted" } });
     await tick();
-    expect(server.count("turn/start")).toBe(1);
     const queued = JSON.parse(receipt.content[0].text);
     expect(queued.status).toBe("Queued");
-    expect(t.backend.getQueue(id)).toMatchObject({ paused: expect.any(String), items: [{ id: queued.messageId }] });
+    if (pauseQueue) {
+      expect(server.count("turn/start")).toBe(1);
+      expect(t.backend.getQueue(id)).toMatchObject({ paused: expect.any(String), items: [{ id: queued.messageId }] });
+      t.backend.resumeQueue(id);
+    }
+    await waitFor(() => server.count("turn/start") === 2, "the waiting steer");
+    expect(server.last("turn/start")).toMatchObject({ clientUserMessageId: queued.messageId });
+    expect(t.backend.getQueue(id)).toMatchObject({ paused: null, items: [] });
     t.backend.shutdown();
   });
 

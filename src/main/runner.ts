@@ -48,7 +48,7 @@ export type PlanUsageReport = Omit<Extract<AgentEvent, { type: "plan-usage" }>, 
  */
 export type AgentEvent =
   /** A deferred interrupt belongs to a later provider turn already on the wire. */
-  | { type: "record"; event: AgentRecord; deferInterrupt?: true }
+  | { type: "record"; event: AgentRecord; deferInterrupt?: true; providerFailed?: true; unreadInput?: string }
   /** The session began a turn of the thread's own (not a sub-agent's): its first output is on its way. */
   | { type: "turn-start" }
   | { type: "turn-settings" }

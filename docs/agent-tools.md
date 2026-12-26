@@ -35,7 +35,7 @@ These rules hold in every mode:
 - **Your request is the decision.** When you ask an agent for something Nimis otherwise leaves to you, it passes `userRequested` and Nimis doesn't ask again. Nimis takes the agent's word that you asked. Turning on [sleep mode](github.md#sleep-mode) outside Bypass is an exception: you approve that too. The tables below say where that applies.
 - **A message from another thread isn't your permission.** Nimis marks who sent each message, and a claim in its text changes nothing.
 - **Handed-over work includes its last steps.** A thread asked for a PR also pushes the branch and opens the PR.
-- **The assistant stays yours.** Other threads can message it, rename it and propose changes to its settings. They can also stop its current turn, which pauses its queue. They can't watch it, steer it, use `manage_thread` on it, answer its approvals or change what's in its queue.
+- **The assistant stays yours.** Other threads can message it, rename it and propose changes to its settings. They can also stop its current turn, optionally pausing its queue. They can't watch it, steer it, use `manage_thread` on it, answer its approvals or change what's in its queue.
 
 Tools that take a thread ID also work with threads on [linked computers](linked-devices.md#agents-and-paired-threads), except `wake_user`, the link tools and `change_settings`. `manage_thread` can't fork a thread there.
 
@@ -87,7 +87,7 @@ The other requests in the table ignore this setting.
 | [Read a thread](#reading-other-threads) | `get_events`, `search_thread`, `read_message`, `get_queue`, `list_tasks`, `get_changes`, `get_diff` | Only an assistant's messages, not its queue, tasks or changes |
 | Read a project's code | `search_code`, `read_code`, `git_log` | The remote default branch, as last fetched |
 | [Start and message threads](#starting-and-steering-threads) | `create_thread`, `send_message`, `watch_thread`, `unwatch_thread` | New threads get at most the agent's own permission mode |
-| Stop work | `interrupt_thread`, `stop_task` | Any thread's turn. Another thread's background task: when you ask |
+| Stop work | `interrupt_thread`, `stop_task` | For another thread’s turn, choose `pauseQueue: false` to let waiting messages run or `true` to hold them. Another thread's background task: when you ask |
 | Change a queue | `edit_queued`, `remove_queued`, `move_queued`, `resume_queue` | Its own messages and pauses. Others: when you ask |
 | Answer requests | `answer_approval`, `answer_question` | See [who can approve what](#who-can-approve-what) |
 | Finish work | `complete_worker`, `settle_thread`, `unsettle_thread`, `rename_thread` | See [settling](#snoozing-and-settling) |

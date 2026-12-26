@@ -2044,7 +2044,7 @@ for (const path of ["server", "direct"] as const) {
     await invoke("settle_thread", { threadId: child.id }, /Pending work/);
     await invoke("settle_thread", { threadId: child.id, userRequested: true }, /It's working/);
     await invoke("settle_thread", { threadId: self, userRequested: true }, /your own thread without it/);
-    await invoke("interrupt_thread", { threadId: child.id });
+    await invoke("interrupt_thread", { pauseQueue: true, threadId: child.id });
     await invoke("settle_thread", { threadId: peer });
     await invoke("unsettle_thread", { threadId: peer });
     // Only an explicit user request in the caller's turn settles a thread with an open PR, which stays open.

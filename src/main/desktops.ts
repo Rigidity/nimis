@@ -7,7 +7,7 @@ import { desktopName, STATS_FEATURE, PAIRED_TEXT_MAX, PAIRED_TURN_NEWS, type Des
 import { PairedThreads } from "./pairedThreads";
 import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection";
 import { wakeTimes } from "./agentTime";
-import { type AddProjectCall, PROJECT_FEATURE, LEAD_FEATURE, SCHEDULE_FEATURE, type ScheduleCall, AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, ANSWER_LENGTH_ERRORS, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, reportsTurn, requestIds, WORKER_MODEL_FEATURE, PROVIDER_FEATURE, ROLLBACK_FEATURE, IMPORT_FEATURE, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
+import { type AddProjectCall, PROJECT_FEATURE, LEAD_FEATURE, SCHEDULE_FEATURE, type ScheduleCall, AGENT_FEATURE, TURN_ONLY_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, ANSWER_LENGTH_ERRORS, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, reportsTurn, requestIds, WORKER_MODEL_FEATURE, PROVIDER_FEATURE, ROLLBACK_FEATURE, IMPORT_FEATURE, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
 import type { addProject } from "./mcp";
 import { WATCH_EVENTS, ASSISTANT_UNWATCHED, WATCH_CIRCLE, newsEvent, type WatchNews } from "./watches";
 import { PERMISSION_VALUES, isBusy, type TaskCounts, type Thread } from "@shared/types";
@@ -247,7 +247,7 @@ function forOlder(response: DesktopResponse, features: string[]): DesktopRespons
   }) };
 }
 
-const capabilities = [STATS_FEATURE, "work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE, SCHEDULE_FEATURE, LEAD_FEATURE, WORKER_MODEL_FEATURE, PROVIDER_FEATURE, PROJECT_FEATURE, ROLLBACK_FEATURE, IMPORT_FEATURE];
+const capabilities = [STATS_FEATURE, "work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, TURN_ONLY_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE, SCHEDULE_FEATURE, LEAD_FEATURE, WORKER_MODEL_FEATURE, PROVIDER_FEATURE, PROJECT_FEATURE, ROLLBACK_FEATURE, IMPORT_FEATURE];
 const token = (secret: string, channel: string, to: string) =>
   createHmac("sha256", secret)
     .update(channel + "/" + to)
@@ -1945,6 +1945,8 @@ export class Desktops {
   /** Sends an agent's request to the paired desktop holding the target. */
   async agent(self: string, target: PairedTarget, request: AgentCall): Promise<AgentReply> {
     const sender = this.sender(self, target.p);
+    if (request.kind === "interrupt" && request.turnOnly)
+      requireThat(target.p.features.includes(TURN_ONLY_FEATURE), this.olderOwner(target, "stop just the turn. Stop and pause is still available"));
     if (request.kind === "read" && !request.compact && target.p.features.includes(LEAD_FEATURE))
       request = { ...request, reviewTurn: this.backend.reviewTurn(self) };
     // As locally, a thread isn't told about a stop it made itself. Marked first, since the stop

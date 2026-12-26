@@ -277,6 +277,12 @@ describe("ClaudeRunner", () => {
           .toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
       }
     }
+    const interrupt = { ...parent, tool_name: "mcp__nimis__interrupt_thread" };
+    expect(matcher.test(interrupt.tool_name)).toBe(true);
+    const stop = { threadId: "worker", pauseQueue: false };
+    expect(await guard.hooks[0]({ ...interrupt, tool_input: stop })).toEqual({});
+    expect(await guard.hooks[0]({ ...interrupt, tool_input: { ...stop, pause: true } }))
+      .toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
     const child = { ...parent, tool_name: "mcp__nimis__send_message", agent_id: "child" };
     expect(matcher.test(child.tool_name)).toBe(true);
     for (const tool_name of ["mcp__nimis__send_message", "mcp__nimis__create_thread"]) {

@@ -137,7 +137,7 @@ describe("assistant guidance", () => {
     expect(ASSISTANT_INSTRUCTIONS).not.toContain("recheck current permission");
     expect(guidance).toContain('For running corrections use send_message with delivery "steer"');
     expect(guidance).toContain("Omit delivery for independent follow-ups");
-    expect(ASSISTANT_INSTRUCTIONS).toContain("For urgent stops use interrupt_thread first");
+    expect(ASSISTANT_INSTRUCTIONS).toContain("For urgent stops use interrupt_thread first with pauseQueue true");
     expect(ASSISTANT_INSTRUCTIONS).toContain("relay the change to every delegate");
   });
 });

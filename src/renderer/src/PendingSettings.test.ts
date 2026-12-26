@@ -56,6 +56,7 @@ it("keeps one Stop alongside a draft while the current sandbox still applies", (
   const buttons = (hasText: boolean, keepStop: boolean) => render(createElement(PromptInputProvider, {
     children: createElement(ComposerSend, { threadId: "t", busy: true, sending: false, canSend: true, hasText, keepStop }),
   }));
+  for (const draft of [true, false]) expect(buttons(draft, false)).toContain('aria-label="Stop options"');
   expect(buttons(true, true)).toMatch(/aria-label="Stop".*aria-label="Send"/);
   expect(buttons(true, false)).not.toContain('aria-label="Stop"');
   expect(buttons(false, true).match(/aria-label="Stop"/g)).toHaveLength(1);

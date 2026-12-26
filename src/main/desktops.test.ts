@@ -840,6 +840,22 @@ it("pages history and streams in the other direction, steering, queuing and refu
   expect(a.backend.getQueue(id).paused).toBeTruthy();
 });
 
+it("a paired user can stop only this turn and a stale stop cannot reach the next", async () => {
+  const { x, y, a } = await setup(true);
+  const { id } = await a.backend.createThread({ projectId: a.project.id, prompt: "first", workspace: "local" });
+  const { call, read } = await share(x, y, "control");
+  a.backend.sendMessage(id, "later");
+  const { canStopTurn, revision } = await read(id);
+  expect(canStopTurn).toBe(true);
+  const stop = { kind: "stopTurn", id, revision, operation: randomUUID() } as const;
+  await call(stop);
+  feedSdk(a.backend, id, { type: "result", subtype: "error_during_execution", is_error: true });
+  expect(a.backend.getQueue(id)).toMatchObject({ paused: null, items: [] });
+  expect(a.backend.getEvents(id).filter(({ event }) => event.kind === "user" && event.text === "later")).toHaveLength(1);
+  await expect(call(stop)).rejects.toThrow(/Already attempted/);
+  await expect(call({ ...stop, operation: randomUUID() })).rejects.toThrow(/changed/);
+});
+
 it("creates a host worktree, reads tools and diffs, and answers a question over pinned TLS", async () => {
   const { x, y, a, b } = await setup(true);
   const { call, read, target } = await share(y, x, "control");
@@ -1524,7 +1540,7 @@ for (const role of ["assistant", "ordinary"])
     expect(await call("send_message", { threadId: worker.id, text: "steer it", delivery: "idleOnly" }))
       .toMatchObject({ error: true, text: expect.stringMatching(/higher permissions/) });
     b.store.updateThread(worker.id, { permissionMode: "auto" });
-    expect(await call("interrupt_thread", { threadId: worker.id })).toMatchObject({ error: false, text: expect.stringMatching(/Nothing to stop/) });
+    expect(await call("interrupt_thread", { pauseQueue: false, threadId: worker.id })).toMatchObject({ error: false, text: expect.stringMatching(/Nothing to stop/) });
     expect(await call("send_message", { threadId: worker.id, text: "x", delivery: "idleOnly", pr: "o/r#1" })).toMatchObject({ error: true, text: expect.stringMatching(/PR scope/) });
 
     // Watching reports the next turn's end, not the current state.
@@ -1570,7 +1586,7 @@ for (const role of ["assistant", "ordinary"])
     await x.poll();
     await x.poll();
     expect(news()).toHaveLength(3);
-    expect(await call("interrupt_thread", { threadId: worker.id })).toMatchObject({ error: false, text: expect.stringMatching(/Nothing to stop/) });
+    expect(await call("interrupt_thread", { pauseQueue: false, threadId: worker.id })).toMatchObject({ error: false, text: expect.stringMatching(/Nothing to stop/) });
     // But a turn on other input still is, even when watch news ran right after it between polls.
     expect(await call("send_message", { threadId: worker.id, text: "third follow up" })).toMatchObject({ error: false });
     await waitFor(() => b.backend.getEvents(worker.id).some((e) => e.event.kind === "user" && e.event.text.startsWith("third follow up")), "third");
@@ -1655,7 +1671,7 @@ it("steers and interrupts a running paired thread, holds news for a snoozed watc
 
   const interrupt = vi.spyOn(FakeRunner.prototype, "interrupt");
   try {
-    expect(await call("interrupt_thread", { threadId: worker.id })).toMatchObject({ error: false, text: "Stopped its current turn." });
+    expect(await call("interrupt_thread", { pauseQueue: false, threadId: worker.id })).toMatchObject({ error: false, text: "Requested a stop for the current turn. Waiting messages may start paid work immediately." });
     expect(interrupt).toHaveBeenCalledTimes(1);
   } finally {
     interrupt.mockRestore();
@@ -1696,13 +1712,13 @@ describe("news after a watcher stops a paired thread", () => {
       await waitFor(() => b.statusOf(id) === "running", "working on " + text);
     };
     const news = () => inbox().flatMap((t) => t.split("\n")).filter((t) => t.includes("Watched thread " + id)).length;
-    const stop = () => call("interrupt_thread", { threadId: id });
+    const stop = () => call("interrupt_thread", { pauseQueue: false, threadId: id });
     return { b, x, end, send, news, stop, call, id };
   };
 
   it.each([true, false])("leaves out the stop itself but reports the work after it (stop seen by a poll: %s)", async (seen) => {
     const t = await scene();
-    expect(await t.stop()).toEqual({ error: false, text: "Stopped its current turn." });
+    expect(await t.stop()).toEqual({ error: false, text: "Requested a stop for the current turn. Waiting messages may start paid work immediately." });
     await t.end(false);
     if (seen) await t.x.poll();
     expect(t.news()).toBe(0);
@@ -1725,7 +1741,7 @@ describe("news after a watcher stops a paired thread", () => {
     const t = await scene();
     await t.stop();
     await t.end(false);
-    expect((await t.stop()).text).not.toBe("Stopped its current turn.");
+    expect((await t.stop()).text).not.toBe("Requested a stop for the current turn. Waiting messages may start paid work immediately.");
     await t.x.poll();
     expect(t.news()).toBe(0);
   });
@@ -1966,6 +1982,24 @@ it("lets a paired lead withdraw its message from a queue it didn't pause, and th
   expect(b.backend.getQueue(worker.id).paused).toBeNull();
 });
 
+it("refuses turn-only Stop on an older owner and still sends the legacy Stop and pause", async () => {
+  const { a, b, x, sessions, hold } = await setup();
+  const { call } = await pairedLead(a, sessions);
+  hold.b = true;
+  const { id } = await b.backend.createThread({ projectId: b.project.id, prompt: "work", workspace: "local" });
+  await waitFor(() => b.statusOf(id) === "running", "working");
+  await x.poll();
+  b.backend.sendMessage(id, "hold");
+  for (const peer of (x as unknown as { peers: Map<string, { features: string[] }> }).peers.values())
+    peer.features = peer.features.filter(f => f !== "stop-turn/1");
+  const stop = vi.spyOn(b.backend, "interruptThread");
+  expect(await call("interrupt_thread", { threadId: id, pauseQueue: false })).toMatchObject({ error: true, text: expect.stringMatching(/older Nimis/) });
+  expect(stop).not.toHaveBeenCalled();
+  expect((await call("interrupt_thread", { threadId: id, pauseQueue: true })).error).toBe(false);
+  expect(stop).toHaveBeenCalledOnce();
+  expect(b.backend.getQueue(id).paused).toBeTruthy();
+});
+
 it("ends a paired lead's control of its queued messages when its Mac restarts, but not of its pause, as a local restart does", async () => {
   const { a, b, x, sessions, hold } = await setup();
   const { lead, call } = await pairedLead(a, sessions);
@@ -1975,7 +2009,7 @@ it("ends a paired lead's control of its queued messages when its Mac restarts, b
   await x.poll();
   expect((await call("send_message", { threadId: worker.id, text: "first" })).error).toBe(false);
   expect((await call("send_message", { threadId: worker.id, text: "second" })).error).toBe(false);
-  expect((await call("interrupt_thread", { threadId: worker.id })).error).toBe(false);
+  expect((await call("interrupt_thread", { pauseQueue: true, threadId: worker.id })).error).toBe(false);
   feedSdk(b.backend, worker.id, { type: "result", subtype: "error_during_execution", is_error: true });
   await waitFor(() => b.statusOf(worker.id) === "idle", "interrupted");
   const queue = async () => JSON.parse((await call("get_queue", { threadId: worker.id })).text);
@@ -2012,9 +2046,9 @@ it.each([false, true])("leaves a paired lead's pause to the user once its Mac is
   await waitFor(() => [worker, own, local].every(({ id }) => b.statusOf(id) === "running"), "running");
   await x.poll();
   expect((await call("send_message", { threadId: worker.id, text: "first" })).error).toBe(false);
-  expect((await call("interrupt_thread", { threadId: worker.id })).error).toBe(false);
+  expect((await call("interrupt_thread", { pauseQueue: true, threadId: worker.id })).error).toBe(false);
   b.backend.sendAgentMessage(own.id, "from a thread here", local.id);
-  void b.backend.interruptThread(own.id, local.id);
+  void b.backend.interruptThread(own.id, { fromThread: local.id, pauseQueue: true });
   const agents = () => b.store.getValue<{ agents: Record<string, string> }>("queuePauses")!.agents;
   expect(agents()).toEqual({ [worker.id]: lead.id, [own.id]: local.id });
   // A restart forgets which Mac sent what, but not who paused the queue.
@@ -2160,7 +2194,7 @@ it("ends a paired sender's queue control when its request finishes after an unli
       expect(agents()).toEqual({ [worker.id]: lead.id });
       meanwhile();
     });
-    expect((await call("interrupt_thread", { threadId: worker.id })).error).toBe(false);
+    expect((await call("interrupt_thread", { pauseQueue: true, threadId: worker.id })).error).toBe(false);
   };
   await pause(() => internals.peers.delete(x.state().id));
   internals.peers.set(x.state().id, peer);

@@ -282,8 +282,8 @@ export class CodexEvents {
   private requestContext?: { tokens: number; capacity: number };
   private contextTokens: number | undefined;
   private compactedThisTurn = false;
-  /** Messages steered into the running turn, which it answers whether or not Codex got to them. */
-  private steeredIn: string[] = [];
+  /** Messages the turn closes even when it ends before Codex reports reading them. */
+  private closing: string[] = [];
   /**
    * Set by the runner when the user asked for the compaction that's coming: the uuid of the /compact
    * message, which the compaction's turn answers.
@@ -292,9 +292,8 @@ export class CodexEvents {
 
   constructor(private threadId: string | null = null) {}
 
-  /** A message Codex accepted into the running turn (turn/steer). */
-  steered(uuid: string): void {
-    this.steeredIn.push(uuid);
+  closeWithTurn(uuid: string): void {
+    this.closing.push(uuid);
   }
 
   /** Whether the running turn has shown a message to the model: Codex reports an item for it only then. */
@@ -510,9 +509,9 @@ export class CodexEvents {
     const status = str(turn.status);
     const error = isObj(turn.error) ? str(turn.error.message) : undefined;
     const ok = status === "completed";
-    // A message steered in just before the turn stopped may never have reached the model; the turn closes it all the same.
-    for (const uuid of this.steeredIn) if (!this.answers.includes(uuid)) this.answers.push(uuid);
-    this.steeredIn = [];
+    // Interrupted input and accepted steers may never have reached the model.
+    for (const uuid of this.closing) if (!this.answers.includes(uuid)) this.answers.push(uuid);
+    this.closing = [];
     // A /compact whose turn ended without compacting (stopped, or failed) is answered all the same.
     if (this.compactRequested !== null) {
       if (!this.answers.includes(this.compactRequested)) this.answers.push(this.compactRequested);

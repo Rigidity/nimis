@@ -163,6 +163,8 @@ describe("the thread on screen's commands", () => {
 
     const waiting = input({ currentThread: thread("a", { status: "awaiting-approval" }) });
     expect(ids(waiting, "This thread")).toContain("stop");
+    expect(ids(waiting, "This thread")).toContain("stop-pause");
+    expect(ids(input({ currentThread: thread("a") }), "This thread")).not.toContain("stop-pause");
     expect(item(waiting, "snooze")?.disabled).toBeFalsy();
 
     const snoozed = ids(input({ currentThread: thread("a", { snoozedUntil: 1 }) }), "This thread");

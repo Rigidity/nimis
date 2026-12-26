@@ -10,6 +10,7 @@ import { pickedTurn, TurnOptions, turnScope, turnTime } from "./turnChanges";
 import { desktopName, type DesktopConversation, type DesktopDirectory, type DesktopRequest, type DesktopResponse, type DesktopState } from "@shared/desktop";
 import {
   checkCommand,
+  hasQueueActions,
   isBusy,
   isCompactCommand,
   type Settings,
@@ -259,7 +260,7 @@ export function PeerQueue({
       {queue.paused && (
         <div className="text-xs text-warning">
           {queue.paused}{" "}
-          {!!queue.items.length && resume && (
+          {hasQueueActions(queue) && resume && (
             <Button size="xs" variant="outline" disabled={disabled} onClick={resume}>
               Resume queue
             </Button>
@@ -422,9 +423,10 @@ export function PairedConversation({
       : "";
   const blocked = disabled || (!create && !current?.delivery);
   const canMessage = !blocked && !unavailable;
-  async function act(kind: "steer" | "interrupt" | "resume" | "send" | "queue" | "create") {
-    if (blocked || (kind !== "interrupt" && !canMessage)) return;
-    if (kind !== "interrupt" && kind !== "resume") {
+  async function act(kind: "steer" | "stopTurn" | "interrupt" | "resume" | "send" | "queue" | "create") {
+    const stopping = kind === "stopTurn" || kind === "interrupt";
+    if (blocked || (!stopping && !canMessage)) return;
+    if (!stopping && kind !== "resume") {
       try {
         checkCommand(draft, thread?.provider ?? providerOfModel(start.model), !!thread?.sessionId, false);
       } catch (e) {
@@ -445,12 +447,12 @@ export function PairedConversation({
       const result = await call(
         kind === "create"
           ? { ...op, kind, workspace, text: draft }
-          : kind === "interrupt" || kind === "resume"
+          : stopping || kind === "resume"
             ? { ...op, kind }
             : { ...op, kind, ...message },
       );
       if (create && !result.created) throw new Error("No thread ID received.");
-      if (kind !== "interrupt" && kind !== "resume") write("");
+      if (!stopping && kind !== "resume") write("");
       if (result.created) {
         if (mounted.current) open(result.created);
         else toast.success("Started on " + machine);
@@ -612,9 +614,14 @@ export function PairedConversation({
                 onChange={(e) => write(e.target.value, undefined, e.target.selectionStart)}
               />
               <div className="flex flex-wrap justify-end gap-2">
-                {busy && (
-                  <Button size="sm" variant="destructive" disabled={blocked} onClick={() => void act("interrupt")}>
+                {busy && current?.canStopTurn && (
+                  <Button size="sm" variant="destructive" disabled={blocked} onClick={() => void act("stopTurn")}>
                     Stop
+                  </Button>
+                )}
+                {busy && (
+                  <Button size="sm" variant="outline" disabled={blocked} onClick={() => void act("interrupt")}>
+                    Stop and pause
                   </Button>
                 )}
                 {current?.canSteer && (

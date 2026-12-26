@@ -230,7 +230,7 @@ export class Settling {
       return { cleared: [], left: [] };
     }
     if (this.host.atWork(thread)) {
-      throw new Error("It's working. If the user wants it stopped, interrupt it (interrupt_thread or stop_task) first.");
+      throw new Error("It's working. If the user wants it stopped, use interrupt_thread with pauseQueue true for the turn or stop_task for a task first.");
     }
     const schedules = this.host.schedules().filter(s => s.threadId === id || s.creatorId === id);
     if (schedules.some(s => s.launching)) throw new Error("A schedule is starting work for it. Try again once that run has started.");

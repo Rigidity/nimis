@@ -53,7 +53,7 @@ describe("around a rollback", { timeout: 90_000 }, () => {
     t.backend.sendMessage(id, withSenderNote("/review @b.txt", id), id);
     t.backend.sendUserMessage(id, "/review @a.txt");
     expect(t.queued(id)).toHaveLength(3);
-    await t.backend.interruptThread(id);
+    await t.backend.interruptThread(id, { pauseQueue: true });
     await waitFor(() => t.statusOf(id) === "idle", "the stop");
     await t.rollBack(id, t.points(id)[0].seq);
     expect(t.queued(id)).toHaveLength(3);

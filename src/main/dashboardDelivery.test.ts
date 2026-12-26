@@ -3,11 +3,13 @@ import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { QuestionBody, QuestionItem } from "@shared/dashboard";
-import { NO_PROJECT, type PrStatus, type StoredEvent, type Thread, type ThreadEvent } from "@shared/types";
+import { NO_PROJECT, SESSION_CHECK_PAUSE, type PrStatus, type StoredEvent, type Thread, type ThreadEvent } from "@shared/types";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { crash, holdNextTurn, makeBackend, makeProject, waitFor, type BackendTestOptions } from "../test/helpers";
 import type { NewItem } from "./dashboardStore";
 import { nimisMcp } from "./mcp";
+import { FakeCodexServer } from "./codex/fakeServer";
+import { CodexRunner } from "./codex/runner";
 import type { RunnerHooks } from "./runner";
 import { recentMessages, userMessagesSince } from "./rotation";
 
@@ -127,11 +129,49 @@ Only the lines after "> " and the choices they picked are the user's. Where thei
     expect([t.told(snoozed.id).length, t.told(settled.id).length]).toEqual([1, 1]);
   });
 
+  it.each([true, false])("keeps earlier answers paused when a fresh answer arrives (replacement %s)", async replace => {
+    const t = await setup();
+    const { thread, release } = await busy(t, false);
+    const a = t.add(thread);
+    const b = t.add(thread, { ...waiting, question: "Another question?" });
+    t.answer(a.id);
+    const previous = replace ? t.answer(b.id).item.answer!.id : undefined;
+    await t.backend.interruptThread(thread.id, { pauseQueue: true });
+    release();
+    await waitFor(() => t.statusOf(thread.id) === "idle", "stopped");
+    t.answer(b.id, "Keep it", "", previous);
+    await waitFor(() => t.statusOf(thread.id) === "idle", "fresh answer");
+    const told = () => t.told(thread.id).flatMap(m => m.dashboardAnswers!.map(reply => reply.itemId));
+    expect(told()).toEqual([b.id]);
+    expect(t.backend.getQueue(thread.id)).toMatchObject({ paused: expect.any(String), items: [{ origin: { dashboard: [{ itemId: a.id }] } }] });
+    t.backend.resumeQueue(thread.id);
+    await t.settled(thread.id);
+    expect(told()).toEqual([b.id, a.id]);
+  });
+
+  it("keeps an answer with its original worker until the earlier session is cleared", async () => {
+    const t = await setup();
+    const lead = await t.start();
+    const worker = await t.start("work", {}, lead.id);
+    const { id } = t.add(worker);
+    await crash(t);
+    t.store.setSetting("queuePauses", { reasons: { [worker.id]: SESSION_CHECK_PAUSE }, stopping: [], failuresLift: true });
+    const again = on(await makeBackend(t.dir));
+    await again.backend.resumeInterrupted();
+    again.answer(id);
+    expect(again.runnerThreads).toEqual([]);
+    expect(again.queued(worker.id)).toEqual([expect.stringContaining("Answer: Hide it")]);
+    again.backend.resumeQueue(worker.id);
+    await again.settled(worker.id);
+    expect(again.told(worker.id)).toHaveLength(1);
+    expect(again.told(lead.id)).toHaveLength(0);
+  });
+
   it("starts a turn in an idle thread whose queue is paused, leaving the rest paused", async () => {
     const t = await setup();
     const { thread, release } = await busy(t, false);
     t.backend.sendMessage(thread.id, "later");
-    await t.backend.interruptThread(thread.id);
+    await t.backend.interruptThread(thread.id, { pauseQueue: true });
     release();
     await waitFor(() => t.statusOf(thread.id) === "idle", "the stop");
     const { id } = t.add(thread);
@@ -434,13 +474,11 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     const { thread: lead, release } = await busy(t, false);
     const thread = await t.start("worker");
     const [item, other] = [t.add(thread, waiting, { leadId: lead.id }), t.add(thread, { ...waiting, question: "Other?" }, { leadId: lead.id })];
-    const gone = vi.spyOn(t.backend as unknown as { checkCanSend: (thread: Thread) => void }, "checkCanSend").mockImplementation((to) => {
-      if (to.id === thread.id) throw new Error("Its folder no longer exists.");
-    });
+    t.store.updateThread(thread.id, { cwd: join(t.dir, "missing-worker-folder") });
     const { id: replaces } = t.answer(item.id).item.answer!;
     t.answer(other.id);
     expect(t.queued(lead.id)).toEqual([expect.stringContaining("2 replies follow")]);
-    gone.mockRestore();
+    t.store.updateThread(thread.id, { cwd: thread.cwd });
     t.answer(item.id, "Keep it", "", replaces);
     expect(t.queued(lead.id)).toEqual([expect.not.stringContaining(item.id)]);
     await t.settled(thread.id);
@@ -481,6 +519,37 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     await t.backend.interruptThread(thread.id);
     await waitFor(() => t.statusOf(thread.id) === "idle", "the stop");
     expect(t.item(first.id).answer!.delivery).toBe("sent");
+  });
+
+  it.each(["failed", "interrupted"])("keeps an unconfirmed starting dashboard answer retryable when Codex reports %s", async status => {
+    for (const read of [true, false]) {
+      const server = new FakeCodexServer();
+      const threadId = "codex-thread";
+      const t = await setup({
+        runner: (th, hooks) => new CodexRunner(th, hooks, () => server, async () => []),
+        backend: { findAgent: () => "/opt/codex" },
+      });
+      await t.backend.updateSettings({ providers: ["claude", "codex"] });
+      const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", provider: "codex" });
+      const start = async (id: string, n: number, echo: boolean) => {
+        await waitFor(() => server.count("turn/start") === n, "starting");
+        server.notify("turn/started", { threadId, turn: { id } });
+        const clientId = server.last("turn/start")!.clientUserMessageId;
+        if (echo) server.notify("item/started", { threadId, turnId: id, item: { type: "userMessage", id: "u" + id, clientId, content: [] } });
+      };
+      await start("first", 1, true);
+      server.notify("turn/completed", { threadId, turn: { id: "first", status: "completed" } });
+      await t.settled(thread.id);
+      const { id } = t.add(thread);
+      t.answer(id);
+      await start("answer", 2, read);
+      if (status === "interrupted") await t.backend.interruptThread(thread.id);
+      server.notify("turn/completed", { threadId, turn: { id: "answer", status } });
+      await waitFor(() => t.statusOf(thread.id) === (status === "failed" ? "error" : "idle"), "answer turn ended");
+      expect(t.item(id).answer!.delivery).toBe(read ? "sent" : "unsent");
+      expect(server.count("turn/start")).toBe(2);
+      t.backend.shutdown();
+    }
   });
 
   it.each(["fails to start", "dies before it could read it", "isn't given its turn"])("can be sent again when the session %s", async (how) => {
@@ -588,6 +657,24 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     await again.settled(thread.id);
     const ids = again.told(thread.id).flatMap((m) => m.dashboardAnswers!.map((a) => a.itemId));
     expect(ids.sort()).toEqual([queued.id, saved.id, unsent.id].sort());
+  });
+
+  it("marks the earlier answer uncertain when Stop and pause holds new input during recovery", async () => {
+    const t = await setup();
+    const { thread } = await busy(t, false);
+    const { id } = t.add(thread);
+    const { answer } = t.store.dashboard.answer(id, 1, { kind: "answer", choice: "Hide it", note: "", device: null, client: null }, 1).item;
+    t.store.dashboard.setDelivery([answer!.id], "sent", { messageId: "cut-off" });
+    t.store.appendEvent(thread.id, { kind: "user", text: "From Nimis: dashboard answer", uuid: "cut-off",
+      dashboardAnswers: [{ answerId: answer!.id, itemId: id, kind: "answer", question: waiting.question, answer: "Hide it" }] });
+    await crash(t);
+    const again = on(await makeBackend(t.dir));
+    again.backend.sendUserMessage(thread.id, "new input");
+    const end = vi.spyOn(again.backend["turns"], "end");
+    await again.backend.interruptThread(thread.id, { pauseQueue: true });
+    expect(end).toHaveBeenCalledWith(thread.id, again.store.lastTurnEnd(thread.id));
+    expect(again.item(id).answer).toMatchObject({ delivery: "unsent", problem: expect.stringMatching(/cut off/) });
+    expect(again.backend.getQueue(thread.id)).toMatchObject({ paused: expect.any(String), items: [{ text: "new input" }] });
   });
 
   it.each(["codex", "claude"])("isn't taken as read after a restart that can't tell (%s)", async (provider) => {
