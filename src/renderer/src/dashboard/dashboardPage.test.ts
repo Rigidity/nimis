@@ -11,6 +11,7 @@ import { Groups, JustOpened } from "./parts";
 import { useKept } from "./keep";
 import { SavedQuestion } from "./Questions";
 import { Report } from "./Report";
+import { DraftStore } from "../drafts";
 import { linkedQuestions } from "./LinkedQuestions";
 import type { DesktopState } from "@shared/desktop";
 import { DashboardButton } from "./DashboardButton";
@@ -342,7 +343,7 @@ it("labels linked questions, counts them once and hides stale actions while disc
     questions: [saved("booking"), choice("email", "soon")].map(item => ({ ...item, receipt: "r" })),
   };
   const render = (online: boolean, failed = false) => {
-    const questions = linkedQuestions([{ ...peer, online }], failed, vi.fn());
+    const questions = linkedQuestions([{ ...peer, online }], failed, vi.fn(), () => new DraftStore(() => undefined));
     return { ...questions, text: html(createElement("main", null, questions.cards)) };
   };
   const page = render(true);

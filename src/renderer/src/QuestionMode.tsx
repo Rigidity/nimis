@@ -60,7 +60,11 @@ export function QuestionSubmenu({ thread, menu = "context", disabled }: { thread
           </Item>
           {STEPS.map(({ value, label }) => <Item key={value} value={value}>{label}</Item>)}
         </Group>
-        {thread.permissionMode === "plan" && <p className="px-2 py-1.5 text-xs text-muted-foreground">In Plan mode it always stops and asks.</p>}
+        {thread.permissionMode === "plan"
+          ? <p className="px-2 py-1.5 text-xs text-muted-foreground">In Plan mode it always stops and asks.</p>
+          : chosenQuestionMode(thread, { questionModes: modes }) !== "ask" && (
+            <p className="px-2 py-1.5 text-xs text-muted-foreground">Work started from another computer stops and asks in chat while questions can’t be shared.</p>
+          )}
       </Content>
     </Sub>
   );

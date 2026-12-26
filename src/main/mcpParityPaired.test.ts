@@ -1391,3 +1391,19 @@ for (const path of ["server", "direct"] as const)
       expect(await call(name, { ...args[name], threadId: "missing" })).toMatchObject({ error: true, text: expect.not.stringContaining(device) });
     }
   });
+
+for (const path of ["server", "direct"] as const)
+  it.each(["ordinary", "assistant"] as const)(`${path}: a %s can save a linked thread's preference alongside privacy without bypassing chat fallback`, async role => {
+    const { a, b, call } = await pairedFixture(role, path);
+    const { id } = await a.backend.createThread({ projectId: a.project.id, prompt: "linked", workspace: "local" },
+      undefined, [], undefined, undefined, { pairedLead: "lead", pairedDevice: b.backend.desktops.state().id });
+    const change = { threadId: id, hideFromComputers: true, questions: "dashboard" };
+    expect((await call("change_settings", change)).error).toBe(true);
+    expect(a.store.isHiddenFromComputers(id)).toBe(false);
+    const result = await call("change_settings", { ...change, userRequested: true });
+    expect(result.error, result.text).toBe(false);
+    expect(JSON.parse(result.text).thread).toMatchObject({ hideFromComputers: true, questions: "ask" });
+    expect(a.thread(id)?.questionMode).toBe("dashboard");
+    a.backend.setHideFromComputers(id, false);
+    expect(a.backend.questionStep(a.thread(id)!)).toBe("dashboard");
+  });

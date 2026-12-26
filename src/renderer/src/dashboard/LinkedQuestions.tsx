@@ -2,14 +2,11 @@ import { toast } from "sonner";
 import { useState } from "react";
 import { desktopName, type DesktopState, type LinkedQuestion } from "@shared/desktop";
 import type { CardItem } from "../cardAnswer";
-import { DraftStore } from "../drafts";
+import type { DraftStore } from "../drafts";
 import { QuestionCard } from "../QuestionCard";
 import { Card, Section } from "./parts";
 
-// Drafts for another computer never go to local storage or into the local dashboard.
-const drafts = new DraftStore(() => undefined);
-
-export function linkedQuestions(peers: readonly DesktopState[], failed: boolean, refresh: () => void) {
+export function linkedQuestions(peers: readonly DesktopState[], failed: boolean, refresh: () => void, draftsFor: (peer: DesktopState) => DraftStore) {
   const available = peers.filter(p => !failed && p.online && p.questions && p.trustId && p.device);
   const items = available.flatMap(p => p.questions!);
   const missing = peers.filter(p => !p.online || !p.questions).map(p => desktopName(p) + (!p.online ? " (offline)" : " (check version, control and privacy)"));
@@ -20,13 +17,13 @@ export function linkedQuestions(peers: readonly DesktopState[], failed: boolean,
     unavailable: failed ? "linked computers" : missing.join(", "),
     cards: available.map(peer => peer.questions!.length > 0 && (
       <Section key={peer.trustId} title={"Questions from " + desktopName(peer)} count={peer.questions!.length}>
-        <Card>{peer.questions!.map(q => <LinkedCard key={q.id} peer={peer} question={q} refresh={refresh} />)}</Card>
+        <Card>{peer.questions!.map(q => <LinkedCard key={q.id} peer={peer} question={q} drafts={draftsFor(peer)} refresh={refresh} />)}</Card>
       </Section>
     )),
   };
 }
 
-function LinkedCard({ peer, question, refresh }: { peer: DesktopState; question: LinkedQuestion; refresh: () => void }) {
+function LinkedCard({ peer, question, drafts, refresh }: { peer: DesktopState; drafts: DraftStore; question: LinkedQuestion; refresh: () => void }) {
   const [sent, setSent] = useState<string>();
   const { receipt, unanswered, ...row } = question;
   const item: CardItem = {
@@ -35,8 +32,9 @@ function LinkedCard({ peer, question, refresh }: { peer: DesktopState; question:
   };
   const submit = async (response: { choice: string | null; note: string } | { askBack: string }) => {
     try {
-      const { answerUnsent } = await window.nimis.desktop({ op: "answerLinked", device: peer.device!, trustId: peer.trustId!, answer: { receipt, response } });
-      if (answerUnsent) toast.warning(`Answer saved on ${desktopName(peer)} but the thread couldn’t receive it. Open the dashboard there to resend it.`, { duration: Infinity, closeButton: true });
+      const { answerDelivery } = await window.nimis.desktop({ op: "answerLinked", device: peer.device!, trustId: peer.trustId!, answer: { receipt, response } });
+      if (answerDelivery === "saved") toast.warning(`Answer saved on ${desktopName(peer)}. Resume the thread there to send it.`, { duration: Infinity, closeButton: true });
+      if (answerDelivery === "unsent") toast.warning(`Answer saved on ${desktopName(peer)} but the thread couldn’t receive it. Open the dashboard there to resend it.`, { duration: Infinity, closeButton: true });
       setSent(receipt);
       return true;
     } finally {

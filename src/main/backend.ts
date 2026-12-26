@@ -9428,7 +9428,8 @@ export class Backend {
       // A fork of such a thread is up to whoever made it.
       needsNative: (id) => {
         const trust = this.store.getValue<string>(questionSource(id));
-        if (trust) return !this.desktops.canShareQuestions(trust);
+        // Temporary privacy fallback changes delivery, never the saved preference.
+        if (trust) return !this.desktops.supportsQuestions(trust);
         return !!this.store.getValue("pairedLead:" + id) || (!this.store.getThread(id)?.forkedFrom && this.desktops.inbound(id));
       },
       thread: (id) => this.mustThread(id),

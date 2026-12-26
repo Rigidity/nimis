@@ -82,7 +82,7 @@ export interface DesktopUpdate {
   failed?: string;
 }
 export interface DesktopResponse {
-  answerUnsent?: boolean;
+  answerDelivery?: import("./dashboard").AnswerDelivery;
   missingThread?: true;
   directory?: DesktopDirectory;
   conversation?: DesktopConversation;

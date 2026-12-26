@@ -514,11 +514,15 @@ export class Desktops {
     return peer && this.trustId(peer);
   }
 
-  canShareQuestions(trust: string) {
+  supportsQuestions(trust: string) {
     const peer = this.byTrust(trust);
+    return !!(peer?.host?.control && peer.acceptsQuestions);
+  }
+
+  canShareQuestions(trust: string) {
     // Like DesktopView, suppress all dashboard prose if it could name private work,
     // even after deletion. Checking for hidden IDs alone would miss names.
-    return !!(peer?.host?.control && peer.acceptsQuestions && !this.store.hasHiddenThreads());
+    return this.supportsQuestions(trust) && !this.store.hasHiddenThreads();
   }
 
   private freshIdentity(resetListener = false) {
@@ -570,6 +574,15 @@ export class Desktops {
 
   followInputs() {
     return new Map([...this.peers.values()].flatMap(p => p.inputs ? [[p.device, p.inputs] as const] : []));
+  }
+
+  // A reconnect marks the peer online before sync and the first fresh directory.
+  // Keep known thread titles, but never revive stale questions during that gap.
+  private forgetQuestions(p: Peer) {
+    if (!p.directory?.questions) return;
+    p.directory = { ...p.directory, questions: undefined };
+    p.directoryStamp = undefined;
+    p.directoryKey = randomUUID();
   }
 
   // Starting a thread there and the ordinary pairing poll can overlap. Share their
@@ -1010,10 +1023,18 @@ export class Desktops {
         requireThat(p.device === a.device && p.online && p.directory?.control &&
           p.directory.questions?.some(q => q.receipt === answer.receipt), changedQuestion);
         // Never retry a write after losing its response. The next directory settles what happened.
-        const { answerUnsent } = await this.send(p, "human", { op: "answerLinked", device: p.device, answer });
-        await p.refreshing?.catch(() => {});
-        await this.refreshDirectory(p).catch(() => { this.setDirectory(p, undefined); });
-        return { answerUnsent };
+        try {
+          const { answerDelivery } = await this.send(p, "human", { op: "answerLinked", device: p.device, answer });
+          return { answerDelivery };
+        } catch (error) {
+          if (error instanceof PeerRefusal) throw error;
+          throw new Error("Couldn’t confirm the answer. Check the owning computer before sending again.");
+        } finally {
+          await p.refreshing?.catch(() => {});
+          if (this.peers.get(p.device) === p && p.directory?.control) {
+            await this.refreshDirectory(p).catch(() => this.forgetQuestions(p));
+          }
+        }
       }
       case "endRolling":
         requireThat(a.id && a.id === this.data.rolling?.id, "Rolling update changed.");
@@ -1265,7 +1286,7 @@ export class Desktops {
             ? this.backend.dashboard.askBack({ ...target, text: response.askBack }, desktopName(p))
             : this.backend.dashboard.answer({ ...target, ...response }, desktopName(p));
           requireThat(result.status === "done", changedQuestion);
-          return { answerUnsent: result.item.answer?.delivery === "unsent" };
+          return { answerDelivery: result.item.answer?.delivery };
         }
         if (body.op === "directory" || body.op === "thread") {
           const host = p.host;
@@ -2937,13 +2958,7 @@ export class Desktops {
       }
     } catch (e) {
       p.online = false;
-      // A reconnect marks the peer online before sync and the first fresh directory.
-      // Keep known thread titles, but never revive stale questions during that gap.
-      if (p.directory?.questions) {
-        p.directory = { ...p.directory, questions: undefined };
-        p.directoryStamp = undefined;
-        p.directoryKey = randomUUID();
-      }
+      this.forgetQuestions(p);
       if (this.data.discovery) this.refreshBrowse();
       p.error = message(e);
     } finally {

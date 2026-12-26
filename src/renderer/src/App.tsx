@@ -234,18 +234,18 @@ export function App() {
   const directory = peer?.directory;
   // Each peer's in-memory drafts and uncertain sends survive navigation, and that computer restarting.
   const buffers = useRef(new Map<string, { drafts: DraftStore; questions: React.ContextType<typeof QuestionDrafts> }>());
-  const bufferKey = draftsKey(peer);
   useEffect(() => {
     const kept = new Set(peers.map(draftsKey));
     for (const key of buffers.current.keys()) if (!key || !kept.has(key)) buffers.current.delete(key);
   }, [peers]);
-  const { drafts: pairedDrafts, questions: pairedQuestions } = useMemo(() => {
+  const bufferFor = (bufferKey: string) => {
     const saved = buffers.current.get(bufferKey);
     if (saved) return saved;
     const next = { drafts: new DraftStore(() => undefined), questions: new Map() };
     buffers.current.set(bufferKey, next);
     return next;
-  }, [bufferKey]);
+  };
+  const { drafts: pairedDrafts, questions: pairedQuestions } = bufferFor(draftsKey(peer));
   const peerKey = view.kind === "peer" ? [view.trustId, view.id, view.create].join("/") : "";
   const openedAt = useMemo(() => Date.now(), [peerKey]);
   const route = view.kind === "peer" ? peerRoute(pair, view, openedAt) : undefined;
@@ -299,7 +299,7 @@ export function App() {
   const waiting = useMemo(() => needsYou({ threads, approvals }), [threads, approvals]);
   const saved = useDashboardItems();
   /** The one count of what waits for the user, on the top bar's button and the sidebar's row. */
-  const questions = linkedQuestions(peers, !!pair.error, pair.refresh);
+  const questions = linkedQuestions(peers, !!pair.error, pair.refresh, p => bufferFor(draftsKey(p)).drafts);
   const needs = waiting.length + questions.needs + (saved.cards ? cardsNeeded(saved.cards) : 0);
   // With nothing picked, a window wide enough for both shows the dashboard beside the sidebar.
   const atDashboard = view.kind === "dashboard" || (view.kind === "empty" && !narrow);

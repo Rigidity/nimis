@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import type { DesktopAction, DesktopResponse } from "@shared/desktop";
 import { FakeSpeech } from "../sandbox/fakeSpeech";
 import { waitFor } from "../test/helpers";
@@ -56,7 +56,9 @@ it("takes the first answer on the owner and closes both dashboards, even if the 
     if (args[1] === "human") throw new Error("lost response");
     return result;
   };
-  await expect(x.ui(answer)).rejects.toThrow();
+  await expect(x.ui(answer)).rejects.toThrow(/before sending again/);
+  expect(questions()).toBeUndefined();
+  expect(x.state().directory?.threads).toHaveLength(1);
   expect(answers()).toHaveLength(1);
   x.transport = wire;
   await expect(x.ui(answer)).rejects.toThrow(/changed|answered/);
@@ -193,7 +195,7 @@ it.each(["snoozed", "settled"])("still lets a linked answer reach a %s thread wi
 it("reports a saved but unsent answer without sending the folder name", async () => {
   const { b, x, thread, answer, answers, delivered } = await work();
   b.store.updateThread(thread.id, { cwd: thread.cwd + "/missing" });
-  expect(await x.ui(answer)).toEqual({ answerUnsent: true });
+  expect(await x.ui(answer)).toEqual({ answerDelivery: "unsent" });
   expect(answers()).toMatchObject([{ delivery: "unsent" }]);
   expect(delivered()).toEqual([]);
 });
@@ -260,4 +262,35 @@ it("shares a new scheduled thread with the computer that scheduled it", async ()
   expect(b.backend.questionStep(thread)).toBe("dashboard");
   await x.poll();
   expect(x.state().questions).toHaveLength(1);
+});
+
+it("reports a paused answer and sends it once after the owner resumes", async () => {
+  const { b, x, thread, answer, answers, delivered } = await work();
+  const stop = vi.spyOn(b.backend as unknown as { stopped: () => unknown }, "stopped").mockReturnValue({
+    provider: "claude", percent: 90, window: { id: "seven_day", utilization: 0.95, resetsAt: null, status: "allowed" }, liftsAt: null,
+  });
+  expect(await x.ui(answer)).toEqual({ answerDelivery: "saved" });
+  expect(b.backend.getQueue(thread.id).paused).toMatch(/weekly usage limit/);
+  expect(delivered()).toEqual([]);
+  stop.mockRestore();
+  b.backend.resumeQueue(thread.id);
+  await waitFor(() => delivered().length === 1, "resumed answer");
+  expect(answers()).toHaveLength(1);
+});
+
+it("keeps unrelated directory state when only the refresh after an answer fails", async () => {
+  const { x, answer, questions, answers } = await work();
+  const wire = x.transport;
+  let writes = 0;
+  x.transport = async (...args) => {
+    if (args[1] === "human" && ++writes > 1) throw new Error("Refresh failed");
+    return wire(...args);
+  };
+  expect(await x.ui(answer)).toEqual({ answerDelivery: "sent" });
+  expect(questions()).toBeUndefined();
+  expect(x.state().directory?.threads).toHaveLength(1);
+  x.transport = wire;
+  await x.poll();
+  expect(questions()).toEqual([]);
+  expect(answers()).toHaveLength(1);
 });
