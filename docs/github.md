@@ -86,9 +86,9 @@ Each computer alerts you by its own **Settings → Notifications**. Requests for
 
 Turn off **Show alert previews** to hide notification details and lock screen playback metadata. The in-app player still shows the text being read. This does not mute speech.
 
-**Phone quiet hours**, in the same settings, save routine phone messages for one recap when they end. Desktop alerts still come, except those only a GitHub update led to. To stop all desktop alerts, turn off **Show desktop notifications** and **Play a sound**. To quiet one thread, [snooze it](#snoozing-a-thread).
+**Phone quiet hours**, in the same settings, save routine phone messages for one recap when they end. One is dropped if its thread has moved on since. Desktop alerts still come, except those only a GitHub update led to. To stop all desktop alerts, turn off **Show desktop notifications** and **Play a sound**. Automatic reading, hands-free conversations and wake-up alarms have their own switches. To silence the phone completely, mute the topic in the ntfy app. To quiet one thread, [snooze it](#snoozing-a-thread).
 
-Held alerts and phone messages survive restart. Phone messages sent as routine updates follow the routine rule. Other phone messages and high priority updates count as decisions. Changing phone topics discards the old backlog.
+Held alerts and phone messages survive restart. Phone messages sent as routine updates follow **Routine updates**. Others, and high priority ones, always alert like requests. Changing phone topics discards the old backlog.
 
 ### Snoozing a thread
 

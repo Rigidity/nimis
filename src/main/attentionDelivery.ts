@@ -94,13 +94,7 @@ export class DesktopAttention {
         // The conflict is over, so other Macs may hear only of a result from before it.
         entry.disposition = "muted";
         this.save();
-      } else if (t.snoozedUntil === null && !this.quiet(id, entry.reason)) {
-        this.route(id, entry.reason);
-        if (entry.prior && this.entries[id]) {
-          this.entries[id].prior = entry.prior;
-          this.save();
-        }
-      }
+      } else if (t.snoozedUntil === null && !this.quiet(id, entry.reason)) this.route(id, entry.reason);
     }
     this.watchQuiet();
   }
@@ -140,8 +134,8 @@ export class DesktopAttention {
     // A transient conflict is extra context for a held result. The result
     // remains due even if the conflict clears before quiet hours end.
     let prior: Held["prior"];
-    if (reason === "pr-conflict" && alreadyUnread) {
-      if (previous?.eventId !== eventId) prior = "immediate";
+    if (reason === "pr-conflict") {
+      if (previous?.eventId !== eventId) prior = alreadyUnread ? "immediate" : undefined;
       else if (previous.reason === "pr-conflict") prior = previous.prior;
       else if (previous.disposition === "quiet") return;
     }
@@ -162,8 +156,7 @@ export class DesktopAttention {
     this.save();
   }
 
-  // The sender decides which alerts the directory may announce. An older
-  // receiving Mac understands dismissed stamps.
+  // The sender decides which alerts the directory may announce.
   paired(t: Thread, stamp: string, settings: Settings) {
     if (!eligible(this.store, t)) return false;
     const entry = this.entries[t.id];

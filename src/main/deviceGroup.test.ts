@@ -763,3 +763,16 @@ it("shares an overlapping directory request, so an older reply can't replace a n
   await Promise.all([polling, other]);
   expect(requests).toBe(1);
 });
+
+it("doesn't repeat a linked computer's alert after this one restarts", async () => {
+  const a = await mac("owner"), b = await mac("receiver");
+  connect(a, b);
+  await link(a, b);
+  const { id } = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "hello" });
+  await waitFor(() => !!a.thread(id)?.attentionAt, "result");
+  await sync(b);
+  restart(b);
+  connect(a, b);
+  await sync(b, b);
+  expect(b.events.filter(e => e.type === "paired-attention")).toHaveLength(1);
+});

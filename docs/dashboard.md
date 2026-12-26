@@ -72,7 +72,7 @@ A running thread hears about a change with the next message it gets, unless that
 
 ## The morning recap
 
-If you use [phone notifications](github.md#alerts) with quiet hours, one line arrives when they end, such as "3 questions waiting, 1 thread waiting for permission, 2 choices about to get harder to change". It leads the recap of held messages if there are any. Nothing is sent when nothing waits. Nimis skips it if it couldn't be sent within four hours, because the computer was asleep or offline.
+If you use [phone notifications](github.md#alerts) with quiet hours, one line arrives when they end, such as "3 questions waiting, 1 thread waiting for permission, 2 choices about to get harder to change". It leads the recap of held messages if there are any. Nothing is sent when nothing waits. Nimis skips it if it couldn't be sent within four hours, such as when the computer was asleep or offline.
 
 ## Linked computers
 
