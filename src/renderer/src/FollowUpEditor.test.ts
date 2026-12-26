@@ -25,7 +25,7 @@ it("reviews recipient, scope, timing and unattended activity before creating a s
   const html = markup(preview);
   for (const text of ["Research", "exact-home", "primary-id", "repo-id", "/fixture/repo", "gpt-test", "effort · Auto · Browser",
     "alternate", "Report &lt;open&gt; items", "assistant conversation", "unattended", "every recurrence", "Local zone", "Next check",
-    "linked accounts", "Cancel proposal", "Create recurring follow-up", "@daily"]) expect(html).toContain(text);
+    "Cancel proposal", "Create recurring follow-up", "@daily"]) expect(html).toContain(text);
   const { input } = preview;
   expect(markup({ ...preview, input: { ...input, permissionMode: "auto" } })).toContain("Workspace writes and network access");
   for (const [bypassAsks, label] of [["ask", "Ask"], ["approve", "Approve"], ["reject", "Reject"]] as const) {

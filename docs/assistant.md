@@ -32,9 +32,11 @@ Nimis leaves existing Markdown notes in place. The assistant is instructed to ig
 
 An agent can propose a new assistant, an instructions, preference or profile change, automatic saving or a follow-up draft (`propose_assistant_settings`), or a shared worker role (`propose_worker_role`). In [Bypass](agent-tools.md#what-agents-can-do), these changes apply immediately, including browser switches that can expose saved logins and follow-ups that can spend usage. In other modes the proposal shows in the thread with **Cancel** and **Review and edit**, on the computer or on a paired phone. With phone notifications set up, Nimis also sends one under your notification settings. It waits with no timeout until you approve or cancel it, or the turn ends. Only one assistant settings proposal waits at a time. Review browser profile switches on the computer; a paired phone can only cancel them.
 
-## Browser profile and managed accounts
+## Browser profile
 
-In **Settings → Assistant**, choose the assistant's embedded browser profile and connect managed MCP accounts, on the computer or from a paired phone. Switching to another browser profile asks you to confirm. Turning it off doesn't. Outside bypass, review agent proposals to switch profiles on the computer. Connecting an account shows the server, the account and who can use it, and sends the token only after you confirm. Disconnecting takes effect at once.
+In **Settings → Assistant**, choose the assistant's embedded browser profile, on the computer or from a paired phone. Switching to another browser profile asks you to confirm. Turning it off doesn't. Outside bypass, review agent proposals to switch profiles on the computer.
+
+Nimis no longer connects MCP accounts itself. Add the server to the agent itself instead: `claude mcp add --scope user` for Claude Code in every project, or `codex mcp add` for Codex.
 
 ## Automatic handoff
 

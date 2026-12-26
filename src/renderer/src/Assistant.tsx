@@ -18,7 +18,6 @@ import { LoadFailure } from "./LoadFailure";
 import { keepRequest, keptRequest } from "./requestedSession";
 import { timeAgoPhrase } from "./time";
 import { AssistantBrowserProfileRow } from "./AssistantBrowserProfileRow";
-import { AssistantAccounts } from "./AssistantAccounts";
 import { ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
 
 /**
@@ -125,9 +124,8 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
         setCreating(false);
       }
     };
-    // Its integrations, on the Mac or a paired phone.
     const ownHome = homeId === assistant.assistantId ? homeId : undefined;
-    const erasure = "Erases the Nimis conversation, queue, watches, checklist, personal preferences and memory except holds. Disconnects managed MCP accounts. Reconnect to use them. Other threads and projects keep running.";
+    const erasure = "Erases the Nimis conversation, queue, watches, checklist, personal preferences and memory except holds. Other threads and projects keep running.";
     const startNew = async () => {
       setCreating(true);
       // Before asking, in case the answer never comes.
@@ -176,8 +174,6 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
             {home}
           </span>
         </SettingRow>
-        {ownHome && <AssistantAccounts key={JSON.stringify(["calendar", assistant.assistantId, assistant.id])}
-          home={ownHome} primary={assistant.id} disabled={!!assistant.assistantDisabled} />}
         <SettingRow stacked title="Reset or delete" description={erasure}>
           <p className="text-xs text-muted-foreground">Both copy CLAUDE.md and AGENTS.md to a fresh folder, skipping linked files. Old notes stay on disk. Provider records are unchanged.</p>
           <div className="my-2.5 flex flex-wrap gap-2">

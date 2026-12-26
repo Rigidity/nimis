@@ -258,27 +258,6 @@ it("closes the stream when the page is left, not when it's hidden, and reconnect
   }
 });
 
-it("sends calendar connections, cancellations and disconnections to the paired Mac", async () => {
-  const send = vi.fn(async () => new Response("null", { status: 200, headers: { "content-type": "application/json" } }));
-  vi.stubGlobal("window", new EventTarget());
-  vi.stubGlobal("EventSource", FakeStream);
-  vi.stubGlobal("fetch", send);
-  try {
-    installHttpBridge();
-    const api = window.nimis;
-    const attempt = crypto.randomUUID();
-    const input = { server: "calendar.invalid", accountId: "work", token: "fixture-private", confirmed: true as const };
-    await api.connectAssistantCalendar("home", "primary", 0, attempt, input);
-    await api.cancelAssistantCalendarConnection("primary", attempt);
-    await api.disconnectAssistantCalendar("home", "primary", 1, "choice");
-    const calls = send.mock.calls as unknown as [string, RequestInit][];
-    expect(calls.map(([url]) => url)).toEqual(["/api/call/connectAssistantCalendar", "/api/call/cancelAssistantCalendarConnection", "/api/call/disconnectAssistantCalendar"]);
-    expect(JSON.parse(String(calls[0][1].body))).toEqual(["home", "primary", 0, attempt, input]);
-  } finally {
-    vi.unstubAllGlobals();
-  }
-});
-
 it("prompts for browser projects, forwards every other call by its own name and propagates errors", async () => {
   const prompt = vi.fn().mockReturnValueOnce(null).mockReturnValueOnce("  ").mockReturnValueOnce("~/code/app");
   const post = vi.fn(async (url: string) => Response.json(url));

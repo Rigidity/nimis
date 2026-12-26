@@ -1,4 +1,3 @@
-import { linkedFixture } from "../test/linkedFixture";
 import { MAX_PREFERENCES } from "@shared/assistantPreferences";
 import { legacyPair } from "../test/legacyPair";
 import { PROVIDERS } from "@shared/providers";
@@ -626,9 +625,6 @@ for (const path of ["server", "direct"] as const) {
   it.each(["ordinary", "assistant"] as const)(`${path} creates only a fresh, reviewed Plan assistant for %s`, async role => {
     const t = await fixture();
     const { backend, store } = t;
-    const { destinations, traffic, sent } = linkedFixture(backend.integrations.accounts, t.home, t.assistant);
-    onTestFinished(() => { vi.unstubAllGlobals(); });
-    const previous = backend.integrations.settingsAccess(t.home, t.assistant);
     await backend.updateSettings({ defaultPermissionMode: "bypassPermissions", defaultEffort: "high" });
     const updates = { ...backend.getSettings().assistantUpdates, assistantId: t.home, projects: { [t.project.id]: { ...DEFAULT_PROJECT_UPDATES, enabled: true } } };
     store.setSetting("assistantUpdates", updates);
@@ -669,15 +665,7 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.getSettings().assistantUpdates).toEqual(updates);
     expect(backend.getAssistantInstructions(home)).toBe("Edited instructions");
     expect(backend.getAssistantBrowserProfile(home, primaryId).profile).toBe("home");
-    expect(backend.integrations.settingsAccess(home, primaryId)).toEqual({ revision: 0, available: [] });
-    expect(backend.integrations.settingsAccess(t.home, t.assistant)).toEqual(previous);
     expect(backend.getAssistantMemory(home)).toMatchObject({ automaticSaving: true, entries: [] });
-    expect(traffic).toEqual([]);
-    const linked = backend.integrations.server(primaryId, () => true)!;
-    const linkedResult = await linked.tools[2].run({ connection: destinations[0].id, tool: "read_document", arguments: "{}" });
-    expect(linkedResult.isError).toBeFalsy();
-    expect(sent).toEqual(["Bearer test-a"]);
-    expect(backend.getAssistantMemory(home).entries).toEqual([]);
   });
 
   it.each(["ordinary", "assistant"] as const)(`${path} rechecks the %s caller for creation without a target`, async role => {
@@ -713,7 +701,7 @@ for (const path of ["server", "direct"] as const) {
     }
   });
 
-  it.each(["ordinary", "assistant"] as const)(`${path} reviews one profile field for %s without changing linked accounts`, async role => {
+  it.each(["ordinary", "assistant"] as const)(`${path} reviews one profile field for %s`, async role => {
     const t = await profileFixture();
     const { backend, store } = t;
     const self = t[role];
@@ -723,16 +711,6 @@ for (const path of ["server", "direct"] as const) {
     const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
     const invoke = (args: Record<string, unknown>) => path === "direct" ? mcp.call("propose_assistant_settings", args) : tool.run(args);
     const request = (field: string, value: string) => invoke(profile(primary, field, value));
-    const service = backend.integrations;
-    const { destinations, traffic } = linkedFixture(service.accounts, home, primary);
-    onTestFinished(() => { vi.unstubAllGlobals(); });
-    const original = service.settingsAccess(home, primary);
-    expect(original.available).toHaveLength(2);
-    const linked = () => service.server(primary, () => true)!.tools[2].run({
-      connection: destinations[0].id, tool: "edit", arguments: "{}",
-    });
-    expect((await linked()).isError).toBeFalsy();
-    traffic.length = 0;
     const settings = profile(primary, "name", "New");
     for (const args of [
       { ...settings, primaryId: null }, { ...settings, primaryId: home }, { ...settings, primaryId: t.ordinary },
@@ -780,9 +758,6 @@ for (const path of ["server", "direct"] as const) {
     backend.reviewAssistantSettings(change.id);
     await backend.approveAssistantSettings(change.id, "alternate");
     expect((await browser).isError).toBeFalsy();
-    expect(service.settingsAccess(home, primary)).toEqual(original);
-    expect(traffic).toEqual([]);
-    expect((await linked()).isError).toBeFalsy();
     expect(backend.getAssistantInstructions(home)).toBe("Original");
     expect(store.getThread(t.assistant)?.title).not.toBe("Local edit");
   });
@@ -1105,13 +1080,10 @@ for (const path of ["server", "direct"] as const) {
     expect(await pending).toEqual({ action: "accept", values: { count: "2" } });
     expect((await answer("3")).isError).toBe(true);
     expect(t.backend.pendingForms(self, worker)).toEqual([]);
-    for (const [check, bypassAsks] of [
-      ["check", "ask"], ["wide-removal", "ask"], ["sandbox", "ask"],
-      ["classifier", "ask"], ["classifier", "approve"], ["classifier", "reject"],
-    ] as const) {
-      await t.backend.updateSettings({ bypassAsks });
+    await t.backend.updateSettings({ bypassAsks: "ask" });
+    for (const check of ["check", "wide-removal", "sandbox"] as const) {
       const decision = t.sessions.get(worker)!.requestApproval("Read", {}, check, undefined, new AbortController().signal,
-        undefined, check === "classifier" ? null : check, check === "classifier" ? "classifier" : false);
+        undefined, check, false);
       const [{ id: approvalId }] = t.backend.pendingApprovals();
       const allow = () => invoke("answer_approval", { threadId: worker, approvalId, allow: true, userRequested: true });
       expect(t.backend.allowBlocked(self, approvalId)).toBeNull();
@@ -1121,14 +1093,13 @@ for (const path of ["server", "direct"] as const) {
       expect((await allow()).isError).toBeFalsy();
       expect(await decision).toMatchObject({ allow: true });
     }
+    // A bypass watcher can't allow a check from a thread that isn't in bypass itself.
     t.store.updateThread(worker, { permissionMode: "auto" });
-    const linked = t.sessions.get(worker)!.requestApproval("mcp__linked_mcp__call_tool", {}, "outside", undefined,
-      controller.signal, undefined, null, "classifier");
-    const [outside] = t.backend.pendingApprovals();
-    expect(t.backend.allowBlocked(self, outside.id)).toMatch(/classifier/);
-    expect((await invoke("answer_approval", { threadId: worker, approvalId: outside.id, allow: true, userRequested: true })).isError).toBe(true);
-    t.backend.resolveApproval(outside.id, false);
-    expect(await linked).toMatchObject({ allow: false });
+    const outside = t.sessions.get(worker)!.requestApproval("Read", {}, "outside", undefined, controller.signal, undefined, "check", false);
+    const [{ id: outsideId }] = t.backend.pendingApprovals();
+    expect((await invoke("answer_approval", { threadId: worker, approvalId: outsideId, allow: true, userRequested: true })).isError).toBe(true);
+    t.backend.resolveApproval(outsideId, false);
+    expect(await outside).toMatchObject({ allow: false });
     t.store.updateThread(worker, { permissionMode: "bypassPermissions" });
     // Even a bypass peer cannot override protected requests under Approve.
     await t.backend.updateSettings({ bypassAsks: "approve" });

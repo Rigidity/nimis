@@ -57,11 +57,7 @@ async function setup(options: { approvalThread?: (id: string) => string | undefi
     keepAssistantInstructions: vi.fn(),
     getAssistantBrowserProfile: vi.fn(),
     setAssistantBrowserProfile: vi.fn(),
-    connectAssistantCalendar: vi.fn(),
-    cancelAssistantCalendarConnection: vi.fn(),
-    disconnectAssistantCalendar: vi.fn(),
     getAssistantTracking: vi.fn(() => ({ checklist: [], paired: [] })),
-    getAssistantIntegrationAccess: vi.fn(),
     reviewAssistantSettings: vi.fn(),
     cancelAssistantSettings: vi.fn(),
     approveAssistantSettings: vi.fn(),
@@ -190,30 +186,24 @@ describe("RemoteAccess", () => {
       await waitFor(() => stream.text().includes(marker), "ordinary update");
       expect(stream.text()).toContain('{"type":"assistant-tracking-changed","threadId":"ordinary-assistant"}');
       expect(stream.text()).not.toMatch(/hidden|sentinelPine495/);
-      // A private assistant's integrations stay out of reach, by its home or its thread: refused before reaching Nimis.
+      // A private assistant's browser profile stays out of reach, by its home or its thread: refused before reaching Nimis.
       const refused = async (name: string, args: unknown[], label?: string) => {
         const res = await call(env, name, args, cookie);
         expect(res.status, label).toBe(500);
         expect(await res.json(), label).toEqual({ error: "Unavailable." });
       };
       for (const [home, primary] of [["hidden-home", thread.id], ["hidden-home", "ordinary"], ["ordinary-home", "hidden-assistant"]]) {
-        await refused("getAssistantIntegrationAccess", [home, primary], `${home} ${primary}`);
         await refused("getAssistantBrowserProfile", [home, primary], `${home} ${primary}`);
         await refused("setAssistantBrowserProfile", [home, primary, 0, "alternate"], `${home} ${primary}`);
-        await refused("connectAssistantCalendar", [home, primary, 0, crypto.randomUUID(), {}], `${home} ${primary}`);
-        await refused("disconnectAssistantCalendar", [home, primary, 0, "choice"], `${home} ${primary}`);
       }
-      await refused("cancelAssistantCalendarConnection", ["hidden-assistant", crypto.randomUUID()]);
       await refused("getAssistantTracking", ["hidden-assistant"]);
       expect(env.calls.getAssistantTracking).not.toHaveBeenCalled();
       for (const name of ["getAssistantInstructions", "getAssistantPresetUpdate", "keepAssistantInstructions"] as const) {
         await refused(name, ["hidden-home", 1], name);
         expect(env.calls[name]).not.toHaveBeenCalled();
       }
-      for (const name of ["connectAssistantCalendar", "disconnectAssistantCalendar", "cancelAssistantCalendarConnection"] as const) expect(env.calls[name]).not.toHaveBeenCalled();
       expect(env.calls.getAssistantBrowserProfile).not.toHaveBeenCalled();
       expect(env.calls.setAssistantBrowserProfile).not.toHaveBeenCalled();
-      expect(env.calls.getAssistantIntegrationAccess).not.toHaveBeenCalled();
       expect((await call(env, "inspectReplyMemory", ["hidden-home", thread.id, 1], cookie)).status).toBe(403);
       expect(env.calls.inspectReplyMemory).not.toHaveBeenCalled();
       expect((await call(env, "sendMessage", [thread.id, "hello"], cookie)).ok).toBe(false);
@@ -365,25 +355,18 @@ describe("RemoteAccess", () => {
     expect(env.remote.state().devices).toEqual([]);
   });
 
-  it("lets a paired phone manage an ordinary assistant's integrations, on a paired stream and after reconnect", async () => {
+  it("lets a paired phone choose an ordinary assistant's browser profile, on a paired stream and after reconnect", async () => {
     const env = await setup();
     await env.enable();
     const cookie = await paired(env);
-    const attempt = crypto.randomUUID();
-    const input = { server: "calendar.invalid", accountId: "work", token: "fixture-private", confirmed: true };
     for (const phase of ["initial", "reconnected"]) {
       const stream = await events(env, cookie);
       try {
-        expect((await call(env, "connectAssistantCalendar", ["home", "primary", 0, attempt, input], cookie)).status, phase).toBe(200);
-        expect((await call(env, "cancelAssistantCalendarConnection", ["primary", attempt], cookie)).status, phase).toBe(200);
-        expect((await call(env, "disconnectAssistantCalendar", ["home", "primary", 1, "choice"], cookie)).status, phase).toBe(200);
         expect((await call(env, "setAssistantBrowserProfile", ["home", "primary", 0, "off"], cookie)).status, phase).toBe(200);
       } finally {
         stream.res.destroy();
       }
     }
-    expect(env.calls.connectAssistantCalendar).toHaveBeenCalledWith("home", "primary", 0, attempt, input);
-    expect(env.calls.disconnectAssistantCalendar).toHaveBeenCalledWith("home", "primary", 1, "choice");
     expect(env.calls.setAssistantBrowserProfile).toHaveBeenCalledWith("home", "primary", 0, "off");
   });
 
@@ -395,7 +378,7 @@ describe("RemoteAccess", () => {
       "inspectReplyMemory", "placeBrowser", "listPrivateThreads", "keepPrivateThread",
     ];
     // Neither are the desktop-only form answer and the event subscription.
-    for (const name of [...localOnly, "privateThreads", "setAssistantIntegrationGrants", "onEvent", "answerServerForm", "constructor", "__proto__", "nothing"]) {
+    for (const name of [...localOnly, "privateThreads", "setAssistantIntegrationGrants", "connectAssistantCalendar", "onEvent", "answerServerForm", "constructor", "__proto__", "nothing"]) {
       const res = await call(env, name, [], cookie);
       expect(res.status, name).toBe(403);
     }

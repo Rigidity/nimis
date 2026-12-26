@@ -8,7 +8,6 @@ import { preferenceContext } from "../src/main/assistantPreferences";
 import type { Backend } from "../src/main/backend";
 import { briefingContext } from "../src/main/briefing";
 import type { BrowserHost } from "../src/main/browser";
-import { ManagedAccounts } from "../src/main/managedAccounts";
 import { browserTools } from "../src/main/browserTools";
 import { restatement } from "../src/main/codex/runner";
 import type { Store } from "../src/main/db";
@@ -135,7 +134,6 @@ export function renderPrompts(): string {
     instructions.add(server.instructions);
     for (const tool of server.tools) descriptions.add(toolEntry(tool));
   }
-  const linked = new ManagedAccounts(() => false).server(() => undefined);
   const browser = browserTools("thread", "project", {} as BrowserHost, () => "project");
   const shared = section("Shared");
   const worker = { assistant: false, cwd: "<worktree>", branch: "<branch>", forkedFrom: null };
@@ -144,7 +142,6 @@ export function renderPrompts(): string {
   shared.push(entry("Asking on the dashboard (Settings → General → Questions)", "shared/questionGuidance", questionGuidance("dashboard", false)));
   shared.push(entry("Deciding cheap ones for now", "shared/questionGuidance", questionGuidance("decide", false)));
   shared.push(entry("Asking setting changed", "shared/questionGuidance", questionsChanged("ask", false), questionsChanged("ask", false, inputInstructions("ask"))));
-  shared.push(entry("Linked MCP", "main/managedAccounts", linked.instructions));
   shared.push(entry("Browser", "main/browserTools", browser.instructions));
   shared.push(entry("Fork", "main/runner", sessionPrompt({ ...worker, forkedFrom: {
     cwds: ["<parent folder>"], threadId: "thread", seq: 1, sessionId: "session", messageUuid: "message", commit: "abcdef0", files: ["<attached files>/folder/file"],
@@ -253,8 +250,8 @@ export function renderPrompts(): string {
 
   const tools = section("Tools");
   tools.push("Union of assistant and worker tools, including optional Beads and build slots. Identical descriptions appear once. " +
-    link("src/main/mcp.ts") + " · " + link("src/main/browserTools.ts") + " · " + link("src/main/managedAccounts.ts"));
-  tools.push(...[...descriptions, ...browser.tools.map(toolEntry), ...linked.tools.map(toolEntry)].sort());
+    link("src/main/mcp.ts") + " · " + link("src/main/browserTools.ts"));
+  tools.push(...[...descriptions, ...browser.tools.map(toolEntry)].sort());
 
   const repository = section("Repository");
   for (const path of ["AGENTS.md", "CLAUDE.md", "MCP-PARITY.md", ".claude/skills/review-loop/SKILL.md",

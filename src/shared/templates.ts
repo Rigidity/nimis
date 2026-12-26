@@ -117,4 +117,4 @@ export function roleSummary(t: TemplatePresets): string {
   ].join(" · ");
 }
 
-export const ROLE_CONTEXT = "Each launch starts a fresh conversation with role instructions and caller-supplied context. Assistant memory is not included automatically. Instructions can guide tool use, memory and delegation without changing linked MCP access.";
+export const ROLE_CONTEXT = "Each launch starts a fresh conversation with role instructions and caller-supplied context. Assistant memory is not included automatically. Instructions can guide tool use, memory and delegation.";

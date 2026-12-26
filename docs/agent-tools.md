@@ -50,7 +50,6 @@ You can answer any request in Nimis, and nearly all of them from a paired phone.
 | A call one of your own ask rules or hooks stopped | Only when you ask it to |
 | The same, if the call may also need a safety check[^hidden] | No |
 | A safety or sandbox check, in a Bypass thread | Only if the watching thread is in Bypass too |
-| A classifier check on a linked account's tool, in a Bypass thread | Only if the watching thread is in Bypass too |
 | Any of those checks in another mode | No |
 | A schedule change or a relaunch of Nimis | No |
 | A limit your organization set, or a call that needs you in person | No |
@@ -63,7 +62,6 @@ A watching thread can deny everything else in the table, except a form that asks
 - **Ask rules and hooks** are ones you set up in Claude Code to be asked about certain calls.
 - **Safety checks** are Claude Code's own, for calls such as deleting your home folder or editing protected files.
 - **Sandbox checks** are for calls that reach outside the files and network the thread may use.
-- **Classifier checks** come from Claude Code's automatic review of a call to an account you connected.
 
 In Bypass, **Settings → Usage and limits → Safety and sandbox checks in bypass mode** decides what happens to safety and sandbox checks:
 
