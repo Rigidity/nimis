@@ -272,8 +272,7 @@ export class PrConflicts {
   }
 
   private attemptLink(id: string): ThreadLink | undefined {
-    const pr = this.conflictTurns.get(id);
-    return pr === undefined ? undefined : this.store.getThread(id)?.links.find(l => l.role === "implementing" && prIdentity(l.ref) === pr);
+    return this.store.getThread(id)?.links.find(l => l.role === "implementing" && prIdentity(l.ref) === this.conflictTurns.get(id));
   }
 
   /** Whether the thread is on an attempt at a conflict. */
@@ -281,7 +280,7 @@ export class PrConflicts {
     return this.conflictTurns.has(id);
   }
 
-  /** Why the thread's cut-off attempt at a conflict mustn't go on by itself, if so: what would keep one from starting now. */
+  /** Why the thread's cut-off attempt at a conflict mustn't go on by itself, if so. Whether the PR still conflicts is for the agent to check. */
   whyNotResumed(id: string): string | null {
     if (!this.conflictTurns.has(id)) return null;
     const thread = this.store.getThread(id);
@@ -304,13 +303,14 @@ export class PrConflicts {
     // @endprompt
   }
 
-  /** Added to why a turn was cut off for good if it was on a conflict. */
+  /** What to do about a turn that was cut off for good, if it was on a conflict. */
   cutOffNote(id: string): string {
     if (!this.conflictTurns.has(id)) return "";
     const link = this.attemptLink(id);
-    return ` It was resolving a merge conflict${link ? ` on ${link.ref}` : ""}, so check the worktree for an unfinished rebase or merge first. ` +
-      (link?.conflictResolution?.attempts === 3 ? "That was the last of three attempts, so Nimis won't try again by itself."
-        : "Nimis won't try again by itself until you allow it from the PR menu.");
+    const check = `The interrupted turn was resolving a merge conflict${link ? ` on ${link.ref}` : ""}, so check the worktree for an unfinished rebase or merge first.`;
+    if (!link) return check;
+    return `${check} ${link.conflictResolution?.attempts === 3 ? "That was the last of three attempts, so Nimis won't try again by itself."
+      : "Nimis won't try again by itself until you allow it from the PR menu."}`;
   }
 
   // Only an unambiguous final retry report permits another attempt. Decisions,

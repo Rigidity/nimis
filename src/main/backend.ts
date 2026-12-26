@@ -1728,7 +1728,7 @@ export class Backend {
    * timeline from treating the turn's unfinished tool calls as live during the next turn.
    */
   private cutOff(threadId: string, text: string, keep: string[] = []): void {
-    this.endTurnWithError(threadId, text + this.conflictCutOff(threadId), keep, true);
+    this.endTurnWithError(threadId, this.conflictCutOff(threadId, text), keep, true);
     // A turn a quit cut off, and that wasn't resumed, never finished: like a stopped one, it needs a
     // look before the thread settles on its own (see Settling.autoSettle).
     this.lastTurnStopped.add(threadId);
@@ -1741,13 +1741,17 @@ export class Backend {
     }
   }
 
-  /** What a turn cut off for good adds to its error if it was on a PR's conflict. What's queued mustn't start in a worktree that may be partway through a rebase or merge. */
-  private conflictCutOff(threadId: string): string {
+  /**
+   * If the turn cut off for good was on a PR's conflict, whose worktree may be partway through a rebase or
+   * merge, gives up the attempt and holds the queue. Returns the error to show.
+   */
+  private conflictCutOff(threadId: string, text: string): string {
     const note = this.conflicts.cutOffNote(threadId);
-    if (!note) return "";
+    if (!note) return text;
     const { provider } = this.mustThread(threadId);
-    this.pauseQueue(threadId, this.usageStops[provider] ? usagePaused(provider) : QUEUE_PAUSED.stopped, this.queuePausedBy.get(threadId));
-    return note;
+    this.pauseQueue(threadId, this.stopped(provider) ? usagePaused(provider) : QUEUE_PAUSED.stopped, this.queuePausedBy.get(threadId));
+    this.conflicts.finishConflict(threadId, false);
+    return `${text.replace(/[^.!?]$/, "$&.")} ${note}`;
   }
 
   /**
@@ -2303,8 +2307,7 @@ export class Backend {
   }
 
   private holdResume(threadId: string, notice: string, closes: string[], restored: ReturnType<Backend["restoreInputs"]>): void {
-    const event = this.store.holdInterrupted(threadId, notice + this.conflictCutOff(threadId), closes, restored);
-    this.conflicts.finishConflict(threadId, false);
+    const event = this.store.holdInterrupted(threadId, this.conflictCutOff(threadId, notice), closes, restored);
     this.requeuedAnswers(threadId);
     this.dropResume(threadId);
     this.lastTurnStopped.add(threadId);
@@ -8041,6 +8044,7 @@ export class Backend {
         // Settled before its session was resumed: it's done, so it isn't resumed, nor are messages held for it sent.
         const quit = this.quitNote(id);
         this.dropResume(id);
+        this.pauseQueue(id, QUEUE_PAUSED.settled);
         this.cutOff(id, `${quit} It was settled before it resumed.`);
       },
       linkChanged: (key) => this.linkStatus.changed(key),
