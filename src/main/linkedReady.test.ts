@@ -399,6 +399,12 @@ it("defers to a one-way host even when the viewer’s implementing thread ranks 
   await host.ui({ op: "sharing", access: "control", trustId: host.state().trustId! });
   await viewer.poll();
   expect(viewer.state().readyPrs).toMatchObject([{ threadId: mark.id }]);
+  // The viewer's old note must not claim ownership when sharing becomes mutual.
+  await viewer.ui({ op: "sharing", access: "control", trustId: viewer.state().trustId! });
+  await host.poll();
+  await viewer.poll();
+  expect(host.state().readyElsewhere).toEqual([]);
+  expect(viewer.state().readyPrs).toMatchObject([{ threadId: mark.id }]);
   owner.backend.dashboard.dismiss(mark.item.id);
   await viewer.poll();
   expect(viewer.state().readyPrs).toEqual([]);

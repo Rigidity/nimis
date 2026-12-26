@@ -1295,14 +1295,16 @@ export class Desktops {
             // Never export a local duplicate through a third computer when
             // the elected home disconnects. The directory can be the first
             // reader after a fresh poll, before any window asks for state.
-            const resolved = ready?.items.length ? this.readyHomes([...this.peers.values()].filter(peer => peer.online), directory.threads, ready) : undefined;
+            const resolved = ready?.owners.length ? this.readyHomes([...this.peers.values()].filter(peer => peer.online), directory.threads, ready) : undefined;
             const readyPrs = ready?.items.flatMap(({ row }) => {
               const key = prIdentity(row.ref)!;
               if (resolved?.homes.get(key)) return [];
               if (row.dismiss && !resolved?.stack.has(key)) return [{ ...row, dismiss: undefined, missingBase: true }];
               return [row];
             });
-            const owners = ready?.owners;
+            // A superseded note cannot claim the PR when one-way sharing
+            // becomes mutual. Keep local decisions even without a ready row.
+            const owners = ready?.owners.filter(([key]) => !resolved?.homes.get(key));
             // Only IDs already present in this viewer’s directory. Both kinds
             // of link need to suppress duplicate turns. Neither field goes
             // to a renderer, paired phone or agent.
