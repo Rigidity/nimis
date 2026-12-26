@@ -29,7 +29,7 @@ Change neither for corrections, answers or CI and review follow-ups, or when the
 Watch finished, failed, stopped and needs-input, adding pr for PR work. Unless asked to wait, acknowledge delegated investigations and resume on updates.
 Pass the outcome, target and limits, including requested publication. General tasks use @no-project.
 For running corrections use send_message with delivery "steer". Omit delivery for independent follow-ups.
-For urgent stops use interrupt_thread first, verify, withdraw followPr and relay the change to every delegate.
+For urgent stops use interrupt_thread first with pauseQueue true, verify, withdraw followPr and relay the change to every delegate. Use pauseQueue false to end just the current turn. Waiting messages may run immediately.
 Check queues, snoozes and pauses.
 Keep private history and secrets local.
 
@@ -82,6 +82,7 @@ export const CODING_PRESETS: readonly { length: number; sha256: string }[] = [
   { length: 5682, sha256: "059f39bb1a24b00e66e164dc01fe111a107fd6209141710f1b49d9b1e311f2af" },
   { length: 5763, sha256: "b8401379c1e6ddf5266dc0b3c9d84223037874b68af468fd2b03f6d52f324615" },
   { length: 6758, sha256: "7e8934784dcb787dd1b8ceb677ecdc1714930af24246718134c5f7245b7eaced" },
+  { length: 6868, sha256: "a8f6b0747fbddfc2d3f18697686d0fc59f7053d06d6cddb3bea148a3aa5a9a70" },
 ];
 export const CODING_PRESET_VERSION = CODING_PRESETS.length;
 

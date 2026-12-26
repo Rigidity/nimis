@@ -156,7 +156,7 @@ const INSPECTIONS = {
   get_queue: inspection("Inspect pause state, current revision and queued IDs in delivery order, without drafts, on this or a paired desktop. Continue with nextOffset.",
     page, (backend, { threadId, limit = 10, offset = 0 }) => {
       const queue = backend.inspectQueue(threadId, limit + 1, offset);
-      return { paused: queue.paused, revision: queue.revision, ...slice(queue.items, limit, offset) };
+      return { paused: queue.paused, pauseNotice: queue.pauseNotice, revision: queue.revision, ...slice(queue.items, limit, offset) };
     }),
   list_tasks: inspection("List active tasks with taskId, toolUseId when available and background status, on this or a paired desktop. Continue with nextOffset.",
     page, (backend, { threadId, limit = 10, offset = 0 }) =>

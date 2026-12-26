@@ -113,7 +113,7 @@ describe("resuming after a restart", () => {
     const [stopped, left] = ["a", "b", "c"].filter((id) => !t.started().includes(id));
     // The pace is asleep by now.
     await new Promise((r) => setTimeout(r, 200));
-    await t.backend.interruptThread(stopped);
+    await t.backend.interruptThread(stopped, { pauseQueue: true });
     expect([t.statusOf(stopped), t.wait(stopped), t.last(stopped)]).toEqual(["idle", undefined, expect.stringContaining("It was stopped before it resumed.")]);
     const quitting = Date.now();
     await t.backend.shutdown();
@@ -273,13 +273,174 @@ describe("after Nimis stopped unexpectedly", () => {
     expect(t.notes[0].message).toContain("left 2 threads");
   });
 
+  it.each(["turn only", "manual pause", "legacy pause", "agent pause", "repeated crash"])("holds waiting work after a crash during Stop if the old session may still run (%s)", async mode => {
+    const processSystem = Object.assign(new FakeProcesses([]), { list: () => Promise.reject(new Error("no ps")) });
+    const before = mode === "repeated crash" ? [30] : [];
+    const t = await start([{ id: "a" }], { crashed: true, processSystem, before }, store => {
+      store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "a", provider: "claude" }]);
+      const reasons = mode === "turn only" ? {} : { a: mode === "legacy pause" ? "You stopped the turn." : "The turn was stopped." };
+      const agents = mode === "agent pause" || mode === "repeated crash" ? { a: "peer" } : {};
+      store.setSetting("queuePauses", { reasons, agents, stopping: ["a"], failuresLift: true });
+      store.enqueue({ id: "q", threadId: "a", text: "next", attachments: [], createdAt: 0 });
+    });
+    await t.backend.resumeInterrupted();
+    expect(t.started()).toEqual([]);
+    const paused = t.backend.getQueue("a").paused;
+    const { revision } = t.backend.inspectQueue("a", 10, 0);
+    expect(() => t.backend.resumeAgentQueue("peer", "a", revision!, false, "bypassPermissions")).toThrow(/control was revoked/);
+    expect(paused).toContain("earlier session");
+    expect(t.store.getValue("queuePauses")).toMatchObject({ reasons: { a: paused } });
+    expect(t.queued("a")).toEqual(["next"]);
+    t.backend.resumeQueue("a");
+    await waitFor(() => t.started().length === 1, "explicit Resume");
+    expect(t.queued("a")).toEqual([]);
+  });
+
+  function pendingSessionCheck(clear: boolean) {
+    let finish!: () => void;
+    const processSystem = new FakeProcesses([]);
+    vi.spyOn(processSystem, "list").mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => clear ? resolve([]) : reject(new Error("no ps"));
+    }));
+    return { processSystem, finish: () => finish() };
+  }
+
+  it.each([true, false])("keeps the first paired watch update behind the startup session check (clear %s)", async clear => {
+    const { processSystem, finish } = pendingSessionCheck(clear);
+    const t = await start([{ id: "a" }], { crashed: true, processSystem }, store => {
+      store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "a", provider: "claude" }]);
+      store.setSetting("queuePauses", { reasons: {}, stopping: ["a"], failuresLift: true });
+    });
+    const accepted = t.backend.pairedWatchNote("a", "worker finished");
+    const waiting = t.queued("a");
+    finish();
+    await t.backend.resumeInterrupted();
+    expect(accepted).toBe(true);
+    expect(waiting).toEqual([expect.stringContaining("worker finished")]);
+    if (!clear) {
+      expect(t.started()).toEqual([]);
+      expect(t.queued("a")).toEqual(waiting);
+      expect(t.backend.getQueue("a").paused).toContain("earlier session");
+      t.backend.resumeQueue("a");
+    }
+    await waitFor(() => t.started().length === 1, "watch delivery");
+    expect(t.queued("a")).toEqual([]);
+  });
+
+  it("holds the first paired watch update after a failed session check even when nothing was waiting", async () => {
+    const { processSystem, finish } = pendingSessionCheck(false);
+    const t = await start([{ id: "a" }], { crashed: true, processSystem }, store => {
+      store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "a", provider: "claude" }]);
+      store.setSetting("queuePauses", { reasons: {}, stopping: ["a"], failuresLift: true });
+    });
+    finish();
+    await t.backend.resumeInterrupted();
+    const empty = t.backend.getQueue("a");
+    expect(t.backend.pairedWatchNote("a", "late report")).toBe(true);
+    expect(t.started()).toEqual([]);
+    expect(empty.paused).toContain("earlier session");
+    expect(t.store.getValue("queuePauses")).toMatchObject({ reasons: { a: empty.paused } });
+    expect(t.backend.desktopView.queue(empty).paused).toBe(empty.paused);
+    expect(t.queued("a")).toEqual([expect.stringContaining("late report")]);
+    const id = t.backend.getQueue("a").items[0].id;
+    await expect(t.backend.sendQueuedMessage(id, "now")).rejects.toThrow(/earlier session/);
+    t.backend.removeQueuedMessage(id);
+    expect(t.backend.getQueue("a")).toEqual(empty);
+    expect(t.backend.inspectQueue("a", 10, 0).revision).toBeTruthy();
+    expect(() => t.backend.sendUserMessage("a", "more work")).toThrow(/earlier session/);
+    expect(() => t.backend.sendAgentMessage("a", "more work", "peer")).toThrow(/earlier session/);
+    expect(t.backend.pairedWatchNote("a", "next report")).toBe(true);
+    expect(t.started()).toEqual([]);
+    t.backend.resumeQueue("a");
+    await waitFor(() => t.started().length === 1, "explicit Resume");
+    expect(t.queued("a")).toEqual([]);
+  });
+
+  it.each(["idle", "running"] as const)("retains an empty safety hold on restart until an authorized Resume (%s)", async status => {
+    const t = await start([{ id: "a", status }], {}, store => {
+      store.setSetting("queuePauses", {
+        reasons: { a: "Check that the earlier session stopped before resuming the queue." }, agents: { a: "peer" }, stopping: [], failuresLift: true,
+      });
+    });
+    await t.backend.resumeInterrupted();
+    const { revision, pauseNotice } = t.backend.inspectQueue("a", 10, 0);
+    expect(pauseNotice).toContain("earlier session");
+    expect(revision).toBeTruthy();
+    const resume = (requested: boolean) => t.backend.resumeAgentQueue("peer", "a", revision!, requested, "bypassPermissions");
+    expect(() => resume(false)).toThrow(/control was revoked/);
+    expect(resume(true)).toMatchObject({ paused: false });
+    expect(t.started()).toEqual([]);
+    expect(t.backend.pairedWatchNote("a", "now safe")).toBe(true);
+    await waitFor(() => t.started().length === 1, "new watch delivery");
+  });
+
+  it.each([true, false])("keeps paired Resume behind the startup session check (clear %s)", async clear => {
+    const { processSystem, finish } = pendingSessionCheck(clear);
+    const t = await start([{ id: "a" }], { crashed: true, processSystem }, store => {
+      store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "a", provider: "claude" }]);
+      store.setSetting("queuePauses", { reasons: { a: "The turn was stopped." }, agents: { a: "peer" }, stopping: ["a"], failuresLift: true });
+      store.enqueue({ id: "q", threadId: "a", text: "next", attachments: [], createdAt: 0 });
+    });
+    const resume = () => t.backend.resumeAgentQueue("peer", "a", t.backend.inspectQueue("a", 10, 0).revision!, false, "bypassPermissions");
+    try {
+      expect(resume).toThrow(/checking the earlier session/);
+      expect(t.queued("a")).toEqual(["next"]);
+    } finally {
+      finish();
+      await t.backend.resumeInterrupted();
+    }
+    expect(t.started()).toEqual([]);
+    if (clear) {
+      expect(resume()).toMatchObject({ paused: false });
+      await waitFor(() => t.started().length === 1, "authorized Resume");
+      expect(t.queued("a")).toEqual([]);
+    } else {
+      expect(resume).toThrow(/control was revoked/);
+      expect(t.queued("a")).toEqual(["next"]);
+    }
+  });
+
+  it.each([true, false])("holds a watch report when the earlier session may still run (asleep %s)", async asleep => {
+    const processSystem = Object.assign(new FakeProcesses([]), { list: () => Promise.reject(new Error("no ps")) });
+    const worker = { id: "worker", status: "idle" as const, snoozedUntil: asleep ? Date.now() + 60_000 : null };
+    const t = await start([{ id: "a" }, worker], { crashed: true, processSystem }, store => {
+      store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "a", provider: "claude" }]);
+      store.setSetting("queuePauses", { reasons: {}, stopping: ["a"], failuresLift: true });
+      store.appendEvent("worker", { kind: "user", text: "work", uuid: "u-worker" });
+      store.appendEvent("worker", { kind: "reply", blocks: [{ type: "text", text: "Done." }] });
+      store.setWatch("a", "worker", ["finished"], Date.now());
+      const seq = store.listMessageEvents("worker", 1)[0].seq;
+      store.setSetting("snoozedNews", [{ watcher: "a", worker: "worker", event: "finished", source: "turn", key: "k", line: "worker finished", urgent: false, seq }]);
+    });
+    await t.backend.resumeInterrupted();
+    expect(t.started()).toEqual([]);
+    expect(t.backend.getQueue("a").paused).toContain("earlier session");
+    if (asleep) t.backend.unsnoozeThread("worker");
+    await waitFor(() => t.queued("a").length === 1, "held news");
+    expect(t.started()).toEqual([]);
+    t.backend.resumeQueue("a");
+    await waitFor(() => t.started().length === 1, "explicit Resume");
+    expect(t.queued("a")).toEqual([]);
+  });
+
+  it.each(["stop", "recovery", "repeated"])("holds fresh recovery input if the session check fails (%s)", async action => {
+    const processSystem = Object.assign(new FakeProcesses([]), { list: () => Promise.reject(new Error("no ps")) });
+    const t = await start([{ id: "a" }], { crashed: true, processSystem, before: action === "repeated" ? [30] : [] },
+      store => store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "a", provider: "claude" }]));
+    t.backend.sendUserMessage("a", "fresh");
+    if (action === "stop") await t.backend.interruptThread("a");
+    await t.backend.resumeInterrupted();
+    expect(t.started()).toEqual([]);
+    expect(t.backend.getQueue("a")).toMatchObject({ paused: expect.any(String), items: [{ text: "fresh", fromUser: true }] });
+  });
+
   it("doesn't tell the user to write to a thread whose earlier session may still run", async () => {
     const processSystem = Object.assign(new FakeProcesses([]), { list: () => Promise.reject(new Error("no ps")) });
     const t = await start([{ id: "a" }], { crashed: true, before: [30], processSystem },
       (store) => store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "a", provider: "claude" }]));
     await t.backend.resumeInterrupted();
     expect([t.started(), t.statusOf("a")]).toEqual([[], "idle"]);
-    expect(t.last("a")).toContain("Check for it before sending a message");
+    expect(t.last("a")).toContain("Check for it before choosing Resume");
   });
 
   it("doesn't count a quit that left sessions behind", async () => {

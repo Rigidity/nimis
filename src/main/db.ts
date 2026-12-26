@@ -1,5 +1,5 @@
 import { isOrdinary } from "@shared/privacy";
-import { NO_PROJECT, turnSource, type ReplyBlock } from "@shared/types";
+import { NO_PROJECT, TURN_BOUNDARY_KINDS, turnSource, type ReplyBlock } from "@shared/types";
 import { cleanProjectDefaults } from "@shared/projectDefaults";
 import { plainNames } from "@shared/plainNames";
 import { ownWords } from "@shared/messageRefs";
@@ -3177,8 +3177,8 @@ export class Store {
   desktopTurnBoundary(threadId: string): number {
     const row = this.db.prepare(`SELECT seq FROM events WHERE thread_id = ?
       AND json_extract(json,'$.agent') IS NULL AND json_extract(json,'$.kind') IN
-        ('turn-end','error','interrupted','user','resumed','new-session','denied','user-answer')
-      ORDER BY seq DESC LIMIT 1`).get(threadId);
+        (${TURN_BOUNDARY_KINDS.map(() => "?").join(",")})
+      ORDER BY seq DESC LIMIT 1`).get(threadId, ...TURN_BOUNDARY_KINDS);
     return Number(row?.seq ?? 0);
   }
 
@@ -3330,10 +3330,13 @@ export class Store {
   /** After the queue pause is durable, close the interrupted batch and put its
    * unresolved inputs first together. Preserve restrictions on direct input
    * without granting fresh consent or promoting automated reports to edits. */
-  holdInterrupted(threadId: string, text: string, closes: string[], messages: { seq: number; direct: boolean; report: boolean; text: string; attachments?: MessageAttachment[]; origin?: QueuedOrigin }[]): StoredEvent {
+  holdInterrupted(threadId: string, text: string, closes: string[], messages: { seq: number; direct: boolean; unsentUser?: boolean; report: boolean; text: string; attachments?: MessageAttachment[]; origin?: QueuedOrigin }[]): StoredEvent {
     this.db.exec("BEGIN");
     try {
-      const restored = this.requeue(threadId, messages.map(m => ({ ...m, directEdit: m.direct, origin: m.direct ? { plainNames: m.origin?.plainNames, dashboard: m.origin?.dashboard } : m.origin })));
+      // Only inputs typed by the user and still waiting in memory can carry
+      // command authority. An uncertain transcript or a direct edit cannot.
+      const restored = this.requeue(threadId, messages.map(m => ({ ...m, fromUser: m.unsentUser, directEdit: m.direct && !m.unsentUser,
+        origin: m.direct ? { plainNames: m.origin?.plainNames, dashboard: m.origin?.dashboard } : m.origin })));
       const restoredSeqs = restored.map(m => m.seq);
       const event = this.appendEvent(threadId, { kind: "error", text, closes, restoredSeqs, cutOff: true });
       this.db.exec("COMMIT");

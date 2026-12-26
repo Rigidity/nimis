@@ -67,7 +67,7 @@ export function busyWith(backend: Backend, id: string) {
     "running background work": put(backend["tasks"], new Map([["task", { active: true } as never]])),
     "waiting for approval": put(backend["approvals"]["pending"], { request: { threadId: id } } as never),
     "being interrupted": add(backend["interrupted"]),
-    "being stopped": add(backend["pendingStops"]),
+    "being stopped": put(backend["pendingStops"], {}),
     "stopped": add(backend["lastTurnStopped"]),
     "changing permissions": put(backend["changingPermissions"], { pending: undefined }),
     "with a paused queue": put(backend["queuePaused"], "Paused"),

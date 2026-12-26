@@ -741,6 +741,10 @@ export function isAgentTask(event: Pick<TaskEvent, "type">): boolean {
   return event.type === undefined || event.type === "agent";
 }
 
+/** Both ends of a Stop request must agree on which events can change the target. */
+export const TURN_BOUNDARY_KINDS: readonly ThreadEvent["kind"][] =
+  ["user", "turn-end", "error", "interrupted", "resumed", "new-session", "denied", "user-answer"];
+
 /**
  * One entry in a thread's timeline. The agent's own events (session, reply, tool-results, compacted,
  * task, turn-end) are nimis's provider-neutral account of what the session did; each provider's
@@ -1017,8 +1021,18 @@ export interface ThreadQueue {
    * or null while it sends each message once the thread is free. A failure's pause lifts once a turn succeeds.
    */
   paused: string | null;
+  /** Pending watch updates can keep a pause alive without visible message rows. */
+  heldUpdates?: boolean;
   /** Its thread updates wait for the assistant's background work, to reach a fresh session (see Backend.holdingForHandoff). */
   holdingForHandoff?: boolean;
+}
+
+/** Persisted even without queue rows. Only Resume clears this startup safety hold. */
+export const SESSION_CHECK_PAUSE = "Check that the earlier session stopped before resuming the queue.";
+
+/** Show the same queue controls and issue a revision even when there are no visible messages. */
+export function hasQueueActions(queue: ThreadQueue): boolean {
+  return queue.items.length > 0 || !!queue.heldUpdates || queue.paused === SESSION_CHECK_PAUSE;
 }
 
 /**
@@ -2395,7 +2409,7 @@ export interface NimisApi {
   sendQueuedMessage(id: string, how: QueueSend): Promise<void>;
   /** Lets a paused queue send by itself again, starting now if the thread is free. */
   resumeQueue(threadId: string): Promise<void>;
-  interruptThread(threadId: string): Promise<void>;
+  interruptThread(threadId: string, pauseQueue: boolean, seenThrough?: number): Promise<void>;
   setPermissionMode(threadId: string, mode: PermissionMode): Promise<void>;
   /** Takes effect from the session's next request, including mid-turn. */
   setEffort(threadId: string, effort: EffortLevel): Promise<void>;

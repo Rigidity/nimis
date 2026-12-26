@@ -71,7 +71,7 @@ describe("nimis MCP server", () => {
     expect(wake).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
     t.backend.sendMessage(worker.id, "queued behind the slow turn");
-    await t.backend.interruptThread(worker.id);
+    await t.backend.interruptThread(worker.id, { pauseQueue: true });
     await waitFor(() => t.statusOf(worker.id) === "idle", "second worker interrupted");
     // Queued work still refuses the alarm; a stopped worker rings, noted for the user.
     expect(t.store.listQueue(worker.id)).toHaveLength(1);
@@ -573,11 +573,11 @@ describe("steering threads", () => {
 
   it("interrupts other threads' turns, not its own", async () => {
     const t = await setUp();
-    expect(await t.fails("interrupt_thread", { threadId: t.self })).toMatch(/itself/);
+    expect(await t.fails("interrupt_thread", { pauseQueue: false, threadId: t.self })).toMatch(/itself/);
     const second = await t.other();
-    expect(await t.call("interrupt_thread", { threadId: second })).toMatch(/Nothing to stop: the thread is idle/);
+    expect(await t.call("interrupt_thread", { pauseQueue: false, threadId: second })).toMatch(/Nothing to stop: the thread is idle/);
     t.backend.sendMessage(second, "slow");
-    expect(await t.call("interrupt_thread", { threadId: second })).toBe("Stopped its current turn.");
+    expect(await t.call("interrupt_thread", { pauseQueue: false, threadId: second })).toBe("Requested a stop for the current turn. Waiting messages may start paid work immediately.");
     await waitFor(() => t.statusOf(second) === "idle", "the stopped turn");
     expect(t.eventKinds(second)).toContain("interrupted");
   });
@@ -608,7 +608,7 @@ describe("steering threads", () => {
     t.backend.sendMessage(second, "after that");
     expect(await t.fails("settle_thread", { threadId: second, userRequested: true })).toMatch(/It's working.*interrupt_thread/);
     expect(t.thread(second)!.settledAt).toBeNull();
-    await t.call("interrupt_thread", { threadId: second });
+    await t.call("interrupt_thread", { pauseQueue: true, threadId: second });
     await waitFor(() => t.statusOf(second) === "idle", "the stopped turn");
     const asking = await t.backend.createThread({ projectId: t.project.id, prompt: "run a tool", workspace: "local", permissionMode: "auto" });
     await waitFor(() => t.statusOf(asking.id) === "awaiting-approval", "the approval");
@@ -906,7 +906,7 @@ describe("user-requested overrides", () => {
     t.backend.sendUserMessage(second, "second");
     t.backend.sendUserMessage(second, "third");
     const queued = t.backend.sendAgentMessage(second, "from the third thread", third)!;
-    await t.backend.interruptThread(second);
+    await t.backend.interruptThread(second, { pauseQueue: true });
     await waitFor(() => t.statusOf(second) === "idle", "the user's stop");
     const revision = async () => ({ threadId: second, revision: (await t.json("get_queue", { threadId: second })).revision });
     const ids = () => t.backend.getQueue(second).items.map((i) => i.id);

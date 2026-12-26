@@ -62,7 +62,7 @@ describe("snoozing", () => {
     const a = await t.backend.createThread({ projectId: t.project.id, prompt: "slow one", workspace: "local" });
     await waitFor(() => t.statusOf(a.id) === "running", "the turn to start");
     t.backend.sendMessage(a.id, "queued");
-    await t.backend.interruptThread(a.id);
+    await t.backend.interruptThread(a.id, { pauseQueue: true });
     await waitFor(() => t.statusOf(a.id) === "idle", "the stop");
     expect(t.backend.getQueue(a.id).paused).toMatch(/stopped/);
     t.backend.snoozeThread(a.id, 60);

@@ -965,7 +965,7 @@ describe("automatic assistant handoff", () => {
     const t = await setup();
     t.send("slow report");
     t.send("queued");
-    await t.backend.interruptThread(t.id);
+    await t.backend.interruptThread(t.id, { pauseQueue: true });
     await t.done(1);
     t.send("fresh message");
     await t.done(2);

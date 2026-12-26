@@ -188,21 +188,76 @@ describe("stopping sessions' processes", () => {
     await second.backend.shutdown();
   });
 
-  it("holds a session started during the sweep until the earlier session has been stopped", async () => {
+  it.each([
+    { stopped: false, clear: false }, { stopped: false, clear: true },
+    { stopped: true, clear: false }, { stopped: true, clear: true },
+  ])("holds direct input during the sweep (pending Stop $stopped, cleared $clear)", async ({ stopped, clear }) => {
     const { first, thread } = await busyThread();
     finished.push(first);
     const system = new FakeProcesses(machine());
     const open = system.hold();
-    // Resuming on launch is off, so nothing waits for the sweep but the user's message.
-    await first.backend.updateSettings({ resumeOnLaunch: false });
+    if (!clear) vi.spyOn(system, "list").mockImplementationOnce(async () => {
+      await system.gate;
+      throw new Error("ps failed");
+    });
+    // Neither path resumes the old turn. New input must still wait for the sweep.
+    if (stopped) first.store.setSetting("queuePauses", { reasons: {}, stopping: [thread.id], failuresLift: true });
+    else await first.backend.updateSettings({ resumeOnLaunch: false });
+    const sent = vi.spyOn(FakeRunner.prototype, "send");
     const { second, order } = await restart(first, system);
-    second.backend.sendMessage(thread.id, "carry on");
+    const recovery = second.backend.resumeInterrupted();
+    const delivery = second.backend.desktopDelivery(second.thread(thread.id)!, second.backend.getQueue(thread.id));
+    second.backend.sendUserMessage(thread.id, "carry on", undefined, false, [1]);
+    const queued = second.backend.sendAgentMessage(thread.id, "follow up", "peer");
     await new Promise((r) => setTimeout(r, 50));
     expect(order).toEqual([]);
     open();
+    await recovery;
+    expect(delivery).toBe("queue");
+    if (!clear) {
+      expect(order).toEqual([]);
+      expect(sent).not.toHaveBeenCalled();
+      expect(second.backend.getQueue(thread.id)).toMatchObject({
+        paused: expect.stringContaining("earlier session"),
+        items: [{ text: "carry on", fromUser: true, origin: { plainNames: [1] } }, { text: "follow up", id: queued?.messageId }],
+      });
+      expect(() => second.backend.resumeAgentQueue("peer", thread.id, second.backend.inspectQueue(thread.id, 10, 0).revision!, false, "bypassPermissions")).toThrow(/control was revoked/);
+      second.backend.resumeQueue(thread.id);
+    }
     await waitFor(() => order.includes("session"), "the session");
-    expect(order).toEqual(["SIGTERM 100", "SIGTERM 101", "SIGTERM 102", "session"]);
-    await waitFor(() => second.statusOf(thread.id) === "idle", "the turn");
+    expect(order).toEqual(clear ? ["SIGTERM 100", "SIGTERM 101", "SIGTERM 102", "session"] : ["session"]);
+    await waitFor(() => second.statusOf(thread.id) === "idle" && !second.queued(thread.id).length, "both inputs");
+    const inputs = second.backend.getEvents(thread.id).flatMap(({ event }) => event.kind === "user" ? [event] : []);
+    expect(inputs).toMatchObject([
+      { text: "slow" }, { text: "carry on", fromUser: true, plainNames: [1] },
+      { text: "follow up", delegatedBy: "peer", uuid: queued?.messageId },
+    ]);
+    expect(inputs[2].fromUser).toBeFalsy();
+    expect(sent.mock.calls.map(([, uuid]) => uuid)).toEqual(inputs.slice(1).map(m => m.uuid));
+    expect(sent.mock.calls[0][0].fromUser).toBe(true);
+    expect(sent.mock.calls[1][0].fromUser).toBeUndefined();
+    expect(sent.mock.calls[1][0].origin).toContain("Queued message from thread peer.");
+    expect(resumedEvents(second, thread.id)).toHaveLength(0);
+    await second.backend.shutdown();
+  });
+
+  it("keeps an existing Stop and pause when a direct message arrives during a clean sweep", async () => {
+    const { first, thread } = await busyThread();
+    finished.push(first);
+    first.store.enqueue({ id: "waiting", threadId: thread.id, text: "earlier", attachments: [], createdAt: 1 });
+    first.store.setSetting("queuePauses", { reasons: { [thread.id]: "The turn was stopped." }, stopping: [thread.id], failuresLift: true });
+    const system = new FakeProcesses(machine());
+    const open = system.hold();
+    const { second, order } = await restart(first, system);
+    second.backend.sendMessage(thread.id, "carry on");
+    open();
+    await second.backend.resumeInterrupted();
+    expect(order).not.toContain("session");
+    expect(second.backend.getQueue(thread.id).paused).toBe("The turn was stopped.");
+    expect(second.queued(thread.id)).toEqual(["earlier", "carry on"]);
+    second.backend.resumeQueue(thread.id);
+    await waitFor(() => second.statusOf(thread.id) === "idle" && !second.queued(thread.id).length, "both messages");
+    expect(order.filter(event => event === "session")).toHaveLength(1);
     await second.backend.shutdown();
   });
 });
