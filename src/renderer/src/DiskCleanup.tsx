@@ -55,6 +55,9 @@ export function WorktreesPart({
 }) {
   const [list, setList] = useState<DiskWorktree[] | null>(null);
   const [sizes, setSizes] = useState<Sizes>({});
+  /** The latest sizes, for a scan that ends a removal the card was refreshed during. */
+  const latestSizes = useRef(sizes);
+  latestSizes.current = sizes;
   const [scanning, setScanning] = useState(false);
   const [working, setWorking] = useState(false);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
@@ -91,7 +94,7 @@ export function WorktreesPart({
       if (id !== scanId.current) return;
       setList(found);
       // After a removal, the others' sizes haven't changed: keep them rather than measure them all again.
-      const known: Sizes = afresh ? {} : Object.fromEntries(found.flatMap((w) => (sizes[w.path] ? [[w.path, sizes[w.path]]] : [])));
+      const known: Sizes = afresh ? {} : Object.fromEntries(found.flatMap(({ path }) => (latestSizes.current[path] ? [[path, latestSizes.current[path]]] : [])));
       setSizes(known);
       void measure(
         found.filter((w) => !known[w.path]),

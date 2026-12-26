@@ -401,7 +401,7 @@ export function SettingsView({
                 id="wake-alarms"
                 title="Allow wake-up alarms"
                 description="Ask the assistant or a thread to “wake me when all three builds pass.” Alternating tones and a short spoken reason repeat until you choose Stop alarm."
-                details="Allows agents to ring via wake_user independently of ordinary alerts. Only preset phrases are spoken. Sound reaches full app volume in about 30 seconds. Keep Nimis running and your computer awake and audible. Unlock to stop. Sends a high-priority backup to the phone topic above if configured."
+                details="Allows agents to ring via wake_user independently of ordinary alerts. Only preset phrases are spoken. Sound reaches full app volume in about 30 seconds. Keep Nimis running and your computer awake and audible. Unlock to stop. Sends a high-priority backup to the phone notification address above, if there is one."
               >
                 <Checkbox id="wake-alarms" checked={draft.wakeAlarms} onCheckedChange={(v) => set("wakeAlarms", v === true)} />
               </SettingRow>
