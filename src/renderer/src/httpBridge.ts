@@ -133,7 +133,7 @@ const UNCONFIRMED: Partial<Record<string, string>> = {
   askSideChat: "Delivery unconfirmed. Check the side chat before sending again.",
   runScheduleNow: "Couldn't confirm it ran. Check its thread before running it again.",
   createSchedule: "Couldn't confirm the schedule was created. Check the list before trying again.",
-  // Templates, snippets and roles.
+  // Templates and roles.
   createTemplate: "Couldn't confirm it was created. Check the list before trying again.",
   createAssistant: "Couldn't confirm the assistant was created. Check the list before trying again.",
   startNewSession: "Couldn't confirm the new session started. Check the assistant before trying again.",

@@ -81,7 +81,6 @@ import { ThreadStorageDialog } from "./Storage";
 import { cleanupBlocked, cleanupText, EditLengths, ThreadTitle, TitleInput, wakeText } from "./Sidebar";
 import { useQueueLoad, useThreadEvents } from "./state";
 import { touchScreen, useNoRoomBeside } from "./narrow";
-import { type PromptTemplate } from "@shared/templates";
 import { RoleReviewProviders } from "./Templates";
 import { timeAgoPhrase, useMinuteTick } from "./time";
 import { type MessageFocus, Timeline } from "./Timeline";
@@ -150,7 +149,6 @@ export const ThreadView = memo(function ThreadView({
   onFork,
   onOpenThread,
   onOpenStorage,
-  snippets,
 }: {
   thread: Thread;
   acknowledgeReply: boolean;
@@ -181,8 +179,6 @@ export const ThreadView = memo(function ThreadView({
   onOpenThread: (threadId: string, seq?: number) => void;
   /** Opens Settings' storage section. */
   onOpenStorage: () => void;
-  /** The snippets offered in the thread's project. */
-  snippets: PromptTemplate[];
 }) {
   const codexModels = useCodexModels();
   const { events, loaded, missing, gaps, retry, loadOutput } = useThreadEvents(thread.id, showError, settings?.collapseToolCalls);
@@ -617,7 +613,6 @@ export const ThreadView = memo(function ThreadView({
               assistant={thread.assistant}
               voice={!!settings && settings.voiceModel !== "off"}
               readAloud={!!settings?.readAloud}
-              snippets={snippets}
               dropZone={chat}
               quotes={quotes}
               removeQuotes={removeQuotes}

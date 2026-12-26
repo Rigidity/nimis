@@ -4,7 +4,8 @@ import { expect, it, vi } from "vitest";
 import type { RemovedFeature } from "@shared/removed";
 import type { BeadDraft } from "./beadDrafts";
 import { drafts } from "./drafts";
-import { dismissNotice, RemovedFeatures, toTell } from "./RemovedNotice";
+import { deletes, dismissNotice, RemovedFeatures, toTell } from "./RemovedNotice";
+import { snippetsFile, unsavedSnippet } from "./snippets";
 
 const text = (removed: RemovedFeature[], unsent?: (BeadDraft & { project?: string })[]) =>
   renderToStaticMarkup(createElement(RemovedFeatures, { removed, unsent })).replace(/<[^>]+>/g, " ");
@@ -54,5 +55,37 @@ it("deletes unsent text only once Nimis has forgotten the notice", async () => {
   await dismissNotice([beads], typed);
   expect(dismissRemovedFeatures).toHaveBeenLastCalledWith(["beads"]);
   expect(drafts.get("new:p:demo-1")).toBe("");
+  vi.unstubAllGlobals();
+});
+
+const snippets = { feature: "snippets", snippets: [{ name: "Tests", project: null, text: "Run the {{which}} tests\n  twice" }, { name: "Ship", project: "demo", text: "# Ship it" }] } satisfies RemovedFeature;
+
+it("gives back snippets to copy or save, and knows that dismissing the notice deletes them", () => {
+  expect(text([snippets])).toMatch(/kept until you choose to delete them.*Save all as a file.*Copy all.*Tests.*Copy.*Run the \{\{which\}\} tests\n {2}twice.*Ship \(demo\).*# Ship it/s);
+  expect(snippetsFile(snippets.snippets)).toBe("# Nimis snippets\n\n## Tests\n\nRun the {{which}} tests\n  twice\n\n## Ship (demo)\n\n# Ship it\n");
+  expect(deletes([beads], [])).toEqual([]);
+  expect(deletes([beads], typed)).toEqual(["unsent text"]);
+  expect(deletes([snippets], [])).toEqual(["snippets"]);
+  expect(deletes([beads, snippets], typed)).toEqual(["unsent text", "snippets"]);
+});
+
+it("gives back a snippet that was still being written on this device", async () => {
+  expect(unsavedSnippet()).toBeUndefined();
+  drafts.set("template:snippet", JSON.stringify({ fields: { name: "Half" }, was: {} }));
+  expect(unsavedSnippet()).toBeUndefined();
+  drafts.set("template:snippet", JSON.stringify({ fields: { text: "Do it" }, was: {} }));
+  expect(unsavedSnippet()).toEqual({ name: "Not saved yet", project: null, text: "Do it" });
+  drafts.set("template:snippet", JSON.stringify({ fields: { name: "Half", text: "Do it" }, was: {} }));
+  const half = { name: "Half (not saved yet)", project: null, text: "Do it" };
+  expect(toTell([], [], unsavedSnippet())).toEqual([{ feature: "snippets", snippets: [half] }]);
+  expect(toTell([snippets], [], half)).toEqual([{ feature: "snippets", snippets: [...snippets.snippets, half] }]);
+  vi.stubGlobal("window", { nimis: { dismissRemovedFeatures: vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(undefined) } });
+  await expect(dismissNotice([snippets], [], half)).rejects.toThrow("offline");
+  expect(unsavedSnippet()).toEqual(half);
+  // Changed in another tab since the notice opened.
+  await dismissNotice([snippets], [], { ...half, text: "Do" });
+  expect(unsavedSnippet()).toEqual(half);
+  await dismissNotice([snippets], [], half);
+  expect(unsavedSnippet()).toBeUndefined();
   vi.unstubAllGlobals();
 });

@@ -649,6 +649,17 @@ const BRIEFINGS_GONE = `
   DELETE FROM settings WHERE key = 'briefingThreads';
 `;
 
+/** Snippets are gone. Whoever had any gets them in the notice, to copy or save, and that's what keeps them until it's dismissed. */
+const SNIPPETS_GONE = `
+  INSERT INTO settings (key, value)
+    SELECT 'removed:snippets', json_object('feature', 'snippets',
+      'snippets', json((SELECT json_group_array(json_object('name', name, 'project', project, 'text', text)) FROM (
+        SELECT t.name, t.text, p.name AS project FROM templates t LEFT JOIN projects p ON p.id = t.project_id
+          WHERE t.kind = 'snippet' ORDER BY t.name COLLATE NOCASE, t.created_at))))
+    WHERE EXISTS (SELECT 1 FROM templates WHERE kind = 'snippet');
+  DELETE FROM templates WHERE kind = 'snippet';
+`;
+
 /** Schema migrations, in order. Append new ones; never edit one that has shipped. */
 export const MIGRATIONS = [
   `CREATE TABLE projects (
@@ -1179,6 +1190,7 @@ export const MIGRATIONS = [
    ) WITHOUT ROWID;`,
   UPDATES_FROM_GITHUB_GONE,
   BRIEFINGS_GONE,
+  SNIPPETS_GONE,
 ];
 
 /**
@@ -3506,7 +3518,7 @@ export class Store {
     this.reorder("queued_messages", "thread_id = ?", [threadId], ids);
   }
 
-  // Templates and snippets
+  // Templates and worker roles
 
   listTemplates(): PromptTemplate[] {
     return this.db.prepare("SELECT * FROM templates").all().map((r) => toTemplate(r as Row)).sort(byName);

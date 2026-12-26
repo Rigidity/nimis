@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { base64Blob, fileSize } from "./attachmentFiles";
 import { showError } from "./errors";
+import { saveAs } from "./saveAs";
 import { type FilePreview, FilePreviewDialog } from "./FilePreview";
 import { renderPreviewMarkdown } from "./Links";
 import { viaHttp } from "./httpBridge";
@@ -68,13 +69,7 @@ async function openAttachment(threadId: string, path: string, name: string, size
   if (!viaHttp()) return window.nimis.openAttachment(threadId, path);
   // Said before asking for it, rather than after the Mac refuses (see MAX_REMOTE_DOWNLOAD_BYTES).
   checkRemoteDownload(name, size);
-  const url = URL.createObjectURL(base64Blob(await window.nimis.readAttachment(threadId, path), ""));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = name;
-  link.click();
-  // After the browser has started the download, which reads the URL.
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  saveAs(name, base64Blob(await window.nimis.readAttachment(threadId, path), ""));
 }
 
 /** How an attachment shows as an image, or null if it's a file. An upload is only an image if nimis would send it as one. */

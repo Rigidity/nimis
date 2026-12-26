@@ -70,7 +70,6 @@ import { NewThread } from "./NewThread";
 import { ThreadView } from "./ThreadView";
 import { useSwipeBack } from "./swipeBack";
 import { phoneBack } from "./phoneBack";
-import { templatesFor } from "@shared/templates";
 import { useMinuteTick } from "./time";
 import { type MessageFocus } from "./Timeline";
 import { SearchField, SearchResults, useSearch } from "./Search";
@@ -313,13 +312,10 @@ export function App() {
     if (settingsReason) showError(settingsReason);
   }, [settingsReason]);
   const listsFailure = listsMissing && <LoadFailure text={`Couldn't load your projects and threads. ${listsMissing.reason}`} retry={listsMissing.retry} />;
-  const openTemplateSettings = () => setView({ kind: "settings", section: "templates" });
   // Stable: ThreadView is memoized.
   const openStorageSettings = useCallback(() => setView({ kind: "settings", section: "disk" }), []);
   useDiskWarning(openStorageSettings);
   useFailedUpdateNotice();
-  // Memoized, so the open thread's view only re-renders when they change.
-  const threadSnippets = useMemo(() => templatesFor(templates, "snippet", currentThread?.projectId ?? null), [templates, currentThread?.projectId]);
 
   // The app's keyboard shortcuts (see shortcuts.ts), read through a ref so the listener stays put.
   const onShortcut = useRef<(e: KeyboardEvent) => void>(() => {});
@@ -607,7 +603,6 @@ export function App() {
             onFork={forkThread}
             onOpenThread={openThreadAt}
             onOpenStorage={openStorageSettings}
-            snippets={threadSnippets}
           />
         )}
         {!!connected.length && view.kind === "new-thread" && !view.fork && !view.issue && !view.templateId &&
@@ -641,7 +636,8 @@ export function App() {
             templates={templates}
             templatesLoaded={templatesLoaded}
             retryTemplates={retryTemplates}
-            onManageTemplates={openTemplateSettings}
+            syncTemplate={syncTemplate}
+            projects={registered}
             settings={settings}
             usage={usage}
             upsertThread={upsertThread}
@@ -685,10 +681,8 @@ export function App() {
           <SettingsView
             settings={settings}
             onPlan={Object.keys(usage).length > 0}
-            syncTemplate={syncTemplate}
             syncSettings={syncSettings}
             usage={usage}
-            templates={templates}
             projects={registered}
             threads={threads}
             section={view.section}

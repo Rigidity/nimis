@@ -20,6 +20,13 @@ export type RemovedFeature = {
   feature: "briefings";
   /** Those saved, now paused, with their project's name. */
   schedules: { name: string; project: string }[];
+} | {
+  feature: "snippets";
+  /** All of them, which are kept nowhere else, with the project's name for one offered only there. */
+  snippets: Snippet[];
 };
+
+/** A saved message the user could insert into a reply. */
+export type Snippet = { name: string; project: string | null; text: string };
 
 export const REMOVED_KEY = "removed:";

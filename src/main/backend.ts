@@ -2704,7 +2704,7 @@ export class Backend {
     if (!this.inTurn(id)) throw new Error("The turn ended before the change could be applied.");
   }
 
-  // Templates and snippets
+  // Templates and worker roles
 
   listTemplates(): PromptTemplate[] {
     return this.store.listTemplates();
@@ -2721,7 +2721,7 @@ export class Backend {
   updateTemplate(id: string, { plainNames: names, ...input }: Partial<TemplateInput>): PromptTemplate {
     const existing = this.store.getTemplate(id);
     if (!existing) throw new Error("That template no longer exists.");
-    if (input.kind !== undefined && input.kind !== existing.kind && (existing.kind === "role" || input.kind === "role")) {
+    if (input.kind !== undefined && input.kind !== existing.kind) {
       throw new Error("Create a separate worker role.");
     }
     const { plainNames: _, ...fields } = existing;
@@ -2741,13 +2741,13 @@ export class Backend {
     this.emit({ type: "templates-changed" });
   }
 
-  /** The input as it's stored, or why it can't be: only the fields the API takes, trimmed, with a snippet's presets cleared. */
+  /** The input as it's stored, or why it can't be: only the fields the API takes, trimmed. */
   private checkTemplate(input: TemplateInput): TemplateInput {
-    const what = input?.kind === "role" ? "role" : input?.kind === "snippet" ? "snippet" : "template";
-    if (input?.kind !== "template" && input?.kind !== "snippet" && input?.kind !== "role") throw new Error(`"${String(input?.kind)}" isn't a kind of template.`);
+    const what = input?.kind;
+    if (what !== "template" && what !== "role") throw new Error(`"${String(input?.kind)}" isn't a kind of template.`);
     const name = typeof input.name === "string" ? input.name.trim() : "";
     if (!name) throw new Error(`Give the ${what} a name.`);
-    if (typeof input.text !== "string" || !input.text.trim()) throw new Error(`Write the ${what}'s ${what === "snippet" ? "message" : "prompt"}.`);
+    if (typeof input.text !== "string" || !input.text.trim()) throw new Error(`Write the ${what}'s prompt.`);
     const projectId = input.projectId ?? null;
     if (projectId !== null && !(typeof projectId === "string" && this.store.getProject(projectId))) throw new Error("That project no longer exists.");
     if (input.kind === "role") {
@@ -2755,7 +2755,6 @@ export class Backend {
       const allowed = ["kind", "projectId", "name", "text", "workspace", "permissionMode", "model", "effort", "id", "createdAt", "updatedAt"];
       if (Object.keys(input).some(key => !allowed.includes(key))) throw new Error("Unsupported worker role setting.");
     }
-    if (what === "snippet") return { kind: "snippet", projectId, name, text: input.text, workspace: null, permissionMode: null, model: null, effort: null };
     // A preset left out is the same as null: keep the composer's choice.
     const oneOf = <T>(value: T | null | undefined, allowed: readonly T[], label: string): T | null => {
       if (value == null || allowed.includes(value)) return value ?? null;
@@ -3463,7 +3462,7 @@ export class Backend {
     this.emit({ type: "assignments-changed" });
     // Its schedules went with it.
     this.scheduler.changed();
-    // Its own templates and snippets went with it.
+    // Its own templates and roles went with it.
     this.emit({ type: "templates-changed" });
   }
 

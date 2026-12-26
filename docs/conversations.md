@@ -170,6 +170,14 @@ In **Schedules → New schedule**, choose **No project**, then a new thread per 
 
 For MCP, pass `project: "@no-project"` to `create_thread` or `list_threads`, and `projectId: "@no-project"` to schedule tools. Use `workspace: "local"`. Projectless destinations always run locally. The selector is reserved. Use the repository ID for any project named `@no-project`. Omitting the project on creation inherits the caller’s project, including a projectless caller. The assistant has its own separate home and must specify a destination. Omitting the filter on listing returns all threads. Tools list only the caller’s own projectless schedules.
 
+## Templates and worker roles
+
+A **template** is a prompt to start a thread from, with the settings it should run with. A **worker role** is shared instructions that you, an assistant or a [schedule](agent-tools.md) can start a worker with. Both can be offered in every project or only in one.
+
+On the new thread page, on desktop or phone, the page button beside the paperclip lists the ones for that project. Pick one to use it, or **Manage templates and roles** to add, edit or delete them. Changes to existing ones save as you type. The command palette starts a thread from a template too. Write `{{pr}}` in a template for something to fill in each time.
+
+Each computer has its own. To use or manage those of a [linked computer](linked-devices.md), open Nimis there.
+
 ## Clearing build output
 
 Worktrees of Rust projects can each hold many GB of build output while their PRs wait for review. **Settings → Storage and maintenance → Build output** lists how much each thread has, settled or not, and clears it for one thread or for all that aren't in use. The worktree, branch, changes and history stay. The next build starts from scratch.

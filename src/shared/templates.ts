@@ -1,10 +1,10 @@
-// Templates (a prompt with preset settings, to start a thread from) and snippets (a saved message to
-// insert into a composer), and filling in their {{placeholders}}.
+// Templates (a prompt with preset settings, to start a thread from), worker roles, and filling in a
+// template's {{placeholders}}.
 
 import { allModels } from "./providers";
 import { type EffortLevel, effortLabel, modelLabel, type PermissionMode, permissionModeLabel, providerOfModel, type Workspace, workspaceLabel } from "./types";
 
-export type TemplateKind = "template" | "snippet" | "role";
+export type TemplateKind = "template" | "role";
 
 export interface PromptTemplate {
   id: string;
@@ -12,11 +12,11 @@ export interface PromptTemplate {
   /** The project it's offered in, or null for every project. */
   projectId: string | null;
   name: string;
-  /** The prompt, or the snippet's message, with {{placeholders}} the user fills in when it's used. */
+  /** The prompt, with {{placeholders}} the user fills in when it's used. */
   text: string;
   /** Plain names retained when a shared role is copied. */
   plainNames?: number[];
-  /** What a template sets in the new-thread composer; null leaves the composer's choice (the default). Always null for a snippet. */
+  /** What a template sets in the new-thread composer; null leaves the composer's choice (the default). */
   workspace: Workspace | null;
   permissionMode: PermissionMode | null;
   model: string | null;
@@ -45,7 +45,7 @@ export function fillTemplate(text: string, values: Readonly<Record<string, strin
   });
 }
 
-/** The templates or snippets offered in a project: its own and the global ones, in the order given (the store's, by name). */
+/** The templates or roles offered in a project: its own and the global ones, in the order given (the store's, by name). */
 export function templatesFor(templates: readonly PromptTemplate[], kind: TemplateKind, projectId: string | null): PromptTemplate[] {
   return templates.filter((t) => t.kind === kind && (t.projectId === null || t.projectId === projectId));
 }

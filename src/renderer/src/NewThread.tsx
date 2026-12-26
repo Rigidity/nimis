@@ -43,7 +43,7 @@ import { pillTrigger } from "./OptionSelect";
 import { newThreadDefaults } from "@shared/projectDefaults";
 import { touchScreen } from "./narrow";
 import { presetPatch, type ComposerChoices, rolePrompt, ROLE_CONTEXT, roleSummary, type PromptTemplate, templatesFor } from "@shared/templates";
-import { TemplateMenu, useTemplateFill } from "./Templates";
+import { TemplateMenu, TemplatesDialog, type SyncTemplate, useTemplateFill } from "./Templates";
 import { focusAtEnd } from "./typeToFocus";
 import { insertIntoDraft, VoiceInput } from "./VoiceInput";
 import { UsageStopBanner } from "./UsageMeter";
@@ -121,7 +121,8 @@ export function NewThread({
   templates,
   templatesLoaded,
   retryTemplates,
-  onManageTemplates,
+  syncTemplate,
+  projects,
   settings,
   usage,
   upsertThread,
@@ -142,7 +143,9 @@ export function NewThread({
   templates: PromptTemplate[];
   templatesLoaded: boolean;
   retryTemplates?: () => void;
-  onManageTemplates: () => void;
+  syncTemplate: SyncTemplate;
+  /** Those a template can be offered in. */
+  projects: Project[];
   settings: Settings;
   usage: ProviderUsage;
   upsertThread: (response: Promise<Thread>) => Promise<Thread | null>;
@@ -181,6 +184,7 @@ export function NewThread({
     model: parent?.model ?? projectDefaults.defaultModel,
     effort: parent?.effort ?? projectDefaults.defaultEffort,
   }));
+  const [managing, setManaging] = useState(false);
   const [manualEdits, configure] = useState<Partial<ComposerChoices>>(() => restored?.overrides ?? {});
   const choices = draftChoices({ manual: { ...defaults, ...manualEdits }, overrides: restored?.overrides ?? {} }, selected);
   const choose = (patch: Partial<ComposerChoices>) => {
@@ -374,7 +378,7 @@ export function NewThread({
             </PromptInputTools>
             <div className="ml-auto flex min-w-0 items-center gap-1">
               <VoiceInput enabled={settings.voiceModel !== "off"} disabled={submitting} context={{ projectId: project.id }} draftKey={draftKey} onText={insertIntoDraft(promptRef, prompt, setPrompt)} />
-              <TemplateMenu templates={offered} onPick={applyTemplate} onManage={onManageTemplates} returnFocus={focusPrompt} disabled={submitting || !templatesLoaded} />
+              <TemplateMenu templates={offered} onPick={applyTemplate} onManage={() => setManaging(true)} returnFocus={focusPrompt} disabled={submitting || !templatesLoaded} />
               <AttachButton disabled={submitting} />
               <PromptInputSubmit
                 className="rounded-full"
@@ -387,8 +391,9 @@ export function NewThread({
             </div>
           </PromptInputFooter>
         </PromptInput>
-        {/* Outside the form: see Composer. */}
+        {/* Outside the form: React events bubble through portals, so submitting one of these would start the thread too. */}
         {fillDialog}
+        {managing && <TemplatesDialog syncTemplate={syncTemplate} templates={templates} projects={projects} providers={settings.providers} onClose={() => setManaging(false)} returnFocus={focusPrompt} />}
         {quoteCheck.dialog}
         <p className="text-center text-xs text-muted-foreground/80">
           {fork ? (
