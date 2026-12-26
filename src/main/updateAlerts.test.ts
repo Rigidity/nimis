@@ -1207,63 +1207,6 @@ it("holds what Nimis adds to a thread that only updates started: a PR conflict, 
   await t.backend.shutdown();
 });
 
-it.each([true, false])("offers linked computers the result from before a PR conflict that quiet hours held, not one that's over (unread %s)", async unread => {
-  const t = await atNight();
-  t.clock.now = morning;
-  sendUpdate(t, t.assistant, "hello");
-  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" }, t.assistant);
-  await idle(t, id);
-  expect(alerts(t)).toContain(`${id}:finished`);
-  if (!unread) t.backend.markThreadSeen(id);
-  const conflict = (conflicts: boolean) => t.store.saveLink({ id: "pr", threadId: id, kind: "github-pr", ref: "octo/app#1", url: "https://github.com/octo/app/pull/1", source: "user", dismissed: false, createdAt: 1, updatedAt: 1, state: "open", title: "A PR", role: "implementing", pr: { head: "a", conflicts } } as never);
-  const paired = () => t.backend.attention.paired(t.thread(id)!, String(t.thread(id)!.attentionAt), t.backend.getSettings());
-  t.clock.now = night;
-  conflict(true);
-  t.backend["conflicts"].callOverForConflict(id);
-  expect(paired()).toBe(false);
-  // It ends before quiet hours do.
-  conflict(false);
-  endQuietHours(t);
-  expect(paired()).toBe(unread);
-  // Again, and this time it's still there then.
-  t.clock.now = night;
-  conflict(true);
-  t.backend["conflicts"].callOverForConflict(id);
-  const stamp = t.thread(id)!.attentionAt;
-  endQuietHours(t);
-  expect(alerts(t).filter((a) => a === `${id}:pr-conflict`)).toHaveLength(1);
-  expect(paired()).toBe(true);
-  conflict(false);
-  expect(paired()).toBe(unread);
-  expect(t.thread(id)!.attentionAt).toBe(stamp);
-  await t.backend.shutdown();
-});
-
-it("treats a PR conflict that comes back by day like any other, after quiet hours held it and it ended", async () => {
-  const t = await atNight();
-  t.clock.now = morning;
-  sendUpdate(t, t.assistant, "hello");
-  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" }, t.assistant);
-  await idle(t, id);
-  const conflict = (conflicts: boolean) => t.store.saveLink({ id: "pr", threadId: id, kind: "github-pr", ref: "octo/app#1", url: "https://github.com/octo/app/pull/1", source: "user", dismissed: false, createdAt: 1, updatedAt: 1, state: "open", title: "A PR", role: "implementing", pr: { head: "a", conflicts } } as never);
-  t.clock.now = night;
-  conflict(true);
-  t.backend["conflicts"].callOverForConflict(id);
-  conflict(false);
-  endQuietHours(t);
-  expect(alerts(t)).not.toContain(`${id}:pr-conflict`);
-  // The result from before it is still unread.
-  conflict(true);
-  t.backend["conflicts"].callOverForConflict(id);
-  expect(alerts(t)).toContain(`${id}:pr-conflict`);
-  expect(t.backend.attention.paired(t.thread(id)!, String(t.thread(id)!.attentionAt), t.backend.getSettings())).toBe(true);
-  t.backend.snoozeThread(id, 60);
-  t.store.updateThread(id, { snoozedUntil: t.clock.now - 1 });
-  t.backend.wakeSnoozed();
-  expect(alerts(t)).toContain(`${id}:snooze-ended`);
-  await t.backend.shutdown();
-});
-
 it.each(["during", "after"])("reminds the user when a snooze ends that they set %s a PR conflict that quiet hours held", async when => {
   const t = await atNight();
   sendUpdate(t, t.assistant, "hello");

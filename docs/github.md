@@ -84,7 +84,7 @@ Each computer alerts you by its own **Settings → Notifications**. Requests for
 - **Highlight only** marks unread results in the sidebar.
 - **Silent** leaves results in the conversation.
 
-Other threads always alert when they finish.
+Other threads use **Alert**.
 
 Turn off **Show alert previews** to hide notification details and lock screen playback metadata. The in-app player still shows the text being read. This does not mute speech.
 

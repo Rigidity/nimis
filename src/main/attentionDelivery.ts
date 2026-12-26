@@ -88,13 +88,11 @@ export class DesktopAttention {
     for (const [id, entry] of Object.entries(this.entries)) {
       if (entry.disposition !== "quiet") continue;
       const t = this.store.getThread(id);
-      if (!t || !eligible(this.store, t) || !needsAttention({ ...t, snoozedUntil: null })
-          || attentionStamp(t, this.approvals()) !== entry.eventId || this.desktops.dismissed(id, entry.eventId)) this.clear(id);
-      else if (!stillPending(t, entry)) {
-        // The conflict is over, so other Macs may hear only of a result from before it.
-        entry.disposition = "muted";
-        this.save();
-      } else if (t.snoozedUntil === null && !this.quiet(id, entry.reason)) this.route(id, entry.reason);
+      if (t && eligible(this.store, t) && needsAttention({ ...t, snoozedUntil: null }) && stillPending(t, entry)
+          && attentionStamp(t, this.approvals()) === entry.eventId && !this.desktops.dismissed(id, entry.eventId)) {
+        if (t.snoozedUntil !== null || this.quiet(id, entry.reason)) continue;
+        this.route(id, entry.reason);
+      } else this.clear(id);
     }
     this.watchQuiet();
   }
@@ -127,15 +125,15 @@ export class DesktopAttention {
       if (reason !== "pr-conflict") return this.clear(id);
       // A Mac that was offline can still announce it later. Remember a conflict
       // on its own, but preserve any unread reply that already owns this stamp.
-      if (alreadyUnread && this.entries[id]?.reason !== "pr-conflict") return;
+      if (alreadyUnread) return;
     }
     const eventId = attentionStamp(t, this.approvals());
     const previous = this.entries[id];
     // A transient conflict is extra context for a held result. The result
     // remains due even if the conflict clears before quiet hours end.
     let prior: Held["prior"];
-    if (reason === "pr-conflict") {
-      if (previous?.eventId !== eventId) prior = alreadyUnread ? "immediate" : undefined;
+    if (reason === "pr-conflict" && alreadyUnread) {
+      if (previous?.eventId !== eventId) prior = "immediate";
       else if (previous.reason === "pr-conflict") prior = previous.prior;
       else if (previous.disposition === "quiet") return;
     }
@@ -172,7 +170,7 @@ export class DesktopAttention {
   // Quiet hours keep the result they hold, but not the reminder of a snooze that's over.
   postponed(thread: Thread, timeUp = false) {
     const entry = this.entries[thread.id];
-    if (!entry || entry.eventId !== String(thread.attentionAt) || !stillPending(thread, entry)) return false;
+    if (!entry || entry.eventId !== String(thread.attentionAt)) return false;
     return entry.disposition === "muted" || (entry.disposition === "quiet" && !timeUp);
   }
 }
