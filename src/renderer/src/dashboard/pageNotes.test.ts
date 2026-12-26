@@ -93,6 +93,8 @@ it("lists a PR as ready only once its agent marks it, and in In progress until t
   const unmarked = page([]);
   expect(unmarked).not.toContain("ready to look at");
   expect(unmarked).toContain("#1 not marked ready");
+  expect(unmarked).toContain("In progress · 1 follow-up");
+  expect(unmarked).not.toContain("Nothing needs you");
   const held = page([note({ notReady: "a test is missing" })]);
   expect(held).not.toContain("ready to look at");
   expect(held).toContain("a test is missing");

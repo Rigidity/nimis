@@ -34,7 +34,7 @@ const suggestShape = {
 };
 
 const outcomeShape = {
-  choices: z.array(text(DASHBOARD_LIMITS.title).regex(/^[^/\p{Cc}\p{Cf}][^\p{Cc}\p{Cf}]*$/u)).min(1).max(4)
+  choices: z.array(text(DASHBOARD_LIMITS.title).regex(/^(?!\/)[^\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]+$/u)).min(1).max(4)
     .describe('One to four distinct next steps, like "Add CSV export" or "Compare Excel support". Each button sends exactly those words to this thread. No tool approvals.'),
   title: text(DASHBOARD_LIMITS.title).describe('What came of it, in one line, like "CSV is the best export format for us".'),
   text: text(DASHBOARD_LIMITS.outcome).describe("The result in Markdown, complete without this conversation: what was done or found, then what's left."),

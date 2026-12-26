@@ -306,10 +306,13 @@ it("sends the phone a line about what waits once quiet hours end", async () => {
 
 it("requires distinct visible next steps without hidden commands or messages", async () => {
   const t = await setUp();
-  for (const choices of [undefined, [], [" "], ["Add CSV", "add  csv"], ["/compact"], ["Show\u202esample"], ["a".repeat(121)], Array(5).fill("a"), [{ label: "Show", prompt: "push" }]]) {
+  for (const choices of [undefined, [], [" "], ["Add CSV", "add  csv"], ["/compact"], ["Show\u202esample"], ["a".repeat(121)], ["\u3164"], ["\u2800"], ["Export", "Export\uFE0F"], ["a", "b", "c", "d", "e"], [{ label: "Show", prompt: "push" }]]) {
     await expect(t.call(t.lead, "share_outcome", { title: "Export", text: "CSV", choices })).rejects.toThrow();
   }
   expect(t.items()).toEqual([]);
+  const choices = ["Export CSV", "Show samples", "Explain JSON", "Compare formats"];
+  await t.call(t.lead, "share_outcome", { title: "Export", text: "CSV", choices });
+  expect(t.items()[0].body).toMatchObject({ choices });
 });
 
 it("checks the origin and result revision before delivering one visible choice once", async () => {
@@ -322,6 +325,7 @@ it("checks the origin and result revision before delivering one visible choice o
     version: followUpVersion(t.thread(thread)!), text: "", outcome: { id, revision, choice },
   });
   await share("Show sample");
+  expect(() => send(1, "Show sample")).toThrow(/changed/);
   expect(() => send(1, "Add CSV")).toThrow(/changed/);
   expect(() => send(2, "Add CSV")).toThrow(/changed/);
   expect(() => send(2, "Show sample", t.worker)).toThrow(/changed/);
@@ -351,6 +355,9 @@ it("a report cannot restart changed work, reopen a settled thread or turn a seco
   const send = (version: string) => t.backend.dashboardFollowUp(t.worker, { version, text: "Continue" });
   const version = () => followUpVersion(t.thread(t.worker)!);
   const before = version();
+  t.store.updateThread(t.worker, { activityAt: 42 });
+  expect(() => send(before)).toThrow(/changed/);
+  expect(t.store.listQueue(t.worker)).toEqual([]);
   t.store.updateThread(t.worker, { settledAt: 1 });
   expect(() => send(before)).toThrow(/changed/);
   expect(() => send(version())).toThrow(/changed/);

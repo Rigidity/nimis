@@ -69,7 +69,7 @@ describe("waiting for you", () => {
   it("still says an assistant was stopped while a question of its waits", () => {
     const assistant = thread("as", { attentionAt: 1, assistant: true } as unknown as Partial<Thread>);
     const { ready, progress } = show({ threads: [assistant], live: known([assistant], {}, ["as"]), asking: new Set(["as"]) });
-    expect([ids(ready), progress]).toEqual([["report:as"], []]);
+    expect([ids(ready), progress]).toEqual([["report:as:0"], []]);
   });
 
   it("lists a conflict Nimis gave up on until the user has seen it, once it isn't being worked on", () => {
@@ -299,25 +299,25 @@ describe("a stack", () => {
 describe("finished work", () => {
   it("lists unread work with no PR, and keeps the report being read", () => {
     const unread = thread("a", { attentionAt: 5 });
-    expect(show({ threads: [unread] }).ready).toMatchObject([{ id: "report:a", unread: true }]);
+    expect(show({ threads: [unread] }).ready).toMatchObject([{ id: "report:a:0", unread: true }]);
     const read = thread("a");
-    expect(show({ threads: [read], reading: "report:a" }).ready).toMatchObject([{ id: "report:a", unread: false }]);
+    expect(show({ threads: [read], reading: "report:a:0" }).ready).toMatchObject([{ id: "report:a:0", unread: false }]);
     expect(show({ threads: [read] }).ready).toEqual([]);
   });
 
   it("lists it when no agent said whether its PR is ready, without calling the PR ready", () => {
     const threads = [thread("a", { attentionAt: 5, links: [link("acme/web#1"), link("acme/web#2", { pr: pr({ checks: "failing" }) })] })];
     const { ready, progress } = show({ threads, notes: new Map() });
-    expect(ready).toMatchObject([{ id: "report:a", kind: "report", unread: true, stopped: false, prs: "#1 not marked ready, #2 checks failed" }]);
+    expect(ready).toMatchObject([{ id: "report:a:0", kind: "report", unread: true, stopped: false, prs: "#1 not marked ready, #2 checks failed" }]);
     expect(progress).toEqual([]);
     expect(ready[0]).toMatchObject({ step: { label: "Fix checks", message: expect.stringContaining("acme/web#2") } });
     // Beside another PR of its that was marked.
     const two = [thread("a", { attentionAt: 5, links: [link("acme/web#1"), link("acme/web#3")] })];
-    expect(ids(show({ threads: two, notes: new Map([["acme/web#3", note()]]) }).ready)).toEqual(["report:a", "pr:acme/web#3"]);
-    expect(show({ threads: two, notes: new Map([["acme/web#3", note("half done")]]) }).ready).toMatchObject([{ id: "report:a", prs: "#1 not marked ready, #3 not ready: half done" }]);
+    expect(ids(show({ threads: two, notes: new Map([["acme/web#3", note()]]) }).ready)).toEqual(["report:a:0", "pr:acme/web#3"]);
+    expect(show({ threads: two, notes: new Map([["acme/web#3", note("half done")]]) }).ready).toMatchObject([{ id: "report:a:0", prs: "#1 not marked ready, #3 not ready: half done" }]);
     // Closed once it's read, and gone from here as soon as it's marked.
     const read = [{ ...threads[0], attentionAt: null }];
-    expect(ids(show({ threads: read, notes: new Map(), reading: "report:a" }).ready)).toEqual(["report:a"]);
+    expect(ids(show({ threads: read, notes: new Map(), reading: "report:a:0" }).ready)).toEqual(["report:a:0"]);
     expect(show({ threads: read, notes: new Map() }).progress.map((p) => p.text)).toEqual(["Stopped · #1 not marked ready, #2 checks failed"]);
     expect(ids(show({ threads: two }).ready)).toEqual(["pr:acme/web#1", "pr:acme/web#3"]);
   });
@@ -326,8 +326,8 @@ describe("finished work", () => {
 
   it("lists it whatever else holds that PR up, or if it was cut off first", () => {
     const threads = [thread("a", pull({ checks: "pending" }))];
-    expect(show({ threads, notes: new Map() }).ready).toMatchObject([{ id: "report:a", prs: "#1 checks running" }]);
-    expect(show({ threads, notes: new Map(), live: known(threads, {}, ["a"]) }).ready).toMatchObject([{ id: "report:a", stopped: true }]);
+    expect(show({ threads, notes: new Map() }).ready).toMatchObject([{ id: "report:a:0", prs: "#1 checks running" }]);
+    expect(show({ threads, notes: new Map(), live: known(threads, {}, ["a"]) }).ready).toMatchObject([{ id: "report:a:0", stopped: true }]);
   });
 
   it("leaves it to In progress once an agent said something, while a thread still works or asks, or if marks couldn't be loaded", () => {
@@ -344,7 +344,7 @@ describe("finished work", () => {
       const threads = [thread("lead", { activityAt: 9, ...lead }), thread("w", { ...pull(), ...own })];
       return show({ threads, notes, tasks, live: known(threads, { w: ["lead"] }) }).ready.map((r) => [r.id, r.kind === "report" && r.prs]);
     };
-    const worker = ["report:w", "#1 not marked ready"];
+    const worker = ["report:w:0", "#1 not marked ready"];
     expect(of({})).toEqual([worker]);
     expect(of({ assistant: true } as unknown as Partial<Thread>)).toEqual([worker]);
     expect(of({ status: "running" })).toEqual([]);
@@ -354,15 +354,15 @@ describe("finished work", () => {
     const both = [thread("idle"), thread("busy", { status: "running" }), thread("w", pull())];
     for (const heardBy of [["idle", "busy"], ["busy", "idle"]]) expect(show({ threads: both, notes: new Map(), live: known(both, { w: heardBy }) }).ready).toEqual([]);
     // The worker is out of the way, so only the coordinator can say.
-    expect(of(pull(), new Map(), {}, { snoozedUntil: 9e15 })).toEqual([["report:lead", "#1 not marked ready"]]);
+    expect(of(pull(), new Map(), {}, { snoozedUntil: 9e15 })).toEqual([["report:lead:9", "#1 not marked ready"]]);
     // The coordinator is linked to it too, and hasn't been read either.
-    expect(of(pull())).toEqual([worker, ["report:lead", "#1 not marked ready"]]);
+    expect(of(pull())).toEqual([worker, ["report:lead:9", "#1 not marked ready"]]);
     expect(of(pull(), new Map([["acme/web#1", note()]]))).toEqual([["pr:acme/web#1", false]]);
   });
 
   it("lists an assistant for a PR of its own, not for one it only follows", () => {
     const assistant = thread("as", { ...pull(), assistant: true } as unknown as Partial<Thread>);
-    expect(ids(show({ threads: [assistant], notes: new Map() }).ready)).toEqual(["report:as"]);
+    expect(ids(show({ threads: [assistant], notes: new Map() }).ready)).toEqual(["report:as:0"]);
     expect(ids(show({ threads: [assistant, thread("w", { ...pull(), attentionAt: null })], notes: new Map() }).ready)).toEqual([]);
   });
 
@@ -379,10 +379,10 @@ describe("finished work", () => {
     const w = thread("w", { attentionAt: 5 });
     const live = known([thread("lead"), w], { w: ["lead"] });
     for (const gone of [{ settledAt: 1 }, { snoozedUntil: 9e15 }, { assistantDisabled: true }] as Partial<Thread>[]) {
-      expect(ids(show({ threads: [thread("lead", gone), w], live }).ready), JSON.stringify(gone)).toEqual(["report:w"]);
+      expect(ids(show({ threads: [thread("lead", gone), w], live }).ready), JSON.stringify(gone)).toEqual(["report:w:0"]);
     }
     const both = show({ threads: [thread("a", { attentionAt: 5 }), thread("b", { attentionAt: 6 })], live: known([thread("a"), thread("b")], { a: ["b"], b: ["a"] }) });
-    expect(ids(both.ready)).toEqual(["report:a", "report:b"]);
+    expect(ids(both.ready)).toEqual(["report:a:0", "report:b:0"]);
     // The next one that hears of it does.
     const threads = [thread("lead", { snoozedUntil: 9e15 }), thread("other"), w];
     expect(show({ threads, live: known(threads, { w: ["lead", "other"] }) }).ready).toEqual([]);
@@ -403,11 +403,19 @@ describe("finished work", () => {
     const assistant = thread("as", { assistant: true, attentionAt: 5, links: [link("acme/web#1", { pr: pr({ checks: "failing" }) })] } as unknown as Partial<Thread>);
     const replied = show({ threads: [assistant] });
     expect([replied.ready, replied.progress.map((p) => p.text)]).toEqual([[], ["Stopped · #1 checks failed"]]);
-    expect(ids(show({ threads: [assistant], live: known([assistant], {}, ["as"]) }).ready)).toEqual(["report:as"]);
+    expect(ids(show({ threads: [assistant], live: known([assistant], {}, ["as"]) }).ready)).toEqual(["report:as:0"]);
+  });
+
+  it("keeps the next reply closed in both sections and lets a read, stopped assistant continue", () => {
+    const next = thread("a", { activityAt: 9, attentionAt: 9 });
+    expect(show({ threads: [next], reading: "report:a:7" }).ready[0]).toMatchObject({ id: "report:a:9", unread: true });
+    const read = { ...next, attentionAt: null, assistant: { name: "Reader" } } as unknown as Thread;
+    const { progress } = show({ threads: [read], reading: "progress:a:7", live: known([read], {}, ["a"]) });
+    expect(progress[0]).toMatchObject({ id: "progress:a:9", followUp: { label: "Continue" } });
   });
 
   it("keeps its time and place once it's read", () => {
-    const of = (attentionAt: number | null) => show({ threads: [thread("a", { attentionAt, activityAt: 7 })], reading: "report:a" }).ready[0].since;
+    const of = (attentionAt: number | null) => show({ threads: [thread("a", { attentionAt, activityAt: 7 })], reading: "report:a:7" }).ready[0].since;
     expect([of(50), of(null)]).toEqual([7, 7]);
   });
 

@@ -51,13 +51,14 @@ it("shows why a PR isn't ready, with a way to put that away", () => {
 });
 
 it("offers the exact next steps or a written reply on older results, and copy if the thread is gone", () => {
-  const page = (choices?: string[], removed = false) => renderToStaticMarkup(createElement(Outcomes, {
+  const page = (choices?: string[], removed = false, workspace = "local") => renderToStaticMarkup(createElement(Outcomes, {
     items: [item({ kind: "outcome", title: "Formats", text: "CSV.", choices }) as Outcome],
-    threads: removed ? [] : [{ id: "t", links: [] } as unknown as Thread],
+    threads: removed ? [] : [{ id: "t", workspace, links: [] } as unknown as Thread],
     nameOf: () => "Web", reading: "outcome:i", setReading: vi.fn(),
     context: { jiraSite: "", loadRemoteImages: false, repoOf: () => null, onOpen: vi.fn() },
   }));
   expect(page(["Add CSV", "Compare Excel"])).toMatch(/>Add CSV<.*>Compare Excel</s);
   expect(page()).toContain("Reply to thread");
   expect(page(undefined, true)).toContain("Copy result");
+  expect(page(["Try again"], false, "worktree")).toMatch(/No worktree.*Copy result/s);
 });

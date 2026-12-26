@@ -277,19 +277,21 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     const heard = forgotten.length ? leads.some((lead) => isBusy(lead, tasks)) : leads.length > 0;
     const cutOff = live?.open[thread.id]?.stopped ?? null;
     const step = cutOff ? resume : prStep(blocked, notes);
-    const toRead = finished && !heard && !asked && (forgotten.length > 0 || (thread.assistant ? cutOff : !thread.links.some(isOpenPr))) && (unread || reading === `report:${thread.id}`);
+    // Reading one report must never open and mark the next turn read, even after a fast reply.
+    const turn = `${thread.id}:${recentActivity(thread)}`;
+    const toRead = finished && !heard && !asked && (forgotten.length > 0 || (thread.assistant ? cutOff : !thread.links.some(isOpenPr))) && (unread || reading === `report:${turn}`);
     // Until it's known how it ended, it's in progress, so a failed refresh hides nothing.
     if (toRead && cutOff !== null) {
-      ready.push({ kind: "report", id: `report:${thread.id}`, thread, since: recentActivity(thread), unread, stopped: cutOff, step, prs: refsOf([...new Set([...blocked, ...forgotten])]) });
+      ready.push({ kind: "report", id: `report:${turn}`, thread, since: recentActivity(thread), unread, stopped: cutOff, step, prs: refsOf([...new Set([...blocked, ...forgotten])]) });
       continue;
     }
     const held = blocked.flatMap(({ note }) => (note?.body.notReady ? [note] : []));
     // Ready PRs stand for a thread that's known to be done, not for what else it does, asks, failed at or was stopped in.
-    // An assistant is always there, so without a PR of its own it's only listed while it's doing something, waits or failed.
-    if (finished && !blocked.length && (own.length ? !asked && cutOff === false : thread.assistant)) continue;
+    // An assistant is always there, so without a PR of its own it's only listed while it works, waits, failed or was interrupted.
+    if (finished && !blocked.length && (own.length ? !asked && cutOff === false : thread.assistant && !cutOff)) continue;
     const [text, tone] = progressText(thread, working, refsOf(blocked), leads[0], !!cutOff, asked);
     const followUp = finished && !asked ? step ?? true : thread.status === "error" && !working ? retry : undefined;
-    progress.push({ followUp, id: `progress:${thread.id}`, thread, text, tone, working, unread, notes: held });
+    progress.push({ followUp, id: `progress:${turn}`, thread, text, tone, working, unread, notes: held });
   }
   const place = new Map(projects.map((p, i) => [p.id, i]));
   progress.sort((a, b) => (place.get(a.thread.projectId) ?? projects.length) - (place.get(b.thread.projectId) ?? projects.length) || Number(b.working) - Number(a.working));

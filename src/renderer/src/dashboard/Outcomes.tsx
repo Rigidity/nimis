@@ -5,7 +5,7 @@ import { FileText } from "lucide-react";
 import type { Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { timeAgoPhrase } from "../time";
-import { FollowUp } from "./FollowUp";
+import { cannotReply, FollowUp } from "./FollowUp";
 import type { NameOf } from "./model";
 import type { Outcome } from "./notes";
 import { Card, Row } from "./parts";
@@ -36,6 +36,7 @@ export function Outcomes({ items, threads, nameOf, reading, setReading, context 
 
 function OutcomeRow({ item, project, thread, open, onToggle, context }: { item: Outcome; project: string; thread: Thread | undefined; open: boolean; onToggle: () => void; context: ReportContext }) {
   const { title, text } = item.body;
+  const copy = !thread || cannotReply(thread);
   return (
     <Row
       icon={<FileText className="text-muted-foreground" />}
@@ -44,14 +45,14 @@ function OutcomeRow({ item, project, thread, open, onToggle, context }: { item: 
       detail={`${thread?.assistant ? "" : `${project} · `}from ${item.threadTitle} ${timeAgoPhrase(item.updatedAt)}`}
       open={open}
       onToggle={onToggle}
-      toggleLabel={open ? "Close" : !thread ? "Copy…" : item.body.choices ? "Next steps" : "Reply"}
+      toggleLabel={open ? "Close" : copy ? "Copy…" : item.body.choices ? "Next steps" : "Reply"}
     >
       <div className="flex flex-col gap-3 border-t px-3.5 py-3">
         <ReportText text={text} at={item.updatedAt} projectId={item.projectId} threadId={thread?.id ?? null} links={thread?.links} context={context} />
         {thread ? <FollowUp thread={thread} outcome={item} /> :
           <p className="text-sm text-muted-foreground">The original thread is gone. You can still copy this result.</p>}
         <div className="flex flex-wrap items-center gap-2">
-          {!thread && <Button size="sm" onClick={() => void copyText(text).then(() => toast.success("Result copied."), showError)}>Copy result</Button>}
+          {copy && <Button size="sm" onClick={() => void copyText(text).then(() => toast.success("Result copied."), showError)}>Copy result</Button>}
           <Button size="sm" variant="outline" onClick={() => void putAway(item.id, "Result put away.")}>Put away</Button>
           {thread && <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => context.onOpen(thread.id)}>Open thread</Button>}
         </div>

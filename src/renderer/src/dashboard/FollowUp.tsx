@@ -11,6 +11,11 @@ import type { NextStep } from "./model";
 import type { Outcome } from "./notes";
 import { JustOpened } from "./parts";
 
+export function cannotReply(thread: Thread): string | undefined {
+  if (thread.assistantDisabled) return "Turn on the assistant in Settings to reply.";
+  if (thread.workspace === "worktree" && !thread.worktreePath) return "No worktree to run in. Start a new thread in this project.";
+}
+
 /** Send to the same conversation as the composer. Never silently carry a draft over to changed work. */
 export function FollowUp({ thread, outcome, step }: { thread: Thread; outcome?: Outcome; step?: NextStep }) {
   const version = followUpVersion(thread);
@@ -39,16 +44,15 @@ export function FollowUp({ thread, outcome, step }: { thread: Thread; outcome?: 
       setBusy(false);
     }
   };
-  if (thread.assistantDisabled || (thread.workspace === "worktree" && !thread.worktreePath)) {
-    return <p className="text-sm">{thread.assistantDisabled ? "Turn on the assistant in Settings to reply." : "No worktree to run in. Start a new thread in this project."}</p>;
-  }
+  const unavailable = cannotReply(thread);
+  if (unavailable) return <p className="text-sm">{unavailable}</p>;
   const choices = outcome?.body.choices;
   return (
     <JustOpened key={target}>
       <div className="flex flex-col gap-2">
         <p className="text-xs text-muted-foreground">
           {thread.settledAt || thread.snoozedUntil ? "Reopens this thread. " : ""}
-          {outcome ? "Sends to this thread and puts the result away." : "Sends to this thread."} May start a paid turn.
+          {outcome ? "Sends to this thread and puts the result away." : "Sends to this thread."} May start paid work.
         </p>
         {choices && <div className="flex flex-wrap gap-2">
           {choices.map((choice, i) => <Button key={choice} size="sm" variant={i ? "outline" : "default"}

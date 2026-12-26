@@ -78,8 +78,9 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
     if (visit) page.current?.querySelector("h1")?.focus({ preventScroll: true });
   }, [visit]);
 
-  const counts = { waiting: model.waiting.length + (cards?.waiting.length ?? 0), decided: cards?.decided.length ?? 0, ready: model.ready.length + shared.length };
-  const nothing = !counts.waiting && !counts.decided && !counts.ready;
+  const followUps = model.progress.filter(p => p.followUp && p.followUp !== true).length;
+  const counts = { followUps, waiting: model.waiting.length + (cards?.waiting.length ?? 0), decided: cards?.decided.length ?? 0, ready: model.ready.length + shared.length };
+  const nothing = !counts.waiting && !counts.decided && !counts.ready && !followUps;
   const folds = cards ? foldedCards(cards, live?.since ?? null) : [];
   const unknown = failed !== null || saved.failed !== null;
   return (
@@ -131,8 +132,9 @@ export function liveKey(threads: readonly Thread[]): string {
 }
 
 /** The line under the title: "4 waiting for you · 2 decided for now · 5 ready to look at". */
-export function summary({ waiting, decided, ready }: Record<"waiting" | "decided" | "ready", number>, linked: number | null): string {
+export function summary({ waiting, decided, ready, followUps }: { waiting: number; decided: number; ready: number; followUps?: number }, linked: number | null): string {
   const parts = [waiting ? `${waiting} waiting for you` : "", decided ? `${decided} decided for now` : "", ready ? `${ready} ready to look at` : ""];
+  if (followUps) parts.push(`In progress · ${count(followUps, "follow-up")}`);
   if (linked) parts.push(`${linked} on linked computers, in the sidebar`);
   return parts.filter(Boolean).join(" · ") || (linked === null ? "All caught up." : "All caught up on this computer.");
 }
