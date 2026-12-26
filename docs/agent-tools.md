@@ -250,7 +250,7 @@ Whether an agent stops, asks here or decides cheap things itself is [your choice
 
 `ask_user` and `close_item` don't ask for permission first, because they only save text in Nimis and send messages between your threads. They still ask from a subagent, in Plan mode, and when a rule of yours or a safety check says so. In Plan mode, `ask_user` can only update a question that's already on the dashboard, such as to reply when you ask something back. The agent asks you anything new directly.
 
-The dashboard covers threads on this computer. Agents can't ask through it for threads on [linked computers](linked-devices.md), which have dashboards of their own. While any thread is hidden from them, or once you've deleted a hidden one, a thread you start with an answer or from a suggestion is hidden too, because its title says what was asked or suggested. It stays hidden until you show it.
+Agents manage dashboard questions on the computer running their thread. For work started from a [linked computer](dashboard.md#linked-computers), you can also answer there when sharing is available. While any thread is hidden from them, or once you've deleted a hidden one, a thread you start with an answer or from a suggestion is hidden too, because its title says what was asked or suggested. It stays hidden until you show it.
 
 ## The browser
 

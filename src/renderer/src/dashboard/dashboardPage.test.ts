@@ -10,6 +10,9 @@ import { DashboardPage, holdingFirst, liveKey, summary } from "./DashboardPage";
 import { Items, JustOpened } from "./parts";
 import { SavedQuestion } from "./Questions";
 import { Report } from "./Report";
+import { DraftStore } from "../drafts";
+import { linkedQuestions } from "./LinkedQuestions";
+import type { DesktopState } from "@shared/desktop";
 import { DashboardButton } from "./DashboardButton";
 import { dashboard, needsYou, type ReadyItem, type ReviewPr, type WaitingItem } from "./model";
 import type { Outcome } from "./notes";
@@ -560,4 +563,29 @@ it("counts stuck work beside what linked computers wait for", () => {
   const html = page(threads, true, store([marked("acme/web#2")]), undefined, 3);
   expect(html).toContain(">1 stuck · 3 on linked computers, in the sidebar<");
   expect(page(threads, true, store([marked("acme/web#2")]))).toContain(">1 stuck<");
+});
+
+it("labels linked questions, counts them once and hides stale actions while disconnected", () => {
+  const peer: DesktopState = {
+    id: "this", name: "Studio", device: "abcdef123", trustId: "trust", online: true,
+    features: [], jobs: [], projects: [], lan: { enabled: true, discovery: false, addresses: [], discovered: [] },
+    questions: [saved("booking"), choice("email", "soon")].map(item => ({ ...item, receipt: "r" })),
+  };
+  const render = (online: boolean, failed = false) => {
+    const questions = linkedQuestions([{ ...peer, online }], failed, vi.fn(), () => new DraftStore(() => undefined));
+    return { ...questions, text: html(createElement("main", null, questions.cards)) };
+  };
+  const page = render(true);
+  expect(page).toMatchObject({ waiting: 1, decided: 1, needs: 2 });
+  expect(page.text).toContain("Questions from Studio");
+  expect(page.text.match(/>Keep booking\?<\/span>/g)).toHaveLength(1);
+  expect(page.text.match(/<textarea/g)).toHaveLength(1);
+  expect(page.text).toContain('aria-label="Reply to: Keep booking?"');
+  expect(page.text).not.toContain("Ask back");
+  peer.questions![0].unanswered = true;
+  expect(render(true).text).toContain("stopped without answering");
+  expect(page.text).not.toContain("More for this question");
+  expect(render(false)).toMatchObject({ needs: 0, unavailable: expect.stringContaining("offline") });
+  expect(render(true, true).text).not.toContain("Keep booking");
+  expect(toCard(saved("booking", { linkedOrigin: true }), { paired: false, client: "me" }).projectName).toContain("This computer");
 });

@@ -39,6 +39,7 @@ import { issuePrompt } from "@shared/issues";
 import { ActivitySummary } from "./ActivitySummary";
 import { afterDeletion, reopened, START } from "./startView";
 import { DashboardButton, DashboardRow } from "./dashboard/DashboardButton";
+import { linkedQuestions } from "./dashboard/LinkedQuestions";
 import { DashboardPage } from "./dashboard/DashboardPage";
 import { needsYou } from "./dashboard/model";
 import { cardsNeeded, nothingOpen, useDashboardItems, useSavedFailure } from "./dashboardItems";
@@ -236,18 +237,18 @@ export function App() {
   const directory = peer?.directory;
   // Each peer's in-memory drafts and uncertain sends survive navigation, and that computer restarting.
   const buffers = useRef(new Map<string, { drafts: DraftStore; questions: React.ContextType<typeof QuestionDrafts> }>());
-  const bufferKey = draftsKey(peer);
   useEffect(() => {
     const kept = new Set(peers.map(draftsKey));
     for (const key of buffers.current.keys()) if (!key || !kept.has(key)) buffers.current.delete(key);
   }, [peers]);
-  const { drafts: pairedDrafts, questions: pairedQuestions } = useMemo(() => {
+  const bufferFor = (bufferKey: string) => {
     const saved = buffers.current.get(bufferKey);
     if (saved) return saved;
     const next = { drafts: new DraftStore(() => undefined), questions: new Map() };
     buffers.current.set(bufferKey, next);
     return next;
-  }, [bufferKey]);
+  };
+  const { drafts: pairedDrafts, questions: pairedQuestions } = bufferFor(draftsKey(peer));
   const peerKey = view.kind === "peer" ? [view.trustId, view.id, view.create].join("/") : "";
   const openedAt = useMemo(() => Date.now(), [peerKey]);
   const route = view.kind === "peer" ? peerRoute(pair, view, openedAt) : undefined;
@@ -301,11 +302,12 @@ export function App() {
   const waiting = useMemo(() => needsYou({ threads, approvals }), [threads, approvals]);
   const saved = useDashboardItems();
   /** The one count of what waits for the user, on the top bar's button and the sidebar's row. */
-  const needs = waiting.length + (saved.cards ? cardsNeeded(saved.cards) : 0);
+  const questions = linkedQuestions(peers, !!pair.error, pair.refresh, p => bufferFor(draftsKey(p)).drafts);
+  const needs = waiting.length + questions.needs + (saved.cards ? cardsNeeded(saved.cards) : 0);
   // With nothing picked, a window wide enough for both shows the dashboard beside the sidebar.
   const atDashboard = view.kind === "dashboard" || (view.kind === "empty" && !narrow);
   /** Nothing to show there yet: how to start is more use. The dashboard is what says that saved items couldn't load. */
-  const welcome = atDashboard && loaded && threads.length === 0 && !saved.failed && nothingOpen(saved);
+  const welcome = atDashboard && loaded && !peers.length && !pair.error && threads.length === 0 && !saved.failed && nothingOpen(saved);
   /** Not while a reload is about to bring back a thread: that isn't a look at the dashboard. */
   const onDashboard = atDashboard && !welcome && !reopen;
   useSavedFailure(saved, onDashboard);
@@ -566,7 +568,7 @@ export function App() {
           </div>
         )}
         {onDashboard && (
-          <DashboardPage projects={allProjects} threads={threads} waiting={waiting} saved={saved} tasks={tasks} settings={settings} loadRemoteImages={loadRemoteImages}
+          <DashboardPage questions={questions} projects={allProjects} threads={threads} waiting={waiting} saved={saved} tasks={tasks} settings={settings} loadRemoteImages={loadRemoteImages}
             loaded={loaded} failure={listsFailure} visit={view.kind === "dashboard" ? view.visit : undefined} linked={peers.length ? linkedCount : null} onOpen={openFromDashboard} />
         )}
         {atDashboard && reopen && listsFailure && <div className="m-auto p-5 text-sm">{listsFailure}</div>}

@@ -84,9 +84,10 @@ function useLeavesFocus<T extends HTMLElement>(itemId: string, sent?: RefObject<
  * it, laid out like a question that stops its thread (see QuestionForm). `who` asked, left out under a line that
  * already says so and asks the question. `onDone` is for answering one that's no longer open, once that's sent or cancelled.
  */
-export function QuestionCard({ item, actions, who, onDone }: {
+export function QuestionCard({ item, actions, who, onDone, store = drafts }: {
   item: CardItem;
-  actions: CardActions;
+  actions: Pick<CardActions, "answer">;
+  store?: typeof drafts;
   who?: string;
   onDone?: () => void;
 }) {
@@ -96,7 +97,7 @@ export function QuestionCard({ item, actions, who, onDone }: {
   const form = useLeavesFocus<HTMLFormElement>(item.id, submitted);
   const heading = useRef<HTMLHeadingElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
-  const [raw] = useDraft(itemDraftKey(item.id));
+  const [raw] = useDraft(itemDraftKey(item.id), store);
   // What was sent before. A question back isn't an answer to start from.
   const sent = "answer" in item.state ? item.state.answer : undefined;
   const earlier = sent?.kind === "ask-back" ? undefined : sent;
@@ -120,7 +121,7 @@ export function QuestionCard({ item, actions, who, onDone }: {
     focusLeft = null;
   }, []);
 
-  const change = (next: Partial<typeof draft>) => saveCardDraft(item, { ...draft, ...next }, earlier);
+  const change = (next: Partial<typeof draft>) => saveCardDraft(item, { ...draft, ...next }, earlier, store);
   /** Writing goes on through a change of wording. Only this, or picking one of the new choices, takes it as read. */
   const accept = (next: Partial<typeof draft> = {}) => {
     versionsRead.set(item.id, item.revision);
@@ -142,7 +143,7 @@ export function QuestionCard({ item, actions, who, onDone }: {
     if (done) finish();
   };
   const finish = () => {
-    drafts.set(itemDraftKey(item.id), "");
+    store.set(itemDraftKey(item.id), "");
     versionsRead.delete(item.id);
     onDone?.();
   };
@@ -170,7 +171,7 @@ export function QuestionCard({ item, actions, who, onDone }: {
       </div>
       {item.reply && (
         <dl className="flex flex-col gap-0.5 rounded-md border px-3 py-2 text-[13px]">
-          <dt className="text-muted-foreground">You said: {item.reply.asked}</dt>
+          <dt className="text-muted-foreground">{item.reply.asked ? "You said: " + item.reply.asked : "Reply from the agent"}</dt>
           <dd className="whitespace-pre-wrap">{item.reply.answer ?? "The agent stopped without answering that. You can still answer."}</dd>
         </dl>
       )}

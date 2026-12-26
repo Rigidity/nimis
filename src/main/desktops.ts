@@ -3,6 +3,7 @@ import { isOrdinary } from "@shared/privacy";
 import { STALE_DECISION } from "@shared/workDecision";
 import { createHash, randomBytes, randomUUID, createHmac, timingSafeEqual } from "node:crypto";
 import { desktopName, PAIRED_TEXT_MAX, PAIRED_TURN_NEWS, type DesktopDirectory, type ThreadAccess } from "@shared/desktop";
+import { changedQuestion, linkedAnswer, linkedQuestions } from "./linkedQuestions";
 import { PairedThreads } from "./pairedThreads";
 import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection";
 import { wakeTimes } from "./agentTime";
@@ -100,6 +101,8 @@ type Peer = Pair & {
   projects: DesktopState["projects"];
   host?: PairedThreads;
   peerSharing?: ThreadAccess;
+  /** From the caller's hello, including when only the caller can reach us. */
+  acceptsQuestions?: boolean;
   directory?: DesktopDirectory;
   /** Renewed whenever the directory is replaced, so a window that has this one isn't sent it again. */
   directoryKey?: string;
@@ -506,6 +509,22 @@ export class Desktops {
   private byTrust(id?: string) {
     return [...this.peers.values()].find(p => this.trustId(p) === id);
   }
+  questionTrust(device: string) {
+    const peer = this.peers.get(device);
+    return peer && this.trustId(peer);
+  }
+
+  supportsQuestions(trust: string) {
+    const peer = this.byTrust(trust);
+    return !!(peer?.host?.control && peer.acceptsQuestions);
+  }
+
+  canShareQuestions(trust: string) {
+    // Like DesktopView, suppress all dashboard prose if it could name private work,
+    // even after deletion. Checking for hidden IDs alone would miss names.
+    return this.supportsQuestions(trust) && !this.store.hasHiddenThreads();
+  }
+
   private freshIdentity(resetListener = false) {
     requireThat(!this.peers.size);
     delete this.data.group;
@@ -555,6 +574,15 @@ export class Desktops {
 
   followInputs() {
     return new Map([...this.peers.values()].flatMap(p => p.inputs ? [[p.device, p.inputs] as const] : []));
+  }
+
+  // A reconnect marks the peer online before sync and the first fresh directory.
+  // Keep known thread titles, but never revive stale questions during that gap.
+  private forgetQuestions(p: Peer) {
+    if (!p.directory?.questions) return;
+    p.directory = { ...p.directory, questions: undefined };
+    p.directoryStamp = undefined;
+    p.directoryKey = randomUUID();
   }
 
   // Starting a thread there and the ordinary pairing poll can overlap. Share their
@@ -691,6 +719,7 @@ export class Desktops {
     const peers = [...this.peers.values()].map((p): DesktopState => {
       const online = !!this.enabled() && p.online;
       return {
+        ...(!owner && online && p.directory?.control && { questions: p.directory.questions }),
         ...(!owner && { sharing: p.sharing ?? "legacy", peerSharing: p.peerSharing,
           directory: online && !have?.includes(p.directoryKey!) ? p.directory : undefined, directoryKey: online ? p.directoryKey : undefined, path: p.path, trustId: this.trustId(p),
           ...(!online && this.data.knownThreads?.[p.device] && { known: this.data.knownThreads[p.device] }) }),
@@ -988,6 +1017,25 @@ export class Desktops {
         this.cancel(job);
         return {};
       }
+      case "answerLinked": {
+        const p = this.check(this.byTrust(a.trustId));
+        const answer = linkedAnswer.parse(a.answer);
+        requireThat(p.device === a.device && p.online && p.directory?.control &&
+          p.directory.questions?.some(q => q.receipt === answer.receipt), changedQuestion);
+        // Never retry a write after losing its response. The next directory settles what happened.
+        try {
+          const { answerDelivery } = await this.send(p, "human", { op: "answerLinked", device: p.device, answer });
+          return { answerDelivery };
+        } catch (error) {
+          if (error instanceof PeerRefusal) throw error;
+          throw new Error("Couldn’t confirm the answer. Check the owning computer before sending again.");
+        } finally {
+          await p.refreshing?.catch(() => {});
+          if (this.peers.get(p.device) === p && p.directory?.control) {
+            await this.refreshDirectory(p).catch(() => this.forgetQuestions(p));
+          }
+        }
+      }
       case "endRolling":
         requireThat(a.id && a.id === this.data.rolling?.id, "Rolling update changed.");
         this.data.rolling = undefined;
@@ -1102,6 +1150,7 @@ export class Desktops {
       return {};
     }
     if (channel === "hello") {
+      p.acceptsQuestions = body.questions === true;
       this.callerBoot(p.device, body.boot);
       return { id: this.data.id, features: capabilities, sharing: p.sharing ?? "legacy" };
     }
@@ -1147,6 +1196,7 @@ export class Desktops {
         this.save();
       }
       this.learnAddress(p, body.address);
+      p.acceptsQuestions = body.questions === true;
       this.callerBoot(p.device, body.boot);
       return reply({ id: this.data.id, features: capabilities, sharing: "control", group: this.data.group,
         address: this.advertisedAddress(), boot: this.boot });
@@ -1223,11 +1273,27 @@ export class Desktops {
           requireThat(p.host.control, "View only on the owning computer.");
           return this.prNewsFor(p.device, prNewsRequest.parse(body));
         }
+        if (body.op === "answerLinked") {
+          const host = p.host;
+          requireThat(host && this.canShareQuestions(this.trustId(p)) && body.device === this.data.id, "Control or privacy settings changed. Check the owning computer.");
+          const { receipt, response } = linkedAnswer.parse(body.answer);
+          const visible = this.backend.desktopView.threads(this.backend.pollThreads());
+          const match = linkedQuestions(this.store, visible, this.trustId(p), host.grant)
+            .find(({ row }) => row.receipt === receipt);
+          requireThat(match, changedQuestion);
+          const target = { id: match.id, revision: match.row.revision };
+          const result = this.backend.dashboard.answer({ ...target, ...response }, desktopName(p));
+          requireThat(result.status === "done", changedQuestion);
+          return { answerDelivery: result.item.answer?.delivery };
+        }
         if (body.op === "directory" || body.op === "thread") {
           const host = p.host;
           requireThat(host && body.device === this.data.id, "Thread sharing is disabled on the owning computer.");
           if (body.op === "directory") {
             const directory = this.directory(host);
+            if (this.canShareQuestions(this.trustId(p))) {
+              directory.questions = linkedQuestions(this.store, directory.threads, this.trustId(p), host.grant).map(q => q.row);
+            }
             const changes: Record<string, string> = {};
             for (const t of directory.threads) {
               const revision = this.inputChanges.get(t.id);
@@ -1241,7 +1307,7 @@ export class Desktops {
             requireThat(host === p.host && body.grant === host.grant, "Thread access changed. Reopen this thread.");
           };
           check();
-          const result = await host.handle(body.request, check);
+          const result = await host.handle(body.request, check, this.trustId(p));
           check();
           return forOlder(result, p.features);
         }
@@ -1698,6 +1764,7 @@ export class Desktops {
             requireThat(permissionWithin(mode, userDefault()), "Permissions changed.");
           },
           r.thread,
+          { questionTrust: this.trustId(p) },
         );
         const first = this.store.listMessageEvents(r.thread, 1)[0]?.event;
         requireThat(first?.kind === "user" && first.uuid, "Missing assignment message.");
@@ -2695,7 +2762,7 @@ export class Desktops {
       this.check(p);
       const pair = this.data.pair;
       const upgrade = pair && await this.upgradeOffer(pair);
-      const hello = await this.send(p, "hello", { group: this.data.group, upgrade, address: this.advertisedAddress(), boot: this.boot });
+      const hello = await this.send(p, "hello", { questions: true, group: this.data.group, upgrade, address: this.advertisedAddress(), boot: this.boot });
       if (pair && upgrade && hello.upgrade) {
         this.upgrade(pair, upgrade, hello.upgrade);
         return this.pollPeer(this.peers.get(p.device)!);
@@ -2889,6 +2956,7 @@ export class Desktops {
       }
     } catch (e) {
       p.online = false;
+      this.forgetQuestions(p);
       if (this.data.discovery) this.refreshBrowse();
       p.error = message(e);
     } finally {

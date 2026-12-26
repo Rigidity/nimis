@@ -66,7 +66,10 @@ function replyTo({ state, answer, revision, body }: QuestionItem): CardItem["rep
   return body.reply ? { asked: answer.note, answer: body.reply } : null;
 }
 
-export const toCard = (item: QuestionItem, me: Viewer): CardItem => ({ ...item, state: cardState(item, me), reply: replyTo(item) });
+export const toCard = (item: QuestionItem, me: Viewer): CardItem => ({
+  ...item, state: cardState(item, me), reply: replyTo(item),
+  ...(item.linkedOrigin && { projectName: (me.paired ? "Paired computer" : "This computer") + " · " + item.projectName }),
+});
 
 /** Agents often leave the full stop off. */
 const sentence = (text: string) => (/[.!?…]$/.test(text) ? text : `${text}.`);

@@ -1,6 +1,7 @@
 // The dashboard's backend half (see src/shared/dashboard.ts): what the user does there, and getting
 // their answers to the threads that asked. dashboardAgents.ts has the agents' half.
 
+import { questionSource } from "./linkedQuestions";
 import { randomUUID } from "node:crypto";
 import {
   DASHBOARD_LIMITS, isQuestion, QUESTION_MODES,
@@ -32,8 +33,8 @@ export interface DashboardHost {
   now(): number;
   update(id: string, patch: Partial<Thread>): void;
   emit(event: BackendEvent): void;
-  /** Whether a thread on a linked computer leads this one. */
-  ledElsewhere(id: string): boolean;
+  /** Whether the initiating computer can only receive questions in chat. */
+  needsNative(id: string): boolean;
   /** Why the thread can't be sent anything, now or once it's free, or null. */
   unreachable(id: string): string | null;
   /** The message with answers that waits in the thread's queue, untouched, if there is one. */
@@ -105,6 +106,7 @@ export class Dashboard {
 
   /** An answer in a queue that's paused waits for the user to resume it. */
   private shown = (item: DashboardItem): DashboardItem => {
+    if (isQuestion(item) && item.threadId && this.store.getValue(questionSource(item.threadId))) item.linkedOrigin = true;
     const { answer } = item;
     return answer?.delivery === "queued" && answer.messageId && this.host.queued(answer.messageId)?.paused
       ? { ...item, answer: { ...answer, delivery: "saved" } } : item;
@@ -137,7 +139,7 @@ export class Dashboard {
   reopen(id: string): DashboardItem {
     const item = this.store.dashboard.get(id);
     if (!item) throw new Error("That item is no longer on the dashboard.");
-    if (item.state !== "closed") return item;
+    if (item.state !== "closed") return this.shown(item);
     if (!["chat", "settled", "dismissed", "unreviewed"].includes(item.closed!.reason)) throw new Error("Change its answer instead.");
     const chat = item.closed!.reason === "chat";
     // What another thread took for an answer mustn't reach the one that asked.
@@ -150,12 +152,12 @@ export class Dashboard {
     // Its thread went ahead on an answer the user says they didn't give.
     if (chat && item.answer?.delivery === "sent" && isQuestion(open) && open.threadId) this.host.note(open.threadId, notAnsweredNote(open), true);
     this.changed();
-    return open;
+    return this.shown(open);
   }
 
   /** Throws if the thread can't ask that way. */
   checkMode(threadId: string, mode: QuestionMode | null): void {
-    if (mode !== "ask" && this.host.ledElsewhere(threadId)) throw new Error("A thread on a linked computer leads this one, so it always stops and asks. Its questions only get there that way.");
+    if (mode !== "ask" && this.host.needsNative(threadId)) throw new Error("A linked computer leads this thread and can only receive questions in chat. Check versions, control access and privacy settings.");
   }
 
   setMode(threadId: string, mode: QuestionMode | null): void {

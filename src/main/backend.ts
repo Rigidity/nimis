@@ -11,6 +11,7 @@ import { removeIncognitoLeftovers } from "./incognitoLeftovers";
 import { foldLegacyPrivateThreads } from "./privateFold";
 import { NO_PROJECT, generalTasks, importedMessage } from "@shared/types";
 import { newThreadDefaults, type NewThreadDefaults } from "@shared/projectDefaults";
+import { questionSource } from "./linkedQuestions";
 import { DASHBOARD_LIMITS, DEFAULT_QUESTION_MODES, QUESTION_MODES, type QuestionMode, chosenQuestionMode, type DashboardReply } from "@shared/dashboard";
 import { questionsChanged } from "@shared/questionGuidance";
 import { recapLine } from "./recapLine";
@@ -1560,7 +1561,8 @@ export class Backend {
           const pairedLead = owner?.startsWith("paired:") ? owner.split(":")[2] : undefined;
           const refreshSchedule = creator?.startsWith("paired:") && recheck
             ? () => this.scheduler.refreshCreator(creator, recheck, action) : undefined;
-          return this.createThread(input, pairedLead ? undefined : owner, [], recheck, undefined, { pairedLead, refreshSchedule, scheduled, creator });
+          const questionTrust = [creator, owner].find(id => id?.startsWith("paired:"))?.split(":")[1];
+          return this.createThread(input, pairedLead ? undefined : owner, [], recheck, undefined, { pairedLead, questionTrust, refreshSchedule, scheduled, creator });
         },
         workerRoles: (owner, project) => this.workerRoles(owner, project),
         recovering: id => this.resumes.has(id),
@@ -3635,7 +3637,7 @@ export class Backend {
    */
   async createThread(input: CreateThreadInput & { suggestedTitle?: string; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string,
     // pairedLead: the thread on a paired desktop that asked for this one, which can't be its parent here (see Desktops.createPaired).
-    request?: { recheck?: () => void; overrideUsageStop?: boolean; pairedLead?: string; pairedDevice?: string; scheduled?: ScheduledInput; refreshSchedule?: () => Promise<() => void>; creator?: string;
+    request?: { recheck?: () => void; overrideUsageStop?: boolean; pairedLead?: string; pairedDevice?: string; questionTrust?: string; scheduled?: ScheduledInput; refreshSchedule?: () => Promise<() => void>; creator?: string;
       /** The user's answers from their dashboard that it starts on. */
       dashboard?: DashboardReply[];
       /** The user started it from a suggestion on their dashboard. */
@@ -3703,6 +3705,7 @@ export class Backend {
 
     const now = Date.now();
     const id = reservedId ?? randomUUID();
+    const trust = request?.questionTrust ?? (request?.pairedDevice && this.desktops.questionTrust(request.pairedDevice));
     // Retain the origin even after a parent has been deleted.
     this.desktops.inherit(id, fork?.origin.threadId ?? fromThread);
     let attachments: MessageAttachment[];
@@ -3744,12 +3747,13 @@ export class Backend {
       updatedAt: now,
       parentId: fromThread ?? null,
       // Nobody is usually there when a schedule runs, whoever made it.
-      startedByAgent: !!request?.scheduled,
-      // Only a native question reaches the computer that asked for it. A reserved id is for its work there (see Desktops).
-      ...((request?.pairedLead || reservedId) && { questionMode: "ask" as const }),
+      startedByAgent: !!(request?.scheduled || request?.pairedLead || reservedId),
+      // A legacy assignment without a known link can only ask in chat.
+      ...(!trust && (request?.pairedLead || reservedId) && { questionMode: "ask" as const }),
       // Whoever asked for it or scheduled it from another computer must be able to reach it.
       hideFromComputers: this.startsHidden(request?.pairedLead || request?.creator?.startsWith("paired:") ? false : input.hideFromComputers, [fromThread, fork?.origin.threadId, request?.creator]),
     });
+    if (trust) this.store.setSetting(questionSource(id), trust);
     // It carries on its parent's conversation, notes included, perhaps an older one than the last.
     if (fork && this.store.questionNote(fork.origin.threadId)) this.store.setQuestionNote(id, "unknown");
     // Watched from the start, so no news is missed.
@@ -6225,7 +6229,7 @@ export class Backend {
     }
     if (!runner) {
       currentThread = this.withSession(currentThread, uuid);
-      const questionStep = chosenQuestionMode(currentThread, this.getSettings());
+      const questionStep = this.questionStep(currentThread);
       const thread: SessionThread = {
         ...currentThread, questionStep,
         ...(currentThread.assistant && { assistantInstructions: this.store.assistantInstructions(currentThread.projectId) ?? undefined }),
@@ -6483,7 +6487,7 @@ export class Backend {
    * read it, so one that was stopped or never ran gets it again.
    */
   private newQuestionGuidance(thread: Thread, runner: AgentRunner, message: PendingMessage): string {
-    const step = chosenQuestionMode(thread, this.getSettings());
+    const step = this.questionStep(thread);
     if ((this.lastNoted(thread.id)?.questionStep ?? this.store.questionNote(thread.id) ?? this.promptSteps.get(runner)) === step) return "";
     message.questionStep = step;
     this.store.setQuestionNote(thread.id, "unknown");
@@ -8044,7 +8048,7 @@ export class Backend {
       quietHours: settings.phoneQuietHours, wakeAlarms: settings.wakeAlarms,
       autoSettleMerged: settings.autoSettleMerged, hideThreadsByDefault: settings.hideFromComputers, resolveConflicts: settings.resolveConflicts,
       agentQuestions: settings.questionModes.agents, ownQuestions: settings.questionModes.own, providers: settings.providers,
-      ...(thread && { thread: { threadId: thread.id, autoSettle: autoSettles(thread, settings), hideFromComputers: hiddenFromComputers(thread, settings), questions: chosenQuestionMode(thread, settings),
+      ...(thread && { thread: { threadId: thread.id, autoSettle: autoSettles(thread, settings), hideFromComputers: hiddenFromComputers(thread, settings), questions: this.questionStep(thread),
         ...(link && prConflictState(settings.resolveConflicts, link.ref, thread.links.find(l => l.id === link.id)?.conflictResolution)) } }),
     };
   }
@@ -9460,10 +9464,22 @@ export class Backend {
     this.notes.sawPr(link);
   }
 
+  /** Keep the stored choice intact across a disconnect, restart or downgrade. */
+  questionStep(thread: Thread): QuestionMode {
+    const trust = this.store.getValue<string>(questionSource(thread.id));
+    if (trust && !this.desktops.canShareQuestions(trust)) return "ask";
+    return chosenQuestionMode(thread, this.getSettings());
+  }
+
   private dashboardHost(): DashboardHost {
     return {
       // A fork of such a thread is up to whoever made it.
-      ledElsewhere: (id) => !!this.store.getValue("pairedLead:" + id) || (!this.store.getThread(id)?.forkedFrom && this.desktops.inbound(id)),
+      needsNative: (id) => {
+        const trust = this.store.getValue<string>(questionSource(id));
+        // Temporary privacy fallback changes delivery, never the saved preference.
+        if (trust) return !this.desktops.supportsQuestions(trust);
+        return !!this.store.getValue("pairedLead:" + id) || (!this.store.getThread(id)?.forkedFrom && this.desktops.inbound(id));
+      },
       thread: (id) => this.mustThread(id),
       now: () => this.now(),
       update: (id, patch) => this.update(id, patch),

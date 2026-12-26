@@ -4,8 +4,8 @@ import { CircleHelp, MessageCircleQuestion, PencilLine, Undo2 } from "lucide-rea
 import { useState } from "react";
 import { beingChanged, type CardItem, changedSinceRead, isBeingChanged, shownAnswer, unfinished } from "../cardAnswer";
 import type { DashboardCards } from "../dashboardItems";
-import { itemDraftKey, useDraft } from "../drafts";
-import { type CardActions, ItemCard, outcome, useOpenCard } from "../QuestionCard";
+import { type DraftStore, itemDraftKey, useDraft } from "../drafts";
+import { type CardActions, ItemCard, QuestionCard, outcome, useOpenCard } from "../QuestionCard";
 import { timeAgoPhrase } from "../time";
 import { useKept } from "./keep";
 import { Card, dotted, Fold, JustOpened, Problem, Row, Section } from "./parts";
@@ -28,11 +28,13 @@ function line(item: CardItem, open: boolean) {
 }
 
 /** A saved question in a list where one is open at a time. */
-export function SavedQuestion({ item, actions, open, onToggle }: { item: CardItem; actions: CardActions; open: boolean; onToggle: () => void }) {
+export function SavedQuestion({ item, actions, open, onToggle, store }: {
+  item: CardItem; open: boolean; onToggle: () => void;
+} & ({ store?: undefined; actions: CardActions } | { store: DraftStore; actions: Pick<CardActions, "answer" | "openThread"> })) {
   const { state, body, threadId } = item;
   const { openThread } = actions;
   const [answer, setAnswer] = useDraft(item.id, beingChanged);
-  const [raw] = useDraft(itemDraftKey(item.id));
+  const [raw] = useDraft(itemDraftKey(item.id), store);
   const changing = state.is !== "open" && answer === shownAnswer(state);
   const shown = open || changing;
   const { icon, detail, warning, pending } = line(item, shown);
@@ -53,7 +55,9 @@ export function SavedQuestion({ item, actions, open, onToggle }: { item: CardIte
       }}
       onOpen={threadId && openThread ? () => openThread(threadId) : undefined}
     >
-      {shown && <JustOpened><ItemCard item={item} actions={actions} /></JustOpened>}
+      {shown && <JustOpened>{store
+        ? <QuestionCard item={item} store={store} actions={actions} />
+        : <ItemCard item={item} actions={actions} />}</JustOpened>}
     </Row>
   );
 }

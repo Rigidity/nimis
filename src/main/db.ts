@@ -1983,8 +1983,11 @@ export class Store {
   deleteProject(id: string): void {
     this.assertRemovable(id);
     if (id === NO_PROJECT) throw new Error("Unknown project.");
-    this.db.prepare("DELETE FROM projects WHERE id = ?").run(id);
-    this.hiddenIds = undefined;
+    this.deletingThreads(() => {
+      // Removing a project cascades to its threads without calling deleteThread.
+      this.db.prepare("DELETE FROM settings WHERE key IN (SELECT 'questionSource:' || id FROM threads WHERE project_id = ?)").run(id);
+      this.db.prepare("DELETE FROM projects WHERE id = ?").run(id);
+    });
   }
 
   // Threads
@@ -2771,10 +2774,16 @@ export class Store {
   deleteThread(id: string): void {
     this.invalidateProposals(id);
     // The memory note, one a former private assistant left, goes with it. Also called inside replaceAssistant's transaction.
+    this.deletingThreads(() => {
+      this.db.prepare("DELETE FROM settings WHERE key IN (?, ?, ?)").run("pairedLead:" + id, "questionSource:" + id, privateMemoryKey(id));
+      this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
+    });
+  }
+
+  private deletingThreads(remove: () => void): void {
     this.db.exec("SAVEPOINT delete_thread");
     try {
-      this.db.prepare("DELETE FROM settings WHERE key IN (?, ?)").run("pairedLead:" + id, privateMemoryKey(id));
-      this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
+      remove();
     } catch (error) {
       this.db.exec("ROLLBACK TO delete_thread");
       throw error;
@@ -3857,7 +3866,7 @@ export class Store {
 
   getSettings(defaults: Settings): Settings {
     const out = { ...defaults } as Record<string, unknown>;
-    for (const r of this.db.prepare("SELECT key, value FROM settings WHERE key NOT GLOB 'privateAssistantMemory:*' AND key NOT GLOB 'pairedLead:*'").all()) {
+    for (const r of this.db.prepare("SELECT key, value FROM settings WHERE key NOT GLOB 'privateAssistantMemory:*' AND key NOT GLOB 'pairedLead:*' AND key NOT GLOB 'questionSource:*'").all()) {
       const row = r as Row;
       if ((row.key as string) in out) out[row.key as string] = JSON.parse(row.value as string);
     }

@@ -178,6 +178,8 @@ export interface DashboardReply {
 export type ChoiceStage = "cheap" | "soon" | "hard";
 
 export interface DashboardItem<B extends DashboardBody = DashboardBody> {
+  /** On the owner's dashboard, for work started from a linked computer. */
+  linkedOrigin?: true;
   id: string;
   body: B;
   state: DashboardState;

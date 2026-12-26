@@ -776,3 +776,46 @@ it("doesn't repeat a linked computer's alert after this one restarts", async () 
   await sync(b, b);
   expect(b.events.filter(e => e.type === "paired-attention")).toHaveLength(1);
 });
+
+it("shares each dashboard question only with the computer that started its thread", async () => {
+  const [owner, a, b] = await Promise.all(["owner", "a", "b"].map(mac));
+  connect(owner, a, b);
+  await link(owner, a);
+  await link(owner, b);
+  await sync(a, b, owner);
+  await owner.backend.updateSettings({ questionModes: { own: "dashboard", agents: "dashboard" } });
+  const local = await owner.backend.createThread({ projectId: owner.project.id, workspace: "local", prompt: "askuser" });
+  const start = async (caller: Mac) => {
+    const { trustId, directory } = peer(caller, owner)!;
+    const { created } = await caller.d.ui({ op: "thread", device: owner.d.state().id, trustId: trustId!, grant: directory!.grant,
+      request: { kind: "create", operation: randomUUID(), id: owner.project.id, text: "askuser", workspace: "local", revision: directory!.defaults.revision } });
+    return created!;
+  };
+  const first = await start(a);
+  const second = await start(b);
+  await waitFor(() => [local.id, first, second].every(id => owner.statusOf(id) === "idle"), "dashboard questions");
+  const items = owner.store.dashboard.open();
+  expect(items).toHaveLength(3);
+  for (const item of items) {
+    if (item.body.kind === "question") owner.store.dashboard.reword(item.id,
+      { ...item.body, question: item.threadId === first ? "First?" : item.threadId === second ? "Second?" : "Local?" }, Date.now(), null);
+  }
+  await sync(a, b);
+  expect(peer(a, owner)!.questions?.map(q => q.body.question)).toEqual(["First?"]);
+  expect(peer(b, owner)!.questions?.map(q => q.body.question)).toEqual(["Second?"]);
+  // Go directly to the owner's handler, bypassing the submitting desktop's own receipt check.
+  const target = b.d["peers"].get(owner.d.state().id)!;
+  await expect(b.d["send"](target, "human", { op: "answerLinked", device: target.device,
+    answer: { receipt: peer(a, owner)!.questions![0].receipt, response: { choice: null, note: "Wrong peer" } } })).rejects.toThrow(/changed/);
+  expect(owner.store.dashboard.open()).toHaveLength(3);
+
+  const before = peer(a, owner)!.questions![0];
+  restart(owner);
+  connect(owner, a, b);
+  await sync(owner, a);
+  const after = peer(a, owner)!.questions![0];
+  expect(after.id).toBe(before.id);
+  expect(after.receipt).not.toBe(before.receipt);
+  await remove(a, owner);
+  expect(peer(a, owner)).toBeUndefined();
+});

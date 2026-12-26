@@ -23,6 +23,7 @@ import { useDashboardLive } from "./useDashboardLive";
 import { Waiting } from "./Waiting";
 
 export interface DashboardProps {
+  questions?: ReturnType<typeof import("./LinkedQuestions").linkedQuestions>;
   /** In the sidebar's order, the assistants' homes and "no project" included. */
   projects: readonly Project[];
   threads: readonly Thread[];
@@ -48,7 +49,7 @@ export interface DashboardProps {
  * The page to come back to: what waits for the user, what's ready to look at and, folded, the rest.
  * Each part is its own component, and shows nothing while it's empty.
  */
-export function DashboardPage({ projects, threads, waiting, saved, tasks, settings, loadRemoteImages, loaded, failure, linked, visit, onOpen }: DashboardProps) {
+export function DashboardPage({ questions, projects, threads, waiting, saved, tasks, settings, loadRemoteImages, loaded, failure, linked, visit, onOpen }: DashboardProps) {
   const { live, failed, retry } = useDashboardLive(useMemo(() => liveKey(threads), [threads]), loaded);
   const [reading, setReading] = useState<string | null>(null);
   const { cards, snapshot } = saved;
@@ -79,7 +80,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
     if (visit) page.current?.querySelector("h1")?.focus({ preventScroll: true });
   }, [visit]);
 
-  const counts = { waiting: model.waiting.length + (cards?.waiting.length ?? 0), decided: cards?.decided.length ?? 0, ready: model.reviews.length + model.ready.filter(i => i.kind === "report").length + shared.length, stuck: model.stuck.length };
+  const counts = { waiting: model.waiting.length + (cards?.waiting.length ?? 0) + (questions?.waiting ?? 0), decided: (cards?.decided.length ?? 0) + (questions?.decided ?? 0), ready: model.reviews.length + model.ready.filter(i => i.kind === "report").length + shared.length, stuck: model.stuck.length };
   const clear = !counts.waiting && !counts.decided && !counts.ready && !counts.stuck;
   const nothing = clear && !model.progress.some((p) => p.unread);
   const answered = cards ? answeredCards(cards, live?.since ?? null) : [];
@@ -90,6 +91,9 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
         <header>
           <h1 tabIndex={-1} className="text-xl font-semibold tracking-tight">Dashboard</h1>
           <p role="status" className="mt-1 text-muted-foreground">{!loaded && failure ? "" : !ready ? "Loading…" : !(clear && (unknown || !nothing)) && summary(counts, linked)}</p>
+          {questions?.unavailable && <p role="status" className="mt-1 text-sm text-muted-foreground wrap-anywhere">
+            Can’t check questions on {questions.unavailable}. Check the dashboard there for earlier questions. New work may ask in chat.
+          </p>}
         </header>
         {!loaded && failure}
         {ready && (
@@ -100,6 +104,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
             <RoleReviewProviders.Provider value={settings?.providers}>
               <Waiting items={model.waiting} tasks={tasks} asked={asked} actions={actions} nameOf={nameOf} onOpen={onOpen} />
             </RoleReviewProviders.Provider>
+            {questions?.cards}
             {cards && <DecidedForNow items={cards.decided} actions={actions} />}
             <Ready reviews={model.reviews} items={model.ready} stuck={model.stuck} outcomes={shared} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
             <Suggestions items={suggested} threads={threads} nameOf={nameOf} onOpen={onOpen} />
