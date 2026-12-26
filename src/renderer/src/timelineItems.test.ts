@@ -52,14 +52,15 @@ it("keeps optional replies actionable after reload without turning prose into qu
   ]);
 });
 
-it.each(["local", "linked"])("keeps a question and its context out of progress in %s chats", view => {
+it.each(["local", "linked", "rejected"])("keeps a question and its context out of progress in %s chats", view => {
   const items = buildItems(stored({ kind: "reply", phase: "commentary", blocks: [
     { type: "text", text: "For the front door." },
+    ...(view === "rejected" ? [{ type: "text" as const, text: "This thread has too many open questions." }] : []),
     { type: "text", text: "Pick a color\n- Blue\n- Green", optionalQuestions: [{ title: "Pick a color", options: ["Blue", "Green"] }],
       ...(view === "local" && { dashboardQuestionId: "q" }) },
   ] }));
   expect(progressStatus(items, -1, new Set())).toBeUndefined();
-  expect(timelineRows(items, 0, -1, "hide", new Set()).map(row => row.kind)).toEqual(["assistant-text", "assistant-text"]);
+  expect(timelineRows(items, 0, -1, "hide", new Set()).map(row => row.kind)).toEqual(Array(view === "rejected" ? 3 : 2).fill("assistant-text"));
 });
 
 it("keeps questions visible with nonbreaking spacing, emphasis or follow-up instructions", () => {

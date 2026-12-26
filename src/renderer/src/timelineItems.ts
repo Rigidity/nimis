@@ -375,14 +375,14 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         const agent = parent ? agentFor(parent, seq, at) : null;
         if (agent && !agent.ended) agent.lastAt = at;
         const scope = agent ? agent.items : items;
+        const hasQuestions = event.blocks.some(b => b.type === "text" && b.optionalQuestions?.length);
         event.blocks.forEach((block, i) => {
           if (block.type === "reasoning" && block.text.trim()) {
             scope.push({ kind: "reasoning", key: `${key}.${i}`, text: block.text });
           } else if (block.type === "text" && (block.text.trim() || block.optionalQuestions?.length)) {
             if (agent?.codex && !event.phase) agent.report = block.text;
             const { dashboardQuestionId } = block;
-            const next = event.blocks[i + 1];
-            const questionContext = !block.optionalQuestions && next?.type === "text" && next.optionalQuestions?.length;
+            const questionContext = hasQuestions && !block.optionalQuestions;
             const optionalQuestions = dashboardQuestionId ? undefined : block.optionalQuestions;
             const text = optionalQuestions && block.text.trim() === questionList(optionalQuestions) ? "" : block.text;
             scope.push({ kind: "assistant-text", key: `${key}.${i}`, text, ...(event.phase && { phase: event.phase }),
