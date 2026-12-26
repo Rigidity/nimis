@@ -15,6 +15,8 @@ Report both SHAs and concrete findings by severity with file, line, trigger, imp
 - **Correctness** — Check permissions for both roles and providers, repository safety, migrations, host parity, session state, cost and restart. For user-facing work walk the task through defaults, errors, recovery and completion. Check clarity, accessibility, privacy, generated content and whether status matches reality.
 - **Tests** — Map behaviors and failures to regression checks. Verify sandbox evidence for user-facing outcomes. Distinguish observed states from code inferences and report missing coverage.
 - **Simplification** — Challenge inherited assumptions. Identify deletions and reuse that preserve scope, permissions, checks and reviews.
+- **Security** — When required, look for ways around consent, permission modes, project access and private targets from either role, provider or a paired device. Check what private data and secrets are stored, logged, sent or shown, and to whom. Exposing them without permission is a blocker.
+- **Usability** — When required, follow each affected flow in the evidence as a first-time user on desktop and phone. Check that people can find it, know what will happen, see what did and recover from mistakes. A flow that strands or misleads them is at least major.
 
 ## Existing choices
 

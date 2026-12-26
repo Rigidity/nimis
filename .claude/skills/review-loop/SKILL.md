@@ -13,6 +13,8 @@ For new work use a lowercase rigidity/ branch from freshly fetched origin/main a
 
 Use three parallel reviewers for correctness, tests and simplification. For small diffs (roughly under 100 changed lines), one reviewer covers all three. Include user experience in correctness and verify the evidence in tests.
 
+Before round one decide which special focuses the work needs, record them with the scope and launch them alongside the usual reviewers. Changes to permissions or privacy need security. Features people interact with need usability. Repeat them every round like any required focus. If a need only becomes clear later, add the focus then. On small diffs the one reviewer covers them too.
+
 Before each launch check scope, both SHAs and focus. Wait for matching work and reuse valid results. Give fresh reviewers only the [brief](references/reviewer-brief.md), scope, constraints, evidence, focus and pinned revisions. Review the full `git diff <base-sha>...<head-sha>` every round.
 
 Use Codex `spawn_agent` (set `fork_turns: "none"` where available) or Claude Code Agent (general-purpose, `run_in_background: false`). Never substitute Nimis `create_thread`. Collect results and release finished reviewers when supported. Reuse slots, never reviewer context across rounds. Work in parallel batches on the same revisions unless stricter instructions require simultaneous review. Finish the round before edits.
