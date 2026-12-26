@@ -1099,12 +1099,13 @@ export const MIGRATIONS = [
   `DELETE FROM settings WHERE key IN ('attentionMode', 'sleepingSince', 'sleepAlerts', 'sleepLeftWaiting');
    UPDATE settings SET value = replace(replace(value, '"held"', '"quiet"'), '"released"', '"immediate"') WHERE key = 'desktopAttention';`,
   // Beads tasks are gone from Nimis. Whoever had them on is told (see removed.ts). Nothing reads projects.beads
-  // or threads.bead_id any more; they're kept so that no one's links are destroyed.
+  // or threads.bead_id any more; they're kept so that no one's links are destroyed. Electron's SQLite
+  // takes a subquery's list for text without json().
   `INSERT INTO settings (key, value)
      SELECT 'removed:beads', json_object('feature', 'beads',
-       'projects', (SELECT json_group_array(name) FROM (SELECT name FROM projects WHERE beads <> 'off' ORDER BY position)),
-       'links', (SELECT json_group_array(json_object('thread', title, 'task', bead_id))
-         FROM (SELECT title, bead_id FROM threads WHERE bead_id IS NOT NULL AND privacy = 'ordinary' ORDER BY updated_at DESC)))
+       'projects', json((SELECT json_group_array(name) FROM (SELECT name FROM projects WHERE beads <> 'off' ORDER BY position))),
+       'links', json((SELECT json_group_array(json_object('thread', title, 'task', bead_id))
+         FROM (SELECT title, bead_id FROM threads WHERE bead_id IS NOT NULL AND privacy = 'ordinary' ORDER BY updated_at DESC))))
      WHERE EXISTS (SELECT 1 FROM projects WHERE beads <> 'off') OR EXISTS (SELECT 1 FROM threads WHERE bead_id IS NOT NULL AND privacy = 'ordinary');`,
 ];
 
