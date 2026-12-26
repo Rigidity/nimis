@@ -217,3 +217,29 @@ it("does not spend a worker turn when a busy lead has the passing report queued"
   expect(t.reminders()).toEqual([]);
   expect(t.store.getValue("readyReminder:" + t.ref + ":first")).toBeFalsy();
 });
+
+it("doesn't steer a budgeted worker on unrelated work after cancellation", async () => {
+  const t = await fixture();
+  t.pass();
+  await t.refresh();
+  t.store.setSetting("readyBudget:" + t.worker + ":" + t.ref, true);
+  const runner = t.runners.at(-1)!;
+  const sent = vi.spyOn(runner, "send").mockImplementation(() => {});
+  t.backend.sendMessage(t.worker, "other work");
+  runner["hooks"].onEvent({ type: "turn-start" });
+  await t.refresh();
+  expect(sent).toHaveBeenCalledTimes(1);
+  expect(t.reminders()).toHaveLength(0);
+});
+
+it("a settled worker no longer blocks a coordinator that took on the PR", async () => {
+  const t = await fixture();
+  const former = await t.start("earlier work", "local");
+  await t.backend.addLink(former, t.ref, "implementing");
+  t.backend.watchThread(t.worker, former, ["pr"]);
+  await t.backend.settleThread(former);
+  t.pass();
+  await t.refresh();
+  await t.refresh();
+  expect(t.reminders()).toHaveLength(1);
+});

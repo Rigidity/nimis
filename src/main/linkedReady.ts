@@ -10,7 +10,7 @@ import type { Store } from "./db";
 
 // A decision stays with its worker even while blocked, marked not ready or
 // dismissed. This also keeps an old duplicate on another desktop out of view.
-export function readyOwners(store: Store, visible: Thread[]) {
+function readyOwners(store: Store, visible: Thread[]) {
   const active = visible.filter(t => t.settledAt === null && isOrdinary(t));
   const marks = new Map<string, DashboardItem>();
   for (const item of store.dashboard.open()) {
@@ -34,7 +34,7 @@ export function readyOwners(store: Store, visible: Thread[]) {
 
 export function linkedReady(store: Store, visible: Thread[], grant: string, control: boolean) {
   const { owners, marks, latest } = readyOwners(store, visible);
-  const candidates = new Map<string, { row: LinkedReady; id: string; snoozed: boolean }>();
+  const items: { row: LinkedReady; id: string }[] = [];
   for (const [key, id] of owners) {
     const thread = visible.find(t => t.id === id)!;
     const item = marks.get(key);
@@ -46,22 +46,29 @@ export function linkedReady(store: Store, visible: Thread[], grant: string, cont
     const row: LinkedReady = {
       ref: link.ref, title: link.title ?? link.ref, threadId: thread.id,
       below: link.pr.below, into: link.pr.into,
-      note: store.hasHiddenThreads() ? undefined : item.body,
-      dismiss: control ? createHash("sha256").update(JSON.stringify([grant, item.id, item.revision, link.pr.head])).digest("hex") : undefined,
+      snoozed: thread.snoozedUntil !== null || undefined,
+      note: store.hasHiddenThreads() || thread.snoozedUntil !== null ? undefined : item.body,
+      dismiss: control && thread.snoozedUntil === null ? createHash("sha256").update(JSON.stringify([grant, item.id, item.revision, link.pr.head])).digest("hex") : undefined,
     };
-    candidates.set(key, { row, id: item.id, snoozed: thread.snoozedUntil !== null });
+    items.push({ row, id: item.id });
   }
-  // The PR below must itself be ready, even if snoozed. Visit it first.
-  const result: typeof candidates = new Map();
+  return { owners: [...owners], items, marks, latest };
+}
+
+/** Resolve stack dependencies only after choosing the home for each PR.
+ * A snoozed prerequisite counts. Missing prerequisites and cycles block. */
+export function readyStack(rows: LinkedReady[]) {
+  const candidates = new Map(rows.map(row => [prIdentity(row.ref)!, row]));
+  const ready = new Map<string, LinkedReady>();
   const visited = new Set<string>();
   function include(key: string): boolean {
-    if (visited.has(key)) return result.has(key);
+    if (visited.has(key)) return ready.has(key);
     visited.add(key);
-    const match = candidates.get(key);
-    if (!match || (match.row.below && !include(key.replace(/\d+$/, String(match.row.below))))) return false;
-    result.set(key, match);
+    const row = candidates.get(key);
+    if (!row || (row.below && !include(key.replace(/\d+$/, String(row.below))))) return false;
+    ready.set(key, row);
     return true;
   }
   for (const key of candidates.keys()) include(key);
-  return { owners: [...owners], items: [...result.values()].filter(item => !item.snoozed) };
+  return ready;
 }

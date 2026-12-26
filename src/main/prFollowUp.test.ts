@@ -148,7 +148,7 @@ describe("delegated PR follow-up", () => {
     expect(t.backend.prFollowUp(worker)?.continueOnPass).toBe(false);
     await waitFor(() => t.notes(parent).some(n => n.includes("CI rollup passing")), "verbose");
     // Either the verbose CI report or the passing follow-up can get there first.
-    expect(t.store.getValue("readyReminder:" + ref + ":abc")).toBe(true);
+    expect(t.store.getValue("readyReminder:" + ref + ":abc")).toBe(worker);
     expect(t.notes(parent).join("")).not.toContain("app#2 at");
     github.setStatus("acme/app", 1, { head: "next" });
     await refresh();

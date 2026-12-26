@@ -201,6 +201,14 @@ it("picks one home for two independent marks and keeps its decision after dismis
   expect(viewer.state().readyElsewhere).toEqual([ref]);
   expect(viewer.state().readyPrs).toEqual([]);
   expect(home.state().readyPrs).toEqual([]);
+  const transport = viewer.transport;
+  viewer.transport = async () => { throw new Error("offline"); };
+  await viewer.poll();
+  expect(viewer.state().readyPrs).toBeUndefined();
+  expect(viewer.state().readyElsewhere).toEqual([ref]);
+  viewer.transport = transport;
+  await poll();
+  expect(viewer.state().readyElsewhere).toEqual([ref]);
 });
 
 it("elects a single worker before either linked computer has a decision", async () => {
@@ -220,4 +228,65 @@ it("elects a single worker before either linked computer has a decision", async 
   await Promise.all([a.backend.refreshLinks(), b.backend.refreshLinks()]);
   const reminders = [a, b].flatMap((t, i) => t.backend.getEvents(ids[i]).filter(e => e.event.kind === "user" && e.event.text.includes("No readiness decision")));
   expect(reminders).toHaveLength(1);
+});
+
+it("resolves split stacks on both computers and blocks the top after dismissing the base", async () => {
+  const { a, b, x, y, hold } = await setup();
+  hold.a = false;
+  const base = await worker(a);
+  await worker(b, 13, 12);
+  const poll = () => Promise.all([x.poll(), y.poll()]);
+  await poll();
+  expect(x.state().readyPrs?.map(r => r.ref)).toEqual(["acme/app#13"]);
+  expect(y.state().readyPrs?.map(r => r.ref)).toEqual([ref]);
+  expect(x.pairedReady().map(r => r.pr)).toEqual(["acme/app#13"]);
+  const { device, trustId, readyPrs } = x.state();
+  a.backend.dashboard.dismiss(base.item.id);
+  await poll();
+  expect(x.state().readyPrs).toEqual([]);
+  expect(y.state().readyPrs).toEqual([]);
+  await expect(x.ui({ op: "dismissReady", trustId: trustId!, device: device!, dismiss: readyPrs![0].dismiss! })).rejects.toThrow();
+});
+
+it("respects an earlier prompt when the second owner arrives later", async () => {
+  const { a, b, x, y, hold } = await setup();
+  hold.a = false;
+  const [left, right] = await Promise.all([worker(a), worker(b)]);
+  const [first, second, earlier, later] = left.id > right.id ? [a, b, left, right] as const : [b, a, right, left] as const;
+  first.store.dashboard.close(earlier.item.id, "withdrawn", Date.now());
+  second.store.dashboard.close(later.item.id, "withdrawn", Date.now());
+  for (const t of [a, b]) for (const since of t.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
+  await first.backend.refreshLinks();
+  await Promise.all([x.poll(), y.poll()]);
+  await second.backend.refreshLinks();
+  const key = "readyReminder:" + ref + ":first";
+  expect(first.store.getValue(key)).toBe(earlier.id);
+  expect(second.store.getValue(key)).toBeFalsy();
+});
+
+it("elects one coordinator when both CI watches fire before the next directory poll", async () => {
+  const { a, b, x, y, hold } = await setup();
+  hold.a = false;
+  const workers = await Promise.all([a, b].map(async t => {
+    const start = async () => {
+      const { id } = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "work", permissionMode: "auto" });
+      await waitFor(() => t.statusOf(id) === "idle", "worker");
+      return id;
+    };
+    const id = await start();
+    const lead = await start();
+    t.github.put("acme/app", { kind: "github-pr", number: 12, title: "Change", state: "open",
+      status: { head: "first", checks: "pending", failed: [], running: 1, review: null, unresolved: 0, conflicts: false, below: null } });
+    await t.backend.addLink(id, ref, "implementing");
+    await t.backend.refreshLinks();
+    t.backend.watchThread(lead, id, ["pr-ci"]);
+    return id;
+  }));
+  await Promise.all([x.poll(), y.poll()]);
+  await Promise.all([a, b].map(async t => {
+    t.github.setStatus("acme/app", 12, { checks: "passing", running: 0 });
+    await t.backend.refreshLinks();
+  }));
+  const receipts = [a, b].flatMap(t => t.store.getValue<string>("readyReminder:" + ref + ":first") ?? []);
+  expect(receipts).toEqual([workers.sort()[0]]);
 });

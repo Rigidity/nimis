@@ -3929,9 +3929,11 @@ it("forgets an offline Mac's thread titles when it comes back no longer sharing 
   expect(JSON.stringify(a.store.getValue<{ knownThreads?: unknown }>("pairedDesktops.v1")?.knownThreads ?? {})).not.toContain(worker.id);
 });
 
-it.each(["pr-ci", "followPr"])("prompts the paired coordinator once through %s without a paid worker turn", async mode => {
-  const { a, b, x, sessions } = await setup();
-  const { call, inbox } = await pairedLead(a, sessions);
+it.each(["pr-ci", "followPr", "dismissed"])("rechecks the paired coordinator reminder through %s without a paid worker turn", async mode => {
+  const { a, b, x, y, sessions } = await setup();
+  const { call, lead } = await pairedLead(a, sessions);
+  const runner = a.backend["runners"].get(lead.id)!;
+  const send = vi.spyOn(runner, "send");
   const { id } = await b.backend.createThread({ projectId: b.project.id, workspace: "local", permissionMode: "auto", prompt: "work" });
   await waitFor(() => b.statusOf(id) === "idle", "worker");
   const ref = "acme/app#1";
@@ -3940,20 +3942,45 @@ it.each(["pr-ci", "followPr"])("prompts the paired coordinator once through %s w
   await b.backend.addLink(id, ref, "implementing");
   await b.backend.refreshLinks(id);
   await x.poll();
-  const options = mode === "pr-ci" ? { events: ["pr-ci"] }
+  const options = mode !== "followPr" ? { events: ["pr-ci"] }
     : { events: ["finished", "failed", "stopped", "needs-input", "pr"], followPr: ref, userRequested: true };
   const result = await call("watch_thread", { threadId: id, ...options });
   expect(result.error, result.text).toBe(false);
+  const finish = () => feedSdk(a.backend, lead.id, { type: "result", subtype: "success", is_error: false });
+  if (mode !== "dismissed") {
+    finish();
+    await waitFor(() => a.statusOf(lead.id) === "idle", "lead");
+  }
   b.github.setStatus("acme/app", 1, { checks: "passing", running: 0 });
   await b.backend.refreshLinks(id);
   await x.poll();
+  if (mode === "dismissed") {
+    expect(a.queued(lead.id)).toHaveLength(1);
+    const item = await b.backend.notes.markReady(id, { pr: ref, changed: "Change", tested: "Tests" });
+    b.backend.dashboard.dismiss(item.id);
+    await x.poll();
+    finish();
+    await waitFor(() => send.mock.calls.length > 0, "queued report");
+    expect(send.mock.calls[0][0].preferences ?? "").not.toContain("No readiness decision");
+    return;
+  }
+  if (mode === "pr-ci") {
+    expect(send.mock.calls[0][0].preferences).toContain("No readiness decision");
+    // Delivery succeeded. Disconnect before acknowledging it, then change
+    // permission mode before the first successful exchange.
+    const transport = y.transport;
+    y.transport = async () => { throw new Error("offline"); };
+    await y.poll();
+    y.transport = transport;
+    a.store.updateThread(lead.id, { permissionMode: "plan" });
+  }
   for (const since of b.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
   await b.backend.refreshLinks(id);
   await x.poll();
   await x.poll();
   await b.backend.refreshLinks(id);
   await x.poll();
-  expect(inbox().filter(line => line.includes("No readiness decision"))).toHaveLength(1);
-  expect(b.store.getValue("readyReminder:" + ref + ":a")).toBe(true);
+  expect(send.mock.calls.filter(([input]) => input.preferences?.includes("No readiness decision"))).toHaveLength(1);
+  expect(b.store.getValue("readyReminder:" + ref + ":a")).toBe(id);
   expect(b.backend.getEvents(id).filter(e => e.event.kind === "user")).toHaveLength(1);
 });

@@ -56,17 +56,17 @@ export function LinkedPrs({ rows, onThread }: { rows: LinkedPr[]; onThread?: (tr
           {!dismiss ? <span className="text-sm">View only</span> : confirm !== dismiss
             ? <Button variant="ghost" size="sm" onClick={() => setConfirm(dismiss)}>Take off this list</Button>
             : <>
-            <p className="w-full text-sm">Dismiss {row.ref} on {desktopName(peer)}? It will disappear from linked dashboards too.</p>
-            <Button size="sm" variant="outline" disabled={taking} onClick={() => setConfirm("")}>Cancel</Button>
-            <Button size="sm" disabled={taking} onClick={async () => {
-            setTaking(true);
-            try {
-              await window.nimis.desktop({ op: "dismissReady", device: peer.device!, trustId: peer.trustId!, dismiss });
-              toast(`Dismissed ${row.ref} on ${desktopName(peer)}.`);
-              setReading("");
-            } catch (e) { showError(e); }
-            finally { setTaking(false); }
-          }}>Dismiss PR</Button></>}
+              <p className="w-full text-sm">Dismiss {row.ref} on {desktopName(peer)}? It will disappear from linked dashboards too.</p>
+              <Button size="sm" variant="outline" disabled={taking} onClick={() => setConfirm("")}>Cancel</Button>
+              <Button size="sm" disabled={taking} onClick={async () => {
+                setTaking(true);
+                try {
+                  await window.nimis.desktop({ op: "dismissReady", device: peer.device!, trustId: peer.trustId!, dismiss });
+                  toast(`Dismissed ${row.ref} on ${desktopName(peer)}.`);
+                  setReading("");
+                } catch (e) { showError(e); }
+                finally { setTaking(false); }
+              }}>Dismiss PR</Button></>}
         </div>
       </div>
     </Row>;

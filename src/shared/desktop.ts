@@ -20,6 +20,7 @@ export interface DesktopJob {
   error?: string;
 }
 export interface LinkedReady {
+  snoozed?: boolean;
   ref: string;
   title: string;
   threadId: string;
@@ -35,6 +36,7 @@ export interface DesktopState {
   readyPrs?: LinkedReady[];
   /** A worker here owns these decisions, including any blocked or dismissed PRs. */
   readyElsewhere?: string[];
+  readyBases?: string[];
   /** Per-device views. The top-level peer fields support the original two-Mac API. */
   peers?: DesktopState[];
   name?: string;

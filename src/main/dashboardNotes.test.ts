@@ -301,3 +301,15 @@ it("sends the phone a line about what waits once quiet hours end", async () => {
   await waitFor(() => sent.length === 1, "the line");
   expect(sent).toEqual(["1 question waiting, 1 thread waiting for permission"]);
 });
+
+it("doesn't give a temporary watcher lasting close rights by rewording a worker's mark", async () => {
+  const t = await setUp();
+  const watcher = await t.start();
+  t.link(t.worker, "acme/app#12");
+  const { itemId } = await t.call(t.worker, "mark_ready", { ...note, pr: "#12" });
+  t.backend.watchThread(watcher, t.worker, ["finished"]);
+  await t.call(watcher, "mark_ready", { ...note, pr: "#12" });
+  t.backend.unwatchThread(watcher, t.worker);
+  expect(t.items()[0].leadId).toBe(t.lead);
+  await expect(t.call(watcher, "close_item", { itemId, as: "withdrawn", note: "done" })).rejects.toThrow(/coordinating/);
+});

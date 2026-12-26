@@ -1134,6 +1134,14 @@ const origin = recovered?.length
 if (origin) input.origin = NIMIS_NOTE + " " + origin;
 ~~~~
 
+### Paired PR readiness reminder
+
+[`src/main/backend.ts`](src/main/backend.ts)
+
+~~~~ts
+readiness += `${NIMIS_NOTE} No readiness decision is on the dashboard for ${ref} at ${head}. Verify checks and review, then have the linked worker use mark_ready or explain what remains with notReady. Passing alone is insufficient. No other work is authorized.\n\n`;
+~~~~
+
 ### Fork source history
 
 [`src/main/backend.ts`](src/main/backend.ts)
@@ -1710,14 +1718,6 @@ const note = `${NIMIS_NOTE} this is a side chat beside the user's thread, and yo
   "If something should be done, say what the user could send to the thread. Answer only the side question below, directly, without bringing up this note.";
 const before = said ? `Earlier in this side chat:\n\n${said}\n\n` : "";
 return `${note}\n\n${before}Side question: ${question}`;
-~~~~
-
-### Paired PR readiness reminder
-
-[`src/main/watchDelivery.ts`](src/main/watchDelivery.ts)
-
-~~~~ts
-if (askReady) for (const item of items) item.line += " No readiness decision is on the dashboard. Verify checks and review, then have the linked worker use mark_ready or explain what remains with notReady. Passing alone is insufficient. No other work is authorized.";
 ~~~~
 
 ### Spoken summary input and truncation

@@ -700,11 +700,9 @@ export class WatchDelivery {
       ? this.queuedWatches.get(last.id) : undefined;
     const append = last && previous?.reports && previous.hash === watchDigest(last.text);
     const items = incoming.map(item => typeof item === "string" ? legacyReport(item) : item);
-    // Preserve the parsed rollup for queue management and display. The agent
-    // receives the full line, including this request from the worker's host.
-    // @prompt Paired PR readiness reminder
-    if (askReady) for (const item of items) item.line += " No readiness decision is on the dashboard. Verify checks and review, then have the linked worker use mark_ready or explain what remains with notReady. Passing alone is insufficient. No other work is authorized.";
-    // @endprompt
+    // Keep readiness out of stored text. The check runs when the recipient
+    // actually takes the report, including after a wait in the queue.
+    if (askReady) for (const item of items) if (item.update?.rollup?.kind === "ci") item.update.pairedDecision = true;
     const reports = compactReports(append ? [...previous.reports!, ...items] : items);
     const text = frameWatchNote(reports.map(item => item.line));
     const stopped = this.host.usageStopped(watcherId);

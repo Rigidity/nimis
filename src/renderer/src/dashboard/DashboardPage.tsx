@@ -63,9 +63,10 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
   const model = useMemo(() => {
     const asking = new Set(cards?.waiting.flatMap((c) => (c.state.is === "open" && c.threadId) || []));
     const elsewhere = new Map<string, boolean>();
-    if (!peerError) for (const peer of peers) {
-      if (!peer.online || !peer.readyPrs) continue;
+    for (const peer of peers) {
       for (const ref of peer.readyElsewhere ?? []) elsewhere.set(ref, false);
+      if (peerError || !peer.online || !peer.readyPrs) continue;
+      for (const ref of peer.readyBases ?? []) elsewhere.set(ref, true);
       for (const row of peer.readyPrs) elsewhere.set(prIdentity(row.ref)!, true);
     }
     return dashboard({ projects, threads, waiting, tasks, live, asking, notes, reading, elsewhere });

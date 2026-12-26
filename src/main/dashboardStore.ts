@@ -246,6 +246,7 @@ export class DashboardStore {
   /** A replacement worker takes responsibility for the whole note, including its visibility. */
   markReady(before: DashboardItem | undefined, item: NewItem, now: number): DashboardItem {
     if (!before) return this.add(item, now);
+    if (before.threadId === item.threadId) return this.reword(before.id, item.body, now);
     return this.atomic(() => {
       this.db.prepare("UPDATE dashboard_items SET thread_id = ?, lead_id = ?, project_id = ?, thread_title = ?, project_name = ? WHERE id = ?")
         .run(item.threadId, item.leadId ?? null, item.projectId, item.threadTitle, item.projectName, before.id);
