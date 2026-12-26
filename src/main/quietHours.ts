@@ -53,7 +53,7 @@ interface Origin {
   priority: Notification["priority"];
   deferred: boolean;
   assistantId?: string | null;
-  /** Focus or sleep mode held it, which older versions had. */
+  /** Focus or sleep mode held it, which older versions had. Quiet hours then hold it whatever its priority. */
   held?: string;
   stamp?: string;
   /** Held whatever its priority, and kept when later turns follow (see keep). */
@@ -344,7 +344,7 @@ export class PhoneDigest {
         }
         continue;
       }
-      if (!quiet || (origin.urgent && !origin.quiet)) ready.add(entry);
+      if (!quiet || (origin.urgent && !origin.held && !origin.quiet)) ready.add(entry);
     }
     const remove = (sent: Set<Entry>) => {
       batch.entries = batch.entries.filter(entry => !sent.has(entry));

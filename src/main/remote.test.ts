@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackendEvent, RemoteAccessState } from "@shared/types";
 import { call, events, freePort, pair } from "../test/pairedClient";
-import { insertPrivate, makeBackend, tempDir, waitFor, legacyPrivateAssistant } from "../test/helpers";
+import { insertPrivate, makeBackend, tempDir, waitFor } from "../test/helpers";
 import { Store } from "./db";
 import { INSTANCE } from "./httpApi";
 import { GLASSES_REPLY_CHARS } from "./assistant";

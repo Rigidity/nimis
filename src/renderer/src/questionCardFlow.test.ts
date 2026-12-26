@@ -547,18 +547,29 @@ it("shows a thread's cards under the call that asked, or at the end when that is
   expect(chat([{ ...answered({ delivery: "unsent" }), ...elsewhere }])).toContain("Not sent.");
 });
 
-// The second is what a sub-agent's question got in the sleep mode older versions had.
-it.each([answeredLater(["q"]), "The user is away and can't answer. Don't ask again."])("says a question was put off, not that it failed: %s", (text) => {
-  const events: ThreadEvent[] = [
-    { kind: "reply", blocks: [{ type: "tool", id: "ask", name: "AskUserQuestion", input: { questions: [{ question: "Hide it?", header: "Hide", options: [{ label: "Yes", description: "" }, { label: "No", description: "" }], multiSelect: false }] } }] },
-    { kind: "tool-results", results: [{ toolId: "ask", text, isError: true }] },
-  ];
+function timeline(events: ThreadEvent[]): string {
   const noop = () => {};
-  const html = renderToStaticMarkup(createElement(Timeline, {
+  return renderToStaticMarkup(createElement(Timeline, {
     threadId: "t", title: "Work", agent: "Claude", loaded: true, running: false, settingUp: false, compacting: false, readAloud: false, collapseToolCalls: "none",
     events: events.map((event, i) => ({ threadId: "t", seq: i + 1, at: 1, event })), approvals: [], forks: [], forkSeqs: new Set<number>(), loadOutput: async () => {},
     onFork: noop, onOpenLocal: noop, onOpenThread: noop, onError: noop, openAgent: null, onOpenAgent: noop, agentPanel: null, onReply: noop,
   }));
+}
+
+it("still marks a call that the sleep mode older versions had allowed, and says so", () => {
+  expect(timeline([
+    { kind: "reply", blocks: [{ type: "tool", id: "a", name: "Bash", input: { command: "ls" } }] },
+    { kind: "auto-answered", toolUseId: "a", allowed: true, asleep: true },
+    { kind: "tool-results", results: [{ toolId: "a", text: "files", isError: false }] },
+  ])).toMatch(/Sleep mode, since removed from Nimis, allowed it while you were away[\s\S]*Auto-approved/);
+});
+
+// The second is what a sub-agent's question got in the sleep mode older versions had.
+it.each([answeredLater(["q"]), "The user is away and can't answer. Don't ask again."])("says a question was put off, not that it failed: %s", (text) => {
+  const html = timeline([
+    { kind: "reply", blocks: [{ type: "tool", id: "ask", name: "AskUserQuestion", input: { questions: [{ question: "Hide it?", header: "Hide", options: [{ label: "Yes", description: "" }, { label: "No", description: "" }], multiSelect: false }] } }] },
+    { kind: "tool-results", results: [{ toolId: "ask", text, isError: true }] },
+  ]);
   expect(html).toContain("Put off");
   expect(html).not.toContain("Error");
 });

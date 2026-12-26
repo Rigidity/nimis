@@ -347,27 +347,35 @@ it.each([
     await waitFor(() => !!t.thread(id)?.attentionAt, "result");
     return id;
   };
-  const [held, snoozed, seen] = [await start("one"), await start("two"), await start("three")];
+  const [held, snoozed, seen, released] = [await start("one"), await start("two"), await start("three"), await start("four")];
   t.backend.snoozeThread(snoozed, 60);
   await t.backend.shutdown();
   // As the version before saved it.
   const mode = saved.sleepingSince ? "sleep" : "focus";
-  const results = [held, snoozed, seen].map(id => ({ id, eventId: String(t.thread(id)!.attentionAt) }));
+  const results = [held, snoozed, seen, released].map(id => ({ id, eventId: String(t.thread(id)!.attentionAt) }));
   const old = new Store(join(t.dir, "nimis.db"));
   for (const [key, value] of Object.entries({ ...saved, sleepLeftWaiting: [held] })) old.setSetting(key, value);
   old.setSetting("desktopAttention", Object.fromEntries(results.map(({ id, eventId }) =>
-    [id, { reason: "finished", assistantId: null, eventId, mode, kind: "routine", disposition: "held" }])));
-  old.setSetting("deferredPhoneUpdates", { topic, attempts: 0, retryAt: 0, entries: results.map(({ id, eventId }) =>
+    [id, { reason: "finished", assistantId: null, eventId, mode, kind: "routine", disposition: id === released ? "released" : "held" }])));
+  old.setSetting("deferredPhoneUpdates", { topic, attempts: 0, retryAt: 0, entries: results.slice(0, 3).map(({ id, eventId }) =>
     ({ line: "news of " + id, origin: { thread: id, held: mode, assistantId: null, stamp: eventId, turn: old.lastInputSequence(id), urgent: false, deferred: false, priority: "default" } })) });
   old.updateThread(seen, { attentionAt: null });
   old["db"].exec(`PRAGMA user_version = ${MIGRATIONS.findIndex(m => m.includes("sleepLeftWaiting"))}`);
   old["db"].close();
 
+  const timers = vi.spyOn(globalThis, "setTimeout");
   const next = await makeBackend(t.dir, { backend: { fetch } });
+  const waiting = timers.mock.calls.flatMap(([run, ms]) => ms === 30_000 ? [run as () => void] : []);
+  timers.mockRestore();
   const alerts = () => next.events.flatMap(e => e.type === "thread-attention" ? [e.threadId] : []);
   for (const key of ["attentionMode", "sleepingSince", "sleepAlerts", "sleepLeftWaiting"]) expect(next.store.getValue(key)).toBeNull();
-  for (let i = 0; i < 2; i++) next.backend.attention.releaseQuiet();
+  // Nimis lets them out by itself, half a minute after it starts.
+  expect(alerts()).toEqual([]);
+  for (const run of waiting) run();
+  next.backend.attention.releaseQuiet();
   expect(alerts()).toEqual([held]);
+  // Leaving the mode had already shown this one here, but a linked computer may not have heard of it.
+  expect(next.backend.attention.paired(next.thread(released)!, results[3]!.eventId, next.backend.getSettings())).toBe(true);
   next.backend.unsnoozeThread(snoozed);
   for (let i = 0; i < 2; i++) next.backend.attention.releaseQuiet();
   expect(alerts()).toEqual([held, snoozed]);
@@ -381,5 +389,24 @@ it.each([
   await next.backend.updateSettings({ attentionMode: "focus", sleepingSince: 1, sleepAlerts: true, alertSound: false } as never);
   expect(next.backend.getSettings()).toMatchObject({ alertSound: false });
   for (const key of ["attentionMode", "sleepingSince", "sleepAlerts"]) expect(next.store.getValue(key)).toBeNull();
+  await next.backend.shutdown();
+});
+
+it("keeps an urgent phone message that sleep mode held for the end of quiet hours", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
+  const backend = { fetch, now: () => night };
+  const t = await makeProject({ backend });
+  await t.backend.updateSettings({ ntfyTopic: "test", phoneQuietHours: hours });
+  const { id } = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "hello" });
+  await waitFor(() => !!t.thread(id)?.attentionAt, "result");
+  t.store.setSetting("deferredPhoneUpdates", { topic: t.backend.getSettings().ntfyTopic, attempts: 0, retryAt: 0, entries: [
+    { line: "Blocked", origin: { thread: id, held: "sleep", assistantId: null, urgent: true, deferred: false, priority: "high", asked: true } }] });
+  await t.backend.shutdown();
+  const next = await makeBackend(t.dir, { backend });
+  next.backend["phoneDigest"].refresh();
+  expect(fetch).not.toHaveBeenCalled();
+  await next.backend.updateSettings({ phoneQuietHours: { ...hours, enabled: false } });
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(JSON.parse(String(fetch.mock.calls[0]![1]?.body))).toMatchObject({ message: "Blocked", priority: 4 });
   await next.backend.shutdown();
 });

@@ -78,7 +78,7 @@ Nimis reads these together with linked PRs, about once a minute, and reports onc
 
 ### Alerts
 
-Finished work alerts you the way **Settings → Notifications** on the computer hosting it says. Requests for your input and urgent phone messages always alert, except during quiet hours when [only a GitHub update led to them](assistant.md#updates-from-github). Under **Settings → Assistant → Routine updates**, choose what each assistant's finished work does.
+Each computer alerts you by its own **Settings → Notifications**. Requests for your input and urgent phone messages always alert, except during quiet hours when [only a GitHub update led to them](assistant.md#updates-from-github). Under **Settings → Assistant → Routine updates**, choose what each assistant's finished work does.
 
 - **Alert** uses enabled alerts. Only these replies can auto-read on a device with automatic reading enabled.
 - **Highlight only** marks unread results in the sidebar.
@@ -86,7 +86,9 @@ Finished work alerts you the way **Settings → Notifications** on the computer 
 
 Requests still need an answer. Turn off **Show alert previews** to hide notification details and lock screen playback metadata. The in-app player still shows the text being read. This does not mute speech.
 
-Held alerts and phone messages survive restart. Phone messages sent as routine updates follow the routine rule. Other phone messages and high priority updates count as decisions. Changing phone topics discards the old backlog. Linked computers check again on sync and use their own alert settings. One on an older version that still has Focus or sleep mode can hold its own alerts longer.
+**Phone quiet hours**, in the same settings, save routine phone messages for one recap when they end. Desktop alerts still come, except those only a GitHub update led to. To quiet one thread, [snooze it](#snoozing-a-thread).
+
+Held alerts and phone messages survive restart. Phone messages sent as routine updates follow the routine rule. Other phone messages and high priority updates count as decisions. Changing phone topics discards the old backlog. Linked computers check again on sync.
 
 ### Snoozing a thread
 

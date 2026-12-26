@@ -255,7 +255,7 @@ export class Notifier {
     }
     this.clear(threadId);
     const notification = this.host.show(
-      { threadId, title: hidden ? "Nimis" : recap ? "Nimis · Catch-up" : thread.title, subtitle, body, actions: actions.map((a) => a.label) },
+      { threadId, title: hidden ? "Nimis" : recap ? "Nimis · Threads not resumed" : thread.title, subtitle, body, actions: actions.map((a) => a.label) },
       { dismiss: () => this.host.dismissed?.(threadId, approvalId ? "approval:" + approvalId : String(thread.attentionAt)), click: open.run, action: (index) => actions[index]?.run() },
     );
     this.shown.set(threadId, { notification, hidden, approvalId, ...(!approvalId && { resultAt: thread.attentionAt }) });

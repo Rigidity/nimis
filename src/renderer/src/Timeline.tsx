@@ -241,7 +241,7 @@ function questionStatus(state: ToolState, result = "") {
 function AutoAnsweredBadge({ auto }: { auto: AutoAnswer }) {
   const approved = auto !== "rejected";
   return (
-    <span title={auto === "asleep" ? "This call needed your approval, and sleep mode, which Nimis had then, allowed it while you were away." : `A safety or sandbox check asked about this call, and the "Safety and sandbox checks in bypass mode" setting ${approved ? "approved" : "rejected"} it without asking you.`}>
+    <span title={auto === "asleep" ? "This call needed your approval. Sleep mode, since removed from Nimis, allowed it while you were away." : `A safety or sandbox check asked about this call, and the "Safety and sandbox checks in bypass mode" setting ${approved ? "approved" : "rejected"} it without asking you.`}>
       <StatusBadge
         label={approved ? "Auto-approved" : "Auto-rejected"}
         icon={approved ? <ShieldCheck className="size-3.5 text-warning" /> : <ShieldX className="size-3.5 text-warning" />}

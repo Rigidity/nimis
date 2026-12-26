@@ -62,7 +62,7 @@ export class DesktopAttention {
     private store: Store,
     private settings: () => Settings,
     private approvals: () => ApprovalRequest[],
-    private desktops: Pick<Desktops, "dismissed" | "alertStamp">,
+    private desktops: Pick<Desktops, "dismissed">,
     private emit: (event: BackendEvent) => void,
     /** Whether quiet hours hold what the thread's turn came to. */
     private quiet: (threadId: string, reason: AttentionReason) => boolean,
@@ -88,11 +88,19 @@ export class DesktopAttention {
     for (const [id, entry] of Object.entries(this.entries)) {
       if (entry.disposition !== "quiet") continue;
       const t = this.store.getThread(id);
-      if (t && eligible(this.store, t) && needsAttention({ ...t, snoozedUntil: null }) && stillPending(t, entry)
-          && attentionStamp(t, this.approvals()) === entry.eventId && !this.desktops.dismissed(id, entry.eventId)) {
-        if (t.snoozedUntil !== null || this.quiet(id, entry.reason)) continue;
+      if (!t || !eligible(this.store, t) || !needsAttention({ ...t, snoozedUntil: null })
+          || attentionStamp(t, this.approvals()) !== entry.eventId || this.desktops.dismissed(id, entry.eventId)) this.clear(id);
+      else if (!stillPending(t, entry)) {
+        // The conflict is over, so other Macs may hear only of a result from before it.
+        entry.disposition = "muted";
+        this.save();
+      } else if (t.snoozedUntil === null && !this.quiet(id, entry.reason)) {
         this.route(id, entry.reason);
-      } else this.clear(id);
+        if (entry.prior && this.entries[id]) {
+          this.entries[id].prior = entry.prior;
+          this.save();
+        }
+      }
     }
     this.watchQuiet();
   }

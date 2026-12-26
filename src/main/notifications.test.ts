@@ -806,3 +806,17 @@ describe("the assistant's written headline", () => {
     await t.backend.shutdown();
   });
 });
+
+it.each(["highlight", "silent"] as const)("alerts for an assistant's request though its routine updates are %s", async choice => {
+  const t = await withNotifier();
+  const { id, projectId } = await t.backend.createAssistant({ permissionMode: "auto" });
+  await t.backend.updateSettings({ routineUpdates: { [projectId]: choice } });
+  t.backend.sendUserMessage(id, "use a tool");
+  await waitFor(() => t.backend.pendingApprovals().length > 0, "the approval");
+  const [approval] = t.backend.pendingApprovals();
+  expect(t.events.filter(e => e.type === "thread-attention")).toMatchObject([{ threadId: id, reason: "approval" }]);
+  expect(t.backend.attention.paired(t.thread(id)!, "approval:" + approval!.id, t.backend.getSettings())).toBe(true);
+  expect(t.open()).toMatchObject([{ spec: { threadId: id } }]);
+  t.backend.resolveApproval(approval!.id, false);
+  await t.backend.shutdown();
+});

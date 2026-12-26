@@ -11,7 +11,7 @@ export function withdrawPreview() {
   toast.dismiss("attention-recap");
 }
 
-export function showCatchUp(event: BackendEvent, focused: boolean, preview: boolean) {
+export function showRecap(event: BackendEvent, focused: boolean, preview: boolean) {
   if (visible?.detailed && (event.type === "events-disconnected" || event.type === "resync")) withdrawPreview();
   if (visible) {
     const gone = event.type === "thread-updated" && (event.thread.assistantDisabled || !needsAttention(event.thread))
@@ -21,7 +21,7 @@ export function showCatchUp(event: BackendEvent, focused: boolean, preview: bool
   if (!focused || event.type !== "thread-attention" || !event.recap) return;
   const shown = visible = { threadId: event.threadId, detailed: preview };
   const closed = () => { if (visible === shown) visible = undefined; };
-  toast("Nimis · Catch-up", {
+  toast("Nimis · Threads not resumed", {
     description: preview ? event.recap : hiddenPreview, closeButton: true, duration: 10_000, id: "attention-recap", onAutoClose: closed, onDismiss: closed,
   });
 }
@@ -89,7 +89,7 @@ export function useAttentionAlerts(openThread: Thread | undefined, settings: Set
       window.nimis.onEvent((e) => {
         const { openThreadId, settings } = latest.current;
         const alert = e.type === "thread-attention" || e.type === "paired-attention";
-        showCatchUp(e, alert && document.hasFocus(), settings?.alertPreview === true);
+        showRecap(e, alert && document.hasFocus(), settings?.alertPreview === true);
         if (!alert) return;
         // Asked now rather than from state: the focus may have changed since the last render.
         if (e.threadId === openThreadId && document.hasFocus()) return;

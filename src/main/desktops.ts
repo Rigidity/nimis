@@ -557,7 +557,7 @@ export class Desktops {
     return new Map([...this.peers.values()].flatMap(p => p.inputs ? [[p.device, p.inputs] as const] : []));
   }
 
-  // A mode switch and the ordinary pairing poll can overlap. Share their
+  // Starting a thread there and the ordinary pairing poll can overlap. Share their
   // directory request so an older response cannot overwrite a newer one.
   private refreshDirectory(p: Peer): Promise<void> {
     const requested = ++this.ticks;

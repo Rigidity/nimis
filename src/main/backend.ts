@@ -4075,7 +4075,7 @@ export class Backend {
     const news = routine && n.priority !== "high";
     const immediate = userRequested && thread.snoozedUntil === null;
     // @prompt Missing, suppressed or deferred phone delivery
-    if (news && routineUpdates(settings, thread) !== "alert") return "Phone alert suppressed by attention settings. Do not resend.";
+    if (news && routineUpdates(settings, thread) !== "alert") return "Phone alert suppressed by the user's Routine updates setting. Do not resend.";
     if (!settings.alertPreview) n = { message: hiddenPreview, priority: n.priority };
     if (!ntfyTopic) throw new Error("The user hasn't set up phone notifications (an ntfy topic in Settings → Notifications), so this can't reach them. Say it in your reply instead.");
     const unfinished = this.inTurn(fromThread) || this.hasActiveTasks(fromThread);
