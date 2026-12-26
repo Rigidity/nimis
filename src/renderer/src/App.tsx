@@ -80,6 +80,7 @@ import { resultMessage } from "./searchView";
 import { Heading, LengthsDialog, preferences, type SettingsSection, SettingsView, type SyncSettings } from "./Settings";
 import { useReadAloudCleanup } from "./ReadAloud";
 import { HISTORY_SUBTITLES, type HistoryTab, UsageHistoryView } from "./UsageHistoryView";
+import { ComputerStats } from "./ComputerStats";
 import { UsageMeter } from "./UsageMeter";
 import { recheckUsageOnFocus } from "./usageRecheck";
 import { onProfilerRender } from "./perfMonitor";
@@ -395,7 +396,7 @@ export function App() {
   const topStrip = (
     <>
       {/* On a phone the strip is over the sidebar, whose first row is the dashboard's. */}
-      {!narrow && <DashboardButton needs={needs} current={atDashboard} onOpen={openDashboard} />}
+      {!narrow && pair.state && (remoteApp ? <DashboardButton needs={needs} current={atDashboard} onOpen={openDashboard} /> : <ComputerStats />)}
       {activitySummary}
       <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={(provider) => setView({ kind: "usage-history", provider })} />
     </>
