@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { type BeadDraft, beadDrafts, forgetBeadDrafts } from "./beadDrafts";
 import { copyText } from "./copyText";
 import { showError } from "./errors";
+import { TextWithLinks } from "./Links";
 import { focusDialog } from "./PrivateThreads";
 
 const list = (names: string[]) => new Intl.ListFormat("en").format(names);
@@ -41,6 +42,20 @@ function explain(removed: RemovedFeature, unsent: Unsent[]): { title: string; te
           {removed.links.length > 0 && <>
             <p>These threads were linked to a task. Nimis won’t show this list again.</p>
             <ul className="list-disc pl-5">{removed.links.map(({ thread, task }, i) => <li key={i}>{thread} ({task})</li>)}</ul>
+          </>}
+        </>,
+      };
+    case "github-updates":
+      return {
+        title: "Updates from GitHub",
+        text: <>
+          <p>Your assistant no longer hears about other people’s issues and pull requests by itself. GitHub can still notify you of those, if you watch the repository there.</p>
+          <p>Nothing keeps watching your main branch’s checks either. You can ask a thread to tell you once when they finish.</p>
+          <p>Pull requests your threads work on are still followed.</p>
+          {removed.projects.length > 0 && <p>Projects that used it: {list(removed.projects)}.</p>}
+          {removed.waiting.length > 0 && <>
+            <p>These hadn’t reached your assistant yet. Nimis won’t show this list again.</p>
+            <ul className="list-disc pl-5">{removed.waiting.map((line, i) => <li key={i}><TextWithLinks text={line.replace(/^GitHub:? /, "")} /></li>)}</ul>
           </>}
         </>,
       };

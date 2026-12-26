@@ -21,6 +21,13 @@ it("says where Beads tasks are now, which projects used them and which threads w
   expect(none).not.toMatch(/Projects that used it|linked/);
 });
 
+it("lists the updates from GitHub that hadn't arrived", () => {
+  const all = text([{ feature: "github-updates", projects: ["demo"], waiting: ['GitHub acme/app: new issue #12 "Dates".', "GitHub: 2 more not listed."] }]);
+  expect(all).toMatch(/Projects that used it: demo\..*hadn’t reached your assistant.* acme\/app: new issue #12 .*2 more not listed\./);
+  expect(all).not.toContain("GitHub acme");
+  expect(text([{ feature: "github-updates", projects: [], waiting: [] }])).not.toMatch(/Projects that used it|hadn’t reached/);
+});
+
 it("offers unsent text to copy, even after another device dismissed the notice", () => {
   const told = toTell([], typed);
   expect(told).toEqual([{ feature: "beads", projects: [], links: [] }]);

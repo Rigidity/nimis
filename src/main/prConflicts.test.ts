@@ -784,6 +784,17 @@ describe("PR conflicts", () => {
       await t.backend.shutdown();
     });
 
+    it("still starts after the assistant was cut off on an update from GitHub, which isn't resumed", async () => {
+      const t = await setUp(true, { assistant: true, watch: false });
+      t.store.appendEvent(t.parent!, { kind: "user", text: "New issue", uuid: "gone", fromUpdates: true } as never);
+      t.store.appendEvent(t.parent!, { kind: "error", text: "Nimis quit during this turn.", cutOff: true, gone: true });
+      t.conflict(t.ref);
+      await t.refresh();
+      expect(t.attempts(t.ref)).toBe(1);
+      expect(t.alerts()).toBe(0);
+      await t.backend.shutdown();
+    });
+
     it("tells the coordinator and the user about one on a PR the worker isn't on", async () => {
       const t = await setUp(true);
       t.github.put("acme/app", { kind: "github-pr", number: 77, title: "Lower", state: "open", status: { head: "other", checks: "passing", running: 0, failed: [], unresolved: 0, review: null, conflicts: false } });
@@ -1426,6 +1437,22 @@ describe("PR conflicts", () => {
       expect(errors(t, id)).toEqual([]);
       // The resumed turn asked for a decision, which ends the attempt as it would have without the restart.
       expect(state(t, id)).toEqual({ paused: false, attempts: 1, blocked: true });
+      await t.backend.shutdown();
+    });
+
+    it("goes on after an older version added an update from GitHub to its turn", async () => {
+      const first = await attempting();
+      const { id } = first;
+      first.store.appendEvent(id, { kind: "user", text: "[From Nimis: GitHub acme/app: Issue #5 opened.]", uuid: "update", watchUpdates: [{ github: "GitHub acme/app: Issue #5 opened.", warning: false }] });
+      await first.backend.shutdown();
+      const t = await restart(first);
+      expect(t.statusOf(id)).toBe("running");
+      expect(state(t, id)).toEqual({ paused: false, attempts: 1, blocked: false });
+      const sent = vi.spyOn(FakeRunner.prototype, "send");
+      await t.backend.resumeInterrupted();
+      expect(sent.mock.calls[0][0].text).toContain(`resolving ${first.ref}'s conflict`);
+      await waitFor(() => t.statusOf(id) === "idle", "the resumed turn");
+      expect(errors(t, id)).toEqual([]);
       await t.backend.shutdown();
     });
 

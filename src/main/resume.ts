@@ -1,7 +1,9 @@
 // Works out how to pick up a turn that was cut off when nimis quit, from the thread's stored events
 // and the session's transcript. Kept free of the backend's state so it can be unit tested.
 
-import type { LostTask, MessageAttachment, StoredEvent, TaskType } from "@shared/types";
+import type { LostTask, MessageAttachment, StoredEvent, TaskType, ThreadEvent } from "@shared/types";
+import { isNimisNote } from "@shared/watchNote";
+import { isGithubUpdate } from "@shared/watchUpdate";
 import { withAttachments } from "./attachments";
 
 /** Recover restrictions only. A resume note is never itself user consent. */
@@ -114,6 +116,88 @@ export function commandOf(events: StoredEvent[], toolUseId: string): string | un
     }
   }
   return undefined;
+}
+
+/**
+ * Whether the message is only updates from GitHub ("update"), or was marked as sent because of one
+ * ("led"), as a report from a worker or checks one led to is.
+ */
+function isUpdate(event: Extract<ThreadEvent, { kind: "user" }>): "update" | "led" | null {
+  if (event.fromUser) return null;
+  // Not marked by the versions before Dec 23, nor when one was steered into a turn on something else.
+  if (event.watchUpdates?.length && event.watchUpdates.every((u) => "github" in u && isGithubUpdate(u.github))) return "update";
+  // What Nimis said of the thread's own PR (a conflict to fix, say) had the mark of the turn before it.
+  return "fromUpdates" in event && (event.watchUpdates?.length || !event.fromNimis && !isNimisNote(event.text)) ? "led" : null;
+}
+
+/**
+ * Whether what a quit cut off, its turn (`midTurn`) and its background `tasks`, was only about updates
+ * from GitHub, which older versions told the assistant of by themselves. Where that can't be told, it
+ * wasn't: the user's own work must never be dropped, and resuming an update's happens only once.
+ */
+export function onlyGithubUpdates(events: StoredEvent[], midTurn: boolean, tasks: { toolUseId?: string }[]): boolean {
+  // What the turn under way is on, if one is, or is about to be.
+  let turn: "update" | "other" | undefined;
+  // How many turns, with the one under way, may still report the user's background work that ended: each piece
+  // is reported in the turn it ended in or a later one the session starts by itself, and others can come between.
+  let due = 0;
+  // The other messages no result has answered yet (see unansweredMessages).
+  const own = new Set<string>();
+  const answer = (uuids: string[] = []) => uuids.filter((uuid) => own.delete(uuid)).length > 0;
+  // Whether the user said anything since the last update. It may be about what that one led to, so that's theirs from then on.
+  let spoke = false;
+  // The tool calls made on one that they haven't said anything since, and the call behind each task.
+  const calls = new Set<string>();
+  const callOf = new Map<string, string | undefined>();
+  // The tasks a turn waits for, and those that ended.
+  const waitedFor = new Set<string>();
+  const over = new Set<string>();
+  const madeOnOne = (toolId?: string) => toolId !== undefined && calls.has(toolId);
+  for (const { event } of events) {
+    const update = event.kind === "user" && isUpdate(event);
+    if (update === "update" || update === "led" && !spoke) {
+      turn ??= "update";
+      spoke = false;
+    } else if (event.kind === "user" || event.kind === "user-answer" || event.kind === "denied") {
+      if (event.kind === "user") own.add(event.uuid ?? "");
+      calls.clear();
+      spoke = true;
+      turn = "other";
+    } else if (event.kind === "resumed") {
+      if (answer(event.covers) && event.uuid) own.add(event.uuid);
+      // It's told of the background work the restart ended, and may be resumed only for that.
+      const lost = event.lostTasks ?? [];
+      turn = (event.turnEnded ? lost.length > 0 : turn === "update") && !own.size && lost.every((t) => madeOnOne(callOf.get(t.id))) ? "update" : "other";
+    } else if (event.kind === "rolled-back" || event.kind === "error" && event.during === "setup") {
+      own.clear();
+      due = 0;
+      turn = undefined;
+    } else if (event.kind === "turn-end" && !event.agent || event.kind === "error" && (event.cutOff || event.closes)) {
+      // Other errors are only notices.
+      answer(event.kind === "error" ? event.closes : event.answers);
+      if (event.kind === "turn-end") own.delete("");
+      if (due) due--;
+      turn = own.size || due ? "other" : undefined;
+    } else if (event.kind === "task") {
+      if (event.change === "started") callOf.set(event.taskId, event.toolId);
+      if (event.background === false) waitedFor.add(event.taskId);
+      else if (event.background) waitedFor.delete(event.taskId);
+      if (event.change !== "ended" && event.status !== "completed" && event.status !== "failed" || over.has(event.taskId)) continue;
+      over.add(event.taskId);
+      // Nothing is reported later of work that was waited for, stopped or tidied away.
+      if (waitedFor.has(event.taskId) || event.status === "stopped" || event.reason) continue;
+      if (madeOnOne(event.toolId ?? callOf.get(event.taskId))) turn ??= "update";
+      else {
+        due = Math.max(due, 1) + 1;
+        turn = "other";
+      }
+    } else if (event.kind === "reply") {
+      // A turn that nothing here led to can be one the user had the agent schedule.
+      if (!event.agent) turn ??= "other";
+      if (event.agent ? calls.has(event.agent) : turn === "update") for (const block of event.blocks) if (block.type === "tool") calls.add(block.id);
+    }
+  }
+  return !own.size && (turn === "update" || !midTurn) && tasks.every((t) => madeOnOne(t.toolUseId));
 }
 
 /** A message sent to a session that no result has answered. */

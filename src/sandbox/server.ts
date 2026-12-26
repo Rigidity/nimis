@@ -152,7 +152,7 @@ const backend = new Backend(
   args.fake ? (thread, hooks) => new FakeRunner(thread, hooks, { plan: !args["api-key"], github, browseUrl: `${url}/browser-demo/` }) : undefined,
   args.fake ? new FakeTitler({ headlines: true }) : undefined,
   github,
-  { browser, desktopLoopback: args["desktop-loopback"], imagesDir: join(dir, "images"), dataDir: dir, runDir: join(dir, "relaunch"), relauncher, desktopUpdates: relauncher, ...(memoryLimit && { memoryLimits: defaultLimits(memoryLimit / defaultLimits(1).hard) }), ...(args.fake ? { githubPollIntervalMs: 10_000, assistantUpdatesPollMs: 10_000, readTranscript: readFakeTranscript, sessionGone: () => false, forkSession: forkFakeSession, askSide: fakeAskSide(), findAgent: () => "fake agent", fetch: logNotification } : { usageReader: readPlanUsage }) },
+  { browser, desktopLoopback: args["desktop-loopback"], imagesDir: join(dir, "images"), dataDir: dir, runDir: join(dir, "relaunch"), relauncher, desktopUpdates: relauncher, ...(memoryLimit && { memoryLimits: defaultLimits(memoryLimit / defaultLimits(1).hard) }), ...(args.fake ? { githubPollIntervalMs: 10_000, readTranscript: readFakeTranscript, sessionGone: () => false, forkSession: forkFakeSession, askSide: fakeAskSide(), findAgent: () => "fake agent", fetch: logNotification } : { usageReader: readPlanUsage }) },
 );
 
 // Keep sandbox worktrees inside the sandbox folder unless the user changed the setting.

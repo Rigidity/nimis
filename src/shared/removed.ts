@@ -9,6 +9,13 @@ export type RemovedFeature = {
   projects: string[];
   /** The threads linked to a task, by title. */
   links: { thread: string; task: string }[];
+} | {
+  /** The assistant's updates from GitHub. */
+  feature: "github-updates";
+  /** The projects they were on for. */
+  projects: string[];
+  /** Those that hadn't reached the assistant, a line each. */
+  waiting: string[];
 };
 
 export const REMOVED_KEY = "removed:";

@@ -301,7 +301,7 @@ export function PhoneNotificationsCard({ topic, token, hours, invalidHours, onTo
         compact
         id="quiet-hours"
         title="Phone quiet hours"
-        description="Save routine updates for one recap. Decisions still come through, except those only a GitHub update led to. Approved wake alarms always do."
+        description="Save routine updates for one recap. Decisions still come through. Approved wake alarms always do."
         details="Uses your computer’s local time. Changing or clearing the topic discards pending updates."
       >
         <Checkbox id="quiet-hours" checked={hours.enabled} onCheckedChange={v => onHours({ ...hours, enabled: v === true })} />

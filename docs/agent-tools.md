@@ -53,7 +53,7 @@ You can answer any request in Nimis, and nearly all of them from a paired phone.
 | Any of those checks in another mode | No |
 | A schedule change or a relaunch of Nimis | No |
 | A limit your organization set, or a call that needs you in person | No |
-| Moving a build slot request to the front, releasing another thread's slot, or holding GitHub updates | No |
+| Moving a build slot request to the front, or releasing another thread's slot | No |
 | A proposed worker role | No |
 | A proposed assistant change, or anything the assistant itself asks | No, and it can't deny it either |
 
@@ -98,7 +98,6 @@ The other requests in the table ignore this setting.
 | [Add to the dashboard](dashboard.md) | `mark_ready`, `share_outcome`, `suggest_work` | Which of its own and its workers' PRs are ready for you, with a note, and its results. Up to five suggestions at once. This computer only |
 | Reach you | `notify_user`, [`wake_user`](assistant.md#wake-up-alarms) | Needs phone notifications or wake-up alarms set up |
 | [Ask on your dashboard](#asking-on-your-dashboard) | `ask_user`, `list_dashboard`, `close_item` | Its own items, and closing those of threads it coordinates. This computer only |
-| Hold GitHub updates | `quiet_updates` | Outside Bypass, asks you, unless you asked for it |
 | [Settings and themes](#settings-and-themes) | `change_settings`, `get_themes`, `change_theme` | Changes: when you ask |
 | [Propose assistant changes and worker roles](assistant.md#proposals) | `propose_assistant_settings`, `propose_worker_role` | Outside Bypass, you review them first |
 | Check usage | `get_usage` | |

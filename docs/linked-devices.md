@@ -75,7 +75,7 @@ You can ask an agent here to do some of these: stop a task, change the queue, an
 
 ### Notifications
 
-Alerts from linked computers use this computer's sound and notification settings, and can be a few seconds late. The other computer's Routine updates, and its quiet hours for what only a GitHub update led to, can hold them back too, and either computer can hide previews. Dismissing an alert clears it on the others without answering the request. Closing the system's own notification does the same on a Mac, but not on Linux.
+Alerts from linked computers use this computer's sound and notification settings, and can be a few seconds late. The other computer's Routine updates can hold them back too, and either computer can hide previews. Dismissing an alert clears it on the others without answering the request. Closing the system's own notification does the same on a Mac, but not on Linux.
 
 ### On a phone
 

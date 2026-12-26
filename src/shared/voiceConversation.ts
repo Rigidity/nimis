@@ -167,8 +167,6 @@ export class VoiceConversation {
   private message: { done: string; block: string; queued: string[]; cut: number; context?: SpeechContext } = { done: "", block: "", queued: [], cut: 0 };
   /** Talked over: the rest of that turn's replies aren't said. */
   private muted = false;
-  /** Quiet hours hold what the thread last said (see the "turn-end" event's `quiet`): it's only written. */
-  private held = false;
   private speaks: boolean;
   private rest = "";
   private pendingBrief?: (answer: string | null, discard?: boolean) => void;
@@ -302,7 +300,7 @@ export class VoiceConversation {
     this.awaiting = 0;
     this.busy = busy;
     // Announce waiting once. Reply events supply any spoken questions.
-    if (waiting && !this.waiting && !this.held) this.announce(WAITING);
+    if (waiting && !this.waiting) this.announce(WAITING);
     this.waiting = waiting;
     this.update();
   }
@@ -310,11 +308,10 @@ export class VoiceConversation {
   /**
    * The text block the assistant is writing now (thread-partial), or null once it's done or gone.
    * A message's text blocks stream one after another, each from the start.
-   * `quiet` when quiet hours hold it.
    */
-  onPartial(text: string | null, quiet = false): void {
+  onPartial(text: string | null): void {
     // Followed while muted too, so a steered-in message unmutes it where the reply is, not where it was talked over.
-    if (this.options.briefFirst || this.current === "off" || !this.speaks || quiet || text === null) return;
+    if (this.options.briefFirst || this.current === "off" || !this.speaks || text === null) return;
     const m = this.message;
     if (m.block && !text.startsWith(m.block)) m.done += m.block + BLOCK_JOIN;
     m.block = text;
@@ -337,14 +334,12 @@ export class VoiceConversation {
         // The user's next message: what follows answers it. It can arrive mid-reply (steered in), so
         // what's being written carries on from where it was, rather than being said again.
         this.muted = false;
-        this.held = false;
         this.update();
         return;
       case "reply":
         if (event.agent) return;
-        this.held = !!event.quiet;
         // All its text blocks, the way they streamed.
-        if (this.speaks && !this.muted && !this.held) {
+        if (this.speaks && !this.muted) {
           const text = replyText(event, BLOCK_JOIN);
           const questions = event.blocks.flatMap(b => b.type === "tool" ? questionsIn(b.name, b.input) ?? [] : []);
           // Codex may send the question in a separate block after its explanation.

@@ -1,4 +1,8 @@
+/** `github` is a line about something other than a thread: checks one asked about or, in history, an update from GitHub. */
 export type WatchDisplay = WorkerUpdate | { github: string; warning: boolean };
+
+/** Whether a line is one of the updates from GitHub that older versions sent the assistant by themselves. */
+export const isGithubUpdate = (line: string) => /^GitHub(?: [\w.-]+\/[\w.-]+)?: /.test(line);
 
 // The queue and timeline must agree on which rows are generated reports.
 export interface WorkerUpdate {

@@ -1,7 +1,6 @@
 import { ROUTINE_UPDATES } from "@shared/attention";
 import { notificationOrigin } from "@shared/notificationOrigin";
 import { signsBuild } from "@shared/packageSeal";
-import { AssistantUpdatesCard } from "./AssistantUpdates";
 import { Bell, ChevronRight, FileText, Gauge, GitPullRequest, HardDrive, Palette, Mic, Plus, SlidersHorizontal, Smartphone, Sparkles, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -80,10 +79,10 @@ function usageStopOptions(current: number | null) {
   return [{ value: "off", label: "Never" }, ...percents.map((p) => ({ value: String(p), label: `At ${p}% of a weekly limit` }))];
 }
 
-export const preferences = new Autosave<Settings>(showError);
+const preferences = new Autosave<Settings>(showError);
 type Destination = Pick<Settings, "ntfyTopic" | "ntfyToken">;
 const destinations = new Autosave<{ pair: Destination }>(showError);
-export type SyncSettings = (patch?: Partial<Settings>, base?: Partial<Settings>) => Promise<Settings>;
+type SyncSettings = (patch?: Partial<Settings>, base?: Partial<Settings>) => Promise<Settings>;
 
 export function LengthsDialog({ settings, syncSettings, close }: { settings: Settings; syncSettings: SyncSettings; close: () => void }) {
   const { patch } = useEdits(preferences);
@@ -744,7 +743,6 @@ export function SettingsView({
         const home = homes.find(p => p.id === selected);
         const assistants = threads.filter(t => t.assistantId);
         const assistant = assistants.find(t => t.assistantId === selected);
-        const recipient = draft.assistantUpdates.assistantId ?? primary;
         const label = (id: string, title: string) => `${title} · ${id.slice(0, 8)}`;
         return (
           <>
@@ -762,28 +760,12 @@ export function SettingsView({
             {(assistant || !homes.length || selected === primary) && <AssistantPreferencesCard key={`preferences-${assistant?.id}`} assistantId={assistant?.assistantId} threadId={assistant?.id} />}
             {assistant?.assistantId && <Card className="gap-0 py-0">
               <SettingRow id="routine-updates" title="Routine updates" description="When this assistant finishes. Requests for input and urgent messages always alert."
-                details="Alert uses your enabled alerts and lets replies auto-read. Highlight only marks unread results in the sidebar. Silent keeps them in the thread. During phone quiet hours, whatever only a GitHub update led to waits.">
+                details="Alert uses your enabled alerts and lets replies auto-read. Highlight only marks unread results in the sidebar. Silent keeps them in the thread.">
                 <OptionSelect id="routine-updates" label="Routine updates" options={[...ROUTINE_UPDATES]} value={draft.routineUpdates[assistant.assistantId] ?? "alert"}
                   onChange={value => set("routineUpdates", { ...draft.routineUpdates, [assistant.assistantId!]: value })} />
               </SettingRow>
             </Card>}
             {assistant && <Card className="p-4 text-sm"><AssistantMemory key={assistant.id} assistantId={assistant.projectId} threadId={assistant.id} openThread={onOpenThread} /></Card>}
-            {settings.assistantProfiles && !!assistants.length && <Card className="gap-0 py-0">
-              <SettingRow title="Project updates" description="Send GitHub updates from all watched projects to this assistant.">
-                <OptionSelect label="Project updates" value={recipient || "missing"} onChange={assistantId => set("assistantUpdates", { ...draft.assistantUpdates, assistantId })}
-                  options={assistants.map(t => ({ value: t.projectId, label: label(t.projectId, t.title) }))} />
-                {assistants.find(t => t.projectId === recipient)?.assistantDisabled && <p role="status">Updates paused. Enable this assistant or choose another recipient.</p>}
-                {!assistants.some(t => t.projectId === recipient) && <p role="alert">Recipient unavailable. Choose an assistant to resume updates.</p>}
-              </SettingRow>
-            </Card>}
-            {!!assistants.length && (
-              <AssistantUpdatesCard
-                draft={draft.assistantUpdates}
-                onChange={(v) => set("assistantUpdates", v)}
-                quietUntil={draft.assistantUpdatesQuietUntil}
-                onQuiet={until => set("assistantUpdatesQuietUntil", until)}
-              />
-            )}
             <Heading>All assistants</Heading>
             <Card className="gap-0 py-0">
               <SettingRow

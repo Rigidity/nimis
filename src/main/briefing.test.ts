@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { replyText, type ScheduleInput, type Thread, type ThreadLink } from "@shared/types";
 import { join } from "node:path";
 import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
-import { hours, night } from "../test/githubUpdate";
+import { hours, night } from "../test/quietHours";
 import { withSenderNote } from "@shared/threadRefs";
 import { briefingContext, MAX_LISTED_THREADS, STALE_GITHUB_MS, withoutBriefingContext } from "./briefing";
 import { linksInPrompt } from "./links";

@@ -364,7 +364,7 @@ describe("the assistant's lookup tools", () => {
     const t = await setUp();
     const assistant = await t.backend.createAssistant({});
     const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local" });
-    for (const name of ["notify_user", "quiet_updates", "complete_worker"]) {
+    for (const name of ["notify_user", "complete_worker"]) {
       expect(t.tools(assistant.id)).toContain(name);
       expect(t.tools(other.id)).toContain(name);
     }

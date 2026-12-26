@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import { autoReadAllowed, hiddenPreview } from "@shared/attention";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { nimisMcp } from "./mcp";
-import { hours, night, sendUpdate } from "../test/githubUpdate";
+import { hours, night } from "../test/quietHours";
 
 it.each(["ordinary", "assistant"])("keeps snooze and preview privacy for a requested %s alert", async role => {
   const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
@@ -236,12 +236,14 @@ it.each([false, true])("acknowledges a deferred decision independently of the si
   const t = await makeProject({ backend: { fetch, now: () => night } });
   const a = await t.backend.createAssistant({});
   await t.backend.updateSettings({ ntfyTopic: "test", phoneQuietHours: hours, routineUpdates: { [a.projectId]: "silent" } });
-  sendUpdate(t, a.id, "hello");
+  t.backend.sendUserMessage(a.id, "hello");
+  t.backend.snoozeThread(a.id, 60);
   await t.backend.notifyUser(a.id, { message: "decision" });
   await waitFor(() => !!t.results(a.id).length && t.statusOf(a.id) === "idle", "silent reply");
   expect(t.thread(a.id)?.attentionAt).toBeNull();
   if (seen) t.backend.markThreadSeen(a.id);
-  await t.backend.updateSettings({ phoneQuietHours: { ...hours, enabled: false } });
+  t.backend.unsnoozeThread(a.id);
+  t.backend["phoneDigest"].refresh();
   expect(fetch).toHaveBeenCalledTimes(seen ? 0 : 1);
   await t.backend.shutdown();
 });
@@ -280,7 +282,7 @@ it.each([false, true])("binds background completion at shutdown after an earlier
   await next.backend.shutdown();
 });
 
-it.each(["local", "stale", "control", "view"])("checks a %s read of a silent reply before quiet hours end", async via => {
+it.each(["local", "stale", "control", "view"])("checks a %s read of a silent reply before its thread wakes", async via => {
   const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
   const t = await makeProject({ backend: { fetch, now: () => night } });
   const { id, projectId } = await t.backend.createAssistant({});
@@ -290,7 +292,8 @@ it.each(["local", "stale", "control", "view"])("checks a %s read of a silent rep
   const read = async () => (await call({ kind: "read", id, after: 0 })).conversation!;
   const prior = await read();
   const previousSeq = t.store.lastEventSequence(id);
-  sendUpdate(t, id, "hello");
+  t.backend.sendUserMessage(id, "hello");
+  t.backend.snoozeThread(id, 60);
   await t.backend.notifyUser(id, { message: "pending" });
   await waitFor(() => !!t.results(id).length && t.statusOf(id) === "idle", "silent reply");
   expect(fetch).not.toHaveBeenCalled();
@@ -307,7 +310,8 @@ it.each(["local", "stale", "control", "view"])("checks a %s read of a silent rep
     expect(replyReceipt).toBeUndefined();
     await expect(call({ kind: "seen", id, at: "not-authorized", wake })).rejects.toThrow(/changed/);
   }
-  await t.backend.updateSettings({ phoneQuietHours: { ...hours, enabled: false } });
+  t.backend.unsnoozeThread(id);
+  t.backend["phoneDigest"].refresh();
   expect(fetch).toHaveBeenCalledTimes(via === "view" || via === "stale" ? 1 : 0);
   await t.backend.shutdown();
 });
@@ -369,16 +373,25 @@ it.each([
   timers.mockRestore();
   const alerts = () => next.events.flatMap(e => e.type === "thread-attention" ? [e.threadId] : []);
   for (const key of ["attentionMode", "sleepingSince", "sleepAlerts", "sleepLeftWaiting"]) expect(next.store.getValue(key)).toBeNull();
-  // Nimis lets them out by itself, half a minute after it starts.
-  expect(alerts()).toEqual([]);
+  // Nimis lets them out by itself, looking every half a minute from when it starts, once quiet hours are over.
+  const time = (hours: number) => new Date(Date.now() + hours * 3_600_000).toTimeString().slice(0, 5);
+  const quiet = (enabled: boolean) => next.backend.updateSettings({ phoneQuietHours: { enabled, start: time(-1), end: time(1) } });
+  await quiet(true);
+  const again = vi.spyOn(globalThis, "setTimeout");
   for (const run of waiting) run();
+  expect(alerts()).toEqual([]);
+  await quiet(false);
+  const later = again.mock.calls.flatMap(([run, ms]) => ms === 30_000 ? [run as () => void] : []);
+  again.mockRestore();
+  expect(later.length).toBeGreaterThan(0);
+  for (const run of later) run();
   expect(alerts()).toEqual([held]);
-  next.backend.attention.releaseQuiet();
+  next.backend.attention["releaseHeld"]();
   expect(alerts()).toEqual([held]);
   // Leaving the mode had already shown this one here, but a linked computer may not have heard of it.
   expect(next.backend.attention.paired(next.thread(released)!, results[3]!.eventId, next.backend.getSettings())).toBe(true);
   next.backend.unsnoozeThread(snoozed);
-  for (let i = 0; i < 2; i++) next.backend.attention.releaseQuiet();
+  for (let i = 0; i < 2; i++) next.backend.attention["releaseHeld"]();
   expect(alerts()).toEqual([held, snoozed]);
   await waitFor(() => fetch.mock.calls.length === 2, "the held phone messages");
   expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toMatchObject(
@@ -427,4 +440,50 @@ it("answers nothing for the user once updated from sleep mode, even with safety 
   expect(next.backend.dashboard.snapshot().items).toEqual([]);
   expect(next.backend.listThreads().flatMap(({ id }) => next.backend.getEvents(id)).filter(({ event }) => event.kind === "auto-answered")).toEqual([]);
   await next.backend.shutdown();
+});
+
+it("keeps a conflict beside two requests with the one still waiting", async () => {
+  const t = await makeProject();
+  const { id } = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "slow work" });
+  const ask = (call: string) => void t.backend["requestApproval"](id, "Bash", { command: call }, call, undefined, new AbortController().signal);
+  ask("one");
+  ask("two");
+  const [first, second] = t.backend.pendingApprovals();
+  t.backend.attention.route(id, "pr-conflict");
+  t.backend.resolveApproval(first!.id, true);
+  expect(t.store.getValue("desktopAttention")).toMatchObject({ [id]: { eventId: "approval:" + second!.id } });
+  await t.backend.shutdown();
+});
+
+it("reminds the user when a snooze ends though the conflict they put off has cleared", async () => {
+  const t = await makeProject();
+  const { id } = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "hello" });
+  await waitFor(() => !!t.thread(id)?.attentionAt, "result");
+  t.backend.markThreadSeen(id);
+  const conflict = (conflicts: boolean) => t.store.saveLink({ id: "pr", threadId: id, kind: "github-pr", ref: "octo/app#1", url: null, source: "user", dismissed: false,
+    createdAt: 1, updatedAt: 1, state: "open", title: "A PR", role: "implementing", pr: { head: "a", conflicts } } as never);
+  const alerts = () => t.events.flatMap(e => e.type === "thread-attention" ? [e.reason] : []);
+  conflict(true);
+  t.backend["conflicts"].callOverForConflict(id);
+  t.backend.snoozeThread(id, 60);
+  conflict(false);
+  t.store.updateThread(id, { snoozedUntil: Date.now() - 1 });
+  t.backend.wakeSnoozed();
+  expect(alerts()).toEqual(["finished", "pr-conflict", "snooze-ended"]);
+  await t.backend.shutdown();
+});
+
+it("keeps an unread result due beside a conflict", async () => {
+  const t = await makeProject();
+  const { id, assistantId } = await t.backend.createAssistant({});
+  t.backend.sendUserMessage(id, "hello");
+  await waitFor(() => !!t.thread(id)?.attentionAt, "result");
+  await t.backend.updateSettings({ routineUpdates: { [assistantId!]: "highlight" } });
+  const { attention } = t.backend;
+  attention.route(id, "pr-conflict");
+  expect(attention.hasUnreadResult(t.thread(id)!)).toBe(false);
+  attention.clear(id);
+  attention.route(id, "pr-conflict", true, true);
+  expect(attention.hasUnreadResult(t.thread(id)!)).toBe(true);
+  await t.backend.shutdown();
 });

@@ -180,7 +180,7 @@ describe("the backend service", () => {
     expect(t.notifications.size).toBe(0);
   });
 
-  it("shows the assistant's written headline, and keeps it through a turn that quiet hours hold", async () => {
+  it("shows the assistant's written headline", async () => {
     let backend!: Backend;
     const t = start((b) => { backend = b; });
     t.service.windowState({ open: true, focused: false });
@@ -190,12 +190,7 @@ describe("the backend service", () => {
     vi.spyOn(backend, "headlineReady").mockResolvedValue(headline);
     await t.service.handlers.sendMessage(id, "hello");
     await waitFor(() => t.notifications.size === 1, "the notification");
-    const shown = [...t.notifications];
-    expect(shown[0]![1].body).toBe("Written");
-    vi.spyOn(backend, "quietTurn").mockReturnValue(true);
-    await t.service.handlers.sendMessage(id, "slow");
-    expect(backend.getThread(id)).toMatchObject({ status: "running", attentionAt: null });
-    expect([...t.notifications]).toEqual(shown);
+    expect([...t.notifications][0]![1].body).toBe("Written");
   });
 
   it("dismisses only the matching approval notification without answering the request", async () => {

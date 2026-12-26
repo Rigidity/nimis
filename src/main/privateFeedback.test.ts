@@ -32,7 +32,6 @@ async function setup() {
   const verifyOrigin = () => {
     const event = t.backend.getEvents(worker.id).filter(e => e.event.kind === "user").at(-1)!.event;
     expect(event).not.toHaveProperty("fromUser");
-    expect(event).not.toHaveProperty("fromUpdates");
     // Shown as an event card whose summary leaves the confidential feedback to its Details.
     const card = describeInput(event as { text: string });
     expect(card).toMatchObject({ kind: "notice", heading: "Private change request" });
@@ -56,9 +55,6 @@ it.each(["assistant", "ordinary"])("routes %s coordinator feedback once without 
   for (const patch of [{ head: "old" }, { worker: t.assistant.id }, { updatedAt: 0 }, { workerAt: 0 }]) {
     expect(() => t.backend.respondDecision({ ...request, target: { ...target, ...patch } })).toThrow();
   }
-  // What the user asks for is theirs, whatever the worker was last on (see Backend.fromUpdates).
-  t.backend["appendEvent"](t.worker.id, { kind: "user", text: "An update", uuid: "update", fromUpdates: true });
-  target.workerAt = t.thread(t.worker.id)!.updatedAt;
   t.backend.respondDecision(request);
   expect(t.userTexts(owner.id).join("")).not.toContain("Private edits");
   expect(t.userTexts(t.worker.id).at(-1)).toContain(request.text);

@@ -2,7 +2,6 @@ import { autoReadAllowed } from "@shared/attention";
 import { ASSISTANT_ORDER, foldedMacs, linkedNeeds, draftsKey, machines, macSection, ordered, remoteClient, searchMacs, sectionNeeds, useLayout, withAssistantOrder } from "./sidebarLayout";
 import { PrivateThreads } from "./PrivateThreads";
 import { NO_PROJECT, generalTasks } from "@shared/types";
-import { ProjectUpdatesCard } from "./AssistantUpdates";
 import { CodexModels, useModelDiscovery } from "./codexModels";
 import { ArrowDownWideNarrow, CalendarClock, ChevronLeft, ChevronRight, FolderPlus, Plus, Search, Settings as SettingsIcon } from "lucide-react";
 import { Profiler, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -37,7 +36,6 @@ import { ProjectTasks } from "./ProjectTasks";
 import { CommandPalette, type ThreadCommands } from "./CommandPalette";
 import { isMac, shortcutFor, shortcutLabel } from "./shortcuts";
 import { issuePrompt } from "@shared/issues";
-import { defaultAssistantHome } from "./assistantHome";
 import { ActivitySummary } from "./ActivitySummary";
 import { afterDeletion, reopened, START } from "./startView";
 import { DashboardButton, DashboardRow } from "./dashboard/DashboardButton";
@@ -77,7 +75,7 @@ import { useMinuteTick } from "./time";
 import { type MessageFocus } from "./Timeline";
 import { SearchField, SearchResults, useSearch } from "./Search";
 import { resultMessage } from "./searchView";
-import { Heading, LengthsDialog, preferences, type SettingsSection, SettingsView, type SyncSettings } from "./Settings";
+import { Heading, LengthsDialog, type SettingsSection, SettingsView } from "./Settings";
 import { useReadAloudCleanup } from "./ReadAloud";
 import { HISTORY_SUBTITLES, type HistoryTab, UsageHistoryView } from "./UsageHistoryView";
 import { ComputerStats } from "./ComputerStats";
@@ -670,7 +668,7 @@ export function App() {
             } } });
             setView({ kind: "new-thread", projectId, issue: issue.ref, request: ++newThreadRequests.current });
           }} />}
-        {view.kind === "project-settings" && currentProject && settings && <ProjectSettings defaultHome={defaultAssistantHome(registered, settings)} settings={settings} syncSettings={syncSettings} syncProject={syncProject} key={view.projectId} project={currentProject} threads={threads} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} onOpenStorage={openStorageSettings} />}
+        {view.kind === "project-settings" && currentProject && settings && <ProjectSettings settings={settings} syncProject={syncProject} key={view.projectId} project={currentProject} threads={threads} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} onOpenStorage={openStorageSettings} />}
         {view.kind === "schedules" && settings && (
           <SchedulesView
             templates={templates}
@@ -772,28 +770,20 @@ const projectEdits = new Map<string, Autosave<Project>>();
 
 
 function ProjectSettings({
-  defaultHome,
   settings,
-  syncSettings,
   syncProject,
   project,
   threads,
   onOpenThread,
   onOpenStorage,
 }: {
-  defaultHome?: string;
   project: Project;
   threads: Thread[];
   onOpenThread: (threadId: string) => void;
   onOpenStorage: () => void;
   settings: Settings;
-  syncSettings: SyncSettings;
   syncProject: (id: string, change: Partial<Project>) => Promise<void>;
 }) {
-  const { patch: prefs, pending: savingPreferences, errors: preferenceErrors } = useEdits(preferences);
-  const updates = prefs.assistantUpdates ?? settings.assistantUpdates;
-  const recipient = updates.assistantId ?? defaultHome;
-  useEffect(() => preferences.flush, []);
   const [queue] = useState(() => {
     if (!projectEdits.has(project.id)) projectEdits.set(project.id, new Autosave<Project>(showError));
     return projectEdits.get(project.id)!;
@@ -842,11 +832,6 @@ function ProjectSettings({
       <Heading id="project-new-threads">New threads</Heading>
       <ProjectThreadDefaults value={patch.defaults ?? project.defaults ?? {}} settings={settings} onChange={value => set("defaults", value)} />
       <AutosaveStatus queue={queue} />
-
-      <ProjectUpdatesCard project={project} updates={updates}
-        hasAssistant={threads.some(t => t.assistant && t.projectId === recipient && !t.assistantDisabled)}
-        onChange={value => preferences.edit(settings, "assistantUpdates", value, syncSettings)} />
-      {(savingPreferences || preferenceErrors.length > 0) && <AutosaveStatus queue={preferences} />}
 
       <ProjectStorageCard project={project} threads={threads} onOpenThread={onOpenThread} onOpenStorage={onOpenStorage} />
 

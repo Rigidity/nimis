@@ -392,36 +392,6 @@ describe("VoiceConversation", () => {
     expect(spoken).toHaveLength(3);
   });
 
-  it("doesn't say what quiet hours hold, even that it needs an answer", async () => {
-    for (const briefFirst of [false, true]) {
-      const { conversation, spoken } = setup({}, true, undefined, briefFirst);
-      await conversation.start();
-      conversation.setBusy(true);
-      conversation.onPartial("CI is broken. Someone should", true);
-      conversation.onEvent({ ...reply("CI is broken. Someone should look."), quiet: true } as ThreadEvent);
-      conversation.setBusy(true, true);
-      conversation.onEvent(turnEnd);
-      await flush();
-      expect(spoken).toEqual([]);
-      conversation.setBusy(false);
-      conversation.onEvent(reply("Your tests passed."));
-      conversation.setBusy(true, true);
-      await flush();
-      expect(spoken.map((s) => s.text)[0]).toBe("Your tests passed.");
-    }
-  });
-
-  it("says that the user's next message needs an answer after a reply quiet hours hold", async () => {
-    const { conversation, spoken } = setup();
-    await conversation.start();
-    conversation.setBusy(true);
-    conversation.onEvent({ ...reply("CI is broken."), quiet: true } as ThreadEvent);
-    conversation.onEvent({ kind: "user", text: "Rerun it", uuid: "u1" });
-    conversation.setBusy(true, true);
-    await flush();
-    expect(spoken).toHaveLength(1);
-  });
-
   it("stays quiet after being talked over until the main turn ends, not a sub-agent's, or the turn is stopped", async () => {
     const { conversation, output } = setup();
     await conversation.start();

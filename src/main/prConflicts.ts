@@ -63,7 +63,7 @@ export class PrConflicts {
   private heldTurns = new Map<string, number>();
 
   constructor(
-    private store: Pick<Store, "claimConflict" | "conflictOwners" | "conflictStoppedAt" | "conflictWorkers" | "descendants" | "finalReply" | "finishConflict" | "getLink" | "getThread" | "getValue" | "holdConflictLinks" | "lastEventSequence" | "lastSuccessfulEnd" | "lastTurnCutOff" | "listMessageEvents" | "listQueue" | "listThreads" | "noMessageSince" | "pauseConflict" | "resumeStoppedConflicts" | "setSetting" | "stoppedSinceMessage">,
+    private store: Pick<Store, "claimConflict" | "conflictOwners" | "conflictStoppedAt" | "conflictWorkers" | "descendants" | "finalReply" | "finishConflict" | "getLink" | "getThread" | "getValue" | "holdConflictLinks" | "lastEventSequence" | "lastSuccessfulEnd" | "lastTurnCutOff" | "lastTurnGone" | "listMessageEvents" | "listQueue" | "listThreads" | "noMessageSince" | "pauseConflict" | "resumeStoppedConflicts" | "setSetting" | "stoppedSinceMessage">,
     private delivery: Pick<WatchDelivery, "tellWatchers">,
     private host: PrConflictsHost,
   ) {}
@@ -198,10 +198,10 @@ export class PrConflicts {
     return this.host.changingPermissions(id) || this.host.stopping(id) || (!resumed && this.stopped(id));
   }
 
-  /** Whether the thread was stopped or cut off since its last message. */
+  /** Whether the thread was stopped or cut off since its last message, on work it still has. */
   private stopped(id: string): boolean {
     const held = this.heldTurns.get(id);
-    return this.host.turnStopped(id) || this.store.stoppedSinceMessage(id) || this.store.lastTurnCutOff(id) || (held !== undefined && this.store.noMessageSince(id, held));
+    return this.host.turnStopped(id) || this.store.stoppedSinceMessage(id) || (this.store.lastTurnCutOff(id) && !this.store.lastTurnGone(id)) || (held !== undefined && this.store.noMessageSince(id, held));
   }
 
   private conflictReady(t: Thread, role: "worker" | "resumed" | "parent"): boolean {

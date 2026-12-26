@@ -365,7 +365,7 @@ describe("who hears of the checks", () => {
     expect(s.t.backend.getQueue(s.self).items).toHaveLength(1);
     s.t.backend.snoozeThread(s.self, 60);
     await waitFor(() => s.t.statusOf(s.self) === "idle", "the turn's end");
-    // Held now, which a restart must not take for the assistant's GitHub updates.
+    // Held now, which a restart must not take for an older version's updates from GitHub.
     await s.restart();
     s.t.backend.snoozeThread(s.self, 90);
     expect(s.reports()).toEqual([]);
@@ -456,17 +456,6 @@ describe("who hears of the checks", () => {
     expect(s.watching()).toHaveLength(1);
     await s.look(5 * MINUTE);
     expect(s.watching()).toBeUndefined();
-  });
-
-  it("stays as quiet as the GitHub update that led to it", async () => {
-    const s = await setUp();
-    const quiet = vi.spyOn(s.t.backend as unknown as { fromUpdates(id: string): boolean }, "fromUpdates").mockReturnValue(true);
-    await s.call("watch_thread", { checks: "main" });
-    quiet.mockRestore();
-    s.checks(MAIN, PASSED);
-    await s.looks(2);
-    await s.reported(/Checks passed/);
-    expect(s.t.backend.getEvents(s.self).findLast(({ event }) => event.kind === "user")!.event).toMatchObject({ fromUpdates: true });
   });
 
   it("reaches the assistant's fresh session, which hears of the watch, and needs a repository there", async () => {

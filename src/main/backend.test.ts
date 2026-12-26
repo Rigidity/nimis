@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { basename, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_PROJECT_UPDATES, replyText, type Thread } from "@shared/types";
+import { replyText, type Thread } from "@shared/types";
 import { buildItems, currentTurnStart } from "../renderer/src/timelineItems";
 import type { AgentRunner, RunnerHooks } from "./runner";
 import { FakeRunner } from "../sandbox/fakeRunner";
@@ -656,23 +656,6 @@ describe("settings", () => {
     backend.shutdown();
   });
 
-  it("keeps a concurrent unwatch while changing another watched project", async () => {
-    const watched = { ...DEFAULT_PROJECT_UPDATES, enabled: true };
-    const { backend } = await makeBackend(tempDir());
-    const old = { ...backend.getSettings().assistantUpdates, projects: { a: watched, b: watched } };
-    await backend.updateSettings({ assistantUpdates: old });
-    await backend.updateSettings({ assistantUpdates: { ...old, projects: { b: watched } } });
-    const { assistantUpdates } = await backend.updateSettings({
-      assistantUpdates: { ...old, projects: { a: watched, b: { ...watched, ci: false } } },
-    }, { assistantUpdates: old });
-    expect(assistantUpdates.projects).toStrictEqual({ b: { ...watched, ci: false } });
-    const stale = await backend.updateSettings({
-      assistantUpdates: { ...old, projects: { a: { ...watched, issues: false }, b: watched } },
-    }, { assistantUpdates: old });
-    expect(stale.assistantUpdates.projects).toStrictEqual({ b: { ...watched, ci: false } });
-    backend.shutdown();
-  });
-
   it("honors explicit choices after restart", async () => {
     const dir = tempDir();
     const { backend } = await makeBackend(dir);
@@ -689,21 +672,15 @@ describe("settings", () => {
 
   it("merges simultaneous edits by two devices inside shared preferences", async () => {
     const { backend } = await makeBackend(tempDir());
-    const project = { ...DEFAULT_PROJECT_UPDATES, enabled: true };
-    const { assistantUpdates, phoneQuietHours, snoozeMinutes } = await backend.updateSettings({
-      assistantUpdates: { ...backend.getSettings().assistantUpdates, projects: { a: project } },
-    });
+    const { phoneQuietHours, snoozeMinutes } = backend.getSettings();
     await backend.updateSettings({
-      assistantUpdates: { ...assistantUpdates, projects: { a: { ...project, issues: false } } },
       phoneQuietHours: { ...phoneQuietHours, start: "21:00" },
       snoozeMinutes: [...snoozeMinutes, 40],
     });
     const saved = await backend.updateSettings({
-      assistantUpdates: { ...assistantUpdates, projects: { a: { ...project, ci: false } } },
       phoneQuietHours: { ...phoneQuietHours, end: "09:00" },
       snoozeMinutes: snoozeMinutes.slice(1),
-    }, { assistantUpdates, phoneQuietHours, snoozeMinutes });
-    expect(saved.assistantUpdates.projects.a).toMatchObject({ ci: false, issues: false });
+    }, { phoneQuietHours, snoozeMinutes });
     expect(saved.phoneQuietHours).toMatchObject({ start: "21:00", end: "09:00" });
     expect(saved.snoozeMinutes).toEqual([40, ...snoozeMinutes.slice(1)]);
     backend.shutdown();

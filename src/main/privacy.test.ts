@@ -166,7 +166,7 @@ describe("local-only conversations", () => {
   });
 
   it("keeps voice, role dispatch and memory on ordinary homes without rerouting hidden or stale destinations", async () => {
-    const { backend, store, dir, project } = await makeProject({ backend: { assistantUpdatesPollMs: 0 } });
+    const { backend, store, dir, project } = await makeProject();
     const home = store.insertProject({ id: "hidden-home", name: secret, path: join(dir, "hidden"), assistant: true, setupScript: "", createdAt: 0 });
     const hidden = insertPrivate(store, { ...row, projectId: home.id, id: "hidden", cwd: home.path, title: secret, assistant: true });
     store.appendEvent(hidden.id, { kind: "user", text: secret });
@@ -204,29 +204,16 @@ describe("local-only conversations", () => {
     expect(store.getAssistantThread()?.id).toBe(main.id);
     store.setSetting("worktreesDir", worktrees);
     await expect(backend.createAssistant({ folder: join(dir, "other") })).rejects.toThrow(/already/);
-    for (const id of [home.id, "stale", ""]) {
-      await expect(backend.updateSettings({ assistantUpdates: { ...backend.getSettings().assistantUpdates, assistantId: id } })).rejects.toThrow(/assistant for GitHub updates/);
-    }
     const role = backend.createTemplate({ kind: "role", name: "Review", text: "Review", projectId: project.id,
       workspace: null, permissionMode: null, model: null, effort: null });
     const tools = nimisMcp(backend, hidden.id);
     expect((await tools.call("current_thread", { roleProject: project.id })).isError).toBe(true);
     expect((await tools.call("create_thread", { project: project.id, roleId: role.id, prompt: secret, watch: [] })).isError).toBe(true);
     await expect(backend.createThread({ projectId: project.id, prompt: secret, workspace: "local", workerRole: role }, hidden.id)).rejects.toThrow(/unavailable/);
-    for (const id of [hidden.id, home.id]) {
-      store.setSetting("assistantUpdates", { ...backend.getSettings().assistantUpdates, assistantId: id, projects: { [id]: {} } });
-      expect(backend.getSettings().assistantUpdates).toMatchObject({ assistantId: "", projects: {} });
-      expect(Object.keys(backend.getSettings().assistantUpdates.projects)).not.toContain(id);
-    }
     await backend.shutdown();
 
-    const t = await makeBackend(dir, { backend: { assistantUpdatesPollMs: 0 } });
-    expect(t.backend.assistantUpdater["host"].assistant()).toBeNull();
+    const t = await makeBackend(dir);
     expect(JSON.stringify(t.backend.getSettings())).not.toContain(home.id);
-    const before = t.backend.getSettings().assistantUpdates;
-    const saved = await t.backend.updateSettings({ assistantUpdates: { ...before, intervalMinutes: 30 } });
-    expect(saved.assistantUpdates).toMatchObject({ assistantId: "", intervalMinutes: 30 });
-    expect(t.backend.assistantUpdater["host"].assistant()).toBeNull();
     expect(t.backend.listThreads().map(thread => thread.id)).toEqual([main.id]);
     expect(await t.backend.askAssistant("hello")).toContain("hello");
     await waitFor(() => t.statusOf(main.id) === "idle", "voice complete");
@@ -239,7 +226,7 @@ describe("local-only conversations", () => {
   });
 
   it("keeps secondary profiles separate from hidden homes and unavailable default voice", async () => {
-    const { backend, store, dir, project } = await makeProject({ backend: { assistantUpdatesPollMs: 0 } });
+    const { backend, store, dir, project } = await makeProject();
     const path = join(dir, "private");
     mkdirSync(path);
     writeFileSync(join(path, "data"), "a".repeat(8000000));

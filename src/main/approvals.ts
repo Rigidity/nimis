@@ -24,11 +24,9 @@ export interface ApprovalHost {
   update(threadId: string, patch: Partial<Thread>): void;
   appendEvent(threadId: string, event: ThreadEvent): void;
   emit(event: BackendEvent): void;
-  attention(): Pick<DesktopAttention, "route" | "nextDecision" | "releaseQuiet">;
+  attention(): Pick<DesktopAttention, "route" | "nextDecision">;
   /** The thread asked for something, so its assignment hasn't ended after all. */
   stillWorking(threadId: string): void;
-  /** The user answered the turn's question, so what follows is theirs. */
-  userAnswered(threadId: string): void;
   drainQueue(threadId: string): void;
   /** Holds the thread's queue because its last turn failed. */
   pauseFailed(threadId: string): void;
@@ -191,8 +189,6 @@ export class Approvals {
       this.host.update(threadId, { status: "awaiting-approval", ...(!alreadyWaiting && { activityAt: Date.now() }) });
       this.host.emit({ type: "approval-requested", request });
       if (!alreadyWaiting && this.store.getThread(threadId)?.snoozedUntil === null) this.host.attention().route(threadId, "approval");
-      // The one before it may be waiting for quiet hours to end, which this one may not.
-      if (alreadyWaiting) this.host.attention().releaseQuiet();
       // Each one, since a watcher can answer each (see answerForThread).
       const question = questionsIn(toolName, input)?.[0];
       this.host.tellWatchers(threadId, question ? { kind: "question", approvalId: request.id, question: question.question } : { kind: "approval", approvalId: request.id, toolName, input });
@@ -363,8 +359,6 @@ export class Approvals {
       this.host.appendEvent(pending.request.threadId, {
         kind: "user-answer", uuid: id, choices: questions.map(({ question }) => ({ question, answer: checked[question] })),
       });
-      // What follows is theirs, even in a turn that reports work updates led to.
-      this.host.userAnswered(pending.request.threadId);
     }
     this.settle(id, true, undefined, true, { ...pending.request.input, answers: checked });
   }
