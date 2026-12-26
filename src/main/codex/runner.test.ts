@@ -16,6 +16,7 @@ import { FakeCodexServer } from "./fakeServer";
 import { codexInput } from "./events";
 import { CodexRunner, forkCodexSession, NAMESPACE_DESCRIPTION_LIMIT, codexPolicy, dynamicTools, gitDirs, readCodexTranscript } from "./runner";
 import type { TransportFactory } from "./rpc";
+import { homedir } from "node:os";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { makeBackend, makeProject, makeRepo, sh, tempDir, waitFor } from "../../test/helpers";
@@ -54,6 +55,19 @@ const thread: Thread = {
   headline: null,
 };
 
+/** Every supported session has exactly one Plan profile available for later turns. */
+function checkConfig(params: Record<string, unknown>) {
+  const config = params.config as Record<string, unknown>;
+  const name = Object.keys(config).find(k => k.startsWith("permissions."))!;
+  expect(name).toMatch(/^permissions\.nimis_plan_[a-f0-9]+$/);
+  const auth = join(process.env.CODEX_HOME || join(homedir(), ".codex"), "auth.json");
+  expect(config).toEqual({
+    "features.default_mode_request_user_input": true,
+    [name]: { filesystem: { ":root": "read", [auth]: "deny" }, network: { enabled: true } },
+  });
+  return name.slice("permissions.".length);
+}
+
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 function tool(name: string, extras: Partial<AgentTool> = {}): AgentTool {
@@ -63,6 +77,7 @@ function tool(name: string, extras: Partial<AgentTool> = {}): AgentTool {
 function setup(
   options: {
     thread?: Partial<SessionThread>;
+    initialize?: () => unknown;
     linked?: RunnerHooks["linked"];
     nimis?: NimisMcp;
     approve?: (name: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<ApprovalDecision>;
@@ -75,7 +90,7 @@ function setup(
     env?: RunnerHooks["env"];
   } = {},
 ) {
-  const server = new FakeCodexServer();
+  const server = new FakeCodexServer(options.initialize ? { initialize: options.initialize } : {});
   const events: AgentEvent[] = [];
   const exits: (Error | null)[] = [];
   const tools = [tool("get_thread", { readOnly: true }), tool("send_message")];
@@ -190,22 +205,23 @@ describe("Codex forks", () => {
   it("starts only in the verified child with the fork instructions and permissions, then resumes it", async () => {
     const options = { forkedFrom, permissionMode: "plan" as const };
     const t = setup({ thread: options, instructions: { given: null, record: vi.fn() } });
-    t.server.handle("thread/fork", () => ({ thread: child, cwd: thread.cwd }));
+    t.server.handle("thread/fork", p => ({ thread: child, cwd: thread.cwd, activePermissionProfile: { id: p.permissions }, sandbox: { type: "readOnly", networkAccess: true } }));
     t.runner.send({ text: "continue", images: [] }, "u");
     await tick();
     expect(t.server.last("thread/fork")).toMatchObject({
       threadId: "parent", lastTurnId: "selected", model: thread.model, cwd: thread.cwd,
-      approvalPolicy: "on-request", sandbox: "read-only", developerInstructions: expect.stringContaining(`Read, run and edit files in your worktree ${thread.cwd}`),
+      approvalPolicy: "on-request", permissions: expect.stringMatching(/^nimis_plan_/), developerInstructions: expect.stringContaining(`Read, run and edit files in your worktree ${thread.cwd}`),
     });
     expect(t.server.last("turn/start")).toMatchObject({
-      threadId: "child", cwd: thread.cwd, sandboxPolicy: { type: "readOnly" },
+      threadId: "child", cwd: thread.cwd, permissions: t.server.last("thread/fork")!.permissions,
       input: [{ text: expect.stringContaining("/old") }, { text: "continue" }],
     });
     expect(t.records()[0]).toMatchObject({ kind: "session", sessionId: "child" });
     await t.runner.stop();
     const resumed = setup({ thread: { ...options, sessionId: "child" } });
     await tick();
-    expect(resumed.server.last("thread/resume")).toMatchObject({ threadId: "child" });
+    expect(resumed.server.last("thread/resume")).toMatchObject({ threadId: "child", permissions: expect.stringMatching(/^nimis_plan_/) });
+    expect(resumed.server.last("thread/resume")!.permissions).not.toBe(t.server.last("thread/fork")!.permissions);
     expect(resumed.server.count("thread/fork")).toBe(0);
     await resumed.runner.stop();
   });
@@ -892,7 +908,7 @@ describe("CodexRunner", () => {
     expect(start.developerInstructions).toBe(`Use nimis's tools.\n\n${questionGuidance("ask", false)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${inputInstructions()}`);
     expect(start.developerInstructions).not.toContain(ASSISTANT_INSTRUCTIONS);
     expect(start.developerInstructions).not.toContain("**Your choice:**");
-    expect(start.config).toEqual({ "features.default_mode_request_user_input": true });
+    checkConfig(start);
     expect(start.dynamicTools).toEqual([
       {
         type: "namespace",
@@ -974,7 +990,7 @@ describe("CodexRunner", () => {
       ordinary.runner.send({ text: "hi", images: [] }, "m1");
       await tick();
       expect(firstInput(ordinary.server)).toContain("stop dependent work");
-      expect(ordinary.server.last("thread/resume")?.config).toEqual({ "features.default_mode_request_user_input": true });
+      checkConfig(ordinary.server.last("thread/resume")!);
       expect(firstInput(ordinary.server)).not.toContain("**Your choice:**");
       expect(ordinary.server.last("turn/start")!.input).toMatchObject([{ text: expect.stringContaining(questionGuidance("ask", false)) }, { text: "hi" }]);
       expect(plain.recorded).toHaveLength(1);
@@ -1401,8 +1417,43 @@ describe("CodexRunner", () => {
     const { server, runner } = setup({ thread: { permissionMode: "plan" } });
     runner.send({ text: "look around", images: [] }, "m1");
     await tick();
-    expect(server.last("thread/start")).toMatchObject({ sandbox: "read-only", approvalPolicy: "on-request" });
-    expect(server.last("turn/start")).toMatchObject({ sandboxPolicy: { type: "readOnly" }, approvalPolicy: "on-request" });
+    const start = server.last("thread/start")!;
+    expect(start).toMatchObject({ permissions: expect.stringMatching(/^nimis_plan_/), approvalPolicy: "on-request" });
+    expect(start).not.toHaveProperty("sandbox");
+    expect(start.permissions).toBe(checkConfig(start));
+    expect(server.last("turn/start")).toMatchObject({ permissions: start.permissions, approvalPolicy: "on-request" });
+    expect(server.last("turn/start")).not.toHaveProperty("sandboxPolicy");
+    await runner.stop();
+  });
+
+  it.each(["missing", "different", "writable"])("doesn't send Plan input with a %s profile", async problem => {
+    const { server, runner, exits } = setup({ thread: { permissionMode: "plan" } });
+    server.handle("thread/start", p => ({
+      thread: { id: "ignored" },
+      activePermissionProfile: problem === "missing" ? undefined : { id: problem === "different" ? "other" : p.permissions },
+      sandbox: { type: problem === "writable" ? "workspaceWrite" : "readOnly" },
+    }));
+    runner.send({ text: "look", images: [] }, "m");
+    await tick();
+    expect(server.count("turn/start")).toBe(0);
+    expect(exits[0]?.message).toContain("read-only Plan");
+    await runner.stop();
+  });
+
+  it("refuses to start Plan on an unrecognized server", async () => {
+    const { server, runner, exits } = setup({ thread: { permissionMode: "plan" }, initialize: () => ({}) });
+    runner.send({ text: "look", images: [] }, "m");
+    await tick();
+    expect(server.count("thread/start")).toBe(0);
+    expect(exits[0]?.message).toContain("read-only Plan");
+    await runner.stop();
+  });
+
+  it("keeps older servers usable in Auto but refuses a switch to Plan", async () => {
+    const { server, runner } = setup({ initialize: () => ({ userAgent: "nimis/0.179.9" }) });
+    await tick();
+    expect(server.last("thread/start")?.config).toEqual({ "features.default_mode_request_user_input": true });
+    await expect(runner.setPermissionMode("plan")).rejects.toThrow(/read-only Plan/);
     await runner.stop();
   });
 
@@ -1950,17 +2001,17 @@ describe("dynamicTools", () => {
 });
 
 describe("codexPolicy", () => {
-  it("asks before commands in every mode but Auto and Bypass, and writes only the worktree but in Bypass", () => {
+  it("uses the named profile only in Plan", () => {
     const table = (["auto", "plan", "bypassPermissions"] as const).map((mode) => {
-      const p = codexPolicy(mode, ["/w"]);
-      return [mode, p.approvalPolicy, p.sandbox, p.sandboxPolicy.type];
+      const p = codexPolicy(mode, ["/w"], "plan_profile");
+      return [mode, p.approvalPolicy, p.sandbox, p.sandboxPolicy?.type, p.permissions];
     });
     expect(table).toEqual([
-      ["auto", "on-request", "workspace-write", "workspaceWrite"],
-      ["plan", "on-request", "read-only", "readOnly"],
-      ["bypassPermissions", "never", "danger-full-access", "dangerFullAccess"],
+      ["auto", "on-request", "workspace-write", "workspaceWrite", undefined],
+      ["plan", "on-request", undefined, undefined, "plan_profile"],
+      ["bypassPermissions", "never", "danger-full-access", "dangerFullAccess", undefined],
     ]);
-    expect(codexPolicy("auto", ["/w"]).sandboxPolicy).toMatchObject({ writableRoots: ["/w"] });
+    expect(codexPolicy("auto", ["/w"], null).sandboxPolicy).toMatchObject({ writableRoots: ["/w"] });
   });
 });
 
@@ -2207,7 +2258,7 @@ describe("a Codex thread in the backend", () => {
     expect(server.count("turn/start")).toBe(1);
   });
 
-  async function steeringPeers(server: FakeCodexServer, mode: "auto" | "bypassPermissions" = "auto") {
+  async function steeringPeers(server: FakeCodexServer, mode: Thread["permissionMode"] = "auto") {
     const t = await makeProject({
       runner: (th, hooks) => th.provider === "codex" ? new CodexRunner(th, hooks, () => server, async () => []) : new FakeRunner(th, hooks),
       backend: { findAgent: () => "/opt/codex" },
@@ -2395,6 +2446,34 @@ describe("a Codex thread in the backend", () => {
     t.backend.shutdown();
   });
 
+  it("keeps Plan approvals manual during sleep and the stopped queue paused on leaving Plan", async () => {
+    const server = new FakeCodexServer({ "turn/start": () => ({ turn: { id: "active" } }) });
+    const { backend, id } = await steeringPeers(server, "plan");
+    await backend.updateSettings({ sleepingSince: 1, bypassAsks: "approve" });
+    const threadId = "codex-thread";
+    server.notify("turn/started", { threadId, turn: { id: "active" } });
+    server.notify("item/started", { threadId, item: { type: "userMessage", clientId: server.last("turn/start")!.clientUserMessageId } });
+    const { answer } = server.request("item/commandExecution/requestApproval", {
+      threadId, turnId: "active", itemId: "cmd", command: "ls", proposedExecpolicyAmendment: ["ls"],
+    });
+    await waitFor(() => backend.pendingApprovals().length === 1, "Plan approval");
+    await expect(backend.setPermissionMode(id, "auto")).rejects.toThrow(/Stop the Codex turn/);
+    backend.resolveApproval(backend.pendingApprovals()[0].id, false);
+    expect((await answer).result).toEqual({ decision: "decline" });
+    backend.sendMessage(id, "later");
+    await backend.interruptThread(id, { pauseQueue: true });
+    server.notify("turn/completed", { threadId, turn: { id: "active", status: "interrupted" } });
+    await waitFor(() => backend.getThread(id)?.status === "idle", "stopped turn");
+    await backend.setPermissionMode(id, "auto");
+    expect(backend.getQueue(id)).toMatchObject({ paused: expect.any(String), items: [{ text: "later" }] });
+    expect(server.closed).toBe(false);
+    expect(server.count("turn/start")).toBe(1);
+    backend.resumeQueue(id);
+    await waitFor(() => server.count("turn/start") === 2, "explicit resume");
+    expect(server.last("turn/start")!.sandboxPolicy).toMatchObject({ type: "workspaceWrite" });
+    await backend.shutdown();
+  });
+
   it("keeps manual steering queued while a Codex approval is pending", async () => {
     const server = new FakeCodexServer();
     const { backend, id } = await steeringPeers(server);
@@ -2507,7 +2586,7 @@ describe("a Codex thread in the backend", () => {
     expect(await details("current_thread")).not.toHaveProperty("activeSettings");
     backend.sendMessage(id, "again");
     await waitFor(() => server.count("turn/start") === 2, "next turn");
-    expect(server.last("turn/start")).toMatchObject({ model: "gpt-6-sol", effort: "high", sandboxPolicy: { type: "readOnly" } });
+    expect(server.last("turn/start")).toMatchObject({ model: "gpt-6-sol", effort: "high", permissions: checkConfig(server.last("thread/start")!) });
     server.notify("turn/started", { threadId: "codex-thread", turn: { id: "second" } });
     expect(published()).toEqual(current());
     answer();

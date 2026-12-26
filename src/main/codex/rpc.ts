@@ -49,6 +49,12 @@ type Pending = {
 type RequestHandler = (method: string, params: unknown, id: number | string) => Promise<unknown>;
 type NotificationHandler = (method: string, params: unknown) => void;
 
+/** First versions checked with each profile. A missing version can't confirm support. */
+export function supportsProfile(server: Record<string, unknown>, profile: "side" | "plan"): boolean {
+  const version = /\/(\d+)\.(\d+)\./.exec(typeof server.userAgent === "string" ? server.userAgent : "");
+  return !!version && (Number(version[1]) > 0 || Number(version[2]) >= (profile === "plan" ? 180 : 177));
+}
+
 /** The places Codex installs its CLI, in the order nimis looks: the app's own copy, then the standalone installer's, then PATH. */
 function codexCandidates(env: NodeJS.ProcessEnv = process.env): string[] {
   const home = homedir();

@@ -8,7 +8,7 @@ import type { AgentEvent } from "../runner";
 import { FakeCodexServer } from "./fakeServer";
 import type { CodexLaunch } from "./rpc";
 import { askCodexSide, OLD_CODEX, sideLaunch } from "./side";
-import { sideCodex } from "../../test/sideCodex";
+import { installedCodex } from "../../test/sideCodex";
 
 const PROFILE = "side";
 
@@ -202,7 +202,7 @@ describe("sideLaunch", () => {
 });
 
 // Uses the installed Codex's own sandbox, without a model. CI has no Codex.
-describe.skipIf(!sideCodex())("the sandbox Codex makes of it", () => {
+describe.skipIf(!installedCodex("side"))("the sandbox Codex makes of it", () => {
   it("reads the folder and its history, and writes nowhere, even the shared temporary folders", async () => {
     const root = realpathSync(tempDir());
     // Codex would take a path like this one for a pattern.

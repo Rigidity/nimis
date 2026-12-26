@@ -17,9 +17,10 @@ export class FakeCodexServer implements CodexTransport {
   private answers = new Map<number, (message: { result?: unknown; error?: { message: string } }) => void>();
 
   constructor(handlers: Record<string, Handler> = {}) {
-    this.handlers.set("initialize", () => ({ userAgent: "fake" }));
-    this.handlers.set("thread/start", () => ({ thread: { id: "codex-thread" }, model: "gpt-6-luna" }));
-    this.handlers.set("thread/resume", (p) => ({ thread: { id: p.threadId }, model: "gpt-6-luna" }));
+    this.handlers.set("initialize", () => ({ userAgent: "nimis/0.180.0 (fake)" }));
+    const profile = (p: Record<string, unknown>) => p.permissions ? { activePermissionProfile: { id: p.permissions }, sandbox: { type: "readOnly", networkAccess: true } } : {};
+    this.handlers.set("thread/start", (p) => ({ ...profile(p), thread: { id: "codex-thread" }, model: "gpt-6-luna" }));
+    this.handlers.set("thread/resume", (p) => ({ ...profile(p), thread: { id: p.threadId }, model: "gpt-6-luna" }));
     this.handlers.set("account/rateLimits/read", () => ({ rateLimits: { primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 100 } } }));
     this.handlers.set("thread/backgroundTerminals/list", () => ({ data: [], nextCursor: null }));
     this.handlers.set("turn/start", () => ({ turn: { id: `turn-${this.requests.length}`, status: "inProgress" } }));

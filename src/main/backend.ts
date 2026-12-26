@@ -7728,6 +7728,14 @@ export class Backend {
         if (this.store.listQueue(threadId)[0]?.origin?.dashboard) this.drainQueue(threadId);
       }
     }
+    // Codex carries Plan's denied reads into subsequent workspace turns, which also changes how
+    // saved command rules work in Auto. Resume the same conversation in a fresh server if idle.
+    if (thread.provider === "codex" && thread.permissionMode === "plan" && mode !== "plan") {
+      // The new mode is already active even if optional cleanup fails.
+      await this.closeIdleSession(threadId, true).catch(error => {
+        console.warn("[nimis] Couldn't refresh the idle Codex session after leaving Plan.", error);
+      });
+    }
   }
 
   private async applyPermissionMode(thread: Thread, mode: PermissionMode): Promise<void> {
@@ -8974,21 +8982,26 @@ export class Backend {
   }
 
   /** Whether ending the thread's idle session could lose something, or its next one not carry on the same conversation. */
-  private sessionNeeded(id: string): boolean {
+  private sessionNeeded(id: string, leavingPlan = false): boolean {
     const thread = this.store.getThread(id);
     const runner = this.runners.get(id);
     return !thread || thread.status !== "idle" || !!this.occupied(thread) || this.pendingReports.has(id)
       || (!!runner && (this.changingSettings.model.has(runner) || this.changingSettings.effort.has(runner)))
-      // The assistant is there to answer at once.
-      || !!thread.assistant
+      // Keep the assistant warm on the idle timer, but reset its Plan sandbox like any other.
+      || (!!thread.assistant && !leavingPlan)
       || !thread.sessionId || !!this.store.continuity(id)?.pending
       || (thread.provider === "claude" && (this.sessionGone(thread.sessionId) || hasSavedJobs(thread.cwd)));
   }
 
-  private async closeIdleSession(id: string): Promise<void> {
+  private async closeIdleSession(id: string, leavingPlan = false): Promise<void> {
     const runner = this.runners.get(id);
-    const commands = await runner?.composerCommands?.().catch(() => []);
-    if (!runner || this.runners.get(id) !== runner || this.sessionNeeded(id)) return;
+    if (!runner?.canClose || this.sessionNeeded(id, leavingPlan)) return;
+    // A mode change must not wait indefinitely for optional Codex skills.
+    const commands = await runner.composerCommands?.(leavingPlan ? 5_000 : undefined).catch(() => null);
+    if (leavingPlan && commands === null) return; // Keep interactive discovery available for retry.
+    // The idle timer already checks for shells. A permission switch must do the same.
+    if (leavingPlan && await this.processes.mayRunShell(id).catch(() => true)) return;
+    if (this.runners.get(id) !== runner || !runner.canClose || this.sessionNeeded(id, leavingPlan)) return;
     this.closedIdle.add(runner);
     try {
       this.endSession(id, true);

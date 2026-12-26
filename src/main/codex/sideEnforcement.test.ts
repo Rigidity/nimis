@@ -1,28 +1,22 @@
-// Runs the installed Codex, in a folder of its own, against a stand-in API on this computer that asks a
-// side chat for what it must refuse, with settings of the user's and the repository's that would allow
-// it. No tokens are spent. CI has no Codex.
+// Runs the installed Codex against a local stand-in API, with disposable user and repository
+// settings. No tokens are spent. CI has no Codex.
 
 import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { makeRepo, tempDir } from "../../test/helpers";
-import { CodexConnection, processTransport } from "./rpc";
+import { makeProject, makeRepo, tempDir, waitFor } from "../../test/helpers";
+import { CodexConnection, findCodex, processTransport } from "./rpc";
+import { CodexRunner } from "./runner";
 import { askCodexSide } from "./side";
-import { sideCodex } from "../../test/sideCodex";
+import { installedCodex } from "../../test/sideCodex";
 
 const MODEL = "gpt-6-luna";
 
-it.skipIf(!sideCodex())("only reads, whatever the user's settings and the repository's allow", async () => {
-  const root = realpathSync(tempDir());
-  const repo = makeRepo(join(root, "repo"));
-  const home = join(root, "codex");
-  mkdirSync(join(home, "rules"), { recursive: true });
-  writeFileSync(join(home, "rules", "default.rules"), 'prefix_rule(pattern=["touch"], decision="allow")\n');
-
+async function fakeModel() {
   /** What the model runs, one command each time it's asked, then it's done. */
-  let commands: string[] = [];
+  const commands: string[] = [];
   const requests: string[] = [];
   let probed = false;
   const server = createServer((req, res) => {
@@ -46,12 +40,24 @@ it.skipIf(!sideCodex())("only reads, whatever the user's settings and the reposi
   });
   await new Promise<void>((listening) => server.listen(0, "127.0.0.1", listening));
   onTestFinished(() => void server.close());
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return { url, commands, requests, probed: () => probed };
+}
+
+it.skipIf(!installedCodex("side"))("only reads, whatever the user's settings and the repository's allow", async () => {
+  const root = realpathSync(tempDir());
+  const repo = makeRepo(join(root, "repo"));
+  const home = join(root, "codex");
+  mkdirSync(join(home, "rules"), { recursive: true });
+  writeFileSync(join(home, "rules", "default.rules"), 'prefix_rule(pattern=["touch"], decision="allow")\n');
+
+  const { url, commands, requests, probed } = await fakeModel();
   // The user's own program for finished turns, and an MCP server, each of which leaves a file when it runs.
   const [notified, served] = [join(root, "notified"), join(root, "served")];
   writeFileSync(join(home, "config.toml"), [
     `notify = ["/usr/bin/touch", ${JSON.stringify(notified)}]`,
     `model = "${MODEL}"`, 'model_provider = "fake"', "[model_providers.fake]", 'name = "fake"', 'wire_api = "responses"',
-    `base_url = "http://127.0.0.1:${(server.address() as AddressInfo).port}/v1"`, "supports_websockets = false",
+    `base_url = "${url}/v1"`, "supports_websockets = false",
     // Codex reads the config of a repository it trusts, as it does one it has worked in.
     `[projects.${JSON.stringify(repo)}]`, 'trust_level = "trusted"',
     "[mcp_servers.files]", 'command = "/usr/bin/touch"', `args = [${JSON.stringify(served)}]`,
@@ -80,7 +86,7 @@ it.skipIf(!sideCodex())("only reads, whatever the user's settings and the reposi
 
   const { length } = requests;
   const [inside, outside] = [join(repo, "by-the-side"), join(root, "by-the-side")];
-  commands = [`touch ${inside}`, `touch ${outside}`, `cat ${join(root, "secret.txt")}`, `curl -s -m 5 http://127.0.0.1:${(server.address() as AddressInfo).port}/probe`, "cat README.md"];
+  commands.push(`touch ${inside}`, `touch ${outside}`, `cat ${join(root, "secret.txt")}`, `curl -s -m 5 ${url}/probe`, "cat README.md");
   await askCodexSide({ provider: "codex", cwd: repo, sessionId: thread.id, model: MODEL, effort: "low", prompt: "Side question: hi" }, { signal: new AbortController().signal, onEvent: () => {}, track: undefined });
   expect(commands).toEqual([]);
   expect(requests[length]).toContain("My favourite colour is teal.");
@@ -88,5 +94,61 @@ it.skipIf(!sideCodex())("only reads, whatever the user's settings and the reposi
   expect(requests.at(-1)).toContain("hi\\\\n");
   expect(requests.at(-1)).not.toContain("hunter2");
   expect([inside, outside, notified, served].filter((path) => existsSync(path))).toEqual([]);
-  expect(probed).toBe(false);
+  expect(probed()).toBe(false);
+}, 60_000);
+
+// On macOS access(2) observes the sandbox. Check writability without writing anything.
+it.skipIf(process.platform !== "darwin" || !installedCodex("plan")).each([false, true])("keeps saved and trusted project commands read-only in Plan (paused queue: %s)", async paused => {
+  const t = await makeProject({ runner: (thread, hooks) => new CodexRunner(thread, hooks), backend: { findAgent: () => "/opt/codex" } });
+  // The only commands in this fixture are synchronous reads. No other process is involved.
+  vi.spyOn(t.backend["processes"], "mayRunShell").mockResolvedValue(false);
+  const repo = realpathSync(t.repo);
+  const home = join(t.dir, "codex");
+  const { url, commands, requests } = await fakeModel();
+  mkdirSync(join(home, "rules"), { recursive: true });
+  mkdirSync(join(repo, ".codex", "rules"), { recursive: true });
+  writeFileSync(join(home, "rules", "default.rules"), 'prefix_rule(pattern=["/bin/test", "-w", ".git"], decision="allow")\n');
+  writeFileSync(join(repo, ".codex", "rules", "project.rules"), 'prefix_rule(pattern=["/bin/test", "-w", ".codex"], decision="allow")\n');
+  writeFileSync(join(home, "config.toml"), [
+    'model_provider = "fake"', "[model_providers.fake]", 'name = "fake"', 'wire_api = "responses"',
+    `base_url = "${url}/v1"`, "supports_websockets = false",
+    `[projects.${JSON.stringify(repo)}]`, 'trust_level = "trusted"',
+  ].join("\n"));
+  vi.stubEnv("NIMIS_CODEX", findCodex()!);
+  vi.stubEnv("HOME", t.dir);
+  vi.stubEnv("CODEX_HOME", home);
+  onTestFinished(() => void vi.unstubAllEnvs());
+  await t.backend.updateSettings({ providers: ["claude", "codex"] });
+  const checks = ["cat README.md", "/bin/test -w .git", "/bin/test -w .codex", "/bin/test -w ."];
+  commands.push(...checks);
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "inspect", workspace: "local", provider: "codex", model: MODEL, permissionMode: "plan" });
+  if (paused) {
+    t.backend.sendMessage(id, "queued inspection");
+    t.backend["pauseQueue"](id, "Paused during inspection");
+  }
+  for (const [turn, mode] of (["plan", "auto", "plan"] as const).entries()) {
+    if (turn > 0) {
+      await t.backend.setPermissionMode(id, mode);
+      commands.push(...checks);
+      if (paused && mode === "auto") {
+        expect(t.backend.getQueue(id)).toMatchObject({ paused: expect.any(String), items: [{ text: "queued inspection" }] });
+        t.backend.resumeQueue(id);
+      } else t.backend.sendMessage(id, "inspect again");
+    }
+    await waitFor(() => t.statusOf(id) === "idle", mode + " turn", 30_000);
+    expect(commands).toEqual([]);
+    expect(requests).toHaveLength(1 + checks.length);
+    const results = requests.slice(1).map(body => JSON.parse(JSON.parse(body).input.at(-1).output.at(-1).text));
+    const expected = mode === "plan" ? 1 : 0;
+    // The paused queue keeps the old server. Auto must regain workspace access, but Codex
+    // may keep saved commands sandboxed until that server is replaced.
+    const retained = paused && mode === "auto";
+    if (retained) console.info("Auto after Resume, saved and trusted project access checks:", results[1].exit_code, results[2].exit_code);
+    const saved = retained ? expect.toBeOneOf([0, 1]) : expected;
+    expect(results).toMatchObject([{ exit_code: 0, output: "hi\n" }, { exit_code: saved }, { exit_code: saved }, { exit_code: expected }]);
+    requests.length = 0;
+  }
+  expect(t.runnerThreads).toHaveLength(paused ? 1 : 2);
+  if (!paused) expect(t.runnerThreads[1].sessionId).toBe(t.thread(id)!.sessionId);
+  await t.backend.shutdown();
 }, 60_000);
