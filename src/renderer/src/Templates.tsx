@@ -242,7 +242,7 @@ export function TemplatesDialog({ templates, projects, providers, syncTemplate, 
             <DialogTitle>Templates and roles</DialogTitle>
             <DialogDescription>Saved prompts to start threads from, and shared instructions for workers.</DialogDescription>
           </DialogHeader>
-          <div ref={list} tabIndex={-1} className="overflow-y-auto text-sm outline-none" onClickCapture={(e) => (opener.current = (e.target as Element).closest("button"))}>
+          <div ref={list} tabIndex={-1} className="overflow-y-auto text-sm" onClickCapture={(e) => (opener.current = (e.target as Element).closest("button"))}>
             {section("template")}
             {section("role")}
           </div>
