@@ -5733,8 +5733,12 @@ export class Backend {
         fromThread: self, delegated: true, unsnooze: false, steer: true, source: `Steering from thread ${self}.`,
         // @endprompt
       });
+      // Codex's are all in the background as far as Nimis knows, and Claude Code reports one a few seconds in.
+      const held = [...(this.tasks.get(threadId)?.values() ?? [])].some((task) => !task.backgrounded && task.parent === null);
       // @prompt Steering receipt
-      return { status: "Steering requested", fallback: "Delivery may be next. Verify with get_thread and get_queue before retrying unsent work.",
+      return { status: "Steering requested",
+        ...(held && { waiting: "Probably not read yet. A command or sub-agent is running, and the agent reads this only once it ends or moves to the background. interrupt_thread stops it but discards every unread steer, other senders' too. Send yours again without delivery after that." }),
+        fallback: "Delivery may be next. Verify with get_thread and get_queue before retrying unsent work.",
         ...(note && { note }) };
       // @endprompt
     }

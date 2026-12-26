@@ -5,7 +5,7 @@ import { AlertCircle, ArrowRightLeft, Bot, ChevronRight, CircleStop, Clock, File
 import { type ComponentProps, memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { withoutMentions } from "@shared/mentions";
-import { modelLabel, providerLabel } from "@shared/providers";
+import { agentName, modelLabel, providerLabel } from "@shared/providers";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, SESSION_OUTLIVED_QUIT, type Settings, type StoredEvent, type TurnChanges } from "@shared/types";
 import { isUndone, undoneIn } from "@shared/rollback";
 import { TurnLink } from "./turnChanges";
@@ -43,7 +43,7 @@ import { threadNews } from "./parseThreadNews";
 import { SenderLine, ThreadChip, ToolThreadLine } from "./ThreadRefs";
 import { useLiveTasks, useThreadPartial } from "./state";
 import { EARLIER_ROWS, firstShownRow, rowOfMessage } from "./timelineWindow";
-import { SubagentControls, SubagentList, SubagentPanelHead, type SubagentPanelTargets, SubagentStats, SubagentStatusBadge, subagentKind, subagentName } from "./Subagents";
+import { formatElapsed, SubagentControls, SubagentList, SubagentPanelHead, type SubagentPanelTargets, SubagentStats, SubagentStatusBadge, subagentKind, subagentName } from "./Subagents";
 import {
   type Activity,
   disclosureId,
@@ -64,6 +64,9 @@ import {
   placeApprovals,
   placeAsked,
   progressStatus,
+  noteAllowed,
+  runningCall,
+  type RunningCall,
   resumedLabel,
   type Subagent,
   type SubagentStatus,
@@ -76,6 +79,7 @@ import {
 } from "./timelineItems";
 import { ToolImages } from "./ToolImages";
 import { DaySeparator, Timestamp } from "./Timestamp";
+import { useNow } from "./time";
 import { QuestionForm, QuestionList } from "./Question";
 import { type CardItem, unfinished } from "./cardAnswer";
 import type { Asked } from "./dashboardItems";
@@ -620,6 +624,13 @@ export const Timeline = memo(function Timeline({
     return { byCall: new Map([...byCall].map(([call, items]) => [call, items.map(card)])), rest: rest.map(card) };
   }, [asked, timeline, from]);
 
+  // A call that waited for an approval here counts from when it was allowed, not from when it was made.
+  const allowed = useRef(new Map<string, number>());
+  noteAllowed(allowed.current, approvals, Date.now());
+  const current = running && !waiting ? runningCall(timeline, turnStart) : undefined;
+  // Codex stops waiting for a long command and may read messages before it ends.
+  const call = current && { ...current, at: allowed.current.get(current.id) ?? current.at, ...(agent === agentName("codex") && { since: 0 }) };
+
   const { commands } = timeline;
   const [stopping, setStopping] = useState<string | null>(null);
   const agents = [...timeline.agents.values()];
@@ -677,6 +688,7 @@ export const Timeline = memo(function Timeline({
             ))}
             <StreamingReply compact={intermediateText === "hide"} remotePartial={paired?.partial} threadId={threadId}
               status={waiting ?? (running && intermediateText === "hide" ? progressStatus(timeline.items, turnStart, revealed) : undefined)}
+              call={call}
               working={running && approvals.length === 0} compacting={compacting} />
           </ConversationContent>
           {/* These place the history once, as they mount, so they wait for it. */}
@@ -765,8 +777,10 @@ function ReplyActions({ at, seq, backTo, reply, ctx, children }: { children: Rea
  * The reply Claude is streaming, or "Working…" while a turn runs with nothing to stream. It follows
  * the stream itself, so each streamed update re-renders only this, not the whole timeline.
  */
-function StreamingReply({ remotePartial, threadId, working, compacting, compact, status }: {
+function StreamingReply({ remotePartial, threadId, working, compacting, compact, status, call }: {
   remotePartial?: string | null; threadId: string; compact: boolean; working: boolean; compacting: boolean; status?: string;
+  /** What the agent is waiting on, said instead of the rest once it has taken a moment. */
+  call?: RunningCall;
 }) {
   const local = useThreadPartial(threadId);
   const partial = remotePartial === undefined ? local : remotePartial;
@@ -784,12 +798,35 @@ function StreamingReply({ remotePartial, threadId, working, compacting, compact,
       </Message>
     );
   // Compacting can take a minute; it runs between requests, so it never overlaps streamed text.
-  if (status && !compacting) return <div className="truncate text-sm text-muted-foreground">{status}</div>;
-  if (!working && !compacting) return null;
+  const plain = status && !compacting ? <div className="truncate text-sm text-muted-foreground">{status}</div>
+    : working || compacting ? (
+      <Shimmer className="text-sm" duration={1.6}>
+        {compacting ? "Compacting the conversation…" : "Working…"}
+      </Shimmer>
+    ) : null;
+  // A status already says what the agent is doing.
+  return call && working && !compacting && !status ? <RunningCallStatus key={call.id} call={call}>{plain}</RunningCallStatus> : plain;
+}
+
+/** How long a call runs before the end of the chat names it, so quick ones don't flash by. */
+const NAME_CALL_AFTER_MS = 2000;
+
+/** What's running and for how long, and that the messages sent since wait for it. `children` until it has taken a moment. */
+function RunningCallStatus({ call: { at, text, calls, since }, children }: { call: RunningCall; children: ReactNode }) {
+  const now = useNow(true);
+  const [shown] = useState(Date.now);
+  // Never after it was first shown, as a paired computer whose clock is ahead would have it.
+  const start = Math.min(at ?? shown, shown);
+  if (now - start < NAME_CALL_AFTER_MS) return children;
   return (
-    <Shimmer className="text-sm" duration={1.6}>
-      {compacting ? "Compacting the conversation…" : "Working…"}
-    </Shimmer>
+    <div className="flex flex-col gap-0.5 text-sm text-muted-foreground">
+      <div className="flex min-w-0 items-baseline gap-1.5">
+        <Shimmer as="span" className="min-w-0 truncate" duration={1.6}>{text}</Shimmer>
+        {/* The chat is a live region, which would read out every second. */}
+        <span aria-live="off" className="shrink-0 tabular-nums">· {formatElapsed(now - start)}</span>
+      </div>
+      {since > 0 && <div className="text-xs">The agent will read {since === 1 ? "the message above" : `the ${since} messages above`} once {calls === 1 ? "this finishes or moves" : "these finish or move"} to the background.</div>}
+    </div>
   );
 }
 

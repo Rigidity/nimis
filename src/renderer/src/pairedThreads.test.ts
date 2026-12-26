@@ -330,21 +330,47 @@ it("uses two compact timeline selects with help for the current choices", async 
 });
 
 function renderPairedTimeline(event: ThreadEvent | ThreadEvent[], collapseToolCalls: Settings["collapseToolCalls"] | undefined,
-  { control = false, running = false, intermediateText, approvals = [], partial = null, focus, turns, ...rollback }: {
+  { control = false, running = false, intermediateText, approvals = [], partial = null, focus, turns, agent = "Codex", ...rollback }: {
     control?: boolean; running?: boolean; intermediateText?: Settings["intermediateText"]; approvals?: ApprovalRequest[];
-    partial?: string | null; focus?: { seq: number }; turns?: TurnChanges[];
+    partial?: string | null; focus?: { seq: number }; turns?: TurnChanges[]; agent?: string;
     gaps?: { after: number[]; reason: string }; onRetry?: () => void;
     rollbackSeqs?: ReadonlySet<number>; undoSeq?: number | null; onRollBack?: (seq: number) => void;
   } = {}) {
   const noop = () => {};
   return renderToStaticMarkup(createElement(Timeline, {
-    loadOutput: undefined, threadId: "paired/trust/t", title: "Demo", agent: "Codex", loaded: true, running, settingUp: false, compacting: false,
+    loadOutput: undefined, threadId: "paired/trust/t", title: "Demo", agent, loaded: true, running, settingUp: false, compacting: false,
     readAloud: false, collapseToolCalls, intermediateText, focus, turns, onOpenTurn: noop, paired: { partial, tasks: new Set<string>() },
     events: [event].flat().map((event, i) => ({ threadId: "t", seq: i + 1, at: 1, event })),
     approvals, forks: [], forkSeqs: new Set<number>(), onFork: noop, onOpenLocal: noop, onOpenThread: noop, onError: noop,
     openAgent: null, onOpenAgent: noop, agentPanel: null, onDraftReply: control ? noop : undefined, ...rollback,
   }));
 }
+
+it("ends a busy chat with what's running, for how long and which messages wait for it", () => {
+  const tool = (id: string, description: string) => ({ type: "tool" as const, id, name: "Bash", input: { command: "make", description } });
+  const steer: ThreadEvent = { kind: "user", text: "Use the dev build" };
+  const say: ThreadEvent = { kind: "reply", blocks: [{ type: "text", text: "Starting it." }] };
+  const one: ThreadEvent = { kind: "reply", blocks: [tool("a", "Build the game")] };
+  const two: ThreadEvent = { kind: "reply", blocks: [tool("a", "Build the game"), tool("b", "Lint")] };
+  const text = (events: ThreadEvent[], options: Parameters<typeof renderPairedTimeline>[2] = {}) =>
+    renderPairedTimeline(events, "routine", { running: true, agent: "Claude Code", ...options }).replace(/<span aria-hidden.*?<\/span><\/span><\/span>/g, "").replace(/<[^>]+>/g, "");
+
+  // The events are from 1970, so it has run for long.
+  expect(text([one])).toMatch(/Running: Build the game· \d+m \d+s$/);
+  expect(text([one, steer])).toMatch(/\d+sThe agent will read the message above once this finishes or moves to the background\.$/);
+  expect(text([two, steer, steer])).toMatch(/Build the game and 1 more· .*the 2 messages above once these finish or move to the background\.$/);
+  // Claude's name is shorter on its own computer.
+  expect(text([one, steer], { agent: "Claude" })).toContain("The agent will read the message above");
+  // Codex may read them sooner.
+  expect(text([one, steer], { agent: "Codex" })).toMatch(/Running: Build the game· \d+m \d+s$/);
+  // With progress messages hidden, the latest one stays, until newer messages follow it.
+  expect(text([say, one], { intermediateText: "hide" })).toMatch(/Starting it\.$/);
+  expect(text([say, one, steer], { intermediateText: "hide" })).toMatch(/Running: Build the game· .*once this finishes or moves to the background\.$/);
+  // Nothing is running while it waits for the user.
+  const approval = { id: "x", threadId: "t", toolUseId: "a", toolName: "Bash", input: {} } as ApprovalRequest;
+  expect(text([one, steer], { approvals: [approval] })).not.toMatch(/Running: |The agent will read/);
+  expect(text([one, steer], { running: false })).not.toMatch(/Running: |The agent will read/);
+});
 
 it("links to what a turn changed under the event that ended it", () => {
   const turn = (seq: number, files: number): TurnChanges => ({ seq, at: 1, files, added: 4, removed: 1, prompt: null, problem: null, since: null, reopened: false, skipped: 0 });
@@ -400,7 +426,8 @@ it.each(["routine", "none", "all", undefined] as const)("renders paired tool cal
   } else {
     expect(html).toMatch(/>1 step<\/span><svg[^>]*animate-spin[^>]*>.*?<span class="sr-only">, running<\/span>/);
     expect(html).not.toContain("1 running");
-    expect(html).not.toContain("Bash");
+    // Folded away, though the end of the chat names it.
+    expect(html).not.toMatch(/>Bash</);
   }
 });
 

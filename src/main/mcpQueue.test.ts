@@ -254,6 +254,30 @@ it("preserves literal notice text on a normal message without treating it as a c
   expect((await t.send("Use a stable merge sort", "steer")).content[0].text).toContain("Steering requested");
 });
 
+it("tells the sender when a steer waits for a command", async () => {
+  const t = await steeringFixture();
+  const task = (id: string, change: "started" | "ended", more: Record<string, unknown> = {}) =>
+    t.targetSession.onEvent({ type: "record", event: { kind: "task", change, taskId: id, type: "command", description: "Build it", ...more } });
+  const receipt = async (text: string) => JSON.parse((await t.send(text, "steer")).content[0].text);
+  const quiet = async (text: string) => expect(await receipt(text)).not.toHaveProperty("waiting");
+  // Neither background work nor what it runs holds the main agent.
+  task("helper", "started", { type: "agent", background: true });
+  task("inner", "started", { background: false, parentTaskId: "helper" });
+  await quiet("one");
+  task("build", "started", { background: false });
+  const held = await receipt("two");
+  expect(held).toMatchObject({ status: "Steering requested", waiting: expect.stringMatching(/not read yet.*interrupt_thread.*discards every unread steer.*again without delivery/) });
+  // What the command is stays with the thread that runs it.
+  expect(JSON.stringify(held)).not.toContain("Build it");
+  t.targetSession.onEvent({ type: "record", event: { kind: "task", change: "updated", taskId: "build", background: true } });
+  await quiet("moved to the background");
+  task("review", "started", { type: "agent" });
+  expect(await receipt("three")).toHaveProperty("waiting");
+  task("review", "ended", { status: "completed" });
+  await quiet("four");
+  t.backend.shutdown();
+});
+
 it.each(["/tmp/file.ts needs work", "From Nimis: PR a/b#1"])("keeps quoted steering inert through edits (%s)", async body => {
   const t = await steeringFixture();
   await t.send(body, "steer");

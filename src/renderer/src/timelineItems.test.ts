@@ -3,7 +3,7 @@ import { withSenderNote } from "@shared/threadRefs";
 import { prActivityMessage } from "@shared/notices";
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { hasQuestion, unmountedApprovals, agentChain, buildItems, buildTimeline, compactedLabel, dayStarts, currentTurnStart, formatTokens, newlyRevealedTools, placeApprovals, placeAsked, resumedLabel, subagentStatus, toolCallOpen, toolCallState, toolRuns, timelineRows, progressStatus, type ToolItem } from "./timelineItems";
+import { hasQuestion, unmountedApprovals, agentChain, buildItems, buildTimeline, compactedLabel, dayStarts, currentTurnStart, formatTokens, newlyRevealedTools, placeApprovals, placeAsked, resumedLabel, subagentStatus, toolCallOpen, toolCallState, toolRuns, timelineRows, progressStatus, noteAllowed, runningCall, type ToolItem } from "./timelineItems";
 import { fromSdk } from "../../test/sdkEvents";
 
 function stored(...events: ThreadEvent[]): StoredEvent[] {
@@ -60,6 +60,61 @@ it("keeps questions visible with nonbreaking spacing, emphasis or follow-up inst
     expect(hasQuestion(text)).toBe(true);
   }
   expect(hasQuestion("Checking example.com?q=test and a ? b : c")).toBe(false);
+});
+
+describe("runningCall", () => {
+  const call = (id: string, input: Record<string, unknown>, name = "Bash"): ThreadEvent => ({ kind: "reply", blocks: [{ type: "tool", id, name, input }] });
+  const user = (text: string): ThreadEvent => ({ kind: "user", text });
+  const waitingOn = (...events: ThreadEvent[]) => {
+    const timeline = buildTimeline(stored(...events));
+    return runningCall(timeline, currentTurnStart(timeline.items));
+  };
+  const build = call("build", { command: "cargo build", description: "Build the game" });
+
+  it("names the command and counts the messages sent since, which the agent can't have read", () => {
+    expect(waitingOn(user("Go"), build)).toEqual({ id: "build", at: 0, text: "Running: Build the game", calls: 1, since: 0 });
+    expect(waitingOn(user("Go"), build, user("Use the dev build"), user("Seed it first"))).toMatchObject({ id: "build", since: 2 });
+  });
+
+  it("falls back to the tool and what it acts on", () => {
+    expect(waitingOn(call("a", { command: "cargo build\necho" }))?.text).toBe("Running Bash: cargo build");
+    expect(waitingOn(call("a", {}, "mcp__nimis__request_slot"))?.text).toBe("Running Nimis · request_slot");
+  });
+
+  it("names the first of several still running", () => {
+    expect(waitingOn(call("done", { command: "ls" }), build, call("b", { command: "sleep 9" }), toolResult("done", "ok")))
+      .toMatchObject({ id: "build", text: "Running: Build the game and 1 more", calls: 2 });
+  });
+
+  it("says nothing once the call returned, was denied, went to the background or belongs to an earlier turn", () => {
+    expect(waitingOn(build, toolResult("build", "ok"), user("Next"))).toBeUndefined();
+    expect(waitingOn(build, toolResult("build", "Command running in background with ID: b1"))).toBeUndefined();
+    expect(waitingOn(build, result({ subtype: "success" }), user("Next"))).toBeUndefined();
+    expect(waitingOn(user("Go"))).toBeUndefined();
+  });
+
+  it("names a Codex command until Codex does something else, since it looks the same once left running", () => {
+    const task: ThreadEvent = { kind: "task", change: "started", type: "command", taskId: "t1", toolId: "build", description: "cargo build", commandCwd: "/tmp", background: true };
+    const on = (...after: ThreadEvent[]) => runningCall(buildTimeline(stored(build, task, ...after), new Set(["t1"])), -1);
+    expect(on(user("Hurry"))).toMatchObject({ id: "build", since: 1 });
+    expect(on({ kind: "reply", blocks: [{ type: "text", text: "Still building." }] })).toBeUndefined();
+    expect(on(call("next", { command: "ls" }), toolResult("next", "ok"))).toBeUndefined();
+  });
+
+  it("counts from when the command began if it waited for an approval", () => {
+    const task: ThreadEvent = { kind: "task", change: "started", type: "command", taskId: "t1", toolId: "build", description: "Build", background: false };
+    const at = (began: number) => runningCall(buildTimeline([{ seq: 1, threadId: "t", at: 1000, event: build }, { seq: 2, threadId: "t", at: began, event: task }]), -1)?.at;
+    expect(at(5_000)).toBe(1000);
+    expect(at(600_000)).toBe(600_000);
+  });
+});
+
+it("notes when a call's approval was answered, once", () => {
+  const allowed = new Map<string, number>();
+  noteAllowed(allowed, [{ toolUseId: "a" }, { toolUseId: "b" }], 10);
+  noteAllowed(allowed, [{ toolUseId: "b" }], 20);
+  noteAllowed(allowed, [{ toolUseId: "b" }], 30);
+  expect([...allowed]).toEqual([["a", 20], ["b", Infinity]]);
 });
 
 describe("toolRuns", () => {

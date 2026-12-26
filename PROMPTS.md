@@ -1165,7 +1165,9 @@ fromThread: self, delegated: true, unsnooze: false, steer: true, source: `Steeri
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-return { status: "Steering requested", fallback: "Delivery may be next. Verify with get_thread and get_queue before retrying unsent work.",
+return { status: "Steering requested",
+  ...(held && { waiting: "Probably not read yet. A command or sub-agent is running, and the agent reads this only once it ends or moves to the background. interrupt_thread stops it but discards every unread steer, other senders' too. Send yours again without delivery after that." }),
+  fallback: "Delivery may be next. Verify with get_thread and get_queue before retrying unsent work.",
   ...(note && { note }) };
 ~~~~
 
