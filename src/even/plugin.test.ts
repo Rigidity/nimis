@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { evenHubEventFromJson } from "@evenrealities/even_hub_sdk";
 import { pcm16 } from "../shared/pcm";
 import { connect } from "./plugin";
 import type { Result } from "./conversation";
@@ -62,18 +63,24 @@ it("keeps training and waiting local, starts a new clip after wake, shows the re
   await g.settle();
   expect(g.screen()).toContain("A short answer");
   await g.speak(2600);
+  expect(g.ask.mock.calls[1][1]).toBe(false);
+  g.finish({ reply: "Follow-up answer" });
+  await g.settle();
+  expect(g.screen()).toContain("Follow-up answer");
+  await g.speak(2600);
   await g.speak(1500);
-  expect(g.ask).toHaveBeenCalledTimes(2);
-  expect(g.ask.mock.calls[1][2].aborted).toBe(true);
+  expect(g.ask).toHaveBeenCalledTimes(3);
+  expect(g.ask.mock.calls[2][2].aborted).toBe(true);
   g.finish({ reply: "stale" });
   await g.speak(2600);
   expect(g.screen()).toMatch(/^Waiting/);
-  expect(g.ask).toHaveBeenCalledTimes(2);
+  expect(g.ask).toHaveBeenCalledTimes(3);
   await g.tap();
   expect(g.audioControl).toHaveBeenLastCalledWith(false);
   await g.speak(500);
-  expect(g.screen()).toMatch(/^Off/);
+  expect(g.screen()).toContain("Checking stop");
   await vi.advanceTimersByTimeAsync(2000);
+  expect(g.screen()).toMatch(/^Off/);
   await g.tap();
   expect(g.screen()).toContain('Say "Hey Nimis"');
 });
@@ -144,6 +151,11 @@ it("refuses noisy teaching and waits for the second instruction to reach the gla
   feed(pcm16(new Float32Array(51_200).fill(0.1)));
   await g.settle();
   expect(g.screen()).toContain("Pause music");
+  for (let i = 0; i < 40; i++) feed(pcm16(new Float32Array(320).fill(0.1)));
+  for (let i = 0; i < 30; i++) feed(new Uint8Array(640));
+  await g.settle();
+  expect(g.screen()).toContain("Teach 1/2");
+  expect(g.screen()).toContain("Ready.");
   let acknowledge!: (ok: boolean) => void;
   g.display.mockReturnValueOnce(new Promise(done => { acknowledge = done; }));
   await g.speak(500);
@@ -158,7 +170,9 @@ it("refuses noisy teaching and waits for the second instruction to reach the gla
 
 it("ignores unknown system events, deduplicates taps, and bounds a stuck shutdown on Forget", async () => {
   const g = await setup();
-  g.event({ sysEvent: {}, jsonData: { eventType: 99 } });
+  for (const jsonData of [{ eventType: 99 }, { event_type: 99 }, { EventType: 99 }, { eventType: null }]) {
+    g.event(evenHubEventFromJson({ type: "sysEvent", jsonData }));
+  }
   expect(g.audioControl).not.toHaveBeenCalled();
   g.event({ textEvent: { containerID: 1, eventType: 0 } });
   g.event({ sysEvent: { eventType: 0 } });
@@ -171,4 +185,20 @@ it("ignores unknown system events, deduplicates taps, and bounds a stuck shutdow
   expect(g.screen()).toContain("Exit plugin");
   await g.tap();
   expect(g.audioControl).toHaveBeenCalledTimes(2);
+});
+
+it("warns about sustained glasses audio after stop and lets the wearer retry", async () => {
+  const g = await setup();
+  await g.listen();
+  await g.tap();
+  const audioPcm = new Uint8Array(640);
+  for (let i = 0; i < 100; i++) {
+    await vi.advanceTimersByTimeAsync(20);
+    g.event({ audioEvent: { source: "glasses", audioPcm } });
+  }
+  expect(g.screen()).toContain("Audio after stop");
+  expect(g.ask).not.toHaveBeenCalled();
+  await g.tap();
+  expect(g.audioControl).toHaveBeenLastCalledWith(false);
+  expect(g.screen()).toMatch(/^Off/);
 });

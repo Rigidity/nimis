@@ -964,8 +964,8 @@ export class RemoteAccess {
     if (!ask || !transcribe) return fail(503, "Voice unavailable.");
     const assistant = this.options.store.getAssistantThread();
     if (!assistant || assistant.assistantDisabled) return fail(503, "Enable the default assistant.");
-    const settings = this.calls.getSettings() as { voiceModel: string };
-    if (settings.voiceModel === "off") return fail(503, "Enable Voice input in Nimis.");
+    const voiceEnabled = () => (this.calls.getSettings() as { voiceModel: string }).voiceModel !== "off";
+    if (!voiceEnabled()) return fail(503, "Enable Voice input in Nimis.");
     const stopOnly = req.url!.endsWith("/stop");
     const now = this.now();
     this.hubStarts = this.hubStarts.filter(t => t > now - 60_000);
@@ -1004,6 +1004,7 @@ export class RemoteAccess {
       const text = heardText(await transcribe(Buffer.concat(chunks).toString("base64")) as string);
       const current = valid();
       if (!current) return fail(401, "Connection turned off.");
+      if (!voiceEnabled()) return fail(503, "Enable Voice input in Nimis.");
       const target = this.options.store.getAssistantThread();
       if (target?.id !== assistant.id || target.assistantDisabled) return fail(503, "Check default assistant.");
       this.used(HUB_KEY, current);
