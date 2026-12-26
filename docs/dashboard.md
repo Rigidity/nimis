@@ -17,7 +17,7 @@ To get back to it from anywhere, use the **Dashboard** row at the top of the sid
 | **Done** | What merged or was settled since you last looked |
 | **Answered questions** | What you answered since you last looked, and what an agent closed because you answered in the chat or it no longer matters. First, however old, those an agent still has something to do about, such as a choice it's changing. You can change an answer or undo that here |
 
-The number on the button and the sidebar row counts **Waiting for you**, and choices under **Decided for now** that are about to get harder to change. Finished work isn't in it, but keeps its dot in the sidebar until you read it.
+The number on the button and the sidebar row counts **Waiting for you** and choices under **Decided for now** that are about to get harder to change. Under **Questions from** another computer, it counts all open questions and only the choices about to get harder to change. Finished work isn't in it, but keeps its dot in the sidebar until you read it.
 
 A thread that failed is in Waiting for you until you reply or open it, and then in Stuck. One that was stopped, or cut off as Nimis quit, is in Stuck right away. While a thread that coordinates it is working, it's in In progress instead, since that one can still see to it.
 
