@@ -7731,7 +7731,10 @@ export class Backend {
     // Codex carries Plan's denied reads into subsequent workspace turns, which also changes how
     // saved command rules work in Auto. Resume the same conversation in a fresh server if idle.
     if (thread.provider === "codex" && thread.permissionMode === "plan" && mode !== "plan") {
-      await this.closeIdleSession(threadId, true);
+      // The new mode is already active even if optional cleanup fails.
+      await this.closeIdleSession(threadId, true).catch(error => {
+        console.warn("[nimis] Couldn't refresh the idle Codex session after leaving Plan.", error);
+      });
     }
   }
 

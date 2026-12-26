@@ -213,7 +213,7 @@ describe("a thread whose idle session is closed", () => {
     server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn", status: "completed" } });
   }
 
-  it.each(["idle", "shell", "timeout", "interactive"])("leaving Plan only closes a safe idle Codex server and preserves skills (%s)", async state => {
+  it.each(["idle", "shell", "timeout", "interactive", "during refresh", "save failed"])("leaving Plan only closes a safe idle Codex server and preserves skills (%s)", async state => {
     const server = new FakeCodexServer({ "turn/start": () => ({ turn: { id: "turn", status: "inProgress" } }) });
     const t = await makeProject({
       runner: (thread, hooks) => new CodexRunner(thread, hooks, () => server),
@@ -226,14 +226,28 @@ describe("a thread whose idle session is closed", () => {
     completeTurn(server);
     await waitFor(() => t.results(id).length === 1 && t.statusOf(id) === "idle", "its end");
     const skills = { data: [{ skills: [{ enabled: true, name: "docs", description: "Find docs" }] }] };
+    if (state === "save failed") {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.spyOn(t.backend as unknown as { recordBackgroundTasks(): void }, "recordBackgroundTasks").mockImplementationOnce(() => {
+        throw new Error("disk full");
+      });
+    }
     vi.useFakeTimers();
-    server.handle("skills/list", () => state === "timeout" || state === "interactive"
-      ? new Promise(resolve => setTimeout(() => resolve(skills), 6_000)) : skills);
-    const interactive = state === "interactive" ? t.backend.composerCommands(id) : null;
+    const slow = () => new Promise(resolve => setTimeout(() => resolve(skills), 6_000));
+    server.handle("skills/list", state === "timeout" || state === "interactive" ? slow : () => skills);
+    let interactive = state === "interactive" ? t.backend.composerCommands(id) : null;
+    if (state === "during refresh") {
+      vi.mocked(t.backend["processes"].mayRunShell).mockImplementationOnce(async () => {
+        server.handle("skills/list", slow);
+        interactive = t.backend.composerCommands(id);
+        return false;
+      });
+    }
     const change = t.backend.setPermissionMode(id, "auto");
     await vi.advanceTimersByTimeAsync(5_000);
     await change;
-    expect(server.closed).toBe(state === "idle");
+    expect(server.count("skills/list")).toBe(state === "during refresh" ? 2 : 1);
+    expect(server.closed).toBe(state === "idle" || state === "save failed");
     await vi.advanceTimersByTimeAsync(1_000);
     vi.useRealTimers();
     server.handle("skills/list", () => skills);
