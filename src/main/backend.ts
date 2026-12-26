@@ -9342,7 +9342,7 @@ export class Backend {
     const link = worker?.links.find(l => l.id === id);
     const status = link?.pr;
     const head = status?.head;
-    if (!worker || !head || observed.pr?.head !== head || link.kind !== "github-pr" || link.role !== "implementing"
+    if (!worker || !link || !head || observed.pr?.head !== head || link.kind !== "github-pr" || link.role !== "implementing"
         || link.state !== "open" || status.checks !== "passing" || status.running || status.failed.length
         || link.conflictResolution?.paused || this.quitting || this.launching) return "";
     const receipt = "readyReminder:" + key + ":" + head;

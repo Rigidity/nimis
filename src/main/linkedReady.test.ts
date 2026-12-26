@@ -167,7 +167,7 @@ it("transfers the mark to the new worker, uses the latest visible status and pro
   await x.poll();
   expect(x.state().readyPrs![0]).toMatchObject({ threadId: next.id });
   expect(x.state().readyPrs![0].dismiss).not.toBe(old.dismiss);
-  b.github.setStatus("acme/app", 12, { checks: "failing", failed: ["tests"] });
+  b.github.setStatus("acme/app", 12, { checks: "failing", failed: [{ name: "tests", url: null, summary: null }] });
   await b.backend.refreshLinks(first.id);
   await x.poll();
   expect(x.state().readyPrs).toEqual([]);

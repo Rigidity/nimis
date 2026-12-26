@@ -162,3 +162,19 @@ it.each(["create", "send"])("releases the worker on runner %s failure", async ph
   await t.refresh();
   expect(t.statusOf(t.worker)).toBe("error");
 });
+
+it("steers the worker once when it has moved on to another PR", async () => {
+  const t = await fixture();
+  t.pass();
+  await t.refresh();
+  await t.backend.addLink(t.worker, "acme/app#98", "implementing");
+  const runner = t.runners.at(-1)!;
+  const sent = vi.spyOn(runner, "send").mockImplementation(() => {});
+  t.backend.sendMessage(t.worker, "work on #98");
+  runner["hooks"].onEvent({ type: "turn-start" });
+  await t.refresh();
+  await t.refresh();
+  expect(t.reminders()).toHaveLength(1);
+  expect(sent.mock.calls.at(-1)?.[2]).toBe("next");
+  expect(t.store.listQueue(t.worker)).toHaveLength(0);
+});
