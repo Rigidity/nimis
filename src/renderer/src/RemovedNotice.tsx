@@ -83,7 +83,7 @@ function explain(removed: RemovedFeature, unsent: Unsent[]): { title: string; te
         title: "Snippets",
         text: <>
           <p>Nimis no longer has saved messages to insert into a reply. Yours are below, to copy or save. They’re kept until you choose to delete them here. Until then, this notice comes back each time Nimis opens.</p>
-          <p>To start threads from one, make it a template: press + beside a project on this computer, then the page button beside the paperclip, and choose Manage templates and roles.</p>
+          <p>To start threads from one, make it a template: open a new thread on this computer, press the page button beside the paperclip, and choose Manage templates and roles.</p>
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="outline" onClick={() => saveAs("nimis-snippets.md", new Blob([snippetsFile(removed.snippets)], { type: "text/markdown" }))}>Save all as a file</Button>
             <Button size="sm" variant="outline" onClick={() => copy(snippetsFile(removed.snippets))}>Copy all</Button>
