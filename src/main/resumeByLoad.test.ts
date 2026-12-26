@@ -305,6 +305,24 @@ describe("after Nimis stopped unexpectedly", () => {
     return { processSystem, finish: () => finish() };
   }
 
+  it("leaving Codex Plan during a startup check preserves the safety hold if the check fails", async () => {
+    const { processSystem, finish } = pendingSessionCheck(false);
+    const t = await start([{ id: "a", status: "idle", provider: "codex", permissionMode: "plan", sessionId: "old" }], { crashed: true, processSystem }, store => {
+      store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "a", provider: "codex" }]);
+      store.enqueue({ id: "q", threadId: "a", text: "next", attachments: [], createdAt: 0 });
+    });
+    try {
+      await t.backend.setPermissionMode("a", "auto");
+      expect(() => t.backend.resumeQueue("a")).toThrow(/checking the earlier session/);
+    } finally {
+      finish();
+      await t.backend.resumeInterrupted();
+    }
+    expect(t.started()).toEqual([]);
+    expect(t.backend.getQueue("a").paused).toContain("earlier session");
+    expect(t.queued("a")).toEqual(["next"]);
+  });
+
   it.each([true, false])("keeps the first paired watch update behind the startup session check (clear %s)", async clear => {
     const { processSystem, finish } = pendingSessionCheck(clear);
     const t = await start([{ id: "a" }], { crashed: true, processSystem }, store => {

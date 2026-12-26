@@ -1426,9 +1426,13 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
-  it("doesn't send Plan input when the server ignores the profile", async () => {
+  it.each(["missing", "different", "writable"])("doesn't send Plan input with a %s profile", async problem => {
     const { server, runner, exits } = setup({ thread: { permissionMode: "plan" } });
-    server.handle("thread/start", () => ({ thread: { id: "ignored" }, sandbox: { type: "readOnly" } }));
+    server.handle("thread/start", p => ({
+      thread: { id: "ignored" },
+      activePermissionProfile: problem === "missing" ? undefined : { id: problem === "different" ? "other" : p.permissions },
+      sandbox: { type: problem === "writable" ? "workspaceWrite" : "readOnly" },
+    }));
     runner.send({ text: "look", images: [] }, "m");
     await tick();
     expect(server.count("turn/start")).toBe(0);
@@ -2254,7 +2258,7 @@ describe("a Codex thread in the backend", () => {
     expect(server.count("turn/start")).toBe(1);
   });
 
-  async function steeringPeers(server: FakeCodexServer, mode: "auto" | "bypassPermissions" = "auto") {
+  async function steeringPeers(server: FakeCodexServer, mode: Thread["permissionMode"] = "auto") {
     const t = await makeProject({
       runner: (th, hooks) => th.provider === "codex" ? new CodexRunner(th, hooks, () => server, async () => []) : new FakeRunner(th, hooks),
       backend: { findAgent: () => "/opt/codex" },
@@ -2440,6 +2444,34 @@ describe("a Codex thread in the backend", () => {
     await waitFor(() => server.count("turn/start") === turns + 1, "the message");
     expect(server.count("thread/compact/start")).toBe(0);
     t.backend.shutdown();
+  });
+
+  it("keeps Plan approvals manual during sleep and the stopped queue paused on leaving Plan", async () => {
+    const server = new FakeCodexServer({ "turn/start": () => ({ turn: { id: "active" } }) });
+    const { backend, id } = await steeringPeers(server, "plan");
+    await backend.updateSettings({ sleepingSince: 1, bypassAsks: "approve" });
+    const threadId = "codex-thread";
+    server.notify("turn/started", { threadId, turn: { id: "active" } });
+    server.notify("item/started", { threadId, item: { type: "userMessage", clientId: server.last("turn/start")!.clientUserMessageId } });
+    const { answer } = server.request("item/commandExecution/requestApproval", {
+      threadId, turnId: "active", itemId: "cmd", command: "ls", proposedExecpolicyAmendment: ["ls"],
+    });
+    await waitFor(() => backend.pendingApprovals().length === 1, "Plan approval");
+    await expect(backend.setPermissionMode(id, "auto")).rejects.toThrow(/Stop the Codex turn/);
+    backend.resolveApproval(backend.pendingApprovals()[0].id, false);
+    expect((await answer).result).toEqual({ decision: "decline" });
+    backend.sendMessage(id, "later");
+    await backend.interruptThread(id, { pauseQueue: true });
+    server.notify("turn/completed", { threadId, turn: { id: "active", status: "interrupted" } });
+    await waitFor(() => backend.getThread(id)?.status === "idle", "stopped turn");
+    await backend.setPermissionMode(id, "auto");
+    expect(backend.getQueue(id)).toMatchObject({ paused: expect.any(String), items: [{ text: "later" }] });
+    expect(server.closed).toBe(false);
+    expect(server.count("turn/start")).toBe(1);
+    backend.resumeQueue(id);
+    await waitFor(() => server.count("turn/start") === 2, "explicit resume");
+    expect(server.last("turn/start")!.sandboxPolicy).toMatchObject({ type: "workspaceWrite" });
+    await backend.shutdown();
   });
 
   it("keeps manual steering queued while a Codex approval is pending", async () => {
