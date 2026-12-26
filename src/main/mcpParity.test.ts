@@ -1556,7 +1556,7 @@ for (const path of ["server", "direct"] as const) {
     const added = JSON.parse(await invoke("edit_checklist", { add: ["Start docs once the parser lands"] })).added;
     const secret = backend.editChecklist(other, ["Other coordinator's item"], []).added;
     expect(listed(await invoke("list_checklist"))).toEqual(["Start docs once the parser lands"]);
-    expect(JSON.parse(await invoke("list_checklist")).note).toBe("Your own checklist notes.");
+    expect(JSON.parse(await invoke("list_checklist")).note).toMatch(/^Your own open commitments only\./);
     // Another coordinator's ids are not this caller's to change, and fail like ids that don't exist.
     await invoke("edit_checklist", { remove: [secret[0].id] }, /isn't on your checklist/);
     await invoke("edit_checklist", { update: [{ id: secret[0].id, text: "Mine now" }] }, /isn't on your checklist/);

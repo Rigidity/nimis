@@ -537,11 +537,12 @@ describe("the assistant", () => {
     const edit = (input: Record<string, unknown>) => t.call(id, "edit_checklist", input);
     const { added } = t.backend.editChecklist(id, Array.from({ length: 50 }, (_, i) => `Item ${i}`), []);
     const full = t.backend.listChecklist(id);
-    const update = [{ id: added[0].id, text: "x".repeat(500) }];
+    const update = [{ id: added[0].id, text: "x".repeat(200) }];
     for (const input of [
       { add: ["One more"], update },
       { add: ["One", "Two"], update, remove: [added[1].id] },
-      { update: [{ id: added[0].id, text: "x".repeat(501) }] },
+      { update: [{ id: added[0].id, text: "x".repeat(201) }] },
+      { add: ["x".repeat(201)], remove: [added[1].id] },
       { update: [{ id: added[0].id, text: "  " }] },
     ]) {
       expect((await edit(input)).error).toBe(true);
@@ -553,6 +554,29 @@ describe("the assistant", () => {
     t.store["db"].prepare("INSERT INTO checklist (owner_id, text, created_at) VALUES (NULL, 'Extra', 1), (NULL, 'Extra', 1)").run();
     expect(JSON.parse((await edit({ update, remove: [added[2].id] })).text).total).toBe(51);
     expect((await edit({ add: ["Another"] })).text).toContain("at most 50");
+    await t.backend.shutdown();
+  });
+
+  it("keeps older items over the text limit, and reminds the coordinator to prune only when adding to a long list", async () => {
+    const t = await setUp();
+    const { id } = await t.backend.createAssistant({});
+    const call = async (name: "list_checklist" | "edit_checklist", input: Record<string, unknown> = {}) => {
+      const result = await t.call(id, name, input);
+      expect(result.error, result.text).toBe(false);
+      return JSON.parse(result.text);
+    };
+    const long = "x".repeat(500);
+    const { added: [old, other] } = t.backend.editChecklist(id, [long, ...Array.from({ length: 18 }, (_, i) => `Item ${i}`)], []);
+    const { note, items } = await call("list_checklist");
+    expect(items[0]).toEqual(old);
+
+    expect(await call("edit_checklist", { add: ["Twentieth"] })).not.toHaveProperty("note");
+    expect(await call("edit_checklist", { add: ["One more"] })).toMatchObject({ note, total: 21 });
+    expect(await call("edit_checklist", { update: [{ id: other.id, text: "Reworded" }] })).not.toHaveProperty("note");
+    // Nothing is pruned or shortened for them.
+    expect((await call("list_checklist")).items).toHaveLength(21);
+    expect((await call("list_checklist")).items[0].text).toBe(long);
+    expect(await call("edit_checklist", { remove: [old.id] })).toMatchObject({ removed: [old.id], total: 20 });
     await t.backend.shutdown();
   });
 

@@ -48,7 +48,7 @@ The fresh session's first message carries a short note from Nimis, the watch lis
 
 A watched thread is reported finished once its background work has ended too. If only a command is left running five minutes after its turn, such as a dev server, the watchers hear that it finished and that the command is still running. Automatic PR follow-up keeps its own deadline instead. For a thread on a linked desktop, they still wait for the command to end.
 
-Each coordinator keeps a private checklist for tasks that don't yet have a thread. Once a worker takes a task, the coordinator follows it through watches.
+Each coordinator keeps a private checklist for open tasks that don't yet have a thread, one short line each (up to 200 characters). It's told to remove finished items, keep background in its own notes, if it has any and may update them, and ask you about decisions instead of listing them, on the dashboard unless the thread is set to ask in chat. Nimis never removes items itself. Once a worker takes a task, the coordinator follows it through watches.
 
 The assistant's header shows both: **Checklist** counts its items and **Watching** the threads it watches, here and on linked desktops. Open it to read the items, see each thread's status and open a thread. It works on a paired phone too. It's read-only, so tell the assistant to change an item. Settling a thread here pauses its watch and leaves it out. A thread on a linked desktop that's offline shows its last known title, except on a phone, which isn't sent those titles. A phone also isn't told about background work there, so it shows such a thread as **Idle** rather than **Finished**.
 
