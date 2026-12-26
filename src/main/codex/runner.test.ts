@@ -1098,6 +1098,21 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
+  it("keeps waiting for interactive skill suggestions beyond the Plan cleanup timeout", async () => {
+    const { server, runner } = setup();
+    await tick();
+    vi.useFakeTimers();
+    try {
+      server.handle("skills/list", () => new Promise(resolve => setTimeout(() => resolve({ data: [] }), 6_000)));
+      const listed = expect(runner.composerCommands()).resolves.toEqual([]);
+      await vi.advanceTimersByTimeAsync(6_000);
+      await listed;
+    } finally {
+      vi.useRealTimers();
+      await runner.stop();
+    }
+  });
+
   it("lists enabled skills from this thread and sends the selected mention with its instructions", async () => {
     const { server, runner } = setup();
     await tick();

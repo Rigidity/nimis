@@ -8993,7 +8993,8 @@ export class Backend {
   private async closeIdleSession(id: string, leavingPlan = false): Promise<void> {
     const runner = this.runners.get(id);
     if (!runner?.canClose || this.sessionNeeded(id, leavingPlan)) return;
-    const commands = await runner.composerCommands?.().catch(() => []);
+    // A mode change must not wait indefinitely for optional Codex skills.
+    const commands = await runner.composerCommands?.(leavingPlan ? 5_000 : undefined).catch(() => []);
     // The idle timer already checks for shells. A permission switch must do the same.
     if (leavingPlan && await this.processes.mayRunShell(id).catch(() => true)) return;
     if (this.runners.get(id) !== runner || !runner.canClose || this.sessionNeeded(id, leavingPlan)) return;

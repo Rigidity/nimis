@@ -218,7 +218,7 @@ export interface InterruptOptions {
 /** One live agent session for a thread. Each provider has its own; the sandbox can swap in a fake. */
 export interface AgentRunner {
   readonly activeSettings?: Thread["activeSettings"];
-  composerCommands?(): Promise<import("../shared/types").ProviderCommand[]>;
+  composerCommands?(timeoutMs?: number): Promise<import("../shared/types").ProviderCommand[]>;
   /** False keeps agent corrections in the backend queue, where Stop can pause them. */
   readonly canSteer?: boolean;
   /**
@@ -269,7 +269,7 @@ export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner,
   );
   const later = (call: (runner: AgentRunner) => Promise<void> | void) => real.then((runner) => (runner ? call(runner) : undefined));
   return {
-    composerCommands: async () => active?.composerCommands?.() ?? [],
+    composerCommands: async timeoutMs => active?.composerCommands?.(timeoutMs) ?? [],
     get activeSettings() { return active?.activeSettings; },
     get canClose() { return active?.canClose; },
     get canSteer() { return !!active && !stopped && active.canSteer !== false; },
