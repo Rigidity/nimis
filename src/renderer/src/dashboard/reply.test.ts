@@ -228,3 +228,38 @@ it("warns about uncertain linked delivery and never resends or falls back locall
   expect(api.dashboardReply).not.toHaveBeenCalled();
   expect(draft().text).toBe("Ship it");
 });
+
+it("keeps selected member drafts separate if a linked member disappears and returns", () => {
+  const a = target("a");
+  const b = { ...target("b"), ref: "acme/web#2" };
+  field({ member: true, target: a });
+  type("Question A");
+  field({ member: true, target: b });
+  type("Question B");
+  field({ target: { stack: [a, b] } });
+  expect(buttons.has("Send anyway")).toBe(false);
+  expect(buttons.has("Send")).toBe(false);
+  type("Ship both");
+  for (const item of [a, b]) {
+    field({ member: true, target: item });
+    expect(buttons.has("Send")).toBe(true);
+    expect(buttons.has("Send anyway")).toBe(false);
+  }
+});
+
+it("follows a slow paired send when the row closes and reopens", async () => {
+  let resolve!: (value: "sent") => void;
+  const promise = new Promise<"sent">(done => { resolve = done; });
+  const paired = { trust: "slow", device: "Studio", send: vi.fn(() => promise) };
+  field({ paired });
+  type("Check this");
+  field({ paired });
+  buttons.get("Send")!();
+  state.slots = [];
+  field({ paired });
+  buttons.get("Send")!();
+  expect(paired.send).toHaveBeenCalledTimes(1);
+  resolve("sent");
+  await vi.waitFor(() => expect(field({ paired })).toContain("Sent: “Check this”"));
+  expect(buttons.has("Send")).toBe(false);
+});

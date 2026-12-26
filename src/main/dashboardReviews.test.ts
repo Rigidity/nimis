@@ -536,12 +536,17 @@ it("shows an answer with what it answers", async () => {
 });
 
 it("keeps replies on the worker that marked a PR after it starts coordinating another implementer", async () => {
-  const { api, backend, store, ids: [owner, other], targets: [target], links: [link], said } = await setup();
+  const { api, backend, store, idle, ids: [owner, other], targets: [target], links: [link], said } = await setup();
   store.saveLink({ ...link, id: "also", threadId: other, dismissed: false });
   backend.watchThread(owner, other, ["finished"]);
   // Either worker can receive a local reply, but another worker's note is not theirs.
   expect(api.dashboardReply(other, { target: { ...target, threadId: other }, text: "Why?" })).toBe("sent");
   expect(said(other).reply!.text).toContain("not marked ready");
+  await idle(other);
+  await backend.notes.markReady(owner, { pr: ref(1), notReady: "Private blocker" });
+  expect(api.dashboardReply(other, { target: { ...target, threadId: other }, text: "Ship it" })).toBe("sent");
+  expect(said(other).reply!.text).toContain("marked not ready");
+  expect(said(other).reply!.text).not.toContain("Private blocker");
   backend.setHideFromComputers(other, true);
   expect(api.dashboardReply(owner, { target, text: "Why?" })).toBe("sent");
   expect(said(owner).event.text).not.toContain(other);

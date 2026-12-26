@@ -414,8 +414,15 @@ it("defers to a one-way host even when the viewer’s implementing thread ranks 
   await viewer.poll();
   expect(host.state().readyElsewhere).toEqual([]);
   expect(viewer.state().readyPrs).toMatchObject([{ threadId: mark.id }]);
+  const [local, duplicate] = left.id < right.id ? [a, left] as const : [b, right] as const;
+  local.backend.setHideFromComputers(duplicate.id, true);
+  viewer.state();
   owner.backend.dashboard.dismiss(mark.item.id);
   await viewer.poll();
+  local.backend.setHideFromComputers(duplicate.id, false);
+  await host.poll();
+  await viewer.poll();
+  expect(host.state().readyPrs).toEqual([]);
   expect(viewer.state().readyPrs).toEqual([]);
   expect(viewer.state().readyElsewhere).toEqual([ref]);
 });
@@ -470,4 +477,17 @@ it.each(["auto", "plan"] as const)("elects a worker over its own coordinator acr
   await Promise.all([a.backend.refreshLinks(), b.backend.refreshLinks()]);
   expect([a, b].flatMap(t => t.store.getValue<string>("readyReminder:" + ref + ":first") ?? [])).toEqual([mine.id]);
   expect(home.backend.getEvents(lead).findLast(e => e.event.kind === "user")?.event).toMatchObject({ text: expect.stringContaining("No readiness decision") });
+});
+
+it("keeps the elected reminder worker when both computers go offline before delivery", async () => {
+  const { a, b, x, y, hold } = await setup();
+  hold.a = false;
+  const [left, right] = await Promise.all([worker(a), worker(b)]);
+  for (const [t, w] of [[a, left], [b, right]] as const) t.store.dashboard.close(w.item.id, "withdrawn", Date.now());
+  await Promise.all([x.poll(), y.poll()]);
+  x.transport = y.transport = async () => { throw Error("offline"); };
+  await Promise.all([x.poll(), y.poll()]);
+  for (const t of [a, b]) for (const since of t.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
+  await Promise.all([a.backend.refreshLinks(), b.backend.refreshLinks()]);
+  expect([a, b].flatMap(t => t.store.getValue<string>("readyReminder:" + ref + ":first") ?? [])).toEqual([[left.id, right.id].sort()[0]]);
 });

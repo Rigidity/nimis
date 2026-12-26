@@ -1956,15 +1956,21 @@ export class Desktops {
     const candidates = [...local.items.map(i => i.row).filter(row => !homes.get(prIdentity(row.ref)!)),
       ...peers.flatMap(p => (p.readyPrs ?? []).filter(row => homes.get(prIdentity(row.ref)!) === p))];
     const stack = readyStack(candidates);
-    return { homes, local, stack };
+    return { homes, local, stack, here };
   }
 
-  private readyState(p: Peer, { homes, local, stack }: ReturnType<Desktops["readyHomes"]>, online: boolean): Partial<DesktopState> {
+  private readyState(p: Peer, { homes, local, stack, here }: ReturnType<Desktops["readyHomes"]>, online: boolean): Partial<DesktopState> {
     const saved = this.data.superseded?.[p.device] ?? [];
     const keys = [...homes].flatMap(([key, home]) => home === p && local.latest.has(key) ? [key] : []);
     if (!online || !p.readyPrs) return { readyElsewhere: keys };
     const decisions = new Set(keys);
-    const decided = local.links.filter(l => decisions.has(prIdentity(l.ref)!)).map(l => l.id);
+    // A disconnect between election and delivery must not start a second
+    // turn. Persist only our own deferred link IDs until the next fresh poll.
+    const workers = new Map(here.map(t => [t.id, t]));
+    const decided = local.links.filter(l => {
+      const key = prIdentity(l.ref)!;
+      return decisions.has(key) || this.defersTo(p, workers.get(l.threadId)!, key);
+    }).map(l => l.id);
     // Persist the fact that our PR head was already prompted, without
     // retaining a peer's name, titles or thread IDs.
     if (p.prompted?.length) for (const t of p.directory?.threads ?? []) for (const l of t.links) {
@@ -1974,10 +1980,14 @@ export class Desktops {
       const receipt = "readyReminder:" + key + ":" + l.pr.head;
       if (!this.store.getValue(receipt)) this.store.setSetting(receipt, true);
     }
+    // Hiding a local worker doesn't change its mark. Keep suppressing the
+    // same revision when the worker becomes visible again.
+    const previous = new Map(saved);
     const superseded: [string, number][] = [];
-    for (const key of keys) {
-      const mark = local.marks.get(key);
-      if (mark && local.owners.some(([ref]) => ref === key)) superseded.push([mark.id, mark.revision]);
+    for (const [key, mark] of local.marks) {
+      if (previous.get(mark.id) === mark.revision || (decisions.has(key) && local.owners.some(([ref]) => ref === key))) {
+        superseded.push([mark.id, mark.revision]);
+      }
     }
     if (JSON.stringify(saved) !== JSON.stringify(superseded) ||
         JSON.stringify(this.data.decidedLinks?.[p.device] ?? []) !== JSON.stringify(decided)) {
@@ -1999,6 +2009,12 @@ export class Desktops {
     return this.enabled() && [...this.peers.values()].some(p => p.online && p.readyOwners?.some(([ref]) => ref === key));
   }
 
+  private defersTo(p: Peer, worker: Thread, key: string) {
+    return p.directory?.threads.some(t => t.settledAt === null && t.snoozedUntil === null &&
+      (!p.host || readyRank(t) < readyRank(worker)) && t.links.some(l => l.kind === "github-pr" && l.role === "implementing" &&
+        l.state === "open" && prIdentity(l.ref) === key && p.confirmed?.includes(l.id)));
+  }
+
   /** Apply the same preference to two visible workers before either has a
    * decision, including while a newly pushed head reaches both computers. */
   otherReadyWorker(worker: Thread, key: string, head: string) {
@@ -2009,15 +2025,10 @@ export class Desktops {
       if (!p.readyPrs && this.data.decidedLinks?.[p.device]?.includes(local.id)) return true;
       if (this.data.prWatches?.[p.device]?.some(w => w.thread === worker.id && w.quiet?.includes(local.id))) return true;
       if (!p.online || !p.directory || !p.readyPrs) continue;
-      for (const t of p.directory!.threads) {
-        const link = t.links.find(l => l.kind === "github-pr" && l.role === "implementing" && prIdentity(l.ref) === key);
-        if (!link || link.state !== "open") continue;
-        if (link.pr?.head === head && p.prompted?.includes(link.id)) return true;
-        // Elect by PR, not the last observed head. CI reports can reach
-        // both coordinators before either directory has the new head.
-        if (p.confirmed?.includes(link.id) && t.settledAt === null && t.snoozedUntil === null &&
-            (!p.host || readyRank(t) < readyRank(worker))) return true;
-      }
+      // Elect by PR since the new head can arrive before the next directory poll.
+      if (this.defersTo(p, worker, key)) return true;
+      if (p.prompted?.length && p.directory.threads.some(t => t.links.some(l =>
+        l.pr?.head === head && prIdentity(l.ref) === key && p.prompted!.includes(l.id)))) return true;
     }
     return false;
   }

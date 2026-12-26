@@ -219,21 +219,21 @@ function ReadyRow({ paired, item, stack, conflicts, project, open, onToggle, con
       onOpen={() => context.onOpen(thread.id)}
       web={{ url: `https://github.com/${link.ref.replace("#", "/pull/")}`, label: `View ${ref} on GitHub` }}
     >
-      <Review item={item} inStack={stack.length > 1 && stack.every(p => p.kind === "pr")} context={context} />
+      <Review item={item} member={stack.some(p => p.kind === "linked")} inStack={stack.length > 1} context={context} />
       {paired && item.note && !item.blocker && <Button size="sm" variant="ghost" onClick={() => void putAway(item.note!.id, `Removed ${ref} from dashboards.`)}>Take off this list</Button>}
     </Row>
   );
 }
 
 /** An open PR's description, and what can be done about it. In a stack, replies and answers are under the whole stack. */
-function Review({ item, inStack, context }: { item: ReviewPr; inStack: boolean; context: ReportContext }) {
+function Review({ item, member, inStack, context }: { item: ReviewPr; member: boolean; inStack: boolean; context: ReportContext }) {
   const { thread, link, note } = item;
   const target = reviewTarget(thread.id, link);
   return <>
     <PrDescription key={JSON.stringify(target)} target={target} auto={context.loadRemoteImages} empty={note && !note.body.notReady && <NoteLines note={note} />} />
-    {!inStack && <>
+    {(!inStack || member) && <>
       <Report key={thread.id} thread={thread} context={context} review={[target.ref]} />
-      <div className="flex p-3"><Reply key={thread.id} target={target} thread={thread} leaves={!!item.blocker} placeholder={item.blocker ? FIX : "Ship it, or ask anything…"} /></div>
+      <div className="flex p-3"><Reply key={thread.id} member={member} target={target} thread={thread} leaves={!!item.blocker} placeholder={item.blocker ? FIX : "Ship it, or ask anything…"} /></div>
     </>}
   </>;
 }

@@ -81,7 +81,7 @@ export function LinkedRow({ item: { peer, row }, open, onToggle, onThread }: {
               try {
                 await window.nimis.desktop({ op: "dismissReady", device: peer.device!, trustId: peer.trustId!, dismiss });
                 toast(`Removed ${row.ref} from dashboards. Its worker can mark it ready again.`);
-                onToggle();
+                setConfirm("");
               } catch (e) { showError(e); }
               finally { setTaking(false); }
             }}>Dismiss PR</Button></>}

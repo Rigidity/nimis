@@ -812,7 +812,7 @@ export class RemoteAccess {
             const { localName, lastUsed, checkRemovals, sharing, directory, directoryKey, known, peers, pending, joining, inviteId, inviteExpires, ...safe } = s;
             // The project routing catalog includes worker titles and PRs even
             // for snoozed work. A phone only needs the project identities.
-            return { ...safe, projects: safe.projects.map(p => ({ ...p, work: [] })) };
+            return { ...safe, projects: safe.projects?.map(p => ({ ...p, work: [] })) };
           };
           return { state: { ...clean(result.state), peers: result.state.peers?.map(clean) } };
         }

@@ -223,7 +223,6 @@ function openPrs({ threads, tasks, live, notes, elsewhere }: Pick<DashboardInput
     if (!pr.below) return null;
     const below = all.get(pr.below);
     if (elsewhere?.has(pr.below)) return elsewhere.get(pr.below) ? null : `waiting for #${pr.link.pr.below} below it to be ready`;
-    if (!below && elsewhere) return `waiting for #${pr.link.pr.below} below it to be ready`;
     // Once one merges, GitHub has yet to say what those on top of it merge into.
     if (!below && done.has(pr.below)) return "checking GitHub";
     if (!below) return `goes on top of #${pr.link.pr.below}, which no open thread here works on`;
