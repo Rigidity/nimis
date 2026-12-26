@@ -273,6 +273,24 @@ describe("after Nimis stopped unexpectedly", () => {
     expect(t.notes[0].message).toContain("left 2 threads");
   });
 
+  it("holds waiting work after a crash during Stop if the old session may still run", async () => {
+    const processSystem = Object.assign(new FakeProcesses([]), { list: () => Promise.reject(new Error("no ps")) });
+    const t = await start([{ id: "a" }], { crashed: true, processSystem }, store => {
+      store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "a", provider: "claude" }]);
+      store.setSetting("queuePauses", { reasons: {}, stopping: ["a"], failuresLift: true });
+      store.enqueue({ id: "q", threadId: "a", text: "next", attachments: [], createdAt: 0 });
+    });
+    await t.backend.resumeInterrupted();
+    expect(t.started()).toEqual([]);
+    const paused = t.backend.getQueue("a").paused;
+    expect(paused).toContain("earlier session");
+    expect(t.store.getValue("queuePauses")).toMatchObject({ reasons: { a: paused } });
+    expect(t.queued("a")).toEqual(["next"]);
+    t.backend.resumeQueue("a");
+    await waitFor(() => t.started().length === 1, "explicit Resume");
+    expect(t.queued("a")).toEqual([]);
+  });
+
   it("doesn't tell the user to write to a thread whose earlier session may still run", async () => {
     const processSystem = Object.assign(new FakeProcesses([]), { list: () => Promise.reject(new Error("no ps")) });
     const t = await start([{ id: "a" }], { crashed: true, before: [30], processSystem },

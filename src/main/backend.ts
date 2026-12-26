@@ -1830,8 +1830,11 @@ export class Backend {
     }
     // Its earlier session may still be working: resuming would put a second one in the thread.
     for (const threadId of uncleared) {
+      // Stop can leave only the queue to pick up, with no turn to resume.
+      if (this.startupQueues.delete(threadId)) {
+        this.pauseQueue(threadId, "Check that the earlier session stopped before resuming the queue.");
+      }
       if (!this.resumes.has(threadId)) continue;
-      this.startupQueues.delete(threadId);
       this.abandonResume(threadId, `${this.quitNote(threadId)} ${UNCLEARED_NOTE}`, false);
     }
     this.store.setSetting(RELAUNCH_KEY, null);
