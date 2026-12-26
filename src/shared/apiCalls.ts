@@ -109,7 +109,6 @@ const methods = {
   dashboardLive: true,
   latestReply: true,
   markThreadSeen: true,
-  dismissAlert: true,
   pendingApprovals: true,
   resolveApproval: true,
   answerQuestion: true,

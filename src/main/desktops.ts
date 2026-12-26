@@ -1,5 +1,4 @@
 import { attentionStamp } from "./attentionDelivery";
-import { attentionMode } from "@shared/attention";
 import { isOrdinary } from "@shared/privacy";
 import { STALE_DECISION } from "@shared/workDecision";
 import { createHash, randomBytes, randomUUID, createHmac, timingSafeEqual } from "node:crypto";
@@ -11,7 +10,7 @@ import { type AddProjectCall, PROJECT_FEATURE, LEAD_FEATURE, SCHEDULE_FEATURE, t
 import type { addProject } from "./mcp";
 import { WATCH_EVENTS, ASSISTANT_UNWATCHED, WATCH_CIRCLE, newsEvent, type WatchNews } from "./watches";
 import { PERMISSION_VALUES, isBusy, type TaskCounts, type Thread } from "@shared/types";
-import { needsAttention, type AlertMembers, type BackendEvent } from "@shared/types";
+import { needsAttention, type BackendEvent } from "@shared/types";
 import { z } from "zod";
 import type { Backend } from "./backend";
 import type { Store } from "./db";
@@ -534,7 +533,6 @@ export class Desktops {
     const settings = this.backend.getSettings();
     const dismissed: Record<string, string> = {};
     const wakes: Record<string, string> = {};
-    const recaps: Record<string, true> = {};
     for (const t of directory.threads) {
       const wake = this.data.wakes?.[t.id];
       if (wake) wakes[t.id] = wake;
@@ -542,11 +540,9 @@ export class Desktops {
       if (previous) dismissed[t.id] = previous;
       if (!needsAttention(t)) continue;
       const base = attentionStamp(t, directory.approvals);
-      const delivery = this.backend.attention.paired(t, base, settings);
-      if (!delivery) dismissed[t.id] = alertStamp(base, wake);
-      else if (delivery === "recap") recaps[t.id] = true;
+      if (!this.backend.attention.paired(t, base, settings)) dismissed[t.id] = alertStamp(base, wake);
     }
-    return { ...directory, dismissed, wakes, recaps, hidePreviews: !settings.alertPreview };
+    return { ...directory, dismissed, wakes, hidePreviews: !settings.alertPreview };
   }
 
   // A lead must not re-arm paid work after newer instructions arrived on the
@@ -582,28 +578,6 @@ export class Desktops {
     }).finally(() => { delete p.refreshing; });
   }
 
-  private readonly reconnecting = new Set<Peer>();
-
-  private collectHeld(peers: Iterable<Peer>) {
-    const members: AlertMembers = [];
-    for (const p of peers) {
-      if (this.enabled() && this.peers.get(p.device) === p && p.online && p.directory) this.setDirectory(p, p.directory, members);
-    }
-    return members;
-  }
-
-  // An owner may have just released a suppressed batch. Refresh all online
-  // authorized directories before combining with local results.
-  async prepareCatchUp() {
-    const fresh = new Set<Peer>();
-    await Promise.allSettled([...this.peers.values()].map(async p => {
-      if (!p.directory || !p.online) return;
-      await this.refreshDirectory(p);
-      fresh.add(p);
-    }));
-    return () => this.collectHeld(fresh);
-  }
-
   /**
    * Keep the titles of a Mac's ordinary threads from its last directory, across going offline and
    * restarts, so chips can still name them. Gone with the directory once access ends or it's unlinked.
@@ -616,7 +590,7 @@ export class Desktops {
     else delete this.data.knownThreads?.[device];
     this.save();
   }
-  private setDirectory(p: Peer, next: DesktopDirectory | undefined, collect?: AlertMembers) {
+  private setDirectory(p: Peer, next: DesktopDirectory | undefined) {
     if (next) {
       for (const defaults of [next.defaults, ...Object.values(next.defaults.projects ?? {})]) {
         if (upgradePermissionMode(defaults.mode) !== defaults.mode) {
@@ -636,8 +610,6 @@ export class Desktops {
     const trust = this.trustId(p);
     const previous = this.data.announced?.[trust] ?? {};
     const announced: Record<string, string> = {};
-    const settings = this.backend.getSettings();
-    const mode = attentionMode(settings);
     const events: BackendEvent[] = [];
     for (const t of next?.threads ?? []) {
       if (!isOrdinary(t)) continue;
@@ -645,29 +617,16 @@ export class Desktops {
       const stamp = alertStamp(attentionStamp(t, next!.approvals), next!.wakes?.[t.id]);
       // Policy can temporarily suppress an already announced result. Keep the
       // receipt until the underlying stamp changes, even if the banner closes.
-      const held = previous[t.id] === "held/" + stamp;
-      if (held || previous[t.id] === stamp) announced[t.id] = previous[t.id];
+      if (previous[t.id] === stamp) announced[t.id] = stamp;
       if (!needsAttention(t) || t.assistantDisabled || next!.dismissed?.[t.id] === stamp || this.data.pendingDismissals?.[p.device]?.[t.id] === stamp) continue;
-      const group = next!.recaps?.[t.id];
-      const routine = t.status !== "awaiting-approval";
       if (previous[t.id] === stamp) {
         if (hide && p.alerts.has(id)) this.emit?.({ type: "paired-clear", threadId: id });
         alerts.set(id, stamp);
         continue;
       }
-      if (mode === "sleep" || (mode === "focus" && (routine || group))) {
-        announced[t.id] = "held/" + stamp;
-        continue;
-      }
-      if ((held || group) && !collect) {
-        announced[t.id] = "held/" + stamp;
-        this.reconnecting.add(p);
-        continue;
-      }
       announced[t.id] = stamp;
       alerts.set(id, stamp);
-      if (held || group) collect!.push({ threadId: id, stamp });
-      else events.push({
+      events.push({
         type: "paired-attention", threadId: id, machine: desktopName(p), status: t.status,
         ...(next!.hidePreviews && { hidden: true }),
       });
@@ -709,11 +668,11 @@ export class Desktops {
     this.save();
     this.emit?.({ type: "paired-clear", threadId: id });
   }
-  dismissRemote(id: string, expected?: string) {
+  dismissRemote(id: string) {
     const [, trust, thread] = id.split("/");
     const p = this.byTrust(trust);
     const stamp = p?.alerts.get(id);
-    if (p && stamp && (!expected || expected === stamp) && this.data.group) {
+    if (p && stamp && this.data.group) {
       const pending = (this.data.pendingDismissals ??= {})[p.device] ??= {};
       pending[thread] = stamp;
       this.save();
@@ -2935,15 +2894,6 @@ export class Desktops {
     } finally {
       p.polling = false;
       this.schedule(p, p.online ? 4000 : 15000);
-      // Peers that were offline at mode exit may reconnect in the same poll.
-      if (this.reconnecting.size && ![...this.peers.values()].some(peer => peer.polling)) {
-        const members = this.collectHeld(this.reconnecting);
-        this.reconnecting.clear();
-        if (members.length) this.emit?.({
-          type: "paired-attention", threadId: members[0].threadId, machine: "Nimis", status: "idle",
-          hidden: true, recap: true, members,
-        });
-      }
     }
   }
 }

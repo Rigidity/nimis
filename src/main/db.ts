@@ -1093,6 +1093,10 @@ export const MIGRATIONS = [
        WHERE s.key = 'pairedDesktops.v1');`,
   // When the user said they didn't give an answer (taken_back 1). NULL if that was before this was kept.
   `ALTER TABLE dashboard_answers ADD COLUMN denied_at INTEGER;`,
+  // Focus and sleep mode are gone. The desktop alerts they held now count as held by quiet hours, which lets
+  // each out once Nimis is up. Without their settings, adding a mode again couldn't find itself switched on.
+  `DELETE FROM settings WHERE key IN ('attentionMode', 'sleepingSince', 'sleepAlerts', 'sleepLeftWaiting');
+   UPDATE settings SET value = replace(replace(value, '"held"', '"quiet"'), '"released"', '"immediate"') WHERE key = 'desktopAttention';`,
 ];
 
 /**

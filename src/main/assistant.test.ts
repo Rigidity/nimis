@@ -842,10 +842,6 @@ Personal preferences belong in Settings → Assistant. Never record grants here.
       expect(await t.backend.askAssistant("slow fail", { waitMs: 100 })).toBe("Working on it. I'll send the answer to your phone.");
       await waitFor(() => t.sent.length === 2, "the failure on the phone");
       expect(t.sent[1]!.body.title).toBe("Assistant");
-
-      // Sleep mode holds the phone's messages.
-      await t.backend.updateSettings({ sleepingSince: 1 });
-      expect(await t.backend.askAssistant("slow once more", { waitMs: 100 })).toBe("Working on it. The answer will be in Nimis.");
       t.backend.shutdown();
     }, 30_000);
   });
@@ -890,23 +886,16 @@ Personal preferences belong in Settings → Assistant. Never record grants here.
       t.backend.shutdown();
     }, 30_000);
 
-    it("are sent during quiet hours and in Focus", async () => {
+    it("are sent during quiet hours, whatever its routine updates do", async () => {
       const t = await setUp(undefined, () => new Date(2026, 0, 1, 23).getTime());
       const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
       await t.backend.updateSettings({ ntfyTopic: "nimis-test", glassesPhoneReplies: true, phoneQuietHours: { enabled: true, start: "22:00", end: "08:00" } });
       await t.backend.askAssistant("hello", { from: "glasses" });
       await waitFor(() => t.sent.length === 1, "the reply on the phone despite quiet hours");
 
-      await t.backend.updateSettings({ attentionMode: "focus", routineUpdates: { [assistant.assistantId!]: "silent" } });
+      await t.backend.updateSettings({ routineUpdates: { [assistant.assistantId!]: "silent" } });
       await t.backend.askAssistant("hello", { from: "glasses" });
-      await waitFor(() => t.sent.length === 2, "the reply on the phone in Focus");
-
-      // Sleep mode would hold it until long after they read it on the glasses.
-      await t.backend.updateSettings({ attentionMode: "normal", phoneQuietHours: { enabled: false, start: "22:00", end: "08:00" }, sleepingSince: 1 });
-      await t.backend.askAssistant("hello", { from: "glasses" });
-      await t.backend.updateSettings({ sleepingSince: null });
-      await settle();
-      expect(t.sent).toHaveLength(2);
+      await waitFor(() => t.sent.length === 2, "the reply on the phone though routine updates are silent");
       t.backend.shutdown();
     }, 30_000);
 

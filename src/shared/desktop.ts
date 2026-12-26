@@ -146,7 +146,6 @@ export interface DesktopDirectory extends Omit<DesktopView, "work"> {
   grant: string;
   control: boolean;
   dismissed?: Record<string, string>;
-  recaps?: Record<string, true>;
   hidePreviews?: boolean;
   wakes?: Record<string, string>;
   /** `projects` holds the resolved defaults of projects with their own (see newThreadDefaults). Older desktops omit it. */

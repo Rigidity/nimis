@@ -1,11 +1,11 @@
-import { allowsAlert, attentionMode, hiddenPreview, rulesFor, type Mode } from "@shared/attention";
+import { hiddenPreview, routineUpdates } from "@shared/attention";
 import { attentionStamp, eligible } from "./attentionDelivery";
 import type { ApprovalRequest, Settings, Thread } from "@shared/types";
 import type { Store } from "./db";
 import { sendNtfy, type Notification } from "./ntfy";
 
 type Hours = Settings["phoneQuietHours"];
-type Phone = Pick<Settings, "phoneQuietHours" | "ntfyTopic" | "ntfyToken"> & Partial<Pick<Settings, "attentionMode" | "sleepingSince" | "sleepAlerts" | "routineUpdates" | "alertPreview">>;
+type Phone = Pick<Settings, "phoneQuietHours" | "ntfyTopic" | "ntfyToken"> & Partial<Pick<Settings, "routineUpdates" | "alertPreview">>;
 
 export function checkHours(hours: Hours): Hours {
   const valid = (time: string) => typeof time === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
@@ -53,13 +53,14 @@ interface Origin {
   priority: Notification["priority"];
   deferred: boolean;
   assistantId?: string | null;
-  held?: Mode;
+  /** Focus or sleep mode held it, which older versions had. */
+  held?: string;
   stamp?: string;
   /** Held whatever its priority, and kept when later turns follow (see keep). */
   quiet?: true;
   /** Only GitHub updates led to it, so quiet hours hold it as this, also once a snooze ends during them. */
   updates?: QuietHold;
-  /** The user asked for it, or sleep mode held it though it's urgent, so later turns neither replace it nor make it stale. */
+  /** The user asked for it, so later turns neither replace it nor make it stale. */
   asked?: true;
 }
 
@@ -76,7 +77,7 @@ interface Batch {
   retryAt: number;
 }
 
-/** A message that quiet hours or sleep mode held, or the user asked for: news of its own, whatever its thread has done since. */
+/** A message that quiet hours held, or the user asked for: news of its own, whatever its thread has done since. */
 const ownNews = ({ origin }: Entry) => !!(origin.quiet || origin.asked) && !origin.stamp;
 
 // Leave room for the count and stay below ntfy's 4 KiB message limit even for Unicode.
@@ -123,24 +124,21 @@ export class PhoneDigest {
     this.refresh();
   }
 
-  defer(n: Notification, thread: string, routine = true, held?: Mode, unfinished = false, updates?: QuietHold, asked = false, request = false): boolean {
+  defer(n: Notification, thread: string, routine = true, unfinished = false, updates?: QuietHold, asked = false): boolean {
     const { phoneQuietHours, ntfyTopic } = this.settings();
     const night = quietNow(phoneQuietHours, this.now());
     const quiet = !!updates && night;
     const urgent = !routine || n.priority === "high";
     const source = this.store.getThread(thread);
     const deferred = source?.snoozedUntil != null;
-    if (!held && !deferred && !quiet && (urgent || !night)) return false;
+    if (!deferred && !quiet && (urgent || !night)) return false;
     // A routine update belongs to the result even when a parallel tool is waiting for approval.
     // Nor is one from an update about that request.
     const approval = urgent && source?.status === "awaiting-approval" && updates !== "message";
     const result = !unfinished && !quiet && (source?.status === "idle" || source?.status === "error") && source.attentionAt !== null;
-    // Nobody is there to see it, or what it's about, unless it only says that a request waits.
-    const slept = held === "sleep" && urgent && !request;
-    const own = asked || slept;
-    const origin = { thread, held, assistantId: source?.assistantId ?? null,
-      stamp: source && !own && (approval || result) ? attentionStamp(source, this.approvals()) : undefined,
-      turn: own ? undefined : this.store.lastInputSequence(thread), urgent, deferred, priority: n.priority ?? "default", ...(quiet && { quiet: true as const }), ...(updates && { updates }), ...(own && { asked: true as const }) };
+    const origin = { thread, assistantId: source?.assistantId ?? null,
+      stamp: source && !asked && (approval || result) ? attentionStamp(source, this.approvals()) : undefined,
+      turn: asked ? undefined : this.store.lastInputSequence(thread), urgent, deferred, priority: n.priority ?? "default", ...(quiet && { quiet: true as const }), ...(updates && { updates }), ...(asked && { asked: true as const }) };
     const line = n.title ? `${n.title} — ${n.message}` : n.message;
     // A previous settings refresh may have failed during a topic change.
     const batch: Batch = this.batch?.topic === ntfyTopic ? this.batch : { topic: ntfyTopic, entries: [], attempts: 0, retryAt: 0 };
@@ -149,8 +147,8 @@ export class PhoneDigest {
       // never let one that only an update led to replace the user's. An
       // acknowledgement removes exactly the objects included in that POST.
       const entries = deferred && !quiet ? batch.entries.filter(e => ownNews(e) || e.origin.thread !== thread || e.origin.urgent !== urgent || e.origin.priority !== origin.priority || e.origin.updates !== origin.updates) : batch.entries;
-      // A count alone cannot be reauthorized. Keep mode updates tied to their source.
-      const full = (!deferred || quiet || own) && entries.filter(e => !e.origin.deferred || ownNews(e)).length >= 100;
+      // A count alone cannot be reauthorized. Keep updates tied to their source.
+      const full = (!deferred || quiet || asked) && entries.filter(e => !e.origin.deferred || ownNews(e)).length >= 100;
       if (full) throw new Error("Phone recap full. Keep the update in Nimis.");
       const next = { ...batch, entries: [...entries, { line, origin }] };
       this.store.setSetting(KEY, next);
@@ -216,13 +214,11 @@ export class PhoneDigest {
     return origin.quiet = true;
   }
 
-  // A silent result has no sidebar timestamp to invalidate when it is read. A window left open while
-  // the user sleeps counts as reading, so what sleep mode kept as news of its own stays.
+  // A silent result has no sidebar timestamp to invalidate when it is read.
   seen(thread: string): void {
     const batch = this.batch;
     if (!batch) return;
-    const asleep = attentionMode(this.settings()) === "sleep";
-    const entries = batch.entries.filter(e => e.origin.thread !== thread || e.origin.stamp || (asleep && e.origin.asked));
+    const entries = batch.entries.filter(e => e.origin.thread !== thread || e.origin.stamp);
     if (entries.length === batch.entries.length) return;
     batch.entries = entries;
     if (!entries.length) this.batch = null;
@@ -297,7 +293,6 @@ export class PhoneDigest {
     const stale = new Set<Entry>();
     const latest = new Map<string, Entry>();
     const states = new Map<string, { t: Thread; asleep: boolean; seq: number } | null>();
-    const mode = attentionMode(phone);
     const approvals = this.approvals();
     for (const entry of batch.entries) {
       const { origin } = entry;
@@ -329,18 +324,11 @@ export class PhoneDigest {
           continue;
         }
       }
-      const rules = rulesFor({ routineUpdates: phone.routineUpdates ?? {} }, state.t);
-      const kind = origin.urgent ? "decision" : "routine";
-      const delivery = rules[mode][kind];
-      if (!allowsAlert(delivery)) {
+      if (!origin.urgent && routineUpdates(phone, state.t) !== "alert") {
         stale.add(entry);
         continue;
       }
-      if (!origin.held && delivery === "digest") {
-        origin.held = mode;
-        this.dirty = true;
-      }
-      // One put off by a snooze or Focus, or that couldn't be sent before quiet hours began.
+      // One put off by a snooze, or that couldn't be sent before quiet hours began.
       if (quiet && origin.updates && !origin.quiet) this.dirty = this.hold(origin);
       if (state.asleep) {
         // Later news replaces a sleeping alert, but not news of its own, nor does that replace one.
@@ -356,7 +344,7 @@ export class PhoneDigest {
         }
         continue;
       }
-      if (delivery !== "digest" && (!quiet || (origin.urgent && !origin.held && !origin.quiet))) ready.add(entry);
+      if (!quiet || (origin.urgent && !origin.quiet)) ready.add(entry);
     }
     const remove = (sent: Set<Entry>) => {
       batch.entries = batch.entries.filter(entry => !sent.has(entry));
@@ -428,8 +416,7 @@ export class PhoneDigest {
       if (before.end >= done.end || quietNow(phoneQuietHours, now)) return null;
       const late = now - done.end > SUMMARY_MS;
       const text = late ? null : this.summary();
-      // Focus and sleep mode hold routine updates, and this is one. With nothing waiting it's done, whatever comes up before they end.
-      if (text) return attentionMode(phone) !== "normal" ? null : { text, done, before };
+      if (text) return { text, done, before };
       this.store.setSetting(SUMMARY_KEY, done);
     } catch {
       console.warn("[nimis] Could not check the dashboard recap. Will retry.");

@@ -178,22 +178,6 @@ it("says nothing in the morning about what the user has already seen", async () 
   await t.backend.shutdown();
 });
 
-it("waits for Focus as well when both hold a result", async () => {
-  const t = await atNight();
-  await t.backend.updateSettings({ attentionMode: "focus" });
-  sendUpdate(t, t.assistant, "hello");
-  await idle(t, t.assistant);
-  // Leaving Focus at night doesn't let it out early, and quiet hours ending doesn't end Focus.
-  await t.backend.updateSettings({ attentionMode: "normal" });
-  await t.backend.updateSettings({ attentionMode: "focus" });
-  expect(alerts(t)).toEqual([]);
-  endQuietHours(t);
-  expect(alerts(t)).toEqual([]);
-  await t.backend.updateSettings({ attentionMode: "normal" });
-  expect(alerts(t)).toHaveLength(1);
-  await t.backend.shutdown();
-});
-
 it("holds phone messages at any priority, keeping them through later updates", async () => {
   const t = await atNight();
   sendUpdate(t, t.assistant, "hello");
@@ -358,29 +342,21 @@ it.each(["an update", "the monitor's turn"])("alerts for a turn the session plan
 });
 
 it("keeps what the user is owed from the turn before one an update's monitor starts", async () => {
-  for (const focus of [false, true]) {
-    const t = await atNight();
-    if (focus) await t.backend.updateSettings({ attentionMode: "focus" });
-    const monitor = command(t, "m1", true);
-    sendUpdate(t, t.assistant, "hello");
-    await idle(t, t.assistant);
-    monitor.start();
-    t.backend.sendUserMessage(t.assistant, "hello");
-    if (!focus) await t.backend.notifyUser(t.assistant, { message: "Your build is done" }, true);
-    await idle(t, t.assistant, 2);
-    monitor.wakes();
-    monitor.reports();
-    monitor.reported();
-    await idle(t, t.assistant, 3);
-    if (focus) {
-      expect(alerts(t)).toEqual([]);
-      await t.backend.updateSettings({ attentionMode: "normal" });
-      expect(alerts(t)).toHaveLength(1);
-    }
-    endQuietHours(t);
-    expect(messages(t).map((m) => m.message)).toEqual(focus ? [] : ["Your build is done"]);
-    await t.backend.shutdown();
-  }
+  const t = await atNight();
+  const monitor = command(t, "m1", true);
+  sendUpdate(t, t.assistant, "hello");
+  await idle(t, t.assistant);
+  monitor.start();
+  t.backend.sendUserMessage(t.assistant, "hello");
+  await t.backend.notifyUser(t.assistant, { message: "Your build is done" }, true);
+  await idle(t, t.assistant, 2);
+  monitor.wakes();
+  monitor.reports();
+  monitor.reported();
+  await idle(t, t.assistant, 3);
+  endQuietHours(t);
+  expect(messages(t).map((m) => m.message)).toEqual(["Your build is done"]);
+  await t.backend.shutdown();
 });
 
 it("alerts for the user's own background work that ends during an update's turn", async () => {
@@ -671,19 +647,6 @@ it("alerts for an update's turn that the user's message joins", async () => {
   await t.backend.shutdown();
 });
 
-it("still lets out the user's result that Focus held when an update follows it", async () => {
-  const t = await atNight();
-  await t.backend.updateSettings({ attentionMode: "focus" });
-  t.backend.sendUserMessage(t.assistant, "hello");
-  await idle(t, t.assistant);
-  sendUpdate(t, t.assistant, "hello");
-  await idle(t, t.assistant, 2);
-  expect(alerts(t)).toEqual([]);
-  await t.backend.updateSettings({ attentionMode: "normal" });
-  expect(alerts(t)).toHaveLength(1);
-  await t.backend.shutdown();
-});
-
 it("holds the end of a snooze that an update led to, not of the user's own", async () => {
   const t = await atNight();
   const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions", fromUser: true });
@@ -772,22 +735,15 @@ it("keeps what waits for the phone from the turn before an update's", async () =
 });
 
 it("keeps what the user is owed from a turn an update waited behind", async () => {
-  for (const focus of [false, true]) {
-    const t = await atNight();
-    if (focus) await t.backend.updateSettings({ attentionMode: "focus" });
-    t.backend.sendUserMessage(t.assistant, "slow");
-    if (!focus) await t.backend.notifyUser(t.assistant, { message: "Your build is done" }, true);
-    sendUpdate(t, t.assistant, "hello");
-    expect(t.backend.getQueue(t.assistant).items).toHaveLength(1);
-    await idle(t, t.assistant, 2);
-    if (focus) {
-      await t.backend.updateSettings({ attentionMode: "normal" });
-      expect(alerts(t)).toHaveLength(1);
-    }
-    endQuietHours(t);
-    expect(messages(t).map((m) => m.message)).toEqual(focus ? [] : ["Your build is done"]);
-    await t.backend.shutdown();
-  }
+  const t = await atNight();
+  t.backend.sendUserMessage(t.assistant, "slow");
+  await t.backend.notifyUser(t.assistant, { message: "Your build is done" }, true);
+  sendUpdate(t, t.assistant, "hello");
+  expect(t.backend.getQueue(t.assistant).items).toHaveLength(1);
+  await idle(t, t.assistant, 2);
+  endQuietHours(t);
+  expect(messages(t).map((m) => m.message)).toEqual(["Your build is done"]);
+  await t.backend.shutdown();
 });
 
 it("holds a failed turn, unless it leaves the user's own message waiting", async () => {
@@ -1253,17 +1209,14 @@ it("holds what Nimis adds to a thread that only updates started: a PR conflict, 
 
 it("keeps a worker's waiting phone message through a re-review", async () => {
   const t = await atNight();
-  await t.backend.updateSettings({ attentionMode: "focus", phoneQuietHours: { ...hours, enabled: false } });
   sendUpdate(t, t.assistant, "hello");
   const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" }, t.assistant);
   await t.backend.notifyUser(worker.id, { message: "Found something" }, true);
   await idle(t, worker.id);
-  await t.backend.updateSettings({ phoneQuietHours: hours });
   const reviewed = { id: "pr", threadId: worker.id, kind: "github-pr", ref: "octo/app#1", url: "https://github.com/octo/app/pull/1", source: "user", dismissed: false, createdAt: 1, updatedAt: 1, state: "open", title: "A PR", role: "reviewing", pr: { head: "b", conflicts: false }, reviewHead: "a" } as never;
   t.store.saveLink(reviewed);
   t.backend["linkStatus"]["reviewPushes"](worker.id, [reviewed]);
   await idle(t, worker.id, 2);
-  await t.backend.updateSettings({ attentionMode: "normal" });
   endQuietHours(t);
   expect(messages(t).map((m) => m.message)).toEqual([expect.stringContaining("Found something")]);
   await t.backend.shutdown();

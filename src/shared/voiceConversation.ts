@@ -128,9 +128,6 @@ const LIST_COUNT = /^\w+ items:$/;
 /** A piece's words alone, to tell whether two pieces say the same. */
 const words = (piece: string) => piece.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
-/** Stands in VoiceConversation.owed for the rest of the turn under way, when that's the user's. */
-const THIS_TURN = "this turn";
-
 /** What's said when the assistant stops to wait on the user. */
 const WAITING = "It needs your answer on screen.";
 
@@ -172,10 +169,6 @@ export class VoiceConversation {
   private muted = false;
   /** Quiet hours hold what the thread last said (see the "turn-end" event's `quiet`): it's only written. */
   private held = false;
-  /** Sleep mode: only what answers the user is said (see setAnswersOnly). */
-  private answersOnly = false;
-  /** The user's messages the thread hasn't finished answering, by uuid, or THIS_TURN. */
-  private owed: string[] = [];
   private speaks: boolean;
   private rest = "";
   private pendingBrief?: (answer: string | null, discard?: boolean) => void;
@@ -241,7 +234,6 @@ export class VoiceConversation {
   async start(): Promise<void> {
     if (this.current !== "off") return;
     const session = ++this.session;
-    this.missed();
     this.set("starting");
     try {
       await this.options.service.prepare();
@@ -287,21 +279,6 @@ export class VoiceConversation {
     }
   }
 
-  /** Sleep mode: says only what answers the user, not turns the thread takes by itself, such as when a worker finishes. */
-  setAnswersOnly(on: boolean): void {
-    this.answersOnly = on;
-  }
-
-  /** What the thread was sent isn't known, as the conversation just started or the connection dropped. A turn under way counts as the user's. */
-  missed(): void {
-    this.owed = this.busy || this.awaiting ? [THIS_TURN] : [];
-  }
-
-  /** Whether what the thread is saying isn't for now, as the user didn't ask for it. */
-  private get unasked(): boolean {
-    return this.answersOnly && !this.owed.length;
-  }
-
   /** Stops speaking (a tap, or Escape), and keeps quiet for the rest of the turn, as talking over it does. */
   interrupt(): void {
     if (!this.playing && !this.pieces.length && !this.pendingBrief) return;
@@ -313,7 +290,7 @@ export class VoiceConversation {
 
   /** Something to say that isn't a reply (an update from elsewhere), said after what's being said. */
   announce(text: string): void {
-    if (this.current === "off" || !this.speaks || this.unasked) return;
+    if (this.current === "off" || !this.speaks) return;
     this.say(this.speechOf(text));
   }
 
@@ -324,8 +301,6 @@ export class VoiceConversation {
   setBusy(busy: boolean, waiting = false): void {
     this.awaiting = 0;
     this.busy = busy;
-    // Its end may have been lost with the connection.
-    if (!busy) this.owed = this.owed.filter((id) => id !== THIS_TURN);
     // Announce waiting once. Reply events supply any spoken questions.
     if (waiting && !this.waiting && !this.held) this.announce(WAITING);
     this.waiting = waiting;
@@ -339,7 +314,7 @@ export class VoiceConversation {
    */
   onPartial(text: string | null, quiet = false): void {
     // Followed while muted too, so a steered-in message unmutes it where the reply is, not where it was talked over.
-    if (this.options.briefFirst || this.current === "off" || !this.speaks || quiet || this.unasked || text === null) return;
+    if (this.options.briefFirst || this.current === "off" || !this.speaks || quiet || text === null) return;
     const m = this.message;
     if (m.block && !text.startsWith(m.block)) m.done += m.block + BLOCK_JOIN;
     m.block = text;
@@ -359,7 +334,6 @@ export class VoiceConversation {
     switch (event.kind) {
       case "user":
         this.remember("");
-        if ((event.fromUser || event.dashboardAnswers) && event.uuid) this.owed.push(event.uuid);
         // The user's next message: what follows answers it. It can arrive mid-reply (steered in), so
         // what's being written carries on from where it was, rather than being said again.
         this.muted = false;
@@ -368,7 +342,7 @@ export class VoiceConversation {
         return;
       case "reply":
         if (event.agent) return;
-        this.held = !!event.quiet || this.unasked;
+        this.held = !!event.quiet;
         // All its text blocks, the way they streamed.
         if (this.speaks && !this.muted && !this.held) {
           const text = replyText(event, BLOCK_JOIN);
@@ -382,8 +356,6 @@ export class VoiceConversation {
         break;
       case "turn-end":
         if (event.agent) return;
-        // The next message may have been taken before this is told. A turn the agent started itself names none.
-        this.owed = this.owed.filter((id) => id !== THIS_TURN && !event.answers?.includes(id));
         this.muted = false;
         this.awaiting = 0;
         break;
@@ -391,8 +363,6 @@ export class VoiceConversation {
       case "error":
       // Picked up again after a restart: what follows is a new message, not more of the last.
       case "resumed":
-        // A resumed turn's end names the message that resumed it, not those it answers. Those sent again it does name.
-        this.owed = event.kind === "resumed" && this.owed.length ? [THIS_TURN, ...this.owed.filter((id) => event.resends?.includes(id))] : [];
         this.remember("");
         this.muted = false;
         this.awaiting = 0;
@@ -414,9 +384,7 @@ export class VoiceConversation {
       case "handoff":
       case "imported":
       case "import-end":
-        return;
       case "user-answer":
-        this.owed.push(THIS_TURN);
         return;
       default: {
         const unhandled: never = event;

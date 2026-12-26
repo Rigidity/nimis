@@ -1365,7 +1365,7 @@ for (const path of ["server", "direct"] as const)
     const { a, b, call, sides: [local, paired] } = await pairedFixture(role, path);
     const args: Partial<Record<NimisToolName, Record<string, unknown>>> = {
       link: { target: "ABC-1" }, unlink: { link: "ABC-1" }, set_link_role: { link: "ABC-1", role: "reviewing" },
-      change_settings: { autoSettle: false, attentionMode: "focus", userRequested: true },
+      change_settings: { autoSettle: false, wakeAlarms: true, userRequested: true },
     };
     const declared = NIMIS_TOOL_NAMES.filter(name => thisDesktopOnly(name) !== undefined);
     expect(Object.keys(args).sort(), "Add arguments for the new tool").toEqual([...declared].sort());

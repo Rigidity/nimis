@@ -27,8 +27,7 @@ describe("PR conflicts", () => {
     t.backend.shutdown();
   });
 
-  it.each([[true, false], [false, false], [true, true], [false, true]])(
-    "rechecks the owner's PR conflict on a receiving Mac (unread %s, owner switches modes %s)", async (unread, switchMode) => {
+  it.each([true, false])("doesn't alert a linked Mac for a PR conflict that was over before it looked (unread %s)", async unread => {
     const owner = await ghProject();
     const receiver = await makeProject();
     for (const t of [owner, receiver]) t.store.setSetting("remoteAccess", { enabled: true });
@@ -39,61 +38,43 @@ describe("PR conflicts", () => {
     await b.ui({ op: "pair", invite: invite! });
     await a.ui({ op: "approve", fingerprint: a.state().pending!.fingerprint });
     await owner.backend.updateSettings({ resolveConflicts: false });
-    await receiver.backend.updateSettings({ attentionMode: "focus" });
     const id = await owner.start("openpr");
     const { number } = owner.pr(id);
     await owner.backend.refreshLinks(id);
     if (!unread) owner.backend.markThreadSeen(id);
-    if (switchMode) {
-      await b.poll();
-      await owner.backend.updateSettings({ attentionMode: "focus" });
-    }
     owner.github.setStatus("acme/app", number, { conflicts: true });
     await owner.backend.refreshLinks(id);
-    await b.poll();
-    expect(b.state().directory?.threads.find(t => t.id === id)?.attentionAt).toBeTruthy();
-    expect(receiver.events.some(e => e.type === "paired-attention")).toBe(false);
+    expect(owner.thread(id)!.attentionAt).toBeTruthy();
     owner.github.setStatus("acme/app", number, { conflicts: false });
     await owner.backend.refreshLinks(id);
-    if (switchMode) await owner.backend.updateSettings({ attentionMode: "normal" });
-    await receiver.backend.updateSettings({ attentionMode: "normal" });
     await b.poll();
     expect(receiver.events.filter(e => e.type === "paired-attention")).toHaveLength(unread ? 1 : 0);
     await Promise.all([owner.backend.shutdown(), receiver.backend.shutdown()]);
   });
 
   it.each([true, false])("retains an unread result through a PR conflict (resolved %s)", async resolved => {
-    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
-    const t = await ghProject({ fetch });
-    await t.backend.updateSettings({ attentionMode: "focus", ntfyTopic: "test", resolveConflicts: false });
+    const t = await ghProject();
+    await t.backend.updateSettings({ resolveConflicts: false });
     const id = await t.start("openpr");
     const { number } = t.pr(id);
     await t.backend.refreshLinks(id);
     const result = t.thread(id)!.attentionAt;
     expect(result).not.toBeNull();
-    await t.backend.notifyUser(id, { message: "ready" }, true);
     for (const conflicts of resolved ? [true, false] : [true]) {
       t.github.setStatus("acme/app", number, { conflicts });
       await t.backend.refreshLinks(id);
       expect(t.thread(id)!.attentionAt).toBe(result);
     }
-    await t.backend.updateSettings({ attentionMode: "normal" });
-    const alerts = t.events.filter(e => e.type === "thread-attention");
-    expect(alerts).toHaveLength(1);
-    expect(alerts[0].recap).toContain("ready for review");
-    expect(alerts[0].recap?.includes("PR conflict")).toBe(!resolved);
-    expect(t.backend.attention.paired(t.thread(id)!, String(result), t.backend.getSettings())).toBe("recap");
-    expect(fetch).toHaveBeenCalledOnce();
+    expect(t.backend.attention.paired(t.thread(id)!, String(result), t.backend.getSettings())).toBe(true);
     await t.backend.shutdown();
   });
 
-  it.each([true, false])("rechecks held PR conflicts before catch-up and reconnect (resolved before exit %s)", async before => {
+  it("offers linked Macs a PR conflict only while it lasts, and again when it's back", async () => {
     const t = await ghProject();
     const id = await t.start("openpr");
     const { number } = t.pr(id);
     await t.backend.refreshLinks(id);
     t.backend.markThreadSeen(id);
-    await t.backend.updateSettings({ attentionMode: "focus" });
     const change = async (conflicts: boolean) => {
       t.github.setStatus("acme/app", number, { conflicts });
       await t.backend.refreshLinks(id);
@@ -101,15 +82,11 @@ describe("PR conflicts", () => {
     const paired = () => t.backend.attention.paired(t.thread(id)!, String(t.thread(id)!.attentionAt), t.backend.getSettings());
     await change(true);
     expect(t.thread(id)!.attentionAt).not.toBeNull();
-    if (before) await change(false);
-    await t.backend.updateSettings({ attentionMode: "normal" });
-    expect(t.events.filter(e => e.type === "thread-attention" && e.reason === "pr-conflict")).toHaveLength(before ? 0 : 1);
-    if (!before) {
-      expect(paired()).toBe("recap");
-      await change(false);
-    }
+    expect(t.events.filter(e => e.type === "thread-attention" && e.reason === "pr-conflict")).toHaveLength(1);
+    expect(paired()).toBe(true);
+    await change(false);
     expect(paired()).toBe(false);
-    // A recurrence before opening the thread is a new alert in Normal.
+    // A recurrence before opening the thread is a new alert.
     const previous = t.thread(id)!.attentionAt;
     await change(true);
     expect(t.thread(id)!.attentionAt).not.toBe(previous);

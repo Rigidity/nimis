@@ -6,7 +6,6 @@ import type { CardItem } from "../cardAnswer";
 import { cardActions, type SavedCards } from "../dashboardItems";
 import { githubState } from "../linkView";
 import { LoadFailure } from "../LoadFailure";
-import { type SetSleep, SleepBanner } from "../SleepMode";
 import { projectLabels } from "../threadTree";
 import { useNow } from "../time";
 import { keptScroll, SCROLLER } from "./keep";
@@ -31,7 +30,6 @@ export interface DashboardProps {
   saved: SavedCards;
   tasks: Readonly<Record<string, TaskCounts>>;
   settings: Settings | null;
-  setSleep: SetSleep;
   loadRemoteImages: boolean;
   /** Whether the lists above have loaded, so an empty page means there's nothing. */
   loaded: boolean;
@@ -48,7 +46,7 @@ export interface DashboardProps {
  * The page to come back to: what waits for the user, what's ready to look at and, folded, the rest.
  * Each part is its own component, and shows nothing while it's empty.
  */
-export function DashboardPage({ projects, threads, waiting, saved, tasks, settings, setSleep, loadRemoteImages, loaded, failure, linked, visit, onOpen }: DashboardProps) {
+export function DashboardPage({ projects, threads, waiting, saved, tasks, settings, loadRemoteImages, loaded, failure, linked, visit, onOpen }: DashboardProps) {
   const { live, failed, retry } = useDashboardLive(useMemo(() => liveKey(threads), [threads]), loaded);
   const [reading, setReading] = useState<string | null>(null);
   const { cards, snapshot } = saved;
@@ -90,7 +88,6 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
           <h1 tabIndex={-1} className="text-xl font-semibold tracking-tight">Dashboard</h1>
           <p role="status" className="mt-1 text-muted-foreground">{!loaded && failure ? "" : !ready ? "Loading…" : !(unknown && nothing) && summary(counts, linked)}</p>
         </header>
-        {settings && <SleepBanner settings={settings} setSleep={setSleep} />}
         {!loaded && failure}
         {ready && (
           <>

@@ -653,7 +653,7 @@ it("withholds automatic speech and metadata permissions until fresh settings arr
   await drain();
   expect(render().attentionSettings?.alertPreview).toBe(false);
   api.getSettings.mockImplementation(() => delayed<object>().promise);
-  emit({ type: "settings-changed", attention: { attentionMode: "normal", routineUpdates: { b: "silent" } } });
+  emit({ type: "settings-changed", attention: { routineUpdates: { b: "silent" } } });
   await drain();
   const eligible = (assistantId: string) => autoReadAllowed(render().attentionSettings,
     { assistant: true, assistantId, snoozedUntil: null } as Thread);

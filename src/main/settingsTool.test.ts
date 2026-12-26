@@ -87,7 +87,7 @@ it("hides a thread from other computers and sets the default, like auto-settle",
 it("refuses changes from plan mode, without the user's request and for private threads, but still shows them", async () => {
   const t = await setUp();
   const plan = await t.start("plan");
-  expect(await t.call({}, plan)).toMatchObject({ attentionMode: "normal" });
+  expect(await t.call({}, plan)).toMatchObject({ wakeAlarms: false });
   await expect(t.call({ wakeAlarms: true, userRequested: true }, plan)).rejects.toThrow(/plan mode/);
   await expect(t.call({ wakeAlarms: true })).rejects.toThrow(/userRequested/);
   await expect(t.call({ projectId: t.project.id, beads: "write" })).rejects.toThrow(/userRequested/);

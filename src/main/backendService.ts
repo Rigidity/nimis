@@ -152,9 +152,9 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
         },
       };
     },
-    dismissed: (id, stamp, exact) => {
-      if (id.startsWith("paired/")) backend?.desktops.dismissRemote(id, stamp);
-      else if (stamp) backend?.desktops.dismiss(id, stamp, exact);
+    dismissed: (id, stamp) => {
+      if (id.startsWith("paired/")) backend?.desktops.dismissRemote(id);
+      else if (stamp) backend?.desktops.dismiss(id, stamp);
     },
     inBackground,
     // The backend can raise alerts while it starts, before it's assigned (DEFAULT_SETTINGS has notifications off).

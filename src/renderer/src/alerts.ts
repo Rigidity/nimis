@@ -1,12 +1,9 @@
 import { toast } from "sonner";
-import { completedAssistant, hiddenPreview, includesApproval, recapPreview, replacedResult } from "@shared/attention";
+import { completedAssistant, hiddenPreview } from "@shared/attention";
 import { useEffect, useRef, useState } from "react";
 import { needsAttention, type BackendEvent, type Settings, type StoredEvent, type Thread } from "@shared/types";
 
-// Sonner also fires onDismiss for programmatic withdrawal. Only an explicit
-// dismissal of the current toast can acknowledge its outstanding alerts.
-type Recap = Extract<BackendEvent, { type: "thread-attention" | "paired-attention" }>;
-let visible: { event: Recap; detailed: boolean } | undefined;
+let visible: { threadId: string; detailed: boolean } | undefined;
 
 export function withdrawPreview() {
   if (!visible) return;
@@ -17,22 +14,15 @@ export function withdrawPreview() {
 export function showCatchUp(event: BackendEvent, focused: boolean, preview: boolean) {
   if (visible?.detailed && (event.type === "events-disconnected" || event.type === "resync")) withdrawPreview();
   if (visible) {
-    if (event.type === "approval-resolved" && !includesApproval(visible.event.members, event.threadId, event.id)) return;
-    const gone = event.type === "thread-updated" && (event.thread.assistantDisabled || !needsAttention(event.thread) || replacedResult(visible.event.members, event.thread))
-      ? event.thread.id : event.type === "approval-resolved" || event.type === "thread-deleted" || event.type === "paired-clear" ? event.threadId : undefined;
-    if (gone && (visible.event.threadId === gone || visible.event.members?.some(m => m.threadId === gone))) withdrawPreview();
+    const gone = event.type === "thread-updated" && (event.thread.assistantDisabled || !needsAttention(event.thread))
+      ? event.thread.id : event.type === "thread-deleted" ? event.threadId : undefined;
+    if (visible.threadId === gone) withdrawPreview();
   }
-  if (!focused || (event.type !== "thread-attention" && event.type !== "paired-attention") || !event.recap) return;
-  const description = preview && event.type === "thread-attention" ? recapPreview(event.recap, event.members) : hiddenPreview;
-  visible = { event, detailed: description !== hiddenPreview };
+  if (!focused || event.type !== "thread-attention" || !event.recap) return;
+  const shown = visible = { threadId: event.threadId, detailed: preview };
+  const closed = () => { if (visible === shown) visible = undefined; };
   toast("Nimis · Catch-up", {
-    description, closeButton: true, duration: 10_000, id: "attention-recap",
-    onAutoClose: () => { if (visible?.event === event) visible = undefined; },
-    onDismiss: () => {
-      if (visible?.event !== event) return;
-      visible = undefined;
-      for (const member of event.members ?? []) void window.nimis.dismissAlert(member.threadId, member.stamp).catch(() => {});
-    },
+    description: preview ? event.recap : hiddenPreview, closeButton: true, duration: 10_000, id: "attention-recap", onAutoClose: closed, onDismiss: closed,
   });
 }
 

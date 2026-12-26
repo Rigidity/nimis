@@ -381,10 +381,9 @@ function stubNotifier(thread: Partial<Thread> = {}, alertPreview = true) {
 }
 
 describe("Notifier", () => {
-  it.each([false, true])("withdraws a snooze reminder when a newer result replaces it (grouped %s)", grouped => {
+  it("withdraws a snooze reminder when a newer result replaces it", () => {
     const s = stubNotifier();
-    s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "snooze-ended",
-      ...(grouped && { recap: "Reminder", members: [{ threadId: "t", stamp: "wake/1" }] }) });
+    s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "snooze-ended" });
     expect(s.open()).toHaveLength(1);
     s.notifier.handle({ type: "thread-updated", thread: { ...s.state.thread, attentionAt: 2 } });
     expect(s.open()).toHaveLength(0);
@@ -575,7 +574,7 @@ it("opens paired alerts only on their Mac and never offers a local approval acti
   await t.backend.shutdown();
 });
 
-it("keeps previews and decision buttons off shared screens, including paired and catch-up alerts", async () => {
+it("keeps previews and decision buttons off shared screens, including paired and recap alerts", async () => {
   const t = await withNotifier();
   await t.backend.updateSettings({ alertPreview: false });
   const a = await thread(t, "use a tool");
@@ -592,26 +591,26 @@ it("keeps previews and decision buttons off shared screens, including paired and
   t.notifier.handle({ type: "settings-changed" });
   expect(t.open().at(-1)?.spec.threadId).toBe(paired.threadId);
   await t.backend.updateSettings({ alertPreview: true });
-  t.notifier.handle({ ...paired, hidden: true, recap: true });
+  t.notifier.handle({ ...paired, hidden: true });
   expect(t.open().at(-1)?.spec).toMatchObject(hidden);
   t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
   await t.backend.shutdown();
 });
 
-it("dismissing a desktop recap also removes all matching pending phone items", async () => {
+it("dismissing a desktop alert also removes the matching pending phone item, and no other", async () => {
   let notifier: Notifier | undefined;
-  let dismiss: (() => void) | undefined;
-  const sent: unknown[] = [];
+  const dismiss: (() => void)[] = [];
+  const sent: string[] = [];
   const t = await makeProject({
     onEvent: e => notifier?.handle(e),
     backend: {
       now: () => new Date(2026, 0, 1, 23).getTime(),
-      fetch: async (_, init) => { sent.push(init?.body); return new Response(); },
+      fetch: async (_, init) => { sent.push(String(init?.body)); return new Response(); },
     },
   });
-  await t.backend.updateSettings({ attentionMode: "focus", alertNotify: true, ntfyTopic: "test", phoneQuietHours: hours });
+  await t.backend.updateSettings({ alertNotify: true, ntfyTopic: "test", phoneQuietHours: hours });
   notifier = new Notifier({
-    show: (_, handlers) => { dismiss = handlers.dismiss; return { close() {} }; },
+    show: (_, handlers) => { dismiss.push(handlers.dismiss); return { close() {} }; },
     dismissed: (id, stamp) => t.backend.desktops.dismiss(id, stamp!),
     settings: () => t.backend.getSettings(), inBackground: () => true,
     thread: id => t.thread(id), headlineReady: async () => null, quietTurn: () => false, projectName: () => "demo", pendingApprovals: () => [],
@@ -622,36 +621,10 @@ it("dismissing a desktop recap also removes all matching pending phone items", a
     await waitFor(() => !!t.thread(a.id)?.attentionAt, "result");
     await t.backend.notifyUser(a.id, { message: prompt }, true);
   }
-  await t.backend.updateSettings({ attentionMode: "normal" });
-  dismiss!();
+  await waitFor(() => dismiss.length === 2, "both alerts");
+  dismiss[0]!();
   await t.backend.updateSettings({ phoneQuietHours: { ...hours, enabled: false } });
-  expect(sent).toEqual([]);
-  await t.backend.shutdown();
-});
-
-it("removes stale grouped previews when a later member is seen", async () => {
-  const t = await withNotifier();
-  await t.backend.updateSettings({ attentionMode: "focus" });
-  for (const prompt of ["first", "second"]) {
-    const a = await thread(t, prompt);
-    await waitFor(() => !!t.thread(a.id)?.attentionAt, "result");
-  }
-  await t.backend.updateSettings({ attentionMode: "normal" });
-  expect(t.open()).toHaveLength(1);
-  const other = t.backend.listThreads().find(a => a.id !== t.open()[0].spec.threadId)!;
-  t.backend.markThreadSeen(other.id);
-  expect(t.open()).toEqual([]);
-  await t.backend.shutdown();
-});
-
-it("keeps failure status in the catch-up without including the error text", async () => {
-  const t = await withNotifier();
-  await t.backend.updateSettings({ attentionMode: "focus" });
-  const created = await thread(t, "fail", "bypassPermissions");
-  await waitFor(() => !!t.thread(created.id)?.attentionAt, "held failure");
-  await t.backend.updateSettings({ attentionMode: "normal" });
-  expect(t.events.find(e => e.type === "thread-attention")?.reason).toBe("failed");
-  expect(t.open()[0].spec.body).toBe(t.thread(created.id)!.title + " — failed");
+  expect(sent.map((body) => JSON.parse(body).message)).toEqual(["two"]);
   await t.backend.shutdown();
 });
 

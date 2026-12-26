@@ -48,7 +48,6 @@ export const NIMIS_SERVER = "nimis";
 /** The name the relaunch tool has in a session; the backend lets the session call it without asking, since it asks itself. */
 export const RELAUNCH_TOOL = `mcp__${NIMIS_SERVER}__relaunch_nimis` satisfies `mcp__nimis__${NimisToolName}`;
 export const COMPLETE_WORKER_TOOL = `mcp__${NIMIS_SERVER}__complete_worker` satisfies `mcp__nimis__${NimisToolName}`;
-export const WAKE_TOOL = `mcp__${NIMIS_SERVER}__wake_user` satisfies `mcp__nimis__${NimisToolName}`;
 export const ASK_USER_TOOL = `mcp__${NIMIS_SERVER}__ask_user` satisfies `mcp__nimis__${NimisToolName}`;
 export const CLOSE_ITEM_TOOL = `mcp__${NIMIS_SERVER}__close_item` satisfies `mcp__nimis__${NimisToolName}`;
 /** The assistant's quick read-only lookups, which its lookup helper has and nothing else (see lookupAgent). */
@@ -620,8 +619,8 @@ const TOOLS = {
         "Make the message understandable aloud without its title. Include project, task and outcome or decision.",
       ),
       title: z.string().max(80).optional().describe("The project and task in a few words."),
-      userRequested: userAsked("Send now despite focus or quiet hours. Snooze and sleep mode still apply."),
-      routine: z.boolean().optional().describe("Routine news waits during quiet hours. Leave false for blockers, questions, replies and urgent alerts. High priority is never routine. In a turn only GitHub updates led to, everything waits during quiet hours. News held by focus mode waits for quiet hours to end too. Snooze holds all priorities."),
+      userRequested: userAsked("Send now despite quiet hours. Snooze still applies."),
+      routine: z.boolean().optional().describe("Routine news waits during quiet hours. Leave false for blockers, questions, replies and urgent alerts. High priority is never routine. In a turn only GitHub updates led to, everything waits during quiet hours. Snooze holds all priorities."),
       priority: z.enum(NOTIFY_PRIORITIES).optional().describe('"high" for something that needs them soon, "low" for news that can wait. Default "default".'),
     },
     run: ({ backend, self }, { message, title, priority, routine, userRequested }) =>
@@ -638,7 +637,7 @@ const TOOLS = {
   }),
   change_settings: def({
     description:
-      "Show Nimis settings, or change them when the user asked (userRequested): sleep mode, attention mode, phone quiet hours, wake alarms, auto-settle and hiding from other computers (the default or a thread's), conflict resolution (the default or a PR's), how agents ask the user things (the defaults or a thread's), a project's Beads access and which providers are on. Call with no changes to read them. The usage stop and relaunch policy stay in Settings.",
+      "Show Nimis settings, or change them when the user asked (userRequested): phone quiet hours, wake alarms, auto-settle and hiding from other computers (the default or a thread's), conflict resolution (the default or a PR's), how agents ask the user things (the defaults or a thread's), a project's Beads access and which providers are on. Call with no changes to read them. The usage stop and relaunch policy stay in Settings.",
     shape: {
       ...settingsChangeShape,
       userRequested: userAsked("Required to change anything."),
