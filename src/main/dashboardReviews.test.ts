@@ -534,3 +534,13 @@ it("shows an answer with what it answers", async () => {
   await idle(id);
   expect(backend.latestReply(id)!.about).toBeUndefined();
 });
+
+it("keeps replies on the worker that marked a PR after it starts coordinating another implementer", async () => {
+  const { api, backend, store, ids: [owner, other], targets: [target], links: [link], said } = await setup();
+  store.saveLink({ ...link, id: "also", threadId: other, dismissed: false });
+  backend.watchThread(owner, other, ["finished"]);
+  expect(() => api.dashboardReply(other, { target: { ...target, threadId: other }, text: "Why?" })).toThrow(/Another thread/);
+  backend.setHideFromComputers(other, true);
+  expect(api.dashboardReply(owner, { target, text: "Why?" })).toBe("sent");
+  expect(said(owner).event.text).not.toContain(other);
+});

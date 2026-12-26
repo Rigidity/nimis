@@ -15,7 +15,7 @@ import { JustOpened } from "./parts";
  * a question, a change or a merge. `choices` are the answers an agent offers, sent with one tap. `viewing` is the PR of a stack that's open while they write. `leaves`: its row goes once the agent starts on it.
  */
 export function Reply({ thread, target, choices, viewing, leaves, placeholder, paired }: {
-  paired?: { trust: string; send: (text: string) => Promise<import("@shared/dashboardReview").ReplySent> };
+  paired?: { trust: string; device: string; send: (text: string) => Promise<import("@shared/dashboardReview").ReplySent> };
   thread: Thread;
   target: ReplyTarget;
   choices?: readonly string[];
@@ -50,7 +50,7 @@ export function Reply({ thread, target, choices, viewing, leaves, placeholder, p
     } catch (err) {
       // Without a connection, whether it was sent isn't known. Any other error is a refusal.
       const reason = errorText(err);
-      setStatus({ text: reason === UNREACHABLE ? "It may not have been sent. Check the thread before trying again." : `Not sent. ${reason}`, failed: true });
+      setStatus({ text: paired ? `${reason} · Delivery unconfirmed. Check ${paired.device} before trying again.` : reason === UNREACHABLE ? "It may not have been sent. Check the thread before trying again." : `Not sent. ${reason}`, failed: true });
     } finally {
       setBusy(false);
     }

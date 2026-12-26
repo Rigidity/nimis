@@ -1986,9 +1986,10 @@ export class Desktops {
       this.save();
     }
     const rows = [...stack.values()].filter(row => homes.get(prIdentity(row.ref)!) === p);
+    const bases = new Set(local.links.flatMap(link => link.pr?.below ? [prIdentity(link.ref)!.replace(/\d+$/, String(link.pr.below))] : []));
     return {
       readyPrs: rows.filter(row => !row.snoozed), readyElsewhere: keys,
-      readyBases: rows.flatMap(row => row.snoozed ? [prIdentity(row.ref)!] : []),
+      readyBases: rows.flatMap(row => row.snoozed && bases.has(prIdentity(row.ref)!) ? [prIdentity(row.ref)!] : []),
     };
   }
 

@@ -212,3 +212,19 @@ it("loads a description when opened, and keeps the saved copy while it checks or
   settle();
   await vi.waitFor(() => expect(show("Changed: it.")).toMatch(/Couldn’t load the description\..*Changed: it\./s));
 });
+
+it("warns about uncertain linked delivery and never resends or falls back locally", async () => {
+  const delivered: string[] = [];
+  const paired = { trust: "link", device: "Studio", send: async (text: string) => {
+    delivered.push(text);
+    throw Error("Connection closed");
+  } };
+  field({ paired });
+  type("Ship it");
+  field({ paired });
+  buttons.get("Send")!();
+  await vi.waitFor(() => expect(field({ paired })).toContain("Delivery unconfirmed. Check Studio before trying again."));
+  expect(delivered).toEqual(["Ship it"]);
+  expect(api.dashboardReply).not.toHaveBeenCalled();
+  expect(draft().text).toBe("Ship it");
+});

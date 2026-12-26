@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 import { desktopName } from "@shared/desktop";
-import { LinkedRow, type LinkedGroup } from "./LinkedPrs";
+import { LinkedRow } from "./LinkedPrs";
 import { Button } from "@/components/ui/button";
 import { reviewTarget } from "@shared/dashboardReview";
 import { PrDescription } from "./Description";
@@ -13,7 +13,7 @@ import { prIdentity } from "@shared/workDecision";
 import { shortRef } from "../linkView";
 import { timeAgoPhrase } from "../time";
 import { explained } from "./Failure";
-import { type NameOf, type ReadyItem, type ReviewGroup, type ReviewPr, shorten, stillOpen, stoppedAt, type StuckThread } from "./model";
+import { type LinkedGroup, type NameOf, type ReadyItem, type ReviewGroup, type ReviewPr, shorten, stillOpen, stoppedAt, type StuckThread } from "./model";
 import { stackTitle, type Outcome } from "./notes";
 import { OutcomeRow } from "./Outcomes";
 import { dotted, Fold, Items, Problem, Row, Section } from "./parts";
@@ -54,7 +54,7 @@ export function Ready({ reviews, paired = false, onPeer, items, stuck, outcomes,
   type Entry = ReviewGroup | LinkedGroup | StuckThread | Extract<ReadyItem, { kind: "report" }> | { kind: "outcome"; id: string; outcome: Outcome };
   type ReviewEntry = ReviewGroup | LinkedGroup | Extract<ReadyItem, { kind: "report" }>;
   const age = (e: ReviewEntry) => "since" in e ? e.since : e.prs[0].since;
-  const holds = (e: ReviewEntry) => "since" in e ? 0 : e.prs.filter(p => "pr:" + p.basedOn === e.prs[0].id).length;
+  const holds = (e: ReviewEntry) => "since" in e ? 0 : e.prs[0].holdsUp;
   const entries: Entry[] = [
     ...[...reviews, ...items.filter(i => i.kind === "report")].sort((a, b) => holds(b) - holds(a) || age(a) - age(b)),
     ...outcomes.map(outcome => ({ kind: "outcome" as const, id: `outcome:${outcome.id}`, outcome })),
@@ -78,8 +78,8 @@ export function Ready({ reviews, paired = false, onPeer, items, stuck, outcomes,
         const issues = prs.filter(p => p.kind === "pr" && p.blocker).length;
         return <Fold key={id} id={id} icon={<Layers className="text-info" />} title={title ?? "Stack"} count={`${title ? "stack " : ""}of ${prs.length}`}
           open={open} onToggle={() => setReading(open ? null : id)}
-          summary={dotted(issues > 0 && <Problem>{issues} blocked</Problem>, prs.map(p => p.kind === "pr" ? p.link.ref : p.row.ref).join(", "), ...computers)}>
-          <p className="px-3 py-2 text-xs text-muted-foreground">Open a PR to reply to its worker about that PR only.</p>
+          summary={dotted(issues > 0 && <Problem>{issues} blocked</Problem>, conflicted(prs.filter(p => p.kind === "pr")), prs.map(p => p.kind === "pr" ? p.link.ref : p.row.ref).join(", "), ...computers)}>
+          <p className="px-3 py-2 text-xs text-muted-foreground">Each reply goes to the worker for the selected PR only.</p>
           {prs.map(member)}
         </Fold>;
       }

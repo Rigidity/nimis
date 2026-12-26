@@ -34,8 +34,9 @@ export class DashboardReviews {
     const link = latestLink(linked);
     if (mergeRevision(link) !== revision || !link.pr || !["open", "draft"].includes(link.state ?? "")) throw stale();
     const workers = prWorkers(linked, id => this.store.coordinatorsOf(id)).map(w => w.thread.id);
-    // The page lists one of them.
-    if (sending && !workers.includes(threadId)) throw Error("Another thread works on this pull request now. Check the dashboard again.");
+    // The mark stays with its worker, even when they start coordinating another implementer.
+    const owner = sending && notesByPr(this.store.dashboard.open()).get(ref)?.threadId;
+    if (sending && (owner && linked.some(l => l.thread.id === owner) ? owner !== threadId : !workers.includes(threadId))) throw Error("Another thread works on this pull request now. Check the dashboard again.");
     return { repo, number, link, others: workers.filter(id => id !== threadId) };
   }
 

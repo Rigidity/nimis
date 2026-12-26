@@ -1,36 +1,26 @@
 // A human dashboard gets only the ready PRs of visible workers. No thread history,
 // approval grants, dashboard answers or local item IDs travel with this list.
 import { createHash } from "node:crypto";
-import { mergeRevision } from "@shared/readyMerges";
-import { prReady, type DashboardItem } from "@shared/dashboard";
+import { implementations, latestLink, mergeRevision } from "@shared/readyMerges";
+import { notesByPr, prReady } from "@shared/dashboard";
 import type { LinkedReady } from "@shared/desktop";
 import type { Thread, ThreadLink } from "@shared/types";
-import { isOrdinary } from "@shared/privacy";
 import { prIdentity } from "@shared/workDecision";
 import type { Store } from "./db";
 
 // A decision stays with its worker even while blocked, marked not ready or
 // dismissed. This also keeps an old duplicate on another desktop out of view.
 function readyOwners(store: Store, visible: Thread[]) {
-  const active = visible.filter(t => t.settledAt === null && isOrdinary(t));
-  const marks = new Map<string, DashboardItem>();
-  for (const item of store.dashboard.open()) {
-    if (item.body.kind === "ready" && item.pr) marks.set(prIdentity(item.pr)!, item);
-  }
+  const marks = notesByPr(store.dashboard.open());
   const owners = new Map<string, string>();
   const latest = new Map<string, ThreadLink>();
   const links: ThreadLink[] = [];
-  for (const thread of active) {
-    for (const link of thread.links) {
-      if (link.kind !== "github-pr" || link.role !== "implementing" || link.state === "merged" || link.state === "closed") continue;
-      const key = prIdentity(link.ref)!;
-      links.push(link);
-      const last = latest.get(key);
-      if (!last || link.updatedAt > last.updatedAt) latest.set(key, link);
-      const mark = marks.get(key);
-      const owner = mark ? mark.threadId : store.getValue("dismissedReady:" + key);
-      if (owner === thread.id) owners.set(key, thread.id);
-    }
+  for (const [key, linked] of implementations(visible)) {
+    latest.set(key, latestLink(linked));
+    links.push(...linked.map(l => l.link));
+    const mark = marks.get(key);
+    const owner = mark ? mark.threadId : store.getValue<string>("dismissedReady:" + key);
+    if (owner && linked.some(l => l.thread.id === owner)) owners.set(key, owner);
   }
   return { owners, marks, latest, links };
 }

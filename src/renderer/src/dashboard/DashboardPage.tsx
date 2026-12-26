@@ -1,6 +1,6 @@
 import { prIdentity } from "@shared/workDecision";
 import type { DesktopState } from "@shared/desktop";
-import { linkedPrs, withLinked } from "./LinkedPrs";
+import { linkedPrs } from "./LinkedPrs";
 import { Coffee } from "lucide-react";
 import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Project, Settings, TaskCounts, Thread } from "@shared/types";
@@ -62,7 +62,8 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
     const items = snapshot?.items ?? [];
     return { notes: snapshot && notesByPr(items), shared: outcomes(items), suggested: suggestions(items) };
   }, [snapshot]);
-  const model = useMemo(() => {
+  const { model, missing } = useMemo(() => {
+    const { rows, missing } = linkedPrs(peers, [], peerError);
     const asking = new Set(cards?.waiting.flatMap((c) => (c.state.is === "open" && c.threadId) || []));
     const elsewhere = new Map<string, boolean>();
     for (const peer of peers) for (const ref of peer.readyElsewhere ?? []) elsewhere.set(ref, false);
@@ -71,7 +72,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
       for (const ref of peer.readyBases ?? []) elsewhere.set(ref, true);
       for (const row of peer.readyPrs) elsewhere.set(prIdentity(row.ref)!, true);
     }
-    return dashboard({ projects, threads, waiting, tasks, live, asking, notes, reading, elsewhere: peers.length ? elsewhere : undefined });
+    return { missing, model: dashboard({ linked: rows, projects, threads, waiting, tasks, live, asking, notes, reading, elsewhere: peers.length ? elsewhere : undefined }) };
   }, [projects, threads, waiting, tasks, live, cards, notes, reading, peers, peerError]);
   const holding = useRef(new Set<string>());
   const asked = useMemo(() => holdingFirst(cards?.waiting ?? [], threads, tasks, holding.current), [cards, threads, tasks]);
@@ -92,9 +93,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
     if (visit) page.current?.querySelector("h1")?.focus({ preventScroll: true });
   }, [visit]);
 
-  const { rows, missing } = linkedPrs(peers, model.ready.flatMap(item => item.kind === "pr" ? [item.link.ref] : []), peerError);
-  const reviews = withLinked(model.reviews, rows);
-  const counts = { waiting: model.waiting.length + (cards?.waiting.length ?? 0), decided: cards?.decided.length ?? 0, ready: reviews.length + model.ready.filter(i => i.kind === "report").length + shared.length, stuck: model.stuck.length };
+  const counts = { waiting: model.waiting.length + (cards?.waiting.length ?? 0), decided: cards?.decided.length ?? 0, ready: model.reviews.length + model.ready.filter(i => i.kind === "report").length + shared.length, stuck: model.stuck.length };
   const clear = !counts.waiting && !counts.decided && !counts.ready && !counts.stuck;
   const nothing = clear && !model.progress.some((p) => p.unread);
   const answered = cards ? answeredCards(cards, live?.since ?? null) : [];
@@ -119,7 +118,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
               <Waiting items={model.waiting} tasks={tasks} asked={asked} actions={actions} nameOf={nameOf} onOpen={onOpen} />
             </RoleReviewProviders.Provider>
             {cards && <DecidedForNow items={cards.decided} actions={actions} />}
-            <Ready reviews={reviews} paired={peers.length > 0} onPeer={onPeer} items={model.ready} stuck={model.stuck} outcomes={shared} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
+            <Ready reviews={model.reviews} paired={peers.length > 0} onPeer={onPeer} items={model.ready} stuck={model.stuck} outcomes={shared} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
             <Suggestions items={suggested} threads={threads} nameOf={nameOf} onOpen={onOpen} />
             {(model.progress.length > 0 || model.done.length > 0 || answered.length > 0) && (
               <Card>

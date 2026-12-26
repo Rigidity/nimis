@@ -30,8 +30,8 @@ const show = (input: Partial<Omit<DashboardInput, "waiting">> & { approvals?: Ap
   });
 const ids = (items: readonly { id: string }[]) => items.map((i) => i.id);
 /** Each stuck item in a line: how its thread ended, or its stack's PRs, with why they aren't ready. */
-const lines = (stuck: DashboardModel["stuck"]) =>
-  stuck.map((s) => ("kind" in s ? `${s.failed ? "Failed" : "Stopped"} ${s.prs}`.trim() : s.prs.map((p) => `#${p.link.ref.split("#")[1]} ${p.blocker ?? "ready"}`).join(", ")));
+const lines = (stuck: DashboardModel["stuck"] | DashboardModel["reviews"]) =>
+  stuck.map((s) => ("kind" in s && s.kind === "linked" ? "linked" : "kind" in s ? `${s.failed ? "Failed" : "Stopped"} ${s.prs}`.trim() : s.prs.map((p) => `#${p.link.ref.split("#")[1]} ${p.blocker ?? "ready"}`).join(", ")));
 
 describe("waiting for you", () => {
   it("lists questions, permissions once per thread, and unseen failures, the longest waiting first", () => {

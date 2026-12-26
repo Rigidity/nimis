@@ -17,7 +17,7 @@ import { notesByPr, type ReadyNote } from "@shared/dashboard";
 import { reviewTarget } from "@shared/dashboardReview";
 import { pairRevision } from "@shared/readyMerges";
 import { NoteLines } from "./ReadyNote";
-import { linkedPrs, withLinked } from "./LinkedPrs";
+import { linkedPrs } from "./LinkedPrs";
 import { prDetail, Ready, stackDetail } from "./Ready";
 import { StoppedRow, Waiting } from "./Waiting";
 
@@ -529,7 +529,7 @@ it("puts the description, a reply field and the rest of its actions in the opene
     described.mockClear();
     const drawn = html(createElement(Ready, { reviews, items: ready, stuck: [], outcomes: [], threads, nameOf: () => "web", reading: `pr:${a.ref}`, setReading: vi.fn(),
       context: { jiraSite: "", loadRemoteImages, repoOf: () => "acme/web", onOpen: vi.fn() } }));
-    expect(described.mock.calls.map(([props]) => props)).toEqual([{ target: reviewTarget("1", a), auto: loadRemoteImages, empty: expect.objectContaining({ type: NoteLines, props: { note: reviews[0].prs[0].note } }) }]);
+    expect(described.mock.calls.map(([props]) => props)).toEqual([{ target: reviewTarget("1", a), auto: loadRemoteImages, empty: expect.objectContaining({ type: NoteLines, props: { note: (reviews[0].prs[0] as ReviewPr).note } }) }]);
     for (const part of ["Ship it, or ask anything", "Open thread"]) expect(drawn, part).toContain(part);
   }
 });
@@ -569,15 +569,25 @@ it("counts a stack across computers once and addresses replies only to its selec
   const peer = { trustId: "trust", device: "12345678", name: "Studio", online: true,
     directory: { control: true, threads: [idle("linked")] },
     readyPrs: [{ ref: "acme/web#2", title: "Middle", threadId: "linked", below: 1, dismiss: "token" }] } as unknown as import("@shared/desktop").DesktopState;
-  const { reviews } = dashboard({ projects: [], threads, waiting: [], tasks: {}, live: live(threads),
+  const { reviews: groups, stuck } = dashboard({ linked: linkedPrs([peer], [], false).rows, projects: [], threads, waiting: [], tasks: {}, live: live(threads),
     notes: notesByPr(items), elsewhere: new Map([["acme/web#2", true]]) });
-  const groups = withLinked(reviews, linkedPrs([peer], [], false).rows);
+  expect(stuck).toEqual([]);
   expect(groups.map(g => g.prs.map(p => p.id))).toEqual([["pr:acme/web#1", "pr:acme/web#2", "pr:acme/web#3"]]);
   for (const [ref, worker] of [["1", "1"], ["2", "linked"], ["3", "3"]]) {
-    const drawn = reviewsOpen(threads, "pr:acme/web#" + ref, items, { reviews: groups, stuck: [], paired: true });
+    const drawn = reviewsOpen(threads, "pr:acme/web#" + ref, items, { reviews: groups, stuck, paired: true });
     expect(drawn).toMatch(/Ready to look at <span[^>]*>1<.*Stack.*This computer.*Studio/s);
     expect(drawn.match(/<textarea/g)).toHaveLength(1);
     expect(drawn).toContain(`Reply to Title ${worker}`);
     expect(drawn).not.toContain("Ship the stack");
   }
+});
+
+it.each(["failing", "pending"] as const)("keeps a %s local child with its ready linked base", checks => {
+  const top = readyPr(2, 1);
+  top.links[0].pr!.checks = checks;
+  const peer = { online: true, readyPrs: [{ ref: "acme/web#1", title: "Base", threadId: "linked", below: null }] } as unknown as import("@shared/desktop").DesktopState;
+  const result = dashboard({ projects: [], threads: [top], waiting: [], tasks: {}, live: live([top]),
+    notes: notesByPr([marked("acme/web#2", top.id)]), linked: linkedPrs([peer], [], false).rows, elsewhere: new Map([["acme/web#1", true]]) });
+  expect(result.reviews).toMatchObject([{ prs: [{ id: "pr:acme/web#1" }, { id: "pr:acme/web#2", blocker: expect.stringContaining("checks") }] }]);
+  expect([result.stuck, result.progress]).toEqual([[], []]);
 });

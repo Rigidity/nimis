@@ -1,25 +1,16 @@
 import { GitPullRequest } from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
-import { desktopName, type DesktopState, type LinkedReady } from "@shared/desktop";
+import { desktopName, type DesktopState } from "@shared/desktop";
 import { githubLink, parseGitHubRef } from "@shared/links";
 import { prIdentity } from "@shared/workDecision";
 import { Button } from "@/components/ui/button";
 import { showError } from "../errors";
-import { groupStacks, type ReviewGroup, type ReviewPr } from "./model";
+import type { LinkedPr } from "./model";
 import { Reply } from "./Reply";
 import { timeAgoPhrase } from "../time";
 import { Row } from "./parts";
 import { NoteLines } from "./ReadyNote";
-
-export interface LinkedPr {
-  kind: "linked";
-  id: string;
-  basedOn?: string;
-  since: number;
-  peer: DesktopState;
-  row: LinkedReady;
-}
 
 export function linkedPrs(peers: readonly DesktopState[], local: readonly string[], failed: boolean) {
   const missing: string[] = [];
@@ -36,29 +27,11 @@ export function linkedPrs(peers: readonly DesktopState[], local: readonly string
       const key = prIdentity(row.ref);
       if (!key || seen.has(key) || !parseGitHubRef(row.ref)) continue;
       seen.add(key);
-      rows.push({ kind: "linked", peer, row, id: "pr:" + key, since: row.readyAt ?? 0,
+      rows.push({ kind: "linked", peer, row, holdsUp: 0, id: "pr:" + key, since: row.readyAt ?? 0,
         basedOn: row.below ? key.replace(/\d+$/, String(row.below)) : undefined });
     }
   }
   return { rows, missing };
-}
-
-export interface LinkedGroup {
-  kind: "linked";
-  id: string;
-  prs: (ReviewPr | LinkedPr)[];
-}
-
-/** Reuse the dashboard's merge order when a stack crosses computers. Keep the
- * usual whole-stack reply for groups that are entirely on this computer. */
-export function withLinked(local: ReviewGroup[], rows: LinkedPr[]): (LinkedGroup | ReviewGroup)[] {
-  if (!rows.length) return local;
-  const members = [...local.flatMap(g => g.prs), ...rows];
-  const groups = groupStacks(members.map(p => ({ key: p.id.slice(3), below: p.basedOn, since: p.since, p })));
-  const original = new Map(local.map(g => [g.id, g]));
-  return groups.map(({ id, prs }) => prs.some(({ p }) => p.kind === "linked")
-    ? { kind: "linked" as const, id, prs: prs.map(({ p }) => p) }
-    : original.get(id)!);
 }
 
 export function LinkedRow({ item: { peer, row }, open, onToggle, onThread }: {
@@ -91,7 +64,7 @@ export function LinkedRow({ item: { peer, row }, open, onToggle, onThread }: {
       <div className="flex flex-wrap items-center gap-2">
         {dismiss && thread && peer.directory?.control
           ? <Reply key={peer.trustId + thread.id} thread={thread} target={{ ref: row.ref, threadId: thread.id, revision: dismiss }}
-            paired={{ trust: peer.trustId!, send }} placeholder={`Reply about ${row.ref} on ${device}…`} />
+            paired={{ trust: peer.trustId!, device, send }} placeholder={`Reply about ${row.ref} on ${device}…`} />
           : <span className="text-sm">Reply on {device}.</span>}
         {!dismiss ? <span className="text-sm">{row.missingBase ? "The owning computer can’t verify this stack for replies or dismissal." : "View only"}</span> : confirm !== dismiss
           ? <Button variant="ghost" size="sm" ref={button => {

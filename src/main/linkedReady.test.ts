@@ -129,6 +129,8 @@ it("shows a paired phone the same list and can dismiss there without giving it t
   const { a, b, x } = await setup();
   const { backend, store } = a;
   const { item } = await worker(b);
+  const quiet = await worker(b, 16);
+  b.backend.snoozeThread(quiet.id, 10);
   await x.poll();
   const handlers = createHandlers(backend, { pickDirectory: async () => null, openPath: async () => {}, launch: async () => {}, speech: new FakeSpeech(() => {}) });
   const remote = new RemoteAccess({
@@ -143,6 +145,7 @@ it("shows a paired phone the same list and can dismiss there without giving it t
   const state = JSON.stringify(await (await call(phone, "desktop", [{ op: "state" }], cookie)).json());
   const { readyPrs, device, trustId } = x.state();
   expect(state).toContain(JSON.stringify(readyPrs));
+  expect(state).not.toContain("acme/app#16");
   expect(state).not.toContain(x.state().directory!.grant);
   const response = await call(phone, "desktop", [{ op: "dismissReady", device, trustId, dismiss: readyPrs![0].dismiss }], cookie);
   expect(response.status).toBe(200);
@@ -430,12 +433,17 @@ it("binds a linked dashboard reply to the visible worker, turn and reviewed mark
   await expect(reply(other.id, await read(other.id), first)).rejects.toThrow(/changed/);
   await t.mark();
   await expect(reply(t.id, await read(t.id), first)).rejects.toThrow(/changed/);
+  await b.backend.addLink(other.id, ref, "implementing");
+  await b.backend.refreshLinks(other.id);
+  b.backend.watchThread(t.id, other.id, ["finished"]);
+  b.backend.setHideFromComputers(other.id, true);
   await x.poll();
   const revision = await read(t.id);
   const current = mark();
   expect((await reply(t.id, revision, current)).sent).toBe("sent");
   await expect(reply(t.id, revision, current)).rejects.toThrow(/changed/);
   expect(b.backend.getEvents(t.id).findLast(e => e.event.kind === "user")?.event).toMatchObject({ text: expect.stringMatching(/acme\/app#12.*Explain the receipt/s), fromUser: true });
+  expect(JSON.stringify(b.backend.getEvents(t.id).findLast(e => e.event.kind === "user"))).not.toContain(other.id);
   b.backend.setHideFromComputers(t.id, true);
   await expect(reply(t.id, revision, current)).rejects.toThrow();
 });
