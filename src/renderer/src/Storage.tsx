@@ -22,7 +22,6 @@ import { BuildOutputPart } from "./BuildOutput";
 import { RemovalNotes, SettledBadge, WorktreesPart } from "./DiskCleanup";
 import { DiskPart } from "./DiskPart";
 import { errorText, showError } from "./errors";
-import { SHOWN_SETTING } from "./FormParts";
 import { bucketShares, buildLabel, largestThreads, measuredLabel, projectTotals, sizeLabel, STORAGE_POLL_MS, stopMeasuring, visibleBuckets } from "./storageView";
 import { useMinuteTick } from "./time";
 
@@ -251,7 +250,7 @@ export function StorageSettings({
   const perProject = report ? projectTotals(report.threads, projects) : [];
   const largest = report ? largestThreads(report.threads, LARGEST) : [];
   return (
-    <Card data-setting="Disk usage" className={cn("gap-0 py-0", SHOWN_SETTING)}>
+    <Card data-setting="Disk usage" tabIndex={-1} className="gap-0 py-0">
       <StorageHeader description="What Nimis keeps on this computer. Measured in the background and kept for 10 minutes." storage={storage}>
         <FreeSpace changed={report} />
       </StorageHeader>

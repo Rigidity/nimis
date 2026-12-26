@@ -6,11 +6,10 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { cn } from "@/lib/utils";
 import { pickTheme, setOwnTheme, setThemeImage, useAppearance, useThemeState } from "./appearance";
 import { blobBase64 } from "./attachmentFiles";
 import { showError } from "./errors";
-import { IconButton, SettingRow, SHOWN_SETTING } from "./FormParts";
+import { IconButton, SettingRow } from "./FormParts";
 import { fitThemeImage } from "./themeImage";
 
 const BUILT_INS: { choice: ThemeChoice; name: string; description: string; modes: PaletteMode[] }[] = [
@@ -107,7 +106,7 @@ export function AppearanceSettings() {
           </SettingRow>
         </Card>
       )}
-      <Card data-setting="Theme" className={cn("gap-0 py-0", SHOWN_SETTING)}>
+      <Card data-setting="Theme" className="gap-0 py-0">
         <RadioGroup aria-label="Theme" value={choice} onValueChange={(next) => void pickTheme(next).catch(showError)} className="gap-0">
           {options.map(({ choice: value, name, description, palettes, theme }) => (
             <div key={value} className="flex items-center gap-3 px-4.5 py-3 not-first:border-t">

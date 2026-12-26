@@ -24,6 +24,7 @@ describe("findSettings", () => {
     ["free up space", "Disk usage"],
     ["merge conflicts", "PR problems"],
     ["failed checks", "PR problems"],
+    ["prs", "PR problems"],
     ["budget", "Stop a provider's work near its weekly limit"],
     ["spending", "Usage history"],
     ["bypass", "Risky actions in Bypass"],
@@ -46,10 +47,39 @@ describe("findSettings", () => {
     expect(labels(query).slice(0, 3)).toContain(label);
   });
 
+  // Where Enter goes, for words that would otherwise lead to the opposite, or to a setting that only mentions them.
+  it.each([
+    ["speech to text", "Dictation"],
+    ["dictate", "Dictation"],
+    ["text to speech", "Enable read aloud"],
+    ["read out loud", "Enable read aloud"],
+    ["make it dark", "Theme"],
+    ["switch to dark mode", "Theme"],
+    ["darkmode", "Theme"],
+    ["colour scheme", "Theme"],
+    ["notify me", "Show desktop notifications"],
+    ["how do I get notifications on my phone", "Phone notification address (ntfy)"],
+    ["wake me up", "Allow wake-up alarms"],
+    ["login", "Claude Code"],
+    ["api key", "Claude Code"],
+    ["rate limit", "Stop a provider's work near its weekly limit"],
+    ["failing checks", "PR problems"],
+    ["connect phone", "Remote access"],
+    ["pairing", "Remote access"],
+    ["connect computer", "Linked computers"],
+    ["update app", "Run from a branch"],
+    ["glasses", "Even G2 glasses"],
+  ])("finds “%s” first", (query, label) => {
+    expect(labels(query)[0]).toBe(label);
+  });
+
   it("finds pages by their names, old ones too", () => {
     for (const { label } of SETTINGS_SECTIONS) expect(labels(label), label).toContain(label);
     expect(find("GitHub and Jira")[0]).toMatchObject({ label: "Pull requests", section: "github" });
-    expect(find("GitHub and Jira")[0].row).toBeUndefined();
+    expect(find("GitHub and Jira")[0].show).toEqual({});
+    // Before the settings with the name in theirs.
+    for (const name of ["Assistant", "Voice", "Notifications"]) expect(labels(name)[0]).toBe(name);
+    expect(labels("update")[0]).toBe("Storage and updates");
   });
 
   it("needs every word that says something, in full or its start", () => {
@@ -65,10 +95,10 @@ describe("findSettings", () => {
   });
 
   it("goes to what a setting needs first, and says so", () => {
-    expect(find("siri", {}, [])[0]).toMatchObject({ hint: "Set up an assistant first", section: "assistant", row: undefined });
-    expect(find("vocabulary", { voiceModel: "off" })[0]).toMatchObject({ hint: "Turn on dictation first", section: "voice", row: "Dictation" });
-    expect(find("vocabulary")[0]).toMatchObject({ hint: "Voice", row: "Words to listen for" });
-    expect(find("access token", { ntfyTopic: "" })[0]).toMatchObject({ hint: "Add a notification address first", row: "Phone notification address (ntfy)" });
+    expect(find("siri", {}, [])[0]).toMatchObject({ hint: "Set up an assistant first", section: "assistant", show: {} });
+    expect(find("vocabulary", { voiceModel: "off" })[0]).toMatchObject({ hint: "Turn on dictation first", section: "voice", show: { row: "Dictation" } });
+    expect(find("vocabulary")[0]).toMatchObject({ hint: "Voice", show: { row: "Words to listen for" } });
+    expect(find("access token", { ntfyTopic: "" })[0]).toMatchObject({ hint: "Add a notification address first", show: { row: "Phone notification address (ntfy)" } });
   });
 
   it("gives each result its own id", () => {

@@ -262,6 +262,17 @@
   }
 }
 
+/* What a search of the settings can show (see showSetting): how far from the top it stops, and how it's marked. */
+[data-setting] {
+  scroll-margin-top: 6rem;
+}
+[data-setting][data-shown] {
+  border-radius: var(--radius-lg);
+  background: var(--accent);
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
 /* Window dragging (Electron). `drag` areas move the window; controls inside them opt out. */
 @utility drag {
   -webkit-app-region: drag;

@@ -51,7 +51,6 @@ function input(patch: Partial<PaletteInput> = {}): PaletteInput {
     openDashboard: vi.fn(),
     openSettings: vi.fn(),
     openSetting: vi.fn(),
-    openAssistantSettings: vi.fn(),
     openUsageHistory: vi.fn(),
     sidebar: { hidden: false, toggle: vi.fn() },
     ...patch,
@@ -96,7 +95,7 @@ describe("places to go", () => {
     const i = input();
     expect(ids(i, "Go to")).toContain("assistant-setup");
     item(i, "assistant-setup")!.run?.();
-    expect(i.openAssistantSettings).toHaveBeenCalled();
+    expect(i.openSetting).toHaveBeenCalledWith("assistant");
     const assistant = thread("as", { assistant: true });
     const there = input({ threads: [assistant, thread("a")], currentThread: thread("a") });
     expect(ids(there, "Go to")).not.toContain("assistant-setup");
@@ -369,13 +368,21 @@ describe("settings", () => {
 
   it("come after commands and open threads that say what's typed, and before what only has its letters", () => {
     const threads = (title: string) => [thread("a", { title, links: [] }), thread("b", { title: "Dark mode", settledAt: 1, links: [] })];
-    const order = (title: string) => headings(input({ settings, search: "dark mode", threads: threads(title) })).filter((h) => ["Settings", "Threads", "Settled"].includes(h));
+    const order = (title: string, search = "dark mode") => headings(input({ settings, search, threads: threads(title) })).filter((h) => ["Settings", "Threads", "Settled"].includes(h));
     expect(order("Fix dark mode")).toEqual(["Threads", "Settings", "Settled"]);
     expect(order("Drop the stark model")).toEqual(["Settings", "Threads", "Settled"]);
     const first = (search: string) => headings(input({ settings, search, currentThread: thread("a", { links: [] }) }))[0];
     expect(first("model")).toBe("This thread");
+    // A thread found by its project's name.
+    expect(order("Fix the login", "web")).toEqual(["Threads", "Settings", "Settled"]);
     // "Hide from other computers" has the letters of "disk".
     expect(first("disk")).toBe("Settings");
+  });
+
+  it("are only the ones that fit best", () => {
+    const group = paletteGroups(input({ settings, search: "pr" })).find((g) => g.heading === "Settings")!;
+    expect(group.items).toHaveLength(6);
+    expect(group.items.map((i) => i.label)).toContain("PR problems");
   });
 
   it("don't repeat Usage history, which has a command", () => {

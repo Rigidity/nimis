@@ -47,39 +47,29 @@ const local = { device: "", id: "0123456789", localName: "Desk", features: [], j
 const saves = vi.fn(async (_patch?: Partial<Settings>) => saved);
 
 /** What the page shows before anything loads, and the names of the settings on it. */
-async function page(section: SettingsSection, settings: Partial<Settings> = {}, assistants: string[] = [], homes = assistants, threads: Thread[] = []) {
+async function page(section: SettingsSection | undefined, settings: Partial<Settings> = {}, assistants: string[] = [], homes = assistants, threads: Thread[] = []) {
   const { SettingsView } = await import("./Settings");
   const nothing = () => {};
   controls.clear();
   const html = renderToStaticMarkup(createElement(SettingsView, {
-    section, settings: { ...saved, ...settings }, projects: homes.map(home), threads: [...assistants.map(assistant), ...threads], onPlan: true, usage: {} as never,
+    view: { section }, settings: { ...saved, ...settings }, projects: homes.map(home), threads: [...assistants.map(assistant), ...threads], onPlan: true, usage: {} as never,
     syncSettings: saves, desktops: { state: local, error: "", refresh: nothing }, onSection: nothing, onOpenThread: nothing,
     onOpenPeer: nothing, onOpenProject: nothing, onOpenUsageHistory: nothing,
   }));
   return { html, rows: [...html.matchAll(/data-slot="label"[^>]*>([^<]+)</g)].map((m) => m[1].replaceAll("&#x27;", "'")) };
 }
 
+const reviewer = { id: "r", title: "Reviewer", settledAt: null, links: [{ id: "l", threadId: "r", ref: "acme/app#1", kind: "github-pr", role: "reviewing", reviewHead: "abcdef123" }] } as unknown as Thread;
+
 it("lists each page's settings in order", async () => {
-  expect((await page("general")).rows).toEqual([
-    "Claude Code", "Codex", "Model", "Reasoning effort", "Permissions", "Assistant, agents and schedules", "Threads you start", "Editor", "Terminal",
-    "Resume interrupted threads", "Name threads automatically", "Model for names and summaries", "Branch prefix", "Worktrees folder", "Clones folder",
-  ]);
   expect((await page("github")).rows).toEqual([
     "Link issues and PRs automatically", "Settle threads when their PRs are done", "PR problems", "Commit and PR writing", "Jira site",
   ]);
-  const reviewer = { id: "r", title: "Reviewer", settledAt: null, links: [{ id: "l", threadId: "r", ref: "acme/app#1", kind: "github-pr", role: "reviewing", reviewHead: "abcdef123" }] } as unknown as Thread;
   expect((await page("github", {}, [], [], [reviewer])).rows).toContain("Re-review on push");
   expect((await page("appearance")).rows).toEqual(["Background image", "Tool calls", "Intermediate text", "Load web images automatically"]);
   const devices = await page("remote-access", {}, ["a"]);
   expect(devices.html).toMatch(/\[remote access\].*Linked computers.*Allow encrypted LAN connections.*Link a computer.*Hide threads.*\[Siri\].*\[glasses\].*Copy glasses replies/s);
   expect((await page("remote-access")).html).not.toContain("[glasses]");
-  expect((await page("usage")).rows).toEqual([
-    "Stop a provider's work near its weekly limit", "Usage history", "Choose workers' models by task", "Take turns at heavy builds and tests",
-    "Risky actions in Bypass", "Automatic relaunches",
-  ]);
-  expect((await page("voice", {}, ["a"])).rows).toEqual([
-    "Dictation", "Words to listen for", "Enable read aloud", "Voice", "Summarize long hands-free replies", "Read new replies aloud",
-  ]);
   const storage = await page("storage");
   expect(storage.rows).toEqual(["Clean up settled threads", "Clear idle build output"]);
   // One card for all of it, which "Free up space" goes to.
@@ -133,15 +123,39 @@ it("offers a choice of assistants only when there's something to choose", async 
   expect((await page("assistant")).rows).toEqual(setup);
 });
 
+const cards = (file: string) => readFileSync(new URL(`./${file}.tsx`, import.meta.url), "utf8");
+const listed = (id: SettingsSection) => SETTINGS_SECTIONS.find((s) => s.id === id)!.settings as readonly { row: string; needs?: string }[];
+const shownOn = (html: string) => [...html.matchAll(/data-setting="([^"]+)"/g)].map((m) => m[1].replaceAll("&#x27;", "'"));
+// These load before they show, so a page rendered to text doesn't have them.
+const loaded = ["Run from a branch", "Remote access", "Listen on", "Port", "Voice shortcut", "Even G2 glasses"];
+
 it("can search for every setting on every page, by the name the page gives it", async () => {
-  const reviewer = { id: "r", title: "Reviewer", settledAt: null, links: [{ id: "l", threadId: "r", ref: "acme/app#1", kind: "github-pr", role: "reviewing", reviewHead: "abcdef123" }] } as unknown as Thread;
-  // These load before they show, so a page rendered to text doesn't have them.
-  const loaded = ["Run from a branch", "Remote access", "Listen on", "Port", "Voice shortcut", "Even G2 glasses"];
-  for (const { id, settings } of SETTINGS_SECTIONS) {
+  // Shown only once the glasses have a token, and found with them.
+  const found = "Copy glasses replies to your phone";
+  for (const { id } of SETTINGS_SECTIONS) {
     const { html } = await page(id, { ntfyTopic: "https://ntfy.sh/a" }, ["a"], ["a"], [reviewer]);
-    const shown = [...html.matchAll(/data-setting="([^"]+)"/g)].map((m) => m[1].replaceAll("&#x27;", "'"));
-    expect(shown, id).toEqual(settings.map((s) => s.row).filter((row) => !loaded.includes(row)));
+    expect(shownOn(html).filter((row) => row !== found), id).toEqual(listed(id).map((s) => s.row).filter((row) => !loaded.includes(row)));
   }
-  const source = ["Settings", "RemoteAccess", "Assistant"].map((file) => readFileSync(new URL(`./${file}.tsx`, import.meta.url), "utf8")).join();
-  for (const row of loaded) expect(source, row).toContain(`"${row}"`);
+  const titles = (source: string) => [...source.matchAll(/<SettingRow\s[^>]*?\btitle="([^"]+)"/g)].map((m) => m[1]);
+  const remote = [...new Set(titles(cards("RemoteAccess")))];
+  expect(remote).toEqual(["Remote access", "Listen on", "Port"]);
+  expect(listed("remote-access").slice(0, 3).map((s) => s.row)).toEqual(remote);
+  expect(titles(cards("Settings"))).toContain("Run from a branch");
+  expect(cards("Assistant")).toContain('setting={kind === "voice" ? "Voice shortcut" : "Even G2 glasses"}');
+});
+
+it("knows which settings show only once something else is set up", async () => {
+  for (const { id } of SETTINGS_SECTIONS) {
+    const shown = shownOn((await page(id, { voiceModel: "off", readAloud: false })).html);
+    for (const { row, needs } of listed(id)) if (!loaded.includes(row)) expect(shown.includes(row), row).toBe(!needs);
+  }
+});
+
+it("has a search field on every page, and on a phone above the list of pages", async () => {
+  const fields = (html: string) => html.match(/placeholder="Search settings"/g)?.length;
+  expect(fields((await page("voice")).html)).toBe(1);
+  vi.stubGlobal("window", { nimis: {}, ...listens, matchMedia: () => ({ matches: true, ...listens }) });
+  const phone = await page(undefined);
+  expect(fields(phone.html)).toBe(1);
+  expect(phone.html).toMatch(/placeholder="Search settings".*Providers, new threads/s);
 });

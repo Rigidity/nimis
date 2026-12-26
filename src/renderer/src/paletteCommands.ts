@@ -57,7 +57,7 @@ import { hostPlatform } from "./hostPlatform";
 import { rankBy, rankThreads, type ThreadTier } from "./paletteSearch";
 import { type PanelAction, panelActionLabel } from "./panelLayout";
 import { perfMonitorEnabled, togglePerfMonitor } from "./perfMonitor";
-import { findSettings, saysWords, type SettingsSection } from "./settingsIndex";
+import { findSettings, saysWords, type SettingsSection, type ShowSetting } from "./settingsIndex";
 import type { Shortcut } from "./shortcuts";
 import {
   autoSettleDefault,
@@ -175,10 +175,8 @@ export interface PaletteInput {
   templates: readonly PromptTemplate[];
   openDashboard: () => void;
   openSettings: () => void;
-  /** Settings, at what a search found. */
-  openSetting: (section: SettingsSection, setting?: { row: string }) => void;
-  /** Settings' Assistant section, to set one up. */
-  openAssistantSettings: () => void;
+  /** A page of Settings, or what a search found there. */
+  openSetting: (section: SettingsSection, show?: ShowSetting) => void;
   openUsageHistory: () => void;
   /** The sidebar, or null on a phone, where it can't be hidden. */
   sidebar: { hidden: boolean; toggle: () => void } | null;
@@ -234,25 +232,24 @@ function rootGroups(input: PaletteInput): PaletteGroup[] {
         run: () => input.openThread(thread.id),
       })),
     });
-    // Settings go below the commands and open threads that say what's typed, and above what only happens to have the letters.
+    // Settings go below the commands and open threads that say what's typed, in their project's name too,
+    // and above what only happens to have the letters.
     if (tier === "open") {
-      const says = groups.findLastIndex((g) => g.items.some((i) => saysWords(input.search, [i.label, ...(i.keywords ?? [])].join(" "))));
+      const says = groups.findLastIndex((g) => g.items.some((i) => saysWords(input.search, [i.label, ...(i.keywords ?? []), i.thread ? i.hint : ""].join(" "))));
       groups.splice(says + 1, 0, { heading: "Settings", items: settingItems(input) });
     }
   }
   return groups;
 }
 
-/** The settings found by two letters or more. One letter finds too many. */
+/** The settings that fit best, once two letters are typed. Settings' own search lists them all. */
 function settingItems({ search, settings, threads, openSetting }: PaletteInput): PaletteItem[] {
   if (!settings || search.trim().length < 2) return [];
   return findSettings(search, { settings, threads })
-    // These have a command under Go to.
+    // It has a command under Go to.
     .filter((s) => s.id !== "usage:Usage history")
-    .map(({ id, label, hint, icon, section, row }) => ({
-      id: `setting:${id}`, label, hint, icon, focuses: true,
-      run: () => openSetting(section, row === undefined ? undefined : { row }),
-    }));
+    .slice(0, 6)
+    .map(({ id, label, hint, icon, section, show }) => ({ id: `setting:${id}`, label, hint, icon, focuses: true, run: () => openSetting(section, show) }));
 }
 
 /** What can be done to the thread on screen. Rename and the browser need its view. */
@@ -343,7 +340,7 @@ function goToItems(input: PaletteInput): PaletteItem[] {
     if (assistant.id !== input.currentThread?.id) items.push({ id: assistants.length === 1 ? "assistant" : `assistant-${assistant.id}`, label: assistants.length === 1 ? "Open the assistant" : `Open assistant · ${assistant.title}`, keywords: ["jarvis", "talk", "delegate"], icon: Sparkles, focuses: true, run: () => input.openThread(assistant.id) });
   }
   if (!assistants.length) {
-    items.push({ id: "assistant-setup", label: "Set up the assistant", keywords: ["jarvis", "talk", "delegate"], icon: Sparkles, focuses: true, run: input.openAssistantSettings });
+    items.push({ id: "assistant-setup", label: "Set up the assistant", keywords: ["jarvis", "talk", "delegate"], icon: Sparkles, focuses: true, run: () => input.openSetting("assistant") });
   }
   items.push({ id: "settings", label: "Settings", keywords: ["preferences", "options"], icon: SettingsIcon, shortcut: "settings", focuses: true, run: input.openSettings });
   items.push({ id: "usage-history", label: "Usage history", keywords: ["cost", "spend", "limit", "plan"], icon: ChartColumn, focuses: true, run: input.openUsageHistory });

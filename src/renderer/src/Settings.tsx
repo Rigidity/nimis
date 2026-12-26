@@ -40,7 +40,7 @@ import { enabledModel, PROVIDER_IDS, type ProviderId, providerLabel, providerOfM
 import { showError } from "./errors";
 import { useLoadOnce } from "./firstLoad";
 import { LoadFailure } from "./LoadFailure";
-import { findSettings, SETTINGS_SECTIONS, type SettingsSection } from "./settingsIndex";
+import { findSettings, SETTINGS_SECTIONS, type SettingsSection, type ShowSetting } from "./settingsIndex";
 import { SettingsSearch } from "./SettingsSearch";
 import { showSetting } from "./showSetting";
 import { githubState, reReviewRules } from "./linkView";
@@ -57,7 +57,7 @@ import { StorageSettings } from "./Storage";
 import { DesktopSettings, type DesktopPoll } from "./Desktops";
 import { OptionSelect, withCurrent } from "./OptionSelect";
 import { QuestionSettings } from "./QuestionMode";
-import { useNarrow } from "./narrow";
+import { touchScreen, useNarrow } from "./narrow";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { RemoteAccessCard } from "./RemoteAccess";
 import { voiceShortcutLabel } from "./voice";
@@ -97,8 +97,8 @@ export function LengthsDialog({ settings, syncSettings, close }: { settings: Set
   );
 }
 
-export function Heading({ children, id }: { children: string; id?: string }) {
-  return <h3 id={id} className="mt-2 scroll-mt-14 text-sm font-semibold">{children}</h3>;
+export function Heading({ children }: { children: string }) {
+  return <h3 className="mt-2 text-sm font-semibold">{children}</h3>;
 }
 
 type TimelinePreferences = Pick<Settings, "collapseToolCalls" | "intermediateText">;
@@ -189,8 +189,7 @@ export function SettingsView({
   usage,
   projects,
   threads,
-  section,
-  setting,
+  view,
   onSection,
   onOpenThread,
   onOpenPeer,
@@ -205,16 +204,18 @@ export function SettingsView({
   syncSettings: SyncSettings;
   usage: ProviderUsage;
   projects: Project[];
-  /** The section to show, from the view; none shows General, or on a phone the list of sections. */
-  section?: SettingsSection;
-  /** The setting to show there, from a search; a new object each time, so choosing it again shows it again. */
-  setting?: { row: string };
-  onSection: (section: SettingsSection, setting?: { row: string }) => void;
+  /**
+   * The section to show; none shows General, or on a phone the list of sections. `show` is what a search
+   * found there. A new object each time, so going somewhere again goes there again.
+   */
+  view: { section?: SettingsSection; show?: ShowSetting };
+  onSection: (section: SettingsSection, show?: ShowSetting) => void;
   onOpenThread: (threadId: string) => void;
   onOpenPeer: (id: string, trustId: string) => void;
   onOpenProject: (projectId: string) => void;
   onOpenUsageHistory: () => void;
 }) {
+  const { section } = view;
   const defaultHome = defaultAssistantHome(projects, settings);
   /** The assistant the voice shortcut and the glasses ask. */
   const assistantRecipient = threads.find(t => t.assistant && !t.assistantDisabled && t.projectId === defaultHome)?.title;
@@ -252,12 +253,24 @@ export function SettingsView({
   const active = section ?? (narrow ? null : "general");
   const [query, setQuery] = useState("");
   const found = findSettings(query, { settings, threads });
+  const searchField = useRef<HTMLInputElement>(null);
+  /** Where the search in here went last, which keeps what's typed. */
+  const picked = useRef<ShowSetting>(undefined);
   useEffect(() => {
     const list = scroller.current;
-    if (!list) return;
+    if (!list || !page.current) return;
     list.scrollTo({ top: 0 });
-    if (setting && page.current) return showSetting(list, page.current, setting.row);
-  }, [section, active, setting]);
+    // A phone's back button returns to what was found too.
+    if (!(narrow && !section) && !(view.show && view.show === picked.current)) setQuery("");
+    if (view.show) {
+      // Its rows need an assistant that's set up, which one being added isn't.
+      const exists = (id: string | undefined) => threads.some((t) => t.assistantId && t.assistantId === id);
+      if (section === "assistant") selectHome((id) => (exists(id) ? id : exists(defaultHome) ? undefined : threads.find((t) => t.assistantId)?.assistantId ?? id));
+      return showSetting(list, page.current, view.show.row);
+    }
+    // Opened by its shortcut or button, it's ready to type in. On a touch screen that would bring up the keyboard.
+    if (!section && !narrow && !touchScreen()) searchField.current?.focus();
+  }, [view]);
   useEffect(() => { void syncSettings().catch(showError); }, []);
   useEffect(() => preferences.flush, [active]);
 
@@ -267,9 +280,11 @@ export function SettingsView({
       query={query}
       onQuery={setQuery}
       found={found}
-      onPick={({ section, row }) => onSection(section, row === undefined ? undefined : { row })}
-      // Opened by its shortcut or button, it's ready to type in. On a phone that would bring up the keyboard.
-      autoFocus={!narrow && !section}
+      onPick={({ section, show }) => {
+        picked.current = show;
+        onSection(section, show);
+      }}
+      field={searchField}
       className={narrow ? undefined : "mb-3"}
     />
   );
@@ -799,7 +814,7 @@ export function SettingsView({
           {current ? (
             <>
               <header>
-                <h2 className="text-xl font-semibold tracking-tight">{current.label}</h2>
+                <h2 className="scroll-mt-14 text-xl font-semibold tracking-tight">{current.label}</h2>
                 <p className="mt-0.5 text-xs text-muted-foreground">{current.id === "remote-access" && "Changes apply at once. "}Shared across devices unless marked otherwise.</p>
               </header>
               {content}

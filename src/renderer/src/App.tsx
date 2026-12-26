@@ -75,7 +75,7 @@ import { type MessageFocus } from "./Timeline";
 import { SearchField, SearchResults, useSearch } from "./Search";
 import { resultMessage } from "./searchView";
 import { Heading, LengthsDialog, SettingsView } from "./Settings";
-import type { SettingsSection } from "./settingsIndex";
+import type { SettingsSection, ShowSetting } from "./settingsIndex";
 import { useReadAloudCleanup } from "./ReadAloud";
 import { HISTORY_SUBTITLES, type HistoryTab, UsageHistoryView } from "./UsageHistoryView";
 import { ComputerStats } from "./ComputerStats";
@@ -108,10 +108,10 @@ export type View =
   | { kind: "project-tasks"; projectId: string }
   | { kind: "project-settings"; projectId: string }
   /**
-   * `section` is the page to show. Without one, it's General, or on a phone the list of them. `setting` is
-   * one to show there; a new object each time, so choosing it again shows it again.
+   * `section` is the page to show. Without one, it's General, or on a phone the list of them. `show` is
+   * what a search found there.
    */
-  | { kind: "settings"; section?: SettingsSection; setting?: { row: string } }
+  | { kind: "settings"; section?: SettingsSection; show?: ShowSetting }
   | { kind: "schedules" }
   | PeerView
   | { kind: "usage-history"; provider: HistoryTab };
@@ -317,7 +317,7 @@ export function App() {
   }, [settingsReason]);
   const listsFailure = listsMissing && <LoadFailure text={`Couldn't load your projects and threads. ${listsMissing.reason}`} retry={listsMissing.retry} />;
   // Stable: ThreadView is memoized.
-  const openStorageSettings = useCallback(() => setView({ kind: "settings", section: "storage", setting: { row: "Disk usage" } }), []);
+  const openStorageSettings = useCallback(() => setView({ kind: "settings", section: "storage", show: { row: "Disk usage" } }), []);
   useDiskWarning(openStorageSettings);
   useFailedUpdateNotice();
 
@@ -689,9 +689,8 @@ export function App() {
             usage={usage}
             projects={registered}
             threads={threads}
-            section={view.section}
-            setting={view.setting}
-            onSection={(section, setting) => setView({ kind: "settings", section, setting })}
+            view={view}
+            onSection={(section, show) => setView({ kind: "settings", section, show })}
             onOpenThread={(threadId) => setView({ kind: "thread", threadId })}
             onOpenPeer={(id, trustId) => showPeer(id, false, trustId)}
             desktops={pair}
@@ -752,8 +751,7 @@ export function App() {
         newThreadFromTemplate={newThreadFromTemplate}
         templates={templates}
         openSettings={() => setView({ kind: "settings" })}
-        openSetting={(section, setting) => setView({ kind: "settings", section, setting })}
-        openAssistantSettings={() => setView({ kind: "settings", section: "assistant" })}
+        openSetting={(section, show) => setView({ kind: "settings", section, show })}
         openUsageHistory={() => setView({ kind: "usage-history", provider: settings?.providers[0] ?? "claude" })}
         sidebar={narrow ? null : sidebarHidden}
       />
@@ -829,7 +827,7 @@ function ProjectSettings({
           />
         </SettingRow>
       </Card>
-      <Heading id="project-new-threads">New threads</Heading>
+      <Heading>New threads</Heading>
       <ProjectThreadDefaults value={patch.defaults ?? project.defaults ?? {}} settings={settings} onChange={value => set("defaults", value)} />
       <AutosaveStatus queue={queue} />
 

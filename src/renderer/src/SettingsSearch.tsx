@@ -1,20 +1,19 @@
 import { X } from "lucide-react";
-import { useRef } from "react";
+import type { RefObject } from "react";
 import { Command, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
 import { IconButton } from "./FormParts";
 import type { FoundSetting } from "./settingsIndex";
 
 /** Settings' search field, and under it what it found, chosen with the arrow keys and Enter or a click. */
-export function SettingsSearch({ query, onQuery, found, onPick, autoFocus, className }: {
+export function SettingsSearch({ query, onQuery, found, onPick, field, className }: {
   query: string;
   onQuery: (query: string) => void;
   found: FoundSetting[];
   onPick: (setting: FoundSetting) => void;
-  autoFocus: boolean;
+  field: RefObject<HTMLInputElement | null>;
   className?: string;
 }) {
-  const input = useRef<HTMLInputElement>(null);
   const searching = !!query.trim();
   return (
     <Command
@@ -22,7 +21,7 @@ export function SettingsSearch({ query, onQuery, found, onPick, autoFocus, class
       shouldFilter={false}
       vimBindings={false}
       loop
-      className={cn("h-auto overflow-visible rounded-none bg-transparent **:data-[slot=command-input-wrapper]:rounded-md **:data-[slot=command-input-wrapper]:border **:data-[slot=command-input-wrapper]:border-input **:data-[slot=command-input-wrapper]:focus-within:border-ring **:data-[slot=command-input-wrapper]:focus-within:ring-1 **:data-[slot=command-input-wrapper]:focus-within:ring-ring **:data-[slot=command-input-wrapper]:pr-1 **:data-[slot=command-input-wrapper]:pl-2.5", className)}
+      className={cn("h-auto overflow-visible rounded-none bg-transparent", className)}
       onKeyDown={(e) => {
         if (e.key !== "Escape" || !query) return;
         e.preventDefault();
@@ -30,11 +29,11 @@ export function SettingsSearch({ query, onQuery, found, onPick, autoFocus, class
         onQuery("");
       }}
     >
-      <div className="relative">
-        <CommandInput ref={input} value={query} onValueChange={onQuery} placeholder="Search settings" autoFocus={autoFocus} className="pr-7" />
+      <div className="relative rounded-md border border-input focus-within:border-ring focus-within:ring-1 focus-within:ring-ring *:data-[slot=command-input-wrapper]:border-b-0 *:data-[slot=command-input-wrapper]:px-2.5">
+        <CommandInput ref={field} value={query} onValueChange={onQuery} placeholder="Search settings" className="pr-7" />
         {query && (
           <span className="absolute inset-y-0 right-1 flex items-center">
-            <IconButton label="Clear search" className="size-7" onClick={() => { onQuery(""); input.current?.focus(); }}><X /></IconButton>
+            <IconButton label="Clear search" className="size-7" onClick={() => { onQuery(""); field.current?.focus(); }}><X /></IconButton>
           </span>
         )}
       </div>
