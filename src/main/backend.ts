@@ -78,6 +78,8 @@ import {
   type ThreadEvent,
   type ThreadLink,
   type ThreadQueue,
+  hasQueueActions,
+  SESSION_CHECK_PAUSE,
   autoSettles,
   hiddenFromComputers,
   DEFAULT_SETTLE_MERGED,
@@ -388,7 +390,7 @@ const QUIT_WITH_TASKS = "Nimis quit while this thread's background tasks were ru
 const GOAL_WORKER_NOTE = `${NIMIS_NOTE} Assistant goals were removed. The old goal’s authority ended. Complete current direct and delegated requests.`;
 // @endprompt
 /** Why a thread cut off by a quit wasn't resumed: the session nimis left running may still be (see SessionProcesses.sweep). */
-const UNCLEARED_NOTE = "It wasn't resumed automatically because Nimis couldn't make sure its earlier session had stopped, which may still be working in its folder. Check for it before sending a message to carry on.";
+const UNCLEARED_NOTE = "It wasn't resumed automatically because Nimis couldn't make sure its earlier session had stopped. It may still be working in this folder. Check for it before choosing Resume.";
 const QUIT_MID_COMPACT = "Nimis quit while the conversation was being compacted. Compact it again if it didn't finish.";
 /**
  * How many times in a row a thread is resumed after a restart only for background tasks the restart
@@ -404,7 +406,7 @@ const START_OVER = " Delete the thread and start a new one.";
 
 /** Why a thread's queue stopped sending by itself (see ThreadQueue.paused). */
 const QUEUE_PAUSED = {
-  uncleared: "Check that the earlier session stopped before resuming the queue.",
+  uncleared: SESSION_CHECK_PAUSE,
   disabled: "Resuming interrupted threads is off.",
   repeated: "The resumed turn was interrupted again.",
   stopped: "The turn was stopped.",
@@ -1108,8 +1110,8 @@ export class Backend {
   /** The relaunch a thread asked for that this start is, waiting for that thread to be resumed; `fellBack`: the new code didn't start. */
   private relaunched: { record: RelaunchRecord; fellBack: boolean } | null;
   /**
-   * Why each thread's queue stopped sending by itself, for threads with queued messages. Cleared when
-   * the user resumes it, the queue empties or a turn succeeds after a failure (see lifts).
+   * Why each thread's queue stopped sending by itself. An uncleared session needs Resume even
+   * when the queue empties. A successful turn releases ordinary failures (see lifts).
    */
   private queuePaused = new Map<string, string>();
   /** A manual stop prevents an overlapping agent interrupt from claiming the pause. */
@@ -1424,7 +1426,8 @@ export class Backend {
     this.startupQueues = new Set(store.threadsWithQueue());
     this.quitBefore = store.getValue<boolean>(QUITTING_KEY) === true;
     store.setSetting(QUITTING_KEY, false);
-    for (const id of new Set([...this.startupQueues, ...this.watchDelivery.held.map(r => r.watcher)])) {
+    const safetyHolds = startupThreads.filter(t => pauses?.reasons[t.id] === QUEUE_PAUSED.uncleared).map(t => t.id);
+    for (const id of new Set([...this.startupQueues, ...this.watchDelivery.held.map(r => r.watcher), ...safetyHolds])) {
       const thread = store.getThread(id);
       if (!thread) continue;
       this.queueRevisions.set(id, randomUUID());
@@ -1448,7 +1451,7 @@ export class Backend {
       else this.restorePrQueue(id);
       // An agent's pause stays its own, unless the turn isn't resumed either, which waits for the user.
       const agent = pauses?.agents?.[id];
-      if (agent && !notResumed) this.queuePausedBy.set(id, agent);
+      if (agent && !notResumed && reason !== QUEUE_PAUSED.uncleared) this.queuePausedBy.set(id, agent);
     }
     // Even the first watch update to an empty queue must wait for the previous session to stop.
     for (const id of this.checkingSessions) this.startupQueues.add(id);
@@ -1503,6 +1506,11 @@ export class Backend {
         continue;
       }
       const tasks = lost[t.id]?.tasks ?? [];
+      // A second crash can leave a saved safety hold before the interrupted turn was closed.
+      if (this.queuePaused.get(t.id) === QUEUE_PAUSED.uncleared && (isBusy(t.status) || tasks.length)) {
+        this.cutOff(t.id, UNCLEARED_NOTE);
+        continue;
+      }
       // Shown as working while it waited to be resumed for lost tasks when nimis quit or crashed: no turn was cut off.
       const waitedOnTasks = lost[t.id]?.turnEnded === true && t.status === "running";
       if (isBusy(t.status) && !waitedOnTasks) {
@@ -1829,6 +1837,7 @@ export class Backend {
     // Even a previously paused queue needs a safety hold. Its agent must
     // not resume it while an earlier session may still work in the folder.
     for (const id of uncleared) {
+      if (!this.store.getThread(id)) continue;
       this.pauseQueue(id, QUEUE_PAUSED.uncleared);
       // A fresh message entered during recovery hasn't reached a session yet.
       if (this.resumes.get(id)?.held.length) this.holdRecoveryInput(id, `${this.quitNote(id)} ${UNCLEARED_NOTE}`);
@@ -4912,8 +4921,9 @@ export class Backend {
     if (why) this.update(threadId, { status: "error", error: why });
   }
 
-  /** Pauses the queue for this reason, over any it was paused for. */
+  /** Replaces an ordinary pause without clearing a startup safety hold. */
   private repauseQueue(threadId: string, reason: string): void {
+    if (this.queuePaused.get(threadId) === QUEUE_PAUSED.uncleared) return;
     this.clearQueuePause(threadId);
     this.pauseQueue(threadId, reason);
   }
@@ -5624,6 +5634,12 @@ export class Backend {
 
   /** Throws if a message can't be sent to the thread now. */
   private checkCanSend(thread: Thread, queueForSetup = false): void {
+    this.checkCanQueue(thread, queueForSetup);
+    if (this.queuePaused.get(thread.id) === QUEUE_PAUSED.uncleared) throw new Error(QUEUE_PAUSED.uncleared);
+  }
+
+  /** Watch news can wait and Resume can release it even when starting a new session is unsafe. */
+  private checkCanQueue(thread: Thread, queueForSetup = false): void {
     if (thread.assistantDisabled || thread.id === this.managingAssistant) throw new Error("Assistant unavailable. Check Settings → Assistant.");
     if (this.freeing.has(thread.id)) throw new Error("This thread's worktree is being removed.");
     if (this.deleting.has(thread.id)) throw new Error("This thread is being deleted.");
@@ -5675,6 +5691,7 @@ export class Backend {
   private pauseNotice(threadId: string) {
     const reason = this.queuePaused.get(threadId);
     if (reason === undefined) return undefined;
+    if (reason === QUEUE_PAUSED.uncleared) return "The queue is paused. " + SESSION_CHECK_PAUSE + " Resume requires a user request and may start paid work.";
     if (reason === QUEUE_PAUSED.stopped && this.pendingStops.has(threadId) && !this.queueWaiting(threadId))
       return "Messages queued while stopping will wait for Resume.";
     const notice = lifts(reason)
@@ -5999,7 +6016,7 @@ export class Backend {
     if (!userRequested && (target.snoozedUntil !== null || (target.status !== "idle" && !isBusy(target.status)))) {
       throw new Error("Resume requires an idle or working thread that isn't snoozed, unless the user asked you to: then pass userRequested.");
     }
-    if (!queue.items.length && !queue.heldUpdates) throw new Error("The queue is empty. Nothing to resume.");
+    if (!hasQueueActions(queue)) throw new Error("The queue is empty. Nothing to resume.");
     // While the thread works this only lifts the pause: the queue goes on when its turn ends.
     this.resumeQueue(threadId);
     return { paused: this.queuePaused.has(threadId), revision: this.queueRevisions.get(threadId) ?? null };
@@ -6068,7 +6085,7 @@ export class Backend {
   private emitQueue(threadId: string): void {
     if (!this.store.getThread(threadId)) return;
     const queue = this.getQueue(threadId);
-    if (queue.items.length || queue.heldUpdates) this.queueRevisions.set(threadId, randomUUID());
+    if (hasQueueActions(queue)) this.queueRevisions.set(threadId, randomUUID());
     else this.queueRevisions.delete(threadId);
     this.emit({ type: "queue-updated", queue });
     // Whether it waits to be resumed depends on it (see awaitsResume).
@@ -6196,7 +6213,7 @@ export class Backend {
     const thread = this.mustThread(threadId);
     if (!this.queuePaused.has(threadId)) return;
     if (this.checkingSessions.has(threadId)) throw new Error("Nimis is checking the earlier session. Refresh the queue before resuming.");
-    this.checkCanSend(thread);
+    this.checkCanQueue(thread);
     this.checkUsageStop(thread.provider);
     if (thread.settledAt !== null) this.unsettleThread(threadId);
     if (thread.snoozedUntil !== null) this.unsnoozeThread(threadId);
@@ -6375,19 +6392,17 @@ export class Backend {
     }
   }
 
-  /** Stops a thread's queue sending by itself, if anything is queued, saying why. */
+  /** Stops automatic delivery. An earlier session may still be working even when nothing is queued. */
   private pauseQueue(threadId: string, reason: string, fromThread?: string): void {
-    // The first reason stands (a Stop, say, is why a session ending after it left the queue paused),
-    // unless it was a failure that lifts, or a Stop must yield to a startup safety warning.
     // Hold even an empty queue while Stop and pause is landing. Messages may arrive
     // before the provider acknowledges the stop, including just before a restart.
     if (reason === QUEUE_PAUSED.stopped) this.markStopping(threadId, fromThread);
-    if (!this.pendingStops.has(threadId) && !this.resumes.get(threadId)?.held.length && !this.queueWaiting(threadId)) return;
+    if (reason !== QUEUE_PAUSED.uncleared && !this.pendingStops.has(threadId) && !this.resumes.get(threadId)?.held.length && !this.queueWaiting(threadId)) return;
     // Only the original interrupt can grant control. A subsequent Stop or system pause
     // revokes it even though the first reason remains visible.
     const current = this.queuePaused.get(threadId);
-    const warn = reason === QUEUE_PAUSED.uncleared && (current === QUEUE_PAUSED.stopped || this.queuePausedBy.has(threadId));
-    if (!current || lifts(current) || warn) {
+    // A safety warning takes precedence even over older Stop wording ("You stopped the turn.").
+    if (!current || lifts(current) || reason === QUEUE_PAUSED.uncleared) {
       this.queuePaused.set(threadId, reason);
     }
     if (!current && fromThread && !this.pendingStops.get(threadId)?.manual) this.queuePausedBy.set(threadId, fromThread);
@@ -6428,7 +6443,8 @@ export class Backend {
 
   /** A batch timer or a message arriving before the stop lands can still fill an empty queue. */
   private clearEmptyPause(id: string): boolean {
-    if (!this.queuePaused.has(id) || this.pendingStops.has(id) || this.queueWaiting(id)) return false;
+    const reason = this.queuePaused.get(id);
+    if (!reason || reason === QUEUE_PAUSED.uncleared || this.pendingStops.has(id) || this.queueWaiting(id)) return false;
     this.clearQueuePause(id);
     return true;
   }
@@ -9798,7 +9814,8 @@ export class Backend {
     if (this.isLocalOnly(id)) return "Thread unavailable.";
     if (this.managingAssistant === id || isSettingUp(thread.status)) return null;
     try {
-      this.checkCanSend(thread);
+      // An uncleared session can still queue its answers. Don't redirect them to the lead.
+      this.checkCanQueue(thread);
       return null;
     } catch (err) {
       return errorMessage(err);
@@ -9834,6 +9851,7 @@ export class Backend {
     const thread = this.mustThread(threadId);
     if (this.rollbacks.stuck(threadId)) return this.pauseQueue(threadId, HALF_ROLLED_BACK);
     if (this.stopped(thread.provider)) return this.pauseQueue(threadId, usagePaused(thread.provider));
+    if (this.checkingSessions.has(threadId) || this.queuePaused.get(threadId) === QUEUE_PAUSED.uncleared) return;
     if (this.quitting || this.managingAssistant === threadId || this.handoffs.has(threadId) || this.forcing.has(threadId) || this.changingPermissions.has(threadId)
       || this.pendingStops.has(threadId) || isSettingUp(thread.status) || this.hasPendingApproval(threadId)) return;
     // Waiting to be resumed, it goes along with the rest (see sendRecorded). An idle thread takes it even if its queue is paused, as it does the user's messages.
@@ -9883,7 +9901,7 @@ export class Backend {
       forgetQueuedItem: (item) => this.forgetQueuedItem(item),
       queuedAsNews: (messageId) => this.queueAuthors.get(messageId) === WATCH_AUTHOR,
       markAsNews: (messageId) => void this.queueAuthors.set(messageId, WATCH_AUTHOR),
-      checkCanSend: (id) => this.checkCanSend(this.mustThread(id)),
+      checkCanSend: (id) => this.checkCanQueue(this.mustThread(id)),
       usageStopped: (id) => {
         const thread = this.store.getThread(id);
         return !!thread && this.stopped(thread.provider) !== null;

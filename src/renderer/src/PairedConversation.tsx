@@ -9,6 +9,7 @@ import { pickedTurn, TurnOptions, turnScope, turnTime } from "./turnChanges";
 import { desktopName, type DesktopConversation, type DesktopDirectory, type DesktopRequest, type DesktopResponse, type DesktopState } from "@shared/desktop";
 import {
   checkCommand,
+  hasQueueActions,
   isBusy,
   isCompactCommand,
   type Settings,
@@ -253,7 +254,7 @@ export function PeerQueue({
       {queue.paused && (
         <div className="text-xs text-warning">
           {queue.paused}{" "}
-          {(!!queue.items.length || queue.heldUpdates) && resume && (
+          {hasQueueActions(queue) && resume && (
             <Button size="xs" variant="outline" disabled={disabled} onClick={resume}>
               Resume queue
             </Button>

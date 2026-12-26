@@ -1027,6 +1027,14 @@ export interface ThreadQueue {
   holdingForHandoff?: boolean;
 }
 
+/** Persisted even without queue rows. Only Resume clears this startup safety hold. */
+export const SESSION_CHECK_PAUSE = "Check that the earlier session stopped before resuming the queue.";
+
+/** Show the same queue controls and issue a revision even when there are no visible messages. */
+export function hasQueueActions(queue: ThreadQueue): boolean {
+  return queue.items.length > 0 || !!queue.heldUpdates || queue.paused === SESSION_CHECK_PAUSE;
+}
+
 /**
  * An image or file as the composer sends it, before nimis has saved it: its file name, media type
  * (empty if unknown) and contents in base64.

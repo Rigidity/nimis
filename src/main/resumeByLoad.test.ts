@@ -273,12 +273,12 @@ describe("after Nimis stopped unexpectedly", () => {
     expect(t.notes[0].message).toContain("left 2 threads");
   });
 
-  it.each(["turn only", "manual pause", "agent pause", "repeated crash"])("holds waiting work after a crash during Stop if the old session may still run (%s)", async mode => {
+  it.each(["turn only", "manual pause", "legacy pause", "agent pause", "repeated crash"])("holds waiting work after a crash during Stop if the old session may still run (%s)", async mode => {
     const processSystem = Object.assign(new FakeProcesses([]), { list: () => Promise.reject(new Error("no ps")) });
     const before = mode === "repeated crash" ? [30] : [];
     const t = await start([{ id: "a" }], { crashed: true, processSystem, before }, store => {
       store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "a", provider: "claude" }]);
-      const reasons = mode === "turn only" ? {} : { a: "The turn was stopped." };
+      const reasons = mode === "turn only" ? {} : { a: mode === "legacy pause" ? "You stopped the turn." : "The turn was stopped." };
       const agents = mode === "agent pause" || mode === "repeated crash" ? { a: "peer" } : {};
       store.setSetting("queuePauses", { reasons, agents, stopping: ["a"], failuresLift: true });
       store.enqueue({ id: "q", threadId: "a", text: "next", attachments: [], createdAt: 0 });
@@ -325,6 +325,53 @@ describe("after Nimis stopped unexpectedly", () => {
     }
     await waitFor(() => t.started().length === 1, "watch delivery");
     expect(t.queued("a")).toEqual([]);
+  });
+
+  it("holds the first paired watch update after a failed session check even when nothing was waiting", async () => {
+    const { processSystem, finish } = pendingSessionCheck(false);
+    const t = await start([{ id: "a" }], { crashed: true, processSystem }, store => {
+      store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "a", provider: "claude" }]);
+      store.setSetting("queuePauses", { reasons: {}, stopping: ["a"], failuresLift: true });
+    });
+    finish();
+    await t.backend.resumeInterrupted();
+    const empty = t.backend.getQueue("a");
+    expect(t.backend.pairedWatchNote("a", "late report")).toBe(true);
+    expect(t.started()).toEqual([]);
+    expect(empty.paused).toContain("earlier session");
+    expect(t.store.getValue("queuePauses")).toMatchObject({ reasons: { a: empty.paused } });
+    expect(t.backend.desktopView.queue(empty).paused).toBe(empty.paused);
+    expect(t.queued("a")).toEqual([expect.stringContaining("late report")]);
+    const id = t.backend.getQueue("a").items[0].id;
+    await expect(t.backend.sendQueuedMessage(id, "now")).rejects.toThrow(/earlier session/);
+    t.backend.removeQueuedMessage(id);
+    expect(t.backend.getQueue("a")).toEqual(empty);
+    expect(t.backend.inspectQueue("a", 10, 0).revision).toBeTruthy();
+    expect(() => t.backend.sendUserMessage("a", "more work")).toThrow(/earlier session/);
+    expect(() => t.backend.sendAgentMessage("a", "more work", "peer")).toThrow(/earlier session/);
+    expect(t.backend.pairedWatchNote("a", "next report")).toBe(true);
+    expect(t.started()).toEqual([]);
+    t.backend.resumeQueue("a");
+    await waitFor(() => t.started().length === 1, "explicit Resume");
+    expect(t.queued("a")).toEqual([]);
+  });
+
+  it.each(["idle", "running"] as const)("retains an empty safety hold on restart until an authorized Resume (%s)", async status => {
+    const t = await start([{ id: "a", status }], {}, store => {
+      store.setSetting("queuePauses", {
+        reasons: { a: "Check that the earlier session stopped before resuming the queue." }, agents: { a: "peer" }, stopping: [], failuresLift: true,
+      });
+    });
+    await t.backend.resumeInterrupted();
+    const { revision, pauseNotice } = t.backend.inspectQueue("a", 10, 0);
+    expect(pauseNotice).toContain("earlier session");
+    expect(revision).toBeTruthy();
+    const resume = (requested: boolean) => t.backend.resumeAgentQueue("peer", "a", revision!, requested, "bypassPermissions");
+    expect(() => resume(false)).toThrow(/control was revoked/);
+    expect(resume(true)).toMatchObject({ paused: false });
+    expect(t.started()).toEqual([]);
+    expect(t.backend.pairedWatchNote("a", "now safe")).toBe(true);
+    await waitFor(() => t.started().length === 1, "new watch delivery");
   });
 
   it.each([true, false])("keeps paired Resume behind the startup session check (clear %s)", async clear => {
@@ -393,7 +440,7 @@ describe("after Nimis stopped unexpectedly", () => {
       (store) => store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "a", provider: "claude" }]));
     await t.backend.resumeInterrupted();
     expect([t.started(), t.statusOf("a")]).toEqual([[], "idle"]);
-    expect(t.last("a")).toContain("Check for it before sending a message");
+    expect(t.last("a")).toContain("Check for it before choosing Resume");
   });
 
   it("doesn't count a quit that left sessions behind", async () => {

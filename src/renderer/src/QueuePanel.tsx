@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronUp, CornerDownRight, GripVertical, ListOrdered, Paperclip, Pencil, Play, SendHorizontal, TriangleAlert, X, Zap } from "lucide-react";
 import { type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { isCompactCommand, ATTACHMENT_LIMIT_TEXT, type AttachmentInput, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, type QueuedMessage, type QueueSend } from "@shared/types";
+import { hasQueueActions, isCompactCommand, SESSION_CHECK_PAUSE, ATTACHMENT_LIMIT_TEXT, type AttachmentInput, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, type QueuedMessage, type QueueSend } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
@@ -85,7 +85,7 @@ export function QueuePanel({ threadId, codex, busy, waiting, canSend, onError }:
   }, [editingId]);
 
   if (missing) return <div className="mb-2 px-1 text-xs"><LoadFailure text={`Couldn't load this thread's queued messages. ${missing.reason}`} retry={missing.retry} /></div>;
-  if (!queue || (!items.length && !queue.heldUpdates)) return null;
+  if (!queue || !hasQueueActions(queue)) return null;
 
   const run = (p: Promise<unknown>) => void p.catch(onError);
   const startEditing = (m: QueuedMessage) => {
@@ -155,7 +155,7 @@ export function QueuePanel({ threadId, codex, busy, waiting, canSend, onError }:
       <div className="flex shrink-0 items-center gap-2 px-2 pt-0.5 pb-1.5 text-xs">
         <span className="flex shrink-0 items-center gap-1.5 font-medium text-foreground">
           <ListOrdered className="size-3.5" />
-          {items.length ? `${items.length} queued` : "Updates waiting"}
+          {items.length ? `${items.length} queued` : queue.heldUpdates ? "Updates waiting" : "Paused"}
         </span>
         <span className={cn("flex min-w-0 flex-1 items-center gap-1.5", hint.tone === "warning" ? "text-warning" : "text-muted-foreground")}>
           {hint.tone === "warning" && <TriangleAlert className="size-3.5 shrink-0" />}
@@ -251,7 +251,7 @@ export function QueuePanel({ threadId, codex, busy, waiting, canSend, onError }:
                       <X />
                     </QueueIcon>
                   </div>
-                  <SendMenu compact={codex && isCompactCommand(m.text)} codex={codex} busy={busy} disabled={!canSend || m.editor !== null || anySending} onSend={(how) => run(window.nimis.sendQueuedMessage(m.id, how))} />
+                  <SendMenu compact={codex && isCompactCommand(m.text)} codex={codex} busy={busy} disabled={!canSend || queue.paused === SESSION_CHECK_PAUSE || m.editor !== null || anySending} onSend={(how) => run(window.nimis.sendQueuedMessage(m.id, how))} />
                 </div>
               </>
             )}

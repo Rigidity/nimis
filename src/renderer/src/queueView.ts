@@ -1,9 +1,10 @@
 import { splitReply } from "@shared/messageRefs";
 import { plainNames } from "@shared/plainNames";
-import type { QueuedMessage, ThreadQueue } from "@shared/types";
+import { SESSION_CHECK_PAUSE, type QueuedMessage, type ThreadQueue } from "@shared/types";
 
 /** What the queue's header says it will do next. `busy`: waiting on setup or a turn. `waiting`: why it's waiting to go on after a restart. */
 export function queueHint(queue: ThreadQueue, busy: boolean, canSend = true, waiting?: string): { text: string; tone: "muted" | "warning" } {
+  if (queue.paused === SESSION_CHECK_PAUSE) return { text: queue.paused, tone: "warning" };
   if (queue.paused) return { text: `Paused: ${queue.paused} Automatic delivery is paused.${canSend ? " You can still send individual messages." : ""}`, tone: "warning" };
   if (queue.items.some((m) => m.sending)) return { text: "Stopping the current turn to send a message…", tone: "muted" };
   if (queue.items[0]?.editor) {

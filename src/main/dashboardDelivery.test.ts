@@ -3,7 +3,7 @@ import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { QuestionBody, QuestionItem } from "@shared/dashboard";
-import { NO_PROJECT, type PrStatus, type StoredEvent, type Thread, type ThreadEvent } from "@shared/types";
+import { NO_PROJECT, SESSION_CHECK_PAUSE, type PrStatus, type StoredEvent, type Thread, type ThreadEvent } from "@shared/types";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { crash, holdNextTurn, makeBackend, makeProject, waitFor, type BackendTestOptions } from "../test/helpers";
 import type { NewItem } from "./dashboardStore";
@@ -147,6 +147,24 @@ Only the lines after "> " and the choices they picked are the user's. Where thei
     t.backend.resumeQueue(thread.id);
     await t.settled(thread.id);
     expect(told()).toEqual([b.id, a.id]);
+  });
+
+  it("keeps an answer with its original worker until the earlier session is cleared", async () => {
+    const t = await setup();
+    const lead = await t.start();
+    const worker = await t.start("work", {}, lead.id);
+    const { id } = t.add(worker);
+    await crash(t);
+    t.store.setSetting("queuePauses", { reasons: { [worker.id]: SESSION_CHECK_PAUSE }, stopping: [], failuresLift: true });
+    const again = on(await makeBackend(t.dir));
+    await again.backend.resumeInterrupted();
+    again.answer(id);
+    expect(again.runnerThreads).toEqual([]);
+    expect(again.queued(worker.id)).toEqual([expect.stringContaining("Answer: Hide it")]);
+    again.backend.resumeQueue(worker.id);
+    await again.settled(worker.id);
+    expect(again.told(worker.id)).toHaveLength(1);
+    expect(again.told(lead.id)).toHaveLength(0);
   });
 
   it("starts a turn in an idle thread whose queue is paused, leaving the rest paused", async () => {
