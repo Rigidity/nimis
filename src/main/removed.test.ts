@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { watchNote } from "@shared/watchNote";
+import { NIMIS_NOTE, watchNote } from "@shared/watchNote";
 import { type BackendTestOptions, makeBackend, tempDir, waitFor } from "../test/helpers";
 import { hours, night } from "../test/quietHours";
 import { MIGRATIONS, Store } from "./db";
@@ -205,6 +205,13 @@ describe("updates from GitHub", () => {
     ["background work one started, started again after a restart", false, "again", false],
     ["the user's background work, started again after a restart", false, "mine again", true],
     ["a report of both the user's background work and one's", true, "both", true],
+    ["the user's background work, started again after a restart that cut off a turn on one", false, "mine cut off", true],
+    ["what the user asked during a turn of the user's, after a report of one's background work", true, "unanswered", true],
+    ["what the user asked, sent again with the news that a restart ended one's background work", true, "sent again", true],
+    ["work of the user's sub-agent, called during one", false, "sub-agent", true],
+    ["work of a sub-agent one started, called after it", false, "own sub-agent", false],
+    ["a conflict on the thread's own PR after one", true, "conflict", true],
+    ["a re-review by the thread after one", true, "review", true],
   ] as const)("resumes only the user's work: %s", async (_, busy, how, resumed) => {
     const t = await upgraded(UPDATES, (db, store) => {
       project(db, "app", "off", 1);
@@ -212,10 +219,13 @@ describe("updates from GitHub", () => {
       const say = (text: string, more: object = {}) => store.appendEvent("t", { kind: "user", text, uuid: text, ...more });
       const work = (id = "tool-1") => store.appendEvent("t", { kind: "reply", blocks: [{ type: "tool", id, name: "Bash", input: { command: "make" } }] });
       const update = (text: string) => say(text, { ...(how !== "unmarked" && how !== "steered" && { fromUpdates: true }), watchUpdates: [{ github: news("CI failed on main"), warning: true }] });
+      const answered = (...answers: string[]) => store.appendEvent("t", { kind: "turn-end", answers } as never);
+      const started = (taskId: string, toolId: string) => store.appendEvent("t", { kind: "task", change: "started", taskId, toolId } as never);
+      const resume = (more: object) => store.appendEvent("t", { kind: "resumed", uuid: "r", covers: [], lostTasks: [{ id: "lost", type: "command", description: "Build" }], ...more } as never);
       say("build it");
-      if (how !== "steered") store.appendEvent("t", { kind: "turn-end" } as never);
+      if (how !== "steered") answered("build it");
       const ended = (toolId: string) => store.appendEvent("t", { kind: "task", change: "ended", taskId: toolId, toolId } as never);
-      if (["before", "report", "from report", "both", "mine again", "during"].includes(how)) work("mine");
+      if (["before", "report", "from report", "both", "mine again", "during", "mine cut off"].includes(how)) work("mine");
       if (how === "earlier") {
         update("earlier news");
         work();
@@ -223,16 +233,51 @@ describe("updates from GitHub", () => {
       update("news");
       if (how === "after" || how === "own report") work();
       if (how === "report" || how === "own report") {
-        store.appendEvent("t", { kind: "turn-end" } as never);
+        answered("news");
         ended(how === "report" ? "mine" : "tool-1");
+        work("next");
       }
       if (how === "again" || how === "mine again") {
         if (how === "again") work("first");
-        store.appendEvent("t", { kind: "turn-end" } as never);
-        store.appendEvent("t", { kind: "task", change: "started", taskId: "lost", toolId: how === "again" ? "first" : "mine" } as never);
-        store.appendEvent("t", { kind: "resumed", uuid: "r", covers: [], turnEnded: true, lostTasks: [{ id: "lost", type: "command", description: "Build" }] });
+        answered("news");
+        started("lost", how === "again" ? "first" : "mine");
+        resume({ turnEnded: true });
         work();
-        store.appendEvent("t", { kind: "turn-end" } as never);
+        answered("news");
+      }
+      if (how === "mine cut off") {
+        started("lost", "mine");
+        resume({ covers: ["news"] });
+        work();
+        answered("r");
+      }
+      if (how === "unanswered") {
+        work();
+        answered("news");
+        say("first");
+        say("second");
+        answered("first");
+        ended("tool-1");
+      }
+      if (how === "sent again") {
+        work("first");
+        answered("news");
+        started("lost", "first");
+        say("typed");
+        resume({ turnEnded: true, resends: ["typed"] });
+      }
+      if (how === "sub-agent" || how === "own sub-agent") {
+        if (how === "own sub-agent") {
+          work("agent");
+          answered("news");
+          say("another");
+        }
+        store.appendEvent("t", { kind: "reply", agent: "agent", blocks: [{ type: "tool", id: "tool-1", name: "Bash", input: { command: "make" } }] });
+        answered("news", "another");
+      }
+      if (how === "conflict" || how === "review") {
+        answered("news");
+        say(`${NIMIS_NOTE} PR acme/app#1 now conflicts with its base branch.`, { fromUpdates: true, ...(how === "conflict" && { fromNimis: true }) });
       }
       if (how === "during") ended("mine");
       if (how === "own during") {
@@ -241,15 +286,16 @@ describe("updates from GitHub", () => {
       }
       if (how === "both") {
         work();
-        store.appendEvent("t", { kind: "turn-end" } as never);
+        answered("news");
         ended("mine");
         ended("tool-1");
+        work("next");
       }
       if (how === "from report") {
-        store.appendEvent("t", { kind: "turn-end" } as never);
+        answered("news");
         ended("mine");
         work();
-        store.appendEvent("t", { kind: "turn-end" } as never);
+        answered("news");
       }
       if (how === "answer") store.appendEvent("t", { kind: "user-answer", text: "Fix it" } as never);
       else if (!busy || how === "before") settings(store, { backgroundTasks: { t: { tasks: [{ id: "task", type: "command", description: "Build", toolUseId: how === "before" ? "mine" : "tool-1" }] } } });

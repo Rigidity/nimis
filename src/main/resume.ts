@@ -1,7 +1,8 @@
 // Works out how to pick up a turn that was cut off when nimis quit, from the thread's stored events
 // and the session's transcript. Kept free of the backend's state so it can be unit tested.
 
-import type { LostTask, MessageAttachment, StoredEvent, TaskType } from "@shared/types";
+import type { LostTask, MessageAttachment, StoredEvent, TaskType, ThreadEvent } from "@shared/types";
+import { isNimisNote } from "@shared/watchNote";
 import { isGithubUpdate } from "@shared/watchUpdate";
 import { withAttachments } from "./attachments";
 
@@ -117,43 +118,71 @@ export function commandOf(events: StoredEvent[], toolUseId: string): string | un
   return undefined;
 }
 
+/** Whether the message is only updates from GitHub, or was sent because of one (`fromUpdates`). */
+function isUpdate(event: Extract<ThreadEvent, { kind: "user" }>): boolean {
+  if (event.fromUser) return false;
+  // Not marked by the versions before Dec 23, nor when one was steered into a turn on something else.
+  if (event.watchUpdates?.length) return "fromUpdates" in event || event.watchUpdates.every((u) => "github" in u && isGithubUpdate(u.github));
+  // What Nimis said of the thread's own PR (a conflict to fix, say) had the mark of the turn before it.
+  return "fromUpdates" in event && !event.fromNimis && !isNimisNote(event.text);
+}
+
 /**
  * Whether what a quit cut off, its turn (`midTurn`) and its background `tasks`, was only about updates
- * from GitHub, which older versions told the assistant of by themselves.
+ * from GitHub, which older versions told the assistant of by themselves. Where that can't be told, it
+ * wasn't: the user's own work must never be dropped, and resuming an update's happens only once.
  */
 export function onlyGithubUpdates(events: StoredEvent[], midTurn: boolean, tasks: { toolUseId?: string }[]): boolean {
-  // Whether the latest turn was on one, whether it goes on, and whether the session started it by itself.
+  // Whether the latest turn was on one, and whether the session started it by itself, to report work that ended.
   let turn = false;
-  let open = false;
   let report = false;
+  // The other messages no result has answered yet (see unansweredMessages).
+  const own = new Set<string>();
+  const answer = (uuids: string[] = []) => uuids.filter((uuid) => own.delete(uuid)).length > 0;
+  // Whether a message was sent since the last turn ended, or one is still unanswered.
+  let open = false;
   // The tool calls made on one, and the call behind each task.
   const calls = new Set<string>();
   const callOf = new Map<string, string | undefined>();
+  const madeOnOne = (toolId?: string) => toolId !== undefined && calls.has(toolId);
   for (const { event } of events) {
     if (event.kind === "user") {
-      // Not marked by the versions before Dec 23, nor when one was steered into a turn on something else.
-      const unmarked = !event.fromUser && !!event.watchUpdates?.length && event.watchUpdates.every((u) => "github" in u && isGithubUpdate(u.github));
-      if (!unmarked || !open || "fromUpdates" in event) turn = unmarked || "fromUpdates" in event;
+      const update = isUpdate(event);
+      if (!update) own.add(event.uuid ?? "");
+      turn = update && !own.size && ("fromUpdates" in event || turn || !open && !report);
       open = true;
       report = false;
-    } else if (event.kind === "resumed" && event.turnEnded) {
-      // Resumed only for the background work a restart ended.
-      turn = !!event.lostTasks?.length && event.lostTasks.every((t) => calls.has(callOf.get(t.id) ?? ""));
+    } else if (event.kind === "resumed") {
+      if (answer(event.covers) && event.uuid) own.add(event.uuid);
+      // It's told of the background work the restart ended, and may be resumed only for that.
+      turn = (turn || !!event.turnEnded) && !own.size && (event.lostTasks ?? []).every((t) => madeOnOne(callOf.get(t.id)));
       open = true;
+      report = false;
+    } else if (event.kind === "rolled-back" || event.kind === "error" && event.during === "setup") {
+      own.clear();
+      turn = open = report = false;
+    } else if (event.kind === "user-answer") turn = false;
+    else if (event.kind === "turn-end" && !event.agent) {
+      answer(event.answers);
+      own.delete("");
+      turn = report = false;
+      open = own.size > 0;
+    } else if (event.kind === "interrupted" || event.kind === "error" && (event.cutOff || event.closes)) {
+      // Other errors are only notices.
+      if (event.kind === "error") answer(event.closes);
+      open = own.size > 0;
       report = false;
     } else if (event.kind === "task" && event.change === "started") callOf.set(event.taskId, event.toolId);
-    else if (event.kind === "user-answer") turn = false;
-    else if (event.kind === "turn-end" && !event.agent) turn = open = report = false;
-    // Other errors are only notices.
-    else if (event.kind === "interrupted" || event.kind === "error" && (event.cutOff || event.closes)) open = report = false;
-    // The session starts a turn by itself to report work that ended, which can be several pieces.
-    // Work of the user's that ends during a turn on an update may be reported in it.
     else if (event.kind === "task" && event.change === "ended") {
-      turn = (turn || !open && !report) && calls.has(event.toolId ?? callOf.get(event.taskId) ?? "");
+      // The session starts a turn by itself to report work that ended, which can be several pieces.
+      // Work of the user's that ends during a turn on an update may be reported in it.
+      turn = (turn || !open && !report) && madeOnOne(event.toolId ?? callOf.get(event.taskId));
       report ||= !open;
-    } else if (event.kind === "reply" && turn) for (const block of event.blocks) if (block.type === "tool") calls.add(block.id);
+    } else if (event.kind === "reply" && (event.agent ? calls.has(event.agent) : turn)) {
+      for (const block of event.blocks) if (block.type === "tool") calls.add(block.id);
+    }
   }
-  return (turn || !midTurn) && tasks.every((t) => t.toolUseId !== undefined && calls.has(t.toolUseId));
+  return !own.size && (turn || !midTurn) && tasks.every((t) => madeOnOne(t.toolUseId));
 }
 
 /** A message sent to a session that no result has answered. */
