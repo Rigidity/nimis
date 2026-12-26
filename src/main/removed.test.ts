@@ -194,6 +194,8 @@ describe("updates from GitHub", () => {
     ["the user's background work, cut off with a turn on one", true, "before", true],
     ["what the user answered during one", true, "answer", true],
     ["a report of the user's background work that ended during one", true, "report", true],
+    ["the user's turn that one was steered into", true, "steered", true],
+    ["a report of background work one started", true, "own report", false],
     ["background work one started", false, "after", false],
     ["background work an earlier one started", false, "earlier", false],
     ["one an older version didn't mark", true, "unmarked", false],
@@ -203,22 +205,39 @@ describe("updates from GitHub", () => {
       thread(store, "t", busy ? "running" : "idle");
       const say = (text: string, more: object = {}) => store.appendEvent("t", { kind: "user", text, uuid: text, ...more });
       const work = () => store.appendEvent("t", { kind: "reply", blocks: [{ type: "tool", id: "tool-1", name: "Bash", input: { command: "make" } }] });
-      const update = (text: string) => say(text, { ...(how !== "unmarked" && { fromUpdates: true }), watchUpdates: [{ github: news("CI failed on main"), warning: true }] });
+      const update = (text: string) => say(text, { ...(how !== "unmarked" && how !== "steered" && { fromUpdates: true }), watchUpdates: [{ github: news("CI failed on main"), warning: true }] });
       say("build it");
+      if (how !== "steered") store.appendEvent("t", { kind: "turn-end" } as never);
       if (how === "before" || how === "report") work();
       if (how === "earlier") {
         update("earlier news");
         work();
       }
       update("news");
-      if (how === "after") work();
-      if (how === "report") store.appendEvent("t", { kind: "turn-end" } as never);
+      if (how === "after" || how === "own report") work();
+      if (how === "report" || how === "own report") {
+        store.appendEvent("t", { kind: "turn-end" } as never);
+        store.appendEvent("t", { kind: "task", change: "ended", taskId: "task", toolId: "tool-1" } as never);
+      }
       if (how === "answer") store.appendEvent("t", { kind: "user-answer", text: "Fix it" } as never);
-      else if (how !== "report" && how !== "unmarked") settings(store, { backgroundTasks: { t: { tasks: [{ id: "task", type: "command", description: "Build", toolUseId: "tool-1" }] } } });
+      else if (how === "before" || how === "after" || how === "earlier") settings(store, { backgroundTasks: { t: { tasks: [{ id: "task", type: "command", description: "Build", toolUseId: "tool-1" }] } } });
     });
     await t.backend.resumeInterrupted();
     expect(t.runnersCreated()).toBe(resumed ? 1 : 0);
     expect(JSON.stringify(t.backend.getEvents("t")).includes("which Nimis no longer sends")).toBe(!resumed);
+    t.backend.shutdown();
+  });
+
+  it("doesn't set up a thread that only one led to", async () => {
+    const t = await upgraded(UPDATES, (db, store) => {
+      project(db, "app", "off", 1);
+      thread(store, "t");
+      db.exec("UPDATE threads SET status = 'setting-up'");
+      store.appendEvent("t", { kind: "user", text: "Fix main", uuid: "a", fromUpdates: true } as never);
+    });
+    await t.backend.resumeInterrupted();
+    expect(t.thread("t")).toMatchObject({ status: "error", error: expect.stringContaining("which Nimis no longer sends") });
+    expect(t.runnersCreated()).toBe(0);
     t.backend.shutdown();
   });
 

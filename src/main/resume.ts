@@ -122,16 +122,22 @@ export function commandOf(events: StoredEvent[], toolUseId: string): string | un
  * from GitHub, which older versions told the assistant of by themselves.
  */
 export function onlyGithubUpdates(events: StoredEvent[], midTurn: boolean, tasks: { toolUseId?: string }[]): boolean {
-  // Whether the latest input was one, and the running turn is still on it rather than on a report of background work.
+  // Whether the latest input was one, whether the latest turn was on one, and whether that turn goes on.
   let input = false;
   let turn = false;
+  let open = false;
   const calls = new Set<string>();
   for (const { event } of events) {
     if (event.kind === "user") {
-      // The versions before Dec 23 didn't mark them.
-      input = turn = "fromUpdates" in event || (!event.fromUser && !!event.watchUpdates?.length && event.watchUpdates.every((u) => "github" in u && isGithubUpdate(u.github)));
+      // Not marked by the versions before Dec 23, nor when one was steered into a turn on something else.
+      const unmarked = !event.fromUser && !!event.watchUpdates?.length && event.watchUpdates.every((u) => "github" in u && isGithubUpdate(u.github));
+      if (!unmarked || !open || "fromUpdates" in event) input = turn = unmarked || "fromUpdates" in event;
+      open = true;
     } else if (event.kind === "user-answer") input = turn = false;
-    else if (event.kind === "turn-end" && !event.agent) turn = false;
+    else if (event.kind === "turn-end" && !event.agent) turn = open = false;
+    else if (event.kind === "error" || event.kind === "interrupted") open = false;
+    // The session starts a turn by itself to report work that ended.
+    else if (event.kind === "task" && event.change === "ended" && !open) turn = event.toolId !== undefined && calls.has(event.toolId);
     else if (event.kind === "reply" && input) for (const block of event.blocks) if (block.type === "tool") calls.add(block.id);
   }
   return (turn || !midTurn) && tasks.every((t) => t.toolUseId !== undefined && calls.has(t.toolUseId));
