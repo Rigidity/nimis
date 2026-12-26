@@ -208,6 +208,42 @@ it("allows a fresh tap out of the case on hosts that never report wear", async (
   expect(g.screen()).toMatch(/^Waiting/);
 });
 
+it("handles foreground changes delivered through the captured text container", async () => {
+  const g = await setup();
+  const text = (eventType?: OsEventTypeList) =>
+    g.event(evenHubEventFromJson({ type: "textEvent", jsonData: { containerID: 1, eventType } }));
+  text();
+  expect(g.audioControl).not.toHaveBeenCalled();
+  await g.listen();
+  await g.speak(2600);
+  text(OsEventTypeList.FOREGROUND_EXIT_EVENT);
+  expect(g.ask.mock.calls[0][2].aborted).toBe(true);
+  expect(g.audioControl).toHaveBeenLastCalledWith(false);
+  await g.speak(2600);
+  expect(g.ask).toHaveBeenCalledTimes(1);
+  await g.tap();
+  expect(g.audioControl).toHaveBeenCalledTimes(2);
+  text(OsEventTypeList.FOREGROUND_ENTER_EVENT);
+  await g.settle();
+  expect(g.screen()).toContain("Tap to start");
+  await g.tap();
+  expect(g.screen()).toMatch(/^Waiting/);
+});
+
+it("offers recovery on disconnect and avoids a dead tap prompt after closing", async () => {
+  const g = await setup();
+  await g.tap();
+  g.audioControl.mockRejectedValueOnce(new Error("offline"));
+  g.status({ connectType: "disconnected" });
+  await g.settle();
+  expect(g.screen()).toContain("Reconnect G2 or exit");
+  g.status({ connectType: "connected" });
+  await g.settle();
+  expect(g.screen()).toContain("Tap to start");
+  expect(await g.close()).toBe(true);
+  expect(g.screen()).toBe("Off  /  Check phone");
+});
+
 it("detects steady background noise below the speech threshold", async () => {
   const g = await setup();
   await g.tap();
