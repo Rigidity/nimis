@@ -8,7 +8,6 @@ import { toast } from "sonner";
 import { showError } from "./errors";
 import { hostPlatform } from "./hostPlatform";
 import { viaHttp } from "./httpBridge";
-import { nextHadGone } from "./queueView";
 
 /** The lengths a thread can be snoozed for, in minutes, from Settings (the defaults until they've loaded). */
 export function snoozeChoices(settings: Settings | null): readonly number[] {
@@ -63,9 +62,10 @@ export const startNewSession = (threadId: string) =>
   window.nimis.startNewSession(threadId).then(() => void toast("Starting a new assistant session."), showError);
 
 export const regenerateTitle = (threadId: string) => window.nimis.regenerateTitle(threadId).catch(showError);
-/** Says so if the queue's next message went just before the user paused it. */
+/** Says so if the queue's next message went just before the user paused it. `after`: the queue as the pause left it. */
 export function tellIfGone(before: ThreadQueue | null | undefined, after: ThreadQueue) {
-  if (nextHadGone(before, after)) toast.info("The next message had already gone. The queue is paused behind it.");
+  const next = before?.items[0];
+  if (next && !after.items.some((m) => m.id === next.id)) toast.info("The next message had already gone. The queue is paused behind it.");
 }
 
 /** Pauses the queue without stopping the turn, or resumes it. `queue`: as the user sees it. */

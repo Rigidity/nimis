@@ -5427,7 +5427,7 @@ export class Backend {
     if (paired === undefined) this.activeCaller(self, true);
     const target = this.controlTarget(self, threadId, false, {}, paired);
     const blocked = target.snoozedUntil !== null ? "The worker is snoozed." : this.resumes.has(threadId) ? "The worker is resuming after a restart."
-      : this.workerBusy(target) ?? (this.queuePaused.has(threadId) ? "The worker's queue is paused." : null);
+      : this.workerBusy(target) ?? (this.pausedByUser(threadId) ? "The user paused the worker's queue." : null);
     if (blocked) throw new Error(`Not sent. ${blocked} A one-turn usage override needs an idle, awake thread with an empty queue.`);
     this.checkCanSend(target);
     this.prInput(threadId, text, {});

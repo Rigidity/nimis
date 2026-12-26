@@ -263,6 +263,7 @@ describe("the user's own queue pause", () => {
       throw new Error("The disk is full.");
     });
     await expect(t.rollBack(id, t.points(id)[0].seq)).rejects.toThrow(/stopped partway/);
+    expect(t.backend.getQueue(id)).toMatchObject({ paused: USER_PAUSE, items: [] });
     t.backend.sendUserMessage(id, "waits");
     expect(t.backend.getQueue(id)).toMatchObject({ paused: expect.stringMatching(/stopped partway. Undo it first/), items: [{ text: "waits" }] });
     t.backend.pauseForUser(id);

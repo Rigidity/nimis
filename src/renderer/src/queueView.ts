@@ -5,25 +5,18 @@ import { SESSION_CHECK_PAUSE, USER_PAUSE, type QueuedMessage, type ThreadQueue }
 /** What the queue's header says it will do next. `busy`: waiting on setup or a turn. `canSend`: not on setup. `waiting`: why it's waiting to go on after a restart. */
 export function queueHint(queue: ThreadQueue, busy: boolean, canSend = true, waiting?: string): { text: string; tone: "muted" | "warning" } {
   if (queue.paused === SESSION_CHECK_PAUSE) return { text: queue.paused, tone: "warning" };
-  const sending = queue.items.some((m) => m.sending);
-  if (queue.paused === USER_PAUSE && !sending) {
-    const held = busy || queue.items.length || queue.heldUpdates ? "Queued messages wait" : "Messages from agents and Nimis wait";
-    return { text: `${busy && canSend ? "This turn will finish. " : ""}${held} until you resume.`, tone: "muted" };
-  }
   if (queue.paused && queue.paused !== USER_PAUSE) return { text: `Paused: ${queue.paused} Automatic delivery is paused.${canSend ? " You can still send individual messages." : ""}`, tone: "warning" };
-  if (sending) return { text: "Stopping the current turn to send a message…", tone: "muted" };
+  if (queue.items.some((m) => m.sending)) return { text: "Stopping the current turn to send a message…", tone: "muted" };
+  if (queue.paused) {
+    if (busy && canSend) return { text: "This turn finishes, then the queue waits.", tone: "muted" };
+    return { text: busy || queue.items.length || queue.heldUpdates ? "Waiting until you resume." : "Messages from agents and Nimis wait until you resume.", tone: "muted" };
+  }
   if (queue.items[0]?.editor) {
     return { text: busy ? "The first message is being edited. It and the ones behind it wait until you're done." : "Waiting for you to finish editing the first message.", tone: "muted" };
   }
   if (busy) return { text: "Sent one at a time, each once the turn before it ends.", tone: "muted" };
   if (queue.holdingForHandoff) return { text: "Waiting up to 10 minutes for background work before moving to a fresh session. Your messages still send right away.", tone: "muted" };
   return { text: waiting ? `${waiting}.` : "Sending…", tone: "muted" };
-}
-
-/** Whether the message that was next when the user paused the queue had gone by the time it was. `after`: the queue as the pause left it. */
-export function nextHadGone(before: ThreadQueue | null | undefined, after: ThreadQueue): boolean {
-  const next = before?.items[0];
-  return !!next && !after.items.some((m) => m.id === next.id);
 }
 
 /** A message open in a queue panel's editor, as far as deciding whether it's still this editor's. */

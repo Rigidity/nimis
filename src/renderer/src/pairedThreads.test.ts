@@ -309,7 +309,7 @@ it("shows pending and paused work even when the host grants view only", () => {
   expect(render(true)).toContain("Resume queue");
   // The user's own pause isn't a warning.
   const own = renderToStaticMarkup(createElement(PeerQueue, { queue: { ...queue, items: [], paused: USER_PAUSE }, machine: "Studio", running: true, resume: () => {} }));
-  expect(own).toMatch(/You paused the queue. This turn will finish. Queued messages wait until you resume..*Resume queue/);
+  expect(own).toMatch(/You paused the queue. This turn finishes, then the queue waits..*Resume queue/);
   expect(own).not.toContain("text-warning");
 });
 

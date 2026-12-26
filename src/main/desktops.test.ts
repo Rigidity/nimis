@@ -877,6 +877,10 @@ it("a paired user can pause the queue while the turn runs, whatever has moved on
   done();
   expect(a.queued(id)).toEqual([]);
   expect(a.backend.getEvents(id).flatMap(({ event }) => (event.kind === "user" ? [event.text] : []))).toEqual(["first", "next", "slow", "last"]);
+  // A failed turn's pause would lift, so it says that it can still be made to last.
+  a.backend.sendUserMessage(id, "held");
+  feedSdk(a.backend, id, { type: "result", subtype: "error_during_execution", is_error: true });
+  expect((await read(id)).queue).toMatchObject({ lifts: true, items: [{ text: "held" }] });
 });
 
 it("a paired user can pause and resume the queue while nothing can be sent yet", async () => {

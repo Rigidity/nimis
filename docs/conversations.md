@@ -113,7 +113,7 @@ Messages steered in meanwhile appear right away, but Claude only reads them once
 
 To read a reply before the next queued message goes, choose **Pause** on the queue while the agent works. The turn carries on and finishes as usual, and the queue then waits until you choose **Resume**. If a turn is running when you resume, the queue continues after it. With nothing queued yet, use **Stop options → Pause queue** beside the Stop button, or **Pause queue** in the command palette, and messages added later wait too.
 
-- **It lasts until you switch it off**, across turns, stops, failures, snoozes and restarts, and with nothing left in the queue. An agent can lift it only if you ask.
+- **It lasts until you switch it off**, across turns, stops, failures, snoozes and restarts, and with nothing left in the queue. An agent can lift it only if you ask. If a restart can’t confirm that the earlier session stopped, that warning takes its place, and **Resume** then lifts both.
 - **Messages you send yourself** to the idle thread still go straight away. So do steering, **Send** on a queued message and answers to the [dashboard](dashboard.md)’s questions, given there or in chat, when the thread is idle or can take them mid-turn.
 - **Everything else waits**: other agents' messages, scheduled prompts, and updates about watched threads and PRs. Automatic conflict resolution doesn’t start either, and Nimis [tells you about the conflict](github.md#automatic-base-conflict-resolution) instead. A schedule that an agent made for the thread skips its run, even its only one.
 - **If the turn ends just as you pause**, the next message may already have gone. Nimis then says so and holds the ones behind it.

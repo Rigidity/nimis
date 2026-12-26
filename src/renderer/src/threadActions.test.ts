@@ -29,6 +29,7 @@ it("pauses a queue that sends, or one whose pause would lift, and resumes any ot
     expect(await toggle(seen, queue(["a"], { paused: USER_PAUSE }))).toEqual({ paused: [["t"]], resumed: [] });
   }
   expect(await toggle(queue(["a"], { paused: USER_PAUSE }))).toEqual({ paused: [], resumed: [["t"]] });
+  await toggle(queue([]), queue(["new"], { paused: USER_PAUSE }));
   expect(toast.info).not.toHaveBeenCalled();
 });
 
