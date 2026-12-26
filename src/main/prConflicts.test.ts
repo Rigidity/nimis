@@ -1478,24 +1478,26 @@ describe("PR conflicts", () => {
       await t.backend.shutdown();
     });
 
-    it.each(["delivered", "undelivered", "undelivered with another message"])("goes on in Codex unless messages have to be checked first (instructions %s)", async how => {
+    it.each(["delivered", "undelivered", "undelivered with another message", "unknown"])("goes on in Codex unless messages have to be checked first (instructions %s)", async how => {
       const first = await attempting({ provider: "codex" });
       const { id } = first;
       await first.backend.shutdown();
       if (how.endsWith("message")) first.store.appendEvent(id, { kind: "user", text: "and this", uuid: "later" });
       const instructions = first.store.listEvents(id).findLast(({ event }) => event.kind === "user" && event.text.includes("Attempt 1/3"))!.event as { uuid: string };
-      const received = new Set([how === "delivered" ? instructions.uuid : "earlier"]);
+      const received = new Set(how === "unknown" ? [] : [how === "delivered" ? instructions.uuid : "earlier"]);
       const t = await makeBackend(first.dir, { github: first.github, backend: { readTranscript: async () => ({ received, compactedAt: null, codex: {} }) } });
       const sent = vi.spyOn(FakeRunner.prototype, "send");
       await t.backend.resumeInterrupted();
-      if (!how.endsWith("message")) {
+      if (how === "delivered" || how === "undelivered") {
         expect(sent.mock.calls.map(([input]) => input.text)).toEqual([expect.stringContaining(how === "delivered" ? "still the same attempt" : "Attempt 1/3")]);
         await waitFor(() => t.results(id).length === 2 && t.statusOf(id) === "idle", "the turn");
         expect(errors(t, id)).toEqual([]);
       } else {
         expect(t.runnersCreated()).toBe(0);
-        expect(errors(t, id).at(-1)).toMatch(/restored 2 messages.*unfinished rebase or merge/);
-        expect(t.backend.getQueue(id).paused).toBeTruthy();
+        expect(errors(t, id).at(-1)).toMatch(how === "unknown" ? /^Nimis quit during this turn\. The interrupted turn.*unfinished rebase or merge/ : /restored 1 message .*unfinished rebase or merge/);
+        // Nimis's own instructions aren't queued, where sending them would start an uncounted attempt.
+        expect(t.queued(id)).toEqual(how === "unknown" ? [] : ["and this"]);
+        expect(!!t.backend.getQueue(id).paused).toBe(how !== "unknown");
       }
       expect(state(t, id)).toMatchObject({ attempts: 1, blocked: true });
       await t.backend.shutdown();

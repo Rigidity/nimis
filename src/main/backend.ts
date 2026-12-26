@@ -2084,7 +2084,8 @@ export class Backend {
     const ownTurn = !!plan && inOwnTurn(events);
     if (codex && plan && unanswered && plan.resend.length) {
       // Display-only watch updates lack the live routing metadata needed to revalidate delivery.
-      const restored = this.restoreInputs(events, plan.resend);
+      // A conflict's instructions would start an attempt that isn't counted if they were sent from the queue.
+      const restored = this.restoreInputs(events, plan.resend.filter(m => !this.conflicts.isInstructions(threadId, m.text)));
       const inputs = restored.filter(m => !m.report);
       const skippedReports = inputs.length !== restored.length;
       const unknown = transcript.codex?.unidentifiedThrough;
@@ -2092,7 +2093,7 @@ export class Backend {
         m.text !== null && !held.has(m.uuid) && !transcript.received.has(m.uuid) && m.sentAt <= unknown));
       // A continuation could act before a missed correction, and Stop cannot pause a
       // second message inside Codex. Keep this batch in the visible queue for review.
-      const needsReview = !this.conflicts.onAttempt(threadId) && inputs.some(m => legacyPrReport(m.text, m.direct, m.attachments));
+      const needsReview = inputs.some(m => legacyPrReport(m.text, m.direct, m.attachments));
       if (needsReview || skippedReports || uncertain || plan.resend.length > 1 || plan.covers.length || lost || ownTurn) {
         const text = uncertain
           ? "Nimis couldn't verify delivery before restart. Remove any duplicates before resuming the queue."
@@ -2102,7 +2103,7 @@ export class Backend {
           this.queuePausedBy.delete(threadId);
           this.queuePaused.set(threadId, text);
           this.saveQueuePauses();
-        } else this.pauseQueue(threadId, "Check interrupted watch updates before continuing.");
+        } else if (skippedReports) this.pauseQueue(threadId, "Check interrupted watch updates before continuing.");
         let notice = count ? `Nimis restored ${count} message${count === 1 ? "" : "s"} to the front of the queue. ${text}` : "";
         if (skippedReports) notice = "Check the interrupted watch updates above. Nimis could not revalidate them for replay." + (notice ? " " + notice : "");
         if (this.stillRunning.has(threadId)) notice += " " + SESSION_OUTLIVED_QUIT;
@@ -2307,7 +2308,7 @@ export class Backend {
   }
 
   private holdResume(threadId: string, notice: string, closes: string[], restored: ReturnType<Backend["restoreInputs"]>): void {
-    const event = this.store.holdInterrupted(threadId, this.conflictCutOff(threadId, notice), closes, restored);
+    const event = this.store.holdInterrupted(threadId, this.conflictCutOff(threadId, notice || QUIT_MID_TURN), closes, restored);
     this.requeuedAnswers(threadId);
     this.dropResume(threadId);
     this.lastTurnStopped.add(threadId);

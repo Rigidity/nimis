@@ -1,7 +1,7 @@
 import { sep } from "node:path";
 import { prIdentity, type PrAssignment } from "@shared/workDecision";
 import { isBusy, permissionWithin, replyText, type Settings, type Thread, type ThreadEvent, type ThreadLink } from "@shared/types";
-import { NIMIS_NOTE } from "@shared/watchNote";
+import { isNimisNote, NIMIS_NOTE } from "@shared/watchNote";
 import type { Store } from "./db";
 import { checkoutRoot, git, headCommit, listRemotes, realPath, workAtRisk } from "./git";
 import { OPEN_STATES, parseGitHubRef, pickGitHubRepo } from "./links";
@@ -275,9 +275,9 @@ export class PrConflicts {
     return this.store.getThread(id)?.links.find(l => l.role === "implementing" && prIdentity(l.ref) === this.conflictTurns.get(id));
   }
 
-  /** Whether the thread is on an attempt at a conflict. */
-  onAttempt(id: string): boolean {
-    return this.conflictTurns.has(id);
+  /** Whether the message is what started the attempt the thread is on. */
+  isInstructions(id: string, text: string): boolean {
+    return this.conflictTurns.has(id) && isNimisNote(text) && text.includes(" now conflicts with its base branch. Attempt ");
   }
 
   /** Why the thread's cut-off attempt at a conflict mustn't go on by itself, if so. Whether the PR still conflicts is for the agent to check. */
