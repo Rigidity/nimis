@@ -551,6 +551,7 @@ it("shows a thread's cards under the call that asked, or at the end when that is
   expect(chat([card()])).toMatch(/Asked on the dashboard.*Fork from here/);
   expect(chat([])).toContain("Hide it?");
   expect(chat([card()]).match(/Hide it\?/g)).toHaveLength(1);
+  expect(chat([card({ revision: 2, body: { ...saved.body, question: "Keep it?" } })])).toContain("Hide it?");
 });
 
 function timeline(events: ThreadEvent[]): string {
@@ -568,6 +569,9 @@ it("shows choices once in local read-only chats", () => {
   expect(html.match(/data-quotable/g)).toHaveLength(1);
   expect(html).toMatch(/data-quotable="true".*Which\?.*Why\?/);
   expect(html).toContain("<li>Blue</li><li>Green</li>");
+  const rejected = timeline([{ kind: "reply", blocks: [{ type: "text", text: "This question stayed in chat.", dashboardQuestionId: null, optionalQuestions: [{ title: "Which?" }] }] }]);
+  expect(rejected.match(/data-quotable/g)).toHaveLength(1);
+  expect(rejected).toMatch(/data-quotable="true".*This question stayed in chat\..*Which\?/);
 });
 
 it("still marks a call that the sleep mode older versions had allowed, and says so", () => {

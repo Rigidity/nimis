@@ -15,7 +15,7 @@ import { ReplyMemoryButton, useLocalMemoryOwner } from "./ReplyMemory";
 import { RoleReview } from "./Templates";
 import { showError } from "./errors";
 import { LoadFailure } from "./LoadFailure";
-import { isPutOff, QUESTION_TOOL, questionsIn } from "@shared/questions";
+import { isPutOff, QUESTION_TOOL, questionList, questionsIn } from "@shared/questions";
 import { isAgentTool, PATCH_TOOL, patchText, toolLabel, toolSummary } from "@shared/tools";
 import type { MessageRef } from "@shared/messageRefs";
 import { toolThreadId } from "@shared/threadRefs";
@@ -616,9 +616,9 @@ export const Timeline = memo(function Timeline({
   const atEnd = useRef(new Set<string>());
   const cards = useMemo(() => {
     if (!asked) return undefined;
-    const shown = new Set<string>();
+    const shown = new Map<string, CardItem>();
     const card = (item: CardItem) => {
-      shown.add(item.id);
+      shown.set(item.id, item);
       return <div key={item.id} className="rounded-lg border bg-card text-card-foreground"><ItemCard item={item} actions={asked.actions} /></div>;
     };
     const { byCall, rest } = placeAsked(timeline, asked.items, from, (item) => unfinished(item) || atEnd.current.has(item.id));
@@ -962,7 +962,7 @@ const ItemList = memo(function ItemList({
   cards,
   shown,
 }: {
-  shown?: ReadonlySet<string>;
+  shown?: ReadonlyMap<string, CardItem>;
   /** What goes under the row with each of these calls. */
   cards?: ReadonlyMap<string, ReactNode[]>;
   /** Whether day separators divide it (a sub-agent's chat, all from one turn, goes without). */
@@ -1037,19 +1037,20 @@ const ItemList = memo(function ItemList({
         );
       }
       case "assistant-text": {
-        const onDashboard = item.dashboardQuestionId && shown?.has(item.dashboardQuestionId);
+        const card = item.dashboardQuestionId && shown?.get(item.dashboardQuestionId);
+        const onDashboard = card && (card.revision === 1 || item.text === questionList([{ title: card.body.question, options: card.body.options.map(o => o.label) }]));
         const forkSeq = ctx.forkAnchors.get(item.key);
         const reply = ctx.readAnchors.get(item.key);
         const seq = Number.parseInt(item.key, 10);
         return (
           <TimelineMessage key={item.key} from="assistant" className="group/reply max-w-full" data-seq={seq} quotable={quotable(seq)}>
             {(actions) => <>
-            {item.text && <MessageContent data-quotable className="w-full">
+            <div className="contents" data-quotable>
+            {item.text && <MessageContent className="w-full">
               {onDashboard ? <span className="text-sm text-muted-foreground">Asked on the dashboard</span>
                 : <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{item.text}</MessageResponse>}
             </MessageContent>}
-            {item.optionalQuestions && <div className="contents" data-quotable={!item.text || undefined}>
-            {item.optionalQuestions.map(({ title, options }, i) => (
+            {item.optionalQuestions?.map(({ title, options }, i) => (
               <div key={i} className="flex flex-col gap-2 rounded-md border p-3 text-sm wrap-anywhere">
                 <span className="text-muted-foreground">Optional · Codex can continue</span>
                 <span>{title}</span>
@@ -1065,7 +1066,7 @@ const ItemList = memo(function ItemList({
                 {ctx.onDraftReply && <span className="text-xs text-muted-foreground">Adds to your draft. Review and send in the composer.</span>}
               </div>
             ))}
-            </div>}
+            </div>
             <ReplyActions at={item.at} seq={forkSeq} backTo={ctx.rollbackAnchors.get(item.key)} reply={reply} ctx={ctx}>{actions}</ReplyActions>
             </>}
           </TimelineMessage>
