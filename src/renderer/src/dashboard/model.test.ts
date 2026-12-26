@@ -596,4 +596,5 @@ it("keeps a mark on its own worker when another thread links the PR", () => {
   expect(ready({ snoozedUntil: 100 })).toEqual([]);
   expect(ready({ settledAt: 1 })).toEqual([]);
   expect(ready({ links: [] })).toEqual([]);
+  expect(show({ threads: [other], notes: new Map([[ref, { ...note(), threadId: null }]]) }).ready).toEqual([]);
 });

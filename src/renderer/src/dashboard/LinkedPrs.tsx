@@ -53,7 +53,7 @@ export function LinkedPrs({ rows, onThread }: { rows: LinkedPr[]; onThread?: (tr
         {note ? <NoteLines body={note} /> : <p className="text-sm">Read the agent’s note on {desktopName(peer)}.</p>}
         <div className="flex flex-wrap items-center gap-2">
           {onThread && <Button variant="outline" size="sm" onClick={() => onThread(peer.trustId!, row.threadId)}>Open thread</Button>}
-          {!dismiss ? <span className="text-sm">View only</span> : confirm !== dismiss
+          {!dismiss ? <span className="text-sm">{row.missingBase ? "The owning computer can’t verify the stack to dismiss this PR." : "View only"}</span> : confirm !== dismiss
             ? <Button variant="ghost" size="sm" onClick={() => setConfirm(dismiss)}>Take off this list</Button>
             : <>
               <p className="w-full text-sm">Dismiss {row.ref} on {desktopName(peer)}? It will disappear from linked dashboards too.</p>

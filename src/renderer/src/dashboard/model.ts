@@ -155,7 +155,7 @@ function openPrs({ threads, tasks, live, notes, elsewhere }: Pick<DashboardInput
     const shown = workers.filter(({ thread }) => isListed(thread));
     const mark = notes?.get(key);
     const owner = linked.find(l => l.thread.id === mark?.threadId);
-    const note = mark?.threadId && !owner ? undefined : mark;
+    const note = mark?.threadId !== undefined && !owner ? undefined : mark;
     const { thread } = owner ?? (shown.length ? shown : workers).reduce((a, b) => (recentActivity(b.thread) > recentActivity(a.thread) ? b : a));
     // Each thread keeps its own copy: the newest is what GitHub said last.
     const { link } = linked.reduce((a, b) => (b.link.updatedAt > a.link.updatedAt ? b : a));
@@ -174,7 +174,7 @@ function openPrs({ threads, tasks, live, notes, elsewhere }: Pick<DashboardInput
     if (pr.blocker) return pr.blocker;
     if (pr.link.pr?.below === undefined) return "checking GitHub";
     if (!pr.below) return null;
-    if (elsewhere?.get(pr.below)) return null;
+    if (elsewhere?.has(pr.below)) return elsewhere.get(pr.below) ? null : `waiting for #${pr.link.pr.below} below it to be ready`;
     const below = all.get(pr.below);
     // Once one merges, GitHub has yet to say what those on top of it merge into.
     if (!below && done.has(pr.below)) return "checking GitHub";

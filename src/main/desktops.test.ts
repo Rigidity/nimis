@@ -3929,7 +3929,7 @@ it("forgets an offline Mac's thread titles when it comes back no longer sharing 
   expect(JSON.stringify(a.store.getValue<{ knownThreads?: unknown }>("pairedDesktops.v1")?.knownThreads ?? {})).not.toContain(worker.id);
 });
 
-it.each(["pr-ci", "followPr", "dismissed", "held", "disconnect", "queued"])("routes paired reminders through %s and only acknowledges actual delivery", async mode => {
+it.each(["pr-ci", "followPr", "other decision", "dismissed", "held", "disconnect", "queued"])("routes paired reminders through %s and only acknowledges actual delivery", async mode => {
   const { a, b, x, y, sessions } = await setup();
   const { call, lead } = await pairedLead(a, sessions);
   const runner = a.backend["runners"].get(lead.id)!;
@@ -3942,12 +3942,13 @@ it.each(["pr-ci", "followPr", "dismissed", "held", "disconnect", "queued"])("rou
   await b.backend.addLink(id, ref, "implementing");
   await b.backend.refreshLinks(id);
   await x.poll();
-  const options = mode !== "followPr" ? { events: ["pr-ci"] }
+  const follow = mode === "followPr" || mode === "other decision";
+  const options = !follow ? { events: ["pr-ci"] }
     : { events: ["finished", "failed", "stopped", "needs-input", "pr"], followPr: ref, userRequested: true };
   const result = await call("watch_thread", { threadId: id, ...options });
   expect(result.error, result.text).toBe(false);
   const finish = () => feedSdk(a.backend, lead.id, { type: "result", subtype: "success", is_error: false });
-  if (mode === "pr-ci" || mode === "followPr") {
+  if (mode === "pr-ci" || follow) {
     finish();
     await waitFor(() => a.statusOf(lead.id) === "idle", "lead");
   }
@@ -3955,7 +3956,20 @@ it.each(["pr-ci", "followPr", "dismissed", "held", "disconnect", "queued"])("rou
   await b.backend.refreshLinks(id);
   await x.poll();
   const receipt = () => b.store.getValue("readyReminder:" + ref + ":a");
-  if (mode !== "pr-ci" && mode !== "followPr") {
+  if (mode === "other decision") {
+    // Only the coordinator can see another computer's decision.
+    const decision = vi.spyOn(x, "hasReadyDecision").mockReturnValue(true);
+    for (const since of b.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
+    for (let n = 0; n < 3; n++) {
+      await b.backend.refreshLinks(id);
+      await x.poll();
+    }
+    expect(decision).toHaveBeenCalledWith(ref);
+    expect(send).not.toHaveBeenCalled();
+    decision.mockRestore();
+    return;
+  }
+  if (mode !== "pr-ci" && !follow) {
     expect(a.queued(lead.id)).toHaveLength(1);
     await x.poll();
     expect(receipt()).toBeFalsy();

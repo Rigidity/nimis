@@ -57,15 +57,15 @@ export class DashboardNotes {
   async markReady(self: string, args: ReadyArgs): Promise<DashboardItem> {
     const links = await this.linkContext(this.backend.activeCaller(self, true).projectId);
     const caller = this.backend.activeCaller(self, true);
-    const { thread, link } = this.implementer(caller, mustLinkTarget(args.pr, links));
+    const target = mustLinkTarget(args.pr, links);
+    const { dashboard } = this.store;
+    const before = named(dashboard.open(), "ready").findLast(i => i.pr && prIdentity(i.pr) === prIdentity(target.ref));
+    const { thread, link } = this.implementer(caller, target, before?.threadId);
     const missing = (["changed", "tested"] as const).filter((field) => args[field] === undefined);
     if (args.notReady === undefined && missing.length) throw new Error(`Give ${missing.join(" and ")} for a PR that's ready, or notReady for one that isn't.`);
     const body: ReadyBody = {
       kind: "ready", changed: args.changed ?? null, tested: args.tested ?? null, lookClosely: args.lookClosely ?? null, notReady: args.notReady ? oneLine(args.notReady) : null,
     };
-    const { dashboard } = this.store;
-    // Old versions could bring back a second note. The page shows the newest.
-    const before = named(dashboard.open(), "ready").findLast((i) => i.pr && prIdentity(i.pr) === prIdentity(link.ref));
     if (before && before.threadId !== thread.id && this.activeOwner(before)) {
       throw new Error("Another worker owns the readiness note for this PR. Ask that worker to update it.");
     }
@@ -81,7 +81,7 @@ export class DashboardNotes {
   }
 
   /** The open thread here that's doing the PR's work, and its link to it. */
-  private implementer(caller: Thread, { kind, ref }: FoundLink): { thread: Thread; link: ThreadLink } {
+  private implementer(caller: Thread, { kind, ref }: FoundLink, owner?: string | null): { thread: Thread; link: ThreadLink } {
     if (kind === "jira") throw new Error("That isn't a GitHub pull request. Give its URL or owner/repo#12.");
     const watched = new Set(this.store.watching(caller.id).map((w) => w.threadId));
     const near = [caller, ...this.backend.listThreads().filter((t) => t.id !== caller.id && t.settledAt === null && (t.parentId === caller.id || watched.has(t.id)))];
@@ -89,7 +89,7 @@ export class DashboardNotes {
       .filter((l) => l.kind === "github-pr" && l.role === "implementing" && prIdentity(l.ref) === prIdentity(ref))
       .map((link) => ({ thread, link })));
     // A worker's PR is linked to its lead too, but the worker is who did it.
-    const own = found.find(({ thread }) => thread.id !== caller.id) ?? found[0];
+    const own = found.find(({ thread }) => thread.id === owner) ?? found.find(({ thread }) => thread.id !== caller.id) ?? found[0];
     if (!own) throw new Error(`No thread of yours on this computer has ${ref} linked as a PR it's implementing. Use link first if it's your work.`);
     if (own.link.state === "merged" || own.link.state === "closed") throw new Error(`That PR is already ${own.link.state}.`);
     return own;

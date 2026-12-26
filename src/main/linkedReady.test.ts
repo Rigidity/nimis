@@ -305,7 +305,7 @@ it("reports success after the owner dismisses even if the immediate refresh fail
   const { device, trustId, readyPrs } = x.state();
   const transport = x.transport;
   x.transport = async (url, channel, auth, body) => {
-    if ((body as { op?: string }).op === "directory") throw new Error("offline");
+    if (b.store.dashboard.get(t.item.id)?.state === "closed") throw new Error("offline");
     return transport(url, channel, auth, body);
   };
   await x.ui({ op: "dismissReady", trustId: trustId!, device: device!, dismiss: readyPrs![0].dismiss! });
@@ -314,4 +314,33 @@ it("reports success after the owner dismisses even if the immediate refresh fail
   x.transport = transport;
   await x.poll();
   expect(x.state().readyPrs).toEqual([]);
+});
+
+it("shows a split stack with one-way sharing without offering an unverifiable dismissal", async () => {
+  const { a, b, hold } = await unpaired(false);
+  hold.a = false;
+  const { x, y } = await legacyPair(a, b);
+  await y.ui({ op: "sharing", access: "control", trustId: y.state().trustId! });
+  await worker(a);
+  await worker(b, 13, 12);
+  await x.poll();
+  expect(x.state().readyPrs).toMatchObject([{ ref: "acme/app#13", missingBase: true }]);
+  expect(x.state().readyPrs![0].dismiss).toBeUndefined();
+});
+
+it("respects a decision on a view-only peer without exposing it through the agent list", async () => {
+  const { a, b, hold } = await unpaired(false);
+  hold.a = false;
+  const { x, y } = await legacyPair(a, b);
+  await y.ui({ op: "sharing", access: "view", trustId: y.state().trustId! });
+  const local = await worker(a);
+  a.store.dashboard.close(local.item.id, "withdrawn", Date.now());
+  const remote = await worker(b);
+  b.backend.dashboard.dismiss(remote.item.id);
+  await x.poll();
+  expect(x.pairedReady()).toEqual([]);
+  expect(x.hasReadyDecision(ref)).toBe(true);
+  for (const since of a.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
+  await a.backend.refreshLinks();
+  expect(a.store.getValue("readyReminder:" + ref + ":first")).toBeFalsy();
 });

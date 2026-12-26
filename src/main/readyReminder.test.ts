@@ -243,3 +243,14 @@ it("a settled worker no longer blocks a coordinator that took on the PR", async 
   await t.refresh();
   expect(t.reminders()).toHaveLength(1);
 });
+
+it("an unconfirmed link on a watched thread does not block the owning worker", async () => {
+  const t = await fixture();
+  const other = await t.start("earlier work", "local");
+  await t.backend.addLink(other, t.ref, "implementing", "agent", t.worker);
+  t.backend.watchThread(t.worker, other, ["pr"]);
+  t.pass();
+  await t.refresh();
+  await t.refresh();
+  expect(t.reminders()).toHaveLength(1);
+});

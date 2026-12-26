@@ -9372,7 +9372,7 @@ export class Backend {
     // A coordinator can also have the same PR linked. Don't let it bypass
     // a paused worker or spend a turn before the worker's own CI watch.
     if (this.store.watching(threadId, true).some(w => this.getThread(w.threadId)?.links.some(l =>
-        l.kind === "github-pr" && l.state === "open" && l.role === "implementing" && prIdentity(l.ref) === key))) return;
+        l.kind === "github-pr" && l.state === "open" && l.role === "implementing" && prIdentity(l.ref) === key && this.confirmedOwner(l)))) return;
     const leads = watchers.filter(w => (!w.verbosePr || w.verbosePr === ref) && (w.events.includes("finished") || w.events.includes("pr-ci")))
       .flatMap(w => this.getThread(w.threadId) ?? [])
       .filter(t => t.permissionMode !== "plan" && this.activeWatcher(t) && !this.conflicts.mustWait(t.id) && !this.memoryHolds(ref, [t.id]));

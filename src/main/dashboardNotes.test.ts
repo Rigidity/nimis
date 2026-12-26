@@ -324,3 +324,14 @@ it("a second implementing link cannot take over an active worker’s note or gai
   await expect(t.call(other, "close_item", { itemId, as: "withdrawn", note: "done" })).rejects.toThrow(/coordinating/);
   expect(t.items()[0].threadId).toBe(t.worker);
 });
+
+it("a worker still owns its note after watching another implementer", async () => {
+  const t = await setUp();
+  const other = await t.start();
+  t.link(t.worker, "acme/app#12");
+  const { itemId } = await t.call(t.worker, "mark_ready", { ...note, pr: "#12" });
+  t.link(other, "acme/app#12");
+  t.backend.watchThread(t.worker, other, ["finished"]);
+  await t.call(t.worker, "mark_ready", { pr: "#12", notReady: "Checking" });
+  expect(t.items()).toMatchObject([{ id: itemId, threadId: t.worker, body: { notReady: "Checking" } }]);
+});

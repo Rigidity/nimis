@@ -2,6 +2,7 @@ import { attentionStamp } from "./attentionDelivery";
 import { isOrdinary } from "@shared/privacy";
 import { prIdentity, STALE_DECISION } from "@shared/workDecision";
 import { createHash, randomBytes, randomUUID, createHmac, timingSafeEqual } from "node:crypto";
+import { parseWatchLine } from "@shared/watchUpdate";
 import { linkedReady, readyStack } from "./linkedReady";
 import { desktopName, PAIRED_TEXT_MAX, PAIRED_TURN_NEWS, type DesktopDirectory, type ThreadAccess } from "@shared/desktop";
 import { PairedThreads } from "./pairedThreads";
@@ -1282,8 +1283,13 @@ export class Desktops {
             // Never export a local duplicate through a third computer when
             // the elected home disconnects. The directory can be the first
             // reader after a fresh poll, before any window asks for state.
-            const remote = ready?.items.length ? this.readyHomes([...this.peers.values()].filter(peer => peer.online)).homes : undefined;
-            const readyPrs = ready?.items.map(i => i.row).filter(row => !remote?.get(prIdentity(row.ref)!));
+            const resolved = ready?.items.length ? this.readyHomes([...this.peers.values()].filter(peer => peer.online)) : undefined;
+            const readyPrs = ready?.items.flatMap(({ row }) => {
+              const key = prIdentity(row.ref)!;
+              if (resolved?.homes.get(key)) return [];
+              if (row.dismiss && !resolved?.stack.has(key)) return [{ ...row, dismiss: undefined, missingBase: true }];
+              return [row];
+            });
             const owners = ready?.owners;
             const confirmed = ready && host.control ? directory.threads.flatMap(t => t.links.filter(l => this.backend.confirmedOwner(l)).map(l => l.id)) : undefined;
             const prompted = confirmed && directory.threads.flatMap(t => t.links.flatMap(l =>
@@ -1951,7 +1957,9 @@ export class Desktops {
   }
 
   hasReadyDecision(key: string) {
-    return [...this.peers.values()].some(p => this.agentReady(p) && p.readyOwners?.some(([ref]) => ref === key));
+    // A view-only mark can silently prevent spending a turn. Only pairedReady
+    // discloses a remote reference to agents, under their control grant.
+    return this.enabled() && [...this.peers.values()].some(p => p.online && p.readyOwners?.some(([ref]) => ref === key));
   }
 
   /** Apply the same preference to two visible workers before either has a
@@ -2735,9 +2743,16 @@ export class Desktops {
       const w = this.pairedWatch(item.watcher, item.thread);
       // News a watch no longer wants is dropped. News a snoozed watcher can't take yet comes again.
       if (w?.device === p.device && w.prKey === item.key && w.events.includes(item.event)) {
-        if (item.decisionOnly && (!w.follow || !this.backend.canTakeReadyNow(item.watcher, w.follow.ref))) continue;
         if (item.askReady) this.offer = { watcher: item.watcher, thread: item.thread, confirm: () => delivered.push(item.seq) };
         try {
+          // Ordinary CI news is wanted anyway. A decision-only report
+          // can spend a turn solely if this exact offer can be delivered.
+          if (item.decisionOnly) {
+            const row = parseWatchLine("- " + item.line);
+            if (!w.follow || !row || !("rollup" in row) || row.rollup?.kind !== "ci" || row.rollup.ref !== w.follow.ref ||
+                !this.backend.canTakeReadyNow(item.watcher, row.rollup.ref) ||
+                !this.readyConfirmation(item.watcher, row.id, row.rollup.ref, row.rollup.head)) continue;
+          }
           if (!this.backend.pairedWatchNote(item.watcher, item.line)) continue;
         } finally { this.offer = undefined; }
       }

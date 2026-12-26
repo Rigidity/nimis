@@ -20,6 +20,7 @@ export interface DesktopJob {
   error?: string;
 }
 export interface LinkedReady {
+  missingBase?: boolean;
   snoozed?: boolean;
   ref: string;
   title: string;
