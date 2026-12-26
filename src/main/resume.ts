@@ -126,7 +126,9 @@ export function onlyGithubUpdates(events: StoredEvent[], midTurn: boolean, tasks
   let turn = false;
   let open = false;
   let report = false;
+  // The tool calls made on one, and the call behind each task.
   const calls = new Set<string>();
+  const callOf = new Map<string, string | undefined>();
   for (const { event } of events) {
     if (event.kind === "user") {
       // Not marked by the versions before Dec 23, nor when one was steered into a turn on something else.
@@ -134,7 +136,13 @@ export function onlyGithubUpdates(events: StoredEvent[], midTurn: boolean, tasks
       if (!unmarked || !open || "fromUpdates" in event) turn = unmarked || "fromUpdates" in event;
       open = true;
       report = false;
-    } else if (event.kind === "user-answer") turn = false;
+    } else if (event.kind === "resumed" && event.turnEnded) {
+      // Resumed only for the background work a restart ended.
+      turn = !!event.lostTasks?.length && event.lostTasks.every((t) => calls.has(callOf.get(t.id) ?? ""));
+      open = true;
+      report = false;
+    } else if (event.kind === "task" && event.change === "started") callOf.set(event.taskId, event.toolId);
+    else if (event.kind === "user-answer") turn = false;
     else if (event.kind === "turn-end" && !event.agent) turn = open = report = false;
     // Other errors are only notices.
     else if (event.kind === "interrupted" || event.kind === "error" && (event.cutOff || event.closes)) open = report = false;

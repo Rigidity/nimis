@@ -200,6 +200,8 @@ describe("updates from GitHub", () => {
     ["background work an earlier one started", false, "earlier", false],
     ["one an older version didn't mark", true, "unmarked", false],
     ["background work the user's own report started after one", false, "from report", true],
+    ["background work one started, started again after a restart", false, "again", false],
+    ["the user's background work, started again after a restart", false, "mine again", true],
     ["a report of both the user's background work and one's", true, "both", true],
   ] as const)("resumes only the user's work: %s", async (_, busy, how, resumed) => {
     const t = await upgraded(UPDATES, (db, store) => {
@@ -211,7 +213,7 @@ describe("updates from GitHub", () => {
       say("build it");
       if (how !== "steered") store.appendEvent("t", { kind: "turn-end" } as never);
       const ended = (toolId: string) => store.appendEvent("t", { kind: "task", change: "ended", taskId: toolId, toolId } as never);
-      if (["before", "report", "from report", "both"].includes(how)) work("mine");
+      if (["before", "report", "from report", "both", "mine again"].includes(how)) work("mine");
       if (how === "earlier") {
         update("earlier news");
         work();
@@ -221,6 +223,14 @@ describe("updates from GitHub", () => {
       if (how === "report" || how === "own report") {
         store.appendEvent("t", { kind: "turn-end" } as never);
         ended(how === "report" ? "mine" : "tool-1");
+      }
+      if (how === "again" || how === "mine again") {
+        if (how === "again") work("first");
+        store.appendEvent("t", { kind: "turn-end" } as never);
+        store.appendEvent("t", { kind: "task", change: "started", taskId: "lost", toolId: how === "again" ? "first" : "mine" } as never);
+        store.appendEvent("t", { kind: "resumed", uuid: "r", covers: [], turnEnded: true, lostTasks: [{ id: "lost", type: "command", description: "Build" }] });
+        work();
+        store.appendEvent("t", { kind: "turn-end" } as never);
       }
       if (how === "both") {
         work();

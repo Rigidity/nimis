@@ -784,6 +784,17 @@ describe("PR conflicts", () => {
       await t.backend.shutdown();
     });
 
+    it("still starts after the assistant was cut off on an update from GitHub, which isn't resumed", async () => {
+      const t = await setUp(true, { assistant: true, watch: false });
+      t.store.appendEvent(t.parent!, { kind: "user", text: "New issue", uuid: "gone", fromUpdates: true } as never);
+      t.store.appendEvent(t.parent!, { kind: "error", text: "Nimis quit during this turn.", cutOff: true, gone: true });
+      t.conflict(t.ref);
+      await t.refresh();
+      expect(t.attempts(t.ref)).toBe(1);
+      expect(t.alerts()).toBe(0);
+      await t.backend.shutdown();
+    });
+
     it("tells the coordinator and the user about one on a PR the worker isn't on", async () => {
       const t = await setUp(true);
       t.github.put("acme/app", { kind: "github-pr", number: 77, title: "Lower", state: "open", status: { head: "other", checks: "passing", running: 0, failed: [], unresolved: 0, review: null, conflicts: false } });
