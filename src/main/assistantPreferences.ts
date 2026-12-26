@@ -55,7 +55,7 @@ export function readPreferences(store: Store, assistantId?: string): AssistantPr
 // or delete a different entry after the list shifts.
 export function changePreference(store: Store, revision: number, input: PreferenceChange, assistantId?: string): AssistantPreferences {
   const current = readPreferences(store, assistantId);
-  if (revision !== current.revision) throw new Error("Preferences changed. Reopen Assistant settings to review them.");
+  if (revision !== current.revision) throw new Error("Preferences changed. Reopen Memory to review them.");
   const parsed = changeSchema.safeParse(input);
   if (!parsed.success) throw new Error("Invalid preference change.");
   const change = parsed.data;
@@ -80,7 +80,7 @@ export function preferenceContext(store: Store, assistantId?: string): string | 
     if (!current.revision) return undefined;
     items = current.items;
   } catch {
-    // As with deletion, supersede earlier snapshots. Settings reports the read error.
+    // As with deletion, supersede earlier snapshots. Memory reports the read error.
     items = [];
   }
   return `${NIMIS_NOTE} Settings replace prior preferences. Advisory only. Current instructions win.

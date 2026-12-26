@@ -45,7 +45,6 @@ import { githubState, reReviewRules } from "./linkView";
 import { defaultAssistantHome } from "./assistantHome";
 import { AssistantCard, GlassesCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
 import { AssistantMemory } from "./AssistantMemory";
-import { AssistantPreferencesCard } from "./AssistantPreferences";
 import { CUSTOM_APP, openAppOptions } from "@shared/openIn";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Autosave, useEdits } from "./settingsDraft";
@@ -104,7 +103,7 @@ const SETTINGS_SECTIONS = [
   { id: "general", label: "General", icon: SlidersHorizontal, description: "Providers, new threads, questions, apps, startup, names and folders." },
   { id: "appearance", label: "Appearance", icon: Palette, description: "Themes, tool calls, progress messages and web images." },
   { id: "notifications", label: "Notifications", icon: Bell, description: "Desktop alerts, phone notifications, quiet hours and alarms." },
-  { id: "assistant", label: "Assistant", icon: Sparkles, description: "Preferences, memory, updates and handoffs." },
+  { id: "assistant", label: "Assistant", icon: Sparkles, description: "Instructions, memory, updates and handoffs." },
   { id: "github", label: "GitHub and Jira", icon: GitPullRequest, description: "Links, settling, PR follow-up, re-reviews and PR writing." },
   { id: "usage", label: "Usage and limits", icon: Gauge, description: "Weekly limits, workers' models, bypass checks and relaunches." },
   { id: "templates", label: "Templates", icon: FileText, description: "Templates, snippets and worker roles." },
@@ -757,7 +756,6 @@ export function SettingsView({
             </Card>}
             {(selected === "new" || home) && <AssistantCard key={assistant?.id ?? selected} settings={settings} assistant={assistant} home={home?.path}
               homeId={home?.id} homeName={home?.name} additional={!home && !!homes.length} onOpenThread={onOpenThread} />}
-            {(assistant || !homes.length || selected === primary) && <AssistantPreferencesCard key={`preferences-${assistant?.id}`} assistantId={assistant?.assistantId} threadId={assistant?.id} />}
             {assistant?.assistantId && <Card className="gap-0 py-0">
               <SettingRow id="routine-updates" title="Routine updates" description="When this assistant finishes. Requests for input and urgent messages always alert."
                 details="Alert uses your enabled alerts and lets replies auto-read. Highlight only marks unread results in the sidebar. Silent keeps them in the thread.">
@@ -765,7 +763,11 @@ export function SettingsView({
                   onChange={value => set("routineUpdates", { ...draft.routineUpdates, [assistant.assistantId!]: value })} />
               </SettingRow>
             </Card>}
-            {assistant && <Card className="p-4 text-sm"><AssistantMemory key={assistant.id} assistantId={assistant.projectId} threadId={assistant.id} openThread={onOpenThread} /></Card>}
+            {assistant && <Card className="gap-0 py-0">
+              <SettingRow title="Memory" description="Your preferences for how this assistant works, and its notes and files." compact>
+                <AssistantMemory key={assistant.id} inSettings assistantId={assistant.projectId} threadId={assistant.id} openThread={onOpenThread} />
+              </SettingRow>
+            </Card>}
             <Heading>All assistants</Heading>
             <Card className="gap-0 py-0">
               <SettingRow
