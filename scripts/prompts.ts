@@ -125,11 +125,11 @@ export function renderPrompts(): string {
     return [`### ${title}`, link("src/" + source + ".ts"), ...texts.map(quote)].join("\n\n");
   }
 
-  // Registration only. Include optional tools and retain any differences between roles or modes.
+  // Registration only, with optional tools.
   const descriptions = new Set<string>();
   const instructions = new Set<string>();
-  for (const assistant of [false, true]) for (const buildSlots of [null, 2]) {
-    const backend = { getThread: () => ({ assistant }), getSettings: () => ({ buildSlots }) };
+  for (const buildSlots of [null, 2]) {
+    const backend = { getSettings: () => ({ buildSlots }) };
     const server = nimisMcp(backend as unknown as Backend, "thread").server();
     instructions.add(server.instructions);
     for (const tool of server.tools) descriptions.add(toolEntry(tool));

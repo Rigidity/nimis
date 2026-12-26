@@ -1576,7 +1576,8 @@ for (const path of ["server", "direct"] as const) {
     expect(JSON.parse(await invoke("edit_checklist", { update: [{ id: added[0].id, text: "Start docs now" }] })))
       .toEqual({ added: [], updated: [{ ...added[0], text: "Start docs now" }], removed: [], total: 1 });
     expect(listed(await invoke("list_checklist"))).toEqual(["Start docs now"]);
-    for (const name of ["grant_work_mode", "end_work_mode", "track_work", "list_work", "close_work"]) {
+    for (const name of ["grant_work_mode", "end_work_mode", "track_work", "list_work", "close_work",
+      "list_beads", "show_bead", "link_bead", "change_bead"]) {
       expect(t.session(self).server().tools.map(tool => tool.name)).not.toContain(name);
       const result = await t.session(self).call(name as NimisToolName, { id: "w1", words: "ship docs", mode: "ship" });
       expect(result.isError).toBe(true);

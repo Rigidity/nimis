@@ -81,11 +81,11 @@ it("saves a form left and opened again only once, and keeps what was typed meanw
 
 it("drops a removed project's new thread and a deleted schedule's edits, and no others", () => {
   const s = new DraftStore(() => undefined);
-  const threads = [newThreadDraftKey("p1"), openDraftKey(newThreadDraftKey("p1")), newThreadDraftKey("p2")];
+  const threads = [newThreadDraftKey("p1"), newThreadDraftKey("p2")];
   const others = [scheduleDraftKey("new"), scheduleDraftKey("new:Morning briefing"), scheduleDraftKey("s1"), scheduleDraftKey("s2"), templateDraftKey("role"), openDraftKey("schedules")];
   for (const key of [...threads, ...others]) s.set(key, "x");
   s.prune(new Set(), new Set(["p2"]));
-  expect(threads.map((k) => s.get(k))).toEqual(["", "", "x"]);
+  expect(threads.map((k) => s.get(k))).toEqual(["", "x"]);
   expect(others.map((k) => s.get(k))).toEqual(["x", "x", "x", "x", "x", "x"]);
   s.pruneSchedules(["s2"]);
   expect(others.map((k) => s.get(k))).toEqual(["x", "x", "", "x", "x", "x"]);

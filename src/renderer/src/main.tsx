@@ -6,7 +6,6 @@ import { App } from "./App";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { syncAnimationPhases } from "./animationSync";
 import { startAppearance } from "./appearance";
-import { drafts } from "./drafts";
 import { installHttpBridge } from "./httpBridge";
 import { installPerfMonitor, onProfilerRender } from "./perfMonitor";
 import { Toaster } from "@/components/ui/sonner";
@@ -28,9 +27,6 @@ for (const type of ["dragover", "drop"] as const) {
     e.dataTransfer.dropEffect = "none";
   });
 }
-
-// Before anything shows a draft.
-drafts.moveBeadDrafts();
 
 // Spinners, pulses and shimmers step together, so the window changes about 10 times a second
 // however many of them run (see animationSync.ts).
