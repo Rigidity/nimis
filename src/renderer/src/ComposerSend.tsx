@@ -1,10 +1,11 @@
-import { ArrowUp, ChevronDown, Pause, Square } from "lucide-react";
+import { ArrowUp, ChevronDown, ListOrdered, Pause, Play, Square } from "lucide-react";
 import { PromptInputSubmit } from "@/components/ai-elements/prompt-input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useHasAttachments } from "./ComposerAttachments";
-import { interruptThread } from "./threadActions";
+import type { ThreadQueue } from "@shared/types";
+import { interruptThread, toggleQueue } from "./threadActions";
 
 function StopButton({ onClick, label }: { onClick: () => void; label: string }) {
   return (
@@ -18,7 +19,7 @@ function StopButton({ onClick, label }: { onClick: () => void; label: string }) 
 }
 
 /** Keep Stop beside Send if the current sandbox is still in effect. */
-export function ComposerSend({ turnBoundary, keepStop, threadId, busy, sending, canSend, hasText }: { turnBoundary?: number; keepStop: boolean; threadId: string; busy: boolean; sending: boolean; canSend: boolean; hasText: boolean }) {
+export function ComposerSend({ turnBoundary, queue, keepStop, threadId, busy, sending, canSend, hasText }: { turnBoundary?: number; queue: ThreadQueue | null; keepStop: boolean; threadId: string; busy: boolean; sending: boolean; canSend: boolean; hasText: boolean }) {
   const hasAttachments = useHasAttachments();
   const hasDraft = hasText || hasAttachments;
   const showSend = !busy || (hasDraft && !sending);
@@ -48,6 +49,16 @@ export function ComposerSend({ turnBoundary, keepStop, threadId, busy, sending, 
                 <div>
                   <div className="font-medium">Stop and pause</div>
                   <div className="text-xs text-muted-foreground">End this turn and hold waiting messages until Resume.</div>
+                </div>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem className="items-start" onSelect={() => void toggleQueue(threadId, queue)}>
+                {queue?.paused ? <Play className="mt-0.5" /> : <ListOrdered className="mt-0.5" />}
+                <div>
+                  <div className="font-medium">{queue?.paused ? "Resume queue" : "Pause queue"}</div>
+                  <div className="text-xs text-muted-foreground">
+                    {queue?.paused ? "Send waiting messages once this turn ends." : "Let this turn finish, then hold waiting messages until Resume."}
+                  </div>
                 </div>
               </DropdownMenuItem>
             </DropdownMenuContent>

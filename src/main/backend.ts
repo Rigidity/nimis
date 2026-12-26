@@ -72,6 +72,7 @@ import {
   type ThreadLink,
   type ThreadQueue,
   hasQueueActions,
+  USER_PAUSE,
   SESSION_CHECK_PAUSE,
   autoSettles,
   hiddenFromComputers,
@@ -400,6 +401,8 @@ const START_OVER = " Delete the thread and start a new one.";
 /** Why a thread's queue stopped sending by itself (see ThreadQueue.paused). */
 const QUEUE_PAUSED = {
   uncleared: SESSION_CHECK_PAUSE,
+  /** Outlasts everything but a Resume, even an empty queue. Only the uncleared hold takes its place, which needs a Resume too. */
+  user: USER_PAUSE,
   disabled: "Resuming interrupted threads is off.",
   repeated: "The resumed turn was interrupted again.",
   stopped: "The turn was stopped.",
@@ -798,7 +801,8 @@ export class Backend {
     const reason = !retry && !this.inTurn(id) ? "no active turn"
       : this.pendingStops.has(id) ? "stop in progress"
       : this.hasPendingApproval(id) ? "waiting for approval or input"
-      : this.queuePaused.has(id) ? "queue paused"
+      // The user's own pause lets the turn carry on, and holds what's sent to the thread (see deliverMessage).
+      : this.queuePaused.has(id) && !this.pausedByUser(id) ? "queue paused"
       : t.snoozedUntil != null ? "snoozed"
       : this.store.stoppedSinceMessage(id) || this.lastTurnStopped.has(id) ? "last turn stopped"
       : !this.activeWatcher(t) ? "session inactive" : null;
@@ -1075,8 +1079,8 @@ export class Backend {
   /** The relaunch a thread asked for that this start is, waiting for that thread to be resumed; `fellBack`: the new code didn't start. */
   private relaunched: { record: RelaunchRecord; fellBack: boolean } | null;
   /**
-   * Why each thread's queue stopped sending by itself. An uncleared session needs Resume even
-   * when the queue empties. A successful turn releases ordinary failures (see lifts).
+   * Why each thread's queue stopped sending by itself. An uncleared session and the user's own pause
+   * need Resume even when the queue empties. A successful turn releases ordinary failures (see lifts).
    */
   private queuePaused = new Map<string, string>();
   /** A manual stop prevents an overlapping agent interrupt from claiming the pause. */
@@ -1397,8 +1401,9 @@ export class Backend {
     this.startupQueues = new Set(store.threadsWithQueue());
     this.quitBefore = store.getValue<boolean>(QUITTING_KEY) === true;
     store.setSetting(QUITTING_KEY, false);
-    const safetyHolds = startupThreads.filter(t => pauses?.reasons[t.id] === QUEUE_PAUSED.uncleared).map(t => t.id);
-    for (const id of new Set([...this.startupQueues, ...this.watchDelivery.held.map(r => r.watcher), ...safetyHolds])) {
+    // These hold even a queue with nothing in it.
+    const emptyHolds = startupThreads.filter(t => [QUEUE_PAUSED.uncleared, QUEUE_PAUSED.user].includes(pauses?.reasons[t.id] ?? "")).map(t => t.id);
+    for (const id of new Set([...this.startupQueues, ...this.watchDelivery.held.map(r => r.watcher), ...emptyHolds])) {
       const thread = store.getThread(id);
       if (!thread) continue;
       this.queueRevisions.set(id, randomUUID());
@@ -1602,6 +1607,7 @@ export class Backend {
           // A queued message loses its delegation and could run later under different permissions.
           if (owner && this.changingPermissions.has(threadId)) throw new Error("Scheduled target is changing permissions.");
           if (owner && (this.handoffs.has(threadId) || this.resumes.has(threadId))) throw new Error("Scheduled target is switching sessions.");
+          if (owner && this.pausedByUser(threadId)) throw new Error("Skipped: the user paused the scheduled target's queue. Run again once they resume it.");
           this.deliverMessage(threadId, text, { fromThread: owner, unsnooze: false, source: "Scheduled input.", scheduled });
         },
         queued: (threadId) => this.store.listQueue(threadId).map((m) => m.text),
@@ -2042,7 +2048,8 @@ export class Backend {
         const count = inputs.length;
         if (count) {
           this.queuePausedBy.delete(threadId);
-          this.queuePaused.set(threadId, text);
+          // The user's own pause stays theirs, even once these are removed. The notice below says this too.
+          if (!this.pausedByUser(threadId)) this.queuePaused.set(threadId, text);
           this.saveQueuePauses();
         } else if (skippedReports) this.pauseQueue(threadId, "Check interrupted watch updates before continuing.");
         let notice = count ? `Nimis restored ${count} message${count === 1 ? "" : "s"} to the front of the queue. ${text}` : skippedReports ? "" : QUIT_MID_TURN;
@@ -4650,9 +4657,9 @@ export class Backend {
     if (why) this.update(threadId, { status: "error", error: why });
   }
 
-  /** Replaces an ordinary pause without clearing a startup safety hold. */
+  /** Replaces an ordinary pause without clearing a startup safety hold or the user's own pause. */
   private repauseQueue(threadId: string, reason: string): void {
-    if (this.queuePaused.get(threadId) === QUEUE_PAUSED.uncleared) return;
+    if (this.queuePaused.get(threadId) === QUEUE_PAUSED.uncleared || this.pausedByUser(threadId)) return;
     this.clearQueuePause(threadId);
     this.pauseQueue(threadId, reason);
   }
@@ -5200,7 +5207,7 @@ export class Backend {
     if (duringSetup) {
       const thread = this.mustThread(threadId);
       if (!isSettingUp(thread.status) && (thread.status === "error" || this.lastTurnStopped.has(threadId)
-        || this.pendingStops.has(threadId) || this.queuePaused.has(threadId))) {
+        || this.pendingStops.has(threadId) || (this.queuePaused.has(threadId) && !this.pausedByUser(threadId)))) {
         throw new Error("Follow-up not sent. Check the thread before trying again.");
       }
     }
@@ -5210,7 +5217,8 @@ export class Backend {
 
   /**
    * Sends a message, or queues it while the thread is busy. It's also queued behind messages already
-   * waiting (one held for editing, say), unless the queue is paused: then it goes straight away.
+   * waiting (one held for editing, say), unless the queue is paused: then it goes straight away, or if
+   * the user paused it themselves, only their own does.
    * `fromThread` is the thread whose agent sent it through nimis's tools; the user's own messages have none.
    */
   sendMessage(threadId: string, text: string, fromThread?: string, uploads?: AttachmentUpload[]): void {
@@ -5259,7 +5267,7 @@ export class Backend {
     const stuck = this.rollbacks.stuck(threadId);
     if (how.steer && !stuck && !queueForSweep) return this.sendNow(threadId, trimmed, attachments, { ...how, plainNames, delegatedBy });
     const hasQueued = this.store.listQueue(threadId).length > 0;
-    const waiting = hasQueued && !this.queuePaused.has(threadId);
+    const waiting = (hasQueued && !this.queuePaused.has(threadId)) || (this.pausedByUser(threadId) && !how.fromUser);
     // During the assistant's switch to a new session, messages wait for the new one (see startNewSession).
     if (how.enqueue || stuck || queueForSetup || queueForSweep || waiting || (how.watch && this.awaitingPrReport(threadId)) || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))
       || (how.watch && this.holdingForHandoff(threadId))) {
@@ -5352,7 +5360,9 @@ export class Backend {
     if (reason === QUEUE_PAUSED.uncleared) return "The queue is paused. " + SESSION_CHECK_PAUSE + " Resume requires a user request and may start paid work.";
     if (reason === QUEUE_PAUSED.stopped && this.pendingStops.has(threadId) && !this.queueWaiting(threadId))
       return "Messages queued while stopping will wait for Resume.";
-    const notice = lifts(reason)
+    const notice = reason === QUEUE_PAUSED.user
+      ? "The user paused the queue. Everything but their own messages waits until they resume it. Resuming can start paid work, so only do it if they ask."
+      : lifts(reason)
       ? "The queue is paused until a turn succeeds or the queue is resumed."
       : "The queue is paused. A successful turn won't resume it. Resuming the queue can start paid work.";
     return this.hasWaitingUpdates(threadId)
@@ -5411,7 +5421,7 @@ export class Backend {
     if (paired === undefined) this.activeCaller(self, true);
     const target = this.controlTarget(self, threadId, false, {}, paired);
     const blocked = target.snoozedUntil !== null ? "The worker is snoozed." : this.resumes.has(threadId) ? "The worker is resuming after a restart."
-      : this.workerBusy(target);
+      : this.workerBusy(target) ?? (this.queuePaused.has(threadId) ? "The worker's queue is paused." : null);
     if (blocked) throw new Error(`Not sent. ${blocked} A one-turn usage override needs an idle, awake thread with an empty queue.`);
     this.checkCanSend(target);
     this.prInput(threadId, text, {});
@@ -5870,15 +5880,33 @@ export class Backend {
     }
   }
 
+  /** See NimisApi.pauseQueue. It takes the place of any other pause but the uncleared hold, since those can lift by themselves or be an agent's to resume. */
+  pauseForUser(threadId: string): ThreadQueue {
+    this.mustThread(threadId);
+    if (this.queuePaused.get(threadId) !== QUEUE_PAUSED.uncleared) this.queuePaused.set(threadId, QUEUE_PAUSED.user);
+    this.queuePausedBy.delete(threadId);
+    this.saveQueuePauses();
+    this.emitQueue(threadId);
+    this.answersPaused(threadId);
+    return this.getQueue(threadId);
+  }
+
+  private pausedByUser(threadId: string): boolean {
+    return this.queuePaused.get(threadId) === QUEUE_PAUSED.user;
+  }
+
   /** Lets a paused queue send by itself again, starting now if the thread is free. Takes back a settled thread. */
   resumeQueue(threadId: string): void {
     const thread = this.mustThread(threadId);
     if (!this.queuePaused.has(threadId)) return;
     if (this.checkingSessions.has(threadId)) throw new Error("Nimis is checking the earlier session. Refresh the queue before resuming.");
-    this.checkCanQueue(thread);
-    this.checkUsageStop(thread.provider);
-    if (thread.settledAt !== null) this.unsettleThread(threadId);
-    if (thread.snoozedUntil !== null) this.unsnoozeThread(threadId);
+    // Switching off the user's own pause with nothing waiting sends nothing, so the thread stays as it is.
+    if (!this.pausedByUser(threadId) || this.queueWaiting(threadId)) {
+      this.checkCanQueue(thread, this.pausedByUser(threadId) && isSettingUp(thread.status));
+      this.checkUsageStop(thread.provider);
+      if (thread.settledAt !== null) this.unsettleThread(threadId);
+      if (thread.snoozedUntil !== null) this.unsnoozeThread(threadId);
+    }
     this.startupQueues.delete(threadId);
     this.clearQueuePause(threadId);
     this.restorePrQueue(threadId);
@@ -6108,7 +6136,7 @@ export class Backend {
   /** A batch timer or a message arriving before the stop lands can still fill an empty queue. */
   private clearEmptyPause(id: string): boolean {
     const reason = this.queuePaused.get(id);
-    if (!reason || reason === QUEUE_PAUSED.uncleared || this.pendingStops.has(id) || this.queueWaiting(id)) return false;
+    if (!reason || reason === QUEUE_PAUSED.uncleared || reason === QUEUE_PAUSED.user || this.pendingStops.has(id) || this.queueWaiting(id)) return false;
     this.clearQueuePause(id);
     return true;
   }

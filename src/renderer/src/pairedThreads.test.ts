@@ -307,6 +307,10 @@ it("shows pending and paused work even when the host grants view only", () => {
   expect(render(false)).not.toContain("/private");
   expect(render(false)).not.toContain("<button");
   expect(render(true)).toContain("Resume queue");
+  // Only where the owner can pause it by itself.
+  const running = (pause?: () => void) => renderToStaticMarkup(createElement(PeerQueue, { queue: { ...queue, paused: null }, machine: "Studio", pause }));
+  expect(running()).not.toContain("<button");
+  expect(running(() => {})).toContain("Pause queue");
 });
 
 it("explains offline retry without offering an ineffective refresh action", () => {

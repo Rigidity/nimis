@@ -1,4 +1,4 @@
-import { NO_PROJECT } from "@shared/types";
+import { NO_PROJECT, USER_PAUSE } from "@shared/types";
 import { z } from "zod";
 import { expect, it, vi } from "vitest";
 import type { AgentInput, RunnerHooks } from "./runner";
@@ -1388,4 +1388,35 @@ it.each([true, false])("still resumes its own pause after a restart, but no long
   } finally {
     send.mockRestore();
   }
+});
+
+it("leaves the user's own pause to them, unless they ask, even with nothing queued", async () => {
+  const t = await fixture();
+  const { backend, threadId } = t;
+  const resume = async (userRequested?: boolean) => {
+    const { revision } = await t.call("get_queue", {});
+    const result = await t.tools.call("resume_queue", { threadId, revision, userRequested });
+    return result.isError ? result.content[0].text : JSON.parse(result.content[0].text);
+  };
+  backend.pauseForUser(threadId);
+  expect(await t.call("get_queue", {})).toMatchObject({ paused: true, pauseNotice: expect.stringMatching(/user paused.*only do it if they ask/), revision: expect.any(String) });
+  expect(await resume()).toMatch(/did not create this pause/);
+  expect(await resume(true)).toMatchObject({ paused: false });
+  // The user's pause takes over an agent's, which that agent could resume.
+  await t.send("mine");
+  await t.tools.call("interrupt_thread", { threadId, pauseQueue: true });
+  feedSdk(backend, threadId, { type: "result", subtype: "error_during_execution", is_error: true });
+  await waitFor(() => t.statusOf(threadId) === "idle", "stopped");
+  backend.pauseForUser(threadId);
+  expect(await resume()).toMatch(/did not create this pause/);
+  // Nor does an agent's Stop and pause make it the agent's.
+  backend.sendUserMessage(threadId, "slow");
+  await t.tools.call("interrupt_thread", { threadId, pauseQueue: true });
+  feedSdk(backend, threadId, { type: "result", subtype: "error_during_execution", is_error: true });
+  await waitFor(() => t.statusOf(threadId) === "idle", "stopped again");
+  expect(await resume()).toMatch(/did not create this pause/);
+  // A message to the idle thread waits, and says so.
+  expect(await t.send("more")).toMatchObject({ status: "Queued", pauseNotice: expect.stringMatching(/user paused/) });
+  expect(t.queue()).toMatchObject({ paused: USER_PAUSE, items: [{}, {}] });
+  backend.shutdown();
 });

@@ -33,6 +33,7 @@ import { type DraftStore, newThreadDraftKey, threadDraftKey, useDraft } from "./
 import { PairedSettings } from "./PendingSettings";
 import { Timeline } from "./Timeline";
 import { resumeWaitText } from "./status";
+import { tellIfGone } from "./threadActions";
 import { useWindowFocused } from "./alerts";
 
 export type PeerView = { kind: "peer"; trustId: string; id: string; create?: boolean };
@@ -222,11 +223,14 @@ function ChangesList({ id, call, local, turn }: ChangesProps & { turn: TurnChang
 export function PeerQueue({
   queue,
   machine,
+  pause,
   resume,
   disabled,
 }: {
   queue: ThreadQueue;
   machine: string;
+  /** Unset where it can't be paused by itself. */
+  pause?: () => void;
   resume?: () => void;
   disabled?: boolean;
 }) {
@@ -260,6 +264,11 @@ export function PeerQueue({
             </Button>
           )}
         </div>
+      )}
+      {!queue.paused && pause && (
+        <Button size="xs" variant="outline" disabled={disabled} onClick={pause}>
+          Pause queue
+        </Button>
       )}
     </>
   );
@@ -459,6 +468,19 @@ export function PairedConversation({
       wait("");
     }
   }
+  /** Pausing twice does no harm, so an unconfirmed one needs no check before trying again. */
+  async function pause() {
+    if (blocked) return;
+    wait("yes");
+    try {
+      const { queue: after } = await call({ kind: "pause", id, operation: crypto.randomUUID(), revision: current!.revision });
+      if (after) tellIfGone(queue, after);
+    } catch (e) {
+      showError(e);
+    } finally {
+      wait("");
+    }
+  }
   if (missing) return <p role="status" className="m-auto p-5 text-sm">Thread no longer available on {machine}.</p>;
   return (
     <>
@@ -578,7 +600,8 @@ export function PairedConversation({
             <PeerQueue
               queue={queue}
               machine={machine}
-              disabled={!canMessage || busy}
+              disabled={!canMessage || (busy && !current?.canPauseQueue)}
+              pause={control && current?.canPauseQueue && (busy || !!queue.items.length) ? () => void pause() : undefined}
               resume={control ? () => void act("resume") : undefined}
             />
           )}

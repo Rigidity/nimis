@@ -1,7 +1,7 @@
-import { ChevronDown, ChevronUp, CornerDownRight, GripVertical, ListOrdered, Paperclip, Pencil, Play, SendHorizontal, TriangleAlert, X, Zap } from "lucide-react";
+import { ChevronDown, ChevronUp, CornerDownRight, GripVertical, ListOrdered, Paperclip, Pause, Pencil, Play, SendHorizontal, TriangleAlert, X, Zap } from "lucide-react";
 import { type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { hasQueueActions, isCompactCommand, SESSION_CHECK_PAUSE, ATTACHMENT_LIMIT_TEXT, type AttachmentInput, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, type QueuedMessage, type QueueSend } from "@shared/types";
+import { hasQueueActions, isCompactCommand, SESSION_CHECK_PAUSE, USER_PAUSE, ATTACHMENT_LIMIT_TEXT, type AttachmentInput, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, type QueuedMessage, type QueueSend } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
@@ -16,8 +16,9 @@ import { showError } from "./errors";
 import { type QueueEdit, queueEdits } from "./queueEdits";
 import { editHold, type OpenEdit, queueDraft, queueHint } from "./queueView";
 import { type DropPlace, moveId } from "./reorder";
-import { useQueueLoad } from "./state";
+import type { useQueueLoad } from "./state";
 import { LoadFailure } from "./LoadFailure";
+import { toggleQueue } from "./threadActions";
 import { splitReply } from "@shared/messageRefs";
 import { editedNames, joinMessage } from "@shared/plainNames";
 import { ReplyQuote, TextWithRefs } from "./MessageRefs";
@@ -28,8 +29,7 @@ import { answersNotice } from "./turnTrigger";
  * reordered, edited, removed, steered into the running turn or sent now (stopping the turn).
  * `busy`: waiting on setup or a turn. `canSend`: individual messages can be sent now.
  */
-export function QueuePanel({ threadId, codex, busy, waiting, canSend, onError }: { threadId: string; codex: boolean; busy: boolean; waiting?: string; canSend: boolean; onError: (err: unknown) => void }) {
-  const { queue, missing } = useQueueLoad(threadId);
+export function QueuePanel({ threadId, load: { queue, missing }, codex, busy, waiting, canSend, onError }: { threadId: string; load: ReturnType<typeof useQueueLoad>; codex: boolean; busy: boolean; waiting?: string; canSend: boolean; onError: (err: unknown) => void }) {
   /** Names this panel's editor to the backend, so only it can let go of a message it holds. */
   const [editor] = useState(() => crypto.randomUUID());
   /** The message open in this panel's editor, with its draft and the message as it was when the editor opened (`item`). `opening` tells apart two edits of one message. The message it replies to (`quote`) is kept apart from its text. */
@@ -147,6 +147,8 @@ export function QueuePanel({ threadId, codex, busy, waiting, canSend, onError }:
   };
 
   const anySending = items.some((m) => m.sending);
+  const byUser = queue.paused === USER_PAUSE;
+  const waits = items.length ? `${items.length} queued` : queue.heldUpdates ? "Updates waiting" : "";
   const hint = queueHint(queue, busy, canSend, waiting);
   // Shrinks when space is short, but not with an editor open or a long hint, which would leave the list no room.
   const shrinks = !editing && !queue.paused && !queue.holdingForHandoff && !items[0]?.editor;
@@ -154,16 +156,21 @@ export function QueuePanel({ threadId, codex, busy, waiting, canSend, onError }:
     <div className={cn("mb-2 flex flex-col rounded-xl border bg-muted/40 p-1.5 shadow-sm", shrinks ? "min-h-20" : "shrink-0")} aria-label="Queued messages">
       <div className="flex shrink-0 items-center gap-2 px-2 pt-0.5 pb-1.5 text-xs">
         <span className="flex shrink-0 items-center gap-1.5 font-medium text-foreground">
-          <ListOrdered className="size-3.5" />
-          {items.length ? `${items.length} queued` : queue.heldUpdates ? "Updates waiting" : "Paused"}
+          {byUser ? <Pause className="size-3.5" /> : <ListOrdered className="size-3.5" />}
+          {byUser ? "Paused" : ""}{byUser && waits ? " · " : ""}{waits || (byUser ? "" : "Paused")}
         </span>
         <span className={cn("flex min-w-0 flex-1 items-center gap-1.5", hint.tone === "warning" ? "text-warning" : "text-muted-foreground")}>
           {hint.tone === "warning" && <TriangleAlert className="size-3.5 shrink-0" />}
           <span className="min-w-0">{hint.text}</span>
         </span>
-        {queue.paused && (
-          <Button size="xs" variant="outline" className="shrink-0" disabled={!canSend} onClick={() => run(window.nimis.resumeQueue(threadId))}>
+        {queue.paused ? (
+          // The user's own pause can be switched off while the thread is being set up too.
+          <Button size="xs" variant="outline" className="shrink-0" disabled={!canSend && !byUser} onClick={() => void toggleQueue(threadId, queue)}>
             <Play /> Resume
+          </Button>
+        ) : (
+          <Button size="xs" variant="outline" className="shrink-0" onClick={() => void toggleQueue(threadId, queue)}>
+            <Pause /> Pause
           </Button>
         )}
       </div>

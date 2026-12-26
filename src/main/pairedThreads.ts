@@ -25,7 +25,7 @@ const request = z.discriminatedUnion("kind", [
   ]) }),
   z.strictObject({ kind: z.literal("create"), ...change, text, workspace: z.enum(["local", "worktree"]) }),
   z.strictObject({ kind: z.enum(["send", "queue", "steer"]), ...change, text, plainNames: z.array(z.int().nonnegative()).max(32000).optional() }),
-  z.strictObject({ kind: z.enum(["interrupt", "stopTurn", "resume"]), ...change }),
+  z.strictObject({ kind: z.enum(["interrupt", "stopTurn", "pause", "resume"]), ...change }),
 ]);
 const revision = (...values: unknown[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
 const unavailable = "Thread unavailable on the owning computer.";
@@ -190,8 +190,10 @@ export class PairedThreads {
     if (a.kind === "read") {
       const events = b.desktopView.events(this.store.desktopEvents(id, a.after));
       const more = (events.at(-1)?.seq ?? a.after) < this.store.lastEventSequence(id);
-      return { events, conversation: { acceptsPlainNames: true, canStopTurn: true, thread, approvals, replyReceipt, wake: b.desktops.alertWake(id), ...b.desktopStream(thread), delivery, queue, revision: stamp, more, turns: b.desktopView.turns(id, b.turnChanges(id)) } };
+      return { events, conversation: { acceptsPlainNames: true, canStopTurn: true, canPauseQueue: true, thread, approvals, replyReceipt, wake: b.desktops.alertWake(id), ...b.desktopStream(thread), delivery, queue, revision: stamp, more, turns: b.desktopView.turns(id, b.turnChanges(id)) } };
     }
+    // Holding the queue sends nothing, so it needn't be the turn the user saw. The queue it answers with shows what has gone.
+    if (a.kind === "pause") return { queue: b.desktopView.queue(b.pauseForUser(id)) };
     if (!delivery || a.revision !== stamp) throw new Error(changed);
     if ("text" in a) checkCommand(a.text, thread.provider, !!thread.sessionId, false);
     switch (a.kind) {
@@ -201,7 +203,7 @@ export class PairedThreads {
         await b.interruptThread(id, { pauseQueue: a.kind === "interrupt" });
         break;
       case "resume":
-        if (!queue.paused || isBusy(thread.status)) throw new Error(changed);
+        if (!queue.paused) throw new Error(changed);
         b.resumeQueue(id);
         break;
       case "steer":

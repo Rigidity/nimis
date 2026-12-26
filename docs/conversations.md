@@ -109,6 +109,17 @@ Messages steered in meanwhile appear right away, but Claude only reads them once
 
 **Stop** ends the turn, and discards steered messages the agent hasn't read, so send them again if they still matter. **Send now** on a queued message stops the turn too, but keeps them.
 
+## Pausing a queue yourself
+
+To read a reply before the next queued message goes, choose **Pause** on the queue while the agent works. The turn carries on and finishes as usual, and the queue then waits until you choose **Resume**. If a turn is running when you resume, the queue continues after it. With nothing queued yet, use **Stop options → Pause queue** beside the Stop button, or **Pause queue** in the command palette, and messages added later wait too.
+
+- **It lasts until you switch it off**, across turns, stops, failures, snoozes and restarts, and with nothing left in the queue. An agent can lift it only if you ask.
+- **Messages you send yourself** to the idle thread still go straight away. So do steering, **Send** on a queued message and answers from the [dashboard](dashboard.md) when the thread is idle or can take them mid-turn.
+- **Everything else waits**: other agents' messages, scheduled prompts, and updates about watched threads and PRs. Automatic conflict resolution waits as well. A schedule that an agent made for the thread skips its run.
+- **If the turn ends just as you pause**, the next message may already have gone. Nimis then says so and holds the ones behind it.
+
+It works from phones and [linked desktops](linked-devices.md) too, if the computer the thread is on has a version of Nimis with it.
+
 ## When a queue pauses
 
 Messages sent while a thread works wait in its queue and go one at a time. A paused queue says why, and new messages to the idle thread still go straight away, unless a rollback stopped partway or Nimis couldn’t verify that an earlier session stopped.
@@ -124,7 +135,7 @@ When an agent stops a worker or queues a message there, the result tells it if t
 
 News of the threads a thread watches also waits there while its provider is stopped at the weekly usage limit. It goes when the queue is resumed, not by itself once usage resets.
 
-Removing the last queued message ends a pause unless watch updates are waiting or an earlier session may still be running. Pauses survive a restart. Failure pauses saved by versions whose queues didn't continue by themselves wait for **Resume**, since their messages may be out of date. Linked desktops work the same, following the owning computer's version.
+Removing the last queued message ends a pause unless you [paused the queue yourself](#pausing-a-queue-yourself), watch updates are waiting or an earlier session may still be running. Pauses survive a restart. Failure pauses saved by versions whose queues didn't continue by themselves wait for **Resume**, since their messages may be out of date. Linked desktops work the same, following the owning computer's version.
 
 At startup, messages to an idle thread wait in its queue while Nimis checks whether the earlier session stopped. A successful check lets an unpaused queue continue. If Nimis warns about an earlier session, check that it stopped, then choose **Resume** even if the queue is empty. Until then, watch updates and dashboard answers wait, and new direct sends are refused.
 

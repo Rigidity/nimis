@@ -22,12 +22,14 @@ import {
   Globe,
   HardDrive,
   LayoutDashboard,
+  ListOrdered,
   type LucideIcon,
   Monitor,
   MonitorOff,
   PanelLeft,
   Pause,
   Pencil,
+  Play,
   RotateCcw,
   Settings as SettingsIcon,
   Shield,
@@ -48,6 +50,7 @@ import {
   type Settings,
   snoozeLabel,
   type Thread,
+  type ThreadQueue,
   type Workspace,
 } from "@shared/types";
 import { capabilities, type ProviderId, providerLabel } from "@shared/providers";
@@ -76,6 +79,7 @@ import {
   switchChoice,
   threadAutoSettles,
   threadHidden,
+  toggleQueue,
   unsettleThread,
   unsnoozeThread,
 } from "./threadActions";
@@ -84,6 +88,8 @@ import {
 export interface ThreadCommands {
   threadId: string;
   turnBoundary?: number;
+  /** The thread's queue, once it has loaded. */
+  queue: ThreadQueue | null;
   rename: () => void;
   /** Asks to continue the thread on another provider. */
   switchProvider: (to: ProviderId) => void;
@@ -247,6 +253,12 @@ function threadItems(t: Thread, { view, titling, compacting, settings, codexMode
   // Only a conversation that has started has anything to compact; one running would take /compact as its next message.
   else if (capabilities(t.provider).compact && t.sessionId && t.settledAt === null && !isSettingUp(t.status) && !compacting.has(t.id)) {
     items.push({ id: "compact", label: "Compact conversation", keywords: ["summarize", "context", "/compact"], icon: FoldVertical, run: () => void compactThread(t.id) });
+  }
+  // Also with nothing queued yet, while there's a turn or setup for messages to wait for.
+  if (view && (view.queue?.paused || view.queue?.items.length || isBusy(t.status) || isSettingUp(t.status))) {
+    const { queue } = view;
+    items.push({ id: "queue", label: queue?.paused ? "Resume queue" : "Pause queue", keywords: ["hold", "messages", "waiting", "continue", "unpause"],
+      icon: queue?.paused ? Play : ListOrdered, run: () => void toggleQueue(t.id, queue) });
   }
   if (t.settledAt === null) {
     if (t.snoozedUntil === null) {
