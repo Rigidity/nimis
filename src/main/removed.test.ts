@@ -542,7 +542,8 @@ describe("briefings", () => {
       schedule(db, store, "queued", "briefing = 1, next_run_at = NULL", { kind: "once", at: 5 });
       const queued = { threadId: "assistant", text: `Brief me.\n\n${BRIEFING_CONTEXT_START}`, attachments: [], createdAt: 1, origin: { scheduled: { id: "queued", name: "queued" } } };
       store.enqueue({ ...queued, id: "a" });
-      store.enqueue({ ...queued, id: "b", text: queued.text + " And CI.", directEdit: true });
+      store.enqueue({ ...queued, id: "b", text: queued.text + " And CI." });
+      db.exec("UPDATE queued_messages SET direct_edit = 1 WHERE id = 'b'");
       store.enqueue({ ...queued, id: "c", text: "Check the build." });
       settings(store, { queuePauses: { reasons: { assistant: "Paused." }, stopping: [], failuresLift: true } });
     });
