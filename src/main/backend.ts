@@ -9153,7 +9153,6 @@ export class Backend {
   private linkStatusHost(): LinkStatusHost {
     return {
       settings: () => this.getSettings(),
-      now: () => this.now(),
       quitting: () => this.quitting,
       deleting: (id) => this.deleting.has(id),
       setBranch: (id, branch, updatedAt) => this.update(id, { branch, updatedAt }),

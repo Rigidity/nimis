@@ -622,26 +622,29 @@ const UPDATES_FROM_GITHUB_GONE = `
     WHERE key = 'deferredPhoneUpdates' AND json_type(value, '$.entries') = 'array';
 `;
 
-/** When a schedule runs next, wherever its kind keeps it. */
-const SCHEDULE_DUE = `COALESCE(NULLIF(s.delegated_check_at, -1), s.assistant_check_at, NULLIF(s.idle_check_at, -1), s.delegated_next_run_at, s.next_run_at)`;
+/** Messages of briefings waiting in a queue, unless the user edited them since. */
+const QUEUED_BRIEFINGS = `queued_messages WHERE from_user = 0 AND direct_edit = 0
+  AND instr(text, 'From Nimis: what it recorded in this project for the briefing.') > 0`;
+/** Briefings someone still has: paused, recurring, due (wherever that's kept) or waiting in a queue. Not those that ran once. */
+const KEPT_BRIEFING = `s.briefing = 1 AND (s.paused = 1 OR s.cron IS NOT NULL
+  OR COALESCE(NULLIF(s.delegated_check_at, -1), s.assistant_check_at, s.delegated_next_run_at, s.next_run_at) IS NOT NULL
+  OR s.id IN (SELECT json_extract(origin, '$.scheduled.id') FROM ${QUEUED_BRIEFINGS}))`;
 
 /**
- * Briefings are gone. Each that would still run is paused, so it can't go on as a plain prompt without
- * what it was given, and whoever had one is told which (see removed.ts).
+ * Briefings are gone. Each that someone still has is paused, so it can't go on as a plain prompt without
+ * what it was given, and they're told which (see removed.ts).
  */
 const BRIEFINGS_GONE = `
-  WITH saved(name, project) AS (
-    SELECT s.name, p.name FROM schedules s JOIN projects p ON p.id = s.project_id
-      WHERE s.briefing = 1 AND (s.paused = 1 OR ${SCHEDULE_DUE} IS NOT NULL) ORDER BY s.created_at)
   INSERT INTO settings (key, value)
     SELECT 'removed:briefings', json_object('feature', 'briefings',
-      'schedules', json((SELECT json_group_array(json_object('name', name, 'project', project)) FROM saved)))
-    WHERE EXISTS (SELECT 1 FROM saved);
+      'schedules', json((SELECT json_group_array(json_object('name', name, 'project', project)) FROM (
+        SELECT s.name, p.name AS project FROM schedules s JOIN projects p ON p.id = s.project_id WHERE ${KEPT_BRIEFING} ORDER BY s.created_at))))
+    WHERE EXISTS (SELECT 1 FROM schedules s WHERE ${KEPT_BRIEFING});
   UPDATE schedules AS s SET paused = 1, next_run_at = NULL, delegated_next_run_at = NULL, assistant_check_at = NULL,
-      idle_check_at = CASE WHEN idle_check_at IS NOT NULL THEN -1 END,
       delegated_check_at = CASE WHEN delegated_check_at IS NOT NULL THEN -1 END, updated_at = updated_at + 1
-    WHERE briefing = 1 AND paused = 0 AND ${SCHEDULE_DUE} IS NOT NULL;
+    WHERE paused = 0 AND ${KEPT_BRIEFING};
   UPDATE schedules SET briefing = 0;
+  DELETE FROM ${QUEUED_BRIEFINGS};
   DELETE FROM settings WHERE key = 'briefingThreads';
 `;
 

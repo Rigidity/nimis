@@ -59,7 +59,6 @@ export interface LinkStatusOptions {
 /** What checking links on GitHub needs from the rest of the backend. */
 export interface LinkStatusHost {
   settings(): Settings;
-  now(): number;
   quitting(): boolean;
   deleting(id: string): boolean;
   /** Saves the branch the thread's worktree is on, keeping `updatedAt` as it was. */
