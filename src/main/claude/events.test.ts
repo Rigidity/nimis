@@ -233,6 +233,25 @@ describe("messages an interrupt drops from Claude Code's queue", () => {
     expect(ends([lifecycle("m1", "queued"), lifecycle("m1", "cancelled"), lifecycle("m2", "queued"), init, aborted("m2")])).toEqual([["m1"], ["m2"]]);
   });
 
+  it("are marked unread, unless a turn had taken them in", () => {
+    const marks = (...messages: object[]) => {
+      const events = liveClaudeEvents();
+      return messages.flatMap((m) => events(m)).flatMap((e) => (e.type === "record" && e.event.kind === "turn-end" ? [e.event.unread] : []));
+    };
+    // As Claude Code 2.1.354 reports a Stop: it cancels the one it had read (m2) too, before the result.
+    const turn = [lifecycle("m1", "queued"), lifecycle("m1", "started"), init, lifecycle("m2", "queued"), lifecycle("m2", "started"), lifecycle("m3", "queued")];
+    expect(marks(...turn, lifecycle("m3", "cancelled"), lifecycle("m2", "cancelled"), aborted("m1", "m2"), lifecycle("m1", "cancelled"))).toEqual([["m3"]]);
+    // The result alone is enough to tell.
+    expect(marks(init, lifecycle("m2", "queued"), lifecycle("m2", "cancelled"), aborted("m1", "m2"))).toEqual([undefined]);
+    // So is having started, if the result doesn't list it.
+    expect(marks(...turn, lifecycle("m2", "cancelled"), aborted("m1"))).toEqual([undefined]);
+    // Send now leaves m3 queued, for a turn of its own.
+    expect(marks(...turn, lifecycle("m2", "cancelled"), aborted("m1", "m2"), lifecycle("m1", "cancelled"), lifecycle("m3", "started"), init, aborted("m3"))).toEqual([undefined, undefined]);
+    // Reported after the stopped turn's result, and stopped before any turn began.
+    expect(marks(...turn, aborted("m1", "m2"), lifecycle("m3", "cancelled"))).toEqual([undefined, ["m3"]]);
+    expect(marks(lifecycle("m1", "queued"), lifecycle("m1", "cancelled"))).toEqual([["m1"]]);
+  });
+
   it("are only the ones Nimis sent", () => {
     expect(ends([lifecycle("notice", "queued"), lifecycle("notice", "cancelled")], (uuid) => uuid === "m1")).toEqual([]);
   });

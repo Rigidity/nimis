@@ -47,6 +47,7 @@ async function setup(options: { approvalThread?: (id: string) => string | undefi
     sendQueuedMessage: vi.fn(),
     dashboardReply: vi.fn(() => "sent"),
     sendMessage: vi.fn((threadId: unknown, text: unknown) => ({ threadId, text })),
+    resendMessage: vi.fn(),
     openThreadIn: vi.fn(() => undefined),
     addProject: vi.fn(() => null),
     getRemoteAccess: vi.fn(() => ({ enabled: true })),
@@ -209,11 +210,13 @@ describe("RemoteAccess", () => {
       expect((await call(env, "inspectReplyMemory", ["hidden-home", thread.id, 1], cookie)).status).toBe(403);
       expect(env.calls.inspectReplyMemory).not.toHaveBeenCalled();
       expect((await call(env, "sendMessage", [thread.id, "hello"], cookie)).ok).toBe(false);
+      expect((await call(env, "resendMessage", [thread.id, "uuid"], cookie)).ok).toBe(false);
       expect((await call(env, "readAttachment", [thread.id, "file"], cookie)).ok).toBe(false);
       expect((await call(env, "sendQueuedMessage", ["queued"], cookie)).ok).toBe(false);
       expect(env.calls.readAttachment).not.toHaveBeenCalled();
       expect(env.calls.sendQueuedMessage).not.toHaveBeenCalled();
       expect(env.calls.sendMessage).not.toHaveBeenCalled();
+      expect(env.calls.resendMessage).not.toHaveBeenCalled();
       stream.res.destroy();
     }
     for (const [name, hidden, ordinary] of [

@@ -12,7 +12,7 @@ import { settingsProposal } from "./assistantPreferences";
 import { managementTools } from "./mcpManagement";
 import { createRequest, live, scheduleTools, updateRequest } from "./scheduleTools";
 import { LONG_CHECKLIST, MAX_CHECKLIST, MAX_CHECKLIST_TEXT } from "@shared/checklist";
-import { inputOrigin, inspectionTools, MESSAGE_GUIDANCE } from "./mcpInspection";
+import { inputOrigin, inspectionTools, MESSAGE_GUIDANCE, unreadMarks } from "./mcpInspection";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { type EffortLevel, formatPercent, isBusy, leastPermissive, PERMISSION_VALUES, PROVIDER_PERMISSION_HELP, permissionModeLabel, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, USAGE_REFRESH_NOTES, usageWindowLabel } from "@shared/types";
@@ -399,7 +399,7 @@ const TOOLS = {
         ...threadDetails(backend, thread, self),
         workspace: thread.workspace,
         ...queueSummary(backend, thread),
-        recentMessages: recentMessages(events, args.compact),
+        recentMessages: recentMessages(events, args.compact, unreadMarks(backend, thread.id, events)),
         completionToken: !args.compact && reply.trim()
           ? await backend.reviewForTool(self, thread.id) : undefined,
       };
@@ -1086,6 +1086,7 @@ export function pairedThreadDetails(backend: Backend, t: Thread, compact = false
   const view = backend.desktopView;
   t = view.thread(t);
   const events = t.assistant ? [] : view.events(backend.recentMessageEvents(t.id, compact ? 2 : RECENT_MESSAGES));
+  const recent = recentMessages(events, compact, unreadMarks(backend, t.id, events));
   const followUp = backend.prFollowUp(t.id);
   // With a sender, the caller's Mac adds its own side and settles canAllow (see Desktops.pairedWaitingFor).
   // Older callers can't answer here.
@@ -1109,8 +1110,8 @@ export function pairedThreadDetails(backend: Backend, t: Thread, compact = false
     ...queueSummary(backend, t),
     ...(waiting.length ? { waitingFor: waiting } : {}),
     // Older callers can't follow read_message cursors here.
-    recentMessages: cursors ? recentMessages(events, compact)
-      : recentMessages(events, compact).map(({ read_message: _, ...m }: { read_message?: unknown } & Record<string, unknown>) => m),
+    recentMessages: cursors ? recent
+      : recent.map(({ read_message: _, ...m }: { read_message?: unknown } & Record<string, unknown>) => m),
   };
 }
 
@@ -1214,7 +1215,7 @@ function watchDetails(backend: Backend, threadId: string) {
  * The messages among `events` (see Store.listMessageEvents): the user's, the agent's text, and nimis's
  * errors, shortened, but for the last of them when it's the agent's and the caller wants detail.
  */
-export function recentMessages(events: StoredEvent[], compact = false) {
+export function recentMessages(events: StoredEvent[], compact = false, mark?: ReturnType<typeof unreadMarks>) {
   const messages = events.flatMap(({ event: e, threadId, seq, at: storedAt }) => {
     const at = agentTime(eventSentAt({ at: storedAt, event: e }));
     const [from, text] =
@@ -1229,10 +1230,10 @@ export function recentMessages(events: StoredEvent[], compact = false) {
   });
   return messages.map(({ from, text, threadId, seq, at }, i) => {
     if (i === messages.length - 1 && from === "assistant" && !compact) return { from, at, ...replyPage(text, threadId, seq) };
-    if (!messageRefs(text).length) return { from, at, text: truncate(text, RECENT_CHARS) };
+    if (!messageRefs(text).length) return { from, at, text: truncate(text, RECENT_CHARS), ...mark?.(seq) };
     // What a message quotes gets room of its own, and none if the message's own words wouldn't fit.
     const short = shortQuotes(text);
-    return { from, at, text: truncate(short.length > 2 * RECENT_CHARS ? ownWords(text) : short, 2 * RECENT_CHARS) };
+    return { from, at, text: truncate(short.length > 2 * RECENT_CHARS ? ownWords(text) : short, 2 * RECENT_CHARS), ...mark?.(seq) };
   });
 }
 
