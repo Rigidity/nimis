@@ -217,8 +217,10 @@ it("picks one home for two independent marks and keeps its decision after dismis
   expect(viewer.state().readyElsewhere).toEqual([ref]);
 });
 
-it("elects a single worker before either linked computer has a decision", async () => {
-  const { a, b, x, y, hold } = await setup();
+it.each(["view", "control"] as const)("elects a single worker with %s access before either computer has a decision", async access => {
+  const { a, b, hold } = await unpaired(false);
+  const { x, y } = await legacyPair(a, b);
+  for (const host of [x, y]) await host.ui({ op: "sharing", access, trustId: host.state().trustId! });
   hold.a = false;
   const ids = await Promise.all([a, b].map(async t => {
     const { id } = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "work", permissionMode: "auto" });
@@ -267,7 +269,9 @@ it("respects an earlier prompt when the second owner arrives later", async () =>
   await second.backend.refreshLinks();
   const key = "readyReminder:" + ref + ":first";
   expect(first.store.getValue(key)).toBe(earlier.id);
-  expect(second.store.getValue(key)).toBeFalsy();
+  expect(second.store.getValue(key)).toBe(true);
+  expect(first.backend.getEvents(earlier.id).filter(e => e.event.kind === "user")).toHaveLength(2);
+  expect(second.backend.getEvents(later.id).filter(e => e.event.kind === "user")).toHaveLength(1);
 });
 
 it.each(["user", "agent"] as const)("elects one coordinator for %s links before the next directory poll", async source => {
@@ -335,6 +339,8 @@ it("respects a decision on a view-only peer without exposing it through the agen
   await y.ui({ op: "sharing", access: "view", trustId: y.state().trustId! });
   const local = await worker(a);
   a.store.dashboard.close(local.item.id, "withdrawn", Date.now());
+  const second = await worker(a);
+  a.store.dashboard.close(second.item.id, "withdrawn", Date.now());
   const remote = await worker(b);
   b.backend.dashboard.dismiss(remote.item.id);
   await x.poll();
@@ -363,4 +369,20 @@ it("keeps a one-way peer’s earlier reminder through disconnection", async () =
   await a.backend.refreshLinks();
   expect(a.backend.getEvents(left.id).filter(e => e.event.kind === "user")).toHaveLength(1);
   expect(b.backend.getEvents(right.id).filter(e => e.event.kind === "user")).toHaveLength(2);
+});
+
+it.each(["merged", "closed"] as const)("keeps the superseded note hidden when only the home sees %s", async state => {
+  const { a, b, x, y, hold } = await setup();
+  hold.a = false;
+  const [left, right] = await Promise.all([worker(a), worker(b)]);
+  const [home, viewer, owner] = left.id < right.id ? [x, y, a] : [y, x, b];
+  await Promise.all([x.poll(), y.poll()]);
+  expect(viewer.state().readyPrs).toHaveLength(1);
+  owner.github.setState("acme/app", 12, state);
+  await owner.backend.refreshLinks();
+  await viewer.poll();
+  await home.poll();
+  expect(viewer.state().readyElsewhere).toEqual([ref]);
+  expect(viewer.state().readyPrs).toEqual([]);
+  expect(home.state().readyPrs).toEqual([]);
 });

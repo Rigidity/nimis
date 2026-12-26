@@ -18,10 +18,12 @@ function readyOwners(store: Store, visible: Thread[]) {
   }
   const owners = new Map<string, string>();
   const latest = new Map<string, ThreadLink>();
+  const links: ThreadLink[] = [];
   for (const thread of active) {
     for (const link of thread.links) {
       if (link.kind !== "github-pr" || link.role !== "implementing" || link.state === "merged" || link.state === "closed") continue;
       const key = prIdentity(link.ref)!;
+      links.push(link);
       const last = latest.get(key);
       if (!last || link.updatedAt > last.updatedAt) latest.set(key, link);
       const mark = marks.get(key);
@@ -29,11 +31,11 @@ function readyOwners(store: Store, visible: Thread[]) {
       if (owner === thread.id) owners.set(key, thread.id);
     }
   }
-  return { owners, marks, latest };
+  return { owners, marks, latest, links };
 }
 
 export function linkedReady(store: Store, visible: Thread[], grant: string, control: boolean) {
-  const { owners, marks, latest } = readyOwners(store, visible);
+  const { owners, marks, latest, links } = readyOwners(store, visible);
   const items: { row: LinkedReady; id: string }[] = [];
   for (const [key, id] of owners) {
     const thread = visible.find(t => t.id === id)!;
@@ -52,7 +54,7 @@ export function linkedReady(store: Store, visible: Thread[], grant: string, cont
     };
     items.push({ row, id: item.id });
   }
-  return { owners: [...owners], items, marks, latest };
+  return { owners: [...owners], items, marks, latest, links };
 }
 
 /** Resolve stack dependencies only after choosing the home for each PR.

@@ -69,7 +69,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
       for (const ref of peer.readyBases ?? []) elsewhere.set(ref, true);
       for (const row of peer.readyPrs) elsewhere.set(prIdentity(row.ref)!, true);
     }
-    return dashboard({ projects, threads, waiting, tasks, live, asking, notes, reading, elsewhere });
+    return dashboard({ projects, threads, waiting, tasks, live, asking, notes, reading, elsewhere: peers.length ? elsewhere : undefined });
   }, [projects, threads, waiting, tasks, live, cards, notes, reading, peers, peerError]);
   const holding = useRef(new Set<string>());
   const asked = useMemo(() => holdingFirst(cards?.waiting ?? [], threads, tasks, holding.current), [cards, threads, tasks]);

@@ -1,5 +1,5 @@
 import { GitPullRequest } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { desktopName, type DesktopState, type LinkedReady } from "@shared/desktop";
 import { githubLink, parseGitHubRef } from "@shared/links";
@@ -37,6 +37,7 @@ export function linkedPrs(peers: readonly DesktopState[], local: readonly string
 
 export function LinkedPrs({ rows, onThread }: { rows: LinkedPr[]; onThread?: (trust: string, id: string) => void }) {
   const [reading, setReading] = useState("");
+  const returning = useRef("");
   const [confirm, setConfirm] = useState("");
   const [taking, setTaking] = useState(false);
   if (!rows.length) return null;
@@ -54,10 +55,15 @@ export function LinkedPrs({ rows, onThread }: { rows: LinkedPr[]; onThread?: (tr
         <div className="flex flex-wrap items-center gap-2">
           {onThread && <Button variant="outline" size="sm" onClick={() => onThread(peer.trustId!, row.threadId)}>Open thread</Button>}
           {!dismiss ? <span className="text-sm">{row.missingBase ? "The owning computer can’t verify the stack to dismiss this PR." : "View only"}</span> : confirm !== dismiss
-            ? <Button variant="ghost" size="sm" onClick={() => setConfirm(dismiss)}>Take off this list</Button>
+            ? <Button variant="ghost" size="sm" ref={button => {
+              if (button && returning.current === dismiss) {
+                returning.current = "";
+                button.focus();
+              }
+            }} onClick={() => setConfirm(dismiss)}>Take off this list</Button>
             : <>
               <p className="w-full text-sm">Dismiss {row.ref} on {desktopName(peer)}? It will disappear from linked dashboards too.</p>
-              <Button size="sm" variant="outline" disabled={taking} onClick={() => setConfirm("")}>Cancel</Button>
+              <Button autoFocus size="sm" variant="outline" disabled={taking} onClick={() => { returning.current = dismiss; setConfirm(""); }}>Cancel</Button>
               <Button size="sm" disabled={taking} onClick={async () => {
                 setTaking(true);
                 try {

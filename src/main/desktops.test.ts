@@ -3929,7 +3929,7 @@ it("forgets an offline Mac's thread titles when it comes back no longer sharing 
   expect(JSON.stringify(a.store.getValue<{ knownThreads?: unknown }>("pairedDesktops.v1")?.knownThreads ?? {})).not.toContain(worker.id);
 });
 
-it.each(["pr-ci", "followPr", "other decision", "coordinator hold", "coordinator dismissal", "coordinator", "ci hold", "dismissed", "held", "disconnect", "queued"])("routes paired reminders through %s and only acknowledges actual delivery", async mode => {
+it.each(["pr-ci", "followPr", "other decision", "coordinator hold", "coordinator dismissal", "coordinator", "ci hold", "ci dismissal", "dismissed", "held", "disconnect", "queued"])("routes paired reminders through %s and only acknowledges actual delivery", async mode => {
   const { a, b, x, y, sessions } = await setup();
   const { call, lead } = await pairedLead(a, sessions);
   const runner = a.backend["runners"].get(lead.id)!;
@@ -3949,8 +3949,15 @@ it.each(["pr-ci", "followPr", "other decision", "coordinator hold", "coordinator
   const result = await call("watch_thread", { threadId: id, ...options });
   expect(result.error, result.text).toBe(false);
   const finish = () => feedSdk(a.backend, lead.id, { type: "result", subtype: "success", is_error: false });
+  const dismissOnLead = async () => {
+    a.github.put("acme/app", { kind: "github-pr", number: 1, title: "Change", state: "open" });
+    expect(await a.backend.addLink(lead.id, ref, "implementing")).toMatchObject({ kind: "github-pr" });
+    const item = await a.backend.notes.markReady(lead.id, { pr: ref, changed: "Change", tested: "Tests" });
+    a.backend.dashboard.dismiss(item.id);
+  };
+  if (mode === "ci dismissal") await dismissOnLead();
   if (mode === "ci hold") a.backend.dashboard.hold("pr:" + ref, true);
-  if (mode === "pr-ci" || mode === "ci hold" || follow) {
+  if (mode === "pr-ci" || mode === "ci hold" || mode === "ci dismissal" || follow) {
     finish();
     await waitFor(() => a.statusOf(lead.id) === "idle", "lead");
   }
@@ -3958,12 +3965,13 @@ it.each(["pr-ci", "followPr", "other decision", "coordinator hold", "coordinator
   await b.backend.refreshLinks(id);
   await x.poll();
   const receipt = () => b.store.getValue("readyReminder:" + ref + ":a");
-  if (mode === "ci hold") {
+  if (mode === "ci hold" || mode === "ci dismissal") {
     expect(send.mock.calls[0][0].preferences ?? "").not.toContain("No readiness decision");
     await x.poll();
     for (const since of b.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
     await b.backend.refreshLinks(id);
     expect(b.backend.getEvents(id).filter(e => e.event.kind === "user")).toHaveLength(1);
+    if (mode === "ci dismissal") return;
     a.backend.dashboard.hold("pr:" + ref, false);
     await x.poll();
     await b.backend.refreshLinks(id);
@@ -3975,12 +3983,7 @@ it.each(["pr-ci", "followPr", "other decision", "coordinator hold", "coordinator
     const decision = vi.spyOn(x, "hasReadyDecision");
     if (mode === "other decision") decision.mockReturnValue(true);
     if (mode === "coordinator hold") a.backend.dashboard.hold("pr:" + ref, true);
-    if (mode === "coordinator dismissal") {
-      a.github.put("acme/app", { kind: "github-pr", number: 1, title: "Change", state: "open" });
-      expect(await a.backend.addLink(lead.id, ref, "implementing")).toMatchObject({ kind: "github-pr" });
-      const item = await a.backend.notes.markReady(lead.id, { pr: ref, changed: "Change", tested: "Tests" });
-      a.backend.dashboard.dismiss(item.id);
-    }
+    if (mode === "coordinator dismissal") await dismissOnLead();
     for (const since of b.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
     for (let n = 0; n < 3; n++) {
       await b.backend.refreshLinks(id);

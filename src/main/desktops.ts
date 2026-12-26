@@ -609,6 +609,13 @@ export class Desktops {
     else delete this.data.knownThreads?.[device];
     this.save();
   }
+  private clearReady(p: Peer) {
+    p.readyPrs = undefined;
+    p.readyOwners = undefined;
+    p.confirmed = undefined;
+    p.prompted = undefined;
+    p.directoryStamp = undefined;
+  }
   private setDirectory(p: Peer, next: DesktopDirectory | undefined) {
     if (next) {
       for (const defaults of [next.defaults, ...Object.values(next.defaults.projects ?? {})]) {
@@ -622,7 +629,7 @@ export class Desktops {
     const hide = next?.hidePreviews && !p.directory?.hidePreviews;
     if (next !== p.directory) p.directoryKey = next && randomUUID();
     p.directory = next;
-    if (!next) { p.readyPrs = undefined; p.readyOwners = undefined; p.confirmed = undefined; p.prompted = undefined; }
+    if (!next) this.clearReady(p);
     this.rememberTitles(p.device, next);
     const alerts = new Map<string, string>();
     // Only release on a fresh authorized snapshot. Remember announced stamps
@@ -1021,7 +1028,7 @@ export class Desktops {
         invalidate();
         await p.refreshing?.catch(() => {});
         invalidate();
-        await this.refreshDirectory(p).catch(() => { p.readyPrs = undefined; p.directoryStamp = undefined; });
+        await this.refreshDirectory(p).catch(() => { this.clearReady(p); });
         return {};
       }
       case "endRolling":
@@ -1923,17 +1930,17 @@ export class Desktops {
         homes.set(key, peer);
       }
     };
-    // A disconnect must not resurrect a duplicate, even as a prerequisite.
+    // Once superseded, a local revision stays obsolete even after the
+    // remote note closes, the peer disconnects or its worker settles.
     // Remember only the superseded local revision, never remote metadata.
-    const unavailable = new Map<string, Peer>();
+    const shadowed = new Map<string, Peer>();
     for (const p of this.peers.values()) {
-      if (p.online && p.readyPrs) continue;
       const hidden = new Map(this.data.superseded?.[p.device]);
-      for (const [key, m] of local.marks) if (hidden.get(m.id) === m.revision) unavailable.set(key, p);
+      for (const [key, m] of local.marks) if (hidden.get(m.id) === m.revision) shadowed.set(key, p);
     }
-    consider(here, local.owners.filter(([key]) => !unavailable.has(key)));
+    consider(here, local.owners.filter(([key]) => !shadowed.has(key)));
     for (const p of peers) if (p.directory && p.readyOwners) consider(p.directory.threads, p.readyOwners, p);
-    for (const [key, p] of unavailable) if (!homes.has(key)) homes.set(key, p);
+    for (const [key, p] of shadowed) if (!homes.has(key)) homes.set(key, p);
     const candidates = [...local.items.map(i => i.row).filter(row => !homes.get(prIdentity(row.ref)!)),
       ...peers.flatMap(p => (p.readyPrs ?? []).filter(row => homes.get(prIdentity(row.ref)!) === p))];
     const stack = readyStack(candidates);
@@ -1944,13 +1951,14 @@ export class Desktops {
     const saved = this.data.superseded?.[p.device] ?? [];
     const keys = [...homes].flatMap(([key, home]) => home === p && local.latest.has(key) ? [key] : []);
     if (!online || !p.readyPrs) return { readyElsewhere: keys };
-    const decided = keys.map(key => local.latest.get(key)!.id);
+    const decisions = new Set(keys);
+    const decided = local.links.filter(l => decisions.has(prIdentity(l.ref)!)).map(l => l.id);
     // Persist the fact that our PR head was already prompted, without
     // retaining a peer's name, titles or thread IDs.
     if (p.prompted?.length) for (const t of p.directory?.threads ?? []) for (const l of t.links) {
       if (!l.pr?.head || !p.prompted.includes(l.id)) continue;
       const key = prIdentity(l.ref)!;
-      if (local.latest.get(key)?.pr?.head !== l.pr.head) continue;
+      if (!local.links.some(link => prIdentity(link.ref) === key && link.pr?.head === l.pr?.head)) continue;
       const receipt = "readyReminder:" + key + ":" + l.pr.head;
       if (!this.store.getValue(receipt)) this.store.setSetting(receipt, true);
     }
@@ -1987,15 +1995,16 @@ export class Desktops {
     for (const p of this.peers.values()) {
       if (!p.readyPrs && this.data.decidedLinks?.[p.device]?.includes(local.id)) return true;
       if (this.data.prWatches?.[p.device]?.some(w => w.thread === worker.id && w.quiet?.includes(local.id))) return true;
-      if (!this.agentReady(p) || !p.confirmed) continue;
+      if (!p.online || !p.directory || !p.readyPrs) continue;
       for (const t of p.directory!.threads) {
         const link = t.links.find(l => l.kind === "github-pr" && l.role === "implementing" && prIdentity(l.ref) === key);
         if (!link || link.state !== "open" || link.pr?.head !== head) continue;
         if (p.prompted?.includes(link.id)) return true;
-        // An existing CI watch can fire before the next directory poll.
-        // Elect the confirmed owner even while checks are pending.
-        if (t.settledAt === null && t.snoozedUntil === null && t.permissionMode !== "plan" && (!p.host?.control || readyRank(t) < readyRank(worker))
-            && p.confirmed.includes(link.id)) return true;
+        // View-only connections already see the implementing links. They
+        // can avoid duplicate spend without receiving any agent metadata.
+        const eligible = p.confirmed ? p.confirmed.includes(link.id) : true;
+        if (eligible && t.settledAt === null && t.snoozedUntil === null && t.permissionMode !== "plan" &&
+            (!p.host || readyRank(t) < readyRank(worker))) return true;
       }
     }
     return false;
@@ -2746,16 +2755,28 @@ export class Desktops {
     if (change) watches = [...watches.filter(w => !(w.watcher === change.check.watcher && w.thread === change.check.thread)), change.check];
     // Strict older hosts must never receive a field they don't know.
     if (p.readyPrs) {
-      // Return only the worker's own visible link IDs. A PR hold on the
-      // coordinator must also prevent the worker's paid fallback.
-      const holds = new Set(this.store.dashboard.holds().map(h => h.target));
+      // Suppress paid fallback using only the watch target’s visible link
+      // IDs. Never reflect its own offers or another watch's veto back.
+      const quiet = new Set(this.store.dashboard.holds().map(h => h.target));
+      for (const item of this.store.dashboard.open()) {
+        if (item.body.kind === "ready" && item.pr && this.backend.notes.activeOwner(item) &&
+            item.threadId && !this.backend.desktopView.hidden(item.threadId)) quiet.add("pr:" + prIdentity(item.pr));
+      }
+      for (const other of this.peers.values()) {
+        if (other !== p && other.online) for (const [key] of other.readyOwners ?? []) quiet.add("pr:" + key);
+      }
       for (const w of watches) {
         const current = this.pairedWatch(w.watcher, w.thread);
         if (!this.backend.canRequestReady(w.watcher)) delete w.readiness;
         else if (w === change?.check) w.readiness ??= true;
         else w.readiness = current && !current.follow && current.events.includes("finished") && current.events.includes("pr") ? "lead" : true;
-        if (holds.size) w.quiet = p.directory!.threads.find(t => t.id === w.thread)?.links.flatMap(l =>
-          l.kind === "github-pr" && holds.has("pr:" + prIdentity(l.ref)) ? [l.id] : []);
+        const ids = p.directory!.threads.find(t => t.id === w.thread)?.links.flatMap(l => {
+          if (l.kind !== "github-pr" || l.role !== "implementing") return [];
+          const key = prIdentity(l.ref)!;
+          const owner = this.store.getValue<string>("dismissedReady:" + key);
+          return quiet.has("pr:" + key) || (owner && !this.backend.desktopView.hidden(owner)) ? [l.id] : [];
+        });
+        if (ids?.length) w.quiet = ids;
       }
     }
     // Once nothing is left, one last restatement ends what p kept.
@@ -3154,9 +3175,7 @@ export class Desktops {
       }
     } catch (e) {
       p.online = false;
-      p.readyPrs = undefined;
-      p.readyOwners = undefined; p.confirmed = undefined; p.prompted = undefined;
-      p.directoryStamp = undefined;
+      this.clearReady(p);
       if (this.data.discovery) this.refreshBrowse();
       p.error = message(e);
     } finally {
