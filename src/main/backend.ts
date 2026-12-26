@@ -1520,7 +1520,7 @@ export class Backend {
       }
       // A setup that was cut off waits for resumeInterrupted() to set the thread up again.
       if (isSettingUp(t.status)) {
-        if (onlyGithubUpdates(store.listEvents(t.id), true, [])) this.setupCutOff(t.id, `${QUIT_MID_SETUP} It was for an update from GitHub, which Nimis no longer sends, so it wasn't set up again.${START_OVER}`);
+        if (!store.listQueue(t.id).length && onlyGithubUpdates(store.listEvents(t.id), true, [])) this.setupCutOff(t.id, `${QUIT_MID_SETUP} It was for an update from GitHub, which Nimis no longer sends, so it wasn't set up again.${START_OVER}`);
         else if (resumeOnLaunch && !resumedBefore.has(t.id)) this.setupResumes.add(t.id);
         else if (resumeOnLaunch) this.setupCutOff(t.id, `${QUIT_MID_SETUP} Its setup had already been restarted once after Nimis quit, so it wasn't restarted again.${START_OVER}`);
         else this.setupCutOff(t.id, QUIT_MID_SETUP);

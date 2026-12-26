@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { NIMIS_NOTE, watchNote } from "@shared/watchNote";
-import { type BackendTestOptions, makeBackend, tempDir, waitFor } from "../test/helpers";
+import { type BackendTestOptions, makeBackend, makeRepo, tempDir, waitFor } from "../test/helpers";
 import { hours, night } from "../test/quietHours";
 import { MIGRATIONS, Store } from "./db";
 
@@ -210,6 +210,11 @@ describe("updates from GitHub", () => {
     ["what the user asked, sent again with the news that a restart ended one's background work", true, "sent again", true],
     ["work of the user's sub-agent, called during one", false, "sub-agent", true],
     ["work of a sub-agent one started, called after it", false, "own sub-agent", false],
+    ["background work one started that the user asked about since", false, "asked about", true],
+    ["the report of background work one started that the user asked about since", true, "asked for report", true],
+    ["background work one started before the user answered its question", false, "answered", true],
+    ["one sent just before the report of the user's background work", true, "before report", true],
+    ["one sent after the user's background work was stopped", true, "after stopped", false],
     ["a conflict on the thread's own PR after one", true, "conflict", true],
     ["a re-review by the thread after one", true, "review", true],
   ] as const)("resumes only the user's work: %s", async (_, busy, how, resumed) => {
@@ -270,10 +275,28 @@ describe("updates from GitHub", () => {
         if (how === "own sub-agent") {
           work("agent");
           answered("news");
-          say("another");
+          update("more news");
         }
         store.appendEvent("t", { kind: "reply", agent: "agent", blocks: [{ type: "tool", id: "tool-1", name: "Bash", input: { command: "make" } }] });
-        answered("news", "another");
+        answered("news", "more news");
+      }
+      if (how === "asked about" || how === "asked for report" || how === "answered") {
+        work();
+        if (how === "answered") store.appendEvent("t", { kind: "user-answer", text: "Fix it" } as never);
+        answered("news");
+        if (how !== "answered") {
+          say("When that build finishes, fix what failed");
+          answered("When that build finishes, fix what failed");
+        }
+        if (how === "asked for report") {
+          ended("tool-1");
+          work("next");
+        }
+      }
+      if (how === "before report" || how === "after stopped") {
+        answered("news");
+        store.appendEvent("t", { kind: "task", change: "ended", taskId: "mine", toolId: "mine", ...(how === "after stopped" && { status: "stopped" }) } as never);
+        update("more news");
       }
       if (how === "conflict" || how === "review") {
         answered("news");
@@ -316,6 +339,21 @@ describe("updates from GitHub", () => {
     await t.backend.resumeInterrupted();
     expect(t.thread("t")).toMatchObject({ status: "error", error: expect.stringContaining("which Nimis no longer sends") });
     expect(t.runnersCreated()).toBe(0);
+    t.backend.shutdown();
+  });
+
+  it("still sets one up when the user has queued a message for it", async () => {
+    const t = await upgraded(UPDATES, (db, store) => {
+      project(db, "app", "off", 1);
+      db.prepare("UPDATE projects SET path = ?").run(makeRepo(join(tempDir(), "repo")));
+      thread(store, "t");
+      db.exec("UPDATE threads SET status = 'setting-up', session_id = NULL, workspace = 'worktree', worktree_path = NULL");
+      store.appendEvent("t", { kind: "user", text: "Fix main", uuid: "a", fromUpdates: true } as never);
+      store.enqueue({ id: "q", threadId: "t", text: "And say why", attachments: [], createdAt: 1, fromUser: true });
+    });
+    await t.backend.resumeInterrupted();
+    await waitFor(() => t.backend.getEvents("t").filter(({ event }) => event.kind === "turn-end").length === 2, "both turns");
+    expect(t.backend.getEvents("t").some(({ event }) => event.kind === "user" && event.text === "And say why")).toBe(true);
     t.backend.shutdown();
   });
 
