@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { DeviceStatus, evenHubEventFromJson, OsEventTypeList } from "@evenrealities/even_hub_sdk";
 import { pcm16 } from "../shared/pcm";
 import { connect } from "./plugin";
+import { loadPatterns, savePatterns, type Templates } from "./storage";
 import type { Result } from "./conversation";
 
 // Stand in for BLE and the host, retaining the real SDK's event types.
@@ -11,7 +12,7 @@ function tone(hz: number) {
   return pcm16(pcm);
 }
 
-async function setup(initialDisplay = Promise.resolve(true)) {
+async function setup(initialDisplay = Promise.resolve(true), templates?: Templates, learned?: (patterns: Templates) => void) {
   vi.useFakeTimers();
   let event!: (e: unknown) => void, status!: (s: unknown) => void;
   let screen = "";
@@ -26,7 +27,7 @@ async function setup(initialDisplay = Promise.resolve(true)) {
     textContainerUpgrade: vi.fn(async (_value: { content: string }) => true).mockReturnValueOnce(initialDisplay),
     audioControl,
   };
-  const close = await connect(bridge as never, ask, text => { screen = text; }, { setInterval, addEventListener() {} } as never);
+  const close = await connect(bridge as never, ask, text => { screen = text; }, { setInterval, addEventListener() {} } as never, templates, learned);
   const settle = () => vi.advanceTimersByTimeAsync(0);
   const tap = async () => {
     await vi.advanceTimersByTimeAsync(400);
@@ -50,6 +51,27 @@ async function setup(initialDisplay = Promise.resolve(true)) {
 }
 
 afterEach(() => vi.useRealTimers());
+
+it("wakes and stops locally with templates restored after reopening", async () => {
+  let saved = "";
+  const storage = {
+    async getLocalStorage() { return saved; },
+    async setLocalStorage(_key: string, value: string) { saved = value; return true; },
+  };
+  const first = await setup(undefined, undefined, patterns => void savePatterns(storage, patterns));
+  await first.listen();
+  await first.close();
+  const g = await setup(undefined, await loadPatterns(storage));
+  await g.tap();
+  await g.speak(2600);
+  expect(g.screen()).toContain('Say "Hey Nimis"');
+  await g.speak(500);
+  expect(g.screen()).toMatch(/^Listening/);
+  await g.speak(2600);
+  await g.speak(1500);
+  expect(g.ask).toHaveBeenCalledTimes(1);
+  expect(g.screen()).toContain("Stopped");
+});
 
 it.each(["failed", "stalled"])("shows recovery while the first Off prompt is %s", async mode => {
   const g = await setup(mode === "failed" ? Promise.resolve(false) : new Promise<boolean>(() => {}));
@@ -291,6 +313,7 @@ it("detects steady background noise below the speech threshold", async () => {
   for (let i = 0; i < 160; i++) g.event({ audioEvent: { source: "glasses", audioPcm } });
   await g.settle();
   expect(g.screen()).toContain("Pause music");
+  expect(g.screen()).not.toContain("Teach");
   expect(g.ask).not.toHaveBeenCalled();
 });
 
