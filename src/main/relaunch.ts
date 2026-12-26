@@ -1,6 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { realpathSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { isolatedTest } from "./testIsolation";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -381,7 +382,7 @@ async function buildUnlocked(o: BuildOptions): Promise<BuiltApp> {
   await git(dir, "clean", "-fdxq", "-e", "/node_modules");
 
   // Branches from before the move to pnpm still have npm's lockfile, and build with npm.
-  const usesPnpm = existsSync(join(dir, "pnpm-lock.yaml")) || !existsSync(join(dir, "package-lock.json"));
+  const usesPnpm = existsSync(join(dir, "pnpm-lock.yaml"));
   const pm = usesPnpm ? await pnpmCommand(dir, run) : "npm";
   const lockfile = join(dir, usesPnpm ? "pnpm-lock.yaml" : "package-lock.json");
   // pnpm's settings also decide what's installed, and how.
@@ -391,9 +392,10 @@ async function buildUnlocked(o: BuildOptions): Promise<BuiltApp> {
   const installed = join(modules, ".nimis-lockfile-hash");
   if (!existsSync(installed) || readFileSync(installed, "utf8") !== hash) {
     step("Installing dependencies");
-    // From nothing, so an install that fails partway is redone next time. pnpm would also leave some of
-    // the packages npm installed, which would then be loaded instead of its own.
-    rmSync(modules, { recursive: true, force: true });
+    // Forget the last install first, so one that fails partway is redone next time.
+    rmSync(installed, { force: true });
+    // pnpm would leave some of the packages npm installed, which would then be loaded instead of its own.
+    await rm(modules, { recursive: true, force: true });
     await run(usesPnpm ? `${pm} install --frozen-lockfile` : "npm ci --no-audit --no-fund", dir, line);
     mkdirSync(modules, { recursive: true });
     writeFileSync(installed, hash);

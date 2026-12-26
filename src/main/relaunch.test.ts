@@ -156,7 +156,7 @@ esac
     commit(source, ".gitignore", "node_modules/\nout/\n", "Ignore build output");
     commit(source, "package-lock.json", '{"lockfileVersion":3}\n', "Add a lockfile");
     sh(source, "branch", "before-pnpm");
-    sh(source, "rm", "--quiet", "package-lock.json");
+    // It would still be pnpm if npm's lockfile were left behind.
     commit(source, "pnpm-lock.yaml", "lockfileVersion: '9.0'\n", "Switch to pnpm");
     const root = join(tempDir(), "app");
     const left = join(root, "a", "node_modules", "left");

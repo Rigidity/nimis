@@ -322,7 +322,7 @@ updated("ci/in-app");
 
 step("Updates to a branch with pnpm run relaunch");
 const commit = publish("ci/update");
-execFileSync("pnpm", ["run", "relaunch", "--", "ci/update"], { stdio: "inherit" });
+execFileSync("pnpm", ["run", "relaunch", "ci/update"], { stdio: "inherit" });
 pid = await started(commit, pid, 120);
 await settled();
 updated("ci/update");
