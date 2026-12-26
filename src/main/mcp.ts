@@ -460,7 +460,7 @@ const TOOLS = {
 
   send_message: def({
     description:
-      "Send as yourself, to a thread on this or a paired desktop. Reopens settled threads. Busy threads queue by default (returns messageId and revision). Idle threads run new messages even with a paused queue (except for incomplete rollback or an uncleared earlier session), leaving it paused unless a failed turn paused it and this one succeeds. Check get_thread and get_queue. Retry confirmed failures, resume paused deliveries or report who needs to act.",
+      "Send as yourself, to a thread on this or a paired desktop. Reopens settled threads. Busy threads queue by default (returns messageId and revision). Idle threads run new messages even with a paused queue (except for incomplete rollback, an uncleared earlier session or a queue the user paused themselves), leaving it paused unless a failed turn paused it and this one succeeds. Check get_thread and get_queue. Retry confirmed failures, resume paused deliveries or report who needs to act.",
     shape: {
       threadId: threadIdArg,
       text: z.string().describe("The message."),

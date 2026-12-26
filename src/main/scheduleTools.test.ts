@@ -162,6 +162,20 @@ it("never leaves a delegated message in a busy target's queue", async () => {
   expect(t.backend.getQueue(threadId).items).toHaveLength(0);
 });
 
+it("skips a delegated message while the user has paused the idle target's queue", async () => {
+  const t = await fixture();
+  const threadId = await t.thread();
+  const s = await t.call("create_schedule", { ...t.create, input: { ...t.input, threadId } });
+  t.backend.pauseForUser(threadId);
+  await t.due(s.nextRunAt);
+  const [skipped] = t.backend.listSchedules();
+  expect(skipped.lastError).toMatch(/user paused/);
+  expect(t.backend.getQueue(threadId).items).toHaveLength(0);
+  t.backend.resumeQueue(threadId);
+  await t.due(skipped.nextRunAt!);
+  expect(t.backend.listSchedules()[0]).toMatchObject({ lastThreadId: threadId, lastError: null });
+});
+
 it("keeps delegated work out of the previous scheduler's due query", async () => {
   const t = await fixture();
   const s = await t.call("create_schedule", t.create);

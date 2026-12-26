@@ -84,7 +84,7 @@ The other requests in the table ignore this setting.
 | Read a project's code | `search_code`, `read_code`, `git_log` | The remote default branch, as last fetched |
 | [Start and message threads](#starting-and-steering-threads) | `create_thread`, `send_message`, `watch_thread`, `unwatch_thread` | New threads get at most the agent's own permission mode |
 | Stop work | `interrupt_thread`, `stop_task` | For another thread’s turn, choose `pauseQueue: false` to let waiting messages run or `true` to hold them. Another thread's background task: when you ask |
-| Change a queue | `edit_queued`, `remove_queued`, `move_queued`, `resume_queue` | Its own messages and pauses. Others: when you ask |
+| Change a queue | `edit_queued`, `remove_queued`, `move_queued`, `resume_queue` | Its own messages and pauses. Others, including [a pause of yours](conversations.md#pausing-a-queue-yourself): when you ask |
 | Answer requests | `answer_approval`, `answer_question` | See [who can approve what](#who-can-approve-what) |
 | Finish work | `complete_worker`, `settle_thread`, `unsettle_thread`, `rename_thread` | See [settling](#snoozing-and-settling) |
 | Snooze | `snooze_thread`, `unsnooze_thread` | A thread with higher permissions: when you ask |

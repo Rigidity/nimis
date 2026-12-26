@@ -1,4 +1,4 @@
-import { NO_PROJECT } from "@shared/types";
+import { NO_PROJECT, queueHeld } from "@shared/types";
 // What the ⌘K command palette lists: the open thread's commands, places to go, new threads and every
 // thread, filtered by what's typed. Kept free of React so it can be tested; CommandPalette.tsx draws it.
 
@@ -22,12 +22,14 @@ import {
   Globe,
   HardDrive,
   LayoutDashboard,
+  OctagonPause,
   type LucideIcon,
   Monitor,
   MonitorOff,
   PanelLeft,
   Pause,
   Pencil,
+  Play,
   RotateCcw,
   Settings as SettingsIcon,
   Shield,
@@ -48,6 +50,7 @@ import {
   type Settings,
   snoozeLabel,
   type Thread,
+  type ThreadQueue,
   type Workspace,
 } from "@shared/types";
 import { capabilities, type ProviderId, providerLabel } from "@shared/providers";
@@ -77,6 +80,7 @@ import {
   switchChoice,
   threadAutoSettles,
   threadHidden,
+  toggleQueue,
   unsettleThread,
   unsnoozeThread,
 } from "./threadActions";
@@ -85,6 +89,8 @@ import {
 export interface ThreadCommands {
   threadId: string;
   turnBoundary?: number;
+  /** The thread's queue, once it has loaded. */
+  queue: ThreadQueue | null;
   rename: () => void;
   /** Asks to continue the thread on another provider. */
   switchProvider: (to: ProviderId) => void;
@@ -257,9 +263,15 @@ function threadItems(t: Thread, { view, titling, compacting, settings, codexMode
   const items: PaletteItem[] = [];
   if (view) items.push({ id: "rename", label: "Rename thread", icon: Pencil, focuses: true, run: view.rename });
   if (!t.assistant) items.push({ id: "regenerate", label: "Regenerate name", icon: Sparkles, disabled: titling.has(t.id), run: () => void regenerateTitle(t.id) });
+  // Also with nothing queued yet, while there's a turn or setup for messages to wait for. Ahead of Stop and pause, which the same search finds.
+  if (view && (view.queue?.paused || view.queue?.items.length || isBusy(t.status) || isSettingUp(t.status))) {
+    const { queue } = view;
+    items.push({ id: "queue", label: queueHeld(queue) ? "Resume queue" : "Pause queue", keywords: ["hold", "messages", "waiting", "continue", "unpause"],
+      icon: queueHeld(queue) ? Play : Pause, run: () => void toggleQueue(t.id, queue) });
+  }
   if (isBusy(t.status)) items.push(
     { id: "stop", label: "Stop current turn", keywords: ["interrupt", "cancel"], icon: Square, run: () => void interruptThread(t.id, false, view?.turnBoundary) },
-    { id: "stop-pause", label: "Stop and pause queue", keywords: ["interrupt", "cancel"], icon: Pause, run: () => void interruptThread(t.id, true, view?.turnBoundary) },
+    { id: "stop-pause", label: "Stop and pause queue", keywords: ["interrupt", "cancel"], icon: OctagonPause, run: () => void interruptThread(t.id, true, view?.turnBoundary) },
   );
   // Only a conversation that has started has anything to compact; one running would take /compact as its next message.
   else if (capabilities(t.provider).compact && t.sessionId && t.settledAt === null && !isSettingUp(t.status) && !compacting.has(t.id)) {

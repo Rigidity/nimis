@@ -978,8 +978,11 @@ export interface ThreadQueue {
   /**
    * Why the queue stopped sending by itself (the user stopped a turn, a turn failed, the thread settled),
    * or null while it sends each message once the thread is free. A failure's pause lifts once a turn succeeds.
+   * USER_PAUSE if the user switched it on themselves.
    */
   paused: string | null;
+  /** The pause ends by itself once a turn succeeds, so the user can still choose to pause the queue. */
+  lifts?: true;
   /** Pending watch updates can keep a pause alive without visible message rows. */
   heldUpdates?: boolean;
   /** Its thread updates wait for the assistant's background work, to reach a fresh session (see Backend.holdingForHandoff). */
@@ -989,9 +992,18 @@ export interface ThreadQueue {
 /** Persisted even without queue rows. Only Resume clears this startup safety hold. */
 export const SESSION_CHECK_PAUSE = "Check that the earlier session stopped before resuming the queue.";
 
+/** The user paused the queue without stopping the turn. It holds an empty queue too, until they resume it. Saved, so don't reword it. */
+export const USER_PAUSE = "You paused the queue.";
+
+/** Whether a pause for this reason also holds an empty queue. Only Resume ends it. */
+export const holdsEmptyQueue = (reason: string | null | undefined) => reason === SESSION_CHECK_PAUSE || reason === USER_PAUSE;
+
+/** Whether the user can resume the queue rather than pause it. A pause that lifts by itself can still be made to last. */
+export const queueHeld = (queue: ThreadQueue | null | undefined) => !!queue?.paused && !queue.lifts;
+
 /** Show the same queue controls and issue a revision even when there are no visible messages. */
 export function hasQueueActions(queue: ThreadQueue): boolean {
-  return queue.items.length > 0 || !!queue.heldUpdates || queue.paused === SESSION_CHECK_PAUSE;
+  return queue.items.length > 0 || !!queue.heldUpdates || holdsEmptyQueue(queue.paused);
 }
 
 /**
@@ -2276,6 +2288,11 @@ export interface NimisApi {
   reorderQueue(threadId: string, ids: string[]): Promise<void>;
   /** "steer" sends it into the running turn, which reads it after its current step; "now" stops the turn first. */
   sendQueuedMessage(id: string, how: QueueSend): Promise<void>;
+  /**
+   * Holds the thread's queue, even an empty one, until resumeQueue. The turn that's running carries on.
+   * Returns the queue as it is then, since its next message can have gone just before.
+   */
+  pauseQueue(threadId: string): Promise<ThreadQueue>;
   /** Lets a paused queue send by itself again, starting now if the thread is free. */
   resumeQueue(threadId: string): Promise<void>;
   interruptThread(threadId: string, pauseQueue: boolean, seenThrough?: number): Promise<void>;

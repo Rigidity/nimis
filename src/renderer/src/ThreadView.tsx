@@ -1,4 +1,4 @@
-import { CLEANUP_QUEUED, NO_PROJECT, TURN_BOUNDARY_KINDS } from "@shared/types";
+import { CLEANUP_QUEUED, NO_PROJECT, queueHeld, TURN_BOUNDARY_KINDS } from "@shared/types";
 import { useCodexModels } from "./codexModels";
 import { AlarmClock, AlarmClockOff, ArrowRightLeft, Bot, ChevronDown, CircleCheck, Cpu, Ellipsis, FileDiff, GitBranch, GitFork, GitPullRequestArrow, Globe, HardDrive, MessageCircleQuestion, MessageSquare, Pencil, Sparkles, Trash2, TriangleAlert, Undo2 } from "lucide-react";
 import { memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -351,6 +351,8 @@ export const ThreadView = memo(function ThreadView({
     drafts.save(key, drafts.withAnswer(key, text));
     composer.current.focus();
   }, [thread.id]);
+  const queueLoad = useQueueLoad(thread.id);
+  const { queue } = queueLoad;
   const replyTo = useCallback((ref: MessageRef) => {
     drafts.set(replyDraftKey(thread.id), replyBlock(ref));
     composer.current?.focus();
@@ -399,7 +401,7 @@ export const ThreadView = memo(function ThreadView({
   }, []);
   // What the command palette can do here, kept current as the browser panel opens and closes.
   useEffect(() => {
-    commands.current = { threadId: thread.id, turnBoundary: lastMessage, rename: () => setRenaming(true), switchProvider: setSwitchingTo, browserAction: togglePanel(panelState, "browser").action, toggleBrowser: () => toggle("browser") };
+    commands.current = { threadId: thread.id, turnBoundary: lastMessage, queue, rename: () => setRenaming(true), switchProvider: setSwitchingTo, browserAction: togglePanel(panelState, "browser").action, toggleBrowser: () => toggle("browser") };
   });
   useEffect(
     () => () => {
@@ -410,11 +412,11 @@ export const ThreadView = memo(function ThreadView({
 
   const composerPlaceholder = () => {
     if (removing) return "Deleting this thread…";
-    if (settingUp) return "Queue a follow-up for after the first turn…";
+    if (settingUp && !queueHeld(queue)) return "Queue a follow-up for after the first turn…";
     if (stranded) return "This thread has no worktree to run in. Delete it and start a new thread.";
     if (thread.settledAt !== null) return "Reply to take this thread back from settled…";
     if (thread.snoozedUntil !== null && !busy) return "Reply to bring this thread back from snoozed…";
-    return busy ? "Queue a follow-up (sent once this turn ends)…" : `Reply to ${agentName(thread.provider)}…`;
+    return busy || settingUp ? `Queue a follow-up (sent once ${queueHeld(queue) ? "the queue resumes" : "this turn ends"})…` : `Reply to ${agentName(thread.provider)}…`;
   };
 
   const remove = async () => {
@@ -589,7 +591,7 @@ export const ThreadView = memo(function ThreadView({
             {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
             {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
             {thread.assistantDisabled && <p className="mb-2 text-sm text-muted-foreground">Assistant disabled. Turn it on in Settings → Assistant to continue.</p>}
-            <QueuePanel key={thread.id} codex={thread.provider === "codex"} threadId={thread.id} busy={busy || settingUp} waiting={thread.resumeWait && resumeWaitText(thread.resumeWait)} canSend={canSend} onError={showError} />
+            <QueuePanel key={thread.id} codex={thread.provider === "codex"} threadId={thread.id} load={queueLoad} busy={busy || settingUp} waiting={thread.resumeWait && resumeWaitText(thread.resumeWait)} canSend={canSend} onError={showError} />
             <UsageStopBanner provider={thread.provider} usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
             {showIdleCompactNotice(thread.provider, thread.assistant, settings?.assistantHandoff) && (
               <CompactNotice threadId={thread.id} events={events} show={capabilities(thread.provider).compact && !busy && !compacting && canSend && thread.settledAt === null} />
@@ -599,6 +601,7 @@ export const ThreadView = memo(function ThreadView({
             <Profiler id="composer" onRender={onProfilerRender}>
             <Composer
               turnBoundary={lastMessage}
+              queue={queue}
               activeSettings={thread.activeSettings} permissionChange={thread.permissionChange}
               model={thread.model} provider={thread.provider} sessionId={thread.sessionId}
               threadId={thread.id}

@@ -83,6 +83,7 @@ export interface DesktopResponse {
   turn?: import("./types").ReviewList;
   diff?: string;
   created?: string;
+  queue?: import("./types").ThreadQueue;
   state?: DesktopState;
   invite?: string;
   trustId?: string;
@@ -156,6 +157,8 @@ export interface DesktopConversation {
   acceptsPlainNames?: true;
   /** Older owners only understand interrupt, which also pauses the queue. */
   canStopTurn?: true;
+  /** The owner can pause the queue while the turn runs, and resume it then too. */
+  canPauseQueue?: true;
   legacyPermissions?: boolean;
   legacyPolicyChange?: boolean;
   /** Owner-issued read receipt for a completed assistant reply without an inbox timestamp. */
@@ -184,7 +187,8 @@ export type DesktopRequest =
       | { kind: "sidebar"; command: SidebarAction }
       | { kind: "create"; text: string; workspace: "worktree" | "local" }
       | { kind: "send" | "queue" | "steer"; text: string; plainNames?: number[] }
-      | { kind: "interrupt" | "stopTurn" | "resume" }
+      /** `pause` answers with the queue as it is then (see NimisApi.pauseQueue). */
+      | { kind: "interrupt" | "stopTurn" | "pause" | "resume" }
     ));
 
 /** What a paired watch of finished, failed or stopped hears differently from a local one (see Desktops.pairedWatchNews). */

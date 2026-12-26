@@ -7,6 +7,7 @@ import { PromptInput, PromptInputBody, PromptInputFooter, type PromptInputMessag
 import { joinMessage, trimMessage } from "@shared/plainNames";
 import { type DiffQuote, quoteBlock, quoteLabel } from "./diffQuotes";
 import { splitReply } from "@shared/messageRefs";
+import type { ThreadQueue } from "@shared/types";
 import { ReplyQuote, useQuoteCheck } from "./MessageRefs";
 import { readDraft, drafts, replyDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { AttachedFile } from "./Attachments";
@@ -27,6 +28,7 @@ export const Composer = memo(function Composer({
   model, provider, sessionId, activeSettings, permissionChange,
   threadId,
   turnBoundary,
+  queue,
   permissionMode,
   effort,
   busy,
@@ -47,6 +49,7 @@ export const Composer = memo(function Composer({
   sessionId: string | null;
   threadId: string;
   turnBoundary?: number;
+  queue: ThreadQueue | null;
   busy: boolean;
   settingUp: boolean;
   /** Whether the thread is waiting on the user: an approval or a question. */
@@ -131,7 +134,7 @@ export const Composer = memo(function Composer({
             {assistant && voice && <VoiceConversationControl threadId={threadId} busy={busy} waiting={waiting} readAloud={readAloud} disabled={!canSend} />}
             <VoiceInput assistant={assistant} enabled={voice && !conversing} disabled={!canSend || guard.sending} context={{ threadId }} draftKey={threadDraftKey(threadId)} onText={insertIntoDraft(textareaRef, draft, setDraft)} />
             <AttachButton disabled={!canSend || guard.sending} />
-            <ComposerSend key={turnBoundary} turnBoundary={turnBoundary} keepStop={!!activeSettings && activeSettings.permissionMode !== permissionMode} threadId={threadId} busy={busy} sending={guard.sending} canSend={canSend && !guard.sending} hasText={!!draft.trim() || quotes.length > 0} />
+            <ComposerSend key={turnBoundary} turnBoundary={turnBoundary} queue={queue} keepStop={!!activeSettings && activeSettings.permissionMode !== permissionMode} threadId={threadId} busy={busy} sending={guard.sending} canSend={canSend && !guard.sending} hasText={!!draft.trim() || quotes.length > 0} />
           </div>
         </PromptInputFooter>
       </PromptInput>

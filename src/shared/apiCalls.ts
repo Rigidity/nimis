@@ -58,6 +58,7 @@ const methods = {
   removeQueuedMessage: true,
   reorderQueue: true,
   sendQueuedMessage: true,
+  pauseQueue: true,
   resumeQueue: true,
   interruptThread: true,
   setPermissionMode: true,

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PromptTemplate } from "@shared/templates";
-import { permissionModes, type Project, type Settings, type Thread } from "@shared/types";
+import { permissionModes, USER_PAUSE, type Project, type Settings, type Thread } from "@shared/types";
 import { type PaletteInput, pageTitle, paletteGroups, shortcutCommand, type ThreadCommands } from "./paletteCommands";
 
 const host = vi.hoisted(() => ({ platform: "darwin" }));
@@ -28,7 +28,7 @@ function thread(id: string, patch: Partial<Thread> = {}): Thread {
 const projects = [{ id: "p1", name: "web" } as Project, { id: "p2", name: "api" } as Project];
 
 function view(threadId: string, browserAction: ThreadCommands["browserAction"] = "show"): ThreadCommands {
-  return { threadId, rename: vi.fn(), switchProvider: vi.fn(), browserAction, toggleBrowser: vi.fn() };
+  return { threadId, queue: null, rename: vi.fn(), switchProvider: vi.fn(), browserAction, toggleBrowser: vi.fn() };
 }
 
 function input(patch: Partial<PaletteInput> = {}): PaletteInput {
@@ -156,6 +156,18 @@ describe("the thread on screen's commands", () => {
     expect(ids(waiting, "This thread")).toContain("stop-pause");
     expect(ids(input({ currentThread: thread("a") }), "This thread")).not.toContain("stop-pause");
     expect(item(waiting, "snooze")?.disabled).toBeFalsy();
+
+    // The queue can be paused ahead of the first message, while there's something for it to wait for.
+    const queueLabel = (status: Thread["status"], queue: ThreadCommands["queue"]) => item(input({ currentThread: thread("a", { status }), view: { ...view("a"), queue } }), "queue")?.label;
+    const queue = { threadId: "a", items: [], paused: null };
+    expect(queueLabel("running", queue)).toBe("Pause queue");
+    expect(queueLabel("idle", queue)).toBeUndefined();
+    // A search must not put the one that stops the turn first.
+    for (const search of ["queue", "pause", "pause queue"]) {
+      expect(ids(input({ search, currentThread: thread("a", { status: "running" }), view: { ...view("a"), queue } }), "This thread")[0], search).toBe("queue");
+    }
+    expect(queueLabel("idle", { ...queue, paused: USER_PAUSE })).toBe("Resume queue");
+    expect(queueLabel("running", { ...queue, paused: "A turn failed.", lifts: true })).toBe("Pause queue");
 
     const snoozed = ids(input({ currentThread: thread("a", { snoozedUntil: 1 }) }), "This thread");
     expect(snoozed).toContain("unsnooze");

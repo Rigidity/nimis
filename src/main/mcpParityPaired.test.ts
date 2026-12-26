@@ -486,6 +486,14 @@ for (const path of ["server", "direct"] as const)
       expect(await record("resume_queue", { revision: await revision() })).toMatch(/did not create this pause/);
       expect(await record("resume_queue", { revision: await revision(), userRequested: true })).toMatchObject({ paused: false });
 
+      // The user's own pause holds what's sent to the idle thread, and only they can lift it.
+      backend.pauseForUser(worker);
+      feedSdk(backend, worker, { type: "result", subtype: "success", is_error: false });
+      await waitFor(() => backend.getThread(worker)!.status === "idle", "idle under the user's pause");
+      expect(await record("send_message", { text: "fifth" })).toMatchObject({ status: "Queued", pauseNotice: expect.stringContaining("The user paused the queue") });
+      expect(await record("resume_queue", { revision: await revision() })).toMatch(/did not create this pause/);
+      expect(await record("resume_queue", { revision: await revision(), userRequested: true })).toMatchObject({ paused: false });
+
       // Another thread's background task: only at the user's request, and only a matching one.
       const stopTask = vi.spyOn((backend as unknown as { runners: Map<string, { stopTask(id: string): Promise<void> }> }).runners.get(worker)!, "stopTask").mockResolvedValue();
       feedSdk(backend, worker, { type: "system", subtype: "task_started", task_id: "task", tool_use_id: "call", description: "test", task_type: "local_bash", is_backgrounded: true });

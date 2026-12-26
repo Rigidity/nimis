@@ -54,7 +54,7 @@ It doesn't stop work already running there, delete anything it copied, or change
 Click a linked computer's thread to open it. You can read its whole history, send messages, answer its requests and see its changes.
 
 - **Start one** with the **+** beside a project in that computer's section, or choose the computer under **Run on**. Check **Run on** first: the new-thread page can open on the computer you last used for that repository. The thread uses the project's defaults on that computer, or else that computer's own.
-- **Send:** **Queue** waits for the current work to finish, **Steer** adds to it, **Stop** ends just the turn, and **Stop and pause** also holds waiting messages. If the owning computer runs an older version, only Stop and pause is available. An older client’s Stop still pauses the queue. If Codex can't take a message mid-turn, it can start another turn with it there.
+- **Send:** **Queue** waits for the current work to finish, **Steer** adds to it, **Stop** ends just the turn, and **Stop and pause** also holds waiting messages. **Pause queue** [holds them](conversations.md#pausing-a-queue-yourself) without stopping the turn. If the owning computer runs an older version, some of these are missing. On the oldest, only Stop and pause is available. An older client’s Stop still pauses the queue. If Codex can't take a message mid-turn, it can start another turn with it there.
 - **Changes** shows the files as they are on that computer. Choose **Refresh changes** to check again. It can also show [one turn's changes](turn-changes.md).
 - **Unsent text** is kept until you close the Nimis window, quit Nimis on this computer or the link is removed. The other computer restarting doesn't clear it.
 

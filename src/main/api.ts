@@ -214,6 +214,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     removeQueuedMessage: (id: string) => backend.removeQueuedMessage(id),
     reorderQueue: (threadId: string, ids: string[]) => backend.reorderQueue(threadId, ids),
     sendQueuedMessage: (id: string, how: QueueSend) => backend.sendQueuedMessage(id, how),
+    pauseQueue: (threadId: string) => backend.pauseForUser(threadId),
     resumeQueue: (threadId: string) => backend.resumeQueue(threadId),
     // Older phone clients only had Stop and pause.
     interruptThread: (threadId: string, pauseQueue = true, seenThrough?: number) => backend.interruptThread(threadId, { pauseQueue: pauseQueue !== false, seenThrough }),

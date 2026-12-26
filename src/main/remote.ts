@@ -146,6 +146,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   removeQueuedMessage: "queued",
   reorderQueue: "id",
   sendQueuedMessage: "queued",
+  pauseQueue: "id",
   resumeQueue: "id",
   interruptThread: "id",
   setPermissionMode: "id",

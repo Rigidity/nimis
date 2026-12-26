@@ -111,6 +111,7 @@ it("gives a linked desktop nothing of a hidden thread, by any route", async () =
     { kind: "changes" }, { kind: "diff", section: "committed", path: "README.md", untracked: false },
     { kind: "changes", turn: 1 }, { kind: "diff", section: "committed", path: "README.md", untracked: false, turn: 1 },
     { kind: "queue", ...operation(), text: "hi" }, { kind: "interrupt", ...operation() },
+    { kind: "pause", ...operation() }, { kind: "resume", ...operation() },
     { kind: "sidebar", ...operation(), command: { action: "settle" } },
   ]) {
     const refusal = async (id: string) => {
