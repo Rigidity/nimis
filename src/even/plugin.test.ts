@@ -319,6 +319,22 @@ it("refuses noisy teaching and waits for the second instruction to reach the gla
   expect(g.ask).not.toHaveBeenCalled();
 });
 
+it("keeps an onset in the wake packet local even with immediate display delivery", async () => {
+  const g = await setup();
+  await g.tap();
+  await g.speak(500);
+  await g.speak(1500);
+  // 800 ms through the last wake tone plus 500 ms silence. The packet
+  // finishing the wake also contains 192 samples of the next phrase.
+  const bytes = new Uint8Array([...tone(500).subarray(0, 41600), ...tone(2600).subarray(6400)]);
+  for (let i = 0; i < bytes.length; i += 1024) {
+    g.event({ audioEvent: { source: "glasses", audioPcm: bytes.subarray(i, i + 1024) } });
+    await g.settle();
+  }
+  expect(g.ask).not.toHaveBeenCalled();
+  expect(g.screen()).toContain("Too early");
+});
+
 it.each([1500, 2600])("keeps speech crossing the first Listening prompt local (%i Hz)", async hz => {
   const g = await setup();
   await g.tap();

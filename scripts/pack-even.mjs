@@ -5,6 +5,8 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { build } from "vite";
 
 const origin = process.argv[2];
+const version = process.argv[3] ?? "0.1.0";
+if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error("Use a version like 0.1.1");
 if (!origin || !/^https:\/\/[a-z0-9.-]+(:\d+)?$/.test(origin) || new URL(origin).origin !== origin) {
   throw Error("Pass the exact HTTPS origin, e.g. pnpm run even https://computer.example.com");
 }
@@ -22,7 +24,7 @@ const dir = "dist/even";
 mkdirSync(dir + "/app", { recursive: true });
 writeFileSync(dir + "/app/index.html", html);
 writeFileSync(dir + "/app.json", JSON.stringify({
-  package_id: "app.nimis.glasses", edition: "202601", name: "Nimis", version: "0.1.0",
+  package_id: "app.nimis.glasses", edition: "202601", name: "Nimis", version,
   min_sdk_version: "0.0.16", entrypoint: "index.html", supported_languages: ["en"],
   permissions: [
     { name: "g2-microphone", desc: "Check taught phrases on your phone and record questions while listening." },

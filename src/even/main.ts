@@ -66,5 +66,6 @@ async function start() {
   button.disabled = false;
   button.onclick = () => open(token.value.trim() || saved);
   if (saved) await open(saved);
+  else show("Paste your token and tap Connect.");
 }
 void start().catch(() => show("Open in Even Hub and connect your glasses."));

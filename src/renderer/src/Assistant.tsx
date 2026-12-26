@@ -556,6 +556,7 @@ export function HubCard({ recipient }: { recipient?: string }) {
       details={
         <>
           <p>Install the private Nimis plugin for this computer’s HTTPS address. Turn on Remote access and Voice input. This token is separate from Hey Even.</p>
+          <p>For packaging and installation, see “Private Even Hub plugin” in the Nimis repository’s docs/voice.md.</p>
           <p>Waiting checks your taught phrase on the phone and uses battery. A false wake can send nearby speech to this computer. Listening sends speech for local transcription and the text goes to your assistant. Tap to turn the mic off.</p>
         </>
       }

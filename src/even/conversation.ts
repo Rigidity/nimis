@@ -76,7 +76,9 @@ export class Conversation {
       }
       if (!this.listening) {
         if (sample && distance(this.wake, sample) < WAKE_DISTANCE) {
-          this.reset(); // Drop the wake phrase, pre-roll and any remaining frames in this packet.
+          // The detector dropped the wake on end, but may already have the
+          // next onset in this same packet. Keep that speech local too.
+          this.protection = "local";
           this.listening = true;
           this.draw(LISTENING + '\nAsk, then pause\nSay "Stop listening" to wait');
           return;
