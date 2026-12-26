@@ -195,13 +195,19 @@ export class DashboardAgents {
         kind: "question", question: flat(q.title), context: "", options: labels.map(label => ({ label, consequence: "" })),
         recommended: null, why: null, held: null, carryingOn: null, decided: null,
       };
-      const twin = this.twin(self, body, pr);
       const reason = hasCredential(flat(text)) ? "It may contain a private key or password."
-        : UUID.test(text) || COMMIT.test(text) ? "It contains an identifier or commit hash."
-        : new Set(labels.map(normal)).size !== labels.length ? "Two choices look the same."
-        : !twin && this.limit(caller, body) ? "This thread has too many open questions." : null;
+        : UUID.test(text) || COMMIT.test(text) ? "It contains an identifier or commit hash." : null;
       if (reason) {
         blocks.push({ type: "text", text: "This question stayed in chat. " + reason, optionalQuestions: [q], dashboardQuestionId: null });
+        continue;
+      }
+      const twin = this.twin(self, body, pr);
+      const warning = new Set(labels.map(normal)).size !== labels.length ? "Two choices look the same."
+        : !twin && this.limit(caller, body) ? "This thread has too many open questions." : null;
+      if (warning) {
+        // Keep the whole question in quotes and search when only a dashboard constraint prevented it.
+        blocks.push({ type: "text", text: "This question stayed in chat. " + warning },
+          { type: "text", text, optionalQuestions: [q], dashboardQuestionId: null });
         continue;
       }
       const item = twin ?? this.store.dashboard.add({ body, ...this.backend.dashboard.about(caller), pr }, this.now());
