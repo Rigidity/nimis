@@ -11,7 +11,7 @@ import { EFFORT_LEVELS, NO_PROJECT, WORKSPACES, generalTasks } from "@shared/typ
 import { settingsProposal } from "./assistantPreferences";
 import { managementTools } from "./mcpManagement";
 import { createRequest, live, scheduleTools, updateRequest } from "./scheduleTools";
-import { MAX_CHECKLIST, MAX_CHECKLIST_TEXT } from "@shared/checklist";
+import { LONG_CHECKLIST, MAX_CHECKLIST, MAX_CHECKLIST_TEXT } from "@shared/checklist";
 import { inputOrigin, inspectionTools, MESSAGE_GUIDANCE } from "./mcpInspection";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -100,9 +100,9 @@ export function def<S extends z.ZodRawShape>(d: ToolDef<S>): ToolDef<S> {
 export type DefineTool = typeof def;
 
 /** How much of each message get_thread shows. */
-/** list_checklist's result carries this: the items are the caller's own notes. */
+/** With list_checklist's result, and with edit_checklist's when adding leaves a long list: the items are the caller's own, and what doesn't belong. */
 // @prompt Checklist response
-const CHECKLIST_NOTE = "Your own checklist notes.";
+const CHECKLIST_NOTE = "Your own open commitments only. Remove finished items. Move background to notes/ if you have it, and decisions for the user to ask_user.";
 // @endprompt
 const RECENT_MESSAGES = 6;
 const RECENT_CHARS = 400;
@@ -595,7 +595,7 @@ const TOOLS = {
     run: ({ backend, self }) => ({ note: CHECKLIST_NOTE, items: backend.listChecklist(self) }),
   }),
   edit_checklist: def({
-    description: "Track commitments until watched or linked, completed or dropped. Applies all or nothing. Returns only what changed and the total.",
+    description: "Keep only open commitments without a thread. Remove each once watched, linked, completed or dropped. Background belongs in notes/ if you have it, and decisions for the user in ask_user. Applies all or nothing. Returns only what changed and the total.",
     shape: {
       add: z.array(z.string().trim().min(1).max(MAX_CHECKLIST_TEXT)).max(20).optional().describe("New items, each one short line with the project."),
       update: z.array(z.object({ id: z.number().int(), text: z.string().trim().min(1).max(MAX_CHECKLIST_TEXT) })).max(MAX_CHECKLIST).optional().describe("Items to reword in place, with their full new text."),
@@ -603,7 +603,8 @@ const TOOLS = {
     },
     run: ({ backend, self }, { add, update, remove }) => {
       if (!add?.length && !update?.length && !remove?.length) throw new Error("Give items to add or update, or ids to remove.");
-      return backend.editChecklist(self, add ?? [], remove ?? [], update ?? []);
+      const change = backend.editChecklist(self, add ?? [], remove ?? [], update ?? []);
+      return add?.length && change.total > LONG_CHECKLIST ? { note: CHECKLIST_NOTE, ...change } : change;
     },
   }),
   ...dashboardNoteTools(def, mustProject),

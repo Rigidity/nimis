@@ -1590,7 +1590,7 @@ const why = "no longer shares control. Watch it again once it does.";
 [`src/main/mcp.ts`](src/main/mcp.ts)
 
 ~~~~ts
-const CHECKLIST_NOTE = "Your own checklist notes.";
+const CHECKLIST_NOTE = "Your own open commitments only. Remove finished items. Move background to notes/ if you have it, and decisions for the user to ask_user.";
 ~~~~
 
 ### On-demand note excerpts
@@ -2014,7 +2014,7 @@ Check paired desktop routing and availability before dispatch. Read assignment s
 
 ### edit_checklist
 
-Track commitments until watched or linked, completed or dropped. Applies all or nothing. Returns only what changed and the total.
+Keep only open commitments without a thread. Remove each once watched, linked, completed or dropped. Background belongs in notes/ if you have it, and decisions for the user in ask_user. Applies all or nothing. Returns only what changed and the total.
 
 - `add` — New items, each one short line with the project.
 - `update` — Items to reword in place, with their full new text.

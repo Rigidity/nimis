@@ -26,5 +26,7 @@ export interface AssistantTracking {
 
 /** Most items a checklist holds. */
 export const MAX_CHECKLIST = 50;
-/** Longest item, in characters. */
-export const MAX_CHECKLIST_TEXT = 500;
+/** Adding to a list longer than this reminds the coordinator to prune it. */
+export const LONG_CHECKLIST = 20;
+/** Longest new or reworded item, in characters. Older items can be longer. */
+export const MAX_CHECKLIST_TEXT = 200;
