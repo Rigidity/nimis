@@ -40,7 +40,7 @@ async function start() {
   }
 
   async function open(key: string) {
-    if (!/^[\w-]{43}$/.test(key)) return show("Paste your Even Hub token from Nimis → Settings → Voice.");
+    if (!/^[\w-]{43}$/.test(key)) return show("Paste your Even Hub token from Nimis → Settings → Devices → Even Hub.");
     button.disabled = clear.disabled = true;
     show("Checking Nimis...");
     const check = await post(key, new Float32Array(), false, new AbortController().signal);
