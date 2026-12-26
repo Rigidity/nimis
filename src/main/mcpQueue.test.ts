@@ -308,6 +308,32 @@ it("identifies the sender on a requested usage exception", async () => {
   expect(t.dispatch.mock.calls[0][0].origin).toContain("Message from thread " + t.senderId);
 });
 
+it.each(["memory", "steer"])("does not inherit a prior turn's Stop while queuing a %s during the next turn", async kind => {
+  const t = await steeringFixture();
+  const { backend, threadId } = t;
+  backend.sendUserMessage(threadId, "second");
+  backend.sendUserMessage(threadId, "third");
+  const stopped = () => feedSdk(backend, threadId, { type: "result", subtype: "error_during_execution", is_error: true });
+  await backend.interruptThread(threadId);
+  stopped();
+  expect(t.dispatch).toHaveBeenCalledOnce();
+  const [third] = t.queue().items;
+  if (kind === "memory") {
+    await backend.interruptThread(threadId);
+    backend["tellOfMemory"]({ threadId, action: "ended", bytes: 2, limit: 1, largest: { name: "test", pid: 1, bytes: 2 } });
+  } else {
+    await backend.sendQueuedMessage(third.id, "now");
+    const sent = await t.tools.call("send_message", { threadId, text: "correction", delivery: "steer", userRequested: true });
+    expect(JSON.parse(sent.content[0].text)).toMatchObject({ status: "Queued" });
+  }
+  expect(t.queue().paused).toBeNull();
+  const [, next] = t.queue().items;
+  stopped();
+  feedSdk(backend, threadId, { type: "result", subtype: "success", is_error: false });
+  expect(t.dispatch.mock.calls.slice(1).map(call => call[1])).toEqual([third.id, next.id]);
+  backend.shutdown();
+});
+
 it("holds a requested fallback after a stop with an empty queue", async () => {
   const t = await steeringFixture();
   feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
@@ -358,7 +384,7 @@ it("names each state that keeps a worker from taking a message now", async () =>
   // Sending a queued message now also interrupts the turn, which isn't a stop.
   backend["interrupted"].add(threadId);
   expect(await refusal({ delivery: "steer" })).toMatch(/^Not sent\. The worker is stopping\. If the user asked/);
-  backend["forcing"].set(threadId, "queued");
+  backend["forcing"].set(threadId, { id: "queued" });
   expect(await refusal({ delivery: "steer" })).toMatch(/^Not sent\. The worker is switching to a queued message\./);
   backend["forcing"].delete(threadId);
   backend["interrupted"].delete(threadId);
@@ -1132,6 +1158,22 @@ it.each(["success", "error_max_turns", "error_max_budget_usd", "error_max_struct
     }
   },
 );
+
+it("unverified commands revoke an interrupting agent's right to resume", async () => {
+  const t = await fixture();
+  const { backend, threadId } = t;
+  backend.sendUserMessage(threadId, "waiting");
+  await backend.interruptThread(threadId, { pauseQueue: true, fromThread: t.self });
+  t.sessions.get(threadId)!.onEvent({ type: "record", event: {
+    kind: "turn-end", ok: false, durationMs: 0, turns: 0, sessionCostUsd: null, commandsUnverified: true,
+  } });
+  expect(t.statusOf(threadId)).toBe("idle");
+  const { revision } = await t.call("get_queue", {});
+  const denied = await t.tools.call("resume_queue", { threadId, revision });
+  expect(denied.content[0].text).toMatch(/did not create this pause/);
+  expect(t.queue().items).toHaveLength(1);
+  backend.shutdown();
+});
 
 it.each(["before", "after", "between"])("keeps Claude's failure hold when a steer is cancelled %s other events during Stop", async order => {
   const t = await fixture();

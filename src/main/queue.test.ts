@@ -768,6 +768,22 @@ describe("message queue", () => {
     expect(second.backend.getQueue(id).paused).toMatch(guard === "disabled" ? /off/ : /again/);
   });
 
+  it("clears an empty pause when recovery holds only a display-only watch report", async () => {
+    const first = await busyThread("use a tool");
+    const { id } = first;
+    await waitFor(() => first.backend.pendingApprovals().length === 1, "approval");
+    first.backend.shutdown();
+    const t = await makeBackend(first.dir);
+    const report = { text: "From Nimis: Updates", uuid: "report" };
+    t.store.appendEvent(id, { ...report, kind: "user", watchUpdates: [{ github: "report", warning: false }] });
+    t.backend["resumes"].get(id)!.held.push(report);
+    await t.backend.interruptThread(id, { pauseQueue: true });
+    await t.backend.resumeInterrupted();
+    expect(t.backend.getQueue(id)).toMatchObject({ paused: null, items: [] });
+    expect(t.backend.getEvents(id).at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringContaining("watch updates") });
+    expect(t.runners).toHaveLength(0);
+  });
+
   it("Stop and pause restores input entered during recovery once, even across a second restart", async () => {
     const first = await busyThread("use a tool");
     const { id } = first;

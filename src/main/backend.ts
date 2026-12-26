@@ -2290,6 +2290,8 @@ export class Backend {
     this.publishEvent(event);
     this.dropTurnHeadline(threadId);
     this.update(threadId, { status: "idle" });
+    // Display-only watch reports are closed without creating queue rows.
+    this.clearEmptyPause(threadId);
     this.emitQueue(threadId);
   }
 
@@ -5507,7 +5509,8 @@ export class Backend {
       const origin = { ...(plainNames && { plainNames }), ...(how.targetPr && { targetPr: how.targetPr }), ...(how.enqueue && thread.snoozedUntil !== null && { waitForWake: true }), ...(how.scheduled && { scheduled: how.scheduled }), ...(how.note && { fromNimis: true as const }),
         ...(this.updatesOnly(threadId, how) && { fromUpdates: true as const }) };
       this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now(), ...(how.fromUser && { fromUser: true }), ...(Object.keys(origin).length && { origin }) });
-      if (how.enqueue && !this.queuePaused.has(threadId) && (this.lastTurnStopped.has(threadId) || this.store.stoppedSinceMessage(threadId)))
+      if (how.enqueue && !this.queuePaused.has(threadId) &&
+          ((!this.inTurn(threadId) && this.lastTurnStopped.has(threadId)) || this.store.stoppedSinceMessage(threadId)))
         this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
       if (stuck) this.pauseQueue(threadId, HALF_ROLLED_BACK);
       if (ahead) this.putNewsLast(threadId);
@@ -5658,7 +5661,7 @@ export class Backend {
     const notice = lifts(reason)
       ? "The queue is paused until a turn succeeds or the queue is resumed."
       : "The queue is paused. A successful turn won't resume it. Resuming the queue can start paid work.";
-    return this.watchDelivery.holdsFor(threadId) || this.watchDelivery.gathering(threadId)
+    return this.hasWaitingUpdates(threadId)
       ? notice + " Watch updates are waiting." : notice;
   }
 
@@ -5705,7 +5708,7 @@ export class Backend {
       threadId,
       items: this.store.listQueue(threadId).map((m) => ({ ...m, editor: this.queueEditing.get(m.id) ?? null, sending: m.id === forcing })),
       paused: this.rollbacks.pauseReason(threadId, this.queuePaused.get(threadId) ?? null),
-      ...(this.queuePaused.has(threadId) && (this.watchDelivery.holdsFor(threadId) || this.watchDelivery.gathering(threadId)) && { heldUpdates: true }),
+      ...(this.queuePaused.has(threadId) && this.hasWaitingUpdates(threadId) && { heldUpdates: true }),
       holdingForHandoff: this.holdingForHandoff(threadId),
     };
   }
@@ -6391,8 +6394,12 @@ export class Backend {
     this.emitQueue(threadId);
   }
 
+  private hasWaitingUpdates(id: string): boolean {
+    return this.watchDelivery.holdsFor(id) || this.watchDelivery.gathering(id);
+  }
+
   private queueWaiting(id: string): boolean {
-    return !!this.store.listQueue(id).length || this.watchDelivery.holdsFor(id) || this.watchDelivery.gathering(id);
+    return this.hasWaitingUpdates(id) || !!this.store.listQueue(id).length;
   }
 
   /** A batch timer or a message arriving before the stop lands can still fill an empty queue. */
@@ -7074,7 +7081,8 @@ export class Backend {
       if (own) void this.checkSwitch(threadId);
       // A cancelled steer can end separately after the provider reports a
       // failure. Hold the queue now, before that last result makes it idle.
-      if ((record.commandsUnverified || (providerFailed && this.pendingStops.has(threadId))) && !this.queuePaused.has(threadId)) {
+      // An independent hold also revokes any interrupting agent's right to resume.
+      if (record.commandsUnverified || (providerFailed && this.pendingStops.has(threadId))) {
         this.pauseQueue(threadId, QUEUE_PAUSED.failed);
       }
       // Codex may have started the turn we stopped while the preceding
