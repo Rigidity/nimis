@@ -8,7 +8,7 @@ export function queueHint(queue: ThreadQueue, busy: boolean, canSend = true, wai
   if (queue.paused === USER_PAUSE) {
     const yours = busy ? "" : " New ones from you still go straight away.";
     const held = queue.items.length ? "These wait" : queue.heldUpdates ? "They wait" : "Messages wait";
-    return { text: `${busy ? "This turn finishes. " : ""}${held} until you resume.${yours}`, tone: "muted" };
+    return { text: `${busy ? "This turn will finish. " : ""}${held} until you resume.${yours}`, tone: "muted" };
   }
   if (queue.paused) return { text: `Paused: ${queue.paused} Automatic delivery is paused.${canSend ? " You can still send individual messages." : ""}`, tone: "warning" };
   if (queue.items.some((m) => m.sending)) return { text: "Stopping the current turn to send a message…", tone: "muted" };
