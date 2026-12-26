@@ -4,7 +4,7 @@ import { inlinePrompts, renderPrompts } from "../../scripts/prompts";
 
 const catalog = readFileSync(new URL("../../PROMPTS.md", import.meta.url), "utf8").replaceAll("\r\n", "\n");
 
-it("keeps PROMPTS.md current (run npm run prompts after changing instructions)", () => {
+it("keeps PROMPTS.md current (run pnpm run prompts after changing instructions)", () => {
   expect(catalog).toBe(renderPrompts());
 });
 

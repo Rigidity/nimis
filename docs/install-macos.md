@@ -29,6 +29,21 @@ Settings, threads and paired devices stay in the existing profile under `~/Libra
 
 Settings, `relaunch_nimis` and `pnpm run relaunch` build in private slots, stage and check the new bundle before quitting, and reopen the same installation through LaunchServices. If startup fails after replacement, the updater restores the previous bundle when it can safely identify both copies and stop the failed instance. A first install has no previous bundle. Database migrations persist across rollback. Check `~/.nimis/app/launch.log` for failures. Builds predating packaged updates may require the CLI from this checkout to switch back.
 
+## Upgrade a version that used npm
+
+Versions from before Nimis moved to pnpm update themselves with `npm ci`. Updating one to `main` from Settings or a thread now fails with an npm error about a missing `package-lock.json`. Nothing changes and Nimis keeps running. Upgrade it once from a new checkout of the repository it was installed from, which needs Node.js 24 and [pnpm](https://pnpm.io/installation) 12:
+
+```sh
+git clone https://github.com/Rigidity/nimis.git nimis-upgrade
+cd nimis-upgrade
+pnpm install --frozen-lockfile
+pnpm run relaunch main
+```
+
+Leave Nimis open or quit it first. The last command builds `main` and asks you to confirm, unless **Automatic relaunches** is **Approve**. It then quits Nimis, which stops every session, replaces the app and opens it again. Your settings, threads and signing identity stay. From then on Settings and threads update it as before, and you can delete the checkout.
+
+**Going back** — To return to a version from before pnpm, run `pnpm run relaunch <branch>` in that checkout with a branch that has it, or its full commit ID, or enter the branch in Settings. It's built with npm, which comes with Node. Database changes stay, so an older version may not work with your threads. If the command warns about that, it stops unless you add `--force`. To come forward again, repeat the upgrade.
+
 ## If an update is cut off
 
 An update can be cut off by a crash, a power cut or a forced logout. The updater swaps the old and new versions in one step, so an app stays installed and opens as usual. It's the new version if the swap had happened, even if that version hadn't started yet.

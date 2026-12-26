@@ -8,8 +8,8 @@ import { git } from "../src/main/git";
 import { defaultDatabasePath, defaultRunRoot, relaunchFromCli } from "../src/main/relaunch";
 
 // pnpm passes on the `--` npm used to need before arguments, which would end the options here.
-const argv = process.argv.slice(2);
-const { values, positionals } = parseArgs({ args: argv[0] === "--" ? argv.slice(1) : argv, allowPositionals: true, options: { force: { type: "boolean", default: false } } });
+const argv = process.argv.slice(2).filter((arg) => arg !== "--");
+const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { force: { type: "boolean", default: false } } });
 
 try {
   const source = await git(process.cwd(), "config", "--get", "remote.origin.url").catch(() => {

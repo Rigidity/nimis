@@ -34,6 +34,21 @@ Building needs `file` and `desktop-file-utils`, which Mint also includes. Keep N
 
 **Uninstall** — Quit Nimis and delete `~/.local/opt/nimis` and `~/.local/share/applications/nimis.desktop`. Settings and threads stay in `~/.config/nimis`. Remove the sandbox profile with `sudo apparmor_parser -R /etc/apparmor.d/nimis-electron && sudo rm /etc/apparmor.d/nimis-electron` unless you still run Nimis from a checkout. `~/.cache/nimis-packaging` holds the downloaded AppImage tools.
 
+## Upgrade a version that used npm
+
+Versions from before Nimis moved to pnpm update themselves with `npm ci`. Updating one to `main` from Settings or a thread now fails with an npm error about a missing `package-lock.json`. Nothing changes and Nimis keeps running. Upgrade it once from a new checkout of the repository it was installed from, which needs [pnpm 12](#prerequisites):
+
+```sh
+git clone https://github.com/Rigidity/nimis.git nimis-upgrade
+cd nimis-upgrade
+pnpm install --frozen-lockfile
+pnpm run relaunch main
+```
+
+Leave Nimis open or quit it first. The last command builds `main` and asks you to confirm, unless **Automatic relaunches** is **Approve**. It then quits Nimis, which stops every session, replaces the app and opens it again. Your settings, threads and sandbox profile stay. A Nimis that runs from a slot, not installed, upgrades the same way. From then on Settings and threads update it as before, and you can delete the checkout.
+
+**Going back** — To return to a version from before pnpm, run `pnpm run relaunch <branch>` in that checkout with a branch that has it, or its full commit ID, or enter the branch in Settings. It's built with npm, which comes with Node. Database changes stay, so an older version may not work with your threads. If the command warns about that, it stops unless you add `--force`. To come forward again, repeat the upgrade.
+
 ## Electron's sandbox in a checkout
 
 Electron's Chromium sandbox needs unprivileged user namespaces. Ubuntu 23.10 and later can block those with AppArmor, and Electron then exits at startup with a sandbox error. Check:

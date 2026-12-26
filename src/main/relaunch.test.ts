@@ -72,7 +72,7 @@ function fakeNpm(commands: string[], fail?: string): CommandRunner {
 }
 
 const HASHES = ["h1", "h2", "h3"];
-const PNPM_INSTALL = "pnpm install --frozen-lockfile --config.confirm-modules-purge=false";
+const PNPM_INSTALL = "pnpm install --frozen-lockfile";
 
 function options(root: string, source: string, overrides: Partial<BuildOptions> = {}, commands: string[] = []): BuildOptions {
   return { root, source, branch: "main", run: fakeNpm(commands), readMigrations: async () => HASHES, ...overrides };
@@ -92,32 +92,85 @@ describe("building a branch", () => {
     expect(steps).toEqual(["Fetching", "Checking out main", "Installing dependencies", "Building", "Checking the database version"]);
   });
 
-  it("runs the login shell's pnpm, or the pinned version through npx when it has none", () => {
-    expect(pnpmCommand(tempDir())).toBe("pnpm");
+  it("runs the login shell's pnpm if it's the pinned version, or else that version through npx", async () => {
     const dir = tempDir();
-    writeFileSync(join(dir, "package.json"), JSON.stringify({ packageManager: "pnpm@12.15.0+sha512.abc" }));
-    const bin = tempDir();
-    const tool = (name: string) => {
-      writeFileSync(join(bin, name), `#!/bin/sh\necho ${name} "$@"\n`);
-      chmodSync(join(bin, name), 0o755);
+    const shell = (...output: string[]): CommandRunner => async (command, cwd, onLine) => {
+      expect([command, cwd]).toEqual(["pnpm --version", dir]);
+      output.forEach(onLine);
     };
-    const runIt = () => execFileSync("/bin/sh", ["-c", `${pnpmCommand(dir)} run build`], { env: { PATH: bin }, encoding: "utf8" }).trim();
-    tool("npx");
-    expect(runIt()).toBe("npx --yes pnpm@12.15.0 run build");
-    tool("pnpm");
-    expect(runIt()).toBe("pnpm run build");
+    const missing: CommandRunner = async () => {
+      throw new Error("`pnpm --version` failed (exit 127):\nsh: pnpm: command not found");
+    };
+    expect(await pnpmCommand(dir, missing)).toBe("pnpm");
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ packageManager: "pnpm@12.15.0+sha512.abc" }));
+    expect(await pnpmCommand(dir, shell("Welcome back", "12.15.0"))).toBe("pnpm");
+    expect(await pnpmCommand(dir, shell("9.15.9"))).toBe("npx --yes pnpm@12.15.0");
+    expect(await pnpmCommand(dir, missing)).toBe("npx --yes pnpm@12.15.0");
     // Nothing but a plain version goes into the command.
     writeFileSync(join(dir, "package.json"), JSON.stringify({ packageManager: "pnpm@1.2.3; rm -rf ~" }));
-    expect(pnpmCommand(dir)).toBe("pnpm");
+    expect(await pnpmCommand(dir, missing)).toBe("pnpm");
   });
 
-  it("builds a branch from before pnpm with npm", async () => {
+  it.each([true, false])("builds through a login shell that isn't a POSIX one, with pnpm on its PATH: %s", async (hasPnpm) => {
+    const source = makeSource();
+    commit(source, "package.json", JSON.stringify({ packageManager: "pnpm@12.15.0" }), "Pin pnpm");
+    const bin = tempDir();
+    const log = join(bin, "log");
+    const script = (name: string, text: string) => writeFileSync(join(bin, name), text, { mode: 0o755 });
+    // Like fish, it knows words and quotes, but not POSIX functions, `if … then` or `$@`.
+    script("shell", `#!${process.execPath}
+const [flag, command] = process.argv.slice(2);
+const words = command.match(/'[^']*'|[^\\s']+/g);
+if (flag !== "-lc" || words.some((w) => w[0] !== "'" && !/^[\\w@./=:-]+$/.test(w))) { console.error("shell: syntax error"); process.exit(127); }
+const { status } = require("node:child_process").spawnSync(words[0].replaceAll("'", ""), words.slice(1).map((w) => w.replaceAll("'", "")), { stdio: "inherit" });
+process.exit(status ?? 127);
+`);
+    const tool = (name: string) =>
+      script(name, `#!/bin/sh
+echo "${name} $*" >> "${log}"
+case "$*" in
+  *--version) echo 12.15.0 ;;
+  *install*) mkdir -p node_modules ;;
+  *"run build") mkdir -p out/main && : > out/main/index.js ;;
+esac
+`);
+    tool("npx");
+    if (hasPnpm) tool("pnpm");
+    vi.stubEnv("SHELL", join(bin, "shell"));
+    vi.stubEnv("PATH", `${bin}:/usr/bin:/bin`);
+    try {
+      await buildBranch(options(join(tempDir(), "app"), source, { run: (...args) => loginShell(...args) }));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const pnpm = hasPnpm ? "pnpm" : "npx --yes pnpm@12.15.0";
+    expect(readFileSync(log, "utf8").trim().split("\n")).toEqual([
+      ...(hasPnpm ? ["pnpm --version"] : []),
+      `${pnpm} install --frozen-lockfile`,
+      `${pnpm} run build`,
+    ]);
+  });
+
+  it("builds a branch from before pnpm with npm, each starting from no packages in the same slot", async () => {
     const source = makeRepo(join(tempDir(), "source"));
     commit(source, ".gitignore", "node_modules/\nout/\n", "Ignore build output");
     commit(source, "package-lock.json", '{"lockfileVersion":3}\n', "Add a lockfile");
-    const commands: string[] = [];
-    await buildBranch(options(join(tempDir(), "app"), source, {}, commands));
-    expect(commands).toEqual(["npm ci --no-audit --no-fund", "npm run build"]);
+    sh(source, "branch", "before-pnpm");
+    sh(source, "rm", "--quiet", "package-lock.json");
+    commit(source, "pnpm-lock.yaml", "lockfileVersion: '9.0'\n", "Switch to pnpm");
+    const root = join(tempDir(), "app");
+    const left = join(root, "a", "node_modules", "left");
+    const build = async (branch: string) => {
+      const commands: string[] = [];
+      expect((await buildBranch(options(root, source, { branch }, commands))).dir).toBe(join(root, "a"));
+      expect(existsSync(left)).toBe(false);
+      writeFileSync(left, "");
+      return commands;
+    };
+    const npm = ["npm ci --no-audit --no-fund", "npm run build"];
+    expect(await build("before-pnpm")).toEqual(npm);
+    expect(await build("main")).toEqual([PNPM_INSTALL, "pnpm run build"]);
+    expect(await build("before-pnpm")).toEqual(npm);
   });
 
   it("builds the branch as it is on the source, not as it was when the slot last fetched", async () => {

@@ -2,13 +2,15 @@
 
 Commands, layout and tooling for working on Nimis itself.
 
+In a checkout whose packages npm installed, delete `node_modules` before the first `pnpm install`. pnpm leaves some of npm's packages in place.
+
 | Command | What it does |
 | --- | --- |
 | `pnpm run sandbox:fake` | Serve the UI at the printed URL with a scripted agent that uses no tokens. |
 | `pnpm run sandbox` | Run the browser sandbox with real agent sessions. |
 | `pnpm run typecheck` | Check TypeScript across the app. |
 | `pnpm run test:all` | Run the macOS and Linux packaging tests and, if they pass, the Vitest suite. Exits non-zero if either fails. Cases for another platform are skipped. Extra arguments go to Vitest, e.g. `--maxWorkers=2`. |
-| `pnpm test` | Run the Vitest suite, outside CI with at most 4 workers at low priority. Add file paths to run only those, e.g. `-- src/main/db.test.ts`. `VITEST_MAX_WORKERS` overrides the limit, so leave it unset. Each run keeps its temporary files in one `nimis-run-<pid>-*` folder and deletes it at the end. If a run is killed, a later run deletes its folder after an hour. |
+| `pnpm test` | Run the Vitest suite, outside CI with at most 4 workers at low priority. Add file paths to run only those, e.g. `src/main/db.test.ts`. `VITEST_MAX_WORKERS` overrides the limit, so leave it unset. Each run keeps its temporary files in one `nimis-run-<pid>-*` folder and deletes it at the end. If a run is killed, a later run deletes its folder after an hour. |
 | `node --test test/mac*.test.mjs` | Exercise macOS signing, replacement and rollback in temporary directories with mocked launches. |
 | `NIMIS_TEST_PACKAGE=1 pnpm test src/test/packagedMac.test.ts` | Package the last commit as a Mac app in a temporary folder, start it with its own profile and quit it. It opens a window, so it's skipped unless asked for. CI's macOS job always runs it. |
 | `node --test test/linux*.test.mjs` | Exercise the Linux package's checksum, replacement and recovery in temporary directories. CI also installs, updates and rolls back a real AppImage on `main` and on PRs that change packaging (see [the workflow](../.github/workflows/linux-package.yml)). |
@@ -27,7 +29,7 @@ The Electron backend lives in `src/main/`. The React UI in `src/renderer/` talks
 
 ## Measure assistant usage locally
 
-Run `pnpm run --silent efficiency` to print aggregate JSON from a read-only snapshot of the desktop database. Append `-- /path/to/nimis.db` to inspect another database. The command runs on demand, contacts no providers and writes no history. It scans retained events, so deleting a thread removes its contribution. In-flight work, turns without results and separate calls such as title generation are absent.
+Run `pnpm run --silent efficiency` to print aggregate JSON from a read-only snapshot of the desktop database. Append `/path/to/nimis.db` to inspect another database. The command runs on demand, contacts no providers and writes no history. It scans retained events, so deleting a thread removes its contribution. In-flight work, turns without results and separate calls such as title generation are absent.
 
 - **Coordination** uses the assistant thread as a proxy. Workers include every other thread, including independent work. Before the first recorded assistant handoff, the session model prefix identifies the provider when recognized. Failed and interrupted results count toward usage. Reported steps use Claude’s turn count or Codex request updates (minimum one per normal Codex result). The assistant percentage requires complete step counts. Steps vary in size and cannot establish a share of tokens or spend.
 - **Overlap** estimates concurrency from result time and reported duration within one provider. It counts both sides. Unknown durations and activity outside nimis can hide overlap.

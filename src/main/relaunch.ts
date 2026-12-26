@@ -140,11 +140,12 @@ export function launchedFor(env: NodeJS.ProcessEnv): { id: string; fellBack: boo
 export const fellBackAt = (env: NodeJS.ProcessEnv, now = Date.now()): number | null => (env[LAUNCH_ENV.failedUpdate] === "1" ? now : null);
 
 /**
- * How a slot's build runs pnpm: the login shell's, or when it has none, the version the branch pins
- * in packageManager, through npx, which comes with Node. pnpm's installer may put pnpm on PATH only
- * for interactive shells, and CI only for its own steps.
+ * How a slot's build runs pnpm: the login shell's, or, when that isn't the version the branch pins in
+ * packageManager, the pinned one through npx, which comes with Node. pnpm's installer may put pnpm on
+ * PATH only for interactive shells, and CI only for its own steps. A recent pnpm switches to the
+ * pinned version by itself. Each command stays plain words, as the login shell may not be a POSIX one.
  */
-export function pnpmCommand(dir: string): string {
+export async function pnpmCommand(dir: string, run: CommandRunner): Promise<string> {
   let pinned: unknown;
   try {
     pinned = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).packageManager;
@@ -154,7 +155,12 @@ export function pnpmCommand(dir: string): string {
   // Only a plain version goes into the command; a hash after it (pnpm@1.2.3+sha512.…) is dropped.
   const version = typeof pinned === "string" ? /^pnpm@(\d+\.\d+\.\d+(?:-[\w.]+)?)(?:\+.*)?$/.exec(pinned)?.[1] : undefined;
   if (!version) return "pnpm";
-  return `nimis_pnpm() { if command -v pnpm >/dev/null 2>&1; then pnpm "$@"; else npx --yes pnpm@${version} "$@"; fi; }; nimis_pnpm`;
+  let found = false;
+  await run("pnpm --version", dir, (line) => {
+    // A login shell's startup files may print lines of their own.
+    if (line.trim() === version) found = true;
+  }).catch(() => {});
+  return found ? "pnpm" : `npx --yes pnpm@${version}`;
 }
 
 /** Runs a command through the user's login shell, like setup scripts, so pnpm is on PATH even for an app started from Finder. */
@@ -376,17 +382,18 @@ async function buildUnlocked(o: BuildOptions): Promise<BuiltApp> {
 
   // Branches from before the move to pnpm still have npm's lockfile, and build with npm.
   const usesPnpm = existsSync(join(dir, "pnpm-lock.yaml")) || !existsSync(join(dir, "package-lock.json"));
-  const pm = usesPnpm ? pnpmCommand(dir) : "npm";
+  const pm = usesPnpm ? await pnpmCommand(dir, run) : "npm";
   const lockfile = join(dir, usesPnpm ? "pnpm-lock.yaml" : "package-lock.json");
   const hash = existsSync(lockfile) ? createHash("sha256").update(readFileSync(lockfile)).digest("hex") : "";
-  const installed = join(dir, "node_modules", ".nimis-lockfile-hash");
+  const modules = join(dir, "node_modules");
+  const installed = join(modules, ".nimis-lockfile-hash");
   if (!existsSync(installed) || readFileSync(installed, "utf8") !== hash) {
     step("Installing dependencies");
-    // Forget the last install first, so one that fails partway is redone next time.
-    rmSync(installed, { force: true });
-    // Without a prompt, pnpm replaces a node_modules another package manager or version left.
-    await run(usesPnpm ? `${pm} install --frozen-lockfile --config.confirm-modules-purge=false` : "npm ci --no-audit --no-fund", dir, line);
-    mkdirSync(join(dir, "node_modules"), { recursive: true });
+    // From nothing, so an install that fails partway is redone next time. pnpm would also leave some of
+    // the packages npm installed, which would then be loaded instead of its own.
+    rmSync(modules, { recursive: true, force: true });
+    await run(usesPnpm ? `${pm} install --frozen-lockfile` : "npm ci --no-audit --no-fund", dir, line);
+    mkdirSync(modules, { recursive: true });
     writeFileSync(installed, hash);
   }
 
