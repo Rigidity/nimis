@@ -295,6 +295,36 @@ describe("after Nimis stopped unexpectedly", () => {
     expect(t.queued("a")).toEqual([]);
   });
 
+  it.each([true, false])("keeps paired Resume behind the startup session check (clear %s)", async clear => {
+    let finish!: () => void;
+    const processSystem = new FakeProcesses([]);
+    vi.spyOn(processSystem, "list").mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => clear ? resolve([]) : reject(new Error("no ps"));
+    }));
+    const t = await start([{ id: "a" }], { crashed: true, processSystem }, store => {
+      store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "a", provider: "claude" }]);
+      store.setSetting("queuePauses", { reasons: { a: "The turn was stopped." }, agents: { a: "peer" }, stopping: ["a"], failuresLift: true });
+      store.enqueue({ id: "q", threadId: "a", text: "next", attachments: [], createdAt: 0 });
+    });
+    const resume = () => t.backend.resumeAgentQueue("peer", "a", t.backend.inspectQueue("a", 10, 0).revision!, false, "bypassPermissions");
+    try {
+      expect(resume).toThrow(/checking the earlier session/);
+      expect(t.queued("a")).toEqual(["next"]);
+    } finally {
+      finish();
+      await t.backend.resumeInterrupted();
+    }
+    expect(t.started()).toEqual([]);
+    if (clear) {
+      expect(resume()).toMatchObject({ paused: false });
+      await waitFor(() => t.started().length === 1, "authorized Resume");
+      expect(t.queued("a")).toEqual([]);
+    } else {
+      expect(resume).toThrow(/control was revoked/);
+      expect(t.queued("a")).toEqual(["next"]);
+    }
+  });
+
   it.each([true, false])("holds a watch report when the earlier session may still run (asleep %s)", async asleep => {
     const processSystem = Object.assign(new FakeProcesses([]), { list: () => Promise.reject(new Error("no ps")) });
     const worker = { id: "worker", status: "idle" as const, snoozedUntil: asleep ? Date.now() + 60_000 : null };
@@ -316,6 +346,17 @@ describe("after Nimis stopped unexpectedly", () => {
     t.backend.resumeQueue("a");
     await waitFor(() => t.started().length === 1, "explicit Resume");
     expect(t.queued("a")).toEqual([]);
+  });
+
+  it.each(["stop", "recovery", "repeated"])("holds fresh recovery input if the session check fails (%s)", async action => {
+    const processSystem = Object.assign(new FakeProcesses([]), { list: () => Promise.reject(new Error("no ps")) });
+    const t = await start([{ id: "a" }], { crashed: true, processSystem, before: action === "repeated" ? [30] : [] },
+      store => store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "a", provider: "claude" }]));
+    t.backend.sendUserMessage("a", "fresh");
+    if (action === "stop") await t.backend.interruptThread("a");
+    await t.backend.resumeInterrupted();
+    expect(t.started()).toEqual([]);
+    expect(t.backend.getQueue("a")).toMatchObject({ paused: expect.any(String), items: [{ text: "fresh", fromUser: true }] });
   });
 
   it("doesn't tell the user to write to a thread whose earlier session may still run", async () => {

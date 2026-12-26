@@ -1116,6 +1116,8 @@ export class Backend {
   private pendingStops = new Map<string, { request?: Promise<void>; manual?: boolean }>();
   /** Schedules and PR checks can add messages before the host confirms this launch. */
   private startupQueues = new Set<string>();
+  /** A paired request can arrive before recoverWork applies the process check. */
+  private checkingSessions = new Set<string>();
   /** Sets the pace while threads are resumed after a start, the one being resumed at the moment, and those the user has written to. */
   private resumePace: ResumePace | null = null;
   private resumingNow: string | null = null;
@@ -1407,6 +1409,7 @@ export class Backend {
     // the user to keep or delete them (see listPrivateThreads).
     foldLegacyPrivateThreads(store, (id) => this.generalFolder(id, "if-missing"));
     const startupThreads = store.listThreads(undefined, true);
+    for (const t of startupThreads) if (this.processes.awaitingSweep(t.id)) this.checkingSessions.add(t.id);
     const destination = store.getAssistantThread(this.getSettings().assistantUpdates.assistantId);
     for (const home of startupThreads) {
       if (!home.assistant) continue;
@@ -1425,7 +1428,7 @@ export class Backend {
       const thread = store.getThread(id);
       if (!thread) continue;
       // A watch report can wake before we know whether the previous session stopped.
-      if (this.processes.awaitingSweep(id)) this.startupQueues.add(id);
+      if (this.checkingSessions.has(id)) this.startupQueues.add(id);
       this.queueRevisions.set(id, randomUUID());
       let reason = pauses?.reasons[id];
       // An older version run since can have kept a pause that lifts, whatever stopped the thread there.
@@ -1825,7 +1828,12 @@ export class Backend {
     if (this.quitting) return;
     // Even a previously paused queue needs a safety hold. Its agent must
     // not resume it while an earlier session may still work in the folder.
-    for (const id of uncleared) if (this.queueWaiting(id)) this.pauseQueue(id, QUEUE_PAUSED.uncleared);
+    for (const id of uncleared) {
+      this.pauseQueue(id, QUEUE_PAUSED.uncleared);
+      // A fresh message entered during recovery hasn't reached a session yet.
+      if (this.resumes.get(id)?.held.length) this.holdRecoveryInput(id, `${this.quitNote(id)} ${UNCLEARED_NOTE}`);
+    }
+    this.checkingSessions.clear();
     // Paused queues aren't waiting for their turn: Resume can release them at any time.
     for (const id of this.queuePaused.keys()) this.startupQueues.delete(id);
     const crashed = leftSessions && !this.quitBefore;
@@ -2273,13 +2281,14 @@ export class Backend {
   }
 
   /** Restore original restrictions when moving recorded, unsent inputs into the queue. */
-  private restoreInputs(events: StoredEvent[], messages: ResumePlan["resend"]) {
+  private restoreInputs(events: StoredEvent[], messages: ResumePlan["resend"], unsent = false) {
     const wanted = new Set(messages.map(m => m.uuid));
-    const originals = new Map<string, { seq: number; direct: boolean; report: boolean; origin?: QueuedOrigin }>();
+    const originals = new Map<string, { seq: number; direct: boolean; unsentUser: boolean; report: boolean; origin?: QueuedOrigin }>();
     for (const { seq, event } of events) {
       if (event.kind !== "user" || !event.uuid || !wanted.has(event.uuid)) continue;
       const origin = { ...(event.fromUser || event.plainNames ? { plainNames: event.plainNames ?? [] } : {}), ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: event.fromNimis }), ...(event.fromUpdates && { fromUpdates: event.fromUpdates }), ...(event.dashboardAnswers && { dashboard: event.dashboardAnswers }) };
-      originals.set(event.uuid, { seq, direct: !!(event.fromUser || event.directEdit), report: !!event.watchUpdates?.length, ...(Object.keys(origin).length && { origin }) });
+      originals.set(event.uuid, { seq, direct: !!(event.fromUser || event.directEdit), unsentUser: unsent && !!event.fromUser,
+        report: !!event.watchUpdates?.length, ...(Object.keys(origin).length && { origin }) });
     }
     return messages.map(m => ({ ...m, ...originals.get(m.uuid)! }));
   }
@@ -2297,14 +2306,18 @@ export class Backend {
     this.emitQueue(threadId);
   }
 
-  /** End the cut-off turn without starting messages entered during recovery. */
   private stopResume(threadId: string, text: string, fromThread?: string): void {
-    const held = this.resumes.get(threadId)!.held;
     this.pauseQueue(threadId, QUEUE_PAUSED.stopped, fromThread);
-    if (!held.length) return this.abandonResume(threadId, text);
+    if (this.resumes.get(threadId)!.held.length) this.holdRecoveryInput(threadId, text);
+    else this.abandonResume(threadId, text);
+  }
+
+  /** End the cut-off turn without starting messages entered during recovery. */
+  private holdRecoveryInput(threadId: string, text: string): void {
+    const held = this.resumes.get(threadId)!.held;
     const events = this.store.listEvents(threadId);
     const closes = (unansweredMessages(events) ?? held).map(m => m.uuid);
-    const restored = this.restoreInputs(events, held);
+    const restored = this.restoreInputs(events, held, true);
     if (restored.some(m => m.report)) text += " Check interrupted watch updates before continuing.";
     this.holdResume(threadId, text, closes, restored);
     // There may be no pickUp running to finish the interrupted snapshot.
@@ -2315,6 +2328,10 @@ export class Backend {
   /** Gives up on resuming a thread: closes the cut-off turn, then sends what was sent to it meanwhile. */
   private abandonResume(threadId: string, text: string, drain = true): void {
     const held = this.resumes.get(threadId)?.held ?? [];
+    if (held.length && this.checkingSessions.has(threadId)) {
+      this.startupQueues.add(threadId);
+      return this.holdRecoveryInput(threadId, text);
+    }
     this.dropResume(threadId);
     this.cutOff(threadId, text, held.map((m) => m.uuid));
     for (const m of held) this.startTurn(threadId, m.text, m.uuid, 1, false, m.attachments);
@@ -6178,6 +6195,7 @@ export class Backend {
   resumeQueue(threadId: string): void {
     const thread = this.mustThread(threadId);
     if (!this.queuePaused.has(threadId)) return;
+    if (this.checkingSessions.has(threadId)) throw new Error("Nimis is checking the earlier session. Refresh the queue before resuming.");
     this.checkCanSend(thread);
     this.checkUsageStop(thread.provider);
     if (thread.settledAt !== null) this.unsettleThread(threadId);
@@ -6199,6 +6217,7 @@ export class Backend {
    */
   async sendQueuedMessage(id: string, how: QueueSend): Promise<void> {
     const item = this.mustQueued(id);
+    if (this.checkingSessions.has(item.threadId)) throw new Error("Nimis is checking the earlier session. Refresh the queue before sending.");
     if (this.pendingStops.has(item.threadId)) throw new Error("Wait for the stop to finish.");
     if (this.handoffs.has(item.threadId)) throw new Error("Wait for the session switch to finish.");
     if (this.queueEditing.has(id)) throw new Error("Finish editing this message first.");

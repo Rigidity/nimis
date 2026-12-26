@@ -741,6 +741,10 @@ export function isAgentTask(event: Pick<TaskEvent, "type">): boolean {
   return event.type === undefined || event.type === "agent";
 }
 
+/** Both ends of a Stop request must agree on which events can change the target. */
+export const TURN_BOUNDARY_KINDS: readonly ThreadEvent["kind"][] =
+  ["user", "turn-end", "error", "interrupted", "resumed", "new-session", "denied", "user-answer"];
+
 /**
  * One entry in a thread's timeline. The agent's own events (session, reply, tool-results, compacted,
  * task, turn-end) are nimis's provider-neutral account of what the session did; each provider's

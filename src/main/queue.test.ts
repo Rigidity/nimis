@@ -784,6 +784,29 @@ describe("message queue", () => {
     expect(t.runners).toHaveLength(0);
   });
 
+  it("keeps a fresh user command intact when stopping recovery without granting authorship to other inputs", async () => {
+    const first = await busyThread("use a tool");
+    const { id } = first;
+    await waitFor(() => first.backend.pendingApprovals().length === 1, "approval");
+    first.backend.shutdown();
+    const t = await makeBackend(first.dir);
+    t.backend.sendUserMessage(id, "/review");
+    t.backend.sendMessage(id, "/other");
+    await t.backend.interruptThread(id, { pauseQueue: true });
+    await t.backend.resumeInterrupted();
+    const items = t.backend.getQueue(id).items;
+    expect(items.map(m => !!m.fromUser)).toEqual([true, false]);
+    const send = vi.spyOn(FakeRunner.prototype, "send");
+    try {
+      t.backend.resumeQueue(id);
+      await waitFor(() => send.mock.calls.length >= 1, "command");
+      expect(claudeContent(send.mock.calls[0][0])).toBe("/review");
+    } finally {
+      send.mockRestore();
+      t.backend.shutdown();
+    }
+  });
+
   it("Stop and pause restores input entered during recovery once, even across a second restart", async () => {
     const first = await busyThread("use a tool");
     const { id } = first;

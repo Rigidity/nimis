@@ -1,4 +1,4 @@
-import { CLEANUP_QUEUED, NO_PROJECT } from "@shared/types";
+import { CLEANUP_QUEUED, NO_PROJECT, TURN_BOUNDARY_KINDS } from "@shared/types";
 import { useCodexModels } from "./codexModels";
 import { AlarmClock, AlarmClockOff, ArrowRightLeft, Bot, ChevronDown, CircleCheck, Cpu, Ellipsis, FileDiff, GitBranch, GitFork, GitPullRequestArrow, Globe, HardDrive, MessageCircleQuestion, MessageSquare, Pencil, Sparkles, Trash2, TriangleAlert, Undo2 } from "lucide-react";
 import { memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -371,7 +371,7 @@ export const ThreadView = memo(function ThreadView({
 
   // A queued turn can replace the current one without an idle render.
   const lastMessage = events.findLast(({ event }) => !("agent" in event && event.agent) &&
-    ["user", "turn-end", "error", "interrupted", "resumed", "new-session", "denied", "user-answer"].includes(event.kind))?.seq ?? 0;
+    TURN_BOUNDARY_KINDS.includes(event.kind))?.seq ?? 0;
   useEffect(() => {
     if (!busy || panels.shown !== "chat" || !chat.current || !composer.current) return;
     return listenForStop(chat.current, composer.current, () => {
