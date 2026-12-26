@@ -93,6 +93,18 @@ export class VoiceActivity {
     return this.utterance !== null;
   }
 
+  /** True while an utterance or a potential onset is crossing a permission boundary.
+   * Check before dropping quiet pre-roll so a phrase in progress isn't split. */
+  get detectingSpeech(): boolean {
+    return this.speaking || this.loud.includes(true) ||
+      (this.partialLength > 0 && rms(this.partial.subarray(0, this.partialLength)) >= this.threshold());
+  }
+
+  private threshold(): number {
+    const o = this.options;
+    return this.guarded ? Math.max(this.floor * o.guardedRatio, o.guardedMinLevel) : Math.max(this.floor * o.startRatio, o.minLevel);
+  }
+
   /**
    * Takes louder, longer speech to start an utterance, while the assistant is speaking. An utterance
    * already going on carries on.
@@ -133,7 +145,7 @@ export class VoiceActivity {
     const o = this.options;
     const level = rms(frame);
     this.level = meterLevel(level);
-    const threshold = this.guarded ? Math.max(this.floor * o.guardedRatio, o.guardedMinLevel) : Math.max(this.floor * o.startRatio, o.minLevel);
+    const threshold = this.threshold();
     const u = this.utterance;
     if (u) {
       u.frames.push(frame);

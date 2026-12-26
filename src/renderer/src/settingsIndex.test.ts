@@ -70,6 +70,9 @@ describe("findSettings", () => {
     ["update app", "Run from a branch"],
     ["from a branch", "Run from a branch"],
     ["glasses", "Even G2 glasses"],
+    ["hey even", "Even G2 glasses"],
+    ["custom agent", "Even G2 glasses"],
+    ["hey nimis", "Even Hub"],
     ["visual studio code", "Editor"],
     ["stop asking for permission", "Permissions for new threads"],
     ["voice typing", "Dictation"],
@@ -105,6 +108,9 @@ describe("findSettings", () => {
   });
 
   it("goes to what a setting needs first, and says so", () => {
+    expect(find("copy replies", {}, [])[0]).toMatchObject({ section: "remote-access", show: { row: "Even Hub" } });
+    expect(find("Copy glasses replies to your phone")[0]).toMatchObject({ section: "remote-access", show: { row: "Even Hub" } });
+    expect(find("even hub", {}, [])[0]).toMatchObject({ section: "remote-access", show: { row: "Even Hub" } });
     expect(find("siri", {}, [])[0]).toMatchObject({ hint: "Set up an assistant first", section: "assistant", show: {} });
     expect(find("vocabulary", { voiceModel: "off" })[0]).toMatchObject({ hint: "Turn on dictation first", section: "voice", show: { row: "Dictation" } });
     expect(find("vocabulary")[0]).toMatchObject({ hint: "Voice", show: { row: "Words to listen for" } });

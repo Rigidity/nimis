@@ -9,8 +9,8 @@ import { call, events, freePort, pair } from "../test/pairedClient";
 import { insertPrivate, makeBackend, tempDir, waitFor } from "../test/helpers";
 import { Store } from "./db";
 import { INSTANCE } from "./httpApi";
-import { GLASSES_REPLY_CHARS } from "./assistant";
-import { DEVICE_COOKIE, GLASSES_HINT, isTailnetAddress, MAX_UNREAD_EVENTS, normalizeCode, PAIRING_MS, PAIRING_TRIES, REMOTE_CALLS, RemoteAccess, serveStatic, tailnetAddresses } from "./remote";
+import { GLASSES_REPLY_CHARS, UNFINISHED_NOTE } from "./assistant";
+import { DEVICE_COOKIE, GLASSES_HINT, HUB_HINT, isTailnetAddress, MAX_UNREAD_EVENTS, normalizeCode, PAIRING_MS, PAIRING_TRIES, REMOTE_CALLS, RemoteAccess, serveStatic, tailnetAddresses } from "./remote";
 
 const running: RemoteAccess[] = [];
 afterEach(async () => {
@@ -420,8 +420,9 @@ describe("RemoteAccess", () => {
     calls.revokeRemoteDevice = () => env.remote.state();
     calls.revokeVoiceToken = () => env.remote.revokeVoiceToken();
     calls.revokeGlassesToken = () => env.remote.revokeGlassesToken();
+    calls.revokeHubToken = () => env.remote.revokeHubToken();
     for (const [i, cookie] of cookies.entries()) {
-      for (const name of ["getRemoteAccess", "updateRemoteAccess", "startRemotePairing", "revokeRemoteDevice", "revokeVoiceToken", "revokeGlassesToken"]) {
+      for (const name of ["getRemoteAccess", "updateRemoteAccess", "startRemotePairing", "revokeRemoteDevice", "revokeVoiceToken", "revokeGlassesToken", "revokeHubToken"]) {
         const res = await call(env, name, name === "updateRemoteAccess" ? [{}] : [null], cookie);
         expect(((await res.json()) as RemoteAccessState).thisDevice, `${name} from ${devices[i].name}`).toBe(devices[i].id);
       }
@@ -925,6 +926,182 @@ describe("RemoteAccess", () => {
       expect((await voice(env, token, "{not json")).status).toBe(400);
       expect((await voice(env, token, "x".repeat(20_000), "text/plain")).status).toBe(413);
       expect(heard).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("Even Hub audio", () => {
+    it.each(["createHubToken", "revokeHubToken"])("checks pairing again before a pending %s changes credentials", async name => {
+      const env = await setup();
+      await env.enable();
+      const cookie = await paired(env);
+      const change = vi.fn(() => name === "createHubToken" ? env.remote.createHubToken() : env.remote.revokeHubToken());
+      Object.assign(env.calls, { [name]: change });
+      expect((await call(env, name, [], cookie)).status).toBe(200);
+      change.mockClear();
+      env.advance(65_000);
+      const lastSeen = env.remote.state().devices[0].lastSeenAt;
+      const req = request(env.base + "/api/call/" + name, { method: "POST", headers: { cookie, "content-type": "application/json" } });
+      const response = new Promise<IncomingMessage>((resolve, reject) => {
+        req.on("response", resolve).on("error", reject);
+      });
+      req.write("[");
+      await waitFor(() => env.remote.state().devices[0].lastSeenAt !== lastSeen, "paired request started");
+      env.remote.revoke(null);
+      req.end("]");
+      const res = await response;
+      res.resume();
+      expect(res.statusCode).toBeGreaterThanOrEqual(400);
+      expect(change).not.toHaveBeenCalled();
+    });
+
+    function deferredText() {
+      let resolve!: (value: string) => void;
+      const promise = new Promise<string>(done => { resolve = done; });
+      return { promise, resolve };
+    }
+
+    async function hub() {
+      const voice = vi.fn(async (_text: string, _signal: AbortSignal, _from?: "glasses") => "Short reply");
+      const env = await setup({ voice });
+      const transcribe = vi.fn(async (_pcm: string) => "Where are we?");
+      Object.assign(env.calls, { transcribe, getSettings: () => ({ voiceModel: "turbo" }) });
+      vi.spyOn(env.store, "getAssistantThread").mockReturnValue({ id: "default" } as ReturnType<Store["getAssistantThread"]>);
+      await env.enable();
+      const { token } = env.remote.createHubToken();
+      const headers = { origin: "null", authorization: "Bearer " + token, "content-type": "application/octet-stream" };
+      const post = (body = Buffer.alloc(8000, 1), suffix = "", extra = {}) =>
+        fetch(env.base + "/even/audio" + suffix, { method: "POST", headers: { ...headers, ...extra }, body });
+      return { ...env, post, headers, token, transcribe, voice };
+    }
+
+    it("scopes CORS, token and destination to installed audio requests independently of the Custom agent and pairing", async () => {
+      const env = await hub();
+      const url = env.base + "/even/audio";
+      const preflight = await fetch(url, { method: "OPTIONS", headers: { origin: "null" } });
+      expect(preflight.status).toBe(204);
+      expect(preflight.headers.get("access-control-allow-origin")).toBe("null");
+      expect(preflight.headers.has("access-control-allow-credentials")).toBe(false);
+      const refused = await env.post(undefined, "", { origin: "https://other.example" });
+      expect(refused.status).toBe(403);
+      expect(refused.headers.has("access-control-allow-origin")).toBe(false);
+      expect((await fetch(url, { method: "POST" })).status).toBe(403);
+      expect((await env.post(undefined, "?threadId=x")).status).toBe(400);
+      expect((await env.post(undefined, "", { "content-type": "application/json" })).status).toBe(415);
+      const custom = env.remote.createGlassesToken().token;
+      expect((await env.post(undefined, "", { authorization: "Bearer " + custom })).status).toBe(401);
+      expect((await env.post(undefined, "", { authorization: "", cookie: await paired(env) })).status).toBe(401);
+      for (const path of ["/even", "/voice", "/api/call/listProjects"]) {
+        expect((await fetch(env.base + path, { method: "POST", headers: env.headers })).status).toBe(401);
+      }
+      expect(JSON.stringify(env.store.getValue("remoteEvenHub"))).not.toContain(env.token);
+      expect(await (await env.post(Buffer.alloc(0))).json()).toEqual({ ready: true });
+      env.remote.createHubToken();
+      expect((await env.post()).status).toBe(401);
+      expect(env.transcribe).not.toHaveBeenCalled();
+      expect(env.voice).not.toHaveBeenCalled();
+    });
+
+    it("transcribes locally, drops control phrases and noise, and never dispatches a stop check", async () => {
+      const env = await hub();
+      for (const text of ["Stop listening!", "please STOP, listening.", "Stop listenin’", "one thing. stop listening now", "[Stop listening]"]) {
+        env.transcribe.mockResolvedValueOnce(text);
+        expect(await (await env.post()).json()).toEqual({ stop: true });
+      }
+      env.transcribe.mockResolvedValueOnce("(Stop listening.)");
+      expect(await (await env.post(undefined, "/stop")).json()).toEqual({ stop: true });
+      env.transcribe.mockResolvedValueOnce("[BLANK_AUDIO]").mockResolvedValueOnce("Thank you.");
+      for (const suffix of ["", "", "/stop"]) expect(await (await env.post(undefined, suffix)).json()).toEqual({ ignored: true });
+      expect(env.voice).not.toHaveBeenCalled();
+      const samples = Buffer.alloc(8000, 2);
+      expect(await (await env.post(samples)).json()).toEqual({ reply: "Short reply" });
+      expect(env.transcribe).toHaveBeenLastCalledWith(samples.toString("base64"));
+      expect(env.voice).toHaveBeenCalledWith("Where are we?\n\n" + HUB_HINT, expect.any(AbortSignal), "glasses");
+      expect(env.remote.state().hub?.lastUsedAt).toBe(1_000_000);
+    });
+
+    it("checks setup before capture and leads with a failure warning on a long partial reply", async () => {
+      const env = await hub();
+      env.voice.mockResolvedValueOnce("Done. ".repeat(100) + UNFINISHED_NOTE);
+      expect(await (await env.post()).json()).toMatchObject({ reply: expect.stringMatching(/^Unfinished/) });
+      Object.assign(env.calls, { getSettings: () => ({ voiceModel: "off" }) });
+      expect((await env.post(Buffer.alloc(0))).status).toBe(503);
+      expect((await env.post()).status).toBe(503);
+      expect(env.transcribe).toHaveBeenCalledTimes(1);
+    });
+
+    it("bounds clips, simultaneous work and requests per minute and hides errors", async () => {
+      const env = await hub();
+      expect((await env.post(Buffer.alloc(640_002))).status).toBe(413);
+      expect((await env.post(Buffer.alloc(6401))).status).toBe(400);
+      expect((await env.post(Buffer.alloc(640))).status).toBe(400);
+      expect(env.transcribe).not.toHaveBeenCalled();
+      env.transcribe.mockRejectedValueOnce(new Error("private words"));
+      expect(await (await env.post()).text()).not.toContain("private");
+      for (let i = 0; i < 8; i++) expect((await env.post(Buffer.alloc(0))).status).toBe(200);
+      expect((await env.post()).status).toBe(429);
+      env.advance(60_000);
+      const reply = deferredText();
+      env.voice.mockReturnValueOnce(reply.promise);
+      const asking = env.post();
+      await waitFor(() => env.voice.mock.calls.length === 1, "question");
+      expect((await env.post()).status).toBe(429);
+      env.transcribe.mockResolvedValueOnce("stop listening");
+      expect(await (await env.post(undefined, "/stop")).json()).toEqual({ stop: true });
+      reply.resolve("done");
+      expect((await asking).status).toBe(200);
+      expect(env.voice).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["Voice off", "different assistant"])("rechecks before dispatch after %s", async change => {
+      const env = await hub();
+      const pending = deferredText();
+      env.transcribe.mockReturnValueOnce(pending.promise);
+      const response = env.post();
+      await waitFor(() => env.transcribe.mock.calls.length === 1, "transcribing");
+      if (change === "Voice off") Object.assign(env.calls, { getSettings: () => ({ voiceModel: "off" }) });
+      else vi.mocked(env.store.getAssistantThread).mockReturnValue({ id: "another" } as ReturnType<Store["getAssistantThread"]>);
+      pending.resolve("Late question");
+      expect((await response).status).toBe(503);
+      expect(env.voice).not.toHaveBeenCalled();
+    });
+
+    it("times out without dispatching even when Whisper finishes later", async () => {
+      const env = await hub();
+      const pending = deferredText();
+      env.transcribe.mockReturnValueOnce(pending.promise);
+      const schedule = globalThis.setTimeout;
+      const timer = vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms: number, ...args: unknown[]) =>
+        schedule(() => Reflect.apply(fn, undefined, args), ms === 30_000 ? 50 : ms)) as typeof setTimeout);
+      try {
+        expect((await env.post()).status).toBe(504);
+        expect((await env.post()).status).toBe(429);
+        pending.resolve("Late transcript");
+        await new Promise(resolve => setImmediate(resolve));
+        expect(env.voice).not.toHaveBeenCalled();
+      } finally {
+        timer.mockRestore();
+      }
+    });
+
+    it("doesn't dispatch a late transcript after revocation or disconnect", async () => {
+      const env = await hub();
+      for (const disconnect of [true, false]) {
+        const pending = deferredText();
+        env.transcribe.mockReturnValueOnce(pending.promise);
+        const controller = new AbortController();
+        const response = fetch(env.base + "/even/audio", { method: "POST", headers: env.headers, body: Buffer.alloc(8000), signal: controller.signal }).catch(() => null);
+        await waitFor(() => env.transcribe.mock.calls.length === (disconnect ? 1 : 2), "transcribing");
+        expect((await env.post()).status).toBe(429);
+        if (disconnect) {
+          controller.abort();
+          await response;
+          await new Promise(resolve => setTimeout(resolve, 50));
+        } else env.remote.revokeHubToken();
+        pending.resolve("do something");
+        if (!disconnect) expect((await response)?.status).toBe(401);
+        await new Promise(resolve => setImmediate(resolve));
+        expect(env.voice).not.toHaveBeenCalled();
+      }
     });
   });
 

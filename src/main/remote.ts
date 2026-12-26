@@ -1,3 +1,4 @@
+import { heardText } from "@shared/voiceConversation";
 import { isOrdinary, localEvent } from "@shared/privacy";
 // Remote access: serves the nimis UI and `window.nimis` over HTTP to paired devices, such as a phone,
 // so threads can be followed and approvals answered away from the Mac. Off until the user turns it on.
@@ -26,9 +27,9 @@ import { pipeline } from "node:stream";
 import { createGzip } from "node:zlib";
 import { packPartial } from "@shared/partialDelta";
 import type { BackendEvent, NimisApi, RemoteAccessPatch, RemoteAccessState, RemoteBind, RemoteDevice } from "@shared/types";
-import { glassesReply } from "./assistant";
+import { glassesReply, UNFINISHED_NOTE } from "./assistant";
 import { serveDesktop } from "./desktopLan";
-import { acceptsGzip, BodyTooLarge, eventData, openEventStream, readBody, sendJson, serveCall } from "./httpApi";
+import { acceptsGzip, BodyTooLarge, eventData, openEventStream, readBody, readBytes, sendJson, serveCall } from "./httpApi";
 import { DEVICES_KEY } from "./remoteDevices";
 
 export const DEFAULT_REMOTE_PORT = 4780;
@@ -38,6 +39,8 @@ const VOICE_KEY = "remoteVoice";
 /** Dictation is a few sentences; a voice request is refused past this. */
 const MAX_VOICE_BODY = 16 * 1024;
 const REFUSED_VOICE_TOKEN = "Nimis didn't accept this shortcut's token. Make a new one in Nimis: Settings, Devices, Voice shortcut.";
+const HUB_KEY = "remoteEvenHub";
+export const HUB_HINT = "(Asked through my Even Hub plugin: reply in plain text, under 80 characters.)";
 const GLASSES_KEY = "remoteGlasses";
 /** Even sends only the current question, but other OpenAI-style clients may send some history. */
 const MAX_GLASSES_BODY = 64 * 1024;
@@ -254,6 +257,8 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   revokeVoiceToken: true,
   createGlassesToken: true,
   revokeGlassesToken: true,
+  createHubToken: true,
+  revokeHubToken: true,
   listDiskWorktrees: true,
   measureWorktree: true,
   getStorage: true,
@@ -287,7 +292,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
 const DASHBOARD_ANSWERS = new Set<string>(["answerDashboardItem", "keepDashboardItems", "askBackDashboardItem"] satisfies ApiCall[]);
 
 /** The calls that answer with remote access's state. */
-const REMOTE_ACCESS_CALLS = new Set<string>(["getRemoteAccess", "updateRemoteAccess", "startRemotePairing", "revokeRemoteDevice", "revokeVoiceToken", "revokeGlassesToken"] satisfies ApiCall[]);
+const REMOTE_ACCESS_CALLS = new Set<string>(["getRemoteAccess", "updateRemoteAccess", "startRemotePairing", "revokeRemoteDevice", "revokeVoiceToken", "revokeGlassesToken", "revokeHubToken"] satisfies ApiCall[]);
 
 export function remoteCallAllowed(name: string): boolean {
   return Object.hasOwn(REMOTE_CALLS, name) && REMOTE_CALLS[name as ApiCall] !== false;
@@ -316,6 +321,7 @@ interface StoredToken {
 
 /** The part of Store remote access keeps its values in. */
 export interface RemoteStore {
+  getAssistantThread(): { id: string; assistantDisabled?: boolean } | undefined;
   isLocalOnly(id: string): boolean;
   isPrivateHome(id: string): boolean;
   getQueued(id: string): { threadId: string } | undefined;
@@ -467,6 +473,7 @@ export class RemoteAccess {
     const { enabled, bind, port } = this.config();
     const voice = this.token(VOICE_KEY);
     const glasses = this.token(GLASSES_KEY);
+    const hub = this.token(HUB_KEY);
     const pairing = this.pairing && this.pairing.expiresAt > this.now() ? { code: formatCode(this.pairing.code), expiresAt: this.pairing.expiresAt } : null;
     return {
       enabled,
@@ -477,6 +484,7 @@ export class RemoteAccess {
       pairing,
       devices: this.devices().map(({ tokenHash: _hash, ...device }) => device),
       voice: voice && { createdAt: voice.createdAt, lastUsedAt: voice.lastUsedAt },
+      hub: hub && { createdAt: hub.createdAt, lastUsedAt: hub.lastUsedAt },
       glasses: glasses && { createdAt: glasses.createdAt, lastUsedAt: glasses.lastUsedAt },
     };
   }
@@ -497,6 +505,14 @@ export class RemoteAccess {
 
   revokeGlassesToken(): RemoteAccessState {
     return this.revokeToken(GLASSES_KEY);
+  }
+
+  createHubToken(): { token: string; state: RemoteAccessState } {
+    return this.createToken(HUB_KEY);
+  }
+
+  revokeHubToken(): RemoteAccessState {
+    return this.revokeToken(HUB_KEY);
   }
 
   private createToken(key: string): { token: string; state: RemoteAccessState } {
@@ -755,6 +771,7 @@ export class RemoteAccess {
     if (path.startsWith("/peer/v1/") && this.options.peer) return serveDesktop(req,res,this.options.peer);
     if (path === "/pair") return this.pairPage(req, res);
     if (path === "/voice") return this.voice(req, res);
+    if (path === "/even/audio" || path === "/even/audio/stop") return this.hubAudio(req, res);
     const glasses = GLASSES_PATH.exec(path);
     if (glasses) return this.glasses(req, res, glasses[1]);
 
@@ -779,8 +796,16 @@ export class RemoteAccess {
       if (req.method !== "POST") return sendJson(res, 405, { error: "Use POST." });
       // A JSON body can't come from a plain form, and from another site's script it needs CORS, which isn't offered.
       if (!sameOrigin(req) || !req.headers["content-type"]?.startsWith("application/json")) return sendJson(res, 403, { error: "Refused." });
-      const fn = this.calls[call[1]];
-      if (!fn || !remoteCallAllowed(call[1])) return sendJson(res, 403, { error: "That can only be done on the computer running Nimis." });
+      const handler = this.calls[call[1]];
+      if (!handler || !remoteCallAllowed(call[1])) return sendJson(res, 403, { error: "That can only be done on the computer running Nimis." });
+      // serveCall awaits the body. A device signed out during that wait
+      // must not be able to issue a fresh credential or revoke its replacement.
+      const fn = call[1] === "createHubToken" || call[1] === "revokeHubToken"
+        ? () => {
+            if (!this.config().enabled || this.authenticate(req)?.id !== device.id) throw new Error("This device isn't paired with Nimis.");
+            return handler();
+          }
+        : handler;
       // Remote access's state says which device is asking, so its page can warn before cutting itself off.
       if (REMOTE_ACCESS_CALLS.has(call[1])) {
         // Applying a change closes every connection, this request's included, so a device's own change is
@@ -910,6 +935,101 @@ export class RemoteAccess {
     const gone = new AbortController();
     res.once("close", () => gone.abort());
     say(200, await this.options.voice(text, gone.signal));
+  }
+
+  private hubStarts: number[] = [];
+  private hubTranscribing = false;
+  private hubAnswering = false;
+
+  /** Only support an opaque local-file WebView origin for the private build. Other pages can
+   * also have that origin, so never use cookies or treat CORS as auth. */
+  private async hubAudio(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const fail = (status: number, error: string) => {
+      if (!res.destroyed && !res.writableEnded) sendJson(res, status, { error });
+    };
+    if (req.url !== "/even/audio" && req.url !== "/even/audio/stop") return fail(400, "Invalid destination.");
+    if (req.headers.origin !== "null") return fail(403, "Use the installed plugin.");
+    res.setHeader("vary", "Origin");
+    res.setHeader("access-control-allow-origin", "null");
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, { "access-control-allow-methods": "POST", "access-control-allow-headers": "Authorization, Content-Type" });
+      return void res.end();
+    }
+    if (req.method !== "POST") return fail(405, "Use POST.");
+    try {
+      await this.handleHubAudio(req, res, fail);
+    } catch {
+      fail(503, "Check Nimis setup.");
+    }
+  }
+
+  private async handleHubAudio(req: IncomingMessage, res: ServerResponse, fail: (status: number, error: string) => void): Promise<void> {
+    const stored = this.bearer(req, HUB_KEY);
+    if (!stored) return fail(401, "Reopen plugin. Paste new Even Hub token.");
+    if (req.headers["content-type"] !== "application/octet-stream") return fail(415, "Expected PCM audio.");
+    const ask = this.options.voice;
+    const transcribe = this.calls.transcribe;
+    if (!ask || !transcribe) return fail(503, "Voice unavailable.");
+    const assistant = this.options.store.getAssistantThread();
+    if (!assistant || assistant.assistantDisabled) return fail(503, "Enable the default assistant.");
+    const voiceEnabled = () => (this.calls.getSettings() as { voiceModel: string }).voiceModel !== "off";
+    if (!voiceEnabled()) return fail(503, "Enable Dictation in Nimis → Settings → Voice.");
+    const stopOnly = req.url!.endsWith("/stop");
+    const now = this.now();
+    this.hubStarts = this.hubStarts.filter(t => t > now - 60_000);
+    if (this.hubStarts.length >= 12 || this.hubTranscribing || (!stopOnly && this.hubAnswering)) return fail(429, "Busy. Try again in a minute.");
+    this.hubStarts.push(now);
+    this.hubTranscribing = true;
+    const gone = new AbortController();
+    res.once("close", () => gone.abort());
+    const server = this.server;
+    const valid = () => !gone.signal.aborted && !res.destroyed && server === this.server && this.config().enabled && this.stillValid(HUB_KEY, stored);
+    // Keep the concurrency gate until the actual Whisper job settles even
+    // after timeout. A late transcript must never become a new question.
+    const expire = () => {
+      gone.abort();
+      fail(504, "Timed out. Check Nimis.");
+    };
+    let timer = setTimeout(() => req.destroy(), 8_000);
+    let answering = false;
+    try {
+      const pcm = await readBytes(req, 20 * 32_000);
+      clearTimeout(timer);
+      if (!valid()) return fail(401, "Connection turned off.");
+      // Empty POST checks the connection while the mic is still off.
+      if (!pcm.length) return sendJson(res, 200, { ready: true });
+      if (pcm.length < 6400 || pcm.length % 2) return fail(400, "Invalid audio.");
+      timer = setTimeout(expire, 30_000);
+      const transcript = await transcribe(pcm.toString("base64")) as string;
+      const current = valid();
+      if (!current) return fail(401, "Connection turned off.");
+      if (!voiceEnabled()) return fail(503, "Enable Dictation in Nimis → Settings → Voice.");
+      const target = this.options.store.getAssistantThread();
+      if (target?.id !== assistant.id || target.assistantDisabled) return fail(503, "Check default assistant.");
+      this.used(HUB_KEY, current);
+      if (/\bstop[\W_]*listen(?:ing|in)?\b/i.test(transcript)) return sendJson(res, 200, { stop: true });
+      const text = heardText(transcript);
+      if (stopOnly || !text) return sendJson(res, 200, { ignored: true });
+      if (text.length > 2000) return fail(413, "Try a shorter question.");
+      clearTimeout(timer);
+      timer = setTimeout(expire, 55_000);
+      this.hubTranscribing = false;
+      this.hubAnswering = answering = true;
+      const reply = await ask(`${text}\n\n${HUB_HINT}`, gone.signal, "glasses");
+      if (!valid()) return fail(401, "Connection turned off.");
+      // Put failure first so the G2's shorter preview also carries it.
+      sendJson(res, 200, { reply: glassesReply(reply.endsWith(UNFINISHED_NOTE) ? "Unfinished. " + reply : reply) });
+    } catch (error) {
+      if (error instanceof BodyTooLarge) {
+        res.shouldKeepAlive = false;
+        return fail(413, "Keep it under 20 seconds.");
+      }
+      fail(503, answering ? "Check assistant in Nimis." : "Check Dictation in Nimis → Settings → Voice.");
+    } finally {
+      clearTimeout(timer);
+      if (answering) this.hubAnswering = false;
+      else this.hubTranscribing = false;
+    }
   }
 
   /**

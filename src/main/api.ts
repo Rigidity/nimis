@@ -70,7 +70,7 @@ export interface HostServices {
   /** What speaks replies for Read aloud: Kokoro, or a stand-in in the fake sandbox. */
   readAloud?: ReadAloudEngine;
   /** Remote access to this nimis from paired devices (see remote.ts). */
-  remote?: Pick<RemoteAccess, "state" | "update" | "startPairing" | "revoke" | "createVoiceToken" | "revokeVoiceToken" | "createGlassesToken" | "revokeGlassesToken">;
+  remote?: Pick<RemoteAccess, "state" | "update" | "startPairing" | "revoke" | "createVoiceToken" | "revokeVoiceToken" | "createGlassesToken" | "revokeGlassesToken" | "createHubToken" | "revokeHubToken">;
 }
 
 /** The speech model Settings chose for voice input. Throws if voice input is off. */
@@ -398,6 +398,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     revokeVoiceToken: () => (host.remote ?? noRemote()).revokeVoiceToken(),
     createGlassesToken: () => (host.remote ?? noRemote()).createGlassesToken(),
     revokeGlassesToken: () => (host.remote ?? noRemote()).revokeGlassesToken(),
+    createHubToken: () => (host.remote ?? noRemote()).createHubToken(),
+    revokeHubToken: () => (host.remote ?? noRemote()).revokeHubToken(),
     perfStats: async (): Promise<MainPerfStats> => {
       const own = perf.sample();
       const fromMain = host.mainPerf ? await host.mainPerf() : null;

@@ -10,7 +10,7 @@ export function encodePcm16(samples: Float32Array): string {
 }
 
 /** Samples from -1 to 1 as 16-bit little-endian PCM. Out-of-range samples are clipped. */
-function pcm16(samples: Float32Array, into = new Uint8Array(samples.length * 2), at = 0): Uint8Array {
+export function pcm16(samples: Float32Array, into = new Uint8Array(samples.length * 2), at = 0): Uint8Array {
   const view = new DataView(into.buffer, into.byteOffset);
   for (let i = 0; i < samples.length; i++) {
     const s = Math.max(-1, Math.min(1, samples[i]!));

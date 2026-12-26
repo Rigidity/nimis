@@ -366,15 +366,15 @@ function phoneAddress(state: RemoteAccessState, path: string): { address: string
  * (from another window, say), with `setup` saying where it goes. Until remote access's state has loaded, nothing shows but why it couldn't.
  */
 function RemoteTokenCard({ kind, title, intro, details, warning, tokenLabel, setup, children }: {
-  kind: "voice" | "glasses";
+  kind: "voice" | "glasses" | "hub";
   title: string;
   intro: string;
   details: ReactNode;
   warning: string;
   tokenLabel: string;
   setup: (state: RemoteAccessState) => ReactNode;
-  /** More rows for the card once a token has been made, after the token's. */
-  children?: ReactNode;
+  /** Shared settings below the card can depend on more than one token. */
+  children?: (state: RemoteAccessState) => ReactNode;
 }) {
   const [state, setState] = useState<RemoteAccessState | null>(null);
   const [made, setMade] = useState<{ token: string; createdAt: number } | null>(null);
@@ -388,6 +388,8 @@ function RemoteTokenCard({ kind, title, intro, details, warning, tokenLabel, set
 
   const calls = kind === "voice"
     ? { create: () => window.nimis.createVoiceToken(), revoke: () => window.nimis.revokeVoiceToken() }
+    : kind === "hub"
+    ? { create: () => window.nimis.createHubToken(), revoke: () => window.nimis.revokeHubToken() }
     : { create: () => window.nimis.createGlassesToken(), revoke: () => window.nimis.revokeGlassesToken() };
   const run = async (action: () => Promise<void>) => {
     setBusy(true);
@@ -414,11 +416,11 @@ function RemoteTokenCard({ kind, title, intro, details, warning, tokenLabel, set
   const stored = state[kind];
   const token = made && stored?.createdAt === made.createdAt ? made.token : null;
 
-  return (
+  const card = (
     <Card className="gap-0 py-0">
       <SettingRow
         title={title}
-        setting={kind === "voice" ? "Voice shortcut" : "Even G2 glasses"}
+        setting={kind === "voice" ? "Voice shortcut" : kind === "hub" ? "Even Hub" : "Even G2 glasses"}
         description={stored ? `Made ${timeAgoPhrase(stored.createdAt)}, ${stored.lastUsedAt ? `last used ${timeAgoPhrase(stored.lastUsedAt)}` : "not used yet"}.` : intro}
         details={details}
       >
@@ -445,13 +447,13 @@ function RemoteTokenCard({ kind, title, intro, details, warning, tokenLabel, set
           </div>
           <div>
             {setup(state)}
-            <p className="mt-1.5 text-xs text-muted-foreground">Use the address your phone reaches Nimis at: your computer's tailscale serve address, or the Tailnet address remote access shows.</p>
+            {kind !== "hub" && <p className="mt-1.5 text-xs text-muted-foreground">Use the address your phone reaches Nimis at: your computer's tailscale serve address, or the Tailnet address remote access shows.</p>}
           </div>
         </div>
       )}
-      {stored && children}
     </Card>
   );
+  return <>{card}{children?.(state)}</>;
 }
 
 /**
@@ -499,7 +501,7 @@ export function VoiceShortcutCard({ recipient }: { recipient?: string }) {
  * Settings → Devices: Even G2 glasses' token (see NimisApi.createGlassesToken). Even AI's Custom agent
  * sends what's asked after "Hey Even" to the assistant over remote access and shows the reply.
  */
-export function GlassesCard({ recipient, children }: { recipient?: string; children?: ReactNode }) {
+export function GlassesCard({ recipient }: { recipient?: string }) {
   return (
     <RemoteTokenCard
       kind="glasses"
@@ -539,6 +541,26 @@ export function GlassesCard({ recipient, children }: { recipient?: string; child
           </>
         );
       }}
+    />
+  );
+}
+
+export function HubCard({ recipient, children }: { recipient?: string; children: (state: RemoteAccessState) => ReactNode }) {
+  return (
+    <RemoteTokenCard
+      kind="hub"
+      title={recipient ? `Even Hub · ${recipient}` : "Even Hub · Default assistant unavailable"}
+      intro={recipient ? "Private G2 plugin for “Hey Nimis”. Anyone with this token can speak to your default assistant with its usual permissions." : "You can make a token now. Set up or enable the default assistant before connecting the private G2 plugin."}
+      details={
+        <>
+          <p>Install the private Nimis plugin for this computer’s HTTPS address. Turn on Remote access above and Dictation in Settings → Voice. This token is separate from Hey Even.</p>
+          <p>For packaging and installation, see “Private Even Hub plugin” in the Nimis repository’s docs/voice.md.</p>
+          <p>Waiting checks your taught phrase on the phone and uses battery. A false wake can send nearby speech to this computer. Listening sends speech for local transcription and the text goes to your assistant. Tap to turn the mic off.</p>
+        </>
+      }
+      warning="Turn on Remote access above so the plugin can reach Nimis."
+      tokenLabel="Even Hub token"
+      setup={() => <p>Paste into the Nimis plugin in Even Hub on your phone. Check that it shows this computer’s HTTPS address first. Keep the token private.</p>}
     >
       {children}
     </RemoteTokenCard>

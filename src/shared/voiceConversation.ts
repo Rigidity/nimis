@@ -99,7 +99,7 @@ const NOTHING_SAID = /^\s*(?:[[(][^\])]*[\])]\s*)*$/;
 const FILLER = new Set(["you", "thank you", "thanks", "thank you very much", "thank you so much", "thanks for watching", "thank you for watching", "bye", "bye bye", "uh", "um", "hmm", "mm", "oh", "so"]);
 
 /** `text` as Whisper gave it, or "" when it's nothing anyone said. */
-function heardText(text: string): string {
+export function heardText(text: string): string {
   const trimmed = text.trim();
   if (NOTHING_SAID.test(trimmed)) return "";
   const words = trimmed.toLowerCase().replace(/[^\p{L}\p{N}\s']/gu, " ").replace(/\s+/g, " ").trim();
