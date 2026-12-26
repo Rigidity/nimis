@@ -1,6 +1,7 @@
 import type { LatestReply } from "@shared/dashboardPage";
 import { questionList } from "@shared/questions";
 import { replyText } from "@shared/types";
+import { splitReply } from "@shared/messageRefs";
 import type { Store } from "./db";
 
 /** Where the last look is kept, in the settings table, so the user's devices share it. */
@@ -43,5 +44,7 @@ export function latestReply(store: Pick<Store, "listMessageEvents" | "lastTurnCu
   if (said?.event.kind !== "reply") return error && { at: last!.at, text: "", ...error };
   const optional = said.event.blocks.flatMap(b => b.type === "text" && b.optionalQuestions && b.dashboardQuestionId === undefined
     && b.text.trim() !== questionList(b.optionalQuestions) ? b.optionalQuestions : []);
-  return { at: said.at, text: replyText(said.event, "\n\n"), ...error, ...(optional.length && { optional }) };
+  const asked = events.findLast((e) => e.event.kind === "user" && e.seq < said.seq)?.event;
+  const about = asked?.kind === "user" && asked.fromUser ? splitReply(asked.text).reply : null;
+  return { at: said.at, text: replyText(said.event, "\n\n"), ...error, ...(about?.seq === null && { about: about.text }), ...(optional.length && { optional }) };
 }

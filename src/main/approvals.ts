@@ -363,18 +363,13 @@ export class Approvals {
     this.settle(id, true, undefined, true, { ...pending.request.input, answers: checked });
   }
 
-  /** Ends a question that the user will answer later, with what its agent is told. */
-  putOff(id: string, message: string): void {
-    this.settle(id, false, message, false, undefined, true);
-  }
-
   /**
    * Ends a request without checking who may answer or how: resolve, answerQuestion and answerForThread do that.
    * `by` is true when the user answered, a thread's id when that thread's agent did (see
    * answerForThread), and false when nimis declines on its own (session ended or cancelled), which
    * isn't a denial.
    */
-  settle(id: string, allow: boolean, message: string | undefined, by: boolean | string, updatedInput?: Record<string, unknown>, later?: true): void {
+  settle(id: string, allow: boolean, message: string | undefined, by: boolean | string, updatedInput?: Record<string, unknown>): void {
     const pending = this.pending.get(id);
     if (!pending) return;
     this.pending.delete(id);
@@ -386,17 +381,16 @@ export class Approvals {
       pending.resolve(allow ? { allow: true, input: updatedInput! } : { allow: false, message: "Dismissed." });
       return;
     }
-    if (typeof by === "string") this.host.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed: allow, byThread: by });
-    else if (!allow && by) this.host.appendEvent(threadId, { kind: "denied", toolUseId });
     // Only text entered by the user can be sent as a user message to Codex.
     const userReason = by === true && !allow ? message?.trim() : undefined;
+    if (typeof by === "string") this.host.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed: allow, byThread: by });
+    else if (!allow && by) this.host.appendEvent(threadId, { kind: "denied", toolUseId, ...(userReason && { reason: userReason }) });
     pending.resolve(allow ? { allow: true, input: updatedInput ?? input } : {
       allow: false,
       // @prompt User denial
       message: message || "The user denied this tool call.",
       // @endprompt
       ...(userReason && { userReason }),
-      ...(later && { later }),
     });
     this.host.emit({ type: "approval-resolved", id, threadId, answered: by !== false });
     // Keep a deferred decision attached to a still pending request in this thread.

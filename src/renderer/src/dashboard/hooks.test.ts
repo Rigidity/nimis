@@ -2,6 +2,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { DashboardSnapshot } from "@shared/dashboard";
 import type { Thread } from "@shared/types";
 import { useSavedFailure } from "../dashboardItems";
+import { pairRevision } from "@shared/readyMerges";
+import { useConflicts } from "./ReadyMerges";
 import { useDashboardLive } from "./useDashboardLive";
 import { useReport } from "./useReport";
 
@@ -34,7 +36,7 @@ const errors = vi.hoisted(() => vi.fn());
 vi.mock("../errors", async (original) => ({ ...(await original<object>()), showError: errors }));
 vi.mock("../alerts", () => ({ useWindowFocused: () => hooks.focused }));
 
-const api = { latestReply: vi.fn(), markThreadSeen: vi.fn(), dashboardLive: vi.fn(), onEvent: vi.fn((_: (e: { type: string }) => void) => () => {}) };
+const api = { readyConflicts: vi.fn(), latestReply: vi.fn(), markThreadSeen: vi.fn(), dashboardLive: vi.fn(), onEvent: vi.fn((_: (e: { type: string }) => void) => () => {}) };
 let listeners: Record<string, () => void> = {};
 beforeEach(() => {
   vi.useFakeTimers();
@@ -65,7 +67,7 @@ it("marks a thread as read once its report is there to read, not before", async 
   expect(api.markThreadSeen).not.toHaveBeenCalled();
   await settle();
   expect(run(() => useReport(thread())).reply?.text).toBe("Done.");
-  expect(api.markThreadSeen).toHaveBeenCalledExactlyOnceWith("t");
+  expect(api.markThreadSeen).toHaveBeenCalledExactlyOnceWith("t", { attentionAt: 5 });
 });
 
 it("leaves a thread unread when its report can't load", async () => {
@@ -88,7 +90,7 @@ it("leaves news unread while the user is elsewhere, and until the new reply has 
   expect(api.markThreadSeen).not.toHaveBeenCalled();
   hooks.focused = true;
   const newest = thread({ activityAt: 11, attentionAt: 12 });
-  run(() => useReport(newest));
+  expect(run(() => useReport(newest)).reply).toBeUndefined();
   expect(api.markThreadSeen).not.toHaveBeenCalled();
   await settle();
   run(() => useReport(newest));
@@ -206,6 +208,31 @@ it("says once that saved items never loaded, and not while the dashboard says it
   look("offline", false);
   expect(said()).toEqual(["offline"]);
   // What loaded before is still shown.
-  look("gone", false, { items: [], closed: [], holds: [] });
+  look("gone", false, { items: [], closed: [] });
   expect(said()).toEqual([]);
+});
+
+it("loads conflicts independently, ignores late results and retries while the page is visible", async () => {
+  vi.stubGlobal("document", { hidden: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  const held: ((result: string[]) => void)[] = [];
+  api.readyConflicts.mockImplementation(() => new Promise(resolve => held.push(resolve)));
+  const links = (head: string) => ["a", "b", "c"].map((name, i) => ({ ref: `a/b#${i + 1}`, pr: { head: i ? name : head } })) as unknown as Thread["links"];
+  /** What #1 conflicts with. */
+  const read = (head: string) => { const all = links(head); return run(() => useConflicts(all))(all[0]).map(l => l.ref); };
+  const pair = (head: string, other: number) => { const all = links(head); return pairRevision(all[0], all[other - 1]); };
+  expect(read("a")).toEqual([]);
+  expect(api.readyConflicts).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(api.readyConflicts).toHaveBeenCalledTimes(1);
+  read("new");
+  await vi.advanceTimersByTimeAsync(300);
+  held[1]([pair("new", 2)]);
+  held[0]([pair("new", 3)]);
+  await settle();
+  expect(read("new")).toEqual(["a/b#2"]);
+  // What was found for one commit says nothing about the next, even before that's checked.
+  expect(read("newer")).toEqual([]);
+  read("new");
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(held.length).toBeGreaterThan(2);
 });

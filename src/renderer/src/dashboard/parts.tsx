@@ -1,28 +1,43 @@
 // The dashboard's building blocks: a part with its heading and count, cards of rows, and folds.
 
-import { ChevronRight } from "lucide-react";
-import { type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
+import { ChevronRight, ExternalLink } from "lucide-react";
+import { Fragment, type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { ItemGroup } from "./model";
 import { keepPlace, useKept } from "./keep";
 
-/** One part of the page. Shown only when it has something. `action` goes at the end of its heading. */
-export function Section({ title, count, action, children }: { title: string; count: number; action?: ReactNode; children: ReactNode }) {
+/** One part of the page. Shown only when it has something. */
+export function Section({ title, count, children }: { title: string; count: number; children: ReactNode }) {
   const id = useId();
   return (
     <section aria-labelledby={id} className="flex flex-col gap-2.5">
-      <div className="flex items-baseline gap-3">
-        {/* Focused when the row that had the focus goes, so a keyboard keeps its place (see useFocusKept). */}
-        <h2 id={id} tabIndex={-1} className="min-w-0 flex-1 text-sm font-semibold">
-          {title} <span className="ml-1 font-normal text-muted-foreground tabular-nums">{count}</span>
-        </h2>
-        {action}
-      </div>
+      {/* Focused when the row that had the focus goes, so a keyboard keeps its place (see useFocusKept). */}
+      <h2 id={id} tabIndex={-1} className="text-sm font-semibold">
+        {title} <span className="ml-1 font-normal text-muted-foreground tabular-nums">{count}</span>
+      </h2>
       {children}
     </section>
   );
 }
+
+/** Points down while what it's for is open. */
+const Chevron = ({ open, className }: { open?: boolean; className?: string }) =>
+  <ChevronRight aria-hidden className={cn("size-4 shrink-0 text-muted-foreground", open && "rotate-90", className)} />;
+
+const Icon = ({ children }: { children: ReactNode }) => <span aria-hidden className="shrink-0 [&_svg]:size-4">{children}</span>;
+
+const OpenThread = ({ title, onOpen }: { title: ReactNode; onOpen: () => void }) => (
+  <Button size="sm" variant="ghost" className="mr-2 shrink-0 text-muted-foreground" aria-label={typeof title === "string" ? `Open thread: ${title}` : "Open thread"} onClick={onOpen}>Open</Button>
+);
+
+/** What's in the way, or gets there soon. Only the words that say so, never a whole line, look the same wherever they are. */
+export const Problem = ({ children }: { children: ReactNode }) => <span className="text-warning">{children}</span>;
+
+/** A line's parts with dots between them, less those there's nothing to say about. */
+export const dotted = (...parts: ReactNode[]): ReactNode => parts.filter(Boolean).map((part, i) => <Fragment key={i}>{i > 0 && " · "}{part}</Fragment>);
+
+/** What's in an open row or fold. The line runs down from its chevron, so it's clear where it ends, or beside that on a phone. */
+const Opened = ({ id, children }: { id: string; children: ReactNode }) => <div id={id} className="border-t"><div className="ml-2 divide-y border-l md:ml-5.5">{children}</div></div>;
 
 /** Rows in one box, with a line between them. */
 export function Card({ children }: { children: ReactNode }) {
@@ -30,20 +45,20 @@ export function Card({ children }: { children: ReactNode }) {
 }
 
 /**
- * One item: an icon, what it is, a line about it, and what can be done with it. With `onToggle`, its text
- * is a button that shows or hides `children` under it, without moving the row (see keepPlace). `toggleLabel` adds
- * a visible button for that too, only for a pointer: the text already is one to a keyboard or screen reader.
+ * One item: an icon, what it is, a line about it, and Open for its thread (`onOpen`), which is all that's gone when
+ * there's none, after a link to `web` where it has a page of its own. With `onToggle`, its text is a button that shows or hides `children` under it, without moving the row
+ * (see keepPlace), with a chevron like a fold's. What else can be done with it goes in `children`.
  */
-export function Row({ icon, title, detail, note, actions, open, onToggle, toggleLabel, children }: {
+export function Row({ icon, title, detail, note, open, onToggle, onOpen, web, children }: {
   icon: ReactNode;
   title: ReactNode;
   detail: ReactNode;
   /** A second line, such as the command a thread wants to run. */
   note?: ReactNode;
-  actions?: ReactNode;
   open?: boolean;
   onToggle?: () => void;
-  toggleLabel?: string;
+  onOpen?: () => void;
+  web?: { url: string; label: string };
   children?: ReactNode;
 }) {
   const panel = useId();
@@ -51,87 +66,103 @@ export function Row({ icon, title, detail, note, actions, open, onToggle, toggle
   const toggle = onToggle && (() => keepPlace(row.current, onToggle));
   const text = (
     <>
-      <span className="text-sm font-medium wrap-anywhere">{title}</span>
-      <span className="text-xs text-muted-foreground wrap-anywhere">{detail}</span>
-      {note && <span className="line-clamp-2 text-xs text-muted-foreground wrap-anywhere">{note}</span>}
+      <Chevron open={open} className={toggle ? undefined : "invisible"} />
+      <Icon>{icon}</Icon>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="text-sm font-medium wrap-anywhere">{title}</span>
+        <span className="text-xs text-muted-foreground wrap-anywhere">{detail}</span>
+        {note && <span className={cn("text-xs text-muted-foreground wrap-anywhere", !open && "line-clamp-2")}>{note}</span>}
+      </span>
     </>
   );
+  const line = "flex min-h-14 min-w-0 flex-1 items-center gap-3 px-3.5 py-2.5";
   return (
     <div ref={row}>
-      <div className="flex items-center gap-3 px-3.5 py-2.5">
-        <span aria-hidden className="shrink-0 [&_svg]:size-4">{icon}</span>
-        {toggle ? (
-          <button type="button" aria-expanded={!!open} aria-controls={open ? panel : undefined} onClick={toggle}
-            className="flex min-h-9 min-w-0 flex-1 flex-col justify-center gap-0.5 rounded-sm text-left">
-            {text}
-          </button>
-        ) : <div className="flex min-h-9 min-w-0 flex-1 flex-col justify-center gap-0.5">{text}</div>}
-        {(actions || toggleLabel) && (
-          <div className="flex shrink-0 items-center gap-1.5">
-            {actions}
-            {toggleLabel && <Button size="sm" variant="outline" aria-hidden tabIndex={-1} onClick={toggle}>{toggleLabel}</Button>}
-          </div>
-        )}
+      <div className="flex items-center has-[>:first-child:is(button):hover]:bg-accent">
+        {toggle ? <button type="button" aria-expanded={!!open} aria-controls={open ? panel : undefined} onClick={toggle} className={cn(line, "text-left")}>{text}</button>
+          : <div className={line}>{text}</div>}
+        {web && <Button asChild size="icon-sm" variant="ghost" className="shrink-0 text-muted-foreground"><a href={web.url} target="_blank" rel="noreferrer" aria-label={web.label} title={web.label}><ExternalLink /></a></Button>}
+        {onOpen && <OpenThread title={title} onOpen={onOpen} />}
       </div>
-      {open && <div id={panel}>{children}</div>}
+      {open && <Opened id={panel}>{children}</Opened>}
     </div>
   );
 }
 
-/** A line that opens to show more. Whether it's open is kept by `id` while the page is away; `startOpen` opens one never touched, and one it becomes true for. */
-export function Fold({ id, title, count, summary, heading = "h3", startOpen = false, children }: {
-  id: string;
-  title: string;
-  count: number;
-  summary?: string;
-  heading?: "h2" | "h3";
-  startOpen?: boolean;
-  children: ReactNode;
-}) {
+/** Whether something is open, kept by `id` while the page is away. `startOpen` opens one never touched, and one it becomes true for. */
+function useKeptOpen(id: string, startOpen: boolean) {
   const [open, setOpen] = useKept(`fold:${id}`, startOpen);
   const before = useRef(startOpen);
   useLayoutEffect(() => {
     if (startOpen && !before.current) setOpen(true);
     before.current = startOpen;
   });
+  return [open, setOpen] as const;
+}
+
+/** A line that opens to show more. Whether it's open is kept by `id` while the page is away. With `onToggle`, whoever shows it keeps that instead, as `open`. With `onOpen`, it stands for an item, with a header like a row's. */
+export function Fold({ id, icon, title, count, summary, heading = "h3", open: shown = false, onToggle, onOpen, children }: {
+  id: string;
+  icon: ReactNode;
+  title: string;
+  count: number | string;
+  summary?: ReactNode;
+  heading?: "h2" | "h3";
+  open?: boolean;
+  onToggle?: () => void;
+  onOpen?: () => void;
+  children: ReactNode;
+}) {
+  const [kept, setOpen] = useKept(`fold:${id}`, false);
+  const open = onToggle ? shown : kept;
   const panel = useId();
+  const fold = useRef<HTMLDivElement>(null);
   const Heading = heading;
   return (
-    <div>
-      <Heading>
-        <button type="button" aria-expanded={open} aria-controls={open ? panel : undefined} onClick={() => setOpen(!open)}
-          className="flex min-h-11 w-full items-center gap-3 px-3.5 py-2.5 text-left hover:bg-accent">
-          <ChevronRight aria-hidden className={cn("size-4 shrink-0 text-muted-foreground", open && "rotate-90")} />
+    <div ref={fold}>
+      <div className="flex items-center has-[>:first-child:hover]:bg-accent">
+      <Heading className="min-w-0 flex-1">
+        <button type="button" aria-expanded={open} aria-controls={open ? panel : undefined} onClick={() => onToggle ? keepPlace(fold.current, onToggle) : setOpen(!open)}
+          className="flex min-h-11 w-full items-center gap-3 px-3.5 py-2.5 text-left">
+          <Chevron open={open} />
+          <Icon>{icon}</Icon>
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="text-sm font-medium wrap-anywhere">{title} <span className="font-normal text-muted-foreground tabular-nums">{count}</span></span>
-            {summary && !open && <span className="text-xs font-normal text-muted-foreground wrap-anywhere">{summary}</span>}
+            {summary && (!open || onOpen) && <span className="text-xs font-normal text-muted-foreground wrap-anywhere">{summary}</span>}
           </span>
         </button>
       </Heading>
-      {open && <div id={panel} className="divide-y border-t">{children}</div>}
+      {onOpen && <OpenThread title={title} onOpen={onOpen} />}
+      </div>
+      {open && <Opened id={panel}>{children}</Opened>}
     </div>
   );
 }
 
-/** A long part's items by project, each project a fold. `id` tells this part's folds from another's. */
-export function Groups<T extends { id: string }>({ id, groups, open, more, summary, children }: {
+/** A part's items in one box, from `shorten`, the rest shown and hidden by a button at the end. `id` tells whether they are from another part's. */
+export function Items<T extends { id: string }>({ id, listed, rest, open, summary, children }: {
   id: string;
-  groups: readonly ItemGroup<T>[];
-  /** The item that's open. Its group opens as it becomes that, and starts open if it's formed around it. */
+  listed: readonly T[];
+  rest: readonly T[];
+  /** The item that's open. The rest show once it's among them. */
   open?: string | null;
-  /** These follow items already listed above, so their counts say "more". */
-  more?: boolean;
-  summary?: (items: readonly T[]) => string;
+  /** What can't wait until the rest are shown. */
+  summary?: ReactNode;
   children: (item: T) => ReactNode;
 }) {
-  if (!groups.length) return null;
+  const [all, setAll] = useKeptOpen(`${id}/rest`, rest.some((i) => i.id === open));
+  const button = useRef<HTMLButtonElement>(null);
   return (
     <Card>
-      {groups.map((group) => (
-        <Fold key={group.key} id={`${id}/${group.key}`} title={more ? `More in ${group.label}` : group.label} count={group.items.length} startOpen={group.items.some((i) => i.id === open)} summary={summary?.(group.items)}>
-          {group.items.map(children)}
-        </Fold>
-      ))}
+      {listed.map(children)}
+      {all && rest.map(children)}
+      {rest.length > 0 && (
+        // Showing less keeps the button in place, rather than what's further down the page.
+        <button ref={button} type="button" aria-expanded={all} onClick={() => (all ? keepPlace(button.current, () => setAll(false)) : setAll(true))}
+          className="flex min-h-11 w-full items-center justify-center gap-2 px-3.5 py-2.5 text-sm text-muted-foreground hover:bg-accent hover:text-foreground">
+          {all ? "Show less" : dotted(`Show ${rest.length} more`, summary)}
+        </button>
+      )}
     </Card>
   );
 }

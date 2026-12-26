@@ -24,6 +24,8 @@ const ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 /** Stands for a hidden thread wherever something must be said. */
 export const HIDDEN_NOTE = "About a thread hidden from this computer.";
 const HIDDEN_QUOTE = "[Quoted a message from a thread hidden from this computer]";
+/** What agents put on the dashboard, and a reply there quotes, can be about a hidden thread without naming it. */
+const HIDDEN_ITEM = "[Quoted something on the user's dashboard, which isn't shown on linked computers while a thread is hidden]";
 const HIDDEN_UPDATE = `From Nimis: ${HIDDEN_NOTE}`;
 const HIDDEN_BRIEFING = "From Nimis: its record of this project for the briefing includes a thread hidden from this computer, so it isn't shown here.";
 const NIMIS_TOOL = "mcp__nimis__";
@@ -141,12 +143,12 @@ export class DesktopView {
     const seq = this.openings.get(key);
     const message = seq === undefined ? undefined : this.store.getEvent(threadId, seq);
     const shown = message && this.event(message).event;
-    return shown?.kind === "user" ? promptStart(shown.text.replace(`${HIDDEN_QUOTE}\n\n`, "")) : null;
+    return shown?.kind === "user" ? promptStart(shown.text.replace(`${HIDDEN_QUOTE}\n\n`, "").replace(`${HIDDEN_ITEM}\n\n`, "")) : null;
   }
 
   /** A message without what it quotes from hidden threads. */
   quotes(text: string): string {
-    return withoutHiddenRefs(text, (id) => this.hidden(id.toLowerCase()), HIDDEN_QUOTE);
+    return withoutHiddenRefs(text, (id) => this.hidden(id.toLowerCase()), HIDDEN_QUOTE, this.store.hasHiddenThreads() ? HIDDEN_ITEM : undefined);
   }
 
   /** A message Nimis put together: a report on watched threads, or another thread's message and its sender. */
@@ -220,6 +222,9 @@ export class DesktopView {
         const choices = event.choices.map((c) => ({ ...c, answer: this.quotes(c.answer) }));
         return choices.some((c, i) => c.answer !== event.choices[i].answer) ? { ...event, choices } : event;
       }
+      // Why can be about a hidden thread, which only the call would show, and no other desktop uses it.
+      case "denied":
+        return event.reason === undefined ? event : { kind: event.kind, toolUseId: event.toolUseId };
       // Where it went back to is listed as a turn is (see turns).
       case "rolled-back":
         return event.prompt === null ? event : { ...event, prompt: this.prompt(threadId, event.to) };

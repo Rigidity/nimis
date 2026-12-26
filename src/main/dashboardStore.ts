@@ -1,11 +1,11 @@
-// The dashboard's saved items, answers and holds (see src/shared/dashboard.ts). Items outlive their
+// The dashboard's saved items and answers (see src/shared/dashboard.ts). Items outlive their
 // thread, so they keep its names, and forget its id when it's deleted.
 
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
-  choiceStage, holdTarget, isQuestion, MAX_CLOSED_SHOWN,
-  type AnswerDelivery, type DashboardAnswer, type DashboardBody, type DashboardCloseReason, type DashboardHold, type DashboardItem, type DashboardResult, type DashboardState,
+  choiceStage, isQuestion, MAX_CLOSED_SHOWN,
+  type AnswerDelivery, type DashboardAnswer, type DashboardBody, type DashboardCloseReason, type DashboardItem, type DashboardResult, type DashboardState,
 } from "@shared/dashboard";
 import type { ThreadLink } from "@shared/types";
 import { prIdentity } from "@shared/workDecision";
@@ -111,9 +111,8 @@ function toAnswer(r: Row): DashboardAnswer {
   };
 }
 
-const ITEMS = `SELECT i.*, t.id AS live_id, l.id AS live_lead, t.title AS live_title, p.name AS live_project, h.at AS held_at, h.note AS held_note
-  FROM dashboard_items i LEFT JOIN threads t ON t.id = i.thread_id LEFT JOIN threads l ON l.id = i.lead_id LEFT JOIN projects p ON p.id = i.project_id
-  LEFT JOIN dashboard_holds h ON h.target = 'item:' || i.id`;
+const ITEMS = `SELECT i.*, t.id AS live_id, l.id AS live_lead, t.title AS live_title, p.name AS live_project
+  FROM dashboard_items i LEFT JOIN threads t ON t.id = i.thread_id LEFT JOIN threads l ON l.id = i.lead_id LEFT JOIN projects p ON p.id = i.project_id`;
 
 export class DashboardStore {
   constructor(private readonly db: DatabaseSync) {}
@@ -132,7 +131,6 @@ export class DashboardStore {
       stage: body.kind === "question" && body.decided ? choiceStage(body.decided, seen) : null,
       outdated: text(r.outdated), unconfirmed: r.unconfirmed === 1,
       answer: answer ? toAnswer(answer) : null,
-      held: r.held_at == null ? null : { at: Number(r.held_at), note: text(r.held_note) },
       closed: r.closed_at == null ? null : { at: Number(r.closed_at), reason: r.close_reason as DashboardCloseReason, note: text(r.close_note) },
       createdAt: Number(r.created_at), updatedAt: Number(r.updated_at),
     };
@@ -252,11 +250,11 @@ export class DashboardStore {
     });
   }
 
-  /** Only an item that's open can be on hold, or wait to be folded away. */
+  /** Only an item that's open can wait to be folded away. */
   private setState(id: string, state: DashboardState, closed?: { at: number; reason: DashboardCloseReason; note: string | null }): void {
     this.db.prepare("UPDATE dashboard_items SET state = ?, closed_at = ?, close_reason = ?, close_note = ?, unconfirmed = 0, fold_at = NULL WHERE id = ?")
       .run(state, closed?.at ?? null, closed?.reason ?? null, closed?.note ?? null, id);
-    if (state !== "open") this.release(holdTarget.item(id));
+    if (state !== "open") this.db.prepare("DELETE FROM dashboard_holds WHERE target = ?").run(`item:${id}`);
   }
 
   /** Closes an item that isn't yet. One that is keeps its reason, unless the user puts it away. An agent can't close one on an answer it hasn't heard. */
@@ -368,6 +366,11 @@ export class DashboardStore {
     this.atomic(() => ids.forEach((id) => set.run(delivery, how.messageId ?? null, how.problem ?? null, id)));
   }
 
+  /** The user sent an answer again, so it's what they say now. */
+  saidAgain(id: string, at: number): void {
+    this.db.prepare("UPDATE dashboard_answers SET at = ? WHERE id = ?").run(at, id);
+  }
+
   /** Notes how a PR stands for every item about it, closed ones too since they can come back. Returns whether any now shows a different stage. */
   sawPr(link: Pick<ThreadLink, "kind" | "ref" | "state" | "pr">): boolean {
     const seen = JSON.stringify({ kind: link.kind, state: link.state, pr: link.pr } satisfies SeenPr);
@@ -404,7 +407,7 @@ export class DashboardStore {
     this.db.prepare("UPDATE dashboard_items SET fold_at = CASE WHEN ? IS NULL THEN NULL ELSE coalesce(fold_at, ?) END WHERE id = ?").run(at, at, id);
   }
 
-  /** Closes the choices whose time is up as not reviewed, unless they're on hold. */
+  /** Closes the choices whose time is up as not reviewed, except any the user put on hold when they could, before the dashboard had one reply field. */
   fold(now: number): void {
     for (const { id } of this.db.prepare("SELECT id FROM dashboard_items i WHERE state = 'open' AND fold_at <= ? AND NOT EXISTS (SELECT 1 FROM dashboard_holds WHERE target = 'item:' || i.id)").all(now)) this.close(String(id), "unreviewed", now);
   }
@@ -416,20 +419,6 @@ export class DashboardStore {
   /** Until its state changes. */
   setUnconfirmed(id: string): void {
     this.db.prepare("UPDATE dashboard_items SET unconfirmed = 1 WHERE id = ?").run(id);
-  }
-
-  /** The PRs on hold. Items carry theirs. */
-  holds(): DashboardHold[] {
-    return this.db.prepare("SELECT target, note, at FROM dashboard_holds WHERE target LIKE 'pr:%' ORDER BY at, target").all()
-      .map((r) => ({ target: String(r.target), note: text(r.note), at: Number(r.at) }));
-  }
-
-  hold(target: string, note: string | null, now: number): void {
-    this.db.prepare("INSERT INTO dashboard_holds (target, note, at) VALUES (?, ?, ?) ON CONFLICT (target) DO UPDATE SET note = excluded.note").run(target, note, now);
-  }
-
-  release(target: string): void {
-    this.db.prepare("DELETE FROM dashboard_holds WHERE target = ?").run(target);
   }
 
   /** Forgets items closed before `before`, with their answers. */

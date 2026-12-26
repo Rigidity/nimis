@@ -60,7 +60,6 @@ import { ChangeCounts } from "./ChangeCounts";
 import { ChangesPanel } from "./ChangesPanel";
 import { SideChatPanel } from "./SideChat";
 import { useTurnChanges } from "./turnChanges";
-import { useOpenChanges } from "./openChanges";
 import { browserOpenedItself, fitPanels, type PanelChange, type PanelId, panelActionLabel, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelOpen, usePanelPlacement, useThreadTab } from "./panelLayout";
 import { useChangeTotals } from "./changeTotals";
 import { AssistantMemory } from "./AssistantMemory";
@@ -304,8 +303,6 @@ export const ThreadView = memo(function ThreadView({
     pickChanges(picked);
     showChanges(true);
   };
-  // After the effects above, which would hide them again for a page that's open, or that closed off screen.
-  useOpenChanges(browser.known ? thread.id : null, showPicked);
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [storageOpen, setStorageOpen] = useState(false);
