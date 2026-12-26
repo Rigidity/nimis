@@ -12,7 +12,7 @@ export function Section({ title, count, children }: { title: string; count: numb
   return (
     <section aria-labelledby={id} className="flex flex-col gap-2.5">
       {/* Focused when the row that had the focus goes, so a keyboard keeps its place (see useFocusKept). */}
-      <h2 id={id} tabIndex={-1} className="text-sm font-semibold">
+      <h2 id={id} tabIndex={-1} className="text-sm font-semibold wrap-anywhere">
         {title} <span className="ml-1 font-normal text-muted-foreground tabular-nums">{count}</span>
       </h2>
       {children}

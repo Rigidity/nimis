@@ -58,6 +58,6 @@ function LinkedCard({ peer, question, drafts, refresh, open, onToggle }: LinkedP
       refresh();
     }
   };
-  if (sent === receipt) return <p role="status" className="p-4 text-sm">Saved on {desktopName(peer)}.</p>;
+  if (sent === receipt) return <p role="status" className="p-4 text-sm wrap-anywhere">Saved on {desktopName(peer)}.</p>;
   return <SavedQuestion item={item} store={drafts} open={open} onToggle={onToggle} actions={{ answer: (_, response) => submit(response) }} />;
 }
