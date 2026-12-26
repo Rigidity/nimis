@@ -39,7 +39,7 @@ export const PERMISSION_MODES: { value: PermissionMode; label: string }[] = [
 export function permissionModeDescription(mode: PermissionMode, provider?: ProviderId): string {
   if (mode === "bypassPermissions") {
     if (provider === "codex") return "Full system and network access. Sandbox requests follow Settings.";
-    return "Skips normal permission prompts. Safety and sandbox checks follow Settings." + (provider ? "" : " Codex gets full system and network access.");
+    return "Skips normal permission prompts. Risky actions follow Settings." + (provider ? "" : " Codex gets full system and network access.");
   }
   const claude = mode === "plan" ? "Claude can explore in read-only mode." : "Claude uses its classifier to decide which actions need approval.";
   const codex = mode === "plan" ? "Read-only sandbox with network access. Codex can ask to go beyond it."
@@ -774,7 +774,7 @@ export type ThreadEvent =
   /** The user denied this tool call (with or without a reason). */
   | { kind: "denied"; toolUseId: string }
   /**
-   * An approval or question answered without the user: by the "Safety and sandbox checks in bypass mode" setting,
+   * An approval or question answered without the user: by the "Risky actions in Bypass" setting,
    * with `asleep` by the sleep mode older versions had, or with `byThread` by the agent of a thread watching this one
    * (see answer_approval).
    */

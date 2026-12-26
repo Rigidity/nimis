@@ -55,7 +55,7 @@ export class FakeSpeech implements SpeechEngine {
           this.set({ status: "failed", model, error });
           // Tried again on the next use, like WhisperCppSpeech.
           if (this.loading === loading) this.loading = null;
-          throw new Error(`The voice input model couldn't be loaded: ${error}`);
+          throw new Error(`The dictation model couldn't be loaded: ${error}`);
         }
         this.set({ status: "downloading", model, loaded: (FAKE_MODEL_BYTES * i) / steps, total: FAKE_MODEL_BYTES });
         await sleep(this.delays.download / steps);

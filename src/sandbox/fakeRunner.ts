@@ -52,7 +52,7 @@ export interface FakeRunnerOptions {
  *              says what they answered, or that they dismissed them
  * - "safety"   runs two commands that trip Claude Code's safety checks in every mode, as the real CLI's
  *              do in "Bypass": a write to a git hook, then `rm -rf ~/` (a "wide removal").
- *              The "Safety and sandbox checks in bypass mode" setting answers them in "Bypass"
+ *              The "Risky actions in Bypass" setting answers them in "Bypass"
  * - "agent"    runs two sub-agents at once: "Survey the repo" in the foreground, which starts a nested
  *              one, and "Check the test setup" in the background, whose Bash call needs approval in
  *              Auto. The turn ends once the foreground one is done; the background

@@ -738,11 +738,11 @@ it("shows desktop work in Settings on a Remote access client too", () => {
     pair: { state, error: "", refresh() {} }, threads: [], openThread() {}, openPeer() {},
   }));
   const phone = settings({ ...base, peers: [base], jobs: [job] });
-  expect(phone).toContain("Manage linked devices in the desktop app.");
+  expect(phone).toContain("Manage linked computers in the desktop app.");
   expect(phone).toContain("Desktop work");
   expect(phone).toContain("Cancel work");
   const desk = settings({ ...base, localName: "Desk", peers: [base], jobs: [job] });
-  expect(desk).toContain("Linked devices");
+  expect(desk).toContain("Allow encrypted LAN connections");
   expect(desk).toContain("Desktop work");
 });
 

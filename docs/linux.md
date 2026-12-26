@@ -10,7 +10,7 @@ Install Nimis as an app from a source checkout, or run it straight from the chec
 - **Claude Code** or **Codex**, signed in from a terminal (`claude`, then `/login`; or `codex login`).
 - **zenity**, for the confirmation `pnpm run relaunch` asks for under the default **Ask** policy: `sudo apt install zenity`.
 - **procps** (`ps`), which every desktop install has. **lsof** is optional: without it Nimis reads `/proc` instead (`sudo apt install lsof` to use it).
-- Optional: **whisper.cpp** for voice input (`brew install whisper-cpp` with Homebrew on Linux, or build it and put `whisper-server` on your PATH).
+- Optional: **whisper.cpp** for dictation (`brew install whisper-cpp` with Homebrew on Linux, or build it and put `whisper-server` on your PATH).
 
 ## Install as an app
 
@@ -84,7 +84,7 @@ Links to local text files and images in replies open in Nimis, with **Show in fo
 
 ## Linking with your other computers
 
-[Linked devices](linked-devices.md) work as they do between Macs, over LAN or Tailscale. With a firewall on (`ufw`), allow the LAN port and Bonjour from your network:
+[Linked computers](linked-devices.md) work as they do between Macs, over LAN or Tailscale. With a firewall on (`ufw`), allow the LAN port and Bonjour from your network:
 
 ```sh
 sudo ufw allow from 192.168.0.0/16 to any port 4781 proto tcp

@@ -256,7 +256,7 @@ export function ReadAloudDeviceSettings() {
       <SettingRow
         id="brief-first"
         title="Summarize long hands-free replies"
-        description="Send longer hands-free replies to the utility model for a short spoken summary. This uses your model allowance. Say “more” or tap Hear more for the full reply."
+        description="Have the model for names and summaries sum up longer hands-free replies before they're spoken. This uses your model allowance. Say “more” or tap Hear more for the full reply."
         compact
       >
         <Checkbox id="brief-first" checked={prefs.briefFirst} onCheckedChange={(v) => player.setPrefs({ briefFirst: v === true })} />

@@ -1,6 +1,6 @@
 # The assistant
 
-The assistant is a long-running thread with its own home folder, memory and coordination duties. Set one up in **Settings → Assistant**.
+The assistant is a long-running thread with its own home folder, memory and coordination duties. Set one up in **Settings → Assistant**. To run more than one, choose **Add another assistant** there. A menu to pick between them shows once you have two.
 
 Other threads on the same desktop, including other assistants, can [read and search its messages](agent-tools.md#reading-other-threads). Its memory, home folder, queue and approvals stay its own.
 
@@ -21,6 +21,8 @@ Nimis keeps notes and overrides with the assistant home project in its local dat
 ## Instructions
 
 **Settings → Assistant → Instructions** shows the full text an assistant gets. Start from **Blank** or the **Coding** preset, which improves with Nimis updates. Add your own lines after the preset and each new session gets the latest preset with your lines kept. If you edit the preset itself, your copy stays exactly as you saved it. After an update, Settings shows what the new preset would change so you can use it or keep yours. Copies saved by earlier versions of Nimis work the same way. If a new session is called off before it saves your changes, for example because you stopped it or Nimis restarted, the thread says so and Settings shows the changes again on the device you made them on, unless you saved others since.
+
+The path of the assistant's home folder is under the instructions. Its `CLAUDE.md` and `AGENTS.md` there also say how it works.
 
 ## Preferences
 
@@ -75,6 +77,6 @@ Before relying on an alarm, use **Test Alarm** in Notifications on the computer.
 
 Alternating tones start at 25% app gain and rise to full app gain in about 30 seconds. A short spoken explanation repeats between groups of tones. The agent selects a preset phrase such as “The tests passed.” The private thread title and message stay on screen. If the computer can’t prepare speech promptly the tones continue alone. Select **Stop alarm**, press Escape in the alarm window or close it to acknowledge all displayed requests. The alarm window works even if the workspace is closed.
 
-Concurrent requests share one sound loop and the first spoken reason. Each request ID rings only once per app run. A configured ntfy topic receives one generic high-priority backup when Nimis accepts a new request, even if local playback fails. Server acceptance cannot confirm phone delivery.
+Concurrent requests share one sound loop and the first spoken reason. Each request ID rings only once per app run. Your phone notification address, if you set one, receives one generic high-priority backup when Nimis accepts a new request, even if local playback fails. Server acceptance cannot confirm phone delivery.
 
 Keep Nimis running and the computer awake with an audible output. A locked but awake computer can play sound. Unlock it to stop the alarm. Sleep suspends work and playback, and can delay the phone backup too. Quitting or restarting ends an active alarm. Nimis doesn't wake the computer, change mute or volume, redirect headphones, or control music. Check the output level before leaving. Neither the agent nor the player can verify that you heard it.

@@ -67,7 +67,7 @@ export function SidebarToggle({ sidebar, linkedNeeds, mac = isMac }: {
   mac?: boolean;
 }) {
   const { hidden, toggle, button } = sidebar;
-  const needs = hidden && linkedNeeds > 0 ? `${count(linkedNeeds, "update")} on linked devices` : null;
+  const needs = hidden && linkedNeeds > 0 ? `${count(linkedNeeds, "update")} on linked computers` : null;
   return (
     <Tooltip>
       <TooltipTrigger asChild>

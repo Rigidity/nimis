@@ -831,7 +831,7 @@ describe("RemoteAccess", () => {
       expect(env.remote.revokeVoiceToken().voice).toBeNull();
       const revoked = await voice(env, second, JSON.stringify({ text: "hi" }));
       expect(revoked.status).toBe(401);
-      expect(await revoked.text()).toMatch(/Voice shortcut/);
+      expect(await revoked.text()).toMatch(/Settings, Devices, Voice shortcut/);
       expect(heard).toEqual(["hi"]);
       // And the token is no key to the rest of nimis.
       const call = await fetch(`${env.base}/api/call/listProjects`, { method: "POST", headers: { authorization: `Bearer ${second}`, "content-type": "application/json" }, body: "[]" });

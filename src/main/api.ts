@@ -76,7 +76,7 @@ export interface HostServices {
 /** The speech model Settings chose for voice input. Throws if voice input is off. */
 function voiceModel(backend: Backend): SpeechModel {
   const model = backend.getSettings().voiceModel;
-  if (model === "off") throw new Error("Voice input is off in Settings.");
+  if (model === "off") throw new Error("Dictation is off in Settings → Voice.");
   return model;
 }
 

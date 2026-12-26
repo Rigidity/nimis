@@ -3847,7 +3847,7 @@ export class Backend {
     // @prompt Missing, suppressed or deferred phone delivery
     if (news && routineUpdates(settings, thread) !== "alert") return "Phone alert suppressed by the user's Routine updates setting. Do not resend.";
     if (!settings.alertPreview) n = { message: hiddenPreview, priority: n.priority };
-    if (!ntfyTopic) throw new Error("The user hasn't set up phone notifications (an ntfy topic in Settings → Notifications), so this can't reach them. Say it in your reply instead.");
+    if (!ntfyTopic) throw new Error("The user hasn't set up phone notifications (Settings → Notifications), so this can't reach them. Say it in your reply instead.");
     const unfinished = this.inTurn(fromThread) || this.hasActiveTasks(fromThread);
     if (!immediate && this.phoneDigest.defer(n, fromThread, routine, unfinished, userRequested)) {
       return thread.snoozedUntil === null ? "Queued for the quiet hours recap. Do not resend." : "Queued until unsnoozed. Do not resend.";
@@ -3861,7 +3861,7 @@ export class Backend {
   /** Sends a test notification to `topic`, for the user checking Settings before saving them. */
   async testNotification(topic: string, token: string): Promise<void> {
     const url = normalizeNtfyTopic(topic);
-    if (!url) throw new Error(url === "" ? "Enter an ntfy topic first." : `That isn't an ntfy topic. Use its address, like "https://ntfy.sh/your-topic", or just the topic's name; a user name and password go in the access token.`);
+    if (!url) throw new Error(url === "" ? "Enter a phone notification address first." : `That isn't an ntfy topic. Use its address, like "https://ntfy.sh/your-topic", or just the topic's name; a user name and password go in the access token.`);
     await sendNtfy(url, token, { title: "Nimis", message: "Notifications from your assistant will show up like this." }, this.options.fetch);
   }
 
@@ -8317,7 +8317,7 @@ export class Backend {
     return found;
   }
 
-  /** See NimisApi.measureWorktree. Shares getStorage's cache, so the two cards in Settings measure each worktree once. */
+  /** See NimisApi.measureWorktree. Shares getStorage's cache, so Settings' disk usage measures each worktree once. */
   async measureWorktree(path: string, refresh = false): Promise<WorktreeSize> {
     const { entry, missing } = await this.diskWorktree(path);
     if (missing) return { bytes: 0, buildBytes: 0 };
@@ -8770,8 +8770,8 @@ export class Backend {
     const utility = this.utilityModel();
     // A push to an open PR has nothing to write.
     if (!write || (pr && !state.uncommitted)) return { ...draft, ...fallback, note: null };
-    if (!this.titler.complete) return { ...draft, ...fallback, note: "The utility model isn't available, so these start from the thread's title." };
-    if (this.stopped(utility.provider)) return { ...draft, ...fallback, note: "The utility model's provider is stopped at its usage limit, so these start from the thread's title." };
+    if (!this.titler.complete) return { ...draft, ...fallback, note: "The model for names and summaries isn't available, so these start from the thread's title." };
+    if (this.stopped(utility.provider)) return { ...draft, ...fallback, note: "The provider of the model for names and summaries is stopped at its usage limit, so these start from the thread's title." };
     const project = this.store.getProject(thread.projectId);
     const context = buildTitleContext(thread, project?.name ?? "", liveEvents(this.store.listEvents(threadId)), false);
     const input = commitPrInput(threadSections(context).join("\n\n"), await changeSummary(cwd, state), await prTemplate(cwd), this.getSettings().commitInstructions);
@@ -8783,10 +8783,10 @@ export class Backend {
       const reply = await this.titler.complete(COMMIT_PR_PROMPT, input, abort.signal, utility);
       this.countTitleCost(threadId, utility.provider, reply.costUsd);
       const written = parseCommitPrReply(reply.text);
-      const note = !written.commitMessage || !written.title ? "The utility model left part of this out, so that part starts from the thread's title." : null;
+      const note = !written.commitMessage || !written.title ? "The model left part of this out, so that part starts from the thread's title." : null;
       return { ...draft, commitMessage: written.commitMessage || fallback.commitMessage, title: written.title || fallback.title, body: written.body, note };
     } catch (err) {
-      return { ...draft, ...fallback, note: `The utility model couldn't write these (${errorMessage(abort.signal.reason ?? err)}), so they start from the thread's title.` };
+      return { ...draft, ...fallback, note: `The model for names and summaries couldn't write these (${errorMessage(abort.signal.reason ?? err)}), so they start from the thread's title.` };
     } finally {
       clearTimeout(timer);
       this.commitPrCalls.delete(abort);

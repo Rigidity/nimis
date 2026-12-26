@@ -1,7 +1,7 @@
-import { LoaderCircle, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
+import { LoaderCircle, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import type { BuildOutputThread, DiskSpace, Thread } from "@shared/types";
+import type { BuildOutputThread, Thread } from "@shared/types";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -13,22 +13,26 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
-import { cn } from "@/lib/utils";
 import { fileSize } from "./attachmentFiles";
 import { SettledBadge } from "./DiskCleanup";
+import { DiskPart } from "./DiskPart";
 import { errorText } from "./errors";
 import { useReturnFocus } from "./returnFocus";
+import { addSizes } from "@shared/storageSize";
 import { sizeLabel, STORAGE_POLL_MS, withBuildOutput } from "./storageView";
 import { timeAgoPhrase, useMinuteTick } from "./time";
 
 /**
- * Settings' build output: the space left on the disk, and what builds left in each thread's worktree,
- * settled or not, to clear for one thread or for all that aren't in use.
+ * The build output part of Settings' disk usage: what builds left in each thread's worktree, settled or
+ * not, to clear for one thread or for all that aren't in use. `refreshed` goes up to measure again.
  */
-export function BuildOutputCard({ threads, onOpenThread, onCleared }: { threads: Thread[]; onOpenThread: (threadId: string) => void; onCleared: () => void }) {
+export function BuildOutputPart({ threads, refreshed, onOpenThread, onCleared }: {
+  threads: Thread[];
+  refreshed: number;
+  onOpenThread: (threadId: string) => void;
+  onCleared: () => void;
+}) {
   const [list, setList] = useState<BuildOutputThread[] | null>(null);
-  const [space, setSpace] = useState<DiskSpace | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** The threads being cleared, or waiting their turn. */
   const [clearing, setClearing] = useState<ReadonlySet<string>>(new Set());
@@ -39,11 +43,10 @@ export function BuildOutputCard({ threads, onOpenThread, onCleared }: { threads:
 
   const ask = useCallback((refresh = false) => {
     const id = ++latest.current;
-    Promise.all([window.nimis.getBuildOutput(refresh), window.nimis.getDiskSpace()]).then(
-      ([found, left]) => {
+    window.nimis.getBuildOutput(refresh).then(
+      (found) => {
         if (id !== latest.current) return;
         setList(found);
-        setSpace(left);
         setError(null);
       },
       (err) => id === latest.current && setError(errorText(err)),
@@ -55,6 +58,9 @@ export function BuildOutputCard({ threads, onOpenThread, onCleared }: { threads:
     ask();
     return () => void latest.current++;
   }, [ask, states, minute]);
+  useEffect(() => {
+    if (refreshed) ask(true);
+  }, [ask, refreshed]);
 
   // Not after a failed request, whose answer would have said it's done.
   const measuring = !error && (list?.some((t) => t.size.measuring) ?? false);
@@ -86,65 +92,50 @@ export function BuildOutputCard({ threads, onOpenThread, onCleared }: { threads:
   const ready = rows.filter((t) => t.blocked === null);
   const bytes = ready.reduce((n, t) => n + t.size.bytes, 0);
   const busy = clearing.size > 0;
+  const summary = error ? <span className="text-destructive">Couldn't check build output: {error}</span>
+    : rows.length ? `${sizeLabel(addSizes(rows.map((t) => t.size)))} in ${rows.length} thread${rows.length === 1 ? "" : "s"}`
+    : !list || measuring ? "Calculating…"
+    : "None to clear";
   return (
-    <Card tabIndex={-1} className="@container gap-0 py-0">
-      <div className="flex items-start gap-6 px-4.5 py-4 @max-lg:flex-col @max-lg:gap-3">
-        <div className="min-w-0 flex-1">
-          <div className="font-medium">Build output</div>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            What Cargo leaves in threads' worktrees. Your changes, finished programs and libraries, and other files are kept. The next build takes longer.
-          </p>
-          {space && (
-            <p className={cn("mt-1.5 flex items-center gap-1.5 text-xs", space.low && "text-warning")}>
-              {space.low && <TriangleAlert className="size-3.5 shrink-0" />}
-              <span>
-                <span className="font-medium">{fileSize(space.free)} free</span> of {fileSize(space.total)}
-                {space.low && ". Space is running low."}
-              </span>
-            </p>
-          )}
-          {error && <p className="mt-1 text-xs text-destructive">Couldn't check build output: {error}</p>}
-        </div>
-        <div className="flex shrink-0 gap-2">
-          <Button variant="outline" size="sm" disabled={busy || measuring} onClick={() => ask(true)}>
-            <RefreshCw className={cn(measuring && "animate-spin")} /> Refresh
-          </Button>
+    <>
+      <DiskPart
+        title="Build output"
+        summary={summary}
+        action={
           <Button variant="outline" size="sm" disabled={busy || !ready.length} onClick={() => setConfirming(true)}>
             <Trash2 /> Clear all{ready.length ? ` (${ready.length})` : ""}
           </Button>
-        </div>
-      </div>
-      {list && (
-        <div className="border-t px-4.5 py-3">
-          {rows.length === 0 ? (
-            <p className="text-xs text-muted-foreground">{measuring ? "Calculating…" : "No thread has build output to clear."}</p>
-          ) : (
-            <ul className="flex flex-col divide-y rounded-md border">
-              {rows.map((row) => {
-                const thread = threads.find((t) => t.id === row.threadId);
-                const title = thread?.title ?? "Thread";
-                return (
-                  <li key={row.threadId} className="flex items-center gap-3 px-3 py-2 text-xs">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <button type="button" className="truncate text-left hover:underline pointer-coarse:-my-2 pointer-coarse:py-2" onClick={() => onOpenThread(row.threadId)}>
-                          {title}
-                        </button>
-                        {thread?.settledAt != null && <SettledBadge className="shrink-0" />}
-                      </div>
-                      <div className="text-muted-foreground">{row.blocked ?? `Last used ${timeAgoPhrase(row.idleSince)}`}</div>
+        }
+      >
+        <p className="text-xs text-muted-foreground">
+          What Cargo leaves in threads' worktrees. Your changes, finished programs and libraries, and other files are kept. The next build takes longer.
+        </p>
+        {rows.length > 0 && (
+          <ul className="flex flex-col divide-y rounded-md border">
+            {rows.map((row) => {
+              const thread = threads.find((t) => t.id === row.threadId);
+              const title = thread?.title ?? "Thread";
+              return (
+                <li key={row.threadId} className="flex items-center gap-3 px-3 py-2 text-xs">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <button type="button" className="truncate text-left hover:underline pointer-coarse:-my-2 pointer-coarse:py-2" onClick={() => onOpenThread(row.threadId)}>
+                        {title}
+                      </button>
+                      {thread?.settledAt != null && <SettledBadge className="shrink-0" />}
                     </div>
-                    <span className="shrink-0 tabular-nums">{sizeLabel(row.size)}</span>
-                    <Button variant="outline" size="sm" aria-label={`Clear build output of ${title}`} disabled={busy || row.blocked !== null} onClick={() => void clear([row.threadId])}>
-                      {clearing.has(row.threadId) && <LoaderCircle className="animate-spin" />} Clear
-                    </Button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-      )}
+                    <div className="text-muted-foreground">{row.blocked ?? `Last used ${timeAgoPhrase(row.idleSince)}`}</div>
+                  </div>
+                  <span className="shrink-0 tabular-nums">{sizeLabel(row.size)}</span>
+                  <Button variant="outline" size="sm" aria-label={`Clear build output of ${title}`} disabled={busy || row.blocked !== null} onClick={() => void clear([row.threadId])}>
+                    {clearing.has(row.threadId) && <LoaderCircle className="animate-spin" />} Clear
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </DiskPart>
       <AlertDialog open={confirming} onOpenChange={setConfirming}>
         <AlertDialogContent {...returnFocus}>
           <AlertDialogHeader>
@@ -162,7 +153,7 @@ export function BuildOutputCard({ threads, onOpenThread, onCleared }: { threads:
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </Card>
+    </>
   );
 }
 
