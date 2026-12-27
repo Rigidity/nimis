@@ -53,9 +53,9 @@ export function ComputerStats() {
   useEffect(() => watchComputerStats(setValues), []);
 
   return (
-    <div role="group" aria-label="Desktop usage" className="flex gap-1.5 text-xs text-muted-foreground tabular-nums max-[390px]:text-[11px] max-md:flex-wrap max-md:py-1 md:gap-2 md:px-1">
+    <div role="group" aria-label="Desktop usage" className="flex gap-1.5 text-xs text-muted-foreground tabular-nums max-md:tracking-tight max-[390px]:text-[11px] max-md:flex-wrap max-md:py-1 md:gap-2 md:px-1">
       {Object.entries(values).map(([label, value]) => (
-        <span key={label} className="whitespace-nowrap">{label} <span className="inline-block min-w-[3.25ch] text-right font-medium md:w-8">{value}</span></span>
+        <span key={label} className="whitespace-nowrap">{label} <span className="inline-block min-w-[3ch] text-right font-medium md:w-8">{value}</span></span>
       ))}
     </div>
   );
