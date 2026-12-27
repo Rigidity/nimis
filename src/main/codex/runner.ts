@@ -302,6 +302,10 @@ export class CodexRunner implements AgentRunner {
     return !!this.turnId && !!this.threadId && !!this.conn && !this.stopped && !this.held && !this.interruptPending.length;
   }
 
+  get previewInput(): string | null {
+    return this.liveTurn && this.startingInput ? this.startingInput : null;
+  }
+
   get canSteer(): boolean {
     // A mode change only reaches Codex on turn/start. Don't steer into the old policy.
     return this.liveTurn && this.events.compactRequested === null && this.turnMode === this.mode;

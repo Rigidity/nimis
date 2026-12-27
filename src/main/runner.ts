@@ -49,7 +49,7 @@ export type PlanUsageReport = Omit<Extract<AgentEvent, { type: "plan-usage" }>, 
  */
 export type AgentEvent =
   /** A deferred interrupt belongs to a later provider turn already on the wire. */
-  | { type: "record"; event: AgentRecord; deferInterrupt?: true; providerFailed?: true; unreadInput?: string }
+  | { type: "record"; event: AgentRecord; deferInterrupt?: true; providerFailed?: true; unreadInput?: string; lateImages?: true }
   /** The session began a turn of the thread's own (not a sub-agent's): its first output is on its way. */
   | { type: "turn-start" }
   | { type: "turn-settings" }
@@ -208,6 +208,8 @@ export interface InterruptOptions {
 
 /** One live agent session for a thread. Each provider has its own; the sandbox can swap in a fake. */
 export interface AgentRunner {
+  /** Starting message for previews when the provider can reorder turns. Null for its own turns. */
+  readonly previewInput?: string | null;
   readonly activeSettings?: Thread["activeSettings"];
   composerCommands?(timeoutMs?: number): Promise<import("../shared/types").ProviderCommand[]>;
   /** False keeps agent corrections in the backend queue, where Stop can pause them. */
@@ -262,6 +264,7 @@ export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner,
   return {
     composerCommands: async timeoutMs => active?.composerCommands?.(timeoutMs) ?? [],
     get activeSettings() { return active?.activeSettings; },
+    get previewInput() { return active ? active.previewInput : null; },
     get canClose() { return active?.canClose; },
     get canSteer() { return !!active && !stopped && active.canSteer !== false; },
     send: (input, uuid, priority) => void later((r) => r.send(input, uuid, priority)).catch(() => {}),

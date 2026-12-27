@@ -56,6 +56,8 @@ it("keeps image previews separate from answer controls and describes unavailable
   expect(markup).not.toContain(".png");
   const url = vi.spyOn(toolImages, "useImageUrl").mockReturnValue("data:image/png;base64,AAAA");
   const ready = card({ is: "open" }, illustrated);
+  expect(ready).toMatch(/<div(?=[^>]*role="radiogroup")(?=[^>]*tabindex="-1")/i);
+  expect(ready).toMatch(/<button(?=[^>]*role="radio")(?=[^>]*tabindex="0")(?=[^>]*value="Keep it")/i);
   expect(ready).toMatch(/<button[^>]*type="button"[^>]*aria-label="Enlarge question image: Current booking"/);
   expect(ready).toMatch(/<\/label><button[^>]*type="button"[^>]*aria-label="Enlarge Keep it image: Booking marked cancelled"/);
   expect(ready).toContain('alt="Booking marked cancelled"');

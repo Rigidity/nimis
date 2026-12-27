@@ -257,9 +257,14 @@ function Options({ item, earlier, picked, questionId, disabled, onPick }: {
   const { body } = item;
   const { decided } = body;
   const before = earlier ? picksIn(body, earlier.choice) : [];
+  // With previews between radios, tab directly to the selected or first radio.
+  // Otherwise Shift+Tab from an earlier preview re-enters the group at the selection.
+  const illustrated = item.images?.some(i => i.option);
   const rows = body.options.map(({ label, consequence }, i) => {
     const on = picked.includes(label);
-    const control = { "aria-labelledby": `${id}-${i}`, "aria-describedby": consequence ? `${id}-${i}-means` : undefined, className: "mt-0.5 bg-background" };
+    const control = {
+      ...(illustrated && !body.multiSelect && { tabIndex: on || (!picked.length && i === 0) ? 0 : -1 }),
+      "aria-labelledby": `${id}-${i}`, "aria-describedby": consequence ? `${id}-${i}-means` : undefined, className: "mt-0.5 bg-background" };
     const badges = <>
       {label === body.recommended && (
         <Badge className={cn(SMALL_BADGE, decided ? TONE.info.badge : TONE.success.badge)}>{decided ? "Chosen for now" : "Recommended"}</Badge>
@@ -275,8 +280,8 @@ function Options({ item, earlier, picked, questionId, disabled, onPick }: {
     );
   });
   // A sidebar can leave two illustrated choices too narrow even at tablet widths.
-  const layout = item.images?.some(i => i.option) ? "grid gap-1.5 grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))]" : QUESTION_CHOICES;
-  const box = { "aria-labelledby": questionId, className: layout };
+  const layout = illustrated ? "grid gap-1.5 grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))]" : QUESTION_CHOICES;
+  const box = { "aria-labelledby": questionId, className: layout, ...(illustrated && !body.multiSelect && { tabIndex: -1 }) };
   return body.multiSelect ? (
     <div className="flex flex-col gap-1.5">
       <span className="text-xs text-muted-foreground">Pick any</span>

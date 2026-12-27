@@ -3604,9 +3604,17 @@ export class Backend {
     return this.store.search(query);
   }
 
+  private previewImages(threadId: string) {
+    const pending = this.pending.get(threadId);
+    const runner = this.runners.get(threadId);
+    if (!runner || !pending) return;
+    const uuid = runner.previewInput;
+    return (uuid === undefined ? pending[0] : pending.find(m => m.uuid === uuid))?.images;
+  }
+
   /** A steer can be saved before the model reads it, even across a restart. Count only live results since dispatch. */
   questionImage(threadId: string, source: "attachment" | "tool", number: number): string {
-    const images = this.pending.get(threadId)?.[0]?.images;
+    const images = this.previewImages(threadId);
     if (!images) throw new Error("Question images need an active turn started by a message. Omit the image.");
     const files = images[source];
     if (!files) throw new Error("Some images from this source are missing, so their numbers are uncertain. Omit the image.");
@@ -6544,9 +6552,8 @@ export class Backend {
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
     // Apply only at dispatch, after authorization checks and outside persisted user messages.
     const input = agentInput(text, attachments, this.images, threadId);
-    // Only the first pending input supplies previews. A rejected steer can become first
-    // when the provider runs it as a new turn. Never count a steer into a provider-only turn.
-    if (!running || earlier.length) {
+    // A rejected steer can start its own turn. Never count a steer into a provider-only turn.
+    if (!running || earlier[0]?.images || runner.previewInput !== undefined) {
       const files = attachments?.flatMap(a => a.kind === "image" ? [a.file] : []) ?? [];
       pending.images = { attachment: files.length === input.images.length ? files : null, tool: [] };
     }
@@ -6880,7 +6887,7 @@ export class Backend {
   }
 
   /** Something the session did that goes in the thread's timeline. */
-  private onRecord(threadId: string, record: AgentRecord, { deferInterrupt, providerFailed }: { deferInterrupt?: boolean; providerFailed?: boolean } = {}, compactBoundary?: number): void {
+  private onRecord(threadId: string, record: AgentRecord, { deferInterrupt, providerFailed, lateImages }: { deferInterrupt?: boolean; providerFailed?: boolean; lateImages?: boolean } = {}, compactBoundary?: number): void {
     const own = !("agent" in record && record.agent);
     // A finished message replaces whatever was streaming.
     if ((record.kind === "reply" && own) || record.kind === "turn-end") this.clearPartial(threadId);
@@ -6945,7 +6952,7 @@ export class Backend {
       const directReportAt = this.turnOrigin(threadId).directAt;
       if (directReportAt) record = { ...record, directReportAt };
     }
-    const stored = this.appendEvent(threadId, this.withSavedImages(threadId, record));
+    const stored = this.appendEvent(threadId, this.withSavedImages(threadId, record, lateImages));
     if (stored && supplied.length) {
       // A steered batch can answer several inputs. Keep one bounded set per turn.
       const first = supplied[0];
@@ -7115,10 +7122,10 @@ export class Backend {
    * file's name, so the timeline can show it without the database holding every screenshot. For a
    * thread that's gone (late output from a session winding down) the data is dropped.
    */
-  private withSavedImages(threadId: string, record: AgentRecord): AgentRecord {
+  private withSavedImages(threadId: string, record: AgentRecord, lateImages?: boolean): AgentRecord {
     if (record.kind !== "tool-results" || !record.results.some((r) => r.images?.some((i) => i.data))) return record;
     const images = this.store.hasThread(threadId) ? this.images : null;
-    const previews = !record.agent && this.pending.get(threadId)?.[0]?.images;
+    const previews = !lateImages && !record.agent && this.previewImages(threadId);
     return {
       ...record,
       results: record.results.map((r) => {

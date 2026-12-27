@@ -482,7 +482,9 @@ export class CodexEvents {
       default: {
         const events = this.storeTool(item);
         const result = toolResult(item);
-        if (result) events.push(this.record({ kind: "tool-results", results: [result] }));
+        // Late screenshots still belong on the timeline, never among the next turn's previews.
+        if (result) events.push({ type: "record", event: { kind: "tool-results", results: [result] },
+          ...(!turnId && result.images?.length && { lateImages: true as const }) });
         return events;
       }
     }
