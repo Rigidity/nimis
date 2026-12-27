@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import { setUp } from "../test/watching";
 import { holdNextTurn, makeProject, waitFor, withhold } from "../test/helpers";
 import { resetFakeUsage } from "../sandbox/fakeRunner";
+import { coveredInputs } from "./resume";
+import { watchFields } from "./watchDelivery";
+import { watchReport } from "./watches";
 import { FIRST_VISIT_MS, nextLook, SAME_VISIT_MS } from "./dashboardPage";
 
 describe("nextLook", () => {
@@ -104,6 +107,23 @@ describe("the dashboard's reads", () => {
     resume();
     await waitFor(() => t.idle(t.self), "steered report handled");
     expect(open()[worker].attendedBy).toBeUndefined();
+  });
+
+  it("retains a PR-specific report when resuming interrupted messages", async () => {
+    const t = await setUp();
+    const id = await t.start();
+    t.backend.watchThread(t.self, id, ["finished", "pr"]);
+    const ref = "Acme/App#2";
+    const links = [1, 2].map(n => ({ kind: "github-pr", role: "implementing", title: "Work", ref: `Acme/App#${n}`, url: null } as const));
+    const report = watchReport({ id, title: "Worker", links }, { kind: "pr", ref, change: "stalled" })!;
+    const fields = watchFields([{ ...report, event: "pr", source: ref, key: "stalled", urgent: true }]);
+    t.store.appendEvent(t.self, { kind: "user", uuid: "news", text: report.line, fromNimis: true, ...fields });
+    const covered = coveredInputs(t.backend.getEvents(t.self), ["news"]);
+    t.store.appendEvent(t.self, { kind: "resumed", uuid: "resume", covers: ["news"] });
+    t.backend["startTurn"](t.self, "continue", "resume", 1, false, undefined, covered);
+    expect(t.backend.dashboardLive(false).open[id].attendedBy).toMatchObject([{ id: t.self, pr: "acme/app#2" }]);
+    await waitFor(() => t.idle(t.self), "resumed turn");
+    expect(t.backend.dashboardLive(false).open[id].attendedBy).toBeUndefined();
   });
 
   it("counts only a coordinator that can hear of it, and tells stopped work from finished", async () => {

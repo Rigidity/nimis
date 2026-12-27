@@ -5382,11 +5382,11 @@ export class Backend {
     const uuid = randomUUID();
     if (fromUser && givesWork(text)) this.conflicts.resumeStopped(threadId, Date.now());
     this.appendEvent(threadId, { kind: "user", text, uuid, ...(resends && { resends }), ...(directEdit && { directEdit }), ...(delegatedBy && { delegatedBy }), ...watchFields(watch), ...(welcome && { welcome }), ...(fromUser && { fromUser }), ...(plainNames && { plainNames }), ...(scheduled && { scheduled }), ...((note || watch || welcome) && { fromNimis: true as const }), ...withAttachments(attachments) });
-    this.sendRecorded(threadId, text, attachments, uuid, steer, source ?? (watch || note || welcome ? "Automated input." : undefined), overrideUsageStop, watch);
+    this.sendRecorded(threadId, text, attachments, uuid, steer, source ?? (watch || note || welcome ? "Automated input." : undefined), overrideUsageStop);
     return uuid;
   }
 
-  private sendRecorded(threadId: string, text: string, attachments: MessageAttachment[], uuid: string, steer: boolean, source?: string, overrideUsageStop = false, watch?: WatchItem[]): void {
+  private sendRecorded(threadId: string, text: string, attachments: MessageAttachment[], uuid: string, steer: boolean, source?: string, overrideUsageStop = false): void {
     // A message mentions work as often as it asks for it, so it links nothing (see linksInPrompt); it
     // can still teach nimis the Jira site. nimis's own notes quote CI output, which can name anything.
     if (!isNimisNote(text) && this.getSettings().autoLink) this.threadLinks.learnJiraSite(findJiraSite(text));
@@ -5394,7 +5394,7 @@ export class Backend {
     // Waiting to be resumed after a restart: the resume sends it along with the rest.
     const held = this.resumes.get(threadId)?.held;
     if (held) held.push({ text, uuid, ...withAttachments(attachments) });
-    else this.startTurn(threadId, text, uuid, 1, steer, attachments, undefined, source, overrideUsageStop, watch);
+    else this.startTurn(threadId, text, uuid, 1, steer, attachments, undefined, source, overrideUsageStop);
   }
 
   // Read-only MCP inspection
@@ -6134,7 +6134,7 @@ export class Backend {
     if (item.origin?.dashboard) this.dashboard.delivered(item.origin.dashboard, id, threadId);
     this.emitQueue(threadId);
     this.publishEvent(stored);
-    this.sendRecorded(threadId, text, attachments, id, steer, source, false, reports);
+    this.sendRecorded(threadId, text, attachments, id, steer, source);
   }
 
   /**
@@ -6338,7 +6338,7 @@ export class Backend {
    * Sends a message to the thread's session, starting the session if it isn't running.
    * `userMessages` is how many of the user's messages it stands for (see `pending`).
    */
-  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], recovered?: ReturnType<typeof coveredInputs>, source?: string, overrideUsageStop = false, watch?: WatchItem[]): void {
+  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], recovered?: ReturnType<typeof coveredInputs>, source?: string, overrideUsageStop = false): void {
     // Its queue goes on after this turn, not once the thread's turn to be resumed comes.
     this.startupQueues.delete(threadId);
     // A steer can be folded into an outstanding turn. A later delegated
@@ -6552,17 +6552,14 @@ export class Backend {
     const dashboard = compact || command ? null : this.dashboard.context(threadId, !!stored?.fromUser);
     const pending: PendingMessage = { uuid, userMessages, workNotice, ...(dashboard?.kept.length && { keptChoices: dashboard.kept }), ...(running && { steered: true as const }) };
     const earlier = this.pending.get(threadId) ?? [];
-    if (watch) pending.watchTargets = watch.flatMap(({ update, event, source }) => {
-      if (!update) return [];
-      const ref = event === "pr" ? source : update.rollup?.ref;
-      return [{ worker: update.id, pr: prIdentity(ref ?? null) }];
-    });
-    // A resumed turn may stand for several delivered reports. Never infer a PR from a display label.
-    if (recovered?.length) pending.watchTargets = recovered.flatMap(input => {
+    // A resumed turn may stand for several reports. Older PR labels alone don't identify the scope.
+    const updates = recovered?.length ? recovered.flatMap(input => {
       const event = this.store.getEvent(threadId, input.seq)?.event;
-      if (event?.kind !== "user" || !event.watchUpdates) return [];
-      return event.watchUpdates.flatMap(u => "id" in u && (u.rollup || !u.pr || u.routine || u.error)
-        ? [{ worker: u.id, pr: prIdentity(u.rollup?.ref ?? null) }] : []);
+      return event?.kind === "user" ? event.watchUpdates ?? [] : [];
+    }) : stored?.watchUpdates;
+    if (updates?.length) pending.watchTargets = updates.flatMap(u => {
+      if (!("id" in u) || (u.targetPr === undefined && u.pr && !u.rollup)) return [];
+      return [{ worker: u.id, pr: prIdentity(u.rollup?.ref ?? u.targetPr ?? null) }];
     });
     this.pending.set(threadId, [...earlier, pending]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
