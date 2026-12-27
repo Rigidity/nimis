@@ -162,7 +162,7 @@ describe("removeWorktree", () => {
     expect(existsSync(join(path, "new-file.txt"))).toBe(true);
   });
 
-  it("protects project and personal ignores during removal without changing normal status", async () => {
+  it("allows installed dependencies but keeps files hidden by personal ignores", async () => {
     const dir = tempDir();
     const { clone, path } = await worktreeFromOrigin(dir, "test/ignores");
     writeFileSync(join(path, ".gitignore"), "node_modules/\n");
@@ -171,9 +171,6 @@ describe("removeWorktree", () => {
     mkdirSync(join(path, "node_modules"));
     writeFileSync(join(path, "node_modules", "dep.js"), "x\n");
     expect(await workAtRisk(path)).toBeNull();
-    await expect(removeWorktree(clone, path, "test/ignores")).rejects.toThrow(/ignored or untracked files/);
-    expect(readFileSync(join(path, "node_modules", "dep.js"), "utf8")).toBe("x\n");
-    rmSync(join(path, "node_modules", "dep.js"));
 
     // A global gitignore (the user's core.excludesFile)…
     const globalIgnore = join(dir, "global-ignore");
@@ -191,9 +188,12 @@ describe("removeWorktree", () => {
     writeFileSync(join(path, "scratch", "draft.md"), "draft\n");
     expect(sh(path, "status", "--porcelain")).toBe(""); // hidden from git status…
     expect(await workAtRisk(path)).toMatch(/untracked files/); // …but not from nimis
+    rmSync(join(path, "scratch", "draft.md"));
+    await removeWorktree(clone, path, "test/ignores");
+    expect(existsSync(path)).toBe(false);
   });
 
-  it("still gives inspection instructions when the ignored listing is cut short", async () => {
+  it("gives inspection instructions for a long ignored listing", async () => {
     const { clone, path } = await worktreeFromOrigin(tempDir(), "test/many");
     commit(path, ".gitignore", "*.log\n");
     for (let i = 0; i < 30; i++) writeFileSync(join(path, `${"x".repeat(150)}${i}.log`), "x");

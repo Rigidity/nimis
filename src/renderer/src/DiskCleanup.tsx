@@ -172,7 +172,7 @@ export function WorktreesPart({
       >
         {list ? (
           <>
-            <p className="text-xs text-muted-foreground">Nimis skips worktrees with ignored files or uncommitted changes and keeps unmerged branches.</p>
+            <p className="text-xs text-muted-foreground">Cleanup removes recognized build output, caches and dependencies. Other ignored files and uncommitted changes block removal. Unmerged branches are kept.</p>
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" size="sm" disabled={busy || !orphaned?.items.length} onClick={() => askBulk("orphaned")}>
                 <Trash2 /> Remove worktrees without a thread{orphaned?.items.length ? ` (${orphaned.items.length})` : ""}
@@ -260,8 +260,8 @@ export function RemovalNotes({ bytes, partial, settledThreads }: { bytes: number
         </p>
       )}
       <p>
-        Nimis checks again before removal. Ignored files (including <code>.env</code> and build output) or uncommitted changes keep the worktree in place.
-        Nimis deletes the branch only if all its commits are merged.
+        Removal includes recognized build output, caches and dependencies. Nimis checks again and skips worktrees with other ignored files (such as <code>.env</code>)
+        or uncommitted changes. Only merged branches are deleted.
       </p>
     </>
   );

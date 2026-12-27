@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { ChangeSection, ChangeTotals, FileChange, FileChangeStatus } from "@shared/types";
 import { command, forgetCommand, gitForReading } from "./commands";
+import { generatedOnly } from "./generatedFiles";
 import { foldPath } from "./insideFolder";
 
 const execFileAsync = promisify(execFile);
@@ -556,7 +557,7 @@ export async function workAtRisk(path: string, { inSubmodules = true } = {}): Pr
   // No optional locks: a refresh of the index could collide with a session's own `git add` or commit.
   if ((await git(path, "--no-optional-locks", "status", "--porcelain", "--untracked-files=no", ...(inSubmodules ? [] : ["--ignore-submodules=dirty"]))) !== "") return "it has uncommitted changes";
   // ls-files with only the project's .gitignore files, so personal ignore rules can't hide anything.
-  if ((await git(path, "ls-files", "--others", "--exclude-per-directory=.gitignore", "--directory", "--no-empty-directory")) !== "") {
+  if (await gitOutput(path, [...OTHER_FILES, "--exclude-per-directory=.gitignore"])) {
     return "it has uncommitted changes (untracked files the project's .gitignore doesn't cover)";
   }
   for (const marker of ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "BISECT_LOG"]) {
@@ -611,11 +612,9 @@ export function maybeAway(path: string): boolean {
   return !existsSync(path) && (!existsSync(dirname(path)) || !nothingAt(path));
 }
 
-/**
- * With no excludes, even files hidden by project and personal ignores count. Collapse whole
- * directories (such as node_modules) and keep the NUL so even a whitespace-only name counts.
- * Git can warn about a directory it couldn't read and still exit successfully.
- */
+const OTHER_FILES = ["ls-files", "--others", "--directory", "--no-empty-directory", "-z"];
+
+/** Check everything without exclusions. Only project-ignored generated files can go. */
 export async function untrackedRemovalRisk(path: string): Promise<string | null> {
   // Git skips gitlinks even when there's no submodule checkout, just local files in
   // its place. An empty directory is normal after checkout without --recurse-submodules.
@@ -628,9 +627,17 @@ export async function untrackedRemovalRisk(path: string): Promise<string | null>
     const info = lstatSync(folder, { throwIfNoEntry: false });
     if (info && (!info.isDirectory() || (await readdir(folder)).length)) return `the submodule folder ${JSON.stringify(name)} may contain local files. Inspect it before retrying`;
   }
-  const { stdout, stderr, code } = await gitBounded(path, ["ls-files", "--others", "--directory", "--no-empty-directory", "-z"], { timeoutMs: 30_000, maxChars: 4096 });
-  if (stdout) return "it has ignored or untracked files. Check git status --ignored -unormal in the worktree";
-  return stderr || code !== 0 ? "Git couldn't check every folder for untracked files" : null;
+  const risk = "it has ignored or untracked files. Check git status --ignored -unormal in the worktree";
+  // Git can warn about a directory it couldn't read and still exit successfully.
+  const result = await gitBounded(path, OTHER_FILES, { timeoutMs: 30_000, maxChars: 1024 * 1024 });
+  if (result.cut) return risk;
+  if (result.stderr || result.code !== 0) return "Git couldn't check every folder for untracked files";
+  if (!result.stdout) return null;
+  // Check again here as removal can be retried after the preflight. Personal ignores
+  // alone never give permission to remove even a generated-looking file.
+  const other = await gitBounded(path, [...OTHER_FILES, "--exclude-per-directory=.gitignore"], { timeoutMs: 30_000, maxChars: 4096 });
+  if (other.stdout || other.stderr || other.code !== 0) return risk;
+  return await generatedOnly(path, result.stdout.split("\0").filter(Boolean)) ? null : risk;
 }
 
 /**

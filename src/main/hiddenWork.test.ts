@@ -29,14 +29,12 @@ async function hidden(path: string): Promise<string | null> {
 }
 
 describe("removalRisk", () => {
-  it("protects ignored files even in packages and caches", async () => {
+  it("allows installed packages, tool caches and Python environments", async () => {
     const { path } = worktree();
     expect(await hidden(path)).toBeNull();
     // Installed from Git, so a repository of its own.
     makeRepo(join(path, "node_modules/from-git"));
     makeRepo(join(path, "app/node_modules/from-git"));
-    write(join(path, "out/build/CACHEDIR.TAG"));
-    makeRepo(join(path, "out/build/dep"));
     // Python writes this .gitignore in an environment, and pytest in its cache.
     write(join(path, "env/pyvenv.cfg"));
     write(join(path, "env/lib/site.py"));
@@ -48,7 +46,32 @@ describe("removalRisk", () => {
       write(join(path, folder, "made/file"));
       write(join(path, folder, ".gitignore"), "*\n");
     }
-    write(join(path, "empty/.gitignore"), "*\n");
+    expect(await hidden(path)).toBeNull();
+  });
+
+  it.each([".env", "out/report.md", "out/data.db", "out/notes/.env.local", "out/config.json", "out/.gradle/gradle.properties", "empty/.gitignore"])("keeps %s even alongside generated output", async (file) => {
+    const { path } = worktree();
+    write(join(path, "app/node_modules/dep/index.js"));
+    write(join(path, "out/renderer/index.html"));
+    write(join(path, "out/renderer/assets/icon-BUjx60nz.png"));
+    write(join(path, "out/main/index.js"));
+    expect(await hidden(path)).toBeNull();
+    write(join(path, file), "*\n");
+    expect(await hidden(path)).toMatch(/ignored or untracked files/);
+  });
+
+  it("keeps ignored scripts in a tracked build directory", async () => {
+    const { path } = worktree();
+    mkdirSync(join(path, "build"));
+    commit(path, "build/.gitignore", "*.js\n");
+    write(join(path, "build/local.js"));
+    expect(await hidden(path)).toMatch(/ignored or untracked files/);
+  });
+
+  it("keeps a symlink with a build output name", async () => {
+    const { path } = worktree();
+    mkdirSync(join(path, "out"));
+    symlinkSync("missing", join(path, "out/bundle.js"));
     expect(await hidden(path)).toMatch(/ignored or untracked files/);
   });
 
@@ -309,7 +332,7 @@ describe("removalRisk", () => {
       const { path } = worktree();
       write(join(path, "out/env/pyvenv.cfg"));
       makeRepo(join(path, "out/env/lib/made"));
-      expect(await hidden(path)).toMatch(/ignored or untracked files/);
+      expect(await hidden(path)).toBeNull();
       makeRepo(join(path, "out/env/src/lib"));
       expect(await hidden(path)).toMatch(/work in out\/env\/src\/lib inside it: .*on no branch of a remote/);
     });
@@ -457,10 +480,12 @@ describe("removalRisk", () => {
 it.each([true, false])("keeps hidden work through delete, automatic cleanup and disk cleanup (tracked ignore: %s)", async (tracked) => {
   let now = Date.now();
   const t = await makeProject({ backend: { sweepIntervalMs: 0, now: () => now } });
-  if (tracked) commit(t.repo, ".gitignore", ".env\n");
+  commit(t.repo, ".gitignore", "node_modules/\ndist/\n" + (tracked ? ".env\n" : ""));
   const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
   await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
   const path = t.thread(thread.id)!.worktreePath!;
+  write(join(path, "node_modules/lib/index.js"));
+  write(join(path, "dist/bundle.js"));
   const file = write(join(path, tracked ? ".env" : "notes/plan.md"), "local\n");
   if (!tracked) write(join(path, "notes/.gitignore"), "*\n");
   const why = tracked ? /ignored or untracked files.*git status --ignored/ : /untracked notes\/\.gitignore/;
@@ -474,4 +499,11 @@ it.each([true, false])("keeps hidden work through delete, automatic cleanup and 
   expect(t.thread(thread.id)!.cleanupBlocked).toMatch(why);
   expect(readFileSync(file, "utf8")).toBe("local\n");
   expect(sh(path, "branch", "--show-current")).toBe(t.thread(thread.id)!.branch);
+
+  if (tracked) {
+    renameSync(file, join(t.dir, "saved"));
+    await t.backend.sweepSettled();
+    expect(t.thread(thread.id)).toBeUndefined();
+    expect(existsSync(path)).toBe(false);
+  }
 });

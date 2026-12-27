@@ -698,8 +698,8 @@ export const ThreadView = memo(function ThreadView({
               <Label htmlFor="remove-worktree" className="flex-col items-start gap-1 font-normal">
                 Also remove the worktree and branch
                 <span className="text-xs text-muted-foreground">
-                  Ignored files (including .env and build output), uncommitted changes, unique detached commits or a rebase in progress block deletion.
-                  Uncheck this to keep the worktree. Nimis keeps branches with unmerged commits.
+                  Removal includes recognized build output, caches and dependencies. Other ignored files (such as .env), uncommitted changes, unique detached commits
+                  or a rebase in progress block deletion. Uncheck this to keep the worktree. Unmerged branches are kept.
                 </span>
               </Label>
             </div>

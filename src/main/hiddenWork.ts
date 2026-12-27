@@ -6,10 +6,9 @@ import { lstat, readdir } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { mapLimit } from "@shared/mapLimit";
 import { errorMessage } from "./errorMessage";
+import { isCacheName } from "./generatedFiles";
 import { git, gitOutput, listWorktrees, privateIndex, realPath, untrackedRemovalRisk, workAtRisk } from "./git";
 
-/** Folders tools fill and can fill again, by name. Others say so themselves (see isCache). */
-const CACHES = new Set(["node_modules", "__pycache__", ".hypothesis", "htmlcov", ".pixi", ".ruby-lsp", ".elixir_ls"]);
 /** Past this many folders, a look through the ignored ones gives up. Installed packages and caches aren't counted. */
 const MAX_FOLDERS = 100_000;
 /** How many folders are read at once. */
@@ -21,7 +20,7 @@ const RUNS_COMMANDS = /^(filter\.|hook\.|lfs\.extension\.|core\.fsmonitor$|exten
  * Why deleting the worktree at `path` would lose work, or null if it wouldn't. Besides what workAtRisk
  * sees, that's:
  * - edits to files git was told not to look at (assume-unchanged, skip-worktree);
- * - ignored files, including those in caches and installed packages;
+ * - ignored files apart from recognized generated output;
  * - work in another worktree or repository inside it, where the project's .gitignore covers that, or
  *   the project has files of its own in the same folder.
  * What can't be checked counts as work, as do more than `maxFolders` ignored folders to look through.
@@ -57,8 +56,7 @@ async function hiddenWork(root: string, maxFolders: number): Promise<string | nu
     const why = await repositoryRisk(root, own, folder).catch(unchecked);
     if (why) return within(folder, why);
   }
-  // Prefer the specific warnings above, but even a clean nested checkout or cache may
-  // contain files we'd lose. Don't rely on a folder name or ignore rule to say it's disposable.
+  // Prefer the specific warnings above before checking for other local files.
   return untrackedRemovalRisk(root);
 }
 
@@ -107,8 +105,6 @@ function isCache(folder: string): boolean {
   const has = (name: string) => existsSync(join(folder, name));
   return isCacheName(folder) || has("CACHEDIR.TAG") || has("pyvenv.cfg");
 }
-
-const isCacheName = (folder: string) => CACHES.has(basename(folder)) || /(^|\/)\.husky\/_\/?$/.test(folder);
 
 /** Whether `path` in `root` is a cache or in one. */
 function inCache(root: string, path: string): boolean {

@@ -1293,8 +1293,20 @@ describe("the backend's threads", () => {
     expect(built(t.debug)).toHaveLength(4);
   });
 
-  it("waits for clearing before refusing to delete the ignored files it keeps", async () => {
+  it("keeps a test screenshot beside compiled dependencies until only Cargo output remains", async () => {
     const t = await project();
+    chmodSync(join(t.debug, "app"), 0o755);
+    const shot = write(join(t.debug, "deps/shot.png"), "capture");
+    await expect(t.backend.deleteThread(t.id, true)).rejects.toThrow(/ignored or untracked files/);
+    expect(readFileSync(shot, "utf8")).toBe("capture");
+    renameSync(shot, join(t.dir, "saved.png"));
+    await t.backend.deleteThread(t.id, true);
+    expect(existsSync(t.path)).toBe(false);
+  });
+
+  it("lets a delete wait for clearing to finish", async () => {
+    const t = await project();
+    chmodSync(join(t.debug, "app"), 0o755);
     // Hold the check after the folders were moved aside.
     let release = () => {};
     const held = new Promise<FileUser[]>((resolve) => (release = () => resolve([])));
@@ -1311,14 +1323,7 @@ describe("the backend's threads", () => {
     expect(waited).toBe(true);
     expect(existsSync(t.path)).toBe(true);
     release();
-    await Promise.all([clearing, expect(deletion).rejects.toThrow(/ignored or untracked files/)]);
-    expect(built(t.debug)).toEqual([]);
-    expect(readFileSync(join(t.debug, "app"), "utf8")).toBe("program");
-    expect(t.thread(t.id)?.worktreePath).toBe(t.path);
-
-    // Once the user has saved the remaining files elsewhere, removal can finish.
-    renameSync(join(t.path, "target"), join(t.dir, "saved"));
-    await t.backend.deleteThread(t.id, true);
+    await Promise.all([clearing, deletion]);
     expect(existsSync(t.path)).toBe(false);
     expect(t.thread(t.id)).toBeUndefined();
   });

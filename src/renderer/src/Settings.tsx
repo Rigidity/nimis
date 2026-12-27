@@ -580,7 +580,7 @@ export function SettingsView({
               <SettingRow
                 id="clean-up-settled"
                 title="Clean up settled threads"
-                description="Deletes settled threads, their worktrees and merged branches after a delay. Nimis skips worktrees with uncommitted changes or ignored files, including build output, and retries later."
+                description="Deletes settled threads, their worktrees and merged branches after a delay. Cleanup removes recognized build output, caches and dependencies. Other ignored files such as .env or uncommitted changes block cleanup. Nimis retries later."
                 details="A thread with queued messages, or whose worktree has other work that would be lost, is kept, as is a branch with unmerged commits. Changing the delay applies to threads already settled."
               >
                 <OptionSelect

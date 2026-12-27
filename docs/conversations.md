@@ -231,7 +231,9 @@ This works for threads on the computer whose Settings you have open, including f
 
 ## Removing worktrees
 
-Nimis skips a worktree if it contains ignored files, even dependencies, build output or a local `.env`. Automatic cleanup of settled threads will retry. Choose **Unsettle** before moving files if you want to keep the thread. Inspect the worktree with `git status --ignored --untracked-files=normal` and save anything you need before clearing files yourself. To delete only the thread, uncheck **Also remove the worktree and branch**. The computer that owns the worktree checks it, including for requests from a linked desktop or phone.
+Nimis removes recognized generated files with the worktree when the project ignores them. These include installed dependencies and tool caches such as `node_modules`, `.next` and `__pycache__`, Python environment files, Cargo build products and common compiled files in `out`, `build`, `dist` and `target`. Nimis uses names and folder structure to recognize them. Keep personal work outside tool directories and build products.
+
+Other ignored files such as `.env` or `out/report.md` keep the whole worktree in place, including its generated files. Automatic cleanup of settled threads will retry. Choose **Unsettle** before moving files if you want to keep the thread. Inspect the worktree with `git status --ignored --untracked-files=normal` and save anything you need before clearing files yourself. To delete only the thread, uncheck **Also remove the worktree and branch**. The computer that owns the worktree checks it, including for requests from a linked desktop or phone.
 
 ## Private threads from earlier versions
 
