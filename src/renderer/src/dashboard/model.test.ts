@@ -727,6 +727,18 @@ describe("submitted dashboard actions", () => {
     expect(page.stuck).toMatchObject([{ prs: "#1, #2", actionProblem: expect.stringMatching(/thread/) }]);
   });
 
+  it("restores just the unconfirmed Ship in Stuck when the same worker returns", () => {
+    const receipt = { ...action, reviews: [reviews[0]], status: "unconfirmed" as const };
+    const view = (worker: Thread) => show({ threads: [worker], actions: [receipt] });
+    const worker = threads[0];
+    expect(view({ ...worker, links: [] }).stuck).toEqual([]);
+    expect(view({ ...worker, links: [{ ...links[0], role: "reviewing" }] }).stuck).toEqual([]);
+    expect(view({ ...worker, settledAt: 100 }).stuck).toEqual([]);
+    const restored = view(worker);
+    expect([restored.ready, restored.progress, restored.waiting]).toEqual([[], [], []]);
+    expect(restored.stuck).toMatchObject([{ prs: "#1", actionProblem: expect.stringContaining("Merge unconfirmed") }]);
+  });
+
   it("holds the visible copy of a review whose Ship worker is snoozed", () => {
     const asleep = { ...threads[0], snoozedUntil: 100 };
     const other = thread("next", { links: [links[0]] });

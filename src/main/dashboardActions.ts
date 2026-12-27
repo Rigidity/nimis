@@ -74,9 +74,16 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
       else continue;
     }
     if (reviews.length && (status === "failed" || status === "stopped" || status === "unconfirmed")) {
-      if (!reviews.some(pr => links.has(pr.ref)) || reviews.some((pr, i) => {
+      // Settling, unlinking or changing roles hides a review without confirming
+      // its merge. Keep guarding the original request when that review returns.
+      const unconfirmed = status === "unconfirmed";
+      const resolved = unconfirmed ? reviews.every(pr => store.prs.wasMerged(pr.ref)) : !reviews.some(pr => links.has(pr.ref));
+      if (resolved || reviews.some((pr, i) => {
         const linked = links.get(pr.ref);
-        return linked && (mergeRevision(latestLink(linked)) !== pr.revision || mark(pr) !== marks[i]);
+        if (!linked || (unconfirmed && store.prs.wasMerged(pr.ref))) return false;
+        const link = latestLink(linked);
+        // A restored link has no PR details until the next GitHub read.
+        return mark(pr) !== marks[i] || ((!unconfirmed || link.pr?.head) && mergeRevision(link) !== pr.revision);
       })) {
         if (!ship || !edited) continue;
         status = "edited";

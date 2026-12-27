@@ -741,6 +741,63 @@ describe("dashboard requests on desktop and phone", () => {
     expect(backend.getDashboard().actions).toMatchObject([{ status: "sent" }]);
   });
 
+  it.each(["reviewing", "unlinked", "settled"])("keeps unconfirmed Ship through reads while %s, late taps and restart", async absence => {
+    const { api, backend, store, idle, dir, github, links, ids: [,,id], targets: [,,target] } = await setup();
+    const input = { target, text: "Ship it" };
+    const link = links[2];
+    expect(api.dashboardReply(id, input)).toBe("sent");
+    await idle(id);
+    const receipt = [{ status: "unconfirmed", ship: true, reviews: [{ ref: target.ref }] }];
+    expect(backend.getDashboard().actions).toMatchObject(receipt);
+
+    if (absence === "reviewing") backend.setLinkRole(id, link.id, "reviewing");
+    else if (absence === "unlinked") backend.removeLink(id, link.id);
+    else await backend.settleThread(id);
+    backend.getDashboard();
+    if (absence === "reviewing") backend.setLinkRole(id, link.id, "implementing");
+    else if (absence === "unlinked") {
+      const restored = await backend.addLink(id, target.ref, "implementing");
+      expect(restored.pr).toBeNull();
+      backend.getDashboard(); // The first GitHub read hasn't come back yet.
+      store.saveLink({ ...link, dismissed: false });
+    } else backend.unsettleThread(id);
+
+    const before = store.lastEventSequence(id);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 31_000);
+    try {
+      expect(() => api.dashboardReply(id, input)).toThrow(/Already asked/);
+    } finally {
+      clock.mockRestore();
+    }
+    expect(store.lastEventSequence(id)).toBe(before);
+    expect(backend.getDashboard().actions).toMatchObject(receipt);
+    await backend.shutdown();
+    const again = await makeBackend(dir, { github });
+    const phone = createHandlers(again.backend, {} as never);
+    expect(again.backend.getDashboard().actions).toMatchObject(receipt);
+    const restarted = again.store.lastEventSequence(id);
+    expect(() => phone.dashboardReply(id, input)).toThrow(/Already asked/);
+    expect(again.store.lastEventSequence(id)).toBe(restarted);
+    expect(again.backend.getQueue(id).items).toEqual([]);
+
+    if (absence === "settled") {
+      again.store.saveLink({ ...link, state: "merged", dismissed: false });
+      expect(again.backend.getDashboard().actions).toEqual([]);
+      expect(() => phone.dashboardReply(id, input)).toThrow(/review changed/);
+    } else if (absence === "reviewing") {
+      await again.backend.notes.markReady(id, { pr: target.ref, changed: "Rechecked", tested: "Tests" });
+      expect(again.backend.getDashboard().actions).toEqual([]);
+      expect(phone.dashboardReply(id, input)).toBe("sent");
+    } else {
+      const changed = { ...link, pr: { ...link.pr!, head: sha(9) }, dismissed: false };
+      again.store.saveLink(changed);
+      expect(again.backend.getDashboard().actions).toEqual([]);
+      expect(() => phone.dashboardReply(id, input)).toThrow(/review changed/);
+      expect(phone.dashboardReply(id, { ...input, target: reviewTarget(id, changed) })).toBe("sent");
+    }
+  });
+
   it("keeps a snoozed worker's request out of view but rejects a duplicate on another worker", async () => {
     const { api, backend, store, links, events, ids: [,other,id], targets: [,,target] } = await setup();
     backend.sendUserMessage(id, "slow");
