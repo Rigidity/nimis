@@ -43,9 +43,22 @@ it("keeps it through late news of the turn, and drops it when the session begins
   const id = await t.start();
   await t.suggested(id);
   t.backend["appendEvent"](id, { kind: "reply", agent: "sub", blocks: [{ type: "text", text: "still going" }] });
+  t.backend["appendEvent"](id, { kind: "linked", link: {} as never });
+  t.backend["appendEvent"](id, { kind: "task", taskId: "x", status: "completed" } as never);
   expect(t.shown(id)).toBe(SUGGESTION);
   t.backend["onAgentEvent"](id, { type: "turn-start" });
   expect(t.shown(id)).toBeUndefined();
+});
+
+it("drops it when the thread moves to another session or is deleted", async () => {
+  const t = await fixture();
+  const id = await t.start();
+  await t.suggested(id);
+  t.backend["publishEvent"]({ threadId: id, seq: 999, at: 0, event: { kind: "provider-switched", from: { provider: "claude", model: null }, provider: "codex", model: null } } as never);
+  expect(t.shown(id)).toBeUndefined();
+  t.say(id);
+  await t.backend.deleteThread(id, false);
+  expect(t.backend["suggestedReplies"].size).toBe(0);
 });
 
 it("asks for none and shows none when turned off", async () => {

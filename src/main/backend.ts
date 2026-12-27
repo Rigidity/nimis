@@ -3488,7 +3488,10 @@ export class Backend {
     for (const t of threads) this.dashboard.deleting(t.id);
     this.store.deleteProject(id);
     this.dashboard.redeliver();
-    for (const t of threads) this.images?.removeThread(t.id);
+    for (const t of threads) {
+      this.images?.removeThread(t.id);
+      this.suggestedReplies.delete(t.id);
+    }
     this.turns.clean();
     this.emit({ type: "projects-changed" });
     this.emit({ type: "assignments-changed" });
@@ -8577,6 +8580,7 @@ export class Backend {
     this.checkWatches.forgetThread(threadId);
     this.lastTurnStopped.delete(threadId);
     this.reportOrigins.delete(threadId);
+    this.suggestedReplies.delete(threadId);
     clearTimeout(this.commandWaits.get(threadId)?.timer);
     this.commandWaits.delete(threadId);
     this.workerReviews.forget(threadId);

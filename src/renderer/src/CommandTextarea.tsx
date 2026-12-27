@@ -137,6 +137,7 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
     </div>}
     <PromptInputTextarea ref={textareaRef} autoFocus={!threadId} className={threadId ? "min-h-13" : "min-h-30"}
       value={value} disabled={disabled} readOnly={readOnly} placeholder={suggested ?? placeholder}
+      aria-label={suggested && placeholder} aria-describedby={suggested && id + "suggestion"}
       aria-autocomplete="list" aria-controls={rows.length ? id : undefined}
       aria-activedescendant={selected >= 0 ? id + selected : undefined}
       onFocus={e => {
@@ -183,7 +184,7 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
         } else if (!e.repeat && selected >= 0) pick(rows[selected]);
       }} />
     {suggested && <div className="flex w-full px-2">
-      <Button type="button" variant="ghost" size="sm" className="touch-target relative h-7 gap-1.5 px-2 text-xs text-muted-foreground"
+      <Button id={id + "suggestion"} aria-label={`Use suggestion: ${suggested}`} type="button" variant="ghost" size="sm" className="touch-target relative h-7 gap-1.5 px-2 text-xs text-muted-foreground"
         onMouseDown={e => e.preventDefault()} onClick={takeSuggestion}>
         Use suggestion
         <kbd className="rounded border px-1 font-sans text-[10px] pointer-coarse:hidden">Tab</kbd>

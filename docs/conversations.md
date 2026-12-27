@@ -91,7 +91,7 @@ This works in threads on this computer and from a paired phone. Messages in a [l
 
 After a turn, Claude Code can suggest what you might say next, such as an answer to its question. It shows dimmed in the empty message box. Press Tab or → to put it there, or tap **Use suggestion**, then edit and send it as usual. Nothing is sent until you do. Typing something else replaces it, and it goes away once the conversation moves on or Nimis restarts.
 
-Not every turn gets one. Claude Code skips a session's first turn, turns in Plan and failed ones, and stops suggesting near your plan's usage limit. Suggestions reuse the conversation Claude Code has cached, so they use little of your plan or API credit.
+Not every turn gets one. Claude Code skips a session's first turn, turns in Plan, failed ones and those after which its cache is cold (switching models can do that), and stops suggesting near your plan's usage limit. Suggestions reuse the conversation Claude Code has cached, so they use little of your plan or API credit.
 
 Turn them off in **Settings → General → Suggest replies**. Turning them on applies once a thread's session next starts. If `promptSuggestionEnabled` is off in Claude Code's own settings, none appear.
 
