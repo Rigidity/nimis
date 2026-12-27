@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { DashboardLive } from "@shared/dashboardPage";
 import type { ApprovalRequest, PrStatus, Project, TaskCounts, Thread, ThreadLink } from "@shared/types";
-import { byProject, dashboard, type DashboardInput, type DashboardModel, needsYou, permissionTitle, prBlocker, projectSummary, type ReviewGroup, shorten, stillOpen } from "./model";
+import { byProject, dashboard, hasNewReport, type DashboardInput, type DashboardModel, needsYou, permissionTitle, prBlocker, projectSummary, type ReviewGroup, shorten, stillOpen } from "./model";
 import { STATUS } from "../status";
 import { type ReadyNote } from "@shared/dashboard";
 import { prIdentity } from "@shared/workDecision";
@@ -348,6 +348,19 @@ describe("finished work", () => {
       expect(reviews[0].prs[0].report).toBeNull();
       expect(stuck).toMatchObject([{ id: "stuck:a:0", unread: true }]);
     }
+  });
+
+  it("doesn't inherit an open review when it gains a stuck reply or another turn", () => {
+    const review = (failing: boolean, activityAt: number, attentionAt: number | null = 5) => {
+      const links = [link("acme/web#1", { pr: pr({ checks: failing ? "failing" : "passing" }) }), link("acme/web#2", { state: "draft" })];
+      const page = show({ threads: [thread("a", { links, activityAt, attentionAt })], notes: new Map([["acme/web#1", note()]]) });
+      return (page.reviews[0] ?? page.stuck[0]) as ReviewGroup;
+    };
+    const stuck = review(true, 1);
+    expect(hasNewReport(stuck, review(false, 1))).toBe(true);
+    expect(hasNewReport(review(true, 2), stuck)).toBe(true);
+    expect(hasNewReport(review(true, 1, null), stuck)).toBe(false);
+    expect(hasNewReport(stuck, stuck)).toBe(false);
   });
 
   it("protects a worker's stuck reply once its coordinator finishes", () => {

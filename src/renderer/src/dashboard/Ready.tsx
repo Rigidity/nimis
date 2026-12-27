@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { reviewTarget } from "@shared/dashboardReview";
 import { PrDescription } from "./Description";
 import { Reply } from "./Reply";
@@ -8,10 +8,9 @@ import type { Thread, ThreadLink } from "@shared/types";
 import { CHECKS_LABEL, REVIEW_LABEL } from "@shared/links";
 import { prIdentity } from "@shared/workDecision";
 import { shortRef } from "../linkView";
-import { recentActivity } from "../threadTree";
 import { timeAgoPhrase } from "../time";
 import { explained } from "./Failure";
-import { type NameOf, type ReadyItem, type ReviewGroup, type ReviewPr, shorten, stillOpen, stoppedAt, type StuckThread } from "./model";
+import { hasNewReport, type NameOf, type ReadyItem, type ReviewGroup, type ReviewPr, shorten, stillOpen, stoppedAt, type StuckThread } from "./model";
 import { stackTitle, type Outcome } from "./notes";
 import { OutcomeRow } from "./Outcomes";
 import { dotted, Fold, Items, Problem, Row, Section } from "./parts";
@@ -41,11 +40,13 @@ export function Ready({ reviews, items, stuck, outcomes, threads, nameOf, readin
   const opened = groups.find(g => (g.prs.length > 1 && g.id === reading) || g.prs.some(p => p.id === reading));
   const last = useRef<{ reading: string; group: ReviewGroup }>(undefined);
   useLayoutEffect(() => {
-    if (reading && opened) last.current = { reading, group: opened };
-    else if (last.current?.reading === reading) {
-      // Forget a review that disappears during work so its next reply stays unread.
-      setReading(stillOpen(groups, last.current!.group) ?? null);
-    }
+    // A review may move sections or disappear while its thread works. Don't open a
+    // newly attached report just because the same PR was open before the refresh.
+    const previous = last.current;
+    last.current = reading && opened ? { reading, group: opened } : undefined;
+    if (!previous || previous.reading !== reading) return;
+    if (!opened) setReading(stillOpen(groups, previous.group) ?? null);
+    else if (hasNewReport(opened, previous.group)) setReading(null);
   });
   const firstReady = new Map(reviews.map(group => [group.prs.find(p => !p.blocker)?.id, group]));
   type Entry = ReviewGroup | StuckThread | Extract<ReadyItem, { kind: "report" }> | { kind: "outcome"; id: string; outcome: Outcome };
@@ -204,16 +205,11 @@ function ReadyRow({ item, stack, conflicts, project, open, onToggle, context }: 
   );
 }
 
-/** Review IDs survive new turns. Opening the review only opens the report from that turn. */
 function ReviewReport({ item: { thread, report }, context, refs }: { item: ReviewPr; context: ReportContext; refs: string[] }) {
-  const [openedAt] = useState(recentActivity(thread));
   if (report === null) return null;
-  if (report && openedAt !== recentActivity(thread)) {
-    return <p className="px-3.5 py-3 text-sm">Reopen to read the latest reply.</p>;
-  }
   return <>
     {report?.notes.map(note => <ReadyNote key={note.id} note={note} pr={shortRef(note.pr!, context.repoOf(thread.projectId))} />)}
-    <Report thread={thread} context={context} review={report ? undefined : refs} />
+    <Report thread={thread} context={context} review={report ? "full" : refs} />
   </>;
 }
 

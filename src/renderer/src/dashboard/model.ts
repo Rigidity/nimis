@@ -353,10 +353,16 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
   return { waiting: [...waiting], ready, reviews, stuck, progress, done: live ? doneItems(threads, live) : [] };
 }
 
+/** A review can gain an unread reply without changing its PR or stack ID. */
+export function hasNewReport(group: ReviewGroup, previous: ReviewGroup): boolean {
+  return group.prs.some(p => p.report?.unread && !previous.prs.some(old =>
+    old.report && old.thread.id === p.thread.id && recentActivity(old.thread) === recentActivity(p.thread)));
+}
+
 /** The stack or pull request to show open once the stack that was, `opened`, isn't listed: its bottom one merged, and the rest are listed without it. */
 export function stillOpen(groups: readonly ReviewGroup[], opened: ReviewGroup): string | undefined {
   const rest = groups.find((g) => g.prs.some((pr) => opened.prs.some((p) => p.id === pr.id)));
-  return rest && (rest.prs.length > 1 ? rest.id : rest.prs[0].id);
+  return rest && !hasNewReport(rest, opened) ? (rest.prs.length > 1 ? rest.id : rest.prs[0].id) : undefined;
 }
 
 /** When the last of these threads did something. */
