@@ -847,6 +847,29 @@ describe("dashboard requests on desktop and phone", () => {
     expect(phone.dashboardReply(other, { ...input, target: reviewTarget(other, changed) })).toBe("sent");
   });
 
+  it.each(["role change", "relink"])("refreshes an empty dashboard when a worker takes over an unconfirmed Ship by %s", async how => {
+    const { api, backend, store, events, idle, links, ids: [other,,id], targets: [,,target] } = await setup();
+    const copy = { ...links[2], id: "copy", threadId: other, dismissed: false };
+    store.saveLink({ ...copy, role: "reviewing" });
+    expect(api.dashboardReply(id, { target, text: "Ship it" })).toBe("sent");
+    await idle(id);
+    await backend.settleThread(id);
+    if (how === "relink") backend.removeLink(other, copy.id);
+    const hidden = backend.getDashboard();
+    expect(hidden.actions).toEqual([]);
+    expect(hidden.edits).toEqual({});
+
+    // With neither actions nor edits to match, thread-updated alone cannot trigger a read.
+    events.length = 0;
+    if (how === "relink") {
+      await backend.addLink(other, target.ref, "implementing");
+      await backend.refreshLinks(other);
+    } else backend.setLinkRole(other, copy.id, "implementing");
+    expect(events.some(e => e.type === "dashboard-changed")).toBe(true);
+    expect(backend.getDashboard().actions).toMatchObject([{ threadId: id, status: "unconfirmed" }]);
+    expect(() => api.dashboardReply(other, { target: reviewTarget(other, copy), text: "Ship it" })).toThrow(/Already asked/);
+  });
+
   it("keeps a snoozed worker's request out of view but rejects a duplicate on another worker", async () => {
     const { api, backend, store, links, events, ids: [,other,id], targets: [,,target] } = await setup();
     backend.sendUserMessage(id, "slow");
