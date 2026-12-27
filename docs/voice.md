@@ -28,7 +28,13 @@ This experiment uses the G2 microphone while the plugin is open. It doesn't repl
 
 **Before you start** use a version of Nimis with this feature, set up the default assistant and turn on **Settings → Voice → Dictation**. Try dictation once to finish the local Whisper download. Turn on **Settings → Devices → Remote access** and make sure your phone reaches this computer through its HTTPS Tailscale Serve address.
 
-**Quick demo on your own network** — In the Even app’s developer tools, use the prototype scanner to open a QR code for your computer’s exact HTTPS address with `/even-hub.html` at the end. Use the built version of Nimis. The code only points to the plugin page. It never contains a token. Check the address on your phone before pasting anything. Skip to step 3 below. This mode saves the token and phrases in web storage for that HTTPS origin, separate from the installed plugin. Scan again to reopen. Closing or locking the phone may suspend the plugin.
+**Quick demo on your own network** — Use the built version of Nimis. From the repository with dependencies installed, run the following command with your computer’s own HTTPS address. Keep the final `/even-hub.html`.
+
+```sh
+pnpm exec evenhub qr --url https://computer.example.com/even-hub.html
+```
+
+Open Even Hub’s developer tools on the phone and scan the code in Prototype mode. The code only points to the plugin page. It never contains a token. Check the address on your phone before pasting anything. Skip to step 3 below. This mode saves the token and phrases in web storage for that HTTPS origin, separate from the installed plugin. Scan again to reopen. Closing or locking the phone may suspend the plugin.
 
 **Private install or first connection**
 

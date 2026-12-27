@@ -12,16 +12,21 @@ type Bridge = Pick<EvenAppBridge, "createStartUpPageContainer" | "audioControl" 
 const target = { containerID: 1, containerName: "nimis" };
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
-export async function openDisplay(bridge: Pick<Bridge, "getDeviceInfo" | "createStartUpPageContainer" | "textContainerUpgrade" | "rebuildPageContainer">, cancelled?: AbortSignal) {
+async function waitForGlasses(bridge: Bridge, cancelled?: AbortSignal) {
   // A QR scan can arrive while Bluetooth is reconnecting. Startup is one-shot.
   for (let attempt = 0; attempt < 6; attempt++) {
     const device = await Promise.race([bridge.getDeviceInfo().catch(() => null), delay(1200)]);
-    if (!device || (!device.status.isInCase && [DeviceConnectType.Connected, DeviceConnectType.None].includes(device.status.connectType))) break;
+    if (!device) return false;
+    const { isInCase, connectType, isWearing } = device.status;
+    if (!isInCase && (connectType === DeviceConnectType.Connected || connectType === DeviceConnectType.None)) return !!isWearing;
     if (attempt === 5) throw new Error("G2 not connected");
     await delay(900);
-    if (cancelled?.aborted) return;
+    if (cancelled?.aborted) return false;
   }
-  if (cancelled?.aborted) return;
+  return false;
+}
+
+export async function openDisplay(bridge: Pick<Bridge, "createStartUpPageContainer" | "textContainerUpgrade" | "rebuildPageContainer">, cancelled?: AbortSignal) {
   const page = new CreateStartUpPageContainer({
     containerTotalNum: 1,
     textObject: [new TextContainerProperty({
@@ -43,10 +48,12 @@ export async function openDisplay(bridge: Pick<Bridge, "getDeviceInfo" | "create
 }
 
 export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => void, host = window, templates?: Templates, learned?: (patterns: Templates) => void, cancelled?: AbortSignal, meter?: (level: number) => void) {
+  let seenWorn = await waitForGlasses(bridge, cancelled);
+  if (cancelled?.aborted) return;
   await openDisplay(bridge, cancelled);
   if (cancelled?.aborted) return;
   let closed = false, online = true, opening = false, operation = 0;
-  let foreground = true, seenWorn = false, removed = false;
+  let foreground = true, removed = false;
   let state: "Off" | "Checking" | "Starting" | "Active" | "Stopping" | "Stop failed" = "Off";
   let offSince = -Infinity;
   let lastFrame = 0, lastTap = -Infinity, lastLate = -Infinity, requested = 0;

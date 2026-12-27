@@ -12,7 +12,7 @@ function tone(hz: number) {
   return pcm16(pcm);
 }
 
-async function setup(initialDisplay = Promise.resolve(true), templates?: Templates, learned?: (patterns: Templates) => void) {
+async function setup(initialDisplay = Promise.resolve(true), templates?: Templates, learned?: (patterns: Templates) => void, initiallyWorn = false) {
   vi.useFakeTimers();
   let event!: (e: unknown) => void, status!: (s: unknown) => void;
   let screen = "";
@@ -21,7 +21,7 @@ async function setup(initialDisplay = Promise.resolve(true), templates?: Templat
   const finish = (result: Result, index = pending.length - 1) => pending[index](result);
   const audioControl = vi.fn(async (_on: boolean, _source?: string) => true);
   const bridge = {
-    getDeviceInfo: async () => null,
+    getDeviceInfo: async () => initiallyWorn ? { status: { connectType: "connected", isWearing: true } } : null,
     createStartUpPageContainer: () => 0,
     onEvenHubEvent(fn: typeof event) { event = fn; },
     onDeviceStatusChanged(fn: typeof status) { status = fn; },
@@ -256,6 +256,17 @@ it.each(["case", "removed", "background"])("stops on %s and requires a fresh tap
   expect(g.ask).toHaveBeenCalledTimes(1);
 });
 
+it("stops if removal is the first event after a worn startup reading", async () => {
+  const g = await setup(undefined, undefined, undefined, true);
+  await g.listen();
+  g.status(DeviceStatus.fromJson({ connectType: "connected", isWearing: false }));
+  await g.settle();
+  expect(g.audioControl).toHaveBeenLastCalledWith(false);
+  expect(g.screen()).toContain("Put on G2");
+  await g.speak(2600);
+  expect(g.ask).not.toHaveBeenCalled();
+});
+
 it("allows a fresh tap out of the case on hosts that never report wear", async () => {
   const g = await setup();
   await g.listen();
@@ -310,7 +321,8 @@ it("offers recovery on disconnect and avoids a dead tap prompt after closing", a
 it("detects steady background noise below the speech threshold", async () => {
   const g = await setup();
   await g.tap();
-  const audioPcm = pcm16(new Float32Array(320).fill(0.01));
+  // Above the continuous-noise gate, below the initial speech threshold of 0.0175.
+  const audioPcm = pcm16(new Float32Array(320).fill(0.016));
   for (let i = 0; i < 160; i++) g.event({ audioEvent: { source: "glasses", audioPcm } });
   await g.settle();
   expect(g.screen()).toContain("Pause music");
@@ -439,7 +451,6 @@ it("warns about sustained glasses audio after stop and lets the wearer retry", a
 it.each(["update", "rebuild", "failure"])("recovers a retained page with one startup attempt (%s)", async mode => {
   vi.useFakeTimers();
   const bridge = {
-    getDeviceInfo: async () => null,
     createStartUpPageContainer: vi.fn(async () => 1 as const),
     textContainerUpgrade: vi.fn(async () => mode === "update"),
     rebuildPageContainer: vi.fn(async () => mode === "rebuild"),

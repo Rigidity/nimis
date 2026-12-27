@@ -42,9 +42,10 @@ async function start() {
   const lifetime = new AbortController();
   let close: (() => Promise<boolean>) | undefined;
   let saving: Promise<boolean> | undefined;
-  const patterns = await loadPatterns(storage).catch(() => undefined);
-  const saved = await savedKey(storage, HUB_ORIGIN).catch(() => "");
-  clear.hidden = false;
+  let unreadable = false;
+  const patterns = await loadPatterns(storage).catch(() => { unreadable = true; return undefined; });
+  const saved = await savedKey(storage, HUB_ORIGIN).catch(() => { unreadable = true; return ""; });
+  clear.hidden = !saved && !patterns && !unreadable;
   clear.onclick = () => reset(false);
   teach.onclick = () => reset(true);
   async function reset(keepToken: boolean) {
@@ -76,6 +77,7 @@ async function start() {
     if (key !== saved && !await saveKey(storage, HUB_ORIGIN, key).catch(() => false)) warn("Could not save token for next time.");
     token.value = "";
     document.querySelector("section")!.hidden = true;
+    clear.hidden = false;
     clear.disabled = false;
     show("Connecting to G2. If this stalls, reconnect glasses and reopen in Even Hub.");
     try {

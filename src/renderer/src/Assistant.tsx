@@ -553,8 +553,8 @@ export function HubCard({ recipient, children }: { recipient?: string; children:
       intro={recipient ? "Private G2 plugin for “Hey Nimis”. Anyone with this token can speak to your default assistant with its usual permissions." : "You can make a token now. Set up or enable the default assistant before connecting the private G2 plugin."}
       details={
         <>
-          <p>Install the private Nimis plugin for this computer’s HTTPS address. Turn on Remote access above and Dictation in Settings → Voice. This token is separate from Hey Even.</p>
-          <p>For packaging and installation, see “Private Even Hub plugin” in the Nimis repository’s docs/voice.md.</p>
+          <p>Scan a QR code for this computer’s HTTPS address ending in /even-hub.html in Even Hub, or install the private plugin. Turn on Remote access above and Dictation in Settings → Voice. This token is separate from Hey Even.</p>
+          <p>For the QR command and private installation, see “Private Even Hub plugin” in the Nimis repository’s docs/voice.md.</p>
           <p>Waiting checks your taught phrase on the phone and uses battery. A false wake can send nearby speech to this computer. Listening sends speech for local transcription and the text goes to your assistant. Tap to turn the mic off.</p>
         </>
       }
