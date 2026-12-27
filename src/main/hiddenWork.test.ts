@@ -52,7 +52,7 @@ describe("removalRisk", () => {
   it.each([
     ".env", "out/report.md", "node_modules/notes.txt", "out/data.db", "out/notes/.env.local", "out/config.json",
     "out/report/index.html", "out/local.js", "out/.gradle/signing.jks", "out/.gradle/gradle.properties", "empty/.gitignore",
-    "out/renderer/assets/theme-my-theme.css", "out/renderer/assets/local-12-27-26.js", "out/main/chunks/debug-pre-prod.js",
+    "out/app.min.backup.js", "out/renderer/assets/theme-my-theme.css", "out/renderer/assets/local-12-27-26.js", "out/main/chunks/debug-pre-prod.js",
     "out/renderer/assets/theme-original.css", "out/renderer/assets/local-20261227.js", "out/main/chunks/local-20261227.js", "out/notes/main/index.js",
     "out/renderer/assets/shot-20261227.png", "out/renderer/assets/diagram-original.svg", "out/main/local.js",
   ])("keeps %s even alongside generated output", async (file) => {
@@ -60,18 +60,31 @@ describe("removalRisk", () => {
     write(join(path, "app/node_modules/dep/index.js"));
     write(join(path, "out/renderer/index.html"), '<script src="./assets/index-D7IRt6Pp.js"></script>');
     write(join(path, "out/renderer/assets/icon-BUjx60nz.png"));
-    write(join(path, "out/renderer/assets/index-D7IRt6Pp.js"), 'import("./code-CLvhMVsD.js"); const icon = "./icon-BUjx60nz.png";');
+    write(join(path, "out/renderer/assets/index-D7IRt6Pp.js"), 'import("./code-CLvhMVsD.js"); const icon = "./icon-BUjx60nz.png"; const archive = "./reports/shot-20261227.png.txt";');
     write(join(path, "out/renderer/assets/code-CLvhMVsD.js"));
     write(join(path, "out/preload/index.cjs"));
     write(join(path, "out/main/index.js"), 'import("./chunks/relaunch-BtRH2r9D.js");');
     write(join(path, "out/main/backend.js"));
     write(join(path, "out/main/chunks/relaunch-BtRH2r9D.js"));
+    write(join(path, "out/app.min.js"));
     write(join(path, "out/app.js"));
     write(join(path, "out/app.js.map"));
     write(join(path, "out/.gradle/8.11/fileHashes/fileHashes.bin"));
     expect(await hidden(path)).toBeNull();
     write(join(path, file), "*\n");
     expect(await hidden(path)).toContain(JSON.stringify(file));
+  });
+
+  it.each([
+    "<p>Review local-D7IRt6Pp.js.map</p>",
+    '<!-- <script src="./assets/local-D7IRt6Pp.js"></script> -->',
+    '<script src="./archive/local-D7IRt6Pp.js"></script>',
+    '<script src="./assets/local-D7IRt6Pp.js.map"></script>',
+  ])("keeps a report mentioning an unrelated asset (%s)", async (html) => {
+    const { path } = worktree();
+    write(join(path, "out/assets/local-D7IRt6Pp.js"));
+    write(join(path, "out/index.html"), html);
+    expect(await hidden(path)).toContain("out/index.html");
   });
 
   it("keeps an HTML report with an empty assets folder", async () => {

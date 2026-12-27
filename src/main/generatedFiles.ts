@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
 import { lstat, open, readdir } from "node:fs/promises";
-import { basename, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
+import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import { BUILD_SCRIPT, compiledFile, HASHED, SESSION, taggedByCargo } from "./cargoArtifacts";
 
 /** Dedicated tool directories. Installed packages can contain entire repositories and symlinks. */
@@ -10,25 +11,59 @@ export const isCacheName = (folder: string) => CACHES.has(basename(folder)) || /
 const BUILD_CACHES = new Set([".next", ".turbo", ".pytest_cache", ".ruff_cache", ".mypy_cache"]);
 const metadata = (name: string) => name === ".DS_Store" || (!name.startsWith(".") && name.endsWith(".tsbuildinfo"));
 
-/** A date, word or version can look like a bundler hash. Only count files that the
- * entry point or its chunks actually reference. Never use a path from file contents.
- */
+/** Read only real HTML script/link targets. A report that mentions a script in
+ * prose or loads it from another folder isn't evidence of a generated bundle. */
+function htmlAssets(text: string, available: Set<string>): string[] {
+  const pending: DefaultTreeAdapterTypes.Node[] = [parse(text)];
+  const names: string[] = [];
+  let script = false;
+  while (pending.length) {
+    const node = pending.pop()!;
+    if ("childNodes" in node) for (const child of node.childNodes) pending.push(child);
+    if (!("tagName" in node)) continue;
+    if (node.tagName === "base") return [];
+    if (node.tagName !== "script" && node.tagName !== "link") continue;
+    const attr = node.tagName === "script" ? "src" : "href";
+    const path = node.attrs.find((a) => a.name === attr)?.value;
+    const file = path && /^(?:\.?\/)?assets\/([^/]+)$/.exec(path)?.[1];
+    if (!file || !available.has(file)) continue;
+    if (attr === "src" && /\.[cm]?js$/.test(file)) script = true;
+    names.push(file);
+  }
+  return script ? names : [];
+}
+
+/** Follow references within a single built bundle, never arbitrary paths from the files. */
 async function bundleFiles(folder: string, child: string, entryPoints: string[]): Promise<Set<string>> {
-  const available = new Set((await readdir(join(folder, child), { withFileTypes: true })).filter((e) => e.isFile()).map((e) => e.name));
+  const available = new Set<string>();
+  for (const entry of await readdir(join(folder, child), { withFileTypes: true })) {
+    const hash = /-([\w-]{8})\.(?:[cm]?js|css|png|svg|woff2?)$/.exec(entry.name)?.[1];
+    if (entry.isFile() && hash && !/^([a-z_-]+|[A-Z_-]+|[\d_-]+)$/.test(hash)) available.add(entry.name);
+  }
   const pending = entryPoints.map((name) => join(folder, name));
   const found = new Set<string>();
   let remaining = 32 * 1024 * 1024;
   while (pending.length) {
-    const file = await open(pending.pop()!, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const path = pending.pop()!;
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const info = await file.stat();
+      const html = basename(path) === "index.html";
       remaining -= info.size;
-      if (!info.isFile() || remaining < 0) return new Set();
+      if (!info.isFile() || remaining < 0 || (html && info.size > 1024 * 1024)) return new Set();
       const text = await file.readFile("utf8");
-      for (const [name] of text.matchAll(/(?<![\w$.-])[\w$.-]{1,220}-[\w-]{8}\.(?:[cm]?js|css|png|svg|woff2?)\b/g)) {
-        if (!available.has(name) || found.has(name)) continue;
+      const add = (name: string) => {
+        if (found.has(name) || !available.has(name)) return;
         found.add(name);
         if (/\.(?:[cm]?js|css)$/.test(name)) pending.push(join(folder, child, name));
+      };
+      if (html) {
+        for (const name of htmlAssets(text, available)) add(name);
+      } else {
+        const prefix = dirname(path) === folder ? "./chunks/" : "./";
+        for (const [, ref] of text.matchAll(/["'\x60](\.\/[\w$./-]{1,255})["'\x60]/g)) {
+          if (ref?.startsWith(prefix)) add(ref.slice(prefix.length));
+        }
       }
     } finally {
       await file.close();
@@ -45,7 +80,7 @@ function buildProduct(path: string, names: Set<string>, electronPath: string | u
   if (electronPath && /^(main\/(index|backend)\.js|preload\/index\.cjs)$/.test(electronPath)) return true;
   if (name === "bundle.js") return /(^|\/)(dist|build|out)\/bundle\.js$/.test(path);
   if (/\.(d\.ts|[cm]?js|css)\.map$/.test(name)) return true;
-  return /\.(d\.ts|[cm]?js|css)$/.test(name) && (name.includes(".min.") || names.has(name + ".map"));
+  return /\.(d\.ts|[cm]?js|css)$/.test(name) && (/\.min\.([cm]?js|css)$/.test(name) || names.has(name + ".map"));
 }
 
 /** Inside a tagged Cargo target, check the profile's contents, including where tests write beside binaries. */
