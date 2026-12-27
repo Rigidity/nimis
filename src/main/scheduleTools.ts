@@ -55,7 +55,7 @@ const userRequested = z.boolean().optional().describe("When the user asked for t
 const creation = { device, input, requestId: z.string().trim().min(1).max(160).describe("Unique per creation. Reuse on retry, even after deletion."),
   userRequested: z.boolean().optional().describe("When the user asked for an idle follow-up without an assistant. It becomes the user's schedule.") };
 const replacement = { ...revision, input, userRequested: z.boolean().optional().describe(
-  "When the user asked for this. Also reaches the user's and other agents' schedules in any project, and rebinds an assistant follow-up to its assistant's and watched thread's current provider and permission modes, within the permission caps.") };
+  "When the user asked for this. Also reaches the user's and other agents' schedules in any project, and allows increased assistant and watched thread permissions, within the permission caps.") };
 
 // Both provider adapters can strip unexpected fields before invoking the tool.
 // Validate the original envelope so a misplaced destination cannot be lost.
@@ -101,14 +101,14 @@ export function scheduleTools(def: typeof define) {
       },
     }),
     create_schedule: def({
-      description: "Schedule requested work in any registered repository or @no-project. Paired runs wait for creator connectivity and catch up once. Keep assistant and watched thread on the same desktop. Preview timing with preview_schedule. For assistant follow-ups supply primaryId, delivery (assistant, thread or worker), condition and roleId for workers instead of model, effort and permissionMode. Assistant routes wait for readiness and use the latest role instructions. Runs may spend usage and require an unsettled creator.",
+      description: "Schedule requested work in any registered repository or @no-project. Paired runs wait for creator connectivity and catch up once. Keep assistant and watched thread on the same desktop. Preview timing with preview_schedule. For assistant follow-ups supply primaryId, delivery (assistant, thread or worker), condition and roleId for workers instead of model, effort and permissionMode. Timed messages queue once when busy. Idle triggers wait for empty queues. Follow-ups use the current provider and latest role instructions. Runs may spend usage and require an unsettled creator.",
       shape: creation,
       run: ({ backend, self }, args) => {
         return result(backend.scheduleTools.createFor(self, args.requestId, args.input, args.userRequested));
       },
     }),
     update_schedule: def({
-      description: "Replace a managed schedule, or any other with userRequested, using the full requested definition. Project, ownership type and pause state stay fixed. Repeat the exact primaryId for assistant follow-ups. When a follow-up failed because its assistant's provider or permissions, or its watched thread's mode, changed, userRequested rebinds it.",
+      description: "Replace a managed schedule, or any other with userRequested, using the full requested definition. Project, ownership type and pause state stay fixed. Repeat the exact primaryId for assistant follow-ups. Provider switches and permission reductions need no edit. Increasing permissions requires userRequested within existing caps.",
       shape: replacement,
       destructive: true,
       run: ({ backend, self }, args) => {
@@ -120,7 +120,7 @@ export function scheduleTools(def: typeof define) {
       },
     }),
     set_schedule_paused: def({
-      description: "Pause or resume a managed schedule. Resume can spend usage. Only regular schedules report the first skipped recurring time. Use run_schedule_now for regular schedules only. Edit expired follow-ups.",
+      description: "Pause or resume a managed schedule. Resume can spend usage. Only regular schedules report the first skipped recurring time. Use run_schedule_now or edit expired times.",
       shape: { ...revision, paused: z.boolean(), userRequested },
       destructive: true,
       run: ({ backend, self }, args) => {
@@ -132,7 +132,7 @@ export function scheduleTools(def: typeof define) {
       },
     }),
     run_schedule_now: def({
-      description: "Dispatch a regular schedule once even if paused. Assistant follow-ups run only after readiness checks. May spend usage. Next time stays fixed. Retry with the same revision. Success confirms dispatch only.",
+      description: "Run a managed schedule once, even if paused, keeping the next time. Assistant follow-ups check access, usage and trigger conditions. Timed messages queue once when busy. May spend usage. Retry with the same revision. Success confirms dispatch or queueing only.",
       shape: revision,
       destructive: true,
       run: async ({ backend, self }, args) => {

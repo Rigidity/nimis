@@ -1429,6 +1429,8 @@ export interface QueuedOrigin {
   waitForWake?: boolean;
   targetPr?: string;
   scheduled?: ScheduledInput;
+  /** Pins a scheduled message to the task and permission ceilings checked at enqueue. */
+  scheduleCheck?: string;
   /** See the "user" event. */
   resends?: string;
   fromNimis?: true;

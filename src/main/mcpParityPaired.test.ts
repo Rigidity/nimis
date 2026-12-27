@@ -929,6 +929,32 @@ it("waits offline, coalesces missed runs and checks the creator again before spe
   expect(deliveries()).toBe(before + 1);
 });
 
+it.each(["ordinary", "assistant"] as const)("rechecks a paired %s creator before draining a manual follow-up", async role => {
+  const { a, b, call, sides, lead } = await pairedFixture(role, "server");
+  const assistant = await b.backend.createAssistant({ permissionMode: "auto" });
+  const threadId = sides[1].worker;
+  await sides[1].sync();
+  const device = a.backend.desktops.pairedThreads().find(t => t.thread.id === threadId)!.device;
+  const input = { projectId: b.project.id, name: "follow up", prompt: "check", threadId,
+    primaryId: assistant.id, delivery: "thread", condition: "ready", workspace: "local", when: { kind: "cron", cron: "@daily" } };
+  const response = await call("create_schedule", { device, input, requestId: "follow-up" });
+  expect(response.error, response.text).toBe(false);
+  const { id, updatedAt } = JSON.parse(response.text);
+  const run = await call("run_schedule_now", { device, id, expectedUpdatedAt: updatedAt });
+  expect(run.error, run.text).toBe(false);
+  expect(JSON.parse(run.text)).toMatchObject({ threadId });
+  expect(b.store.listQueue(threadId)).toHaveLength(1);
+  a.store.updateThread(lead, { permissionMode: "plan" });
+  feedSdk(b.backend, threadId, { type: "result", subtype: "success", is_error: false });
+  await waitFor(() => !!b.backend.getQueue(threadId).paused, "creator's reduced permissions");
+  expect(b.backend.getQueue(threadId).paused).toMatch(/permissions/);
+  expect(b.store.listQueue(threadId)).toHaveLength(1);
+  a.store.updateThread(lead, { permissionMode: "auto" });
+  b.backend.resumeQueue(threadId);
+  await waitFor(() => !b.store.listQueue(threadId).length, "rechecked queued input");
+  expect(b.backend.getEvents(threadId).filter(({ event }) => event.kind === "user" && event.scheduled?.id === id)).toHaveLength(1);
+});
+
 it("requires schedule support and rechecks assistant follow-ups on the destination", async () => {
   const { a, b, call, sides, lead } = await pairedFixture("assistant", "server");
   const assistant = await b.backend.createAssistant({ permissionMode: "auto" });

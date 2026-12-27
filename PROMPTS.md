@@ -1127,7 +1127,7 @@ return { status: "Steering requested",
 
 ~~~~ts
 // One put back after a restart may have been read by now.
-const source = resent && item.origin?.sentAt === undefined ? resentSource(resent) : author?.agentMessage ? `Queued message from thread ${author.sender}.` : reports ? "Automated input." : item.origin?.dashboard ? answersSource(item.origin.dashboard) : item.origin?.fromNimis ? chosenSource(text) : undefined;
+const source = !item.directEdit && item.origin?.scheduled ? "Scheduled input." : resent && item.origin?.sentAt === undefined ? resentSource(resent) : author?.agentMessage ? `Queued message from thread ${author.sender}.` : reports ? "Automated input." : item.origin?.dashboard ? answersSource(item.origin.dashboard) : item.origin?.fromNimis ? chosenSource(text) : undefined;
 ~~~~
 
 ### Unavailable assistant identity
@@ -1771,8 +1771,7 @@ export function omittedAssignments(entries: StoredEvent[]): string {
 [`src/main/schedules.ts`](src/main/schedules.ts)
 
 ~~~~ts
-if (route.provider !== owner.provider) throw new Error("Assistant provider changed. Ask an agent to rebind the follow-up, or create a new schedule.");
-if (owner.permissionMode !== input.permissionMode) throw new Error("Assistant permissions changed. Ask an agent to rebind the follow-up, or create a new schedule.");
+if (!permissionWithin(owner.permissionMode, input.permissionMode)) throw new Error("Assistant permissions changed. Review the follow-up before increasing its permissions.");
 ~~~~
 
 ### Side chat question
@@ -1989,7 +1988,7 @@ Read buffered logs and uncaught errors oldest first without clearing them.
 
 ### create_schedule
 
-Schedule requested work in any registered repository or @no-project. Paired runs wait for creator connectivity and catch up once. Keep assistant and watched thread on the same desktop. Preview timing with preview_schedule. For assistant follow-ups supply primaryId, delivery (assistant, thread or worker), condition and roleId for workers instead of model, effort and permissionMode. Assistant routes wait for readiness and use the latest role instructions. Runs may spend usage and require an unsettled creator.
+Schedule requested work in any registered repository or @no-project. Paired runs wait for creator connectivity and catch up once. Keep assistant and watched thread on the same desktop. Preview timing with preview_schedule. For assistant follow-ups supply primaryId, delivery (assistant, thread or worker), condition and roleId for workers instead of model, effort and permissionMode. Timed messages queue once when busy. Idle triggers wait for empty queues. Follow-ups use the current provider and latest role instructions. Runs may spend usage and require an unsettled creator.
 
 - `device` — Paired desktop name or ID from list_threads. Use the same device for preview, listing and changes. Creation follows the target thread automatically.
 - `input.anyOf.0.projectId` — Repository id or @no-project for general tasks
@@ -2333,7 +2332,7 @@ Resume a queue you paused with interrupt_thread and pauseQueue true, on this or 
 
 ### run_schedule_now
 
-Dispatch a regular schedule once even if paused. Assistant follow-ups run only after readiness checks. May spend usage. Next time stays fixed. Retry with the same revision. Success confirms dispatch only.
+Run a managed schedule once, even if paused, keeping the next time. Assistant follow-ups check access, usage and trigger conditions. Timed messages queue once when busy. May spend usage. Retry with the same revision. Success confirms dispatch or queueing only.
 
 - `device` — Paired desktop name or ID from list_threads. Use the same device for preview, listing and changes. Creation follows the target thread automatically.
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
@@ -2384,7 +2383,7 @@ Set implementing or reviewing. Automatic detection preserves this choice.
 
 ### set_schedule_paused
 
-Pause or resume a managed schedule. Resume can spend usage. Only regular schedules report the first skipped recurring time. Use run_schedule_now for regular schedules only. Edit expired follow-ups.
+Pause or resume a managed schedule. Resume can spend usage. Only regular schedules report the first skipped recurring time. Use run_schedule_now or edit expired times.
 
 - `device` — Paired desktop name or ID from list_threads. Use the same device for preview, listing and changes. Creation follows the target thread automatically.
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
@@ -2478,7 +2477,7 @@ Stops watching a thread or checks (see watch_thread).
 
 ### update_schedule
 
-Replace a managed schedule, or any other with userRequested, using the full requested definition. Project, ownership type and pause state stay fixed. Repeat the exact primaryId for assistant follow-ups. When a follow-up failed because its assistant's provider or permissions, or its watched thread's mode, changed, userRequested rebinds it.
+Replace a managed schedule, or any other with userRequested, using the full requested definition. Project, ownership type and pause state stay fixed. Repeat the exact primaryId for assistant follow-ups. Provider switches and permission reductions need no edit. Increasing permissions requires userRequested within existing caps.
 
 - `device` — Paired desktop name or ID from list_threads. Use the same device for preview, listing and changes. Creation follows the target thread automatically.
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
@@ -2494,7 +2493,7 @@ Replace a managed schedule, or any other with userRequested, using the full requ
 - `input.anyOf.1.threadId` — Active ordinary thread to watch, or null. Required for idle, attention and thread delivery.
 - `input.anyOf.1.roleId` — Shared role ID for worker delivery only.
 - `input.anyOf.1.primaryId` — Exact assistant thread ID from list_threads. Uses its model, effort and permissions within the creator’s ceiling.
-- `userRequested` — When the user asked for this. Also reaches the user's and other agents' schedules in any project, and rebinds an assistant follow-up to its assistant's and watched thread's current provider and permission modes, within the permission caps.
+- `userRequested` — When the user asked for this. Also reaches the user's and other agents' schedules in any project, and allows increased assistant and watched thread permissions, within the permission caps.
 
 ### wait_for
 

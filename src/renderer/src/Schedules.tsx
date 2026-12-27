@@ -215,7 +215,7 @@ function ScheduleCard({
     setRunning(true);
     try {
       const thread = await window.nimis.runScheduleNow(s.id);
-      toast.success(s.threadId === null ? "Started a thread." : "Sent the prompt.", { action: { label: "Open", onClick: () => openThread(thread.id) } });
+      toast.success((s.route ? s.route.delivery === "worker" : s.threadId === null) ? "Started a thread." : "Sent or queued the prompt.", { action: { label: "Open", onClick: () => openThread(thread.id) } });
     } catch (err) {
       showError(err);
     } finally {
@@ -249,7 +249,7 @@ function ScheduleCard({
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
-          {!checksReadiness && <IconButton label="Run now" onClick={() => void runNow()} disabled={running}>
+          {(!idle || s.route) && <IconButton label="Run now" onClick={() => void runNow()} disabled={running || !!s.launching || (checksReadiness && done && !!s.lastError)}>
             <Zap />
           </IconButton>}
           <IconButton label={s.paused ? "Resume" : "Pause"} onClick={() => window.nimis.setSchedulePaused(s.id, !s.paused).catch(showError)} disabled={done}>
@@ -352,7 +352,7 @@ function ScheduleEditor({
   const fixedOwner = !!(current?.creatorId && current.route);
   const owner = route && assistants.find(t => t.id === route.primaryId && t.assistantId === route.assistantId);
   // The threads it can write to: the project's open ones, and the one it writes to now, wherever that is.
-  const targets = threads.filter(t => t.projectId === draft.projectId && (!fixedOwner || t.id !== current?.creatorId) &&
+  const targets = threads.filter(t => t.projectId === draft.projectId &&
     (route || draft.repeat === "idle" ? !t.assistant && t.settledAt === null : t.settledAt === null || t.id === initial.target));
   const next = draftNextRun(draft, Date.now(), current);
   const input = draftInput(draft);
@@ -360,7 +360,7 @@ function ScheduleEditor({
   const target = targets.find(t => t.id === draft.target);
   if (input?.route && owner) {
     input.permissionMode = owner.permissionMode;
-    input.route = { ...input.route, targetMode: target?.permissionMode ?? null };
+    input.route = { ...input.route, provider: owner.provider, targetMode: target?.permissionMode ?? null };
   } else if (idle && input && target) input.permissionMode = target.permissionMode;
   const roles = templatesFor(templates, "role", draft.projectId);
   const worker = route?.delivery === "worker";
@@ -387,7 +387,7 @@ function ScheduleEditor({
       </SettingRow>
       {(route || (!scheduleId && assistants.length > 0)) && (
         <SettingRow id="schedule-owner" title="Owner" description={owner
-          ? `Uses ${providerLabel(owner.provider)} with ${permissionModeLabel(owner.permissionMode)}. Provider, permission or browser profile changes pause delivery. Both conversations must be idle and awake with empty queues. Nimis checks every minute after the trigger.`
+          ? `Uses ${providerLabel(owner.provider)} with ${permissionModeLabel(owner.permissionMode)}. Follows provider changes. Higher permissions or a different browser profile pause delivery. ${idle ? "Waits for idle conversations with empty queues." : "Messages queue once if the recipient is busy."}`
           : fixedOwner ? "The original assistant is unavailable. Restore it or create a new schedule." : "Choose an assistant to own this follow-up."}>
           <OptionSelect id="schedule-owner" label="Owner" disabled={fixedOwner} value={route?.primaryId ?? "none"}
             options={[...(!scheduleId ? [{ value: "none", label: "No assistant" }] : []),
@@ -425,12 +425,12 @@ function ScheduleEditor({
         />
       </SettingRow>
       {route && <>
-        <SettingRow title="Condition" description="Wait for readiness alone, or also require unread attention on the watched thread.">
+        <SettingRow title="Condition" description="Optionally require unread attention on the watched thread.">
           <OptionSelect label="Condition" value={route.condition} options={[{ value: "ready", label: "Ready" }, { value: "attention", label: "Ready and needs attention" }]} onChange={condition => set("route", { ...route, condition })} />
         </SettingRow>
         <SettingRow title="Delivery" description={<>
           {worker && "Start a fresh worker each time. "}
-          {target && `Watched thread uses ${permissionModeLabel(target.permissionMode)}. Changing its permissions pauses delivery. `}
+          {target && `Watched thread uses ${permissionModeLabel(target.permissionMode)}. Increasing its permissions pauses delivery. `}
           No phone delivery.
         </>}>
           <OptionSelect label="Delivery" value={route.delivery} options={[{ value: "assistant", label: "Assistant conversation" }, { value: "thread", label: "Watched thread" }, { value: "worker", label: "New worker" }]} onChange={delivery => set("route", { ...route, delivery, roleId: undefined })} />

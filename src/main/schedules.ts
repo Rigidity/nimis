@@ -4,12 +4,12 @@ import type { RequestedFollowUp } from "./scheduleTools";
 import { isOrdinary } from "@shared/privacy";
 import { checkCommand, NO_PROJECT, needsAttention } from "@shared/types";
 import { FOLLOW_UP_FOR, withSenderNote } from "@shared/threadRefs";
-import { upgradePermissionMode, parsePermissionMode, startsWithCompact, permissionWithin, type PermissionMode } from "@shared/types";
-import { randomUUID } from "node:crypto";
+import { parsePermissionMode, startsWithCompact, permissionWithin, type PermissionMode } from "@shared/types";
+import { createHash, randomUUID } from "node:crypto";
 import { nextRun, nextRunOrError, pendingScheduleCheck, sameScheduleTask } from "@shared/schedule";
 import { EFFORT_LEVELS, type BackendEvent, type CreateThreadInput, type Schedule, type ScheduleInput, type ScheduledInput, type Thread } from "@shared/types";
 import { rolePrompt, type PromptTemplate } from "@shared/templates";
-import type { Store } from "./db";
+import type { Store, StoredQueuedMessage } from "./db";
 
 /** Compare directory identity without exposing local paths through tool errors. */
 export function scheduleDirectory(path: string) {
@@ -61,7 +61,7 @@ export interface ScheduleHost {
   /** Starts a new thread; throws if it can't (work is stopped at the usage limit, the project is gone…). */
   createThread(input: CreateThreadInput, scheduled: ScheduledInput, owner?: string, recheck?: () => void, creatorId?: string, action?: "run"): Promise<Thread>;
   /** False waits for transient work, an exception pauses for user review. */
-  idleReady(thread: Thread): boolean;
+  followUpReady(thread: Thread, requireIdle: boolean): boolean;
   /** Whether the thread can't work until its usage limit resets. */
   usageStopped(thread: Thread): boolean;
   recovering(id: string): boolean;
@@ -74,8 +74,6 @@ export interface ScheduleHost {
   assistantRevision(home: string, primary: string): string;
   /** Sends a message to a thread as the user would; throws if it can't. */
   sendMessage(threadId: string, text: string, owner?: string, scheduled?: ScheduledInput): void;
-  /** The texts of the messages waiting in a thread's queue. */
-  queued(threadId: string): string[];
 }
 
 /** A schedule's thread was deleted: every run would fail the same way, so the schedule is paused. */
@@ -265,7 +263,7 @@ export class Scheduler {
   }
 
   // Never accept a caller-built route or access revision. Resolve the exact
-  // primary, then let assistantRoute check the home, provider and live access.
+  // primary, then let assistantRoute check the home and live access.
   private requested(input: ScheduleInput | RequestedFollowUp): ScheduleInput {
     if ("primaryId" in input) return this.host.followUpInput(input);
     if (input.route !== undefined) throw new Error("Raw assistant routes require the schedule editor.");
@@ -286,7 +284,7 @@ export class Scheduler {
 
   /**
    * `userRequested` extends this to every schedule (see requestedSchedule), and rebinds an assistant
-   * follow-up to its assistant's current provider and permission mode (see assistantRoute).
+   * follow-up to increased permission modes within the existing caps.
    */
   updateFor(owner: string, id: string, expected: number, request: ScheduleInput | RequestedFollowUp, userRequested = false) {
     const d = this.store.scheduleDelegation(id);
@@ -337,7 +335,7 @@ export class Scheduler {
 
   private dispatchManaged(owner: string, id: string, expected: number) {
     const { s } = this.managed(id, owner, expected);
-    if (s.route) throw new Error("Assistant schedules run only after their checks.");
+    if (s.route) return this.runFollowUpNow(s, "agent");
     if (s.nextRunAt !== null && s.nextRunAt <= this.host.now()) throw new Error("Already due.");
     // Consume this revision before dispatch, even on failure or a restart.
     const claimed = { ...s, updatedAt: Math.max(s.updatedAt + 1, this.host.now()) };
@@ -415,9 +413,8 @@ export class Scheduler {
 
   /**
    * Re-resolve both IDs. Neither an absent home nor a replacement primary may inherit a schedule.
-   * `rebind`, on the user's request, lets an edit follow the assistant's and watched thread's new
-   * provider and permission modes, still within every permission cap; a changed browser profile or
-   * folder still needs a new schedule.
+   * Providers follow the primary. Saved modes are ceilings. Only a requested edit may
+   * raise them, still within the creator and role limits.
    */
   private assistantRoute(input: ScheduleInput, previous?: Schedule, delegation?: Delegation, rebind = false) {
     if (previous) delegation = this.store.scheduleDelegation(previous.id);
@@ -437,15 +434,15 @@ export class Scheduler {
       throw new Error("Scheduled assistant unavailable. Review the owner.");
     }
     // @prompt Changed follow-up binding
-    if (route.provider !== owner.provider) throw new Error("Assistant provider changed. Ask an agent to rebind the follow-up, or create a new schedule.");
-    if (owner.permissionMode !== input.permissionMode) throw new Error("Assistant permissions changed. Ask an agent to rebind the follow-up, or create a new schedule.");
+    if (!permissionWithin(owner.permissionMode, input.permissionMode)) throw new Error("Assistant permissions changed. Review the follow-up before increasing its permissions.");
     // @endprompt
     let accessRevision = this.host.assistantRevision(assistantId, primaryId);
     const role = delivery === "worker" ? this.host.workerRoles(primaryId, input.projectId).find(r => r.id === route.roleId) : undefined;
     if (delivery === "worker" && !role) throw new Error("Worker role unavailable. Choose a role for this project.");
-    const target = input.threadId === null ? null : this.idleTarget(input);
+    const target = input.threadId === null ? null : this.idleTarget({ ...input, permissionMode: owner.permissionMode });
     const targetMode = target?.permissionMode ?? null;
-    if (upgradePermissionMode(route.targetMode) !== targetMode) throw new Error("Thread permissions changed. Restore the original mode, ask an agent to rebind the follow-up, or create a new schedule.");
+    const withinTarget = (saved: Schedule["permissionMode"] | null) => targetMode === null
+      ? saved === null : saved !== null && permissionWithin(targetMode, saved);
     if (delegation) {
       const creator = this.owner(delegation.owner, input.projectId);
       this.participants(creator, owner, target);
@@ -458,7 +455,6 @@ export class Scheduler {
       }
       if (target) accessRevision += target.workspace === "worktree" && !target.worktreePath
         ? ALLOCATING : "|" + directoryKey(target.cwd);
-      if (target?.id === creator.id) throw new Error("Choose another thread to watch.");
       if (previous && (previous.projectId !== input.projectId || previous.route?.primaryId !== primaryId ||
           previous.route.assistantId !== assistantId)) throw new Error("Create a new follow-up to change assistant or project.");
       if (!permissionWithin(owner.permissionMode, creator.permissionMode) || !permissionWithin(owner.permissionMode, delegation.ceiling) ||
@@ -467,15 +463,15 @@ export class Scheduler {
       }
       if (role) checkCommand(rolePrompt(role, input.prompt), owner.provider, false, false);
     }
+    if (!withinTarget(route.targetMode) || (!rebind && previous?.route && previous.threadId === input.threadId && !withinTarget(previous.route.targetMode))) {
+      throw new Error("Thread permissions changed. Restore the original mode or request an update to the follow-up.");
+    }
     // Editing a prompt or resuming must not silently recapture wider authority.
     if (previous?.route) {
       if (!previous.route.assistantId || !previous.route.primaryId) throw new Error("Incomplete owner binding. Create a new schedule.");
-      if (!rebind && previous.threadId === input.threadId && previous.route.targetMode !== targetMode) {
-        throw new Error("Thread permissions changed. Restore the original mode, ask an agent to rebind the follow-up, or create a new schedule.");
-      }
       // An explicit change of watched thread may replace only its own binding.
       const scope = (revision?: string) => delegation && previous.threadId !== input.threadId ? revision?.split("|", 1)[0] : revision;
-      const modesChanged = !rebind && (previous.route.provider !== owner.provider || previous.permissionMode !== owner.permissionMode);
+      const modesChanged = !rebind && !permissionWithin(owner.permissionMode, previous.permissionMode);
       if (previous.route.assistantId === assistantId && (previous.route.primaryId !== primaryId || modesChanged ||
           scope(browserRevision(previous.route.accessRevision)) !== scope(accessRevision))) {
         throw new Error("Assistant access changed. Check the browser profile and folders, then create a new schedule.");
@@ -508,7 +504,7 @@ export class Scheduler {
     const name = input.name.trim() || ownWords(prompt).trim().split("\n")[0].slice(0, 60);
     const { projectId, threadId, workspace, permissionMode, effort } = input;
     const checked: Omit<ScheduleInput, "route"> & Pick<Schedule, "route"> = {
-      ...(route && { route }), projectId, threadId, workspace: projectId === NO_PROJECT ? "local" : workspace, permissionMode, effort, name, prompt, when, model: input.model.trim(),
+      ...(route && { route }), projectId, threadId, workspace: projectId === NO_PROJECT ? "local" : workspace, permissionMode: binding?.owner.permissionMode ?? permissionMode, effort, name, prompt, when, model: input.model.trim(),
     };
     return { checked, role: binding?.role };
   }
@@ -554,7 +550,7 @@ export class Scheduler {
     if ((current.when.kind === "idle" || current.route) && !current.paused && current.nextRunAt === null) throw new Error("Follow-up already dispatched.");
   }
 
-  /** `rebind` lets an assistant follow-up follow changed provider and permission modes (see assistantRoute). */
+  /** A requested edit can approve increased modes within the existing caps. */
   update(id: string, input: ScheduleInput, delegated = false, rebind = false): Schedule {
     const current = this.must(id);
     this.checkEditable(current);
@@ -587,7 +583,7 @@ export class Scheduler {
     if (!paused && current.route) this.assistantRoute(current, current);
     // Resuming skips what it missed while paused: it next runs at its next time from now.
     if (!paused && current.when.kind === "once" && current.when.at <= now)
-      throw new Error(current.route ? "That time has passed. Edit the time." : "That time has passed. Use Run now or edit the time.");
+      throw new Error("That time has passed. Use Run now or edit the time.");
     const nextRunAt = paused ? null : this.nextFrom(current, now);
     const missed = !current.route && !paused && current.when.kind !== "idle" && nextRun(current.when, current.updatedAt);
     const schedule: Schedule = { ...current, paused, nextRunAt,
@@ -607,18 +603,32 @@ export class Scheduler {
   /** Runs a schedule now, leaving its next run as it was. Rejects with why it couldn't run. */
   async runNow(id: string): Promise<Thread> {
     const s = this.must(id);
-    if (s.route) throw new Error("Assistant schedules run only after their checks.");
-    if (s.when.kind === "idle") throw new Error("Idle follow-ups run only when the thread is ready.");
+    if (!s.route && s.when.kind === "idle") throw new Error("Idle follow-ups run only when the thread is ready.");
     return this.withOwner(id, () => {
       if (this.stopped || this.must(id).updatedAt !== s.updatedAt) throw new Error("Schedule changed.");
-      return this.run(s);
+      return s.route ? this.runFollowUpNow(s, "user") : this.run(s);
     });
+  }
+
+  private async runFollowUpNow(s: Schedule, source: "user" | "agent") {
+    if (this.running.has(s.id)) throw new Error("Already dispatching this schedule.");
+    if (s.lastError?.startsWith("Delivery unconfirmed.")) throw new Error(s.lastError);
+    const now = this.host.now();
+    if (s.nextRunAt !== null && s.nextRunAt <= now) throw new Error("Already due.");
+    try {
+      const thread = await this.checkReady(s, now, source);
+      if (!thread) throw new Error("Schedule cancelled.");
+      return thread;
+    } finally {
+      if (!this.stopped) this.changed();
+    }
   }
 
   private ready(owner: Thread | undefined, target: Thread | null, s: Schedule) {
     // Whose usage it runs on: a worker has its owner's provider.
     const runs = owner && s.route?.delivery !== "thread" ? owner : target;
-    return (!owner || this.host.idleReady(owner)) && (!target || (this.host.idleReady(target) &&
+    const idle = s.when.kind === "idle";
+    return (!owner || this.host.followUpReady(owner, idle)) && (!target || (this.host.followUpReady(target, idle) &&
       (s.route?.condition !== "attention" || needsAttention(target)))) &&
       // It resets by itself, so the follow-up waits rather than pausing for the user.
       !(runs && this.host.usageStopped(runs));
@@ -627,7 +637,7 @@ export class Scheduler {
   /** Claimed worker launches that can't have started one yet (see checkReady), and when they were claimed. */
   private launching = new Map<string, { original: Schedule; claimedAt: number }>();
 
-  private async checkReady(s: Schedule, now: number): Promise<void> {
+  private async checkReady(s: Schedule, now: number, manual?: "user" | "agent"): Promise<Thread | undefined> {
     // Claim before delivery. A crash between the two writes leaves an uncertain
     // outcome for inspection, never an automatic retry.
     const claim: Schedule = { ...s, nextRunAt: null, updatedAt: Math.max(now, s.updatedAt + 1),
@@ -635,11 +645,16 @@ export class Scheduler {
     let recipient: Thread;
     let prompt = s.prompt;
     let binding;
-    const defer = () => this.store.saveSchedule({ ...s, nextRunAt: nextRun({ kind: "idle" }, now) });
+    const defer = () => {
+      if (manual) throw new Error("Follow-up not ready. Check snooze, usage limits and the selected conditions.");
+      this.store.saveSchedule({ ...s, nextRunAt: nextRun({ kind: "idle" }, now) });
+      return undefined;
+    };
     try {
       // Startup checks due schedules before interrupted turns resume. A pending
       // recovery is transient. Revalidate the complete binding on the next check.
       if (s.creatorId && this.host.recovering(s.creatorId)) return defer();
+      if (startsWithCompact(s.prompt)) throw new Error("Cannot schedule compaction.");
       binding = s.route && this.assistantRoute(s, s);
       const target = binding ? binding.target : this.idleTarget(s);
       if (!this.ready(binding?.owner, target, s)) return defer();
@@ -652,8 +667,14 @@ export class Scheduler {
         if (binding) prompt += `\n\nScheduled follow-up owned by assistant thread ${binding.owner.id}.`;
       } else throw new Error("Missing schedule target.");
       if (s.creatorId && (binding?.role || recipient.id !== s.creatorId)) prompt = withSenderNote(prompt, sender(s.creatorId));
+      if (!binding?.role && this.queued(s, recipient.id, prompt)) {
+        if (manual) throw new Error("This follow-up is already queued.");
+        this.record(s.id, { nextRunAt: safeNextRun(s, now) });
+        return;
+      }
       this.store.saveSchedule(claim);
     } catch (err) {
+      if (manual) throw err;
       this.store.saveSchedule({ ...s, paused: true, nextRunAt: null, updatedAt: claim.updatedAt, lastError: errorMessage(err) });
       return;
     }
@@ -667,18 +688,22 @@ export class Scheduler {
       try {
         recipient = await this.host.createThread({
           projectId: s.projectId, prompt, workspace: s.workspace, provider: owner.provider, model: owner.model ?? undefined,
-          permissionMode: s.permissionMode, effort: owner.effort, workerRole: { id: role.id, updatedAt: role.updatedAt },
+          permissionMode: owner.permissionMode, effort: owner.effort, workerRole: { id: role.id, updatedAt: role.updatedAt },
         }, scheduledInput(s), owner.id, () => {
           // Repository lookup yields before insertion. Cancellation and live settings still win.
           if (this.stopped || this.must(s.id).updatedAt !== claim.updatedAt) throw new Error("Schedule cancelled.");
           const live = this.assistantRoute(s, s);
+          if (live.owner.provider !== owner.provider || live.owner.permissionMode !== owner.permissionMode) {
+            waiting = true;
+            throw new Error("Assistant settings changed during setup. Try again.");
+          }
           if (live.role?.updatedAt !== role.updatedAt || live.owner.model !== owner.model || live.owner.effort !== owner.effort)
             throw new Error("Worker settings changed during setup.");
           waiting = !this.ready(live.owner, live.target, s);
           if (waiting) throw new Error("Waiting for readiness.");
           authorized = true;
           this.launching.delete(s.id);
-        }, s.creatorId);
+        }, s.creatorId, manual === "agent" ? "run" : undefined);
       } catch (err) {
         this.running.delete(s.id);
         this.launching.delete(s.id);
@@ -687,21 +712,24 @@ export class Scheduler {
         // the launch may have succeeded, so keep the terminal claim.
         if (err instanceof CreatorOffline) waiting = true;
         if (authorized) this.record(s.id, { lastError: claim.lastError + " " + errorMessage(err) });
+        else if (manual) this.store.saveSchedule({ ...s, updatedAt: claim.updatedAt + 1 });
         else {
           this.store.saveSchedule({ ...s, updatedAt: claim.updatedAt + 1, paused: !waiting,
             nextRunAt: waiting ? nextRun({ kind: "idle" }, this.host.now()) : null,
             lastError: waiting ? s.lastError : errorMessage(err) });
           this.changed();
         }
+        if (manual) throw err;
         return;
       }
       this.running.delete(s.id);
       if (this.stopped) return;
     } else this.host.sendMessage(recipient.id, prompt, s.creatorId && sender(s.creatorId), scheduledInput(s));
     const delivered = { lastThreadId: recipient.id, lastError: null,
-      nextRunAt: s.when.kind === "cron" ? safeNextRun(s, this.host.now()) : null };
+      nextRunAt: manual ? s.nextRunAt : s.when.kind === "cron" ? safeNextRun(s, this.host.now()) : null };
     if (binding?.role) this.record(s.id, delivered);
     else this.store.saveSchedule({ ...claim, ...delivered });
+    return recipient;
   }
 
   private readonly checking = new Set<string>();
@@ -753,7 +781,7 @@ export class Scheduler {
   async runDue(): Promise<void> {
     if (this.stopped) return;
     const timed: Schedule[] = [];
-    const checks: Promise<void>[] = [];
+    const checks: Promise<unknown>[] = [];
     try {
       const now = this.host.now();
       const due = this.store.listSchedules().filter((s) => !s.paused && s.nextRunAt !== null && s.nextRunAt <= now);
@@ -829,10 +857,38 @@ export class Scheduler {
     if (!thread) throw new ThreadGoneError();
     // While the thread is busy the prompt waits in its queue. A run that finds the last one's still
     // waiting is skipped, so a thread held at an approval overnight doesn't wake to a pile of copies.
-    if (this.host.queued(thread.id).includes(s.prompt)) throw new Error("Skipped: the prompt from its last run is still waiting in the thread's queue.");
-    if (delegation && (thread.status !== "idle" || this.host.queued(thread.id).length)) throw new Error("Skipped: scheduled target is busy. Run again when it is idle.");
+    if (this.queued(s, thread.id, prompt)) throw new Error("Skipped: the prompt from its last run is still waiting in the thread's queue.");
     this.host.sendMessage(thread.id, prompt, delegation && sender(delegation.owner), scheduledInput(s));
     return thread;
+  }
+
+  private queued(s: Schedule, recipient: string, prompt: string) {
+    return this.store.listQueue(recipient).some(m => m.origin?.scheduled?.id === s.id || m.text === prompt);
+  }
+
+  /** Don't let a later edit or a replacement delegation authorize an older queued prompt.
+   * Keep the digest in queue metadata only. Renaming, pausing and provider switches are harmless. */
+  queueCheck(id: string) {
+    const s = this.must(id);
+    const r = s.route;
+    if (!r && !s.creatorId) return;
+    return createHash("sha256").update(JSON.stringify([s.creatorId, s.projectId, s.threadId, s.prompt, s.permissionMode,
+      r?.assistantId, r?.primaryId, r?.delivery, r?.condition, r?.accessRevision, r?.targetMode])).digest("hex");
+  }
+
+  /** Recheck authority synchronously just before removing the message from the queue. */
+  checkQueued(item: StoredQueuedMessage) {
+    const id = item.origin?.scheduled?.id;
+    if (!id || !item.origin?.scheduleCheck || item.directEdit) return;
+    const s = this.must(id);
+    if (this.queueCheck(id) !== item.origin.scheduleCheck) throw new Error("Schedule changed. Review or remove its queued message.");
+    if (s.creatorId?.startsWith("paired:") && s.threadId && this.store.isHiddenFromComputers(s.threadId))
+      throw new Error("Scheduled thread hidden from the computer that scheduled this.");
+    if (s.route) this.assistantRoute(s, s);
+    else {
+      const d = this.store.scheduleDelegation(id)!;
+      this.authorize(d.owner, d.ceiling, s);
+    }
   }
 
   /** Saves how a run went on the schedule as it is now (it may have been changed or deleted meanwhile). */

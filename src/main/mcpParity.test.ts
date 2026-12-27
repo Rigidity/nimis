@@ -2444,7 +2444,7 @@ it.each(["ordinary", "assistant"] as const)("records a direct %s answer exactly 
   ]);
 });
 
-it("lets a running general Codex task schedule itself and skips busy runs", async () => {
+it("lets a running general Codex task schedule itself and queues busy runs", async () => {
   let now = Date.now();
   const t = await fixture(() => now);
   await t.backend.updateSettings({ providers: ["claude", "codex"] });
@@ -2458,8 +2458,8 @@ it("lets a running general Codex task schedule itself and skips busy runs", asyn
   const schedule = () => t.backend.listSchedules()[0];
   now = schedule().nextRunAt!;
   await t.backend.runDueSchedules();
-  expect(schedule().lastError).toMatch(/busy/);
-  expect(t.backend.getQueue(id).items).toHaveLength(0);
+  expect(schedule().lastError).toBeNull();
+  expect(t.backend.getQueue(id).items).toMatchObject([{ text: input.prompt }]);
   feedSdk(t.backend, id, { type: "result", subtype: "success", is_error: false });
   now = schedule().nextRunAt!;
   await t.backend.runDueSchedules();
@@ -2960,7 +2960,7 @@ for (const path of ["server", "direct"] as const) {
     const input = { projectId: project.id, name: "Review", prompt: "Review changes", when: { kind: "cron", cron: "@daily" },
       primaryId: owner.id, workspace: "local", threadId: null, condition: "ready", delivery: "assistant" };
     const hidden = legacyPrivateAssistant(store, "Hidden");
-    for (const patch of [{ primaryId: hidden.id }, { primaryId: null }, { threadId: hidden.id }, { threadId: self },
+    for (const patch of [{ primaryId: hidden.id }, { primaryId: null }, { threadId: hidden.id }, { threadId: t.assistant },
       { roleId: role.id }, { delivery: "worker" }, { delivery: "worker", roleId: "missing" }, { delivery: "thread" },
       { permissionMode: "auto" }, { route: {} }, { grants: [] }, { projectId: owner.projectId }]) {
       await invoke("create_schedule", { input: { ...input, ...patch }, requestId: "one" }, true);
@@ -2977,8 +2977,12 @@ for (const path of ["server", "direct"] as const) {
     backend.updateTemplate(role.id, { permissionMode: null });
     expect(backend.listSchedules()).toEqual([]);
     const first = await invoke("create_schedule", { requestId: "one", input });
-    const revision = { id: first.id, expectedUpdatedAt: first.updatedAt };
-    await invoke("run_schedule_now", revision, true);
+    const initial = { id: first.id, expectedUpdatedAt: first.updatedAt };
+    expect(await invoke("run_schedule_now", initial)).toEqual({ threadId: primaryId });
+    await invoke("run_schedule_now", initial, true);
+    expect(backend.listSchedules()[0].nextRunAt).toBe(first.nextRunAt);
+    feedSdk(backend, primaryId, { type: "result", subtype: "success", is_error: false });
+    const revision = { id: first.id, expectedUpdatedAt: backend.listSchedules()[0].updatedAt };
     await invoke("update_schedule", { ...revision, input: { ...input, primaryId: t.assistant } }, true);
     const worker = { ...input, delivery: "worker", roleId: role.id };
     const saved = await invoke("update_schedule", { ...revision, input: worker });
@@ -3043,7 +3047,7 @@ it("holds direct follow-ups after interruption until the first fresh user reques
   expect(backend.listSchedules()[0]).toMatchObject({ creatorId: ordinary, route: { primaryId: assistant } });
 });
 
-it("waits for the requesting assistant itself before each recurring delivery", async () => {
+it("queues each recurring delivery to the busy requesting assistant", async () => {
   let now = Date.now();
   const t = await fixture(() => now);
   const { backend, assistant } = t;
@@ -3054,12 +3058,10 @@ it("waits for the requesting assistant itself before each recurring delivery", a
   for (const count of [1, 2]) {
     now = backend.listSchedules()[0].nextRunAt!;
     await backend.runDueSchedules();
-    expect(backend.getQueue(assistant).items).toEqual([]);
-    const waiting = backend.listSchedules()[0];
-    expect(waiting.nextRunAt).toBe(now + 60_000);
+    expect(backend.getQueue(assistant).items).toMatchObject([{ text: expect.stringContaining(input.prompt) }]);
+    expect(backend.listSchedules()[0].nextRunAt).toBeGreaterThan(now + 60_000);
     feedSdk(backend, assistant, { type: "result", subtype: "success", is_error: false });
-    now = waiting.nextRunAt!;
-    await backend.runDueSchedules();
+    expect(backend.getQueue(assistant).items).toEqual([]);
     expect(backend.listSchedules()[0]).toMatchObject({ lastThreadId: assistant, lastError: null });
     const events = JSON.stringify(backend.getEvents(assistant));
     expect(events.match(/Self reminder/g)).toHaveLength(count);
