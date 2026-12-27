@@ -53,11 +53,11 @@ export function ReportText({ text, at, projectId, threadId, links: linked = NO_L
  * The last thing a thread said, in full. Showing it counts as having read the thread, as opening it would.
  * Beside a PR's description or under a stack (`review`, naming the PRs), which most of these repeat, that's only an answer to what the user said there about one of them, or why it failed.
  */
-export function Report({ thread, context, review, canReply, placeholder = "Ask, or say what’s next…" }: { thread: Thread; context: ReportContext; review?: readonly string[]; canReply?: boolean; placeholder?: string }) {
+export function Report({ thread, context, review, canReply, placeholder = "Ask, or say what’s next…" }: { thread: Thread; context: ReportContext; review?: readonly string[] | "full"; canReply?: boolean; placeholder?: string }) {
   const { reply, failed, retry } = useReport(thread);
   // A thread that failed part way may have said something first.
   const error = reply?.error ?? (thread.status === "error" || !reply ? thread.error : null);
-  if (review && !error && !failed && !(reply?.text && review.some(ref => reply.about?.includes(`${ref} `)))) return null;
+  if (review && review !== "full" && !error && !failed && !(reply?.text && review.some(ref => reply.about?.includes(`${ref} `)))) return null;
   const unavailable = !review && !canReply && cannotReply(thread);
   return (
     <div className="flex flex-col gap-3 px-3.5 py-3">

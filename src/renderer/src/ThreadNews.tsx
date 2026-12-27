@@ -61,8 +61,8 @@ function UpdateRow({ update }: { update: UpdateRowData }) {
   );
 }
 
-export function ThreadNews({ seq, at, sentAt, updates, text }: {
-  seq: string; at?: number; sentAt?: number; updates: (ThreadUpdate | WatchDisplay)[]; text: string;
+export function ThreadNews({ seq, at, sentAt, updates, text, children }: {
+  seq: string; at?: number; sentAt?: number; updates: (ThreadUpdate | WatchDisplay)[]; text: string; children?: ReactNode;
 }) {
   const workers = updates.filter((update): update is ThreadUpdate => !("github" in update));
   if (workers.length !== updates.length) {
@@ -72,6 +72,7 @@ export function ThreadNews({ seq, at, sentAt, updates, text }: {
         <ul>{updates.map((update, i) => "github" in update
           ? <li key={i} className="py-0.5"><TextWithLinks text={update.github} /></li>
           : <UpdateRow key={i} update={{ ...update, count: 1 }} />)}</ul>
+        {children}
       </NoticeCard>
     );
   }
@@ -82,6 +83,7 @@ export function ThreadNews({ seq, at, sentAt, updates, text }: {
       heading={`${updates.length} ${subject}${updates.length === 1 ? "update" : "updates"}`}
       more={rest.length} overflow={rest.length > 0 && <ul>{rest.map((update, i) => <UpdateRow key={i} update={update} />)}</ul>}>
       <ul>{visible.map((update, i) => <UpdateRow key={i} update={update} />)}</ul>
+      {children}
     </NoticeCard>
   );
 }

@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { DashboardLive } from "@shared/dashboardPage";
 import type { ApprovalRequest, PrStatus, Project, TaskCounts, Thread, ThreadLink } from "@shared/types";
-import { byProject, dashboard, type DashboardInput, type DashboardModel, needsYou, permissionTitle, prBlocker, projectSummary, type ReviewGroup, shorten, stillOpen } from "./model";
+import { byProject, dashboard, hasNewReport, type DashboardInput, type DashboardModel, needsYou, permissionTitle, prBlocker, projectSummary, type ReviewGroup, shorten, stillOpen } from "./model";
 import { STATUS } from "../status";
 import { type ReadyNote } from "@shared/dashboard";
 import { prIdentity } from "@shared/workDecision";
 
 const project = (id: string, extra: Partial<Project> = {}) => ({ id, name: id, path: `/tmp/${id}`, githubRepo: `acme/${id}`, ...extra }) as Project;
 const pr = (extra: Partial<PrStatus> = {}) => ({ checks: "passing", review: null, unresolved: 0, conflicts: false, below: null, ...extra }) as PrStatus;
-const link = (ref: string, extra: Partial<ThreadLink> = {}) => ({ kind: "github-pr", ref, role: "implementing", state: "open", title: ref, createdAt: 10, updatedAt: 10, pr: pr(), ...extra }) as ThreadLink;
+const link = (ref: string, extra: Partial<ThreadLink> = {}) => ({ kind: "github-pr", ref, role: "implementing", state: "open", title: null, createdAt: 10, updatedAt: 10, pr: pr(), ...extra }) as ThreadLink;
 const thread = (id: string, extra: Partial<Thread> = {}) =>
   ({ id, title: `Title ${id}`, projectId: "web", status: "idle", links: [], createdAt: 0, updatedAt: 0, settledAt: null, snoozedUntil: null, attentionAt: null, parentId: null, ...extra }) as unknown as Thread;
 const ask = (id: string, threadId: string, requestedAt: number) =>
@@ -314,10 +314,19 @@ describe("finished work", () => {
     expect(show({ threads: [read] }).ready).toEqual([]);
   });
 
+  it.each([true, false])("keeps an unread draft in Stuck while reading (conflicts %s)", (conflicts) => {
+    const links = [link("acme/web#1", { state: "draft", pr: pr({ conflicts }) })];
+    for (const [attentionAt, reading] of [[5, null], [null, "stuck:a:0"], [null, null]] as const) {
+      const { ready, stuck, progress } = show({ threads: [thread("a", { attentionAt, links })], notes: new Map(), reading });
+      expect([ready, progress]).toEqual([[], []]);
+      expect(stuck).toMatchObject([{ id: "stuck:a:0", unread: attentionAt !== null, prs: "#1 draft" }]);
+    }
+  });
+
   it("lists it when no agent said whether its PR is ready, without calling the PR ready", () => {
-    const threads = [thread("a", { attentionAt: 5, links: [link("acme/web#1"), link("acme/web#2", { pr: pr({ checks: "failing" }) })] })];
+    const threads = [thread("a", { attentionAt: 5, links: [link("acme/web#1")] })];
     const { ready, progress } = show({ threads, notes: new Map() });
-    expect(ready).toMatchObject([{ id: "report:a:0", kind: "report", unread: true, prs: "#1 not marked ready, #2 checks failed" }]);
+    expect(ready).toMatchObject([{ id: "report:a:0", kind: "report", unread: true, prs: "#1 not marked ready" }]);
     expect(progress).toEqual([]);
     // Beside another PR of its that was marked.
     const two = [thread("a", { attentionAt: 5, links: [link("acme/web#1"), link("acme/web#3")] })];
@@ -326,11 +335,51 @@ describe("finished work", () => {
     // Closed once it's read, and gone from here as soon as it's marked.
     const read = [{ ...threads[0], attentionAt: null }];
     expect(ids(show({ threads: read, notes: new Map(), reading: "report:a:0" }).ready)).toEqual(["report:a:0"]);
-    expect(lines(show({ threads: read, notes: new Map() }).stuck)).toEqual(["Stopped #1 not marked ready, #2 checks failed"]);
+    expect(lines(show({ threads: read, notes: new Map() }).stuck)).toEqual(["Stopped #1 not marked ready"]);
     expect(ids(show({ threads: two }).ready)).toEqual(["pr:acme/web#1", "pr:acme/web#3"]);
   });
 
   const pull = (extra: Partial<PrStatus> = {}) => ({ attentionAt: 5, links: [link("acme/web#1", { pr: pr(extra) })] });
+
+  it("keeps another open review from reading the reply while the finish status refreshes", () => {
+    const threads = [thread("a", { attentionAt: 5, links: [link("acme/web#1"), link("acme/web#2", { pr: pr({ checks: "failing" }) })] })];
+    for (const live of [known([thread("a", { status: "running" })]), known(threads)]) {
+      const { reviews, stuck } = show({ threads, live, reading: "pr:acme/web#1", notes: new Map([["acme/web#1", note()]]) });
+      expect(reviews[0].prs[0].report).toBeNull();
+      expect(stuck).toMatchObject([{ id: "stuck:a:0", unread: true }]);
+    }
+  });
+
+  it("doesn't inherit an open review when it gains a stuck reply or another turn", () => {
+    const review = (failing: boolean, activityAt: number, attentionAt: number | null = 5) => {
+      const links = [link("acme/web#1", { pr: pr({ checks: failing ? "failing" : "passing" }) }), link("acme/web#2", { state: "draft" })];
+      const page = show({ threads: [thread("a", { links, activityAt, attentionAt })], notes: new Map([["acme/web#1", note()]]) });
+      return (page.reviews[0] ?? page.stuck[0]) as ReviewGroup;
+    };
+    const stuck = review(true, 1);
+    expect(hasNewReport(stuck, review(false, 1))).toBe(true);
+    expect(hasNewReport(review(true, 2), stuck)).toBe(true);
+    expect(hasNewReport(review(true, 1, null), stuck)).toBe(false);
+    expect(hasNewReport(stuck, stuck)).toBe(false);
+  });
+
+  it("protects a worker's stuck reply once its coordinator finishes", () => {
+    const links = [link("acme/web#1"), link("acme/web#2", { pr: pr({ checks: "failing" }) })];
+    const threads = [thread("lead"), thread("w", { attentionAt: 5, links })];
+    const notes = new Map([["acme/web#1", note()], ["acme/web#2", note("Needs work")]]);
+    const { reviews, stuck } = show({ threads, notes, live: known(threads, { w: ["lead"] }) });
+    expect(reviews[0].prs[0].report).toBeNull();
+    expect(stuck).toMatchObject([{ id: "stuck:w:0", unread: true }]);
+  });
+
+  it("keeps the whole report in Stuck when only one of two unmarked PRs needs work", () => {
+    for (const extra of [{ conflicts: true }, { checks: "failing" }, { review: "changes-requested" }, { unresolved: 1 }] as const) {
+      const links = [...pull(extra).links, link("acme/web#2")];
+      const { ready, stuck, progress } = show({ threads: [thread("a", { attentionAt: 5, links })], notes: new Map() });
+      expect([ready, progress]).toEqual([[], []]);
+      expect(stuck).toMatchObject([{ unread: true, prs: expect.stringMatching(/^#1 .+, #2 not marked ready$/) }]);
+    }
+  });
 
   it("lists it whatever else holds that PR up, but in Stuck if it was cut off first", () => {
     const threads = [thread("a", pull({ checks: "pending" }))];

@@ -272,6 +272,20 @@ describe("continuing a thread on another provider", { timeout: 60_000 }, () => {
     expect(t.backend.previewProviderSwitch(id, "codex").model).not.toBe(CODEX);
   });
 
+  it("remembers which unread message one in the queue sends again when it goes back", async () => {
+    const t = await setup();
+    const id = await t.start();
+    t.store.appendEvent(id, { kind: "user", text: "use the dev build", uuid: "u", fromUser: true });
+    t.store.appendEvent(id, { kind: "turn-end", ok: false, durationMs: 0, turns: 1, sessionCostUsd: null, answers: ["u"], unread: ["u"] });
+    t.state.broken = "codex";
+    await t.backend.switchProvider(id, { provider: "codex", model: CODEX, effort: "max" });
+    t.backend.resendMessage(id, "u");
+    await waitFor(() => t.thread(id)!.provider === "claude", "the return");
+    expect(t.backend.getQueue(id).items.map((m) => m.origin?.resends)).toEqual(["u"]);
+    expect(t.store.unreadMessages(id).get("u")?.resent).toBe(false);
+    expect(() => t.backend.resendMessage(id, "u")).toThrow(/already waiting in the queue/);
+  });
+
   it("keeps track of the user's answers from the dashboard when it goes back", async () => {
     const t = await setup();
     const id = await t.start();

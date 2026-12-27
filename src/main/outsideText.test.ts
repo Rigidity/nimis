@@ -477,3 +477,15 @@ it("keeps the corresponding name when saving several queue edits together", asyn
     expect(t.store.listQueue(id).at(-1)).toMatchObject({ text: "$docs $docs", origin: { plainNames: [6] } });
   }
 });
+
+it.each(["idle", "queued"])("keeps a command a thread put in the user's message plain when it's sent again (%s)", async (when) => {
+  const t = await fixture();
+  const id = await t.start("hello");
+  // As stored once a thread rewrote the user's queued message.
+  t.store.appendEvent(id, { kind: "user", text: " /review now", uuid: "u", fromUser: true });
+  t.store.appendEvent(id, { kind: "turn-end", ok: false, durationMs: 0, turns: 1, sessionCostUsd: null, answers: ["u"], unread: ["u"] });
+  if (when === "queued") t.backend.sendUserMessage(id, "slow");
+  t.backend.resendMessage(id, "u");
+  await waitFor(() => t.sent(id).some((text) => text.includes("review")), "the message sent again");
+  expect(t.sent(id).at(-1)).toBe(" /review now");
+});

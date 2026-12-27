@@ -337,6 +337,7 @@ it("says a send may have gone through when its answer is lost, but not when it's
     installHttpBridge();
     const api = window.nimis;
     await expect(api.sendMessage("t", "hello")).rejects.toThrow("Delivery unconfirmed. Check the thread before sending again.");
+    await expect(api.resendMessage("t", "u")).rejects.toThrow("Delivery unconfirmed. Check the thread before sending again.");
     await expect(api.createThread({} as never)).rejects.toThrow("Couldn't confirm the thread started.");
     await expect(api.askSideChat("t", "why?")).rejects.toThrow("Delivery unconfirmed. Check the side chat before sending again.");
     await expect(api.runScheduleNow("s")).rejects.toThrow("Couldn't confirm it ran.");
