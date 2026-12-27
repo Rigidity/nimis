@@ -43,7 +43,7 @@ Open a pull request to read its GitHub description, with everything you can do a
 
 These actions cover this computer’s dashboard and its paired phones. They don’t compare work across linked computers.
 
-When a row represents a pull request, its title comes first, with the thread name below if it differs. Other pull requests on the same row show their titles beside their numbers. Until the first title loads, the thread name stands in.
+When a thread row represents a pull request, the pull request title comes first, with the thread name below if it differs. Other pull requests on the same row show their titles beside their numbers. Until the first title loads, the thread name stands in.
 
 **If an agent finishes without saying whether its pull request is ready**, look for the unread reply in Ready to look at. A missing ready note or checks still running won't hide fresh work. Once you close the report, a pull request that only lacks a ready note moves to Stuck.
 
