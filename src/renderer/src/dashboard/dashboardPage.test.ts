@@ -330,8 +330,8 @@ it("names PR work even after the thread is renamed, including the Open button", 
 
 it("only opens the stuck report in its own review and keeps other PR notes", () => {
   const threads = [idle("a", { attentionAt: 1, links: [link(1, "passing"), link(2, "failing"), link(3, "failing"), link(4, "failing")] })];
-  const held = { ...marked("acme/web#4"), body: { kind: "ready", notReady: "Needs a fixture" } } as DashboardItem;
-  const draw = (n: number) => reviewsOpen(threads, `pr:acme/web#${n}`, [marked("acme/web#1"), marked("acme/web#2"), held]);
+  const held = { ...marked("acme/web#4", threads[0].id), body: { kind: "ready", notReady: "Needs a fixture" } } as DashboardItem;
+  const draw = (n: number) => reviewsOpen(threads, `pr:acme/web#${n}`, [marked("acme/web#1", threads[0].id), marked("acme/web#2", threads[0].id), held]);
   state.report = { reply: { at: 1, text: "Work stopped here.", about: "acme/web#1 review" } };
   expect(draw(1)).not.toContain("Work stopped here.");
   expect(draw(2)).toMatch(/Needs a fixture.*Work stopped here\./s);
@@ -342,7 +342,7 @@ it("protects a stuck reply even when both PRs have notes", () => {
   const threads = [idle("a", { attentionAt: 1, links: [link(1, "passing"), link(2, "failing")] })];
   state.report = { reply: { at: 1, text: "The tests failed.", about: "acme/web#1 review" } };
   for (const notReady of [null, "Check the fixture"]) {
-    const notes = [marked("acme/web#1"), { ...marked("acme/web#2"), body: { kind: "ready", notReady } } as DashboardItem];
+    const notes = [marked("acme/web#1", threads[0].id), { ...marked("acme/web#2", threads[0].id), body: { kind: "ready", notReady } } as DashboardItem];
     expect(reviewsOpen(threads, "pr:acme/web#1", notes)).not.toContain("The tests failed.");
     expect(reviewsOpen(threads, notReady ? "stuck:a:1" : "pr:acme/web#2", notes)).toMatch(/Stuck .*not read yet.*The tests failed\./s);
   }
@@ -351,7 +351,7 @@ it("protects a stuck reply even when both PRs have notes", () => {
 
 it("opens an unread reply in its existing stuck stack and keeps it there once seen", () => {
   const base = idle("a", { attentionAt: 1, links: [link(1, "failing")] });
-  const draw = (reading: string | null) => reviewsOpen([base, readyPr(2, 1)], reading, [marked("acme/web#2")]);
+  const draw = (reading: string | null) => reviewsOpen([base, readyPr(2, 1)], reading, [marked("acme/web#2", "2")]);
   expect(draw(null)).not.toContain("Ready to look at");
   expect(draw(null)).toMatch(/Stuck .*Stack .*not read yet/s);
   state.report = { reply: { at: 1, text: "Work stopped here." } };
