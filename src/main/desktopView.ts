@@ -81,6 +81,8 @@ export class DesktopView {
       // The dashboard is this computer's own.
       questionMode: undefined,
       startedByAgent: undefined,
+      // Linked desktops' message box doesn't offer it.
+      suggestedReply: undefined,
       parentId: this.hidden(t.parentId) ? null : t.parentId,
       // Its folders include earlier ancestors', which can be hidden, and only a session here needs them and its files.
       forkedFrom: !t.forkedFrom || this.hidden(t.forkedFrom.threadId) ? null : { ...t.forkedFrom, cwds: [], files: undefined },

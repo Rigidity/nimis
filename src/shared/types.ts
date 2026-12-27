@@ -69,6 +69,13 @@ export function leastPermissive(a: PermissionMode, b: PermissionMode): Permissio
   return permissionWithin(a, b) ? a : b;
 }
 
+export type SuggestedReplies = "off" | "interactive" | "all";
+export const SUGGESTED_REPLIES: { value: SuggestedReplies; label: string }[] = [
+  { value: "off", label: "Off" },
+  { value: "interactive", label: "Interactive threads" },
+  { value: "all", label: "All threads" },
+];
+
 export type RelaunchPolicy = "never" | "ask" | "approve";
 export const RELAUNCH_POLICIES: { value: RelaunchPolicy; label: string }[] = [
   { value: "never", label: "Never" },
@@ -274,6 +281,8 @@ export interface Thread {
   listeningPorts?: number[];
   /** Why the thread hasn't been picked up yet since Nimis restarted, while it waits for that. Never persisted. */
   resumeWait?: ResumeWait;
+  /** What Claude Code suggests the user says next, until the conversation moves on. Never persisted. */
+  suggestedReply?: string;
   id: string;
   projectId: string;
   title: string;
@@ -724,7 +733,7 @@ export type ThreadEvent =
    * timeline may summarize it. Unset on history from before it was recorded.
    * `resends`: the uuid of the unread message this is, sent again (see "turn-end").
    */
-  | { kind: "user"; resends?: string; text: string; plainNames?: number[]; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; requeued?: true; fromUser?: true; sentAt?: number; directEdit?: true; /** When the user last changed its text in the queue. */ editedAt?: number; delegatedBy?: string; scheduled?: ScheduledInput; fromNimis?: true; dashboardAnswers?: import("./dashboard").DashboardReply[] }
+  | { kind: "user"; resends?: string; text: string; plainNames?: number[]; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; requeued?: true; fromUser?: true; sentAt?: number; directEdit?: true; /** When the user last changed its text in the queue. */ editedAt?: number; delegatedBy?: string; scheduled?: ScheduledInput; fromNimis?: true; /** The user chose an agent-written dashboard suggestion. */ startedFromSuggestion?: true; dashboardAnswers?: import("./dashboard").DashboardReply[] }
   /** The session started (or resumed): its id, to resume it later, and the model it reported. */
   | { kind: "session"; sessionId: string; model: string | null; toolsRefreshed?: boolean }
   /**
@@ -1168,6 +1177,8 @@ export interface Settings {
   autoSettleMerged: boolean;
   /** What agents do with a question for the user: in the assistant and threads agents start, and in threads the user starts. A thread can override it (Thread.questionMode). */
   questionModes: import("./dashboard").QuestionModes;
+  /** Show Claude Code's suggested next message in the empty message box of an ordinary thread. */
+  suggestReplies: SuggestedReplies;
   /** Hide threads from linked desktops, though not from phones connected to this one. A thread can override this (Thread.hideFromComputers). */
   hideFromComputers: boolean;
   /**
@@ -1735,12 +1746,15 @@ export function reviewKey({ source, path, separateDeletion }: ReviewRequest) {
   // with an untracked replacement at the same path.
   return JSON.stringify([source, path, !!separateDeletion]);
 }
+/** For binary comparisons each side is a raster data URL, a fallback message,
+ * or an empty string for an absent side. Only text can be marked viewed. */
 export interface ReviewFile {
   mode?: string;
   oldMode?: string;
   before: string;
   after: string;
   binary?: boolean;
+  binaryVersion?: string;
 }
 export interface ReviewList {
   files: FileChange[];
@@ -1748,6 +1762,8 @@ export interface ReviewList {
   warning?: string;
 }
 export interface ReviewRequest {
+  /** If this matches binaryVersion, the viewer already has both sides and they come back empty. */
+  knownBinary?: string;
   separateDeletion?: boolean;
   source: string;
   path: string;
@@ -2107,6 +2123,8 @@ export interface RemoteAccessState {
   voice: { createdAt: number; lastUsedAt: number | null } | null;
   /** Even G2 glasses' token, when one has been made (see NimisApi.createGlassesToken). */
   glasses: { createdAt: number; lastUsedAt: number | null } | null;
+  /** Dedicated Even Hub audio token. Never interchangeable with the Custom agent. */
+  hub: { createdAt: number; lastUsedAt: number | null } | null;
   /** The id of the paired device that asked, when a paired device asked (never in events, which every device gets). */
   thisDevice?: string;
 }
@@ -2656,6 +2674,8 @@ export interface NimisApi {
   createGlassesToken(): Promise<{ token: string; state: RemoteAccessState }>;
   /** Turns the glasses' token off. */
   revokeGlassesToken(): Promise<RemoteAccessState>;
+  createHubToken(): Promise<{ token: string; state: RemoteAccessState }>;
+  revokeHubToken(): Promise<RemoteAccessState>;
 
   /** The main process's and the machine's numbers since the last call, for the performance monitor. */
   perfStats(): Promise<MainPerfStats>;

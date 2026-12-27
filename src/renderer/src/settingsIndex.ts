@@ -51,6 +51,7 @@ export const SETTINGS_SECTIONS = [
       { row: "Permissions", label: "Permissions for new threads", words: "default permission mode bypass plan auto approve allow ask yolo safety skip asking everything" },
       { row: "Assistant, agents and schedules", label: "Questions from the assistant, agents and schedules", words: "ask me dashboard decide interrupt" },
       { row: "Threads you start", label: "Questions in threads you start", words: "ask me dashboard decide interrupt asking questions" },
+      { row: "Suggest replies", words: "suggestion suggested prompt autocomplete prefill next message tab answer composer interactive threads scheduled credits" },
       { row: "Editor", words: "open in app vscode cursor zed ide code folder visual studio default" },
       { row: "Terminal", words: "open in app shell iterm ghostty command line console folder default" },
       { row: "Resume interrupted threads", words: "startup launch restart reopen quit continue crash" },
@@ -155,7 +156,8 @@ export const SETTINGS_SECTIONS = [
       { row: "Linked computers", words: "link desktops pair another mac laptop sync lan bonjour network code pairing connect second add" },
       { row: "Hide threads from other computers", words: "private privacy linked desktops visibility share" },
       { row: "Voice shortcut", label: "Siri voice shortcut", words: "iphone phone hands-free airpods token", needs: "assistant" },
-      { row: "Even G2 glasses", words: "smart ar token wearable copy replies ntfy", needs: "assistant" },
+      { row: "Even G2 glasses", words: "hey even custom agent smart ar token wearable", needs: "assistant" },
+      { row: "Even Hub", words: "hey nimis g2 glasses private plugin token copy replies to your phone ntfy" },
     ],
   },
 ] as const satisfies readonly Page[];

@@ -267,3 +267,8 @@ describe("rateLimitWindows", () => {
     expect(rateLimitWindows(null)).toBeNull();
   });
 });
+
+it("passes on a suggested next message, unless it's blank", () => {
+  expect(claudeEvents({ type: "prompt_suggestion", suggestion: " run the tests\n", uuid: "u", session_id: "s" })).toEqual([{ type: "prompt-suggestion", text: "run the tests" }]);
+  expect(claudeEvents({ type: "prompt_suggestion", suggestion: "  " })).toEqual([]);
+});
