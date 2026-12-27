@@ -404,10 +404,8 @@ export class CodexRunner implements AgentRunner {
         const turn = isObj(result) && isObj(result.turn) ? result.turn : null;
         // A provider turn can replace this one before its completion. Only the matching
         // start response identifies which turn may use this message's images.
-        if (this.startingInput === item.uuid && turn && typeof turn.id === "string") {
-          this.previewTurn = turn.id;
-          if (this.turnId === "") this.turnStarted(turn.id);
-        }
+        if (this.startingInput === item.uuid && turn && typeof turn.id === "string") this.previewTurn = turn.id;
+        if (this.turnId === "" && turn && typeof turn.id === "string") this.turnStarted(turn.id);
       },
       (err) => {
         if (this.stopped) return;
