@@ -770,28 +770,6 @@ describe("schedules", () => {
     next.backend.shutdown();
   });
 
-  it("sends a queued follow-up once after its owner and paused recipient switch providers", async () => {
-    const t = await owned();
-    await t.backend.updateSettings({ providers: ["claude", "codex"] });
-    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "plan" });
-    await waitFor(() => t.statusOf(id) === "idle", "recipient");
-    const s = t.backend.createSchedule({ ...t.task, threadId: id,
-      route: { ...t.route, targetMode: "plan", delivery: "thread" } });
-    t.backend.pauseForUser(id);
-    await t.backend.runScheduleNow(s.id);
-    await t.backend.startNewSession(t.owner.id, PROVIDERS.codex.defaultModel);
-    await t.backend.switchProvider(id, { provider: "codex", model: PROVIDERS.codex.defaultModel });
-    expect(t.backend.getQueue(id).paused).toBeTruthy();
-    await expect(t.backend.runScheduleNow(s.id)).rejects.toThrow(/already queued/);
-    t.backend.resumeQueue(id);
-    await waitFor(() => t.results(id).length === 2, "delivery on Codex");
-    expect(t.runnerThreads.at(-1)).toMatchObject({ id, provider: "codex", permissionMode: "plan" });
-    const events = t.backend.getEvents(id).filter(e => e.event.kind === "user" && e.event.scheduled?.id === s.id);
-    expect(events).toMatchObject([{ event: { scheduled: { check: { mode: "auto", target: "plan" } } } }]);
-    expect(t.store.listQueue(id)).toHaveLength(0);
-    t.backend.shutdown();
-  });
-
   it("keeps one queued delivery through a rename and permission reduction", async () => {
     const t = await owned();
     const id = t.owner.id;

@@ -302,6 +302,30 @@ describe("continuing a thread on another provider", { timeout: 60_000 }, () => {
     expect(last(t.sent)).toMatchObject({ provider: "claude", text: expect.stringContaining("report") });
   });
 
+  it("sends a queued follow-up once after its owner and paused recipient switch providers", async () => {
+    const t = await setup({ backend: { scheduleTimer: false } });
+    const owner = await t.backend.createAssistant({ permissionMode: "auto", model: CLAUDE });
+    const id = await t.start("first", { permissionMode: "plan" });
+    const s = t.backend.createSchedule({
+      projectId: t.project.id, name: "check", prompt: "report", threadId: id, workspace: "local",
+      model: CLAUDE, permissionMode: "auto", effort: "low", when: { kind: "cron", cron: "@daily" },
+      route: { assistantId: owner.projectId, primaryId: owner.id, delivery: "thread", provider: owner.provider, targetMode: "plan", condition: "ready" },
+    });
+    t.backend.pauseForUser(id);
+    await t.backend.runScheduleNow(s.id);
+    await t.backend.startNewSession(owner.id, CODEX);
+    await t.backend.switchProvider(id, { provider: "codex", model: CODEX });
+    expect(t.backend.getQueue(id).paused).toBeTruthy();
+    await expect(t.backend.runScheduleNow(s.id)).rejects.toThrow(/already queued/);
+    t.backend.resumeQueue(id);
+    await t.done(id, 2);
+    expect(last(t.sent)).toMatchObject({ provider: "codex", text: expect.stringContaining("report") });
+    expect(t.thread(id)?.permissionMode).toBe("plan");
+    const events = t.backend.getEvents(id).filter(e => e.event.kind === "user" && e.event.scheduled?.id === s.id);
+    expect(events).toMatchObject([{ event: { scheduled: { check: { mode: "auto", target: "plan" } } } }]);
+    expect(t.store.listQueue(id)).toHaveLength(0);
+  });
+
   it("can resume a recovered idle assistant follow-up once all other work is gone", async () => {
     const t = await setup({ backend: { scheduleTimer: false } });
     const owner = await t.backend.createAssistant({ permissionMode: "auto" });
