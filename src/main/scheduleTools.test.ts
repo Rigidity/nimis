@@ -37,6 +37,17 @@ function revision(s: { id: string; updatedAt: number }) {
   return { id: s.id, expectedUpdatedAt: s.updatedAt };
 }
 
+it("lets the user pause during a regular delegated launch before the thread is created", async () => {
+  const t = await fixture();
+  const s = await t.call("create_schedule", t.create);
+  const run = t.backend.runScheduleNow(s.id);
+  t.backend.setSchedulePaused(s.id, true);
+  await expect(run).rejects.toThrow(/changed/);
+  expect(t.store.getSchedule(s.id)?.paused).toBe(true);
+  expect(t.backend.listThreads()).toHaveLength(1);
+  t.backend.shutdown();
+});
+
 it("reports a missed time on resume without hiding the last dispatch", async () => {
   const t = await fixture();
   const s = await t.call("create_schedule", t.create);

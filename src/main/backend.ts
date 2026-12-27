@@ -102,7 +102,7 @@ import {
 import { forkPoints } from "@shared/forks";
 import { FRESH_CODEX_KEY, GOAL_WORKER_NOTICE_KEY, RETIRED_WORKERS_KEY, type QueuedOrigin, type StoredQueuedMessage, type Store } from "./db";
 import type { WakeRequest, WakeResult } from "./wake";
-import { sameRepository, scheduleDirectory, Scheduler } from "./schedules";
+import { CreatorOffline, sameRepository, scheduleDirectory, Scheduler } from "./schedules";
 import { reviewKey, type ReviewRequest, type ReviewList, turnOf } from "@shared/types";
 import { READING_TOOLS, TurnSnapshots } from "./turnSnapshots";
 import { withoutOldOutput } from "./toolOutput";
@@ -1136,6 +1136,7 @@ export class Backend {
   private queueAuthors = new Map<string, { sender: string; correction: boolean; agentMessage: boolean; revoked?: true } | typeof WATCH_AUTHOR>();
   private queuePausedBy = new Map<string, string>();
   private queueRevisions = new Map<string, string>();
+  private readonly retryingSchedules = new Set<string>();
   /**
    * The queued message each thread is sending now: its running turn was interrupted for it, and it's
    * sent once that turn's result arrives, so it comes after the stopped turn in the timeline.
@@ -2055,7 +2056,7 @@ export class Backend {
           if (!this.pausedByUser(threadId)) this.queuePaused.set(threadId, text);
           this.saveQueuePauses();
         } else if (skippedReports) this.pauseQueue(threadId, "Check interrupted watch updates before continuing.");
-        let notice = count ? `Nimis restored ${count} message${count === 1 ? "" : "s"} to the front of the queue. ${text}` : skippedReports ? "" : QUIT_MID_TURN;
+        let notice = count ? `Nimis restored ${count} message${count === 1 ? "" : "s"} to the queue. ${text}` : skippedReports ? "" : QUIT_MID_TURN;
         if (skippedReports) notice = "Check the interrupted watch updates above. Nimis could not revalidate them for replay." + (notice ? " " + notice : "");
         if (this.stillRunning.has(threadId)) notice += " " + SESSION_OUTLIVED_QUIT;
         const followUps = inputs.filter(m => held.has(m.uuid)).length;
@@ -6157,8 +6158,18 @@ export class Backend {
     // the queue head, pause state and live thread again before consuming the message.
     const schedule = this.pairedQueuedSchedule(head);
     if (schedule && checked !== head.id) {
+      if (this.retryingSchedules.has(head.id)) return;
       void this.scheduler.withOwner(schedule, () => this.drainQueue(threadId, head.id)).catch(err => {
-        if (!this.quitting && this.store.listQueue(threadId)[0]?.id === head.id) this.pauseQueue(threadId, errorMessage(err));
+        if (this.quitting || this.queuePaused.has(threadId) || this.store.listQueue(threadId)[0]?.id !== head.id) return;
+        if (!(err instanceof CreatorOffline)) return this.pauseQueue(threadId, errorMessage(err));
+        // Like a paired timer, retry a transient disconnect with fresh authority.
+        // Never resume the queue here. Stop, removal or a later pause must win.
+        if (this.retryingSchedules.has(head.id)) return;
+        this.retryingSchedules.add(head.id);
+        setTimeout(() => {
+          this.retryingSchedules.delete(head.id);
+          if (!this.quitting && this.store.getQueued(head.id)) this.drainQueue(threadId);
+        }, 5000).unref();
       });
       return;
     }

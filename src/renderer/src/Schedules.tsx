@@ -185,7 +185,7 @@ export function SchedulesView({
   );
 }
 
-function ScheduleCard({
+export function ScheduleCard({
   roleLabel,
   schedule: s,
   projects,
@@ -211,6 +211,7 @@ function ScheduleCard({
   const checksReadiness = idle || !!s.route;
   const done = (!!s.route || s.when.kind !== "cron") && s.nextRunAt === null && !s.paused;
 
+  const unconfirmed = checksReadiness && s.lastError?.startsWith("Delivery unconfirmed.");
   const runNow = async () => {
     setRunning(true);
     try {
@@ -231,7 +232,7 @@ function ScheduleCard({
             <span className="truncate font-medium">{s.name}</span>
             {s.queuedThreadId && <Badge variant="secondary">Queued</Badge>}
             {s.paused && <Badge variant="secondary">Paused</Badge>}
-            {done && !s.queuedThreadId && <Badge variant="secondary">{s.launching ? "Starting worker" : checksReadiness && s.lastError ? "Unconfirmed" : s.lastError?.startsWith("Skipped") ? "Skipped" : s.lastError ? "Failed" : "Dispatched"}</Badge>}
+            {done && !s.queuedThreadId && <Badge variant="secondary">{s.launching ? "Starting worker" : unconfirmed ? "Unconfirmed" : s.lastError?.startsWith("Skipped") ? "Skipped" : s.lastError ? "Failed" : "Dispatched"}</Badge>}
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {whenText(s)} · {project?.name ?? "Unknown project"} ·{" "}
@@ -250,7 +251,7 @@ function ScheduleCard({
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
-          {(!idle || s.route) && <IconButton label="Run now" onClick={() => void runNow()} disabled={running || !!s.launching || (checksReadiness && done && !!s.lastError)}>
+          {(!idle || s.route) && <IconButton label="Run now" onClick={() => void runNow()} disabled={running || !!s.launching || !!unconfirmed}>
             <Zap />
           </IconButton>}
           <IconButton label={s.paused ? "Resume" : "Pause"} onClick={() => window.nimis.setSchedulePaused(s.id, !s.paused).catch(showError)} disabled={done}>

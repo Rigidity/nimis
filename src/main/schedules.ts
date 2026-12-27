@@ -42,7 +42,7 @@ export function sameRepository(callerId: string, destinationId: string): boolean
 /** The longest delay setTimeout takes; a wait any longer is done in steps. */
 export const MAX_TIMER_MS = 2 ** 31 - 1;
 
-class CreatorOffline extends Error {}
+export class CreatorOffline extends Error {}
 
 type PairedCreator = { inbound?: boolean; id: string; permissionMode: PermissionMode; followUpError?: string };
 type CreatorStatus = Omit<PairedCreator, "id"> | { error: string; revoked?: boolean };
@@ -560,7 +560,7 @@ export class Scheduler {
   }
 
   private checkEditable(current: Schedule): void {
-    if (this.running.has(current.id)) throw new Error("Already dispatching this schedule.");
+    if (current.route && this.running.has(current.id)) throw new Error("Already dispatching this schedule.");
     if ((current.when.kind === "idle" || current.route) && !current.paused && current.nextRunAt === null) throw new Error("Follow-up already dispatched.");
   }
 

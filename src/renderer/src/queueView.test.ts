@@ -12,6 +12,10 @@ describe("queueHint", () => {
     expect(queueHint(queue([item()], "You stopped the turn."), true)).toEqual({ text: "Paused: You stopped the turn. Automatic delivery is paused. You can still send individual messages.", tone: "warning" });
   });
 
+  it("doesn't suggest sending an outdated scheduled message", () => {
+    expect(queueHint(queue([item({ staleSchedule: true })], "Schedule changed."), false).text).not.toContain("individual messages");
+  });
+
   it("doesn't offer individual sends without a worktree", () => {
     expect(queueHint(queue([item()], "Setup failed."), false, false).text).toBe("Paused: Setup failed. Automatic delivery is paused.");
   });

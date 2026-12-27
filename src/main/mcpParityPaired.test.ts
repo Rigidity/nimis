@@ -955,6 +955,26 @@ it.each(["ordinary", "assistant"] as const)("rechecks a paired %s creator before
   expect(b.backend.getEvents(threadId).filter(({ event }) => event.kind === "user" && event.scheduled?.id === id)).toHaveLength(1);
 });
 
+it("retries a queued paired one-off after a transient creator disconnect", async () => {
+  const { a, b, call, sides } = await pairedFixture("ordinary", "server");
+  const threadId = sides[1].worker;
+  const device = a.backend.desktops.pairedThreads().find(t => t.thread.id === threadId)!.device;
+  const input = { projectId: b.project.id, name: "once", prompt: "report", threadId, workspace: "local",
+    when: { kind: "once", at: Date.now() + 60000 }, permissionMode: "auto", effort: "low", model: "claude-haiku-5-5" };
+  const created = await call("create_schedule", { device, input, requestId: "once" });
+  expect(created.error, created.text).toBe(false);
+  const { id, nextRunAt } = JSON.parse(created.text);
+  vi.spyOn(b.backend, "now").mockReturnValue(nextRunAt);
+  await b.backend.runDueSchedules();
+  expect(b.store.listQueue(threadId)).toHaveLength(1);
+  const lookup = vi.spyOn(b.backend.scheduleTools["host"], "scheduleCreator").mockResolvedValueOnce(undefined);
+  feedSdk(b.backend, threadId, { type: "result", subtype: "success", is_error: false });
+  await waitFor(() => lookup.mock.calls.length > 0, "offline creator");
+  expect(b.backend.getQueue(threadId).paused).toBeNull();
+  await waitFor(() => !b.store.listQueue(threadId).length, "creator reconnected");
+  expect(b.backend.getEvents(threadId).filter(({ event }) => event.kind === "user" && event.scheduled?.id === id)).toHaveLength(1);
+}, 20000);
+
 it.each(["ordinary", "assistant"] as const)("rechecks visibility and paired %s authority across an interrupted turn", async role => {
   const { a, b, call, sides, lead } = await pairedFixture(role, "server");
   const assistant = await b.backend.createAssistant({ permissionMode: "auto" });

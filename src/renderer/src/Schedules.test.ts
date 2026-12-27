@@ -2,10 +2,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import type { Settings } from "@shared/types";
+import type { Schedule, Settings } from "@shared/types";
 import { drafts, DraftStore, openDraftKey, scheduleDraftKey } from "./drafts";
 import { readForm, writeForm } from "./keptForm";
-import { newSlot, SchedulesView } from "./Schedules";
+import { newSlot, ScheduleCard, SchedulesView } from "./Schedules";
 import { dropBriefings, NEW_THREAD, newDraft } from "./scheduleDraft";
 
 const settings = { defaultModel: "claude-opus-5-5", defaultPermissionMode: "auto", defaultEffort: "medium", providers: ["claude"] } as Settings;
@@ -57,4 +57,22 @@ it("drops the Briefing box from every kept form, and starts a new thread from on
   for (const slot of ["new", "plain"]) expect(read(slot)).toEqual({ ...initial, prompt: "typed", target: "t" });
   expect(store.get("thread:t")).toBe("{\"fields\":{\"briefing\":true}}");
   expect(store.get(scheduleDraftKey("broken"))).toBe("{");
+});
+
+it("allows a checked retry of a known skip but locks an uncertain delivery", () => {
+  const card = (lastError: string) => {
+    const schedule = { id: "s", name: "Follow up", when: { kind: "once", at: 1 }, prompt: "check",
+      route: { delivery: "assistant", primaryId: "a" }, nextRunAt: null, lastRunAt: null, lastError } as Schedule;
+    return renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(ScheduleCard, {
+      schedule, threads: [], projects: [], openThread: () => {}, onEdit: () => {},
+    }) }));
+  };
+  const runButton = (html: string) => html.match(/<button[^>]*aria-label="Run now"[^>]*>/)?.[0];
+  const skipped = card("Skipped: its thread is hidden from the computer that scheduled this.");
+  expect(skipped).toContain(">Skipped<");
+  expect(runButton(skipped)).toBeDefined();
+  expect(runButton(skipped)).not.toContain("disabled");
+  const uncertain = card("Delivery unconfirmed. Check the thread before scheduling again.");
+  expect(uncertain).toContain(">Unconfirmed<");
+  expect(runButton(uncertain)).toContain("disabled");
 });
