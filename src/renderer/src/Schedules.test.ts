@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import type { Schedule, Settings } from "@shared/types";
+import type { Schedule, Settings, Thread } from "@shared/types";
 import { drafts, DraftStore, openDraftKey, scheduleDraftKey } from "./drafts";
 import { readForm, writeForm } from "./keptForm";
 import { newSlot, ScheduleCard, SchedulesView } from "./Schedules";
@@ -59,22 +59,40 @@ it("drops the Briefing box from every kept form, and starts a new thread from on
   expect(store.get(scheduleDraftKey("broken"))).toBe("{");
 });
 
+function card(lastError: string | null, patch: Partial<Schedule> = {}, threads: Thread[] = []) {
+  const schedule = { id: "s", name: "Follow up", when: { kind: "once", at: 1 }, prompt: "check",
+    route: { delivery: "assistant", primaryId: "a" }, nextRunAt: null, lastRunAt: null, lastError, ...patch } as Schedule;
+  return renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(ScheduleCard, {
+    schedule, threads, projects: [], openThread: () => {}, onEdit: () => {},
+  }) }));
+}
+
 it("allows a checked retry of a known skip but locks an uncertain delivery", () => {
-  const card = (lastError: string, patch: Partial<Schedule> = {}) => {
-    const schedule = { id: "s", name: "Follow up", when: { kind: "once", at: 1 }, prompt: "check",
-      route: { delivery: "assistant", primaryId: "a" }, nextRunAt: null, lastRunAt: null, lastError, ...patch } as Schedule;
-    return renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(ScheduleCard, {
-      schedule, threads: [], projects: [], openThread: () => {}, onEdit: () => {},
-    }) }));
-  };
   const runButton = (html: string) => html.match(/<button[^>]*aria-label="Run now"[^>]*>/)?.[0];
   const skipped = card("Skipped: its thread is hidden from the computer that scheduled this.");
   expect(skipped).toContain(">Skipped<");
   expect(card("Skipped: hidden", { when: { kind: "cron", cron: "@daily" }, lastRunAt: Date.now(), nextRunAt: Date.now() + 60000 })).toContain("Last attempted");
-  expect(card("", { queuedThreadId: "t", queuedAttentionId: "m" })).toContain("Send queued prompt");
   expect(runButton(skipped)).toBeDefined();
-  expect(runButton(skipped)).not.toContain("disabled");
+  expect(runButton(skipped)).not.toContain('disabled=""');
   const uncertain = card("Delivery unconfirmed. Check the thread before scheduling again.");
   expect(uncertain).toContain(">Unconfirmed<");
-  expect(runButton(uncertain)).toContain("disabled");
+  expect(runButton(uncertain)).toContain('disabled=""');
+});
+
+it("offers a direct send for timed attention prompts and explains the idle requirement after recovery", () => {
+  const queued = { queuedThreadId: "t", queuedAttentionId: "m", threadId: "t",
+    route: { delivery: "thread", condition: "attention", primaryId: "a" } as Schedule["route"] };
+  expect(card(null, queued)).toContain("Send queued prompt");
+  const idle = card(null, { ...queued, when: { kind: "idle" } });
+  expect(idle).not.toContain("Send queued prompt");
+  expect(idle).toContain("resumed queues");
+});
+
+it("links back to a settled creator until a queued one-off is sent", () => {
+  const creator = { id: "c", title: "Planning", settledAt: 1 } as Thread;
+  const html = card(null, { route: undefined, creatorId: creator.id, threadId: "t", queuedThreadId: "t" }, [creator]);
+  expect(html).toContain("Unsettle the creator");
+  expect(html).toContain("Planning");
+  expect(html).toContain("resume the recipient");
+  expect(html).not.toContain("Choose Run now");
 });

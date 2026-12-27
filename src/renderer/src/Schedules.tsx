@@ -291,7 +291,8 @@ export function ScheduleCard({
         )}
       </div>
       {s.queuedThreadId && <p className="text-xs">
-        {s.queuedAttentionId && <>
+        {idle && "This follow-up needs idle conversations and resumed queues. "}
+        {!idle && s.queuedAttentionId && <>
           <button type="button" className="underline" disabled={running} onClick={async () => {
             setRunning(true);
             try {
@@ -312,13 +313,14 @@ export function ScheduleCard({
         An earlier prompt is still queued. <button type="button" className="underline" onClick={() => openThread(s.reviewQueue!)}>Open the conversation</button>
         {s.route || s.creatorId ? " to remove it and resume the queue." : " to remove it. Otherwise it will still run."}
       </p>}
-      {creator && creator.settledAt !== null && (!done || s.lastError) && (
+      {creator && creator.settledAt !== null && (!done || s.lastError || s.queuedThreadId) && (
         <p className="text-xs">
           Unsettle the creator{" "}
           <button type="button" className="underline" onClick={() => openThread(creator.id)}>{creator.title}</button>.
+          {s.queuedThreadId && " Then resume the recipient’s queue if paused."}
           {s.route && s.paused && (s.when.kind === "once" ? " Edit the time if it has passed, then choose Resume." : " Choose Resume for future checks.")}
-          {!s.route && s.paused && (s.when.kind === "cron" ? " Choose Resume for future runs." : " Choose Run now or edit the time if it has passed.")}
-          {!s.route && s.lastError && " Choose Run now to retry."}
+          {!s.route && !s.queuedThreadId && s.paused && (s.when.kind === "cron" ? " Choose Resume for future runs." : " Choose Run now or edit the time if it has passed.")}
+          {!s.route && !s.queuedThreadId && s.lastError && " Choose Run now to retry."}
         </p>
       )}
       {s.skippedAt != null && <p className="text-xs">Skipped while paused from {clockTime(s.skippedAt)}. Use Run now to catch up.</p>}
