@@ -363,8 +363,10 @@ export class Scheduler {
     for (const item of this.store.queuedSchedules()) {
       const s = byId.get(item.origin!.scheduled!.id);
       if (!s) continue;
-      if (matchesTask(s, item)) s.queuedThreadId = item.threadId;
-      else s.reviewQueue ??= item.threadId;
+      if (matchesTask(s, item)) {
+        s.queuedThreadId = item.threadId;
+        if (s.route?.condition === "attention" && s.route.delivery === "thread") s.queuedAttentionId = item.id;
+      } else s.reviewQueue ??= item.threadId;
     }
     return schedules;
   }

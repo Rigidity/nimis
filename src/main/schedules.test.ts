@@ -806,7 +806,7 @@ describe("schedules", () => {
     t.backend.shutdown();
   });
 
-  it("explains how to release the queue when opening the recipient cleared attention", async () => {
+  it.each([true, false])("can send a paused attention prompt from Schedules before opening its recipient (opened: %s)", async opened => {
     const t = await owned();
     const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "auto" });
     await waitFor(() => t.statusOf(id) === "idle", "recipient");
@@ -815,7 +815,17 @@ describe("schedules", () => {
     t.store.updateThread(id, { attentionAt: t.now() });
     t.backend.pauseForUser(id);
     await t.backend.runScheduleNow(s.id);
+    const queued = t.backend.listSchedules().find(row => row.id === s.id)!.queuedAttentionId!;
+    expect(queued).toBe(t.store.listQueue(id)[0].id);
+    if (!opened) {
+      await t.backend.sendQueuedMessage(queued, "scheduled");
+      expect(t.store.listQueue(id)).toHaveLength(0);
+      expect(t.backend.getQueue(id).paused).toBeTruthy();
+      t.backend.shutdown();
+      return;
+    }
     t.backend.markThreadSeen(id);
+    await expect(t.backend.sendQueuedMessage(queued, "scheduled")).rejects.toThrow(/no longer needs attention/);
     t.backend.resumeQueue(id);
     expect(t.backend.getQueue(id).paused).toMatch(/no longer needs attention.*Remove the prompt and resume/);
     expect(t.store.listQueue(id)).toHaveLength(1);

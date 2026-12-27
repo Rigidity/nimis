@@ -216,6 +216,10 @@ export function ScheduleCard({
     setRunning(true);
     try {
       const thread = await window.nimis.runScheduleNow(s.id);
+      if (s.route?.condition === "attention" && s.route.delivery === "thread") {
+        toast.success("Sent or queued the prompt. You can send a queued prompt here without clearing unread attention.");
+        return;
+      }
       toast.success((s.route ? s.route.delivery === "worker" : s.threadId === null) ? "Started a thread." : "Sent or queued the prompt.", { action: { label: "Open", onClick: () => openThread(thread.id) } });
     } catch (err) {
       showError(err);
@@ -274,7 +278,7 @@ export function ScheduleCard({
         )}
         {!s.launching && s.lastRunAt !== null && (
           <span className="text-muted-foreground">
-            {s.lastError && (!checksReadiness || done) ? "Last attempted" : "Last dispatched"} {timeAgoPhrase(s.lastRunAt)}
+            {s.lastError && (!checksReadiness || done || s.lastError.startsWith("Skipped:")) ? "Last attempted" : "Last dispatched"} {timeAgoPhrase(s.lastRunAt)}
             {lastThread && s.lastError === null && (
               <>
                 {" · "}
@@ -287,6 +291,19 @@ export function ScheduleCard({
         )}
       </div>
       {s.queuedThreadId && <p className="text-xs">
+        {s.queuedAttentionId && <>
+          <button type="button" className="underline" disabled={running} onClick={async () => {
+            setRunning(true);
+            try {
+              await window.nimis.sendQueuedMessage(s.queuedAttentionId!, "scheduled");
+              toast.success("Sent the queued prompt.");
+            } catch (err) {
+              showError(err);
+            } finally {
+              setRunning(false);
+            }
+          }}>Send queued prompt</button> while idle. This leaves any queue pause in place.{" "}
+        </>}
         <button type="button" className="underline" onClick={() => openThread(s.queuedThreadId!)}>View queued prompt</button>
         {s.paused && ". Resuming this schedule only affects future runs."}
         {s.route?.condition === "attention" && s.route.delivery === "thread" && " Opening this thread clears unread attention and may hold the prompt."}

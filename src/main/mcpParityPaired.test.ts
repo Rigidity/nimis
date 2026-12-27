@@ -950,6 +950,14 @@ it.each(["ordinary", "assistant"] as const)("rechecks a paired %s creator before
   expect(b.backend.getQueue(threadId).paused).toMatch(/permissions/);
   expect(b.store.listQueue(threadId)).toHaveLength(1);
   a.store.updateThread(lead, { permissionMode: "auto" });
+  const host = b.backend.scheduleTools["host"];
+  const lookup = host.scheduleCreator!;
+  vi.spyOn(host, "scheduleCreator").mockImplementationOnce(async (...args) => {
+    const status = await lookup(...args);
+    const s = b.store.getSchedule(id)!;
+    b.store.saveSchedule({ ...s, name: "Renamed", updatedAt: s.updatedAt + 1 });
+    return status;
+  });
   b.backend.resumeQueue(threadId);
   await waitFor(() => !b.store.listQueue(threadId).length, "rechecked queued input");
   expect(b.backend.getEvents(threadId).filter(({ event }) => event.kind === "user" && event.scheduled?.id === id)).toHaveLength(1);
@@ -965,13 +973,16 @@ it("retries a queued paired one-off after a transient creator disconnect", async
   expect(created.error, created.text).toBe(false);
   const { id, nextRunAt } = JSON.parse(created.text);
   vi.spyOn(b.backend, "now").mockReturnValue(nextRunAt);
+  b.store.enqueue({ id: "report", threadId, text: "From Nimis: PR acme/project#12 check details", attachments: [], createdAt: 1 });
   await b.backend.runDueSchedules();
-  expect(b.store.listQueue(threadId)).toHaveLength(1);
-  const lookup = vi.spyOn(b.backend.scheduleTools["host"], "scheduleCreator").mockResolvedValueOnce(undefined);
+  expect(b.store.listQueue(threadId)).toHaveLength(2);
+  vi.spyOn(b.backend.scheduleTools["host"], "scheduleCreator").mockResolvedValueOnce(undefined);
   feedSdk(b.backend, threadId, { type: "result", subtype: "success", is_error: false });
-  await waitFor(() => lookup.mock.calls.length > 0, "offline creator");
+  await waitFor(() => !!b.backend.getQueue(threadId).waitingForCreator, "offline creator");
   expect(b.backend.getQueue(threadId).paused).toBeNull();
-  await waitFor(() => !b.store.listQueue(threadId).length, "creator reconnected");
+  await waitFor(() => b.store.listQueue(threadId).length === 1, "creator reconnected");
+  expect(b.backend.getQueue(threadId).waitingForCreator).toBeUndefined();
+  expect(b.store.listQueue(threadId)[0].id).toBe("report");
   expect(b.backend.getEvents(threadId).filter(({ event }) => event.kind === "user" && event.scheduled?.id === id)).toHaveLength(1);
 }, 20000);
 

@@ -36,6 +36,12 @@ describe("queueHint", () => {
     expect(queueHint({ ...held, holdingForHandoff: false }, false).text).toBe("Sending…");
   });
 
+  it("explains automatic retries until the scheduling computer reconnects", () => {
+    const offline = { ...queue([item()]), waitingForCreator: true as const };
+    expect(queueHint(offline, false).text).toMatch(/computer.*retries/);
+    expect(queueHint({ ...offline, paused: "Stopped." }, false).text).toContain("Paused");
+  });
+
   it("says an idle thread's queue is being sent", () => {
     expect(queueHint(queue([item()]), false)).toEqual({ text: "Sending…", tone: "muted" });
     expect(queueHint(queue([item()]), false, true, "Waiting to resume: this computer is busy").text).toBe("Waiting to resume: this computer is busy.");

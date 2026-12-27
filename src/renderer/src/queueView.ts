@@ -15,6 +15,7 @@ export function queueHint(queue: ThreadQueue, busy: boolean, canSend = true, wai
     return { text: busy ? "The first message is being edited. It and the ones behind it wait until you're done." : "Waiting for you to finish editing the first message.", tone: "muted" };
   }
   if (busy) return { text: "Sent one at a time, each once the turn before it ends.", tone: "muted" };
+  if (queue.waitingForCreator) return { text: "Waiting for the computer that scheduled this message. Nimis retries automatically.", tone: "muted" };
   if (queue.holdingForHandoff) return { text: "Waiting up to 10 minutes for background work before moving to a fresh session. Your messages still send right away.", tone: "muted" };
   return { text: waiting ? `${waiting}.` : "Sending…", tone: "muted" };
 }

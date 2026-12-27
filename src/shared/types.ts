@@ -980,6 +980,8 @@ export interface QueuedMessage {
 
 /** A thread's queued messages, in order. */
 export interface ThreadQueue {
+  /** The next message waits for its scheduling computer to reconnect. */
+  waitingForCreator?: true;
   threadId: string;
   items: QueuedMessage[];
   /**
@@ -1094,8 +1096,8 @@ export function base64Bytes(data: string): number {
   return Math.floor((data.length * 3) / 4) - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
 }
 
-/** How to send a queued message before its turn: into the running turn, or by stopping it. */
-export type QueueSend = "steer" | "now";
+/** Send early by steering, interrupting, or sending an unchanged scheduled message while idle. */
+export type QueueSend = "steer" | "now" | "scheduled";
 
 /** Whether a provider's agent is installed where nimis runs, and where. */
 export interface ProviderStatus {
@@ -1311,6 +1313,8 @@ export interface Schedule {
   launching?: true;
   /** Live only, while a dispatched message waits in a thread's queue. */
   queuedThreadId?: string;
+  /** Send this attention-dependent prompt without opening the recipient and clearing unread. */
+  queuedAttentionId?: string;
   /** A previous task is still waiting in this thread. */
   reviewQueue?: string;
   /** Pinned at save. Assistant routes never send phone notifications. */

@@ -60,9 +60,9 @@ it("drops the Briefing box from every kept form, and starts a new thread from on
 });
 
 it("allows a checked retry of a known skip but locks an uncertain delivery", () => {
-  const card = (lastError: string) => {
+  const card = (lastError: string, patch: Partial<Schedule> = {}) => {
     const schedule = { id: "s", name: "Follow up", when: { kind: "once", at: 1 }, prompt: "check",
-      route: { delivery: "assistant", primaryId: "a" }, nextRunAt: null, lastRunAt: null, lastError } as Schedule;
+      route: { delivery: "assistant", primaryId: "a" }, nextRunAt: null, lastRunAt: null, lastError, ...patch } as Schedule;
     return renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(ScheduleCard, {
       schedule, threads: [], projects: [], openThread: () => {}, onEdit: () => {},
     }) }));
@@ -70,6 +70,8 @@ it("allows a checked retry of a known skip but locks an uncertain delivery", () 
   const runButton = (html: string) => html.match(/<button[^>]*aria-label="Run now"[^>]*>/)?.[0];
   const skipped = card("Skipped: its thread is hidden from the computer that scheduled this.");
   expect(skipped).toContain(">Skipped<");
+  expect(card("Skipped: hidden", { when: { kind: "cron", cron: "@daily" }, lastRunAt: Date.now(), nextRunAt: Date.now() + 60000 })).toContain("Last attempted");
+  expect(card("", { queuedThreadId: "t", queuedAttentionId: "m" })).toContain("Send queued prompt");
   expect(runButton(skipped)).toBeDefined();
   expect(runButton(skipped)).not.toContain("disabled");
   const uncertain = card("Delivery unconfirmed. Check the thread before scheduling again.");
