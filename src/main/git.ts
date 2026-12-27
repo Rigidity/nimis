@@ -617,9 +617,6 @@ export function maybeAway(path: string): boolean {
  * Git can warn about a directory it couldn't read and still exit successfully.
  */
 export async function untrackedRemovalRisk(path: string): Promise<string | null> {
-  const { stdout, stderr } = await run(["ls-files", "--others", "--directory", "--no-empty-directory", "-z"], { cwd: path });
-  if (stderr) return "Git couldn't check every folder for untracked files";
-  if (stdout) return "it has ignored or untracked files. Check git status --ignored -unormal in the worktree";
   // Git skips gitlinks even when there's no submodule checkout, just local files in
   // its place. An empty directory is normal after checkout without --recurse-submodules.
   const index = await gitOutput(path, ["ls-files", "--stage", "-z"]);
@@ -629,9 +626,11 @@ export async function untrackedRemovalRisk(path: string): Promise<string | null>
     if (name.includes("\uFFFD")) return "Nimis couldn't read a submodule path";
     const folder = join(path, name);
     const info = lstatSync(folder, { throwIfNoEntry: false });
-    if (info && (!info.isDirectory() || (await readdir(folder)).length)) return "a submodule folder may contain local files. Inspect it before retrying";
+    if (info && (!info.isDirectory() || (await readdir(folder)).length)) return `the submodule folder ${JSON.stringify(name)} may contain local files. Inspect it before retrying`;
   }
-  return null;
+  const { stdout, stderr, code } = await gitBounded(path, ["ls-files", "--others", "--directory", "--no-empty-directory", "-z"], { timeoutMs: 30_000, maxChars: 4096 });
+  if (stdout) return "it has ignored or untracked files. Check git status --ignored -unormal in the worktree";
+  return stderr || code !== 0 ? "Git couldn't check every folder for untracked files" : null;
 }
 
 /**

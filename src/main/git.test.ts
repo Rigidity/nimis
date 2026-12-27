@@ -193,6 +193,14 @@ describe("removeWorktree", () => {
     expect(await workAtRisk(path)).toMatch(/untracked files/); // …but not from nimis
   });
 
+  it("still gives inspection instructions when the ignored listing is cut short", async () => {
+    const { clone, path } = await worktreeFromOrigin(tempDir(), "test/many");
+    commit(path, ".gitignore", "*.log\n");
+    for (let i = 0; i < 30; i++) writeFileSync(join(path, `${"x".repeat(150)}${i}.log`), "x");
+    await expect(removeWorktree(clone, path, "test/many")).rejects.toThrow(/git status --ignored/);
+    expect(await isRegisteredWorktree(clone, path)).toBe(true);
+  });
+
   it("keeps local files inside a gitlink even without an initialized submodule", async () => {
     const { clone, path } = await worktreeFromOrigin(tempDir(), "test/gitlink");
     sh(path, "update-index", "--add", "--cacheinfo", `160000,${sh(path, "rev-parse", "HEAD")},sub`);
@@ -201,7 +209,7 @@ describe("removeWorktree", () => {
     const file = join(path, "sub/.env");
     writeFileSync(file, "local");
     expect(sh(path, "status", "--porcelain", "--ignored")).toBe("");
-    await expect(removeWorktree(clone, path, "test/gitlink")).rejects.toThrow(/submodule folder/);
+    await expect(removeWorktree(clone, path, "test/gitlink")).rejects.toThrow(/submodule folder "sub"/);
     expect(readFileSync(file, "utf8")).toBe("local");
     rmSync(file);
     await removeWorktree(clone, path, "test/gitlink");
