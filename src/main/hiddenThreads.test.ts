@@ -2,6 +2,8 @@
 // thread: not in a list, by its id, through its agents, or in what Nimis writes about it in threads that
 // are visible. A phone connected to the computer that owns it sees and controls it as usual.
 import { referenceText } from "@shared/messageRefs";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { DesktopRequest } from "@shared/desktop";
@@ -815,6 +817,10 @@ it("shows hidden threads to a connected phone as usual, and lets it hide and sho
   const turns = await request("turnChanges", id);
   expect(turns).toContain(WORDS);
   await request("reviewList", id, `turn:${JSON.parse(turns)[0].seq}`);
+  const image = Buffer.from("GIF89a\0paired");
+  writeFileSync(join(project.path, "paired.gif"), image);
+  expect(await request("reviewFile", id, { source: "uncommitted", path: "paired.gif", untracked: true }))
+    .toContain("data:image/gif;base64," + image.toString("base64"));
   // Ask about it in a side chat.
   await request("askSideChat", id, "What's this about?");
   await waitFor(() => backend.sideChats.get(id)[0]?.status === "done", "a side answer");

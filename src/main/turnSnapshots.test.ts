@@ -241,6 +241,20 @@ describe("a turn's changes", { timeout: 60_000 }, () => {
     expect(t.events.filter((e) => e.type === "turn-changes-updated" && e.threadId === id)).toHaveLength(3);
   });
 
+  it("previews both saved images even after the working copy disappears", async () => {
+    const t = await project();
+    const [{ path }] = t.backend.listProjects();
+    const file = join(path, "example.gif");
+    const before = Buffer.from("GIF89a\0before");
+    const after = Buffer.from("GIF89a\0after");
+    writeFileSync(file, before);
+    const id = await t.start(() => writeFileSync(file, after));
+    rmSync(file);
+    expect(await t.backend.reviewFile(id, { source: turnSource(t.turns(id)[0].seq), path: "example.gif" })).toMatchObject({
+      binary: true, before: "data:image/gif;base64," + before.toString("base64"), after: "data:image/gif;base64," + after.toString("base64"),
+    });
+  });
+
   it("are recorded for turns that were stopped, failed or cut off by a crash", async () => {
     const t = await project();
     const [{ path }] = t.backend.listProjects();
