@@ -519,12 +519,6 @@ export class Desktops {
     return !!(peer?.host?.control && peer.acceptsQuestions);
   }
 
-  canShareQuestions(trust: string) {
-    // Like DesktopView, suppress all dashboard prose if it could name private work,
-    // even after deletion. Checking for hidden IDs alone would miss names.
-    return this.supportsQuestions(trust) && !this.store.hasHiddenThreads();
-  }
-
   private freshIdentity(resetListener = false) {
     requireThat(!this.peers.size);
     delete this.data.group;
@@ -1275,7 +1269,7 @@ export class Desktops {
         }
         if (body.op === "answerLinked") {
           const host = p.host;
-          requireThat(host && this.canShareQuestions(this.trustId(p)) && body.device === this.data.id, "Control or privacy settings changed. Check the owning computer.");
+          requireThat(host && this.supportsQuestions(this.trustId(p)) && body.device === this.data.id, "Control or version changed. Check the owning computer.");
           const { receipt, response } = linkedAnswer.parse(body.answer);
           const visible = this.backend.desktopView.threads(this.backend.pollThreads());
           const match = linkedQuestions(this.store, visible, this.trustId(p), host.grant)
@@ -1291,7 +1285,7 @@ export class Desktops {
           requireThat(host && body.device === this.data.id, "Thread sharing is disabled on the owning computer.");
           if (body.op === "directory") {
             const directory = this.directory(host);
-            if (this.canShareQuestions(this.trustId(p))) {
+            if (this.supportsQuestions(this.trustId(p))) {
               directory.questions = linkedQuestions(this.store, directory.threads, this.trustId(p), host.grant).map(q => q.row);
             }
             const changes: Record<string, string> = {};

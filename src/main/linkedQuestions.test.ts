@@ -91,7 +91,7 @@ it("only accepts a currently visible question on the same controlling grant and 
   b.backend.setHideFromComputers(thread.id, true);
   await expect(x.ui(answer)).rejects.toThrow(/changed/);
   await x.poll();
-  expect(questions()).toBeUndefined();
+  expect(questions()).toEqual([]);
   b.backend.setHideFromComputers(thread.id, false);
   await x.poll();
   const peer = y["peers"].get(x.state().id)!;
@@ -140,7 +140,11 @@ it("hides offline rows, restores them on reconnect, and falls back for older cal
 });
 
 it("lets an authenticated phone answer through the initiating computer without sharing the directory", async () => {
-  const { a: { backend, store }, x, answer, answers, delivered } = await work();
+  const { a: { backend, store }, b, x, answer, answers, delivered } = await work();
+  const other = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "Private", hideFromComputers: true });
+  await x.poll();
+  expect(x.state().questions).toHaveLength(1);
+  expect(x.state().directory?.threads.some(t => t.id === other.id)).toBe(false);
   const handlers = createHandlers(backend, {
     pickDirectory: async () => null, openPath: async () => {}, launch: async () => {}, speech: new FakeSpeech(() => {}),
   });
@@ -163,25 +167,55 @@ it("lets an authenticated phone answer through the initiating computer without s
   expect(x.state().questions).toEqual([]);
 });
 
-it.each(["asking", "unrelated"])("withdraws a shared question when the %s thread is hidden, leaving it answerable on its owner", async which => {
+it("withdraws only the hidden thread’s question and leaves it answerable on its owner", async () => {
   const { b, x, thread, item, answer, questions, answers, delivered } = await work();
-  const hidden = which === "asking" ? thread : await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "Private" });
-  await waitFor(() => b.statusOf(hidden.id) === "idle", "thread");
-  b.backend.setHideFromComputers(hidden.id, true);
+  b.backend.setHideFromComputers(thread.id, true);
   await expect(x.ui(answer)).rejects.toThrow(/changed/);
   await x.poll();
-  expect(questions()).toBeUndefined();
-  expect(x.state().directory?.questions).toBeUndefined();
-  if (which === "unrelated") {
-    await b.backend.deleteThread(hidden.id, false);
-    await x.poll();
-    expect(questions()).toBeUndefined();
-    expect(b.backend.questionStep(thread)).toBe("ask");
-  }
+  expect(questions()).toEqual([]);
+  expect(x.state().directory?.questions).toEqual([]);
+  expect(b.backend.questionStep(thread)).toBe("ask");
   expect(answers()).toEqual([]);
   expect(b.backend.dashboard.answer({ id: item.id, revision: item.revision, choice: null, note: "Here" }).status).toBe("done");
   await waitFor(() => delivered().length === 1, "answer sent to original thread");
   expect(answers()).toHaveLength(1);
+});
+
+it("keeps a visible question actionable through hiding, deletion and reconnect", async () => {
+  const { b, x, thread, answer, row, questions, delivered } = await work(true);
+  const { device, trustId, directory } = x.state();
+  const { created } = await x.ui({ op: "thread", device: device!, trustId: trustId!, grant: directory!.grant, request: {
+    kind: "create", operation: randomUUID(), id: b.project.id, text: "Private booking askuser", workspace: "local", revision: directory!.defaults.revision,
+  } });
+  await waitFor(() => b.statusOf(created!) === "idle", "second question");
+  const [privateItem] = b.store.dashboard.open(created!);
+  await x.poll();
+  expect(questions()).toHaveLength(2);
+  const hidden = questions()!.find(q => q.id !== row.id)!;
+  const stale = { ...answer, answer: { ...answer.answer, receipt: hidden.receipt } };
+  b.backend.setHideFromComputers(created!, true);
+  // Send the old receipt before the initiating computer has seen the hide.
+  await expect(x.ui(stale)).rejects.toThrow(/changed/);
+  expect(questions()).toEqual([row]);
+  expect(x.state().directory?.questions).toEqual([row]);
+  expect(b.backend.questionStep(thread)).toBe("decide");
+
+  const wire = x.transport;
+  x.transport = async () => { throw new Error("offline"); };
+  await x.poll();
+  expect(questions()).toBeUndefined();
+  await b.backend.deleteThread(created!, false);
+  x.transport = wire;
+  await x.poll();
+  expect(questions()).toEqual([row]);
+  expect(x.state().directory?.questions).toEqual([row]);
+  expect(b.backend.questionStep(thread)).toBe("decide");
+  const peer = x["peers"].get(device!)!;
+  await expect(x["send"](peer, "human", stale)).rejects.toThrow(/changed/);
+  expect(b.store.dashboard.answers(privateItem.id)).toEqual([]);
+  await x.ui(answer);
+  await waitFor(() => delivered().length === 1, "visible answer");
+  expect(questions()).toEqual([]);
 });
 
 it.each(["snoozed", "settled"])("still lets a linked answer reach a %s thread with an open item", async state => {
@@ -222,6 +256,8 @@ it("shows the current reply after asking back and suppresses it after an unanswe
 it("routes Codex and ordinary ask_user calls only after a compatible hello", async () => {
   const { b, x, y, hold, remote } = await setup();
   await b.backend.updateSettings({ providers: ["codex"], questionModes: { own: "ask", agents: "dashboard" } });
+  const hidden = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "Private", hideFromComputers: true });
+  await waitFor(() => b.statusOf(hidden.id) === "idle", "private work");
   hold.b = true;
   y["peers"].get(x.state().id)!.acceptsQuestions = false;
   const { id } = await b.backend.createThread({
@@ -247,6 +283,17 @@ it("routes Codex and ordinary ask_user calls only after a compatible hello", asy
   await x.poll();
   expect(b.backend.dashboard.snapshot().items).toHaveLength(1);
   expect(x.state().questions).toHaveLength(1);
+
+  // Visible question text can mention private work. Its structured references stay on the owner.
+  const decision = await hooks.nimis.call("ask_user", {
+    question: "Keep private bookings blue?", context: "The booking page needs a color.", recommended: "Blue", why: "It matches.",
+    options: [{ label: "Blue", consequence: "Matches." }, { label: "Red", consequence: "Stands out." }],
+    userRequested: true, decidedForNow: { costNow: "One edit", until: "never", reliedOnBy: [{ label: "Private bookings", threadId: hidden.id }] },
+  });
+  expect(decision.isError, decision.content[0].text).toBeFalsy();
+  await x.poll();
+  expect(x.state().questions?.find(q => q.body.decided)?.body.decided?.reliedOnBy).toEqual([{ label: "Private bookings" }]);
+  expect(JSON.stringify(x.state().questions)).not.toContain(hidden.id);
 });
 
 it("shares a new scheduled thread with the computer that scheduled it", async () => {

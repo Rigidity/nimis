@@ -165,6 +165,7 @@ Right-click a thread and check **Hide from other computers**, or use the command
 
 Hiding takes effect within seconds. A computer that's offline can show the thread's last title until it reconnects. The thread keeps working, but this happens to what other computers set up for it:
 
+- Its open dashboard questions disappear from the other computer. You can still answer them on the computer running the thread. Questions from other visible threads stay shared.
 - Watches end with a note that the thread can't be reached.
 - Assignments end as unavailable. Once the agent has been told, showing the thread again doesn't bring them back.
 - Runs scheduled from there are skipped while it's hidden, including one-time ones. A follow-up you asked for that waits until the thread is idle still runs.
@@ -175,7 +176,7 @@ Nimis leaves a hidden thread out of what it writes itself in visible threads, su
 
 It can't do that for everything:
 
-- What you or an agent wrote isn't changed. A reply, title, branch, commit or PR can still mention the thread.
+- What you or an agent wrote isn't changed. A shared dashboard question, reply, title, branch, commit or PR can still mention the thread.
 - An approval about something else shows its call in full.
 - **Versions and updates** shows the branch and commit of a Nimis build, even one a hidden thread made.
 - When a hidden thread's agent messages, watches, starts or schedules a thread on another computer, its ID shows there.

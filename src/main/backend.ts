@@ -9552,7 +9552,7 @@ export class Backend {
   /** Keep the stored choice intact across a disconnect, restart or downgrade. */
   questionStep(thread: Thread): QuestionMode {
     const trust = this.store.getValue<string>(questionSource(thread.id));
-    if (trust && !this.desktops.canShareQuestions(trust)) return "ask";
+    if (trust && (this.desktopView.hidden(thread.id) || !this.desktops.supportsQuestions(trust))) return "ask";
     return chosenQuestionMode(thread, this.getSettings());
   }
 

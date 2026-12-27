@@ -164,7 +164,7 @@ export class Dashboard {
 
   /** Throws if the thread can't ask that way. */
   checkMode(threadId: string, mode: QuestionMode | null): void {
-    if (mode !== "ask" && this.host.needsNative(threadId)) throw new Error("A linked computer leads this thread and can only receive questions in chat. Check versions, control access and privacy settings.");
+    if (mode !== "ask" && this.host.needsNative(threadId)) throw new Error("A linked computer leads this thread and can only receive questions in chat. Check versions and control access.");
   }
 
   setMode(threadId: string, mode: QuestionMode | null): void {
@@ -232,7 +232,7 @@ export class Dashboard {
     try {
       // An assistant's project holds only the assistant.
       const project = this.store.getProject(item.projectId)?.assistant ? NO_PROJECT : item.projectId;
-      // Its title says what was asked, which linked desktops aren't shown while any thread is hidden.
+      // Its title could repeat a question from a hidden or deleted thread.
       const thread = await this.host.createThread(project, answersMessage([this.told(item, answer, "it's gone")]), item.body.question, [this.reply(item, answer)],
         this.store.hasHiddenThreads());
       dashboard.takeOut(id);

@@ -10,6 +10,8 @@ import { digest } from "./deviceGroup";
 export const questionSource = (id: string) => "questionSource:" + id;
 
 export function linkedQuestions(store: Store, threads: Thread[], trust: string, grant: string) {
+  // Both directory reads and incoming answers use the owner's current DesktopView.
+  // Visible questions can mention private work in prose, but never include linked thread IDs.
   const visible = new Set(threads.map(t => t.id));
   const rows: { id: string; row: LinkedQuestion }[] = [];
   for (const item of store.dashboard.open()) {
