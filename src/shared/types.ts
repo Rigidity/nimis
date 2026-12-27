@@ -897,7 +897,7 @@ export interface ProviderSwitchPreview {
 /** The schedule that sent a message, as it was when it fired. */
 export interface ScheduledInput {
   /** Pins a queued or recovered delivery to its original task and permission ceilings. */
-  check?: string;
+  check?: { task: string; mode: PermissionMode; target: PermissionMode | null };
   id: string;
   name: string | null;
 }
@@ -1309,6 +1309,8 @@ export interface Schedule {
   launching?: true;
   /** Live only, while a dispatched message waits in a thread's queue. */
   queued?: true;
+  /** A previous task is still waiting in this thread. */
+  reviewQueue?: string;
   /** Pinned at save. Assistant routes never send phone notifications. */
   route?: ScheduleRoute & { accessRevision: string };
   id: string;

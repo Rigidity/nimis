@@ -280,9 +280,15 @@ describe("continuing a thread on another provider", { timeout: 60_000 }, () => {
       projectId: t.project.id, name: "check", prompt: "report", threadId: id, workspace: "local",
       model: CLAUDE, permissionMode: "auto", effort: "low", when: { kind: "cron", cron: "@daily" },
     });
-    t.state.broken = "codex";
+    t.state.held = true;
     await t.backend.switchProvider(id, { provider: "codex", model: CODEX });
     await t.backend.runScheduleNow(s.id);
+    await waitFor(() => last(t.sent).provider === "codex", "new session");
+    // A second occurrence queues while the first is still starting.
+    await t.backend.runScheduleNow(s.id);
+    expect(t.store.listQueue(id)).toHaveLength(1);
+    t.state.held = false;
+    last(t.hooksOf).onExit(new Error("Not signed in."));
     await waitFor(() => t.thread(id)!.provider === "claude", "rollback");
     t.store.updateThread(id, { permissionMode: "bypassPermissions" });
     t.backend.resumeQueue(id);
@@ -292,6 +298,31 @@ describe("continuing a thread on another provider", { timeout: 60_000 }, () => {
     t.backend.resumeQueue(id);
     await t.done(id, 2);
     expect(last(t.sent)).toMatchObject({ provider: "claude", text: expect.stringContaining("report") });
+  });
+
+  it("can resume a recovered idle assistant follow-up once all other work is gone", async () => {
+    const t = await setup({ backend: { scheduleTimer: false } });
+    const owner = await t.backend.createAssistant({ permissionMode: "auto" });
+    const id = await t.start("target", { permissionMode: "auto" });
+    const s = t.backend.createSchedule({
+      projectId: t.project.id, name: "check", prompt: "report", threadId: id, workspace: "local",
+      model: CLAUDE, permissionMode: "auto", effort: "low", when: { kind: "idle" },
+      route: { assistantId: owner.projectId, primaryId: owner.id, delivery: "thread", provider: owner.provider, targetMode: "auto", condition: "ready" },
+    });
+    t.state.broken = "codex";
+    await t.backend.switchProvider(id, { provider: "codex", model: CODEX });
+    await t.backend.runScheduleNow(s.id);
+    await waitFor(() => t.thread(id)!.provider === "claude", "rollback");
+    t.backend.sendUserMessage(id, "continue");
+    await t.done(id, 2);
+    t.store.enqueue({ id: "other", threadId: id, text: "later", createdAt: Date.now(), attachments: [] });
+    t.backend.resumeQueue(id);
+    expect(t.backend.getQueue(id).paused).toMatch(/not ready/);
+    t.backend.removeQueuedMessage("other");
+    t.backend.resumeQueue(id);
+    await t.done(id, 3);
+    expect(last(t.sent).text).toContain("report");
+    expect(t.store.listQueue(id)).toHaveLength(0);
   });
 
   it("remembers which unread message one in the queue sends again when it goes back", async () => {

@@ -135,7 +135,7 @@ function profileMarkup(edit: Partial<AssistantProfilePreview>, draft = profilePr
 it("shows the edited model’s actual provider, session transition, data and cost", () => {
   const html = profileMarkup({});
   for (const text of ["ordinary-home", "profile-thread", "Research", "Claude Code", "Codex", "gpt-fixture",
-    "notes", "incur charges", "read-only sandbox", "Approve provider switch", "Cancel proposal", "Schedules tied", "messages queued during the switch", "queued messages may go to the current provider", "automatically resume unfinished work"]) {
+    "notes", "incur charges", "read-only sandbox", "Approve provider switch", "Cancel proposal", "Assistant follow-ups switch providers", "messages queued during the switch", "queued messages may go to the current provider", "automatically resume unfinished work"]) {
     expect(html.toLowerCase()).toContain(text.toLowerCase());
   }
   expect(profileMarkup({ hasSession: false })).not.toContain("automatically resume");
@@ -145,7 +145,7 @@ it("shows the edited model’s actual provider, session transition, data and cos
   const sameProvider = profileMarkup({}, "claude-sonnet-5-5");
   expect(sameProvider).not.toContain("Approve provider switch");
   expect(sameProvider).toContain("next turn");
-  expect(sameProvider).not.toContain("Schedules tied");
+  expect(sameProvider).not.toContain("Assistant follow-ups switch providers");
   for (const text of [html, sameProvider, profileMarkup({ field: "effort" }, "high")]) {
     expect(text).toContain("Scheduled worker roles owned by this assistant inherit");
     expect(text).toContain("unattended costs");
@@ -159,7 +159,7 @@ it("shows provider-specific widening, effective permissions and the active Codex
     expect(profileMarkup({ ...edit, provider, bypassAsks: "reject" }, "bypassPermissions")).toContain("Settings · Reject");
   }
   const html = profileMarkup(edit, "bypassPermissions");
-  for (const text of ["Increases permissions", "Approve", "allows deletion of the home folder", "Approve increased permissions", "Schedules tied"]) {
+  for (const text of ["Increases permissions", "Approve", "allows deletion of the home folder", "Approve increased permissions", "Assistant follow-ups switch providers"]) {
     expect(html).toContain(text);
   }
   const codex = profileMarkup({ ...edit, provider: "codex", activeTurn: true }, "bypassPermissions");

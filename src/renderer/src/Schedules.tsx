@@ -285,6 +285,9 @@ function ScheduleCard({
           </span>
         )}
       </div>
+      {s.reviewQueue && <p className="text-xs">
+        An earlier prompt is still queued. <button type="button" className="underline" onClick={() => openThread(s.reviewQueue!)}>Open the conversation</button> to remove it and resume the queue.
+      </p>}
       {creator && creator.settledAt !== null && (!done || s.lastError) && (
         <p className="text-xs">
           Unsettle the creator{" "}

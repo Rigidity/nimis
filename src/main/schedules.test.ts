@@ -737,6 +737,28 @@ describe("schedules", () => {
     next.backend.shutdown();
   });
 
+  it("keeps one queued delivery through a rename and permission reduction", async () => {
+    const t = await owned();
+    const id = t.owner.id;
+    const s = t.backend.createSchedule(t.task);
+    t.backend.pauseForUser(id);
+    await t.backend.runScheduleNow(s.id);
+    t.store.updateThread(id, { permissionMode: "plan" });
+    t.backend.updateSchedule(s.id, { ...t.task, name: "Renamed" });
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    expect(t.store.listQueue(id)).toHaveLength(1);
+    expect(t.backend.listSchedules()[0]).toMatchObject({ queued: true, permissionMode: "plan" });
+    t.store.updateThread(id, { permissionMode: "auto" });
+    t.backend.resumeQueue(id);
+    expect(t.backend.getQueue(id).paused).toMatch(/permissions changed/);
+    t.store.updateThread(id, { permissionMode: "plan" });
+    t.backend.resumeQueue(id);
+    await waitFor(() => t.results(id).length === 1, "renamed delivery");
+    expect(t.store.listQueue(id)).toHaveLength(0);
+    t.backend.shutdown();
+  });
+
   it("keeps edited one-offs distinct from stale scheduled work and identical user input", async () => {
     const t = await owned();
     const id = t.owner.id;
@@ -747,6 +769,8 @@ describe("schedules", () => {
     const prompt = "changed";
     t.store.enqueue({ ...old, id: "ordinary", text: old.text.replace(s.prompt, prompt), origin: undefined, fromUser: true });
     t.backend.updateSchedule(s.id, { ...t.task, prompt });
+    expect(t.backend.listSchedules()[0].queued).toBeUndefined();
+    expect(t.backend.listSchedules()[0].reviewQueue).toBe(id);
     t.advance(MINUTE);
     await t.backend.runDueSchedules();
     const queue = t.store.listQueue(id);

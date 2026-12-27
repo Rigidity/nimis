@@ -61,7 +61,7 @@ export interface ScheduleHost {
   /** Starts a new thread; throws if it can't (work is stopped at the usage limit, the project is gone…). */
   createThread(input: CreateThreadInput, scheduled: ScheduledInput, owner?: string, recheck?: () => void, creatorId?: string, action?: "run"): Promise<Thread>;
   /** False waits for transient work, an exception pauses for user review. */
-  followUpReady(thread: Thread, requireIdle: boolean): boolean;
+  followUpReady(thread: Thread, requireIdle: boolean, queuedId?: string, continuing?: string): boolean;
   /** Whether the thread can't work until its usage limit resets. */
   usageStopped(thread: Thread): boolean;
   recovering(id: string): boolean;
@@ -354,11 +354,19 @@ export class Scheduler {
   }
 
   list(): Schedule[] {
-    const queued = this.store.queuedSchedules();
-    return this.store.listSchedules().map(s => ({
-      ...s, ...(queued.has(s.id) && { queued: true as const }),
-      ...(s.route && this.running.has(s.id) && { launching: true as const, lastError: null }),
-    }));
+    const schedules = this.store.listSchedules();
+    const byId = new Map(schedules.map(s => [s.id, s]));
+    for (const id of this.running) {
+      const s = byId.get(id);
+      if (s?.route) Object.assign(s, { launching: true, lastError: null });
+    }
+    for (const item of this.store.queuedSchedules()) {
+      const s = byId.get(item.origin!.scheduled!.id);
+      if (!s) continue;
+      if (matchesTask(s, item)) s.queued = true;
+      else if (item.origin?.scheduled?.check) s.reviewQueue = item.threadId;
+    }
+    return schedules;
   }
 
   /** Only the allocator may replace this placeholder. If interrupted before
@@ -375,13 +383,8 @@ export class Scheduler {
   }
 
   hasActiveDelegation(threadId: string): boolean {
-    if (this.store.hasActiveDelegatedSchedule(threadId)) return true;
-    // An in-flight claim has no due time until worker creation completes.
-    for (const id of this.running) {
-      const s = this.store.getSchedule(id);
-      if (s?.creatorId && (s.creatorId === threadId || s.threadId === threadId)) return true;
-    }
-    return false;
+    return this.list().some(s => s.creatorId && (s.creatorId === threadId || s.threadId === threadId) &&
+      (s.queued || this.running.has(s.id) || (!s.paused && s.nextRunAt !== null)));
   }
 
   /** Keep delegated schedules recoverable even while paused or awaiting retry. */
@@ -635,11 +638,11 @@ export class Scheduler {
     }
   }
 
-  private ready(owner: Thread | undefined, target: Thread | null, s: Schedule, continuing?: string) {
+  private ready(owner: Thread | undefined, target: Thread | null, s: Schedule, continuing?: string, queuedId?: string) {
     // Whose usage it runs on: a worker has its owner's provider.
     const runs = owner && s.route?.delivery !== "thread" ? owner : target;
     const idle = s.when.kind === "idle";
-    return (!owner || owner.id === continuing || this.host.followUpReady(owner, idle)) && (!target || ((target.id === continuing || this.host.followUpReady(target, idle)) &&
+    return (!owner || this.host.followUpReady(owner, idle, queuedId, continuing)) && (!target || (this.host.followUpReady(target, idle, queuedId, continuing) &&
       (s.route?.condition !== "attention" || needsAttention(target)))) &&
       // It resets by itself, so the follow-up waits rather than pausing for the user.
       !(runs && this.host.usageStopped(runs));
@@ -874,20 +877,19 @@ export class Scheduler {
   }
 
   private queued(s: Schedule, recipient: string) {
-    const { check } = scheduledMessage(s);
-    return this.store.listQueue(recipient).some(m => !m.directEdit && m.origin?.scheduled?.id === s.id &&
-      m.origin.scheduled.check === check && (check || m.text === s.prompt));
+    return this.store.listQueue(recipient).some(item => matchesTask(s, item));
   }
 
   /** Recheck authority synchronously before interrupting work or consuming the message. */
   checkQueued(item: StoredQueuedMessage, continuing?: string) {
     const scheduled = item.origin?.scheduled;
     if (!scheduled?.check || item.directEdit) return;
-    const s = this.must(scheduled.id);
-    if (scheduledMessage(s).check !== scheduled.check) throw new Error("Schedule changed. Review or remove its queued message.");
+    const s = this.store.getSchedule(scheduled.id);
+    if (!s || !matchesTask(s, item)) throw new Error((s ? "Schedule changed." : "Schedule deleted.") +
+      " Remove the old message and resume the queue.");
     if (s.route) {
       const { owner, target } = this.assistantRoute(s, s, undefined, false, continuing);
-      if (!this.ready(owner, target, s, continuing)) throw new Error("Follow-up not ready. Check snooze, usage limits and the selected conditions before resuming.");
+      if (!this.ready(owner, target, s, continuing, item.id)) throw new Error("Follow-up not ready. Check snooze, usage limits and the selected conditions before resuming.");
     } else {
       const d = this.store.scheduleDelegation(s.id)!;
       this.authorize(d.owner, d.ceiling, s);
@@ -954,7 +956,18 @@ function scheduledInput(s: Schedule): ScheduledInput {
 function scheduledMessage(s: Schedule): ScheduledInput {
   const r = s.route;
   if (!r && !s.creatorId) return scheduledInput(s);
-  const check = createHash("sha256").update(JSON.stringify([s.creatorId, s.projectId, s.threadId, s.prompt, s.permissionMode,
-    r?.assistantId, r?.primaryId, r?.delivery, r?.condition, r?.accessRevision, r?.targetMode])).digest("hex");
-  return { ...scheduledInput(s), check };
+  const task = createHash("sha256").update(JSON.stringify([s.creatorId, s.projectId, s.threadId, s.prompt,
+    r?.assistantId, r?.primaryId, r?.delivery, r?.condition, r?.accessRevision])).digest("hex");
+  return { ...scheduledInput(s), check: { task, mode: s.permissionMode, target: r?.targetMode ?? null } };
+}
+
+/** A save may narrow the task's permissions. It cannot grant an older message wider access. */
+function matchesTask(s: Schedule, item: StoredQueuedMessage) {
+  const submitted = item.origin?.scheduled;
+  if (item.directEdit || submitted?.id !== s.id) return false;
+  const saved = submitted.check;
+  const current = scheduledMessage(s).check;
+  if (!saved || !current) return !saved && !current && item.text === s.prompt;
+  return current.task === saved.task && permissionWithin(current.mode, saved.mode) &&
+    (current.target === null ? saved.target === null : saved.target !== null && permissionWithin(current.target, saved.target));
 }

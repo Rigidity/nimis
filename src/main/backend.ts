@@ -1590,9 +1590,9 @@ export class Backend {
           const browser = readAssistantBrowser(this.store, home, primary);
           return `0:${browser.revision}:${browser.profile}`;
         },
-        followUpReady: (thread, requireIdle) => {
+        followUpReady: (thread, requireIdle, queuedId, continuing) => {
           const { id } = thread;
-          if (stopped(id) || this.forcing.has(id) || thread.status === "error") {
+          if (id !== continuing && (stopped(id) || this.forcing.has(id) || thread.status === "error")) {
             throw new Error("Thread stopped or failed. Continue it manually before resuming this follow-up.");
           }
           if (!available(thread)) {
@@ -1600,8 +1600,8 @@ export class Backend {
           }
           if (thread.snoozedUntil !== null || isSettingUp(thread.status) || this.resumes.has(id)
             || this.handoffs.has(id) || this.changingPermissions.has(id) || this.checkingSessions.has(id)) return false;
-          if (requireIdle && (thread.status !== "idle" || this.activeWork(thread) || this.inTurn(id) || this.queuePaused.has(id))) return false;
-          if (!isBusy(thread.status) && !this.inTurn(id) && !finished(thread)) throw new Error("Last turn unfinished. Continue manually before resuming this follow-up.");
+          if (requireIdle && (thread.status !== "idle" || this.activeWork(thread, false, queuedId) || this.inTurn(id) || this.queuePaused.has(id))) return false;
+          if (id !== continuing && !isBusy(thread.status) && !this.inTurn(id) && !finished(thread)) throw new Error("Last turn unfinished. Continue manually before resuming this follow-up.");
           this.checkCanSend(thread);
           return true;
         },
@@ -8031,10 +8031,10 @@ export class Backend {
     };
   }
 
-  private activeWork(thread: Thread, self = false): boolean {
+  private activeWork(thread: Thread, self = false, exceptQueued?: string): boolean {
     const id = thread.id;
     return isSettingUp(thread.status) || (!self && (isBusy(thread.status) || this.pending.has(id))) || this.resumes.has(id)
-      || this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.store.listQueue(id).length > 0;
+      || this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.store.listQueue(id).some(m => m.id !== exceptQueued);
   }
 
   private quietForSettlement(id: string): boolean {
