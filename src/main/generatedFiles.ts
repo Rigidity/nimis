@@ -37,8 +37,8 @@ function htmlAssets(text: string, available: Set<string>): string[] {
 async function bundleFiles(folder: string, child: string, entryPoints: string[]): Promise<Set<string>> {
   const available = new Set<string>();
   for (const entry of await readdir(join(folder, child), { withFileTypes: true })) {
-    const hash = /-([\w-]{8})\.(?:[cm]?js|css|png|svg|woff2?)$/.exec(entry.name)?.[1];
-    if (entry.isFile() && hash && !/^([a-z_-]+|[A-Z_-]+|[\d_-]+)$/.test(hash)) available.add(entry.name);
+    // A real hash can be all letters. Require an exact reference below.
+    if (entry.isFile() && /-[\w-]{8}\.(?:[cm]?js|css|png|svg|woff2?)$/.test(entry.name)) available.add(entry.name);
   }
   const pending = entryPoints.map((name) => join(folder, name));
   const found = new Set<string>();

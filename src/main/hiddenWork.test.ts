@@ -61,7 +61,8 @@ describe("removalRisk", () => {
     write(join(path, "out/renderer/index.html"), '<script src="./assets/index-D7IRt6Pp.js"></script>');
     write(join(path, "out/renderer/assets/icon-BUjx60nz.png"));
     write(join(path, "out/renderer/assets/index-D7IRt6Pp.js"), 'import("./code-CLvhMVsD.js"); const icon = "./icon-BUjx60nz.png"; const archive = "./reports/shot-20261227.png.txt";');
-    write(join(path, "out/renderer/assets/code-CLvhMVsD.js"));
+    write(join(path, "out/renderer/assets/code-CLvhMVsD.js"), 'import("./html-derivative-CIEIIILR.js")');
+    write(join(path, "out/renderer/assets/html-derivative-CIEIIILR.js"));
     write(join(path, "out/preload/index.cjs"));
     write(join(path, "out/main/index.js"), 'import("./chunks/relaunch-BtRH2r9D.js");');
     write(join(path, "out/main/backend.js"));
