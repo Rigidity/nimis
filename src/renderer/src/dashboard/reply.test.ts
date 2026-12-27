@@ -231,7 +231,7 @@ it("previews every commit, cancels, then sends just one stack reply to the botto
   const prs = [reviewPr(1), reviewPr(2)];
   const onOpen = vi.fn();
   const stack = prs.map(p => reviewTarget(p.thread.id, p.link));
-  const show = () => draw(createElement("div", null, shipAction(prs, [], onOpen, "acme/web#2"), createElement(Reply, { thread: prs[0].thread, target: { stack }, placeholder: "Ask" })));
+  const show = () => draw(createElement("div", null, shipAction(prs, [], onOpen, "acme/web#2", ["#3"]), createElement(Reply, { thread: prs[0].thread, target: { stack }, placeholder: "Ask" })));
   show();
   type("Wait for the report");
   buttons.get("preview")!();
@@ -240,6 +240,7 @@ it("previews every commit, cancels, then sends just one stack reply to the botto
   expect(preview).toMatch(/aria-label="Pull requests in merge order" tabindex="0"[^>]*list-decimal/);
   expect(preview).toMatch(/Change 1.*acme\/web#1 · <code>1111111<\/code>.*Change 2.*acme\/web#2 · <code>2222222<\/code>.*Final destination.*main/s);
   expect(preview).not.toContain("fix-1");
+  expect(preview).toContain("After this merges, #3 will need its conflicts fixed.");
   buttons.get("Cancel")!();
   expect(show()).not.toContain("Send “Ship");
   expect(api.dashboardReply).not.toHaveBeenCalled();
@@ -264,6 +265,21 @@ it("previews every commit, cancels, then sends just one stack reply to the botto
   prs[0].link.pr!.target!.base = "release";
   expect(show()).toContain("Ship, stack of 2 PRs ·");
   expect(api.dashboardReply.mock.calls).toEqual([["t1", { target: { stack }, text: "Ship the stack", viewing: "acme/web#2" }]]);
+});
+
+it("shows newly compared PRs on the next preview without moving Send or closing the current one", () => {
+  const show = (conflicts: string[]) => draw(shipAction([reviewPr(1)], [], vi.fn(), undefined, conflicts));
+  show([]);
+  buttons.get("preview")!();
+  const before = show([]);
+  expect(before).toContain("Send “Ship it”");
+  expect(before).not.toContain("conflict");
+  const others = ["#3", "#4", "other/repo#5"];
+  expect(show(others)).toBe(before);
+  buttons.get("Cancel")!();
+  show(others);
+  buttons.get("preview")!();
+  expect(show(others)).toContain("After this merges, #3, #4, and other/repo#5 will need their conflicts fixed.");
 });
 
 it("allows retry on a refusal, distinguishes lost connections, and ties receipts to the commit", async () => {

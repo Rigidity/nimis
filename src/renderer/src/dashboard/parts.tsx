@@ -147,14 +147,12 @@ export function Fold({ id, icon, title, count, summary, heading = "h3", open: sh
 }
 
 /** A part's items in one box, from `shorten`, the rest shown and hidden by a button at the end. `id` tells whether they are from another part's. */
-export function Items<T extends { id: string }>({ id, listed, rest, open, summary, children }: {
+export function Items<T extends { id: string }>({ id, listed, rest, open, children }: {
   id: string;
   listed: readonly T[];
   rest: readonly T[];
   /** The item that's open. The rest show once it's among them. */
   open?: string | null;
-  /** What can't wait until the rest are shown. */
-  summary?: ReactNode;
   children: (item: T) => ReactNode;
 }) {
   const [all, setAll] = useKeptOpen(`${id}/rest`, rest.some((i) => i.id === open));
@@ -167,7 +165,7 @@ export function Items<T extends { id: string }>({ id, listed, rest, open, summar
         // Showing less keeps the button in place, rather than what's further down the page.
         <button ref={button} type="button" aria-expanded={all} onClick={() => (all ? keepPlace(button.current, () => setAll(false)) : setAll(true))}
           className="flex min-h-11 w-full items-center justify-center gap-2 px-3.5 py-2.5 text-sm text-muted-foreground hover:bg-accent hover:text-foreground">
-          {all ? "Show less" : dotted(`Show ${rest.length} more`, summary)}
+          {all ? "Show less" : `Show ${rest.length} more`}
         </button>
       )}
     </Card>

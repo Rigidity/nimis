@@ -6,7 +6,7 @@ import { shipAction } from "./Ship";
 import { Reply } from "./Reply";
 import { CircleAlert, CircleCheck, CirclePause, GitPullRequest, Layers } from "lucide-react";
 import { mergeRepo } from "@shared/readyMerges";
-import type { Thread, ThreadLink } from "@shared/types";
+import type { Thread } from "@shared/types";
 import { CHECKS_LABEL, REVIEW_LABEL } from "@shared/links";
 import { prIdentity } from "@shared/workDecision";
 import { shortRef } from "../linkView";
@@ -37,7 +37,7 @@ export function Ready({ questions = [], reviews, items, stuck, outcomes, threads
   setReading: (id: string | null) => void;
   context: ReportContext;
 }) {
-  // A stack's upper PRs merge into the one below, so only its bottom one can conflict with others.
+  // The background comparison covers PRs targeting the same base, so only stack roots take part.
   const conflictsOf = useConflicts(items.flatMap(i => i.kind === "pr" && !i.basedOn && mergeRepo(i.link) ? [i.link] : []));
   const groups = [...reviews, ...stuck.filter((s): s is ReviewGroup => !("kind" in s))];
   const opened = groups.find(g => g.prs.length > 1 && (g.id === reading || g.prs.some(p => p.id === reading)));
@@ -56,10 +56,9 @@ export function Ready({ questions = [], reviews, items, stuck, outcomes, threads
     ...outcomes.map(outcome => ({ kind: "outcome" as const, id: `outcome:${outcome.id}`, outcome })),
   ];
   const show = (item: ReviewPr | Extract<ReadyItem, { kind: "report" }>, action?: ReactNode, stack: ReviewPr[] = [], stackId: string | null = null) => (
-    <ReadyRow action={action} key={item.id} stack={stack} conflicts={item.kind === "pr" ? conflictsOf(item.link) : []} item={item} project={nameOf(item.thread.projectId)} open={reading === item.id} onToggle={() => setReading(reading !== item.id ? item.id : stackId)} context={context} />
+    <ReadyRow action={action} key={item.id} stack={stack} item={item} project={nameOf(item.thread.projectId)} open={reading === item.id} onToggle={() => setReading(reading !== item.id ? item.id : stackId)} context={context} />
   );
   const prsOf = (entry: Entry) => "kind" in entry ? [] : entry.prs;
-  const conflicted = (prs: readonly ReviewPr[]) => prs.some(p => conflictsOf(p.link).length > 0) && <Problem>Git conflict</Problem>;
   const entry = (group: Entry) => {
     if ("kind" in group) {
       if (group.kind === "report") return show(group);
@@ -70,10 +69,11 @@ export function Ready({ questions = [], reviews, items, stuck, outcomes, threads
     const { prs, id } = group;
     const first = prs[0];
     const viewing = prs.find(p => p.id === reading)?.link.ref;
-    const action = shipAction(prs, questions, context.onOpen, viewing);
+    const conflicts = conflictsOf(first.link).map(l => shortRef(l.ref, context.repoOf(first.thread.projectId)));
+    const action = shipAction(prs, questions, context.onOpen, viewing, conflicts);
     if (prs.length === 1) return show(first, action);
     const issues = prs.filter(p => p.blocker).length;
-    const summary = dotted(issues > 0 && <Problem>{issues} blocked{issues < prs.length && " · Ship waits for all PRs"}</Problem>, conflicted(prs), `${nameOf(first.thread.projectId)} ${prList(prs, context.repoOf)}`, ...stackDetail(prs), prAge(prs));
+    const summary = dotted(issues > 0 && <Problem>{issues} blocked{issues < prs.length && " · Ship waits for all PRs"}</Problem>, `${nameOf(first.thread.projectId)} ${prList(prs, context.repoOf)}`, ...stackDetail(prs), prAge(prs));
     const title = stackTitle(prs.map(p => p.note));
     // Opening anything else closes it, as it does a row.
     const open = reading === id || prs.some(p => p.id === reading);
@@ -92,7 +92,7 @@ export function Ready({ questions = [], reviews, items, stuck, outcomes, threads
     const { listed, rest } = shorten(entries);
     return (
       <Section title={title} count={entries.length}>
-        <Items id={id} listed={listed} rest={rest} open={entries.find(e => prsOf(e).some(p => p.id === reading))?.id ?? reading} summary={conflicted(rest.flatMap(prsOf))}>{entry}</Items>
+        <Items id={id} listed={listed} rest={rest} open={entries.find(e => prsOf(e).some(p => p.id === reading))?.id ?? reading}>{entry}</Items>
       </Section>
     );
   };
@@ -155,8 +155,8 @@ function StuckRow({ item: { thread, failed, prs, notes }, project, open, onToggl
   );
 }
 
-/** `stack` is all of the stack it's listed in, if any. `conflicts` are the ready PRs outside it that it conflicts with. */
-function ReadyRow({ item, stack, conflicts, project, open, onToggle, context, action }: { action?: ReactNode; item: Extract<ReadyItem, { kind: "report" }> | ReviewPr; stack: ReviewPr[]; conflicts: ThreadLink[]; project: string; open: boolean; onToggle: () => void; context: ReportContext }) {
+/** `stack` is all of the stack it's listed in, if any. */
+function ReadyRow({ item, stack, project, open, onToggle, context, action }: { action?: ReactNode; item: Extract<ReadyItem, { kind: "report" }> | ReviewPr; stack: ReviewPr[]; project: string; open: boolean; onToggle: () => void; context: ReportContext }) {
   const { thread } = item;
   if (item.kind === "report") {
     return (
@@ -194,7 +194,6 @@ function ReadyRow({ item, stack, conflicts, project, open, onToggle, context, ac
         </span>
         {after && !item.blocker?.includes(after) && <span className="block text-info">Merge after {after}</span>}
         {item.blocker && <span className="block"><Problem>{item.blocker[0].toUpperCase() + item.blocker.slice(1)}</Problem></span>}
-        {conflicts.length > 0 && <span className="block"><Problem>Git conflict with {conflicts.map(l => shortRef(l.ref, repo)).join(", ")}</Problem></span>}
       </>}
       open={open}
       onToggle={onToggle}

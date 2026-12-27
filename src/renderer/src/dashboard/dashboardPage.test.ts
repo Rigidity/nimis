@@ -479,26 +479,22 @@ it("says what's unusual about a closed stack's checks and reviews", () => {
   expect(drawn).toContain("Stack of 2 web #1, #2 · ready ");
 });
 
-it("names the ready PRs one conflicts with, also on a closed stack", () => {
-  const threads = [readyPr(1, null), readyPr(2, 1), readyPr(3, null)];
-  const [a, , c] = threads.map(t => t.links[0]);
-  state.conflicts = [pairRevision(a, c)];
-  expect(reviewsOpen(threads, null)).toMatch(/>Stack .*text-warning">Git conflict<\/span> · web #1, #2.*Git conflict with #1</s);
-  expect(reviewsOpen(threads, STACK)).toMatch(/Git conflict with #3<.*Git conflict with #1</s);
-  // The stack says so, and which PR in it does.
-  expect(reviewsOpen(threads, STACK).match(/Git conflict/g)).toHaveLength(3);
+it("keeps conflicts between ready PRs off rows, stacks and Show more, but flags base conflicts", () => {
+  const threads = [readyPr(1, null), readyPr(2, 1), ...Array.from({ length: 12 }, (_, i) => readyPr(i + 3, null))];
+  for (const t of threads) t.links[0].pr!.head = "a".repeat(40);
+  const links = threads.map(t => t.links[0]);
+  state.conflicts = [pairRevision(links[0], links[2]), pairRevision(links[12], links[13])];
+  for (const reading of [null, STACK]) {
+    const drawn = reviewsOpen(threads, reading);
+    expect(drawn).toContain("Ship, stack of 2 PRs");
+    expect(drawn).toContain(">Show 3 more<");
+    expect(drawn).not.toMatch(/conflict/i);
+  }
   state.conflicts = [];
-  expect(reviewsOpen(threads, STACK)).not.toContain("Git conflict");
-});
-
-it("says when a pull request that isn't shown yet has a Git conflict", () => {
-  const threads = Array.from({ length: 13 }, (_, i) => readyPr(i + 1, null));
-  expect(reviewsOpen(threads, null)).toMatch(/>Show 3 more</);
-  state.conflicts = [pairRevision(threads[11].links[0], threads[12].links[0])];
-  const drawn = reviewsOpen(threads, null);
-  state.conflicts = [];
-  expect(drawn).toMatch(/>Show 3 more · <span class="text-warning">Git conflict<\/span></);
-  expect(drawn.match(/Git conflict/g)).toHaveLength(1);
+  links[2].pr!.conflicts = true;
+  const blocked = reviewsOpen(threads, null);
+  expect(blocked).toContain("Conflicts with the base branch");
+  expect(blocked).not.toContain("Ship · acme/web#3");
 });
 
 it("shows stuck reviews once per stack with missing predecessors and keeps unrelated PRs separate", () => {
