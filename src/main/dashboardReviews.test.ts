@@ -89,6 +89,11 @@ it("only explains the dashboard with a reply from it", async () => {
   await idle(id);
   api.dashboardReply(id, { target, text: "Ship it" });
   await idle(id);
+  const ship = send.mock.calls[1][0].sent;
+  expect(ship).toContain("Right before each merge, check on GitHub its head, base, checks, approvals, unresolved comments and conflicts");
+  expect(ship).toContain("Verify the live head matches the user-approved, independently reviewed and tested revision");
+  expect(ship).toContain("Require clean independent review and passing configured CI even if marked ready");
+  expect(ship).toContain("verify the changes are identical before reusing review and retest the new head");
   // Another thread's agent can write what looks like one.
   backend.sendMessage(id, said(id).event.text, other);
   expect(send.mock.calls.map(([input]) => input.sent!.includes("on their dashboard"))).toEqual([false, true, false]);
