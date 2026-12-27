@@ -66,8 +66,10 @@ export class DashboardItems {
         // A turn can finish before the first snapshot containing its action arrives.
         const reading = this.ended !== this.request;
         const id = e.type === "thread-updated" ? e.thread.id : e.type === "tasks-changed" ? e.threadId : undefined;
-        const related = e.type === "thread-updated" && active?.some(a =>
-          a.reviews.some(pr => e.thread.links.some(link => prIdentity(link.ref) === pr.ref)));
+        const related = e.type === "thread-updated" && e.thread.links.some(link => {
+          const ref = prIdentity(link.ref);
+          return ref && (this.state.snapshot?.edits?.[ref] || active?.some(a => a.reviews.some(pr => pr.ref === ref)));
+        });
         if (related || e.type === "dashboard-changed" || e.type === "resync" || (e.type === "queue-updated" && (reading || active?.length || this.queued()))
           || (id && active?.some(a => a.threadId === id))) void this.load();
         else if (reading && id) this.changedWhileReading = true;
@@ -91,8 +93,10 @@ export class DashboardItems {
       const snapshot = await this.api().getDashboard();
       // A later read is on its way, and knows more.
       if (id !== this.request) return;
-      const checkNew = this.changedWhileReading && snapshot.actions?.some(a =>
-        !this.state.snapshot?.actions?.some(old => old.threadId === a.threadId));
+      const previous = this.state.snapshot;
+      const checkNew = this.changedWhileReading && (snapshot.actions?.some(a =>
+        !previous?.actions?.some(old => old.threadId === a.threadId))
+        || Object.keys(snapshot.edits ?? {}).some(ref => !previous?.edits?.[ref]));
       this.ended = id;
       if (!this.state.snapshot) this.loaded(snapshot);
       this.set({ snapshot, failed: null, retrying: false });

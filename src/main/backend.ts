@@ -5168,7 +5168,7 @@ export class Backend {
     if (action.ship) {
       const targets = "stack" in target ? target.stack : "ref" in target ? [target] : [];
       if (targets.some(pr => requests.editedShips.has(pr.ref) || requests.edits[pr.ref] !== pr.afterEdit)) {
-        throw new Error("The earlier Ship request was edited. Check the thread before trying again.");
+        throw new Error("The earlier Ship request was edited or removed. Review it again before sending.");
       }
       const current = requests.tracked.find(a => a.ship && a.reviews.some(pr => action.reviews.some(p => p.ref === pr.ref))
         && ["queued", "paused", "sent", "unconfirmed"].includes(a.status));

@@ -713,7 +713,12 @@ describe("dashboard requests on desktop and phone", () => {
     const queue = again.backend.getQueue(id).items;
     expect(queue).toHaveLength(1);
     again.backend.removeQueuedMessage(queue[0].id);
-    expect(again.backend.getDashboard().actions).toEqual([]);
+    const { actions, edits } = again.backend.getDashboard();
+    expect(actions).toEqual([]);
+    expect(() => phone.dashboardReply(id, input)).toThrow(/removed/);
+    expect(again.backend.getQueue(id).items).toEqual([]);
+    const stack = input.target.stack.map(pr => ({ ...pr, afterEdit: edits[pr.ref] }));
+    expect(phone.dashboardReply(id, { ...input, target: { stack } })).toBe("sent");
   });
 
   it("does not mistake a completed turn for a merge or send Ship twice before a fresh mark", async () => {
@@ -767,7 +772,9 @@ describe("dashboard requests on desktop and phone", () => {
     expect(send).toThrow(/edited/);
     expect(store.lastEventSequence(id)).toBe(before);
     await backend.notes.markReady(id, { pr: ref(3), changed: "Updated", tested: "Tests" });
-    expect(send()).toBe("sent");
+    expect(send).toThrow(/edited/);
+    const afterEdit = backend.getDashboard().edits[target.ref];
+    expect(api.dashboardReply(id, { target: { ...target, afterEdit }, text: "Ship it" })).toBe("sent");
   });
 
   it("protects a delivered stack correction from a second preview even after restart", async () => {
@@ -785,6 +792,9 @@ describe("dashboard requests on desktop and phone", () => {
     const before = again.store.lastEventSequence(id);
     expect(send).toThrow(/edited/);
     expect(again.store.lastEventSequence(id)).toBe(before);
+    expect(again.backend.getQueue(id).items).toEqual([]);
+    await again.backend.notes.markReady(id, { pr: bottom.ref, changed: "Updated", tested: "Tests" });
+    expect(send).toThrow(/edited/);
     expect(again.backend.getQueue(id).items).toEqual([]);
     const { edits } = again.backend.getDashboard();
     const stack = input.target.stack.map(pr => ({ ...pr, afterEdit: edits[pr.ref] }));

@@ -41,17 +41,17 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
     if (!thread) continue;
     const queued = store.getQueued(message);
     // Settling hides the thread but preserves its paused queue.
-    if (!queued && thread.settledAt !== null) continue;
+    if (!queued && thread.settledAt !== null && !ship) continue;
     const sent = !queued && store.userEvent(threadId, message);
-    if (!queued && !sent) continue;
+    if (!queued && !sent && !ship) continue;
     // Keep an edit attached to the review until delivered. A delayed second
     // tap must not send Ship after the user replaced it with a correction.
     const edited = request.edited || queued?.origin?.editedAt || (sent && sent.editedAt);
     let status: DashboardAction["status"] | "edited";
     if (queued) status = paused(threadId) ? "paused" : "queued";
+    else if (!sent || thread.settledAt !== null) status = "edited"; // Removed or put away.
     else if (working(threadId, message)) status = "sent";
     else {
-      if (!sent) continue;
       const latest = store.noMessageSince(threadId, sent.seq);
       if (latest && thread.status === "error") status = "failed";
       else if (latest && stopped(threadId)) status = "stopped";
@@ -59,27 +59,33 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
       // A follow-up about a different PR isn't confirmation of this merge.
       else if (ship) status = edited ? "edited" : "unconfirmed";
       else continue;
-      if (reviews.length && status !== "sent") {
-        const open = reviews.filter(pr => links.has(pr.ref));
-        if (!open.length || reviews.some((pr, i) => {
-          const linked = links.get(pr.ref);
-          return linked && (mergeRevision(latestLink(linked)) !== pr.revision || mark(pr) !== marks[i]);
-        })) continue;
+    }
+    if (reviews.length && (status === "failed" || status === "stopped" || status === "unconfirmed")) {
+      if (!reviews.some(pr => links.has(pr.ref)) || reviews.some((pr, i) => {
+        const linked = links.get(pr.ref);
+        return linked && (mergeRevision(latestLink(linked)) !== pr.revision || mark(pr) !== marks[i]);
+      })) {
+        if (!ship || !edited) continue;
+        status = "edited";
       }
     }
-    // A delivered correction retires the row and invalidates any previews
-    // left open on other devices. A new preview sees this message ID. The
-    // revision/mark check above retires it when the review changes.
+    // A correction or withdrawal invalidates open previews on all devices.
+    // Re-marking an unchanged commit cannot make an old preview current.
+    // Keep only the last correction for each still-open revision.
     if (status === "edited") {
+      for (const pr of reviews) {
+        const linked = links.get(pr.ref);
+        if (linked && mergeRevision(latestLink(linked)) === pr.revision) edits[pr.ref] = message;
+      }
       finishedEdits.push(request);
-      for (const pr of reviews) edits[pr.ref] = message;
       continue;
     }
     keep.push(request);
     if (ship && edited) for (const pr of reviews) editedShips.add(pr.ref);
     tracked.push({ threadId, reviews, item, ship: ship && !edited, status });
   }
-  if (saved.length !== keep.length + finishedEdits.length) store.setSetting(KEY, [...finishedEdits, ...keep]);
+  const latestEdits = finishedEdits.filter(r => r.reviews.some(pr => edits[pr.ref] === r.message));
+  if (saved.length !== keep.length + latestEdits.length) store.setSetting(KEY, [...latestEdits, ...keep]);
   return {
     tracked, editedShips, mark, edits,
     actions: tracked.filter(a => {
@@ -90,11 +96,12 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
       // Retrying a failed request supersedes it, even if a later message
       // changes the thread status before the next dashboard read.
       const prior = keep.filter((request, i) => {
+        if (request.ship && !tracked[i].ship) return true; // Keep corrections across follow-ups.
         if (tracked[i].status !== "failed" && tracked[i].status !== "stopped") return true;
         return reviews.length ? !request.reviews.some(p => reviews.some(r => r.ref === p.ref))
           : request.threadId !== threadId || request.item !== item || request.reviews.length > 0;
       });
-      store.setSetting(KEY, [...finishedEdits, ...prior, { threadId, reviews, item, ship, message, marks: reviews.map(mark) }]);
+      store.setSetting(KEY, [...latestEdits, ...prior, { threadId, reviews, item, ship, message, marks: reviews.map(mark) }]);
     },
   };
 }
