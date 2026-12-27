@@ -2,7 +2,7 @@ import { Coffee } from "lucide-react";
 import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { Project, Settings, TaskCounts, Thread } from "@shared/types";
 import { count, isWorking } from "../activity";
-import { type CardItem, isBeingChanged, unfinished } from "../cardAnswer";
+import type { CardItem } from "../cardAnswer";
 import { cardActions, type SavedCards } from "../dashboardItems";
 import { githubState } from "../linkView";
 import { LoadFailure } from "../LoadFailure";
@@ -10,7 +10,7 @@ import { RoleReviewProviders } from "../Templates";
 import { projectLabels } from "../threadTree";
 import { useNow } from "../time";
 import { keptScroll, SCROLLER } from "./keep";
-import { dashboard, type WaitingItem } from "./model";
+import { dashboard, movedAnswer, type WaitingItem } from "./model";
 import { outcomes, suggestions } from "./notes";
 import { isQuestion, notesByPr } from "@shared/dashboard";
 import { Card } from "./parts";
@@ -54,7 +54,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
   const [reading, setReading] = useState<string | null>(null);
   const { cards, snapshot } = saved;
   const local = useSyncExternalStore(subscribe, submissions, submissions);
-  const requests = useMemo(() => [...live?.actions ?? [], ...local], [live, local]);
+  const requests = useMemo(() => [...snapshot?.actions ?? [], ...local], [snapshot, local]);
   const { notes, shared, suggested, questions, itemTitles } = useMemo(() => {
     const items = snapshot?.items ?? [];
     const pending = new Set(requests.map(a => a.item));
@@ -63,14 +63,13 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
     return { questions: items.filter(isQuestion), notes: snapshot && notesByPr(items), shared: outcomes(available), suggested: suggestions(available), itemTitles };
   }, [snapshot, requests]);
   const starting = useStarting(suggested);
-  const answers = useMemo(() => cards ? [...cards.withAgent, ...cards.closed, ...cards.waiting].filter(c =>
-    !isBeingChanged(c) && "answer" in c.state && unfinished(c) &&
-    (c.state.answer.delivery !== "sent" || cards.withAgent.includes(c))) : [], [cards]);
+  const answers = useMemo(() => cards ? [...cards.withAgent, ...cards.closed, ...cards.waiting]
+    .filter(card => movedAnswer(card, threads)) : [], [cards, threads]);
   const model = useMemo(() => {
     const asking = new Set(cards?.waiting.flatMap((c) => (c.state.is === "open" && c.threadId) || []));
     return dashboard({ projects, threads, waiting, tasks, live, asking, notes, reading, actions: requests, answers, itemTitles });
   }, [projects, threads, waiting, tasks, live, cards, notes, reading, requests, answers, itemTitles]);
-  const moved = new Set([...model.progress, ...model.stuck].flatMap(row => "question" in row && row.question ? [row.question.id] : []));
+  const moved = new Set(answers.map(card => card.id));
   const holding = useRef(new Set<string>());
   const asked = useMemo(() => holdingFirst(cards?.waiting ?? [], threads, tasks, holding.current), [cards, threads, tasks]).filter(c => !moved.has(c.id));
   const { nameOf, repoOf } = useMemo(() => {

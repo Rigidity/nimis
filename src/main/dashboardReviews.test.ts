@@ -264,6 +264,7 @@ it("sends the same words again if a stop discarded them unread", async () => {
   expect(count()).toBe(1);
   expect(reply()).toBe("sent");
   expect(count()).toBe(2);
+  expect(backend.getDashboard().actions).toMatchObject([{ status: "sent" }]);
 });
 
 describe("a reply sent again, with a takeback the agent never read", () => {
@@ -696,45 +697,77 @@ describe("dashboard requests on desktop and phone", () => {
     const input = { target: { stack: [bottom, top] }, text: "Ship the stack" };
     backend.sendUserMessage(id, "slow");
     expect(api.dashboardReply(id, input)).toBe("queued");
-    expect(backend.dashboardLive(false).actions).toMatchObject([{ threadId: id, ship: true, status: "queued", reviews: [{ ref: bottom.ref }, { ref: top.ref }] }]);
+    expect(backend.getDashboard().actions).toMatchObject([{ threadId: id, ship: true, status: "queued", reviews: [{ ref: bottom.ref }, { ref: top.ref }] }]);
     backend.pauseForUser(id);
-    expect(backend.dashboardLive(false).actions).toMatchObject([{ status: "paused" }]);
+    expect(backend.getDashboard().actions).toMatchObject([{ status: "paused" }]);
     await backend.interruptThread(id);
     await backend.shutdown();
     const again = await makeBackend(dir, { github });
     const phone = createHandlers(again.backend, {} as never);
-    expect(again.backend.dashboardLive(false).actions).toMatchObject([{ status: "paused" }]);
+    expect(again.backend.getDashboard().actions).toMatchObject([{ status: "paused" }]);
     expect(phone.dashboardReply(id, { ...input, viewing: top.ref })).toBe("paused");
     const queue = again.backend.getQueue(id).items;
     expect(queue).toHaveLength(1);
     again.backend.removeQueuedMessage(queue[0].id);
-    expect(again.backend.dashboardLive(false).actions).toEqual([]);
+    expect(again.backend.getDashboard().actions).toEqual([]);
   });
 
   it("does not mistake a completed turn for a merge or send Ship twice before a fresh mark", async () => {
     const { api, backend, idle, ids: [,, id], targets: [,, target] } = await setup();
     const send = () => api.dashboardReply(id, { target, text: "Ship it" });
     expect(send()).toBe("sent");
-    expect(backend.dashboardLive(false).actions).toMatchObject([{ ship: true, status: "sent" }]);
+    expect(backend.getDashboard().actions).toMatchObject([{ ship: true, status: "sent" }]);
     await idle(id);
-    expect(backend.dashboardLive(false).actions).toMatchObject([{ status: "unconfirmed" }]);
+    expect(backend.getDashboard().actions).toMatchObject([{ status: "unconfirmed" }]);
+    backend.sendUserMessage(id, "What else is in progress?");
+    await idle(id);
     expect(send).toThrow(/Already asked/);
     await backend.notes.markReady(id, { pr: ref(3), changed: "Updated", tested: "Tests" });
-    expect(backend.dashboardLive(false).actions).toEqual([]);
+    expect(backend.getDashboard().actions).toEqual([]);
     expect(send()).toBe("sent");
-    expect(backend.dashboardLive(false).actions).toMatchObject([{ status: "sent" }]);
+    expect(backend.getDashboard().actions).toMatchObject([{ status: "sent" }]);
+  });
+
+  it("keeps a snoozed worker's request out of view but rejects a duplicate on another worker", async () => {
+    const { api, backend, store, links, ids: [,other,id], targets: [,,target] } = await setup();
+    backend.sendUserMessage(id, "slow");
+    expect(api.dashboardReply(id, { target, text: "Ship it" })).toBe("queued");
+    backend.snoozeThread(id, 5);
+    store.saveLink({ ...links[2], id: "copy", threadId: other, dismissed: false });
+    expect(backend.getDashboard().actions).toEqual([]);
+    expect(() => api.dashboardReply(other, { target: { ...target, threadId: other }, text: "Ship it" })).toThrow(/Already asked/);
+    backend.unsnoozeThread(id);
+    expect(backend.getDashboard().actions).toMatchObject([{ threadId: id }]);
+  });
+
+  it("follows a restored message through its new queue ID", async () => {
+    const { api, backend, store, idle, ids: [,,id], targets: [,,target] } = await setup();
+    const send = () => api.dashboardReply(id, { target, text: "Ship it" });
+    expect(send()).toBe("sent");
+    await idle(id);
+    const { event, seq } = store.listEvents(id).findLast(e => e.event.kind === "user")!;
+    if (event.kind !== "user" || !event.uuid) throw Error("Missing message");
+    store.holdInterrupted(id, "Interrupted", [event.uuid], [{ seq, direct: true, report: false, text: event.text }]);
+    backend.pauseForUser(id);
+    expect(backend.getQueue(id).items[0].id).not.toBe(event.uuid);
+    expect(backend.getDashboard().actions).toMatchObject([{ status: "paused" }]);
+    expect(send()).toBe("paused");
+    expect(backend.getQueue(id).items).toHaveLength(1);
+    backend.resumeQueue(id);
+    await idle(id);
+    expect(backend.getDashboard().actions).toMatchObject([{ status: "unconfirmed" }]);
   });
 
   it("reports failed replies and drops them after recovery, without exposing withheld threads", async () => {
     const { api, backend, statusOf, store, idle, ids: [id], targets: [target] } = await setup();
     api.dashboardReply(id, { target, text: "fail" });
     await waitFor(() => statusOf(id) === "error", "failure");
-    expect(backend.dashboardLive(false).actions).toMatchObject([{ status: "failed" }]);
+    expect(backend.getDashboard().actions).toMatchObject([{ status: "failed" }]);
     api.dashboardReply(id, { target, text: "Try again" });
     await idle(id);
-    expect(backend.dashboardLive(false).actions).toEqual([]);
+    expect(backend.getDashboard().actions).toEqual([]);
     api.dashboardReply(id, { target, text: "slow" });
     withhold(store, id);
-    expect(backend.dashboardLive(false).actions).toEqual([]);
+    expect(backend.getDashboard().actions).toEqual([]);
   });
 });

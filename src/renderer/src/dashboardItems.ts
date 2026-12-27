@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExtern
 import { toast } from "sonner";
 import { type DashboardItem, type DashboardResult, type DashboardSnapshot, isQuestion, type QuestionItem } from "@shared/dashboard";
 import { answerTitle, beingChanged, type CardItem, closedUnanswered, dropSent, isBeingChanged, type Started, startedBefore, toCard, type Viewer } from "./cardAnswer";
+import { submissions, reconciled, subscribe as onSubmission } from "./dashboard/submissions";
 import { outcomes, suggestions } from "./dashboard/notes";
 import { drafts, itemDraftKey } from "./drafts";
 import { errorText, showError } from "./errors";
@@ -53,10 +54,19 @@ export class DashboardItems {
   readonly subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     if (!this.stop) {
-      this.stop = this.api().onEvent((e) => {
-        // Whether an answer waits in a queue or for the user to resume it changes with the queue.
-        if (e.type === "dashboard-changed" || e.type === "resync" || (e.type === "queue-updated" && this.queued())) void this.load();
+      const unsubscribe = onSubmission(() => {
+        if (submissions().some(a => a.status !== "sending")) void this.load();
       });
+      const stop = this.api().onEvent((e) => {
+        // Whether an answer waits in a queue or for the user to resume it changes with the queue.
+        const active = this.state.snapshot?.actions;
+        // A turn can finish before the first snapshot containing its action arrives.
+        const reading = this.ended !== this.request;
+        const id = e.type === "thread-updated" ? e.thread.id : e.type === "tasks-changed" ? e.threadId : undefined;
+        if (e.type === "dashboard-changed" || e.type === "resync" || (e.type === "queue-updated" && (reading || active?.length || this.queued()))
+          || (id && (reading || active?.some(a => a.threadId === id)))) void this.load();
+      });
+      this.stop = () => { stop(); unsubscribe(); };
       void this.load();
     }
     return () => {
@@ -69,6 +79,7 @@ export class DashboardItems {
 
   readonly load = async () => {
     const id = ++this.request;
+    const before = submissions();
     try {
       const snapshot = await this.api().getDashboard();
       // A later read is on its way, and knows more.
@@ -76,6 +87,7 @@ export class DashboardItems {
       this.ended = id;
       if (!this.state.snapshot) this.loaded(snapshot);
       this.set({ snapshot, failed: null, retrying: false });
+      reconciled(before);
     } catch (error) {
       if (id !== this.request) return;
       this.ended = id;

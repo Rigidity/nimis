@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { askedIn, cardActions, cardsNeeded, dashboardCards, DashboardItems, dashboardItems, leftInPlace, nothingOpen } from "./dashboardItems";
 import { readCardDraft, saveCardDraft, startedBefore, toCard } from "./cardAnswer";
+import { submit, submissions } from "./dashboard/submissions";
 import { DraftStore, itemDraftKey } from "./drafts";
 
 const errors = vi.hoisted(() => vi.fn());
@@ -34,6 +35,28 @@ function store() {
   return { items, loaded, reads, changed: (type: "dashboard-changed" | "queue-updated" | "resync" = "dashboard-changed") => send!({ type } as BackendEvent), listening: () => !!send };
 }
 const settle = () => new Promise((r) => setTimeout(r));
+
+it("keeps an acknowledged reply over stale reads until a newer snapshot sees it", async () => {
+  const { items, reads, changed } = store();
+  const stop = items.subscribe(() => {});
+  vi.stubGlobal("window", { nimis: { dashboardReply: async () => "queued" } });
+  await submit("t", { target: { version: "v" }, text: "Continue" });
+  expect(reads).toHaveLength(2);
+  const actions = submissions();
+  expect(actions).toMatchObject([{ status: "queued" }]);
+  reads[0].done(snapshot());
+  await settle();
+  expect(submissions()).toBe(actions);
+  changed("queue-updated");
+  reads[1].done(snapshot());
+  await settle();
+  expect(submissions()).toBe(actions);
+  reads[2].done({ ...snapshot(), actions });
+  await settle();
+  expect(submissions()).toEqual([]);
+  expect(items.get().snapshot?.actions).toEqual(actions);
+  stop();
+});
 
 it("reads once for everyone showing it, and again when it changes, ignoring a read that was overtaken", async () => {
   const { items, reads, changed, listening } = store();

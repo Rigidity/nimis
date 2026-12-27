@@ -76,7 +76,7 @@ function ProgressRow({ item, project, tasks, open, onToggle, context }: { item: 
 
 /** What was merged or settled since the user last looked. */
 export function Done({ items, since, nameOf, context }: { items: readonly DoneItem[]; since: number; nameOf: NameOf; context: ReportContext }) {
-  if (!items.length && !starting.length) return null;
+  if (!items.length) return null;
   const merged = items.filter((i) => i.kind === "merged").length;
   const settled = items.length - merged;
   const summary = [merged && `${merged} merged`, settled && `${settled} settled`].filter(Boolean).join(" · ");

@@ -233,6 +233,7 @@ export type QuestionItem = DashboardItem<QuestionBody>;
 export const isQuestion = (item: DashboardItem): item is QuestionItem => item.body.kind === "question";
 
 export interface DashboardSnapshot {
+  actions?: import("./dashboardReview").DashboardAction[];
   /** Everything not closed, oldest first. */
   items: DashboardItem[];
   /** Closed ones, newest first, up to MAX_CLOSED_SHOWN and any older ones whose answer their thread hasn't got. */

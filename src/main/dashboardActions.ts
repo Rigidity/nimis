@@ -6,17 +6,26 @@ import type { Store } from "./db";
 const KEY = "dashboardRequests";
 type Request = Omit<DashboardAction, "status"> & { message: string; marks: (string | null)[] };
 
-/** A queue entry keeps its id all the way into the turn, including across restart.
- * Never dispatch from this index. The queue and session remain the authority. */
-export function dashboardActions(store: Store, paused: (id: string) => boolean, working: (id: string, message: string) => boolean, stopped: (id: string) => boolean) {
+/** Recovery can put an interrupted message back into the queue with a new UUID. */
+export function requeueAction(store: Store, threadId: string, previous: string, message: string) {
+  const saved = store.getValue<Request[]>(KEY);
+  const request = saved?.find(a => a.threadId === threadId && a.message === previous);
+  if (!request) return;
+  request.message = message;
+  store.setSetting(KEY, saved);
+}
+
+/** Never dispatch from this index. The queue and session remain the authority. */
+export function dashboardActions(store: Store, paused: (id: string) => boolean, working: (id: string, message: string) => boolean, background: (id: string) => boolean, stopped: (id: string) => boolean) {
   const saved = store.getValue<Request[]>(KEY) ?? [];
   const keep: Request[] = [];
-  const actions: DashboardAction[] = [];
-  const threads = store.pollThreads();
+  const tracked: DashboardAction[] = [];
+  const threads = saved.length ? store.pollThreads() : [];
   const byId = new Map(threads.map(t => [t.id, t]));
   const links = implementations(threads);
-  const notes = notesByPr(store.dashboard.open());
+  let notes: ReturnType<typeof notesByPr> | undefined;
   const mark = ({ ref }: { ref: string }) => {
+    notes ??= notesByPr(store.dashboard.open());
     const note = notes.get(ref);
     return note ? note.id + ":" + note.revision : null;
   };
@@ -32,26 +41,38 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
     if (queued) status = paused(threadId) ? "paused" : "queued";
     else if (working(threadId, message)) status = "sent";
     else {
-      if (!sent || !store.noMessageSince(threadId, sent.seq)) continue;
-      if (thread.status === "error") status = "failed";
-      else if (stopped(threadId)) status = "stopped";
-      // Successful delivery doesn't establish a merge. Require fresh evidence before
-      // offering Ship again on the same review.
+      if (!sent) continue;
+      const latest = store.noMessageSince(threadId, sent.seq);
+      if (latest && thread.status === "error") status = "failed";
+      else if (latest && stopped(threadId)) status = "stopped";
+      else if (latest && background(threadId)) status = "sent";
+      // A follow-up about a different PR isn't confirmation of this merge.
       else if (ship) status = "unconfirmed";
       else continue;
-      if (reviews.length && !reviews.some((pr, i) => {
-        const linked = links.get(pr.ref);
-        return linked && mergeRevision(latestLink(linked)) === pr.revision && mark(pr) === marks[i];
-      })) continue;
+      if (reviews.length && status !== "sent") {
+        const open = reviews.filter(pr => links.has(pr.ref));
+        if (!open.length || reviews.some((pr, i) => {
+          const linked = links.get(pr.ref);
+          return linked && (mergeRevision(latestLink(linked)) !== pr.revision || mark(pr) !== marks[i]);
+        })) continue;
+      }
     }
     keep.push(request);
-    if (thread.snoozedUntil === null) actions.push({ threadId, reviews, item, ship, status });
+    tracked.push({ threadId, reviews, item, ship, status });
   }
   if (saved.length !== keep.length) store.setSetting(KEY, keep);
   return {
-    actions,
+    tracked,
+    actions: tracked.filter(a => byId.get(a.threadId)?.snoozedUntil === null),
     record({ threadId, reviews, item, ship }: DashboardAction, message: string) {
-      store.setSetting(KEY, [...keep, { threadId, reviews, item, ship, message, marks: reviews.map(mark) }]);
+      // Retrying a failed request supersedes it, even if a later message
+      // changes the thread status before the next dashboard read.
+      const prior = keep.filter((request, i) => {
+        if (tracked[i].status !== "failed" && tracked[i].status !== "stopped") return true;
+        return reviews.length ? !request.reviews.some(p => reviews.some(r => r.ref === p.ref))
+          : request.threadId !== threadId || request.item !== item || request.reviews.length > 0;
+      });
+      store.setSetting(KEY, [...prior, { threadId, reviews, item, ship, message, marks: reviews.map(mark) }]);
     },
   };
 }

@@ -192,7 +192,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     startNewSession: (...args) => backend.startNewSession(...args),
     getAssistantInstructions: id => backend.getAssistantInstructions(id),
     getAssistantTracking: id => backend.getAssistantTracking(id),
-    getDashboard: () => backend.dashboard.snapshot(),
+    getDashboard: () => backend.getDashboard(),
     dashboardDescription: target => backend.reviews.description(target),
     readyConflicts: () => backend.readyMerges.conflicts(backend.listProjects()),
     answerDashboardItem: (input, device) => backend.dashboard.answer(input, device),

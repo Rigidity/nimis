@@ -2,6 +2,7 @@ import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { notesByPr, type DashboardItem } from "@shared/dashboard";
+import type { DashboardAction } from "@shared/dashboardReview";
 import type { Project, Thread } from "@shared/types";
 import { dashboardCards, type SavedCards } from "../dashboardItems";
 import { DashboardPage } from "./DashboardPage";
@@ -37,10 +38,11 @@ const threads = [{ id: "t", title: "Work", projectId: "web", status: "idle", cre
 const item = (body: object, extra: object = {}) => ({ id: "i", state: "open", threadId: "t", threadTitle: "Work", projectName: "web", createdAt: 1, updatedAt: 1, pr: null, body, ...extra }) as unknown as DashboardItem;
 const note = (body: object) => item({ kind: "ready", changed: "Shows tax.", tested: "Unit tests.", lookClosely: "rounding", notReady: null, ...body }, { pr: "acme/web#1" });
 const context: ReportContext = { jiraSite: "", loadRemoteImages: false, repoOf: () => "acme/web", onOpen: vi.fn() };
-const page = (written: DashboardItem[] | null, shown = threads) => {
-  const snapshot = written && { items: written, closed: [] };
+const onOpen = vi.fn();
+const page = (written: DashboardItem[] | null, shown = threads, actions: DashboardAction[] = []) => {
+  const snapshot = written && { items: written, closed: [], actions };
   const saved: SavedCards = { snapshot, failed, retry: retry.saved, cards: snapshot && dashboardCards(snapshot, { client: "me", paired: false }, () => false) };
-  return renderToStaticMarkup(createElement(DashboardPage, { projects, threads: shown, waiting: [], saved, tasks: {}, settings: null, loadRemoteImages: false, loaded: true, linked: null, onOpen: vi.fn() }));
+  return renderToStaticMarkup(createElement(DashboardPage, { projects, threads: shown, waiting: [], saved, tasks: {}, settings: null, loadRemoteImages: false, loaded: true, linked: null, onOpen }));
 };
 
 it("puts notes, results and suggestions on the page", () => {
@@ -149,21 +151,19 @@ it("offers a reply to an idle report listed in In progress", () => {
 });
 
 it("shows one submitted review, its current status and its original thread, including after a failure", () => {
-  const snapshot = Object.assign(live, { actions: [{ threadId: "t", reviews: [{ ref: "acme/web#1", revision: "v" }], ship: true, status: "queued" }] });
-  try {
-    const queued = page([note({})], [{ ...threads[0], status: "running" }]);
-    expect(queued).not.toContain("Ready to look at");
-    expect(queued).toMatch(/In progress.*Tax line.*Queued · Ship request.*#1/s);
-    expect(queued.match(/>Tax line</g)).toHaveLength(1);
-    expect(queued).not.toContain("Ship it");
-    buttons.get("Open thread: Tax line")!();
-    snapshot.actions[0].status = "paused";
-    const paused = page([note({})]);
-    expect(paused).toMatch(/Stuck.*Tax line.*Queue paused.*resume/s);
-    expect(paused).not.toMatch(/Ready to look at|In progress/);
-  } finally {
-    Reflect.deleteProperty(live, "actions");
-  }
+  const actions: DashboardAction[] = [{ threadId: "original", reviews: [{ ref: "acme/web#1", revision: "v" }], ship: true, status: "queued" }];
+  const shown = [...threads, { ...threads[0], links: [], id: "original", status: "running" as const }];
+  const queued = page([note({})], shown, actions);
+  expect(queued).not.toContain("Ready to look at");
+  expect(queued).toMatch(/In progress.*Tax line.*Queued · Ship request.*#1/s);
+  expect(queued.match(/>Tax line</g)).toHaveLength(1);
+  expect(queued).not.toContain("Ship it");
+  buttons.get("Open thread: Tax line")!();
+  expect(onOpen).toHaveBeenLastCalledWith("original");
+  actions[0].status = "paused";
+  const paused = page([note({})], shown, actions);
+  expect(paused).toMatch(/Stuck.*Tax line.*Queue paused.*resume/s);
+  expect(paused).not.toMatch(/Ready to look at|In progress/);
 });
 
 it("keeps queued answers and their controls in progress and offers recovery in Stuck when blocked", () => {

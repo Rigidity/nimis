@@ -48,7 +48,7 @@ function Request({ conflicts, prs, target, viewing, changed }: ShipProps & { cha
     setPreview(null);
     try {
       const result = await submit(threadId, { target, text, ...(viewing && { viewing }) });
-      if (result) toast.success(result === "paused" ? "Ship request queued. Open the thread to resume the queue." : "Ship request sent. See In progress.");
+      if (result) toast.success(result === "paused" ? "Ship request queued. Open the thread to resume the queue." : result === "queued" ? "Ship request queued. See In progress." : "Ship request sent. See In progress.");
     } catch (err) {
       toast.error(`${first.link.ref} · ${replyFailure(err)}`);
     }

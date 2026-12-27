@@ -15,7 +15,7 @@ import { CHECKS_LABEL, REVIEW_LABEL } from "@shared/links";
 import { type ApprovalRequest, isSettingUp, type Project, type TaskCounts, type Thread, type ThreadLink } from "@shared/types";
 import { toolLabel } from "@shared/tools";
 import { prIdentity } from "@shared/workDecision";
-import type { CardItem } from "../cardAnswer";
+import { type CardItem, unfinished } from "../cardAnswer";
 import { count, isWorking } from "../activity";
 import { CONFLICTS_LABEL, githubState, isDone, shortRef, unresolvedLabel } from "../linkView";
 import { STATUS, statusLabel, type TONE } from "../status";
@@ -258,7 +258,17 @@ export function needsYou({ threads, approvals }: { threads: readonly Thread[]; a
 /** Settled and snoozed threads are out of the way, and withheld private ones are never listed. */
 const isListed = (t: Thread) => t.settledAt === null && t.snoozedUntil === null && isOrdinary(t);
 
-export function dashboard({ projects, threads, waiting, tasks, live, asking, notes, reading, actions = live?.actions ?? [], answers = [], itemTitles }: DashboardInput): DashboardModel {
+/** Reuse the same eligibility for the sidebar count and dashboard sections. */
+export function movedAnswer(card: CardItem, threads: readonly Thread[]) {
+  return "answer" in card.state && unfinished(card) && threads.some(t => t.id === card.threadId && isListed(t));
+}
+
+export function remainingWaiting(waiting: readonly WaitingItem[], actions: readonly DashboardAction[]) {
+  return waiting.filter(w => w.kind === "permission" || w.kind === "question" || !actions.some(action =>
+    action.threadId === w.thread.id && (w.kind === "failed" || action.reviews.some(p => p.ref === prIdentity(w.link.ref)))));
+}
+
+export function dashboard({ projects, threads, waiting, tasks, live, asking, notes, reading, actions = [], answers = [], itemTitles }: DashboardInput): DashboardModel {
   const byId = new Map(threads.map((t) => [t.id, t]));
   /** The threads that tell the user what this one found, unless that's no longer so. Two that watch each other report to nobody. */
   const leadsOf = (id: string) => {
@@ -267,9 +277,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
   };
   const repos = new Map(projects.map((p) => [p.id, p.githubRepo ?? null]));
   const open = threads.filter(isListed);
-  const actionThreads = new Set(actions.map(a => a.threadId));
-  // An approval is still a separate decision, even while a request waits behind it.
-  waiting = waiting.filter(w => w.kind === "permission" || w.kind === "question" || !actionThreads.has(w.thread.id));
+  waiting = remainingWaiting(waiting, actions);
   const stopped = new Set(waiting.map((w) => w.thread.id));
 
   const asks = (thread: Thread) => !thread.assistant && !!asking?.has(thread.id);

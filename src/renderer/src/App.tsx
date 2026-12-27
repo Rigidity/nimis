@@ -40,7 +40,7 @@ import { ActivitySummary } from "./ActivitySummary";
 import { afterDeletion, reopened, START } from "./startView";
 import { DashboardButton, DashboardRow } from "./dashboard/DashboardButton";
 import { DashboardPage } from "./dashboard/DashboardPage";
-import { needsYou } from "./dashboard/model";
+import { movedAnswer, needsYou, remainingWaiting } from "./dashboard/model";
 import { cardsNeeded, nothingOpen, useDashboardItems, useSavedFailure } from "./dashboardItems";
 import { useAttentionAlerts, useWindowFocused } from "./alerts";
 import { moveId } from "./reorder";
@@ -301,7 +301,8 @@ export function App() {
   const waiting = useMemo(() => needsYou({ threads, approvals }), [threads, approvals]);
   const saved = useDashboardItems();
   /** The one count of what waits for the user, on the top bar's button and the sidebar's row. */
-  const needs = waiting.length + (saved.cards ? cardsNeeded(saved.cards) : 0);
+  const needs = remainingWaiting(waiting, saved.snapshot?.actions ?? []).length
+    + (saved.cards ? cardsNeeded(saved.cards) - saved.cards.waiting.filter(c => movedAnswer(c, threads)).length : 0);
   // With nothing picked, a window wide enough for both shows the dashboard beside the sidebar.
   const atDashboard = view.kind === "dashboard" || (view.kind === "empty" && !narrow);
   /** Nothing to show there yet: how to start is more use. The dashboard is what says that saved items couldn't load. */

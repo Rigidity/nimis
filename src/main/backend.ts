@@ -792,6 +792,8 @@ const agentsIn = (tasks: ReadonlyMap<string, Task> | null | undefined): boolean 
 type PendingMessage = Pick<Unanswered, "uuid" | "userMessages"> & {
   /** Saved file names since dispatch. A gap (null) makes numbering that source unsafe. */
   images?: { attachment: string[] | null; tool: string[] | null };
+  /** Original message IDs represented by a recovery turn. */
+  recovered?: string[];
   memory?: MemoryReceipt;
   workNotice?: string | null;
   /** The answers that kept a choice the thread made for now, told along with it (see Dashboard.context). Heard once a turn has read it. */
@@ -5164,7 +5166,7 @@ export class Backend {
     const action = dashboardAction(threadId, { target, text });
     const requests = this.dashboardActions();
     if (action.ship) {
-      const current = requests.actions.find(a => a.ship && a.reviews.some(pr => action.reviews.some(p => p.ref === pr.ref))
+      const current = requests.tracked.find(a => a.ship && a.reviews.some(pr => action.reviews.some(p => p.ref === pr.ref))
         && ["queued", "paused", "sent", "unconfirmed"].includes(a.status));
       if (current) {
         if (current.threadId === threadId && current.reviews.length === action.reviews.length &&
@@ -6561,6 +6563,7 @@ export class Backend {
     const command = !!stored?.fromUser && isSlashCommand(text);
     const dashboard = compact || command ? null : this.dashboard.context(threadId, !!stored?.fromUser);
     const pending: PendingMessage = { uuid, userMessages, workNotice, ...(dashboard?.kept.length && { keptChoices: dashboard.kept }), ...(running && { steered: true as const }) };
+    if (recovered?.length) pending.recovered = recovered.map(input => input.uuid);
     const earlier = this.pending.get(threadId) ?? [];
     this.pending.set(threadId, [...earlier, pending]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
@@ -10059,9 +10062,14 @@ export class Backend {
 
   private dashboardActions() {
     return dashboardActions(this.store, id => this.queuePaused.has(id),
-      (id, message) => this.resumes.has(id) || !!this.pending.get(id)?.some(m => m.uuid === message)
-        || (this.autoResumed.has(id) || this.hasActiveTasks(id)) && this.store.userEvent(id, message)?.seq === this.store.lastInputSequence(id),
+      (id, message) => this.resumes.has(id) || !!this.pending.get(id)?.some(m => m.uuid === message || m.recovered?.includes(message)),
+      id => this.hasActiveTasks(id),
       id => this.lastTurnStopped.has(id) || this.store.stoppedSinceMessage(id) || this.store.lastTurnCutOff(id));
+  }
+
+  getDashboard() {
+    const snapshot = this.dashboard.snapshot();
+    return { ...snapshot, actions: this.dashboardActions().actions };
   }
 
   /** See NimisApi.dashboardLive. */
@@ -10078,7 +10086,7 @@ export class Backend {
         heardBy: this.directTurn(id) ? [] : coordinators.filter((watcher) => this.hearsNow(watcher)),
       };
     }
-    return { since, open, actions: this.dashboardActions().actions, merged: this.store.prs.mergedSince(since) };
+    return { since, open, merged: this.store.prs.mergedSince(since) };
   }
 
   /** Whether news reaches a watcher now, rather than waiting for the user to resume its queue. */
