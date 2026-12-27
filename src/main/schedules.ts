@@ -216,7 +216,7 @@ export class Scheduler {
       const managed = d?.owner === owner && !d.edited;
       return {
         id: s.id, projectId, managed, user: !d || !!d.edited, name: s.name, prompt: s.prompt, when: s.when,
-        paused: s.paused, ...(s.queued && { queued: true }), nextRunAt: s.nextRunAt, lastRunAt: s.lastRunAt, failed: s.lastError !== null, lastError: s.lastError,
+        paused: s.paused, ...(s.queuedThreadId && { queued: true }), nextRunAt: s.nextRunAt, lastRunAt: s.lastRunAt, failed: s.lastError !== null, lastError: s.lastError,
         updatedAt: s.updatedAt, threadId: s.threadId, lastThreadId: s.lastThreadId, permissionMode: s.permissionMode,
         // Also how a stored list is recognized as naming a hidden thread's schedule (see DesktopView).
         ...(s.creatorId && s.creatorId !== owner && !s.creatorId.startsWith("paired:") && { creatorId: s.creatorId }),
@@ -259,7 +259,7 @@ export class Scheduler {
   private unique(input: ScheduleInput, except?: string, creator?: string): void {
     if (this.list().some(s => {
       if (s.id === except || s.projectId !== input.projectId || s.threadId !== input.threadId ||
-          s.prompt !== input.prompt || (!s.paused && !s.launching && !s.queued && s.nextRunAt === null)) return false;
+          s.prompt !== input.prompt || (!s.paused && !s.launching && !s.queuedThreadId && s.nextRunAt === null)) return false;
       if (!input.route) return !s.route;
       return s.creatorId === creator && !this.store.scheduleDelegation(s.id)?.edited &&
         s.route?.primaryId === input.route.primaryId && s.route.delivery === input.route.delivery && s.route.roleId === input.route.roleId;
@@ -363,8 +363,8 @@ export class Scheduler {
     for (const item of this.store.queuedSchedules()) {
       const s = byId.get(item.origin!.scheduled!.id);
       if (!s) continue;
-      if (matchesTask(s, item)) s.queued = true;
-      else if (item.origin?.scheduled?.check) s.reviewQueue = item.threadId;
+      if (matchesTask(s, item)) s.queuedThreadId = item.threadId;
+      else s.reviewQueue ??= item.threadId;
     }
     return schedules;
   }
@@ -384,7 +384,7 @@ export class Scheduler {
 
   hasActiveDelegation(threadId: string): boolean {
     return this.list().some(s => s.creatorId && (s.creatorId === threadId || s.threadId === threadId) &&
-      (s.queued || this.running.has(s.id) || (!s.paused && s.nextRunAt !== null)));
+      (s.queuedThreadId || this.running.has(s.id) || (!s.paused && s.nextRunAt !== null)));
   }
 
   /** Keep delegated schedules recoverable even while paused or awaiting retry. */
@@ -393,11 +393,11 @@ export class Scheduler {
   }
 
   private needs(s: Schedule, threadId: string) {
-    if (s.route) return (s.route.primaryId === threadId || s.threadId === threadId || s.creatorId === threadId) && (s.queued || s.paused || s.nextRunAt !== null || !!s.launching);
+    if (s.route) return (s.route.primaryId === threadId || s.threadId === threadId || s.creatorId === threadId) && (!!s.queuedThreadId || s.paused || s.nextRunAt !== null || !!s.launching);
     if (s.when.kind === "idle") return s.threadId === threadId && s.nextRunAt !== null;
     if (!s.creatorId) return s.threadId === threadId && !s.paused;
     return (s.creatorId === threadId || s.threadId === threadId) &&
-      (!!s.queued || s.paused || s.nextRunAt !== null || s.lastError !== null);
+      (!!s.queuedThreadId || s.paused || s.nextRunAt !== null || s.lastError !== null);
   }
 
   pairedOwners(prefix: string) {
@@ -406,7 +406,7 @@ export class Scheduler {
     for (const s of this.list()) {
       if (!s.creatorId?.startsWith(prefix)) continue;
       const id = s.creatorId.slice(prefix.length);
-      if (s.queued || (!s.paused && s.nextRunAt !== null) || this.running.has(s.id)) active.add(id);
+      if (s.queuedThreadId || (!s.paused && s.nextRunAt !== null) || this.running.has(s.id)) active.add(id);
       if (this.needs(s, s.creatorId)) needed.add(id);
     }
     return { active: [...active], needed: [...needed] };
@@ -973,7 +973,8 @@ function scheduledMessage(s: Schedule): ScheduledInput {
 /** A save may narrow the task's permissions. It cannot grant an older message wider access. */
 function matchesTask(s: Schedule, item: StoredQueuedMessage) {
   const submitted = item.origin?.scheduled;
-  if (item.directEdit || submitted?.id !== s.id) return false;
+  const recipient = s.route?.delivery === "assistant" ? s.route.primaryId : s.threadId;
+  if (item.directEdit || item.threadId !== recipient || submitted?.id !== s.id) return false;
   const saved = submitted.check;
   const current = scheduledMessage(s).check;
   if (!saved || !current) return !saved && !current && item.text === s.prompt;

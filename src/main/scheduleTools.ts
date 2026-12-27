@@ -141,7 +141,7 @@ export function scheduleTools(def: typeof define) {
       },
     }),
     delete_schedule: def({
-      description: "Permanently delete the requested managed schedule. Already dispatched work continues.",
+      description: "Permanently delete the requested managed schedule. Started turns continue. Remove outdated prompts from the queue before resuming it.",
       shape: { ...revision, userRequested },
       destructive: true,
       run: ({ backend, self }, args) => {

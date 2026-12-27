@@ -3519,7 +3519,8 @@ export class Store {
       // A later tick can already be waiting when the first session fails.
       // Keep that queued delivery, including its position and current checks.
       const scheduled = m.origin?.scheduled;
-      if (scheduled && !m.directEdit) {
+      // Legacy inputs recorded only the display name and have no identity to match.
+      if (scheduled?.id && !m.directEdit) {
         const waiting = this.pendingSchedule(threadId, scheduled, m.text);
         if (waiting) return [{ ...m, id: waiting.id }];
       }

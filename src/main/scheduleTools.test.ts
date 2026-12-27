@@ -356,7 +356,7 @@ it("keeps a queued one-off's creator active until the user removes it, even acro
   t.backend.pauseForUser(t.primary.id);
   await t.due(s.nextRunAt);
   const [message] = t.store.listQueue(t.primary.id);
-  expect(t.backend.listSchedules()[0]).toMatchObject({ nextRunAt: null, queued: true });
+  expect(t.backend.listSchedules()[0]).toMatchObject({ nextRunAt: null, queuedThreadId: t.primary.id });
   expect(t.backend.scheduleTools.hasActiveDelegation(t.owner)).toBe(true);
   expect(t.backend.scheduleTools.needsThread(t.owner)).toBe(true);
   await expect(t.call("settle_thread", {})).rejects.toThrow(/Pending work/);
@@ -365,7 +365,7 @@ it("keeps a queued one-off's creator active until the user removes it, even acro
   t.backend.removeQueuedMessage(message.id);
   expect(t.backend.scheduleTools.hasActiveDelegation(t.owner)).toBe(false);
   expect(t.backend.scheduleTools.needsThread(t.owner)).toBe(false);
-  expect(t.backend.listSchedules()[0].queued).toBeUndefined();
+  expect(t.backend.listSchedules()[0].queuedThreadId).toBeUndefined();
   t.backend.shutdown();
 });
 

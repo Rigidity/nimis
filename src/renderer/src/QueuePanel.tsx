@@ -267,7 +267,7 @@ export function QueuePanel({ threadId, load: { queue, missing }, codex, busy, wa
                       <X />
                     </QueueIcon>
                   </div>
-                  <SendMenu compact={codex && isCompactCommand(m.text)} codex={codex} busy={busy} disabled={!canSend || queue.paused === SESSION_CHECK_PAUSE || m.editor !== null || anySending} onSend={(how) => run(window.nimis.sendQueuedMessage(m.id, how))} />
+                  <SendMenu compact={codex && isCompactCommand(m.text)} codex={codex} busy={busy} disabled={!!m.staleSchedule || !canSend || queue.paused === SESSION_CHECK_PAUSE || m.editor !== null || anySending} onSend={(how) => run(window.nimis.sendQueuedMessage(m.id, how))} />
                 </div>
               </>
             )}

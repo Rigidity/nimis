@@ -2038,7 +2038,7 @@ Current thread ID, project, status, branch, links, watches and wake settings. Pa
 
 ### delete_schedule
 
-Permanently delete the requested managed schedule. Already dispatched work continues.
+Permanently delete the requested managed schedule. Started turns continue. Remove outdated prompts from the queue before resuming it.
 
 - `device` — Paired desktop name or ID from list_threads. Use the same device for preview, listing and changes. Creation follows the target thread automatically.
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.

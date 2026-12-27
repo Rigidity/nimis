@@ -271,7 +271,7 @@ describe("schedules", () => {
     await t.backend.shutdown();
   });
 
-  it("defers a worker when its owner becomes busy during lookup and rejects an overdue workspace change", async () => {
+  it("defers a worker when its owner is snoozed during lookup and rejects an overdue workspace change", async () => {
     const t = await roleSchedule();
     const s = t.backend.createSchedule(t.task);
     t.advance(MINUTE);
@@ -748,7 +748,7 @@ describe("schedules", () => {
     t.advance(MINUTE);
     await t.backend.runDueSchedules();
     expect(t.store.listQueue(id)).toHaveLength(1);
-    expect(t.backend.listSchedules()[0]).toMatchObject({ queued: true, permissionMode: "plan" });
+    expect(t.backend.listSchedules()[0]).toMatchObject({ queuedThreadId: id, permissionMode: "plan" });
     t.store.updateThread(id, { permissionMode: "auto" });
     t.backend.resumeQueue(id);
     expect(t.backend.getQueue(id).paused).toMatch(/permissions changed/);
@@ -756,6 +756,25 @@ describe("schedules", () => {
     t.backend.resumeQueue(id);
     await waitFor(() => t.results(id).length === 1, "renamed delivery");
     expect(t.store.listQueue(id)).toHaveLength(0);
+    t.backend.shutdown();
+  });
+
+  it("links to an earlier ordinary delivery after changing its recipient or prompt", async () => {
+    const t = await scheduling();
+    const [a, b] = await Promise.all(["a", "b"].map(prompt => t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local" })));
+    await waitFor(() => [a, b].every(th => t.statusOf(th.id) === "idle"), "targets");
+    t.backend.pauseForUser(a.id);
+    const input = t.input({ threadId: a.id });
+    const s = t.backend.createSchedule(input);
+    await t.backend.runScheduleNow(s.id);
+    for (const change of [{ threadId: b.id }, { prompt: "edited" }]) {
+      t.backend.updateSchedule(s.id, { ...input, ...change });
+      const [current] = t.backend.listSchedules();
+      expect(current.queuedThreadId).toBeUndefined();
+      expect(current.reviewQueue).toBe(a.id);
+    }
+    t.backend.updateSchedule(s.id, input);
+    expect(t.backend.listSchedules()[0]).toMatchObject({ queuedThreadId: a.id, lastThreadId: null });
     t.backend.shutdown();
   });
 
@@ -769,7 +788,7 @@ describe("schedules", () => {
     const prompt = "changed";
     t.store.enqueue({ ...old, id: "ordinary", text: old.text.replace(s.prompt, prompt), origin: undefined, fromUser: true });
     t.backend.updateSchedule(s.id, { ...t.task, prompt });
-    expect(t.backend.listSchedules()[0].queued).toBeUndefined();
+    expect(t.backend.listSchedules()[0].queuedThreadId).toBeUndefined();
     expect(t.backend.listSchedules()[0].reviewQueue).toBe(id);
     t.advance(MINUTE);
     await t.backend.runDueSchedules();

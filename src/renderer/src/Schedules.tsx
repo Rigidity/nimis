@@ -229,9 +229,9 @@ function ScheduleCard({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="truncate font-medium">{s.name}</span>
-            {s.queued && <Badge variant="secondary">Queued</Badge>}
+            {s.queuedThreadId && <Badge variant="secondary">Queued</Badge>}
             {s.paused && <Badge variant="secondary">Paused</Badge>}
-            {done && !s.queued && <Badge variant="secondary">{s.launching ? "Starting worker" : checksReadiness && s.lastError ? "Unconfirmed" : s.lastError?.startsWith("Skipped") ? "Skipped" : s.lastError ? "Failed" : "Dispatched"}</Badge>}
+            {done && !s.queuedThreadId && <Badge variant="secondary">{s.launching ? "Starting worker" : checksReadiness && s.lastError ? "Unconfirmed" : s.lastError?.startsWith("Skipped") ? "Skipped" : s.lastError ? "Failed" : "Dispatched"}</Badge>}
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {whenText(s)} · {project?.name ?? "Unknown project"} ·{" "}
@@ -285,13 +285,14 @@ function ScheduleCard({
           </span>
         )}
       </div>
-      {s.queued && s.lastThreadId && <p className="text-xs">
-        <button type="button" className="underline" onClick={() => openThread(s.lastThreadId!)}>View queued prompt</button>
+      {s.queuedThreadId && <p className="text-xs">
+        <button type="button" className="underline" onClick={() => openThread(s.queuedThreadId!)}>View queued prompt</button>
         {s.paused && ". Resuming this schedule only affects future runs."}
         {s.route?.condition === "attention" && s.route.delivery === "thread" && " Opening this thread clears unread attention and may hold the prompt."}
       </p>}
       {s.reviewQueue && <p className="text-xs">
-        An earlier prompt is still queued. <button type="button" className="underline" onClick={() => openThread(s.reviewQueue!)}>Open the conversation</button> to remove it and resume the queue.
+        An earlier prompt is still queued. <button type="button" className="underline" onClick={() => openThread(s.reviewQueue!)}>Open the conversation</button>
+        {s.route || s.creatorId ? " to remove it and resume the queue." : " to remove it. Otherwise it will still run."}
       </p>}
       {creator && creator.settledAt !== null && (!done || s.lastError) && (
         <p className="text-xs">
@@ -310,8 +311,8 @@ function ScheduleCard({
           <AlertDialogHeader>
             <AlertDialogTitle>Delete this schedule?</AlertDialogTitle>
             <AlertDialogDescription>"{s.name}" won't run again. Threads it already started are kept.
-              {(s.reviewQueue || (s.queued && (s.route || s.creatorId))) && " Remove outdated prompts from the queue to let other messages through."}
-              {s.queued && !s.route && !s.creatorId && " The queued prompt will still run unless you remove it from the queue."}
+              {((s.reviewQueue || s.queuedThreadId) && (s.route || s.creatorId)) && " Remove outdated prompts from the queue to let other messages through."}
+              {(s.queuedThreadId || s.reviewQueue) && !s.route && !s.creatorId && " The queued prompt will still run unless you remove it from the queue."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -1310,7 +1310,7 @@ export interface Schedule {
   /** Live view only. A persisted claim without a running launch needs inspection. */
   launching?: true;
   /** Live only, while a dispatched message waits in a thread's queue. */
-  queued?: true;
+  queuedThreadId?: string;
   /** A previous task is still waiting in this thread. */
   reviewQueue?: string;
   /** Pinned at save. Assistant routes never send phone notifications. */
