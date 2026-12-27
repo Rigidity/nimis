@@ -1,7 +1,7 @@
 // The dashboard's backend half (see src/shared/dashboard.ts): what the user does there, and getting
 // their answers to the threads that asked. dashboardAgents.ts has the agents' half.
 
-import { questionSource } from "./linkedQuestions";
+import { LINKED_CLIENT, questionSource } from "./linkedQuestions";
 import { randomUUID } from "node:crypto";
 import {
   DASHBOARD_LIMITS, isQuestion, QUESTION_MODES,
@@ -259,7 +259,8 @@ export class Dashboard {
     const { dashboard } = this.store;
     const item = this.question(answer.itemId);
     const asker = from === item.threadId ? null : this.unreachable(item);
-    const to = asker === null ? item.threadId : item.leadId && this.host.unreachable(item.leadId) === null ? item.leadId : null;
+    const lead = item.leadId && this.canNotify(answer, item.leadId) ? item.leadId : null;
+    const to = asker === null ? item.threadId : lead && this.host.unreachable(lead) === null ? lead : null;
     if (to && to === from) {
       this.takeBack(item.id, answer.id);
       dashboard.assign(item.id, to);
@@ -328,7 +329,17 @@ export class Dashboard {
     return new Set([...sent.map((a) => a.answerId), ...answers.filter((a) => a.delivery === "sent").map((a) => a.id)]);
   }
 
+  // Only the owning computer can address hidden work. Check again when a queued answer arrives.
+  private canNotify(answer: DashboardAnswer, threadId: string): boolean {
+    return answer.client !== LINKED_CLIENT || !this.store.isHiddenFromComputers(threadId);
+  }
+
   private told(item: QuestionItem, answer: DashboardAnswer, passedOn: string | null): Told {
+    const { decided } = item.body;
+    if (decided && answer.client === LINKED_CLIENT) {
+      const reliedOnBy = decided.reliedOnBy.filter(r => !r.threadId || this.canNotify(answer, r.threadId));
+      item = { ...item, body: { ...item.body, decided: { ...decided, reliedOnBy } } };
+    }
     const others = this.store.dashboard.answers(item.id).filter((a) => a.id !== answer.id && a.revision === answer.revision && a.kind !== "ask-back" && !a.takenBack);
     const sent = others.length ? this.toldOf(item.id) : new Set();
     const earlier = others.filter((a) => sent.has(a.id));
@@ -352,7 +363,7 @@ export class Dashboard {
     const answer = this.store.dashboard.getAnswer(answerId);
     const item = answer && this.store.dashboard.get(answer.itemId);
     if (!item || !isQuestion(item)) return;
-    const relied = (item.body.decided?.reliedOnBy ?? []).filter((r) => r.threadId && r.threadId !== item.threadId);
+    const relied = (item.body.decided?.reliedOnBy ?? []).filter((r) => r.threadId && r.threadId !== item.threadId && this.canNotify(answer, r.threadId));
     for (const { threadId, label } of relied.slice(0, MAX_RELIED_TOLD)) this.host.note(threadId!, reliedOnNote({ item, answer }, label));
   }
 

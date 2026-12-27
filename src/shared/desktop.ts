@@ -220,7 +220,11 @@ export const heldDirectories = (state: DesktopState | undefined) =>
 export function withDirectories(had: DesktopState | undefined, next: DesktopState | undefined): DesktopState | undefined {
   if (!next?.peers?.length) return next;
   const held = new Map(had?.peers?.map((p) => [p.directoryKey, p.directory]));
-  const peers = next.peers.map((p) => (p.directoryKey && !p.directory ? { ...p, directory: held.get(p.directoryKey) } : p));
+  const peers = next.peers.map((p) => {
+    if (!p.directoryKey || p.directory) return p;
+    const directory = held.get(p.directoryKey);
+    return { ...p, directory, questions: directory?.questions };
+  });
   // The top level repeats the first Mac's fields.
-  return { ...next, peers, directory: peers[0].directory };
+  return { ...next, peers, directory: peers[0].directory, questions: peers[0].questions };
 }

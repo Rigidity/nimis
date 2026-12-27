@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, onTestFinished, vi } from "vitest";
-import type { DesktopAction, DesktopResponse } from "@shared/desktop";
+import { heldDirectories, withDirectories, type DesktopAction, type DesktopResponse } from "@shared/desktop";
 import { FakeSpeech } from "../sandbox/fakeSpeech";
 import { waitFor } from "../test/helpers";
 import { call, freePort, pair } from "../test/pairedClient";
@@ -188,15 +188,21 @@ it("keeps a visible question actionable through hiding, deletion and reconnect",
     kind: "create", operation: randomUUID(), id: b.project.id, text: "Private booking askuser", workspace: "local", revision: directory!.defaults.revision,
   } });
   await waitFor(() => b.statusOf(created!) === "idle", "second question");
-  const [privateItem] = b.store.dashboard.open(created!);
+  const [privateItem] = b.store.dashboard.open({ threadId: created! });
+  expect(privateItem.threadId).toBe(created);
   await x.poll();
   expect(questions()).toHaveLength(2);
+  const before = x.state();
+  const cached = x.state(undefined, heldDirectories(before));
+  expect(cached.questions).toBeUndefined();
+  expect(withDirectories(before, cached)?.peers?.[0].questions).toEqual(questions());
   const hidden = questions()!.find(q => q.id !== row.id)!;
   const stale = { ...answer, answer: { ...answer.answer, receipt: hidden.receipt } };
   b.backend.setHideFromComputers(created!, true);
   // Send the old receipt before the initiating computer has seen the hide.
   await expect(x.ui(stale)).rejects.toThrow(/changed/);
   expect(questions()).toEqual([row]);
+  expect(withDirectories(before, x.state(undefined, heldDirectories(before)))?.peers?.[0].questions).toEqual([row]);
   expect(x.state().directory?.questions).toEqual([row]);
   expect(b.backend.questionStep(thread)).toBe("decide");
 
@@ -283,17 +289,49 @@ it("routes Codex and ordinary ask_user calls only after a compatible hello", asy
   await x.poll();
   expect(b.backend.dashboard.snapshot().items).toHaveLength(1);
   expect(x.state().questions).toHaveLength(1);
+});
 
-  // Visible question text can mention private work. Its structured references stay on the owner.
-  const decision = await hooks.nimis.call("ask_user", {
-    question: "Keep private bookings blue?", context: "The booking page needs a color.", recommended: "Blue", why: "It matches.",
-    options: [{ label: "Blue", consequence: "Matches." }, { label: "Red", consequence: "Stands out." }],
-    userRequested: true, decidedForNow: { costNow: "One edit", until: "never", reliedOnBy: [{ label: "Private bookings", threadId: hidden.id }] },
-  });
-  expect(decision.isError, decision.content[0].text).toBeFalsy();
+it("keeps a hidden worker’s question local after transfer to its visible lead and Undo", async () => {
+  const { b, x, thread, row, questions } = await work();
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "Private", hideFromComputers: true });
+  await waitFor(() => b.statusOf(worker.id) === "idle", "worker");
+  const { id } = b.store.dashboard.add({ ...b.backend.dashboard.about(worker), leadId: thread.id,
+    body: { ...row.body, question: "Keep private bookings?" } }, Date.now());
+  await b.backend.deleteThread(worker.id, false);
+  const closed = b.store.dashboard.answer(id, 1, { kind: "chat", choice: null, note: "Yes.", device: null, client: null }, Date.now());
+  b.backend.dashboard.deliver(closed.item.answer!, thread.id);
+  expect(b.backend.dashboard.reopen(id)).toMatchObject({ threadId: thread.id, state: "open" });
   await x.poll();
-  expect(x.state().questions?.find(q => q.body.decided)?.body.decided?.reliedOnBy).toEqual([{ label: "Private bookings" }]);
-  expect(JSON.stringify(x.state().questions)).not.toContain(hidden.id);
+  expect(questions()).toEqual([row]);
+});
+
+it("discards a directory reply delayed across disconnect and reconnect", async () => {
+  const { b, x, thread, questions, answer } = await work();
+  const peer = x["peers"].get(answer.device)!;
+  const wire = x.transport;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let held = false;
+  x.transport = async (...args) => {
+    const response = await wire(...args);
+    held = true;
+    await gate;
+    return response;
+  };
+  // An answer or a new linked worker can trigger a read independently of polling.
+  const delayed = x["refreshDirectory"](peer);
+  await waitFor(() => held, "directory reply");
+  x.transport = async () => { throw new Error("offline"); };
+  await x.poll();
+  expect(questions()).toBeUndefined();
+  b.backend.setHideFromComputers(thread.id, true);
+  x.transport = wire;
+  const reconnect = x.ui({ op: "reconnect", trustId: answer.trustId });
+  await waitFor(() => x.state().online, "reconnected");
+  release();
+  await Promise.all([delayed, reconnect]);
+  expect(questions()).toEqual([]);
+  expect(x.state().directory?.threads).toEqual([]);
 });
 
 it("shares a new scheduled thread with the computer that scheduled it", async () => {
@@ -316,18 +354,34 @@ it("shares a new scheduled thread with the computer that scheduled it", async ()
   expect(x.state().questions).toHaveLength(1);
 });
 
-it("reports a paused answer and sends it once after the owner resumes", async () => {
-  const { b, x, thread, answer, answers, delivered } = await work();
-  const stop = vi.spyOn(b.backend as unknown as { stopped: () => unknown }, "stopped").mockReturnValue({
-    provider: "claude", percent: 90, window: { id: "seven_day", utilization: 0.95, resetsAt: null, status: "allowed" }, liftsAt: null,
-  });
-  expect(await x.ui(answer)).toEqual({ answerDelivery: "saved" });
-  expect(b.backend.getQueue(thread.id).paused).toMatch(/weekly usage limit/);
-  expect(delivered()).toEqual([]);
-  stop.mockRestore();
-  b.backend.resumeQueue(thread.id);
-  await waitFor(() => delivered().length === 1, "resumed answer");
-  expect(answers()).toHaveLength(1);
+it.each([false, true])("changes a visible decision without starting hidden dependencies (paused: %s)", async paused => {
+  const { b, x, thread, item, row, answer, answers, delivered, questions } = await work(false, "decidefornow");
+  const other = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "Private", hideFromComputers: !paused });
+  await waitFor(() => b.statusOf(other.id) === "idle", "other thread");
+  const reliedOnBy = [{ label: "Private bookings", threadId: other.id, pr: "acme/private#2" }];
+  b.store.dashboard.reword(item.id, { ...row.body, decided: { ...row.body.decided!, reliedOnBy } }, Date.now(), null);
+  await x.poll();
+  const [decision] = questions()!;
+  expect(decision.body.decided?.reliedOnBy).toEqual([{ label: "Private bookings" }]);
+  const change = { ...answer, answer: { receipt: decision.receipt, response: { choice: decision.body.options[1].label, note: "Change it" } } };
+  if (paused) {
+    const stop = vi.spyOn(b.backend as unknown as { stopped: () => unknown }, "stopped").mockReturnValue({
+      provider: "claude", percent: 90, window: { id: "seven_day", utilization: 0.95, resetsAt: null, status: "allowed" }, liftsAt: null,
+    });
+    expect(await x.ui(change)).toEqual({ answerDelivery: "saved" });
+    expect(b.backend.getQueue(thread.id).paused).toMatch(/weekly usage limit/);
+    expect(delivered()).toEqual([]);
+    stop.mockRestore();
+    b.backend.setHideFromComputers(other.id, true);
+    b.backend.resumeQueue(thread.id);
+  } else {
+    await x.ui(change);
+  }
+  await waitFor(() => delivered().length === 1, "visible delivery");
+  expect(answers()).toMatchObject([{ kind: "change" }]);
+  if (!paused) expect(JSON.stringify(delivered())).not.toContain(other.id);
+  expect(b.backend.getEvents(other.id).filter(r => r.event.kind === "user")).toHaveLength(1);
+  expect(b.backend.getQueue(other.id).items).toHaveLength(0);
 });
 
 it("keeps unrelated directory state when only the refresh after an answer fails", async () => {

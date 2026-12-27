@@ -7,15 +7,19 @@ import type { Thread } from "@shared/types";
 import type { Store } from "./db";
 import { digest } from "./deviceGroup";
 
+// A linked answer keeps its source through queue pauses and restarts. Pages use random client IDs.
+export const LINKED_CLIENT = "linked-desktop";
 export const questionSource = (id: string) => "questionSource:" + id;
 
 export function linkedQuestions(store: Store, threads: Thread[], trust: string, grant: string) {
   // Both directory reads and incoming answers use the owner's current DesktopView.
-  // Visible questions can mention private work in prose, but never include linked thread IDs.
+  // Prose can mention private work. Structured references stay on the owner.
   const visible = new Set(threads.map(t => t.id));
   const rows: { id: string; row: LinkedQuestion }[] = [];
   for (const item of store.dashboard.open()) {
-    if (!isQuestion(item) || item.state !== "open" || !item.threadId || !visible.has(item.threadId)
+    // A lead can take over a deleted worker's question. Its original author is no longer known.
+    if (!isQuestion(item) || item.state !== "open" || !item.threadId || item.threadId === item.leadId
+      || !visible.has(item.threadId)
       || store.getValue(questionSource(item.threadId)) !== trust) continue;
     const { body, threadTitle, projectName, createdAt, revision, stage, outdated, pr } = item;
     // Keep references to other threads and the history of earlier answers on the owner.

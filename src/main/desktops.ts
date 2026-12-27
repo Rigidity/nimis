@@ -3,7 +3,7 @@ import { isOrdinary } from "@shared/privacy";
 import { STALE_DECISION } from "@shared/workDecision";
 import { createHash, randomBytes, randomUUID, createHmac, timingSafeEqual } from "node:crypto";
 import { desktopName, PAIRED_TEXT_MAX, PAIRED_TURN_NEWS, type DesktopDirectory, type ThreadAccess } from "@shared/desktop";
-import { changedQuestion, linkedAnswer, linkedQuestions } from "./linkedQuestions";
+import { changedQuestion, linkedAnswer, linkedQuestions, LINKED_CLIENT } from "./linkedQuestions";
 import { PairedThreads } from "./pairedThreads";
 import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection";
 import { wakeTimes } from "./agentTime";
@@ -572,6 +572,13 @@ export class Desktops {
 
   // A reconnect marks the peer online before sync and the first fresh directory.
   // Keep known thread titles, but never revive stale questions during that gap.
+  private disconnect(p: Peer) {
+    p.online = false;
+    // A post-answer read may still be in flight when the regular poll fails.
+    delete p.refreshing;
+    this.forgetQuestions(p);
+  }
+
   private forgetQuestions(p: Peer) {
     if (!p.directory?.questions) return;
     p.directory = { ...p.directory, questions: undefined };
@@ -582,10 +589,13 @@ export class Desktops {
   // Starting a thread there and the ordinary pairing poll can overlap. Share their
   // directory request so an older response cannot overwrite a newer one.
   private refreshDirectory(p: Peer): Promise<void> {
+    if (!p.online) return Promise.resolve();
+    if (p.refreshing) return p.refreshing;
     const requested = ++this.ticks;
     const current = p.directory;
     const have = current && p.directoryStamp;
-    return p.refreshing ??= this.send(p, "human", { op: "directory", device: p.device, have }).then(({ directory, unchanged, stamp, inputs, schedules }) => {
+    const refresh: Promise<void> = this.send(p, "human", { op: "directory", device: p.device, have }).then(({ directory, unchanged, stamp, inputs, schedules }) => {
+      if (p.refreshing !== refresh) return;
       this.check(p);
       this.rememberSchedules(p, schedules);
       p.inputs = inputs;
@@ -597,7 +607,13 @@ export class Desktops {
         this.setDirectory(p, unchanged ? current : directory);
         p.directoryStamp = stamp;
       }
-    }).finally(() => { delete p.refreshing; });
+    }).catch(error => {
+      if (p.refreshing === refresh) throw error;
+    }).finally(() => {
+      if (p.refreshing === refresh) delete p.refreshing;
+    });
+    p.refreshing = refresh;
+    return refresh;
   }
 
   /**
@@ -622,6 +638,7 @@ export class Desktops {
       }
       upgradeRemoteView(next);
     }
+    if (!next) delete p.refreshing;
     const hide = next?.hidePreviews && !p.directory?.hidePreviews;
     if (next !== p.directory) p.directoryKey = next && randomUUID();
     p.directory = next;
@@ -711,11 +728,13 @@ export class Desktops {
         device, title, closed, id, owner, project, reason, status, thread, result, error, pending: queue[0]?.action, activity,
       }));
     const peers = [...this.peers.values()].map((p): DesktopState => {
-      const online = !!this.enabled() && p.online;
+      if (!this.enabled() && p.online) this.disconnect(p);
+      const online = p.online;
+      const directory = online && !have?.includes(p.directoryKey!) ? p.directory : undefined;
       return {
-        ...(!owner && online && p.directory?.control && { questions: p.directory.questions }),
+        ...(!owner && directory?.control && { questions: directory.questions }),
         ...(!owner && { sharing: p.sharing ?? "legacy", peerSharing: p.peerSharing,
-          directory: online && !have?.includes(p.directoryKey!) ? p.directory : undefined, directoryKey: online ? p.directoryKey : undefined, path: p.path, trustId: this.trustId(p),
+          directory, directoryKey: online ? p.directoryKey : undefined, path: p.path, trustId: this.trustId(p),
           ...(!online && this.data.knownThreads?.[p.device] && { known: this.data.knownThreads[p.device] }) }),
         id: this.data.id, device: p.device, name: p.name, url: p.url || p.device, online, features: p.features,
         projects: p.projects, error: p.error, jobs: jobs.filter(j => j.device === p.device),
@@ -1276,7 +1295,7 @@ export class Desktops {
             .find(({ row }) => row.receipt === receipt);
           requireThat(match, changedQuestion);
           const target = { id: match.id, revision: match.row.revision };
-          const result = this.backend.dashboard.answer({ ...target, ...response }, desktopName(p));
+          const result = this.backend.dashboard.answer({ ...target, ...response, client: LINKED_CLIENT }, desktopName(p));
           requireThat(result.status === "done", changedQuestion);
           return { answerDelivery: result.item.answer?.delivery };
         }
@@ -2949,8 +2968,7 @@ export class Desktops {
         await this.restatePr(p).catch(() => {});
       }
     } catch (e) {
-      p.online = false;
-      this.forgetQuestions(p);
+      this.disconnect(p);
       if (this.data.discovery) this.refreshBrowse();
       p.error = message(e);
     } finally {
