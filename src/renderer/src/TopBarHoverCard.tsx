@@ -22,7 +22,7 @@ export function TopBarHoverCard(props: {
   const button = (
     <button
       ref={trigger}
-      className={cn("no-drag flex h-6 items-center gap-2 rounded-md px-2 text-xs text-muted-foreground tabular-nums hover:bg-accent hover:text-foreground", props.triggerClassName)}
+      className={cn("no-drag flex h-6 items-center gap-1 rounded-md px-1 text-xs text-muted-foreground tabular-nums max-[390px]:text-[11px] hover:bg-accent hover:text-foreground md:gap-2 md:px-2", props.triggerClassName)}
       aria-label={props.label}
       onClick={touch ? undefined : () => props.onOpenChange(true)}
     >

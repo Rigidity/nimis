@@ -73,7 +73,7 @@ export function ActivitySummary(props: {
         trigger={
           <>
             <span className={cn("size-1.75 shrink-0 rounded-full", busy ? "animate-pulse bg-info ring-3 ring-info/20" : "bg-muted-foreground/40")} />
-            {busy && <span className="md:hidden">{a.running.length} running</span>}
+            {busy && <span className="md:hidden">{a.running.length}<span className="max-[375px]:hidden"> running</span></span>}
             {busy ? (
               <span className="flex items-center gap-1.5 max-md:hidden">
                 <Stat n={a.running.length} noun="thread" />

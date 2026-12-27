@@ -423,9 +423,9 @@ export function App() {
           to a second line and still scroll sideways on the smallest phones.
         */}
         {narrow && (
-          <div className="sticky top-0 z-10 flex min-h-8 shrink-0 flex-wrap items-center gap-x-2 bg-sidebar px-3 py-1 whitespace-nowrap">
+          <div className="sticky top-0 z-10 flex min-h-8 shrink-0 flex-wrap items-center gap-x-1 bg-sidebar px-1.5 py-1 whitespace-nowrap">
             {!showMain && <ComputerStats />}
-            <div className="ml-auto flex max-w-full items-center gap-2 overflow-x-auto [scrollbar-width:none] *:shrink-0">
+            <div className="ml-auto flex max-w-full items-center overflow-x-auto [scrollbar-width:none] *:shrink-0">
               {topStrip}
             </div>
           </div>
@@ -563,10 +563,12 @@ export function App() {
             <Button variant="ghost" size="sm" onClick={goBack}>
               <ChevronLeft /> {back.label}
             </Button>
-            <span className="flex-1" />
-            {view.kind === "dashboard" ? activitySummary
-              : back.to !== "dashboard" && <DashboardButton needs={needs} current={false} onOpen={openDashboard} className="mr-1 h-8" />}
-            {view.kind === "dashboard" && <div className="w-full px-1.5"><ComputerStats /></div>}
+            {view.kind === "dashboard" ? (
+              <div className="ml-auto flex flex-wrap items-center justify-end gap-x-2">
+                <ComputerStats />
+                {activitySummary}
+              </div>
+            ) : back.to !== "dashboard" && <DashboardButton needs={needs} current={false} onOpen={openDashboard} className="mr-1 ml-auto h-8" />}
           </div>
         )}
         {onDashboard && (
