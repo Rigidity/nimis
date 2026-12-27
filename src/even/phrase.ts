@@ -29,16 +29,22 @@ function spectrum(frame: Float32Array): Float32Array {
   return bands.map(x => x / norm);
 }
 
-export function phrase(pcm: Float32Array, teaching = false): Phrase | null {
+export function phrase(pcm: Float32Array, teaching = false): Phrase | string {
   const levels = Array.from({ length: Math.floor(pcm.length / 320) }, (_, i) => rms(pcm.subarray(i * 320, i * 320 + 320)));
-  const peak = Math.max(...levels);
-  // A clean gap at the end and enough contrast against background audio
-  // matter more at enrollment, since this sample controls future uploads.
-  if (teaching && (peak < 0.025 || peak > 0.95 || rms(pcm.subarray(-4800)) > Math.min(0.005, peak / 20))) return null;
-  const threshold = Math.max(0.004, peak * 0.04);
+  const peak = Math.max(0, ...levels);
+  // Speech detection leaves a half-second pause. Estimate the room level from
+  // its last 300 ms so a low-gain mic or steady fan doesn't set the boundaries.
+  const floor = rms(pcm.subarray(-4800));
+  if (teaching) {
+    if (peak < 0.008) return "Too quiet. Speak a little louder.";
+    if (peak > 0.95) return "Too loud. Speak more softly.";
+    if (floor > 0.015 || peak < floor * 6) return "Background too loud. Pause music and retry.";
+  }
+  const threshold = Math.max(0.0025, peak * 0.04, floor * 2.5);
   const first = levels.findIndex(v => v >= threshold);
   const end = levels.findLastIndex(v => v >= threshold) + 1;
-  if (first < 0 || end - first < 17 || end - first > 95) return null;
+  if (first < 0 || end - first < 17) return "Too short. Say the full phrase slowly.";
+  if (end - first > 95) return "Too long. Say only the phrase and pause.";
   const result = [];
   for (let i = first; i < end; i++) result.push(spectrum(pcm.subarray(i * 320, i * 320 + 320)));
   return result;

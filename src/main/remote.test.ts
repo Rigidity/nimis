@@ -17,7 +17,7 @@ afterEach(async () => {
   await Promise.all(running.splice(0).map((r) => r.stop()));
 });
 
-async function setup(options: { approvalThread?: (id: string) => string | undefined; tailnetAddresses?: () => string[]; tailnetRetryMs?: number; voice?: (text: string, signal: AbortSignal, from?: "glasses") => Promise<string>;
+async function setup(options: { serveHub?: ReturnType<typeof serveStatic>; approvalThread?: (id: string) => string | undefined; tailnetAddresses?: () => string[]; tailnetRetryMs?: number; voice?: (text: string, signal: AbortSignal, from?: "glasses") => Promise<string>;
   proposal?: (id: string) => { threadId: string; browserProfile: boolean } | undefined } = {}) {
   const store = new Store(join(tempDir(), "nimis.db"));
   let now = 1_000_000;
@@ -978,6 +978,35 @@ describe("RemoteAccess", () => {
         fetch(env.base + "/even/audio" + suffix, { method: "POST", headers: { ...headers, ...extra }, body });
       return { ...env, post, headers, token, transcribe, voice };
     }
+
+    it("serves only the exact, self-contained QR page without a pairing cookie", async () => {
+      const dir = tempDir();
+      writeFileSync(join(dir, "even-hub.html"), "QR client");
+      writeFileSync(join(dir, "index.html"), "private");
+      const env = await setup({ serveHub: serveStatic(dir) });
+      await env.enable();
+      const page = await fetch(env.base + "/even-hub.html");
+      expect(await page.text()).toBe("QR client");
+      expect(page.headers.get("content-security-policy")).toContain("connect-src 'self'");
+      expect(page.headers.has("set-cookie")).toBe(false);
+      for (const path of ["/index.html", "/even-hub.html?x=1", "/even-hub.html/", "/even-hub%2ehtml"]) {
+        expect((await fetch(env.base + path, { redirect: "manual" })).status).toBe(303);
+      }
+      expect((await fetch(env.base + "/even-hub.html", { method: "POST" })).status).toBe(401);
+      expect(env.serveApp).not.toHaveBeenCalled();
+    });
+
+    it("allows same-host HTTPS QR audio only with its own bearer and no CORS grant", async () => {
+      const env = await hub();
+      const origin = env.base.replace("http:", "https:");
+      const response = await env.post(undefined, "", { origin });
+      expect(await response.json()).toEqual({ reply: "Short reply" });
+      expect(response.headers.has("access-control-allow-origin")).toBe(false);
+      expect((await env.post(undefined, "", { origin: env.base })).status).toBe(403);
+      expect((await env.post(undefined, "", { origin: origin + "0" })).status).toBe(403);
+      expect((await env.post(undefined, "", { origin, authorization: "", cookie: await paired(env) })).status).toBe(401);
+      expect(env.voice).toHaveBeenCalledTimes(1);
+    });
 
     it("scopes CORS, token and destination to installed audio requests independently of the Custom agent and pairing", async () => {
       const env = await hub();

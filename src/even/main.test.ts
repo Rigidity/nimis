@@ -16,6 +16,7 @@ it("lets the wearer retry Teach again without clearing the token if storage fail
   vi.stubGlobal("document", { querySelector: control });
   vi.stubGlobal("window", {});
   vi.stubGlobal("HUB_ORIGIN", origin);
+  vi.stubGlobal("HUB_WEB", false);
   vi.stubGlobal("fetch", async () => Response.json({ ready: true }));
   const reload = vi.fn();
   vi.stubGlobal("location", { reload });

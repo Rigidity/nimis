@@ -47,7 +47,7 @@ export class Conversation {
 
   feed(pcm: Float32Array, display: "local" | "pending" | "ready") {
     if (this.quietNeeded > 0) {
-      this.quietNeeded = rms(pcm) < 0.005 ? this.quietNeeded - pcm.length : 8000;
+      this.quietNeeded = rms(pcm) < 0.015 ? this.quietNeeded - pcm.length : 8000;
       if (this.quietNeeded <= 0) this.wait("Ready. Say the phrase now.");
       return;
     }
@@ -63,17 +63,18 @@ export class Conversation {
       if (event.type === "start") this.duringAnswer = !!this.protection || this.busy;
       if (event.type === "discard" && !this.stop) return this.wait("Too short. Repeat in quiet.");
       if (event.type !== "end") continue;
-      const sample = phrase(event.pcm, !this.stop);
+      const detected = phrase(event.pcm, !this.stop);
       if (!this.wake || !this.stop) {
-        if (!sample) return this.wait("Poor sample. Pause music and repeat.");
-        if (!this.wake) this.wake = sample;
-        else if (distance(this.wake, sample) < STOP_DISTANCE) return this.wait("Too similar. Repeat stop.");
+        if (typeof detected === "string") return this.wait(detected);
+        if (!this.wake) this.wake = detected;
+        else if (distance(this.wake, detected) < STOP_DISTANCE) return this.wait("Too similar. Repeat stop.");
         else {
-          this.stop = sample;
+          this.stop = detected;
           this.learned?.({ wake: this.wake, stop: this.stop });
         }
         return this.wait();
       }
+      const sample = typeof detected === "string" ? null : detected;
       if (!this.listening) {
         if (sample && distance(this.wake, sample) < WAKE_DISTANCE) {
           // The detector dropped the wake on end, but may already have the
@@ -94,7 +95,7 @@ export class Conversation {
     // The adaptive speech threshold can rise above the wearer's voice
     // in sustained background noise, without ever detecting speech.
     if (this.stop) return;
-    this.teachingSamples = this.activity.speaking || rms(pcm) >= 0.005 ? this.teachingSamples + pcm.length : 0;
+    this.teachingSamples = this.activity.speaking || rms(pcm) >= 0.015 ? this.teachingSamples + pcm.length : 0;
     if (this.teachingSamples > 48_000) {
       this.reset();
       this.quietNeeded = 8000;

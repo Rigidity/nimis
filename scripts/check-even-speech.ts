@@ -18,7 +18,8 @@ function synth(voice: string, text: string, speed = 170, teaching = false) {
   for (let i = 0; i < samples.length - 16000; i++) samples[i] = wav.readInt16LE(start + 2 * i) / 32768;
   const events = new VoiceActivity({endSilenceMs:500, minLevel:0.006}).push(samples);
   const end = events.filter(e => e.type === "end");
-  return end.length === 1 ? phrase(end[0].pcm, teaching) : null;
+  const sample = end.length === 1 ? phrase(end[0].pcm, teaching) : null;
+  return typeof sample === "string" ? null : sample;
 }
 
 try {

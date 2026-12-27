@@ -1,15 +1,27 @@
 import {
   AudioInputSource, CreateStartUpPageContainer, DeviceConnectType, type EvenAppBridge,
-  OsEventTypeList as E, TextContainerProperty, TextContainerUpgrade,
+  OsEventTypeList as E, RebuildPageContainer, StartUpPageCreateResult, TextContainerProperty, TextContainerUpgrade,
 } from "@evenrealities/even_hub_sdk";
+import { rms } from "../shared/voiceActivity";
 import type { Templates } from "./storage";
 import { Conversation, LISTENING, type Ask } from "./conversation";
 
 type Bridge = Pick<EvenAppBridge, "createStartUpPageContainer" | "audioControl" | "textContainerUpgrade" |
-  "onDeviceStatusChanged" | "onEvenHubEvent" | "shutDownPageContainer">;
+  "getDeviceInfo" | "rebuildPageContainer" | "onDeviceStatusChanged" | "onEvenHubEvent" | "shutDownPageContainer">;
 
-export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => void, host = window, templates?: Templates, learned?: (patterns: Templates) => void, cancelled?: AbortSignal) {
-  const target = { containerID: 1, containerName: "nimis" };
+const target = { containerID: 1, containerName: "nimis" };
+const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
+export async function openDisplay(bridge: Pick<Bridge, "getDeviceInfo" | "createStartUpPageContainer" | "textContainerUpgrade" | "rebuildPageContainer">, cancelled?: AbortSignal) {
+  // A QR scan can arrive while Bluetooth is reconnecting. Startup is one-shot.
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const device = await Promise.race([bridge.getDeviceInfo().catch(() => null), delay(1200)]);
+    if (!device || (!device.status.isInCase && [DeviceConnectType.Connected, DeviceConnectType.None].includes(device.status.connectType))) break;
+    if (attempt === 5) throw new Error("G2 not connected");
+    await delay(900);
+    if (cancelled?.aborted) return;
+  }
+  if (cancelled?.aborted) return;
   const page = new CreateStartUpPageContainer({
     containerTotalNum: 1,
     textObject: [new TextContainerProperty({
@@ -17,8 +29,21 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
       paddingLength: 8, borderWidth: 0, isEventCapture: 1, content: "Nimis\nStarting..."
     })],
   });
-  if (await bridge.createStartUpPageContainer(page) !== 0) throw new Error("Display unavailable");
+  const result = await bridge.createStartUpPageContainer(page);
+  if (result === StartUpPageCreateResult.success || cancelled?.aborted) return;
+  // Even can retain this page across a reload (including Teach again). Confirm
+  // an update or a complete rebuild before registering any mic controls.
+  if (result === StartUpPageCreateResult.invalid) {
+    const update = new TextContainerUpgrade({ ...target, content: "Nimis\nConnecting..." });
+    if (await bridge.textContainerUpgrade(update).catch(() => false) || cancelled?.aborted) return;
+    await delay(900);
+    if (cancelled?.aborted || await bridge.rebuildPageContainer(new RebuildPageContainer(page)).catch(() => false)) return;
+  }
+  throw new Error("Display unavailable");
+}
 
+export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => void, host = window, templates?: Templates, learned?: (patterns: Templates) => void, cancelled?: AbortSignal, meter?: (level: number) => void) {
+  await openDisplay(bridge, cancelled);
   if (cancelled?.aborted) return;
   let closed = false, online = true, opening = false, operation = 0;
   let foreground = true, seenWorn = false, removed = false;
@@ -151,7 +176,9 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
       if (!conversation.listening && pending) return;
       const local = conversation.listening && !delivered.startsWith(LISTENING);
       const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
-      conversation.feed(Float32Array.from({ length: bytes.length / 2 }, (_, i) => data.getInt16(i * 2, true) / 32768),
+      const pcm = Float32Array.from({ length: bytes.length / 2 }, (_, i) => data.getInt16(i * 2, true) / 32768);
+      if (meter && delivered.includes("Teach ")) meter(rms(pcm));
+      conversation.feed(pcm,
         local ? "local" : pending ? "pending" : "ready");
       return;
     }

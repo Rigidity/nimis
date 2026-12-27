@@ -10,7 +10,7 @@
   "scripts": {
     "dev": "electron-vite dev",
     "even": "node scripts/pack-even.mjs",
-    "build": "electron-vite build",
+    "build": "electron-vite build && node scripts/pack-even.mjs --web",
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "postinstall": "node node_modules/electron/install.js && node scripts/name-electron.mjs",

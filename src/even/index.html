@@ -15,10 +15,10 @@
   footer { margin-top:2rem; font-size:.9rem; opacity:.8 }
 </style>
 <h1>Nimis for G2</h1>
-<section>
+<section hidden>
   <p>Only connect if you recognize your computer’s address.</p>
   <strong></strong>
-  <p>Copy a token from Nimis → Settings → Devices → Even Hub. Even Hub will remember the token and taught phrases on this phone.</p>
+  <p>Copy a token from Nimis → Settings → Devices → Even Hub. This phone will remember your token and taught phrases.</p>
   <label>Even Hub token<input type="password" autocomplete="off" spellcheck="false" maxlength="64"></label>
   <button disabled>Connect</button>
 </section>
@@ -26,6 +26,7 @@
 <button id="teach" hidden>Teach again</button>
 <button id="forget" hidden>Forget token and phrases</button>
 <output aria-live="polite">Starting. If this stalls, connect the glasses and reopen in Even Hub.</output>
+<meter hidden aria-label="Glasses microphone level" style="width: 100%" max="70"></meter>
 <footer>
   <p>Tap a glasses temple to turn the mic on or off. Follow the prompts in a quiet room with music paused. Say each phrase on its own and pause.</p>
   <p>Waiting checks “Hey Nimis” on this phone. False wakes can send nearby speech. Listening sends speech to your computer for transcription and messages your default assistant. Say “Stop listening” to wait again.</p>

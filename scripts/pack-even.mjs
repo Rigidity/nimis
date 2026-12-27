@@ -5,14 +5,15 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { build } from "vite";
 
 const origin = process.argv[2];
+const web = origin === "--web";
 const version = process.argv[3] ?? "0.1.0";
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error("Use a version like 0.1.1");
-if (!origin || !/^https:\/\/[a-z0-9.-]+(:\d+)?$/.test(origin) || new URL(origin).origin !== origin) {
+if (!web && (!origin || !/^https:\/\/[a-z0-9.-]+(:\d+)?$/.test(origin) || new URL(origin).origin !== origin)) {
   throw Error("Pass the exact HTTPS origin, e.g. pnpm run even https://computer.example.com");
 }
 const [bundle] = await build({
   configFile: false,
-  define: { HUB_ORIGIN: JSON.stringify(origin) },
+  define: { HUB_ORIGIN: web ? "globalThis.location.origin" : JSON.stringify(origin), HUB_WEB: JSON.stringify(web) },
   build: { write: false, target: "es2022", lib: { entry: "src/even/main.ts", name: "Nimis", formats: ["iife"] } },
 });
 const script = bundle.output[0].code;
@@ -20,6 +21,11 @@ if (/<\/script/i.test(script)) throw Error("Unexpected closing tag");
 const read = file => readFileSync(file, "utf8");
 const license = read("node_modules/@evenrealities/even_hub_sdk/LICENSE");
 const html = read("src/even/index.html").replace("/* bundle */", () => `/* ${license} */\n${script}`);
+// The QR page is the same self-contained client. No address or credential in the build.
+if (web) {
+  writeFileSync("out/renderer/even-hub.html", html);
+  process.exit(0);
+}
 const dir = "dist/even";
 mkdirSync(dir + "/app", { recursive: true });
 writeFileSync(dir + "/app/index.html", html);

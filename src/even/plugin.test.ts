@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { DeviceStatus, evenHubEventFromJson, OsEventTypeList } from "@evenrealities/even_hub_sdk";
 import { pcm16 } from "../shared/pcm";
-import { connect } from "./plugin";
+import { connect, openDisplay } from "./plugin";
 import { loadPatterns, savePatterns, type Templates } from "./storage";
 import type { Result } from "./conversation";
 
@@ -21,6 +21,7 @@ async function setup(initialDisplay = Promise.resolve(true), templates?: Templat
   const finish = (result: Result, index = pending.length - 1) => pending[index](result);
   const audioControl = vi.fn(async (_on: boolean, _source?: string) => true);
   const bridge = {
+    getDeviceInfo: async () => null,
     createStartUpPageContainer: () => 0,
     onEvenHubEvent(fn: typeof event) { event = fn; },
     onDeviceStatusChanged(fn: typeof status) { status = fn; },
@@ -433,4 +434,41 @@ it("warns about sustained glasses audio after stop and lets the wearer retry", a
   await g.tap();
   expect(g.audioControl).toHaveBeenLastCalledWith(false);
   expect(g.screen()).toMatch(/^Off/);
+});
+
+it.each(["update", "rebuild", "failure"])("recovers a retained page with one startup attempt (%s)", async mode => {
+  vi.useFakeTimers();
+  const bridge = {
+    getDeviceInfo: async () => null,
+    createStartUpPageContainer: vi.fn(async () => 1 as const),
+    textContainerUpgrade: vi.fn(async () => mode === "update"),
+    rebuildPageContainer: vi.fn(async () => mode === "rebuild"),
+  };
+  const display = openDisplay(bridge);
+  const check = mode === "failure" ? expect(display).rejects.toThrow("Display unavailable") : expect(display).resolves.toBeUndefined();
+  await vi.advanceTimersByTimeAsync(1000);
+  await check;
+  expect(bridge.createStartUpPageContainer).toHaveBeenCalledTimes(1);
+  expect(bridge.rebuildPageContainer).toHaveBeenCalledTimes(mode === "update" ? 0 : 1);
+});
+
+it.each([[0.021, 0.001], [0.14, 0.011]])("learns with low gain or steady noise (%f, %f) without uploading", async (gain, noise) => {
+  const g = await setup();
+  await g.tap();
+  async function say(hz: number) {
+    const pcm = Float32Array.from({ length: 36000 }, (_, i) =>
+      noise * Math.sin(2 * Math.PI * 180 * i / 16000) +
+      (i > 11200 && i < 22080 ? gain * Math.sin(2 * Math.PI * hz * i / 16000) : 0));
+    const bytes = pcm16(pcm);
+    for (let i = 0; i < bytes.length; i += 1024) g.event({ audioEvent: { source: "glasses", audioPcm: bytes.subarray(i, i + 1024) } });
+    await g.settle();
+  }
+  await say(500);
+  expect(g.screen()).toContain("Teach 2/2");
+  await say(1500);
+  await say(500);
+  expect(g.screen()).toMatch(/^Listening/);
+  await say(1500);
+  expect(g.screen()).toContain("Stopped");
+  expect(g.ask).not.toHaveBeenCalled();
 });

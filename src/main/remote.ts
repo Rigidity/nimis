@@ -334,6 +334,8 @@ export interface RemoteAccessOptions {
   store: RemoteStore;
   /** Serves the UI's page and files to a paired device. */
   serveApp(req: IncomingMessage, res: ServerResponse): void;
+  /** Only the built, self-contained Even Hub client. Never proxy an unpaired request to Vite. */
+  serveHub?(req: IncomingMessage, res: ServerResponse): void;
   /** Remote access changed; Settings pages (the Mac's and paired devices') show the new state. */
   onChange(state: RemoteAccessState): void;
   /**
@@ -770,6 +772,10 @@ export class RemoteAccess {
     if (path.startsWith("/peer/v1/") && this.options.peer) return serveDesktop(req,res,this.options.peer);
     if (path === "/pair") return this.pairPage(req, res);
     if (path === "/voice") return this.voice(req, res);
+    if (req.url === "/even-hub.html" && req.method === "GET" && this.options.serveHub) {
+      res.setHeader("content-security-policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+      return this.options.serveHub(req, res);
+    }
     if (path === "/even/audio" || path === "/even/audio/stop") return this.hubAudio(req, res);
     const glasses = GLASSES_PATH.exec(path);
     if (glasses) return this.glasses(req, res, glasses[1]);
@@ -941,19 +947,22 @@ export class RemoteAccess {
   private hubTranscribing = false;
   private hubAnswering = false;
 
-  /** Only support an opaque local-file WebView origin for the private build. Other pages can
-   * also have that origin, so never use cookies or treat CORS as auth. */
+  /** QR clients post on this same HTTPS origin. Only the installed local-file client
+   * needs CORS. Neither origin is a credential, and cookies are ignored. */
   private async hubAudio(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const fail = (status: number, error: string) => {
       if (!res.destroyed && !res.writableEnded) sendJson(res, status, { error });
     };
     if (req.url !== "/even/audio" && req.url !== "/even/audio/stop") return fail(400, "Invalid destination.");
-    if (req.headers.origin !== "null") return fail(403, "Use the installed plugin.");
     res.setHeader("vary", "Origin");
-    res.setHeader("access-control-allow-origin", "null");
-    if (req.method === "OPTIONS") {
-      res.writeHead(204, { "access-control-allow-methods": "POST", "access-control-allow-headers": "Authorization, Content-Type" });
-      return void res.end();
+    if (req.headers.origin === "null") {
+      res.setHeader("access-control-allow-origin", "null");
+      if (req.method === "OPTIONS") {
+        res.writeHead(204, { "access-control-allow-methods": "POST", "access-control-allow-headers": "Authorization, Content-Type" });
+        return void res.end();
+      }
+    } else if (!req.headers.host || req.headers.origin !== `https://${req.headers.host}`) {
+      return fail(403, "Use the installed plugin or this computer’s HTTPS QR code.");
     }
     if (req.method !== "POST") return fail(405, "Use POST.");
     try {
