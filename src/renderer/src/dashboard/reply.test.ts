@@ -39,7 +39,8 @@ vi.mock("@/components/ui/popover", () => ({
     return open ? children : children[0];
   },
   PopoverTrigger: ({ children }: { children: ReactNode }) => children,
-  PopoverContent: ({ children }: { children: ReactNode }) => children,
+  PopoverContent: ({ children, "aria-labelledby": label }: { children: ReactNode; "aria-labelledby": string }) =>
+    createElement("div", { role: "dialog", "aria-labelledby": label }, children),
 }));
 
 const fields: ((text: string) => void)[] = [];
@@ -234,8 +235,11 @@ it("previews every commit, cancels, then sends just one stack reply to the botto
   show();
   type("Wait for the report");
   buttons.get("preview")!();
-  expect(show()).toContain('aria-label="Pull requests in merge order" tabindex="0"');
-  expect(show()).toMatch(/all 2 PRs, bottom first.*acme\/web#1.*111111111111.*acme\/web#2.*222222222222/s);
+  const preview = show();
+  expect(preview).toMatch(/role="dialog" aria-labelledby="([^"]+)".*<p id="\1"[^>]*>Ask the agent to merge these 2 PRs in this order\?/s);
+  expect(preview).toMatch(/aria-label="Pull requests in merge order" tabindex="0"[^>]*list-decimal/);
+  expect(preview).toMatch(/Change 1.*acme\/web#1 · <code>1111111<\/code>.*Change 2.*acme\/web#2 · <code>2222222<\/code>.*Final destination.*main/s);
+  expect(preview).not.toContain("fix-1");
   buttons.get("Cancel")!();
   expect(show()).not.toContain("Send “Ship");
   expect(api.dashboardReply).not.toHaveBeenCalled();
@@ -256,7 +260,7 @@ it("previews every commit, cancels, then sends just one stack reply to the botto
   expect(show()).toContain("Open original thread");
   buttons.get("Open original thread")!();
   expect(onOpen).toHaveBeenCalledWith("t1");
-  expect(show()).not.toContain("Resume the queue");
+  expect(show()).not.toContain("queue was paused");
   prs[0].link.pr!.target!.base = "release";
   expect(show()).toContain("Ship 2 PRs ·");
   expect(api.dashboardReply.mock.calls).toEqual([["t1", { target: { stack }, text: "Ship the stack", viewing: "acme/web#2" }]]);
@@ -268,7 +272,9 @@ it("allows retry on a refusal, distinguishes lost connections, and ties receipts
   const send = () => {
     show();
     buttons.get("preview")!();
-    show();
+    const preview = show();
+    expect(preview).toMatch(/Ask the agent to merge this PR\?.*Change 1.*acme\/web#1 · <code>\d{7}<\/code> → <bdi>main<\/bdi>/s);
+    expect(preview).not.toContain("list-decimal");
     buttons.get("Send “Ship it”")!();
   };
   api.dashboardReply.mockRejectedValueOnce(new Error("Review changed."));

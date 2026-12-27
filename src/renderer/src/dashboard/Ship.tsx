@@ -5,6 +5,7 @@ import { type ReplyInput, reviewTarget } from "@shared/dashboardReview";
 import { prIdentity } from "@shared/workDecision";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { cn } from "@/lib/utils";
 import { errorText, UNREACHABLE } from "../errors";
 import { cannotReply, type ReviewPr } from "./model";
 import { replyFailure } from "./Reply";
@@ -46,8 +47,10 @@ function Request({ review, onOpen, prs, target, viewing, changed }: ShipProps & 
   const [open, setOpen] = useState(false);
   const [failure, setFailure] = useState("");
   const trigger = useRef<HTMLButtonElement>(null);
-  const list = useId();
+  const question = useId();
+  const details = useId();
   const first = prs[0];
+  const destination = first.link.pr?.target?.base ?? first.link.pr?.into;
   const threadId = first.thread.id;
   const stack = prs.length > 1;
   const label = stack ? `Ship ${prs.length} PRs` : "Ship";
@@ -85,12 +88,20 @@ function Request({ review, onOpen, prs, target, viewing, changed }: ShipProps & 
           <span role="status">{receipt ? labels[receipt] : `${label}…`}</span>
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" collisionPadding={10} aria-label="Send a ship request" aria-describedby={list} className="max-h-[var(--radix-popover-content-available-height)] w-80 max-w-[calc(100vw-20px)] space-y-3 overflow-auto text-sm">
-        <p className="font-medium">Ask the agent to merge {stack ? `all ${prs.length} PRs, bottom first` : "this PR"}?</p>
+      <PopoverContent align="end" collisionPadding={10} aria-labelledby={question} aria-describedby={details} className="max-h-[var(--radix-popover-content-available-height)] w-80 max-w-[calc(100vw-20px)] space-y-3 overflow-auto text-sm">
+        <p id={question} className="font-medium">Ask the agent to merge {stack ? `these ${prs.length} PRs in this order` : "this PR"}?</p>
         {changed && <p role="alert" className="text-warning">This review changed. Check the latest commits before sending.</p>}
-        <ol id={list} aria-label="Pull requests in merge order" tabIndex={0} className="max-h-40 space-y-1 overflow-auto rounded-sm text-xs text-muted-foreground wrap-anywhere focus-visible:outline-2 focus-visible:outline-ring">
-          {prs.map(p => <li key={p.id}>{p.link.ref} · <code>{p.link.pr!.head!.slice(0, 12)}</code>{p.link.pr?.target && <> → <bdi>{p.link.pr.target.base}</bdi></>}</li>)}
-        </ol>
+        <div id={details} className="space-y-2 wrap-anywhere">
+          <ol aria-label="Pull requests in merge order" tabIndex={0} className={cn("max-h-40 space-y-2 overflow-auto rounded-sm focus-visible:outline-2 focus-visible:outline-ring", stack && "list-decimal pl-6 marker:text-muted-foreground")}>
+            {prs.map(p => <li key={p.id}>
+              <bdi>{p.link.title || p.thread.title}</bdi>
+              <div className="text-xs text-muted-foreground">
+                {p.link.ref} · <code>{p.link.pr!.head!.slice(0, 7)}</code>{!stack && destination && <> → <bdi>{destination}</bdi></>}
+              </div>
+            </li>)}
+          </ol>
+          {stack && destination && <p className="text-xs text-muted-foreground">Final destination · <bdi className="font-mono">{destination}</bdi></p>}
+        </div>
         <div className="flex flex-wrap justify-end gap-2">
           <Button size="sm" className="pointer-coarse:h-10" variant="ghost" onClick={() => setOpen(false)}>Cancel</Button>
           <Button size="sm" className="pointer-coarse:h-10" onClick={() => void send()}>Send “{text}”</Button>
