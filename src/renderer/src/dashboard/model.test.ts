@@ -26,7 +26,7 @@ const marked = (threads: readonly Thread[] = []) => new Map(threads.flatMap((t) 
 const show = (input: Partial<Omit<DashboardInput, "waiting">> & { approvals?: ApprovalRequest[] }) =>
   dashboard({
     projects: [project("web"), project("api")], threads: [], tasks: {}, live: known(input.threads), notes: marked(input.threads), ...input,
-    waiting: needsYou({ threads: input.threads ?? [], approvals: input.approvals ?? [] }),
+    waiting: needsYou({ threads: input.threads ?? [], approvals: input.approvals ?? [], stale: input.stale }),
   });
 const ids = (items: readonly { id: string }[]) => items.map((i) => i.id);
 /** Each stuck item in a line: how its thread ended, or its stack's PRs, with why they aren't ready. */
@@ -764,8 +764,17 @@ describe("submitted dashboard actions", () => {
   });
 
   it("keeps a stale copy out after the only merged link was removed", () => {
-    const view = show({ threads: [threads[0]], actions: [action], live: { ...known(threads), stale: [reviews[0].ref] } });
+    const view = show({ threads: [threads[0]], actions: [action], stale: [reviews[0].ref] });
     expect([view.stuck, view.progress, view.ready, view.reviews]).toEqual([[], [], [], []]);
+  });
+
+  it("drops a stale conflict from the badge and dashboard while keeping approvals", () => {
+    const conflict = { ...links[0], conflictGivenUp: true as const, pr: pr({ conflicts: true }) };
+    const input = { threads: [{ ...threads[0], attentionAt: 1, links: [conflict] }], approvals: [permit("p", "a", 1)] };
+    expect(needsYou(input).map(w => w.kind)).toContain("conflict");
+    const updated = { ...input, stale: [reviews[0].ref] };
+    expect(ids(needsYou(updated))).toEqual(["permission:a"]);
+    expect(ids(show(updated).waiting)).toEqual(["permission:a"]);
   });
 
   it("keeps a later running turn and its failure visible alongside an unconfirmed merge", () => {

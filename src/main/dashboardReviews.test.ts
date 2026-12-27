@@ -854,7 +854,7 @@ describe("dashboard requests on desktop and phone", () => {
     expect(api.dashboardReply(id, { ...input, target: { stack } })).toBe("sent");
   });
 
-  it.each([true, false])("preserves withdrawal when a second worker remains after cleanup (read before cleanup %s)", async read => {
+  it.each(["before cleanup", "after cleanup", "while settled"])("preserves withdrawal when a second worker returns (first read %s)", async read => {
     const { api, backend, store, links, ids: [sender,,other], targets: [,,target] } = await setup();
     store.saveLink({ ...links[2], id: "copy", threadId: sender, dismissed: false });
     backend.sendUserMessage(sender, "slow");
@@ -862,8 +862,13 @@ describe("dashboard requests on desktop and phone", () => {
     const [queued] = backend.getQueue(sender).items;
     backend.removeQueuedMessage(queued.id);
     await backend.interruptThread(sender);
-    if (read) expect(backend.getDashboard().edits[target.ref]).toBe(queued.id);
+    if (read === "before cleanup") expect(backend.getDashboard().edits[target.ref]).toBe(queued.id);
+    if (read === "while settled") await backend.settleThread(other);
     await backend.deleteThread(sender, false);
+    if (read === "while settled") {
+      expect(backend.getDashboard().edits[target.ref]).toBe(queued.id);
+      backend.unsettleThread(other);
+    }
     const before = store.lastEventSequence(other);
     expect(() => api.dashboardReply(other, { target, text: "Ship it" })).toThrow(/removed/);
     expect(store.lastEventSequence(other)).toBe(before);
@@ -884,7 +889,7 @@ describe("dashboard requests on desktop and phone", () => {
     store.saveLink(merged);
     expect(backend.getDashboard().edits).toEqual({});
     store.saveLink({ ...merged, dismissed: true });
-    expect(backend.dashboardLive(false).stale).toContain(target.ref);
+    expect(backend.getDashboard().stale).toContain(target.ref);
     expect(send).toThrow(/review changed/);
     expect(backend.getQueue(id).items).toEqual([]);
   });

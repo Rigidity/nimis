@@ -177,7 +177,8 @@ import { speakableText, speechContext } from "@shared/speakable";
 import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from "@shared/brief";
 import { parseReply } from "@shared/speakable";
 import { type DashboardLive, followUpVersion, type LatestReply } from "@shared/dashboardPage";
-import { currentConflict, dashboardAction, openReviews, reviewTarget, type ReplyInput, type ReplySent } from "@shared/dashboardReview";
+import { currentConflict, dashboardAction, reviewTarget, type ReplyInput, type ReplySent } from "@shared/dashboardReview";
+import { implementations } from "@shared/readyMerges";
 import { dashboardActions, requeueAction } from "./dashboardActions";
 import { DashboardReviews } from "./dashboardReviews";
 import { ReadyMerges } from "./readyMerges";
@@ -9542,7 +9543,10 @@ export class Backend {
       clearUntold: (linkId) => this.linkStatus.clearUntold(linkId),
       refreshLinks: (threadId) => this.refreshLinks(threadId),
       scopeChanged: (id) => this.noteScopeChange(id, true),
-      sawLink: (link) => this.sawPr(link),
+      sawLink: (link) => {
+        this.sawPr(link);
+        if (link.kind === "github-pr" && this.store.prs.wasMerged(prIdentity(link.ref)!)) this.dashboard.changed();
+      },
       tookOn: (link) => this.dashboard.tookOn(link),
       prDone: (id) => this.settling.prDone(id),
       appendEvent: (id, event) => void this.appendEvent(id, event),
@@ -10088,7 +10092,10 @@ export class Backend {
   getDashboard() {
     const snapshot = this.dashboard.snapshot();
     const { actions, edits } = this.dashboardActions();
-    return { ...snapshot, actions, edits };
+    // Keep stale copies suppressed even after the only worker that saw
+    // the merge is unlinked, including in the sidebar's conflict count.
+    const stale = [...implementations(this.store.pollThreads()).keys()].filter(ref => this.store.prs.wasMerged(ref));
+    return { ...snapshot, actions, edits, ...(stale.length && { stale }) };
   }
 
   /** See NimisApi.dashboardLive. */
@@ -10105,10 +10112,7 @@ export class Backend {
         heardBy: this.directTurn(id) ? [] : coordinators.filter((watcher) => this.hearsNow(watcher)),
       };
     }
-    // The only worker that noticed a merge may since have been unlinked.
-    // These reviews must stay off the page even after leaving recent Done.
-    const stale = [...openReviews(this.store.pollThreads()).keys()].filter(ref => this.store.prs.wasMerged(ref));
-    return { since, open, merged: this.store.prs.mergedSince(since), ...(stale.length && { stale }) };
+    return { since, open, merged: this.store.prs.mergedSince(since) };
   }
 
   /** Whether news reaches a watcher now, rather than waiting for the user to resume its queue. */

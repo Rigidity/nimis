@@ -47,10 +47,9 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
     const { message, marks, threadId, reviews, ship, item } = request;
     const thread = byId.get(threadId);
     if (!thread) {
-      // Cleanup can race the first read after a message is removed.
-      if (ship && !store.isLocalOnly(threadId)) for (const pr of reviews) {
-        if (links.has(pr.ref)) withdraw(pr.ref, message);
-      }
+      // Cleanup can race the first read after removal. Other workers may
+      // be temporarily settled or unlinked, with an old preview still open.
+      if (ship && !store.isLocalOnly(threadId)) for (const pr of reviews) withdraw(pr.ref, message);
       continue;
     }
     const queued = store.getQueued(message);

@@ -73,8 +73,8 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
   const model = useMemo(() => {
     // Keep the report behind its question while the phone sends the answer.
     const asking = new Set(questions.flatMap(q => q.state === "open" && !q.body.decided && q.threadId ? [q.threadId] : []));
-    return dashboard({ projects, threads, waiting, tasks, live, asking, notes, reading, actions: requests, edits: snapshot?.edits, answers, itemTitles });
-  }, [projects, threads, waiting, tasks, live, questions, notes, reading, requests, snapshot?.edits, answers, itemTitles]);
+    return dashboard({ projects, threads, waiting, tasks, live, asking, notes, reading, actions: requests, edits: snapshot?.edits, stale: snapshot?.stale, answers, itemTitles });
+  }, [projects, threads, waiting, tasks, live, questions, notes, reading, requests, snapshot?.edits, snapshot?.stale, answers, itemTitles]);
   const moved = new Set(answers.map(card => card.id));
   const holding = useRef(new Set<string>());
   const asked = useMemo(() => holdingFirst(cards?.waiting ?? [], threads, tasks, holding.current), [cards, threads, tasks]).filter(c => !moved.has(c.id));

@@ -134,6 +134,7 @@ export interface DashboardInput {
   /** What agents wrote about PRs, by prIdentity (see notesByPr). Without a note that it's ready, a PR isn't listed as ready. Null when they couldn't be loaded. */
   notes: ReadonlyMap<string, ReadyNote> | null;
   actions?: readonly DashboardAction[];
+  stale?: readonly string[];
   edits?: Record<string, string>;
   answers?: readonly CardItem[];
   itemTitles?: ReadonlyMap<string, string>;
@@ -194,9 +195,9 @@ const isBusy = (t: Thread, tasks: DashboardInput["tasks"]) => t.status === "awai
  * listed, but its PR may have others on top. What a thread is doing never holds back a PR that's marked ready.
  * `attended`: whether someone sees to what a thread left.
  */
-function openPrs({ threads, tasks, live, notes }: Pick<DashboardInput, "threads" | "tasks" | "live" | "notes">, attended: (thread: Thread) => boolean): OpenPr[] {
+function openPrs({ threads, tasks, live, notes, stale }: Pick<DashboardInput, "threads" | "tasks" | "live" | "notes" | "stale">, attended: (thread: Thread) => boolean): OpenPr[] {
   const byPr = openReviews(threads);
-  for (const ref of live?.stale ?? []) byPr.delete(ref);
+  for (const ref of stale ?? []) byPr.delete(ref);
   for (const ref of Object.keys(live?.merged ?? {})) byPr.delete(ref);
   const prs = [...byPr].map(([key, linked]): OpenPr => {
     const workers = prWorkers(linked, id => live?.open[id]?.coordinators ?? []);
@@ -235,9 +236,9 @@ function openPrs({ threads, tasks, live, notes }: Pick<DashboardInput, "threads"
 }
 
 /** What's stopped until the user acts, the longest wait first. The dashboard's button and the sidebar's row count these. */
-export function needsYou({ threads, approvals }: { threads: readonly Thread[]; approvals: readonly ApprovalRequest[] }): WaitingItem[] {
+export function needsYou({ threads, approvals, stale }: { threads: readonly Thread[]; approvals: readonly ApprovalRequest[]; stale?: readonly string[] }): WaitingItem[] {
   const items: WaitingItem[] = [];
-  const conflicts = new Set<string | undefined>();
+  const conflicts = new Set<string | undefined>(stale);
   for (const thread of threads.filter(isListed)) {
     const permissions: ApprovalRequest[] = [];
     for (const request of approvals) {
@@ -273,7 +274,7 @@ export function remainingWaiting(waiting: readonly WaitingItem[], actions: reado
       : action.reviews.some(p => p.ref === prIdentity(w.link.ref))));
 }
 
-export function dashboard({ projects, threads, waiting, tasks, live, asking, notes, reading, actions = [], edits, answers = [], itemTitles }: DashboardInput): DashboardModel {
+export function dashboard({ projects, threads, waiting, tasks, live, asking, notes, reading, actions = [], edits, stale, answers = [], itemTitles }: DashboardInput): DashboardModel {
   const byId = new Map(threads.map((t) => [t.id, t]));
   /** The threads that tell the user what this one found, unless that's no longer so. Two that watch each other report to nobody. */
   const leadsOf = (id: string) => {
@@ -282,13 +283,13 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
   };
   const repos = new Map(projects.map((p) => [p.id, p.githubRepo ?? null]));
   const open = threads.filter(isListed);
-  waiting = remainingWaiting(waiting, actions).filter(w => w.kind !== "conflict" || !live?.stale?.includes(prIdentity(w.link.ref)!));
+  waiting = remainingWaiting(waiting, actions);
   const stopped = new Set(waiting.map((w) => w.thread.id));
 
   const asks = (thread: Thread) => !thread.assistant && !!asking?.has(thread.id);
   const coordinated = (thread: Thread) => leadsOf(thread.id).some((lead) => isBusy(lead, tasks));
   // One that waits for the user is listed there already.
-  const all = openPrs({ threads, tasks, live, notes }, (t) => isBusy(t, tasks) || stopped.has(t.id) || asks(t) || coordinated(t));
+  const all = openPrs({ threads, tasks, live, notes, stale }, (t) => isBusy(t, tasks) || stopped.has(t.id) || asks(t) || coordinated(t));
   const listed = all.filter(pr => isListed(pr.thread));
   const progress: ProgressItem[] = [];
   const stuck: DashboardModel["stuck"] = [];

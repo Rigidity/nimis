@@ -298,8 +298,9 @@ export function App() {
   const visits = useRef(0);
   const openDashboard = useCallback(() => setView({ kind: "dashboard", visit: ++visits.current }), []);
   const openFromDashboard = useCallback((threadId: string) => setView({ kind: "thread", threadId, from: "dashboard" }), []);
-  const waiting = useMemo(() => needsYou({ threads, approvals }), [threads, approvals]);
   const saved = useDashboardItems();
+  const stale = saved.snapshot?.stale;
+  const waiting = useMemo(() => needsYou({ threads, approvals, stale }), [threads, approvals, stale]);
   /** The one count of what waits for the user, on the top bar's button and the sidebar's row. */
   const needs = remainingWaiting(waiting, saved.snapshot?.actions ?? []).length
     + (saved.cards ? cardsNeeded(saved.cards) - saved.cards.waiting.filter(c => movedAnswer(c, threads)).length : 0);

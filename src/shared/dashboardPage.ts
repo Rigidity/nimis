@@ -6,8 +6,6 @@ export interface DashboardLive {
   open: Record<string, OpenThread>;
   /** When each PR a thread worked on was seen merged, for those since `since`, by prIdentity. */
   merged: Record<string, number>;
-  /** Reviews with only stale open links left after a merge. */
-  stale?: string[];
 }
 
 export interface OpenThread {
