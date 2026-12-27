@@ -73,10 +73,10 @@ it("coalesces thread updates while discovering a request on a slow connection", 
   stop();
 });
 
-it.each([false, true])("refreshes a correction on a new head, including during discovery (%s)", async during => {
+it.each([false, true])("refreshes a correction on merge, including during discovery (%s)", async during => {
   const { items, reads, emit } = store();
   const stop = items.subscribe(() => {});
-  const updated = () => emit({ type: "thread-updated", thread: { id: "worker", links: [{ ref: "octo/demo#2" }] } } as BackendEvent);
+  const updated = () => emit({ type: "thread-updated", thread: { id: "worker", links: [{ ref: "octo/demo#2", state: "merged" }] } } as BackendEvent);
   if (during) updated();
   reads[0].done({ ...snapshot(), actions: [], edits: { "octo/demo#2": "correction" } });
   await settle();

@@ -177,7 +177,7 @@ import { speakableText, speechContext } from "@shared/speakable";
 import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from "@shared/brief";
 import { parseReply } from "@shared/speakable";
 import { type DashboardLive, followUpVersion, type LatestReply } from "@shared/dashboardPage";
-import { currentConflict, dashboardAction, reviewTarget, type ReplyInput, type ReplySent } from "@shared/dashboardReview";
+import { currentConflict, dashboardAction, openReviews, reviewTarget, type ReplyInput, type ReplySent } from "@shared/dashboardReview";
 import { dashboardActions, requeueAction } from "./dashboardActions";
 import { DashboardReviews } from "./dashboardReviews";
 import { ReadyMerges } from "./readyMerges";
@@ -5239,7 +5239,7 @@ export class Backend {
     // "Retry" alone wouldn't say what. Its row says this. A thread can have written something before it failed.
     const wanted = target.conflict;
     const conflict = !said && thread.status !== "error" && thread.links.find(link => link.conflictGivenUp && link.pr?.conflicts && (!wanted || prIdentity(link.ref) === wanted.ref));
-    if ((conflict && !currentConflict(conflict, this.store.pollThreads())) ||
+    if ((conflict && (this.store.prs.wasMerged(prIdentity(conflict.ref)!) || !currentConflict(conflict, this.store.pollThreads()))) ||
         (wanted && (!conflict || thread.status !== "idle" || wanted.threadId !== threadId || reviewTarget(threadId, conflict).revision !== wanted.revision))) {
       throw new Error("The conflict changed. Check the thread before sending.");
     }
@@ -10105,7 +10105,10 @@ export class Backend {
         heardBy: this.directTurn(id) ? [] : coordinators.filter((watcher) => this.hearsNow(watcher)),
       };
     }
-    return { since, open, merged: this.store.prs.mergedSince(since) };
+    // The only worker that noticed a merge may since have been unlinked.
+    // These reviews must stay off the page even after leaving recent Done.
+    const stale = [...openReviews(this.store.pollThreads()).keys()].filter(ref => this.store.prs.wasMerged(ref));
+    return { since, open, merged: this.store.prs.mergedSince(since), ...(stale.length && { stale }) };
   }
 
   /** Whether news reaches a watcher now, rather than waiting for the user to resume its queue. */

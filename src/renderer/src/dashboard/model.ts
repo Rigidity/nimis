@@ -196,6 +196,8 @@ const isBusy = (t: Thread, tasks: DashboardInput["tasks"]) => t.status === "awai
  */
 function openPrs({ threads, tasks, live, notes }: Pick<DashboardInput, "threads" | "tasks" | "live" | "notes">, attended: (thread: Thread) => boolean): OpenPr[] {
   const byPr = openReviews(threads);
+  for (const ref of live?.stale ?? []) byPr.delete(ref);
+  for (const ref of Object.keys(live?.merged ?? {})) byPr.delete(ref);
   const prs = [...byPr].map(([key, linked]): OpenPr => {
     const workers = prWorkers(linked, id => live?.open[id]?.coordinators ?? []);
     const shown = workers.filter(({ thread }) => isListed(thread));
@@ -280,7 +282,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
   };
   const repos = new Map(projects.map((p) => [p.id, p.githubRepo ?? null]));
   const open = threads.filter(isListed);
-  waiting = remainingWaiting(waiting, actions);
+  waiting = remainingWaiting(waiting, actions).filter(w => w.kind !== "conflict" || !live?.stale?.includes(prIdentity(w.link.ref)!));
   const stopped = new Set(waiting.map((w) => w.thread.id));
 
   const asks = (thread: Thread) => !thread.assistant && !!asking?.has(thread.id);

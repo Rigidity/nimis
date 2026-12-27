@@ -763,6 +763,11 @@ describe("submitted dashboard actions", () => {
     expect([view.stuck, view.progress, view.ready]).toEqual([[], [], []]);
   });
 
+  it("keeps a stale copy out after the only merged link was removed", () => {
+    const view = show({ threads: [threads[0]], actions: [action], live: { ...known(threads), stale: [reviews[0].ref] } });
+    expect([view.stuck, view.progress, view.ready, view.reviews]).toEqual([[], [], [], []]);
+  });
+
   it("keeps a later running turn and its failure visible alongside an unconfirmed merge", () => {
     const view = (status: Thread["status"]) => show({ threads: [{ ...threads[0], status, attentionAt: 1 }, threads[1]],
       actions: [{ ...action, status: "unconfirmed" }] });

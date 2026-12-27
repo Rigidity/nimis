@@ -854,8 +854,43 @@ describe("dashboard requests on desktop and phone", () => {
     expect(api.dashboardReply(id, { ...input, target: { stack } })).toBe("sent");
   });
 
+  it.each([true, false])("preserves withdrawal when a second worker remains after cleanup (read before cleanup %s)", async read => {
+    const { api, backend, store, links, ids: [sender,,other], targets: [,,target] } = await setup();
+    store.saveLink({ ...links[2], id: "copy", threadId: sender, dismissed: false });
+    backend.sendUserMessage(sender, "slow");
+    expect(api.dashboardReply(sender, { target: { ...target, threadId: sender }, text: "Ship it" })).toBe("queued");
+    const [queued] = backend.getQueue(sender).items;
+    backend.removeQueuedMessage(queued.id);
+    await backend.interruptThread(sender);
+    if (read) expect(backend.getDashboard().edits[target.ref]).toBe(queued.id);
+    await backend.deleteThread(sender, false);
+    const before = store.lastEventSequence(other);
+    expect(() => api.dashboardReply(other, { target, text: "Ship it" })).toThrow(/removed/);
+    expect(store.lastEventSequence(other)).toBe(before);
+    const { actions, edits } = backend.getDashboard();
+    expect(actions).toEqual([]);
+    expect(edits[target.ref]).toBe(queued.id);
+    expect(api.dashboardReply(other, { target: { ...target, afterEdit: edits[target.ref] }, text: "Ship it" })).toBe("sent");
+  });
+
+  it("refuses a stale open copy after dismissal of the only link that saw the merge", async () => {
+    const { api, backend, store, links, ids: [other,,id], targets: [,,target] } = await setup();
+    const send = () => api.dashboardReply(id, { target, text: "Ship it" });
+    backend.sendUserMessage(id, "slow");
+    expect(send()).toBe("queued");
+    backend.removeQueuedMessage(backend.getQueue(id).items[0].id);
+    expect(backend.getDashboard().edits[target.ref]).toBeTruthy();
+    const merged = { ...links[2], id: "merged", threadId: other, state: "merged" as const, dismissed: false };
+    store.saveLink(merged);
+    expect(backend.getDashboard().edits).toEqual({});
+    store.saveLink({ ...merged, dismissed: true });
+    expect(backend.dashboardLive(false).stale).toContain(target.ref);
+    expect(send).toThrow(/review changed/);
+    expect(backend.getQueue(id).items).toEqual([]);
+  });
+
   it("keeps a removed Ship withdrawn through settlement and reopening", async () => {
-    const { api, backend, store, ids: [,,id], targets: [,,target] } = await setup();
+    const { api, backend, store, idle, ids: [,,id], targets: [,,target] } = await setup();
     backend.sendUserMessage(id, "slow");
     const send = () => api.dashboardReply(id, { target, text: "Ship it" });
     expect(send()).toBe("queued");
@@ -872,6 +907,14 @@ describe("dashboard requests on desktop and phone", () => {
     expect(store.lastEventSequence(id)).toBe(before);
     expect(backend.getQueue(id).items).toEqual([]);
     expect(api.dashboardReply(id, { target: { ...target, afterEdit }, text: "Ship it" })).toBe("sent");
+    await idle(id);
+    expect(backend.getDashboard().actions).toMatchObject([{ status: "unconfirmed" }]);
+    await backend.settleThread(id);
+    expect(backend.getDashboard().edits[target.ref]).toBe(afterEdit);
+    backend.unsettleThread(id);
+    await backend.notes.markReady(id, { pr: target.ref, changed: "Updated", tested: "Tests" });
+    expect(backend.getDashboard().edits[target.ref]).toBe(afterEdit);
+    expect(send).toThrow(/removed/);
   });
 
   it.each([false, true])("checks a conflict retry without blocking a separate error retry (error %s)", async failed => {
@@ -884,15 +927,17 @@ describe("dashboard requests on desktop and phone", () => {
     expect(store.escalateConflict(ref(3))).toBe(true);
     const version = followUpVersion(thread(id)!);
     expect(() => api.dashboardReply(id, { target: { version, conflict: other }, text: "Retry" })).toThrow(/conflict changed/);
-    store.saveLink({ ...links[2], id: "merged", threadId: other.threadId, state: "merged", dismissed: false });
-    expect(() => api.dashboardReply(id, { target: { version, conflict }, text: "Retry" })).toThrow(/conflict changed/);
     if (failed) {
+      const merged = { ...links[2], id: "merged", threadId: other.threadId, state: "merged" as const, dismissed: false };
+      store.saveLink(merged);
+      expect(() => api.dashboardReply(id, { target: { version, conflict }, text: "Retry" })).toThrow(/conflict changed/);
+      store.saveLink({ ...merged, dismissed: true });
+      expect(() => api.dashboardReply(id, { target: { version, conflict }, text: "Retry" })).toThrow(/conflict changed/);
       store.updateThread(id, { status: "error", error: "Overloaded" });
       api.dashboardReply(id, { target: { version: followUpVersion(thread(id)!) }, text: "Retry" });
       expect(said(id).reply?.text).toContain("Overloaded");
       return;
     }
-    store.saveLink({ ...links[2], id: "merged", threadId: other.threadId, state: "merged", dismissed: true });
     expect(api.dashboardReply(id, { target: { version, conflict }, text: "Retry" })).toBe("sent");
     expect(said(id).reply?.text).toContain(ref(3) + " still conflicts");
     expect(backend.getDashboard().actions).toMatchObject([{ reviews: [{ ref: ref(3) }], status: "sent" }]);

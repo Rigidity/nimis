@@ -30,7 +30,7 @@ export class DashboardReviews {
     const { repo, number } = identity(ref);
     this.thread(threadId);
     const linked = openReviews(this.store.pollThreads()).get(ref);
-    if (!linked?.some(i => i.thread.id === threadId)) throw stale();
+    if (!linked?.some(i => i.thread.id === threadId) || this.store.prs.wasMerged(ref)) throw stale();
     const link = latestLink(linked);
     if (mergeRevision(link) !== revision || !link.pr || !["open", "draft"].includes(link.state ?? "")) throw stale();
     const workers = prWorkers(linked, id => this.store.coordinatorsOf(id)).map(w => w.thread.id);

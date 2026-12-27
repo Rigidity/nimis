@@ -1,10 +1,10 @@
 import { notesByPr } from "@shared/dashboard";
 import { openReviews, type DashboardAction } from "@shared/dashboardReview";
 import { latestLink, mergeRevision } from "@shared/readyMerges";
-import { prIdentity } from "@shared/workDecision";
 import type { Store } from "./db";
 
 const KEY = "dashboardRequests";
+const WITHDRAWALS = "dashboardShipWithdrawals";
 type Request = Omit<DashboardAction, "status"> & { message: string; edited?: boolean; marks: (string | null)[] };
 
 /** Recovery and Send again give a message a new UUID. */
@@ -25,8 +25,15 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
   const keep: Request[] = [];
   const tracked: DashboardAction[] = [];
   const editedShips = new Set<string>();
-  const finishedEdits: Request[] = [];
-  const edits: Record<string, string> = {};
+  // A withdrawal outlives the sender. Only its PR and opaque message ID
+  // are needed to distinguish a fresh confirmation from a delayed tap.
+  const edits = store.getValue<Record<string, string>>(WITHDRAWALS) ?? {};
+  let changed = false;
+  function withdraw(ref: string, message: string) {
+    if (edits[ref] === message) return;
+    edits[ref] = message;
+    changed = true;
+  }
   const threads = saved.length ? store.pollThreads() : [];
   const byId = new Map(threads.map(t => [t.id, t]));
   const links = openReviews(threads);
@@ -39,7 +46,13 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
   for (const request of saved) {
     const { message, marks, threadId, reviews, ship, item } = request;
     const thread = byId.get(threadId);
-    if (!thread) continue;
+    if (!thread) {
+      // Cleanup can race the first read after a message is removed.
+      if (ship && !store.isLocalOnly(threadId)) for (const pr of reviews) {
+        if (links.has(pr.ref)) withdraw(pr.ref, message);
+      }
+      continue;
+    }
     const queued = store.getQueued(message);
     // Settling hides the thread but preserves its paused queue.
     if (!queued && thread.settledAt !== null && !ship) continue;
@@ -50,7 +63,7 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
     const edited = request.edited || queued?.origin?.editedAt || (sent && sent.editedAt);
     let status: DashboardAction["status"] | "edited";
     if (queued) status = paused(threadId) ? "paused" : "queued";
-    else if (!sent || thread.settledAt !== null) status = "edited"; // Removed or put away.
+    else if (!sent) status = "edited"; // Removed before delivery.
     else if (working(threadId, message)) status = "sent";
     else {
       const latest = store.noMessageSince(threadId, sent.seq);
@@ -73,25 +86,21 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
     // A correction or withdrawal invalidates open previews on all devices.
     // Re-marking an unchanged commit cannot make an old preview current.
     if (status === "edited") {
-      finishedEdits.push(request);
+      for (const pr of reviews) withdraw(pr.ref, message);
       continue;
     }
     keep.push(request);
     if (ship && edited) for (const pr of reviews) editedShips.add(pr.ref);
     tracked.push({ threadId, reviews, item, ship: ship && !edited, status });
   }
-  // Unlinking, changing roles, closing and settling can all be undone.
-  // Only a merge retires a PR's latest correction. Keep it in the snapshot
-  // even when a temporary role change takes the review off the dashboard.
-  if (finishedEdits.length) {
-    const merged = new Set(threads.flatMap(t => t.links.flatMap(link =>
-      link.kind === "github-pr" && link.state === "merged" ? [prIdentity(link.ref)] : [])));
-    for (const { reviews, message } of finishedEdits) for (const { ref } of reviews) {
-      if (!merged.has(ref)) edits[ref] = message;
+  for (const ref of Object.keys(edits)) {
+    if (store.prs.wasMerged(ref)) {
+      delete edits[ref];
+      changed = true;
     }
   }
-  const latestEdits = finishedEdits.filter(r => r.reviews.some(pr => edits[pr.ref] === r.message));
-  if (saved.length !== keep.length + latestEdits.length) store.setSetting(KEY, [...latestEdits, ...keep]);
+  if (changed) store.setSetting(WITHDRAWALS, edits);
+  if (saved.length !== keep.length) store.setSetting(KEY, keep);
   return {
     tracked, editedShips, mark, edits,
     actions: tracked.filter(a => {
@@ -107,7 +116,7 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
         return reviews.length ? !request.reviews.some(p => reviews.some(r => r.ref === p.ref))
           : request.threadId !== threadId || request.item !== item || request.reviews.length > 0;
       });
-      store.setSetting(KEY, [...latestEdits, ...prior, { threadId, reviews, item, ship, message, marks: reviews.map(mark) }]);
+      store.setSetting(KEY, [...prior, { threadId, reviews, item, ship, message, marks: reviews.map(mark) }]);
     },
   };
 }
