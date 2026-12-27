@@ -896,6 +896,8 @@ export interface ProviderSwitchPreview {
 
 /** The schedule that sent a message, as it was when it fired. */
 export interface ScheduledInput {
+  /** Pins a queued or recovered delivery to its original task and permission ceilings. */
+  check?: { task: string; mode: PermissionMode; target: PermissionMode | null };
   id: string;
   name: string | null;
 }
@@ -952,6 +954,8 @@ export interface ApprovalRequest {
  * the running turn or sends it now.
  */
 export interface QueuedMessage {
+  /** The saved schedule changed or was removed before this message could go. */
+  staleSchedule?: true;
   fromUser?: boolean;
   /** The user edited it, so its text is theirs. */
   directEdit?: boolean;
@@ -976,6 +980,8 @@ export interface QueuedMessage {
 
 /** A thread's queued messages, in order. */
 export interface ThreadQueue {
+  /** The next message waits for its scheduling computer to reconnect. */
+  waitingForCreator?: true;
   threadId: string;
   items: QueuedMessage[];
   /**
@@ -1090,8 +1096,8 @@ export function base64Bytes(data: string): number {
   return Math.floor((data.length * 3) / 4) - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
 }
 
-/** How to send a queued message before its turn: into the running turn, or by stopping it. */
-export type QueueSend = "steer" | "now";
+/** Send early by steering, interrupting, or sending an unchanged scheduled message while idle. */
+export type QueueSend = "steer" | "now" | "scheduled";
 
 /** Whether a provider's agent is installed where nimis runs, and where. */
 export interface ProviderStatus {
@@ -1305,6 +1311,12 @@ export interface ScheduleRoute {
 export interface Schedule {
   /** Live view only. A persisted claim without a running launch needs inspection. */
   launching?: true;
+  /** Live only, while a dispatched message waits in a thread's queue. */
+  queuedThreadId?: string;
+  /** Send this attention-dependent prompt without opening the recipient and clearing unread. */
+  queuedAttentionId?: string;
+  /** A previous task is still waiting in this thread. */
+  reviewQueue?: string;
   /** Pinned at save. Assistant routes never send phone notifications. */
   route?: ScheduleRoute & { accessRevision: string };
   id: string;
@@ -2095,6 +2107,8 @@ export interface RemoteAccessState {
   voice: { createdAt: number; lastUsedAt: number | null } | null;
   /** Even G2 glasses' token, when one has been made (see NimisApi.createGlassesToken). */
   glasses: { createdAt: number; lastUsedAt: number | null } | null;
+  /** Dedicated Even Hub audio token. Never interchangeable with the Custom agent. */
+  hub: { createdAt: number; lastUsedAt: number | null } | null;
   /** The id of the paired device that asked, when a paired device asked (never in events, which every device gets). */
   thisDevice?: string;
 }
@@ -2644,6 +2658,8 @@ export interface NimisApi {
   createGlassesToken(): Promise<{ token: string; state: RemoteAccessState }>;
   /** Turns the glasses' token off. */
   revokeGlassesToken(): Promise<RemoteAccessState>;
+  createHubToken(): Promise<{ token: string; state: RemoteAccessState }>;
+  revokeHubToken(): Promise<RemoteAccessState>;
 
   /** The main process's and the machine's numbers since the last call, for the performance monitor. */
   perfStats(): Promise<MainPerfStats>;

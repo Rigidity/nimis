@@ -46,7 +46,7 @@ import { settingOn, showSetting } from "./showSetting";
 import { githubState, reReviewRules } from "./linkView";
 import { PR_PROBLEMS, type PrProblemsChoice, prProblemsChoice, prProblemsPatch } from "./prProblems";
 import { defaultAssistantHome } from "./assistantHome";
-import { AssistantCard, GlassesCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
+import { AssistantCard, GlassesCard, HubCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
 import { CUSTOM_APP, openAppOptions } from "@shared/openIn";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Autosave, settingGroup, useEdits } from "./settingsDraft";
@@ -706,25 +706,30 @@ export function SettingsView({
                 <Checkbox id="hide-from-computers" checked={draft.hideFromComputers} onCheckedChange={(v) => set("hideFromComputers", v === true)} />
               </SettingRow>
             </Card>
+            <Heading>Ask the assistant</Heading>
             {threads.some(t => t.assistant) && (
               <>
-                <Heading>Ask the assistant</Heading>
                 <VoiceShortcutCard recipient={assistantRecipient} />
-                <GlassesCard recipient={assistantRecipient}>
+                <GlassesCard recipient={assistantRecipient} />
+              </>
+            )}
+            <HubCard recipient={assistantRecipient}>
+              {({ glasses, hub }) => (glasses || hub) && (
+                <Card className="gap-0 py-0">
                   <SettingRow
                     id="glasses-phone-replies"
                     title="Copy glasses replies to your phone"
                     description={glassesPhoneBlocked
-                      ?? "Send an ntfy notification for replies shown on the glasses. Late replies are sent either way."}
+                      ?? "Send an ntfy notification for replies to “Hey Even” and “Hey Nimis”. Late replies are sent either way."}
                     details="Copies use the title “Nimis”. To hear them on AirPods, enable Announce Notifications for ntfy on your iPhone."
                     compact
                   >
                     <Checkbox id="glasses-phone-replies" checked={draft.glassesPhoneReplies && !glassesPhoneBlocked} disabled={!!glassesPhoneBlocked}
                       onCheckedChange={(v) => set("glassesPhoneReplies", v === true)} />
                   </SettingRow>
-                </GlassesCard>
-              </>
-            )}
+                </Card>
+              )}
+            </HubCard>
           </>
         );
       case "assistant": {

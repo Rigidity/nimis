@@ -197,6 +197,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
   remote = new RemoteAccess({
     store,
     peer: (...args): Promise<unknown> => running.desktops.receive(...args),
+    serveHub: config.rendererUrl ? undefined : serveStatic(config.rendererDir),
     serveApp: config.rendererUrl ? proxyTo(config.rendererUrl) : serveStatic(config.rendererDir),
     onChange: (state) => emit({ type: "remote-access-updated", state }),
     voice: (text, signal, from) => running.askAssistant(text, { signal, from }),

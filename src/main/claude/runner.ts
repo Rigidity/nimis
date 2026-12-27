@@ -251,6 +251,7 @@ export function safetyCheckOf(options: AskDetails): SafetyCheck | null {
  * from its stored session id.
  */
 export class ClaudeRunner implements AgentRunner {
+  previewInput: string | null = null;
   private queue = new MessageQueue();
   private q: Query;
   private stopped = false;
@@ -352,7 +353,7 @@ export class ClaudeRunner implements AgentRunner {
 
     this.exited = (async () => {
       try {
-        const claudeEvents = liveClaudeEvents((uuid) => this.sent.has(uuid));
+        const claudeEvents = liveClaudeEvents(uuid => this.sent.has(uuid), uuid => { this.previewInput = uuid; });
         for await (const message of q) {
           for (const event of claudeEvents(message)) hooks.onEvent(event);
           this.noteTaken(message);

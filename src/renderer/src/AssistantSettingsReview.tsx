@@ -196,7 +196,7 @@ export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: 
         {(field === "model" || field === "effort") &&
           <p>Scheduled worker roles owned by this assistant inherit its model and effort, which can change unattended costs. A change during worker setup can pause the schedule.</p>}
         {(switching || field === "permissionMode") &&
-          <p>Schedules tied to the previous provider or permissions can pause at their next check. You may need to recreate them.</p>}
+          <p>Assistant follow-ups switch providers with the assistant. Higher permissions can pause them for review.</p>}
         {blocked && <p className="font-medium text-destructive">{blocked} Cancel this proposal. Once the assistant is idle, request a new proposal from another thread or use the assistant’s settings.</p>}
       </div>
       <DialogFooter>

@@ -21,6 +21,8 @@ The number on the button and the sidebar row counts **Waiting for you** and choi
 
 A thread that failed is in Waiting for you until you reply or open it, and then in Stuck. One that was stopped, or cut off as Nimis quit, is in Stuck right away. While a thread that coordinates it is working, it's in In progress instead, since that one can still see to it.
 
+For a coordinator, only work on a report about that thread counts. Other work leaves the thread in Stuck.
+
 Agents are told to finish what they're assigned or ask for what they need before they stop, and to keep their last message short.
 
 A finished thread you've read, with nothing left to do, is only in the sidebar.
@@ -49,7 +51,7 @@ When a thread row represents a pull request, the pull request title comes first,
 
 **If an agent finishes without saying whether its pull request is ready**, look for the unread reply in Ready to look at. A missing ready note or checks still running won't hide fresh work. Once you close the report, a pull request that only lacks a ready note moves to Stuck.
 
-If nobody is working on a draft, a conflict, failing checks, requested changes or unresolved comments, the reply is in Stuck from the start. Look for “not read yet” and expand the thread or stack to read it. One blocked pull request puts the whole report there. Separately ready pull requests stay available for review. A working coordinator can still see to its worker's pull request, so the worker's report waits until the coordinator finishes.
+If nobody is working on a draft, a conflict, failing checks, requested changes or unresolved comments, the reply is in Stuck from the start. Look for “not read yet” and expand the thread or stack to read it. One blocked pull request puts the whole report there. Separately ready pull requests stay available for review. While a coordinator handles a pull request update, only that pull request counts as being worked on. A report about the worker’s whole turn covers all its pull requests.
 
 Other open pull requests are in Stuck or In progress with the reason, such as "checks failed", "not marked ready" or, when GitHub shows nothing wrong, what the agent says is missing. To take one out of Ready to look at, tell its agent what's missing. A note goes when its pull request merges or closes.
 

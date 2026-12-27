@@ -174,11 +174,12 @@ export function dashboardNoteTools(define: DefineTool, mustProject: (backend: Ba
   return {
     mark_ready: define({
       description:
-        "List a PR as ready on the user's dashboard once they can review or merge it, with a plain note. None counts as ready without this, even if it's green on GitHub. " +
-        "Mark every PR of a stack that can be reviewed: one is listed only while those below it are ready too, each linked to an open thread here. " +
+        "List a PR as ready on the user's dashboard only after clean independent review covers the current changes and configured CI passes on the live head. " +
+        "Substantive fixes need fresh independent review. If review stops without a clean result, still publish as requested and call this with notReady explaining why. " +
+        "Mark each qualifying PR of a stack. One is listed only while those below it are ready too, each linked to an open thread here. " +
         "GitHub calls a stacked PR mergeable even if it conflicts with the default branch, so check that yourself. " +
-        "A marked PR stays listed whatever its thread does next, unless GitHub shows something left to do, like a failing check or an unresolved comment. " +
-        "So if you go back to work on it or it stops being ready, call this again with notReady and it's back in progress. It approves nothing.",
+        "Only marked PRs appear in Ready. They stay listed whatever their threads do next, unless GitHub shows something left to do, like a failing check or an unresolved comment. " +
+        "If you go back to work on it or it stops being ready, call this again with notReady. It approves nothing.",
       shape: readyShape,
       run: async ({ backend, self }, args) => {
         const { id, pr } = await backend.notes.markReady(self, args);

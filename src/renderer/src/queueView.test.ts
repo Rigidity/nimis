@@ -12,6 +12,10 @@ describe("queueHint", () => {
     expect(queueHint(queue([item()], "You stopped the turn."), true)).toEqual({ text: "Paused: You stopped the turn. Automatic delivery is paused. You can still send individual messages.", tone: "warning" });
   });
 
+  it("doesn't suggest sending an outdated scheduled message", () => {
+    expect(queueHint(queue([item({ staleSchedule: true })], "Schedule changed."), false).text).not.toContain("individual messages");
+  });
+
   it("doesn't offer individual sends without a worktree", () => {
     expect(queueHint(queue([item()], "Setup failed."), false, false).text).toBe("Paused: Setup failed. Automatic delivery is paused.");
   });
@@ -30,6 +34,12 @@ describe("queueHint", () => {
     expect(queueHint(held, false)).toEqual({ text: "Waiting up to 10 minutes for background work before moving to a fresh session. Your messages still send right away.", tone: "muted" });
     expect(queueHint(held, true).text).toMatch(/one at a time/);
     expect(queueHint({ ...held, holdingForHandoff: false }, false).text).toBe("Sending…");
+  });
+
+  it("explains automatic retries until the scheduling computer reconnects", () => {
+    const offline = { ...queue([item()]), waitingForCreator: true as const };
+    expect(queueHint(offline, false).text).toMatch(/computer.*retries/);
+    expect(queueHint({ ...offline, paused: "Stopped." }, false).text).toContain("Paused");
   });
 
   it("says an idle thread's queue is being sent", () => {

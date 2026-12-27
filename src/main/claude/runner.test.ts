@@ -169,8 +169,26 @@ describe("interrupting Claude Code", () => {
       controller.enqueue({ type: "command_lifecycle", command_uuid, state });
       await new Promise((resolve) => setTimeout(resolve, 0));
     };
-    return { runner, report, calls: () => session.interrupt.mock.calls.map(([options]) => options), end: async () => { controller.close(); await runner.stop(); } };
+    return { runner, report, controller, calls: () => session.interrupt.mock.calls.map(([options]) => options), end: async () => { controller.close(); await runner.stop(); } };
   };
+
+  it("only exposes previews for the command that actually started the turn", async () => {
+    const { runner, report, controller, end } = start();
+    runner.send(input, "message");
+    await report("notice", "started");
+    await report("message", "queued");
+    expect(runner.previewInput).toBeNull();
+    controller.enqueue({ type: "result", subtype: "success", user_message_uuids: [] });
+    await report("message", "started");
+    expect(runner.previewInput).toBe("message");
+    runner.send(input, "steer", "next");
+    await report("steer", "started");
+    expect(runner.previewInput).toBe("message");
+    controller.enqueue({ type: "result", subtype: "success", user_message_uuids: ["message", "steer"] });
+    await report("message", "completed");
+    expect(runner.previewInput).toBeNull();
+    await end();
+  });
 
   it("empties its queue on Stop, but not to send another message first", async () => {
     const { runner, report, calls, end } = start();
@@ -244,6 +262,14 @@ describe("ClaudeRunner", () => {
       expect(await theme({ action: "apply", theme: "dark", css: "body{}", userRequested: true })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
       expect(await theme({ action: "apply", theme: "dark", userRequested: true })).toEqual({});
     }
+    const ask = (tool_input: object, agent_id?: string) => guard.hooks[0]({ ...parent, tool_name: "mcp__nimis__ask_user", agent_id, tool_input });
+    expect(matcher.test("mcp__nimis__ask_user")).toBe(true);
+    const image = { source: "attachment", number: 1, alt: "Ship" };
+    for (const illustrated of [{ image }, { options: [{}, { image }] }]) {
+      expect(await ask(illustrated, "child")).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+      expect(await ask(illustrated)).toEqual({});
+    }
+    expect(await ask({ options: [{}] }, "child")).toEqual({});
     // What agents put on the dashboard names no other thread.
     for (const [name, tool_input] of [["mark_ready", { pr: "#1", notReady: "x" }], ["share_outcome", { title: "x", text: "x", choices: ["Add export"] }], ["suggest_work", { project: "p", title: "x", why: "x", prompt: "x" }]] as const) {
       const tool_name = "mcp__nimis__" + name;

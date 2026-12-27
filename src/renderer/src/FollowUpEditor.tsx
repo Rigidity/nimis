@@ -42,7 +42,7 @@ export function FollowUpEditor({ preview, draft, setDraft, busy, save, cancel }:
       <p>Wait for the assistant{watched && " and watched thread"} to be ready{route.condition === "attention" && " and the watched thread to need attention"}.
         {" "}{role ? "Start a new worker each time." : route.delivery === "thread" ? "Send to the watched thread." : "Send to the assistant conversation."}
         {" "}No phone delivery.</p>
-      <p>The assistant{watched && " and watched thread"} must be idle and awake with empty queues.
+      <p>{when.kind === "idle" ? "Both conversations must be idle and awake with empty queues." : role ? "A timed run can start a worker while the assistant is busy." : "Timed messages queue once if the recipient is busy."}
         After a stopped or failed turn, continue the conversation manually and resume the follow-up in Schedules.</p>
       {role && <>
         <p>Role · {role.name} · {role.id} · {preview.worktreeRoot ? "New worktree under " + preview.worktreeRoot : "Local folder"}
@@ -57,7 +57,7 @@ export function FollowUpEditor({ preview, draft, setDraft, busy, save, cancel }:
         This does not grant new permissions.</p>
       <p>Runs can spend usage unattended{repeating && " on every recurrence"}.
         Manage or cancel this user-owned follow-up in Schedules. It can run after the proposing thread closes.
-        Changes to the owner’s browser, provider or permissions can pause it.</p>
+        It follows provider changes. Higher permissions or a different browser profile pause delivery.</p>
     </div>
     <label className="text-sm">Schedule name
       <Input value={name} maxLength={200} disabled={busy} placeholder="First line of prompt" onChange={e => setDraft({ name: e.target.value, prompt, when })} />

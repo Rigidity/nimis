@@ -225,6 +225,11 @@ describe("nimis MCP server", () => {
     expect(client.getInstructions()).toContain("safety and sandbox checks follow Ask (default), Approve or Reject");
     expect(tools.find((tool) => tool.name === "create_thread")?.description).toContain("Use native subagents for independent reviews");
 
+    const ready = tools.find(tool => tool.name === "mark_ready")?.description;
+    expect(ready).toContain("only after clean independent review covers the current changes and configured CI passes on the live head");
+    expect(ready).toContain("If review stops without a clean result, still publish as requested and call this with notReady explaining why");
+    expect(ready).not.toContain("once they can review or merge it");
+
     const result = (await client.callTool({ name: "current_thread", arguments: {} })) as { content: { text: string }[] };
     expect(JSON.parse(result.content[0].text)).toMatchObject({ id: t.self, you: true });
     expect(await client.callTool({ name: "link", arguments: {} })).toMatchObject({ isError: true });
