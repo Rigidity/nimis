@@ -23,7 +23,7 @@ import type { AssistantTracking, ChecklistChange, ChecklistItem } from "@shared/
 import { STALE_DECISION, prIdentity, workDecision, type DecisionResponse, type PrAssignment } from "@shared/workDecision";
 import { notificationOrigin } from "../shared/notificationOrigin";
 import { mergeEdits } from "../shared/mergeSettings";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { accessSync, constants, rmdirSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, existsSync, readdirSync, readlinkSync, statSync } from "node:fs";
 import { homedir, totalmem } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
@@ -9149,7 +9149,9 @@ export class Backend {
       const cached = this.pullFiles.get(key);
       if (cached) return cached;
       const data = await pull.read(file);
-      if (data.before.length + data.after.length < 512 * 1024) {
+      // Refresh retries an unavailable image, even on an immutable revision.
+      const complete = !data.binary || [data.before, data.after].every(side => !side || side.startsWith("data:"));
+      if (complete && data.before.length + data.after.length < 512 * 1024) {
         this.pullFiles.set(key, data);
         if (this.pullFiles.size > 32) this.pullFiles.delete(this.pullFiles.keys().next().value!);
       }
@@ -9163,6 +9165,12 @@ export class Backend {
       const result = await read();
       const stored = this.store.viewedText(id, reviewKey(request));
       const snapshot: { text: string; mode?: string } | null = stored ? JSON.parse(stored) : null;
+      // Working files poll every five seconds. Avoid resending megabytes to a
+      // phone when neither image changed. Still authorize and read both sides.
+      if (result.binary && request.source === "uncommitted") {
+        result.binaryVersion = createHash("sha256").update(result.before).update("\0").update(result.after).digest("hex");
+        if (result.binaryVersion === request.knownBinary) result.before = result.after = "";
+      }
       return { ...result, viewed: snapshot?.text ?? null, viewedMode: snapshot?.mode };
     } finally {
       const next = this.waitingReads.shift();

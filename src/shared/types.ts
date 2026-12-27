@@ -1746,12 +1746,15 @@ export function reviewKey({ source, path, separateDeletion }: ReviewRequest) {
   // with an untracked replacement at the same path.
   return JSON.stringify([source, path, !!separateDeletion]);
 }
+/** For binary comparisons each side is a raster data URL, a fallback message,
+ * or an empty string for an absent side. Only text can be marked viewed. */
 export interface ReviewFile {
   mode?: string;
   oldMode?: string;
   before: string;
   after: string;
   binary?: boolean;
+  binaryVersion?: string;
 }
 export interface ReviewList {
   files: FileChange[];
@@ -1759,6 +1762,8 @@ export interface ReviewList {
   warning?: string;
 }
 export interface ReviewRequest {
+  /** If this matches binaryVersion, the viewer already has both sides and they come back empty. */
+  knownBinary?: string;
   separateDeletion?: boolean;
   source: string;
   path: string;
