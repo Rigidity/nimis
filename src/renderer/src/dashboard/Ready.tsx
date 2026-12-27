@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { reviewTarget } from "@shared/dashboardReview";
 import { PrDescription } from "./Description";
 import { Reply } from "./Reply";
@@ -8,6 +8,7 @@ import type { Thread, ThreadLink } from "@shared/types";
 import { CHECKS_LABEL, REVIEW_LABEL } from "@shared/links";
 import { prIdentity } from "@shared/workDecision";
 import { shortRef } from "../linkView";
+import { recentActivity } from "../threadTree";
 import { timeAgoPhrase } from "../time";
 import { explained } from "./Failure";
 import { type NameOf, type ReadyItem, type ReviewGroup, type ReviewPr, shorten, stillOpen, stoppedAt, type StuckThread } from "./model";
@@ -75,7 +76,8 @@ export function Ready({ reviews, items, stuck, outcomes, threads, nameOf, readin
     return <Fold key={id} id={id} icon={<Layers className="text-info" />} title={title ?? "Stack"} count={`${title ? "stack " : ""}of ${prs.length}`}
       open={open} onToggle={() => setReading(open ? null : id)} summary={summary} onOpen={() => context.onOpen(first.thread.id)}>
       {prs.map(pr => show(pr, prs, id))}
-      {[...new Map(prs.map(p => [p.thread.id, p.thread])).values()].map(thread => <Report key={thread.id} thread={thread} context={context} review={prs.some(p => p.thread === thread && p.report) ? undefined : prs.map(p => prIdentity(p.link.ref)!)} />)}
+      {prs.map((pr, i) => prs.findIndex(p => p.thread.id === pr.thread.id) === i &&
+        <ReviewReport key={pr.thread.id} item={pr} context={context} refs={prs.map(p => prIdentity(p.link.ref)!)} />)}
       <div className="flex p-3">
         <Reply key={first.thread.id} thread={first.thread} viewing={prs.find(p => p.id === reading)?.link.ref} placeholder={isReady(prs) ? "Ship the stack, or ask…" : FIX}
           leaves={!isReady(prs)} target={{ stack: prs.map(p => reviewTarget(p.thread.id, p.link)) }} />
@@ -202,6 +204,19 @@ function ReadyRow({ item, stack, conflicts, project, open, onToggle, context }: 
   );
 }
 
+/** Review IDs survive new turns. Opening the review only opens the report from that turn. */
+function ReviewReport({ item: { thread, report }, context, refs }: { item: ReviewPr; context: ReportContext; refs: string[] }) {
+  const [openedAt] = useState(recentActivity(thread));
+  if (report === null) return null;
+  if (report && openedAt !== recentActivity(thread)) {
+    return <p className="px-3.5 py-3 text-sm">Reopen to read the latest reply.</p>;
+  }
+  return <>
+    {report?.notes.map(note => <ReadyNote key={note.id} note={note} pr={shortRef(note.pr!, context.repoOf(thread.projectId))} />)}
+    <Report thread={thread} context={context} review={report ? undefined : refs} />
+  </>;
+}
+
 /** An open PR's description, and what can be done about it. In a stack, replies and answers are under the whole stack. */
 function Review({ item, inStack, context }: { item: ReviewPr; inStack: boolean; context: ReportContext }) {
   const { thread, link, note } = item;
@@ -209,7 +224,7 @@ function Review({ item, inStack, context }: { item: ReviewPr; inStack: boolean; 
   return <>
     <PrDescription key={JSON.stringify(target)} target={target} auto={context.loadRemoteImages} empty={note && !note.body.notReady && <NoteLines note={note} />} />
     {!inStack && <>
-      <Report key={thread.id} thread={thread} context={context} review={item.report ? undefined : [target.ref]} />
+      <ReviewReport key={thread.id} item={item} context={context} refs={[target.ref]} />
       <div className="flex p-3"><Reply key={thread.id} target={target} thread={thread} leaves={!!item.blocker} placeholder={item.blocker ? FIX : "Ship it, or ask anything…"} /></div>
     </>}
   </>;

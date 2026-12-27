@@ -87,7 +87,13 @@ export type DoneItem =
   | { kind: "merged"; id: string; thread: Thread; at: number; link: ThreadLink }
   | { kind: "settled"; id: string; thread: Thread; at: number };
 
-export type ReviewPr = Omit<Extract<ReadyItem, { kind: "pr" }>, "note"> & { note?: ReadyNote; blocker?: string | null; stuck?: boolean; report?: { unread: boolean; prs: string } };
+export type ReviewPr = Omit<Extract<ReadyItem, { kind: "pr" }>, "note"> & {
+  note?: ReadyNote;
+  blocker?: string | null;
+  stuck?: boolean;
+  /** A full report belongs in just one row. Other reviews mustn't mark it read. */
+  report?: { unread: boolean; prs: string; notes: ReadyNote[] } | null;
+};
 export interface ReviewGroup {
   id: string;
   thread: Thread;
@@ -311,10 +317,17 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     // Missing a ready note alone counts as stuck only after the report is closed.
     const blockedReport = reports && cutOff === false && reported.some(pr => pr.stuck && !prReady(pr.link));
     // Keep a stack's reply in its existing review even after opening it clears attention.
-    const grouped = blockedReport && stuckReviews.flatMap(g => g.prs).find(p => p.thread === thread);
-    if (grouped) {
-      grouped.report = { unread, prs: summary(left, false).prs };
-    } else if (blockedReport && (unread || reading === `stuck:${turn}`)) {
+    if (blockedReport) {
+      const grouped = stuckReviews.flatMap(g => g.prs).find(p => p.thread.id === thread.id);
+      for (const group of groups) {
+        for (const p of group.prs) if (p.thread.id === thread.id) p.report = null;
+      }
+      if (grouped) {
+        grouped.report = { unread, prs: summary(left, false).prs, notes: notesOf(left) };
+        continue;
+      }
+    }
+    if (blockedReport && (unread || reading === `stuck:${turn}`)) {
       stuck.push({ kind: "thread", id: `stuck:${turn}`, thread, failed, unread, ...summary(reported), notes: notesOf(reported) });
     } else if (toRead && cutOff === false) {
       ready.push({ kind: "report", id: `report:${turn}`, thread, since: recentActivity(thread), unread, ...summary(reported) });
