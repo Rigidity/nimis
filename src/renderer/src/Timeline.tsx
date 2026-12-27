@@ -81,6 +81,8 @@ import {
   type Unread,
 } from "./timelineItems";
 import { ToolDetails } from "./ToolDetails";
+import { ImageGallery } from "./ImageGallery";
+import type { Source } from "./gallery";
 import { ToolImages } from "./ToolImages";
 import { DaySeparator, Timestamp } from "./Timestamp";
 import { useNow } from "./time";
@@ -198,7 +200,7 @@ function ToolCall({ item, approval, live, ctx, grouped = false }: { grouped?: bo
   const open = toolCallOpen(item.id, ctx, !!approval && !questions);
   const withheld = item.input === null && item.name.startsWith("mcp__");
   return (
-    <Tool open={open} onOpenChange={(value) => {
+    <Tool data-source={item.key} open={open} onOpenChange={(value) => {
       setToolOpen(item.id, value);
       // Only standalone cards set the disclosure preference for a future run.
       if (!grouped) ctx.reveal([item.id], value);
@@ -316,7 +318,7 @@ function ScrollMemory({ threadId, from }: { threadId: string; from: number }) {
 }
 
 /** A message to show in a thread: the event it was stored in. A new object each time it's asked for. */
-export type MessageFocus = { seq: number };
+export type MessageFocus = { seq: number; source?: Source };
 
 const FOCUS_RING = ["rounded-lg", "ring-2", "ring-info/50", "ring-offset-4", "ring-offset-background"];
 
@@ -328,7 +330,8 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
   const { scrollRef, moveTo } = useConversation();
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
-    const el = focus && scroller?.querySelector<HTMLElement>(`[data-seq="${focus.seq}"]`);
+    const el = focus && scroller?.querySelector<HTMLElement>(focus.source?.reveal
+      ? `[data-source="${focus.source.key}"]` : `[data-seq="${focus.seq}"]`);
     if (!scroller || !el) return;
     const place = () => {
       const box = el.getBoundingClientRect();
@@ -342,7 +345,7 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
     const frame = requestAnimationFrame(place);
     // The bubble, not the row: a user's message is narrower than the row it's in, and its text comes
     // after any attachments. Not a reply's forks, which come after its text.
-    const ringed = [...el.children].findLast((child) => !child.hasAttribute("data-unringed")) ?? el;
+    const ringed = focus?.source ? el : [...el.children].findLast((child) => !child.hasAttribute("data-unringed")) ?? el;
     ringed.classList.add(...FOCUS_RING);
     const timer = setTimeout(() => ringed.classList.remove(...FOCUS_RING), 2000);
     return () => {
@@ -417,7 +420,8 @@ export const Timeline = memo(function Timeline({
   settingUp,
   onError,
   loadOutput,
-  focus,
+  focus: search,
+  gallery,
   forkSeqs,
   forks,
   onFork,
@@ -476,6 +480,7 @@ export const Timeline = memo(function Timeline({
   settingUp: boolean;
   /** A message to scroll to and point out (see MessageFocus). */
   focus?: MessageFocus;
+  gallery?: (source?: Source) => void;
   /** The replies a fork can start after (see forkPoints), by seq. */
   forkSeqs: ReadonlySet<number>;
   /** The thread's forks, shown under the replies they were forked after. */
@@ -611,7 +616,14 @@ export const Timeline = memo(function Timeline({
   // arrive later add to the end instead of pushing the first ones out. A message to scroll to
   // (from search) reaches back to its row, so ScrollToMessage can find it.
   const [pinnedFrom, setPinnedFrom] = useState<number | null>(null);
-  const focusRow = useMemo(() => (focus ? rowOfMessage(timeline.items, focus.seq) : -1), [focus, timeline.items]);
+  const [imageFocus, setImageFocus] = useState<{ search?: MessageFocus; focus: MessageFocus }>();
+  const target = imageFocus && imageFocus.search === search ? imageFocus.focus : search;
+  const focus = target?.source?.agent ? undefined : target;
+  const focusRow = useMemo(() => {
+    const row = focus?.source?.row;
+    if (row) return timeline.items.findIndex(i => i.key === row);
+    return focus ? rowOfMessage(timeline.items, focus.seq) : -1;
+  }, [focus, timeline.items]);
   // Mount search matches before ScrollToMessage runs, but allow closing the group afterwards.
   const [shownFocus, setShownFocus] = useState<MessageFocus>();
   if (loaded && focus !== shownFocus && (!focus || focusRow >= 0)) {
@@ -656,6 +668,12 @@ export const Timeline = memo(function Timeline({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      {gallery && !remote && <ImageGallery threadId={threadId} timeline={timeline} running={running}
+        problem={missing ?? gaps?.reason} retry={onRetry} close={() => gallery()} jump={source => {
+          if (source.reveal) ctx.reveal([source.reveal], true);
+          setImageFocus({ search, focus: { seq: parseInt(source.key, 10), source } });
+          gallery(source);
+        }} />}
       {(agents.length > 0 || commands.length > 0) && (
         <div className="mx-auto flex w-full max-w-3xl flex-wrap justify-end gap-2 px-6 pt-3 max-md:px-3">
           {!remote && commands.length > 0 && (
@@ -711,7 +729,7 @@ export const Timeline = memo(function Timeline({
           </ConversationContent>
           {/* These place the history once, as they mount, so they wait for it. */}
           {historyIn && <ScrollMemory threadId={threadId} from={from} />}
-          {historyIn && <ScrollToMessage focus={focus} />}
+          {(historyIn || focus?.source) && <ScrollToMessage focus={focus} />}
           <ShowRollback last={events.at(-1)} />
           <ConversationScrollButton />
         </Conversation>
@@ -740,7 +758,7 @@ export const Timeline = memo(function Timeline({
           />,
           agentPanel.head,
         )}
-      {shown && agentPanel && createPortal(<SubagentChat key={shown.toolUseId} agent={shown} ctx={ctx} />, agentPanel.body)}
+      {shown && agentPanel && createPortal(<SubagentChat key={shown.toolUseId} agent={shown} ctx={ctx} focus={target?.source?.agent === shown.toolUseId ? target : undefined} />, agentPanel.body)}
     </div>
   );
 });
@@ -1067,7 +1085,7 @@ const ItemList = memo(function ItemList({
         const reply = ctx.readAnchors.get(item.key);
         const seq = Number.parseInt(item.key, 10);
         return (
-          <TimelineMessage key={item.key} from="assistant" className="group/reply max-w-full" data-seq={seq} quotable={quotable(seq)}>
+          <TimelineMessage key={item.key} from="assistant" className="group/reply max-w-full" data-source={item.key} data-seq={seq} quotable={quotable(seq)}>
             {(actions) => <>
             <div className="flex min-w-0 flex-col gap-2" data-quotable>
             {item.text && <MessageContent className="w-full">
@@ -1348,7 +1366,7 @@ function SubagentCard({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
 }
 
 /** A sub-agent's whole chat: its prompt, its messages and tool calls, and how it ended. */
-function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
+function SubagentChat({ agent, ctx, focus }: { agent: Subagent; ctx: Ctx; focus?: MessageFocus }) {
   const status = ctx.statusOf(agent);
   const running = status === "running";
   const progress = running && ctx.intermediateText === "hide" ? progressStatus(agent.items, agent.liveAfter ?? -1, ctx.revealed) : undefined;
@@ -1371,7 +1389,7 @@ function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
         <ItemList items={agent.items} ctx={ctx} liveAfter={running ? agent.liveAfter ?? -1 : null} days={false} />
         {!said && agent.report && (
           // Sessions from before nimis asked for sub-agents' text only have their report.
-          <Message from="assistant" className="max-w-full">
+          <Message from="assistant" className="max-w-full" data-source={`${agent.seq}.report`}>
             <MessageContent className="w-full">
               <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{agent.report}</MessageResponse>
             </MessageContent>
@@ -1388,6 +1406,7 @@ function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
           </div>
         )}
       </ConversationContent>
+      <ScrollToMessage focus={focus} />
       <ConversationScrollButton />
     </Conversation>
   );

@@ -38,3 +38,22 @@ it("bounds simultaneous reads, skips abandoned requests and advances after error
   expect(notify).toHaveBeenCalledWith({ problem: "gone" });
   copies.forEach((stop) => stop());
 });
+
+it("shares the read limit with stored screenshots, releases bytes and rechecks mutable files separately from chat", async () => {
+  const { watchSavedImage } = await import("./localImages");
+  const file = vi.fn(async () => "saved");
+  const path = vi.fn(async () => "current");
+  vi.stubGlobal("window", { nimis: { toolImage: file, previewLocalImage: path } });
+  const notify = vi.fn();
+  const a = watchLocalImage("one", "test.png", notify);
+  const b = watchLocalImage("one", "test.png", notify, "gallery");
+  const c = watchSavedImage("one", "test.png", notify);
+  const d = watchSavedImage("one", "test.png", notify);
+  watchSavedImage("two", "test.png", notify)();
+  await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(4));
+  expect(file).toHaveBeenCalledTimes(1);
+  expect(path).toHaveBeenCalledTimes(2);
+  a(); b(); c(); d();
+  watchSavedImage("one", "test.png", notify)();
+  expect(file).toHaveBeenCalledTimes(2);
+});

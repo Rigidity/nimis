@@ -1,0 +1,90 @@
+import { expect, it } from "vitest";
+import { type ThreadEvent } from "@shared/types";
+import { viewedImageSource, VIEWED_IMAGE } from "@shared/localLink";
+import { fromSdk } from "../../test/sdkEvents";
+import { galleryIndex, provenance, replyImages } from "./gallery";
+import { buildTimeline } from "./timelineItems";
+
+const timeline = (events: ThreadEvent[]) => buildTimeline(events.map((event, i) => ({ seq: i + 1, threadId: "t", at: i + 1, event })));
+const message = (text: string, agent?: string): ThreadEvent => ({ kind: "reply", phase: "commentary", agent, blocks: [{ type: "text", text }] });
+const call = (id: string, path: string, agent?: string): ThreadEvent => ({
+  kind: "reply", agent, blocks: [{ type: "tool", id, name: "Read", input: { file_path: path } }],
+});
+const view = (toolId: string, file?: string): ThreadEvent => ({
+  kind: "tool-results", results: [{ toolId, text: VIEWED_IMAGE, isError: false, images: file ? [{ mediaType: "image/png", file }] : [] }],
+});
+const end: ThreadEvent = { kind: "turn-end", ok: true, durationMs: 1, turns: 1, sessionCostUsd: null };
+
+it("matches rendered images, including references and HTML, with no reads or path scraping", () => {
+  expect(replyImages(`![home](file:///game/home%20screen.png) ![Next][next]
+
+[next]: /game/menu.png
+
+<img src="arena.png" alt="Arena">
+
+![External](https://example.org/a.png)
+
+[screenshot](/file.png) /path.png \`![code](/secret.png)\`
+
+<!-- ![hidden](/ignore.png) -->
+
+~~~md
+![code](/hidden.png)
+~~~
+`)).toEqual([
+    { title: "home", image: { kind: "local", path: "file:///game/home%20screen.png" } },
+    { title: "Next", image: { kind: "local", path: "/game/menu.png" } },
+    { title: "Arena", image: { kind: "local", path: "arena.png" } },
+    { title: "External", image: { kind: "remote", url: "https://example.org/a.png" } },
+  ]);
+  expect(replyImages("![](../a.png) ![](//bad.test/a.png) ![](javascript:bad) ![](data:image/png;base64,AAAA)")).toEqual([]);
+});
+
+it("keeps live runs and stable source positions beyond mounted history, grouping repeats by identity within a turn", () => {
+  const events: ThreadEvent[] = [];
+  for (let i = 0; i < 500; i++) {
+    events.push({ kind: "user", text: "Run " + i, attachments: [{ kind: "image", name: "shot.png", file: "shared.png", mediaType: "image/png" }] },
+      call("a" + i, "/a/shot.png"), view("a" + i, "shared.png"),
+      call("b" + i, "/a/shot.png"), view("b" + i, i + ".png"),
+      call("c" + i, "/c/shot.png"), view("c" + i), message("![end](/c/shot.png)"), end);
+  }
+  const index = galleryIndex();
+  const runs = index(timeline(events), "t", false);
+  expect(runs).toHaveLength(500);
+  expect(runs[0].prompt).toBe("Run 499");
+  const first = runs.at(-1)!;
+  expect(first.images.map(i => i.title)).toEqual(["shot.png", "shot.png", "shot.png"]);
+  expect(first.images.map(provenance)).toEqual(["Saved at view time", "Saved at view time", "Current file"]);
+  expect(first.images.map(i => i.sources.map(s => s.key))).toEqual([["1", "2.0"], ["4.0"], ["6.0", "8.0"]]);
+  expect(first.images[1].sources[0]).toMatchObject({ row: "2.0", reveal: "b0" });
+  events.push({ kind: "user", text: "One more" }, message("![start](/a/shot.png)"), call("live", "/b/shot.png"));
+  const live = index(timeline(events), "t", true);
+  expect(live[0]).toMatchObject({ prompt: "One more", live: true, images: [{ title: "start" }] });
+  expect(live[1]).toEqual(runs[0]);
+  events.push(view("live"));
+  expect(index(timeline(events), "t", true)[0].images.map(i => i.title)).toEqual(["start", "shot.png"]);
+});
+
+it("uses Claude result bytes and visible child chats, ignoring failed and unrelated reads", () => {
+  const run = galleryIndex()(timeline([
+    call("read", "/a/shot.png"),
+    fromSdk({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "read", content: [
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } },
+    ] }] } }),
+    { kind: "reply", blocks: [{ type: "tool", name: "Agent", id: "child", input: {} }] },
+    message("![child](child.png)", "child"), call("view", "space #?.png", "child"), view("view"),
+    call("fake", "/x.png"), { kind: "tool-results", results: [{ toolId: "fake", text: "/x.png", isError: false }] },
+    call("error", "/bad.png"), { kind: "tool-results", results: [{ toolId: "error", text: VIEWED_IMAGE, isError: true }] },
+    call("denied", "/bad.png"), { kind: "denied", toolUseId: "denied" }, view("denied"),
+    message("![last](last.png)"),
+  ]), "t", false)[0];
+  expect(run.images.map(i => i.image)).toEqual([
+    { kind: "inline", url: "data:image/png;base64,AAAA" },
+    { kind: "local", path: "child.png" },
+    { kind: "local", path: "space %23%3F.png" },
+    { kind: "local", path: "last.png" },
+  ]);
+  expect(run.images[1].sources[0]).toMatchObject({ agent: "child", reveal: "message:4.0" });
+  expect(run.images[2].sources[0]).toMatchObject({ agent: "child", reveal: "view" });
+  for (const path of ["https://example.org", "//example.org", "../x.png", "/a/../x", "file:///x", "\0"]) expect(viewedImageSource(path)).toBeNull();
+});

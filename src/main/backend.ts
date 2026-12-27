@@ -193,6 +193,8 @@ import { type Awaitable, type BrowserHost } from "./browser";
 import { browserProfileOptions, type AssistantBrowserProfile } from "@shared/assistantBrowser";
 import { browserAccess, readAssistantBrowser, saveAssistantBrowser } from "./assistantBrowser";
 import { browserTools } from "./browserTools";
+import { viewedImageSource } from "@shared/localLink";
+import { readLocalImage } from "./localLink";
 import { ImageFiles } from "./images";
 import { Themes } from "./themes";
 import type { OutcomeReport } from "./prOutcomes";
@@ -1238,6 +1240,7 @@ export class Backend {
   private queuesAwaitingReport = new Set<string>();
 
   private images: ImageFiles | null;
+  private readingViews = 0;
   /** The user's themes, and which each device shows. */
   readonly themes: Themes;
   /** Sizes getStorage has measured (see storage.ts). */
@@ -3473,7 +3476,7 @@ export class Backend {
     return newThreadDefaults(this.getSettings(), project);
   }
 
-  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "defaults">>): Project {
+  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "defaults" | "saveCodexImages">>): Project {
     if (id === NO_PROJECT) throw new Error("Unknown project.");
     this.store.updateProject(id, patch);
     this.emit({ type: "projects-changed" });
@@ -6425,6 +6428,16 @@ export class Backend {
         onEvent: (event) => {
           if (event.type === "prompt-suggestion" && this.runners.get(threadId) !== created) return;
           if (this.switches.get(threadId) === switches && (!thread.assistant || this.runners.get(threadId) === created)) this.onAgentEvent(threadId, event);
+        },
+        readViewedImage: (path) => {
+          const allowed = () => !this.quitting && this.runners.get(threadId) === created && thread.provider === "codex" &&
+            this.store.hasThread(threadId) && this.store.getProject(thread.projectId)?.saveCodexImages;
+          const src = viewedImageSource(path);
+          // Never queue a stale read of a path that might already be overwritten.
+          if (!src || !this.images || this.readingViews >= 4 || !allowed()) return;
+          this.readingViews++;
+          return readLocalImage(src, homedir(), thread.cwd).then(image => allowed() ? image : null)
+            .finally(() => this.readingViews--);
         },
         nimis: nimisMcp(this, threadId),
         note: (agentId, returned) => {

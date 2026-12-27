@@ -231,6 +231,8 @@ export interface Project {
   defaultAssistant?: boolean;
   /** New threads' settings in this project, each overriding Settings › New threads when set (see newThreadDefaults). */
   defaults?: ProjectDefaults;
+  /** Opt in to keeping copies of future local image views with this project's threads. */
+  saveCodexImages?: boolean;
 }
 
 /** A project's own defaults for new threads. A missing key uses the global default. The model also picks the provider. */
@@ -2212,7 +2214,7 @@ export interface NimisApi {
   /** A page of the issues in the project's GitHub repository. `refresh` asks again even if it was just asked. */
   projectIssues(projectId: string, filter: IssueFilter, page?: { after?: string | null; refresh?: boolean }): Promise<IssuePage>;
   projectIssue(projectId: string, number: number): Promise<Issue>;
-  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "defaults">>): Promise<Project>;
+  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "defaults" | "saveCodexImages">>): Promise<Project>;
   removeProject(id: string): Promise<void>;
   toggleProjectCollapsed(id: string): Promise<void>;
   /** Puts the projects in the sidebar in this order. */

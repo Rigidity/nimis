@@ -1213,6 +1213,7 @@ export const MIGRATIONS = [
    WHEN OLD.direct_edit = 0 AND json_valid(OLD.origin) AND json_extract(OLD.origin, '$.scheduled.check') IS NOT NULL
      AND EXISTS (SELECT 1 FROM threads WHERE id = OLD.thread_id)
    BEGIN SELECT RAISE(ABORT, 'Update Nimis to send this scheduled message.'); END;`,
+  `ALTER TABLE projects ADD COLUMN save_codex_images INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 /**
@@ -1469,6 +1470,7 @@ function toProject(r: Row): Project {
     githubRepo: null,
     assistant: r.assistant === 1,
     ...(r.default_assistant === 1 && { defaultAssistant: true }),
+    ...(r.save_codex_images === 1 && { saveCodexImages: true }),
     ...projectDefaultsField(r.thread_defaults),
   };
 }
@@ -1973,11 +1975,13 @@ export class Store {
     }
   }
 
-  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "defaults">>): void {
+  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "defaults" | "saveCodexImages">>): void {
     if (this.isPrivateHome(id)) throw new Error("Project not found.");
     if (patch.name !== undefined) this.db.prepare("UPDATE projects SET name = ? WHERE id = ?").run(patch.name, id);
     if (patch.setupScript !== undefined)
       this.db.prepare("UPDATE projects SET setup_script = ? WHERE id = ?").run(patch.setupScript, id);
+    if (typeof patch.saveCodexImages === "boolean")
+      this.db.prepare("UPDATE projects SET save_codex_images = ? WHERE id = ? AND assistant = 0").run(Number(patch.saveCodexImages), id);
     if (patch.defaults !== undefined) {
       const defaults = cleanProjectDefaults(patch.defaults);
       this.db.prepare("UPDATE projects SET thread_defaults = ? WHERE id = ?").run(Object.keys(defaults).length ? JSON.stringify(defaults) : null, id);

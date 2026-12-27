@@ -625,7 +625,11 @@ export function agentChain(timeline: Pick<Timeline, "agents" | "toolOwner">, too
  * while the thread is busy, even if the user has sent a follow-up since.
  */
 export function currentTurnStart(items: Item[]): number {
-  return items.findLastIndex((i) => i.kind === "result" || i.kind === "resumed" || (i.kind === "error" && !i.setup) || (i.kind === "event" && i.imported));
+  return items.findLastIndex(endsTurn);
+}
+
+export function endsTurn(i: Item) {
+  return i.kind === "result" || i.kind === "resumed" || (i.kind === "error" && !i.setup) || (i.kind === "event" && i.imported);
 }
 
 /** A token count, compactly: "850", "6.3k", "142k", "1.2M". */

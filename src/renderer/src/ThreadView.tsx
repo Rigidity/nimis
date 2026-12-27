@@ -1,6 +1,6 @@
 import { CLEANUP_QUEUED, NO_PROJECT, queueHeld, TURN_BOUNDARY_KINDS } from "@shared/types";
 import { useCodexModels } from "./codexModels";
-import { AlarmClock, AlarmClockOff, ArrowRightLeft, Bot, ChevronDown, CircleCheck, Cpu, Ellipsis, FileDiff, GitBranch, GitFork, GitPullRequestArrow, Globe, HardDrive, MessageCircleQuestion, MessageSquare, Pencil, Sparkles, Trash2, TriangleAlert, Undo2 } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowRightLeft, Bot, ChevronDown, CircleCheck, Cpu, Ellipsis, FileDiff, GitBranch, GitFork, GitPullRequestArrow, Globe, HardDrive, Images, MessageCircleQuestion, MessageSquare, Pencil, Sparkles, Trash2, TriangleAlert, Undo2 } from "lucide-react";
 import { memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useAsked } from "./dashboardItems";
 import { toast } from "sonner";
@@ -211,6 +211,7 @@ export const ThreadView = memo(function ThreadView({
   // Where Timeline renders the open sub-agent, once its panel is on screen.
   const [agentTargets, setAgentTargets] = useState<SubagentPanelTargets | null>(null);
   const [tab, setTab] = useThreadTab(thread.id);
+  const [imagesOpen, setImagesOpen] = useState(false);
   // Without room beside the chat, as on a phone, the panels always open in tabs.
   const panelState = fitPanels({
     changesOpen,
@@ -487,6 +488,10 @@ export const ThreadView = memo(function ThreadView({
                 <ChangeCounts totals={changeTotals} />
               </button>
             )}
+            <button type="button" className="no-drag touch-target relative flex items-center gap-1.5 hover:text-foreground"
+              disabled={!loaded} aria-haspopup="dialog" onClick={() => setImagesOpen(true)}>
+              <Images /> Images
+            </button>
             <DevServerChips ports={thread.listeningPorts} onOpen={onOpenLocal} />
             {thread.model && (
               <span className="flex items-center gap-1.5" title="Model">
@@ -565,6 +570,11 @@ export const ThreadView = memo(function ThreadView({
             compacting={compacting}
             settingUp={settingUp}
             focus={focus}
+            gallery={imagesOpen ? (source) => {
+              setImagesOpen(false);
+              if (source?.agent) onOpenAgent(source.agent);
+              else if (source) setTab("chat");
+            } : undefined}
             forkSeqs={forkSeqs}
             forks={family?.forks ?? NO_FORKS}
             onFork={forkAt}

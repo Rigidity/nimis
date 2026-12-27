@@ -24,8 +24,15 @@ function drain() {
   }
 }
 
-export function watchLocalImage(threadId: string, path: string, listener: Listener) {
-  const key = JSON.stringify([threadId, path]);
+export function watchLocalImage(threadId: string, path: string, listener: Listener, scope = "chat") {
+  return watchPreview(JSON.stringify([scope, threadId, path]), () => window.nimis.previewLocalImage(path, threadId), listener);
+}
+
+export function watchSavedImage(threadId: string, name: string, listener: Listener) {
+  return watchPreview(JSON.stringify(["saved", threadId, name]), () => window.nimis.toolImage(threadId, name), listener);
+}
+
+function watchPreview(key: string, read: () => Promise<string | null>, listener: Listener) {
   let preview = previews.get(key);
   if (!preview) {
     const entry: Preview = {
@@ -33,8 +40,8 @@ export function watchLocalImage(threadId: string, path: string, listener: Listen
       async start() {
         active++;
         try {
-          entry.image = await window.nimis.previewLocalImage(path, threadId).then(
-            (url) => ({ url }),
+          entry.image = await read().then(
+            (url) => url ? { url } : { problem: "This saved image is no longer available." },
             (err: unknown) => ({ problem: errorText(err) }),
           );
           for (const notify of entry.listeners) notify(entry.image);

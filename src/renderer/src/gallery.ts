@@ -1,0 +1,143 @@
+import type { Nodes } from "hast";
+import remarkParse from "remark-parse";
+import remarkRehype from "remark-rehype";
+import { unified } from "unified";
+import { localImageSource, viewedImageSource, VIEWED_IMAGE } from "@shared/localLink";
+import { toolLabel } from "@shared/tools";
+import type { ToolImage } from "@shared/types";
+import { parseChatBlocks, REHYPE_PLUGINS, REMARK_PLUGINS } from "./lib/markdownPlugins";
+import { disclosureId, endsTurn, type Item, type Timeline, type ToolItem } from "./timelineItems";
+import { inputSummary } from "./turnTrigger";
+
+type ImageRef = ToolImage | { kind: "local"; path: string } | { kind: "remote"; url: string };
+export type Source = { key: string; row: string; agent?: string; reveal?: string; label: string; at?: number; savedView?: boolean };
+export type Capture = { id: string; image: ImageRef; title: string; sources: Source[] };
+export type Run = { key: string; prompt: string; at?: number; images: Capture[]; live: boolean };
+
+// Run the chat's Markdown plugins without mounting components or loading any URLs.
+// In particular, code samples, comments and plain paths aren't image references.
+const processor = unified().use(remarkParse).use(REMARK_PLUGINS)
+  .use(remarkRehype, { allowDangerousHtml: true }).use(REHYPE_PLUGINS);
+
+type Picture = { image: ImageRef; title: string };
+export function replyImages(text: string): Picture[] {
+  const found: Picture[] = [];
+  function visit(node: Nodes) {
+    if (node.type === "element") {
+      const { path, src, alt } = node.properties;
+      const title = typeof alt === "string" && alt.trim();
+      if (node.tagName === "nimis-image" && typeof path === "string" && localImageSource(path))
+        found.push({ image: { kind: "local", path }, title: title || path.split("/").at(-1)! });
+      if (node.tagName === "img" && typeof src === "string" && /^https:\/\//i.test(src) && URL.canParse(src))
+        found.push({ image: { kind: "remote", url: src }, title: title || new URL(src).host });
+    }
+    if ("children" in node) node.children.forEach(visit);
+  }
+  for (const block of parseChatBlocks(text)) visit(processor.runSync(processor.parse(block)));
+  return found;
+}
+
+function identity(image: ImageRef) {
+  switch (image.kind) {
+    // ImageFiles names are content hashes. Never group by a display filename.
+    case "file": return image.name;
+    case "local": return JSON.stringify(localImageSource(image.path));
+    default: return image.url;
+  }
+}
+
+function toolImages(tool: ToolItem): Picture[] {
+  const path = tool.name === "Read" && (tool.input as { file_path?: unknown } | null)?.file_path;
+  const title = typeof path === "string" && path.split("/").at(-1) || toolLabel(tool.name);
+  const result = tool.result;
+  if (!result) return [];
+  if (result.images.length) return result.images.map(image => ({ image, title }));
+  // Only a completed image view, never an arbitrary Read, a denial, or a filename in output.
+  const src = !tool.denied && !result.isError && result.text === VIEWED_IMAGE && viewedImageSource(path);
+  return src ? [{ image: { kind: "local", path: src }, title }] : [];
+}
+
+type Entry = { item: Exclude<Item, { kind: "tools" }> | ToolItem; row: string; agent?: string };
+
+/** Index references only, scoped to the open gallery. Cache parsing through live timeline rebuilds. */
+export function galleryIndex() {
+  const messages = new Map<string, Picture[]>();
+  return (timeline: Timeline, threadId: string, running: boolean): Run[] => {
+    const entries: Entry[] = [];
+    function collect(items: Item[], agent?: string) {
+      for (const item of items) {
+        if (item.kind === "tools") {
+          for (const tool of item.tools) if (tool.result) entries.push({ item: tool, row: item.key, agent });
+        } else if (item.kind === "user" || item.kind === "assistant-text" || endsTurn(item))
+          entries.push({ item, row: item.key, agent });
+      }
+    }
+    collect(timeline.items);
+    for (const agent of timeline.agents.values()) {
+      collect(agent.items, agent.toolUseId);
+      // Older sessions can show only the report at the end of SubagentChat.
+      if (agent.report && !agent.items.some(i => i.kind === "assistant-text")) {
+        const key = `${agent.seq}.report`;
+        entries.push({ item: { kind: "assistant-text", key, text: agent.report, at: agent.lastAt }, row: key, agent: agent.toolUseId });
+      }
+    }
+    // Each list already preserves the order of blocks in an event. Merge child activity by event.
+    if (timeline.agents.size) entries.sort((a, b) => parseInt(a.item.key, 10) - parseInt(b.item.key, 10));
+    const runs: Run[] = [];
+    let run: Run | undefined;
+    const seen = new Map<string, Capture>();
+    for (const { item, row, agent } of entries) {
+      const tool = "id" in item;
+      if (!agent && !tool && (endsTurn(item) || (item.kind === "user" && item.imported))) {
+        if (run) run.live = false;
+        run = undefined;
+        seen.clear();
+        if (item.kind !== "user") continue;
+      }
+      if (!run) run = { key: item.key, prompt: "", images: [], live: running };
+      let pictures: Picture[];
+      let label: string;
+      if (tool) {
+        pictures = toolImages(item);
+        label = toolLabel(item.name);
+      } else if (item.kind === "user") {
+        if (!agent && !run.prompt) run.prompt = inputSummary(item);
+        pictures = (item.attachments ?? []).flatMap(a => a.kind === "image" ? [{ image: { kind: "file" as const, threadId, name: a.file }, title: a.name }] : []);
+        label = "Attachment";
+      } else if (item.kind === "assistant-text" && /!\[|<img\b/i.test(item.text)) {
+        pictures = messages.get(item.text) ?? replyImages(item.text);
+        messages.set(item.text, pictures);
+        label = "Message";
+      } else continue;
+      if (!pictures.length) continue;
+      if (!run.images.length) {
+        runs.push(run);
+        run.at = item.at;
+      }
+      const reveal = tool || item.kind === "assistant-text" ? disclosureId(item) : undefined;
+      const savedView = tool && item.name === "Read" && item.result?.text === VIEWED_IMAGE && !!item.result.images.length;
+      const source = { savedView, row, agent, key: item.key, reveal, at: item.at, label: agent ? `Subagent · ${label}` : label };
+      for (const [i, { title, image }] of pictures.entries()) {
+        const key = identity(image);
+        const previous = seen.get(key);
+        if (previous) {
+          if (previous.sources.at(-1)?.key !== item.key) previous.sources.push(source);
+        }
+        else {
+          const capture = { id: `${item.key}:${i}`, image, title, sources: [source] };
+          seen.set(key, capture);
+          run.images.push(capture);
+        }
+      }
+    }
+    return runs.reverse();
+  };
+}
+
+export function provenance(capture: Capture) {
+  switch (capture.image.kind) {
+    case "local": return "Current file";
+    case "remote": return "Website";
+    default: return capture.sources.some(s => s.savedView) ? "Saved at view time" : "Saved";
+  }
+}

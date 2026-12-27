@@ -577,8 +577,31 @@ export class CodexRunner implements AgentRunner {
     void this.conn?.request("thread/inject_items", { threadId: this.threadId, items }).catch(() => {});
   }
 
+  private imageReads = new Set<Promise<void>>();
+
   private emitAll(events: AgentEvent[]): void {
-    for (const event of events) this.emit(event);
+    for (const event of events) {
+      // Only delay the result, never approvals, other tools or streaming. Bound the wait
+      // at turn end if a volume is slow. The call's position determines gallery order.
+      if (event.type === "record" && event.viewedImage && event.event.kind === "tool-results") {
+        const read = this.hooks.readViewedImage?.(event.viewedImage);
+        if (read) {
+          const result = event.event.results[0];
+          let timeout: NodeJS.Timeout;
+          const limit = new Promise<null>(resolve => { timeout = setTimeout(() => resolve(null), 2000); });
+          const done = Promise.race([read, limit]).catch(() => null).then(image => {
+            clearTimeout(timeout);
+            this.imageReads.delete(done);
+            // A local copy for the user mustn't become an agent's numbered question preview.
+            if (image) result.images = [image];
+            this.emit({ ...event, lateImages: true });
+          });
+          this.imageReads.add(done);
+          continue;
+        }
+      }
+      this.emit(event);
+    }
   }
 
   private onNotification(method: string, params: unknown): void {
@@ -628,7 +651,7 @@ export class CodexRunner implements AgentRunner {
         this.emit({ type: "turn-settings" });
       }
       this.finalRead = this.terminals?.refresh(true);
-      void Promise.all([this.steered(), this.finalRead]).then(() => {
+      void Promise.all([this.steered(), this.finalRead, ...this.imageReads]).then(() => {
         if (this.held === params) this.endHeld();
       });
       return;

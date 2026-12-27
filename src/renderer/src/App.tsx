@@ -1,3 +1,4 @@
+import { Checkbox } from "@/components/ui/checkbox";
 import { autoReadAllowed } from "@shared/attention";
 import { ASSISTANT_ORDER, foldedMacs, linkedNeeds, draftsKey, machines, macSection, ordered, remoteClient, searchMacs, sectionNeeds, useLayout, withAssistantOrder } from "./sidebarLayout";
 import { PrivateThreads } from "./PrivateThreads";
@@ -788,11 +789,11 @@ function ProjectSettings({
   });
   const { patch } = useEdits(queue);
   useEffect(() => queue.flush, [queue]);
-  const set = <K extends "name" | "setupScript" | "defaults">(key: K, value: Project[K]) =>
+  const set = <K extends "name" | "setupScript" | "defaults" | "saveCodexImages">(key: K, value: Project[K]) =>
     queue.edit(project, key, value, async change => {
       if (change.name !== undefined && !change.name.trim()) throw new Error("Enter a project name.");
       await syncProject(project.id, change);
-    }, key, key === "setupScript" ? null : 350);
+    }, key, key === "setupScript" ? null : key === "saveCodexImages" ? 0 : 350);
   const [removing, setRemoving] = useState(false);
 
   return (
@@ -825,6 +826,12 @@ function ProjectSettings({
             value={patch.setupScript ?? project.setupScript}
             onChange={(e) => set("setupScript", e.target.value)}
           />
+        </SettingRow>
+      </Card>
+      <Card className="gap-0 py-0">
+        <SettingRow compact id="save-codex-images" title="Save images viewed by Codex"
+          description="Keep a copy when the main Codex agent views a local image in this project, including files outside the project. Applies to future views in all its threads. PNG, JPEG, GIF or WebP up to 8 MB. Copies stay with the thread until deletion, even if you turn this off.">
+          <Checkbox id="save-codex-images" checked={patch.saveCodexImages ?? project.saveCodexImages ?? false} onCheckedChange={v => set("saveCodexImages", v === true)} />
         </SettingRow>
       </Card>
       <Heading>New threads</Heading>

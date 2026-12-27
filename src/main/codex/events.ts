@@ -3,6 +3,7 @@
 // first when it starts and again when it completes; nimis stores a tool call when it starts, so an
 // approval can show it, and its result when it completes.
 
+import { VIEWED_IMAGE } from "@shared/localLink";
 import { plainNames } from "@shared/plainNames";
 import { QUESTION_TOOL } from "@shared/questions";
 import { blockingQuestions, inputTool, optionalQuestions } from "./questions";
@@ -172,7 +173,9 @@ export function toolResult(item: Json): ToolResult | null {
     case "webSearch":
       return { toolId, text: "Searched the web.", isError: false };
     case "imageView":
-      return { toolId, text: "Viewed the image.", isError: false };
+      if (item.error || item.success === false || (item.status != null && item.status !== "completed"))
+        return { toolId, text: "Could not view the image.", isError: true };
+      return { toolId, text: VIEWED_IMAGE, isError: false };
     default:
       return null;
   }
@@ -275,6 +278,7 @@ export class CodexEvents {
 
   private streaming: string | null = null;
   private stored = new Set<string>();
+  private viewed = new Set<string>();
   private answers: string[] = [];
   private requests = 0;
   private failure: string | undefined;
@@ -482,8 +486,12 @@ export class CodexEvents {
       default: {
         const events = this.storeTool(item);
         const result = toolResult(item);
+        const view = item.type === "imageView" && result && !result.isError && result.toolId;
+        if (view && this.viewed.has(view)) return events;
+        if (view) this.viewed.add(view);
         // Late screenshots still belong on the timeline, never among the next turn's previews.
         if (result) events.push({ type: "record", event: { kind: "tool-results", results: [result] },
+          ...(turnId && view && str(item.path) && { viewedImage: item.path as string }),
           ...(!turnId && result.images?.length && { lateImages: true as const }) });
         return events;
       }
