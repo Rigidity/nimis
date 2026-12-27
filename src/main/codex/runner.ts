@@ -595,7 +595,7 @@ export class CodexRunner implements AgentRunner {
       if (this.imageReads.size && (event.type === "turn-start" ||
           (event.type === "stream-start" && event.text && this.imageRecords.some(e => e.type === "record" && e.event.kind === "reply")) ||
           (event.type === "record" && (event.event.kind === "turn-end" ||
-            (event.event.kind === "tool-results" && !event.viewedImage) || this.imageRecords.length >= 64)))) this.flushImageRecords();
+            (event.event.kind === "tool-results" && event.event.results.some(r => r.images?.length)) || this.imageRecords.length >= 64)))) this.flushImageRecords();
       if (event.type === "record") {
         // Bound completed copies too, while waiting for a slower read.
         if (event.viewedImage && event.event.kind === "tool-results" &&

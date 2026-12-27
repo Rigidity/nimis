@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { type ThreadEvent } from "@shared/types";
 import { viewedImageSource, VIEWED_IMAGE } from "@shared/localLink";
 import { fromSdk } from "../../test/sdkEvents";
-import { galleryIndex, provenance, replyImages } from "./gallery";
+import { captureLabel, galleryIndex, pageStart, provenance, replyImages } from "./gallery";
 import { buildTimeline } from "./timelineItems";
 
 const timeline = (events: ThreadEvent[]) => buildTimeline(events.map((event, i) => ({ seq: i + 1, threadId: "t", at: i + 1, event })));
@@ -54,6 +54,7 @@ it("keeps live runs and stable source positions beyond mounted history, grouping
   expect(runs[0].prompt).toBe("Run 499");
   const first = runs.at(-1)!;
   expect(first.images.map(i => i.title)).toEqual(["shot.png", "shot.png", "shot.png"]);
+  expect(first.images.map(captureLabel)).toEqual(["1 · shot.png", "2 · shot.png", "3 · shot.png"]);
   expect(first.images.map(provenance)).toEqual(["Saved at view time", "Saved at view time", "Current file"]);
   expect(first.images.map(i => i.sources.map(s => s.key))).toEqual([["1", "2.0"], ["4.0"], ["6.0", "8.0"]]);
   expect(first.images[1].sources[0]).toMatchObject({ row: "2.0", reveal: "b0" });
@@ -117,4 +118,20 @@ it("skips dashboard placeholders and uses plain prompt headings", () => {
   const shown = new Map([["q", { revision: 1 } as import("./cardAnswer").CardItem]]);
   expect(index(chat, "t", false, shown)).toEqual([]);
   expect(index(chat, "t", false)).toMatchObject([{ prompt: "Inspect dawn ridge", images: [{ title: "photo" }] }]);
+});
+
+it("previews named screenshot files over the inline budget without scanning other file attachments", () => {
+  const chat = timeline([{ kind: "user", text: "landing", attachments: [
+    { kind: "file", name: "wide.PNG", size: 4194304, path: "/thread/files/abc/wide #1.PNG" },
+    { kind: "file", name: "notes.txt", size: 90, path: "/thread/files/abc/notes.txt" },
+  ] }]);
+  const [run] = galleryIndex()(chat, "t", false);
+  expect(run.images.map(captureLabel)).toEqual(["wide.PNG"]);
+  expect(run.images[0].image).toEqual({ kind: "local", path: "/thread/files/abc/wide %231.PNG" });
+});
+
+it("keeps the grid on a valid page when a live update removes the last capture", () => {
+  expect(pageStart(60, 61)).toBe(60);
+  expect(pageStart(60, 60)).toBe(0);
+  expect(pageStart(120, 0)).toBe(0);
 });

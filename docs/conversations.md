@@ -284,15 +284,15 @@ Diagrams never load anything from the web, their links don't work, and a theme s
 
 ## Finding images in a thread
 
-Choose **Images** under the thread title on the computer running the thread or on your phone. The newest turn comes first. Within a turn, scan from left to right in chat order. Open an image and use the arrows or the left and right arrow keys to step through. **Images** or Escape returns to the grid. **Show in chat** opens the source, including folded steps and subagent chats. If the same image appears several times in one turn, the count on its thumbnail tells you how many sources you can choose from.
+Choose **Images** under the thread title on the computer running the thread or on your phone. The newest turn comes first. Within a turn, scan from left to right in chat order. Repeated names are numbered by position within the turn. Tap an open image to zoom in or fit it again. Use the arrows or the left and right arrow keys to step through. **Images** or Escape returns to the grid. **Show in chat** opens the source, including folded steps and subagent chats. If the same image appears several times in one turn, the count on its thumbnail tells you how many sources you can choose from.
 
 The gallery includes attachments, images in completed messages (including updates during a live turn) and tool images Nimis received. It uses this thread’s history, including older turns. It can't retrieve omitted provider output, separate threads or unrecorded streams. It isn't available for a thread on another linked desktop.
 
 - **Saved** images include attachments and image data returned by tools, such as a Claude Read or a browser screenshot.
-- **Current file** shows the file at the referenced path now. It may have changed since the message or Codex view. Missing images still link to their source.
+- **Current file** shows the file at the referenced path now. It may have changed since the message or Codex view. This includes PNG, JPEG, GIF and WebP attachments sent as files because they exceeded the inline budget. The same 8 MB preview limit applies. Missing images still link to their source.
 - **Website** images only load in the gallery when you choose to load from the named site. Chat has its own setting for remote images.
 
-In **Project settings**, **Save images viewed by Codex** is off by default. Turn it on to keep copies of future local images viewed by the main Codex agent in this project's threads. This can include temporary files and files outside the project. It uses the same formats and 8 MB limit as local reply images. Copies marked **Saved at view time** come from the file when Codex reports the view. They can differ from what the model received. A file that disappears, takes too long to read or can't be saved may have only a current-file preview. Subagent views, past views and images linked in replies alone don’t trigger saving.
+In **Project settings**, **Save images viewed by Codex** is off by default. Turn it on to keep copies of future local images viewed by the main Codex agent in this project's threads. This can include temporary files and files outside the project. It uses the same formats and 8 MB limit as local reply images. Copies marked **Saved at view time** come from the file when Codex reports the view. They can differ from what the model received. If the file disappears, the read is slow, or another tool needs the result immediately, you may get only a current-file preview. Nimis allows four simultaneous reads and waits up to two seconds for a copy. Subagent views, past views and images linked in replies alone don’t trigger saving.
 
 Copies use the same local storage as tool images. Turning saving off leaves existing copies in place. Deleting the thread removes them.
 

@@ -4,7 +4,7 @@ import remarkRehype from "remark-rehype";
 import { replyHeadline } from "@shared/headline";
 import type { CardItem } from "./cardAnswer";
 import { unified } from "unified";
-import { localImageSource, viewedImageSource, VIEWED_IMAGE } from "@shared/localLink";
+import { canPreviewLocalImage, localImageSource, viewedImageSource, VIEWED_IMAGE } from "@shared/localLink";
 import { isAgentTool, toolLabel } from "@shared/tools";
 import type { ToolImage } from "@shared/types";
 import { parseChatBlocks, REHYPE_PLUGINS, REMARK_PLUGINS } from "./lib/markdownPlugins";
@@ -13,7 +13,7 @@ import { inputSummary } from "./turnTrigger";
 
 type ImageRef = ToolImage | { kind: "local"; path: string } | { kind: "remote"; url: string };
 export type Source = { key: string; row: string; agent?: string; reveal?: string; label: string; at?: number; savedView?: boolean };
-export type Capture = { id: string; image: ImageRef; title: string; sources: Source[] };
+export type Capture = { id: string; image: ImageRef; title: string; ordinal?: number; sources: Source[] };
 export type Run = { key: string; prompt: string; at?: number; images: Capture[]; live: boolean };
 
 // Run the chat's Markdown plugins without mounting components or loading any URLs.
@@ -107,9 +107,17 @@ export function galleryIndex() {
       } else if (item.kind === "user") {
         if (!agent && !run.prompt) {
           const summary = inputSummary(item);
-          run.prompt = /[!*`<[]/.test(summary) ? replyHeadline(summary) : summary;
+          run.prompt = /[!*`<\[]/.test(summary) ? replyHeadline(summary) : summary;
         }
-        pictures = (item.attachments ?? []).flatMap(a => a.kind === "image" ? [{ image: { kind: "file" as const, threadId, name: a.file }, title: a.name }] : []);
+        pictures = [];
+        for (const a of item.attachments ?? []) {
+          if (a.kind === "image") pictures.push({ image: { kind: "file", threadId, name: a.file }, title: a.name });
+          // An upload beyond the provider's inline image budget remains a file attachment.
+          else if (canPreviewLocalImage(a.name) && a.path.startsWith("/")) {
+            const path = viewedImageSource(a.path);
+            if (path) pictures.push({ image: { kind: "local", path }, title: a.name });
+          }
+        }
         label = "Attachment";
       } else if (item.kind === "assistant-text" && !onDashboard(item, shown) && /!\[|<img\b/i.test(item.text)) {
         pictures = messages.get(item.text) ?? replyImages(item.text);
@@ -137,8 +145,23 @@ export function galleryIndex() {
         }
       }
     }
+    for (const { images } of runs) {
+      const counts = new Map<string, number>();
+      for (const { title } of images) counts.set(title, (counts.get(title) ?? 0) + 1);
+      images.forEach((c, i) => { if (counts.get(c.title)! > 1) c.ordinal = i + 1; });
+    }
     return runs.reverse();
   };
+}
+
+export const PAGE = 60;
+
+export function pageStart(index: number, total: number) {
+  return Math.floor(Math.max(0, Math.min(index, total - 1)) / PAGE) * PAGE;
+}
+
+export function captureLabel({ title, ordinal }: Capture) {
+  return ordinal ? `${ordinal} · ${title}` : title;
 }
 
 export function provenance(capture: Capture) {

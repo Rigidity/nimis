@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { CardItem } from "./cardAnswer";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { type Capture, galleryIndex, provenance, type Source } from "./gallery";
+import { type Capture, captureLabel, galleryIndex, PAGE, pageStart, provenance, type Source } from "./gallery";
 import { type LocalImage, watchLocalImage, watchSavedImage } from "./localImages";
 import { LoadFailure } from "./LoadFailure";
 import { timeOfDay, timeOnDay } from "./time";
@@ -69,9 +69,11 @@ function Preview({ capture, threadId, large = false }: { capture: Capture; threa
 
 function Tile({ capture, threadId, open }: { capture: Capture; threadId: string; open: () => void }) {
   const { ref, near } = useNearby<HTMLButtonElement>();
-  const { title, sources } = capture;
+  const { sources } = capture;
+  const title = captureLabel(capture);
   return (
-    <button ref={ref} type="button" className="group min-w-0 rounded-lg text-left outline-offset-4" onClick={open} data-capture={capture.id} title={title}>
+    <button ref={ref} type="button" className="group min-w-0 rounded-lg text-left outline-offset-4" onClick={open} data-capture={capture.id} title={title}
+      aria-label={`${title}, ${provenance(capture)}${sources.length > 1 ? ", " + sources.length + " sources" : ""}`}>
       <span className="flex aspect-[4/3] items-center justify-center overflow-hidden rounded-lg border bg-muted/50 p-1 text-muted-foreground group-hover:border-ring">
         {near && <Preview key={sources.at(-1)?.key} capture={capture} threadId={threadId} />}
       </span>
@@ -101,8 +103,6 @@ function Sources({ capture, jump }: { capture: Capture; jump: (source: Source) =
   </div>;
 }
 
-const PAGE = 60;
-
 /** Mounted only while open, on the running computer and its phone. */
 export function ImageGallery({ threadId, timeline, running, shown, problem, retry, close, jump }: {
   threadId: string; timeline: Timeline; shown?: ReadonlyMap<string, CardItem>; running: boolean; problem?: string; retry?: () => void;
@@ -112,16 +112,18 @@ export function ImageGallery({ threadId, timeline, running, shown, problem, retr
   const runs = useMemo(() => index(timeline, threadId, running, shown), [index, timeline, threadId, running, shown]);
   const all = useMemo(() => runs.flatMap(run => run.images), [runs]);
   const [selected, select] = useState<string>();
-  const [start, setStart] = useState(0);
+  const [offset, setStart] = useState(0);
+  const start = pageStart(offset, all.length);
   const position = all.findIndex(c => c.id === selected);
   const current = all[position];
+  const heading = current && (runs.find(run => run.images.includes(current))?.prompt || "Continued work");
   const grid = useRef<HTMLDivElement>(null);
   const back = useRef<HTMLButtonElement>(null);
   const step = (delta: number) => {
     if (all[position + delta]) select(all[position + delta].id);
   };
   function showGrid() {
-    setStart(Math.floor(position / PAGE) * PAGE);
+    setStart(pageStart(position, all.length));
     select(undefined);
     requestAnimationFrame(() => grid.current?.querySelector<HTMLButtonElement>(`[data-capture="${selected}"]`)?.focus());
   }
@@ -144,7 +146,10 @@ export function ImageGallery({ threadId, timeline, running, shown, problem, retr
         }}>
         <div className="flex min-h-14 shrink-0 items-center gap-3 border-b px-4 pr-12">
           {current ? <Button variant="ghost" size="sm" ref={back} onClick={showGrid}><ArrowLeft />Images</Button> : <Images className="size-5" />}
-          <DialogTitle className="min-w-0 truncate text-base">{current ? current.title : "Thread images"}</DialogTitle>
+          <DialogTitle className="min-w-0 text-base" aria-live="polite">
+            <span className="block truncate">{current ? captureLabel(current) : "Thread images"}</span>
+            {heading && <span className="block truncate text-xs font-normal text-muted-foreground" title={heading}>{heading}</span>}
+          </DialogTitle>
           {!current && <span className="text-sm text-muted-foreground">{all.length}</span>}
         </div>
         {current && <>

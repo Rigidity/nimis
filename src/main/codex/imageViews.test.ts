@@ -47,7 +47,10 @@ it("keeps live Codex views only on opt-in, across overwrites, deletion and resta
   backend.updateProject(project.id, { saveCodexImages: false });
   expect(await pending).toBeUndefined();
   backend.updateProject(project.id, { saveCodexImages: true });
-  const a = await view("one");
+  const saving = view("one");
+  // Another tool can finish in the same batch, before the filesystem responds.
+  server.notify("item/completed", { threadId, turnId, item: { id: "other-tool", type: "webSearch" } });
+  const a = await saving;
   expect(a).toMatch(/^[a-f0-9]{64}\.png$/);
   expect(await view("again", path)).toBe(a);
   expect(() => backend.questionImage(id, "tool", 1)).toThrow();

@@ -211,6 +211,7 @@ export const ThreadView = memo(function ThreadView({
   // Where Timeline renders the open sub-agent, once its panel is on screen.
   const [agentTargets, setAgentTargets] = useState<SubagentPanelTargets | null>(null);
   const [tab, setTab] = useThreadTab(thread.id);
+  const imagesButton = useRef<HTMLButtonElement>(null);
   const [imagesOpen, setImagesOpen] = useState(false);
   // Without room beside the chat, as on a phone, the panels always open in tabs.
   const panelState = fitPanels({
@@ -489,7 +490,7 @@ export const ThreadView = memo(function ThreadView({
               </button>
             )}
             <button type="button" className="no-drag touch-target relative flex items-center gap-1.5 hover:text-foreground"
-              disabled={!loaded} aria-haspopup="dialog" onClick={() => setImagesOpen(true)}>
+              ref={imagesButton} disabled={!loaded} aria-haspopup="dialog" onClick={() => setImagesOpen(true)}>
               <Images /> Images
             </button>
             <DevServerChips ports={thread.listeningPorts} onOpen={onOpenLocal} />
@@ -574,6 +575,7 @@ export const ThreadView = memo(function ThreadView({
               setImagesOpen(false);
               if (source?.agent) onOpenAgent(source.agent);
               else if (source) setTab("chat");
+              else requestAnimationFrame(() => imagesButton.current?.focus());
             } : undefined}
             forkSeqs={forkSeqs}
             forks={family?.forks ?? NO_FORKS}

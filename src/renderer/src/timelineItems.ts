@@ -19,13 +19,12 @@ import {
 } from "@shared/types";
 import { type ProviderId, providerLabel } from "@shared/providers";
 import { isPutOff, questionList } from "@shared/questions";
-import { resultItemId } from "@shared/dashboard";
+import { type QuestionItem, resultItemId } from "@shared/dashboard";
 import { isAgentTool, toolLabel, toolSummary } from "@shared/tools";
-import type { CardItem } from "./cardAnswer";
 import { sameDay } from "./time";
 import { inputSummary, type InputOrigin } from "./turnTrigger";
 
-export function onDashboard(item: Extract<Item, { kind: "assistant-text" }>, shown?: ReadonlyMap<string, CardItem>) {
+export function onDashboard(item: Extract<Item, { kind: "assistant-text" }>, shown?: ReadonlyMap<string, Pick<QuestionItem, "revision" | "body">>) {
   const card = item.dashboardQuestionId && shown?.get(item.dashboardQuestionId);
   return !!card && (card.revision === 1 || item.text === questionList([{ title: card.body.question, options: card.body.options.map(o => o.label) }]));
 }

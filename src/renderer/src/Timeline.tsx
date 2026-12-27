@@ -343,7 +343,13 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
     };
     place();
     // Again once the markdown inside it and above it has had a frame to lay out.
-    const frame = requestAnimationFrame(place);
+    const frame = requestAnimationFrame(() => {
+      place();
+      if (focus?.source) {
+        el.tabIndex = -1;
+        el.focus({ preventScroll: true });
+      }
+    });
     // The bubble, not the row: a user's message is narrower than the row it's in, and its text comes
     // after any attachments. Not a reply's forks, which come after its text.
     const ringed = focus?.source ? el : [...el.children].findLast((child) => !child.hasAttribute("data-unringed")) ?? el;
@@ -629,7 +635,7 @@ export const Timeline = memo(function Timeline({
   const [shownFocus, setShownFocus] = useState<MessageFocus>();
   if (loaded && focus !== shownFocus && (!focus || focusRow >= 0)) {
     setShownFocus(focus);
-    if (focus && intermediateText !== "show") {
+    if (focus && !focus.source && intermediateText !== "show") {
       const ids = timeline.items.flatMap((item) =>
         item.kind === "assistant-text" && Number.parseInt(item.key, 10) === focus.seq ? [disclosureId(item)] : []);
       if (ids.length) ctx.reveal(ids, true);
