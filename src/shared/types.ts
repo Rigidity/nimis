@@ -2511,7 +2511,7 @@ export interface NimisApi {
    * or its folder is in use.
    */
   clearBuildOutput(threadId: string): Promise<{ freedBytes: number }>;
-  /** Local desktop only. CPU counters are cumulative so each window measures its own visible interval. */
+  /** The computer serving this window or paired phone. Cumulative CPU counters let each measure its own visible interval. */
   getComputerStats(): Promise<{
     disk: { free: number; total: number } | null;
     cpu: { idle: number; total: number } | null;

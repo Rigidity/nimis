@@ -51,6 +51,7 @@ async function setup(options: { approvalThread?: (id: string) => string | undefi
     openThreadIn: vi.fn(() => undefined),
     addProject: vi.fn(() => null),
     getRemoteAccess: vi.fn(() => ({ enabled: true })),
+    getComputerStats: vi.fn(() => ({ disk: { free: 1, total: 3 }, cpu: { idle: 5, total: 10 }, ram: null })),
     // A device's change goes to RemoteAccess itself (see handle), as the app's handler would send it.
     updateRemoteAccess: vi.fn(),
     inspectReplyMemory: vi.fn(),
@@ -375,12 +376,24 @@ describe("RemoteAccess", () => {
     expect(env.calls.setAssistantBrowserProfile).toHaveBeenCalledWith("home", "primary", 0, "off");
   });
 
+  it("shares the host's computer readings only while the phone is paired", async () => {
+    const env = await setup();
+    await env.enable();
+    const read = (cookie?: string) => call(env, "getComputerStats", [], cookie);
+    expect((await read()).status).toBe(401);
+    const cookie = await paired(env);
+    expect(await (await read(cookie)).json()).toEqual({ disk: { free: 1, total: 3 }, cpu: { idle: 5, total: 10 }, ram: null });
+    await env.remote.revoke(env.remote.state().devices[0].id);
+    expect((await read(cookie)).status).toBe(401);
+    expect(env.calls.getComputerStats).toHaveBeenCalledTimes(1);
+  });
+
   it("denies paired access to all local-only operations", async () => {
     const env = await setup();
     await env.enable();
     const cookie = await paired(env);
     const localOnly = [
-      "getComputerStats", "inspectReplyMemory", "placeBrowser", "listPrivateThreads", "keepPrivateThread",
+      "inspectReplyMemory", "placeBrowser", "listPrivateThreads", "keepPrivateThread",
     ];
     // Neither are the desktop-only form answer and the event subscription.
     for (const name of [...localOnly, "privateThreads", "setAssistantIntegrationGrants", "connectAssistantCalendar", "onEvent", "answerServerForm", "constructor", "__proto__", "nothing"]) {

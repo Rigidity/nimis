@@ -128,6 +128,10 @@ describe("room for another heavy run", () => {
     expect(await t.monitor.availableForDisplay()).toBe(2048 * MB);
     t.now += SAMPLE_MS;
     expect(await t.monitor.availableForDisplay()).toBe(1024 * MB);
+    t.free = 3;
+    expect(await t.monitor.availableForDisplay()).toBe(1024 * MB);
+    t.now += 2500;
+    expect(await t.monitor.availableForDisplay()).toBe(3072 * MB);
     expect(t.changes).toBe(1);
   });
 
