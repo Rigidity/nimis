@@ -8345,12 +8345,14 @@ export class Backend {
       const risk = remove && (await removalRisk(remove.worktreePath));
       if (risk) throw new ThreadKeptError(`The worktree wasn't removed because ${risk}.`);
     };
+    // Don't scan temporary folders while Cargo output is being cleared. The deletion
+    // already blocks new clearings. Check what remains before stopping the session.
+    if (remove) await this.buildOutput.settled(thread.id);
     await refuseIfAtRisk();
     // Wait for the session to exit (within reason), so nothing it ran is still writing to the worktree.
     const stopped = Promise.all([this.stopRunner(thread.id), this.sideChats.close(thread.id, "Removing the thread's folder ended this side chat.")]);
     await Promise.race([stopped, new Promise((r) => setTimeout(r, STOP_TIMEOUT_MS))]);
     if (!remove) return { branch: null, branchKept: false };
-    await this.buildOutput.settled(thread.id);
     // The session may have written something between the first check and exiting.
     await refuseIfAtRisk();
     try {

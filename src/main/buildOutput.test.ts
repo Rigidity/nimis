@@ -1293,7 +1293,7 @@ describe("the backend's threads", () => {
     expect(built(t.debug)).toHaveLength(4);
   });
 
-  it("lets a delete wait for clearing to finish", async () => {
+  it("waits for clearing before refusing to delete the ignored files it keeps", async () => {
     const t = await project();
     // Hold the check after the folders were moved aside.
     let release = () => {};
@@ -1311,7 +1311,14 @@ describe("the backend's threads", () => {
     expect(waited).toBe(true);
     expect(existsSync(t.path)).toBe(true);
     release();
-    await Promise.all([clearing, deletion]);
+    await Promise.all([clearing, expect(deletion).rejects.toThrow(/ignored or untracked files/)]);
+    expect(built(t.debug)).toEqual([]);
+    expect(readFileSync(join(t.debug, "app"), "utf8")).toBe("program");
+    expect(t.thread(t.id)?.worktreePath).toBe(t.path);
+
+    // Once the user has saved the remaining files elsewhere, removal can finish.
+    renameSync(join(t.path, "target"), join(t.dir, "saved"));
+    await t.backend.deleteThread(t.id, true);
     expect(existsSync(t.path)).toBe(false);
     expect(t.thread(t.id)).toBeUndefined();
   });
