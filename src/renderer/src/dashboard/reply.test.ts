@@ -6,11 +6,13 @@ import type { PrStatus, Thread, ThreadLink } from "@shared/types";
 import { UNREACHABLE } from "../errors";
 import { PrDescription } from "./Description";
 import type { ReviewPr } from "./model";
+import { reviewTarget } from "@shared/dashboardReview";
+import { shipAction } from "./Ship";
 import { Reply } from "./Reply";
 
 // Static markup can't be clicked and runs no effects, so state lives here between renders and buttons are kept by label.
 const state = vi.hoisted(() => ({ slots: [] as unknown[], next: 0, kept: new Map<string, unknown>(), effects: [] as { run: () => unknown; deps: string }[] }));
-vi.mock("react", async original => ({ ...await original<object>(), useState: (initial: unknown) => {
+vi.mock("react", async original => ({ ...await original<object>(), useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(), useState: (initial: unknown) => {
   const at = state.next++;
   if (!(at in state.slots)) state.slots[at] = typeof initial === "function" ? initial() : initial;
   return [state.slots[at], (value: unknown) => { state.slots[at] = typeof value === "function" ? value(state.slots[at]) : value; }];
@@ -23,11 +25,23 @@ vi.mock("./parts", () => ({ JustOpened: ({ children }: { children: ReactNode }) 
 const { toast } = vi.hoisted(() => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
 vi.mock("sonner", () => ({ toast }));
 const buttons = new Map<string, () => void>();
-vi.mock("@/components/ui/button", () => ({ Button: ({ children, onClick, disabled, "aria-label": name }: { children: ReactNode; onClick?: () => void; disabled?: boolean; "aria-label"?: string }) => {
+vi.mock("@/components/ui/button", () => ({ Button: ({ ref, children, onClick, disabled, "aria-label": name }: { ref?: { current: unknown }; children: ReactNode; onClick?: () => void; disabled?: boolean; "aria-label"?: string }) => {
+  if (ref) ref.current = {};
   const label = name ?? [children].flat(9).join("");
   if (onClick && !disabled) buttons.set(label, onClick);
   return createElement("button", { disabled }, label);
 } }));
+
+// Expose the portal contents and exercise the trigger separately from confirmation.
+vi.mock("@/components/ui/popover", () => ({
+  Popover: ({ children, open, onOpenChange }: { children: ReactNode[]; open: boolean; onOpenChange: (open: boolean) => void }) => {
+    buttons.set("preview", () => onOpenChange(true));
+    return open ? children : children[0];
+  },
+  PopoverTrigger: ({ children }: { children: ReactNode }) => children,
+  PopoverContent: ({ children, "aria-labelledby": label }: { children: ReactNode; "aria-labelledby": string }) =>
+    createElement("div", { role: "dialog", "aria-labelledby": label }, children),
+}));
 
 const fields: ((text: string) => void)[] = [];
 vi.mock("@/components/ui/textarea", () => ({ Textarea: ({ placeholder, onChange }: { placeholder: string; onChange: (e: object) => void }) => {
@@ -211,4 +225,84 @@ it("loads a description when opened, and keeps the saved copy while it checks or
   expect(show("Changed: it.")).not.toContain("Changed: it.");
   settle();
   await vi.waitFor(() => expect(show("Changed: it.")).toMatch(/Couldn’t load the description\..*Changed: it\./s));
+});
+
+it("previews every commit, cancels, then sends just one stack reply to the bottom worker without touching the draft", async () => {
+  const prs = [reviewPr(1), reviewPr(2)];
+  const onOpen = vi.fn();
+  const stack = prs.map(p => reviewTarget(p.thread.id, p.link));
+  const show = () => draw(createElement("div", null, shipAction(prs, [], onOpen, "acme/web#2", ["#3"]), createElement(Reply, { thread: prs[0].thread, target: { stack }, placeholder: "Ask" })));
+  show();
+  type("Wait for the report");
+  buttons.get("preview")!();
+  const preview = show();
+  expect(preview).toMatch(/role="dialog" aria-labelledby="([^"]+)".*<p id="\1"[^>]*>Ask the agent to merge these 2 PRs in this order\?/s);
+  expect(preview).toMatch(/aria-label="Pull requests in merge order" tabindex="0"[^>]*list-decimal/);
+  expect(preview).toMatch(/Change 1.*acme\/web#1 · <code>1111111<\/code>.*Change 2.*acme\/web#2 · <code>2222222<\/code>.*Final destination.*main/s);
+  expect(preview).not.toContain("fix-1");
+  expect(preview).toContain("After this merges, #3 will need its conflicts fixed.");
+  buttons.get("Cancel")!();
+  expect(show()).not.toContain("Send “Ship");
+  expect(api.dashboardReply).not.toHaveBeenCalled();
+  buttons.get("preview")!();
+  show();
+  const send = buttons.get("Send “Ship the stack”")!;
+  api.dashboardReply.mockResolvedValueOnce("paused");
+  send();
+  send();
+  expect(show()).toContain("Sending…");
+  await vi.waitFor(() => expect(show()).toMatch(/Request queued.*queue was paused/s));
+  expect(draft().text).toBe("Wait for the report");
+  state.slots = [];
+  expect(show()).toContain("Request queued");
+  buttons.get("preview")!();
+  expect(show()).not.toContain("Send “Ship");
+  prs[0].thread.id = "other";
+  expect(show()).toContain("Open original thread");
+  buttons.get("Open original thread")!();
+  expect(onOpen).toHaveBeenCalledWith("t1");
+  expect(show()).not.toContain("queue was paused");
+  prs[0].link.pr!.target!.base = "release";
+  expect(show()).toContain("Ship, stack of 2 PRs ·");
+  expect(api.dashboardReply.mock.calls).toEqual([["t1", { target: { stack }, text: "Ship the stack", viewing: "acme/web#2" }]]);
+});
+
+it("shows newly compared PRs on the next preview without moving Send or closing the current one", () => {
+  const show = (conflicts: string[]) => draw(shipAction([reviewPr(1)], [], vi.fn(), undefined, conflicts));
+  show([]);
+  buttons.get("preview")!();
+  const before = show([]);
+  expect(before).toContain("Send “Ship it”");
+  expect(before).not.toContain("conflict");
+  const others = ["#3", "#4", "other/repo#5"];
+  expect(show(others)).toBe(before);
+  buttons.get("Cancel")!();
+  show(others);
+  buttons.get("preview")!();
+  expect(show(others)).toContain("After this merges, #3, #4, and other/repo#5 will need their conflicts fixed.");
+});
+
+it("allows retry on a refusal, distinguishes lost connections, and ties receipts to the commit", async () => {
+  const pr = reviewPr(1);
+  const show = () => draw(shipAction([pr], [], vi.fn()));
+  const send = () => {
+    show();
+    buttons.get("preview")!();
+    const preview = show();
+    expect(preview).toMatch(/Ask the agent to merge this PR\?.*Change 1.*acme\/web#1 · <code>\d{7}<\/code> → <bdi>main<\/bdi>/s);
+    expect(preview).not.toContain("list-decimal");
+    buttons.get("Send “Ship it”")!();
+  };
+  api.dashboardReply.mockRejectedValueOnce(new Error("Review changed."));
+  send();
+  await vi.waitFor(() => expect(show()).toContain("Not sent. Review changed."));
+  api.dashboardReply.mockResolvedValueOnce("sent");
+  send();
+  await vi.waitFor(() => expect(show()).toContain("Request sent"));
+  expect(api.dashboardReply).toHaveBeenLastCalledWith("t1", { target: reviewTarget("t1", pr.link), text: "Ship it" });
+  pr.link.pr!.head = sha(3);
+  api.dashboardReply.mockRejectedValueOnce(new Error(UNREACHABLE));
+  send();
+  await vi.waitFor(() => expect(show()).toContain("Delivery uncertain"));
+  expect(show()).not.toContain("Ship ·");
 });
