@@ -1296,19 +1296,24 @@ describe("the backend's threads", () => {
   it("checks local files among Cargo products before automatic cleanup, then removes generated output", async () => {
     const t = await project();
     chmodSync(join(t.debug, "app"), 0o755);
+    write(join(t.debug, "app.d"));
     write(join(t.debug, "libapp.d"));
     write(join(t.debug, "libapp.rlib"));
     const ci = join(t.path, "target/ci");
     newProfile(ci);
     chmodSync(join(ci, "app"), 0o755);
+    write(join(ci, "app.d"));
+    write(join(ci, "build/sdl/16d8fcd55b64ebb2/run/stdout"));
     write(join(ci, "libapp.a"));
     await t.backend.settleThread(t.id);
     t.advance(4 * 24 * HOUR);
     for (const local of [
+      "debug/reproduce", "debug/build/app-12b27c39abacb709/build-script-notes.md", "ci/build/sdl/16d8fcd55b64ebb2/run/notes.md",
       "debug/deps/shot.png", "debug/deps/trace-1766520000123456", "debug/build/notes.log", "debug/build/report/index.html",
       "debug/incremental/plots/s-curve.png", "debug/.fingerprint/todo.txt", "ci/build/app/902dd6f87a2d54b8/out/shot.png",
     ]) {
       const file = write(join(t.path, "target", local), "local");
+      if (local === "debug/reproduce") chmodSync(file, 0o755);
       await t.backend.sweepSettled();
       expect(t.thread(t.id)?.cleanupBlocked, local).toMatch(/ignored or untracked files/);
       expect(readFileSync(file, "utf8")).toBe("local");
@@ -1323,6 +1328,7 @@ describe("the backend's threads", () => {
   it("lets a delete wait for clearing to finish", async () => {
     const t = await project();
     chmodSync(join(t.debug, "app"), 0o755);
+    write(join(t.debug, "app.d"));
     // Hold the check after the folders were moved aside.
     let release = () => {};
     const held = new Promise<FileUser[]>((resolve) => (release = () => resolve([])));

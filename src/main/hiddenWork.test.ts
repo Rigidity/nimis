@@ -49,12 +49,20 @@ describe("removalRisk", () => {
     expect(await hidden(path)).toBeNull();
   });
 
-  it.each([".env", "out/report.md", "node_modules/notes.txt", "out/data.db", "out/notes/.env.local", "out/config.json", "out/report/index.html", "out/local.js", "out/.gradle/signing.jks", "out/.gradle/gradle.properties", "empty/.gitignore"])("keeps %s even alongside generated output", async (file) => {
+  it.each([
+    ".env", "out/report.md", "node_modules/notes.txt", "out/data.db", "out/notes/.env.local", "out/config.json",
+    "out/report/index.html", "out/local.js", "out/.gradle/signing.jks", "out/.gradle/gradle.properties", "empty/.gitignore",
+    "out/renderer/assets/shot-20261227.png", "out/renderer/assets/diagram-original.svg", "out/main/local.js",
+  ])("keeps %s even alongside generated output", async (file) => {
     const { path } = worktree();
     write(join(path, "app/node_modules/dep/index.js"));
     write(join(path, "out/renderer/index.html"));
     write(join(path, "out/renderer/assets/icon-BUjx60nz.png"));
+    write(join(path, "out/renderer/assets/index-D7IRt6Pp.js"));
+    write(join(path, "out/preload/index.cjs"));
     write(join(path, "out/main/index.js"));
+    write(join(path, "out/main/backend.js"));
+    write(join(path, "out/main/chunks/relaunch-BtRH2r9D.js"));
     write(join(path, "out/app.js"));
     write(join(path, "out/app.js.map"));
     write(join(path, "out/.gradle/8.11/fileHashes/fileHashes.bin"));
