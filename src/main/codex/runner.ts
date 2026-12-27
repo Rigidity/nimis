@@ -590,8 +590,13 @@ export class CodexRunner implements AgentRunner {
 
   private emitAll(events: AgentEvent[]): void {
     for (const event of events) {
+      // A queued reply would clear the next partial. Numbered screenshots and
+      // requests must see the preceding history immediately, even on slow disks.
+      if (this.imageReads.size && (event.type === "turn-start" ||
+          (event.type === "stream-start" && event.text && this.imageRecords.some(e => e.type === "record" && e.event.kind === "reply")) ||
+          (event.type === "record" && (event.event.kind === "turn-end" ||
+            (event.event.kind === "tool-results" && !event.viewedImage) || this.imageRecords.length >= 64)))) this.flushImageRecords();
       if (event.type === "record") {
-        if (event.event.kind === "turn-end" || this.imageRecords.length >= 64) this.flushImageRecords();
         // Bound completed copies too, while waiting for a slower read.
         if (event.viewedImage && event.event.kind === "tool-results" &&
             this.imageRecords.filter(e => e.type === "record" && e.viewedImage).length < 4) {
@@ -782,6 +787,8 @@ export class CodexRunner implements AgentRunner {
         });
       });
     }
+    // Registration of a child's tool call (e.g. request_slot) precedes its dispatch.
+    if (this.imageReads.size) this.flushImageRecords();
     switch (method) {
       case "item/commandExecution/requestApproval":
         return this.approve(requestId, p, "Bash", { command: shellCommand(String(p.command ?? "")) }).then((d) => ({ decision: d.allow ? "accept" : "decline" }));

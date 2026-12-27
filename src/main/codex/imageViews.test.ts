@@ -133,3 +133,45 @@ it("preserves the final reply, excludes child views and never captures a deferre
   expect(views).toHaveLength(7);
   expect(views.every(r => !r.images)).toBe(true);
 });
+
+it("never holds a numbered screenshot, tool dispatch or new text stream behind a slow view", async () => {
+  const server = new FakeCodexServer({ "turn/start": () => ({ turn: { id: "first" } }) });
+  const releases: (() => void)[] = [];
+  const t = await makeProject({
+    backend: { findAgent: () => "/opt/codex" },
+    runner: (th, hooks) => new CodexRunner(th, { ...hooks,
+      readViewedImage: () => new Promise(resolve => releases.push(() => resolve(null))),
+    }, () => server, async () => []),
+  });
+  const { backend, project } = t;
+  await backend.updateSettings({ providers: ["claude", "codex"] });
+  const { id } = await backend.createThread({ projectId: project.id, prompt: "play", workspace: "local", provider: "codex" });
+  await waitFor(() => !!server.last("turn/start"), "start");
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const threadId = "codex-thread", turnId = "first";
+  const item = (id: string, type: string, rest = {}, phase = "completed", owner = threadId) =>
+    server.notify("item/" + phase, { threadId: owner, turnId, item: { id, type, ...rest } });
+  server.notify("turn/started", { threadId, turn: { id: turnId } });
+  item("user", "userMessage", { clientId: server.last("turn/start")!.clientUserMessageId }, "started");
+  item("wait1", "imageView", { path: "a.png" });
+  item("shot", "mcpToolCall", { result: { content: [{ type: "image", mimeType: "image/png", data: "AAAA" }] } });
+  expect(backend.questionImage(id, "tool", 1)).toMatch(/\.png$/);
+
+  item("launch", "subAgentActivity", { kind: "started", agentThreadId: "child" });
+  item("wait2", "imageView", { path: "b.png" });
+  const call = { namespace: "nimis", tool: "request_slot", arguments: {} };
+  item("slot", "dynamicToolCall", call, "started", "child");
+  // Invalid arguments avoid taking a real slot. Dispatch must still see the child tool record.
+  await server.request("item/tool/call", { threadId: "child", turnId, callId: "slot", ...call }).answer;
+  expect(backend.getEvents(id).some(({ event }) => event.kind === "reply" && event.agent &&
+    event.blocks.some(b => b.type === "tool" && b.name.endsWith("request_slot")))).toBe(true);
+
+  item("wait3", "imageView", { path: "c.png" });
+  item("old", "agentMessage", { text: "old" });
+  item("fresh", "agentMessage", {}, "started");
+  server.notify("item/agentMessage/delta", { threadId, turnId, itemId: "fresh", delta: "new" });
+  expect(releases).toHaveLength(3);
+  releases.forEach(f => f());
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(backend.desktopStream(backend.getThread(id)!).partial).toBe("new");
+});

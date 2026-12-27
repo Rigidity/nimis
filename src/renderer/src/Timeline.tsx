@@ -15,7 +15,7 @@ import { ReplyMemoryButton, useLocalMemoryOwner } from "./ReplyMemory";
 import { RoleReview } from "./Templates";
 import { showError } from "./errors";
 import { LoadFailure } from "./LoadFailure";
-import { isPutOff, QUESTION_TOOL, questionList, questionsIn } from "@shared/questions";
+import { isPutOff, QUESTION_TOOL, questionsIn } from "@shared/questions";
 import { isAgentTool, PATCH_TOOL, toolLabel, toolSummary } from "@shared/tools";
 import { type MessageRef, ownWords } from "@shared/messageRefs";
 import { toolThreadId } from "@shared/threadRefs";
@@ -49,6 +49,7 @@ import { formatElapsed, SubagentControls, SubagentList, SubagentPanelHead, type 
 import {
   type Activity,
   disclosureId,
+  onDashboard,
   timelineRows,
   type AgentApproval,
   agentChain,
@@ -668,7 +669,7 @@ export const Timeline = memo(function Timeline({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {gallery && !remote && <ImageGallery threadId={threadId} timeline={timeline} running={running}
+      {gallery && !remote && <ImageGallery threadId={threadId} timeline={timeline} running={running} shown={cards?.shown}
         problem={missing ?? gaps?.reason} retry={onRetry} close={() => gallery()} jump={source => {
           if (source.reveal) ctx.reveal([source.reveal], true);
           setImageFocus({ search, focus: { seq: parseInt(source.key, 10), source } });
@@ -1079,8 +1080,6 @@ const ItemList = memo(function ItemList({
         );
       }
       case "assistant-text": {
-        const card = item.dashboardQuestionId && shown?.get(item.dashboardQuestionId);
-        const onDashboard = card && (card.revision === 1 || item.text === questionList([{ title: card.body.question, options: card.body.options.map(o => o.label) }]));
         const forkSeq = ctx.forkAnchors.get(item.key);
         const reply = ctx.readAnchors.get(item.key);
         const seq = Number.parseInt(item.key, 10);
@@ -1089,7 +1088,7 @@ const ItemList = memo(function ItemList({
             {(actions) => <>
             <div className="flex min-w-0 flex-col gap-2" data-quotable>
             {item.text && <MessageContent className="w-full">
-              {onDashboard ? <span className="text-sm text-muted-foreground">Asked on the dashboard</span>
+              {onDashboard(item, shown) ? <span className="text-sm text-muted-foreground">Asked on the dashboard</span>
                 : <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{item.text}</MessageResponse>}
             </MessageContent>}
             {item.optionalQuestions?.map(({ title, options }, i) => (

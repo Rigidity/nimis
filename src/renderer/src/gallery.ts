@@ -1,12 +1,14 @@
 import type { Nodes } from "hast";
 import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";
+import { replyHeadline } from "@shared/headline";
+import type { CardItem } from "./cardAnswer";
 import { unified } from "unified";
 import { localImageSource, viewedImageSource, VIEWED_IMAGE } from "@shared/localLink";
 import { isAgentTool, toolLabel } from "@shared/tools";
 import type { ToolImage } from "@shared/types";
 import { parseChatBlocks, REHYPE_PLUGINS, REMARK_PLUGINS } from "./lib/markdownPlugins";
-import { disclosureId, endsTurn, type Item, type Timeline, type ToolItem } from "./timelineItems";
+import { disclosureId, endsTurn, onDashboard, type Item, type Timeline, type ToolItem } from "./timelineItems";
 import { inputSummary } from "./turnTrigger";
 
 type ImageRef = ToolImage | { kind: "local"; path: string } | { kind: "remote"; url: string };
@@ -62,7 +64,7 @@ type Entry = { item: Exclude<Item, { kind: "tools" }> | ToolItem; row: string; a
 /** Index references only, scoped to the open gallery. Cache parsing through live timeline rebuilds. */
 export function galleryIndex() {
   const messages = new Map<string, Picture[]>();
-  return (timeline: Timeline, threadId: string, running: boolean): Run[] => {
+  return (timeline: Timeline, threadId: string, running: boolean, shown?: ReadonlyMap<string, CardItem>): Run[] => {
     const entries: Entry[] = [];
     function collect(items: Item[], agent?: string) {
       for (const item of items) {
@@ -103,10 +105,13 @@ export function galleryIndex() {
         pictures = toolImages(item);
         label = toolLabel(item.name);
       } else if (item.kind === "user") {
-        if (!agent && !run.prompt) run.prompt = inputSummary(item);
+        if (!agent && !run.prompt) {
+          const summary = inputSummary(item);
+          run.prompt = /[!*`<[]/.test(summary) ? replyHeadline(summary) : summary;
+        }
         pictures = (item.attachments ?? []).flatMap(a => a.kind === "image" ? [{ image: { kind: "file" as const, threadId, name: a.file }, title: a.name }] : []);
         label = "Attachment";
-      } else if (item.kind === "assistant-text" && /!\[|<img\b/i.test(item.text)) {
+      } else if (item.kind === "assistant-text" && !onDashboard(item, shown) && /!\[|<img\b/i.test(item.text)) {
         pictures = messages.get(item.text) ?? replyImages(item.text);
         messages.set(item.text, pictures);
         label = "Message";

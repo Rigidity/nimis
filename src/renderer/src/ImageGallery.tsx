@@ -1,5 +1,6 @@
-import { ArrowLeft, ChevronLeft, ChevronRight, Globe, ImageOff, Images, MessageSquare } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, Globe, ImageOff, Images, MessageSquare, ZoomIn, ZoomOut } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { CardItem } from "./cardAnswer";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { type Capture, galleryIndex, provenance, type Source } from "./gallery";
@@ -15,13 +16,16 @@ function Preview({ capture, threadId, large = false }: { capture: Capture; threa
   const [loaded, setLoaded] = useState<LocalImage>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [zoom, setZoom] = useState<number>();
+  const img = useRef<HTMLImageElement>(null);
+  const revision = capture.sources.at(-1)?.key;
   const local = image.kind === "local" ? image.path : undefined;
   const file = image.kind === "file" ? image.name : undefined;
   useEffect(() => {
     if (file) return watchSavedImage(threadId, file, setLoaded);
     // Always check a mutable path afresh when opening it, even if chat still shows an old copy.
-    if (local) return watchLocalImage(threadId, local, setLoaded, large ? "viewer" : "gallery");
-  }, [threadId, local, file, large, attempt]);
+    if (local) return watchLocalImage(threadId, local, setLoaded, large ? "viewer" : "gallery:" + revision);
+  }, [threadId, local, file, large, attempt, revision]);
   if (image.kind === "remote" && !attempt) {
     const host = new URL(image.url).host;
     return large
@@ -41,8 +45,26 @@ function Preview({ capture, threadId, large = false }: { capture: Capture; threa
     </span>
   );
   if (!url) return <span className="animate-pulse text-xs">Loading…</span>;
-  return <img key={attempt} src={url} alt={title} referrerPolicy="no-referrer" decoding="async" onError={() => setFailed(true)}
-    onLoad={e => sizeChatImage(e.currentTarget, large ? 512 : 192)} className="max-h-full max-w-full object-contain" />;
+  const picture = <img key={attempt} ref={img} src={url} alt={title} referrerPolicy="no-referrer" decoding="async" onError={() => setFailed(true)}
+    onLoad={e => sizeChatImage(e.currentTarget, large ? 512 : 192)} style={{ width: zoom }}
+    className={zoom ? "max-w-none" : "max-h-full max-w-full object-contain"} />;
+  if (!large) return picture;
+  const toggle = () => {
+    const el = img.current;
+    if (el) setZoom(zoom ? undefined : Math.max(el.naturalWidth, el.clientWidth * 2));
+  };
+  const label = zoom ? "Fit image" : "Zoom in";
+  return <div className="relative size-full">
+    <div className="flex size-full overflow-auto overscroll-contain">
+      <button type="button" tabIndex={-1} aria-label={label + " · " + title} onClick={toggle}
+        className={zoom ? "m-auto shrink-0 cursor-zoom-out" : "m-auto flex size-full cursor-zoom-in items-center justify-center"}>
+        {picture}
+      </button>
+    </div>
+    <Button size="icon-lg" variant="outline" className="absolute right-1 bottom-1" onClick={toggle} title={label} aria-label={label}>
+      {zoom ? <ZoomOut /> : <ZoomIn />}
+    </Button>
+  </div>;
 }
 
 function Tile({ capture, threadId, open }: { capture: Capture; threadId: string; open: () => void }) {
@@ -82,13 +104,13 @@ function Sources({ capture, jump }: { capture: Capture; jump: (source: Source) =
 const PAGE = 60;
 
 /** Mounted only while open, on the running computer and its phone. */
-export function ImageGallery({ threadId, timeline, running, problem, retry, close, jump }: {
-  threadId: string; timeline: Timeline; running: boolean; problem?: string; retry?: () => void;
+export function ImageGallery({ threadId, timeline, running, shown, problem, retry, close, jump }: {
+  threadId: string; timeline: Timeline; shown?: ReadonlyMap<string, CardItem>; running: boolean; problem?: string; retry?: () => void;
   close: () => void; jump: (source: Source) => void;
 }) {
   const index = useMemo(galleryIndex, [threadId]);
-  const runs = useMemo(() => index(timeline, threadId, running), [index, timeline, threadId, running]);
-  const all = runs.flatMap(run => run.images);
+  const runs = useMemo(() => index(timeline, threadId, running, shown), [index, timeline, threadId, running, shown]);
+  const all = useMemo(() => runs.flatMap(run => run.images), [runs]);
   const [selected, select] = useState<string>();
   const [start, setStart] = useState(0);
   const position = all.findIndex(c => c.id === selected);
@@ -103,7 +125,10 @@ export function ImageGallery({ threadId, timeline, running, problem, retry, clos
     select(undefined);
     requestAnimationFrame(() => grid.current?.querySelector<HTMLButtonElement>(`[data-capture="${selected}"]`)?.focus());
   }
-  const page = new Set(all.slice(start, start + PAGE));
+  const groups = useMemo(() => {
+    const page = new Set(all.slice(start, start + PAGE));
+    return runs.map(run => ({ ...run, images: run.images.filter(c => page.has(c)) })).filter(run => run.images.length);
+  }, [runs, all, start]);
   return (
     <Dialog open onOpenChange={open => { if (!open) close(); }}>
       <DialogContent className="flex h-[92dvh] max-w-[96vw] flex-col gap-0 overflow-hidden p-0 max-sm:h-dvh max-sm:max-w-full max-sm:rounded-none sm:max-w-[min(96vw,72rem)]
@@ -143,26 +168,22 @@ export function ImageGallery({ threadId, timeline, running, problem, retry, clos
             <p className="font-medium">No images yet</p>
             <p className="text-sm text-muted-foreground">Attachments, images in replies and tool captures will appear here.</p>
           </div>}
-          {runs.map(run => {
-            const images = run.images.filter(c => page.has(c));
-            if (!images.length) return null;
-            return <section key={run.key} className="border-b py-5 last:border-0">
+          {groups.map(run => <section key={run.key} className="border-b py-5 last:border-0">
               <div className="mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
                 <h3 className="line-clamp-2 min-w-0 flex-auto text-sm font-semibold wrap-anywhere" title={run.prompt}>{run.prompt || "Continued work"}</h3>
                 <span className="text-xs text-muted-foreground">{run.live && <span className="mr-2 font-medium text-info">Live</span>}{run.at && timeOnDay(run.at)}</span>
               </div>
               <div className="grid grid-cols-2 gap-x-3 gap-y-4 sm:grid-cols-3 lg:grid-cols-4">
-                {images.map(c => <Tile key={c.id} capture={c} threadId={threadId} open={() => {
+                {run.images.map(c => <Tile key={c.id} capture={c} threadId={threadId} open={() => {
                   select(c.id);
                   requestAnimationFrame(() => back.current?.focus());
                 }} />)}
               </div>
-            </section>;
-          })}
+            </section>)}
         </div>
         {!current && all.length > PAGE && <div className="flex items-center justify-between border-t p-2 text-xs">
           <Button variant="ghost" disabled={!start} onClick={() => { setStart(start - PAGE); grid.current?.scrollTo(0, 0); }}><ChevronLeft />Previous</Button>
-          {start + 1}–{start + page.size} of {all.length}
+          {start + 1}–{Math.min(start + PAGE, all.length)} of {all.length}
           <Button variant="ghost" disabled={start + PAGE >= all.length} onClick={() => { setStart(start + PAGE); grid.current?.scrollTo(0, 0); }}>Next<ChevronRight /></Button>
         </div>}
       </DialogContent>

@@ -21,8 +21,14 @@ import { type ProviderId, providerLabel } from "@shared/providers";
 import { isPutOff, questionList } from "@shared/questions";
 import { resultItemId } from "@shared/dashboard";
 import { isAgentTool, toolLabel, toolSummary } from "@shared/tools";
+import type { CardItem } from "./cardAnswer";
 import { sameDay } from "./time";
 import { inputSummary, type InputOrigin } from "./turnTrigger";
+
+export function onDashboard(item: Extract<Item, { kind: "assistant-text" }>, shown?: ReadonlyMap<string, CardItem>) {
+  const card = item.dashboardQuestionId && shown?.get(item.dashboardQuestionId);
+  return !!card && (card.revision === 1 || item.text === questionList([{ title: card.body.question, options: card.body.options.map(o => o.label) }]));
+}
 
 /** `asleep`: the sleep mode older versions had allowed it. Else what the bypassAsks setting did. */
 export type AutoAnswer = "approved" | "rejected" | "asleep";

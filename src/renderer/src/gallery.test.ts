@@ -107,3 +107,14 @@ it("keeps a current-file fallback and chat jump if saving the copy failed", () =
   ]), "t", false);
   expect(run.images[0]).toMatchObject({ image: { kind: "local", path: "shot.png" }, sources: [{ reveal: "a" }] });
 });
+
+it("skips dashboard placeholders and uses plain prompt headings", () => {
+  const chat = timeline([
+    { kind: "user", text: "Inspect **dawn** ![ridge](frame.png)" },
+    { kind: "reply", blocks: [{ type: "text", text: "![photo](question.png)", dashboardQuestionId: "q" }] },
+  ]);
+  const index = galleryIndex();
+  const shown = new Map([["q", { revision: 1 } as import("./cardAnswer").CardItem]]);
+  expect(index(chat, "t", false, shown)).toEqual([]);
+  expect(index(chat, "t", false)).toMatchObject([{ prompt: "Inspect dawn ridge", images: [{ title: "photo" }] }]);
+});
