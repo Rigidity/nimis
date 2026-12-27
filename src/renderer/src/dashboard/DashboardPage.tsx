@@ -12,7 +12,7 @@ import { useNow } from "../time";
 import { keptScroll, SCROLLER } from "./keep";
 import { dashboard, type WaitingItem } from "./model";
 import { outcomes, suggestions } from "./notes";
-import { notesByPr } from "@shared/dashboard";
+import { isQuestion, notesByPr } from "@shared/dashboard";
 import { Card } from "./parts";
 import { Answered, answeredCards, DecidedForNow } from "./Questions";
 import { Ready } from "./Ready";
@@ -52,9 +52,9 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
   const { live, failed, retry } = useDashboardLive(useMemo(() => liveKey(threads), [threads]), loaded);
   const [reading, setReading] = useState<string | null>(null);
   const { cards, snapshot } = saved;
-  const { notes, shared, suggested } = useMemo(() => {
+  const { notes, shared, suggested, questions } = useMemo(() => {
     const items = snapshot?.items ?? [];
-    return { notes: snapshot && notesByPr(items), shared: outcomes(items), suggested: suggestions(items) };
+    return { questions: items.filter(isQuestion), notes: snapshot && notesByPr(items), shared: outcomes(items), suggested: suggestions(items) };
   }, [snapshot]);
   const model = useMemo(() => {
     const asking = new Set(cards?.waiting.flatMap((c) => (c.state.is === "open" && c.threadId) || []));
@@ -101,7 +101,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
               <Waiting items={model.waiting} tasks={tasks} asked={asked} actions={actions} nameOf={nameOf} onOpen={onOpen} />
             </RoleReviewProviders.Provider>
             {cards && <DecidedForNow items={cards.decided} actions={actions} />}
-            <Ready reviews={model.reviews} items={model.ready} stuck={model.stuck} outcomes={shared} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
+            <Ready questions={questions} reviews={model.reviews} items={model.ready} stuck={model.stuck} outcomes={shared} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
             <Suggestions items={suggested} threads={threads} nameOf={nameOf} onOpen={onOpen} />
             {(model.progress.length > 0 || model.done.length > 0 || answered.length > 0) && (
               <Card>
