@@ -287,12 +287,13 @@ export function cardActions(openThread?: (threadId: string) => void): CardAction
       if ("answer" in item.state) dashboardItems.apply(await window.nimis.resendDashboardAnswer(item.state.answer.id));
       return true;
     }),
-    start: async ({ id }) => {
-      const thread = await window.nimis.startDashboardItem(id);
+    start: item => sendAnswer(item, async () => {
+      const thread = await window.nimis.startDashboardItem(item.id);
       // Its title is the question, which doesn't read well in a sentence. The question goes with it, so its card leaves the chat it was in.
       if (openThread) openThread(thread.id);
       else toast.success("Started a new thread with your answer.");
-    },
+      return true;
+    }, "Starting thread…"),
     dismiss: ({ id }) => window.nimis.dismissDashboardItem(id),
     reopen: async ({ id }) => dashboardItems.apply(await window.nimis.reopenDashboardItem(id)),
     ...(openThread && { openThread }),

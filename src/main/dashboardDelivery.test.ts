@@ -477,6 +477,11 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     const { id: replaces } = t.answer(item.id).item.answer!;
     t.answer(other.id);
     expect(t.queued(lead.id)).toEqual([expect.stringContaining("2 replies follow")]);
+    t.backend.pauseForUser(lead.id);
+    expect(t.backend.dashboard.snapshot().closed.find(i => i.id === item.id)).toMatchObject({
+      threadId: thread.id, answer: { delivery: "saved", queuedOn: lead.id },
+    });
+    t.backend.resumeQueue(lead.id);
     t.store.updateThread(thread.id, { cwd: thread.cwd });
     t.answer(item.id, "Keep it", "", replaces);
     expect(t.queued(lead.id)).toEqual([expect.not.stringContaining(item.id)]);

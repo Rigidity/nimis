@@ -113,8 +113,11 @@ export class Dashboard {
   /** An answer in a queue that's paused waits for the user to resume it. */
   private shown = (item: DashboardItem): DashboardItem => {
     const { answer } = item;
-    return answer?.delivery === "queued" && answer.messageId && this.host.queued(answer.messageId)?.paused
-      ? { ...item, answer: { ...answer, delivery: "saved" } } : item;
+    if (answer?.delivery !== "queued" || !answer.messageId) return item;
+    const queue = this.host.queued(answer.messageId);
+    if (!queue) return item;
+    return { ...item, answer: { ...answer, delivery: queue.paused ? "saved" : "queued",
+      ...(queue.threadId === item.leadId && { queuedOn: queue.threadId }) } };
   };
 
   private question(id: string): QuestionItem {

@@ -345,6 +345,16 @@ describe("what a card's controls do", () => {
     stop();
   });
 
+  it("tracks starting a thread for an undelivered answer until the request ends", async () => {
+    let fail!: (e: Error) => void;
+    api({ startDashboardItem: () => new Promise((_done, reject) => { fail = reject; }) });
+    const starting = cardActions().start(item);
+    expect(submissions()).toMatchObject([{ card: { id: item.id }, detail: "Starting thread…" }]);
+    fail(new Error("Busy"));
+    await expect(starting).rejects.toThrow("Busy");
+    expect(submissions()).toEqual([]);
+  });
+
   it("sends the version answered, the answer it replaces and who sent it, and shows the result", async () => {
     const answerDashboardItem = settledAs("done", answered());
     api({ answerDashboardItem });

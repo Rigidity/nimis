@@ -747,6 +747,19 @@ describe("dashboard requests on desktop and phone", () => {
     expect(backend.getDashboard().actions).toMatchObject([{ threadId: id }]);
   });
 
+  it("refuses a stale preview after another worker sees the merge", async () => {
+    const { api, backend, store, idle, links, ids: [other,,id], targets: [,,target] } = await setup();
+    const send = () => api.dashboardReply(id, { target, text: "Ship it" });
+    expect(send()).toBe("sent");
+    await idle(id);
+    store.saveLink({ ...links[2], id: "merged", threadId: other, state: "merged", dismissed: false });
+    expect(backend.getDashboard().actions).toEqual([]);
+    const before = store.lastEventSequence(id);
+    expect(send).toThrow(/review changed/);
+    expect(store.lastEventSequence(id)).toBe(before);
+    expect(backend.getQueue(id).items).toEqual([]);
+  });
+
   it("keeps a paused Ship guarded across settling, refreshing and reopening", async () => {
     const { api, backend, ids: [,,id], targets: [,,target] } = await setup();
     backend.sendUserMessage(id, "slow");

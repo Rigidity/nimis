@@ -8,10 +8,10 @@ To get back to it from anywhere, use the **Dashboard** row at the top of the sid
 
 | Part | What's in it |
 | --- | --- |
-| **Waiting for you** | Threads stopped until you act: an agent's question, a permission or safety check, or a failure you haven't seen, a pull request that still conflicts after Nimis tried three times included. The longest wait comes first. Then [questions whose threads carry on](conversations.md#questions-that-dont-stop-the-thread) with other work, those whose thread has nothing else to do first, and answers a thread didn't get |
+| **Waiting for you** | Threads stopped until you act: an agent's question, a permission or safety check, or a failure you haven't seen, a pull request that still conflicts after Nimis tried three times included. The longest wait comes first. Then [questions whose threads carry on](conversations.md#questions-that-dont-stop-the-thread) with other work, those whose thread has nothing else to do first, and answers with no active thread to deliver them to |
 | **Decided for now** | Choices agents made so they could carry on. First those that are about to get harder to change, then those that already are, then the newest |
 | **Ready to look at** | Pull requests an agent marked ready for you, finished work you haven't read that has none or whose agent said nothing about it, and results agents put there. A pull request's line only says what's unusual, such as "no checks" or "review required", and how long it's been ready |
-| **Stuck** | Unfinished work that nobody is doing, the longest wait first: a thread that failed, or was stopped before it finished, and an open pull request that needs more work, with why. Say "fix it" or "continue" to set its agent to work |
+| **Stuck** | Paused or failed requests, undelivered answers with an active thread and other unfinished work, the longest wait first: a thread that failed, or was stopped before it finished, and an open pull request that needs more work, with why. Say "fix it" or "continue" to set its agent to work |
 | **Suggested next** | Up to five ideas for more work from agents, newest first. Nothing starts until you say so |
 | **In progress** | What agents are working on, and pull requests that only wait for their checks, for GitHub or for one below them |
 | **Done** | What merged or was settled since you last looked |
@@ -19,7 +19,7 @@ To get back to it from anywhere, use the **Dashboard** row at the top of the sid
 
 The number on the button and the sidebar row counts **Waiting for you**, and choices under **Decided for now** that are about to get harder to change. Finished work isn't in it, but keeps its dot in the sidebar until you read it.
 
-A thread that failed is in Waiting for you until you reply or open it, and then in Stuck. One that was stopped, or cut off as Nimis quit, is in Stuck right away. While a thread that coordinates it is working, it's in In progress instead, since that one can still see to it.
+Failed dashboard requests go straight to Stuck. Other failures are in Waiting for you until you reply or open the thread, and then in Stuck. One that was stopped, or cut off as Nimis quit, is in Stuck right away. While a thread that coordinates it is working, it's in In progress instead, since that one can still see to it.
 
 Agents are told to finish what they're assigned or ask for what they need before they stop, and to keep their last message short.
 

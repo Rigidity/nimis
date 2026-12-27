@@ -260,7 +260,7 @@ const isListed = (t: Thread) => t.settledAt === null && t.snoozedUntil === null 
 
 /** Reuse the same eligibility for the sidebar count and dashboard sections. */
 export function movedAnswer(card: CardItem, threads: readonly Thread[]) {
-  return "answer" in card.state && unfinished(card) && threads.some(t => t.id === card.threadId && isListed(t));
+  return "answer" in card.state && unfinished(card) && threads.some(t => t.id === (card.answer?.queuedOn ?? card.threadId) && isListed(t));
 }
 
 export function remainingWaiting(waiting: readonly WaitingItem[], actions: readonly DashboardAction[]) {
@@ -295,16 +295,19 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
   const covered = new Set<string>();
   const represented = new Set<string>();
   const rows = new Set<string>();
-  for (const question of answers) {
-    const thread = question.threadId && byId.get(question.threadId);
+  for (const card of answers) {
+    const receiver = card.answer?.queuedOn ?? card.threadId;
+    const thread = receiver && byId.get(receiver);
+    const question = thread && thread.id !== card.threadId ? { ...card, threadId: thread.id, threadTitle: thread.title } : card;
     if (!thread || !isListed(thread) || !("answer" in question.state)) continue;
     const { state } = question;
     const id = "answer:" + question.id;
     if (state.answer.delivery === "saved" || state.answer.delivery === "unsent" || (state.is === "changing" && state.unconfirmed)) {
       stuck.push({ kind: "thread", id, thread, question, failed: false, unread: false, notes: [], prs: "" });
     } else {
-      progress.push({ id, thread, question, text: "", prs: "", working: isWorking(thread, tasks[thread.id]), unread: false, notes: [] });
-      if (isWorking(thread, tasks[thread.id])) represented.add(thread.id);
+      const working = state.answer.delivery !== "queued" && isWorking(thread, tasks[thread.id]);
+      progress.push({ id, thread, question, text: "", prs: "", working, unread: false, notes: [] });
+      if (working) represented.add(thread.id);
     }
   }
   // The receiving thread owns the request even if a different worker now represents

@@ -182,4 +182,10 @@ it("keeps queued answers and their controls in progress and offers recovery in S
   expect(queued).not.toContain("Answered questions");
   expect(draw("saved")).toMatch(/Stuck.*Keep both.*resume/s);
   expect(draw("unsent")).toMatch(/Stuck.*Keep both.*Not sent/s);
+  const lead = { ...threads[0], links: [], id: "lead", title: "Coordinator", status: "running" as const };
+  const forwarded = page([{ ...question, answer: { id: "a", itemId: "q", revision: 1, delivery: "queued", queuedOn: lead.id,
+    kind: "ask-back", note: "Why?", choice: null } } as DashboardItem], [lead]);
+  expect(forwarded).toMatch(/In progress.*Working.*Keep both.*Coordinator/s);
+  buttons.get("Open thread: Keep both?")!();
+  expect(onOpen).toHaveBeenLastCalledWith(lead.id);
 });

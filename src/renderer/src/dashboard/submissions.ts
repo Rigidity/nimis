@@ -3,7 +3,7 @@ import type { CardItem } from "../cardAnswer";
 import { errorText, UNREACHABLE } from "../errors";
 
 // Keep a submission across navigation until a read *started after* delivery succeeds.
-type Submission = DashboardAction | { card: CardItem; status: "sending" } | { start: string; status: "sending" | "sent" };
+type Submission = DashboardAction | { card: CardItem; status: "sending"; detail: string } | { start: string; status: "sending" | "sent" };
 let local: Submission[] = [];
 const changes = new EventTarget();
 export const submissions = () => local;
@@ -57,9 +57,9 @@ export async function startSuggestion(start: string) {
 }
 
 // Answer calls return the updated card directly. Keep its draft until then.
-export async function sendAnswer(card: CardItem, send: () => Promise<boolean>) {
+export async function sendAnswer(card: CardItem, send: () => Promise<boolean>, detail = "Sending answer…") {
   if (local.some(a => "card" in a && a.card.id === card.id)) return false;
-  const action = { card, status: "sending" as const };
+  const action = { card, detail, status: "sending" as const };
   show([...local, action]);
   try {
     return await send();

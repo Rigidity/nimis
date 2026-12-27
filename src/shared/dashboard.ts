@@ -159,6 +159,8 @@ export interface DashboardAnswer {
   replaces: string | null;
   at: number;
   delivery: AnswerDelivery;
+  /** A coordinating thread holding the answer for its original worker. Display only. */
+  queuedOn?: string;
   /** Why it isn't sent, for the user. */
   problem: string | null;
   /** The message that carried it. Several answers can share one. */
