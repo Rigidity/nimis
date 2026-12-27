@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { makeProject, waitFor, withhold } from "../test/helpers";
+import { setUp } from "../test/watching";
+import { holdNextTurn, makeProject, waitFor, withhold } from "../test/helpers";
 import { resetFakeUsage } from "../sandbox/fakeRunner";
 import { FIRST_VISIT_MS, nextLook, SAME_VISIT_MS } from "./dashboardPage";
 
@@ -58,6 +59,34 @@ describe("the dashboard's reads", () => {
     expect(t.backend.dashboardLive(false).open[worker].coordinators).toEqual([lead]);
     withhold(t.store, lead);
     expect(t.backend.dashboardLive(false).open[worker]).toMatchObject({ coordinators: [], heardBy: [] });
+  });
+
+  it("counts only watch updates delivered to the active turn, including queued updates", async () => {
+    const t = await setUp();
+    const worker = await t.start();
+    const other = await t.start();
+    const status = { head: "abc", checks: "pending" as const, failed: [], running: 1, review: null, unresolved: 0 };
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open", status });
+    await t.backend.addLink(worker, "acme/app#1", "implementing");
+    await t.backend.refreshLinks(worker);
+    for (const id of [worker, other]) t.backend.watchThread(t.self, id, ["finished", "pr-ci"]);
+    const open = () => t.backend.dashboardLive(false).open;
+    const finish = holdNextTurn(t.runners[0]);
+    t.github.setStatus("acme/app", 1, { checks: "failing", running: 0 });
+    await t.backend.refreshLinks(worker);
+    await waitFor(() => t.statusOf(t.self) === "running", "CI update");
+    expect(open()[worker].attendedBy).toMatchObject([{ id: t.self, pr: "acme/app#1" }]);
+    t.backend.sendMessage(other, "continue", t.self);
+    await waitFor(() => t.backend.getQueue(t.self).items.length > 0, "queued report");
+    expect(open()[other].attendedBy).toBeUndefined();
+    const release = holdNextTurn(t.runners[0]);
+    finish();
+    await waitFor(() => t.notes(t.self).length === 2, "delivered report");
+    expect(open()[worker].attendedBy).toBeUndefined();
+    expect(open()[other].attendedBy).toMatchObject([{ id: t.self }]);
+    release();
+    await waitFor(() => t.idle(t.self), "report handled");
+    expect(open()[other].attendedBy).toBeUndefined();
   });
 
   it("counts only a coordinator that can hear of it, and tells stopped work from finished", async () => {

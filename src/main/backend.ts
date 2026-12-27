@@ -176,7 +176,7 @@ import { ASSISTANT_TITLE, clip, defaultAssistantFolder, GLASSES_PUSH_TITLE, glas
 import { speakableText, speechContext } from "@shared/speakable";
 import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from "@shared/brief";
 import { parseReply } from "@shared/speakable";
-import { type DashboardLive, followUpVersion, type LatestReply } from "@shared/dashboardPage";
+import { type AttendingLead, type DashboardLive, followUpVersion, type LatestReply } from "@shared/dashboardPage";
 import type { ReplyInput, ReplySent } from "@shared/dashboardReview";
 import { DashboardReviews } from "./dashboardReviews";
 import { ReadyMerges } from "./readyMerges";
@@ -618,6 +618,7 @@ export const DEFAULT_SETTINGS: Settings = {
  * as activity, whether it's in the background, and the sub-agent that started it, if one did.
  */
 interface Task {
+  watchTargets?: WatchTarget[];
   unknownOrigin?: boolean;
   directAt: number | null;
   subagent: boolean;
@@ -788,10 +789,14 @@ function forkStart(thread: Thread, justMade: boolean): BranchStart | undefined {
 const agentsIn = (tasks: ReadonlyMap<string, Task> | null | undefined): boolean =>
   [...(tasks?.values() ?? [])].some((t) => t.subagent || (t.active && t.type !== "command"));
 
+/** Dashboard only. Keep the scope of delivered news until the turn and its tasks finish. */
+type WatchTarget = { worker: string; pr?: string };
+
 type PendingMessage = Pick<Unanswered, "uuid" | "userMessages"> & {
   /** Saved file names since dispatch. A gap (null) makes numbering that source unsafe. */
   images?: { attachment: string[] | null; tool: string[] | null };
   memory?: MemoryReceipt;
+  watchTargets?: WatchTarget[];
   workNotice?: string | null;
   /** The answers that kept a choice the thread made for now, told along with it (see Dashboard.context). Heard once a turn has read it. */
   keptChoices?: string[];
@@ -5377,11 +5382,11 @@ export class Backend {
     const uuid = randomUUID();
     if (fromUser && givesWork(text)) this.conflicts.resumeStopped(threadId, Date.now());
     this.appendEvent(threadId, { kind: "user", text, uuid, ...(resends && { resends }), ...(directEdit && { directEdit }), ...(delegatedBy && { delegatedBy }), ...watchFields(watch), ...(welcome && { welcome }), ...(fromUser && { fromUser }), ...(plainNames && { plainNames }), ...(scheduled && { scheduled }), ...((note || watch || welcome) && { fromNimis: true as const }), ...withAttachments(attachments) });
-    this.sendRecorded(threadId, text, attachments, uuid, steer, source ?? (watch || note || welcome ? "Automated input." : undefined), overrideUsageStop);
+    this.sendRecorded(threadId, text, attachments, uuid, steer, source ?? (watch || note || welcome ? "Automated input." : undefined), overrideUsageStop, watch);
     return uuid;
   }
 
-  private sendRecorded(threadId: string, text: string, attachments: MessageAttachment[], uuid: string, steer: boolean, source?: string, overrideUsageStop = false): void {
+  private sendRecorded(threadId: string, text: string, attachments: MessageAttachment[], uuid: string, steer: boolean, source?: string, overrideUsageStop = false, watch?: WatchItem[]): void {
     // A message mentions work as often as it asks for it, so it links nothing (see linksInPrompt); it
     // can still teach nimis the Jira site. nimis's own notes quote CI output, which can name anything.
     if (!isNimisNote(text) && this.getSettings().autoLink) this.threadLinks.learnJiraSite(findJiraSite(text));
@@ -5389,7 +5394,7 @@ export class Backend {
     // Waiting to be resumed after a restart: the resume sends it along with the rest.
     const held = this.resumes.get(threadId)?.held;
     if (held) held.push({ text, uuid, ...withAttachments(attachments) });
-    else this.startTurn(threadId, text, uuid, 1, steer, attachments, undefined, source, overrideUsageStop);
+    else this.startTurn(threadId, text, uuid, 1, steer, attachments, undefined, source, overrideUsageStop, watch);
   }
 
   // Read-only MCP inspection
@@ -6129,7 +6134,7 @@ export class Backend {
     if (item.origin?.dashboard) this.dashboard.delivered(item.origin.dashboard, id, threadId);
     this.emitQueue(threadId);
     this.publishEvent(stored);
-    this.sendRecorded(threadId, text, attachments, id, steer, source);
+    this.sendRecorded(threadId, text, attachments, id, steer, source, false, reports);
   }
 
   /**
@@ -6333,7 +6338,7 @@ export class Backend {
    * Sends a message to the thread's session, starting the session if it isn't running.
    * `userMessages` is how many of the user's messages it stands for (see `pending`).
    */
-  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], recovered?: ReturnType<typeof coveredInputs>, source?: string, overrideUsageStop = false): void {
+  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], recovered?: ReturnType<typeof coveredInputs>, source?: string, overrideUsageStop = false, watch?: WatchItem[]): void {
     // Its queue goes on after this turn, not once the thread's turn to be resumed comes.
     this.startupQueues.delete(threadId);
     // A steer can be folded into an outstanding turn. A later delegated
@@ -6547,6 +6552,11 @@ export class Backend {
     const dashboard = compact || command ? null : this.dashboard.context(threadId, !!stored?.fromUser);
     const pending: PendingMessage = { uuid, userMessages, workNotice, ...(dashboard?.kept.length && { keptChoices: dashboard.kept }), ...(running && { steered: true as const }) };
     const earlier = this.pending.get(threadId) ?? [];
+    if (watch) pending.watchTargets = watch.flatMap(({ update, event, source }) => {
+      if (!update) return [];
+      const ref = event === "pr" ? source : update.rollup?.ref;
+      return [{ worker: update.id, pr: prIdentity(ref ?? null) }];
+    });
     this.pending.set(threadId, [...earlier, pending]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
@@ -7270,6 +7280,7 @@ export class Backend {
       const parent = event.parentTaskId ? tasks.get(event.parentTaskId) : undefined;
       tasks.set(event.taskId, {
         directAt: (parent ?? this.turnOrigin(threadId)).directAt,
+        watchTargets: parent ? parent.watchTargets : this.pending.get(threadId)?.flatMap(m => m.watchTargets ?? []),
         // A resumed assignment or missing owner cannot borrow the current
         // turn's delegation. Keep its approvals private from the assistant.
         unknownOrigin: event.codex && (event.codex.resumed || (event.parentTaskId !== undefined && (!parent || parent.unknownOrigin))),
@@ -10047,13 +10058,27 @@ export class Backend {
     const since = lastLook(this.store, looking, this.now());
     const open: DashboardLive["open"] = {};
     // Withheld threads aren't among these.
-    for (const { id, status, settledAt } of this.store.pollThreads()) {
+    const threads = this.store.pollThreads();
+    const handling = new Map<string, AttendingLead[]>();
+    for (const { id, activityAt } of threads) {
+      const current = (this.pending.get(id) ?? []).flatMap(m => m.watchTargets ?? []);
+      const background = [...(this.tasks.get(id)?.values() ?? [])].flatMap(t => t.active ? t.watchTargets ?? [] : []);
+      for (const { worker, pr } of [...current, ...background]) {
+        const leads = handling.get(worker) ?? [];
+        if (!leads.some(l => l.id === id && l.pr === pr)) leads.push({ id, activityAt, pr });
+        handling.set(worker, leads);
+      }
+    }
+    for (const { id, status, settledAt } of threads) {
       if (settledAt !== null) continue;
       const coordinators = this.store.coordinatorsOf(id);
+      const heardBy = this.directTurn(id) ? [] : coordinators.filter(watcher => this.hearsNow(watcher));
+      const attendedBy = handling.get(id)?.filter(lead => heardBy.includes(lead.id));
       open[id] = {
         stopped: status === "idle" ? this.store.stoppedSinceMessage(id) || this.lastTurnStopped.has(id) || this.store.lastTurnCutOff(id) : null,
         coordinators,
-        heardBy: this.directTurn(id) ? [] : coordinators.filter((watcher) => this.hearsNow(watcher)),
+        heardBy,
+        ...(attendedBy?.length && { attendedBy }),
       };
     }
     return { since, open, merged: this.store.prs.mergedSince(since) };
