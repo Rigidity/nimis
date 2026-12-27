@@ -54,7 +54,7 @@ export type ReadyItem =
    * Finished work with no open PR or with one no agent has said anything about. `unread` turns false once it's
    * opened here, and it stays until it's closed. `prs` says why its open PRs aren't ready.
    */
-  | { kind: "report"; id: string; thread: Thread; since: number; unread: boolean; prs: string };
+  | { kind: "report"; id: string; thread: Thread; since: number; unread: boolean; prTitle?: string; prs: string };
 
 /** A thread with work left that nobody is doing: it `failed`, was stopped before it finished, or left PRs that need more, as `prs` says. */
 export interface StuckThread {
@@ -62,6 +62,8 @@ export interface StuckThread {
   id: string;
   thread: Thread;
   failed: boolean;
+  unread: boolean;
+  prTitle?: string;
   prs: string;
   notes: ReadyNote[];
 }
@@ -71,6 +73,7 @@ export interface ProgressItem {
   thread: Thread;
   /** How it stands, then its PRs. */
   text: string;
+  prTitle?: string;
   /** How `text` ends where it names PRs, or "". */
   prs: string;
   tone?: keyof typeof TONE;
@@ -85,7 +88,13 @@ export type DoneItem =
   | { kind: "merged"; id: string; thread: Thread; at: number; link: ThreadLink }
   | { kind: "settled"; id: string; thread: Thread; at: number };
 
-export type ReviewPr = Omit<Extract<ReadyItem, { kind: "pr" }>, "note"> & { note?: ReadyNote; blocker?: string | null; stuck?: boolean };
+export type ReviewPr = Omit<Extract<ReadyItem, { kind: "pr" }>, "note"> & {
+  note?: ReadyNote;
+  blocker?: string | null;
+  stuck?: boolean;
+  /** A full report belongs in just one row. Other reviews mustn't mark it read. */
+  report?: { unread: boolean; prs: string; notes: ReadyNote[] } | null;
+};
 export interface ReviewGroup {
   id: string;
   thread: Thread;
@@ -299,12 +308,21 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     const blocked = own.filter((pr) => pr.blocker);
     // Those with no row of their own.
     const left = blocked.filter((pr) => !inReady.has(`pr:${pr.key}`) && !inStuck.has(`pr:${pr.key}`));
-    /** Those among `shown` that aren't ready, with why. */
-    const refsOf = (shown: readonly OpenPr[]) => shown.map(({ link, blocker }) => `${shortRef(link.ref, repos.get(thread.projectId) ?? null)} ${blocker}`).join(", ");
+    // The first PR names the row. Keep other titles beside their numbers.
+    const summary = (shown: readonly OpenPr[], heading = true) => ({
+      prTitle: heading ? shown[0]?.link.title?.trim() || undefined : undefined,
+      prs: shown.map(({ link, blocker }, i) => {
+        const title = (!heading || i > 0) && link.title?.trim();
+        return `${shortRef(link.ref, repos.get(thread.projectId) ?? null)}${title ? ` ${title} ·` : ""} ${blocker}`;
+      }).join(", "),
+    });
     const notesOf = (shown: readonly OpenPr[]) => shown.flatMap(({ note, blocker }) => (note?.body.notReady && blocker !== unmarked(notes, note) ? [note] : []));
     // Reading one report must never open and mark the next turn read, even after a fast reply.
     const turn = `${thread.id}:${recentActivity(thread)}`;
-    const list = (shown: readonly OpenPr[]) => progress.push({ id: `progress:${turn}`, thread, ...progressText(thread, working, refsOf(shown), leads[0]), prs: refsOf(shown), working, unread, notes: notesOf(shown) });
+    const list = (shown: readonly OpenPr[]) => {
+      const detail = summary(shown);
+      progress.push({ id: `progress:${turn}`, thread, ...progressText(thread, working, detail.prs, leads[0]), ...detail, working, unread, notes: notesOf(shown) });
+    };
     if (working) {
       list(blocked);
       continue;
@@ -317,13 +335,32 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     const heard = forgotten.length ? coordinated(thread) : leads.length > 0;
     const cutOff = live?.open[thread.id]?.stopped ?? null;
     const failed = thread.status === "error";
-    const toRead = finished && !heard && (forgotten.length > 0 || (!thread.assistant && !thread.links.some(isOpenPr))) && (unread || reading === `report:${turn}`);
-    if (toRead && cutOff === false) {
-      ready.push({ kind: "report", id: `report:${turn}`, thread, since: recentActivity(thread), unread, prs: refsOf([...new Set([...blocked, ...forgotten])]) });
+    const reports = finished && !heard && (forgotten.length > 0 || (!thread.assistant && !thread.links.some(isOpenPr)));
+    const toRead = reports && (unread || reading === `report:${turn}`);
+    const reported = [...new Set([...blocked, ...forgotten])];
+    // Missing a ready note alone counts as stuck only after the report is closed.
+    // A review with a note can also turn red. Keep a partially ready stack together.
+    const blockedReport = finished && !coordinated(thread) && cutOff !== true && (reports || !thread.assistant)
+      && reported.some(pr => pr.stuck && !prReady(pr.link) && (reports || !inReady.has(`pr:${pr.key}`)));
+    // An open review mustn't read the reply during the refresh that tells us how the turn ended.
+    if (blockedReport) {
+      const grouped = stuckReviews.flatMap(g => g.prs).find(p => p.thread.id === thread.id);
+      for (const group of groups) {
+        for (const p of group.prs) if (p.kind === "pr" && p.thread.id === thread.id) p.report = null;
+      }
+      if (grouped) {
+        grouped.report = { unread, prs: summary(left, false).prs, notes: notesOf(left) };
+        continue;
+      }
+    }
+    if (blockedReport && reports && (unread || reading === `stuck:${turn}`)) {
+      stuck.push({ kind: "thread", id: `stuck:${turn}`, thread, failed, unread, ...summary(reported), notes: notesOf(reported) });
+    } else if (toRead && cutOff === false) {
+      ready.push({ kind: "report", id: `report:${turn}`, thread, since: recentActivity(thread), unread, ...summary(reported) });
     } else if (failed || (finished && cutOff) || left.some((pr) => pr.stuck)) {
       if (coordinated(thread)) list(left);
       // Its PR's row says why it stopped.
-      else if (left.length || !own.some((pr) => inStuck.has(`pr:${pr.key}`))) stuck.push({ kind: "thread", id: `stuck:${turn}`, thread, failed, prs: refsOf(left), notes: notesOf(left) });
+      else if (left.length || !own.some((pr) => inStuck.has(`pr:${pr.key}`))) stuck.push({ kind: "thread", id: `stuck:${turn}`, thread, failed, unread, ...summary(left, !failed && !cutOff), notes: notesOf(left) });
     // Until it's known how it ended, it's in progress, so a failed refresh hides nothing.
     } else if (left.length || toRead || !finished) list(left);
     // The rest is done, and has been read or is reported by the thread that coordinates it.
@@ -340,11 +377,18 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
   return { waiting: [...waiting], ready, reviews, stuck, progress, done: live ? doneItems(threads, live) : [] };
 }
 
-interface OpenGroup { id: string; prs: readonly { id: string }[] }
+type OpenGroup = ReviewGroup | LinkedGroup;
+
+/** A review can gain an unread reply without changing its PR or stack ID. */
+export function hasNewReport(group: OpenGroup, previous: OpenGroup): boolean {
+  return group.prs.some(p => p.kind === "pr" && p.report?.unread && !previous.prs.some(old =>
+    old.kind === "pr" && old.report && old.thread.id === p.thread.id && recentActivity(old.thread) === recentActivity(p.thread)));
+}
+
 /** The stack or pull request to show open once the stack that was, `opened`, isn't listed: its bottom one merged, and the rest are listed without it. */
 export function stillOpen(groups: readonly OpenGroup[], opened: OpenGroup): string | undefined {
   const rest = groups.find((g) => g.prs.some((pr) => opened.prs.some((p) => p.id === pr.id)));
-  return rest && (rest.prs.length > 1 ? rest.id : rest.prs[0].id);
+  return rest && !hasNewReport(rest, opened) ? (rest.prs.length > 1 ? rest.id : rest.prs[0].id) : undefined;
 }
 
 /** When the last of these threads did something. */
