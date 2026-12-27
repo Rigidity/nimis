@@ -43,6 +43,21 @@ it("shows a waiting question with what each choice means, the recommendation, an
   expect(card({ is: "open" })).toMatch(/<button[^>]*aria-label="Send"[^>]*disabled=""/);
 });
 
+it("keeps image previews separate from answer controls and describes unavailable images", () => {
+  const illustrated = { ...item, images: [
+    { file: "question.png", option: null, alt: "Current booking" },
+    { file: "keep.png", option: "Keep it", alt: "Booking marked cancelled" },
+  ] };
+  const markup = card({ is: "open" }, illustrated);
+  expect(text(markup)).toContain("Loading image. Current booking");
+  expect(markup).toMatch(/Keep it.*?<\/label>.*?Loading image. .*?Booking marked cancelled.*?Hide it/);
+  expect(markup).not.toContain('aria-checked="true"');
+  expect(markup).not.toContain(".png");
+  const gone = text(card({ is: "open" }, { ...illustrated, threadId: null }));
+  expect(gone).toContain("Image unavailable. Current booking");
+  expect(gone).toContain("Image unavailable. Booking marked cancelled");
+});
+
 it("marks a choice made for now without picking it, and says how its cost grows", () => {
   const markup = card({ is: "open" }, decided);
   expect(markup).not.toContain('aria-checked="true"');

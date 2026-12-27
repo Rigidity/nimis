@@ -1508,6 +1508,13 @@ for (const path of ["server", "direct"] as const) {
     const { itemId: askedId } = JSON.parse(await invoke("ask_user", { ...asked, userRequested: true }));
     await invoke("ask_user", { ...asked, userRequested: true, recommended: "Neither" }, /recommended must be/);
     expect(JSON.parse(await invoke("list_dashboard")).items).toEqual([expect.objectContaining({ itemId: askedId, yours: true, state: "open" })]);
+    const image = { source: "tool", number: 1, alt: "Release toolbar" };
+    const illustrated = { ...asked, itemId: askedId, image };
+    t.store.appendEvent(other, { kind: "tool-results", results: [{ toolId: "other", text: "", isError: false, images: [{ file: "private.png", mediaType: "image/png" }] }] });
+    await invoke("ask_user", illustrated, /No saved image/);
+    t.store.appendEvent(self, { kind: "tool-results", results: [{ toolId: "mine", text: "", isError: false, images: [{ file: "mine.png", mediaType: "image/png" }] }] });
+    await invoke("ask_user", illustrated);
+    expect(t.store.dashboard.get(askedId)?.images).toEqual([{ file: "mine.png", alt: image.alt, option: null }]);
     await invoke("close_item", { itemId: askedId, as: "answered-in-chat", note: "Never said" }, /copy the user's own words exactly/);
     await invoke("close_item", { itemId: askedId, as: "withdrawn", note: "Not needed" });
     // Either role describes its own PRs and suggests work. Neither approves or starts anything.

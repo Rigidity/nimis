@@ -20,13 +20,13 @@ function load(threadId: string, name: string): Promise<string | null> {
 }
 
 /** The image's URL: undefined while a saved one loads, null if it's gone. */
-function useImageUrl(image: ToolImage): string | null | undefined {
+export function useImageUrl(image: ToolImage): string | null | undefined {
   const inline = image.kind === "inline" ? image.url : undefined;
   const threadId = image.kind === "file" ? image.threadId : "";
   const name = image.kind === "file" ? image.name : "";
   const [url, setUrl] = useState<{ key: string; url: string | null }>();
   useEffect(() => {
-    if (inline !== undefined) return;
+    if (inline !== undefined || !threadId) return;
     let current = true;
     void load(threadId, name).then((u) => current && setUrl({ key: name, url: u }));
     return () => {

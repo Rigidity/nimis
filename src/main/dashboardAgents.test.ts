@@ -46,6 +46,60 @@ describe("ask_user", () => {
     expect(t.backend.pendingApprovals()).toEqual([]);
   });
 
+  it("loads an attached image only in the asking thread and never reuses an answer for different visuals", async () => {
+    const t = await setup();
+    const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGO4c+cOAAWAAr+nwcFpAAAAAElFTkSuQmCC";
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "Compare", workspace: "local",
+      attachments: [{ kind: "upload", name: "original.png", mediaType: "image/png", data }] });
+    await waitFor(() => t.statusOf(id) === "idle", "attachment saved");
+    const { itemId } = await t.call(id, "ask_user", { ...ask, image: { source: "attachment", number: 1, alt: "Booking" } });
+    const [item] = t.backend.dashboard.snapshot().items;
+    const file = item.images![0].file;
+    expect(t.backend.toolImage(id, file)).toBe("data:image/png;base64," + data);
+    expect(t.backend.toolImage(await t.start("Other"), file)).toBeNull();
+    expect(JSON.stringify(item)).not.toContain(data);
+    t.answer(itemId, "Hide it");
+    await waitFor(() => t.statusOf(id) === "idle", "answer delivered");
+    expect((await t.call(id, "ask_user", ask)).itemId).not.toBe(itemId);
+  });
+
+  it("pins question and choice images to this message and the thread's subsequent tool results", async () => {
+    const t = await setup();
+    const id = await t.start();
+    const other = await t.start("Other");
+    const result = (file: string, agent?: string) => t.store.appendEvent(id, { kind: "tool-results", agent,
+      results: [{ toolId: "read", text: "", isError: false, images: [{ mediaType: "image/png", file }] }] });
+    result("old.png");
+    t.store.appendEvent(id, { kind: "user", text: "Compare", attachments: [{ kind: "image", name: "original.png", mediaType: "image/png", file: "original.png" }] });
+    result("agent.png", "helper");
+    result("ship.png");
+    result("rocket.png");
+    const image = { source: "attachment", number: 1, alt: "Original toolbar" };
+    const illustrated = { ...ask, image, options: ask.options.map((o, i) => ({ ...o, image: { source: "tool", number: i + 1, alt: i ? "Rocket" : "Ship" } })) };
+    expect((await t.call(other, "ask_user", illustrated)).error).toMatch(/No saved image/);
+    const { itemId } = await t.call(id, "ask_user", illustrated);
+    result("later.png");
+    const saved = t.item(itemId);
+    expect(saved.images).toEqual([
+      { file: "original.png", alt: image.alt, option: null },
+      { file: "ship.png", alt: "Ship", option: ask.options[0].label },
+      { file: "rocket.png", alt: "Rocket", option: ask.options[1].label },
+    ]);
+    expect(JSON.stringify(saved.body)).not.toContain(".png");
+    expect(JSON.stringify(await t.call(other, "list_dashboard", { scope: "all" }))).not.toContain(".png");
+    expect((await t.call(id, "ask_user", illustrated)).itemId).toBe(itemId);
+    for (const bad of [{ path: "/tmp/x.png" }, { url: "https://example.org" }, { threadId: other }, { alt: " " },
+      { number: 0 }, { number: 2 }, { alt: "See ghp_abcdefghij0123456789" }]) {
+      expect(await t.call(id, "ask_user", { ...illustrated, itemId, image: { ...image, ...bad } })).toHaveProperty("error");
+    }
+    expect(t.item(itemId)).toEqual(saved);
+    t.store.appendEvent(id, { kind: "user", text: "Again" });
+    expect((await t.call(id, "ask_user", { ...illustrated, itemId, image: undefined })).error).toMatch(/No saved image/);
+    expect(await t.call(id, "ask_user", { ...ask, itemId })).toMatchObject({ itemId });
+    expect(t.item(itemId).images).toBeUndefined();
+    expect(t.item(itemId).revision).toBe(2);
+  });
+
   it("records a choice made for now, and whether the user told it to make it", async () => {
     const t = await setup();
     const lead = await t.start("lead");

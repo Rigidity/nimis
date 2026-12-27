@@ -1,5 +1,7 @@
-import { CircleCheck, CircleHelp, CircleMinus, Clock, TriangleAlert, Undo2, type LucideIcon } from "lucide-react";
+import { CircleCheck, CircleHelp, CircleMinus, Clock, TriangleAlert, Undo2, ZoomIn, type LucideIcon } from "lucide-react";
 import { type FormEvent, type ReactNode, type RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import type { QuestionImage } from "@shared/dashboard";
+import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -12,6 +14,7 @@ import { OptionCard, QUESTION_BOX, QUESTION_CHOICES, QuestionHeading, replyHint,
 import { ReplyField } from "./ReplyField";
 import { TONE } from "./status";
 import { timeAgo, useMinuteTick } from "./time";
+import { sizeChatImage, useImageUrl } from "./ToolImages";
 import { focusAtEnd } from "./typeToFocus";
 
 /**
@@ -159,6 +162,7 @@ export function QuestionCard({ item, actions, who, onDone }: {
       {/* Takes the focus even where it isn't shown. */}
       <h3 ref={heading} id={`${id}-question`} tabIndex={-1} className={who ? "text-sm" : "sr-only"}>{body.question}</h3>
       {body.context && <p className={cn("text-sm whitespace-pre-wrap text-muted-foreground", who && "-mt-2")}>{body.context}</p>}
+      {preview(item, null)}
       {item.outdated && <Notice icon={Clock} tone={TONE.warning.text} says="May be out of date:">{item.outdated}</Notice>}
       <div role="status" className={cn(!reworded && "sr-only")}>
         {reworded && (
@@ -204,8 +208,41 @@ export function QuestionCard({ item, actions, who, onDone }: {
   );
 }
 
+function preview({ images, threadId }: CardItem, option: string | null) {
+  const image = images?.find(i => i.option === option);
+  return image && <Preview key={`${threadId}/${image.file}`} image={image} threadId={threadId} />;
+}
+
+function Preview({ image: { file, alt, option }, threadId }: { image: QuestionImage; threadId: string | null }) {
+  const url = useImageUrl({ kind: "file", threadId: threadId ?? "", name: file });
+  const [broken, setBroken] = useState(false);
+  const size = option ? "my-2 mr-2 w-[31%] self-center" : "max-w-[80%] self-start";
+  if (!threadId || url === null || broken) return (
+    <span className={cn(size, "text-xs text-muted-foreground")}>Image unavailable. {alt}</span>
+  );
+  if (!url) return <span role="status" className={cn(size, "h-14 rounded-md bg-muted")}><span className="sr-only">Loading image. {alt}</span></span>;
+  return (
+    <Dialog>
+      <DialogTrigger asChild>
+        <button type="button" aria-label={`Enlarge ${option ?? "question"} image: ${alt}`}
+          className={cn(size, "relative min-h-11 min-w-11 cursor-zoom-in overflow-hidden rounded-md border bg-muted hover:border-ring focus-visible:ring-2 focus-visible:ring-ring")}>
+          <img src={url} alt={alt} onError={() => setBroken(true)} className={cn("mx-auto object-contain", option ? "max-h-20" : "max-h-28")} />
+          <ZoomIn aria-hidden className="absolute right-0.5 bottom-0.5 size-4 rounded-sm bg-background/90 p-0.5" />
+        </button>
+      </DialogTrigger>
+      <DialogContent showCloseButton={false} aria-describedby={undefined} className="w-auto max-w-[94vw] gap-2 p-2 sm:max-w-[94vw]">
+        <div className="flex items-center justify-between gap-3 pl-2">
+          <DialogTitle className="text-sm wrap-anywhere">{option ?? "Question image"}</DialogTitle>
+          <DialogClose asChild><Button type="button" variant="outline" size="sm" className="pointer-coarse:h-11">Close</Button></DialogClose>
+        </div>
+        <img src={url} alt={alt} onLoad={e => sizeChatImage(e.currentTarget, 512)} className="mx-auto max-h-[70dvh] max-w-[88vw] rounded object-contain" />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 /** The choices with what each means: one of them, or any where the question takes several. */
-function Options({ item: { body }, earlier, picked, questionId, disabled, onPick }: {
+function Options({ item, earlier, picked, questionId, disabled, onPick }: {
   item: CardItem;
   earlier?: CardAnswer;
   picked: string[];
@@ -214,6 +251,7 @@ function Options({ item: { body }, earlier, picked, questionId, disabled, onPick
   onPick: (labels: string[]) => void;
 }) {
   const id = useId();
+  const { body } = item;
   const { decided } = body;
   const before = earlier ? picksIn(body, earlier.choice) : [];
   const rows = body.options.map(({ label, consequence }, i) => {
@@ -226,7 +264,7 @@ function Options({ item: { body }, earlier, picked, questionId, disabled, onPick
       {before.includes(label) && <Badge variant="outline" className={SMALL_BADGE}>Your answer</Badge>}
     </>;
     return (
-      <OptionCard key={label} option={{ label, description: consequence }} on={on} id={`${id}-${i}`} badges={badges}>
+      <OptionCard key={label} option={{ label, description: consequence }} on={on} id={`${id}-${i}`} badges={badges} preview={preview(item, label)}>
         {body.multiSelect
           ? <Checkbox {...control} checked={on} disabled={disabled} onCheckedChange={(checked) => onPick(checked === true ? [...picked, label] : picked.filter((l) => l !== label))} />
           : <RadioGroupItem {...control} value={label} {...unpicks(on, () => onPick([]))} />}
