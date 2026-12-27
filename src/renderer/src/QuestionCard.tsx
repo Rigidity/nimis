@@ -216,7 +216,7 @@ function preview({ images, threadId }: CardItem, option: string | null) {
 function Preview({ image: { file, alt, option }, threadId }: { image: QuestionImage; threadId: string | null }) {
   const url = useImageUrl({ kind: "file", threadId: threadId ?? "", name: file });
   const [broken, setBroken] = useState(false);
-  const size = option ? "my-2 mr-2 w-[31%] self-center" : "max-w-[80%] self-start";
+  const size = option ? "my-2 mr-2 w-[31%] self-center" : "max-w-[min(80%,36rem)] self-start";
   if (!threadId || url === null || broken) return (
     <span className={cn(size, "text-xs text-muted-foreground")}>Image unavailable. {alt}</span>
   );
@@ -235,7 +235,10 @@ function Preview({ image: { file, alt, option }, threadId }: { image: QuestionIm
           <DialogTitle className="text-sm wrap-anywhere">{option ?? "Question image"}</DialogTitle>
           <DialogClose asChild><Button type="button" variant="outline" size="sm" className="pointer-coarse:h-11">Close</Button></DialogClose>
         </div>
-        <img src={url} alt={alt} onLoad={e => sizeChatImage(e.currentTarget, 512)} className="mx-auto max-h-[70dvh] min-w-[min(20rem,88vw)] max-w-[88vw] rounded object-contain" />
+        <img src={url} alt={alt} onLoad={e => sizeChatImage(e.currentTarget, 512)} className={cn(
+          "mx-auto max-h-[70dvh] max-w-[88vw] rounded object-contain",
+          option ? "min-w-[min(20rem,88vw)]" : "min-w-[min(48rem,88vw)]",
+        )} />
       </DialogContent>
     </Dialog>
   );

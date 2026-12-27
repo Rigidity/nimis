@@ -185,7 +185,6 @@ export class DashboardAgents {
 
   /** Resolve positions once, before saving. Never read a caller-supplied path, URL or thread id. */
   private images(self: string, args: AskArgs): QuestionImage[] | undefined {
-    if (!args.image && !args.options.some(o => o.image)) return;
     const result: QuestionImage[] = [];
     const add = (input: AskArgs["image"], option: string | null) => {
       if (!input) return;
@@ -194,7 +193,7 @@ export class DashboardAgents {
     };
     add(args.image, null);
     for (const o of args.options) add(o.image, flat(o.label));
-    return result;
+    return result.length ? result : undefined;
   }
 
   /** Native Codex questions have no recommendation or decision, like a question the user could once put off. */

@@ -6538,12 +6538,15 @@ export class Backend {
     const command = !!stored?.fromUser && isSlashCommand(text);
     const dashboard = compact || command ? null : this.dashboard.context(threadId, !!stored?.fromUser);
     const pending: PendingMessage = { uuid, userMessages, workNotice, ...(dashboard?.kept.length && { keptChoices: dashboard.kept }), ...(running && { steered: true as const }) };
-    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), pending]);
+    const earlier = this.pending.get(threadId) ?? [];
+    this.pending.set(threadId, [...earlier, pending]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
     // Apply only at dispatch, after authorization checks and outside persisted user messages.
     const input = agentInput(text, attachments, this.images, threadId);
-    if (!running) {
+    // Only the first pending input supplies previews. A rejected steer can become first
+    // when the provider runs it as a new turn. Never count a steer into a provider-only turn.
+    if (!running || earlier.length) {
       const files = attachments?.flatMap(a => a.kind === "image" ? [a.file] : []) ?? [];
       pending.images = { attachment: files.length === input.images.length ? files : null, tool: [] };
     }

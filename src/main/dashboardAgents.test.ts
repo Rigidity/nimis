@@ -97,6 +97,25 @@ describe("ask_user", () => {
     release();
   });
 
+  it("starts fresh image lists when a steer runs as the next turn", async () => {
+    const t = await setup();
+    const id = await t.start();
+    const send = vi.spyOn(t.runners[0], "send").mockImplementation(() => {});
+    t.backend.sendUserMessage(id, "Compare", [png]);
+    t.backend.sendUserMessage(id, "Next", [{ ...png, data: png.data + "AAAA" }]);
+    await t.backend.sendQueuedMessage(t.backend.getQueue(id).items[0].id, "steer");
+    const screenshot = (data: string) => feedSdk(t.backend, id, { type: "user", parent_tool_use_id: null, message: { role: "user", content: [
+      { type: "tool_result", tool_use_id: "read", content: [{ type: "image", mimeType: "image/png", data }] },
+    ] } });
+    screenshot(png.data);
+    feedSdk(t.backend, id, { type: "result", subtype: "success", is_error: false, user_message_uuid: send.mock.calls[0][1] });
+    expect(() => t.backend.questionImage(id, "tool", 1)).toThrow(/No saved image/);
+    screenshot(png.data + "BBBB");
+    expect(t.backend.toolImage(id, t.backend.questionImage(id, "tool", 1))).toBe("data:image/png;base64," + png.data + "BBBB");
+    expect(t.backend.toolImage(id, t.backend.questionImage(id, "attachment", 1))).toBe("data:image/png;base64," + png.data + "AAAA");
+    send.mockRestore();
+  });
+
   it("excludes screenshots between a saved follow-up and its redispatch on recovery", async () => {
     const t = await setup();
     const id = await t.start();
