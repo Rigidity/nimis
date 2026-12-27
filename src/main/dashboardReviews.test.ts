@@ -829,6 +829,26 @@ describe("dashboard requests on desktop and phone", () => {
     expect(backend.getQueue(id).items).toHaveLength(1);
   });
 
+  it("keeps a removed Ship withdrawn through settlement and reopening", async () => {
+    const { api, backend, store, ids: [,,id], targets: [,,target] } = await setup();
+    backend.sendUserMessage(id, "slow");
+    const send = () => api.dashboardReply(id, { target, text: "Ship it" });
+    expect(send()).toBe("queued");
+    backend.removeQueuedMessage(backend.getQueue(id).items[0].id);
+    await backend.interruptThread(id);
+    const afterEdit = backend.getDashboard().edits[target.ref];
+    expect(afterEdit).toBeTruthy();
+    await backend.settleThread(id);
+    expect(backend.getDashboard().actions).toEqual([]);
+    backend.unsettleThread(id);
+    expect(backend.getDashboard().edits[target.ref]).toBe(afterEdit);
+    const before = store.lastEventSequence(id);
+    expect(send).toThrow(/removed/);
+    expect(store.lastEventSequence(id)).toBe(before);
+    expect(backend.getQueue(id).items).toEqual([]);
+    expect(api.dashboardReply(id, { target: { ...target, afterEdit }, text: "Ship it" })).toBe("sent");
+  });
+
   it.each([false, true])("checks a conflict retry without blocking a separate error retry (error %s)", async failed => {
     const { api, backend, store, said, links, thread, ids: [,,id], targets: [other,, conflict] } = await setup();
     store.saveLink({ ...links[2], pr: { ...links[2].pr!, conflicts: true }, dismissed: false });

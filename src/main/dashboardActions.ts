@@ -1,6 +1,7 @@
 import { notesByPr } from "@shared/dashboard";
 import { openReviews, type DashboardAction } from "@shared/dashboardReview";
 import { latestLink, mergeRevision } from "@shared/readyMerges";
+import { prIdentity } from "@shared/workDecision";
 import type { Store } from "./db";
 
 const KEY = "dashboardRequests";
@@ -71,12 +72,7 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
     }
     // A correction or withdrawal invalidates open previews on all devices.
     // Re-marking an unchanged commit cannot make an old preview current.
-    // Keep only the last correction for each still-open revision.
     if (status === "edited") {
-      for (const pr of reviews) {
-        const linked = links.get(pr.ref);
-        if (linked && mergeRevision(latestLink(linked)) === pr.revision) edits[pr.ref] = message;
-      }
       finishedEdits.push(request);
       continue;
     }
@@ -84,7 +80,18 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
     if (ship && edited) for (const pr of reviews) editedShips.add(pr.ref);
     tracked.push({ threadId, reviews, item, ship: ship && !edited, status });
   }
-  const latestEdits = finishedEdits.filter(r => r.reviews.some(pr => edits[pr.ref] === r.message));
+  // Closing or settling a review can be undone. Keep its latest withdrawal
+  // while linked, even though no dashboard row is currently visible.
+  const withdrawn = new Map<string, string>();
+  if (finishedEdits.length) {
+    const linked = new Set(threads.flatMap(t => t.links.flatMap(link =>
+      link.kind === "github-pr" && link.state !== "merged" ? [prIdentity(link.ref)] : [])));
+    for (const { reviews, message } of finishedEdits) for (const { ref } of reviews) {
+      if (linked.has(ref)) withdrawn.set(ref, message);
+      if (links.has(ref)) edits[ref] = message;
+    }
+  }
+  const latestEdits = finishedEdits.filter(r => r.reviews.some(pr => withdrawn.get(pr.ref) === r.message));
   if (saved.length !== keep.length + latestEdits.length) store.setSetting(KEY, [...latestEdits, ...keep]);
   return {
     tracked, editedShips, mark, edits,
