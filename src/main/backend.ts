@@ -176,8 +176,7 @@ import { ASSISTANT_TITLE, clip, defaultAssistantFolder, GLASSES_PUSH_TITLE, glas
 import { speakableText, speechContext } from "@shared/speakable";
 import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from "@shared/brief";
 import { parseReply } from "@shared/speakable";
-import type { AttendingLead } from "@shared/dashboardPage";
-import { type DashboardLive, followUpVersion, type LatestReply } from "@shared/dashboardPage";
+import { type AttendingLead, type DashboardLive, followUpVersion, type LatestReply } from "@shared/dashboardPage";
 import type { ReplyInput, ReplySent } from "@shared/dashboardReview";
 import { DashboardReviews } from "./dashboardReviews";
 import { ReadyMerges } from "./readyMerges";
@@ -635,7 +634,6 @@ interface Task {
 
 /** What's known of a thread's turn for its reports. Each turn has its own. */
 interface ReportOrigin {
-  watchTargets?: WatchTarget[];
   directAt: number | null;
   /** Its assistant was told. */
   announced?: true;
@@ -1209,7 +1207,7 @@ export class Backend {
    */
   private stampsUuids = new Set<string>();
   /** Threads working on a turn their session started by itself (see noticeOwnTurn), until its result. */
-  private ownTurns = new Set<string>();
+  private ownTurns = new Map<string, WatchTarget[]>();
   /** Threads whose session is expected to start a turn of its own soon, with the timer that gives up on it (see backgroundWorkEnded). */
   private ownTurnWaits = new Map<string, ReturnType<typeof setTimeout>>();
   /**
@@ -6559,6 +6557,13 @@ export class Backend {
       const ref = event === "pr" ? source : update.rollup?.ref;
       return [{ worker: update.id, pr: prIdentity(ref ?? null) }];
     });
+    // A resumed turn may stand for several delivered reports. Never infer a PR from a display label.
+    if (recovered?.length) pending.watchTargets = recovered.flatMap(input => {
+      const event = this.store.getEvent(threadId, input.seq)?.event;
+      if (event?.kind !== "user" || !event.watchUpdates) return [];
+      return event.watchUpdates.flatMap(u => "id" in u && (u.rollup || !u.pr || u.routine || u.error)
+        ? [{ worker: u.id, pr: prIdentity(u.rollup?.ref ?? null) }] : []);
+    });
     this.pending.set(threadId, [...earlier, pending]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
@@ -6826,7 +6831,8 @@ export class Backend {
           // A steer can start the turn while the report is still due.
           const steered = this.pending.has(threadId) ? this.turnOrigin(threadId).directAt : null;
           const directAt = Math.max(steered ?? 0, origin.directAt ?? 0) || null;
-          this.reportOrigins.set(threadId, { directAt, after: this.store.lastEventSequence(threadId), watchTargets: report?.watchTargets });
+          this.reportOrigins.set(threadId, { directAt, after: this.store.lastEventSequence(threadId) });
+          this.ownTurns.set(threadId, report?.watchTargets ?? []);
           this.pendingReports.delete(threadId);
         }
         this.stopIfStoppedWait(threadId);
@@ -7265,6 +7271,12 @@ export class Backend {
     return rest.length > 0;
   }
 
+  /** Report turns keep their own targets when a new message steers the session. */
+  private turnWatchTargets(id: string): WatchTarget[] {
+    const inputs = (this.pending.get(id) ?? []).flatMap(m => m.watchTargets ?? []);
+    return [...(this.ownTurns.get(id) ?? []), ...inputs];
+  }
+
   /**
    * Keeps track of which of the session's tasks are running, from their start and end messages. A
    * paused task isn't running; resuming it starts it again with a new task_started.
@@ -7316,7 +7328,7 @@ export class Backend {
       // id. Treat an ambiguous group as direct until a new origin is known.
       const prior = this.pendingReports.get(threadId);
       const directAt = Math.max(ended.directAt ?? 0, prior?.expired ? 0 : prior?.directAt ?? 0) || null;
-      const watchTargets = [...(prior?.expired ? [] : prior?.watchTargets ?? []), ...(ended.watchTargets ?? [])];
+      const watchTargets = [...new Set([...(prior?.expired ? [] : prior?.watchTargets ?? []), ...(ended.watchTargets ?? [])])];
       this.pendingReports.set(threadId, { directAt, watchTargets });
     }
     this.setTasks(threadId, tasks, reported);
@@ -10056,15 +10068,6 @@ export class Backend {
     return change;
   }
 
-  private turnWatchTargets(id: string): WatchTarget[] {
-    const targets = (this.pending.get(id) ?? []).flatMap(m => m.watchTargets ?? []);
-    if (this.ownTurns.has(id)) {
-      const report = this.ownTurnWaits.has(id) ? this.pendingReports.get(id) : this.reportOrigins.get(id);
-      if (report?.watchTargets) targets.push(...report.watchTargets);
-    }
-    return targets;
-  }
-
   /** See NimisApi.dashboardLive. */
   dashboardLive(looking: boolean): DashboardLive {
     const since = lastLook(this.store, looking, this.now());
@@ -10477,7 +10480,7 @@ export class Backend {
     if (this.pending.has(threadId) || !this.runners.has(threadId)) return;
     const thread = this.store.getThread(threadId);
     if (thread && (thread.status === "idle" || thread.status === "error") && thread.settledAt === null) {
-      this.ownTurns.add(threadId);
+      this.ownTurns.set(threadId, this.pendingReports.get(threadId)?.watchTargets ?? []);
       this.turns.begin(threadId);
       this.update(threadId, { status: "running", error: null, attentionAt: null });
     }

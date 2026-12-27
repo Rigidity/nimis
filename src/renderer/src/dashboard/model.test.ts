@@ -477,11 +477,16 @@ describe("finished work", () => {
       live.open.worker.attendedBy = [{ id: "lead", activityAt: 8, pr: "acme/web#1" }];
       for (const notes of [marked(threads), new Map()]) {
         const page = show({ threads, live, notes });
-        expect(page.progress).toMatchObject([{ text: "Working" }, { text: "Coordinated by Title lead · #1 draft", unread: false }]);
+        expect(page.progress).toMatchObject([{ text: "Working" }, { text: "Coordinated by Title lead · #1 draft", unread: false, working: false, skipReport: true }]);
         expect(page.stuck).toMatchObject(notes.size
           ? [{ id: "stack:acme/web#2", prs: [{ report: { unread: true, prs: "" } }] }]
           : [{ id: "stuck:worker:0", unread: true, prs: "#2 draft" }]);
       }
+      live.open.worker.attendedBy.push({ id: "lead", activityAt: 8, pr: "acme/web#2" });
+      const batch = show({ threads, live });
+      expect(batch.stuck).toEqual([]);
+      expect(batch.progress.filter(p => p.working).map(p => p.thread.id)).toEqual(["lead"]);
+      expect(batch.progress.filter(p => !p.working && !p.skipReport)).toMatchObject([{ unread: true }]);
       live.open.worker.heardBy = [];
       expect(stuck()).toEqual(both);
     }

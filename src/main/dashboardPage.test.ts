@@ -92,8 +92,18 @@ describe("the dashboard's reads", () => {
     expect(open()[other].attendedBy).toMatchObject([{ id: t.self }]);
     t.backend["onAgentEvent"](t.self, { type: "turn-start" });
     expect(open()[other].attendedBy).toMatchObject([{ id: t.self }]);
+    t.github.setStatus("acme/app", 1, { checks: "passing" });
+    await t.backend.refreshLinks(worker);
+    await waitFor(() => t.backend.getQueue(t.self).items.length > 0, "another CI update");
+    const resume = holdNextTurn(t.runners[0]);
+    await t.backend.sendQueuedMessage(t.backend.getQueue(t.self).items[0].id, "steer");
+    expect(open()[worker].attendedBy).toMatchObject([{ id: t.self, pr: "acme/app#1" }]);
+    expect(open()[other].attendedBy).toMatchObject([{ id: t.self }]);
     t.backend["onAgentEvent"](t.self, { type: "record", event: { kind: "turn-end", ok: true, durationMs: 1, turns: 1, sessionCostUsd: null } });
     expect(open()[other].attendedBy).toBeUndefined();
+    resume();
+    await waitFor(() => t.idle(t.self), "steered report handled");
+    expect(open()[worker].attendedBy).toBeUndefined();
   });
 
   it("counts only a coordinator that can hear of it, and tells stopped work from finished", async () => {

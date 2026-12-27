@@ -77,6 +77,8 @@ export interface ProgressItem {
   prs: string;
   tone?: keyof typeof TONE;
   working: boolean;
+  /** A sibling row owns the thread's reply. */
+  skipReport?: boolean;
   /** Agents' notes that say its open PRs aren't ready, where `text` gives another reason. */
   notes: ReadyNote[];
   /** It finished something the user hasn't read. */
@@ -303,7 +305,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
       progress.push({
         id: separate ? `progress:${turn}:${shown[0].key}` : `progress:${turn}`, thread,
         ...progressText(thread, working, detail.prs, lead), ...detail,
-        working: working || !!separate, unread: unread && !separate, notes: notesOf(shown),
+        working, unread: unread && !separate, ...(separate && { skipReport: true }), notes: notesOf(shown),
       });
     };
     if (working) {
@@ -313,16 +315,17 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     // Give PR-specific work its own status without letting it read a sibling's report.
     const cutOff = live?.open[thread.id]?.stopped ?? null;
     const failed = thread.status === "error";
-    const separate = new Set<OpenPr>();
+    const separate = new Map<OpenPr, Thread>();
     if (!coordinator && (blocked.length > 1 || failed || cutOff)) {
       for (const pr of left) {
         const lead = handling(thread, pr.key);
-        if (!lead) continue;
-        separate.add(pr);
-        list([pr], lead);
+        if (lead) separate.set(pr, lead);
       }
+      // If every PR is covered, keep a row that can still open the worker's reply.
+      if (!failed && !cutOff && separate.size === blocked.length) separate.delete(blocked[0]);
+      for (const [pr, lead] of separate) list([pr], lead);
+      left = left.filter(pr => !separate.has(pr));
     }
-    if (separate.size) left = left.filter(pr => !separate.has(pr));
     // Any open PR stands for the thread, including one another thread is doing the work on, once an agent has said
     // whether it's ready. Until then nothing else would say that there's something to look at. An assistant's
     // replies are conversation: what came of its work it shares (see Outcomes.tsx).
