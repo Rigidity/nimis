@@ -3735,6 +3735,14 @@ export class Store {
     return lostAt || null;
   }
 
+  /** Older schedules and workers orphaned before thread_leads can lack startedByAgent.
+   * Check the original input, even if the thread has since switched providers or rolled back. */
+  startedManually(threadId: string): boolean {
+    const row = this.db.prepare(`SELECT json_extract(json, '$.scheduled') IS NULL AND json_extract(json, '$.delegatedBy') IS NULL AS manual
+      FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user' ORDER BY seq LIMIT 1`).get(threadId);
+    return row?.manual === 1;
+  }
+
   /** A message in the thread's log by its uuid, as stored. */
   userEvent(threadId: string, uuid: string): (Extract<ThreadEvent, { kind: "user" }> & { seq: number; at: number }) | undefined {
     const row = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'

@@ -988,7 +988,7 @@ export class Backend {
   /** Text of the content block each thread is currently streaming, and how much of it the UI was sent. */
   private partials = new Map<string, { text: string; sent: string }>();
   /** Only sessions started with suggestions enabled. Eligibility for display can change between turns. */
-  private suggestedReplies = new Map<string, { interactive: boolean; text?: string }>();
+  private suggestedReplies = new Map<string, { userStarted: boolean; interactive: boolean; text?: string }>();
   /** Threads whose session is compacting its conversation right now (not persisted). */
   private compacting = new Set<string>();
   /** Threads that sent streaming text recently, until PARTIAL_INTERVAL_MS is up and they may send again. */
@@ -6398,7 +6398,7 @@ export class Backend {
     const interrupted = recovered !== undefined && !stored;
     // A schedule can reuse a user thread. An automatic recovery note can also combine a user
     // message with lost scheduled tasks, so only consider actual messages for Interactive.
-    const interactive = () => !!stored && !stored.scheduled && !currentThread.startedByAgent && !this.ledElsewhere(threadId);
+    const interactiveInput = !!stored && !stored.scheduled;
     const compact = isCompactCommand(text);
     const preserveSession = () => interrupted || compact || pendingFork();
     // Refreshing closes the old session, including ambient dev servers.
@@ -6523,10 +6523,11 @@ export class Backend {
           this.checkSessionReady(threadId);
           const mode = this.getSettings().suggestReplies;
           const eligible = thread.provider === "claude" && !thread.assistant && mode !== "off";
-          const own = eligible && interactive();
-          hooks.suggestReplies = eligible && allowsSuggestions(mode, own);
+          const userStarted = eligible && !thread.startedByAgent && !this.ledElsewhere(threadId) && this.store.startedManually(threadId);
+          const interactive = userStarted && interactiveInput;
+          hooks.suggestReplies = eligible && allowsSuggestions(mode, interactive);
           const session = this.createRunner(thread, hooks);
-          if (hooks.suggestReplies) this.suggestedReplies.set(threadId, { interactive: own });
+          if (hooks.suggestReplies) this.suggestedReplies.set(threadId, { userStarted, interactive });
           return session;
         } catch (err) {
           void this.checkSwitch(threadId);
@@ -6541,7 +6542,7 @@ export class Backend {
       this.idleClosed.delete(threadId);
     } else {
       const session = this.suggestedReplies.get(threadId);
-      if (session) session.interactive = (!this.inTurn(threadId) || session.interactive) && interactive();
+      if (session) session.interactive = session.userStarted && interactiveInput && (!this.inTurn(threadId) || session.interactive);
     }
     // Whether the message holds PR work, from the user's own words, before Nimis adds anything to them.
     // Recovery resends prior UUIDs here without going through prInput.
@@ -7369,7 +7370,7 @@ export class Backend {
       const prior = this.pendingReports.get(threadId);
       const directAt = Math.max(ended.directAt ?? 0, prior?.expired ? 0 : prior?.directAt ?? 0) || null;
       // A combined report is interactive only if all its tasks were.
-      const interactive = !!ended.interactive && (!prior || (prior.interactive && !prior.expired));
+      const interactive = !!ended.interactive && (!prior || prior.interactive);
       const watchTargets = [...new Set([...(prior?.expired ? [] : prior?.watchTargets ?? []), ...(ended.watchTargets ?? [])])];
       this.pendingReports.set(threadId, { directAt, interactive, watchTargets });
     }
