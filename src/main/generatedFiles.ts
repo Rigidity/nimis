@@ -27,7 +27,7 @@ function htmlAssets(text: string, available: Set<string>): string[] {
     const path = node.attrs.find((a) => a.name === attr)?.value;
     const file = path && /^(?:\.?\/)?assets\/([^/]+)$/.exec(path)?.[1];
     if (!file || !available.has(file)) continue;
-    if (attr === "src" && /\.[cm]?js$/.test(file)) script = true;
+    if (attr === "src" && /\.[cm]?js$/.test(file) && node.attrs.some((a) => a.name === "type" && a.value === "module")) script = true;
     names.push(file);
   }
   return script ? names : [];
@@ -37,8 +37,9 @@ function htmlAssets(text: string, available: Set<string>): string[] {
 async function bundleFiles(folder: string, child: string, entryPoints: string[]): Promise<Set<string>> {
   const available = new Set<string>();
   for (const entry of await readdir(join(folder, child), { withFileTypes: true })) {
-    // A real hash can be all letters. Require an exact reference below.
-    if (entry.isFile() && /-[\w-]{8}\.(?:[cm]?js|css|png|svg|woff2?)$/.test(entry.name)) available.add(entry.name);
+    // Chunks can have all-uppercase hashes. Keep dates and ordinary words out.
+    const hash = /-([\w-]{8})\.(?:[cm]?js|css|png|svg|woff2?)$/.exec(entry.name)?.[1];
+    if (entry.isFile() && hash && !/^([a-z_-]+|[\d_-]+)$/.test(hash)) available.add(entry.name);
   }
   const pending = entryPoints.map((name) => join(folder, name));
   const found = new Set<string>();
@@ -63,6 +64,10 @@ async function bundleFiles(folder: string, child: string, entryPoints: string[])
         const prefix = dirname(path) === folder ? "./chunks/" : "./";
         for (const [, ref] of text.matchAll(/["'\x60](\.\/[\w$./-]{1,255})["'\x60]/g)) {
           if (ref?.startsWith(prefix)) add(ref.slice(prefix.length));
+        }
+        // Vite emits sibling worker and icon URLs without the leading "./".
+        if (dirname(path) !== folder) {
+          for (const [, , name] of text.matchAll(/\bnew URL\(\s*(["'\x60])([\w$.-]{1,255})\1,\s*import\.meta\.url\s*\)/g)) add(name);
         }
       }
     } finally {

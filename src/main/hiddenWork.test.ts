@@ -58,9 +58,15 @@ describe("removalRisk", () => {
   ])("keeps %s even alongside generated output", async (file) => {
     const { path } = worktree();
     write(join(path, "app/node_modules/dep/index.js"));
-    write(join(path, "out/renderer/index.html"), '<script src="./assets/index-D7IRt6Pp.js"></script>');
+    write(join(path, "out/renderer/index.html"), '<script type="module" src="./assets/index-D7IRt6Pp.js"></script>');
     write(join(path, "out/renderer/assets/icon-BUjx60nz.png"));
-    write(join(path, "out/renderer/assets/index-D7IRt6Pp.js"), 'import("./code-CLvhMVsD.js"); const icon = "./icon-BUjx60nz.png"; const archive = "./reports/shot-20261227.png.txt";');
+    write(join(path, "out/renderer/assets/reviewWorker-C38mhWnh.js"));
+    write(join(path, "out/renderer/assets/index-D7IRt6Pp.js"), [
+      'import("./code-CLvhMVsD.js");',
+      'new URL(`reviewWorker-C38mhWnh.js`,import.meta.url);',
+      'new URL("icon-BUjx60nz.png", import.meta.url);',
+      'const archive = "./reports/shot-20261227.png.txt"; // See "./shot-20261227.png" and "theme-original.css"',
+    ].join("\n"));
     write(join(path, "out/renderer/assets/code-CLvhMVsD.js"), 'import("./html-derivative-CIEIIILR.js")');
     write(join(path, "out/renderer/assets/html-derivative-CIEIIILR.js"));
     write(join(path, "out/preload/index.cjs"));
@@ -76,11 +82,18 @@ describe("removalRisk", () => {
     expect(await hidden(path)).toContain(JSON.stringify(file));
   });
 
+  it.each(["local-20261227.js", "report-original.js"])("keeps a report with a local script named %s", async (name) => {
+    const { path } = worktree();
+    write(join(path, "out/assets", name));
+    write(join(path, "out/index.html"), `<script type="module" src="./assets/${name}"></script>`);
+    expect(await hidden(path)).toContain("out/index.html");
+  });
+
   it.each([
     "<p>Review local-D7IRt6Pp.js.map</p>",
-    '<!-- <script src="./assets/local-D7IRt6Pp.js"></script> -->',
-    '<script src="./archive/local-D7IRt6Pp.js"></script>',
-    '<script src="./assets/local-D7IRt6Pp.js.map"></script>',
+    '<!-- <script type="module" src="./assets/local-D7IRt6Pp.js"></script> -->',
+    '<script type="module" src="./archive/local-D7IRt6Pp.js"></script>',
+    '<script type="module" src="./assets/local-D7IRt6Pp.js.map"></script>',
   ])("keeps a report mentioning an unrelated asset (%s)", async (html) => {
     const { path } = worktree();
     write(join(path, "out/assets/local-D7IRt6Pp.js"));
