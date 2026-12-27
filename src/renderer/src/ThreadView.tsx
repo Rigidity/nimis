@@ -911,7 +911,7 @@ function SettledBanner({ thread, settings, queue }: { thread: Thread; settings: 
       <span className="min-w-0 flex-1">
         Settled {timeAgoPhrase(thread.settledAt!)}
         {blocked ? (
-          <span className="text-warning">
+          <span className="wrap-anywhere text-warning">
             {" · Not cleaned up: "}{blocked}
             {thread.worktreePath && " Nimis will retry. Unsettle to keep this thread."}
           </span>

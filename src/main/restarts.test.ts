@@ -1366,13 +1366,18 @@ describe("setting up again after a restart", () => {
     { rules: null, why: "it has uncommitted changes" },
     // Git doesn't show these.
     { rules: "*\n", why: "it has files that may be hidden only by an untracked notes/.gitignore" },
+    { rules: "tracked", why: 'Inspect ".env"' },
   ])("leaves a worktree with work in it alone, and the thread in error: $why", async ({ rules, why }) => {
     const t = await cutOffCreating();
     const leftover = join(t.worktrees, "old-name-c0ffee");
     sh(t.repo, "worktree", "add", "-q", "-b", "test/old-name-c0ffee", leftover);
-    mkdirSync(join(leftover, "notes"));
-    writeFileSync(join(leftover, "notes/work.txt"), "work\n");
-    if (rules) writeFileSync(join(leftover, "notes/.gitignore"), rules);
+    const file = join(leftover, rules === "tracked" ? ".env" : "notes/work.txt");
+    if (rules === "tracked") commit(leftover, ".gitignore", ".env\n");
+    else {
+      mkdirSync(join(leftover, "notes"));
+      if (rules) writeFileSync(join(leftover, "notes/.gitignore"), rules);
+    }
+    writeFileSync(file, "work\n");
     const second = await makeBackend(t.dir);
     await second.backend.resumeInterrupted();
     await waitFor(() => second.statusOf(ID) === "error", "setting up again to fail");
@@ -1382,7 +1387,7 @@ describe("setting up again after a restart", () => {
       text: expect.stringMatching(/quit while.*Setting it up again failed: the worktree .*old-name-c0ffee it had started creating wasn't removed because /),
     });
     expect(second.thread(ID)!.error).toContain(why);
-    expect(existsSync(join(leftover, "notes/work.txt"))).toBe(true);
+    expect(readFileSync(file, "utf8")).toBe("work\n");
     expect(sh(t.repo, "branch", "--list", "test/old-name-c0ffee")).toContain("test/old-name-c0ffee");
     expect(sh(t.repo, "worktree", "list").split("\n")).toHaveLength(2);
     expect(second.runnersCreated()).toBe(0);

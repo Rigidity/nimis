@@ -1,4 +1,5 @@
-import { lstat, readdir } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open, readdir } from "node:fs/promises";
 import { basename, join, relative } from "node:path";
 import { BUILD_SCRIPT, compiledFile, HASHED, SESSION, taggedByCargo } from "./cargoArtifacts";
 
@@ -9,23 +10,40 @@ export const isCacheName = (folder: string) => CACHES.has(basename(folder)) || /
 const BUILD_CACHES = new Set([".next", ".turbo", ".pytest_cache", ".ruff_cache", ".mypy_cache"]);
 const metadata = (name: string) => name === ".DS_Store" || (!name.startsWith(".") && name.endsWith(".tsbuildinfo"));
 
-/** An output folder alone isn't enough evidence for a script or HTML report. */
-function buildProduct(path: string, names: Set<string>, electronPath: string | undefined, assets: boolean): boolean {
+/** A date, word or version can look like a bundler hash. Only count files that the
+ * entry point or its chunks actually reference. Never use a path from file contents.
+ */
+async function bundleFiles(folder: string, child: string, entryPoints: string[]): Promise<Set<string>> {
+  const available = new Set((await readdir(join(folder, child), { withFileTypes: true })).filter((e) => e.isFile()).map((e) => e.name));
+  const pending = entryPoints.map((name) => join(folder, name));
+  const found = new Set<string>();
+  let remaining = 32 * 1024 * 1024;
+  while (pending.length) {
+    const file = await open(pending.pop()!, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const info = await file.stat();
+      remaining -= info.size;
+      if (!info.isFile() || remaining < 0) return new Set();
+      const text = await file.readFile("utf8");
+      for (const [name] of text.matchAll(/(?<![\w$.-])[\w$.-]{1,220}-[\w-]{8}\.(?:[cm]?js|css|png|svg|woff2?)\b/g)) {
+        if (!available.has(name) || found.has(name)) continue;
+        found.add(name);
+        if (/\.(?:[cm]?js|css)$/.test(name)) pending.push(join(folder, child, name));
+      }
+    } finally {
+      await file.close();
+    }
+  }
+  return found;
+}
+
+function buildProduct(path: string, names: Set<string>, electronPath: string | undefined): boolean {
   const name = basename(path);
   if (metadata(name)) return true;
   if (!/(^|\/)(out|dist|build|target)\//.test(path) || name.startsWith(".")) return false;
   if (/\.(wasm|class|jar|o|rlib|rmeta|so|dylib|dll|exe)$/.test(name)) return true;
   if (electronPath && /^(main\/(index|backend)\.js|preload\/index\.cjs)$/.test(electronPath)) return true;
-  // Dates and ordinary words are common suffixes of local files. Require a bundler
-  // layout as well as a hash, and stronger evidence for images and fonts.
-  const hash = /-([\w-]{8})\.[^.]+$/.exec(name)?.[1];
-  if (hash && !/^([a-z]+|[A-Z]+|\d+)$/.test(hash)) {
-    if (electronPath && /^main\/chunks\/[^/]+\.js$/.test(electronPath)) return true;
-    if (assets && /\/assets\/[^/]+\.(css|[cm]?js)$/.test(path)) return true;
-    if (assets && /\/assets\/[^/]+\.(png|svg|woff2?)$/.test(path) && /[A-Z]/.test(hash) && /[a-z]/.test(hash) && /\d/.test(hash)) return true;
-  }
-  if (name === "index.html") return assets && /(^|\/)(out|dist|build|renderer)\/index\.html$/.test(path);
-  if (name === "bundle.js") return true;
+  if (name === "bundle.js") return /(^|\/)(dist|build|out)\/bundle\.js$/.test(path);
   if (/\.(d\.ts|[cm]?js|css)\.map$/.test(name)) return true;
   return /\.(d\.ts|[cm]?js|css)$/.test(name) && (name.includes(".min.") || names.has(name + ".map"));
 }
@@ -46,7 +64,7 @@ async function cargoProduct(folder: string, name: string, names: Set<string>, pa
 
 /** Check Git's collapsed entries. Never follow links to decide what's generated. */
 export async function firstLocalFile(root: string, paths: string[]): Promise<string | null> {
-  const folders: { folder: string; start: number; target?: string; profile?: string; electron?: string; assets?: boolean }[] = [];
+  const folders: { folder: string; start: number; target?: string; profile?: string; electron?: string; bundle?: Set<string> }[] = [];
   for (const entry of paths) {
     const path = entry.replace(/\/$/, "");
     if (path.includes("\uFFFD")) return path;
@@ -74,7 +92,16 @@ export async function firstLocalFile(root: string, paths: string[]): Promise<str
     const names = new Set(entries.filter((e) => e.isFile()).map((e) => e.name));
     const directories = new Set(entries.filter((e) => e.isDirectory()).map((e) => e.name));
     const electron = basename(folder) === "out" && ["main", "preload", "renderer"].every((d) => directories.has(d)) ? folder : item.electron;
-    const assets = names.has("index.html") && directories.has("assets");
+    const electronPath = electron && relative(electron, folder);
+    const web = /(^|\/)(out|dist|build)$/.test(folder.slice(start)) || electronPath === "renderer";
+    let assets: Set<string> | undefined;
+    if (web && names.has("index.html") && directories.has("assets")) {
+      assets = await bundleFiles(join(root, folder), "assets", ["index.html"]);
+      if (![...assets].some((name) => /\.[cm]?js$/.test(name))) return join(folder, "index.html");
+    }
+    const chunks = electronPath === "main" && directories.has("chunks")
+      ? await bundleFiles(join(root, folder), "chunks", ["index.js", "backend.js"].filter((name) => names.has(name)))
+      : undefined;
     const environment = names.has("pyvenv.cfg");
     const target = basename(folder) === "target" && names.has("CACHEDIR.TAG") && (await taggedByCargo(join(root, folder))) ? folder : item.target;
     const profile = target && names.has(".cargo-lock") && relative(target, folder).split("/").length <= 2 ? folder : item.profile;
@@ -94,11 +121,13 @@ export async function firstLocalFile(root: string, paths: string[]): Promise<str
       if (environment && [".gitignore", "pyvenv.cfg", "bin", "include", "lib", "lib64", "share", "Scripts", "Lib"].includes(name)) continue;
       if (entry.isDirectory()) {
         if (basename(folder) === ".gradle" && /^(\d+(\.\d+)+|buildOutputCleanup|vcs-\d+)$/.test(name)) continue;
-        folders.push({ folder: path, start, target, electron, assets: assets && name === "assets" });
+        const bundle = name === "assets" ? assets : name === "chunks" ? chunks : undefined;
+        folders.push({ folder: path, start, target, electron, bundle });
       } else {
         if (!entry.isFile()) return path;
         if (target === folder && ["CACHEDIR.TAG", ".rustc_info.json"].includes(name)) continue;
-        if (!buildProduct(path.slice(start), names, electron && relative(electron, path), assets || !!item.assets)) return path;
+        if ((assets && name === "index.html") || item.bundle?.has(name)) continue;
+        if (!buildProduct(path.slice(start), names, electron && relative(electron, path))) return path;
       }
     }
   }

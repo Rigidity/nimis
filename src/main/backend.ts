@@ -4931,7 +4931,17 @@ export class Backend {
       this.checkProtectedFolder(worktreePath);
       signal.throwIfAborted();
       this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Creating worktree ${worktreePath} on ${branch} from ${base}` });
-      await addWorktree(project.path, worktreePath, branch, base);
+      try {
+        await addWorktree(project.path, worktreePath, branch, base);
+      } catch (err) {
+        // A failing post-checkout hook can still leave a checkout. Tell a concurrent
+        // delete where to look without attaching a potentially partial checkout.
+        if (!signal.aborted || !existsSync(worktreePath)) throw err;
+        const reason = `Setup was cancelled after checkout failed. Check ${worktreePath} for leftover files.`;
+        this.update(thread.id, { cleanupBlocked: reason });
+        this.setupCutOff(thread.id, reason);
+        return null;
+      }
       if (signal.aborted) {
         // Even a brand new worktree can have files from a post-checkout hook.
         try {

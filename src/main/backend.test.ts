@@ -133,22 +133,29 @@ describe("worktree threads", () => {
     expect(buildItems(events).find((i) => i.kind === "setup")).toMatchObject({ failed: true });
   });
 
-  it.each(["ignored", "partial"])("keeps a thread when cancellation can't remove the new worktree (%s)", async (kind) => {
+  it.each(["ignored", "partial", "failed hook"])("keeps a thread when cancellation can't remove the new worktree (%s)", async (kind) => {
     const t = await makeProject();
     commit(t.repo, ".gitignore", ".env\n");
     mkdirSync(join(t.repo, "locked"));
     commit(t.repo, "locked/file", "tracked\n");
     const ready = join(t.dir, "ready");
     writeFileSync(join(t.repo, ".git/hooks/post-checkout"), `#!/bin/sh
-${kind === "ignored" ? "echo local > .env" : "chmod 555 locked"}
+${kind === "partial" ? "chmod 555 locked" : "echo local > .env"}
 pwd > "${ready}"
 for i in $(seq 1 200); do test -e "${ready}" || break; sleep 0.05; done
+${kind === "failed hook" ? "exit 1" : ""}
 `, { mode: 0o755 });
     const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
     await waitFor(() => existsSync(ready) && !!readFileSync(ready, "utf8").trim(), "the checkout hook");
     const path = readFileSync(ready, "utf8").trim();
     const deletion = t.backend.deleteThread(id, false);
     rmSync(ready);
+    if (kind === "failed hook") {
+      await expect(deletion).rejects.toThrow(/leftover files/);
+      expect(t.thread(id)).toMatchObject({ worktreePath: null, status: "error", cleanupBlocked: expect.stringContaining(basename(path)) });
+      expect(readFileSync(join(path, ".env"), "utf8")).toBe("local\n");
+      return;
+    }
     if (kind === "partial") {
       try {
         await expect(deletion).rejects.toThrow(/leftover files/);

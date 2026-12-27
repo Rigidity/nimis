@@ -345,7 +345,7 @@ function WorktreeRow({
             </Badge>
           )}
           {w.atRisk && (
-            <span className="flex items-center gap-1 text-warning">
+            <span className="flex min-w-0 items-center gap-1 wrap-anywhere text-warning">
               <TriangleAlert className="size-3 shrink-0" />
               {capitalize(w.atRisk)}
             </span>
