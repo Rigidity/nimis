@@ -394,7 +394,8 @@ export function App() {
   const topStrip = (
     <>
       {/* On a phone the strip is over the sidebar, whose first row is the dashboard's. */}
-      {!narrow && pair.state && (remoteApp ? <DashboardButton needs={needs} current={atDashboard} onOpen={openDashboard} /> : <ComputerStats />)}
+      {pair.state && !remoteApp && <ComputerStats narrow={narrow} />}
+      {!narrow && pair.state && remoteApp && <DashboardButton needs={needs} current={atDashboard} onOpen={openDashboard} />}
       {activitySummary}
       <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={(provider) => setView({ kind: "usage-history", provider })} />
     </>

@@ -36,7 +36,7 @@ async function start(threads: (Partial<Thread> & { id: string })[], { crashed = 
   prepare(store);
   const memory = { level: "normal" as MemoryPressure };
   const none = async () => new Map();
-  const memorySystem: MemorySystem = { pressure: async () => memory.level, available: async () => 1024 ** 4, resident: none, footprint: none };
+  const memorySystem: MemorySystem = { pressure: async () => memory.level, available: async () => 1024 ** 4, resident: none };
   const notes: { title?: string; message: string }[] = [];
   const events: BackendEvent[] = [];
   const t = await makeBackend(dir, {

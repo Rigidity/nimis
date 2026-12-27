@@ -268,7 +268,7 @@ export function rerunPermissionUpgrade(store: Store): void {
 }
 
 /** So that slots don't wait for this computer's own memory. */
-const PLENTY: MemorySystem = { pressure: async () => "normal", available: async () => 1024 ** 4, resident: async () => new Map(), footprint: async () => new Map() };
+const PLENTY: MemorySystem = { pressure: async () => "normal", available: async () => 1024 ** 4, resident: async () => new Map() };
 
 /** A fresh backend (see makeBackend) with one project: a repository with one commit. */
 export async function makeProject(options: BackendTestOptions = {}) {

@@ -1,32 +1,18 @@
-import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { totalmem } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { tempDir } from "../test/helpers";
-import { type CommandUse, EASE_MS, MachineMonitor, type MemoryPressure, parseMeminfo, parsePressureLevel, parseResident, parseTop, parseVmStat, realCpuTimes, realMemorySystem, RUN_BYTES, SAMPLE_MS } from "./machine";
+import { type CommandUse, EASE_MS, MachineMonitor, type MemoryPressure, parseMeminfo, parsePressureLevel, parseResident, parseVmStat, realCpuTimes, realMemorySystem, RUN_BYTES, SAMPLE_MS } from "./machine";
 import { procMemory } from "./procFs";
 
 const MB = 1024 ** 2;
 
 describe("reading memory", () => {
-  it("reads each process's size and state from ps", () => {
-    expect(parseResident("    1  10240 Ss\n  412 1817600 R+\n  413   2048 TN\n")).toEqual(new Map([
-      [1, { bytes: 10 * MB, stopped: false }],
-      [412, { bytes: 1775 * MB, stopped: false }],
-      [413, { bytes: 2 * MB, stopped: true }],
+  it("reads each process's size from ps", () => {
+    expect(parseResident("    1  10240\n  412 1817600\n  413   2048\n")).toEqual(new Map([
+      [1, 10 * MB], [412, 1775 * MB], [413, 2 * MB],
     ]));
-  });
-
-  it("reads each process's footprint from top, and nothing from its summary", () => {
-    const top = `Processes: 740 total, 5 running, 735 sleeping, 4596 threads \n2026/12/24 22:06:18\nLoad Avg: 32.14, 21.27, 19.38 \nPhysMem: 33G used (3004M wired, 263M compressor), 2103M unused.\nVM: 332T vsize, 17G framework vsize, 0(0) swapins, 0(0) swapouts.\n
-PID    MEM
-67868  1775M
-1461   38G
-397    928K
-12     0B
-`;
-    expect(parseTop(top)).toEqual(new Map([[67868, 1775 * MB], [1461, 38 * 1024 * MB], [397, 928 * 1024], [12, 0]]));
   });
 
   it("reads how short memory is", () => {
@@ -61,35 +47,15 @@ Pages occupied by compressor:             90557.
     mkdirSync(join(proc, "12"));
     writeFileSync(join(proc, "12", "status"), "Name:\tnode\nState:\tT (stopped)\nVmRSS:\t    5000 kB\nRssAnon:\t    1000 kB\nRssFile:\t    3900 kB\nRssShmem:\t     100 kB\nVmSwap:\t     500 kB\n");
     mkdirSync(join(proc, "13"));
-    expect(procMemory(proc)).toEqual(new Map([[12, { bytes: 1500 * 1024, stopped: true }]]));
+    expect(procMemory(proc)).toEqual(new Map([[12, 1500 * 1024]]));
   });
 
   it("reads this computer's processes", async () => {
-    const child = spawn("sleep", ["30"], { stdio: "ignore" });
-    onTestFinished(() => void child.kill("SIGKILL"));
-    process.kill(child.pid!, "SIGSTOP");
     expect(["normal", "raised", "critical"]).toContain(await realMemorySystem.pressure());
     const available = await realMemorySystem.available();
     expect(available).toBeGreaterThan(0);
     expect(available).toBeLessThan(totalmem());
-    for (const read of [realMemorySystem.resident, realMemorySystem.footprint]) {
-      const uses = await vi.waitFor(async () => {
-        const now = await read();
-        expect(now.get(child.pid!)?.stopped).toBe(true);
-        return now;
-      }, 10_000);
-      expect(uses.get(process.pid)!.bytes).toBeGreaterThan(20 * MB);
-      expect(uses.get(process.pid)!.stopped).toBe(false);
-    }
-  }, 30_000);
-
-  it.runIf(process.platform === "darwin")("takes the footprint from top, not from what's resident", async () => {
-    const top = parseTop(execFileSync("/usr/bin/top", ["-l", "1", "-stats", "pid,mem"], { encoding: "utf8", maxBuffer: 16 * MB }));
-    expect(top.get(process.pid)).toBeGreaterThan(20 * MB);
-    // Shared libraries count as resident but not towards the footprint, so most processes differ.
-    const [resident, footprint] = [await realMemorySystem.resident(), await realMemorySystem.footprint()];
-    const differing = [...footprint].filter(([pid, { bytes }]) => Math.abs(bytes - (resident.get(pid)?.bytes ?? bytes)) > MB);
-    expect(differing.length).toBeGreaterThan(footprint.size / 4);
+    expect((await realMemorySystem.resident()).get(process.pid)).toBeGreaterThan(20 * MB);
   }, 30_000);
 });
 
@@ -129,6 +95,44 @@ describe("room for another heavy run", () => {
     t.now += SAMPLE_MS;
     expect(await t.monitor.availableForDisplay()).toBe(1024 * MB);
     expect(t.changes).toBe(1);
+  });
+
+  it("warns on Mac pressure even without slots, holds through brief lulls and re-arms after recovery", async () => {
+    const t = setup();
+    t.needed = false;
+    t.free = 0;
+    const warning = (level: MemoryPressure, ms = SAMPLE_MS) => {
+      t.now += ms;
+      t.level = level;
+      return t.monitor.lowMemoryForDisplay();
+    };
+    expect(await warning("normal")).toBe(false);
+    t.free = 20;
+    expect(await warning("raised")).toBe(true);
+    expect(await warning("critical")).toBe(true);
+    expect(await warning("normal", EASE_MS - 1)).toBe(true);
+    expect(await warning("raised")).toBe(true);
+    t.fails = true;
+    expect(await warning("normal", EASE_MS)).toBeNull();
+    t.fails = false;
+    expect(await warning("normal")).toBe(false);
+    expect(await warning("critical")).toBe(true);
+    expect(t.changes).toBe(0);
+    expect(t.monitor.quietFor(EASE_MS, false)).toBe(true);
+  });
+
+  it("shares recent pressure readings with the scheduler and ignores a failed first reading", async () => {
+    const t = setup();
+    t.fails = true;
+    expect(await t.monitor.lowMemoryForDisplay()).toBeNull();
+    t.fails = false;
+    t.level = "critical";
+    await t.monitor.read();
+    expect(await t.monitor.lowMemoryForDisplay()).toBe(true);
+    expect(t.reads).toHaveBeenCalledTimes(2);
+    t.level = "normal";
+    t.now += EASE_MS;
+    expect(await t.monitor.lowMemoryForDisplay()).toBe(false);
   });
 
   it("keeps what each run may still need, and takes off what it already uses", async () => {

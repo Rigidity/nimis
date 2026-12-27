@@ -36,7 +36,7 @@ export interface SessionRecord extends ProcessRef {
   provider: ProviderId;
   /** Set once the session process has exited: the members of its process group still running then. */
   left?: ProcessRef[];
-  /** The processes of its commands that nimis has suspended or is ending (see commandMemory.ts), to find them even once their shell or session has gone. */
+  /** Older versions recorded suspended commands here. Include them in normal cleanup after a crash. */
   held?: ProcessRef[];
   /**
    * The nimis process that started it. While that's still running, the session is another live
@@ -48,10 +48,6 @@ export interface SessionRecord extends ProcessRef {
 /** A command a session runs: everything started from one process the agent started. */
 export interface SessionCommand {
   threadId: string;
-  /** The session process's pid. */
-  session: number;
-  /** Whether the session process has exited, leaving this behind. */
-  orphaned: boolean;
   /** Its processes, the one the agent started first. */
   rows: ProcessRow[];
 }
@@ -203,7 +199,7 @@ export class ProcessIndex {
       const members = this.members.get(agent.pid)!;
       roots.push(...members.filter((row) => !members.some((m) => m.pid === row.ppid) && !this.underProtected(row, found)));
     }
-    roots.push(...this.rowsOf([...(agents.length ? [] : (record.left ?? [])), ...(record.held ?? [])]));
+    if (!agents.length) roots.push(...this.rowsOf(record.left ?? []));
     // The server has left the command's group; the client that started it, which can run compilers of its own, hasn't.
     return roots.map((root) => this.startedFrom([root], found, (row) => row.pgid !== root.pgid && LEAVES_SERVER.test(processName(row)))).filter((rows) => rows.length);
   }
@@ -379,7 +375,7 @@ export class SessionProcesses {
       return;
     }
     if (this.live.get(pid) !== record) return;
-    if (left.length || record.held) this.live.set(pid, { ...record, left });
+    if (left.length) this.live.set(pid, { ...record, left });
     else this.live.delete(pid);
     this.save();
   }
@@ -474,19 +470,7 @@ export class SessionProcesses {
     if (!this.live.size) return [];
     const index = new ProcessIndex(await this.system.list(), this.system.self);
     return [...this.live.values()].flatMap((record) =>
-      index.commandsOf(record).map((rows) => ({ threadId: record.threadId, session: record.pid, orphaned: !index.running(record), rows })));
-  }
-
-  /** Records which processes of a session's commands are held now (see SessionRecord.held). False if the session has been forgotten, so they wouldn't be found again. */
-  setHeld(session: number, refs: ProcessRef[]): boolean {
-    const record = this.live.get(session);
-    if (!record) return false;
-    if (refs.length) record.held = refs;
-    else delete record.held;
-    // Its process has exited, and only the held ones kept it.
-    if (!refs.length && record.left?.length === 0) this.live.delete(session);
-    this.save();
-    return true;
+      index.commandsOf(record).map((rows) => ({ threadId: record.threadId, rows })));
   }
 
   /**

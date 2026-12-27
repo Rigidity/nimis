@@ -2,7 +2,6 @@
 // Like lsof run without root, they only see the current user's processes.
 import { readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import type { ProcessUse } from "./machine";
 import type { FileUser } from "./openFiles";
 
 export const LSOF = process.platform === "darwin" ? "/usr/sbin/lsof" : "lsof";
@@ -84,15 +83,15 @@ export function procListeningPorts(pids: number[], proc = "/proc"): Map<number, 
   return ports;
 }
 
-/** What each process keeps to itself, in memory or swapped out, and whether it's suspended. Shared memory isn't counted, as each process sharing it would add it again. */
-export function procMemory(proc = "/proc"): Map<number, ProcessUse> {
-  const uses = new Map<number, ProcessUse>();
+/** What each process keeps to itself, in memory or swapped out. Shared memory isn't counted, as each process sharing it would add it again. */
+export function procMemory(proc = "/proc"): Map<number, number> {
+  const uses = new Map<number, number>();
   for (const name of readdirSync(proc)) {
     if (!/^\d+$/.test(name)) continue;
     try {
       const status = readFileSync(join(proc, name, "status"), "utf8");
       const kb = (field: string) => Number(new RegExp(`^${field}:\\s+(\\d+)`, "m").exec(status)?.[1] ?? 0);
-      uses.set(Number(name), { bytes: (kb("RssAnon") + kb("VmSwap")) * 1024, stopped: /^State:\s+[Tt]/m.test(status) });
+      uses.set(Number(name), (kb("RssAnon") + kb("VmSwap")) * 1024);
     } catch {
       // Exited while listing.
     }

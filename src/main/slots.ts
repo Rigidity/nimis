@@ -193,6 +193,11 @@ export class SlotQueue {
     for (const e of [...this.held.values()]) if (e.threadId === threadId) this.drop(e.id);
   }
 
+  /** Only sample running commands while a slot has memory reserved. */
+  hasHolders(): boolean {
+    return this.held.size > 0;
+  }
+
   /** Whether the thread holds a slot or has a call waiting for one. */
   has(threadId: string): boolean {
     return [...this.held.values(), ...this.waiting.filter((w) => w.answer)].some((e) => e.threadId === threadId);

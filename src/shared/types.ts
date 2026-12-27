@@ -2504,6 +2504,8 @@ export interface NimisApi {
     disk: { free: number; total: number } | null;
     cpu: { idle: number; total: number } | null;
     ram: { free: number; total: number } | null;
+    /** macOS memory pressure warning. Null when unknown or unsupported. */
+    lowMemory: boolean | null;
   }>;
   /** The space left on the disk worktrees are on, or null if it can't be read. */
   getDiskSpace(): Promise<DiskSpace | null>;

@@ -10,22 +10,13 @@ import { procMemory } from "./procFs";
 /** How short of memory the computer is. The system starts ending processes some way past "critical". */
 export type MemoryPressure = "normal" | "raised" | "critical";
 
-/** What a process uses. */
-export interface ProcessUse {
-  bytes: number;
-  /** Whether it's suspended, by anyone. */
-  stopped: boolean;
-}
-
 /** How nimis sees memory; tests pass a fake. */
 export interface MemorySystem {
   pressure(): Promise<MemoryPressure>;
   /** How many bytes programs could still get without anything being compressed or swapped out. */
   available(): Promise<number>;
-  /** What each process has in memory now, which is quick to read but leaves out what's compressed or swapped. */
-  resident(): Promise<Map<number, ProcessUse>>;
-  /** What each process takes in all, wherever it's kept. On macOS this costs about a third of a second of processor time. */
-  footprint(): Promise<Map<number, ProcessUse>>;
+  /** A quick estimate in bytes by process, for build slot reservations. */
+  resident(): Promise<Map<number, number>>;
 }
 
 const run = (command: string, args: string[]) =>
@@ -33,23 +24,11 @@ const run = (command: string, args: string[]) =>
     execFile(command, args, { env: { ...process.env, LC_ALL: "C" }, maxBuffer: 16 * 1024 * 1024, timeout: 5_000 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
   });
 
-/** Parses `ps -A -o pid=,rss=,state=`, whose sizes are in KB. */
-export function parseResident(output: string): Map<number, ProcessUse> {
-  const uses = new Map<number, ProcessUse>();
-  for (const [, pid, kb, state] of output.matchAll(/^\s*(\d+)\s+(\d+)\s+(\S+)/gm)) uses.set(Number(pid), { bytes: Number(kb) * 1024, stopped: /^[Tt]/.test(state) });
+/** Parses `ps -A -o pid=,rss=`, whose sizes are in KB. */
+export function parseResident(output: string): Map<number, number> {
+  const uses = new Map<number, number>();
+  for (const [, pid, kb] of output.matchAll(/^\s*(\d+)\s+(\d+)\s*$/gm)) uses.set(Number(pid), Number(kb) * 1024);
   return uses;
-}
-
-const UNITS: Record<string, number> = { B: 1, K: 1024, M: 1024 ** 2, G: 1024 ** 3, T: 1024 ** 4 };
-
-/**
- * Parses `top -l 1 -stats pid,mem`: a summary, then a row like "412  1775M" for each process. Large sizes
- * come in whole gigabytes, so one large process can be up to a gigabyte off.
- */
-export function parseTop(output: string): Map<number, number> {
-  const bytes = new Map<number, number>();
-  for (const [, pid, size, unit] of output.matchAll(/^\s*(\d+)\*?\s+(\d+(?:\.\d+)?)([BKMGT])[+-]?\s*$/gm)) bytes.set(Number(pid), Number(size) * UNITS[unit]);
-  return bytes;
 }
 
 /** macOS's own level: 1 normal, 2 warning, 4 critical. */
@@ -82,18 +61,12 @@ export function parseMeminfo(meminfo: string): { pressure: MemoryPressure; avail
   return { pressure: share < 0.05 ? "critical" : share < 0.1 ? "raised" : "normal", available: kb("MemAvailable") * 1024 };
 }
 
-const psResident = async () => parseResident(await run("ps", ["-A", "-o", "pid=,rss=,state="]));
+const psResident = async () => parseResident(await run("ps", ["-A", "-o", "pid=,rss="]));
 
 const macMemory: MemorySystem = {
   pressure: async () => parsePressureLevel(await run("/usr/sbin/sysctl", ["-n", "kern.memorystatus_vm_pressure_level"])),
   available: async () => parseVmStat(await run("/usr/bin/vm_stat", []), totalmem()),
   resident: psResident,
-  // top calls a suspended process "sleeping", so that comes from ps.
-  footprint: async () => {
-    const [bytes, uses] = await Promise.all([run("/usr/bin/top", ["-l", "1", "-stats", "pid,mem"]).then(parseTop), psResident()]);
-    if (!bytes.size) throw new Error("top listed no processes.");
-    return new Map([...uses].map(([pid, use]) => [pid, { ...use, bytes: bytes.get(pid) ?? use.bytes }]));
-  },
 };
 
 const meminfo = async () => parseMeminfo(await readFile("/proc/meminfo", "utf8"));
@@ -102,7 +75,6 @@ const linuxMemory: MemorySystem = {
   pressure: async () => (await meminfo()).pressure,
   available: async () => (await meminfo()).available,
   resident: async () => procMemory(),
-  footprint: async () => procMemory(),
 };
 
 export const realMemorySystem: MemorySystem = process.platform === "darwin" ? macMemory : linuxMemory;
@@ -141,6 +113,8 @@ export interface CommandUse {
 /** Follows how much memory is left and how busy the processors are, for deciding whether more work may start. */
 export class MachineMonitor {
   private available = Infinity;
+  private pressure: MemoryPressure = "normal";
+  private warnedAt = -Infinity;
   /** What the threads' commands used as that was read. What they took since hasn't come off it yet. */
   private uses: readonly CommandUse[] = [];
   /** When memory was last short at all, and when critically. */
@@ -190,6 +164,7 @@ export class MachineMonitor {
       .then(([level, available]) => {
         this.failed = false;
         this.available = available;
+        this.pressure = level;
         this.uses = uses;
         this.readAt = this.clock();
         if (level !== "normal") this.raisedAt = this.readAt;
@@ -211,6 +186,15 @@ export class MachineMonitor {
   /** Reuse a recent scheduler sample without triggering a scheduling decision. */
   async availableForDisplay(): Promise<number> {
     return this.lately(this.readAt, SAMPLE_MS) && !this.failed ? this.available : this.memory.available();
+  }
+
+  /** Independent of free bytes and slot settings. A failed reading cannot announce a recovery. */
+  async lowMemoryForDisplay(): Promise<boolean | null> {
+    const level = this.lately(this.readAt, SAMPLE_MS) && !this.failed ? this.pressure : await this.memory.pressure().catch(() => null);
+    if (!level) return null;
+    // Keep a single warning through brief lulls, even when the scheduler isn't sampling.
+    if (level !== "normal") this.warnedAt = this.clock();
+    return this.lately(this.warnedAt);
   }
 
   /** Notes whether the processors have been busy since the last look, if that was long enough ago to tell. */

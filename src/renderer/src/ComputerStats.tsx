@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { toast } from "sonner";
 import type { NimisApi } from "@shared/types";
 
 type Sample = Awaited<ReturnType<NimisApi["getComputerStats"]>>;
@@ -16,7 +17,22 @@ export function percentages(sample: Sample | null, previous: Sample["cpu"]) {
   };
 }
 
-export function ComputerStats() {
+// Shared across the narrow and wide layouts. Dismissing a warning silences it until recovery.
+let warned = false;
+export function showMemoryWarning(low: boolean | null) {
+  if (low === null || low === warned) return;
+  warned = low;
+  const id = "low-memory";
+  if (!low) return void toast.dismiss(id);
+  toast.warning("Your Mac is low on memory", {
+    id,
+    duration: Infinity,
+    description: "Nimis will leave your commands running. Check Memory in Activity Monitor and quit apps you no longer need.",
+    cancel: { label: "Dismiss", onClick: () => toast.dismiss(id) },
+  });
+}
+
+export function ComputerStats({ narrow }: { narrow: boolean }) {
   const [values, setValues] = useState(() => percentages(null, null));
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
@@ -30,6 +46,7 @@ export function ComputerStats() {
       async function refresh() {
         const sample = await window.nimis.getComputerStats().catch(() => null);
         if (current !== generation) return;
+        showMemoryWarning(sample?.lowMemory ?? null);
         setValues(percentages(sample, previous));
         previous = sample?.cpu ?? null;
         timer = setTimeout(refresh, 2500);
@@ -45,6 +62,7 @@ export function ComputerStats() {
     };
   }, []);
 
+  if (narrow) return null;
   return (
     <div className="flex gap-2 px-1 text-xs text-muted-foreground tabular-nums">
       {Object.entries(values).map(([label, value]) => (
