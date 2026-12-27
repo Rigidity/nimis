@@ -6391,7 +6391,8 @@ export class Backend {
     const interrupted = recovered !== undefined && !stored;
     // A schedule can start a fresh session in a user thread, or reuse its live one.
     const interactive = () => !currentThread.startedByAgent && !stored?.scheduled
-      && !recovered?.some(m => this.store.userEvent(threadId, m.uuid)?.scheduled)
+      // A recovery note for lost background tasks may cover no known user input.
+      && (!recovered || (recovered.length > 0 && recovered.every(m => !this.store.userEvent(threadId, m.uuid)?.scheduled)))
       && !this.ledElsewhere(threadId);
     const compact = isCompactCommand(text);
     const preserveSession = () => interrupted || compact || pendingFork();
@@ -7543,7 +7544,7 @@ export class Backend {
     const thread = this.store.getThread(threadId);
     const session = this.suggestedReplies.get(threadId);
     if (!session || thread?.status !== "idle" || thread.settledAt !== null || thread.snoozedUntil !== null
-      || this.inTurn(threadId) || !allowsSuggestions(this.getSettings().suggestReplies, session.interactive)) return;
+      || this.inTurn(threadId) || this.lastTurnStopped.has(threadId) || !allowsSuggestions(this.getSettings().suggestReplies, session.interactive)) return;
     session.text = text;
     this.emitThread(threadId);
   }

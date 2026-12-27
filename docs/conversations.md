@@ -89,7 +89,7 @@ This works in threads on this computer and from a paired phone. Messages in a [l
 
 ## Suggested replies
 
-After a turn, Claude Code can suggest what you might say next, such as an answer to its question. It shows dimmed in the empty message box. Press Tab or → to put it there, or tap **Use suggestion**, then edit and send it as usual. Nothing is sent until you do. Typing something else replaces it, and it goes away once the conversation moves on or Nimis restarts.
+After a turn, Claude Code can suggest what you might say next, such as an answer to its question. It shows dimmed in the empty message box. Press Tab or → to put it there, or tap **Use suggestion**, then edit and send it as usual. Nothing is sent until you do. Press Escape to dismiss a suggestion and use Tab to move focus. Typing something else replaces it, and it goes away once the conversation moves on or Nimis restarts.
 
 Choose **Settings → General → Suggest replies**. Each suggestion is an extra request that counts toward plan usage or API credits, even if you never accept it.
 

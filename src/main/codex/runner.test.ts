@@ -1259,6 +1259,8 @@ describe("CodexRunner", () => {
     const call = { threadId: "codex-thread", namespace: "nimis", tool: settings.name };
     expect(await server.request("item/tool/call", { ...call, callId: "stop", arguments: { usageStopPercent: 50, userRequested: true } }).answer)
       .toMatchObject({ result: { success: false } });
+    expect(await server.request("item/tool/call", { ...call, callId: "suggest", arguments: { suggestReplies: "all", userRequested: true } }).answer)
+      .toMatchObject({ result: { success: false } });
     expect(settings.run).not.toHaveBeenCalled();
     expect(await server.request("item/tool/call", { ...call, callId: "ok", arguments: { wakeAlarms: true, userRequested: true } }).answer)
       .toMatchObject({ result: { success: true } });

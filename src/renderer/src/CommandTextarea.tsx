@@ -111,7 +111,9 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
   }
 
   // With files or a quote, the message is already about something else.
-  const suggested = !value && standalone && !disabled && !readOnly && !rows.length ? suggestion : undefined;
+  const [dismissed, setDismissed] = useState(false);
+  useEffect(() => setDismissed(false), [suggestion, threadId]);
+  const suggested = !dismissed && !value && standalone && !disabled && !readOnly && !rows.length ? suggestion : undefined;
   function takeSuggestion() {
     if (!suggested || textareaRef.current?.value) return;
     textareaRef.current?.focus({ preventScroll: true });
@@ -137,7 +139,7 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
     </div>}
     <PromptInputTextarea ref={textareaRef} autoFocus={!threadId} className={threadId ? "min-h-13" : "min-h-30"}
       value={value} disabled={disabled} readOnly={readOnly} placeholder={suggested ?? placeholder}
-      aria-label={suggested && placeholder} aria-describedby={suggested && id + "suggestion"}
+      aria-label={suggested && placeholder} aria-describedby={suggested && `${id}suggestion ${id}dismiss`}
       aria-autocomplete="list" aria-controls={rows.length ? id : undefined}
       aria-activedescendant={selected >= 0 ? id + selected : undefined}
       onFocus={e => {
@@ -167,10 +169,11 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
             return;
           }
         }
-        if (suggested && (e.key === "Tab" || e.key === "ArrowRight") && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (suggested && (e.key === "Tab" || e.key === "ArrowRight" || e.key === "Escape") && !e.ctrlKey && !e.metaKey && !e.altKey) {
           e.preventDefault();
           e.stopPropagation();
-          takeSuggestion();
+          if (e.key === "Escape") setDismissed(true);
+          else takeSuggestion();
           return;
         }
         if (!rows.length || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -189,6 +192,7 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
         Use suggestion
         <kbd className="rounded border px-1 font-sans text-[10px] pointer-coarse:hidden">Tab</kbd>
       </Button>
+      <span className="sr-only" id={id + "dismiss"}>Press Escape to dismiss the suggestion.</span>
     </div>}
   </>;
 }

@@ -260,6 +260,7 @@ describe("ClaudeRunner", () => {
     for (const agent_id of [undefined, "child"]) {
       const settings = (tool_input: object) => guard.hooks[0]({ ...parent, agent_id, tool_name: "mcp__nimis__change_settings", tool_input });
       expect(await settings({ usageStopPercent: 50, userRequested: true })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+      expect(await settings({ suggestReplies: "all", userRequested: true })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
       expect(await settings({ wakeAlarms: true, userRequested: true })).toEqual({});
     }
     // And so is change_theme, which holds nothing but the colors, name and image it lists.

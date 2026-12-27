@@ -36,8 +36,8 @@ it("shows a suggestion in the empty box, with a button to use it", async () => {
   const html = await box();
   expect(html).toContain('placeholder="Run the tests"');
   expect(html).toContain('aria-label="Reply to Claude…"');
-  const description = html.match(/aria-describedby="([^"]+)"/)?.[1];
-  expect(description).toBeTruthy();
+  const [description, dismiss] = html.match(/aria-describedby="([^"]+)"/)?.[1].split(" ") ?? [];
+  expect(html).toContain(`id="${dismiss}">Press Escape to dismiss the suggestion.`);
   const button = html.match(/<button[^>]*>/)?.[0];
   expect(button).toContain(`id="${description}"`);
   expect(button).toContain('aria-label="Use suggestion: Run the tests"');
@@ -74,6 +74,7 @@ it("puts it in the box with Tab, the right arrow or the button, and leaves other
   setValue.mockClear();
   for (const extra of [{ shiftKey: true }, { ctrlKey: true }, { metaKey: true }, { altKey: true }, { nativeEvent: { isComposing: true } }]) expect(press("Tab", extra)).toBe(false);
   expect(press("Enter")).toBe(false);
+  expect(press("Escape")).toBe(true);
   for (const props of [{ value: "Mine" }, { suggestion: undefined }]) {
     await box({ setValue, ...props });
     for (const key of ["Tab", "ArrowRight"]) expect(press(key)).toBe(false);

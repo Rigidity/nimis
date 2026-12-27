@@ -1,6 +1,6 @@
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it } from "vitest";
 import type { SuggestedReplies } from "@shared/types";
-import { makeProject, waitFor } from "../test/helpers";
+import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { setup as rollbackSetup } from "../test/rollbackSetup";
 
 const SUGGESTION = "Use the first option, and add a test for it";
@@ -8,7 +8,6 @@ const late = { type: "prompt-suggestion", text: "Late" } as const;
 
 async function fixture(suggestReplies?: SuggestedReplies) {
   const t = await makeProject({ backend: { scheduleTimer: false, findAgent: () => "/fake/agent" } });
-  onTestFinished(() => t.backend.shutdown());
   if (suggestReplies) await t.backend.updateSettings({ suggestReplies });
   const idle = async (id: string, turns = 1) => {
     await waitFor(() => t.statusOf(id) === "idle" && t.results(id).length === turns, "the turn");
@@ -18,8 +17,8 @@ async function fixture(suggestReplies?: SuggestedReplies) {
     const { id } = await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local", fromUser: parent ? undefined : true }, parent);
     return idle(id);
   };
-  const schedule = (threadId: string | null) => t.backend.createSchedule({
-    projectId: t.project.id, threadId, name: "Check", prompt: "whatnext", when: { kind: "cron", cron: "@hourly" },
+  const schedule = (threadId: string | null, prompt = "whatnext") => t.backend.createSchedule({
+    projectId: t.project.id, threadId, name: "Check", prompt, when: { kind: "cron", cron: "@hourly" },
     workspace: "local", model: "claude-haiku-5-5", permissionMode: "auto", effort: "low",
   }).id;
   const shown = (id: string) => t.backend.getThread(id)?.suggestedReply;
@@ -182,6 +181,38 @@ it("respects scheduled input in a user thread, including queued delivery and a f
   await t.suggested(id);
   await t.backend.updateSettings({ suggestReplies: "interactive" });
   expect(t.shown(id)).toBeUndefined();
+});
+
+it("rejects a late scheduled suggestion after the next turn is stopped on the same runner", async () => {
+  const t = await fixture("interactive");
+  const id = await t.start("hello");
+  const hooks = t.hooks(id);
+  await t.backend.runScheduleNow(t.schedule(id));
+  await t.idle(id, 2);
+  t.backend.sendUserMessage(id, "slow");
+  await t.backend.interruptThread(id);
+  await t.idle(id, 3);
+  expect(t.hooks(id)).toBe(hooks);
+  hooks.onEvent(late);
+  expect(t.shown(id)).toBeUndefined();
+});
+
+it.each(["slow", "slow background"])("does not enable suggestions on recovery of scheduled work (%s)", async prompt => {
+  const t = await fixture("interactive");
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", fromUser: true, permissionMode: "bypassPermissions" });
+  await t.idle(id);
+  await t.backend.runScheduleNow(t.schedule(id, prompt));
+  const background = prompt.includes("background");
+  if (background) {
+    await t.idle(id, 2);
+    expect(t.backend.liveTasks()[id]).toMatchObject({ otherTasks: 1 });
+  }
+  await t.backend.shutdown();
+  const next = await makeBackend(t.dir, { backend: { scheduleTimer: false } });
+  await next.backend.resumeInterrupted();
+  const resumed = next.backend.getEvents(id).find(e => e.event.kind === "resumed")?.event;
+  expect(resumed).toMatchObject({ covers: background ? [] : [expect.any(String)] });
+  expect(next.runners[0]["hooks"].suggestReplies).toBe(false);
 });
 
 it("hides suggestions immediately without interrupting enabled sessions", async () => {
