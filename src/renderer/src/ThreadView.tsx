@@ -84,6 +84,7 @@ import { touchScreen, useNoRoomBeside } from "./narrow";
 import { RoleReviewProviders } from "./Templates";
 import { timeAgoPhrase, useMinuteTick } from "./time";
 import { type MessageFocus, Timeline } from "./Timeline";
+import { removeReply } from "./replyDraft";
 import { listenForEscape } from "./stopShortcut";
 import { focusAtEnd, holdsKeys, shouldFocusComposer, SIDE_CHAT, typingSideChat } from "./typeToFocus";
 import { ReadAloudBar } from "./ReadAloud";
@@ -360,7 +361,6 @@ export const ThreadView = memo(function ThreadView({
     drafts.set(replyDraftKey(thread.id), replyBlock(ref));
     composer.current?.focus();
   }, [thread.id]);
-  const removeReply = useRef<(() => boolean) | null>(null);
   const chat = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (canCompose && composer.current && !touchScreen() && !holdsKeys(document.activeElement)) focusAtEnd(composer.current);
@@ -371,7 +371,7 @@ export const ThreadView = memo(function ThreadView({
     TURN_BOUNDARY_KINDS.includes(event.kind))?.seq ?? 0;
   useEffect(() => {
     if (panels.shown !== "chat" || !chat.current || !composer.current) return;
-    return listenForEscape(chat.current, composer.current, () => removeReply.current?.() ?? false, busy ? {
+    return listenForEscape(chat.current, composer.current, () => removeReply(thread.id), busy ? {
       prompt: () => {
         const id = toast("Press Esc again to stop this turn", { position: "top-center" });
         return () => toast.dismiss(id);
@@ -622,7 +622,6 @@ export const ThreadView = memo(function ThreadView({
               canSend={canCompose}
               placeholder={composerPlaceholder()}
               textareaRef={composer}
-              removeReplyRef={removeReply}
               assistant={thread.assistant}
               voice={!!settings && settings.voiceModel !== "off"}
               readAloud={!!settings?.readAloud}

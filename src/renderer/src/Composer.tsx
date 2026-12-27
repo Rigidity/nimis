@@ -37,7 +37,6 @@ export const Composer = memo(function Composer({
   canSend,
   placeholder,
   textareaRef,
-  removeReplyRef,
   voice,
   readAloud,
   assistant,
@@ -58,8 +57,6 @@ export const Composer = memo(function Composer({
   canSend: boolean;
   placeholder: string;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
-  /** Set to what takes off the message being replied to, for Escape in the chat. Returns whether there was one it could take off. */
-  removeReplyRef: RefObject<(() => boolean) | null>;
   /** Whether voice input is on in Settings. */
   voice: boolean;
   /** Whether Read aloud is on in Settings. */
@@ -75,11 +72,6 @@ export const Composer = memo(function Composer({
   const quoteCheck = useQuoteCheck();
   const guard = useComposerSend(threadDraftKey(threadId));
   const open = useOpenRef();
-  const removeReply = reply && !guard.sending ? () => setReplyDraft("") : undefined;
-  removeReplyRef.current = () => {
-    removeReply?.();
-    return !!removeReply;
-  };
   /** In a hands-free conversation with the assistant, which takes the microphone from dictation meanwhile. */
   const conversing = useInConversation(threadId);
 
@@ -116,7 +108,7 @@ export const Composer = memo(function Composer({
       <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => send(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
         <ComposerDropZone zone={dropZone} disabled={!canSend || guard.sending} />
         <ComposerAttachments progress={guard.progress} cancelState={guard.cancelState} onCancel={guard.cancel} />
-        {reply && <ReplyQuote reply={reply} className="px-3 pt-3 pb-1" onRemove={removeReply} />}
+        {reply && <ReplyQuote reply={reply} className="px-3 pt-3 pb-1" onRemove={guard.sending ? undefined : () => setReplyDraft("")} />}
         {quotes.length > 0 && (
           <div className="flex max-h-28 w-full flex-wrap gap-2 overflow-y-auto px-3 pt-3 pb-1">
             {quotes.map((quote, index) => (

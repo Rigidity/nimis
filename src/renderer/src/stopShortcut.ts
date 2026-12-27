@@ -41,6 +41,8 @@ export function listenForEscape(chat: HTMLElement, composer: HTMLTextAreaElement
     if (action === "ignore") return;
     if (removeReply()) {
       e.preventDefault();
+      // Focus may be on the quote that's going away, which would leave the next Escape outside the chat.
+      composer.focus({ preventScroll: true });
       return reset();
     }
     if (!turn) return;

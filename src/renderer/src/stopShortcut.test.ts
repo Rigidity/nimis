@@ -25,17 +25,18 @@ function chatPage({ reply = false, running = true } = {}) {
   class Element {
     constructor(private field = false) {}
     closest() { return this.field ? this : null; }
+    focus() { state.focused = this; }
   }
   const page = new EventTarget();
   let overlay = false;
   vi.stubGlobal("Element", Element);
   vi.stubGlobal("window", Object.assign(page, { setTimeout, clearTimeout }));
   vi.stubGlobal("document", { querySelector: () => (overlay ? {} : null) });
+  const state: { reply: boolean; prompts: number; stops: number; focused?: Element } = { reply, prompts: 0, stops: 0 };
   const composer = new Element(true);
   const button = new Element();
   const otherField = new Element(true);
   const outside = new Element();
-  const state = { reply, prompts: 0, stops: 0 };
   const unlisten = listenForEscape({ contains: (el: unknown) => el !== outside } as never, composer as never, () => {
     const had = state.reply;
     state.reply = false;
@@ -52,20 +53,20 @@ function chatPage({ reply = false, running = true } = {}) {
     page.dispatchEvent(event);
     return event.defaultPrevented;
   };
-  return { state, press, button, otherField, outside, setOverlay: (open: boolean) => { overlay = open; } };
+  return { state, press, composer, button, otherField, outside, setOverlay: (open: boolean) => { overlay = open; } };
 }
 
 it("takes off the reply without arming the stop, then stops as usual", () => {
   const { state, press } = chatPage({ reply: true });
   expect(press()).toBe(true);
-  expect(state).toEqual({ reply: false, prompts: 0, stops: 0 });
+  expect(state).toMatchObject({ reply: false, prompts: 0, stops: 0 });
   // Held down, the same press does nothing more.
   for (let i = 0; i < 5; i++) press({ repeat: true });
-  expect(state).toEqual({ reply: false, prompts: 0, stops: 0 });
+  expect(state).toMatchObject({ reply: false, prompts: 0, stops: 0 });
   press();
-  expect(state).toEqual({ reply: false, prompts: 1, stops: 0 });
+  expect(state).toMatchObject({ reply: false, prompts: 1, stops: 0 });
   press();
-  expect(state).toEqual({ reply: false, prompts: 1, stops: 1 });
+  expect(state).toMatchObject({ reply: false, prompts: 1, stops: 1 });
 });
 
 it("drops an armed stop when Escape takes off a reply picked since", () => {
@@ -74,16 +75,18 @@ it("drops an armed stop when Escape takes off a reply picked since", () => {
   state.reply = true;
   press();
   press();
-  expect(state).toEqual({ reply: false, prompts: 2, stops: 0 });
+  expect(state).toMatchObject({ reply: false, prompts: 2, stops: 0 });
 });
 
 it("takes off the reply from a button in the chat and with no turn running", () => {
-  const { state, press, button } = chatPage({ reply: true, running: false });
+  const { state, press, composer, button } = chatPage({ reply: true, running: false });
   expect(press({ target: button })).toBe(true);
   expect(state.reply).toBe(false);
+  // The button may have been the quote itself, now gone.
+  expect(state.focused).toBe(composer);
   // With nothing to take off or stop, the key is left alone.
   expect(press()).toBe(false);
-  expect(state).toEqual({ reply: false, prompts: 0, stops: 0 });
+  expect(state).toMatchObject({ reply: false, prompts: 0, stops: 0 });
 });
 
 it("leaves the reply to overlays, other fields and keys already handled", () => {
@@ -98,5 +101,5 @@ it("leaves the reply to overlays, other fields and keys already handled", () => 
   press({ shiftKey: true });
   // Still held from closing a menu.
   press({ repeat: true });
-  expect(state).toEqual({ reply: true, prompts: 0, stops: 0 });
+  expect(state).toMatchObject({ reply: true, prompts: 0, stops: 0 });
 });
