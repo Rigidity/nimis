@@ -9,6 +9,7 @@ import {
   snoozeLabel,
   BYPASS_ASKS,
   RELAUNCH_POLICIES,
+  SUGGESTED_REPLIES,
   VOICE_MODELS,
   type Project,
   type ProviderUsage,
@@ -319,11 +320,10 @@ export function SettingsView({
               <SettingRow
                 id="suggest-replies"
                 title="Suggest replies"
-                description="Show what you might say next in a Claude Code thread’s empty message box. Tab puts it there to edit."
-                details="Claude Code writes suggestions after a turn, reusing the conversation it has cached, so they use little of your plan or API credit. It skips some turns. Turning this on applies once a thread’s session next starts. Turning it off hides suggestions right away. If they’re off in Claude Code’s own settings, none appear here. The assistant and Codex threads have none."
-                compact
+                description="Each Claude Code suggestion uses your plan or API credits. Choose Interactive threads for threads you start, or All threads to include agents and schedules."
+                details="Tab or → puts a suggestion in the empty message box to edit. New sessions use your choice. Turning this off hides suggestions immediately, but enabled sessions can keep generating them and using credits until they end, even on scheduled turns. Assistants, Codex and linked desktops don’t show suggestions."
               >
-                <Checkbox id="suggest-replies" checked={draft.suggestReplies} onCheckedChange={(v) => set("suggestReplies", v === true)} />
+                <OptionSelect id="suggest-replies" label="Suggest replies" options={SUGGESTED_REPLIES} value={draft.suggestReplies} onChange={(v) => set("suggestReplies", v)} />
               </SettingRow>
             </Card>
             <Heading>Apps and startup</Heading>

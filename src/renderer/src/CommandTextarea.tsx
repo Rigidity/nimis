@@ -113,7 +113,7 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
   // With files or a quote, the message is already about something else.
   const suggested = !value && standalone && !disabled && !readOnly && !rows.length ? suggestion : undefined;
   function takeSuggestion() {
-    if (!suggested) return;
+    if (!suggested || textareaRef.current?.value) return;
     textareaRef.current?.focus({ preventScroll: true });
     reset(null);
     pendingCursor.current = suggested.length;

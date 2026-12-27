@@ -91,9 +91,15 @@ This works in threads on this computer and from a paired phone. Messages in a [l
 
 After a turn, Claude Code can suggest what you might say next, such as an answer to its question. It shows dimmed in the empty message box. Press Tab or → to put it there, or tap **Use suggestion**, then edit and send it as usual. Nothing is sent until you do. Typing something else replaces it, and it goes away once the conversation moves on or Nimis restarts.
 
-Not every turn gets one. Claude Code skips a session's first turn, turns in Plan, failed ones and those after which its cache is cold (switching models can do that), and stops suggesting near your plan's usage limit. Suggestions reuse the conversation Claude Code has cached, so they use little of your plan or API credit.
+Choose **Settings → General → Suggest replies**. Each suggestion is an extra request that counts toward plan usage or API credits, even if you never accept it.
 
-Turn them off in **Settings → General → Suggest replies**. Turning them on applies once a thread's session next starts. If `promptSuggestionEnabled` is off in Claude Code's own settings, none appear.
+- **Off** (default) starts sessions without requesting suggestions.
+- **Interactive threads** enables suggestions in Claude Code threads you start. It excludes threads started by agents and skips scheduled work, even when a schedule uses your thread.
+- **All threads** also enables suggestions for Claude Code workers started by agents and for scheduled work.
+
+New sessions use your choice. Turning suggestions off hides them immediately and leaves your drafts alone. Nimis keeps live sessions running so it won’t interrupt your work. A session that already has suggestions enabled may keep generating them and using credits until it ends, including when a schedule reuses it. Nimis hides those scheduled suggestions in Interactive threads mode.
+
+Claude Code can skip turns, including the first turn of a session, Plan mode and failed turns. Its own suggestion settings and usage limits also apply.
 
 This works in Claude Code threads on this computer and from a paired phone. The assistant, Codex threads and [linked desktops'](linked-devices.md) threads don't have it.
 

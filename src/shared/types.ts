@@ -69,6 +69,13 @@ export function leastPermissive(a: PermissionMode, b: PermissionMode): Permissio
   return permissionWithin(a, b) ? a : b;
 }
 
+export type SuggestedReplies = "off" | "interactive" | "all";
+export const SUGGESTED_REPLIES: { value: SuggestedReplies; label: string }[] = [
+  { value: "off", label: "Off" },
+  { value: "interactive", label: "Interactive threads" },
+  { value: "all", label: "All threads" },
+];
+
 export type RelaunchPolicy = "never" | "ask" | "approve";
 export const RELAUNCH_POLICIES: { value: RelaunchPolicy; label: string }[] = [
   { value: "never", label: "Never" },
@@ -1171,7 +1178,7 @@ export interface Settings {
   /** What agents do with a question for the user: in the assistant and threads agents start, and in threads the user starts. A thread can override it (Thread.questionMode). */
   questionModes: import("./dashboard").QuestionModes;
   /** Show Claude Code's suggested next message in the empty message box of an ordinary thread. */
-  suggestReplies: boolean;
+  suggestReplies: SuggestedReplies;
   /** Hide threads from linked desktops, though not from phones connected to this one. A thread can override this (Thread.hideFromComputers). */
   hideFromComputers: boolean;
   /**

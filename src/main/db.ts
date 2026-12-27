@@ -3742,10 +3742,10 @@ export class Store {
   }
 
   /** What matters of one: the user's own when `fromUser`, and from Nimis, but not news of other threads, when `note`. */
-  userMessage(threadId: string, uuid: string): { seq: number; sentAt: number; text: string; plainNames?: number[]; fromUser: boolean; welcome: boolean; note: boolean; directEdit?: boolean; resends?: string; dashboardAnswers?: DashboardReply[] } | undefined {
+  userMessage(threadId: string, uuid: string): { seq: number; sentAt: number; text: string; plainNames?: number[]; fromUser: boolean; welcome: boolean; note: boolean; scheduled?: true; directEdit?: boolean; resends?: string; dashboardAnswers?: DashboardReply[] } | undefined {
     const event = this.userEvent(threadId, uuid);
     if (!event) return undefined;
-    return { seq: event.seq, sentAt: eventSentAt({ at: event.at, event }), text: event.text, ...(event.plainNames && { plainNames: event.plainNames }), fromUser: event.fromUser === true, directEdit: event.directEdit, resends: event.resends, welcome: event.welcome === true, note: !!event.fromNimis && !event.watchUpdates, ...(event.dashboardAnswers && { dashboardAnswers: event.dashboardAnswers }) };
+    return { seq: event.seq, sentAt: eventSentAt({ at: event.at, event }), text: event.text, ...(event.plainNames && { plainNames: event.plainNames }), fromUser: event.fromUser === true, directEdit: event.directEdit, resends: event.resends, welcome: event.welcome === true, note: !!event.fromNimis && !event.watchUpdates, ...(event.scheduled && { scheduled: true }), ...(event.dashboardAnswers && { dashboardAnswers: event.dashboardAnswers }) };
   }
 
   /** The turns' ends from event `from` on that name messages left unread. */

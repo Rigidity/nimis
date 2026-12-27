@@ -1,26 +1,53 @@
 import { expect, it, onTestFinished } from "vitest";
-import type { FakeRunner } from "../sandbox/fakeRunner";
-import { makeProject, waitFor, type BackendTestOptions } from "../test/helpers";
+import type { SuggestedReplies } from "@shared/types";
+import { makeProject, waitFor } from "../test/helpers";
+import { setup as rollbackSetup } from "../test/rollbackSetup";
 
 const SUGGESTION = "Use the first option, and add a test for it";
+const late = { type: "prompt-suggestion", text: "Late" } as const;
 
-async function fixture(options: BackendTestOptions = {}) {
-  const t = await makeProject(options);
+async function fixture(suggestReplies?: SuggestedReplies) {
+  const t = await makeProject({ backend: { scheduleTimer: false, findAgent: () => "/fake/agent" } });
   onTestFinished(() => t.backend.shutdown());
-  const start = async (prompt = "whatnext") => {
-    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local" });
-    await waitFor(() => t.statusOf(id) === "idle", "the turn");
+  if (suggestReplies) await t.backend.updateSettings({ suggestReplies });
+  const idle = async (id: string, turns = 1) => {
+    await waitFor(() => t.statusOf(id) === "idle" && t.results(id).length === turns, "the turn");
     return id;
   };
+  const start = async (prompt = "whatnext", parent?: string) => {
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local", fromUser: parent ? undefined : true }, parent);
+    return idle(id);
+  };
+  const schedule = (threadId: string | null) => t.backend.createSchedule({
+    projectId: t.project.id, threadId, name: "Check", prompt: "whatnext", when: { kind: "cron", cron: "@hourly" },
+    workspace: "local", model: "claude-haiku-5-5", permissionMode: "auto", effort: "low",
+  }).id;
   const shown = (id: string) => t.backend.getThread(id)?.suggestedReply;
   const suggested = (id: string) => waitFor(() => shown(id) === SUGGESTION, "the suggestion");
-  /** What the session says now, as if late. */
-  const say = (id: string) => t.backend["onAgentEvent"](id, { type: "prompt-suggestion", text: "Late" });
-  return { ...t, start, shown, suggested, say };
+  const hooks = (id: string) => t.runners[t.runnerThreads.findLastIndex(r => r.id === id)]["hooks"];
+  const say = (id: string) => hooks(id).onEvent(late);
+  return { ...t, start, idle, schedule, hooks, shown, suggested, say };
 }
 
-it("shows a turn's suggestion until the user's next message", async () => {
+it("defaults to Off, rejects invalid choices and never treats an old checkbox as consent", async () => {
   const t = await fixture();
+  expect(t.backend.getSettings().suggestReplies).toBe("off");
+  const id = await t.start();
+  expect(t.hooks(id).suggestReplies).toBe(false);
+  for (const invalid of [true, false, "yes", null]) {
+    await expect(t.backend.updateSettings({ suggestReplies: invalid as never })).rejects.toThrow("Choose which threads");
+    t.store.setSetting("suggestReplies", invalid);
+    expect(t.backend.getSettings().suggestReplies).toBe("off");
+  }
+  await t.backend.updateSettings({ suggestReplies: "interactive" });
+  t.say(id);
+  expect(t.shown(id)).toBeUndefined();
+  expect(t.hooks(id).suggestReplies).toBe(false);
+  expect(t.hooks(await t.start()).suggestReplies).toBe(true);
+});
+
+it("shows a turn's suggestion until the user's next message", async () => {
+  const t = await fixture("interactive");
   const id = await t.start();
   await t.suggested(id);
   const updates = () => t.events.flatMap((e) => (e.type === "thread-updated" && e.thread.id === id ? [e.thread.suggestedReply] : []));
@@ -39,7 +66,7 @@ it("shows a turn's suggestion until the user's next message", async () => {
 });
 
 it("keeps it through late news of the turn, and drops it when the session begins a turn of its own", async () => {
-  const t = await fixture();
+  const t = await fixture("interactive");
   const id = await t.start();
   await t.suggested(id);
   t.backend["appendEvent"](id, { kind: "reply", agent: "sub", blocks: [{ type: "text", text: "still going" }] });
@@ -50,38 +77,135 @@ it("keeps it through late news of the turn, and drops it when the session begins
   expect(t.shown(id)).toBeUndefined();
 });
 
-it("drops it when the thread moves to another session or is deleted", async () => {
-  const t = await fixture();
+it("rejects callbacks after deletion or replacement, even without a provider change", async () => {
+  const t = await fixture("interactive");
   const id = await t.start();
   await t.suggested(id);
-  t.backend["publishEvent"]({ threadId: id, seq: 999, at: 0, event: { kind: "provider-switched", from: { provider: "claude", model: null }, provider: "codex", model: null } } as never);
+  const old = t.hooks(id);
+  await t.backend["stopRunner"](id);
   expect(t.shown(id)).toBeUndefined();
-  t.say(id);
+  t.backend.sendUserMessage(id, "whatnext");
+  await t.suggested(id);
+  old.onEvent(late);
+  expect(t.shown(id)).toBe(SUGGESTION);
   await t.backend.deleteThread(id, false);
+  t.say(id);
   expect(t.backend["suggestedReplies"].size).toBe(0);
 });
 
-it("asks for none and shows none when turned off", async () => {
-  const t = await fixture();
+it("drops suggestions and ignores stale callbacks across rollback and provider switch", async () => {
+  const t = await rollbackSetup();
+  await t.backend.updateSettings({ suggestReplies: "all" });
   const id = await t.start();
-  await t.suggested(id);
-  await t.backend.updateSettings({ suggestReplies: false });
-  expect(t.shown(id)).toBeUndefined();
-  // Its session still sends them until it ends.
-  t.say(id);
-  expect(t.shown(id)).toBeUndefined();
-  const asked = (thread: string) => (t.backend["runners"].get(thread) as FakeRunner)["hooks"].suggestReplies;
-  expect(asked(id)).toBe(true);
-  expect(asked(await t.start())).toBe(false);
-  await expect(t.backend.updateSettings({ suggestReplies: "yes" as never })).rejects.toThrow("Choose on or off.");
+  await t.turn(id, undefined, "whatnext");
+  const shown = () => t.backend.getThread(id)?.suggestedReply;
+  await waitFor(() => shown() === SUGGESTION, "before rollback");
+  const old = t.runners.at(-1)!["hooks"];
+  await t.rollBack(id, t.points(id)[0].seq);
+  old.onEvent(late);
+  expect(shown()).toBeUndefined();
+  await t.turn(id, undefined, "whatnext");
+  await waitFor(() => shown() === SUGGESTION, "before switching");
+  const claude = t.runners.at(-1)!["hooks"];
+  await t.backend.switchProvider(id, { provider: "codex" });
+  expect(shown()).toBeUndefined();
+  await t.turn(id);
+  const codex = t.runners.at(-1)!["hooks"];
+  expect(codex.suggestReplies).toBe(false);
+  claude.onEvent(late);
+  codex.onEvent(late);
+  expect(shown()).toBeUndefined();
 });
 
-it("has none for the assistant", async () => {
-  const t = await fixture();
+it("hides existing and late suggestions while snoozed or settled", async () => {
+  const t = await fixture("interactive");
+  const id = await t.start();
+  await t.suggested(id);
+  t.backend.snoozeThread(id, 60);
+  t.say(id);
+  expect(t.shown(id)).toBeUndefined();
+  t.backend.unsnoozeThread(id);
+  expect(t.shown(id)).toBe(SUGGESTION);
+  await t.backend.settleThread(id);
+  t.say(id);
+  expect(t.shown(id)).toBeUndefined();
+});
+
+it.each(["interactive", "all"] as const)("applies %s to workers, schedules and paired assignments", async mode => {
+  const t = await fixture(mode);
+  const own = await t.start();
+  await t.suggested(own);
+  const worker = await t.start("whatnext", own);
+  const scheduled = await t.idle((await t.backend.runScheduleNow(t.schedule(null))).id);
+  const paired = await t.idle((await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "whatnext" },
+    undefined, [], undefined, undefined, { pairedLead: "lead", pairedDevice: "other" })).id);
+  for (const id of [worker, scheduled, paired]) {
+    expect(t.hooks(id).suggestReplies).toBe(mode === "all");
+    if (mode === "all") await t.suggested(id);
+  }
+  await t.backend.updateSettings({ suggestReplies: "interactive" });
+  for (const id of [worker, scheduled, paired]) {
+    t.say(id);
+    expect(t.shown(id)).toBeUndefined();
+  }
+  expect(t.shown(own)).toBe(SUGGESTION);
+  await t.backend.deleteThread(own, false);
+  await t.backend["stopRunner"](worker);
+  t.backend.sendUserMessage(worker, "continue");
+  await t.idle(worker, 2);
+  expect(t.hooks(worker).suggestReplies).toBe(false);
+});
+
+it("respects scheduled input in a user thread, including queued delivery and a fresh session", async () => {
+  const t = await fixture("interactive");
+  const id = await t.start();
+  await t.suggested(id);
+  const hooks = t.hooks(id);
+  const schedule = t.schedule(id);
+  t.backend.pauseForUser(id);
+  await t.backend.runScheduleNow(schedule);
+  expect(t.queued(id)).toEqual(["whatnext"]);
+  t.backend.resumeQueue(id);
+  await t.idle(id, 2);
+  t.say(id);
+  expect(t.hooks(id)).toBe(hooks);
+  expect(t.shown(id)).toBeUndefined();
+  t.backend.sendUserMessage(id, "whatnext");
+  await t.suggested(id);
+  await t.backend["stopRunner"](id);
+  await t.backend.runScheduleNow(schedule);
+  await t.idle(id, 4);
+  expect(t.hooks(id).suggestReplies).toBe(false);
+  await t.backend.updateSettings({ suggestReplies: "all" });
+  await t.backend["stopRunner"](id);
+  await t.backend.runScheduleNow(schedule);
+  await t.suggested(id);
+  await t.backend.updateSettings({ suggestReplies: "interactive" });
+  expect(t.shown(id)).toBeUndefined();
+});
+
+it("hides suggestions immediately without interrupting enabled sessions", async () => {
+  const t = await fixture("all");
+  const id = await t.start();
+  await t.suggested(id);
+  const hooks = t.hooks(id);
+  await t.backend.updateSettings({ suggestReplies: "off" });
+  expect(t.shown(id)).toBeUndefined();
+  t.say(id);
+  expect(t.shown(id)).toBeUndefined();
+  t.backend.sendUserMessage(id, "more");
+  await t.idle(id, 2);
+  expect(t.hooks(id)).toBe(hooks);
+  expect(hooks.suggestReplies).toBe(true);
+  expect(t.hooks(await t.start()).suggestReplies).toBe(false);
+});
+
+it("has none for the assistant even in All threads", async () => {
+  const t = await fixture("all");
   const { id } = await t.backend.createAssistant({});
   await t.backend.sendMessage(id, "whatnext");
-  await waitFor(() => t.statusOf(id) === "idle", "the turn");
-  expect((t.backend["runners"].get(id) as FakeRunner)["hooks"].suggestReplies).toBe(false);
+  await t.idle(id);
+  expect(t.hooks(id).suggestReplies).toBe(false);
   t.say(id);
   expect(t.shown(id)).toBeUndefined();
 });

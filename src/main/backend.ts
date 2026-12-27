@@ -83,6 +83,7 @@ import {
   cleanupDueAt,
   BYPASS_ASKS,
   RELAUNCH_POLICIES,
+  SUGGESTED_REPLIES,
   VOICE_MODELS,
   DEFAULT_SNOOZE_MINUTES,
   MAX_SNOOZE_MINUTES,
@@ -563,6 +564,10 @@ const HEADLINE_WAIT_MS = 3_000;
 /** The longest Settings.commitInstructions may be, so they stay a small part of the utility model's input. */
 const MAX_COMMIT_INSTRUCTIONS = 4000;
 
+function allowsSuggestions(mode: Settings["suggestReplies"], interactive: boolean): boolean {
+  return mode === "all" || (mode === "interactive" && interactive);
+}
+
 export const DEFAULT_SETTINGS: Settings = {
   assistantHandoff: true,
   providers: [DEFAULT_PROVIDER],
@@ -591,7 +596,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autoLink: true,
   autoSettleMerged: DEFAULT_SETTLE_MERGED,
   questionModes: DEFAULT_QUESTION_MODES,
-  suggestReplies: true,
+  suggestReplies: "off",
   hideFromComputers: false,
   notifyPrActivity: false,
   resolveConflicts: true,
@@ -975,8 +980,8 @@ export class Backend {
   private setups = new Map<string, Setup>();
   /** Text of the content block each thread is currently streaming, and how much of it the UI was sent. */
   private partials = new Map<string, { text: string; sent: string }>();
-  /** What Claude Code suggests the user says next, by thread, until its conversation moves on (not persisted). */
-  private suggestedReplies = new Map<string, string>();
+  /** Only sessions started with suggestions enabled. Eligibility for display can change between turns. */
+  private suggestedReplies = new Map<string, { interactive: boolean; text?: string }>();
   /** Threads whose session is compacting its conversation right now (not persisted). */
   private compacting = new Set<string>();
   /** Threads that sent streaming text recently, until PARTIAL_INTERVAL_MS is up and they may send again. */
@@ -2543,6 +2548,7 @@ export class Backend {
       ...settings,
       routineUpdates: checkRoutineUpdates(settings.routineUpdates, this.store),
       assistantProfiles: true,
+      suggestReplies: SUGGESTED_REPLIES.find(o => o.value === settings.suggestReplies)?.value ?? "off",
       relaunchPolicy: RELAUNCH_POLICIES.find(o => o.value === settings.relaunchPolicy)?.value ?? "ask",
       wakeAlarms: settings.wakeAlarms === true,
       providers,
@@ -2575,7 +2581,7 @@ export class Backend {
 
   async updateSettings(patch: Partial<Settings>, base?: Partial<Settings>): Promise<Settings> {
     if (patch.defaultPermissionMode !== undefined) patch = { ...patch, defaultPermissionMode: parsePermissionMode(patch.defaultPermissionMode) };
-    for (const key of ["resolveConflicts", "notifyPrActivity", "assistantHandoff", "hideFromComputers", "suggestReplies"] as const) {
+    for (const key of ["resolveConflicts", "notifyPrActivity", "assistantHandoff", "hideFromComputers"] as const) {
       if (patch[key] !== undefined && typeof patch[key] !== "boolean") throw new Error("Choose on or off.");
     }
     if (patch.commitInstructions !== undefined && !(typeof patch.commitInstructions === "string" && patch.commitInstructions.length <= MAX_COMMIT_INSTRUCTIONS)) {
@@ -2600,6 +2606,9 @@ export class Backend {
     }
     if (patch.branchPrefix !== undefined && !(await isValidBranchPrefix(patch.branchPrefix))) {
       throw new Error(`"${patch.branchPrefix}" can't start a git branch name. Use something like "nimis/" or "yourname/".`);
+    }
+    if (patch.suggestReplies !== undefined && !SUGGESTED_REPLIES.some(o => o.value === patch.suggestReplies)) {
+      throw new Error("Choose which threads can suggest replies.");
     }
     if (patch.relaunchPolicy !== undefined && !RELAUNCH_POLICIES.some(o => o.value === patch.relaunchPolicy)) {
       throw new Error("Unknown automatic relaunch policy.");
@@ -2683,7 +2692,11 @@ export class Backend {
     }
     if (patch.routineUpdates || patch.alertPreview !== undefined ||
         patch.phoneQuietHours || patch.ntfyTopic !== undefined || patch.ntfyToken !== undefined) this.phoneDigest.refresh(patch.ntfyTopic);
-    if (patch.suggestReplies === false) for (const id of [...this.suggestedReplies.keys()]) this.dropSuggestedReply(id);
+    if (patch.suggestReplies !== undefined) {
+      for (const [id, session] of this.suggestedReplies) {
+        if (!allowsSuggestions(patch.suggestReplies, session.interactive)) this.dropSuggestedReply(id);
+      }
+    }
     if (patch.assistantHandoff !== undefined || patch.providers) {
       this.rotation?.controller.abort();
       // A due handoff checks again against the new setting, and lets news it held go if it's off.
@@ -3488,10 +3501,7 @@ export class Backend {
     for (const t of threads) this.dashboard.deleting(t.id);
     this.store.deleteProject(id);
     this.dashboard.redeliver();
-    for (const t of threads) {
-      this.images?.removeThread(t.id);
-      this.suggestedReplies.delete(t.id);
-    }
+    for (const t of threads) this.images?.removeThread(t.id);
     this.turns.clean();
     this.emit({ type: "projects-changed" });
     this.emit({ type: "assignments-changed" });
@@ -3509,7 +3519,8 @@ export class Backend {
     const idle = !isBusy(thread.status) && !isSettingUp(thread.status);
     // A settled or snoozed thread's queue waits for more than its turn.
     const resumeWait = this.resumePace && !(idle && (thread.settledAt !== null || thread.snoozedUntil !== null)) && this.awaitsResume(thread.id) ? this.resumePace.why : undefined;
-    const suggestedReply = this.suggestedReplies?.get(thread.id);
+    const suggestedReply = thread.status === "idle" && thread.settledAt === null && thread.snoozedUntil === null
+      ? this.suggestedReplies?.get(thread.id)?.text : undefined;
     const live = ports || resumeWait || suggestedReply
       ? { ...thread, ...(ports && { listeningPorts: [...ports] }), ...(resumeWait && { resumeWait }), ...(suggestedReply && { suggestedReply }) } : thread;
     const runner = this.runners.get(thread.id);
@@ -6376,7 +6387,12 @@ export class Backend {
       && !this.store.sessionInstructions(threadId);
     // Interrupted work owns its original transcript until all inputs and approvals finish. A message
     // recovery sends again never reached the session, so it isn't interrupted work.
-    const interrupted = recovered !== undefined && !this.store.userMessage(threadId, uuid);
+    const stored = this.store.userMessage(threadId, uuid);
+    const interrupted = recovered !== undefined && !stored;
+    // A schedule can start a fresh session in a user thread, or reuse its live one.
+    const interactive = () => !currentThread.startedByAgent && !stored?.scheduled
+      && !recovered?.some(m => this.store.userEvent(threadId, m.uuid)?.scheduled)
+      && !this.ledElsewhere(threadId);
     const compact = isCompactCommand(text);
     const preserveSession = () => interrupted || compact || pendingFork();
     // Refreshing closes the old session, including ambient dev servers.
@@ -6401,6 +6417,7 @@ export class Backend {
       const keepsTools = this.idleClosed.get(threadId)?.refresh === false;
       const hooks: RunnerHooks = {
         onEvent: (event) => {
+          if (event.type === "prompt-suggestion" && this.runners.get(threadId) !== created) return;
           if (this.switches.get(threadId) === switches && (!thread.assistant || this.runners.get(threadId) === created)) this.onAgentEvent(threadId, event);
         },
         nimis: nimisMcp(this, threadId),
@@ -6408,7 +6425,6 @@ export class Backend {
           if (returned) this.slotRuns.returned(threadId, returned);
           return [this.commandMemory.takeNote(threadId, agentId, returned), this.slotRuns.takeNote(threadId, agentId)].filter(Boolean).join("\n\n") || undefined;
         },
-        suggestReplies: !thread.assistant && this.getSettings().suggestReplies,
         lookupModel: thread.assistant ? this.lookupModel() : undefined,
         env: buildJobsEnv(thread.cwd, this.getSettings().buildSlots),
         elicit: async (form, signal) => {
@@ -6499,7 +6515,13 @@ export class Backend {
         try {
           // A settled sweep promise alone is no guarantee the old session stopped.
           this.checkSessionReady(threadId);
-          return this.createRunner(thread, hooks);
+          const mode = this.getSettings().suggestReplies;
+          const eligible = thread.provider === "claude" && !thread.assistant && mode !== "off";
+          const own = eligible && interactive();
+          hooks.suggestReplies = eligible && allowsSuggestions(mode, own);
+          const session = this.createRunner(thread, hooks);
+          if (hooks.suggestReplies) this.suggestedReplies.set(threadId, { interactive: own });
+          return session;
         } catch (err) {
           void this.checkSwitch(threadId);
           throw err;
@@ -6511,11 +6533,13 @@ export class Backend {
       // The prompt can now differ from the last note, and which one its agent goes by isn't known.
       if (this.store.questionNote(threadId) !== questionStep) this.store.forgetQuestionNote(threadId);
       this.idleClosed.delete(threadId);
+    } else {
+      const session = this.suggestedReplies.get(threadId);
+      if (session) session.interactive = (!this.inTurn(threadId) || session.interactive) && interactive();
     }
     // Whether the message holds PR work, from the user's own words, before Nimis adds anything to them.
     // Recovery resends prior UUIDs here without going through prInput.
     const inputs = recovered?.length ? recovered.map(m => m.text) : [text];
-    const stored = this.store.userMessage(threadId, uuid);
     // An answer adds to a running turn's work, and a note of Nimis's own (on a command's memory) changes nothing about it.
     const adds = !!stored?.dashboardAnswers || (steer && !!stored?.note);
     const superseded = (steer && !adds) || inputs.some(holdsPrWork);
@@ -7510,16 +7534,25 @@ export class Backend {
     if (this.store.hasThread(threadId)) this.emit({ type: "thread-compacting", threadId, compacting });
   }
 
+  private ledElsewhere(id: string): boolean {
+    return !!this.store.getValue("pairedLead:" + id) || (!this.store.getThread(id)?.forkedFrom && this.desktops.inbound(id));
+  }
+
   /** It comes a little after its turn, so another may have begun, or the setting been turned off, by then. */
   private suggestReply(threadId: string, text: string): void {
     const thread = this.store.getThread(threadId);
-    if (!thread || thread.assistant || isBusy(thread.status) || this.inTurn(threadId) || !this.getSettings().suggestReplies) return;
-    this.suggestedReplies.set(threadId, text);
+    const session = this.suggestedReplies.get(threadId);
+    if (!session || thread?.status !== "idle" || thread.settledAt !== null || thread.snoozedUntil !== null
+      || this.inTurn(threadId) || !allowsSuggestions(this.getSettings().suggestReplies, session.interactive)) return;
+    session.text = text;
     this.emitThread(threadId);
   }
 
   private dropSuggestedReply(threadId: string): void {
-    if (this.suggestedReplies.delete(threadId)) this.emitThread(threadId);
+    const session = this.suggestedReplies.get(threadId);
+    if (!session?.text) return;
+    delete session.text;
+    this.emitThread(threadId);
   }
 
   /** Threads whose session is compacting its conversation right now. */
@@ -8580,7 +8613,6 @@ export class Backend {
     this.checkWatches.forgetThread(threadId);
     this.lastTurnStopped.delete(threadId);
     this.reportOrigins.delete(threadId);
-    this.suggestedReplies.delete(threadId);
     clearTimeout(this.commandWaits.get(threadId)?.timer);
     this.commandWaits.delete(threadId);
     this.workerReviews.forget(threadId);
@@ -9698,7 +9730,7 @@ export class Backend {
   private dashboardHost(): DashboardHost {
     return {
       // A fork of such a thread is up to whoever made it.
-      ledElsewhere: (id) => !!this.store.getValue("pairedLead:" + id) || (!this.store.getThread(id)?.forkedFrom && this.desktops.inbound(id)),
+      ledElsewhere: (id) => this.ledElsewhere(id),
       thread: (id) => this.mustThread(id),
       now: () => this.now(),
       update: (id, patch) => this.update(id, patch),
@@ -10233,6 +10265,8 @@ export class Backend {
     // A message being sent now stays queued; whatever ended the session says what the queue does next.
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
     this.runners.delete(threadId);
+    this.dropSuggestedReply(threadId);
+    this.suggestedReplies.delete(threadId);
     this.devServers.wake(); // Its servers stop with it.
     // A replacement session must not inherit the previous runner's pending change.
     if (this.changingPermissions.delete(threadId)) this.emitThread(threadId);

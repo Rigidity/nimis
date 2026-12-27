@@ -68,7 +68,7 @@ With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTi
 | `bigcontext` | Makes the conversation's context about 160k tokens, past the size at which nimis suggests compacting a thread that has been idle for an hour (its prompt cache has expired). To see the notice without waiting an hour, move the thread's events back two hours in the sandbox's database with `node -e 'new (require("node:sqlite").DatabaseSync)(".sandbox/nimis.db").exec("update events set at = at - 7200000")'` (use your `--dir` folder if you gave one), then reload the page and open the thread. |
 | `notitle` | Makes the fake title model fail when it names the thread. |
 | `noheadline` | Makes the fake utility model fail when it writes the assistant's headline, so the rule's headline stays. |
-| `whatnext` | Suggests a reply a moment after the turn, shown dimmed in the empty message box. Not in the assistant or a Codex thread. |
+| `whatnext` | In a new Claude Code session with **Settings → General → Suggest replies** enabled, suggests a reply a moment after the turn. |
 | `quiet` | Moves no usage limit by a whole point, so Claude Code sends no usage report for the turn. Every other completed turn adds 4 points to the 5-hour limit and 1 to the weekly one. |
 | `burn` | Adds 30 points to the weekly limit instead of 1, to reach the weekly usage at which nimis stops Claude Code's threads (see Settings). The weekly limit starts at 15% and starts over once a turn would take it past 100%, so a third `burn` wraps it round: set the threshold below where two land (75%), or follow them with ordinary turns. |
 | anything else | Echoes the message back, with `[image]` for each attached image and the paths of attached files. |
