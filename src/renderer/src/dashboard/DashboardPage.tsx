@@ -18,7 +18,7 @@ import { Answered, answeredCards, DecidedForNow } from "./Questions";
 import { Ready } from "./Ready";
 import type { ReportContext } from "./Report";
 import { Done, InProgress } from "./Rest";
-import { Suggestions, useStarting } from "./Suggestions";
+import { Suggestions } from "./Suggestions";
 import { useDashboardLive } from "./useDashboardLive";
 import { submissions, subscribe } from "./submissions";
 import { Waiting } from "./Waiting";
@@ -54,7 +54,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
   const [reading, setReading] = useState<string | null>(null);
   const { cards, snapshot } = saved;
   const local = useSyncExternalStore(subscribe, submissions, submissions);
-  const requests = useMemo(() => [...snapshot?.actions ?? [], ...local], [snapshot, local]);
+  const requests = useMemo(() => [...snapshot?.actions ?? [], ...local.filter(a => !("start" in a))], [snapshot, local]);
   const { notes, shared, suggested, questions, itemTitles } = useMemo(() => {
     const items = snapshot?.items ?? [];
     const pending = new Set(requests.map(a => a.item));
@@ -62,7 +62,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
     const itemTitles = new Map([...items, ...snapshot?.closed ?? []].flatMap(i => "title" in i.body ? [[i.id, i.body.title] as const] : []));
     return { questions: items.filter(isQuestion), notes: snapshot && notesByPr(items), shared: outcomes(available), suggested: suggestions(available), itemTitles };
   }, [snapshot, requests]);
-  const starting = useStarting(suggested);
+  const starting = suggested.filter(i => local.some(a => "start" in a && a.start === i.id && a.status === "sending"));
   const answers = useMemo(() => cards ? [...cards.withAgent, ...cards.closed, ...cards.waiting]
     .filter(card => movedAnswer(card, threads)) : [], [cards, threads]);
   const model = useMemo(() => {
@@ -112,7 +112,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
             </RoleReviewProviders.Provider>
             {cards && <DecidedForNow items={cards.decided} actions={actions} />}
             <Ready actions={actions} questions={questions} reviews={model.reviews} items={model.ready} stuck={model.stuck} outcomes={shared} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
-            <Suggestions items={suggested.filter(item => !starting.includes(item))} threads={threads} nameOf={nameOf} onOpen={onOpen} />
+            <Suggestions items={suggested.filter(i => !local.some(a => "start" in a && a.start === i.id))} threads={threads} nameOf={nameOf} onOpen={onOpen} />
             {(starting.length > 0 || model.progress.length > 0 || model.done.length > 0 || answered.length > 0) && (
               <Card>
                 <InProgress starting={starting} actions={actions} items={model.progress} nameOf={nameOf} tasks={tasks} reading={reading} setReading={setReading} context={context} />

@@ -11,6 +11,7 @@ import type { Outcome, Suggestion } from "./notes";
 import { Ready } from "./Ready";
 import type { ReportContext } from "./Report";
 import { InProgress } from "./Rest";
+import { submissions, reconciled } from "./submissions";
 import { SuggestionRow } from "./Suggestions";
 
 // What agents wrote reaches its rows. Every fold is open, as static markup can't be clicked.
@@ -77,6 +78,10 @@ it("starts a suggestion, puts things away and brings them back", async () => {
   buttons.get("Start thread: Faster start")!();
   await vi.waitFor(() => expect(toast.success).toHaveBeenCalledWith("Started Faster start", expect.anything()));
   expect(nimis.startDashboardItem).toHaveBeenCalledWith("idea");
+  expect(page([idea])).not.toContain("Suggested next");
+  buttons.get("Start thread: Faster start")!();
+  expect(nimis.startDashboardItem).toHaveBeenCalledTimes(1);
+  reconciled(submissions());
   buttons.get("Put away Faster start")!();
   await vi.waitFor(() => expect(toast).toHaveBeenCalledWith("Suggestion put away.", expect.anything()));
   expect(nimis.dismissDashboardItem).toHaveBeenCalledWith("idea");

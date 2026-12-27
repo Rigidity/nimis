@@ -2,7 +2,8 @@ import { dashboardAction, type DashboardAction, type ReplyInput } from "@shared/
 import { errorText, UNREACHABLE } from "../errors";
 
 // Keep a submission across navigation until a read *started after* delivery succeeds.
-let local: DashboardAction[] = [];
+type Submission = DashboardAction | { start: string; status: "sending" | "sent" };
+let local: Submission[] = [];
 const changes = new EventTarget();
 export const submissions = () => local;
 export function subscribe(refresh: () => void) {
@@ -10,21 +11,21 @@ export function subscribe(refresh: () => void) {
   return () => changes.removeEventListener("change", refresh);
 }
 
-function show(next: DashboardAction[]) {
+function show(next: Submission[]) {
   local = next;
   changes.dispatchEvent(new Event("change"));
 }
 
-export function reconciled(before: DashboardAction[]) {
+export function reconciled(before: Submission[]) {
   const rest = local.filter(a => a.status === "sending" || !before.includes(a));
   if (rest.length !== local.length) show(rest);
 }
 
 export async function submit(threadId: string, input: ReplyInput) {
   const action = dashboardAction(threadId, input);
-  const same = (a: DashboardAction) => action.reviews.length
+  const same = (a: Submission) => !("start" in a) && (action.reviews.length
     ? a.reviews.some(p => action.reviews.some(r => r.ref === p.ref))
-    : a.threadId === threadId && a.item === action.item && !a.reviews.length;
+    : a.threadId === threadId && a.item === action.item && !a.reviews.length);
   if (local.some(a => same(a) && a.status === "sending")) return;
   show([...local.filter(a => !same(a)), action]);
   try {
@@ -35,6 +36,20 @@ export async function submit(threadId: string, input: ReplyInput) {
     const remaining = local.filter(a => a !== action);
     if (errorText(error) === UNREACHABLE) remaining.push({ ...action, status: "unknown" });
     show(remaining);
+    throw error;
+  }
+}
+
+export async function startSuggestion(start: string) {
+  if (local.some(a => "start" in a && a.start === start)) return;
+  const action = { start, status: "sending" as const };
+  show([...local, action]);
+  try {
+    const thread = await window.nimis.startDashboardItem(start);
+    show(local.map(a => a === action ? { start, status: "sent" } : a));
+    return thread;
+  } catch (error) {
+    show(local.filter(a => a !== action));
     throw error;
   }
 }

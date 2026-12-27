@@ -16,7 +16,7 @@ export function reviewTarget(threadId: string, link: ThreadLink): ReviewTarget {
  * What a reply on the dashboard is about, as the user saw it: a PR, a stack from the bottom up, a result, suggested work, or
  * how a thread stands (see followUpVersion). `report` is when the message under it was sent, to quote that.
  */
-export type ReplyTarget = ReviewTarget | { stack: ReviewTarget[] } | { outcome: string; revision: number } | { suggestion: string; revision: number } | { version: string; report?: number };
+export type ReplyTarget = ReviewTarget | { stack: ReviewTarget[] } | { outcome: string; revision: number } | { suggestion: string; revision: number } | { version: string; report?: number; conflict?: ReviewTarget };
 
 export interface ReplyInput {
   target: ReplyTarget;
@@ -46,10 +46,10 @@ export interface DashboardAction {
 }
 
 export function dashboardAction(threadId: string, { target, text }: ReplyInput): DashboardAction {
-  const prs = "stack" in target ? target.stack : "ref" in target ? [target] : [];
+  const prs = "stack" in target ? target.stack : "ref" in target ? [target] : "version" in target && target.conflict ? [target.conflict] : [];
   return {
     threadId, reviews: prs.map(({ ref, revision }) => ({ ref, revision })),
     item: "suggestion" in target ? target.suggestion : "outcome" in target ? target.outcome : undefined,
-    ship: !!prs.length && /^(ship it|ship the stack)[.!]?$/i.test(text.trim()), status: "sending",
+    ship: ("ref" in target || "stack" in target) && /^(ship it|ship the stack)[.!]?$/i.test(text.trim()), status: "sending",
   };
 }

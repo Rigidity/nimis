@@ -719,10 +719,33 @@ describe("submitted dashboard actions", () => {
   });
 
   it.each(["failed", "paused", "stopped", "unconfirmed", "unknown"] as const)("shows one recoverable Stuck row when %s", status => {
-    const a = { ...threads[0], status: "error" as const, attentionAt: 1, error: "Overloaded" };
+    const a = status === "failed" ? { ...threads[0], status: "error" as const, attentionAt: 1, error: "Overloaded" } : threads[0];
     const page = show({ threads: [a, threads[1]], actions: [{ ...action, status }] });
     expect([page.waiting, page.ready, page.progress]).toEqual([[], [], []]);
     expect(page.stuck).toMatchObject([{ prs: "#1, #2", actionProblem: expect.stringMatching(/thread/) }]);
+  });
+
+  it("keeps a later running turn and its failure visible alongside an unconfirmed merge", () => {
+    const view = (status: Thread["status"]) => show({ threads: [{ ...threads[0], status, attentionAt: 1 }, threads[1]],
+      actions: [{ ...action, status: "unconfirmed" }] });
+    expect(view("running").progress).toMatchObject([{ working: true }]);
+    expect(ids(view("error").waiting)).toEqual(["failed:a"]);
+    expect(view("error").stuck).toMatchObject([{ actionProblem: expect.stringContaining("unconfirmed") }]);
+  });
+
+  it("covers the upper worker's conflict without hiding permission requests", () => {
+    const conflict = { ...links[1], conflictGivenUp: true as const, pr: pr({ conflicts: true, below: 1 }) };
+    const upper = { ...threads[1], attentionAt: 1, links: [conflict] };
+    const approvals = [permit("p", "a", 1)];
+    const view = show({ threads: [threads[0], upper], approvals, actions: [action] });
+    expect(ids(view.waiting)).toEqual(["permission:a"]);
+    expect(view.progress).toHaveLength(1);
+    const retry = { ...action, threadId: "b", reviews: [reviews[1]], ship: false, status: "sending" as const };
+    for (const status of ["idle", "running"] as const) {
+      const page = show({ threads: [threads[0], { ...upper, status }], actions: [retry] });
+      expect(page.waiting).toEqual([]);
+      expect(page.progress).toMatchObject([{ prs: "#2" }]);
+    }
   });
 
   it("replaces a report or result with its queued work, once", () => {

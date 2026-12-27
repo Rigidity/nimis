@@ -265,7 +265,8 @@ export function movedAnswer(card: CardItem, threads: readonly Thread[]) {
 
 export function remainingWaiting(waiting: readonly WaitingItem[], actions: readonly DashboardAction[]) {
   return waiting.filter(w => w.kind === "permission" || w.kind === "question" || !actions.some(action =>
-    action.threadId === w.thread.id && (w.kind === "failed" || action.reviews.some(p => p.ref === prIdentity(w.link.ref)))));
+    w.kind === "failed" ? action.threadId === w.thread.id && (action.status === "failed" || action.status === "sending")
+      : action.reviews.some(p => p.ref === prIdentity(w.link.ref))));
 }
 
 export function dashboard({ projects, threads, waiting, tasks, live, asking, notes, reading, actions = [], answers = [], itemTitles }: DashboardInput): DashboardModel {
@@ -313,7 +314,8 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     const id = "action:" + (members[0]?.key ?? item ?? threadId);
     if (rows.has(id)) continue;
     rows.add(id);
-    represented.add(threadId);
+    // A previous merge can still be unconfirmed while a later turn runs or fails.
+    if (status !== "unconfirmed") represented.add(threadId);
     for (const pr of members) covered.add(pr.key);
     const prTitle = members.length > 1 ? stackTitle(members.map(p => p.note)) ?? `Stack of ${members.length} PRs`
       : members[0]?.link.title ?? (item && itemTitles?.get(item));

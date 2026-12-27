@@ -1,3 +1,4 @@
+import { prIdentity } from "@shared/workDecision";
 import { nanoid } from "nanoid";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { toast } from "sonner";
@@ -63,7 +64,9 @@ export class DashboardItems {
         // A turn can finish before the first snapshot containing its action arrives.
         const reading = this.ended !== this.request;
         const id = e.type === "thread-updated" ? e.thread.id : e.type === "tasks-changed" ? e.threadId : undefined;
-        if (e.type === "dashboard-changed" || e.type === "resync" || (e.type === "queue-updated" && (reading || active?.length || this.queued()))
+        const related = e.type === "thread-updated" && active?.some(a =>
+          a.reviews.some(pr => e.thread.links.some(link => prIdentity(link.ref) === pr.ref)));
+        if (related || e.type === "dashboard-changed" || e.type === "resync" || (e.type === "queue-updated" && (reading || active?.length || this.queued()))
           || (id && (reading || active?.some(a => a.threadId === id)))) void this.load();
       });
       this.stop = () => { stop(); unsubscribe(); };

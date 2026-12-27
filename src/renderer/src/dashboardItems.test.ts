@@ -32,7 +32,7 @@ function store() {
     getDashboard: () => new Promise((done, fail) => { reads.push({ done, fail }); }),
     onEvent: (listener) => { send = listener; return () => { send = undefined; }; },
   }), loaded);
-  return { items, loaded, reads, changed: (type: "dashboard-changed" | "queue-updated" | "resync" = "dashboard-changed") => send!({ type } as BackendEvent), listening: () => !!send };
+  return { items, loaded, reads, emit: (e: BackendEvent) => send!(e), changed: (type: "dashboard-changed" | "queue-updated" | "resync" = "dashboard-changed") => send!({ type } as BackendEvent), listening: () => !!send };
 }
 const settle = () => new Promise((r) => setTimeout(r));
 
@@ -42,19 +42,33 @@ it("keeps an acknowledged reply over stale reads until a newer snapshot sees it"
   vi.stubGlobal("window", { nimis: { dashboardReply: async () => "queued" } });
   await submit("t", { target: { version: "v" }, text: "Continue" });
   expect(reads).toHaveLength(2);
-  const actions = submissions();
+  const local = submissions();
+  const actions = local.filter(a => !("start" in a));
   expect(actions).toMatchObject([{ status: "queued" }]);
   reads[0].done(snapshot());
   await settle();
-  expect(submissions()).toBe(actions);
+  expect(submissions()).toBe(local);
   changed("queue-updated");
   reads[1].done(snapshot());
   await settle();
-  expect(submissions()).toBe(actions);
+  expect(submissions()).toBe(local);
   reads[2].done({ ...snapshot(), actions });
   await settle();
   expect(submissions()).toEqual([]);
   expect(items.get().snapshot?.actions).toEqual(actions);
+  stop();
+});
+
+it("refreshes a stack when another worker updates its member", async () => {
+  const { items, reads, emit } = store();
+  const stop = items.subscribe(() => {});
+  reads[0].done({ ...snapshot(), actions: [{ threadId: "bottom", reviews: [{ ref: "octo/demo#2", revision: "v" }], ship: true, status: "unconfirmed" }] });
+  await settle();
+  emit({ type: "thread-updated", thread: { id: "top", links: [{ ref: "octo/demo#2" }] } } as BackendEvent);
+  expect(reads).toHaveLength(2);
+  reads[1].done(snapshot());
+  await settle();
+  expect(items.get().snapshot?.actions).toBeUndefined();
   stop();
 });
 

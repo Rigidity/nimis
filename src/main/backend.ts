@@ -177,7 +177,7 @@ import { speakableText, speechContext } from "@shared/speakable";
 import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from "@shared/brief";
 import { parseReply } from "@shared/speakable";
 import { type DashboardLive, followUpVersion, type LatestReply } from "@shared/dashboardPage";
-import { dashboardAction, type ReplyInput, type ReplySent } from "@shared/dashboardReview";
+import { dashboardAction, reviewTarget, type ReplyInput, type ReplySent } from "@shared/dashboardReview";
 import { dashboardActions } from "./dashboardActions";
 import { DashboardReviews } from "./dashboardReviews";
 import { ReadyMerges } from "./readyMerges";
@@ -5228,7 +5228,11 @@ export class Backend {
     const said = target.report ? this.store.listMessageEvents(threadId, 20).findLast(({ event }) => event.kind === "reply") : undefined;
     if (target.report && said?.at !== target.report) throw new Error("The thread changed. Check its current state before sending.");
     // "Retry" alone wouldn't say what. Its row says this. A thread can have written something before it failed.
-    const conflict = !said && thread.links.find((link) => link.conflictGivenUp && link.pr?.conflicts);
+    const wanted = target.conflict;
+    const conflict = !said && thread.links.find(link => link.conflictGivenUp && link.pr?.conflicts && (!wanted || prIdentity(link.ref) === wanted.ref));
+    if (wanted && (!conflict || thread.status !== "idle" || wanted.threadId !== threadId || reviewTarget(threadId, conflict).revision !== wanted.revision)) {
+      throw new Error("The conflict changed. Check the thread before sending.");
+    }
     const text = thread.status === "error" ? thread.error && `This thread stopped on an error: ${thread.error}`
       : conflict && `${conflict.ref} still conflicts after three attempts to resolve it.`;
     if (text) return { threadId, seq: null, title, author: DASHBOARD_AUTHOR, sent: refTime(this.now()), text };
@@ -10062,8 +10066,8 @@ export class Backend {
 
   private dashboardActions() {
     return dashboardActions(this.store, id => this.queuePaused.has(id),
-      (id, message) => this.resumes.has(id) || !!this.pending.get(id)?.some(m => m.uuid === message || m.recovered?.includes(message)),
-      id => this.hasActiveTasks(id),
+      (id, message) => !!this.pending.get(id)?.some(m => m.uuid === message || m.recovered?.includes(message)),
+      id => this.resumes.has(id) || this.agentsWorking(id),
       id => this.lastTurnStopped.has(id) || this.store.stoppedSinceMessage(id) || this.store.lastTurnCutOff(id));
   }
 
@@ -10284,6 +10288,7 @@ export class Backend {
     if (patch.settledAt || patch.status === "error") this.cancelPrRoutes(id, !patch.settledAt && patch.status === "error");
     this.emit({ type: "thread-updated", thread });
     if (patch.title !== undefined) this.dashboard.namesChanged();
+    if (patch.snoozedUntil !== undefined) this.dashboard.changed();
     // Idle includes the last approval resolving and turns without a fresh context reading.
     if (patch.status === "idle" || patch.snoozedUntil === null || patch.sessionId !== undefined || patch.model !== undefined) {
       this.pokeRotation(id);

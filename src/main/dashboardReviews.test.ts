@@ -719,6 +719,10 @@ describe("dashboard requests on desktop and phone", () => {
     expect(backend.getDashboard().actions).toMatchObject([{ ship: true, status: "sent" }]);
     await idle(id);
     expect(backend.getDashboard().actions).toMatchObject([{ status: "unconfirmed" }]);
+    backend["tasks"].set(id, new Map([["dev", { type: "command", description: "dev server", active: true,
+      directAt: null, subagent: false, backgrounded: true, parent: null }]]));
+    expect(backend.getDashboard().actions).toMatchObject([{ status: "unconfirmed" }]);
+    backend["tasks"].delete(id);
     backend.sendUserMessage(id, "What else is in progress?");
     await idle(id);
     expect(send).toThrow(/Already asked/);
@@ -729,15 +733,32 @@ describe("dashboard requests on desktop and phone", () => {
   });
 
   it("keeps a snoozed worker's request out of view but rejects a duplicate on another worker", async () => {
-    const { api, backend, store, links, ids: [,other,id], targets: [,,target] } = await setup();
+    const { api, backend, store, links, events, ids: [,other,id], targets: [,,target] } = await setup();
     backend.sendUserMessage(id, "slow");
     expect(api.dashboardReply(id, { target, text: "Ship it" })).toBe("queued");
     backend.snoozeThread(id, 5);
     store.saveLink({ ...links[2], id: "copy", threadId: other, dismissed: false });
     expect(backend.getDashboard().actions).toEqual([]);
     expect(() => api.dashboardReply(other, { target: { ...target, threadId: other }, text: "Ship it" })).toThrow(/Already asked/);
+    events.length = 0;
     backend.unsnoozeThread(id);
+    expect(events.some(e => e.type === "dashboard-changed")).toBe(true);
     expect(backend.getDashboard().actions).toMatchObject([{ threadId: id }]);
+  });
+
+  it("tracks the conflict being retried and rejects an unrelated target", async () => {
+    const { api, backend, store, said, links, thread, ids: [,,id], targets: [other,, conflict] } = await setup();
+    store.saveLink({ ...links[2], pr: { ...links[2].pr!, conflicts: true }, dismissed: false });
+    for (let i = 0; i < 3; i++) {
+      store.claimConflict(ref(3), id);
+      store.finishConflict(id, true);
+    }
+    expect(store.escalateConflict(ref(3))).toBe(true);
+    const version = followUpVersion(thread(id)!);
+    expect(() => api.dashboardReply(id, { target: { version, conflict: other }, text: "Retry" })).toThrow(/conflict changed/);
+    expect(api.dashboardReply(id, { target: { version, conflict }, text: "Retry" })).toBe("sent");
+    expect(said(id).reply?.text).toContain(ref(3) + " still conflicts");
+    expect(backend.getDashboard().actions).toMatchObject([{ reviews: [{ ref: ref(3) }], status: "sent" }]);
   });
 
   it("follows a restored message through its new queue ID", async () => {
