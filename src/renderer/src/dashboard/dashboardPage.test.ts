@@ -497,9 +497,12 @@ it("shows only a failure or an answer about it beside a PR's description", () =>
   state.report = {};
 });
 
-it("reads again when a thread stops or a PR merges, not on other activity", () => {
+it("reads again for consecutive turns, task changes, stops and merges", () => {
   const key = liveKey([idle("a", { links: [link(1, "pending")] }), idle("b", { status: "running" })]);
   expect(liveKey([idle("a", { activityAt: 9, links: [link(1, "passing")] }), idle("b", { status: "running" })])).toBe(key);
+  const busy = [idle("b", { status: "running" })];
+  expect(liveKey(busy)).not.toBe(liveKey([{ ...busy[0], activityAt: 9 }]));
+  expect(liveKey(busy)).not.toBe(liveKey(busy, { b: { subagents: 1, otherTasks: 0 } }));
   expect(liveKey([idle("a", { links: [link(1, "passing")] }), idle("b")])).not.toBe(key);
   expect(liveKey([idle("a", { links: [link(1, "passing", { state: "merged" })] }), idle("b", { status: "running" })])).not.toBe(key);
 });

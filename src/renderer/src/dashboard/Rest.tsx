@@ -57,7 +57,8 @@ function ProgressRow({ item, project, tasks, open, onToggle, context }: { item: 
   // Only how it stands is coloured.
   const prs = item.prs && ` · ${item.prs}`;
   // A report comes once it stops. A note can be read before that.
-  const opens = !item.action && (!working || item.notes.length > 0);
+  const report = !working && !item.skipReport && !item.action;
+  const opens = report || item.notes.length > 0;
   return (
     <Row
       icon={<ThreadStatusIcon indicator={threadIndicator(thread.status, unread, tasks)} />}
@@ -68,7 +69,7 @@ function ProgressRow({ item, project, tasks, open, onToggle, context }: { item: 
       onOpen={() => context.onOpen(thread.id)}
     >
       {item.notes.map((note) => <ReadyNote key={note.id} note={note} pr={shortRef(note.pr!, context.repoOf(thread.projectId))} />)}
-      {!working && <Report thread={thread} context={context} canReply={thread.status === "idle"} />}
+      {report && <Report thread={thread} context={context} canReply={thread.status === "idle"} />}
     </Row>
   );
 }

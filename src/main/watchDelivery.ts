@@ -75,7 +75,9 @@ function legacyReport(line: string, sequences?: QueuedWatch["sequences"]): Watch
 
 export function watchFields(reports?: WatchItem[]) {
   if (!reports?.length || !(reports.every(item => item.update) || reports.some(item => item.checks))) return {};
-  return { watchUpdates: reports.map(item => item.update ?? { github: item.line, warning: item.urgent }) };
+  return { watchUpdates: reports.map(item => item.update
+    ? { ...item.update, targetPr: item.event === "pr" ? item.source || undefined : item.update.rollup?.ref ?? null }
+    : { github: item.line, warning: item.urgent }) };
 }
 
 /** What telling watchers needs from the rest of the backend. */

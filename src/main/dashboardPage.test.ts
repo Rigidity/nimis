@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { makeProject, waitFor, withhold } from "../test/helpers";
+import { setUp } from "../test/watching";
+import { holdNextTurn, makeProject, waitFor, withhold } from "../test/helpers";
 import { resetFakeUsage } from "../sandbox/fakeRunner";
+import { coveredInputs } from "./resume";
+import { watchFields } from "./watchDelivery";
+import { watchReport } from "./watches";
 import { FIRST_VISIT_MS, nextLook, SAME_VISIT_MS } from "./dashboardPage";
 
 describe("nextLook", () => {
@@ -58,6 +62,68 @@ describe("the dashboard's reads", () => {
     expect(t.backend.dashboardLive(false).open[worker].coordinators).toEqual([lead]);
     withhold(t.store, lead);
     expect(t.backend.dashboardLive(false).open[worker]).toMatchObject({ coordinators: [], heardBy: [] });
+  });
+
+  it("counts only watch updates delivered to the active turn, including queued updates", async () => {
+    const t = await setUp();
+    const worker = await t.start();
+    const other = await t.start();
+    const status = { head: "abc", checks: "pending" as const, failed: [], running: 1, review: null, unresolved: 0 };
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open", status });
+    await t.backend.addLink(worker, "acme/app#1", "implementing");
+    await t.backend.refreshLinks(worker);
+    for (const id of [worker, other]) t.backend.watchThread(t.self, id, ["finished", "pr-ci"]);
+    const open = () => t.backend.dashboardLive(false).open;
+    const finish = holdNextTurn(t.runners[0]);
+    t.github.setStatus("acme/app", 1, { checks: "failing", running: 0 });
+    await t.backend.refreshLinks(worker);
+    await waitFor(() => t.statusOf(t.self) === "running", "CI update");
+    expect(open()[worker].attendedBy).toMatchObject([{ id: t.self, pr: "acme/app#1" }]);
+    t.backend.sendMessage(other, "continue", t.self);
+    await waitFor(() => t.backend.getQueue(t.self).items.length > 0, "queued report");
+    expect(open()[other].attendedBy).toBeUndefined();
+    const release = holdNextTurn(t.runners[0]);
+    finish();
+    await waitFor(() => t.notes(t.self).length === 2, "delivered report");
+    expect(open()[worker].attendedBy).toBeUndefined();
+    expect(open()[other].attendedBy).toMatchObject([{ id: t.self }]);
+    t.backend["trackTask"](t.self, { kind: "task", change: "started", taskId: "job", background: true });
+    release();
+    await waitFor(() => t.idle(t.self), "report handled");
+    expect(open()[other].attendedBy).toMatchObject([{ id: t.self }]);
+    t.backend["trackTask"](t.self, { kind: "task", change: "ended", taskId: "job", status: "completed" });
+    expect(open()[other].attendedBy).toMatchObject([{ id: t.self }]);
+    t.backend["onAgentEvent"](t.self, { type: "turn-start" });
+    expect(open()[other].attendedBy).toMatchObject([{ id: t.self }]);
+    t.github.setStatus("acme/app", 1, { checks: "passing" });
+    await t.backend.refreshLinks(worker);
+    await waitFor(() => t.backend.getQueue(t.self).items.length > 0, "another CI update");
+    const resume = holdNextTurn(t.runners[0]);
+    await t.backend.sendQueuedMessage(t.backend.getQueue(t.self).items[0].id, "steer");
+    expect(open()[worker].attendedBy).toMatchObject([{ id: t.self, pr: "acme/app#1" }]);
+    expect(open()[other].attendedBy).toMatchObject([{ id: t.self }]);
+    t.backend["onAgentEvent"](t.self, { type: "record", event: { kind: "turn-end", ok: true, durationMs: 1, turns: 1, sessionCostUsd: null } });
+    expect(open()[other].attendedBy).toBeUndefined();
+    resume();
+    await waitFor(() => t.idle(t.self), "steered report handled");
+    expect(open()[worker].attendedBy).toBeUndefined();
+  });
+
+  it("retains a PR-specific report when resuming interrupted messages", async () => {
+    const t = await setUp();
+    const id = await t.start();
+    t.backend.watchThread(t.self, id, ["finished", "pr"]);
+    const ref = "Acme/App#2";
+    const links = [1, 2].map(n => ({ kind: "github-pr", role: "implementing", title: "Work", ref: `Acme/App#${n}`, url: null } as const));
+    const report = watchReport({ id, title: "Worker", links }, { kind: "pr", ref, change: "stalled" })!;
+    const fields = watchFields([{ ...report, event: "pr", source: ref, key: "stalled", urgent: true }]);
+    t.store.appendEvent(t.self, { kind: "user", uuid: "news", text: report.line, fromNimis: true, ...fields });
+    const covered = coveredInputs(t.backend.getEvents(t.self), ["news"]);
+    t.store.appendEvent(t.self, { kind: "resumed", uuid: "resume", covers: ["news"] });
+    t.backend["startTurn"](t.self, "continue", "resume", 1, false, undefined, covered);
+    expect(t.backend.dashboardLive(false).open[id].attendedBy).toMatchObject([{ id: t.self, pr: "acme/app#2" }]);
+    await waitFor(() => t.idle(t.self), "resumed turn");
+    expect(t.backend.dashboardLive(false).open[id].attendedBy).toBeUndefined();
   });
 
   it("counts only a coordinator that can hear of it, and tells stopped work from finished", async () => {

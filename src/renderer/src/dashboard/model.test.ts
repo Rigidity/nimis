@@ -402,7 +402,9 @@ describe("finished work", () => {
   it("lists a worker that didn't say, unless the thread coordinating it still works", () => {
     const of = (lead: Partial<Thread>, notes: DashboardInput["notes"] = new Map(), tasks = {}, own: Partial<Thread> = {}) => {
       const threads = [thread("lead", { activityAt: 9, ...lead }), thread("w", { ...pull(), ...own })];
-      return show({ threads, notes, tasks, live: known(threads, { w: ["lead"] }) }).ready.map((r) => [r.id, r.kind === "report" && r.prs]);
+      const live = known(threads, { w: ["lead"] });
+      live.open.w.attendedBy = [{ id: "lead", activityAt: 9 }];
+      return show({ threads, notes, tasks, live }).ready.map((r) => [r.id, r.kind === "report" && r.prs]);
     };
     const worker = ["report:w:0", "#1 not marked ready"];
     expect(of({})).toEqual([worker]);
@@ -412,7 +414,11 @@ describe("finished work", () => {
     expect(of({}, new Map(), { lead: agent })).toEqual([]);
     // Any of several.
     const both = [thread("idle"), thread("busy", { status: "running" }), thread("w", pull())];
-    for (const heardBy of [["idle", "busy"], ["busy", "idle"]]) expect(show({ threads: both, notes: new Map(), live: known(both, { w: heardBy }) }).ready).toEqual([]);
+    for (const heardBy of [["idle", "busy"], ["busy", "idle"]]) {
+      const live = known(both, { w: heardBy });
+      live.open.w.attendedBy = [{ id: "busy" }];
+      expect(show({ threads: both, notes: new Map(), live }).ready).toEqual([]);
+    }
     // The worker is out of the way, so only the coordinator can say.
     expect(of(pull(), new Map(), {}, { snoozedUntil: 9e15 })).toEqual([["report:lead:9", "#1 not marked ready"]]);
     // The coordinator is linked to it too, and hasn't been read either.
@@ -432,10 +438,97 @@ describe("finished work", () => {
     expect([ready, stuck, ids(progress)]).toEqual([[], [], ["progress:lead:0"]]);
   });
 
+  it("moves only the reported PR while one of several coordinators handles CI", () => {
+    const failing = (n: number) => link(`acme/web#${n}`, { pr: pr({ checks: "failing" }) });
+    const leads = ["first", "second"];
+    const workers = [
+      thread("one", { links: [failing(1)] }), thread("two", { links: [failing(2)] }),
+      thread("other", { links: [failing(3)], attentionAt: 5 }),
+      thread("failed", { status: "error" }), thread("stopped"),
+      thread("working", { links: [failing(4)] }), thread("asking", { links: [failing(5)] }),
+    ];
+    const notes = marked(workers);
+    notes.delete("acme/web#3");
+    for (const status of ["idle", "running", "idle"] as const) {
+      const threads = [thread("first"), thread("second", { status }), ...workers];
+      const live = known(threads, Object.fromEntries(workers.map(w => [w.id, leads])), ["stopped"]);
+      if (status === "running") live.open.one.attendedBy = [{ id: "second", pr: "acme/web#1" }];
+      const page = show({ threads, live, notes, tasks: { working: agent }, asking: new Set(["asking"]) });
+      expect(ids(page.stuck)).toEqual([
+        ...(status === "idle" ? ["stack:acme/web#1"] : []), "stack:acme/web#2", "stuck:other:0", "stuck:failed:0", "stuck:stopped:0",
+      ]);
+      expect(page.stuck).toContainEqual(expect.objectContaining({ id: "stuck:other:0", unread: true, prs: "#3 checks failed" }));
+      expect(page.progress.map(p => p.text)).toEqual([
+        ...(status === "running" ? ["Working"] : []),
+        "Working in the background · #4 checks failed",
+        ...(status === "running" ? ["Coordinated by Title second · #1 checks failed"] : []),
+      ]);
+    }
+  });
+
+  it("keeps the other PR and unread reply separate from a coordinator's PR update", () => {
+    for (const order of [[1, 2], [2, 1]]) {
+      const links = order.map(n => link(`acme/web#${n}`, { state: "draft" }));
+      const threads = [thread("lead", { status: "running", activityAt: 8 }), thread("worker", { links, attentionAt: 5 })];
+      const live = known(threads, { worker: ["lead"] });
+      const stuck = () => ids(show({ threads, live }).stuck).sort();
+      const both = ["stack:acme/web#1", "stack:acme/web#2"];
+      expect(stuck()).toEqual(both);
+      live.open.worker.attendedBy = [{ id: "lead", activityAt: 7, pr: "acme/web#1" }];
+      expect(stuck()).toEqual(both);
+      live.open.worker.attendedBy = [{ id: "lead", activityAt: 8, pr: "acme/web#1" }];
+      for (const notes of [marked(threads), new Map()]) {
+        const page = show({ threads, live, notes });
+        expect(page.progress).toMatchObject([{ text: "Working" }, { text: "Coordinated by Title lead · #1 draft", unread: false, working: false, skipReport: true }]);
+        expect(page.stuck).toMatchObject(notes.size
+          ? [{ id: "stack:acme/web#2", prs: [{ report: { unread: true, prs: "" } }] }]
+          : [{ id: "stuck:worker:0", unread: true, prs: "#2 draft" }]);
+      }
+      live.open.worker.attendedBy.push({ id: "lead", activityAt: 8, pr: "acme/web#2" });
+      const batch = show({ threads, live });
+      expect(batch.stuck).toEqual([]);
+      expect(batch.progress.filter(p => p.working).map(p => p.thread.id)).toEqual(["lead"]);
+      expect(batch.progress.filter(p => !p.working && !p.skipReport)).toMatchObject([{ unread: true }]);
+      live.open.worker.heardBy = [];
+      expect(stuck()).toEqual(both);
+    }
+  });
+
+  it("keeps the reply readable when the worker's other failing PR is in a partially ready stack", () => {
+    const links = [
+      link("acme/web#1"), link("acme/web#2", { pr: pr({ checks: "failing", below: 1 }) }),
+      link("acme/web#3", { pr: pr({ checks: "failing" }) }),
+    ];
+    const threads = [thread("lead", { status: "running" }), thread("worker", { links, attentionAt: 5 })];
+    const live = known(threads, { worker: ["lead"] });
+    live.open.worker.attendedBy = [{ id: "lead", pr: "acme/web#3" }];
+    const page = show({ threads, live });
+    expect(ids(page.ready)).toEqual(["pr:acme/web#1"]);
+    expect(page.stuck).toEqual([]);
+    expect(page.progress).toMatchObject([{ text: "Working" }, { text: "Coordinated by Title lead · #3 checks failed", unread: true }]);
+    expect(page.progress[1].skipReport).toBeFalsy();
+  });
+
+  it("shows who handles CI even when another worker represents the same PR", () => {
+    const links = [link("acme/web#3", { pr: pr({ checks: "failing" }) })];
+    const threads = [thread("lead", { status: "running" }), thread("old", { links }), thread("new", { links, activityAt: 9, attentionAt: 5 })];
+    const live = known(threads, { old: ["lead"], new: ["lead"] });
+    live.open.old.attendedBy = [{ id: "lead", pr: "acme/web#3" }];
+    for (const notes of [marked(threads), new Map()]) {
+      const page = show({ threads, live, notes });
+      expect([page.stuck, page.ready]).toEqual([[], []]);
+      expect(page.progress).toMatchObject([{ text: "Working" }, { thread: { id: "new" }, text: "Coordinated by Title lead · #3 checks failed", unread: true }]);
+    }
+    live.open.new.heardBy = [];
+    expect(ids(show({ threads, live, notes: new Map() }).ready)).toEqual(["report:new:9"]);
+  });
+
   it("leaves what a worker left undone to the thread that coordinates it, while that works", () => {
     const of = (lead: Partial<Thread>, own: Partial<Thread>, stopped: string[] = []) => {
       const threads = [thread("lead", lead), thread("w", own)];
-      const { stuck, progress } = show({ threads, live: known(threads, { w: ["lead"] }, stopped) });
+      const live = known(threads, { w: ["lead"] }, stopped);
+      live.open.w.attendedBy = [{ id: "lead" }];
+      const { stuck, progress } = show({ threads, live });
       return [lines(stuck), progress.flatMap((p) => (p.thread.id === "w" ? [p.text] : []))];
     };
     const failing = { links: [link("acme/web#1", { pr: pr({ checks: "failing" }) })] };
@@ -737,6 +830,18 @@ describe("submitted dashboard actions", () => {
     const restored = view(worker);
     expect([restored.ready, restored.progress, restored.waiting]).toEqual([[], [], []]);
     expect(restored.stuck).toMatchObject([{ prs: "#1", actionProblem: expect.stringContaining("Merge unconfirmed") }]);
+  });
+
+  it("keeps an unconfirmed Ship and an unrelated failure in Stuck during a coordinator turn", () => {
+    const lead = thread("lead", { status: "running" });
+    const failed = thread("failed", { status: "error" });
+    const workers = [lead, threads[0], failed];
+    const live = known(workers, { a: ["lead"], failed: ["lead"] });
+    const receipt = { ...action, reviews: [reviews[0]], status: "unconfirmed" as const };
+    const view = show({ threads: workers, live, actions: [receipt] });
+    expect(view.stuck).toMatchObject([{ prs: "#1", actionProblem: expect.stringContaining("Merge unconfirmed") }, { failed: true }]);
+    expect(view.progress.map(p => p.thread.id)).toEqual(["lead"]);
+    expect(view.ready).toEqual([]);
   });
 
   it("holds the visible copy of a review whose Ship worker is snoozed", () => {

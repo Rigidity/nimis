@@ -8,6 +8,8 @@ export interface DashboardLive {
   merged: Record<string, number>;
 }
 
+export type AttendingLead = { id: string; activityAt?: number; pr?: string };
+
 export interface OpenThread {
   /** Whether its last turn was stopped, or cut off as Nimis quit, rather than finished. Null when it wasn't idle as this was read: how it ends isn't known yet. */
   stopped: boolean | null;
@@ -15,6 +17,9 @@ export interface OpenThread {
   coordinators: string[];
   /** Those of them that hear about it now. None when it last answered the user, who then reads it themselves. */
   heardBy: string[];
+  /** Coordinators handling a report about this worker, scoped to one PR for PR news.
+   * Match the coordinator's activityAt so the next turn can't reuse an old snapshot. */
+  attendedBy?: AttendingLead[];
 }
 
 /** The last thing a thread said, and why it was cut off if it was. */
