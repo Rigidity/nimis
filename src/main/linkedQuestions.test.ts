@@ -84,6 +84,27 @@ it("serializes concurrent desktop answers without overwriting the winner", async
   expect(questions()).toEqual([]);
 });
 
+it("keeps question and choice images on the owner and retires the previous reply even if the text is unchanged", async () => {
+  const { b, x, item, row, answer, questions, answers } = await work();
+  const images = [
+    { file: "question.png", alt: "Owner dashboard", option: null },
+    { file: "choice.png", alt: "Private preview", option: row.body.options[0].label },
+  ];
+  b.store.dashboard.reword(item.id, { ...row.body, images }, b.backend.now());
+  expect(b.backend.dashboard.snapshot().items[0].images).toEqual(images);
+  await expect(x.ui(answer)).rejects.toThrow(/changed/);
+  expect(answers()).toEqual([]);
+  await x.poll();
+  const [updated] = questions()!;
+  expect(updated).toMatchObject({ id: row.id, revision: row.revision + 1 });
+  expect(updated.body).toEqual(row.body);
+  expect(updated).not.toHaveProperty("images");
+  for (const { file, alt } of images) {
+    expect(JSON.stringify(updated)).not.toContain(file);
+    expect(JSON.stringify(updated)).not.toContain(alt);
+  }
+});
+
 it("only accepts a currently visible question on the same controlling grant and revision", async () => {
   const { a, b, x, y, thread, item, answer, questions, answers, row } = await work();
   await expect(x.ui({ ...answer, answer: { ...answer.answer, response: { choice: null, note: " " } } })).rejects.toThrow();
