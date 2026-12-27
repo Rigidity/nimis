@@ -1293,15 +1293,31 @@ describe("the backend's threads", () => {
     expect(built(t.debug)).toHaveLength(4);
   });
 
-  it("keeps a test screenshot beside compiled dependencies until only Cargo output remains", async () => {
+  it("checks local files among Cargo products before automatic cleanup, then removes generated output", async () => {
     const t = await project();
     chmodSync(join(t.debug, "app"), 0o755);
-    const shot = write(join(t.debug, "deps/shot.png"), "capture");
-    await expect(t.backend.deleteThread(t.id, true)).rejects.toThrow(/ignored or untracked files/);
-    expect(readFileSync(shot, "utf8")).toBe("capture");
-    renameSync(shot, join(t.dir, "saved.png"));
-    await t.backend.deleteThread(t.id, true);
+    write(join(t.debug, "libapp.d"));
+    write(join(t.debug, "libapp.rlib"));
+    const ci = join(t.path, "target/ci");
+    newProfile(ci);
+    chmodSync(join(ci, "app"), 0o755);
+    write(join(ci, "libapp.a"));
+    await t.backend.settleThread(t.id);
+    t.advance(4 * 24 * HOUR);
+    for (const local of [
+      "debug/deps/shot.png", "debug/deps/trace-1766520000123456", "debug/build/notes.log", "debug/build/report/index.html",
+      "debug/incremental/plots/s-curve.png", "debug/.fingerprint/todo.txt", "ci/build/app/902dd6f87a2d54b8/out/shot.png",
+    ]) {
+      const file = write(join(t.path, "target", local), "local");
+      await t.backend.sweepSettled();
+      expect(t.thread(t.id)?.cleanupBlocked, local).toMatch(/ignored or untracked files/);
+      expect(readFileSync(file, "utf8")).toBe("local");
+      renameSync(file, join(t.dir, "saved-" + local.replaceAll("/", "-")));
+      t.advance(HOUR);
+    }
+    await t.backend.sweepSettled();
     expect(existsSync(t.path)).toBe(false);
+    expect(t.thread(t.id)).toBeUndefined();
   });
 
   it("lets a delete wait for clearing to finish", async () => {

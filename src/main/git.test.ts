@@ -19,6 +19,7 @@ import {
   runSetupScript,
   slugify,
   unpushedCommits,
+  untrackedRemovalRisk,
   wordSlug,
   workAtRisk,
 } from "./git";
@@ -174,12 +175,15 @@ describe("removeWorktree", () => {
 
     // A global gitignore (the user's core.excludesFile)…
     const globalIgnore = join(dir, "global-ignore");
-    writeFileSync(globalIgnore, "*.notes\n");
+    writeFileSync(globalIgnore, "*.notes\n*.tsbuildinfo\n");
     sh(clone, "config", "core.excludesFile", globalIgnore);
     writeFileSync(join(path, "plan.notes"), "the agent's plan\n");
     expect(await workAtRisk(path)).toMatch(/untracked files/);
     await expect(removeWorktree(clone, path, "test/ignores")).rejects.toThrow(/ignored or untracked files/);
     rmSync(join(path, "plan.notes"));
+    writeFileSync(join(path, "personal.tsbuildinfo"), "local");
+    await expect(removeWorktree(clone, path, "test/ignores")).rejects.toThrow(/ignored or untracked files/);
+    rmSync(join(path, "personal.tsbuildinfo"));
 
     // …and the repository's .git/info/exclude hide files from git status, but not from nimis.
     // Absolute: a relative --git-common-dir would resolve against the test runner's directory.
@@ -193,11 +197,12 @@ describe("removeWorktree", () => {
     expect(existsSync(path)).toBe(false);
   });
 
-  it("gives inspection instructions for a long ignored listing", async () => {
+  it("fails closed when the listing is cut off even after only generated files", async () => {
     const { clone, path } = await worktreeFromOrigin(tempDir(), "test/many");
-    commit(path, ".gitignore", "*.log\n");
-    for (let i = 0; i < 30; i++) writeFileSync(join(path, `${"x".repeat(150)}${i}.log`), "x");
-    await expect(removeWorktree(clone, path, "test/many")).rejects.toThrow(/git status --ignored/);
+    commit(path, ".gitignore", "*.tsbuildinfo\n");
+    for (let i = 0; i < 10; i++) writeFileSync(join(path, i + ".tsbuildinfo"), "x");
+    expect(await untrackedRemovalRisk(path, 28)).toMatch(/git status --ignored -uall/);
+    expect(await untrackedRemovalRisk(path)).toBeNull();
     expect(await isRegisteredWorktree(clone, path)).toBe(true);
   });
 

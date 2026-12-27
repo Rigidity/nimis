@@ -49,14 +49,24 @@ describe("removalRisk", () => {
     expect(await hidden(path)).toBeNull();
   });
 
-  it.each([".env", "out/report.md", "out/data.db", "out/notes/.env.local", "out/config.json", "out/.gradle/gradle.properties", "empty/.gitignore"])("keeps %s even alongside generated output", async (file) => {
+  it.each([".env", "out/report.md", "node_modules/notes.txt", "out/data.db", "out/notes/.env.local", "out/config.json", "out/report/index.html", "out/local.js", "out/.gradle/signing.jks", "out/.gradle/gradle.properties", "empty/.gitignore"])("keeps %s even alongside generated output", async (file) => {
     const { path } = worktree();
     write(join(path, "app/node_modules/dep/index.js"));
     write(join(path, "out/renderer/index.html"));
     write(join(path, "out/renderer/assets/icon-BUjx60nz.png"));
     write(join(path, "out/main/index.js"));
+    write(join(path, "out/app.js"));
+    write(join(path, "out/app.js.map"));
+    write(join(path, "out/.gradle/8.11/fileHashes/fileHashes.bin"));
     expect(await hidden(path)).toBeNull();
     write(join(path, file), "*\n");
+    expect(await hidden(path)).toMatch(/ignored or untracked files/);
+  });
+
+  it("keeps scripts in an untracked folder hidden only by a file pattern", async () => {
+    const { path } = worktree();
+    commit(path, ".gitignore", "*.js\n");
+    write(join(path, "build/local.js"));
     expect(await hidden(path)).toMatch(/ignored or untracked files/);
   });
 
@@ -502,6 +512,7 @@ it.each([true, false])("keeps hidden work through delete, automatic cleanup and 
 
   if (tracked) {
     renameSync(file, join(t.dir, "saved"));
+    now += 3_600_000;
     await t.backend.sweepSettled();
     expect(t.thread(thread.id)).toBeUndefined();
     expect(existsSync(path)).toBe(false);

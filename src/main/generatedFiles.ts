@@ -1,29 +1,43 @@
 import { lstat, readdir } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, join, relative } from "node:path";
+import { compiledFile, HASHED, SESSION, taggedByCargo } from "./cargoArtifacts";
 
 /** Dedicated tool directories. Installed packages can contain entire repositories and symlinks. */
 const CACHES = new Set(["node_modules", "__pycache__", ".hypothesis", "htmlcov", ".pixi", ".ruby-lsp", ".elixir_ls"]);
-const BUILD_CACHES = new Set([".next", ".turbo", ".gradle", ".pytest_cache", ".ruff_cache", ".mypy_cache"]);
-
 export const isCacheName = (folder: string) => CACHES.has(basename(folder)) || /(^|\/)\.husky\/_\/?$/.test(folder);
 
-// Generic output folders can also hold local settings, reports or entire other checkouts.
-// Only recognize common build products there.
-function generatedFile(path: string): boolean {
+const BUILD_CACHES = new Set([".next", ".turbo", ".pytest_cache", ".ruff_cache", ".mypy_cache"]);
+const metadata = (name: string) => name === ".DS_Store" || (!name.startsWith(".") && name.endsWith(".tsbuildinfo"));
+
+/** An output folder alone isn't enough evidence for a script or HTML report. */
+function buildProduct(path: string, names: Set<string>, assets: boolean): boolean {
   const name = basename(path);
-  if (name === ".DS_Store" || (!name.startsWith(".") && name.endsWith(".tsbuildinfo"))) return true;
-  if (/(^|\/)target\/.*\/(deps|examples)\//.test(path)) {
-    // Tests also write next to the executable. A screenshot or report here is local work.
-    return /-[0-9a-f]{16}(\.(d|rlib|rmeta|a|so|dll|dylib|exe))?$/.test(name) || /\.rcgu\.(o|dwo)$/.test(name);
-  }
+  if (metadata(name)) return true;
   if (!/(^|\/)(out|dist|build|target)\//.test(path) || name.startsWith(".")) return false;
-  if (/\/assets\/[^/]+-[\w-]{8}\.(png|svg|woff2?)$/.test(path)) return true;
-  return name === "index.html" || /\.(([cm]?js|css|d\.ts)(\.map)?|wasm|class|jar|o|rlib|rmeta|so|dylib|dll|exe)$/.test(name);
+  if (/\.(wasm|class|jar|o|rlib|rmeta|so|dylib|dll|exe)$/.test(name)) return true;
+  if (/\/assets\/[^/]+-[\w-]{8}\.(png|svg|woff2?|[cm]?js|css)$/.test(path)) return true;
+  if (/\/(main|preload)\/index\.[cm]?js$/.test(path) || /\/bundle\.[cm]?js$/.test(path)) return true;
+  if (name === "index.html") return assets && /(^|\/)(out|dist|build|renderer)\/index\.html$/.test(path);
+  if (/\.(d\.ts|[cm]?js|css)\.map$/.test(name)) return true;
+  return /\.(d\.ts|[cm]?js|css)$/.test(name) && (name.includes(".min.") || names.has(name + ".map"));
 }
 
-/** Check Git's collapsed, project-ignored entries without following links or reading file contents. */
+/** Inside a tagged Cargo target, check the profile's contents, including where tests write beside binaries. */
+async function cargoProduct(folder: string, name: string, names: Set<string>, path: string): Promise<boolean> {
+  if (!folder) {
+    if (name === ".cargo-lock" || /\.(rlib|rmeta|a|so|dylib|dll|exe|wasm)$/.test(name)) return true;
+    if (name.endsWith(".d")) return ["", ".rlib", ".a", ".so", ".dylib", ".dll", ".exe", ".wasm"].some((suffix) => names.has(name.slice(0, -2) + suffix));
+    return /^[\w-]+$/.test(name) && !!((await lstat(path)).mode & 0o111);
+  }
+  if (/^(deps|examples|build\/[^/]+\/[0-9a-f]{16}\/out)$/.test(folder)) return compiledFile(name, names);
+  if (/^incremental\/[^/]+-[0-9a-z]{10,13}$/.test(folder)) return SESSION.test(name);
+  if (/^build\/[^/]+-[0-9a-f]{16}$/.test(folder)) return /^build[-_]script[-_]/.test(name) || ["output", "stderr", "root-output", "invoked.timestamp"].includes(name);
+  return false;
+}
+
+/** Check Git's collapsed entries. Never follow links to decide what's generated. */
 export async function generatedOnly(root: string, paths: string[]): Promise<boolean> {
-  const folders: { folder: string; start: number }[] = [];
+  const folders: { folder: string; start: number; target?: string; profile?: string }[] = [];
   for (const entry of paths) {
     const path = entry.replace(/\/$/, "");
     if (path.includes("\uFFFD")) return false;
@@ -31,36 +45,47 @@ export async function generatedOnly(root: string, paths: string[]): Promise<bool
     // A tracked source directory can itself be called "build". Only count output
     // directories inside the untracked part of the path.
     if (info.isDirectory()) folders.push({ folder: path, start: path.lastIndexOf("/") + 1 });
-    else if (!info.isFile() || !generatedFile(basename(path))) return false;
+    else if (!info.isFile() || !metadata(basename(path))) return false;
   }
   let remaining = 100_000;
   while (folders.length) {
     if (--remaining < 0) return false;
-    const { folder, start } = folders.pop()!;
+    const item = folders.pop()!;
+    const { folder, start } = item;
     const entries = await readdir(join(root, folder), { withFileTypes: true });
-    if (entries.some((e) => e.name === ".git" || /^\.env($|\.)/.test(e.name))) return false;
-    // A Gradle user home can include signing credentials and startup scripts.
-    if (basename(folder) === ".gradle" && entries.some((e) => e.name === "gradle.properties" || e.name.startsWith("init."))) return false;
+    if (entries.some((e) => e.name === ".git" || /^\.env($|\.)/.test(e.name) || e.name.includes("\uFFFD"))) return false;
+    // Packages and cache internals can be huge. Keep loose local files beside packages.
+    if (basename(folder) === "node_modules") {
+      if (entries.some((e) => e.isFile() && !/^(\.package-lock\.json|\.modules\.yaml|\.pnpm-workspace-state-v1\.json|\.yarn-integrity|\.DS_Store|.+\.[cm]?js)$/.test(e.name))) return false;
+      continue;
+    }
     if (isCacheName(folder) || BUILD_CACHES.has(basename(folder))) continue;
-    const has = (name: string) => entries.some((e) => e.name === name && e.isFile());
-    const environment = has("pyvenv.cfg");
-    const target = basename(folder) === "target" && has("CACHEDIR.TAG");
-    const profile = /(^|\/)target\/([^/]+\/)?[^/]+$/.test(folder.slice(start)) && has(".cargo-lock");
+    const names = new Set(entries.filter((e) => e.isFile()).map((e) => e.name));
+    const assets = entries.some((e) => e.name === "assets" && e.isDirectory());
+    const environment = names.has("pyvenv.cfg");
+    const target = basename(folder) === "target" && names.has("CACHEDIR.TAG") && (await taggedByCargo(join(root, folder))) ? folder : item.target;
+    const profile = target && names.has(".cargo-lock") && relative(target, folder).split("/").length <= 2 ? folder : item.profile;
+    const area = profile && relative(profile, folder);
     for (const entry of entries) {
       const name = entry.name;
-      if (name.includes("\uFFFD")) return false;
       const path = join(folder, name);
+      if (area !== undefined) {
+        if (entry.isDirectory()) {
+          if (area === ".fingerprint" && HASHED.test(name)) continue;
+          if (/^build\/[^/]+\/[0-9a-f]{16}$/.test(area) && name === "fingerprint") continue;
+          if (/^incremental\/[^/]+-[0-9a-z]{10,13}$/.test(area) && SESSION.test(name)) continue;
+          folders.push({ folder: path, start, target, profile });
+        } else if (!entry.isFile() || !(await cargoProduct(area, name, names, join(root, path)))) return false;
+        continue;
+      }
       if (environment && [".gitignore", "pyvenv.cfg", "bin", "include", "lib", "lib64", "share", "Scripts", "Lib"].includes(name)) continue;
       if (entry.isDirectory()) {
-        if (profile && [".fingerprint", "build", "incremental"].includes(name)) continue;
-        folders.push({ folder: path, start });
+        if (basename(folder) === ".gradle" && /^(\d+(\.\d+)+|buildOutputCleanup|vcs-\d+)$/.test(name)) continue;
+        folders.push({ folder: path, start, target });
       } else {
         if (!entry.isFile()) return false;
-        if (target && ["CACHEDIR.TAG", ".rustc_info.json"].includes(name)) continue;
-        if (profile && name === ".cargo-lock") continue;
-        if (profile && name.endsWith(".d") && has(name.slice(0, -2))) continue;
-        if (profile && /^[\w-]+$/.test(name) && ((await lstat(join(root, path))).mode & 0o111)) continue;
-        if (!generatedFile(path.slice(start))) return false;
+        if (target === folder && ["CACHEDIR.TAG", ".rustc_info.json"].includes(name)) continue;
+        if (!buildProduct(path.slice(start), names, assets)) return false;
       }
     }
   }

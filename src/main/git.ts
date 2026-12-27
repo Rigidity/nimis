@@ -614,8 +614,8 @@ export function maybeAway(path: string): boolean {
 
 const OTHER_FILES = ["ls-files", "--others", "--directory", "--no-empty-directory", "-z"];
 
-/** Check everything without exclusions. Only project-ignored generated files can go. */
-export async function untrackedRemovalRisk(path: string): Promise<string | null> {
+/** After checking for files outside project ignores, inspect everything Git would silently remove. */
+export async function untrackedRemovalRisk(path: string, maxChars = 1024 * 1024): Promise<string | null> {
   // Git skips gitlinks even when there's no submodule checkout, just local files in
   // its place. An empty directory is normal after checkout without --recurse-submodules.
   const index = await gitOutput(path, ["ls-files", "--stage", "-z"]);
@@ -627,17 +627,13 @@ export async function untrackedRemovalRisk(path: string): Promise<string | null>
     const info = lstatSync(folder, { throwIfNoEntry: false });
     if (info && (!info.isDirectory() || (await readdir(folder)).length)) return `the submodule folder ${JSON.stringify(name)} may contain local files. Inspect it before retrying`;
   }
-  const risk = "it has ignored or untracked files. Check git status --ignored -unormal in the worktree";
+  const risk = "it has ignored or untracked files. Check git status --ignored -uall in the worktree";
   // Git can warn about a directory it couldn't read and still exit successfully.
-  const result = await gitBounded(path, OTHER_FILES, { timeoutMs: 30_000, maxChars: 1024 * 1024 });
+  const result = await gitBounded(path, OTHER_FILES, { timeoutMs: 30_000, maxChars });
   if (result.cut) return risk;
   if (result.stderr || result.code !== 0) return "Git couldn't check every folder for untracked files";
   if (!result.stdout) return null;
-  // Check again here as removal can be retried after the preflight. Personal ignores
-  // alone never give permission to remove even a generated-looking file.
-  const other = await gitBounded(path, [...OTHER_FILES, "--exclude-per-directory=.gitignore"], { timeoutMs: 30_000, maxChars: 4096 });
-  if (other.stdout || other.stderr || other.code !== 0) return risk;
-  return await generatedOnly(path, result.stdout.split("\0").filter(Boolean)) ? null : risk;
+  return (await generatedOnly(path, result.stdout.split("\0").filter(Boolean))) ? null : risk;
 }
 
 /**
@@ -655,6 +651,9 @@ async function removeCheckout(repo: string, path: string): Promise<void> {
   await readingWorktrees(async () => {
     // Check again on every attempt. Git itself silently deletes ignored files.
     if (!nothingAt(path)) {
+      // Even generated-looking files must be covered by the project's own rules.
+      const other = await gitBounded(path, [...OTHER_FILES, "--exclude-per-directory=.gitignore"], { timeoutMs: 30_000, maxChars: 4096 });
+      if (other.stdout || other.stderr || other.code !== 0) throw new Error("The worktree wasn't removed. Check for ignored or untracked files.");
       const risk = await untrackedRemovalRisk(path);
       if (risk) throw new Error(`The worktree wasn't removed because ${risk}.`);
     }

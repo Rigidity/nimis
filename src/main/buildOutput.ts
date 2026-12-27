@@ -24,6 +24,7 @@ import { basename, dirname, join, relative } from "node:path";
 import { setImmediate as othersTurn, setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { BuildOutputThread, Thread, WorktreeSize } from "@shared/types";
+import { compiledFile, HASHED, SESSION, taggedByCargo } from "./cargoArtifacts";
 import { duSizes, runDu } from "./disk";
 import { git, realPath } from "./git";
 import { foldPath, insideFolder } from "./insideFolder";
@@ -32,9 +33,6 @@ import { SizeCache, storageSize } from "./storage";
 
 const run = promisify(execFile);
 
-/** Every cache folder's tag starts with this (https://bford.info/cachedir/), and Cargo's says who made it. */
-const CACHE_TAG = "Signature: 8a477f597d28d172789f06886806bc55";
-const CARGO_TAG = "created by cargo";
 /** Folders Cargo makes for others to write in, or whose contents are worth keeping. */
 const KEPT_FOLDERS = new Set(["tmp", "doc", "package"]);
 /** Folders in a profile that pieces are moved to, at the same relative paths: `clearing` until they're checked again, then `cleared`, which is deleted whole. */
@@ -323,13 +321,6 @@ async function foldersIn(path: string): Promise<string[]> {
   return entries.filter((e) => e.isDirectory() && e.name !== ".git" && !existsSync(join(path, e.name, ".git"))).map((e) => join(path, e.name));
 }
 
-async function taggedByCargo(target: string): Promise<boolean> {
-  const tag = join(target, "CACHEDIR.TAG");
-  if (!lstatSync(tag, { throwIfNoEntry: false })?.isFile()) return false;
-  const text = await readFile(tag, "utf8");
-  return text.startsWith(CACHE_TAG) && text.includes(CARGO_TAG);
-}
-
 /** The profiles in a worktree that have something to delete, not in target folders with files git tracks. `root` has its symlinks resolved. */
 export async function findProfiles(root: string): Promise<Profile[]> {
   const { dev } = lstatSync(root);
@@ -386,14 +377,6 @@ async function profileAt(path: string, target: string, keptOutside: string[] = [
   return found;
 }
 
-const HASHED = /.-[0-9a-f]{16}$/;
-/** A session of incremental compilation, or its lock file: s-<time>-<random>-<hash>, s-<time>-<random>.lock. */
-const SESSION = /^s-[0-9a-z]{8,13}-[0-9a-z]{4,8}(-[0-9a-z]+|\.lock)$/;
-/** A file named with the hash of what was compiled, and with an ending the compiler only uses next to a program. */
-const BESIDE_PROGRAM = /.-[0-9a-f]{16}\.(d|dwp)$/;
-/** The other endings of files named with that hash. */
-const ENDINGS = ["o", "rlib", "rmeta", "so", "dylib", "dll", "a", "lib", "exp", "exe", "pdb", "ilk", "wasm", "dwo"];
-const COMPILED = new RegExp(`^(.+-[0-9a-f]{16})\\.(${ENDINGS.join("|")})$`);
 const LIBRARY = /\.(so|dylib|dll)$/;
 /** What a procedural macro's library exports for the compiler. No other library has one. */
 const MACRO_SYMBOL = "__rustc_proc_macro_decls_";
@@ -440,12 +423,8 @@ async function findPieces(profile: string): Promise<Pick<Profile, "pieces" | "ot
   // one a test saved, and the program stays with it, to tell it from the compiler's the next time too.
   const compiled: Judge = (entry, path, names) => {
     const { name } = entry;
-    if (entry.isDirectory()) return false;
-    if (BESIDE_PROGRAM.test(name) || /\.rcgu\.(o|dwo)$/.test(name)) return true;
-    const [, stem] = COMPILED.exec(name) ?? [];
-    if (stem) return !names.has(stem) && (!LIBRARY.test(name) || (entry.isFile() && isMacro(path).catch(() => false)));
-    if (name.endsWith(".d")) return names.has(name.slice(0, -2));
-    return !name.includes(".") && names.has(`${name}.d`) && !ENDINGS.some((ending) => names.has(`${name}.${ending}`));
+    if (entry.isDirectory() || !compiledFile(name, names)) return false;
+    return !LIBRARY.test(name) || (entry.isFile() && isMacro(path).catch(() => false));
   };
   /** build/<package>/<hash>, since Cargo 1.100: what was compiled, or a build script's run, which stays as it is. */
   const unit = async (folder: string): Promise<boolean | string[]> => {
