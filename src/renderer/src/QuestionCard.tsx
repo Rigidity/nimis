@@ -271,7 +271,9 @@ function Options({ item, earlier, picked, questionId, disabled, onPick }: {
       </OptionCard>
     );
   });
-  const box = { "aria-labelledby": questionId, className: QUESTION_CHOICES };
+  // A sidebar can leave two illustrated choices too narrow even at tablet widths.
+  const layout = item.images?.some(i => i.option) ? "grid gap-1.5 grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))]" : QUESTION_CHOICES;
+  const box = { "aria-labelledby": questionId, className: layout };
   return body.multiSelect ? (
     <div className="flex flex-col gap-1.5">
       <span className="text-xs text-muted-foreground">Pick any</span>

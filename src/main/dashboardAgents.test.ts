@@ -4,6 +4,8 @@ import { MAX_CLOSED_SHOWN, type QuestionItem } from "@shared/dashboard";
 import { replyText, type PermissionMode, type Settings, type ThreadEvent } from "@shared/types";
 import { joinReply, referenceText, replyBlock } from "@shared/messageRefs";
 import { askBack, holdNextTurn, makeProject, waitFor } from "../test/helpers";
+import { feedSdk } from "../test/sdkEvents";
+import { ImageFiles } from "./images";
 import { MAX_ASKED, MAX_ASKED_ASSISTANT, questionBody, says } from "./dashboardAgents";
 import { nimisMcp, type NimisToolName } from "./mcp";
 import type { RunnerHooks } from "./runner";
@@ -75,6 +77,26 @@ describe("ask_user", () => {
     expect(t.item(next.itemId).state).toBe("open");
   });
 
+  it("refuses ambiguous positions when a message or tool result lost an image", async () => {
+    const t = await setup();
+    const id = await t.start();
+    const release = holdNextTurn(t.runners[0]);
+    const read = vi.spyOn(ImageFiles.prototype, "readBase64").mockReturnValueOnce(null);
+    t.backend.sendUserMessage(id, "Compare", [png, { ...png, data: png.data + "AAAA" }]);
+    read.mockRestore();
+    const save = vi.spyOn(ImageFiles.prototype, "save").mockReturnValueOnce(null);
+    const image = { type: "image", mimeType: "image/png", data: png.data };
+    feedSdk(t.backend, id, { type: "user", parent_tool_use_id: null, message: { role: "user", content: [
+      { type: "tool_result", tool_use_id: "read", content: [image, image] },
+    ] } });
+    save.mockRestore();
+    for (const source of ["attachment", "tool"]) {
+      expect((await t.call(id, "ask_user", { ...ask, image: { source, number: 1, alt: "Booking" } })).error).toMatch(/missing/);
+    }
+    expect(t.backend.dashboard.snapshot().items).toEqual([]);
+    release();
+  });
+
   it("pins question and choice images to this turn and the main agent's tool results", async () => {
     const t = await setup();
     const id = await t.start();
@@ -84,7 +106,9 @@ describe("ask_user", () => {
     const release = holdNextTurn(t.runners[0]);
     t.backend.sendUserMessage(id, "Compare", [png]);
     result("agent.png", "helper");
-    result("ship.png");
+    feedSdk(t.backend, id, { type: "user", parent_tool_use_id: null, message: { role: "user", content: [
+      { type: "tool_result", tool_use_id: "read", content: [{ type: "image", mimeType: "image/png", data: png.data + "AAAA" }] },
+    ] } });
     result("rocket.png");
     const image = { source: "attachment", number: 1, alt: "Original toolbar" };
     const options = ask.options.map((o, i) => ({ ...o, image: { source: "tool", number: i + 1, alt: i ? "Rocket" : "Ship" } }));
@@ -94,11 +118,12 @@ describe("ask_user", () => {
     const saved = t.item(itemId);
     expect(saved.images).toEqual([
       { file: expect.stringMatching(/^[a-f0-9]{64}\.png$/), alt: image.alt, option: null },
-      { file: "ship.png", alt: "Ship", option: ask.options[0].label },
+      { file: expect.stringMatching(/^[a-f0-9]{64}\.png$/), alt: "Ship", option: ask.options[0].label },
       { file: "rocket.png", alt: "Rocket", option: ask.options[1].label },
     ]);
-    expect(JSON.stringify(saved.body)).not.toContain(".png");
-    expect(JSON.stringify(await t.call(id, "list_dashboard", { scope: "all" }))).not.toContain(".png");
+    expect(t.backend.toolImage(id, saved.images![1].file)).toBe("data:image/png;base64," + png.data + "AAAA");
+    expect(JSON.stringify(saved.body)).not.toMatch(/\.png|Original toolbar|Ship|Rocket/);
+    expect(JSON.stringify(await t.call(id, "list_dashboard", { scope: "all" }))).not.toMatch(/\.png|Original toolbar|Ship|Rocket/);
     const reversed = options.toReversed().map(o => ({ ...o, label: o.label.toUpperCase() }));
     expect((await t.call(id, "ask_user", { ...illustrated, options: reversed })).itemId).toBe(itemId);
     const swapped = options.map((o, i) => ({ ...o, image: options[1-i].image }));

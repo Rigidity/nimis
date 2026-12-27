@@ -186,16 +186,18 @@ export class DashboardAgents {
   /** Resolve positions once, before saving. Never read a caller-supplied path, URL or thread id. */
   private images(self: string, args: AskArgs): QuestionImage[] | undefined {
     if (!args.image && !args.options.some(o => o.image)) return;
-    const start = this.backend.questionInput(self);
-    if (!start) throw new Error("Question images need an active turn started by a message. Omit the image.");
-    const attachments = start.attachments?.filter(a => a.kind === "image") ?? [];
-    const tools = () => this.store.listEvents(self, start.seq).flatMap(({ event }) =>
-      event.kind === "tool-results" && !event.agent ? event.results.flatMap(r => r.images ?? []) : []);
-    let results: ReturnType<typeof tools> | undefined;
+    const files = (source: "attachment" | "tool") => {
+      const start = this.backend.questionInput(self, source);
+      if (!start) throw new Error("Question images need an active turn started by a message. Omit the image.");
+      if (source === "attachment") return start.attachments?.filter(a => a.kind === "image") ?? [];
+      return this.store.listEvents(self, start.seq).flatMap(({ event }) =>
+        event.kind === "tool-results" && !event.agent ? event.results.flatMap(r => r.images ?? []) : []);
+    };
+    const sources: Partial<Record<"attachment" | "tool", ReturnType<typeof files>>> = {};
     const result: QuestionImage[] = [];
     function add(input: AskArgs["image"], option: string | null) {
       if (!input) return;
-      const source = input.source === "attachment" ? attachments : (results ??= tools());
+      const source = sources[input.source] ??= files(input.source);
       const file = source[input.number - 1]?.file;
       if (!file) throw new Error("No saved image at that position in this turn. Check the source and number or omit the image.");
       result.push({ file, alt: flat(input.alt), option });

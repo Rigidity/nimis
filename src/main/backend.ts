@@ -789,6 +789,9 @@ const agentsIn = (tasks: ReadonlyMap<string, Task> | null | undefined): boolean 
   [...(tasks?.values() ?? [])].some((t) => t.subagent || (t.active && t.type !== "command"));
 
 type PendingMessage = Pick<Unanswered, "uuid" | "userMessages"> & {
+  /** Don't resolve image numbers across a gap between the model's images and the saved ones. */
+  missingAttachment?: true;
+  missingToolImage?: true;
   memory?: MemoryReceipt;
   workNotice?: string | null;
   /** The answers that kept a choice the thread made for now, told along with it (see Dashboard.context). Heard once a turn has read it. */
@@ -3603,9 +3606,12 @@ export class Backend {
   }
 
   /** A follow-up can be persisted before the model reads it. Never let it renumber a question's images. */
-  questionInput(threadId: string) {
+  questionInput(threadId: string, source: "attachment" | "tool") {
     const first = this.pending.get(threadId)?.[0];
-    return first && !first.steered ? this.store.userEvent(threadId, first.uuid) : undefined;
+    if (!first || first.steered) return;
+    if (source === "attachment" ? first.missingAttachment : first.missingToolImage)
+      throw new Error("Some images from this source are missing, so their numbers are uncertain. Omit the image.");
+    return this.store.userEvent(threadId, first.uuid);
   }
 
   /** An image saved from one of a thread's tool results, as a data: URL; null if there's none. */
@@ -6421,7 +6427,7 @@ export class Backend {
           // The relaunch tool asks the user itself, once it knows what it would relaunch into (see relaunchApp).
           // Only a guarded completion request can run without an ordinary cleanup prompt.
           (toolName === RELAUNCH_TOOL && !safetyCheck && !userOnly) ||
-          // The dashboard's tools only save or send text inside Nimis, and asking first would stop the thread to ask whether it may ask.
+          // Dashboard questions only use text and images already in this thread. Asking first would stop the thread to ask whether it may ask.
           ((toolName === COMPLETE_WORKER_TOOL || toolName === ASK_USER_TOOL || toolName === CLOSE_ITEM_TOOL) && !agentId && !safetyCheck && !userOnly && this.store.getThread(threadId)?.permissionMode !== "plan")
             ? Promise.resolve({ allow: true, input })
             : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly)
@@ -6536,6 +6542,7 @@ export class Backend {
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
     // Apply only at dispatch, after authorization checks and outside persisted user messages.
     const input = agentInput(text, attachments, this.images, threadId);
+    if (attachments && attachments.filter(a => a.kind === "image").length !== input.images.length) pending.missingAttachment = true;
     // Only what the user typed themselves. A schedule's prompt can be a thread's, and so can part of a
     // queued message the user edited.
     if (stored?.fromUser) input.fromUser = true;
@@ -7114,6 +7121,8 @@ export class Backend {
           return file ? [{ mediaType: image.mediaType, file }] : [];
         });
         const lost = r.images.length - kept.length;
+        const first = this.pending.get(threadId)?.[0];
+        if (lost && !record.agent && first) first.missingToolImage = true;
         // An image that couldn't be kept still says there was one.
         const text = lost ? [r.text, ...Array.from({ length: lost }, () => "[image]")].filter(Boolean).join("\n") : r.text;
         const { images: _, ...rest } = r;
