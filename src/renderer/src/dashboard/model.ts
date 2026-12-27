@@ -4,9 +4,9 @@
 // What agents asked or decided comes from dashboardItems.ts instead.
 // Kept free of React so it can be tested; DashboardPage.tsx draws it.
 
-import { implementations, isOpenPr, latestLink, prWorkers } from "@shared/readyMerges";
+import { isOpenPr, latestLink, prWorkers } from "@shared/readyMerges";
 import { prReady } from "@shared/dashboard";
-import type { DashboardAction } from "@shared/dashboardReview";
+import { openReviews, type DashboardAction } from "@shared/dashboardReview";
 import { stackTitle } from "./notes";
 import type { DashboardLive } from "@shared/dashboardPage";
 import { isOrdinary } from "@shared/privacy";
@@ -193,7 +193,7 @@ const isBusy = (t: Thread, tasks: DashboardInput["tasks"]) => t.status === "awai
  * `attended`: whether someone sees to what a thread left.
  */
 function openPrs({ threads, tasks, live, notes }: Pick<DashboardInput, "threads" | "tasks" | "live" | "notes">, attended: (thread: Thread) => boolean): OpenPr[] {
-  const byPr = implementations(threads);
+  const byPr = openReviews(threads);
   const prs = [...byPr].map(([key, linked]): OpenPr => {
     const workers = prWorkers(linked, id => live?.open[id]?.coordinators ?? []);
     const shown = workers.filter(({ thread }) => isListed(thread));
@@ -323,13 +323,13 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     if (rows.has(id)) continue;
     rows.add(id);
     // A previous merge can still be unconfirmed while a later turn runs or fails.
-    const waitingItem = item && (status === "queued" || status === "paused");
+    const waitingItem = !report && (status === "queued" || status === "paused");
     if (status !== "unconfirmed" && !waitingItem) represented.add(threadId);
     for (const pr of members) covered.add(pr.key);
     const prTitle = report ? undefined : members.length > 1 ? stackTitle(members.map(p => p.note)) ?? `Stack of ${members.length} PRs`
       : members[0]?.link.title ?? (item && itemTitles?.get(item));
-    const prs = members.map(p => shortRef(p.link.ref, repos.get(p.thread.projectId) ?? null)).join(", ");
-    const problem = status === "paused" ? "Queue paused. Open the thread to resume it."
+    const prs = prList(members, id => repos.get(id) ?? null);
+    const problem = status === "paused" ? "Queue paused. Check the messages in the thread before you resume."
       : status === "unknown" ? "Delivery uncertain. Check the thread before sending again."
       : status === "failed" ? "Request failed. Open the thread to retry."
       : status === "stopped" ? "Stopped before finishing. Open the thread to continue."
@@ -441,6 +441,12 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
   ready.sort((a, b) => (order.get(b.id)?.holdsUp ?? 0) - (order.get(a.id)?.holdsUp ?? 0)
     || (order.get(a.id) ?? a).since - (order.get(b.id) ?? b).since);
   return { waiting: [...waiting], ready, reviews, stuck, progress, done: live ? doneItems(threads, live) : [] };
+}
+
+/** Keep the same compact list when a stack moves between sections. */
+export function prList(prs: readonly Pick<ReviewPr, "link" | "thread">[], repoOf: (projectId: string) => string | null): string {
+  const refs = prs.map((p) => shortRef(p.link.ref, repoOf(p.thread.projectId)));
+  return (refs.length > 6 ? [...refs.slice(0, 5), `${refs.length - 5} more`] : refs).join(", ");
 }
 
 /** A review can gain an unread reply without changing its PR or stack ID. */

@@ -5,7 +5,6 @@ import type { ReactNode } from "react";
 import type { TaskCounts } from "@shared/types";
 import { cn } from "@/lib/utils";
 import { shortRef } from "../linkView";
-import type { Suggestion } from "./notes";
 import type { CardActions } from "../QuestionCard";
 import { SavedQuestion } from "./Questions";
 import { TONE } from "../status";
@@ -20,7 +19,7 @@ import { Report, type ReportContext } from "./Report";
 export function InProgress({ starting = [], actions, items, nameOf, tasks, reading, setReading, context }: {
   items: readonly ProgressItem[];
   actions?: CardActions;
-  starting?: readonly Suggestion[];
+  starting?: readonly { id: string; title: string; detail: string }[];
   nameOf: NameOf;
   tasks: Readonly<Record<string, TaskCounts>>;
   reading: string | null;
@@ -30,7 +29,7 @@ export function InProgress({ starting = [], actions, items, nameOf, tasks, readi
   if (!items.length && !starting.length) return null;
   return (
     <Fold id="progress" icon={<CircleDashed className="text-muted-foreground" />} heading="h2" title="In progress" count={items.length + starting.length} summary={projectSummary(items, nameOf)}>
-      {starting.map(item => <Row key={item.id} icon={<CircleDashed className="text-info" />} title={item.body.title} detail={`${item.projectName} · Starting thread…`} />)}
+      {starting.map(item => <Row key={item.id} icon={<CircleDashed className="text-info" />} title={item.title} detail={item.detail} />)}
       {byProject(items, nameOf).map((group) => (
         <ProjectRows key={group.key} label={group.label}>
           {group.items.map((item) => item.question && actions

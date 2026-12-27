@@ -1,5 +1,6 @@
-import { mergeRevision } from "./readyMerges";
-import type { ThreadLink } from "./types";
+import { isOrdinary } from "./privacy";
+import { implementations, mergeRevision } from "./readyMerges";
+import type { Thread, ThreadLink } from "./types";
 import { prIdentity } from "./workDecision";
 
 export interface ReviewTarget {
@@ -52,4 +53,14 @@ export function dashboardAction(threadId: string, { target, text }: ReplyInput):
     item: "suggestion" in target ? target.suggestion : "outcome" in target ? target.outcome : undefined,
     ship: ("ref" in target || "stack" in target) && /^(ship it|ship the stack)[.!]?$/i.test(text.trim()), status: "sending",
   };
+}
+
+/** A targeted refresh may see a merge before the other workers' copies catch up. */
+export function openReviews(threads: readonly Thread[]) {
+  const links = implementations(threads);
+  for (const t of threads) {
+    if (!isOrdinary(t)) continue;
+    for (const link of t.links) if (link.kind === "github-pr" && link.state === "merged") links.delete(prIdentity(link.ref)!);
+  }
+  return links;
 }

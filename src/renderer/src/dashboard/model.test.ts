@@ -725,6 +725,20 @@ describe("submitted dashboard actions", () => {
     expect(page.stuck).toMatchObject([{ prs: "#1, #2", actionProblem: expect.stringMatching(/thread/) }]);
   });
 
+  it("keeps separate running work when a queued review is paused", () => {
+    const view = show({ threads: [{ ...threads[0], status: "running" }, threads[1]], actions: [{ ...action, status: "paused" }] });
+    expect(view.stuck).toMatchObject([{ prs: "#1, #2" }]);
+    expect(view.progress).toMatchObject([{ working: true, prs: "" }]);
+  });
+
+  it("does not revive a merged PR through a second worker with an older open copy", () => {
+    const merged = thread("c", { links: [{ ...links[0], state: "merged" }] });
+    const view = show({ threads: [threads[0], merged], actions: [{ ...action, status: "unconfirmed" }],
+      live: { ...known([threads[0], merged]), merged: { "acme/web#1": 123 } } });
+    expect(view.done).toHaveLength(1);
+    expect([view.stuck, view.progress, view.ready]).toEqual([[], [], []]);
+  });
+
   it("keeps a later running turn and its failure visible alongside an unconfirmed merge", () => {
     const view = (status: Thread["status"]) => show({ threads: [{ ...threads[0], status, attentionAt: 1 }, threads[1]],
       actions: [{ ...action, status: "unconfirmed" }] });

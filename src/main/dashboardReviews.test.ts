@@ -747,6 +747,21 @@ describe("dashboard requests on desktop and phone", () => {
     expect(backend.getDashboard().actions).toMatchObject([{ threadId: id }]);
   });
 
+  it("keeps a paused Ship guarded across settling, refreshing and reopening", async () => {
+    const { api, backend, ids: [,,id], targets: [,,target] } = await setup();
+    backend.sendUserMessage(id, "slow");
+    const send = () => api.dashboardReply(id, { target, text: "Ship it" });
+    expect(send()).toBe("queued");
+    backend.pauseForUser(id);
+    await backend.interruptThread(id);
+    await backend.settleThread(id);
+    expect(backend.getDashboard().actions).toEqual([]);
+    backend.unsettleThread(id);
+    expect(backend.getDashboard().actions).toMatchObject([{ status: "paused" }]);
+    expect(send()).toBe("paused");
+    expect(backend.getQueue(id).items).toHaveLength(1);
+  });
+
   it("tracks the conflict being retried and rejects an unrelated target", async () => {
     const { api, backend, store, said, links, thread, ids: [,,id], targets: [other,, conflict] } = await setup();
     store.saveLink({ ...links[2], pr: { ...links[2].pr!, conflicts: true }, dismissed: false });

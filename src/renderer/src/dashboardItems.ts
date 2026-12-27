@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExtern
 import { toast } from "sonner";
 import { type DashboardItem, type DashboardResult, type DashboardSnapshot, isQuestion, type QuestionItem } from "@shared/dashboard";
 import { answerTitle, beingChanged, type CardItem, closedUnanswered, dropSent, isBeingChanged, type Started, startedBefore, toCard, type Viewer } from "./cardAnswer";
-import { submissions, reconciled, subscribe as onSubmission } from "./dashboard/submissions";
+import { isReply, sendAnswer, submissions, reconciled, subscribe as onSubmission } from "./dashboard/submissions";
 import { outcomes, suggestions } from "./dashboard/notes";
 import { drafts, itemDraftKey } from "./drafts";
 import { errorText, showError } from "./errors";
@@ -217,22 +217,31 @@ export type SavedCards = Omit<State, "retrying"> & { cards: DashboardCards | nul
 export function useDashboardItems(): SavedCards {
   const state = useSyncExternalStore(dashboardItems.subscribe, dashboardItems.get, dashboardItems.get);
   const { snapshot, failed, retrying } = state;
+  const local = useSyncExternalStore(onSubmission, submissions, submissions);
+  const shown = useMemo(() => {
+    if (!snapshot || !local.length) return snapshot;
+    const pending = new Set(local.flatMap(a => "card" in a ? [a.card.id] : []));
+    return { items: snapshot.items.filter(i => !pending.has(i.id)), closed: snapshot.closed.filter(i => !pending.has(i.id)),
+      actions: [...snapshot.actions ?? [], ...local.filter(isReply)] };
+  }, [snapshot, local]);
   const all = snapshot ? [...snapshot.items, ...snapshot.closed].map((i) => i.id) : [];
   const drafted = useDraftsOf(all.map(itemDraftKey));
   const changing = useDraftsOf(all, beingChanged);
   const last = useRef<DashboardCards | null>(null);
   const cards = useMemo(() => {
-    if (!snapshot) return null;
+    if (!shown) return null;
     const me = viewer();
-    const next = dashboardCards(snapshot, me, startedBefore);
+    const next = dashboardCards(shown, me, startedBefore);
     return (last.current = leftInPlace(next, last.current, (card, part) => isBeingChanged(card)
       // A choice goes to Waiting once it isn't open, unless the user was busy with it.
       || (part === "decided" && overtaken(card, me, startedBefore))));
-  }, [snapshot, drafted, changing]);
+  }, [shown, drafted, changing]);
   useLayoutEffect(() => {
     if (snapshot) dropSent([...snapshot.items, ...snapshot.closed].filter(isQuestion));
   }, [snapshot]);
-  return { snapshot, failed, cards, retry: retrying ? undefined : dashboardItems.retry };
+  // The original open questions still block Ship until the answer is confirmed.
+  const current = useMemo(() => snapshot && shown !== snapshot ? { ...snapshot, actions: shown?.actions } : snapshot, [snapshot, shown]);
+  return { snapshot: current, failed, cards, retry: retrying ? undefined : dashboardItems.retry };
 }
 
 /** Says once why saved items never loaded, unless the dashboard is there to say it. */
@@ -272,10 +281,12 @@ function settled({ status, item }: DashboardResult): boolean {
 export function cardActions(openThread?: (threadId: string) => void): CardActions {
   const { client } = viewer();
   return {
-    answer: async ({ id, revision }, answer, replaces) => settled(await window.nimis.answerDashboardItem({ id, revision, ...answer, ...(replaces && { replaces }), client })),
-    resend: async ({ state }) => {
-      if ("answer" in state) dashboardItems.apply(await window.nimis.resendDashboardAnswer(state.answer.id));
-    },
+    answer: (item, answer, replaces) => sendAnswer(item, async () =>
+      settled(await window.nimis.answerDashboardItem({ id: item.id, revision: item.revision, ...answer, ...(replaces && { replaces }), client }))),
+    resend: item => sendAnswer(item, async () => {
+      if ("answer" in item.state) dashboardItems.apply(await window.nimis.resendDashboardAnswer(item.state.answer.id));
+      return true;
+    }),
     start: async ({ id }) => {
       const thread = await window.nimis.startDashboardItem(id);
       // Its title is the question, which doesn't read well in a sentence. The question goes with it, so its card leaves the chat it was in.

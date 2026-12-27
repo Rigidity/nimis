@@ -255,7 +255,7 @@ it("previews every commit, cancels, then sends just one stack reply to the botto
   const stale = submissions();
   expect(stale).toMatchObject([{ status: "sending", ship: true }]);
   await vi.waitFor(() => expect(submissions()).toMatchObject([{ threadId: "t1", reviews: stack.map(({ ref, revision }) => ({ ref, revision })), status: "paused" }]));
-  expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("queued. Open the thread to resume"));
+  expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("queued. Check the thread before you resume"));
   reconciled(stale);
   expect(submissions()[0].status).toBe("paused");
   expect(draft().text).toBe("Wait for the report");

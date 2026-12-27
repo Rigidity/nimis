@@ -10289,7 +10289,7 @@ export class Backend {
     if (patch.settledAt || patch.status === "error") this.cancelPrRoutes(id, !patch.settledAt && patch.status === "error");
     this.emit({ type: "thread-updated", thread });
     if (patch.title !== undefined) this.dashboard.namesChanged();
-    if (patch.snoozedUntil !== undefined) this.dashboard.changed();
+    if (patch.snoozedUntil !== undefined || patch.settledAt !== undefined) this.dashboard.changed();
     // Idle includes the last approval resolving and turns without a fresh context reading.
     if (patch.status === "idle" || patch.snoozedUntil === null || patch.sessionId !== undefined || patch.model !== undefined) {
       this.pokeRotation(id);

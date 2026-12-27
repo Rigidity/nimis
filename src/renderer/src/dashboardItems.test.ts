@@ -4,7 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { askedIn, cardActions, cardsNeeded, dashboardCards, DashboardItems, dashboardItems, leftInPlace, nothingOpen } from "./dashboardItems";
+import { askedIn, cardActions, cardsNeeded, dashboardCards, DashboardItems, dashboardItems, leftInPlace, nothingOpen, useDashboardItems } from "./dashboardItems";
 import { readCardDraft, saveCardDraft, startedBefore, toCard } from "./cardAnswer";
 import { isReply, submit, submissions } from "./dashboard/submissions";
 import { DraftStore, itemDraftKey } from "./drafts";
@@ -319,6 +319,31 @@ describe("what a card's controls do", () => {
   const item = toCard({ ...saved, revision: 3 }, { client: "me", paired: false });
   const api = (calls: Record<string, unknown>) => { vi.stubGlobal("window", { nimis: { onEvent: () => () => {}, getDashboard: async () => snapshot([saved]), ...calls } }); };
   const settledAs = (status: string, item: QuestionItem) => vi.fn(async () => ({ status, item }));
+
+  it("moves an answer immediately and restores it on refusal without losing its Ship guard", async () => {
+    let fail!: (e: Error) => void;
+    const answerDashboardItem = vi.fn(() => new Promise((_done, reject) => { fail = reject; }));
+    api({ answerDashboardItem });
+    const stop = dashboardItems.subscribe(() => {});
+    await settle();
+    const waiting = () => renderToStaticMarkup(createElement(() => {
+      const current = useDashboardItems();
+      expect(current.snapshot?.items).toHaveLength(1);
+      return String(current.cards?.waiting.length);
+    }));
+    expect(waiting()).toBe("1");
+    const submit = () => cardActions().answer(item, { choice: "No", note: "" });
+    const sent = submit();
+    expect(waiting()).toBe("0");
+    expect(submissions()).toMatchObject([{ card: { id: item.id }, status: "sending" }]);
+    expect(await submit()).toBe(false);
+    expect(answerDashboardItem).toHaveBeenCalledOnce();
+    fail(new Error("Refused"));
+    await expect(sent).rejects.toThrow("Refused");
+    expect(waiting()).toBe("1");
+    expect(submissions()).toEqual([]);
+    stop();
+  });
 
   it("sends the version answered, the answer it replaces and who sent it, and shows the result", async () => {
     const answerDashboardItem = settledAs("done", answered());

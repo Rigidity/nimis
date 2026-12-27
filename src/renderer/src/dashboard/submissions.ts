@@ -1,8 +1,9 @@
 import { dashboardAction, type DashboardAction, type ReplyInput } from "@shared/dashboardReview";
+import type { CardItem } from "../cardAnswer";
 import { errorText, UNREACHABLE } from "../errors";
 
 // Keep a submission across navigation until a read *started after* delivery succeeds.
-type Submission = DashboardAction | { start: string; status: "sending" | "sent" };
+type Submission = DashboardAction | { card: CardItem; status: "sending" } | { start: string; status: "sending" | "sent" };
 let local: Submission[] = [];
 const changes = new EventTarget();
 export const submissions = () => local;
@@ -24,7 +25,7 @@ export function reconciled(before: Submission[]) {
 
 export async function submit(threadId: string, input: ReplyInput) {
   const action = dashboardAction(threadId, input);
-  const same = (a: Submission) => !("start" in a) && (action.reviews.length
+  const same = (a: Submission) => isReply(a) && (action.reviews.length
     ? a.reviews.some(p => action.reviews.some(r => r.ref === p.ref))
     : a.threadId === threadId && a.item === action.item && !a.reviews.length);
   if (local.some(a => same(a) && a.status === "sending")) return;
@@ -52,5 +53,17 @@ export async function startSuggestion(start: string) {
   } catch (error) {
     show(local.filter(a => a !== action));
     throw error;
+  }
+}
+
+// Answer calls return the updated card directly. Keep its draft until then.
+export async function sendAnswer(card: CardItem, send: () => Promise<boolean>) {
+  if (local.some(a => "card" in a && a.card.id === card.id)) return false;
+  const action = { card, status: "sending" as const };
+  show([...local, action]);
+  try {
+    return await send();
+  } finally {
+    show(local.filter(a => a !== action));
   }
 }

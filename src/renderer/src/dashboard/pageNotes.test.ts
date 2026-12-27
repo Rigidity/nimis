@@ -168,7 +168,9 @@ it("shows one submitted review, its current status and its original thread, incl
   actions[0].status = "paused";
   const paused = page([note({})], shown, actions);
   expect(paused).toMatch(/Stuck.*Tax line.*Queue paused.*resume/s);
-  expect(paused).not.toMatch(/Ready to look at|In progress/);
+  expect(paused).not.toContain("Ready to look at");
+  expect(paused).toContain("In progress");
+  expect(paused.match(/>Tax line</g)).toHaveLength(1);
 });
 
 it("keeps queued answers and their controls in progress and offers recovery in Stuck when blocked", () => {

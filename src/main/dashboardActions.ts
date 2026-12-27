@@ -1,6 +1,6 @@
 import { notesByPr } from "@shared/dashboard";
-import type { DashboardAction } from "@shared/dashboardReview";
-import { implementations, latestLink, mergeRevision } from "@shared/readyMerges";
+import { openReviews, type DashboardAction } from "@shared/dashboardReview";
+import { latestLink, mergeRevision } from "@shared/readyMerges";
 import type { Store } from "./db";
 
 const KEY = "dashboardRequests";
@@ -23,7 +23,7 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
   const tracked: DashboardAction[] = [];
   const threads = saved.length ? store.pollThreads() : [];
   const byId = new Map(threads.map(t => [t.id, t]));
-  const links = implementations(threads);
+  const links = openReviews(threads);
   let notes: ReturnType<typeof notesByPr> | undefined;
   const mark = ({ ref }: { ref: string }) => {
     notes ??= notesByPr(store.dashboard.open());
@@ -33,8 +33,10 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
   for (const request of saved) {
     const { message, marks, threadId, reviews, ship, item } = request;
     const thread = byId.get(threadId);
-    if (!thread || thread.settledAt !== null) continue;
+    if (!thread) continue;
     const queued = store.getQueued(message);
+    // Settling hides the thread but preserves its paused queue.
+    if (!queued && thread.settledAt !== null) continue;
     const sent = !queued && store.userEvent(threadId, message);
     // A replacement in the queue is no longer the action the user submitted.
     if (queued?.origin?.editedAt || (!queued && (!sent || sent.editedAt))) continue;
@@ -64,7 +66,7 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
   if (saved.length !== keep.length) store.setSetting(KEY, keep);
   return {
     tracked,
-    actions: tracked.filter(a => byId.get(a.threadId)?.snoozedUntil === null),
+    actions: tracked.filter(a => byId.get(a.threadId)?.snoozedUntil === null && byId.get(a.threadId)?.settledAt === null),
     record({ threadId, reviews, item, ship }: DashboardAction, message: string) {
       // Retrying a failed request supersedes it, even if a later message
       // changes the thread status before the next dashboard read.

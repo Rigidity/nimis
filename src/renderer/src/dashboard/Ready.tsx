@@ -14,7 +14,7 @@ import { prIdentity } from "@shared/workDecision";
 import { shortRef } from "../linkView";
 import { timeAgoPhrase } from "../time";
 import { explained } from "./Failure";
-import { hasNewReport, type NameOf, type ReadyItem, type ReviewGroup, type ReviewPr, shorten, stillOpen, stoppedAt, type StuckThread } from "./model";
+import { hasNewReport, prList, type NameOf, type ReadyItem, type ReviewGroup, type ReviewPr, shorten, stillOpen, stoppedAt, type StuckThread } from "./model";
 import { stackTitle, type Outcome } from "./notes";
 import { OutcomeRow } from "./Outcomes";
 import { dotted, Fold, Items, Problem, Row, Section } from "./parts";
@@ -107,12 +107,6 @@ export function Ready({ actions, questions = [], reviews, items, stuck, outcomes
     {part("ready", "Ready to look at", entries)}
     {part("stuck", "Stuck", stuck)}
   </>;
-}
-
-/** A stack's PRs in a line: "#12, #15". */
-export function prList(prs: readonly ReviewPr[], repoOf: ReportContext["repoOf"]): string {
-  const refs = prs.map((p) => shortRef(p.link.ref, repoOf(p.thread.projectId)));
-  return (refs.length > 6 ? [...refs.slice(0, 5), `${refs.length - 5} more`] : refs).join(", ");
 }
 
 const FIX = "Say “fix it”, or ask anything…";

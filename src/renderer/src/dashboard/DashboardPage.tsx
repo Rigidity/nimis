@@ -20,7 +20,7 @@ import type { ReportContext } from "./Report";
 import { Done, InProgress } from "./Rest";
 import { Suggestions } from "./Suggestions";
 import { useDashboardLive } from "./useDashboardLive";
-import { isReply, submissions, subscribe } from "./submissions";
+import { submissions, subscribe } from "./submissions";
 import { Waiting } from "./Waiting";
 
 export interface DashboardProps {
@@ -54,15 +54,19 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
   const [reading, setReading] = useState<string | null>(null);
   const { cards, snapshot } = saved;
   const local = useSyncExternalStore(subscribe, submissions, submissions);
-  const requests = useMemo(() => [...snapshot?.actions ?? [], ...local.filter(isReply)], [snapshot, local]);
+  const requests = snapshot?.actions;
   const { notes, shared, suggested, questions, itemTitles } = useMemo(() => {
     const items = snapshot?.items ?? [];
-    const pending = new Set(requests.map(a => a.item));
+    const pending = new Set(requests?.map(a => a.item));
     const available = items.filter(i => !pending.has(i.id));
     const itemTitles = new Map([...items, ...snapshot?.closed ?? []].flatMap(i => "title" in i.body ? [[i.id, i.body.title] as const] : []));
     return { questions: items.filter(isQuestion), notes: snapshot && notesByPr(items), shared: outcomes(available), suggested: suggestions(available), itemTitles };
   }, [snapshot, requests]);
-  const starting = suggested.filter(i => local.some(a => "start" in a && a.start === i.id && a.status === "sending"));
+  const starting = local.flatMap(a => {
+    if ("card" in a) return [{ id: a.card.id, title: a.card.body.question, detail: "Sending answer…" }];
+    if (!("start" in a) || a.status !== "sending") return [];
+    return suggested.filter(i => i.id === a.start).map(i => ({ id: i.id, title: i.body.title, detail: "Starting thread…" }));
+  });
   const answers = useMemo(() => cards ? [...cards.withAgent, ...cards.closed, ...cards.waiting]
     .filter(card => movedAnswer(card, threads)) : [], [cards, threads]);
   const model = useMemo(() => {
